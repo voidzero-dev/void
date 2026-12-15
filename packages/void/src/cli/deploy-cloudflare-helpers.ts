@@ -29,6 +29,7 @@ import {
   CloudflareAuthenticationError,
   ensureCloudflareAuthentication,
 } from './cloudflare-auth.ts';
+import type { CloudflareAuthSession } from './cloudflare-auth.ts';
 import {
   assertCloudflareCandidateUnchanged,
   clearCloudflareCandidate,
@@ -64,6 +65,7 @@ import {
   createDeployWranglerRunner,
   formatCloudflareAccountAccessDenied,
   isCloudflareAccessDenied,
+  readCloudflareDeploySession,
   readWranglerAuthToken,
 } from './deploy-cloudflare-auth.ts';
 import { log } from './deploy-helpers.ts';
@@ -611,11 +613,32 @@ export async function activateCloudflareVersionWithProgress(
   }
 }
 
+/** Format an activation failure, first reading who Cloudflare refused when it refused access. */
+export async function describeCloudflareActivationError(
+  result: Exclude<CloudflareActivationResult, { ok: true }>,
+  connection: { accountId: string; configPath: string; runWrangler: DeployWranglerRun },
+): Promise<string> {
+  const session = isActivationAccessDenied(result)
+    ? await readCloudflareDeploySession(connection.runWrangler, connection.configPath)
+    : null;
+  return formatCloudflareActivationError(result, connection.accountId, session);
+}
+
+function isActivationAccessDenied(
+  result: Exclude<CloudflareActivationResult, { ok: true }>,
+): boolean {
+  return (
+    result.reason === 'status-failed' &&
+    isCloudflareAccessDenied(result.cloudflareErrorCode, result.diagnostic ?? '')
+  );
+}
+
 export function formatCloudflareActivationError(
   result: Exclude<CloudflareActivationResult, { ok: true }>,
   accountId: string,
+  session?: CloudflareAuthSession | null,
 ): string {
-  const message = formatCloudflareActivationFailure(result, accountId);
+  const message = formatCloudflareActivationFailure(result, accountId, session);
   return result.restoredOlderSecrets
     ? `${message}\nCloudflare refused to restore the previous version because this deploy changed a secret, so Void forced the restore. The previous version runs with its old secret values; deploy again to apply the new ones.`
     : message;
@@ -637,19 +660,20 @@ function formatStagingCleanup(result: Exclude<CloudflareActivationResult, { ok: 
 function formatCloudflareActivationFailure(
   result: Exclude<CloudflareActivationResult, { ok: true }>,
   accountId: string,
+  session?: CloudflareAuthSession | null,
 ): string {
   const status = result.status === undefined ? '' : ` (exit ${String(result.status)})`;
+  // The diagnostic usually quotes the code already; print it once.
   const cloudflareCode =
-    result.cloudflareErrorCode === undefined
+    result.cloudflareErrorCode === undefined ||
+    result.diagnostic?.includes(`[code: ${String(result.cloudflareErrorCode)}]`)
       ? ''
       : ` Cloudflare error code: ${String(result.cloudflareErrorCode)}.`;
   const diagnostic = result.diagnostic ? `\n\n${result.diagnostic}` : '';
   const stagingCleanup = result.beforeActivation ? formatStagingCleanup(result) : '';
-  const accessDenied =
-    result.reason === 'status-failed' &&
-    isCloudflareAccessDenied(result.cloudflareErrorCode, result.diagnostic ?? '')
-      ? ` ${formatCloudflareAccountAccessDenied(accountId)}`
-      : '';
+  const accessDenied = isActivationAccessDenied(result)
+    ? ` ${formatCloudflareAccountAccessDenied(accountId, session)}`
+    : '';
   switch (result.reason) {
     case 'uploader-changed':
       if (result.rollback === 'succeeded') {

@@ -51,7 +51,7 @@ import {
   createCfActivationRunner,
   recordCloudflareActivation,
   reportCloudflareActivationFailure,
-  formatCloudflareActivationError,
+  describeCloudflareActivationError,
 } from './deploy-cloudflare-helpers.ts';
 import {
   generateDeployWrapperIfNeeded,
@@ -741,7 +741,7 @@ export async function runCloudflareStaticDeploy(
     }
     await reportCloudflareActivationFailure(
       reporter,
-      formatCloudflareActivationError(execution, accountId),
+      await describeCloudflareActivationError(execution, { accountId, configPath, runWrangler }),
       execution,
     );
     return exit(1);

@@ -31,6 +31,8 @@ export type CloudflareAuthSession = Readonly<{
   accounts: ReadonlyArray<CloudflareAccount>;
   email?: string;
   authType?: string;
+  /** The cf profile holding the session, when cf reports one. */
+  profile?: string;
 }>;
 
 export type EnsureCloudflareAuthenticationOptions = Readonly<{
@@ -141,14 +143,17 @@ export async function ensureCloudflareAuthentication(
   return authenticated;
 }
 
-/** Credential names only: never include their values in diagnostics. */
+/**
+ * Credential names only: never include their values in diagnostics. In the order cf uses them:
+ * a Global API Key with its email wins over an API token.
+ */
 export function cloudflareCredentialOverrides(
   source: NodeJS.ProcessEnv = process.env,
 ): Array<string> {
   const tokens = ['CLOUDFLARE_API_TOKEN', 'CF_API_TOKEN'].filter((key) => Boolean(source[key]));
   const key = ['CLOUDFLARE_API_KEY', 'CF_API_KEY'].find((key) => Boolean(source[key]));
   const email = ['CLOUDFLARE_EMAIL', 'CF_EMAIL'].find((key) => Boolean(source[key]));
-  return [...tokens, ...(key && email ? [key, email] : [])];
+  return [...(key && email ? [key, email] : []), ...tokens];
 }
 
 export function parseCloudflareAuthSession(value: unknown): CloudflareAuthSession | null {
@@ -181,6 +186,7 @@ export function parseCloudflareAuthSession(value: unknown): CloudflareAuthSessio
     ...(typeof record.authType === 'string' && record.authType
       ? { authType: record.authType }
       : {}),
+    ...(typeof record.profile === 'string' && record.profile ? { profile: record.profile } : {}),
   };
 }
 

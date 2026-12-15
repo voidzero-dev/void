@@ -151,17 +151,24 @@ describe.each([
     expect(output.join('\n')).not.toContain('void cloudflare login');
   });
 
-  it('treats a Global API Key as reaching every account its user can access', async () => {
-    vi.stubEnv('CLOUDFLARE_API_KEY', 'synthetic-key');
-    vi.stubEnv('CLOUDFLARE_EMAIL', 'developer@example.com');
-    mocks.whoami.mockReturnValue(signedIn(TWO_ACCOUNTS, 'Global API Key'));
+  // cf uses a Global API Key with its email before an API token set in the same shell.
+  it.each([['alone'], ['alongside a token']])(
+    'treats a Global API Key %s as reaching every account its user can access',
+    async (setup) => {
+      if (setup !== 'alone') {
+        vi.stubEnv('CLOUDFLARE_API_TOKEN', 'synthetic-token');
+      }
+      vi.stubEnv('CLOUDFLARE_API_KEY', 'synthetic-key');
+      vi.stubEnv('CLOUDFLARE_EMAIL', 'developer@example.com');
+      mocks.whoami.mockReturnValue(signedIn(TWO_ACCOUNTS, 'Global API Key'));
 
-    await choose();
+      await choose();
 
-    expect(output[0]).toBe(
-      `info: ${shown('Only accounts the user behind `CLOUDFLARE_API_KEY` can access are available. For another, use a key or token for a user who can access it.')}`,
-    );
-  });
+      expect(output[0]).toBe(
+        `info: ${shown('Only accounts the user behind `CLOUDFLARE_API_KEY` can access are available. For another, use a key or token for a user who can access it.')}`,
+      );
+    },
+  );
 
   it('stops without saving when the prompt is cancelled', async () => {
     mocks.select.mockReturnValue(CANCEL_SYMBOL);

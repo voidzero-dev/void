@@ -448,14 +448,59 @@ describe('Cloudflare activation diagnostics', () => {
           diagnostic: 'Authentication error [code: 10000]',
         },
         'acc123',
+        {
+          accounts: [{ id: 'acc123', name: 'Example Account' }],
+          email: 'developer@example.com',
+          profile: 'personal',
+        },
       ),
     ).toBe(
       [
-        'deploy: could not snapshot the current Cloudflare deployment (exit 1); no version was uploaded. Cloudflare error code: 10000. Cloudflare refused access to Workers in account acc123. Run `void cloudflare login` and sign in as a user who can access Workers in account acc123, or set a CLOUDFLARE_API_TOKEN for that account, then retry.',
+        'deploy: could not snapshot the current Cloudflare deployment (exit 1); no version was uploaded. Cloudflare refused access to Workers in account Example Account (acc123). Void is signed in to Cloudflare as developer@example.com through the cf profile "personal", which this project uses. Run `void cloudflare login` in this project and sign in to the "personal" profile as a user who can access Workers in account acc123, or set a CLOUDFLARE_API_TOKEN for that account, then retry.',
         '',
         'Authentication error [code: 10000]',
       ].join('\n'),
     );
+  });
+
+  it('does not call a server error on a Worker named like a status code a refusal', () => {
+    const message = formatCloudflareActivationError(
+      {
+        ok: false,
+        reason: 'status-failed',
+        status: 1,
+        cloudflareErrorCode: 10_013,
+        diagnostic:
+          'A request to the Cloudflare API (/accounts/acc123/workers/scripts/promo-403/deployments) failed.\nInternal server error 500 [code: 10013]',
+      },
+      'acc123',
+    );
+    expect(message).not.toContain('refused access');
+    expect(message).not.toContain('Cloudflare error code: 10013');
+  });
+
+  it('names the Global API Key that cf uses over a token in the same shell', () => {
+    vi.stubEnv('CLOUDFLARE_API_TOKEN', 'synthetic-token');
+    vi.stubEnv('CLOUDFLARE_API_KEY', 'synthetic-key');
+    vi.stubEnv('CLOUDFLARE_EMAIL', 'developer@example.com');
+    try {
+      expect(
+        formatCloudflareActivationError(
+          {
+            ok: false,
+            reason: 'status-failed',
+            status: 1,
+            cloudflareErrorCode: 9109,
+            diagnostic: 'Unauthorized to access requested resource [code: 9109]',
+          },
+          'acc123',
+        ),
+      ).toContain(
+        'Cloudflare refused access to Workers in account acc123. Void is using the Global API Key in CLOUDFLARE_API_KEY. Set CLOUDFLARE_API_KEY and its email to a key for a user who can access Workers in account acc123, or unset them and set a CLOUDFLARE_API_TOKEN for that account, then retry.',
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('returns the staging-pair diagnostic for a deployment change', () => {
@@ -5097,6 +5142,7 @@ describe('runCloudflareDeploy — preflight', () => {
               loggedIn: true,
               email: 'developer@example.com',
               accounts: [{ id: 'acc123', name: 'Example Account' }],
+              profile: 'personal',
             }),
           };
         }
@@ -5124,10 +5170,10 @@ describe('runCloudflareDeploy — preflight', () => {
     expect(trace).toEqual(['wrangler:whoami', 'wrangler:deployments', 'wrangler:whoami']);
     const message = errors.join('\n');
     expect(message).toContain(
-      'Cloudflare refused access to Workers in account Example Account (acc123). Void is signed in to Cloudflare as developer@example.com.',
+      'Cloudflare refused access to Workers in account Example Account (acc123). Void is signed in to Cloudflare as developer@example.com through the cf profile "personal", which this project uses.',
     );
     expect(message).toContain(
-      'Run `void cloudflare login` and sign in as a user who can access Workers in account acc123',
+      'Run `void cloudflare login` in this project and sign in to the "personal" profile as a user who can access Workers in account acc123',
     );
     expect(message).toContain('Nothing was built or created.');
     expect(message).toContain('Authentication error [code: 10000]');
@@ -12604,6 +12650,36 @@ describe('runCloudflareDeploy — native Cloudflare email step', () => {
     toSlash(join(root, 'wrangler.jsonc')),
     '--env=',
   ];
+
+  it('checks access to the account before email setup changes anything', async () => {
+    const root = emailProject();
+    const { deps, spawns, fetchCalls, exitCalls, trace } = emailHarness({
+      runner: {
+        'deployments status --name myapp --json': {
+          ...cleanExit,
+          status: 1,
+          stderr:
+            'A request to the Cloudflare API (/accounts/acc123/workers/scripts/myapp/deployments) failed.\nAuthentication error [code: 10000]',
+        },
+      },
+    });
+    const errors: Array<string> = [];
+    const errorSpy = vi.spyOn(log, 'error').mockImplementation((message) => {
+      errors.push(String(message));
+    });
+    try {
+      await expect(
+        runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps),
+      ).rejects.toBeInstanceOf(ExitError);
+    } finally {
+      errorSpy.mockRestore();
+    }
+    expect(exitCalls).toEqual([1]);
+    expect(errors.join('\n')).toContain('Nothing was built or created.');
+    expect(spawns.filter(({ args }) => args[0] === 'email')).toEqual([]);
+    expect(fetchCalls).toEqual([]);
+    expect(trace).not.toContain('build');
+  });
 
   it.each([true, false])(
     'sending-only --require-email accepts configured sending (CI: %s)',

@@ -300,7 +300,7 @@ export async function preflightCloudflareWorker(input: {
   }).filter((workflow) => isLocalWorkflow(workflow, workerName));
   const required = requestedWorkflowLimits(localWorkflows);
   const checkWorkflowPlan = !workflowSettingsFit(required);
-  const authenticateEarly = checkWorkflowPlan || flagshipAppId !== undefined;
+  const authenticateEarly = checkWorkflowPlan || flagshipAppId !== undefined || needsEmail;
   if (authenticateEarly) {
     if (
       !(await confirmCloudflareDeployAuthentication(connection, configPath, workerName)) ||
