@@ -69,7 +69,7 @@ export const GET = defineHandler((c) => {
       'routes/credentials.ts',
       `import { getAuth } from 'void/auth';
 
-const owned = { account: 'userId', twoFactor: 'userId', walletAddress: 'userId', passkey: 'userId', apikey: 'referenceId' };
+const owned = { account: 'userId', session: 'userId', twoFactor: 'userId', walletAddress: 'userId', passkey: 'userId', apikey: 'referenceId' };
 
 async function lookup(c, email) {
   const ctx = await getAuth(c).$context;
@@ -113,18 +113,20 @@ export const GET = async (c) => {
 };
 `,
     );
-    // Database hooks that make each race with Access sign-in happen on cue. `/gate` holds a
-    // password sign-in after it has checked the password and before it saves its session.
+    // Database hooks that make each race with Access sign-in happen on cue. `/gate` holds the
+    // next request that reaches a point, such as `session:/sign-in/email` (after the password
+    // check, before the session is saved) or `user:/sign-up/email` (after the user, before its
+    // password login).
     write(
       'fixture-gate.ts',
-      'export const gate = { hold: false, waiting: false, injected: false };\n',
+      'export const gate = { point: null, waiting: false, injected: false };\n',
     );
     write(
       'routes/gate.ts',
       `import { gate } from '../fixture-gate.ts';
 export const GET = () => Response.json({ waiting: gate.waiting });
 export const POST = async (c) => {
-  gate.hold = (await c.req.json()).hold;
+  gate.point = (await c.req.json()).point;
   gate.waiting = false;
   return new Response(null, { status: 204 });
 };
@@ -140,12 +142,18 @@ import { gate } from './fixture-gate.ts';
 // tables, which is all an Access takeover touches.
 const owner = { type: 'string', required: true, references: { model: 'user', field: 'id' } };
 const passkey = { id: 'passkey', schema: { passkey: { fields: { publicKey: { type: 'string' }, userId: owner } } } };
+async function hold(point) {
+  if (gate.point !== point) return;
+  gate.waiting = true;
+  while (gate.point === point) await new Promise((resolve) => setTimeout(resolve, 10));
+}
+
 const apiKey = { id: 'api-key', schema: { apikey: { fields: { key: { type: 'string' }, referenceId: owner } } } };
 
 export default defineAuth(({ defaults }) => ({
   ...defaults,
   plugins: [
-    twoFactor(),
+    twoFactor({ skipVerificationOnEnable: true }),
     phoneNumber({ sendOTP: () => {} }),
     siwe({ domain: 'example.test', getNonce: async () => 'nonce', verifyMessage: async () => false }),
     passkey,
@@ -154,6 +162,9 @@ export default defineAuth(({ defaults }) => ({
   databaseHooks: {
     user: {
       create: {
+        after: async (_user, ctx) => {
+          await hold(\`user:\${ctx?.path}\`);
+        },
         // A password sign-up for the same email lands between Access's lookup and its insert.
         before: async (user, ctx) => {
           if (user.email !== 'raced-signup@example.test' || !ctx || gate.injected) return;
@@ -173,9 +184,7 @@ export default defineAuth(({ defaults }) => ({
     session: {
       create: {
         before: async (_session, ctx) => {
-          if (ctx?.path !== '/sign-in/email' || !gate.hold) return;
-          gate.waiting = true;
-          while (gate.hold) await new Promise((resolve) => setTimeout(resolve, 10));
+          await hold(\`session:\${ctx?.path}\`);
         },
       },
     },
@@ -585,7 +594,14 @@ describe('Access sign-in racing password sign-up and sign-in (production)', () =
 
     const left = await fetch(`${app.server.base}/credentials?email=everything@example.test`);
     expect(await left.json()).toEqual({
-      rows: { account: [], twoFactor: [], walletAddress: [], passkey: [], apikey: [] },
+      rows: {
+        account: [],
+        session: ['session'],
+        twoFactor: [],
+        walletAddress: [],
+        passkey: [],
+        apikey: [],
+      },
       user: {
         emailVerified: true,
         twoFactorEnabled: false,
@@ -595,33 +611,125 @@ describe('Access sign-in racing password sign-up and sign-in (production)', () =
     });
   });
 
-  it('refuses a password sign-in that read the password before Access sign-in deleted it', async () => {
-    expect(
-      (
-        await post('/api/auth/sign-up/email', {
-          email: 'racer@example.test',
-          password: 'password-123456',
-          name: 'Racer',
-        })
-      ).status,
-    ).toBe(200);
-
-    // The password checks out, and the sign-in waits to save its session.
-    expect((await post('/gate', { hold: true })).status).toBe(204);
-    const attempt = signIn('racer@example.test');
+  /**
+   * Holds the request `send` starts at `point`, lets Access sign `email` in (taking the account
+   * over) meanwhile, then lets the request finish.
+   */
+  async function takeOverDuring(point: string, email: string, send: () => Promise<Response>) {
+    expect((await post('/gate', { point })).status).toBe(204);
+    const attempt = send();
     await vi.waitFor(async () => {
       expect(await (await fetch(`${app.server.base}/gate`)).json()).toEqual({ waiting: true });
     });
+    expect((await me(new CookieJar(), dispatched(email)))?.email).toBe(email);
+    await post('/gate', { point: null });
+    return await attempt;
+  }
 
-    // Meanwhile Access signs the real person in, which deletes the password and the sessions.
-    expect((await me(new CookieJar(), dispatched('racer@example.test')))?.email).toBe(
-      'racer@example.test',
+  async function credentials(email: string) {
+    const response = await fetch(`${app.server.base}/credentials?email=${email}`);
+    return await response.json<{ rows: Record<string, Array<string>> }>();
+  }
+
+  async function signUp(email: string) {
+    const response = await post('/api/auth/sign-up/email', {
+      email,
+      password: 'password-123456',
+      name: 'Signed Up',
+    });
+    expect(response.status).toBe(200);
+    return new CookieJar().apply(response);
+  }
+
+  it('refuses a password sign-in that read the password before the takeover', async () => {
+    await signUp('racer@example.test');
+    const response = await takeOverDuring('session:/sign-in/email', 'racer@example.test', () =>
+      signIn('racer@example.test'),
     );
-
-    await post('/gate', { hold: false });
-    const response = await attempt;
     expect(response.status).toBe(401);
     expect(await me(new CookieJar().apply(response))).toBeNull();
+  });
+
+  it('refuses a sign-up whose password login lands after the takeover', async () => {
+    const response = await takeOverDuring('user:/sign-up/email', 'split@example.test', () =>
+      post('/api/auth/sign-up/email', {
+        email: 'split@example.test',
+        password: 'password-123456',
+        name: 'Split',
+      }),
+    );
+    expect(response.status).toBe(401);
+    // Better Auth runs the guard once the request is done, so a cookie may name the deleted session.
+    expect(await me(new CookieJar().apply(response))).toBeNull();
+    // Only Access's session, and no password.
+    expect((await credentials('split@example.test')).rows).toMatchObject({
+      account: [],
+      session: ['session'],
+    });
+    expect((await signIn('split@example.test')).status).toBe(401);
+  });
+
+  it('refuses the new session of a password change that raced the takeover', async () => {
+    const attacker = await signUp('changer@example.test');
+    const response = await takeOverDuring('session:/change-password', 'changer@example.test', () =>
+      post(
+        '/api/auth/change-password',
+        {
+          currentPassword: 'password-123456',
+          newPassword: 'password-654321',
+          revokeOtherSessions: true,
+        },
+        attacker.header(),
+      ),
+    );
+    expect(response.status).toBe(401);
+    expect(await me(attacker.apply(response))).toBeNull();
+    expect((await credentials('changer@example.test')).rows).toMatchObject({
+      account: [],
+      session: ['session'],
+    });
+  });
+
+  it('refuses a two-factor challenge opened before the takeover', async () => {
+    const attacker = await signUp('two-factor@example.test');
+    const enabled = await post(
+      '/api/auth/two-factor/enable',
+      { password: 'password-123456' },
+      attacker.header(),
+    );
+    expect(enabled.status).toBe(200);
+    const { backupCodes } = await enabled.json<{ backupCodes: Array<string> }>();
+
+    // Signing in with the password opens a challenge for the second factor.
+    const challenge = new CookieJar();
+    const signedIn = await signIn('two-factor@example.test');
+    challenge.apply(signedIn);
+    expect(await signedIn.json()).toMatchObject({ twoFactorRedirect: true });
+
+    expect((await me(new CookieJar(), dispatched('two-factor@example.test')))?.email).toBe(
+      'two-factor@example.test',
+    );
+
+    const verified = await post(
+      '/api/auth/two-factor/verify-backup-code',
+      { code: backupCodes[0] },
+      challenge.header(),
+    );
+    expect(verified.ok).toBe(false);
+    expect(await me(challenge.apply(verified))).toBeNull();
+  });
+
+  it('still signs the person in through Access right after a takeover', async () => {
+    await signUp('returning@example.test');
+    expect((await me(new CookieJar(), dispatched('returning@example.test')))?.email).toBe(
+      'returning@example.test',
+    );
+    // Another browser, while the takeover still holds off every other sign-in.
+    const second = new CookieJar();
+    expect((await me(second, dispatched('returning@example.test')))?.email).toBe(
+      'returning@example.test',
+    );
+    expect(second.hasSession()).toBe(true);
   });
 });
 

@@ -140,6 +140,21 @@ function emailLocalPart(email: string): string {
 type AuthMiddlewareContext = Parameters<Parameters<typeof createAuthMiddleware>[0]>[0];
 
 /**
+ * How long after a takeover only Access may start a session or add a login for the account. It
+ * only has to outlast a sign-in request that read the account before the takeover, such as one
+ * still hashing a password.
+ */
+const TAKEOVER_GUARD_MS = 60_000;
+
+/** The `verification` row that marks a recent takeover of the user. It expires on its own. */
+export function takeoverMarker(userId: string): string {
+  return `void-access-takeover:${userId}`;
+}
+
+/** The user an Access request is starting a session for, which the takeover guard lets through. */
+export const startingAccessSession: WeakMap<VoidAuthRequest, string> = new WeakMap();
+
+/**
  * Plugin tables whose rows sign someone in as their user: passkeys, API keys, two-factor secrets
  * and backup codes, and Sign-In with Ethereum wallets. An app has only the ones its plugins add.
  */
@@ -155,12 +170,20 @@ const CREDENTIAL_USER_FIELDS = {
 /**
  * Takes over an account whose email nobody verified, for the person Access verified. Anyone could
  * have signed up with that email while the project was public, so every way into the account goes:
- * linked accounts (passwords, social and OAuth sign-in), plugin credentials, then sessions. The
+ * linked accounts (passwords, social and OAuth sign-in), plugin credentials, then sessions. A
+ * marker written first lets platform Workers refuse any other session or login for the account
+ * for a minute (see `withTakeoverGuard`), which covers sign-ins already under way. The
  * email is marked verified last, in the same write that clears plugin user fields: if a step fails,
  * the account stays unverified and the next Access sign-in tries again.
  */
 async function adoptUnverifiedUser(ctx: AuthMiddlewareContext, user: User): Promise<User> {
   const { adapter, internalAdapter, tables } = ctx.context;
+  // First, so a sign-in racing what follows can't keep a session or login it adds afterwards.
+  await internalAdapter.createVerificationValue({
+    identifier: takeoverMarker(user.id),
+    value: user.id,
+    expiresAt: new Date(Date.now() + TAKEOVER_GUARD_MS),
+  });
   await internalAdapter.deleteAccounts(user.id);
   for (const model of CREDENTIAL_TABLES) {
     for (const [field, attribute] of Object.entries(tables[model]?.fields ?? {})) {
@@ -302,9 +325,19 @@ export function accessSessionPlugin(options: {
               if (action.kind === 'start') {
                 if (started?.email !== action.identity.email) {
                   const user = await upsertUser(ctx, action.identity);
-                  const session = user
-                    ? await ctx.context.internalAdapter.createSession(user.id)
-                    : null;
+                  let session = null;
+                  if (user) {
+                    if (bound) {
+                      startingAccessSession.set(bound, user.id);
+                    }
+                    try {
+                      session = await ctx.context.internalAdapter.createSession(user.id);
+                    } finally {
+                      if (bound) {
+                        startingAccessSession.delete(bound);
+                      }
+                    }
+                  }
                   started =
                     user && session && bound
                       ? { email: action.identity.email, user, session }

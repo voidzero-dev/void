@@ -3,13 +3,15 @@
  * the visitor that platform dispatch verified is the signed-in user. Nothing to configure. Other
  * requests don't get the plugin, so the app's own sign-in methods apply.
  */
-import type { BetterAuthOptions, BetterAuthPlugin } from 'better-auth';
+import type { BetterAuthOptions, BetterAuthPlugin, GenericEndpointContext } from 'better-auth';
 import { APIError } from 'better-auth/api';
 import {
   CLOUDFLARE_ACCESS_PLUGIN_ID,
   MISSING,
   accessSessionPlugin,
   dispatchCheck,
+  startingAccessSession,
+  takeoverMarker,
 } from './access-session.ts';
 import type { CloudflareAccessIdentity } from './access-session.ts';
 import { DEV_ACCESS_EMAIL, hasPlatformAccess, readDispatchAccess } from './dispatch-access.ts';
@@ -57,23 +59,31 @@ function platformAccessPlugin(bound: VoidAuthRequest): BetterAuthPlugin | null {
   return null;
 }
 
-/** Better Auth's password sign-ins: each reads the password login, checks it, then starts a session. */
-const PASSWORD_SIGN_IN_PATHS = new Set([
-  '/sign-in/email',
-  '/sign-in/username',
-  '/sign-in/phone-number',
-]);
-
 /**
- * Access sign-in deletes the password logins of an account whose email nobody verified, then its
- * sessions. A password sign-in on a host without Access could read the password login before that
- * and start its session after. Checking for the password login once the session exists closes the
- * gap: if the check still finds it, Access sign-in hasn't deleted it yet, and will delete this
- * session along with the others.
+ * For a minute after Access takes over an account, nothing else may start a session or add a login
+ * for it: a sign-in, sign-up or password change that read the account before the takeover would
+ * otherwise save one after it. Each check runs once the row exists, so a row saved before the
+ * marker is deleted by the takeover, and one saved after it is deleted here.
  */
-function withPasswordSessionCheck(options: BetterAuthOptions): BetterAuthOptions {
+function withTakeoverGuard(options: BetterAuthOptions, bound: VoidAuthRequest): BetterAuthOptions {
   const hooks = options.databaseHooks;
-  const after = hooks?.session?.create?.after;
+  const guard = async (
+    userId: string,
+    ctx: GenericEndpointContext | null,
+    remove: (ctx: GenericEndpointContext) => Promise<void>,
+  ) => {
+    if (!ctx || startingAccessSession.get(bound) === userId) {
+      return;
+    }
+    const marker = await ctx.context.internalAdapter.findVerificationValue(takeoverMarker(userId));
+    if (marker && new Date(marker.expiresAt).getTime() > Date.now()) {
+      await remove(ctx);
+      throw new APIError('UNAUTHORIZED', {
+        code: 'ACCOUNT_TAKEN_OVER',
+        message: 'This account was just signed in through Cloudflare Access. Try again later.',
+      });
+    }
+  };
   return {
     ...options,
     databaseHooks: {
@@ -83,17 +93,22 @@ function withPasswordSessionCheck(options: BetterAuthOptions): BetterAuthOptions
         create: {
           ...hooks?.session?.create,
           after: async (session, ctx) => {
-            if (ctx && PASSWORD_SIGN_IN_PATHS.has(ctx.path)) {
-              const accounts = await ctx.context.internalAdapter.findAccounts(session.userId);
-              if (!accounts.some((account) => account.providerId === 'credential')) {
-                await ctx.context.internalAdapter.deleteSession(session.token);
-                throw new APIError('UNAUTHORIZED', {
-                  code: 'INVALID_EMAIL_OR_PASSWORD',
-                  message: 'Invalid email or password',
-                });
-              }
-            }
-            await after?.(session, ctx);
+            await guard(session.userId, ctx, (endpoint) =>
+              endpoint.context.internalAdapter.deleteSession(session.token),
+            );
+            await hooks?.session?.create?.after?.(session, ctx);
+          },
+        },
+      },
+      account: {
+        ...hooks?.account,
+        create: {
+          ...hooks?.account?.create,
+          after: async (account, ctx) => {
+            await guard(account.userId, ctx, (endpoint) =>
+              endpoint.context.internalAdapter.deleteAccount(account.id),
+            );
+            await hooks?.account?.create?.after?.(account, ctx);
           },
         },
       },
@@ -112,8 +127,8 @@ export function withPlatformAccess(
   if (options.plugins?.some((plugin) => plugin.id === CLOUDFLARE_ACCESS_PLUGIN_ID)) {
     return options;
   }
-  // Every request to a platform Worker, since password sign-in happens on its public hosts.
-  const checked = hasPlatformAccess() ? withPasswordSessionCheck(options) : options;
+  // Every request to a platform Worker, since other sign-in happens on its public hosts.
+  const checked = hasPlatformAccess() ? withTakeoverGuard(options, bound) : options;
   const plugin = platformAccessPlugin(bound);
   // First, so its 404 answers before another plugin's `onRequest` sees the request.
   return plugin ? { ...checked, plugins: [plugin, ...(checked.plugins ?? [])] } : checked;
