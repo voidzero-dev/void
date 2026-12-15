@@ -209,6 +209,8 @@ Generated triggers are marked `-- void:managed`. A changed trigger is dropped an
 
 **Existing triggers.** If earlier migrations already create a trigger, declare it with the same definition. Your next `void db generate` adopts it without creating it twice. Triggers you don't declare are left in place, and put back when a table change rebuilds their table.
 
+`void db push` creates and updates declared triggers in your local database as well. If the push fails or you abort it, your triggers stay as they were.
+
 PostgreSQL and MySQL don't support `sqliteTrigger`. Write their triggers in a migration from [`void gen migration`](#hand-written-migrations).
 
 ## Querying
