@@ -15,6 +15,7 @@ import type { Db } from '../db.ts';
 import { isDevBypass } from '../env.ts';
 import type { ApiEnv } from '../env.ts';
 import { getRequestsDataset, queryTopProjectTraffic } from '../routes/usage.ts';
+import { resolveProjectDispatchLimits } from '../routing.ts';
 import { OperatorError } from './common.ts';
 
 /** Derive the base cloud domain from the API request hostname.
@@ -256,6 +257,7 @@ export async function cliVersionStats(db: Db) {
 }
 
 export async function backfillPlatformQueueTokens(
+  db: Db,
   env: ApiEnv['Bindings'],
   dryRun = false,
   cursor?: unknown,
@@ -268,6 +270,7 @@ export async function backfillPlatformQueueTokens(
     apiToken: env.CF_API_TOKEN,
     dispatchNamespace: env.DISPATCH_NAMESPACE ?? DEFAULT_DISPATCH_NAMESPACE,
     jwtSecret: env.JWT_SECRET,
+    resolveLimits: (projectId) => resolveProjectDispatchLimits(db, projectId),
     dryRun,
     cursor,
   });

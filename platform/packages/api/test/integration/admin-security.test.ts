@@ -1,4 +1,3 @@
-import { readFile } from 'node:fs/promises';
 import { DEFAULT_SECURITY_MODEL, SECURITY_MODEL_IDS } from '@void/platform/security-models';
 import { defaultSecurityPolicy } from '@void/platform/security-policy';
 import type { SecurityPolicy } from '@void/platform/security-policy';
@@ -22,6 +21,7 @@ import {
   securityFindings,
   securityPublicRequests,
 } from '../../src/schema.ts';
+import { routeAdminToApp } from './admin-browser.ts';
 import { clearTables, createTestUser, setupEnv, teardownEnv } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
 import {
@@ -217,37 +217,13 @@ describe('admin security pages', () => {
       first_scan_id: 'ss_x',
       last_seen_scan_id: 'ss_x',
     });
-    const assets = new URL('../../dist/admin-assets/admin/', import.meta.url);
-    const client = await readFile(new URL('client.js', assets));
-    const css = await readFile(new URL('style.css', assets));
     const browser = await chromium.launch();
     try {
       for (const width of [1280, 390]) {
         const context = await browser.newContext({ viewport: { width, height: 844 } });
         await context.addCookies([{ name: 'admin_token', value: cookie, url: 'http://localhost' }]);
         const page = await context.newPage();
-        await page.route('**/*', async (route) => {
-          const url = new URL(route.request().url());
-          if (url.origin !== 'http://localhost') {
-            return route.abort();
-          }
-          if (url.pathname === '/admin/client.js' || url.pathname === '/admin/style.css') {
-            const js = url.pathname.endsWith('.js');
-            return route.fulfill({
-              contentType: js ? 'text/javascript' : 'text/css',
-              body: js ? client : css,
-            });
-          }
-          const response = await app.fetch(
-            new Request(url, { headers: await route.request().allHeaders() }),
-            onEnv,
-          );
-          await route.fulfill({
-            status: response.status,
-            headers: Object.fromEntries(response.headers),
-            body: (Buffer as BufferConstructor).from(await response.arrayBuffer()),
-          });
-        });
+        await routeAdminToApp(page, onEnv);
         const open = async (path: string) => {
           await page.goto(`http://localhost/admin/security${path}`);
         };
