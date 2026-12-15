@@ -61,15 +61,22 @@ describe('live Durable Object runtime', () => {
         limits: { maxSubscriptionsPerTopic: 16_385 },
       }),
     ).toThrow('limits.maxSubscriptionsPerTopic must be at most 16384');
-    expect(() =>
-      defineLiveStream({
-        id,
-        allowAnonymousControl: true,
-        limits: { maxOperationsPerControlRequest: 99 },
-      }),
-    ).toThrow(
-      'limits.maxOperationsPerControlRequest must be at least 100, because the browser client sends resubscribes in batches of 100.',
+  });
+
+  it('tells each connection the most operations a control request may carry', async () => {
+    const harness = createHarness();
+    const stream = defineLiveStream({
+      id: `ready-${crypto.randomUUID()}`,
+      allowAnonymousControl: true,
+      limits: { maxOperationsPerControlRequest: 10 },
+    });
+    const response = await stream.connect(
+      liveContext(harness.env, 'https://void.live/live?connectionId=connection-ready-1'),
     );
+    const reader = response.body!.getReader();
+
+    expect(await readConnected(reader)).toEqual({ maxOperationsPerControlRequest: 10 });
+    await reader.cancel();
   });
 
   it('returns per-operation errors for invalid control operations', async () => {
@@ -83,7 +90,7 @@ describe('live Durable Object runtime', () => {
       liveContext(harness.env, `https://void.live/live?connectionId=${connectionId}`),
     );
     const reader = connectResponse.body!.getReader();
-    await readFrame(reader);
+    await readConnected(reader);
 
     const controlResponse = await stream.control(
       liveContext(harness.env, 'https://void.live/live', {
@@ -456,7 +463,7 @@ describe('live Durable Object runtime', () => {
     const second = await connection.fetch(jsonRequest('/connect', message));
     const reader = second.body!.getReader();
     expect(second.status).toBe(200);
-    expect(await readFrame(reader)).toBe(': connected');
+    await readConnected(reader);
 
     await firstReader.cancel().catch(() => {});
     await reader.cancel();
@@ -676,7 +683,7 @@ describe('live Durable Object runtime', () => {
     const second = await connection.fetch(jsonRequest('/connect', message));
     const reader = second.body!.getReader();
     try {
-      expect(await readFrame(reader)).toBe(': connected');
+      await readConnected(reader);
       await expect(first.text()).rejects.toThrow();
     } finally {
       await reader.cancel();
@@ -940,7 +947,7 @@ async function connectAndSubscribe(
   const message = { streamId: 'app', connectionId, owner: 'user:1', limits };
   const response = await connection.fetch(jsonRequest('/connect', message));
   const reader = response.body!.getReader();
-  await readFrame(reader);
+  await readConnected(reader);
   await connection.fetch(jsonRequest('/control', { ...message, operations }));
   return { connection, message, reader };
 }
@@ -1000,9 +1007,12 @@ function jsonRequest(path: string, body: unknown): Request {
   });
 }
 
+/** Bytes read past the last frame, kept for the next read. */
+const unreadFrames = new WeakMap<ReadableStreamDefaultReader<Uint8Array>, string>();
+
 async function readFrame(reader: ReadableStreamDefaultReader<Uint8Array>): Promise<string> {
   const decoder = new TextDecoder();
-  let frame = '';
+  let frame = unreadFrames.get(reader) ?? '';
   while (!frame.includes('\n\n')) {
     const result = await reader.read();
     if (result.done) {
@@ -1010,7 +1020,17 @@ async function readFrame(reader: ReadableStreamDefaultReader<Uint8Array>): Promi
     }
     frame += decoder.decode(result.value, { stream: true });
   }
-  return frame.slice(0, frame.indexOf('\n\n'));
+  const end = frame.indexOf('\n\n');
+  unreadFrames.set(reader, frame.slice(end + 2));
+  return frame.slice(0, end);
+}
+
+/** Reads the frames every stream starts with and returns the `ready` event's data. */
+async function readConnected(reader: ReadableStreamDefaultReader<Uint8Array>): Promise<unknown> {
+  expect(await readFrame(reader)).toBe(': connected');
+  const ready = await readFrame(reader);
+  expect(ready).toMatch(/^event: ready\n/);
+  return parseData(ready);
 }
 
 function parseData(frame: string): unknown {
@@ -1331,7 +1351,7 @@ describe('live topic parts, revoke and resume', () => {
     expect(await harness.subscriberCount(`live:app:topic:${topicKey}`)).toBe(0);
   });
 
-  it('refuses a subscribe to a full topic without checking every connection again', async () => {
+  it('looks for stale rows only among the subscribers in the root when a large topic is full', async () => {
     let checks = 0;
     const harness = createHarness({
       fetch(_name, request) {
@@ -1348,16 +1368,12 @@ describe('live topic parts, revoke and resume', () => {
     expect((await extra.control([subscribe('post:12')]))[0]).toMatchObject({
       error: { code: 'TOPIC_FULL' },
     });
-    // The root looks for stale rows among its own 256 connections, at most once a minute.
+    // Like a topic without parts, the root checks its own 256 connections on each refusal, never
+    // the parts' 512.
     expect(checks).toBeLessThanOrEqual(256);
-    checks = 0;
-    expect((await extra.control([subscribe('post:12')]))[0]).toMatchObject({
-      error: { code: 'TOPIC_FULL' },
-    });
-    expect(checks).toBe(0);
   });
 
-  it('gives a slot freed in a part to the next subscriber before opening a new part', async () => {
+  it('reuses a slot freed in a part once a publish reports it', async () => {
     const harness = createHarness();
     const connections = await openConnections(harness, 512);
     await harness.publish('app', 'post:12', { n: 1 }, PARTS_LIMITS);
@@ -1365,22 +1381,8 @@ describe('live topic parts, revoke and resume', () => {
     expect(await harness.subscriberCount(`live:app:topic:${topicKey}:part:1`)).toBe(256);
 
     await connections[300].control([{ kind: 'unsubscribe', id: 'card' }]);
+    await harness.publish('app', 'post:12', { n: 2 }, PARTS_LIMITS);
     const late = await openConnection(harness, 'connection-late-part');
-    expect((await late.control([subscribe('post:12')]))[0].ok).toBe(true);
-
-    expect(await harness.subscriberCount(`live:app:topic:${topicKey}:part:1`)).toBe(256);
-    expect(await harness.subscriberCount(`live:app:topic:${topicKey}:part:2`)).toBe(0);
-  });
-
-  it('reports a freed slot from a part that restarted since it filled up', async () => {
-    const harness = createHarness();
-    const connections = await openConnections(harness, 512);
-    await harness.publish('app', 'post:12', { n: 1 }, PARTS_LIMITS);
-    const topicKey = await topicDigest('app', 'post:12');
-    harness.restart(`live:app:topic:${topicKey}:part:1`);
-
-    await connections[300].control([{ kind: 'unsubscribe', id: 'card' }]);
-    const late = await openConnection(harness, 'connection-after-restart');
     expect((await late.control([subscribe('post:12')]))[0].ok).toBe(true);
 
     expect(await harness.subscriberCount(`live:app:topic:${topicKey}:part:1`)).toBe(256);
@@ -1405,24 +1407,15 @@ describe('live topic parts, revoke and resume', () => {
     expect(await harness.subscriberCount(`live:app:topic:${topicKey}:part:1`)).toBe(4);
   });
 
-  it('reads the missing part slot of a small topic once', async () => {
+  it('lists the subscribers of a small topic once per publish', async () => {
     const harness = createHarness();
-    const connections = await Promise.all(
-      [0, 1, 2].map((index) => openConnection(harness, `connection-slot-${index}`)),
-    );
-    for (const connection of connections) {
-      expect((await connection.control([subscribe('post:12')]))[0].ok).toBe(true);
-    }
+    await openConnections(harness, 1);
     const topicKey = await topicDigest('app', 'post:12');
-    const storage = harness.storage(`live:app:topic:${topicKey}`);
-    const get = vi.spyOn(storage, 'get');
+    const list = vi.spyOn(harness.storage(`live:app:topic:${topicKey}`), 'list');
 
-    for (const connection of connections) {
-      await connection.control([{ kind: 'unsubscribe', id: 'card' }]);
-    }
+    await harness.publish('app', 'post:12', { n: 1 }, PARTS_LIMITS);
 
-    const slotReads = get.mock.calls.filter(([key]) => String(key) === 'partslot');
-    expect(slotReads).toHaveLength(1);
+    expect(list).toHaveBeenCalledTimes(1);
   });
 
   it('tells a resumed subscription whether the topic published since its cursor', async () => {
@@ -1484,7 +1477,7 @@ async function openConnection(
   const message = { streamId: 'app', connectionId, owner, limits };
   const response = await connection.fetch(jsonRequest('/connect', message));
   const reader = response.body!.getReader();
-  await readFrame(reader);
+  await readConnected(reader);
   return {
     reader,
     async control(
