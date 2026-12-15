@@ -666,7 +666,8 @@ function formatCloudflareActivationFailure(
   // The diagnostic usually quotes the code already; print it once.
   const cloudflareCode =
     result.cloudflareErrorCode === undefined ||
-    result.diagnostic?.includes(`[code: ${String(result.cloudflareErrorCode)}]`)
+    result.diagnostic?.includes(`[code: ${String(result.cloudflareErrorCode)}]`) ||
+    result.diagnostic?.includes(`[${String(result.cloudflareErrorCode)}]`)
       ? ''
       : ` Cloudflare error code: ${String(result.cloudflareErrorCode)}.`;
   const diagnostic = result.diagnostic ? `\n\n${result.diagnostic}` : '';

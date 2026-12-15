@@ -177,7 +177,10 @@ export async function chooseCloudflareDeployAccount(options: {
 export function isCloudflareAccessDenied(errorCode: number | undefined, text: string): boolean {
   return (
     errorCode === 9109 ||
-    (errorCode === 10_000 && /\bAuthentication error \[code: 10000\]/i.test(text))
+    // cf prints the code first. The operation runner expands [10000] to [code: 10000].
+    (errorCode === 10_000 &&
+      (/\[(?:code: )?10000\] Authentication error\b/i.test(text) ||
+        /\bAuthentication error \[code: 10000\]/i.test(text)))
   );
 }
 

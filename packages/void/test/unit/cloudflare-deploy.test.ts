@@ -9,6 +9,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -52,6 +53,7 @@ import {
 import { GENERATED_ASSET_HEADERS_MARKER } from '../../src/asset-worker-bypass.ts';
 import { createCfVersionRunner } from '../../src/cli/cf-version-runner.ts';
 import { readCloudflareLink } from '../../src/cli/cloudflare-link.ts';
+import { createCloudflareProcessRunner } from '../../src/cli/cloudflare-process.ts';
 import { verifyGeneratedDeployConfig } from '../../src/cli/deploy-artifact-validation.ts';
 import {
   assertWranglerUploaderUnchanged,
@@ -127,6 +129,7 @@ import {
   persistCloudflareConfig,
 } from '../../src/cloudflare-config.ts';
 import { readConfig } from '../../src/config.ts';
+import { listen, tokenEnv } from '../helpers/cloudflare-operation-process.ts';
 
 // `runDeploy` calls `runCloudflareDeploy` without deps. A test that starts from `runDeploy` sets
 // these deps. Calls that pass their own deps are unchanged.
@@ -445,7 +448,7 @@ describe('Cloudflare activation diagnostics', () => {
           reason: 'status-failed',
           status: 1,
           cloudflareErrorCode: 10_000,
-          diagnostic: 'Authentication error [code: 10000]',
+          diagnostic: '[10000] Authentication error',
         },
         'acc123',
         {
@@ -458,9 +461,23 @@ describe('Cloudflare activation diagnostics', () => {
       [
         'deploy: could not snapshot the current Cloudflare deployment (exit 1); no version was uploaded. Cloudflare refused access to Workers in account Example Account (acc123). Void is signed in to Cloudflare as developer@example.com through the cf profile "personal", which this project uses. Run `void cloudflare login` in this project and sign in to the "personal" profile as a user who can access Workers in account acc123, or set a CLOUDFLARE_API_TOKEN for that account, then retry.',
         '',
-        'Authentication error [code: 10000]',
+        '[10000] Authentication error',
       ].join('\n'),
     );
+  });
+
+  it('does not treat code 10000 alone as an authentication error', () => {
+    const message = formatCloudflareActivationError(
+      {
+        ok: false,
+        reason: 'status-failed',
+        status: 1,
+        cloudflareErrorCode: 10_000,
+        diagnostic: '[10000] Invalid request',
+      },
+      'acc123',
+    );
+    expect(message).not.toContain('refused access');
   });
 
   it('does not call a server error on a Worker named like a status code a refusal', () => {
@@ -5174,34 +5191,40 @@ describe('runCloudflareDeploy — preflight', () => {
       name: 'myapp',
       d1_databases: [{ binding: 'DB', database_name: 'myapp-db' }],
     });
+    // Let the pinned cf CLI format the refusal exactly as it does during a deploy.
+    const api = await listen(
+      createServer((_request, response) => {
+        response.writeHead(403, { 'Content-Type': 'application/json' });
+        response.end(
+          JSON.stringify({
+            success: false,
+            errors: [{ code: 10_000, message: 'Authentication error' }],
+            result: null,
+          }),
+        );
+      }),
+    );
+    const run = createCloudflareProcessRunner({ root, accountId: 'acc123', env: tokenEnv(api) });
     const errors: Array<string> = [];
     const errorSpy = vi.spyOn(log, 'error').mockImplementation((message) => {
       errors.push(String(message));
     });
     const { deps, trace, exitCalls } = harness({
-      runWrangler: operationFixture((args) => {
-        trace.push(`wrangler:${args[0]}`);
-        if (args[0] === 'whoami') {
+      runWrangler(operation, options) {
+        trace.push(operation.type);
+        if (operation.type === 'auth.whoami') {
           return {
             ...cleanExit,
-            stdout: JSON.stringify({
+            data: {
               loggedIn: true,
               email: 'developer@example.com',
               accounts: [{ id: 'acc123', name: 'Example Account' }],
               profile: 'personal',
-            }),
+            },
           };
         }
-        if (args[0] === 'deployments') {
-          return {
-            ...cleanExit,
-            status: 1,
-            stderr:
-              'A request to the Cloudflare API (/accounts/acc123/workers/scripts/myapp/deployments) failed.\nAuthentication error [code: 10000]',
-          };
-        }
-        return cleanExit;
-      }),
+        return run(operation, options);
+      },
     });
 
     try {
@@ -5213,7 +5236,7 @@ describe('runCloudflareDeploy — preflight', () => {
     }
 
     expect(exitCalls).toEqual([1]);
-    expect(trace).toEqual(['wrangler:whoami', 'wrangler:deployments', 'wrangler:whoami']);
+    expect(trace).toEqual(['auth.whoami', 'deployments.status', 'auth.whoami']);
     const message = errors.join('\n');
     expect(message).toContain(
       'Cloudflare refused access to Workers in account Example Account (acc123). Void is signed in to Cloudflare as developer@example.com through the cf profile "personal", which this project uses.',
@@ -5222,7 +5245,7 @@ describe('runCloudflareDeploy — preflight', () => {
       'Run `void cloudflare login` in this project and sign in to the "personal" profile as a user who can access Workers in account acc123',
     );
     expect(message).toContain('Nothing was built or created.');
-    expect(message).toContain('Authentication error [code: 10000]');
+    expect(message).toContain('Authentication error');
   });
 
   it('exits when wrangler is unauthenticated (whoami --json nonzero)', async () => {
