@@ -1,6 +1,6 @@
 {
-  "id": "74355feb-62d7-4b30-ba3d-e648821e2c5f",
-  "prevId": "10c8e7e6-f4e1-48b0-bd85-0fc90f60f46c",
+  "id": "176cea66-cee5-4f9b-b16b-f79e2fc73315",
+  "prevId": "74355feb-62d7-4b30-ba3d-e648821e2c5f",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -5232,6 +5232,20 @@
           "primaryKey": false,
           "notNull": true,
           "default": true
+        },
+        "worker_module_checks": {
+          "name": "worker_module_checks",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "worker_module_collections": {
+          "name": "worker_module_collections",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
         },
         "created_at": {
           "name": "created_at",

@@ -60,6 +60,7 @@ import { prepareSecurityScanInputFiles } from '../../src/security/input/prepare.
 import type { DeployEvent } from '../../src/types.ts';
 import {
   WORKER_MODULE_PROTECTION_MS,
+  beginWorkerModuleCheck,
   collectWorkerModules,
   writeWorkerModuleIndex,
 } from '../../src/worker-modules.ts';
@@ -68,6 +69,8 @@ import { ZeroTrustUnavailableError } from '../../src/zero-trust/errors.ts';
 // oxlint-disable-next-line import/no-namespace -- The test replaces or spies on members of the module object.
 import * as zeroTrustRouting from '../../src/zero-trust/routing.ts';
 import {
+  captureQueries,
+  capturedQueryCount,
   createTestBuild,
   clearTables,
   cfSuccess,
@@ -1973,6 +1976,104 @@ describe('durable execution of modules in the content-addressed store', () => {
       missing: [workerInput.modules[0].sha256],
     });
     expect(await env.db.select().from(deploymentOperations)).toEqual([]);
+  });
+
+  /** Calls `onList` for each listing of this project's store, around the real call. */
+  function watchStoreListings(
+    onList: (list: () => Promise<R2Objects>) => Promise<R2Objects>,
+  ): R2Bucket {
+    const r2 = env.STATIC_ASSETS_R2;
+    const watched = Object.create(r2) as R2Bucket;
+    watched.list = (options) =>
+      options?.prefix === `worker-modules/${project.id}/`
+        ? onList(() => r2.list(options))
+        : r2.list(options);
+    return watched;
+  }
+
+  it('checks only the deployed modules, and before it takes the project lock', async () => {
+    // An app with a large module store: more objects than one listing page holds.
+    const unrelated = Array.from({ length: 1500 }, (_, index) =>
+      createHash('sha256').update(`unrelated ${index}`).digest('hex'),
+    );
+    for (let index = 0; index < unrelated.length; index += 100) {
+      await Promise.all(
+        unrelated
+          .slice(index, index + 100)
+          .map((sha256) => env.STATIC_ASSETS_R2.put(storeKey(sha256), 'old')),
+      );
+    }
+    const { workerInput } = await uploadToStore({ 'index.js': 'export default {};' });
+    // The number of database queries made before each store listing.
+    const listedAfter: Array<number> = [];
+    queuedEnv = {
+      ...queuedEnv,
+      STATIC_ASSETS_R2: watchStoreListings((list) => {
+        listedAfter.push(capturedQueryCount(env.db));
+        return list();
+      }),
+    };
+    const { result: response, queries } = await captureQueries(env.db, () =>
+      post(crypto.randomUUID(), workerPayload(workerInput)),
+    );
+    expect(response.status).toBe(200);
+    // One listing that starts at the module's hash, not one per page of the store.
+    expect(listedAfter).toHaveLength(1);
+    const locked = queries.findIndex((query) =>
+      /SELECT id FROM projects WHERE id = \$1 FOR UPDATE/.test(query),
+    );
+    expect(locked).toBeGreaterThan(-1);
+    expect(listedAfter[0]).toBeLessThanOrEqual(locked);
+  });
+
+  it('checks again, outside the transaction, when a collection ran during the store check', async () => {
+    const { workerInput } = await uploadToStore({ 'index.js': 'export default {};' });
+    const sha256 = workerInput.modules[0].sha256;
+    const later = Date.now() + WORKER_MODULE_PROTECTION_MS + 1;
+    let collected: number | undefined;
+    queuedEnv = {
+      ...queuedEnv,
+      STATIC_ASSETS_R2: watchStoreListings(async (list) => {
+        const page = await list();
+        // After admission's check saw the module, a collection deletes it: nothing references it yet.
+        collected ??= await collectWorkerModules(env.db, env.STATIC_ASSETS_R2, project.id, later);
+        return page;
+      }),
+    };
+    const response = await app.fetch(
+      new Request(`https://api.test/projects/${project.id}/deploy`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${user.jwt}`,
+          'content-type': 'application/json',
+          'x-void-deploy-idempotency-key': crypto.randomUUID(),
+        },
+        body: JSON.stringify(workerPayload(workerInput)),
+      }),
+      queuedEnv,
+    );
+    expect(collected).toBe(1);
+    expect(await env.STATIC_ASSETS_R2.head(storeKey(sha256))).toBeNull();
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({
+      error: 'worker_modules_missing',
+      missing: [sha256],
+    });
+    expect(await env.db.select().from(deploymentOperations)).toEqual([]);
+  });
+
+  it('leaves the store alone when an admission checked it after the collection began', async () => {
+    const { workerInput } = await uploadToStore({ 'index.js': 'export default {};' });
+    const later = Date.now() + WORKER_MODULE_PROTECTION_MS + 1;
+    // An admission begins a store check between the collection's count and its lock.
+    const raced = Object.create(env.db) as typeof env.db;
+    raced.transaction = (async (...args: Parameters<typeof env.db.transaction>) => {
+      await beginWorkerModuleCheck(env.db, project.id);
+      return await env.db.transaction(...args);
+    }) as typeof env.db.transaction;
+    expect(await collectWorkerModules(raced, env.STATIC_ASSETS_R2, project.id, later)).toBe(0);
+    expect(await env.STATIC_ASSETS_R2.head(storeKey(workerInput.modules[0].sha256))).not.toBeNull();
+    expect(await collectWorkerModules(env.db, env.STATIC_ASSETS_R2, project.id, later)).toBe(1);
   });
 
   /**

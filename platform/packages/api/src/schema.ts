@@ -411,6 +411,11 @@ export const projects = pgTable(
     // Visit analytics switch. Dispatch reads the ROUTING KV marker
     // `project-analytics-off:<id>`, which mirrors this column when it is false.
     analytics_enabled: boolean('analytics_enabled').notNull().default(true),
+    // Worker module store checks admission began and collections the collector
+    // began, each counted outside the project lock. A count that moved by the
+    // time the other holds the lock means it may have run since.
+    worker_module_checks: integer('worker_module_checks').notNull().default(0),
+    worker_module_collections: integer('worker_module_collections').notNull().default(0),
     created_at: timestamp('created_at', { mode: 'string' }).notNull().defaultNow(),
   },
   (table) => [

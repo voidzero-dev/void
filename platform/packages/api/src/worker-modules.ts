@@ -6,6 +6,23 @@
  * arrived any other way. Deployments reference store objects through a plain
  * `modules.json` beside their bundle, admitted operations through their input
  * payload. A collector holding the project lock deletes the rest.
+ *
+ * Admission checks the store before its transaction, so no R2 call holds the
+ * project lock or a database transaction open. Before it starts, admission
+ * counts a check and the collector counts a collection on the project row,
+ * outside the lock. For a collection and an admission's check:
+ *
+ * - A collection holding the lock when admission counts makes the count wait,
+ *   so its deletions land before admission's check reads the store.
+ * - A collection counted before admission's check, but locking after it,
+ *   finds the check count moved and deletes nothing.
+ * - A collection counted after admission's check either waits for the lock
+ *   until admission has committed the references that protect its modules,
+ *   or moves the collection count, which admission finds under the lock. It
+ *   then checks the store again outside the transaction and retries.
+ *
+ * A collection's count commits before it deletes anything, so one whose
+ * transaction fails after deleting still moves it.
  */
 import { and, eq, inArray, notInArray, or, sql } from 'drizzle-orm';
 import { PENDING_UPLOAD_PROTECTION_SECONDS, paginatedR2Delete } from './assets.ts';
@@ -138,8 +155,9 @@ export type StoredWorkerModule = Readonly<{
 /**
  * Every object in a project's store, by hash, from paginated listings. The
  * listing grows with the store, so it logs its pages and time under `purpose`.
+ * Only the collector needs it; everything else asks for the hashes it names.
  */
-export async function listStoredWorkerModules(
+async function listStoredWorkerModules(
   r2: Pick<R2Bucket, 'list'>,
   projectId: string,
   purpose: string,
@@ -173,6 +191,110 @@ export async function listStoredWorkerModules(
     durationMs: Date.now() - startedAt,
   });
   return stored;
+}
+
+/**
+ * The objects of a project's store that `hashes` name. The sorted hashes are
+ * split into a few runs listed at once. Each listing of a run starts just
+ * before the first hash it has not settled and settles every hash up to its
+ * last key, so it costs at most one call per hash and never more than a
+ * listing of the whole store, plus one call per run.
+ */
+export async function findStoredWorkerModules(
+  r2: Pick<R2Bucket, 'list'>,
+  projectId: string,
+  hashes: Iterable<string>,
+  purpose: string,
+): Promise<Map<string, StoredWorkerModule>> {
+  const prefix = workerModulePrefix(projectId);
+  const wanted = [...new Set(hashes)].sort();
+  const wantedSet = new Set(wanted);
+  const runCount = Math.min(R2_CONCURRENCY, wanted.length);
+  const runs = Array.from({ length: runCount }, (_, run) =>
+    wanted.slice(
+      Math.floor((run * wanted.length) / runCount),
+      Math.floor(((run + 1) * wanted.length) / runCount),
+    ),
+  );
+  const stored = new Map<string, StoredWorkerModule>();
+  const startedAt = Date.now();
+  let calls = 0;
+  await uploadPool(runs, R2_CONCURRENCY, async (run) => {
+    let next = 0;
+    let cursor: string | undefined;
+    while (next < run.length) {
+      calls++;
+      // Keys are hashes, so dropping the last character of one sorts just before it.
+      const page = await r2.list(
+        cursor ? { prefix, cursor } : { prefix, startAfter: `${prefix}${run[next].slice(0, -1)}` },
+      );
+      for (const object of page.objects) {
+        const hash = workerModuleKeyHash(projectId, object.key);
+        if (hash && wantedSet.has(hash)) {
+          stored.set(hash, {
+            key: object.key,
+            size: object.size,
+            etag: object.etag,
+            uploaded: object.uploaded,
+          });
+        }
+      }
+      if (!page.truncated) {
+        return;
+      }
+      const last = page.objects.at(-1)?.key;
+      // R2 may cut a page short; one with no keys settles nothing, so follow its cursor.
+      cursor = last === undefined ? page.cursor : undefined;
+      while (last !== undefined && next < run.length && `${prefix}${run[next]}` <= last) {
+        next++;
+      }
+    }
+  });
+  console.info('[worker-modules] store searched', {
+    projectId,
+    purpose,
+    hashes: wanted.length,
+    found: stored.size,
+    calls,
+    durationMs: Date.now() - startedAt,
+  });
+  return stored;
+}
+
+/** The hashes of `objects` the store lacks, or holds at another size. */
+export async function missingWorkerModules(
+  r2: Pick<R2Bucket, 'list'>,
+  projectId: string,
+  objects: ReadonlyArray<{ sha256: string; size: number }>,
+  purpose: string,
+): Promise<Array<string>> {
+  const stored = await findStoredWorkerModules(
+    r2,
+    projectId,
+    objects.map((object) => object.sha256),
+    purpose,
+  );
+  return [
+    ...new Set(
+      objects.flatMap((object) =>
+        stored.get(object.sha256)?.size === object.size ? [] : [object.sha256],
+      ),
+    ),
+  ];
+}
+
+/**
+ * Count a store check admission is about to make, and return the project's
+ * collection count to compare under the lock, or null for a project that is
+ * gone. The update waits for a collection holding the project lock.
+ */
+export async function beginWorkerModuleCheck(db: Db, projectId: string): Promise<number | null> {
+  const [row] = await db
+    .update(projects)
+    .set({ worker_module_checks: sql`${projects.worker_module_checks} + 1` })
+    .where(eq(projects.id, projectId))
+    .returning({ collections: projects.worker_module_collections });
+  return row?.collections ?? null;
 }
 
 /**
@@ -226,9 +348,10 @@ export async function checkStoredWorkerModule(
 
 /**
  * Delete store objects nothing references. Holds the project row lock, which
- * admission also holds for its existence check, so an admitted operation's
- * modules stay until its input is released. Returns the number deleted; a
- * reference that cannot be read stops the collection.
+ * admission holds while it records its references, so an admitted operation's
+ * modules stay until its input is released. Gives way to an admission that
+ * began a store check since this began (see the top of this file). Returns the
+ * number deleted; a reference that cannot be read stops the collection.
  */
 export async function collectWorkerModules(
   db: Db,
@@ -236,13 +359,26 @@ export async function collectWorkerModules(
   projectId: string,
   now = Date.now(),
 ): Promise<number> {
+  const [counted] = await db
+    .update(projects)
+    .set({ worker_module_collections: sql`${projects.worker_module_collections} + 1` })
+    .where(eq(projects.id, projectId))
+    .returning({ checks: projects.worker_module_checks });
+  if (!counted) {
+    return 0;
+  }
   return await db.transaction(async (tx) => {
     await tx.execute(sql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
     const [project] = await tx
-      .select({ status: projects.status, active: projects.active_deployment_id })
+      .select({
+        status: projects.status,
+        active: projects.active_deployment_id,
+        checks: projects.worker_module_checks,
+      })
       .from(projects)
       .where(eq(projects.id, projectId));
-    if (!project || project.status === 'deleting') {
+    // A new check can be an admission whose modules nothing references yet.
+    if (!project || project.status === 'deleting' || project.checks !== counted.checks) {
       return 0;
     }
     const referencing = await tx

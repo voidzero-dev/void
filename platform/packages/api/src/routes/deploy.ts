@@ -36,7 +36,7 @@ import { presignAssetPut } from '../r2-presign.ts';
 import {
   checkStoredWorkerModule,
   isWorkerModuleStoreKey,
-  listStoredWorkerModules,
+  findStoredWorkerModules,
   workerModuleKey,
 } from '../worker-modules.ts';
 import type { StoredWorkerModule } from '../worker-modules.ts';
@@ -387,9 +387,9 @@ async function storeWorkerUploadUrls(
     }
     byHash.set(module.sha256, { size: module.size, md5 });
   }
-  // Admission checks again under the project lock; this only skips uploads.
+  // Admission checks again before it admits; this only skips uploads.
   const r2 = context.env.STATIC_ASSETS_R2;
-  const stored = await listStoredWorkerModules(r2, projectId, 'worker_upload_urls');
+  const stored = await findStoredWorkerModules(r2, projectId, byHash.keys(), 'worker_upload_urls');
   // A missing hash gets a PUT that cannot overwrite. An object whose size or
   // ETag (its MD5) differs is read once, and only wrong bytes get a PUT that
   // replaces that exact object. Nothing is deleted here.
