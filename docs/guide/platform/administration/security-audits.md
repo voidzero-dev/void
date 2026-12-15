@@ -96,13 +96,13 @@ Anyone with deploy access can run a check on a project covered by the scan polic
 
 | Model                                                | Run by     |
 | ---------------------------------------------------- | ---------- |
-| `@cf/deepseek-ai/deepseek-v4.1-flash-1017` (default) | Cloudflare |
+| `@cf/deepseek-ai/deepseek-v4.1-flash-1214` (default) | Cloudflare |
 | `@cf/zai-org/glm-5.3`                                | Cloudflare |
 | `openai/gpt-6.1-terra`, `openai/gpt-6.2-sol`         | OpenAI     |
 | `anthropic/claude-sonnet-5.5`                        | Anthropic  |
 | `anthropic/claude-opus-5.5`                          | Anthropic  |
 
-`openai/gpt-6.2-sol` replaces `openai/gpt-6.1-sol`. A platform default, blocked model or project pick saved as `openai/gpt-6.1-sol` now means `openai/gpt-6.2-sol`.
+`@cf/deepseek-ai/deepseek-v4.1-flash-1214` replaces `@cf/deepseek-ai/deepseek-v4.1-flash-1017`, and `openai/gpt-6.2-sol` replaces `openai/gpt-6.1-sol`. A platform default, blocked model or project pick saved under an old ID now means its replacement. A scan that was already running when you upgraded finishes on its old model.
 
 Before you choose OpenAI or Anthropic, decide whether the provider may receive the project’s changed code, related files, and past findings and comments. Providers may retain request data for a limited time or refuse a scan. A refusal appears in the scan result.
 
@@ -252,7 +252,7 @@ void platform security public-gate on
 
 The gate needs a scan mode of Public, All or Selected, a recent probe pass, and platform Zero Trust on and not public-only. While it is on, platform Zero Trust cannot be disabled or switched to public-only. Turning the gate off, or setting the mode to Off, cancels open requests; those projects stay protected.
 
-When someone runs `void project zero-trust public`, the project **stays protected** and the request waits for a scan. Deploys keep working. A large app goes public only after every part is reviewed; Void queues the next part each time one finishes.
+When someone runs `void project zero-trust public`, the project **stays protected** and the request waits for a scan. Deploys keep working. A large app goes public only after every part is reviewed; Void queues the next part each time one finishes. With [public approval](./zero-trust.md#approve-public-projects) set to `admin`, a clean scan also waits for an installation administrator to approve the request.
 
 | State            | Meaning                                                                                    | What to do                                  |
 | ---------------- | ------------------------------------------------------------------------------------------ | ------------------------------------------- |
@@ -275,7 +275,7 @@ void project zero-trust bypass --reason "Scanner down since 09:00; launch today.
 void platform security bypass <project-id> --reason "Scanner down since 09:00; launch today."
 ```
 
-A bypass never skips an open urgent finding: it is refused and nothing is recorded. Every bypass is recorded with its reason and emailed to every platform administrator; list them with `void platform security bypasses`. Later findings follow the normal flow.
+A bypass never skips an open urgent finding: it is refused and nothing is recorded. With [public approval](./zero-trust.md#approve-public-projects) set to `admin`, only installation administrators can bypass, resolve an urgent finding as false-positive or accepted-risk, or lower its severity. Every bypass is recorded with its reason and emailed to every platform administrator; list them with `void platform security bypasses`. Later findings follow the normal flow.
 
 ## What users see
 

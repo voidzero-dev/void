@@ -8,7 +8,10 @@ import { fileURLToPath } from 'node:url';
  * Execute typed Cloudflare operations using the pinned provider CLI and API.
  * Secret values arrive on stdin; captured results use one structured envelope.
  */
-import { cloudflareVersionMessageReference } from '@void/deploy-cloudflare';
+import {
+  cloudflareVersionMessageReference,
+  cloudflareWorkerSettingsFromSnapshot,
+} from '@void/deploy-cloudflare';
 import type {
   CloudflareCommandResult as Result,
   CloudflareOperation,
@@ -1518,13 +1521,13 @@ async function workerChanges(): Promise<Result> {
     const deployed = await withBuildOutput(raw, null, (directory) =>
       runCf(['workers', 'triggers', 'deploy', '--prebuilt'], { cwd: directory }),
     );
-    if (deployed.status === 0 && (raw.observability !== undefined || raw.logpush !== undefined)) {
+    const settings = deployed.status === 0 ? cloudflareWorkerSettingsFromSnapshot(raw) : null;
+    if (settings) {
       await publishCloudflareWorkerSettings({
         apiBaseUrl: apiBaseUrl(),
         accountId: accountId(),
         workerName: name,
-        observability: raw.observability,
-        logpush: raw.logpush,
+        settings,
         headers: await apiHeaders(),
       });
     }

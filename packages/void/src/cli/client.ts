@@ -467,6 +467,8 @@ export type ProjectZeroTrustResponse = {
     | 'disabling'
     | 'error';
   protectNewProjects: boolean;
+  /** `admin`: going public waits for a platform administrator. Absent on older platforms. */
+  publicApproval?: 'project' | 'admin';
   /** Present on platforms with security audits (the gate and the open public request). */
   publicGate?: boolean;
   publicRequest?: SecurityPublicRequest | null;
@@ -1265,10 +1267,19 @@ export class PlatformClient {
     projectId: string,
     options: { signal?: AbortSignal } = {},
   ): Promise<ProjectSecurityStatus> {
-    return this.security(`${projectId}/security`, 'Failed to read project security', {
+    const status = await this.security<
+      Omit<ProjectSecurityStatus, 'publicApproval'> & {
+        publicApproval?: ProjectSecurityStatus['publicApproval'];
+      }
+    >(`${projectId}/security`, 'Failed to read project security', {
       permission: 'read',
       ...(options.signal !== undefined && { signal: options.signal }),
     });
+    // Older platforms have no public approval, so project members move requests on.
+    return {
+      ...status,
+      publicApproval: status.publicApproval === undefined ? 'project' : status.publicApproval,
+    };
   }
 
   async listProjectSecurityFindings(

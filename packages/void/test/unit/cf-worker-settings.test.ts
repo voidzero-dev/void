@@ -1,12 +1,20 @@
 import { createServer } from 'node:http';
+import { cloudflareWorkerSettingsFromSnapshot } from '@void/deploy-cloudflare';
 import { expect, it } from 'vite-plus/test';
 import { publishCloudflareWorkerSettings } from '../../src/cli/cf-worker-settings.ts';
 
+type Destination = Omit<Parameters<typeof publishCloudflareWorkerSettings>[0], 'settings'>;
+
+/** Publish a trigger snapshot's settings the way both runners do. */
+async function publishSnapshot(destination: Destination, snapshot: Record<string, unknown>) {
+  const settings = cloudflareWorkerSettingsFromSnapshot(snapshot);
+  if (settings) {
+    await publishCloudflareWorkerSettings({ ...destination, settings });
+  }
+}
+
 async function fixture(
-  run: (
-    options: Parameters<typeof publishCloudflareWorkerSettings>[0],
-    requests: Array<unknown>,
-  ) => Promise<void>,
+  run: (options: Destination, requests: Array<unknown>) => Promise<void>,
   status = 200,
   success = true,
 ) {
@@ -50,9 +58,11 @@ it.each([
   { logpush: true },
   { observability: { enabled: false } },
   { logpush: false, observability: { enabled: true, logs: { destinations: [] } } },
+  { tail_consumers: [{ service: 'tail-worker' }] },
+  { tail_consumers: [] },
 ])('publishes only explicitly configured Worker settings: %j', async (settings) => {
   await fixture(async (options, requests) => {
-    await publishCloudflareWorkerSettings({ ...options, ...settings });
+    await publishSnapshot(options, { name: 'synthetic-worker', routes: [], ...settings });
     expect(requests).toEqual([
       {
         method: 'PATCH',
@@ -63,24 +73,24 @@ it.each([
   });
 });
 
-it('skips publication when both settings are omitted', async () => {
+it('skips publication when every setting is omitted', async () => {
   await fixture(async (options, requests) => {
-    await publishCloudflareWorkerSettings(options);
+    await publishSnapshot(options, { name: 'synthetic-worker', routes: [] });
     expect(requests).toEqual([]);
   });
 });
 
-it.each([{ logpush: 'false' }, { observability: null }])(
-  'rejects invalid explicit settings before publication: %j',
-  async (settings) => {
-    await fixture(async (options, requests) => {
-      await expect(publishCloudflareWorkerSettings({ ...options, ...settings })).rejects.toThrow(
-        /not readable/,
-      );
-      expect(requests).toEqual([]);
-    });
-  },
-);
+it.each([
+  { logpush: 'false' },
+  { observability: null },
+  { tail_consumers: { service: 'tail-worker' } },
+  { tail_consumers: [{ worker: 'tail-worker' }] },
+])('rejects invalid explicit settings before publication: %j', async (settings) => {
+  await fixture(async (options, requests) => {
+    await expect(publishSnapshot(options, settings)).rejects.toThrow(/not readable/);
+    expect(requests).toEqual([]);
+  });
+});
 
 it.each([
   [403, false],
@@ -91,7 +101,7 @@ it.each([
     await fixture(
       async (options) => {
         await expect(
-          publishCloudflareWorkerSettings({ ...options, logpush: false }),
+          publishCloudflareWorkerSettings({ ...options, settings: { logpush: false } }),
         ).rejects.toThrow(/did not update Worker settings/);
       },
       status,
