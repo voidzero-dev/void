@@ -150,4 +150,6 @@ deploys are unaffected.
 - **Key exposure.** A leaked signing key signs for any project. The keys sit on the same two
   Workers that hold `JWT_SECRET`. For a leak, rotate in one run: add and activate a new key and
   drop the leaked one, accepting that tokens it signed stop verifying.
-- **Rate limits.** The proxy limits mints per project with the existing metering.
+- **Rate limits.** The proxy limits mints to 60 a minute per project with a
+  `WORKLOAD_IDENTITY_RATE_LIMIT` rate-limit binding. Billing metering covers only Browser Run
+  and Images, so it does not apply.
