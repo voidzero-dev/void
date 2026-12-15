@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { createServer, request as httpRequest } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { connect } from 'node:net';
@@ -582,6 +582,44 @@ it('reports an absent cf session as authentication failure', async () => {
   expect(JSON.parse(output.stdout).data, output.stderr).toEqual({ loggedIn: false });
   expect(output.stderr).toContain('authentication is required');
 }, 30_000);
+
+it.each([
+  ['the profile bound to the project', 'personal'],
+  ['the default profile', undefined],
+] as const)(
+  'signs in to %s, the one every other command uses',
+  async (_, profile) => {
+    // `cf auth login` writes only the default profile. A project bound to another one stayed on
+    // the old user after `void cloudflare login`. The OAuth host is unreachable, so cf stops
+    // right after choosing which profile to sign in, before any browser or network step.
+    const home = temporaryDirectory('void-cf-login-home-');
+    const project = realpathSync(temporaryDirectory('void-cf-login-project-'));
+    mkdirSync(join(home, 'cloudflare', 'profiles'), { recursive: true });
+    writeFileSync(
+      join(home, 'cloudflare', 'profiles', 'directory-bindings.json'),
+      JSON.stringify(profile ? { [project]: profile } : {}),
+    );
+    const output = await runOperation(
+      project,
+      { type: 'auth.login' },
+      {
+        ...systemEnv,
+        HOME: home,
+        USERPROFILE: home,
+        XDG_CONFIG_HOME: home,
+        APPDATA: home,
+        CLOUDFLARE_AUTH_USE_KEYRING: 'false',
+        WRANGLER_AUTH_DOMAIN: '127.0.0.1:9',
+      },
+    );
+    const { stderr } = decodeCloudflareOperationResult(output);
+    expect(output.status, stderr).not.toBe(0);
+    expect(stderr).toContain('fetch failed');
+    expect(stderr).not.toContain('updates the default profile');
+    expect(stderr).not.toContain('reserved profile name');
+  },
+  30_000,
+);
 
 it.each([false, true])(
   'forwards the cf auth whoami failure from auth.token (Global API Key=%s)',

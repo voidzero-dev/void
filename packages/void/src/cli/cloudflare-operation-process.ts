@@ -655,9 +655,15 @@ async function sessionCredential(): Promise<
 
 async function auth(): Promise<Result> {
   if (operation.type === 'auth.login') {
-    const loggedIn = await runInteractiveCf(['auth', 'login', '--force']);
+    // `cf auth login` always writes the default profile, even where the project is bound to
+    // another. Sign in to the profile every other command here resolves, so a login can't
+    // leave the project on the user it replaced.
+    const { persistCfKeyringPreference, resolveCfProfile } = await import('./cf-session.ts');
+    const profile = resolveCfProfile(process.cwd());
+    const loggedIn = await runInteractiveCf(
+      profile === 'default' ? ['auth', 'login', '--force'] : ['auth', 'create', profile],
+    );
     if (loggedIn.status === 0) {
-      const { persistCfKeyringPreference } = await import('./cf-session.ts');
       persistCfKeyringPreference(process.cwd());
     }
     return loggedIn;
@@ -683,8 +689,10 @@ async function auth(): Promise<Result> {
       accounts: identity.accounts,
       email: identity.email,
       tokenPermissions: identity.scopes,
+      profile: (identity.profile as { name?: unknown } | undefined)?.name,
       authType:
-        process.env.CLOUDFLARE_API_KEY || process.env.CF_API_KEY
+        (process.env.CLOUDFLARE_API_KEY || process.env.CF_API_KEY) &&
+        (process.env.CLOUDFLARE_EMAIL || process.env.CF_EMAIL)
           ? 'Global API Key'
           : String(identity.authSource).startsWith('OAuth token')
             ? 'OAuth Token'
