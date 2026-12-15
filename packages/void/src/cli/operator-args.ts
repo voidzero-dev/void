@@ -964,10 +964,11 @@ export function parseOperatorArgs(args: Array<string>): OperatorArgs {
         'platform: choose --protect-new-projects or --public-new-projects, not both.',
       );
     }
-    // Omitted choices: the platform keeps the saved ones.
+    // Public app access makes every project public, so new ones too. Otherwise an omitted
+    // choice keeps the saved one.
     const protectNewProjects = flags.has('protect-new-projects')
       ? true
-      : flags.has('public-new-projects')
+      : publicAccess || flags.has('public-new-projects')
         ? false
         : undefined;
     const publicApproval = values['public-approval'];

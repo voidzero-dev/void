@@ -60,9 +60,17 @@ function fieldsUsed(args: OperatorArgs): Array<NewerPlatformField> {
   );
 }
 
-function platformUpgradeRequired(field: NewerPlatformField): OperatorClientError {
+/**
+ * The workaround avoids only its own field: with another newer field in the same request,
+ * following it would just stop at the next one, so only the upgrade is offered.
+ */
+function platformUpgradeRequired(
+  field: NewerPlatformField,
+  used: ReadonlyArray<NewerPlatformField>,
+): OperatorClientError {
+  const workaround = field.workaround && used.length === 1 ? `, or ${field.workaround}` : '';
   return new OperatorClientError(
-    `This platform does not support ${field.feature}. Upgrade it with \`void platform upgrade\`${field.workaround ? `, or ${field.workaround}` : ''}. No change was requested.`,
+    `This platform does not support ${field.feature}. Upgrade it with \`void platform upgrade\`${workaround}. No change was requested.`,
     'unsupported',
   );
 }
@@ -75,10 +83,10 @@ export async function requestSupportedPreview(
   try {
     return await request();
   } catch (error) {
+    const used = fieldsUsed(args);
     const refused =
-      error instanceof OperatorClientError &&
-      fieldsUsed(args).find((field) => field.refused?.(error));
-    throw refused ? platformUpgradeRequired(refused) : error;
+      error instanceof OperatorClientError && used.find((field) => field.refused?.(error));
+    throw refused ? platformUpgradeRequired(refused, used) : error;
   }
 }
 
@@ -87,10 +95,9 @@ export function assertPreviewConfirmsFields(
   args: OperatorArgs,
   preview: Record<string, unknown>,
 ): void {
-  const dropped = fieldsUsed(args).find(
-    (field) => field.confirmed && !field.confirmed(preview, args.body),
-  );
+  const used = fieldsUsed(args);
+  const dropped = used.find((field) => field.confirmed && !field.confirmed(preview, args.body));
   if (dropped) {
-    throw platformUpgradeRequired(dropped);
+    throw platformUpgradeRequired(dropped, used);
   }
 }
