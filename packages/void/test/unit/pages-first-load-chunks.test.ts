@@ -53,6 +53,7 @@ describe('firstLoadChunkGroups', () => {
     entries: new Set(),
     pagesLoad: new Set(),
     otherEntriesLoad: new Set(),
+    otherEntriesLazy: new Set(),
   };
   recordClientEntryGraph(
     {
@@ -81,7 +82,7 @@ describe('firstLoadChunkGroups', () => {
     expect(groupOf('/nm/node_modules/react/index.js')).toBe('common');
     expect(groupOf('/nm/node_modules/icons/index.js')).toBe('vendor');
     expect(groupOf('/app/src/nav.ts')).toBe('shell');
-    expect(groupOf('/app/src/state.ts')).toBe('common');
+    expect(groupOf('/app/src/state.ts')).toBe('shared-lazy');
   });
 
   it('keeps shared styles separate from the styles only one entry needs', () => {

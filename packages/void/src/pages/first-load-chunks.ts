@@ -10,8 +10,10 @@ export type ClientEntryGraph = {
   entries: Set<string>;
   /** Static dependencies of the Pages client and root layout. */
   pagesLoad: Set<string>;
-  /** Dependencies of other entries, including components hydrated by the islands runtime. */
+  /** Static dependencies of other entries, such as the islands runtime. */
   otherEntriesLoad: Set<string>;
+  /** Modules reached by dynamic imports from those entries. */
+  otherEntriesLazy: Set<string>;
 };
 
 type ModuleGraphContext = {
@@ -35,32 +37,35 @@ export function recordClientEntryGraph(
   graph.entries.clear();
   graph.pagesLoad.clear();
   graph.otherEntriesLoad.clear();
+  graph.otherEntriesLazy.clear();
   for (const id of context.getModuleIds()) {
     if (context.getModuleInfo(id)?.isEntry) {
       graph.entries.add(id);
     }
   }
-  for (const entry of graph.entries) {
-    const pages = pagesEntries.has(entry);
-    const seen = pages ? graph.pagesLoad : graph.otherEntriesLoad;
-    const pending = [entry];
+  function visit(pending: Array<string>, seen: Set<string>, dynamic?: Array<string>) {
     for (let id = pending.pop(); id !== undefined; id = pending.pop()) {
       if (seen.has(id)) {
         continue;
       }
       seen.add(id);
       const info = context.getModuleInfo(id);
-      if (!info) {
-        continue;
-      }
-      pending.push(...info.importedIds);
-      // The islands runtime loads its components with import(). Their shared dependencies
-      // must stay out of vendor and shell, or hydrating an island can load the layout's CSS.
-      if (!pages) {
-        pending.push(...info.dynamicallyImportedIds);
+      if (info) {
+        pending.push(...info.importedIds);
+        dynamic?.push(...info.dynamicallyImportedIds);
       }
     }
   }
+  const lazy: Array<string> = [];
+  visit([...pagesEntries], graph.pagesLoad);
+  visit(
+    [...graph.entries].filter((id) => !pagesEntries.has(id)),
+    graph.otherEntriesLoad,
+    lazy,
+  );
+  // A component loaded on visibility can share dependencies with the shell. Keep those
+  // separate from both the layout's CSS and the code every island downloads immediately.
+  visit(lazy, graph.otherEntriesLazy, lazy);
 }
 
 /** Whether the app chose how its client output splits, so Void adds no groups. */
@@ -101,7 +106,7 @@ export function firstLoadChunkGroups(graph: ClientEntryGraph): Rolldown.CodeSpli
         },
         tags: ['$initial'],
         test: (id) => isCSSRequest(id) && !CSS_AS_VALUE.test(id),
-        priority: 4,
+        priority: 5,
       },
       // What the islands runtime also loads. Rolldown pulls a grouped module's dependencies into
       // its group, so without this the shell would take them and island pages would load it. Claim
@@ -110,6 +115,12 @@ export function firstLoadChunkGroups(graph: ClientEntryGraph): Rolldown.CodeSpli
         name: 'common',
         tags: ['$initial'],
         test: (id) => graph.otherEntriesLoad.has(id) && !graph.entries.has(id),
+        priority: 4,
+      },
+      {
+        name: 'shared-lazy',
+        tags: ['$initial'],
+        test: (id) => graph.otherEntriesLazy.has(id) && !graph.entries.has(id),
         priority: 3,
       },
       // Packages change when dependencies do, not on every deploy, so returning visitors keep

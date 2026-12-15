@@ -334,6 +334,7 @@ export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOp
     entries: new Set(),
     pagesLoad: new Set(),
     otherEntriesLoad: new Set(),
+    otherEntriesLazy: new Set(),
   };
   // The client build's entries that belong to the Pages client, so `common` leaves them out.
   const pagesClientEntries = new Set(['\0' + CLIENT_ENTRY_ID]);

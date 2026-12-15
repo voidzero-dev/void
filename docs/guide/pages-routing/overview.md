@@ -746,6 +746,7 @@ A production build puts what the first page needs in a few files, so the page ca
 - **`vendor`**: packages from `node_modules`. The file keeps its name until your dependencies change, so returning visitors keep it cached across deploys.
 - **`shell`**: your own modules that the entry and the root layout import.
 - **`common`**: modules the [islands](./islands.md) runtime loads too. Island pages load this file and never the shell.
+- **`shared-lazy`**: modules the shell uses right away and an island loads when it hydrates. An island set to hydrate on visibility can wait until it scrolls into view.
 
 Each page, and anything the shell loads with `import()`, keeps its own chunks and loads when needed. The client entry and the root layout stay small files of their own. The entry waits for the first page, and that page imports the shell, so an entry inside the shell would never finish loading. The client loads the layout with `import()`, like a page.
 

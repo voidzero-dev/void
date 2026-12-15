@@ -10,7 +10,7 @@ import type { StartedServer } from './integration-helpers.ts';
 import { launchPagesBrowser } from './pages-browser.ts';
 
 /** A group file, or Rolldown's runtime helpers, which stay their own chunk. */
-const GROUP_FILE = /^(styles|vendor|shell|common|rolldown-runtime)-/;
+const GROUP_FILE = /^(styles|vendor|shell|common|shared-lazy|rolldown-runtime)-/;
 
 type PagesFirstLoadApp = {
   /** The adapter package directory, e.g. `packages/react`. */
@@ -82,6 +82,9 @@ export function definePagesFirstLoadChunksTest(app: PagesFirstLoadApp): void {
 
       // An island page loads the islands entry and common, never the shell or vendor.
       const island = out.page('counter');
+      // A dependency the shell shares with a lazy island stays off the island's initial load.
+      expect(home.scripts.map(out.text).join('\n')).toContain('counter-state-marker');
+      expect(island.scripts.map(out.text).join('\n')).not.toContain('counter-state-marker');
       expect(island.scripts.some((file) => file.startsWith('islands-client-'))).toBe(true);
       expect(island.scripts.some((file) => file.startsWith('common-'))).toBe(true);
       for (const file of [...island.scripts, ...island.styles]) {
@@ -214,7 +217,9 @@ export default defineConfig({ output: 'static', worker: { compatibility_date: '2
     'node_modules/fake-ui/index.js': "import './style.css';\nexport const fakeUi = 'fake-ui';\n",
     'node_modules/fake-ui/style.css':
       '.shell { --fake-ui: 1; color: rgb(255, 0, 0); background-color: rgb(255, 0, 0); }\n',
-    'src/shell.ts': `import './reset.css';
+    'src/counter-state.ts': "console.log('counter-state-marker');\n",
+    'src/shell.ts': `import './counter-state';
+import './reset.css';
 import { fakeUi } from 'fake-ui';
 import './first.css';
 import './second.css';

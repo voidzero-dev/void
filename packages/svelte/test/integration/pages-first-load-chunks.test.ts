@@ -6,6 +6,7 @@ definePagesFirstLoadChunksTest({
   pluginName: 'voidSvelte',
   files: {
     'src/Counter.svelte': `<script>
+  import './counter-state';
   let count = $state(0);
 </script>
 <button onclick={() => count++}>{count}</button>`,
@@ -29,7 +30,7 @@ definePagesFirstLoadChunksTest({
 </script>
 <script>
   import './counter.css';
-  import Counter from '../src/Counter.svelte' with { island: 'load' };
+  import Counter from '../src/Counter.svelte' with { island: 'visible' };
 </script>
 <Counter />`,
   },

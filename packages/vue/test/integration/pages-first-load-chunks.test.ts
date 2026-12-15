@@ -6,6 +6,7 @@ definePagesFirstLoadChunksTest({
   pluginName: 'voidVue',
   files: {
     'src/Counter.vue': `<script setup>
+import './counter-state';
 import { ref } from 'vue';
 const count = ref(0);
 </script>
@@ -29,7 +30,7 @@ export const layout = false;
 </script>
 <script setup>
 import './counter.css';
-import Counter from '../src/Counter.vue' with { island: 'load' };
+import Counter from '../src/Counter.vue' with { island: 'visible' };
 </script>
 <template><Counter /></template>`,
   },
