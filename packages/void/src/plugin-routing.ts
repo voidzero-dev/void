@@ -670,7 +670,7 @@ export function routingPlugin(
     // A client-only watch rebuild finds what an earlier bypass wrote instead of
     // the Worker build's rule, which is always `['/**']` for a Pages app.
     const workerBuildRule =
-      pages.length > 0 || isAssetBypassRule(assets.run_worker_first, assetsDir, publicFiles)
+      pages.length > 0 || isAssetBypassRule(assets.run_worker_first)
         ? ['/**']
         : assets.run_worker_first;
     const routePatterns = [...scan.routes, ...(scan.websockets ?? [])].map(

@@ -141,40 +141,22 @@ function fitsHeaderPath(file: string): boolean {
 }
 
 /**
- * Whether `run_worker_first` is the rule an earlier bypass wrote. A watch
- * rebuild of only the client still finds it, because the Worker build that
- * would write `['/**']` again did not run.
+ * Whether `run_worker_first` is the rule an earlier bypass wrote: `/**` followed by
+ * negative rules for plain file paths. A watch rebuild of only the client still
+ * finds it, because the Worker build that would write `['/**']` again did not run.
+ * Any plain path counts, not only files that exist now: a public file deleted
+ * between builds must not leave its rule behind, so the caller regenerates the
+ * list from the current files.
  */
-export function isAssetBypassRule(
-  runWorkerFirst: unknown,
-  assetsDir: string,
-  publicFiles?: ReadonlyArray<string>,
-): boolean {
-  const dir = normalizeAssetsDir(assetsDir);
-  let publicRules: Set<string> | null = null;
-  if (publicFiles && publicFiles.length > 0) {
-    publicRules = new Set();
-    for (const file of publicFiles) {
-      if (isPlainPath(file)) {
-        publicRules.add('!/' + file);
-      }
-    }
-    if (publicRules.size === 0) {
-      publicRules = null;
-    }
-  }
+export function isAssetBypassRule(runWorkerFirst: unknown): boolean {
   return (
-    (dir !== null || publicRules !== null) &&
     Array.isArray(runWorkerFirst) &&
     runWorkerFirst.length > 1 &&
     runWorkerFirst[0] === '/**' &&
     runWorkerFirst
       .slice(1)
       .every(
-        (rule) =>
-          typeof rule === 'string' &&
-          ((dir !== null && rule.startsWith('!/' + dir + '/')) ||
-            (publicRules !== null && publicRules.has(rule))),
+        (rule) => typeof rule === 'string' && rule.startsWith('!/') && isPlainPath(rule.slice(2)),
       )
   );
 }

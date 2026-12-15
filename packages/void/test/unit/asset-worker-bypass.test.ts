@@ -459,25 +459,24 @@ describe('resolveAssetWorkerBypass for output: "static" Pages builds', () => {
 });
 
 describe('isAssetBypassRule', () => {
-  it('recognises only /** followed by negative rules in the assets folder or known public files', () => {
-    expect(isAssetBypassRule(['/**', '!/assets/a-12345678.js'], '/assets/')).toBe(true);
+  it('recognises /** followed by negative rules for plain file paths', () => {
+    expect(isAssetBypassRule(['/**', '!/assets/a-12345678.js'])).toBe(true);
     expect(
-      isAssetBypassRule(
-        ['/**', '!/assets/a-12345678.js', '!/favicon.ico', '!/img/logo.png'],
-        '/assets/',
-        ['favicon.ico', 'img/logo.png'],
-      ),
+      isAssetBypassRule(['/**', '!/assets/a-12345678.js', '!/favicon.ico', '!/img/logo.png']),
     ).toBe(true);
-    expect(isAssetBypassRule(['/**', '!/favicon.ico'], 'assets', ['favicon.ico'])).toBe(true);
-    expect(isAssetBypassRule(['/**', '!/favicon.ico'], '', ['favicon.ico'])).toBe(true);
-    expect(isAssetBypassRule(['/**', '!/favicon.ico'], 'assets')).toBe(false);
-    expect(isAssetBypassRule(['/**'], 'assets')).toBe(false);
-    expect(isAssetBypassRule(['/**', '/x'], 'assets')).toBe(false);
-    expect(isAssetBypassRule(['/**', '!/other/a-12345678.js'], 'assets', ['favicon.ico'])).toBe(
-      false,
-    );
-    expect(isAssetBypassRule(['/api/*', '!/assets/a-12345678.js'], 'assets')).toBe(false);
-    expect(isAssetBypassRule(true, 'assets')).toBe(false);
+    // A public file deleted since the earlier build still counts as an earlier rule.
+    expect(isAssetBypassRule(['/**', '!/favicon.ico'])).toBe(true);
+  });
+
+  it('rejects anything else', () => {
+    expect(isAssetBypassRule(['/**'])).toBe(false);
+    expect(isAssetBypassRule(['/**', '/x'])).toBe(false);
+    expect(isAssetBypassRule(['/**', '!/a/*'])).toBe(false);
+    expect(isAssetBypassRule(['/**', '!/a:b'])).toBe(false);
+    expect(isAssetBypassRule(['/**', '!/../x'])).toBe(false);
+    expect(isAssetBypassRule(['/**', '!favicon.ico'])).toBe(false);
+    expect(isAssetBypassRule(['/api/*', '!/assets/a-12345678.js'])).toBe(false);
+    expect(isAssetBypassRule(true)).toBe(false);
   });
 });
 

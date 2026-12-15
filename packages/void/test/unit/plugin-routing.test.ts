@@ -1556,6 +1556,34 @@ describe('routingPlugin native asset Worker bypass', () => {
     ]);
   });
 
+  it('drops the rule of a public file deleted before a client-only watch rebuild', async () => {
+    const root = createBuildRoot();
+    mkdirSync(join(root, 'public'), { recursive: true });
+    writeFileSync(join(root, 'public', 'favicon.ico'), 'ico');
+    writeFileSync(join(root, 'public', 'robots.txt'), 'User-agent: *\n');
+    await runClientBuild(root);
+    expect(JSON.parse(wranglerText(root)).assets.run_worker_first).toEqual([
+      '/**',
+      `!/${CHUNK}`,
+      '!/favicon.ico',
+      '!/robots.txt',
+    ]);
+
+    // Only the client rebuilds: the Worker config keeps the earlier bypass rule.
+    rmSync(join(root, 'public', 'favicon.ico'));
+    await runClientBuild(root);
+    expect(JSON.parse(wranglerText(root)).assets.run_worker_first).toEqual([
+      '/**',
+      `!/${CHUNK}`,
+      '!/robots.txt',
+    ]);
+
+    // With no public files left, only the chunk rule remains.
+    rmSync(join(root, 'public', 'robots.txt'));
+    await runClientBuild(root);
+    expect(JSON.parse(wranglerText(root)).assets.run_worker_first).toEqual(['/**', `!/${CHUNK}`]);
+  });
+
   it('sends every path to the Worker again when a client-only rebuild is not eligible', async () => {
     const root = createBuildRoot();
     writeEarlierRule(root);
