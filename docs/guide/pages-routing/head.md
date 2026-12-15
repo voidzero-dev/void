@@ -166,7 +166,7 @@ Absolute URLs and other tags keep the values you provide. For prerendered pages,
 
 ## Content Security Policy
 
-To send a nonce-based policy with Hono's `secureHeaders`, see [Content Security Policy](./content-security-policy.md), including [inline tags in components](./content-security-policy.md#use-nonce) with `useNonce()`.
+To send a strict, nonce-based policy from every page, set `csp` in `void.config.ts`. See [Content Security Policy](./content-security-policy.md), including [inline tags in components](./content-security-policy.md#use-nonce) with `useNonce()`.
 
 Under a nonce policy, Void adds the nonce to every `head.script` entry when it renders. Don't set `nonce` on them yourself: Void ignores it and leaves it out of the page data sent to the browser.
 

@@ -8,6 +8,8 @@ import { loadVoidConfig } from './config-loader.ts';
 import type { VoidConfigLoadOptions } from './config-loader.ts';
 import type { HeadConfig } from './pages/head.ts';
 import { validateSourceDir } from './project-paths.ts';
+import { cspConfigProblems } from './runtime/csp/policy.ts';
+import type { CspConfig } from './runtime/csp/policy.ts';
 import { MimeError, parseAddress } from './runtime/email/mime.ts';
 import type { SandboxConfig, SandboxInstanceType } from './sandbox/config.ts';
 
@@ -195,6 +197,11 @@ export type VoidConfig = {
   precompress?: boolean;
   auth?: AuthConfig;
   head?: HeadConfig;
+  /**
+   * A Content Security Policy for every page Void renders. `true` sends the baseline;
+   * an object adjusts it. Omitted or `false` sends no policy.
+   */
+  csp?: boolean | CspConfig;
   routing?: RoutingConfig;
   inference?: InferenceConfig;
   sandbox?: boolean | SandboxConfig;
@@ -557,6 +564,11 @@ function validateConfigObject(obj: unknown): VoidConfig {
         seen.add(provider);
       }
     }
+  }
+
+  const cspProblems = cspConfigProblems(obj.csp);
+  if (cspProblems.length > 0) {
+    throw new Error(`config: ${cspProblems.join(' ')} (${CONFIG_FILE})`);
   }
 
   if (obj.head !== undefined) {

@@ -61,6 +61,9 @@ The context variables type used by `c.set()` / `c.get()`. Augment this interface
 interface CloudContextVariables {
   user: AuthUser | null;
   session: AuthSession | null;
+  headDefaults?: HeadConfig;
+  /** This request's policy when `csp` is set in void.config.ts. Set another, or false for none. */
+  csp?: CspConfig | false;
   [key: string]: unknown;
 }
 ```
@@ -76,6 +79,8 @@ declare module 'void' {
 
 // c.get("requestId") → string
 ```
+
+`CspConfig` is the type of `csp` in `void.config.ts`: `import type { CspConfig } from 'void/config'`. See [Content Security Policy](../../guide/pages-routing/content-security-policy.md).
 
 Variables declared in Hono's `ContextVariableMap`, such as `secureHeadersNonce` from `hono/secure-headers`, are typed as well. If both declare a key, the `CloudContextVariables` type applies to `c.get()` and `c.set()`.
 

@@ -20,6 +20,7 @@ const csp = (await import(
   join(import.meta.dirname, '../packages/void/test/fixtures/csp-page-app.ts')
 )) as {
   expectNonced: (html: string, nonce: string) => void;
+  renderInPageRequest: <T>(nonce: string, render: () => Promise<T>) => Promise<T>;
   requestCspPage: (
     render: RenderPage,
     dev: boolean,
@@ -29,7 +30,7 @@ const csp = (await import(
     render: RenderPage,
   ) => Promise<{ html: string; nonce: string; csp: string }>;
 };
-const { expectNonced, requestCspPage } = csp;
+const { expectNonced, renderInPageRequest, requestCspPage } = csp;
 
 /** Requests a production page with no deferred props under a `secureHeaders` nonce policy. */
 export function requestStreamingCspPage(
@@ -90,8 +91,8 @@ export type PagesCspFramework = {
    * fallback text `Pending fallback`. The page must arrive with the fallback without waiting.
    */
   islandPendingPage?: string;
-  /** Text of an inline script the framework emits itself, to show it was covered. */
-  frameworkScript?: string;
+  /** Text of inline scripts the page must contain, so the nonce check is shown to cover them. */
+  inlineScripts?: Array<string>;
 };
 
 /**
@@ -172,8 +173,8 @@ export function definePagesCspContract(framework: PagesCspFramework): void {
       expectUseNonceStyle(html, nonce);
       // Vite's preload helper and useNonce() read it in the browser, in dev and production.
       expect(html).toContain(`<meta property="csp-nonce" nonce="${nonce}">`);
-      if (framework.frameworkScript) {
-        expect(html).toContain(framework.frameworkScript);
+      for (const script of framework.inlineScripts ?? []) {
+        expect(html).toContain(script);
       }
       if (mode === 'dev') {
         expect(html).toContain('h1{color:red}');
@@ -240,10 +241,15 @@ export function definePagesCspContract(framework: PagesCspFramework): void {
 
     it("gives the page's useNonce() style the nonce, with its CSS raw", async () => {
       const nonce = 'cmVuZGVyLWlzbGFuZA==';
-      const html = await renderIslandPage(
-        { component: 'index', props: {}, params: {}, shared: {}, errors: {} },
-        { css: '', preloads: '', body: '', nonce },
+      // As the page protocol calls it: in a request whose store holds the page's nonce.
+      const html = await renderInPageRequest(nonce, () =>
+        renderIslandPage(
+          { component: 'index', props: {}, params: {}, shared: {}, errors: {} },
+          { css: '', preloads: '', body: '', nonce },
+        ),
       );
+      // Every tag the policy governs, including React's hoisted styles, carries it.
+      expectNonced(html, nonce);
       expectUseNonceStyle(html, nonce);
     });
 

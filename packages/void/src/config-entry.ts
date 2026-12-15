@@ -6,3 +6,4 @@ export function defineConfig<const T extends VoidConfig>(config: T): T {
 }
 
 export type { VoidConfig } from './config.ts';
+export type { CspConfig, CspDirectives } from './runtime/csp/policy.ts';

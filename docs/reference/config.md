@@ -216,6 +216,55 @@ Site-wide HTML `<head>` defaults for pages mode. Sets a title template, default 
 
 See [Head Management](../guide/pages-routing/head) for the full merge behavior, `HeadDescriptor` shape, and per-page usage.
 
+### `csp`
+
+A Content Security Policy for every page Void renders. `true` sends the default policy below. An object adjusts it. Omitted or `false`, the default, sends no policy, makes no nonce and serves no report endpoint.
+
+```ts
+csp?: boolean | CspConfig;
+
+type CspConfig = {
+  /** CSP directives in Hono's camelCase form. Each one you list replaces Void's baseline directive. */
+  directives?: CspDirectives;
+  /** Send the policy as Content-Security-Policy-Report-Only. Defaults to false. */
+  reportOnly?: boolean;
+  /** Where browsers send reports: true = '/_void/csp-report' (default), a path or URL, or false for none. */
+  report?: boolean | string;
+};
+```
+
+| Directive         | Default sources                             |
+| ----------------- | ------------------------------------------- |
+| `default-src`     | `'self'`                                    |
+| `script-src`      | `'self' 'nonce-…' 'strict-dynamic'`         |
+| `style-src`       | `'self' 'nonce-…'`                          |
+| `style-src-attr`  | `'unsafe-inline'`                           |
+| `img-src`         | `'self' data: blob:`                        |
+| `font-src`        | `'self'`                                    |
+| `connect-src`     | `'self'`                                    |
+| `object-src`      | `'none'`                                    |
+| `base-uri`        | `'none'`                                    |
+| `frame-ancestors` | `'self'`                                    |
+| `report-uri`      | `/_void/csp-report`, unless `report: false` |
+
+Void adds the request's nonce to `script-src` and `style-src`, the Markdown copy button's hash to `script-src` when the app has Markdown pages, and the dev server's sources in `void dev`. A source with whitespace, `;` or `,`, a `'nonce-…'` source, or Hono's `NONCE` fails the build.
+
+```ts
+// void.config.ts
+import { defineConfig } from 'void/config';
+
+export default defineConfig({
+  csp: {
+    directives: {
+      imgSrc: ["'self'", 'data:', 'blob:', 'https://avatars.githubusercontent.com'],
+    },
+    reportOnly: true,
+  },
+});
+```
+
+See [Content Security Policy](../guide/pages-routing/content-security-policy.md) for reports, per-request changes and `useNonce()`.
+
 ### `output`
 
 Output mode. Controls the default rendering strategy for pages.

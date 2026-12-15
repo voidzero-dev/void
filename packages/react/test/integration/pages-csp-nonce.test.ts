@@ -1,6 +1,14 @@
+import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import react from '@vitejs/plugin-react';
-import { USE_NONCE_CSS, definePagesCspContract } from '../../../../test/pages-csp-contract.ts';
+import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
+import { createPackageFixtureDir } from '../../../../test/fixture-dir.ts';
+import {
+  USE_NONCE_CSS,
+  definePagesCspContract,
+  loadPagesRenderer,
+  requestStreamingCspPage,
+} from '../../../../test/pages-csp-contract.ts';
 import { islandsPlugin } from '../../src/plugin-islands.ts';
 import { pagesPlugin } from '../../src/plugin-pages.ts';
 
@@ -57,5 +65,50 @@ export default function Pending() {
   );
 }
 `,
-  frameworkScript: '$RX(',
+  inlineScripts: ['$RX('],
+});
+
+// Slow suspends on its first render and resumes on the server in a later task, where it reads
+// the nonce: the request store must survive React's suspension.
+const STREAMED_PAGE = `import { Suspense, use } from 'react';
+import { useNonce } from '@void/react';
+let slow: Promise<void> | undefined;
+function Slow() {
+  slow ??= new Promise((resolve) => setTimeout(resolve, 20));
+  use(slow);
+  return <style nonce={useNonce()}>{${css}}</style>;
+}
+export default function Home() {
+  return (
+    <Suspense fallback={null}>
+      <Slow />
+    </Suspense>
+  );
+}
+`;
+
+describe('suspended page', () => {
+  let root: string;
+  let renderer: Awaited<ReturnType<typeof loadPagesRenderer>> | undefined;
+
+  beforeAll(async () => {
+    root = createPackageFixtureDir(join(import.meta.dirname, '../..'), '.tmp-csp-streamed-');
+    renderer = await loadPagesRenderer({
+      root,
+      mode: 'production',
+      files: { 'pages/index.tsx': STREAMED_PAGE },
+      pagesPlugin,
+      vite: { plugins: [react()] },
+    });
+  });
+
+  afterAll(async () => {
+    await renderer?.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  it('gives useNonce() the nonce after the component resumes', async () => {
+    const { html, nonce } = await requestStreamingCspPage(renderer!.renderPage);
+    expect(html).toContain(`<style nonce="${nonce}">${USE_NONCE_CSS}</style>`);
+  });
 });
