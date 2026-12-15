@@ -2,7 +2,11 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'pathslash';
 import { readConfig } from '../config.ts';
 import { getMiniflareDatabasePath } from '../migrations/runner.ts';
-import type { VoidAuthDialect, VoidAuthEnv } from '../runtime/auth/better-auth-shared.ts';
+import type {
+  VoidAuthDialect,
+  VoidAuthEnv,
+  VoidAuthRuntimeOptions,
+} from '../runtime/auth/better-auth-shared.ts';
 import {
   applyMySqlAuthMigrations,
   applyPgAuthMigrations,
@@ -16,6 +20,17 @@ import type { ModuleImporter } from './config.ts';
 import { resolveVoidAuthMigrationSchema } from './drizzle.ts';
 import type { VoidAuthMigrationSchema } from './drizzle.ts';
 
+/** Load the app's auth config with the providers from void.config.ts. */
+export async function loadVoidAuthRuntime(
+  root: string,
+  dialect: VoidAuthDialect,
+  configPath: string | null,
+  importModule: ModuleImporter = projectAuthConfigImporter(root),
+): Promise<VoidAuthRuntimeOptions> {
+  const userConfig = await loadVoidAuthConfig(configPath, importModule);
+  return { dialect, providers: readConfig(root).auth?.providers ?? null, userConfig };
+}
+
 /** Resolve the Better Auth tables for the app's auth config, as `vp dev` applies them. */
 export async function resolveLocalVoidAuthMigration(
   root: string,
@@ -24,15 +39,7 @@ export async function resolveLocalVoidAuthMigration(
   databaseUrl?: string,
   importModule?: ModuleImporter,
 ): Promise<{ migrationSchema: VoidAuthMigrationSchema; connectionString: string | undefined }> {
-  const authConfig = await loadVoidAuthConfig(
-    configPath,
-    importModule ?? projectAuthConfigImporter(root),
-  );
-  const runtime = {
-    dialect,
-    providers: readConfig(root).auth?.providers ?? null,
-    userConfig: authConfig,
-  };
+  const runtime = await loadVoidAuthRuntime(root, dialect, configPath, importModule);
   const localEnv = loadLocalEnv(root);
   const connectionString =
     databaseUrl ?? (process.env.DATABASE_URL || localEnv.DATABASE_URL || undefined);
