@@ -1,45 +1,50 @@
 ---
 name: void-deps-updates
-description: Update direct and transitive dependencies in the Void framework repository while preserving compatibility and measuring the unpacked production install of void plus dependencies. Use for Void dependency upgrades, Cloudflare toolchain alignment, and Vite+ starter updates.
+description: Update Void’s dependencies and generated starters, align the Cloudflare runtime packages, and compare the unpacked production install against main or a requested release.
 ---
 
 # Void dependency updates
 
-Work in the Void maintainer checkout. Read its current `AGENTS.md`, `packages/void/AGENTS.md`, `TESTING.md`, `.node-version`, and catalogs. Follow the requested analysis/update and local/push scope; prefer local main for implementation unless instructed otherwise.
+## Measure before editing
 
-## Update
+Use the Node version in `.node-version`. Start from the revision the user asked to compare, or the pre-update checkout. Install that revision’s locked dependencies and build its public packages together, including `@void/platform`. From the repository root, use a new output directory outside the checkout for each measurement.
 
-- Capture a fresh production-install baseline **before editing**. Build and pack the complete public release cohort, including the platform runtime. Use [the measurement helper](#measure).
-- Update direct and transitive dependencies recursively through Vite+. Preserve explicitly held TypeScript/Svelte versions and their framework-specific catalogs; inspect current compatibility constraints rather than freezing historical versions forever.
-- Coordinate `cf`, Cloudflare Vite plugin, Wrangler, Miniflare/workerd, and Cloudflare support packages using their actual registry ranges and dist-tags. Dated prereleases need explicit alignment; stable `latest` can be an older major than an intended beta.
-- Update the exact pins for `cf`, `@cloudflare/vite-plugin`, `miniflare`, `@cloudflare/config`, `@cloudflare/build-output-utils`, and `@cloudflare/runtime-types` together. Match the Vite plugin’s exact versions and check that `cf` accepts them with `npm view cf@<version> dependencies` and `npm view @cloudflare/vite-plugin@<version> dependencies`. The runtime-types package pins Miniflare and workerd, so letting its version drift can install both runtimes twice. Preserve other compatible published ranges, `workspace:*`, strict catalogs, intentional overrides, and package extensions. Avoid forcing incompatible runtime versions. Run `vp dedupe` and inspect remaining outdated packages.
-- Update `void init`/Vite+ scaffold and bootstrap expectations. Match the React compiler dependency to the installed React plugin's peer range. Keep Sandbox SDK, Docker helper, and verified helper layer aligned.
-- Keep prerender architecture changes separate from routine dependency alignment.
+```sh
+vp install --frozen-lockfile
+vp run build
+node .agents/skills/void-deps-updates/scripts/measure-install.mjs --repo . --out /tmp/void-size-before
+```
 
-## Verify and deliver
+For a release tag, build in a separate worktree. If the tag predates the measurement script, invoke the current script by absolute path with `--repo` pointing to the built worktree. [Measurement notes](references/measurement.md) cover compatibility with older checkouts and interpreting the results.
 
-Start with exact affected tests, then `vp run test` and `vp check`. Follow `TESTING.md` for builds, artifact validation, lint, and final full tests. Do not overlap builds with checks reading the same generated output.
+## Update the graph and starters
 
-Manifest/lockfile updates require the full npm/pnpm × React/Vue/Svelte/Solid packed matrix, plus Vite+ starters:
+- Use Vite+ to update direct and transitive dependencies within the requested scope. Preserve compatible published ranges, `workspace:*`, and intentional TypeScript or Svelte constraints. Check package-extension selectors and overrides against the new versions.
+- Coordinate the exact pins in `pnpm-workspace.yaml` for `cf`, `@cloudflare/vite-plugin`, `@cloudflare/test-server`, `miniflare`, `@cloudflare/config`, `@cloudflare/build-output-utils`, and `@cloudflare/runtime-types`. Inspect the candidate releases’ dependencies with `npm view <package>@<version> dependencies`, including Wrangler and workerd. Check dist-tags when following a beta. If the newest releases require incompatible runtimes, hold back the package that would introduce a second copy. Keep prerender redesigns separate from dependency updates.
+- When `@cloudflare/test-server` changes, compare the remote-only binding lists in `packages/void/src/testing/app.ts` with its `BINDING_LOCAL_SUPPORT`, then run `vp test run packages/void/test/integration/testing-app.test.ts`.
+- Carry Vite+ updates through both `void init` and `create-void`. Check bootstrap versions and the generated commands. When upgrading the React plugin, check its compiler peer range. For Sandbox upgrades, keep the SDK, Docker helper and verified helper layer aligned.
+
+## Update pnpm and deduplicate dependencies
+
+After updating the dependencies and starters, run these commands from the repository root in order.
+
+```sh
+pnpm self-update
+pnpm install
+pnpm dedupe
+```
+
+Review the `packageManager` version in `package.json` and the changes to `pnpm-lock.yaml`. Check which dependencies are still outdated.
+
+## Verify and report
+
+Follow [the repository testing guide](../../../TESTING.md) for focused tests and final checks. After the update, rebuild and exercise fresh npm and pnpm apps across React, Vue, Svelte and Solid. The Vite+ starter check exercises the generated Vite+ commands.
 
 ```sh
 vp run build
 VOID_PACKED_SUITE=full node .github/scripts/packed-consumer.mjs
 VOID_PACKED_TOOLCHAIN=vite-plus node .github/scripts/packed-consumer.mjs
+node .agents/skills/void-deps-updates/scripts/measure-install.mjs --repo . --out /tmp/void-size-after
 ```
 
-Repeat the fresh size measurement. Inspect installed runtime paths/versions, not just the workspace lockfile or Void's own tarball. Report file contents in MiB with hardlinks counted once; identify platform, architecture, Node, cohort, and baseline. Keep disk allocation separate. Read [measurement notes](references/measurement.md) for interpretation and a dated example.
-
-When committing, use `Update deps.` unless the user specifies otherwise. Preserve unrelated work. Push only within the current task's authorization; if CI monitoring is requested, follow the exact pushed revision through relevant checks until green. Report commit, size delta, held-back versions, verification, and publishing status.
-
-## Measure
-
-Run from the repository root with its Node version and a **new output directory outside the checkout**:
-
-```sh
-node .agents/skills/void-deps-updates/scripts/measure-install.mjs --repo . --out /tmp/void-deps-before
-# After the update/build, use a different fresh directory:
-node .agents/skills/void-deps-updates/scripts/measure-install.mjs --repo . --out /tmp/void-deps-after
-```
-
-The helper uses the checkout's packed registry and `vp pm pack`, installs with npm `--omit=dev`, checks packaged platform integrity, and writes `footprint.json`. `--archives <dir>` reuses captured tarballs; external resolutions can still change unless their lockfile is preserved. It does not publish or deploy.
+Report before and after `uniqueMiB` and the delta, both revisions, Node/npm, OS and architecture. Use the installed runtime versions and paths in `footprint.json` to explain duplication and identify any packages held back. If the update still exceeds the requested size budget, give the measured trade-off. When asked to commit a dependency update, use `Update deps.` unless the user supplies another subject. Follow the requested push and CI scope.

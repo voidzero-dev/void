@@ -7,6 +7,7 @@ import { R2_CONCURRENCY, abortable, uploadPool } from './concurrency.ts';
 import { isrObjectPrefix } from './isr-store.ts';
 import { recentAssetDeploymentsKey } from './routing-records.ts';
 import type { AssetConfig } from './types.ts';
+import { consumeStream } from './worker-upload.ts';
 
 class AssetUploadError extends Error {
   constructor(
@@ -254,7 +255,8 @@ export async function uploadAssetBuckets(
   accountId: string,
   jwt: string,
   buckets: ReadonlyArray<ReadonlyArray<string>>,
-  load: (hash: string) => Promise<AssetEntry | undefined>,
+  /** Stops reading once `signal` aborts: its bucket failed, or a read in any bucket did. */
+  load: (hash: string, signal: AbortSignal) => Promise<AssetEntry | undefined>,
   {
     retryDelayMs = ASSET_BUCKET_UPLOAD_RETRY_DELAY_MS,
     gatewayDelayMs = GATEWAY_BACKOFF_BASE_MS,
@@ -510,15 +512,16 @@ type AssetUploadPart = Readonly<{
 async function resolveAssetUploadParts(
   bucket: ReadonlyArray<string>,
   bucketIndex: number,
-  load: (hash: string) => Promise<AssetEntry | undefined>,
+  load: (hash: string, signal: AbortSignal) => Promise<AssetEntry | undefined>,
   signal: AbortSignal,
 ): Promise<ReadonlyArray<AssetUploadPart>> {
   const parts: Array<AssetUploadPart> = [];
   await uploadPool(
     bucket,
     R2_CONCURRENCY,
-    async (hash, index) => {
-      const entry = await load(hash);
+    async (hash, index, reads) => {
+      // A load that ignores its signal is not waited on once the pool stops.
+      const entry = await abortable(load(hash, reads), reads);
       if (!entry) {
         throw new AssetHashMissError(
           `[assets] bucket ${bucketIndex}: hash ${hash} requested by CF but not found. ` +
@@ -631,11 +634,16 @@ export function computeAssetHash(content: ArrayBuffer, filePath: string): string
   return digestToAssetHash(hasher.finalize());
 }
 
-/** Verify large R2 objects without retaining the body or a whole base64 copy. */
+/**
+ * Verify large R2 objects without retaining the body or a whole base64 copy.
+ * The read stops, and the body is cancelled, after two minutes or once
+ * `signal` aborts.
+ */
 export async function computeAssetStreamHashes(
   body: ReadableStream<Uint8Array>,
   paths: ReadonlyArray<string>,
   maxBytes: number,
+  signal?: AbortSignal,
 ): Promise<{ size: number; hashes: ReadonlyArray<string> }> {
   const hashers = new Map(
     [...new Set(paths.map((path) => extname(path).slice(1)))].map((extension) => [
@@ -643,16 +651,13 @@ export async function computeAssetStreamHashes(
       createHasher(),
     ]),
   );
-  const reader = body.getReader();
   let tail = new Uint8Array(0);
   let size = 0;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => {
-      reject(new Error('Asset verification exceeded its two-minute deadline.'));
-      void reader.cancel().catch(() => {});
-    }, 2 * 60_000);
-  });
+  const timeout = new AbortController();
+  const timer = setTimeout(
+    () => timeout.abort(new Error('Asset verification exceeded its two-minute deadline.')),
+    2 * 60_000,
+  );
   const update = (bytes: Uint8Array) => {
     for (const encoded of base64Chunks(bytes)) {
       for (const hasher of hashers.values()) {
@@ -661,43 +666,39 @@ export async function computeAssetStreamHashes(
     }
   };
   try {
-    for (;;) {
-      const { value, done } = await Promise.race([reader.read(), timeout]);
-      if (done) {
-        break;
-      }
-      size += value.byteLength;
-      if (size > maxBytes) {
-        throw new Error('Asset body exceeded its recorded size.');
-      }
-      // Only a two-byte remainder crosses reads; do not copy a large R2 chunk.
-      let offset = 0;
-      if (tail.length > 0) {
-        const count = Math.min(3 - tail.length, value.length);
-        const joined = new Uint8Array(tail.length + count);
-        joined.set(tail);
-        joined.set(value.subarray(0, count), tail.length);
-        offset = count;
-        if (joined.length < 3) {
-          tail = joined;
-          continue;
+    await consumeStream(
+      body,
+      signal ? AbortSignal.any([signal, timeout.signal]) : timeout.signal,
+      (value) => {
+        size += value.byteLength;
+        if (size > maxBytes) {
+          throw new Error('Asset body exceeded its recorded size.');
         }
-        update(joined);
-        tail = new Uint8Array(0);
-      }
-      const aligned = offset + Math.floor((value.length - offset) / 3) * 3;
-      update(value.subarray(offset, aligned));
-      tail = value.slice(aligned);
-    }
+        // Only a two-byte remainder crosses reads; do not copy a large R2 chunk.
+        let offset = 0;
+        if (tail.length > 0) {
+          const count = Math.min(3 - tail.length, value.length);
+          const joined = new Uint8Array(tail.length + count);
+          joined.set(tail);
+          joined.set(value.subarray(0, count), tail.length);
+          offset = count;
+          if (joined.length < 3) {
+            tail = joined;
+            return;
+          }
+          update(joined);
+          tail = new Uint8Array(0);
+        }
+        const aligned = offset + Math.floor((value.length - offset) / 3) * 3;
+        update(value.subarray(offset, aligned));
+        tail = value.slice(aligned);
+      },
+    );
     if (tail.length > 0) {
       update(tail);
     }
-  } catch (error) {
-    void reader.cancel().catch(() => {});
-    throw error;
   } finally {
     clearTimeout(timer);
-    reader.releaseLock();
   }
   return {
     size,

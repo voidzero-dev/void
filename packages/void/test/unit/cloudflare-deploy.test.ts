@@ -14138,3 +14138,69 @@ describe('runCloudflareDeploy — previews', () => {
     expect(wranglerArgs).toEqual([]);
   });
 });
+
+describe('native Cloudflare static output that overlaps staging', () => {
+  it('refuses a root index.html site before any account call, in production and preview', async () => {
+    const root = makeProject({
+      'package.json': JSON.stringify({ name: 'site' }),
+      'index.html': '<h1>Home</h1>',
+      'wrangler.jsonc': JSON.stringify({ name: 'site', account_id: 'acc123' }),
+    });
+    const { deps, trace, wranglerArgs, exitCalls } = harness();
+    const errors: Array<string> = [];
+    const output = vi.spyOn(log, 'error').mockImplementation((message) => {
+      errors.push(String(message));
+    });
+    try {
+      // Alternating targets used to stack each target's staging copy into the other's.
+      for (const options of [{}, { preview: 'pr-1' }, {}]) {
+        await expect(runCloudflareDeploy(root, options, silentCliLog, deps)).rejects.toBeInstanceOf(
+          ExitError,
+        );
+      }
+    } finally {
+      output.mockRestore();
+    }
+    expect(exitCalls).toEqual([1, 1, 1]);
+    expect(errors).toHaveLength(3);
+    for (const error of errors) {
+      expect(error).toContain('is the project root');
+      expect(error).toContain('void deploy --dir public');
+    }
+    expect(wranglerArgs).toEqual([]);
+    expect(trace).toEqual([]);
+    expect(existsSync(join(root, '.void'))).toBe(false);
+    expect(readFileSync(join(root, 'index.html'), 'utf8')).toBe('<h1>Home</h1>');
+  });
+
+  it('refuses --dir inside the staging directory without deleting it', async () => {
+    const root = makeProject({
+      'package.json': JSON.stringify({ name: 'site' }),
+      '.void/deploy/cloudflare/assets/public/index.html': '<h1>Home</h1>',
+      'wrangler.jsonc': JSON.stringify({ name: 'site', account_id: 'acc123' }),
+    });
+    const { deps, wranglerArgs, exitCalls } = harness();
+    const errors: Array<string> = [];
+    const output = vi.spyOn(log, 'error').mockImplementation((message) => {
+      errors.push(String(message));
+    });
+    try {
+      await expect(
+        runCloudflareDeploy(
+          root,
+          { dir: '.void/deploy/cloudflare/assets/public' },
+          silentCliLog,
+          deps,
+        ),
+      ).rejects.toBeInstanceOf(ExitError);
+    } finally {
+      output.mockRestore();
+    }
+    expect(exitCalls).toEqual([1]);
+    expect(errors).toEqual([expect.stringContaining('overlaps the staging directory')]);
+    expect(wranglerArgs).toEqual([]);
+    expect(
+      readFileSync(join(root, '.void/deploy/cloudflare/assets/public/index.html'), 'utf8'),
+    ).toBe('<h1>Home</h1>');
+  });
+});

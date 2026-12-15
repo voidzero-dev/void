@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { build, createLogger, createServer } from 'vite';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vite-plus/test';
@@ -635,6 +635,24 @@ describe('astroDevTriggerInjectPlugin', () => {
       }
     },
   );
+
+  // Astro resolves `src/middleware` with Vite's default extensions, to a file or a folder index.
+  it.each([
+    'src/middleware.js',
+    'src/middleware.mjs',
+    'src/middleware/index.js',
+    'src/middleware/index.mjs',
+  ])('leaves the app its own middleware at %s', (file) => {
+    const root = createTempRoot();
+    mkdirSync(dirname(join(root, file)), { recursive: true });
+    writeFileSync(join(root, file), 'export const onRequest = (_context, next) => next();\n');
+    vi.spyOn(process, 'once').mockReturnValue(process);
+
+    callConfigureServer(astroDevTriggerInjectPlugin(root));
+
+    expect(hasOwnAstroMiddleware(root)).toBe(true);
+    expect(existsSync(join(root, 'src', 'middleware.ts'))).toBe(false);
+  });
 
   it('treats only middleware that Void did not write as app middleware', () => {
     const root = createTempRoot();

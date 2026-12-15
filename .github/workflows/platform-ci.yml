@@ -47,7 +47,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: voidzero-dev/setup-vp@1b32467adbe183473499fd9d5d372c3ed9641754 # v1.18.0
+      - uses: voidzero-dev/setup-vp@3496cbd4e491436c9ab28d631857a07692cf5a74 # v1.23.0
         with:
           cache: true
           node-version-file: .node-version
@@ -76,7 +76,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: voidzero-dev/setup-vp@1b32467adbe183473499fd9d5d372c3ed9641754 # v1.18.0
+      - uses: voidzero-dev/setup-vp@3496cbd4e491436c9ab28d631857a07692cf5a74 # v1.23.0
         with:
           cache: true
           node-version-file: .node-version
@@ -103,7 +103,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: voidzero-dev/setup-vp@1b32467adbe183473499fd9d5d372c3ed9641754 # v1.18.0
+      - uses: voidzero-dev/setup-vp@3496cbd4e491436c9ab28d631857a07692cf5a74 # v1.23.0
         with:
           cache: true
           node-version-file: .node-version
@@ -146,7 +146,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: voidzero-dev/setup-vp@1b32467adbe183473499fd9d5d372c3ed9641754 # v1.18.0
+      - uses: voidzero-dev/setup-vp@3496cbd4e491436c9ab28d631857a07692cf5a74 # v1.23.0
         with:
           cache: true
           node-version-file: .node-version
@@ -161,6 +161,7 @@ jobs:
 
   # Upgrade a populated previous schema, then run that immutable runtime's tests.
   # The prod branch can already be the candidate, so never use it as the baseline.
+  # Keep both checkouts side by side so each revision only needs one install.
   schema-compat:
     if: >-
       ${{ inputs.require-schema-compat || (github.event_name == 'pull_request'
@@ -192,16 +193,21 @@ jobs:
           --health-interval=5s
           --health-timeout=5s
           --health-retries=5
+    # Both revisions share one pnpm store. Restore caches but never save the mixed store.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          path: candidate
           persist-credentials: false
-      - uses: voidzero-dev/setup-vp@1b32467adbe183473499fd9d5d372c3ed9641754 # v1.18.0
+      - uses: voidzero-dev/setup-vp@3496cbd4e491436c9ab28d631857a07692cf5a74 # v1.23.0
         with:
+          working-directory: candidate
           cache: true
+          cache-save: false
           node-version-file: .node-version
       - name: Resolve the immutable deployed runtime
         id: baseline
+        working-directory: candidate
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
@@ -211,48 +217,40 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ steps.baseline.outputs.sha }}
+          path: deployed
           persist-credentials: false
       - name: Require platform code in the deployed revision
-        run: test -d platform/packages/api
-      - uses: voidzero-dev/setup-vp@1b32467adbe183473499fd9d5d372c3ed9641754 # v1.18.0
+        run: test -d deployed/platform/packages/api
+      - uses: voidzero-dev/setup-vp@3496cbd4e491436c9ab28d631857a07692cf5a74 # v1.23.0
         with:
+          working-directory: deployed
           cache: true
+          cache-save: false
           node-version-file: .node-version
       - name: Create and populate the previous schema
+        working-directory: deployed
         run: |
           vp run --filter @voidcloud/api migrate
           node "$RUNNER_TEMP/void-schema-fixture.mjs" seed
         env:
           DATABASE_URL: ${{ env.COMPAT_DATABASE_URL }}
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - uses: voidzero-dev/setup-vp@1b32467adbe183473499fd9d5d372c3ed9641754 # v1.18.0
-        with:
-          cache: true
-          node-version-file: .node-version
       - name: Upgrade the populated database and verify preserved data
+        working-directory: candidate
         run: |
           vp run --filter @voidcloud/api migrate
           node "$RUNNER_TEMP/void-schema-fixture.mjs" verify
         env:
           DATABASE_URL: ${{ env.COMPAT_DATABASE_URL }}
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ steps.baseline.outputs.sha }}
-          persist-credentials: false
-      - uses: voidzero-dev/setup-vp@1b32467adbe183473499fd9d5d372c3ed9641754 # v1.18.0
-        with:
-          cache: true
-          node-version-file: .node-version
       - name: Install Chromium for deployed runtime API forms
         if: ${{ github.repository == 'voidzero-dev/void' }}
+        working-directory: deployed
         run: vp exec playwright install chromium
       - name: Install Chromium and system dependencies for deployed runtime API forms
         if: ${{ github.repository != 'voidzero-dev/void' }}
+        working-directory: deployed
         run: vp exec playwright install --with-deps chromium
       - name: Run the deployed runtime against the upgraded schema
+        working-directory: deployed
         run: |
           vp run build
           vp run --filter './platform/packages/**' build

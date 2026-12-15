@@ -64,8 +64,15 @@ const rule: RuleCore = (state) => {
 export function gitHubAlertsPlugin(md: MarkdownExit): void {
   md.core.ruler.after('block', 'github-alerts', rule);
 
-  md.renderer.rules.github_alert_open = function (tokens: ReadonlyArray<AlertToken>, idx: number) {
+  md.renderer.rules.github_alert_open = function (
+    tokens: ReadonlyArray<AlertToken>,
+    idx: number,
+    _options: unknown,
+    env: { references?: Record<string, { title: string; href: string }> },
+  ) {
     const { title, type } = tokens[idx].meta as { title: string; type: string };
-    return `<div class="${type} custom-block github-alert"><p class="custom-block-title">${title}</p>\n`;
+    // The title is raw source text, so render it inline like a container title.
+    const html = md.renderInline(title, { references: env.references });
+    return `<div class="${type} custom-block github-alert"><p class="custom-block-title">${html}</p>\n`;
   };
 }

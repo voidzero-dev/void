@@ -24,13 +24,16 @@ const TASK_ENGINES = [
 ] as const satisfies ReadonlyArray<EngineId>;
 
 /**
- * Spec §6.3: 40 turns per session, at most 10 verify sessions of at most 30 turns each.
- * The planned worst case (40 + 10 x 30 = 340 calls; 360 for `standard`) stays under the
- * default per-scan call limit (`modelCallsPerScan`, 500). Engine C does not read the turn
- * limit; the proxy's 40-call session limit bounds it instead.
+ * A hunt has no turn budget: the scan's caps (spend, calls, tokens, time) bound it. Engine B
+ * asks for the hunt's report once 40% of the tightest cap is left, so verify has room
+ * (`x-void-scan-budget-left`; a `standard` sweep splits the rest across its focus hunts,
+ * phases.ts), and any session's report when the proxy says a cap is near
+ * (`x-void-scan-wrap-up`). `maxTurns` only guards against a runaway session. At most 10
+ * verify sessions of at most 30 turns each. Engine C does not read the turn limit; the
+ * proxy's session call limit (`SECURITY_SESSION_CALL_LIMIT`) bounds it instead.
  */
 export const TASK_LIMITS = {
-  maxTurns: 40,
+  maxTurns: 1000,
   maxVerify: 10,
   maxVerifyTurns: 30,
   maxTaskBytes: 1024 * 1024,

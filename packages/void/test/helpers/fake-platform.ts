@@ -63,6 +63,10 @@ export type FakeWorkerModuleStore = {
    */
   lostBeforeAdmission?: Array<string>;
   lostTimes?: number;
+  /** A platform from before original sources: `/capabilities` leaves them out. */
+  withoutOriginalSources?: boolean;
+  /** Discovery answers 503, so the CLI can't tell from it that the platform has the store. */
+  discoveryUnavailable?: boolean;
 };
 
 /** The deployment in the way of a `conflict` scenario, as the deployment list shows it. */
@@ -457,6 +461,9 @@ export async function startFakePlatform(options: FakePlatformOptions): Promise<F
     const projectPath = `/projects/${projectId}`;
 
     if (path === '/.well-known/void-platform') {
+      if (moduleStore?.discoveryUnavailable) {
+        return sendJson(res, 503, { error: 'unavailable' });
+      }
       return sendJson(res, 200, {
         apiUrl: origin,
         applicationDomain: 'void.test',
@@ -485,6 +492,7 @@ export async function startFakePlatform(options: FakePlatformOptions): Promise<F
         d1ReadReplication: true,
         browserRun: true,
         flagship: true,
+        ...(moduleStore && !moduleStore.withoutOriginalSources && { originalSources: true }),
       });
     }
     if (method === 'GET' && path === projectPath) {
@@ -548,12 +556,16 @@ export async function startFakePlatform(options: FakePlatformOptions): Promise<F
       const body = JSON.parse((await readBody(req)).toString()) as {
         modules: Array<{ sha256: string; size: number; md5?: string }>;
         store?: boolean;
+        originalSources?: { sha256: string; size: number; md5: string };
       };
       workerUploadRequests.push(body);
       if (moduleStore && body.store === true) {
         // Like the platform: one conditional PUT per hash the store does not hold.
         const uploads: Record<string, { url: string; headers: Record<string, string> }> = {};
-        for (const module of body.modules) {
+        for (const module of [
+          ...body.modules,
+          ...(body.originalSources ? [body.originalSources] : []),
+        ]) {
           if (storedModules.has(module.sha256) || uploads[module.sha256]) {
             continue;
           }
@@ -614,7 +626,11 @@ export async function startFakePlatform(options: FakePlatformOptions): Promise<F
     }
     if (method === 'POST' && path === `${projectPath}/deploy`) {
       const body = JSON.parse((await readBody(req)).toString()) as {
-        workerInput?: { modules: Array<{ sha256: string }>; store?: boolean };
+        workerInput?: {
+          modules: Array<{ sha256: string }>;
+          store?: boolean;
+          originalSources?: { sha256: string };
+        };
       };
       deployRequests.push(body);
       if (moduleStore && body.workerInput?.store === true) {
@@ -626,9 +642,10 @@ export async function startFakePlatform(options: FakePlatformOptions): Promise<F
         }
         const missing = [
           ...new Set(
-            body.workerInput.modules
-              .map((module) => module.sha256)
-              .filter((sha256) => !storedModules.has(sha256)),
+            [
+              ...body.workerInput.modules,
+              ...(body.workerInput.originalSources ? [body.workerInput.originalSources] : []),
+            ].flatMap((module) => (storedModules.has(module.sha256) ? [] : [module.sha256])),
           ),
         ];
         if (missing.length > 0) {

@@ -44,7 +44,7 @@ export const messages = mysqlTable('messages', {
 
 ## Migrations
 
-Use the normal workflow:
+After changing `db/schema.ts`, generate the SQL, apply it locally, then deploy:
 
 ```sh
 void db generate
@@ -62,11 +62,15 @@ To switch an existing database, run `void db generate` and review the migration.
 
 For direct Cloudflare deploys, export the production `DATABASE_URL` in the shell running `void deploy --platform cloudflare`. Void uses it to provision Hyperdrive and apply pending checked-in migrations before uploading the Worker; it is not written to the Worker config.
 
-Only one migration run changes a database at a time, whether it comes from `void db migrate`, `void db reset`, the reset that `void db seed` does before it loads data, `void deploy --platform cloudflare`, or a `void deploy` of any project that uses the database. Better Auth's table changes run inside the same run. Another run waits for it, up to about 20 seconds for a command that connects with `DATABASE_URL` and about 2 minutes for a `void deploy` to the Void platform, then stops with an error that asks you to try again.
+If two commands try to migrate the same database, one waits for the other. This includes deploys from different projects, `void db migrate`, `void db reset`, the reset before `void db seed`, and Better Auth table changes.
+
+A command using `DATABASE_URL` waits about 20 seconds. A deploy to a Void platform waits about two minutes. If the wait times out, let the first run finish and retry.
 
 ### Failed migrations {#failed-migrations}
 
-Each migration file runs in a transaction, so a failed file that only changes data leaves the database unchanged. On a sharded Vitess keyspace, such as a sharded PlanetScale database, a commit that fails on one shard does not undo the shards that already committed. MySQL commits schema changes such as `CREATE TABLE` and `ALTER TABLE` immediately, so when a file with schema changes fails partway through, its earlier statements stay applied. The error names the file that failed.
+If a migration fails, the error names the file. On a single shard, a data-only migration rolls back. MySQL commits schema changes such as `CREATE TABLE` and `ALTER TABLE` immediately, so earlier statements in a failed file can still be in effect.
+
+On a sharded Vitess keyspace, including a sharded PlanetScale database, also check which shards committed. A failed commit on one shard does not undo successful commits on the others.
 
 To recover, undo the applied statements, fix the file, then run `void db migrate` or `void deploy` again:
 

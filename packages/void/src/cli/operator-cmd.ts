@@ -18,9 +18,14 @@ import {
   saveOperatorToken,
 } from './operator-auth.ts';
 import { OperatorClient, OperatorClientError } from './operator-client.ts';
+import {
+  assertPreviewConfirmsFields,
+  requestSupportedPreview,
+} from './operator-platform-fields.ts';
 import { dim, printSuccess, sanitizeTerminalText } from './output.ts';
 import { MINIMAL_RUNTIME_LOGS_NOTE } from './platform-runtime-logs.ts';
 import { OPEN_PUBLIC_REQUEST_STATES } from './security-api-types.ts';
+import { sanitizeTerminalLogText } from './terminal-log-text.ts';
 
 const MAX_RUNTIME_FOLLOW_ROWS = 10_000;
 export const BUILD_LOG_DRAIN_TIMEOUT_MS: number = 2 * 60_000;
@@ -38,6 +43,30 @@ function printable(value: unknown): string {
     return sanitizeTerminalText(JSON.stringify(value));
   }
   return String(value);
+}
+
+/**
+ * Print build or runtime log text the way `void build logs` and `void logs` do:
+ * colors, tabs and newlines are kept and other terminal controls are removed.
+ * Other values, such as an object passed to `console.log`, are printed as JSON
+ * by `printable`, which strips every control character.
+ */
+function printableLogText(value: unknown): string {
+  if (typeof value === 'string') {
+    return sanitizeTerminalLogText(value);
+  }
+  // A runtime log message is a console call's arguments; join them as `void logs` does.
+  // A null argument prints as `null`, not as the missing-field dash.
+  if (Array.isArray(value)) {
+    return value
+      .map((argument) =>
+        typeof argument === 'string'
+          ? sanitizeTerminalLogText(argument)
+          : printable(argument ?? String(argument)),
+      )
+      .join(' ');
+  }
+  return printable(value);
 }
 
 function table(rows: Array<unknown>, indent: string): Array<string> {
@@ -227,7 +256,7 @@ function outputLogs(
       if (entry && typeof entry === 'object') {
         const line = entry as Record<string, unknown>;
         console.log(
-          `${line.ts ? `[${printable(line.ts)}] ` : ''}${printable(line.line ?? line.text ?? entry)}`,
+          `${line.ts ? `[${printable(line.ts)}] ` : ''}${printableLogText(line.line ?? line.text ?? entry)}`,
         );
       } else {
         console.log(printable(entry));
@@ -262,7 +291,7 @@ function outputLogs(
             if (minimal && Array.isArray(record.message) && record.message.length === 0) {
               console.log(`  ${level.trimEnd()}`);
             } else {
-              console.log(`  ${level}${printable(record.message ?? log)}`);
+              console.log(`  ${level}${printableLogText(record.message ?? log)}`);
             }
           } else {
             console.log(`  ${printable(log)}`);
@@ -277,7 +306,7 @@ function outputLogs(
               console.log(`  ${printable(record.name)}`);
             } else {
               const name = record.name ? `${printable(record.name)}: ` : '';
-              console.log(`  ${name}${printable(record.message ?? exception)}`);
+              console.log(`  ${name}${printableLogText(record.message ?? exception)}`);
             }
           } else {
             console.log(`  ${printable(exception)}`);
@@ -777,11 +806,13 @@ export async function runOperatorCommand(args: OperatorArgs): Promise<void> {
     ) {
       args = { ...args, body: { ...args.body, apiToken: await readOperatorApiTokenStdin() } };
     }
-    const preview = await client.request(args.path, {
-      method: 'POST',
-      body: { ...args.body, dryRun: true },
-      timeoutMs: args.timeoutMs,
-    });
+    const preview = await requestSupportedPreview(args, () =>
+      client.request(args.path, {
+        method: 'POST',
+        body: { ...args.body, dryRun: true },
+        timeoutMs: args.timeoutMs,
+      }),
+    );
     if (
       preview.dryRun !== true ||
       typeof preview.action !== 'string' ||
@@ -812,18 +843,7 @@ export async function runOperatorCommand(args: OperatorArgs): Promise<void> {
       }
       recoveryFence = { recoveryFence: target.recoveryFence };
     }
-    // An older platform ignores outboundOnly and would take over the domain's MX.
-    if (
-      args.group === 'email' &&
-      args.action === 'domain-add' &&
-      args.body.outboundOnly === true &&
-      (preview.target as Record<string, unknown> | null)?.inboundMode !== 'none'
-    ) {
-      throw new OperatorClientError(
-        'This platform does not support outbound-only email domains. Upgrade it first. No change was requested.',
-        'unsupported',
-      );
-    }
+    assertPreviewConfirmsFields(args, preview);
     if (aiLogging && args.plan && !args.json) {
       console.log(aiLoggingPreviewLines(aiLoggingProjectId(args), preview).join('\n'));
       return;

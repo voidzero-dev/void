@@ -138,6 +138,15 @@ async function seedProjects(userId: string, count: number, prefix = 'bulk') {
   return values.map((value) => value.id);
 }
 
+/**
+ * For the paging cases that make three account plan changes over more than a page
+ * of projects. Each change publishes up to a page of AI logging keys, then
+ * `reconcileOperatorUserPlan` rereads and republishes every project the account owns,
+ * each under its own row lock: about 1,200 queries per change and 3,400 per test.
+ * Seeding is one insert. That takes 1-2s on an idle machine and up to 9s under load.
+ */
+const LARGE_ACCOUNT_TIMEOUT_MS = 30_000;
+
 /** Saves the same project override on every project in `ids`. */
 async function saveModes(ids: ReadonlyArray<string>, mode: 'off' | 'metadata' | 'full') {
   await env.db.insert(projectAiLogging).values(ids.map((id) => ({ project_id: id, mode })));
@@ -520,63 +529,71 @@ describe('account changes', () => {
     expect(get).toHaveBeenCalled();
   });
 
-  test('a large account publishes one page per call, and the same change continues it', async () => {
-    await planChange('/pro/set', { aiLogging: 'off' });
-    const user = await owner('free');
-    const ids = await seedProjects(user.id, PLAN_AI_LOGGING_PAGE_SIZE + 20);
-    const get = vi.spyOn(env.USAGE_COUNTER, 'get');
-    let writes = recordAiLoggingWrites(env.ROUTING);
-    const first = await operator(`/users/${user.id}/plan`, { plan: 'pro' });
-    expect(first.status).toBe(500);
-    expect(await first.json()).toMatchObject({
-      error: 'partial_failure',
-      message: `Plan changed. AI logging was published to ${PLAN_AI_LOGGING_PAGE_SIZE} projects; 20 remain. Run the same plan change again to continue.`,
-      details: { aiLoggingComplete: false, aiLoggingRemaining: 20, cleanupComplete: true },
-    });
-    // Limits follow the new plan at once, before the last page.
-    expect(get).toHaveBeenCalled();
-    expect(writes()).toHaveLength(PLAN_AI_LOGGING_PAGE_SIZE);
-    expect(await published(ids[PLAN_AI_LOGGING_PAGE_SIZE - 1])).toBe('off');
-    expect(await published(ids.at(-1)!)).toBeNull();
-    // A project the unfinished change has not reached yet is pending, not drift.
-    expect(await (await operator(`/projects/${ids.at(-1)!}/ai-logging`)).json()).toMatchObject({
-      effective: 'off',
-      published: 'inherit',
-      state: 'pending_plan_publish',
-    });
+  test(
+    'a large account publishes one page per call, and the same change continues it',
+    async () => {
+      await planChange('/pro/set', { aiLogging: 'off' });
+      const user = await owner('free');
+      const ids = await seedProjects(user.id, PLAN_AI_LOGGING_PAGE_SIZE + 20);
+      const get = vi.spyOn(env.USAGE_COUNTER, 'get');
+      let writes = recordAiLoggingWrites(env.ROUTING);
+      const first = await operator(`/users/${user.id}/plan`, { plan: 'pro' });
+      expect(first.status).toBe(500);
+      expect(await first.json()).toMatchObject({
+        error: 'partial_failure',
+        message: `Plan changed. AI logging was published to ${PLAN_AI_LOGGING_PAGE_SIZE} projects; 20 remain. Run the same plan change again to continue.`,
+        details: { aiLoggingComplete: false, aiLoggingRemaining: 20, cleanupComplete: true },
+      });
+      // Limits follow the new plan at once, before the last page.
+      expect(get).toHaveBeenCalled();
+      expect(writes()).toHaveLength(PLAN_AI_LOGGING_PAGE_SIZE);
+      expect(await published(ids[PLAN_AI_LOGGING_PAGE_SIZE - 1])).toBe('off');
+      expect(await published(ids.at(-1)!)).toBeNull();
+      // A project the unfinished change has not reached yet is pending, not drift.
+      expect(await (await operator(`/projects/${ids.at(-1)!}/ai-logging`)).json()).toMatchObject({
+        effective: 'off',
+        published: 'inherit',
+        state: 'pending_plan_publish',
+      });
 
-    vi.restoreAllMocks();
-    writes = recordAiLoggingWrites(env.ROUTING);
-    const second = await operator(`/users/${user.id}/plan`, { plan: 'pro' });
-    expect(second.status).toBe(200);
-    // Only the rest: the retry does not start again from the first project.
-    expect(writes()).toEqual(ids.slice(PLAN_AI_LOGGING_PAGE_SIZE).map(aiLoggingKey));
-    expect(await published(ids.at(-1)!)).toBe('off');
-    expect(await getPlatformSetting(env.db, `ai-logging:user-publish:${user.id}`)).toBeNull();
+      vi.restoreAllMocks();
+      writes = recordAiLoggingWrites(env.ROUTING);
+      const second = await operator(`/users/${user.id}/plan`, { plan: 'pro' });
+      expect(second.status).toBe(200);
+      // Only the rest: the retry does not start again from the first project.
+      expect(writes()).toEqual(ids.slice(PLAN_AI_LOGGING_PAGE_SIZE).map(aiLoggingKey));
+      expect(await published(ids.at(-1)!)).toBe('off');
+      expect(await getPlatformSetting(env.db, `ai-logging:user-publish:${user.id}`)).toBeNull();
 
-    // Once finished, the same change publishes every project again.
-    vi.restoreAllMocks();
-    writes = recordAiLoggingWrites(env.ROUTING);
-    expect((await operator(`/users/${user.id}/plan`, { plan: 'pro' })).status).toBe(500);
-    expect(writes()).toEqual(ids.slice(0, PLAN_AI_LOGGING_PAGE_SIZE).map(aiLoggingKey));
-  });
+      // Once finished, the same change publishes every project again.
+      vi.restoreAllMocks();
+      writes = recordAiLoggingWrites(env.ROUTING);
+      expect((await operator(`/users/${user.id}/plan`, { plan: 'pro' })).status).toBe(500);
+      expect(writes()).toEqual(ids.slice(0, PLAN_AI_LOGGING_PAGE_SIZE).map(aiLoggingKey));
+    },
+    LARGE_ACCOUNT_TIMEOUT_MS,
+  );
 
-  test('a change to another plan starts again from the first project', async () => {
-    await planChange('/pro/set', { aiLogging: 'off' });
-    await planChange('/solo/set', { aiLogging: 'metadata' });
-    const user = await owner('free');
-    const ids = await seedProjects(user.id, PLAN_AI_LOGGING_PAGE_SIZE + 5);
-    expect((await operator(`/users/${user.id}/plan`, { plan: 'pro' })).status).toBe(500);
-    expect(await published(ids[0])).toBe('off');
-    const writes = recordAiLoggingWrites(env.ROUTING);
-    expect((await operator(`/users/${user.id}/plan`, { plan: 'solo' })).status).toBe(500);
-    expect(writes()[0]).toBe(aiLoggingKey(ids[0]));
-    expect(await published(ids[0])).toBe('metadata');
-    expect((await operator(`/users/${user.id}/plan`, { plan: 'solo' })).status).toBe(200);
-    for (const id of ids) {
-      expect(await published(id)).toBe('metadata');
-    }
-  });
+  test(
+    'a change to another plan starts again from the first project',
+    async () => {
+      await planChange('/pro/set', { aiLogging: 'off' });
+      await planChange('/solo/set', { aiLogging: 'metadata' });
+      const user = await owner('free');
+      const ids = await seedProjects(user.id, PLAN_AI_LOGGING_PAGE_SIZE + 5);
+      expect((await operator(`/users/${user.id}/plan`, { plan: 'pro' })).status).toBe(500);
+      expect(await published(ids[0])).toBe('off');
+      const writes = recordAiLoggingWrites(env.ROUTING);
+      expect((await operator(`/users/${user.id}/plan`, { plan: 'solo' })).status).toBe(500);
+      expect(writes()[0]).toBe(aiLoggingKey(ids[0]));
+      expect(await published(ids[0])).toBe('metadata');
+      expect((await operator(`/users/${user.id}/plan`, { plan: 'solo' })).status).toBe(200);
+      for (const id of ids) {
+        expect(await published(id)).toBe('metadata');
+      }
+    },
+    LARGE_ACCOUNT_TIMEOUT_MS,
+  );
 
   test('a page for a plan the account has left does nothing', async () => {
     await planChange('/pro/set', { aiLogging: 'off' });

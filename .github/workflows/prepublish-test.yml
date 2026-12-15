@@ -71,13 +71,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: voidzero-dev/setup-vp@2dec1e33f4ab2c6d5bce1b0c4607961bb1a3f7a1 # v1.12.0
+      - uses: voidzero-dev/setup-vp@3496cbd4e491436c9ab28d631857a07692cf5a74 # v1.23.0
         with:
           node-version-file: .node-version
           cache: true
-      # The npm bundled with Node can lag behind fixes that fresh installs need.
-      - run: npm i -g npm && npm --version
+      - name: Prepare npm for packed tests
         if: ${{ matrix.pm == 'npm' }}
+        run: |
+          # The npm bundled with Node can lag behind fixes that fresh installs need.
+          npm i -g npm
+          npm --version
+          cache=$(mktemp -d "$RUNNER_TEMP/void-packed-npm.XXXXXX")
+          echo "VOID_PACKED_NPM_CACHE=$cache" >> "$GITHUB_ENV"
       - run: vp exec playwright install --with-deps chromium
         if: ${{ needs.scope.outputs.suite == 'full' && runner.os == 'Linux' }}
       - run: vp exec playwright install chromium

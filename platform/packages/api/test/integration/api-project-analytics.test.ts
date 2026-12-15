@@ -852,7 +852,10 @@ describe('GET /projects/:id/analytics cache and read budget', () => {
       const statuses = answers.slice(0, 4).map((res) => res.status);
       expect(statuses.filter((status) => status === 200)).toHaveLength(1);
       expect(statuses.filter((status) => status === 503)).toHaveLength(3);
-      for (const res of answers.slice(0, 4).filter((answer) => answer.status === 503)) {
+      for (const res of answers.slice(0, 4)) {
+        if (res.status !== 503) {
+          continue;
+        }
         expect(res.headers.get('Retry-After')).toBe('5');
         expect(await res.json()).toEqual({
           error: 'platform busy',

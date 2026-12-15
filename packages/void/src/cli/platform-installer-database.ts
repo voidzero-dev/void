@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import {
   parsePlatformInstallationManifest,
   recordInstallationStep,
@@ -11,7 +10,7 @@ import type {
   PlatformRuntimeManifest,
 } from '@void/platform/installer';
 import { platformDatabaseSchemaDigest } from '@void/platform/installer';
-import { join } from 'pathslash';
+import { missingPlanLimitDefaults } from '@void/platform/plans';
 import type { Pool } from 'pg';
 import { projectPlatformAiLoggingConnection } from './platform-ai-logging-projection.ts';
 import { verifyPlatformDatabaseArtifacts } from './platform-installer-runtime.ts';
@@ -181,12 +180,28 @@ export function platformDatabaseClientUrl(databaseUrl: string): string {
   return url.toString();
 }
 
+/**
+ * pg reports a dropped connection as an 'error' event on the pool for an idle
+ * client and on the client itself while checked out. Node exits on an
+ * unhandled 'error', so every pool listens on both. The query in flight
+ * already rejects with the error, and a later query on the dead client fails,
+ * so the step that used the connection still reports it.
+ */
+export async function createPlatformDatabasePool(databaseUrl: string): Promise<Pool> {
+  const { Pool } = await import('pg');
+  const pool = new Pool({ connectionString: platformDatabaseClientUrl(databaseUrl), max: 1 });
+  pool.on('error', () => {});
+  pool.on('connect', (client) => {
+    client.on('error', () => {});
+  });
+  return pool;
+}
+
 async function withPlatformDatabasePool<T>(
   databaseUrl: string,
   run: (pool: Pool) => Promise<T>,
 ): Promise<T> {
-  const { Pool } = await import('pg');
-  const pool = new Pool({ connectionString: platformDatabaseClientUrl(databaseUrl), max: 1 });
+  const pool = await createPlatformDatabasePool(databaseUrl);
   try {
     return await run(pool);
   } finally {
@@ -222,11 +237,7 @@ export async function acquirePlatformDatabaseLifecycleLock(
   installationId: string,
   ownershipNonce: string,
 ): Promise<PlatformDatabaseLifecycleLock> {
-  const { Pool } = await import('pg');
-  const pool = new Pool({ connectionString: platformDatabaseClientUrl(databaseUrl), max: 1 });
-  // pg emits 'error' on the pool for an idle client and on a checked-out client
-  // when the server drops its socket. Without listeners Node exits the process.
-  pool.on('error', () => {});
+  const pool = await createPlatformDatabasePool(databaseUrl);
   const client = await pool.connect();
   // The lock holds this client for the whole lifecycle command, which can stay
   // idle for minutes while Workers deploy. Keep the first error and fail the
@@ -498,7 +509,7 @@ export async function preparePlatformDatabaseConnection(
   sourcePlatformVersion: string | null,
   hasPriorWorkers: boolean,
 ): Promise<PlatformDatabaseMigrationResult> {
-  verifyPlatformDatabaseArtifacts(runtimeDirectory, database);
+  const verified = verifyPlatformDatabaseArtifacts(runtimeDirectory, database);
   const before = await inspectPlatformDatabaseUpgrade(
     client,
     database,
@@ -529,12 +540,17 @@ export async function preparePlatformDatabaseConnection(
         'platform: PostgreSQL migration history changed while preparing this upgrade.',
       );
     }
-    for (const migration of rechecked.pendingMigrations) {
-      const sql = readFileSync(join(runtimeDirectory, 'drizzle', `${migration.tag}.sql`), 'utf8');
-      for (const statement of sql
-        .split('--> statement-breakpoint')
-        .map((value) => value.trim())
-        .filter(Boolean)) {
+    // Pending migrations are always the unapplied suffix of the packaged list.
+    const applied = verified.length - rechecked.pendingMigrations.length;
+    for (const [position, { migration, sql }] of verified.entries()) {
+      if (position < applied) {
+        continue;
+      }
+      for (let statement of sql.split('--> statement-breakpoint')) {
+        statement = statement.trim();
+        if (!statement) {
+          continue;
+        }
         await client.query(statement);
       }
       await client.query(
@@ -767,6 +783,7 @@ export async function acquirePlatformDatabaseLifecycleLockConnection(
     preparePlatformSandboxDrainConnection(client, requiredAdmissionProtocol);
   release.assertFlagsRollbackSafe = () => assertFlagsRollbackSafe(client);
   release.assertWorkflowRollbackSafe = () => assertWorkflowRollbackSafe(client);
+  release.assertProjectLimitsRollbackSafe = () => assertProjectLimitsRollbackSafe(client);
   release.verifyDatabase = (runtimeDirectory, database) =>
     verifyPlatformDatabaseConnection(client, runtimeDirectory, database);
   return release;
@@ -1127,6 +1144,48 @@ export async function assertFlagsRollbackSafe(client: QueryConnection): Promise<
       'platform: This installation has feature flag resources or pending cleanup jobs. Choose a runtime that supports feature flags.',
     );
   }
+}
+
+/** Plan limits that runtimes without `projectLimits` reject in a saved catalog. */
+const ROLLBACK_BLOCKING_LIMITS = ['maxProjects', 'resourcesPerProject'] as const;
+
+/**
+ * Older runtimes require exactly their own plan limit keys, so a catalog that saves a
+ * project or resource limit makes every plan read fail there. The catalog omits a
+ * limit at its plan's default, so only limits an operator changed block the rollback,
+ * and the error names each one with the default that clears it.
+ */
+export async function assertProjectLimitsRollbackSafe(client: QueryConnection): Promise<void> {
+  const result = await client.query<{
+    id: string;
+    builtin: boolean;
+    limits: Record<string, unknown>;
+  }>(
+    `SELECT plan->>'id' AS id, coalesce(plan->'builtin' = 'true'::jsonb, false) AS builtin,
+       plan->'limits' AS limits
+     FROM platform_settings, LATERAL jsonb_array_elements(value->'plans') plan
+     WHERE key='plans:catalog' AND (plan->'limits') ?| $1::text[]
+     ORDER BY plan->>'id'`,
+    [[...ROLLBACK_BLOCKING_LIMITS]],
+  );
+  if (result.rows.length === 0) {
+    return;
+  }
+  const plans = result.rows.map((plan) => {
+    const defaults = missingPlanLimitDefaults({
+      id: plan.id,
+      ...(plan.builtin && { builtin: true }),
+    });
+    const limits = ROLLBACK_BLOCKING_LIMITS.flatMap((key) =>
+      Object.hasOwn(plan.limits, key)
+        ? [`${key} is ${String(plan.limits[key])}, default ${defaults[key]}`]
+        : [],
+    );
+    return `${plan.id} (${limits.join('; ')})`;
+  });
+  throw new Error(
+    `platform: The rollback runtime cannot read the project or resource limits saved on these plans: ${plans.join(', ')}. Choose a rollback runtime that supports them, or first set each limit back to its default with \`void platform config plans set <plan-id> --file <file>\`, or reset a built-in plan with \`void platform config plans reset <plan-id>\`.`,
+  );
 }
 
 /** Older runtimes cannot run an existing Workflow, clean up its owner, or parse a catalog saved with Workflow limits. */

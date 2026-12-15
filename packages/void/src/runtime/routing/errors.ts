@@ -631,11 +631,20 @@ export function createErrorRenderer(options: ErrorRendererOptions): ErrorRendere
         const request = new Request(new URL('/' + status + '.html', c.req.url));
         const response: Response = await assets.fetch(request);
         if (response.ok) {
+          // The build writes Void's default page to 404.html without a nonce, so
+          // the request's policy would block its inline style and script.
+          const page = nonce ? await response.text() : undefined;
+          if (page === renderDefaultErrorPage(status)) {
+            return new Response(
+              c.req.method === 'HEAD' ? null : renderErrorPage(status, fallbackText, error, nonce),
+              { status, headers: { 'content-type': 'text/html; charset=utf-8' } },
+            );
+          }
           const assetCss = getErrorAssetCss(error);
           const showOverlay =
             dev && status === 500 && !!error && shouldServeHtmlErrorPage(c.req.raw);
           if (assetCss || showOverlay) {
-            const html = injectErrorAssetCss(await response.text(), assetCss);
+            const html = injectErrorAssetCss(page ?? (await response.text()), assetCss);
             const body = showOverlay
               ? injectDevErrorOverlay(
                   html,
@@ -647,7 +656,7 @@ export function createErrorRenderer(options: ErrorRendererOptions): ErrorRendere
               headers: { 'content-type': 'text/html; charset=utf-8' },
             });
           }
-          return new Response(response.body, {
+          return new Response(page ?? response.body, {
             status,
             headers: { 'content-type': 'text/html; charset=utf-8' },
           });

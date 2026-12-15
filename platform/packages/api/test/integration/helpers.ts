@@ -104,6 +104,7 @@ export type TestEnv = {
   GOOGLE_CLIENT_SECRET: string;
   DASHBOARD_URL?: string;
   AUTH_REDIRECT_URI?: string;
+  PROXY_URL?: string;
   DEV_AUTH_BYPASS?: string;
   SITE_DOMAIN?: string;
   EMAIL?: SendEmail;
@@ -826,6 +827,8 @@ export async function clearTables(db: Db): Promise<void> {
     // Not removed by the project cascade: platform cap emails and the month total.
     schema.securityNotifications,
     schema.securityPlatformSpend,
+    // Kept after a project is deleted.
+    schema.projectAuditEvents,
     sandboxDrainCheckpoints,
     domains,
     resources,
@@ -854,6 +857,7 @@ export async function clearTables(db: Db): Promise<void> {
     schema.platformLoginConnections,
     schema.platformAuthSettings,
     platformSettings,
+    schema.heldProjectNames,
   ];
   await db.execute(sql`do $$ begin
     ${sql.join(
@@ -986,6 +990,33 @@ export async function createTestProject(
   const id = `proj_test${String(n).padStart(8, '0')}`;
   await db.insert(projects).values({ id, user_id: userId, slug: s });
   return { id, slug: s };
+}
+
+/** A preview project (as an OAuth client publishes one), routed under `preview:<slug>`. */
+export async function createTestPreviewProject(
+  db: Db,
+  userId: string,
+  slug: string,
+): Promise<{ id: string; slug: string }> {
+  const clientId = `client_${slug}`;
+  await db.insert(schema.oauthClients).values({
+    id: clientId,
+    name: 'Preview client',
+    operator: 'test',
+    redirect_uris: [],
+    scopes: [],
+    secret_hash: 'unused',
+  });
+  const project = await createTestProject(db, userId, slug);
+  await db
+    .update(projects)
+    .set({
+      preview_client_id: clientId,
+      preview_workspace_id: 'workspace-1',
+      preview_expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+    })
+    .where(eq(projects.id, project.id));
+  return project;
 }
 
 export async function createTestBuild(

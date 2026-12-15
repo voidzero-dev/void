@@ -5,13 +5,9 @@ outline: deep
 
 # WebSockets
 
-::: warning ⚠️ Void Apps Only
-Typed WebSocket routes currently work in native Void apps. They aren't available in meta-framework mode yet.
-:::
+Give each chat room a URL such as `/chat/lobby`. People connected to that URL can send each other typed messages, and each room keeps its own state in a Cloudflare Durable Object.
 
-Create a `.ws.ts` route to send typed messages between your server and connected clients. Each route instance has its own Cloudflare Durable Object for shared state. WebSocket routes require the Cloudflare target.
-
-For example, `/rooms/[id]` gives each chat room its own instance. Use it for chat, presence, collaborative documents, or notifications.
+WebSocket routes require a native Void app targeting Cloudflare.
 
 ## Route files
 
@@ -84,7 +80,7 @@ export default defineRoom({
 
 `defineRoom()` adds room helpers to the hook context:
 
-- `ctx.room.broadcast(event, excludeIds?)`
+- `ctx.room.broadcast(event, excludeIds?)`: sends to every open connection. It skips connections that are closing, such as the one in `onClose`.
 - `ctx.room.getConnections()`
 - `ctx.room.getConnection(id)`
 - `ctx.connection.send(event)`
@@ -142,7 +138,7 @@ socket.send({ type: 'chat.message', text: 'hello' });
 
 ### Custom sockets
 
-By default `connect()` opens the socket with the global `WebSocket`. Pass `createWebSocket` to construct it yourself, for example to send headers from a Node client. Browsers can't set WebSocket headers, so this is only for server runtimes.
+`connect()` uses the global `WebSocket` by default. Supply `createWebSocket` to choose another implementation. For example, a Node client can send authentication headers when opening a socket. Browsers do not support custom headers on that request.
 
 This Node client connects to an app behind Cloudflare Access with [undici](https://undici.nodejs.org/)'s `WebSocket`:
 
@@ -267,7 +263,7 @@ you do not need to close the socket again in this hook.
 Every hook receives a context with:
 
 - `ctx.id`: deterministic route instance id
-- `ctx.params`: matched route params
+- `ctx.params`: matched route params, percent-decoded. Void rejects a request whose params have a malformed escape, such as `/chat/100%`, with `400` before any hook runs.
 - `ctx.user`: resolved auth user or `null`
 - `ctx.request`: the HTTP request in `onBeforeConnect`, `onConnect`, and `onRequest`. In `onMessage` and `onClose`, it is a placeholder without headers, cookies, or query. To keep request data, save it in `onConnect` with `ctx.connection.setState()` in rooms or `ctx.socket.setState()` in `defineWebSocket()`. Read it later from `ctx.connection.state` or `ctx.socket.state`.
 - `ctx.env`
@@ -296,7 +292,9 @@ export default defineRoom({
 
 TypeScript reports a pattern that no WebSocket route uses, and a param name the route doesn't have.
 
-Connection state survives hibernation because Cloudflare stores it with the socket, together with the connection's params, user, and session. Cloudflare limits this data to 16 KiB (16,384 bytes) once serialized. Void's own fields take about 0.1 KB, or about 0.7 KB with a signed-in user, plus any fields your auth config adds to the user or session. If the total goes over the limit, `setState()` throws. Keep ids and small flags in connection state. Save larger data in `ctx.storage` under a key that includes `ctx.connection.id` (`ctx.socket.id` in `defineWebSocket()`), and delete it in `onClose`.
+Keep IDs and small flags in connection state. Cloudflare restores that state when a hibernating socket wakes up. The serialized attachment has a 16 KiB limit shared with the route params, user and session. Custom auth fields count toward it too. `setState()` throws if the total exceeds the limit.
+
+For larger data, store a record in `ctx.storage` keyed by `ctx.connection.id` (`ctx.socket.id` in `defineWebSocket()`). Delete it in `onClose`.
 
 If a route does not define `onRequest()`, non-WebSocket requests return `426 Upgrade Required`.
 

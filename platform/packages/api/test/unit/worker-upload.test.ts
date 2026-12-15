@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { getEventListeners } from 'node:events';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import {
   WORKER_UPLOAD_BUDGET_MS,
@@ -6,6 +7,7 @@ import {
   WORKER_UPLOAD_OUT_OF_TIME,
   blobWorkerModule,
   r2WorkerModule,
+  readR2Bytes,
   uploadWatchdog,
   withKnownLength,
   workerUploadBody,
@@ -488,7 +490,6 @@ function progressAt(lastProgressAt: number, doneAt?: number): UploadProgress {
     sourcesTotal: 0,
     sourceWaitMs: 0,
     pulling: false,
-    copying: false,
     lastProgressAt,
     done: doneAt !== undefined,
     doneAt,
@@ -550,51 +551,6 @@ describe('uploadWatchdog', () => {
     watchdog.dispose();
   });
 
-  it('reports a stall on the module copy when it takes no chunk', async () => {
-    vi.useFakeTimers({ now: 0, toFake: ['setTimeout', 'clearTimeout', 'Date'] });
-    const { modules } = storedModules([6, 6]);
-    let aborted = false;
-    const upload = workerUploadBody({}, modules, undefined, {
-      // Never takes the chunk until the body stops.
-      write: () =>
-        new Promise<void>((resolve) => {
-          const wait = setInterval(() => {
-            if (aborted) {
-              clearInterval(wait);
-              resolve();
-            }
-          }, 1);
-        }),
-      close() {},
-      abort() {
-        aborted = true;
-      },
-    });
-    const watchdog = uploadWatchdog(upload.progress, { ...limits, deadline: 480_000 });
-    const reader = upload.stream.getReader();
-    const drained = (async () => {
-      for (;;) {
-        if ((await reader.read()).done) {
-          return;
-        }
-      }
-    })();
-    drained.catch(() => {});
-    while (!upload.progress().copying) {
-      await new Promise((resolve) => {
-        setImmediate(resolve);
-      });
-    }
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(watchdog.fired()).toBe('idle');
-    expect(watchdog.stalledOn()).toBe('copy');
-    upload.release(watchdog.signal.reason);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(aborted).toBe(true);
-    await expect(drained).rejects.toThrow();
-    watchdog.dispose();
-  });
-
   it('reports a stall on the Cloudflare side when the body is not read', async () => {
     vi.useFakeTimers({ now: 0 });
     const { modules } = storedModules([6, 6]);
@@ -646,6 +602,25 @@ describe('uploadWatchdog', () => {
     expect(vi.getTimerCount()).toBe(1);
     watchdog.dispose();
     expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe('readR2Bytes', () => {
+  it('reads the whole object and leaves no listener on the signal', async () => {
+    const r2 = bucket({ key: encoder.encode('hello world') });
+    const signal = new AbortController().signal;
+    expect(await readR2Bytes(r2, 'key', signal)).toEqual(encoder.encode('hello world'));
+    expect(await readR2Bytes(r2, 'missing', signal)).toBeNull();
+    expect(getEventListeners(signal, 'abort')).toEqual([]);
+  });
+
+  it('starts no read once the signal has aborted', async () => {
+    const r2 = bucket({ key: encoder.encode('hello') });
+    const controller = new AbortController();
+    const reason = new Error('gave up');
+    controller.abort(reason);
+    await expect(readR2Bytes(r2, 'key', controller.signal)).rejects.toBe(reason);
+    expect(r2.requested).toEqual([]);
   });
 });
 

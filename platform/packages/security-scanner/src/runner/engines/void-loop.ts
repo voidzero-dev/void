@@ -1,6 +1,8 @@
 // Engine B: Void's own tool loop for `@cf/*` models. Chat-completions messages
 // through the model proxy at `http://model.void.internal`, the four scan tools,
-// at most `maxTurns` model calls per session, one repair turn (spec §8.1).
+// at most `maxTurns` model calls per session, one repair turn (spec §8.1). A session asks
+// for the report once the scan's caps fall to its share (`x-void-scan-budget-left`,
+// `SessionSpec.wrapUpAt`) or the proxy says one is near (`x-void-scan-wrap-up`).
 
 import { jsonFromText, validateFindingsLenient, validateFindingsTextLenient } from '../coerce.ts';
 import { classifyProxyStop, PROXY_STOP_HEADER, readProxyStopReason } from '../status.ts';
@@ -11,10 +13,18 @@ import type { FsTools, ToolResult } from '../tools/fs.ts';
 import { count, delay } from '../util.ts';
 import { describeValidationError } from '../validate-findings.ts';
 import { emptyStats } from './types.ts';
-import type { Engine, SessionOutcome, SessionSpec } from './types.ts';
+import type { Engine, SessionOutcome, SessionSpec, WrapUpReason } from './types.ts';
 
 const VOID_LOOP_VERSION = 'void-loop/1';
 export const MODEL_BASE_URL = 'http://model.void.internal';
+const WRAP_UP_HEADER = 'x-void-scan-wrap-up';
+const BUDGET_LEFT_HEADER = 'x-void-scan-budget-left';
+const WRAP_UP_REASONS = [
+  'spend',
+  'calls',
+  'tokens',
+  'time',
+] as const satisfies ReadonlyArray<WrapUpReason>;
 
 export type VoidLoopOptions = {
   model: string;
@@ -31,12 +41,17 @@ type ChatMessage =
   | { role: 'assistant'; content: string | null; tool_calls?: Array<ToolCall> }
   | { role: 'tool'; tool_call_id: string; content: string };
 type Json = Record<string, unknown>;
-type CallResult = { ok: true; body: Json } | { ok: false; outcome: OutcomeBody; retry?: boolean };
+type CallResult =
+  | { ok: true; body: Json; wrapUp?: WrapUpReason; budgetLeft?: number }
+  | { ok: false; outcome: OutcomeBody; retry?: boolean };
 
 const NO_SUBMIT_NUDGE =
   'You answered without calling a tool. Call submit_findings now with your report, as the system prompt says.';
 const LAST_TURN_NOTE =
   'This is your last turn. Call submit_findings now with every candidate so far and set run_status as the system prompt says.';
+/** A verify session submits exactly one record (phases.ts `oneRecordAtMost`). */
+const VERIFY_LAST_TURN_NOTE =
+  'This is your last turn. Call submit_findings now with exactly one record for the candidate, with the verdict the code shows so far.';
 const ABORTED: CallResult = { ok: false, outcome: { kind: 'aborted' } };
 
 const asFunction = (tool: { name: string; description: string; parameters: Json }) => ({
@@ -83,7 +98,13 @@ export function createVoidLoopEngine(options: VoidLoopOptions): Engine {
     if (typeof body !== 'object' || body === null || Array.isArray(body)) {
       return infrastructure('model_bad_response', 'model answer is not a JSON object');
     }
-    return { ok: true, body: body as Json };
+    const wrapUp = response.headers.get(WRAP_UP_HEADER)?.trim();
+    return {
+      ok: true,
+      body: body as Json,
+      wrapUp: WRAP_UP_REASONS.find((r) => r === wrapUp),
+      budgetLeft: readBudgetLeft(response.headers.get(BUDGET_LEFT_HEADER)),
+    };
   }
 
   /** Any failure that is not a proxy stop is retried once (README "Model proxy stops"). */
@@ -126,13 +147,21 @@ export function createVoidLoopEngine(options: VoidLoopOptions): Engine {
       // check: a model that wandered once still gets its retry for the report itself.
       let nudgeUsed = false;
       let repairUsed = false;
+      let lastTurnNoted = false;
+      let budgetLeft = spec.budgetLeft;
       while (stats.turns < spec.maxTurns) {
         if (spec.signal?.aborted) {
           return done({ kind: 'aborted' });
         }
-        // A session that runs out of turns loses its work, so warn on the last one.
-        if (stats.turns > 0 && stats.turns === spec.maxTurns - 1) {
-          addUserNote(messages, LAST_TURN_NOTE);
+        // A session cut by its turn limit or a scan cap loses its work, so warn once: on the
+        // last turn, once the caps fall to this session's share (also before its first
+        // call, when they already had), or once the proxy says a cap is near.
+        const lastTurn = stats.turns > 0 && stats.turns === spec.maxTurns - 1;
+        const shareUsed =
+          spec.wrapUpAt !== undefined && budgetLeft !== undefined && budgetLeft <= spec.wrapUpAt;
+        if (!lastTurnNoted && (lastTurn || shareUsed || stats.wrapUp !== undefined)) {
+          addUserNote(messages, spec.phase === 'verify' ? VERIFY_LAST_TURN_NOTE : LAST_TURN_NOTE);
+          lastTurnNoted = true;
         }
         const call = await callModel(messages, spec);
         if (!call.ok) {
@@ -140,6 +169,11 @@ export function createVoidLoopEngine(options: VoidLoopOptions): Engine {
         }
         stats.turns++;
         stats.modelCalls++;
+        stats.wrapUp ??= call.wrapUp;
+        if (call.budgetLeft !== undefined) {
+          budgetLeft = call.budgetLeft;
+          stats.budgetLeft = call.budgetLeft;
+        }
         const usage = (call.body.usage ?? {}) as Json;
         stats.inputTokens += count(usage.prompt_tokens);
         stats.outputTokens += count(usage.completion_tokens);
@@ -287,6 +321,13 @@ function addUserNote(messages: Array<ChatMessage>, note: string): void {
   } else {
     messages.push({ role: 'user', content: note });
   }
+}
+
+/** `x-void-scan-budget-left`: a share in [0, 1], or `undefined` when absent or unreadable. */
+function readBudgetLeft(value: string | null): number | undefined {
+  const text = value?.trim() ?? '';
+  const share = text === '' ? Number.NaN : Number(text);
+  return share >= 0 && share <= 1 ? share : undefined;
 }
 
 function parseArguments(value: string): Json | null {

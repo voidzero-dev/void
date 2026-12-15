@@ -146,6 +146,10 @@ export type VoidRouter = {
    * `cacheFor`. Always false during SSR.
    */
   isPrefetched(href: string): boolean;
+  /** The rendered visit's page prefetch, including a consumed one-shot prefetch. */
+  readonly prefetchSignal?: AbortSignal;
+  /** Stable identity shared by this router's facades and prefetch context factories. */
+  readonly prefetchScope?: object;
 };
 
 export type VoidRouterAdapter = PageNavigationAdapter & {
@@ -257,9 +261,14 @@ export function createRouterFacade(
   getCurrentUrl: () => string,
   getCurrentParams: () => Record<string, string> = () => router.params,
   getCurrentQuery: () => Record<string, unknown> = () => readPageQuery(router),
+  getPrefetchSignal: () => AbortSignal | undefined = () => router.prefetchSignal,
 ): VoidRouter {
   const readPage = createRouterPageReader();
   return {
+    prefetchScope: router.prefetchScope,
+    get prefetchSignal() {
+      return getPrefetchSignal();
+    },
     get _hoverDelay() {
       return router._hoverDelay;
     },
@@ -395,12 +404,12 @@ export function refreshPage(
   });
 }
 
-export async function submitAction(
+export async function submitAction<TResult = unknown>(
   router: VoidRouter,
   url: string,
   options: VisitOptions,
   errorOptions?: { throwOnError?: boolean },
-): Promise<ActionResult> {
+): Promise<ActionResult<PageData | undefined, TResult>> {
   // An action on the page it runs on re-renders that page, so its loader sees the
   // page query and the URL, scroll and history entry stay as they are.
   const page = withPageQuery(url, window.location);
@@ -408,8 +417,16 @@ export async function submitAction(
     url = page.url;
     options = { ...options, _preservedQuery: page.preserved };
   }
+  // A "reload: false" action answers with its result alone. Asking for it costs
+  // nothing on servers that re-render instead: they ignore the request.
+  let published: { result: TResult } | undefined;
   try {
-    const pageData = await router.visit(url, options);
+    const pageData = await router.visit(url, {
+      ...options,
+      _onActionResult: (result) => {
+        published = { result: result as TResult };
+      },
+    });
     if (
       typeof pageData === 'object' &&
       pageData !== null &&
@@ -426,7 +443,7 @@ export async function submitAction(
         }),
       };
     }
-    return { ok: true, pageData: pageData as PageData };
+    return { ok: true, pageData: pageData as PageData, ...published };
   } catch (error) {
     if (
       isCallSiteActionError(error) ||
@@ -485,17 +502,12 @@ export function createActionClient(
       url,
       options?.params as Record<string, string> | undefined,
     );
-    let published: { result: ResolveActionResult<U> } | undefined;
-    const reply = await submitAction(_router, resolvedUrl, {
+    return submitAction<ResolveActionResult<U>>(_router, resolvedUrl, {
       method,
       data,
       preserveScroll: options?.preserveScroll,
       ...defaults,
-      _onActionResult: (result) => {
-        published = { result: result as ResolveActionResult<U> };
-      },
     });
-    return reply.ok && published ? { ...reply, ...published } : reply;
   }
 
   return { action, setActionRouter };
@@ -518,7 +530,7 @@ export async function createVoidRouter(config: VoidRouterConfig): Promise<{
   let activeNavigationId: number | null = null;
   // The page in the address bar, and the page on screen. They differ while a visit has
   // rendered but not committed, and after its commit fails.
-  type RenderedPage = Pick<PageNavigationResult, 'pageData' | 'component' | 'layouts'>;
+  type RenderedPage = PageNavigationResult;
   let committedPage: RenderedPage = {
     pageData: engine.initialPageData,
     component: engine.initialComponent,
@@ -653,6 +665,10 @@ export async function createVoidRouter(config: VoidRouterConfig): Promise<{
 
   const readPage = createRouterPageReader();
   const router: VoidRouter = {
+    get prefetchSignal() {
+      return renderedPage.prefetchSignal;
+    },
+    prefetchScope: engine.prefetchScope,
     _hoverDelay: engine._hoverDelay,
     _prefetchDefaultStrategy: engine._prefetchDefaultStrategy,
 

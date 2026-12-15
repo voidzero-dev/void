@@ -13,6 +13,7 @@ import {
   SECURITY_PROVIDER_NAMES,
   SECURITY_PROVIDER_NOTICE_VERSION,
   securityModelBadges,
+  securityModelSavedIds,
   securityModelThirdPartyHost,
   securityProviderNotice,
 } from '@void/platform/security-models';
@@ -990,18 +991,15 @@ async function securityPolicyPreviewCounts(
   const pickedBlockedAccepted: Partial<Record<SecurityModelId, number>> = {};
   const thirdPartyDefault = isThirdPartySecurityModel(next.defaultModel);
   for (const id of changes.blocked) {
-    pickedBlocked[id] = await countProjects(
-      db,
-      'all',
-      protects,
-      eq(projectSecuritySettings.model, id),
-    );
+    // A pick saved under a renamed ID runs on its replacement, so it counts here too.
+    const picked = inArray(projectSecuritySettings.model, [...securityModelSavedIds(id)]);
+    pickedBlocked[id] = await countProjects(db, 'all', protects, picked);
     if (thirdPartyDefault && (pickedBlocked[id] ?? 0) > 0) {
       pickedBlockedAccepted[id] = await countProjects(
         db,
         'all',
         protects,
-        sql`${projectSecuritySettings.model} = ${id} AND ${projectSecuritySettings.provider_notice_version} = ${SECURITY_PROVIDER_NOTICE_VERSION}`,
+        sql`${picked} AND ${projectSecuritySettings.provider_notice_version} = ${SECURITY_PROVIDER_NOTICE_VERSION}`,
       );
     }
   }

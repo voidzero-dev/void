@@ -3,6 +3,7 @@ import { verifyEmailReceipt } from '@void/platform/email-protocol';
 import { isProjectId } from '@voidcloud/api/id';
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
+import { aiDeliveryStream } from './ai-stream.ts';
 import { ai } from './ai.ts';
 import { asString } from './body.ts';
 import { proxyCapabilityEnabled } from './capabilities.ts';
@@ -14,7 +15,7 @@ import { kv } from './kv.ts';
 import { checkUsageBlock } from './metered.ts';
 import { isPlatformDisabled } from './platform-lifecycle.ts';
 import { verifyTenantProxyToken } from './proxy-token.ts';
-import { r2 } from './r2.ts';
+import { r2, r2DownloadBlocks } from './r2.ts';
 import { readRequestJson, requestBodyMaxBytes, RequestBodyError } from './request-body.ts';
 import { verifyPrerenderAuthority, verifyProjectDeployAccess } from './resolve.ts';
 import { revalidate } from './revalidate.ts';
@@ -263,8 +264,14 @@ app.post('/*', async (context, next) => {
       path.startsWith('/ai/') ||
       path === '/r2/get')
   ) {
+    let stream = context.res.body;
+    if (path === '/r2/get') {
+      stream = r2DownloadBlocks(stream, context.res.headers);
+    } else if (path.startsWith('/ai/')) {
+      stream = aiDeliveryStream(stream);
+    }
     context.res = new Response(
-      guardHumanStream(context.res.body, revalidateHuman, context.req.raw.signal),
+      guardHumanStream(stream, revalidateHuman, context.req.raw.signal),
       context.res,
     );
   }

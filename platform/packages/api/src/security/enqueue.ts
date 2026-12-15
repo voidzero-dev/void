@@ -55,6 +55,11 @@ export function securityScanInputPrefix(projectId: string, deploymentId: string)
   return `security-scans/${projectId}/${deploymentId}/`;
 }
 
+/** Where a snapshot keeps the deployment's original sources, written before `modules.json`. */
+export function securityScanOriginalSourcesKey(prefix: string): string {
+  return `${prefix}original-sources.json`;
+}
+
 export function securityScanProjectPrefix(projectId: string): string {
   return `security-scans/${projectId}/`;
 }
@@ -331,12 +336,14 @@ async function enqueueInSavepoint(
  * After the commit: copy Worker modules nothing else keeps (inline `workerFiles`, and a
  * skipped row so a later gate, rescan or exposure catch-up scan can read them), then
  * move the row to `queued` and poke. A failed copy ends the row `failed (input_missing)`. Never throws.
+ * `originalSources` (a store deploy's) goes with the modules, so a later scan reads the files.
  */
 export async function finishSecurityScanEnqueue(
   env: Pick<ApiEnv['Bindings'], 'STATIC_ASSETS_R2' | 'SECURITY_SCAN_SCHEDULER'>,
   db: DbOrTx,
   scan: SecurityScanEnqueued | null,
   modules: ReadonlyArray<WorkerModule> = [],
+  originalSources?: WorkerModule,
 ): Promise<void> {
   if (!scan) {
     return;
@@ -345,7 +352,7 @@ export async function finishSecurityScanEnqueue(
   try {
     const copy =
       modules.length > 0 && (scan.status === 'skipped' || scan.inputPrefix === null)
-        ? await copySecurityScanModules(env.STATIC_ASSETS_R2, scan, modules)
+        ? await copySecurityScanModules(env.STATIC_ASSETS_R2, scan, modules, originalSources)
         : null;
     if (scan.status === 'skipped') {
       if (copy?.ok) {
@@ -426,14 +433,18 @@ export async function pokeSecurityScanScheduler(
 
 type CopyResult = Readonly<{ ok: true; key: string }> | Readonly<{ ok: false; reason: string }>;
 
-/** `modules/{i}`, then `modules.json` last (a copy without it is incomplete); 50 MB, 30 s. */
+/**
+ * `modules/{i}` and the original sources, then `modules.json` last (a copy without it is
+ * incomplete); 50 MB together, 30 s.
+ */
 async function copySecurityScanModules(
   r2: R2Bucket,
   scan: SecurityScanEnqueued,
   modules: ReadonlyArray<WorkerModule>,
+  originalSources: WorkerModule | undefined,
 ): Promise<CopyResult> {
   const prefix = securityScanInputPrefix(scan.projectId, scan.deploymentId);
-  const total = modules.reduce((sum, module) => sum + module.size, 0);
+  const total = modules.reduce((sum, module) => sum + module.size, originalSources?.size ?? 0);
   if (total > SECURITY_SCAN_COPY_MAX_BYTES) {
     console.warn('[security-scan] Worker modules too large to copy for the scan', {
       scanId: scan.scanId,
@@ -455,6 +466,12 @@ async function copySecurityScanModules(
       const key = `${prefix}modules/${index}`;
       await r2.put(key, withKnownLength(await module.open(), module.size));
       entries.push({ name: module.name, type: module.type, size: module.size, key });
+    }
+    if (originalSources && !stopped) {
+      await r2.put(
+        securityScanOriginalSourcesKey(prefix),
+        withKnownLength(await originalSources.open(), originalSources.size),
+      );
     }
     if (stopped) {
       return { ok: false, reason: 'timeout' };

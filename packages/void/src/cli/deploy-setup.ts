@@ -2,6 +2,7 @@ import { getToken } from './auth.ts';
 import { PlatformClient } from './client.ts';
 import { promptAndCreateProject } from './create-project.ts';
 import { cancel, confirm, isCancel, log } from './interactive-prompts.ts';
+import { KeychainUnavailableError } from './keyring.ts';
 import { promptForLoginToken } from './login.ts';
 import { attachSelectedPlatform, readProjectConfig, writeProjectConfig } from './project.ts';
 import type { ProjectConfig } from './project.ts';
@@ -20,7 +21,17 @@ export async function maybeSetupDeployProject(root: string): Promise<ProjectConf
     return null;
   }
 
-  const existingToken = getToken(root);
+  let existingToken: string | null;
+  try {
+    existingToken = getToken(root);
+  } catch (error) {
+    // Linking is optional here, so a locked keychain shouldn't fail the rest of setup.
+    if (!(error instanceof KeychainUnavailableError)) {
+      throw error;
+    }
+    log.warn(`${error.message} Link the project later with \`void project link\`.`);
+    return null;
+  }
   const shouldSetup = await confirm({
     message: existingToken
       ? 'Link your Void project now?'

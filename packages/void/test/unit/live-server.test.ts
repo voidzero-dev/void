@@ -14,15 +14,35 @@ const LIMITS: LiveLimits = {
 };
 
 describe('live Durable Object runtime', () => {
-  it('rejects duplicate stream ids at startup', () => {
-    const id = `duplicate-${crypto.randomUUID()}`;
+  // A Vite plugin or test runner evaluating a module again defines the same stream again.
+  it('replaces a stream defined again outside a built Worker', () => {
+    const id = `redefined-${crypto.randomUUID()}`;
     defineLiveStream({ id, allowAnonymousControl: true });
-    expect(() => defineLiveStream({ id, allowAnonymousControl: true })).toThrow(
-      `live: duplicate stream id "${id}".`,
-    );
+    expect(() => defineLiveStream({ id, allowAnonymousControl: true })).not.toThrow();
   });
 
-  it('rejects invalid live limits before registering the stream id', () => {
+  it('rejects a repeated stream id once the built Worker entry checks', async () => {
+    vi.resetModules();
+    const live = await import('../../src/runtime/live/index.ts');
+    live.defineLiveStream({ id: 'before', allowAnonymousControl: true });
+    live.defineLiveStream({ id: 'before', allowAnonymousControl: true });
+    expect(() => live.__checkLiveStreamIds()).toThrow(
+      'live: stream id "before" is defined twice in this Worker.',
+    );
+
+    vi.resetModules();
+    const fresh = await import('../../src/runtime/live/index.ts');
+    fresh.defineLiveStream({ id: 'once', allowAnonymousControl: true });
+    fresh.__checkLiveStreamIds();
+    expect(() => fresh.defineLiveStream({ id: 'once', allowAnonymousControl: true })).toThrow(
+      'live: stream id "once" is defined twice in this Worker.',
+    );
+    expect(() =>
+      fresh.defineLiveStream({ id: 'other', allowAnonymousControl: true }),
+    ).not.toThrow();
+  });
+
+  it('rejects invalid live limits', () => {
     const id = `limits-${crypto.randomUUID()}`;
 
     expect(() =>
@@ -39,7 +59,6 @@ describe('live Durable Object runtime', () => {
         limits: { maxSubscriptionsPerTopic: 257 },
       }),
     ).toThrow('limits.maxSubscriptionsPerTopic must be at most 256');
-    expect(() => defineLiveStream({ id, allowAnonymousControl: true })).not.toThrow();
   });
 
   it('returns per-operation errors for invalid control operations', async () => {
@@ -402,6 +421,141 @@ describe('live Durable Object runtime', () => {
     });
     await reader.cancel();
   });
+
+  it('reconnects when unregistering the previous connection topics fails', async () => {
+    const topicKey = await topicDigest('app', 'post:12');
+    const harness = createHarness({
+      fetch(name, request) {
+        if (
+          name === `live:app:topic:${topicKey}` &&
+          new URL(request.url).pathname === '/unregister'
+        ) {
+          return Promise.reject(new Error('topic unavailable'));
+        }
+      },
+    });
+    const {
+      connection,
+      message,
+      reader: firstReader,
+    } = await connectAndSubscribe(harness, 'connection-reconnect-1', [
+      { kind: 'subscribe', id: 'post-card', topic: 'post:12' },
+    ]);
+
+    const second = await connection.fetch(jsonRequest('/connect', message));
+    const reader = second.body!.getReader();
+    expect(second.status).toBe(200);
+    expect(await readFrame(reader)).toBe(': connected');
+
+    await firstReader.cancel().catch(() => {});
+    await reader.cancel();
+  });
+
+  it('acknowledges an unsubscribe when unregistering its topic row fails', async () => {
+    const topicKey = await topicDigest('app', 'post:12');
+    const harness = createHarness({
+      fetch(name, request) {
+        if (
+          name === `live:app:topic:${topicKey}` &&
+          new URL(request.url).pathname === '/unregister'
+        ) {
+          return Promise.reject(new Error('topic unavailable'));
+        }
+      },
+    });
+    const { connection, message, reader } = await connectAndSubscribe(
+      harness,
+      'connection-unsubscribe-1',
+      [
+        { kind: 'subscribe', id: 'post-card', topic: 'post:12' },
+        { kind: 'subscribe', id: 'comments', topic: 'comment:2323' },
+      ],
+    );
+
+    const response = await connection.fetch(
+      jsonRequest('/control', {
+        ...message,
+        operations: [
+          { kind: 'unsubscribe', id: 'post-card' },
+          { kind: 'unsubscribe', id: 'comments' },
+        ],
+      }),
+    );
+
+    expect(await response.json()).toEqual({
+      accepted: true,
+      connectionId: 'connection-unsubscribe-1',
+      results: [
+        { ok: true, kind: 'unsubscribe', id: 'post-card' },
+        { ok: true, kind: 'unsubscribe', id: 'comments' },
+      ],
+    });
+    // The stale topic row is pruned on the next publish instead of delivering.
+    expect(await harness.subscriberCount(`live:app:topic:${topicKey}`)).toBe(1);
+    await harness.publish('app', 'post:12', { title: 'Ignored' });
+    expect(await harness.subscriberCount(`live:app:topic:${topicKey}`)).toBe(0);
+    await reader.cancel();
+  });
+
+  it.each([
+    ['another topic', 'post:13'],
+    ['the same topic', 'post:12'],
+  ])(
+    'stops delivering an unsubscribed row whose unregister failed after the id subscribes to %s',
+    async (_case, nextTopic) => {
+      const oldTopicKey = await topicDigest('app', 'post:12');
+      let failUnregister = true;
+      const harness = createHarness({
+        fetch(name, request) {
+          if (
+            failUnregister &&
+            name === `live:app:topic:${oldTopicKey}` &&
+            new URL(request.url).pathname === '/unregister'
+          ) {
+            return Promise.reject(new Error('topic unavailable'));
+          }
+        },
+      });
+      const { connection, message, reader } = await connectAndSubscribe(
+        harness,
+        'connection-resubscribe-1',
+        [{ kind: 'subscribe', id: 'post-card', topic: 'post:12' }],
+      );
+      await connection.fetch(
+        jsonRequest('/control', {
+          ...message,
+          operations: [{ kind: 'unsubscribe', id: 'post-card' }],
+        }),
+      );
+      failUnregister = false;
+      await connection.fetch(
+        jsonRequest('/control', {
+          ...message,
+          operations: [{ kind: 'subscribe', id: 'post-card', topic: nextTopic }],
+        }),
+      );
+
+      await harness.publish('app', 'post:12', { title: 'one' });
+      await harness.publish('app', nextTopic, { title: 'two' });
+
+      const frames = [parseData(await readFrame(reader))];
+      if (nextTopic === 'post:12') {
+        frames.push(parseData(await readFrame(reader)));
+      }
+      expect(frames).toEqual(
+        nextTopic === 'post:12'
+          ? [
+              { subscriptionId: 'post-card', topic: 'post:12', data: { title: 'one' } },
+              { subscriptionId: 'post-card', topic: 'post:12', data: { title: 'two' } },
+            ]
+          : [{ subscriptionId: 'post-card', topic: 'post:13', data: { title: 'two' } }],
+      );
+      expect(await harness.subscriberCount(`live:app:topic:${oldTopicKey}`)).toBe(
+        nextTopic === 'post:12' ? 1 : 0,
+      );
+      await reader.cancel();
+    },
+  );
 
   it('delivers multiple topics over one connection and unsubscribes individually', async () => {
     const harness = createHarness();

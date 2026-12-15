@@ -7,6 +7,40 @@ outline: deep
 
 Create a file in `routes/` to add an endpoint, and export a handler for each HTTP method you want to support. Void uses [Hono](https://hono.dev) for routing and middleware.
 
+To serve JSON at `/api/hello`, create `routes/api/hello.ts` and export `GET`:
+
+```ts
+// routes/api/hello.ts  →  GET /api/hello
+import { defineHandler } from 'void';
+
+export const GET = defineHandler((c) => {
+  return { message: 'Hello!', timestamp: Date.now() };
+});
+```
+
+To read and create users at the same URL, export both `GET` and `POST` from the route:
+
+```ts
+// routes/api/users/index.ts  →  GET + POST /api/users
+import { users } from '@schema';
+import { defineHandler } from 'void';
+import { db } from 'void/db';
+
+export const GET = defineHandler(async () => {
+  return await db.select().from(users);
+});
+
+export const POST = defineHandler(async (c) => {
+  const body = await c.req.json();
+  await db.insert(users).values({ name: body.name });
+  return { created: true };
+});
+```
+
+`GET` handlers also answer `HEAD` requests automatically.
+
+See [Database](./database.md) for queries with D1, PostgreSQL, or MySQL.
+
 ## Route Files
 
 Create route handlers in `routes/` using `.ts`, `.tsx`, `.js`, `.jsx`, `.mts`, or `.mjs`. Each file maps to a URL path based on its location in the filesystem:
@@ -63,40 +97,6 @@ routes/
 `.dev` routes run only in development; `.prod` routes run in builds, deployments, and production previews. A resource imported only in `.dev` route files is not provisioned for production. Imports in directory middleware and other helper files count for both environments.
 
 Suffixes apply in `routes/` and [`pages/`](./pages-routing/overview.md#environment-only-pages), not in `middleware/`, `crons/`, or `queues/`. `void prepare` generates types for both environments.
-
-Each file exports named HTTP method constants to handle specific methods:
-
-```ts
-// routes/api/hello.ts  →  GET /api/hello
-import { defineHandler } from 'void';
-
-export const GET = defineHandler((c) => {
-  return { message: 'Hello!', timestamp: Date.now() };
-});
-```
-
-A file can export multiple methods:
-
-```ts
-// routes/api/users/index.ts  →  GET + POST /api/users
-import { users } from '@schema';
-import { defineHandler } from 'void';
-import { db } from 'void/db';
-
-export const GET = defineHandler(async () => {
-  return await db.select().from(users);
-});
-
-export const POST = defineHandler(async (c) => {
-  const body = await c.req.json();
-  await db.insert(users).values({ name: body.name });
-  return { created: true };
-});
-```
-
-`GET` handlers also answer `HEAD` requests automatically.
-
-See [Database](./database.md) for queries with D1, PostgreSQL, or MySQL.
 
 ### JSX handlers
 

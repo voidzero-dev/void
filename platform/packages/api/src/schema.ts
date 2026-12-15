@@ -21,6 +21,11 @@ import {
 import type { PlatformOidcIdentity, CompanyIdentity } from './auth/identity-types.ts';
 import type { OAuthScope, OAuthRequestData, OAuthSession } from './auth/oauth-types.ts';
 import type { PlatformWorkerName, PlatformEnv } from './operator/platform-workers.ts';
+import type {
+  ProjectAuditAction,
+  ProjectAuditActor,
+  ProjectAuditDetails,
+} from './project-audit.ts';
 import type { PlanId } from './tiers.ts';
 import type {
   InvitationEmailDeliveryStatus,
@@ -427,6 +432,16 @@ export const projects = pgTable(
   ],
 );
 
+// A deleted project's slug and email alias, held for its former owner until
+// `held_until` so the next person to claim the name does not inherit its traffic,
+// OAuth callbacks or mail. No foreign keys: the hold outlives the project, and
+// deleting the former owner's account does not release it early.
+export const heldProjectNames = pgTable('held_project_names', {
+  name: text('name').primaryKey(),
+  former_owner_id: text('former_owner_id').notNull(),
+  held_until: timestamp('held_until', { mode: 'string', withTimezone: true }).notNull(),
+});
+
 export const projectAiLogging = pgTable(
   'project_ai_logging',
   {
@@ -601,6 +616,40 @@ export const projectAccessEvents = pgTable(
     check(
       'project_access_events_action_check',
       sql`${table.action} IN ('invited', 'invitation_resent', 'member_added', 'accepted', 'declined', 'invitation_revoked', 'role_changed', 'member_removed', 'left')`,
+    ),
+  ],
+);
+
+/**
+ * A project's history: who changed its team, secrets, protection or existence.
+ * `project_id` has no foreign key and `project_slug` is a snapshot, so the
+ * history outlives the project. Secret events name the secret, never its value.
+ */
+export const projectAuditEvents = pgTable(
+  'project_audit_events',
+  {
+    id: text('id').primaryKey(),
+    project_id: text('project_id').notNull(),
+    project_slug: text('project_slug').notNull(),
+    actor_kind: text('actor_kind').notNull().$type<ProjectAuditActor['kind']>(),
+    actor_user_id: text('actor_user_id'),
+    actor_role: text('actor_role'),
+    action: text('action').notNull().$type<ProjectAuditAction>(),
+    subject_user_id: text('subject_user_id'),
+    details: jsonb('details').$type<ProjectAuditDetails>().notNull().default({}),
+    created_at: timestamp('created_at', { mode: 'string', withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    index('idx_project_audit_events_project_created').on(
+      table.project_id,
+      table.created_at,
+      table.id,
+    ),
+    check(
+      'project_audit_events_actor_kind_check',
+      sql`${table.actor_kind} IN ('user', 'installation_admin', 'system')`,
     ),
   ],
 );
@@ -904,6 +953,24 @@ export const domains = pgTable(
     created_at: timestamp('created_at', { mode: 'string' }).notNull().defaultNow(),
   },
   (table) => [index('idx_domains_project_id').on(table.project_id, table.created_at)],
+);
+
+// A project's claim on a custom hostname in a zone listed in the
+// `domains.verifiedZones` setting. Void creates the hostname only after the
+// project publishes `token` at `_void-challenge.<hostname>`, or a platform
+// administrator approves the claim. The claim stays valid for that project.
+export const domainChallenges = pgTable(
+  'domain_challenges',
+  {
+    project_id: text('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'cascade' }),
+    hostname: text('hostname').notNull(),
+    token: text('token').notNull(),
+    approved_by: text('approved_by'),
+    created_at: timestamp('created_at', { mode: 'string' }).notNull().defaultNow(),
+  },
+  (table) => [primaryKey({ columns: [table.project_id, table.hostname] })],
 );
 
 // ---------------------------------------------------------------------------

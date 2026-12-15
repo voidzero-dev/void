@@ -844,6 +844,21 @@ describe('managed shared subdomain recipients', () => {
     expect(await env.db.select().from(projects).where(eq(projects.id, project.id))).toHaveLength(1);
   });
 
+  it('keeps a rate-limited create unknown instead of rejecting it', async () => {
+    const { project } = await setup({
+      failOn: {
+        literalRuleCreate: {
+          status: 429,
+          message: 'rate limited',
+          response: () => new Response('rate limited', { status: 429 }),
+        },
+      },
+      failBeforeEffect: ['literalRuleCreate'],
+    });
+    await reconcileSharedEmailRecipient(env.db, bindings(), project.id);
+    expect(await ledger()).toMatchObject({ status: 'unknown' });
+  });
+
   it('fails readback and cleanup closed when the exact recorded rule changes action', async () => {
     const { project, provider } = await setup();
     await reconcileSharedEmailRecipient(env.db, bindings(), project.id);
@@ -1138,6 +1153,33 @@ describe('project email alias recipients', () => {
     });
     expect(await getSharedEmailRecipientReadiness(env.db, bindings(), project.id)).toMatchObject({
       recipient: aliasAddress,
+      status: 'ready',
+    });
+  });
+
+  it('keeps the scheduled repair moving past a project whose old alias cannot be removed', async () => {
+    const { project, user } = await setup();
+    await setEmailAlias(project.id, 'team-inbox');
+    await reconcileSharedEmailRecipient(env.db, bindings(), project.id);
+    // The old alias row is held by a live lease, so its removal throws before
+    // the new alias has a row. That missing row sorts the project first.
+    await env.db
+      .update(emailSharedRecipients)
+      .set({ status: 'reconciling', lease_started_at: sql`now()` })
+      .where(eq(emailSharedRecipients.recipient, aliasAddress));
+    await setEmailAlias(project.id, 'new-inbox');
+    const second = await createTestProject(env.db, user.id, 'second-project');
+    await deployEmailHandlers(second.id);
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    await reconcileSharedEmailRecipients(env.db, bindings(), 1);
+    expect(errors).toHaveBeenCalledWith(expect.stringContaining(project.id), expect.anything());
+    expect((await recipientRows(project.id)).get('new-inbox@mail.example.com')).toMatchObject({
+      status: 'ready',
+    });
+    // The failing project has now recorded an attempt, so the next run reaches the other one.
+    await reconcileSharedEmailRecipients(env.db, bindings(), 1);
+    expect(await getSharedEmailRecipientReadiness(env.db, bindings(), second.id)).toMatchObject({
       status: 'ready',
     });
   });

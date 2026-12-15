@@ -226,6 +226,10 @@ const config = defineConfig({
       'lint:platform': {
         command: 'vp lint platform --type-aware --tsconfig platform/tsconfig.json',
       },
+      'prepare:core': {
+        // GitHub Actions builds explicitly. Hosted docs builds also set CI and need the CLI after install.
+        command: process.env.GITHUB_ACTIONS === 'true' ? [] : 'vp run build:core',
+      },
       // One cached task per test group, so `test:all` replays a group whose inputs did not change.
       // Test output is not restored on a hit.
       ...platformChunkTasks,

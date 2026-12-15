@@ -563,6 +563,25 @@ describe('uploadAssetBuckets', () => {
     }
   });
 
+  it('aborts the sibling reads of a failed asset read instead of waiting for them', async () => {
+    const signals = new Map<string, AbortSignal>();
+    const failure = new Error('asset body read failed');
+    const load = vi.fn(async (hash: string, signal: AbortSignal) => {
+      signals.set(hash, signal);
+      if (hash === 'fail') {
+        throw failure;
+      }
+      // A read that never answers on its own.
+      return new Promise<never>(() => {});
+    });
+    await expect(
+      uploadAssetBuckets('acct', 'session', [['slow', 'fail']], load, opts),
+    ).rejects.toBe(failure);
+    expect([...signals.keys()]).toEqual(['slow', 'fail']);
+    expect(signals.get('slow')?.aborted).toBe(true);
+    expect(signals.get('slow')?.reason).toBe(failure);
+  });
+
   it('retries on 5xx errors and succeeds', async () => {
     let calls = 0;
     const fetchMock = vi.fn(async () => {

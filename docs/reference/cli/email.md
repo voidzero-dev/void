@@ -62,7 +62,7 @@ With no name, show the project's address on the platform's shared mail domain an
 
 As the project owner, run `void email alias acme` to send and receive at `acme@<mail domain>` and `acme+<tag>@<mail domain>`. Choose an available name that follows the project slug rules. Names of five characters or fewer require a plan that allows short names.
 
-An alias is permanent and reserved until the project is deleted. The original slug address keeps working. The CLI asks for confirmation; use `--yes` in scripts and CI.
+An alias is permanent. When the project is deleted, the alias is [held for its former owner for 30 days](../../guide/platform/administration/projects.md#deleted-project-names). The original slug address keeps working. The CLI asks for confirmation; use `--yes` in scripts and CI.
 
 Before sharing the alias, redeploy with the current Void version so handlers receive the expected `message.to` address. Inbound mail starts when the project's `email/` handlers and recipient rule are ready; run `void email alias` to check.
 

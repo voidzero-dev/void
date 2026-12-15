@@ -1,6 +1,6 @@
 {
   "name": "void",
-  "version": "1.14.0",
+  "version": "1.15.1",
   "description": "Full-stack framework and deployment CLI for Cloudflare Workers, powered by Vite.",
   "homepage": "https://void.cloud",
   "bugs": {
@@ -116,6 +116,11 @@
       "types": "./dist/runtime/auth/index.d.mts",
       "import": "./dist/runtime/auth/index.mjs",
       "require": "./dist/runtime/auth/index.mjs"
+    },
+    "./auth/cloudflare-access": {
+      "types": "./dist/runtime/auth/cloudflare-access.d.mts",
+      "import": "./dist/runtime/auth/cloudflare-access.mjs",
+      "require": "./dist/runtime/auth/cloudflare-access.mjs"
     },
     "./validator": {
       "types": "./dist/runtime/handler/validator.d.mts",
@@ -399,6 +404,7 @@
     "@cloudflare/config": "catalog:",
     "@cloudflare/runtime-types": "catalog:",
     "@cloudflare/sandbox": "catalog:",
+    "@cloudflare/test-server": "catalog:",
     "@cloudflare/vite-plugin": "catalog:",
     "@cloudflare/workers-auth": "catalog:",
     "@cloudflare/workers-types": "catalog:",
@@ -426,11 +432,12 @@
     "hono": "catalog:",
     "ignore": "catalog:",
     "jiti": "^2.7.0",
+    "jose": "^6.3.0",
     "jsonc-parser": "^3.3.1",
     "mime": "catalog:",
     "miniflare": "catalog:",
     "minimatch": "catalog:",
-    "mysql2": "^3.26.0",
+    "mysql2": "^3.26.6",
     "pg": "^8.23.1",
     "postal-mime": "catalog:",
     "proper-lockfile": "^4.1.2",
@@ -462,12 +469,13 @@
     "valibot": "^1.5.0",
     "vite": "catalog:",
     "vite-plus": "catalog:",
+    "wrangler": "catalog:",
     "zod": "^4.6.7"
   },
   "peerDependencies": {
     "arktype": ">=2.0.0",
     "valibot": ">=1.0.0-beta.7",
-    "vite": "^8.0.0",
+    "vite": "^8.4.2",
     "zod": "^3.25.0 || ^4.0.0"
   },
   "peerDependenciesMeta": {

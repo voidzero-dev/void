@@ -1,7 +1,8 @@
 /**
  * T2 built-output diff (spec §7.1, §7.4), pure functions. Changed modules (by sha256) are
- * mapped back to source through `sourcesContent`; a module with no usable map is scanned
- * as built code (`no-source-maps`). Priority follows the import graph from main.
+ * mapped back to source through `sourcesContent`, from the map or the deployment's original
+ * sources (`withOriginalSources`); a module with no usable map is scanned as built code
+ * (`no-source-maps`). Priority follows the import graph from main.
  */
 import { createHash } from 'node:crypto';
 import { SCAN_INPUT_LIMITS } from '../../../../security-scanner/src/runner/limits.ts';
@@ -133,12 +134,14 @@ export type SecurityMapSource = Readonly<{ path: string; text: string }>;
 
 /** The sources a map carries text for, in map order; index maps are read one level deep. */
 export function readSourceMap(mapName: string, text: string): Array<SecurityMapSource> | null {
-  let value: unknown;
   try {
-    value = JSON.parse(text);
+    return readSourceMapValue(mapName, JSON.parse(text));
   } catch {
     return null;
   }
+}
+
+function readSourceMapValue(mapName: string, value: unknown): Array<SecurityMapSource> | null {
   if (typeof value !== 'object' || value === null) {
     return null;
   }
@@ -171,6 +174,35 @@ export function readSourceMap(mapName: string, text: string): Array<SecurityMapS
     read(raw);
   }
   return out;
+}
+
+/**
+ * Fill in the text of maps built without `sourcesContent` from the deployment's original sources
+ * (`{ version: 1, maps: { [map module]: { sources, sourcesContent, sourceRoot? } } }`), so
+ * their paths come out as they did when the maps carried the text. Unreadable text changes nothing.
+ */
+export function withOriginalSources(
+  files: ReadonlyArray<SecurityModuleFile>,
+  text: string,
+): Array<SecurityModuleFile> {
+  let maps: unknown;
+  try {
+    maps = (JSON.parse(text) as { maps?: unknown } | null)?.maps;
+  } catch {
+    return [...files];
+  }
+  if (typeof maps !== 'object' || maps === null) {
+    return [...files];
+  }
+  return files.map((file) => {
+    const map = Object.hasOwn(maps, file.name)
+      ? (maps as Record<string, unknown>)[file.name]
+      : null;
+    if (!file.name.endsWith('.map') || file.sources?.length || map === null) {
+      return file;
+    }
+    return { ...file, sources: readSourceMapValue(file.name, map) };
+  });
 }
 
 function folderOf(name: string): string {

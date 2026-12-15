@@ -10,6 +10,7 @@ import type { PlatformRuntimeManifest } from '@void/platform/installer';
 import {
   ensurePlatformAccessHealthChecks,
   platformPublicAccessCandidates,
+  platformRetiredPublicAccess,
   verifyPlatformAccessHealthChecks,
 } from './platform-access-health.ts';
 import { verifyInstalledPlatformAccessProtection } from './platform-access-preflight.ts';
@@ -374,16 +375,18 @@ export async function prepareInstallationAuthentication(
   ) {
     await verifyInstallationAccessSetup(input, liveAuthentication);
   }
+  const publicAccess = {
+    manifest: state.manifest,
+    plan: state.plan,
+    checkpoint: secretCheckpoint(state.secrets, workerSecretUpdateIntent),
+  };
   if (
     state.plan.deployment.authentication.accessProtection ||
     (appAccessSetupRequired &&
       state.secrets.appAccessSetupJson &&
       (JSON.parse(state.secrets.appAccessSetupJson) as { managed?: unknown }).managed === true) ||
-    platformPublicAccessCandidates({
-      manifest: state.manifest,
-      plan: state.plan,
-      checkpoint: secretCheckpoint(state.secrets, workerSecretUpdateIntent),
-    }).targets.length
+    platformPublicAccessCandidates(publicAccess).targets.length ||
+    platformRetiredPublicAccess(publicAccess).length
   ) {
     dependencies.onProgress?.('Preparing Access for authenticated platform health checks');
     try {

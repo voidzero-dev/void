@@ -91,13 +91,15 @@ Use `--page` and `--limit` (up to 100) to page through findings, oldest first. F
 
 To update several findings together, separate their IDs with commas. Void checks every ID before applying the change.
 
-`rescan` reviews the full live deployment and shows the model and [spend limit](/guide/platform/administration/security-audits#scan-spend-limit) before starting. Add `--client-assets` to review client code from deployed source maps. Project admins can run the same scan with `void project security scan`. Monthly caps apply.
+`rescan` reviews the live deployment and shows the model and [spend limit](/guide/platform/administration/security-audits#scan-spend-limit) before starting. Add `--client-assets` to review client code from deployed source maps. While a large app is still reviewed in parts (it has no successful scan yet, or the scan of its live deployment left files in its backlog), a rescan without `--client-assets` reviews the next part, up to 25 files, instead of the whole app. Project admins can run the same scan with `void project security scan`. Monthly caps apply.
 
 Use `backfill --plan` to see how many existing deployments need a first scan and the total of their spend limits. Run `backfill` for up to 50 projects at a time. If the platform no longer has the code, it reports that deployment and scans the project on its next deploy.
 
-`sweeps on` reviews every live app in full on a schedule, with a deeper review than a deploy scan: a project is swept when it has had no full scan for `--every-days` days (7 to 90, default 30). A few sweeps start each hour, so deploy scans keep moving. Projects whose live code is no longer stored are not swept until they deploy again. Sweeps are off by default; each one costs more than a deploy scan, and the monthly caps apply.
+`sweeps on` schedules deeper, full reviews of eligible live apps. Set `--every-days` to the number of days since the last full scan (7–90, default 30). A few sweeps start each hour. If the live source is unavailable, the project becomes eligible again after a new deploy.
 
-`fallback on` scans a deployment once more on the `@cf` default model when a scan on a third-party model is refused, returns output that cannot be read, or times out. That scan keeps the code on Cloudflare and covers the same changes. It never switches from a `@cf` model to a third-party one. Fallback is off by default; each fallback scan costs one more scan, and the monthly caps apply.
+Sweeps are off by default. Each sweep costs more than a deploy scan and counts toward the monthly caps.
+
+`fallback on` retries a refused, unreadable or timed-out third-party scan once with the default `@cf` model. The retry reviews the same changes on Cloudflare. A scan that began with an `@cf` model stays there. Fallback is off by default, and the extra scan counts toward the monthly caps.
 
 ## Alerts, summary, and webhook {#alerts}
 

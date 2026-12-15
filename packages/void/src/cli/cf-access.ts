@@ -89,7 +89,13 @@ export function ensurePlatformAccessToken(
         keyringTokens.delete(oldest.value);
       }
     }
-    keyringTokens.set(origin, readKeyringPassword(ACCESS_KEYRING_SERVICE, account));
+    let saved: string | null = null;
+    try {
+      saved = readKeyringPassword(ACCESS_KEYRING_SERVICE, account);
+    } catch {
+      // The keychain is optional here: an unreadable entry means signing in again.
+    }
+    keyringTokens.set(origin, saved);
   }
   const stored = keyringTokens.get(origin);
   if (!challenged && stored && usableToken(stored)) {

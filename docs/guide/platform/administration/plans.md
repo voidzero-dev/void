@@ -14,6 +14,31 @@ void platform config plans
 
 Choose a plan to inspect or edit it, copy one into a new plan, or choose the default for new accounts. Changes require no app or platform redeploy.
 
+## Signup Default
+
+A new installation gives new accounts the `standard` plan. It has the limits of `pro`, plus 20 projects per account and 20 D1, KV, R2 and Queue resources per project:
+
+- Per account each month: 100 million requests, 500,000 AI neurons, 200 Sandbox hours, 20 Browser Run hours and 50,000 image transformations.
+- Per request: 50 ms of CPU by default, up to 30 seconds when an app asks for more, and 1,000 subrequests.
+- 3,000 deploys a day, 25 retained deployments, 10 simultaneous Sandboxes, and 3 simultaneous builds of up to 15 minutes.
+
+The first administrator starts on `standard` too. To lift your own limits, move your account to `custom` with `void platform user plan <user-id> custom --yes`.
+
+The `custom` plan has no limits. An installation that had accounts before `standard` existed keeps `custom` as its signup default, and every account keeps its plan. To bound new accounts there, make `standard` the default:
+
+```sh
+void platform config plans default standard --yes
+```
+
+If you saved plan changes before `standard` existed, your catalog doesn't have it. Resetting it adds the built-in plan with its current limits, and later releases keep its defaults up to date. Then make it the default:
+
+```sh
+void platform config plans reset standard --yes
+void platform config plans default standard --yes
+```
+
+If your catalog already has a plan of your own with the ID `standard`, upgrading leaves it unchanged. Resetting it replaces its limits with the built-in ones; the preview shows the difference.
+
 ## Use the Dashboard
 
 Open **Plans** to see each plan's stable ID, account count, and signup default. Choose **Add plan** to copy an existing plan, or **Edit** to change its display name, limits, build size, permission to use short project slugs, and [AI Gateway logging default](#ai-gateway-logging).
@@ -70,9 +95,9 @@ Limits are nonnegative whole numbers; `0` means unlimited by the plan. Build tim
 | Setting                          | Limit                                                                                       |
 | -------------------------------- | ------------------------------------------------------------------------------------------- |
 | `requestsPerMonth`               | Application requests per account billing month                                              |
-| `cpuMsPerRequest`                | Default CPU milliseconds per application request                                            |
+| `cpuMsPerRequest`                | Default CPU milliseconds per application invocation                                         |
 | `maxCpuMsPerRequest`             | Highest CPU limit an application can request                                                |
-| `subRequestsPerInvocation`       | Subrequests per invocation                                                                  |
+| `subRequestsPerInvocation`       | Subrequests per application invocation                                                      |
 | `deploysPerDay`                  | Deployments per day                                                                         |
 | `aiNeuronsPerMonth`              | AI neurons per account billing month                                                        |
 | `retainedDeployments`            | Worker versions kept. The previous active version is retained even at the limit.            |
@@ -86,6 +111,8 @@ Limits are nonnegative whole numbers; `0` means unlimited by the plan. Build tim
 | `imageTransformationsPerMonth`   | Cloudflare Images transformations per account billing month                                 |
 | `concurrentBuilds`               | Simultaneous builds                                                                         |
 | `buildTimeoutMinutes`            | Build timeout in minutes                                                                    |
+| `maxProjects`                    | Projects an account owns, not counting previews                                             |
+| `resourcesPerProject`            | D1 databases, KV namespaces, R2 buckets and Queues a project provisions                     |
 
 ### AI neuron limits
 
@@ -99,20 +126,36 @@ Say a project on the Free plan schedules five posts for tomorrow. If all five Wo
 | -------------------- | ----------: | ------------------: | -------------------: |
 | Free                 |           3 |                   1 |                    5 |
 | Solo                 |          12 |                   3 |                   25 |
-| Pro                  |          32 |                  10 |                  100 |
+| Pro and Standard     |          32 |                  10 |                  100 |
 | Sponsored and Custom |   Unlimited |           Unlimited |            Unlimited |
 
 The schedule limit counts each cron expression across the project's Workflows, including on rollback. Lowering the instance limit lets running instances finish. Each provisioned definition also uses one Worker from the installation's [Cloudflare account limit](https://developers.cloudflare.com/workers/platform/limits/#account-plan-limits).
 
 To replace a Workflow at the definition limit, remove it and deploy. On the default Free plan, deploy once more without it so the last version that used it leaves rollback retention. Plans that keep more versions may need more deploys. Once no retained version uses the old Workflow and its Cloudflare instances and results have expired, deploy the replacement. If your plan retains every deployment, you can raise the definition limit instead.
 
+### Project limit
+
+`maxProjects` is checked when an account creates a project and when an administrator transfers a project to it. Previews have their own limit, and projects being deleted don't count. Lowering the limit keeps an account's existing projects, but it can't create or receive more until it's below the limit.
+
+The built-in `standard` plan allows 20 projects. The other built-in plans and your own plans, including one you named `standard`, have no project limit unless you set one.
+
+### Resource limit
+
+`resourcesPerProject` counts a project's D1 databases, KV namespaces, R2 buckets and Queues. A deploy that would provision more is refused before anything is provisioned. A resource stays with its project until the project is deleted, so one the app no longer binds still counts. A project already above a lowered limit keeps deploying as long as it adds no resources.
+
+The built-in `standard` plan allows 20 resources per project. Other plans have no resource limit unless you set one.
+
+A plan that sets `maxProjects` or `resourcesPerProject` to anything other than its default blocks a [rollback](../installation/maintenance.md#upgrade-the-platform) to a runtime from before these limits.
+
 ### Build and runtime limits
+
+The CPU and subrequest limits apply to every invocation of application code: a request, a scheduled job run, a queue batch, a Workflow step, an incoming email, and the readiness check and prerendering a deploy runs before the new version goes live. Deploy migrations run once per deploy without them. A plan change applies the limits to running applications at once, including their queue consumers.
 
 `cpuMsPerRequest` cannot exceed `maxCpuMsPerRequest`. An unlimited default CPU limit requires an unlimited ceiling. Build instance sizes are `standard-3` (2 vCPU, 8 GiB) and `standard-4` (4 vCPU, 12 GiB). New builds use the new size and timeout; running builds keep their recorded settings.
 
 Advanced files can also set `"allowShortSlugs": true` to permit project slugs of five characters or fewer, or `false` to require longer slugs for future changes. Existing project URLs are preserved. Copying a plan inherits this setting; the built-in `free` plan disables it and the other built-in plans enable it.
 
-Storage figures shown for D1, R2, and KV are informational and cannot be edited as enforced quotas. Static deployments keep their existing retention policy.
+Plans have no storage limits. Earlier releases showed D1, R2 and KV storage figures that were never enforced; saved plans that contain them still load, and the figures are dropped. Static deployments keep their existing retention policy.
 
 The preview shows the affected account count and checks a sample for accounts already above a proposed quota. Lowering a quota can restrict existing apps, including accounts outside that sample. Usage history and billing periods are preserved, so a plan change does not reset usage. Manual administrator suspensions remain in effect.
 
@@ -195,7 +238,7 @@ void platform config plans remove team --replacement pro --plan
 void platform config plans remove team --replacement pro --yes
 ```
 
-Removing the default also requires a replacement. An unused plan that is not the default can be removed without one. Accounts keep their usage when moved to a replacement plan. Restore the original limits and build size of a built-in plan with `void platform config plans reset <plan-id>`; custom plans have no built-in reset values.
+Removing the default also requires a replacement. An unused plan that is not the default can be removed without one. Accounts keep their usage when moved to a replacement plan. Restore the original limits and build size of a built-in plan with `void platform config plans reset <plan-id>`, which also adds a built-in plan the catalog doesn't have. Custom plans have no built-in reset values.
 
 The removal review shows the replacement plan and any changes to its limits, build size, and short-slug permission before you confirm.
 

@@ -73,7 +73,11 @@ export const POST = defineHandler(async (c) => {
 });
 ```
 
-Streaming responses end with a `void:error` SSE event if generation is interrupted after the response starts, or `void:limit` for a usage limit. `fetchStream()` from `void/client` throws `UsageLimit` for limits before or during streaming and `StreamError` for other terminal errors. Catch the error in your UI to stop its generating state, retain partial output, and offer retry. This also applies to streaming provider responses and `ai.run()` with `stream: true`.
+If generation stops with an error, Void keeps completed SSE events, drops the unfinished event, and sends `void:error` or `void:limit`. `fetchStream()` from `void/client` throws `UsageLimit` for limits before or during streaming and `StreamError` for other terminal events. Catch the error in your UI to stop its generating state, retain partial output, and offer retry. This also applies to streaming provider responses and `ai.run()` with `stream: true`.
+
+Void buffers up to 1 MiB of an unfinished event. Larger events stream through directly. If the connection fails midway through one of those events, the stream fails directly because appending a terminal event would corrupt the data already sent.
+
+To stop generating early, `break` out of the `for await` loop. `fetchStream()` then cancels the response, so the server stops generating and the connection closes. It does the same once it reads `data: [DONE]`.
 
 ## Listing Models
 

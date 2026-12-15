@@ -28,7 +28,7 @@ import {
 } from './budget.ts';
 import type { SecurityProjectCapSettings } from './budget.ts';
 import { securityCoverageLabel } from './input/tier.ts';
-import { resolveSecurityScanModel, securityPickProblem } from './models.ts';
+import { resolveSecurityScanModel, securityPickProblem, securityProjectPick } from './models.ts';
 import { readSecurityPlanCap } from './plan-caps.ts';
 import { readSecurityPolicyLenient } from './policy.ts';
 import { readSecurityProjectPolicyOverride } from './project-policy.ts';
@@ -232,8 +232,9 @@ export async function readSecurityProjectSettings(
  */
 export function securityProjectModelView(
   policy: SecurityPolicy,
-  settings: Readonly<{ model: string | null; noticeVersion: number | null }>,
+  saved: Readonly<{ model: string | null; noticeVersion: number | null }>,
 ) {
+  const settings = { ...saved, model: securityProjectPick(saved.model) };
   const resolved = resolveSecurityScanModel(policy, settings);
   const noticeAccepted = settings.noticeVersion === SECURITY_PROVIDER_NOTICE_VERSION;
   const used = resolved?.used ?? null;

@@ -313,6 +313,7 @@ function appReducer(state: AppState, action: AppAction): AppState {
 function createRouter(engine: PageNavigationEngine<ReactComponent>): VoidRouter {
   const readPage = createRouterPageReader();
   const router: VoidRouter = {
+    prefetchScope: engine.prefetchScope,
     _hoverDelay: engine._hoverDelay,
     _prefetchDefaultStrategy: engine._prefetchDefaultStrategy,
     get url() {
@@ -407,8 +408,9 @@ const RouteResource = React.memo(function RouteResource({
       },
       () => routeParams,
       () => routeQuery,
+      () => result?.prefetchSignal,
     );
-  }, [outerRouter, pageDataUrl, resource.fetchUrl, resource.hash, routeParams, routeQuery]);
+  }, [outerRouter, pageDataUrl, resource.fetchUrl, resource.hash, routeParams, routeQuery, result]);
 
   // Hooks above run on every render, so a resource with no result keeps the hook count.
   if (!result || !pageData) {

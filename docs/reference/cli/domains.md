@@ -17,7 +17,7 @@ To serve your app at `shop.example.com`, run:
 void domain add shop.example.com
 ```
 
-For a hosted project, add the DNS records printed by the CLI. For a direct Cloudflare deployment, Void adds the domain route immediately and Cloudflare manages DNS and TLS in the selected account’s zone. If your config has a legacy `route` field, convert it to a `routes` array first. Register each subdomain individually.
+For a hosted project, add the DNS records printed by the CLI. If the platform requires a [TXT record for the hostname's zone](../../guide/platform/installation/domains.md#verified-zones), the CLI prints that record first; publish it and run `void domain add` again. For a direct Cloudflare deployment, Void adds the domain route immediately and Cloudflare manages DNS and TLS in the selected account’s zone. If your config has a legacy `route` field, convert it to a `routes` array first. Register each subdomain individually.
 
 ## `void domain delete` {#void-domain-delete}
 

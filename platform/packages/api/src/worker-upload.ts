@@ -116,8 +116,6 @@ export type UploadProgress = Readonly<{
   sourceWaitMs: number;
   /** Whether the stream is waiting for a source right now. */
   pulling: boolean;
-  /** Whether the stream is waiting for its module copy to take a chunk. */
-  copying: boolean;
   lastProgressAt: number;
   done: boolean;
   doneAt: number | undefined;
@@ -147,9 +145,8 @@ type Source = Readonly<{
 /**
  * A second destination for the module bytes of an upload body, written in
  * step with it. The body waits for each write, so the copy holds about one
- * chunk. A copy that fails gives up on its own: `write` never rejects. A
- * write that does not return counts against the upload's idle limit, and the
- * watchdog reports it as a stall on the copy.
+ * chunk. A copy that fails or stalls gives up on its own, well within the
+ * upload's idle limit: `write` never rejects.
  */
 export type ModuleCopy = Readonly<{
   write(chunk: Uint8Array): Promise<void>;
@@ -246,7 +243,67 @@ export async function streamSha256(
   return hash.digest('hex');
 }
 
-/** Cancel the upstream reader directly so a stalled read releases its connection in workerd. */
+/**
+ * `bucket.get(key)`, until `signal` aborts. R2 calls take no signal, so a
+ * body that answers after the abort is cancelled unread.
+ */
+export async function getR2Object(
+  bucket: Pick<R2Bucket, 'get'>,
+  key: string,
+  signal: AbortSignal | undefined,
+): Promise<R2ObjectBody | null> {
+  signal?.throwIfAborted();
+  const pending = bucket.get(key);
+  if (!signal) {
+    return pending;
+  }
+  let stop = noop;
+  const aborted = new Promise<never>((_resolve, reject) => {
+    stop = () => reject(signal.reason);
+    signal.addEventListener('abort', stop, { once: true });
+  });
+  try {
+    return await Promise.race([pending, aborted]);
+  } catch (error) {
+    pending.then((late) => late?.body.cancel()).catch(noop);
+    throw error;
+  } finally {
+    signal.removeEventListener('abort', stop);
+  }
+}
+
+/**
+ * The bytes of the R2 object at `key`, or null when it is missing. Once
+ * `signal` aborts the read stops: a body being read is cancelled, and one
+ * that arrives later is cancelled unread.
+ */
+export async function readR2Bytes(
+  bucket: Pick<R2Bucket, 'get'>,
+  key: string,
+  signal: AbortSignal | undefined,
+): Promise<Uint8Array | null> {
+  const object = await getR2Object(bucket, key, signal);
+  if (!object) {
+    return null;
+  }
+  const bytes = new Uint8Array(object.size);
+  let offset = 0;
+  await consumeStream(object.body as ReadableStream<Uint8Array>, signal, (chunk) => {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  });
+  if (offset !== bytes.length) {
+    throw new Error(`The R2 object ${key} ended before its recorded size.`);
+  }
+  return bytes;
+}
+
+/**
+ * Reads `stream` chunk by chunk. When `signal` aborts or `onChunk` throws,
+ * the reader is cancelled directly, so a stalled read stops and releases its
+ * connection: in workerd a signal given to pipeThrough or pipeTo does not stop
+ * a pending read.
+ */
 export async function consumeStream(
   stream: ReadableStream<Uint8Array>,
   signal: AbortSignal | undefined,
@@ -268,10 +325,35 @@ export async function consumeStream(
       }
       onChunk(value);
     }
+  } catch (error) {
+    void reader.cancel(error).catch(noop);
+    // workerd rejects the pending read with a copy of the reason, not the reason itself.
+    signal?.throwIfAborted();
+    throw error;
   } finally {
     signal?.removeEventListener('abort', cancel);
     reader.releaseLock();
   }
+}
+
+/** The bytes of `stream` to its end. Once `signal` aborts, the stream is cancelled. */
+export async function readStreamBytes(
+  stream: ReadableStream<Uint8Array>,
+  signal: AbortSignal | undefined,
+): Promise<Uint8Array> {
+  const chunks: Array<Uint8Array> = [];
+  let size = 0;
+  await consumeStream(stream, signal, (chunk) => {
+    chunks.push(chunk);
+    size += chunk.byteLength;
+  });
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return bytes;
 }
 
 /**
@@ -320,7 +402,6 @@ function sequence(
   let sourcesStarted = 0;
   let sourceWaitMs = 0;
   let pulling = false;
-  let copyWaiting = false;
   let lastProgressAt = Date.now();
   let doneAt: number | undefined;
 
@@ -390,7 +471,6 @@ function sequence(
       sourcesTotal,
       sourceWaitMs,
       pulling,
-      copying: copyWaiting,
       lastProgressAt,
       done: doneAt !== undefined,
       doneAt,
@@ -412,13 +492,7 @@ function sequence(
                 enqueue(controller, value);
                 fill();
                 if (copying && copy) {
-                  // Bounded by the upload's idle limit, like a storage read.
-                  copyWaiting = true;
-                  try {
-                    await copy.write(value);
-                  } finally {
-                    copyWaiting = false;
-                  }
+                  await copy.write(value);
                 }
                 return;
               }
@@ -540,8 +614,8 @@ export function workerUploadBody(
   };
 }
 
-/** What an idle upload was waiting on: a storage read, its module copy, or Cloudflare. */
-export type UploadStall = 'storage' | 'copy' | 'cloudflare';
+/** What an idle upload was waiting on: a storage read or Cloudflare. */
+export type UploadStall = 'storage' | 'cloudflare';
 
 /** Which limit ended an upload: no progress, no answer, or the overall deadline. */
 export type UploadTimeout = 'idle' | 'response' | 'deadline';
@@ -590,7 +664,7 @@ export function uploadWatchdog(
     }
     fired = kind;
     if (kind === 'idle') {
-      stalledOn = state.copying ? 'copy' : state.pulling ? 'storage' : 'cloudflare';
+      stalledOn = state.pulling ? 'storage' : 'cloudflare';
     }
     controller.abort(new DOMException(`The upload reached its ${kind} limit.`, 'TimeoutError'));
   };

@@ -89,7 +89,7 @@ function pageErrorsSuite(framework: PageErrorsFramework): void {
     );
     write(
       'middleware/shared.ts',
-      `import { defineMiddleware } from 'void/handler'; export default defineMiddleware(async (c,next)=>{c.set('shared',{viewer:'alice',...(c.req.header('X-Test-No-Root') ? { noRoot: true } : {})}); c.header('X-Security','retained'); const guard=c.req.header('X-Test-Guard'); if(guard==='not-found') return c.notFound(); if(guard==='explicit') return c.text('Hidden by guard',404); await next(); if(guard==='after-not-found') c.res=await c.notFound();});`,
+      `import { defineMiddleware } from 'void/handler'; export default defineMiddleware(async (c,next)=>{c.set('shared',{viewer:'alice',...(c.req.header('X-Test-No-Root') ? { noRoot: true } : {})}); c.header('X-Security','retained'); const guard=c.req.header('X-Test-Guard'); if(guard==='not-found') return c.notFound(); if(guard==='explicit') return c.text('Hidden by guard',404); const page=c.isPageRequest(); await next(); if(guard==='after-not-found') c.res=await c.notFound(); c.header('X-Page-Request',String(page));});`,
     );
     write('pages/style.css', 'nav { color: rgb(20, 80, 100); }');
     write(
@@ -328,6 +328,25 @@ export const loader = defineHandler(c => {
     },
   );
 
+  it('tells global middleware when the root not-found page answers', async () => {
+    for (const [path, status, page] of [
+      ['/no-such-page', 404, 'true'],
+      ['/items/returned', 404, 'true'],
+      ['/no-such-page/', 301, 'false'],
+      ['/no-such-file.png', 404, 'false'],
+      ['/api/missing', 404, 'false'],
+    ] as const) {
+      const response = await fetch(base + path, {
+        headers: { Accept: 'text/html' },
+        redirect: 'manual',
+      });
+      expect(response.status, path).toBe(status);
+      expect(response.headers.get('X-Page-Request'), path).toBe(page);
+      if (path === '/no-such-page') {
+        expect(await response.text()).toContain('Missing page');
+      }
+    }
+  });
   it('renders a loader not-found without attempting an unused root boundary', async () => {
     const response = await fetch(base + '/islands', { headers: { 'X-Test-No-Root': 'true' } });
     expect(response.status).toBe(404);

@@ -59,8 +59,8 @@ creates one public Access application for each blocked platform hostname: the
 API, the proxy, and the email gateway when email is enabled. Each application
 covers only that hostname and has a single Bypass policy for Everyone. Void's own
 sign-in and tokens still protect these hostnames. Void skips a hostname that
-already has an Access application, and `void platform uninstall` removes the
-applications it created.
+already has an Access application on it (a bookmark or SaaS app doesn't count), and
+`void platform uninstall` removes the applications it created.
 
 Void creates these applications with the app-access token. The token needs
 **Access: Apps and Policies Edit** and **Access: Organizations, Identity
@@ -74,6 +74,15 @@ stops before making changes when Default-Deny would block that hostname. Set
 `VOID_PLATFORM_APP_ACCESS_TOKEN` and rerun the upgrade so Void creates the
 application. Or create a self-hosted Access application for the hostname with an
 **Action → Bypass**, **Include → Everyone** policy, then rerun.
+
+The upgrade that moves a platform hostname keeps the old hostname's public
+application, because clients use the old hostname until the switch. The next
+upgrade removes it, after checking that it still covers only that hostname with its
+single Bypass policy. Removing it needs `VOID_PLATFORM_APP_ACCESS_TOKEN` or the
+app-access management token Void stores. Without either, the upgrade continues
+and names the applications to remove; set the variable and rerun the upgrade to
+remove them. If someone changed the application, every upgrade that can remove
+it stops until you delete it or restore it.
 
 Platforms with Access protection use the company Access application instead, so
 Void adds no Bypass applications for them. Cloudflare allows one Access
@@ -209,6 +218,8 @@ An upgrade validates the runtime, applies supported pending migrations, deploys 
 
 Install, upgrade, and repair also publish saved [AI Gateway logging](/reference/cli/platform-users#ai-gateway-logging) settings. Affected projects may show `pending` for about 2 minutes afterward, including projects returning to `inherit`. Check progress with `void platform project show <project-id>`.
 
+Queue consumers run under the plan's CPU and subrequest limits. After upgrading from a release that did not apply them, run `void platform system backfill-queue-tokens --plan`, then without `--plan`, repeating with `--cursor` until the result is `complete`. Until then, each existing queue gets its limits at its project's next deploy or plan change.
+
 If the upgrade reports a permission error, look for the credential name. Void checks access to the Cloudflare account, Workers, and existing R2 buckets before it starts, and lists the missing permissions together.
 
 - **Management token.** Set `CLOUDFLARE_API_TOKEN` to a valid management token scoped to the installation’s account, then retry. It overrides the saved token.
@@ -245,6 +256,8 @@ void platform rollback [id] --runtime /path/to/earlier/runtime
 ```
 
 Use Void CLI 1.13 or later to manage an installation running a runtime with managed Workflows. Once an installation has Workflow resources or saves Workflow limits in its plan catalog, choose a rollback runtime that supports managed Workflows.
+
+Likewise, once a plan sets a [project](../administration/plans.md#project-limit) or [resource limit](../administration/plans.md#resource-limit) other than its default, such as on a copy of `standard`, Void refuses a rollback runtime from before these limits, which cannot read the plan catalog. The refusal lists each such limit with its plan's default: 20 on the built-in `standard` plan and 0 on other plans, including copies of `standard`. Choose a later runtime, or first set each limit back to its default with `void platform config plans set <plan-id> --file <file>`, or reset a built-in plan with `void platform config plans reset <plan-id>`.
 
 Keep the earlier runtime files if you need rollback. If the installed version is a custom build, also pass its files with `--from-runtime /path/to/current/runtime`. Void checks that the earlier version can run against your current database and refuses incompatible rollbacks. A later `upgrade` can move forward again. See [Platform Development](https://github.com/voidzero-dev/void/blob/main/platform/meta/development/runtime.md#deploying-your-runtime) for working with custom builds.
 
@@ -320,7 +333,15 @@ void platform discover --account <account-id> --installation <id-or-name>
 
 Discovery restores local installation records after verifying the resources belong to your platform. It also works for interrupted or disabled installations. If infrastructure is missing, run `void platform repair [id]` after discovery. If ownership cannot be verified, the command stops without changing resources.
 
-After discovery, provide `VOID_PLATFORM_DATABASE_URL` for migrations and to coordinate administrator commands. You don't need to re-enter the other secrets for an upgrade that preserves every deployed Worker. For an email-enabled installation without its encrypted recovery file, restore `VOID_PLATFORM_EMAIL_SIGNING_SECRET`; recreating only the email gateway needs that key and no Cloudflare runtime token or JWT signing key. Recreating the API or proxy also requires the email key when email is enabled, in addition to their normal secrets. Recreating the API requires its original runtime token (`VOID_PLATFORM_RUNTIME_CLOUDFLARE_API_TOKEN`), R2, JWT, and project-encryption values through the `VOID_PLATFORM_*` variables; a GitHub-only installation also needs its original GitHub OAuth values. Recreating the proxy requires the runtime token and JWT signing key. Cloudflare can't return these values, so keep them in your organization's secret manager.
+After discovery, set `VOID_PLATFORM_DATABASE_URL` for migrations and administrator commands. An upgrade that preserves all deployed Workers can use their existing secrets. If you need to recreate a missing Worker, restore its original credentials from your secret manager:
+
+| Missing Worker | Credentials to restore                                                                                                                                                                          |
+| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| API            | Runtime token (`VOID_PLATFORM_RUNTIME_CLOUDFLARE_API_TOKEN`), R2 credentials, JWT signing key and project-encryption keys. For GitHub-only installations, include the GitHub OAuth credentials. |
+| Proxy          | Runtime token and JWT signing key.                                                                                                                                                              |
+| Email gateway  | Email signing key (`VOID_PLATFORM_EMAIL_SIGNING_SECRET`).                                                                                                                                       |
+
+For an email-enabled installation without the encrypted recovery file, also supply the email signing key when recreating the API or proxy. Cloudflare cannot recover these secrets for you.
 
 If you have not rotated the project-encryption key, restore it with `VOID_PLATFORM_PROJECT_SECRET_KEY`. After rotation, supply `VOID_PLATFORM_PROJECT_SECRET_KEYS_JSON` with all retained keys and `VOID_PLATFORM_PROJECT_SECRET_ACTIVE_KEY_VERSION` with the active key's name. Keep older keys needed to decrypt existing project secrets. These values are used to recreate a missing API Worker; they do not replace the live keys during an ordinary upgrade. Supply them from your secret manager.
 

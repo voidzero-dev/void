@@ -6,7 +6,11 @@
  * Unified Billing credits. Calls are metered toward the caps like any other (R14).
  */
 import { isRecord } from '@void/deploy-core';
-import type { SecurityModelId, SecurityThirdPartyHost } from '@void/platform/security-models';
+import type {
+  RenamedSecurityModelId,
+  SecurityModelId,
+  SecurityThirdPartyHost,
+} from '@void/platform/security-models';
 import type { SecurityEntitlement } from '@void/platform/security-policy';
 import type { DbOrTx } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
@@ -78,14 +82,18 @@ export type SecurityProviderKeySlots = Readonly<
 export type SecurityProviderKeyIds = Readonly<Record<SecurityThirdPartyHost, string | null>>;
 
 /** The model name on the provider-native route (spike S2/S3 recorded the catalog names). */
-const PROVIDER_MODEL_NAMES: Readonly<Record<Exclude<SecurityModelId, `@cf/${string}`>, string>> = {
+const PROVIDER_MODEL_NAMES: Readonly<
+  Record<Exclude<SecurityModelId | RenamedSecurityModelId, `@cf/${string}`>, string>
+> = {
   'openai/gpt-6.1-terra': 'gpt-6.1-terra',
+  // Scans claimed before the rename to gpt-6.2-sol.
   'openai/gpt-6.1-sol': 'gpt-6.1-sol',
+  'openai/gpt-6.2-sol': 'gpt-6.2-sol',
   'anthropic/claude-sonnet-5.5': 'claude-sonnet-5-5',
   'anthropic/claude-opus-5.5': 'claude-opus-5-5',
 };
 
-export function securityProviderModelName(model: SecurityModelId): string {
+export function securityProviderModelName(model: SecurityModelId | RenamedSecurityModelId): string {
   if (model.startsWith('@cf/')) {
     return model;
   }

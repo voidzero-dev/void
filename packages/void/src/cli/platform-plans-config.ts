@@ -103,6 +103,8 @@ const limitLabels: Record<(typeof PLAN_EDITABLE_LIMIT_KEYS)[number], string> = {
   browserRequestsPer10Seconds: 'Browser Run requests per app in 10 seconds (0, 1 or 300)',
   concurrentBuilds: 'Concurrent builds',
   buildTimeoutMinutes: 'Build timeout (minutes)',
+  maxProjects: 'Projects per account',
+  resourcesPerProject: 'D1, KV, R2 and Queue resources per project',
 };
 
 /** The limits the API returned; an older platform omits limits added after it. */
@@ -725,7 +727,10 @@ export async function runPlatformPlansConfig(args: PlatformPlansArgs): Promise<v
         console.log(`Accounts: ${result.accounts}; build size: ${plan.buildInstanceType}`);
         console.log(`Short project slugs: ${shortSlugsLabel(plan.allowShortSlugs)}`);
         const editable = result.editableLimits as ReadonlyArray<string> | undefined;
-        for (const key of planLimitKeys(plan).filter((key) => editable?.includes(key) ?? true)) {
+        for (const key of planLimitKeys(plan)) {
+          if (editable && !editable.includes(key)) {
+            continue;
+          }
           console.log(`${limitLabels[key]}: ${limitValue(plan.limits[key], key)}`);
         }
         if (typeof result.aiLogging === 'string') {
@@ -779,7 +784,9 @@ export async function runPlatformPlansConfig(args: PlatformPlansArgs): Promise<v
   } else if (args.action === 'sync') {
     path = '/config/plans/sync';
   } else {
-    if (!plan) {
+    // Resetting a built-in plan the catalog lacks adds it, and the API knows which IDs
+    // are built in.
+    if (!plan && args.action !== 'reset') {
       throw new Error('platform: Plan not found. Run void platform config plans show.');
     }
     if (args.action === 'set') {

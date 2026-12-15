@@ -47,7 +47,7 @@ import type { ApiEnv } from '../env.ts';
 import { checkCliVersionOrRespond } from '../middleware/cli-version.ts';
 import { createDeployLogger } from '../observability/logger.ts';
 import type { DeployLogger } from '../observability/logger.ts';
-import { resolvePlanLimits, workflowScheduleLimitError } from '../plans.ts';
+import { resolvePlanLimits, resourceLimitError, workflowScheduleLimitError } from '../plans.ts';
 import { ProjectAccessDeniedError, projectAccessErrorBody } from '../project-access.ts';
 import { ProjectRequiresNormalizationError, requireNormalizedProject } from '../project-state.ts';
 import { assertManagedSandboxEntitlement } from '../provisioning/sandbox-controller.ts';
@@ -735,6 +735,19 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
     durable && uploadPrefix !== null
       ? await uploadedDeploymentInput(uploadPrefix, body, uploadedModules, inputOptions)
       : null;
+  // The original sources stay in the store with the deployment; the input digest leaves them out.
+  const originalSources = storeInput ? workerInput?.originalSources : undefined;
+  const storeObjects = [
+    ...(workerInput?.modules ?? []),
+    ...(originalSources ? [originalSources] : []),
+  ];
+  if (uploadedInput && originalSources) {
+    uploadedInput.input.originalSources = {
+      key: workerModuleKey(projectId, originalSources.sha256),
+      digest: originalSources.sha256,
+      size: originalSources.size,
+    };
+  }
   if (uploadedInput) {
     // A retry of an admitted deploy gets its receipt even after the
     // operation's input cleanup deleted the upload. The precheck below
@@ -799,6 +812,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
     | { conflictingFlagSecret: string }
     | { recoveryFailed: string }
     | { cpuLimit: Readonly<{ requested: number; maximum: number }> }
+    | { resourceLimit: string }
     | { missingWorkerModules: ReadonlyArray<string> };
   // Set only inside the admission transaction; read only after it commits.
   let recoveredSecurityScan: SecurityScanEnqueued | null = null;
@@ -828,10 +842,18 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
           return { conflictingFlagSecret: collision.name } as const;
         }
       }
+      const planLimits = await resolvePlanLimits(tx, lockedAccess.owner.plan);
       const requestedCpuMs = incomingManifest.limits?.cpuMs;
-      const maxCpuMs = (await resolvePlanLimits(tx, lockedAccess.owner.plan)).maxCpuMsPerRequest;
+      const maxCpuMs = planLimits.maxCpuMsPerRequest;
       if (requestedCpuMs !== undefined && maxCpuMs > 0 && requestedCpuMs > maxCpuMs) {
         return { cpuLimit: { requested: requestedCpuMs, maximum: maxCpuMs } } as const;
+      }
+      // A project runs one deployment at a time (ConcurrentDeployError), and this claim
+      // holds the project row lock, so no other deploy adds resources between this count
+      // and provisioning.
+      const resourceLimit = await resourceLimitError(tx, projectId, incomingManifest, planLimits);
+      if (resourceLimit) {
+        return { resourceLimit } as const;
       }
       await requireNormalizedProject(tx, lockedProject);
       if (execution) {
@@ -1186,9 +1208,9 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
         );
         const missing = [
           ...new Set(
-            workerInput.modules
-              .filter((module) => stored.get(module.sha256)?.size !== module.size)
-              .map((module) => module.sha256),
+            storeObjects.flatMap((object) =>
+              stored.get(object.sha256)?.size === object.size ? [] : [object.sha256],
+            ),
           ),
         ];
         if (missing.length > 0) {
@@ -1224,6 +1246,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
           projectId,
           deployment.id,
           workerInput.modules.map((module) => module.sha256),
+          originalSources?.sha256,
         );
       }
       return {
@@ -1318,6 +1341,9 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       400,
     );
   }
+  if ('resourceLimit' in precheckResult) {
+    return context.json({ event: 'error', message: precheckResult.resourceLimit }, 400);
+  }
   if ('canceling' in precheckResult) {
     return context.json(
       { error: 'deploy cancellation requested', deployment: precheckResult.canceling },
@@ -1351,6 +1377,14 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
     );
     return deploymentReceiptResponse(context.get('db'), preDeployment.id);
   }
+  // The admitted input's original sources, or the request's own when it runs here.
+  const keptSources =
+    execution?.operation.payload.originalSources ??
+    (originalSources && {
+      key: workerModuleKey(projectId, originalSources.sha256),
+      digest: originalSources.sha256,
+      size: originalSources.size,
+    });
   return await runDeploymentPipeline({
     context,
     owner: precheckResult.owner,
@@ -1374,6 +1408,13 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
     gitRef,
     deployBuild,
     workerFiles,
+    ...(keptSources && {
+      originalSources: deploymentInputModule(
+        context.env.STATIC_ASSETS_R2,
+        { name: 'original-sources.json', type: 'application/json', ...keptSources },
+        keptSources.size,
+      ),
+    }),
     // Without the Queue the deploy runs in this request. Delete the CLI's
     // upload once it reaches a terminal state, as the Queue consumer does.
     releaseWorkerInput: uploadPrefix

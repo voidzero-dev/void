@@ -1,6 +1,6 @@
 import { isrCacheKey } from '@void/isr';
 import {
-  hasSharedCacheOptOut,
+  isSharedCacheableResponse,
   resolveRevalidateTtl,
   SHARED_CACHE_POLICY_VERSION,
 } from '@void/isr/core';
@@ -24,7 +24,6 @@ import {
 import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { createIsrStore } from '../isr-store.ts';
-import { getProjectQueueName } from '../naming.ts';
 import type { DeployLogger } from '../observability/logger.ts';
 import { resolvePlanLimits, workflowScheduleLimitError } from '../plans.ts';
 import { addQueueConsumer, removeQueueConsumer } from '../provisioning/cloudflare-api.ts';
@@ -37,7 +36,9 @@ import { reconcileManagedDurableObjects } from '../provisioning/durable-objects.
 import type { provisionBindings } from '../provisioning/provision.ts';
 import { reconcileManagedResources } from '../provisioning/reconcile.ts';
 import { deleteSandboxController, isManagedSandbox } from '../provisioning/sandbox-controller.ts';
-import { projectRouteKey } from '../routing.ts';
+import { getDeployTimeWorker } from '../routing-limits.ts';
+import { queueRouteKey, queueRouteRecord } from '../routing-records.ts';
+import { domainRouteKey, projectRouteKey } from '../routing.ts';
 import { buildRoutingJson, computeDispatchLimits } from '../routing.ts';
 import { finishSecurityScanEnqueue } from '../security/enqueue.ts';
 import { recheckPublicRequestBestEffort } from '../security/public-gate-flow.ts';
@@ -123,6 +124,7 @@ export async function publishWorkerDeployment(input: {
   ) => Promise<number>;
   readonly projectDomains: Awaited<ReturnType<typeof getDomainsByProjectId>>;
   readonly workerFiles: ReadonlyArray<WorkerModule>;
+  readonly originalSources?: WorkerModule;
   readonly migrationsApplied: number;
   readonly finishOrphanSweep: () => Promise<void>;
   /** When the uploads of a queued deployment run must end (epoch ms); undefined outside one. */
@@ -158,6 +160,7 @@ export async function publishWorkerDeployment(input: {
     sweepAssetOrphansWithProjectFence,
     projectDomains,
     workerFiles,
+    originalSources,
     migrationsApplied,
     finishOrphanSweep,
   } = input;
@@ -188,7 +191,7 @@ export async function publishWorkerDeployment(input: {
   const proxyToken = workerBindings.find((b) => b.name === '__VOID_PROXY_TOKEN')?.text;
   const queueConflicts: Array<{ queue: string; ownerScript: string }> = [];
   const projectResources = await getProjectResources(context.get('db'), projectId);
-  await withProjectCutoverFence(deployment.id, async () => {
+  await withProjectCutoverFence(deployment.id, async (txDb, currentOwner) => {
     for (const q of manifest.queues ?? []) {
       const queueBinding = workerBindings.find(
         (binding) => binding.type === 'queue' && binding.name === q.bindingName,
@@ -254,20 +257,24 @@ export async function publishWorkerDeployment(input: {
         .join('; ');
       throw new Error(`queue consumer conflict: ${details}`);
     }
+    // Resolved inside the fence, as the routing switch does, so a plan change or
+    // transfer during the deploy cannot leave the relay on the old plan.
+    const queueLimits = computeDispatchLimits(
+      await resolvePlanLimits(txDb, currentOwner.plan),
+      manifest.limits,
+    );
     for (const outcome of consumerOutcomes) {
       if (!outcome) {
         continue;
       }
-      const queueKey = `queue:${outcome.queueBinding.queue_name}`;
-      await putTrackedRouting(
-        queueKey,
-        JSON.stringify({
-          workerName,
-          projectId,
-          queueName: outcome.q.name,
-          proxyToken,
-        }),
-      );
+      const route = queueRouteRecord({
+        workerName,
+        projectId,
+        queueName: outcome.q.name,
+        proxyToken,
+        limits: queueLimits,
+      });
+      await putTrackedRouting(route.key, route.value);
     }
     const desiredQueueNames = new Set((manifest.queues ?? []).map((queue) => queue.name));
     for (const previousQueue of previousManifest?.queues ?? []) {
@@ -284,7 +291,7 @@ export async function publishWorkerDeployment(input: {
             dispatchWorkerName,
           );
         }
-        await deleteTrackedRouting(`queue:${getProjectQueueName(projectId, previousQueue.name)}`);
+        await deleteTrackedRouting(queueRouteKey(projectId, previousQueue.name));
       }
     }
   });
@@ -333,12 +340,17 @@ export async function publishWorkerDeployment(input: {
       },
       prewarm: async ({ pathname, ttl }, signal) => {
         const url = `https://${slugHost}${pathname}`;
-        const userWorker = context.env.DISPATCH.get(workerName);
+        const userWorker = getDeployTimeWorker(
+          context.env.DISPATCH,
+          workerName,
+          { planLimits: input.planLimits, manifestLimits: manifest.limits },
+          'prewarm',
+        );
         const response = await userWorker.fetch(new Request(url, { signal }));
         // Mirror dispatch's live-miss / background write gate so prewarm
         // cannot seed an entry the edge would refuse. A render that opts
         // out — `x-revalidate: 0` (→ effectiveTtl 0) or `Cache-Control:
-        // private/no-store/no-cache` — must NOT be warmed: dispatch serves
+        // private/no-store/no-cache`, or a CSP nonce — must NOT be warmed: dispatch serves
         // a HIT without re-checking opt-out, and `serializePrerenderHeaders`
         // strips `Cache-Control`, so the opt-out is only visible HERE,
         // before the write. `x-revalidate` overrides the TTL exactly as
@@ -346,9 +358,8 @@ export async function publishWorkerDeployment(input: {
         // (parity with the dispatch write sites — no partial/redirect body).
         const effectiveTtl = resolveRevalidateTtl(response, ttl);
         if (
-          response.status === 200 &&
+          isSharedCacheableResponse(response) &&
           effectiveTtl > 0 &&
-          !hasSharedCacheOptOut(response) &&
           (manifest.type !== 'framework' ||
             response.headers.get('content-type')?.toLowerCase().split(';', 1)[0]?.trim() ===
               'text/html')
@@ -527,7 +538,7 @@ export async function publishWorkerDeployment(input: {
 
     for (const domain of cutoverDomains) {
       if (domain.status === 'active') {
-        const domainKey = `domain:${domain.hostname}`;
+        const domainKey = domainRouteKey(domain.hostname);
         await putTrackedRouting(domainKey, routingJson);
       }
     }
@@ -829,7 +840,13 @@ export async function publishWorkerDeployment(input: {
   });
   // After `done`, so the copy of inline modules (≤ 30 s) never delays the deploy
   // result. Before the pipeline releases a CLI upload, which these modules read.
-  await finishSecurityScanEnqueue(context.env, context.get('db'), securityScan, workerFiles);
+  await finishSecurityScanEnqueue(
+    context.env,
+    context.get('db'),
+    securityScan,
+    workerFiles,
+    originalSources,
+  );
   await recheckPublicRequestBestEffort(context.env, context.get('db'), project.id, 'a deploy');
   await finishOrphanSweep();
 }

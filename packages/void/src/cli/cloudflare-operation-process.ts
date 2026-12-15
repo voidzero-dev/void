@@ -8,7 +8,10 @@ import { fileURLToPath } from 'node:url';
  * Execute typed Cloudflare operations using the pinned provider CLI and API.
  * Secret values arrive on stdin; captured results use one structured envelope.
  */
-import { cloudflareVersionMessageReference } from '@void/deploy-cloudflare';
+import {
+  cloudflareVersionMessageReference,
+  cloudflareWorkerSettingsFromSnapshot,
+} from '@void/deploy-cloudflare';
 import type {
   CloudflareCommandResult as Result,
   CloudflareOperation,
@@ -1518,13 +1521,13 @@ async function workerChanges(): Promise<Result> {
     const deployed = await withBuildOutput(raw, null, (directory) =>
       runCf(['workers', 'triggers', 'deploy', '--prebuilt'], { cwd: directory }),
     );
-    if (deployed.status === 0 && (raw.observability !== undefined || raw.logpush !== undefined)) {
+    const settings = deployed.status === 0 ? cloudflareWorkerSettingsFromSnapshot(raw) : null;
+    if (settings) {
       await publishCloudflareWorkerSettings({
         apiBaseUrl: apiBaseUrl(),
         accountId: accountId(),
         workerName: name,
-        observability: raw.observability,
-        logpush: raw.logpush,
+        settings,
         headers: await apiHeaders(),
       });
     }
@@ -1680,7 +1683,8 @@ async function tail(): Promise<Result> {
               `${sanitizeTerminalLogText(prefix)} - ${log.outcome ?? 'unknown'} @ ${new Date(Number(log.eventTimestamp)).toLocaleString()}\n`,
             );
             if (Array.isArray(log.logs)) {
-              for (const line of log.logs.map(object)) {
+              for (const entry of log.logs) {
+                const line = object(entry);
                 const message = Array.isArray(line.message) ? line.message.join(' ') : '';
                 process.stdout.write(
                   `  (${line.level ?? 'log'}) ${sanitizeTerminalLogText(message)}\n`,
@@ -1688,7 +1692,8 @@ async function tail(): Promise<Result> {
               }
             }
             if (Array.isArray(log.exceptions)) {
-              for (const exception of log.exceptions.map(object)) {
+              for (const entry of log.exceptions) {
+                const exception = object(entry);
                 process.stderr.write(
                   `  ${sanitizeTerminalLogText(`${exception.name ?? 'Error'}: ${exception.message ?? ''}`)}\n`,
                 );

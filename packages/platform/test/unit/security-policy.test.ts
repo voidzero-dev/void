@@ -12,7 +12,7 @@ import {
 import type { SecurityPolicy, SecurityPolicyLimits } from '../../src/security-policy.ts';
 
 const CHECKED_AT = '2026-11-18T03:00:00.000Z';
-const CF_DEFAULT = '@cf/deepseek-ai/deepseek-v4.1-flash-1017';
+const CF_DEFAULT = '@cf/deepseek-ai/deepseek-v4.1-flash-1214';
 
 // oxlint-disable-next-line quality/no-unknown-returns -- The test feeds the parser untrusted stored JSON.
 function stored(overrides: Partial<Record<keyof SecurityPolicy, unknown>> = {}): unknown {
@@ -105,6 +105,18 @@ describe('security policy', () => {
       defaultModel: CF_DEFAULT,
       blockedModels: ['@cf/zai-org/glm-5.3'],
     });
+    // A renamed model keeps its block and stays the default under its new ID.
+    const renamed = stored({
+      defaultModel: 'openai/gpt-6.1-sol',
+      blockedModels: ['openai/gpt-6.1-sol'],
+    });
+    expect(readSecurityPolicy(renamed)).toMatchObject({
+      defaultModel: CF_DEFAULT,
+      blockedModels: ['openai/gpt-6.2-sol'],
+    });
+    const notice = { acceptedByUserId: 'u1', acceptedAt: CHECKED_AT, version: 1 };
+    const renamedDefault = stored({ defaultModel: 'openai/gpt-6.1-sol', thirdPartyNotice: notice });
+    expect(readSecurityPolicy(renamedDefault).defaultModel).toBe('openai/gpt-6.2-sol');
     // I8: a third-party default needs the accepted provider notice.
     const noNotice = stored({ defaultModel: 'openai/gpt-6.1-terra' });
     expect(() => parseSecurityPolicy(noNotice)).toThrow('needs the accepted provider notice');

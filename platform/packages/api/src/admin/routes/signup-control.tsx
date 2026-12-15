@@ -3,7 +3,6 @@ import { AuthenticationConfigurationError } from '../../auth/configuration.ts';
 import type { ApiEnv } from '../../env.ts';
 import {
   allowOperatorSignup,
-  getOperatorSignup,
   parseAccessList,
   removeOperatorSignup,
   setOperatorSignup,
@@ -12,7 +11,6 @@ import { executeAuditedMutation, operatorAuditIntent } from '../../operator/audi
 import { configureAuthenticationAdmission } from '../../operator/auth-config.ts';
 import { OperatorError } from '../../operator/common.ts';
 import { getPlatformDisplayName } from '../../platform-identity.ts';
-import { getAllowlist } from '../../signup-allowlist.ts';
 import { renderFateListPage } from '../fate/render.ts';
 import { renderOperationError } from '../operation-error.tsx';
 import { renderAdminPage } from '../react/server.ts';
@@ -49,9 +47,13 @@ app.post('/policy', async (context) => {
   );
 });
 
+// Forms carry the state the administrator chose, so a repeated or stale submission cannot invert it.
 app.post('/toggle', async (context) => {
-  const current = (await getOperatorSignup(context)).enabled;
-  const enabled = !current;
+  const target = (await context.req.parseBody()).enabled;
+  if (target !== 'true' && target !== 'false') {
+    throw new OperatorError(400, 'Choose whether signup is restricted.');
+  }
+  const enabled = target === 'true';
   return executeAuditedMutation(
     context,
     operatorAuditIntent(enabled ? 'signup/restrict' : 'signup/open'),
@@ -102,14 +104,13 @@ app.post('/add', async (context) => {
   );
 });
 
+// Name the grant by value: a position shifts when another administrator edits the list.
 app.post('/delete', async (context) => {
   const body = await context.req.parseBody();
-  const index = Number(body.index);
-  const entries = await getAllowlist(context.env.ROUTING);
-  if (!Number.isInteger(index) || index < 0 || index >= entries.length) {
-    throw new OperatorError(400, 'Invalid index');
-  }
-  const entry = entries[index];
+  const entry =
+    body.type === 'identity'
+      ? { type: body.type, connectionId: body.connectionId, subject: body.subject }
+      : { type: body.type, pattern: body.pattern };
   return executeAuditedMutation(context, operatorAuditIntent('signup/remove', entry), async () => {
     await removeOperatorSignup(context, entry);
     return { response: context.redirect('/admin/signup-control'), succeeded: true };

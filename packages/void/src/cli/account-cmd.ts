@@ -1,7 +1,7 @@
-import { execSync } from 'node:child_process';
 import type { AccountArgs } from './account-args.ts';
 import { getToken, removeToken } from './auth.ts';
 import { PlatformClient } from './client.ts';
+import { writeClipboard } from './clipboard.ts';
 import { runLoginCommand } from './login.ts';
 import { printSuccess, log } from './output.ts';
 
@@ -40,17 +40,9 @@ export async function runAccountCommand(root: string, args: AccountArgs): Promis
         log.error('Login failed. Run `void account login` to try again.');
         process.exit(1);
       }
-      const platform = process.platform;
-      const cmd =
-        platform === 'darwin'
-          ? 'pbcopy'
-          : platform === 'win32'
-            ? 'clip'
-            : 'xclip -selection clipboard';
-      try {
-        execSync(cmd, { input: token });
+      if (writeClipboard(token)) {
         printSuccess('Token copied to clipboard.');
-      } catch {
+      } else {
         log.warn('Could not copy to clipboard. Run `void account token` again.');
       }
       return;

@@ -13,6 +13,7 @@ import type { BuildEnvironment, Plugin } from 'vite';
 import { readGeneratedWranglerConfigFile } from './cli/generated-wrangler-config.ts';
 import { configuredD1Databases } from './local-d1.ts';
 import { voidWarn } from './log.ts';
+import { isPathInside } from './path-inside.ts';
 import {
   addLocalQueueProducers,
   mergeCloudflareConfig,
@@ -32,16 +33,17 @@ import { D1_PREVIEW_FILE, withLocalPreviewBindings } from './plugin-cloudflare-p
 import { isVitestServer } from './plugin-dev-config.ts';
 import { writeFileAtomic } from './shared/atomic-write.ts';
 import { CLOUDFLARE_DEPLOY_BUILD_ENV } from './shared/env.ts';
+import {
+  collectOriginalSources,
+  pendingOriginalSourcesDir,
+  workerOriginalSourcesPath,
+} from './shared/original-sources.ts';
+import type { WorkerOriginalSourceMap, WorkerOriginalSources } from './shared/original-sources.ts';
 import { recordWorkerReadiness } from './shared/worker-readiness.ts';
 
 export type { WorkerConfig, AuxiliaryWorkerConfig } from './plugin-cloudflare-config.ts';
 
 const buildRoot = new AsyncLocalStorage<string>();
-
-function isInside(directory: string, path: string): boolean {
-  const child = relative(directory, path);
-  return child !== '..' && !child.startsWith('../') && !isAbsolute(child);
-}
 
 /**
  * Vitest runs tests in Node.js, in a Vite server of its own that turns off dependency
@@ -63,9 +65,15 @@ function skipOnVitestServer(plugins: Array<Plugin>): Array<Plugin> {
 
 /**
  * Cloudflare's plugin 2.0 emits Worker source maps only when Workers Observability is on. Void
- * needs them for readable stack traces and for platform security scans, which review the original
- * files. Turn them on for each Worker environment the plugin configures, unless the config gives
- * that environment a build.sourcemap value.
+ * needs them for readable stack traces. Turn them on for each Worker environment the plugin
+ * configures, unless the config gives that environment a build.sourcemap value.
+ *
+ * Cloudflare remaps stacks from a map's sources, names and mappings, not its sourcesContent, which
+ * is most of a large map. So the maps leave out the original text, unless the app sets
+ * sourcemapExcludeSources itself. The text is kept as the deployment's original sources instead,
+ * in `workerOriginalSourcesPath` beside the Worker directory, which a managed deploy stores with
+ * the deployment. Rolldown drops the text before plugins see it when sourcemapExcludeSources is
+ * on, so the last generateBundle step moves it.
  *
  * The plugin copies the app's top-level value, or its observability default, into each Worker
  * environment, where it would outrank a later top-level build.sourcemap. So drop that copy unless
@@ -108,6 +116,53 @@ function withWorkerSourcemaps(plugins: Array<Plugin>): Array<Plugin> {
         if (workerEnvironments.has(name) && options.build?.sourcemap === undefined) {
           return { build: { sourcemap: true } };
         }
+      },
+      generateBundle: {
+        order: 'post',
+        handler(_options, bundle) {
+          const { name, config } = this.environment;
+          if (!workerEnvironments.has(name)) {
+            return;
+          }
+          // Read from the resolved config, so a value any plugin set counts as the app's.
+          const outputs = [
+            config.build.rolldownOptions?.output,
+            config.build.rollupOptions?.output,
+          ];
+          const setByApp = outputs
+            .flat()
+            .some((output) => output?.sourcemapExcludeSources !== undefined);
+          const maps: WorkerOriginalSources['maps'] = {};
+          for (const file of Object.values(bundle)) {
+            if (file.type !== 'asset' || !file.fileName.endsWith('.map')) {
+              continue;
+            }
+            const text =
+              typeof file.source === 'string' ? file.source : new TextDecoder().decode(file.source);
+            let map: Partial<WorkerOriginalSourceMap> | null;
+            try {
+              map = JSON.parse(text) as Partial<WorkerOriginalSourceMap> | null;
+            } catch {
+              // A plugin's own `.map` file that is no source map stays as it is.
+              continue;
+            }
+            if (!Array.isArray(map?.sources) || !Array.isArray(map.sourcesContent)) {
+              continue;
+            }
+            const { sources, sourcesContent, sourceRoot } = map;
+            maps[file.fileName] = { sources, sourcesContent, ...(sourceRoot && { sourceRoot }) };
+            if (!setByApp) {
+              delete map.sourcesContent;
+              file.source = JSON.stringify(map);
+            }
+          }
+          // Each environment builds with its own plugin instances, so the Worker's buildApp step
+          // reads these files to write the artifact.
+          const pending = pendingOriginalSourcesDir(config.root);
+          mkdirSync(pending, { recursive: true });
+          const outDir = resolve(config.root, config.build.outDir);
+          writeFileAtomic(join(pending, `${name}.json`), JSON.stringify({ outDir, maps }));
+        },
       },
     },
   ];
@@ -312,14 +367,24 @@ export function cloudflare(options: {
           // project itself, an external directory, or the native output being copied.
           if (
             directory !== root &&
-            isInside(root, directory) &&
-            !isInside(directory, worker.bundleDir)
+            isPathInside(root, directory) &&
+            !isPathInside(directory, worker.bundleDir)
           ) {
             rmSync(directory, { recursive: true, force: true });
           }
         }
         mkdirSync(destination, { recursive: true });
         cpSync(worker.bundleDir, destination, { recursive: true });
+        // A build with no original sources (maps off, or sourcemapExcludeSources: true) writes no
+        // file, so its deploy doesn't need a platform that keeps one. Remove one an earlier build
+        // left beside the Worker directory, which the cleanup above doesn't reach.
+        const originalSources = collectOriginalSources(root, worker.bundleDir);
+        const originalSourcesPath = workerOriginalSourcesPath(destination);
+        if (Object.keys(originalSources.maps).length > 0) {
+          writeFileAtomic(originalSourcesPath, JSON.stringify(originalSources));
+        } else {
+          rmSync(originalSourcesPath, { force: true });
+        }
         if (worker.assetsDir) {
           mkdirSync(client, { recursive: true });
           cpSync(worker.assetsDir, client, { recursive: true });

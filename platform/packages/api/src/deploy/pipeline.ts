@@ -38,7 +38,12 @@ import { getPlatformSetting } from '../platform-settings.ts';
 import { ensureProjectIngress, projectIngressCleanupJob } from '../project-ingress.ts';
 import { restoreQueueConsumer, snapshotQueueConsumer } from '../provisioning/cloudflare-api.ts';
 import type { QueueConsumerInfo } from '../provisioning/cloudflare-api.ts';
-import { computeDispatchLimits, resolveRoutingUndo } from '../routing.ts';
+import {
+  computeDispatchLimits,
+  isDomainRouteKey,
+  projectRouteKey,
+  resolveRoutingUndo,
+} from '../routing.ts';
 import { deployments } from '../schema.ts';
 import { routingSuspensionReason } from '../suspension.ts';
 import { isWithinLimit } from '../tiers.ts';
@@ -101,6 +106,8 @@ export async function runDeploymentPipeline(input: {
   readonly gitRef: string | null;
   readonly deployBuild: string | undefined;
   readonly workerFiles: Array<WorkerModule>;
+  /** A store deploy's original sources, which the security scan copy keeps with the modules. */
+  readonly originalSources?: WorkerModule;
   /** Deletes the request's Worker upload once the pipeline settles. */
   readonly releaseWorkerInput?: () => Promise<void>;
 }): Promise<Response> {
@@ -127,6 +134,7 @@ export async function runDeploymentPipeline(input: {
     gitRef,
     deployBuild,
     workerFiles,
+    originalSources,
   } = input;
   const planLimits = await resolvePlanLimits(context.get('db'), owner.plan);
 
@@ -473,7 +481,7 @@ export async function runDeploymentPipeline(input: {
               await context.env.ROUTING.delete(key);
             } else {
               let value = undo.value;
-              if (key === project.slug || key.startsWith('domain:')) {
+              if (key === projectRouteKey(project) || isDomainRouteKey(key)) {
                 value = refreshPolicy
                   ? rewriteProjectRouteMetadata(JSON.parse(value) as Record<string, unknown>, {
                       projectId,
@@ -1038,6 +1046,7 @@ export async function runDeploymentPipeline(input: {
           workerBindings,
           workerName,
           actor,
+          planLimits,
           deadline: execution?.deadline,
         });
         const migrationsApplied = migrateDeploymentWorkerResult.migrationsApplied;
@@ -1124,6 +1133,7 @@ export async function runDeploymentPipeline(input: {
           sweepAssetOrphansWithProjectFence,
           projectDomains,
           workerFiles,
+          originalSources,
           migrationsApplied,
           finishOrphanSweep,
           deadline: execution?.deadline,
@@ -1166,6 +1176,7 @@ export async function runDeploymentPipeline(input: {
           project,
           owner,
           securityScanModules: workerFiles,
+          securityScanOriginalSources: originalSources,
         });
       }
     } catch (err) {

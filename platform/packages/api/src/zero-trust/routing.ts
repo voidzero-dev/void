@@ -11,7 +11,7 @@ import {
 import type { ApiEnv } from '../env.ts';
 import { resolvePlanLimits } from '../plans.ts';
 import { computeDispatchLimits } from '../routing-limits.ts';
-import { projectRouteKey } from '../routing.ts';
+import { domainRouteKey, projectRouteKey } from '../routing.ts';
 import { domains } from '../schema.ts';
 import { routingSuspensionReason } from '../suspension.ts';
 import type { DeployManifest, Project, ProjectZeroTrust } from '../types.ts';
@@ -266,7 +266,7 @@ function routingMatchesDeployment(
 export async function publishProjectZeroTrustRoutingLocked(
   env: Pick<ApiEnv['Bindings'], 'ROUTING'>,
   db: Db,
-  project: Pick<Project, 'id' | 'slug' | 'user_id' | 'active_deployment_id'>,
+  project: Pick<Project, 'id' | 'slug' | 'preview_client_id' | 'user_id' | 'active_deployment_id'>,
   protection: ProjectZeroTrustRouting | null,
   budget = { remaining: MAX_ROUTING_KEYS_PER_RUN },
 ): Promise<boolean> {
@@ -320,7 +320,7 @@ export async function publishProjectZeroTrustRoutingLocked(
       ? [{ key: projectRouteKey(project), expected: !!expectedDeploymentId, pending: false }]
       : []),
     ...page.map((domain) => ({
-      key: `domain:${domain.hostname}`,
+      key: domainRouteKey(domain.hostname),
       expected: domain.status === 'active',
       pending: domain.status === 'pending',
     })),

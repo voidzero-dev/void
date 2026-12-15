@@ -34,60 +34,61 @@ allowBuilds:
 
 catalog:
   '@cloudflare/oxlint-config': 0.2.0
-  '@cloudflare/workers-types': ^5.20261207.1
-  '@cloudflare/workers-utils': ^0.63.0
+  '@cloudflare/workers-types': ^5.20261208.1
+  '@cloudflare/workers-utils': ^0.64.0
   '@pierre/highlights': ^0.6.0
-  '@types/node': ^26.6.11
-  '@voidzero-dev/vite-plus-prompts': 1.9.0
+  '@types/node': ^26.6.12
+  '@voidzero-dev/vite-plus-prompts': 1.10.0
   typescript: 7.0.2
   # Match the tsrs version bundled with vite-plus so `vp check` and `typecheck` agree.
   tsrs: 7.1.0-rc.1
   '@voidzero-dev/vitepress-theme': ^5.1.1
   pathslash: ^0.1.0
-  svelte2tsx: ^0.7.64
+  svelte2tsx: ^0.7.65
   vite: npm:@voidzero-dev/vite-plus-core@8.4.2000
   vite-plus: 1.10.0
-  wrangler: ^4.172.1
-  cf: 1.0.0
+  wrangler: ^4.173.1
+  cf: 1.1.0
   oauth4webapi: ^3.8.9
-  '@astryxdesign/core': 0.7.20
-  '@astryxdesign/theme-neutral': 0.7.20
+  '@astryxdesign/core': 0.7.23
+  '@astryxdesign/theme-neutral': 0.7.23
   '@stylexjs/stylex': 0.19.2
-  '@angular/build': ^22.3.0
+  '@angular/build': ^22.3.1
   # Adapter 15 removes configPath and changes the build output layout used by Void's Astro preset.
-  '@astrojs/cloudflare': ^14.4.10
-  '@cloudflare/autoconfig': ^0.18.0
-  '@cloudflare/build-output-utils': 1.0.0
-  '@cloudflare/config': 1.0.0
-  '@cloudflare/runtime-types': 1.0.1
-  '@cloudflare/vite-plugin': 2.0.1
-  '@cloudflare/workers-auth': ^0.19.5
+  '@astrojs/cloudflare': ^14.4.11
+  '@cloudflare/autoconfig': ^0.19.1
+  '@cloudflare/build-output-utils': 1.0.2
+  '@cloudflare/config': 1.1.1
+  '@cloudflare/runtime-types': 1.0.3
+  '@cloudflare/test-server': 0.1.8
+  '@cloudflare/vite-plugin': 2.0.3
+  '@cloudflare/workers-auth': ^0.20.0
   '@nkzw/fate': 2.3.2
   '@vitejs/plugin-react': ^6.3.1
   '@vitejs/plugin-rsc': ^0.5.41
   astro: ^7.4.14
   magic-string: ^1.4.5
-  miniflare: 5.20261207.1
+  miniflare: 5.20261208.1
   nuxt: ^4.7.1
   playwright: ^1.65.2
   postal-mime: ^4.2.1
   react-fate: 2.3.2
   reka-ui: 2.12.0
   rolldown: ^1.4.0
-  solid-js: ^1.9.20
+  solid-js: ^1.9.21
   svelte: ^5.60.2
   shiki: ^4.6.1
   '@analogjs/content': ^2.9.8
   '@analogjs/platform': ^2.9.8
   '@analogjs/router': ^2.9.8
   '@analogjs/vite-plugin-angular': ^2.9.8
-  '@angular/common': ^22.3.2
-  '@angular/compiler': ^22.3.2
-  '@angular/compiler-cli': ^22.3.2
-  '@angular/core': ^22.3.2
-  '@angular/platform-browser': ^22.3.2
-  '@angular/platform-server': ^22.3.2
-  '@angular/router': ^22.3.2
+  '@angular/common': ^22.3.3
+  '@angular/compiler': ^22.3.3
+  '@angular/compiler-cli': ^22.3.3
+  '@angular/core': ^22.3.3
+  '@angular/platform-browser': ^22.3.3
+  '@angular/platform-server': ^22.3.3
+  '@angular/router': ^22.3.3
   # PostgreSQL 19 in PGlite 0.6 removes the legacy string mode tested by auth migrations.
   '@electric-sql/pglite': 0.5.17
   # Adapter 9 changes the build output layout used by Void's SvelteKit preset.
@@ -109,14 +110,14 @@ catalog:
   '@napi-rs/keyring': ^2.1.2
   happy-dom: ^21.0.4
   '@iconify/vue': 5.0.6
-  '@react-router/dev': ^8.5.3
+  '@react-router/dev': ^8.5.4
   arktype: ^2.2.10
   cron-parser: 5.10.7
-  hono: ^4.13.19
+  hono: ^4.13.26
   ignore: ^7.0.17
-  jose: 6.3.0
+  jose: 6.3.1
   mime: ^4.1.2
-  react-router: ^8.5.3
+  react-router: ^8.5.4
   smol-toml: ^1.9.1
   tslib: ^2.9.1
   vite-plugin-solid: ^2.11.17
@@ -134,8 +135,8 @@ catalogs:
   angular:
     typescript: 6.0.3
   platform:
-    '@cloudflare/workers-types': ^5.20261207.1
-    wrangler: ^4.172.1
+    '@cloudflare/workers-types': ^5.20261208.1
+    wrangler: ^4.173.1
   sveltekit:
     typescript: 6.0.3
 

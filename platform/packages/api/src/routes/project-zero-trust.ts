@@ -1,3 +1,4 @@
+import type { PublicApprovalMode } from '@void/platform/security-policy';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { securityAuditsEnabled } from '../capabilities.ts';
@@ -25,6 +26,7 @@ import {
 import type { PublicRequestRow } from '../security/public-gate.ts';
 import {
   ZeroTrustConfigurationError,
+  readPublicApprovalMode,
   readZeroTrustConfigurationStrict,
   zeroTrustConfigurationStatus,
 } from '../zero-trust/configuration.ts';
@@ -88,8 +90,13 @@ async function publicGateOn(context: Context<ApiEnv>): Promise<boolean> {
   return policy.mode !== 'disabled' && policy.publicGate;
 }
 
-function requestCopy(slug: string, request: PublicRequestRow): string {
+function requestCopy(
+  slug: string,
+  request: PublicRequestRow,
+  publicApproval: PublicApprovalMode,
+): string {
   return publicRequestCopy({
+    publicApproval,
     slug,
     state: request.state,
     reason: request.held_reason,
@@ -142,6 +149,8 @@ const app = new Hono<ApiEnv>()
         ? zeroTrustConfigurationStatus(configuration)
         : 'not_configured',
       protectNewProjects: configuration?.protectNewProjects ?? false,
+      // `admin`: turning protection off opens a request a platform administrator approves.
+      publicApproval: configuration?.enabled ? configuration.publicApproval : 'project',
       project: publicProjectZeroTrustState(state),
     });
   })
@@ -184,6 +193,7 @@ const app = new Hono<ApiEnv>()
       const project = publicProjectZeroTrustState(result.row);
       const request = result.publicRequest;
       if (request && result.held && request.state !== 'canceled') {
+        const publicApproval = await readPublicApprovalMode(context.get('db'));
         // Held (spec §5.5): the stored row is unchanged. An old CLI prints "is public"
         // for any reply that is not `reconciling`, so this reply says `reconciling` and
         // carries its warning line in `last_error`, for this reply only.
@@ -193,10 +203,10 @@ const app = new Hono<ApiEnv>()
             project: {
               ...project,
               state: 'reconciling',
-              last_error: oldCliHeldLine(access.project.slug),
+              last_error: oldCliHeldLine(access.project.slug, request.state, publicApproval),
             },
             publicRequest: await publicRequestView(context.get('db'), request),
-            message: requestCopy(access.project.slug, request),
+            message: requestCopy(access.project.slug, request, publicApproval),
           },
           202,
         );

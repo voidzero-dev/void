@@ -1,4 +1,5 @@
 import {
+  hasAccessIdentityHeaders,
   isClientManifest,
   isStaleBuildReload,
   matchLiteralPattern,
@@ -7,7 +8,11 @@ import {
   PAGES_PROTOCOL_VERSION,
   redirectToHttps,
 } from '@void/edge';
-import { clientRevalidateResponse, isEventStreamResponse } from '@void/isr/runtime';
+import {
+  clientRevalidateResponse,
+  isEventStreamResponse,
+  pagesJsonFromCachedHtml,
+} from '@void/isr/runtime';
 import {
   PLATFORM_HEALTH_HOSTNAME_LABEL,
   platformHealthHostname,
@@ -15,6 +20,8 @@ import {
   resolvePlatformApplicationEnvironment,
 } from '@void/platform';
 import {
+  domainRouteKey,
+  previewRouteKey,
   readQueueRoute,
   readRecentAssetDeployments,
   readRoutingEntry,
@@ -23,7 +30,8 @@ import {
 } from '@voidcloud/api/routing-records';
 import type { RoutingEntry } from '@voidcloud/api/routing-records';
 import { WorkerEntrypoint } from 'cloudflare:workers';
-import { projectAccessVerifier } from './access.ts';
+import { getPath } from 'hono/utils/url';
+import { forwardProjectAccess, projectAccessVerifier } from './access.ts';
 import { readAnalyticsSetting } from './analytics-setting.ts';
 import type { Env } from './env.ts';
 import { createErrorResponse, createMaintenanceResponse } from './error-page.ts';
@@ -36,8 +44,12 @@ import {
   isrCacheResponse,
   isrEdgeCacheKey,
   isrEdgeCacheKeyJson,
+  hasCurrentPagesJsonCachePolicy,
   hasCurrentSharedCachePolicy,
   hasSharedCacheOptOut,
+  isSharedCacheableResponse,
+  markPagesJsonCachePolicy,
+  usesCspNonce,
   SHARED_CACHE_POLICY_HEADER,
   markSharedCachePolicy,
   resolveRevalidateTtl,
@@ -191,7 +203,7 @@ function jsonCacheResponse(
       'x-isr-cache': state,
     },
   });
-  markSharedCachePolicy(response.headers);
+  markPagesJsonCachePolicy(response.headers);
   return response;
 }
 
@@ -816,13 +828,17 @@ const dispatcher = {
     // Block Void-internal routes from external HTTP access.
     // Only /__void/* is reserved by the platform — other __ prefixes
     // (e.g. /__nuxt_content, /__og-image__) are user/framework assets.
+    // The project Worker matches routes on Hono's decoded path, where
+    // `/%5F%5Fvoid/queue` is `/__void/queue`, so check that path, not the raw one.
+    const routePath = getPath(request);
     if (
-      url.pathname.startsWith('/__void/') ||
+      routePath === '/__void' ||
+      routePath.startsWith('/__void/') ||
       // Legacy: old SDK versions register these top-level paths. Block them
       // at the edge so we don't rely solely on worker-side token checks.
       // TODO: remove once all deployed workers use /__void/* paths. See #88
-      url.pathname === '/__scheduled' ||
-      url.pathname === '/__queue'
+      routePath === '/__scheduled' ||
+      routePath === '/__queue'
     ) {
       return createErrorResponse(request, 404, 'Not Found');
     }
@@ -832,14 +848,17 @@ const dispatcher = {
     if (selected.workersDev && !selected.projectId) {
       return createErrorResponse(request, 404, 'Not Found');
     }
-    const routingKey = slug ?? `domain:${url.hostname}`;
+    const routingKey = slug ?? domainRouteKey(url.hostname);
 
-    let routingRaw = await env.ROUTING.get(privatePreview ? 'preview:' + routingKey : routingKey, {
-      cacheTtl: 60,
-    });
+    let routingRaw = await env.ROUTING.get(
+      privatePreview ? previewRouteKey(routingKey) : routingKey,
+      {
+        cacheTtl: 60,
+      },
+    );
     let previewRoute = privatePreview;
     if (!routingRaw && !privatePreview && slug?.startsWith('preview-')) {
-      routingRaw = await env.ROUTING.get('preview:' + routingKey, { cacheTtl: 60 });
+      routingRaw = await env.ROUTING.get(previewRouteKey(routingKey), { cacheTtl: 60 });
       previewRoute = true;
     }
     if (!routingRaw) {
@@ -895,14 +914,14 @@ const dispatcher = {
     // Access normally rejects unauthenticated traffic before dispatch. This
     // independent assertion check makes an accidentally deleted or drifted
     // Access application fail closed instead of publishing the project.
-    if (
-      routing.zeroTrust &&
-      !(await projectAccessVerifier.verify(
-        url.hostname,
-        request.headers.get('Cf-Access-Jwt-Assertion'),
-        routing.zeroTrust,
-      ))
-    ) {
+    const accessIdentity = routing.zeroTrust
+      ? await projectAccessVerifier.verify(
+          url.hostname,
+          request.headers.get('Cf-Access-Jwt-Assertion'),
+          routing.zeroTrust,
+        )
+      : null;
+    if (routing.zeroTrust && !accessIdentity) {
       return createErrorResponse(request, 403, 'Cloudflare Access authentication required', {
         'Cache-Control': 'no-store',
       });
@@ -948,11 +967,17 @@ const dispatcher = {
     // header: the only legitimate source is a dispatch-side rewrite below, which
     // sets it on `workerRequest` with the true original URL. Allowing a client
     // value to flow through would let callers spoof the "original URL" seen by
-    // user workers that trust the header.
-    if (request.headers.has('X-Void-Original-URL')) {
-      request = rebuildRequest(request, request.url, (headers) =>
-        headers.delete('X-Void-Original-URL'),
-      );
+    // user workers that trust the header. Dispatch owns the Access identity
+    // headers the same way.
+    if (
+      accessIdentity ||
+      request.headers.has('X-Void-Original-URL') ||
+      hasAccessIdentityHeaders(request.headers)
+    ) {
+      request = rebuildRequest(request, request.url, (headers) => {
+        headers.delete('X-Void-Original-URL');
+        forwardProjectAccess(headers, accessIdentity, routing.projectId);
+      });
     }
     let pathname = url.pathname;
     // A page view is counted under the URL the visitor opened, before any
@@ -1404,21 +1429,26 @@ const dispatcher = {
         // Pages protocol: check JSON edge cache, fall through on miss
         if (isPagesRequest) {
           const jsonCached = await cache.match(jsonCacheKey);
-          if (jsonCached && hasCurrentSharedCachePolicy(jsonCached)) {
-            // A payload rendered by another build carries props this client cannot
-            // render. Fall through so the app answers and reloads the tab, and keep
-            // the entry: it is still right for clients of its own build.
-            if (
-              pagesPayloadFitsBuild(
-                jsonCached.headers.get(PAGES_BUILD_HEADER),
-                request.headers.get(PAGES_BUILD_HEADER),
-              )
-            ) {
-              requestType = 'isr';
-              return meter(clientRevalidateResponse(jsonCached));
+          let jsonEntry =
+            jsonCached && hasCurrentPagesJsonCachePolicy(jsonCached) ? jsonCached : null;
+          if (!jsonEntry) {
+            if (jsonCached) {
+              await cache.delete(jsonCacheKey);
             }
-          } else if (jsonCached) {
-            await cache.delete(jsonCacheKey);
+            jsonEntry = await pagesJsonFromCachedHtml(cache, cacheKey);
+          }
+          // A payload rendered by another build carries props this client cannot
+          // render. Fall through so the app answers and reloads the tab, and keep
+          // the entry: it is still right for clients of its own build.
+          if (
+            jsonEntry &&
+            pagesPayloadFitsBuild(
+              jsonEntry.headers.get(PAGES_BUILD_HEADER),
+              request.headers.get(PAGES_BUILD_HEADER),
+            )
+          ) {
+            requestType = 'isr';
+            return meter(clientRevalidateResponse(jsonEntry));
           }
           // Miss — fall through to general dispatch (worker returns JSON for X-VoidPages)
         } else {
@@ -1634,10 +1664,9 @@ const dispatcher = {
           if (
             !unlisted &&
             ttl > 0 &&
-            workerResponse.status === 200 &&
+            isSharedCacheableResponse(workerResponse) &&
             (routing.type !== 'framework' || isHtmlResponse(workerResponse)) &&
             !isApiPath(effectiveMissPathname) &&
-            !hasSharedCacheOptOut(workerResponse) &&
             (!missFallbackApplied ||
               isFallbackTargetCacheable(
                 routing.pages,
@@ -2163,12 +2192,11 @@ const dispatcher = {
         // gap, so the gate is correct as both consistency and hardening.)
         if (
           isrTtl > 0 &&
-          response.status === 200 &&
+          isSharedCacheableResponse(response) &&
           routing.ssr &&
           !isApiPath(pathname) &&
           !hasExtension(pathname) &&
           (routing.type !== 'framework' || isHtmlResponse(response)) &&
-          !hasSharedCacheOptOut(response) &&
           (!writebackFallbackApplied ||
             isFallbackTargetCacheable(routing.pages, pathname, response, routing.pathRevalidate))
         ) {
@@ -2295,7 +2323,9 @@ const dispatcher = {
       attempts: message.attempts,
     }));
 
-    const worker = env.DISPATCH.get(workerName);
+    // Limits come from the routing entry at relay time, not from the message,
+    // so a message queued before a plan change runs under the current plan.
+    const worker = getWorker(env, routing);
     try {
       const body = JSON.stringify({ queue: queueName, messages });
       const queueHeaders: QueueRelayHeaders = { 'Content-Type': 'application/json' };
@@ -2576,7 +2606,7 @@ async function fetchStaticAssetOnce(
 }
 
 /** Get a dispatch worker, applying custom limits if configured. */
-function getWorker(env: Env, routing: RoutingEntry): Fetcher {
+function getWorker(env: Env, routing: Pick<RoutingEntry, 'workerName' | 'limits'>): Fetcher {
   if (routing.workerName === undefined) {
     throw new Error('Worker routing entry is missing a Worker name');
   }
@@ -2686,10 +2716,9 @@ async function revalidateInBackground(
     // extensionless `/graphql`) is not shared-cached and must not overwrite the entry.
     if (
       ttl > 0 &&
-      response.status === 200 &&
+      isSharedCacheableResponse(response) &&
       (routing.type !== 'framework' || isHtmlResponse(response)) &&
       !isApiPath(effectiveBgPathname) &&
-      !hasSharedCacheOptOut(response) &&
       (!fallbackResult.applied ||
         isFallbackTargetCacheable(
           routing.pages,
@@ -2729,6 +2758,8 @@ async function revalidateInBackground(
       !fallbackResult.applied &&
       (ttl === 0 ||
         hasSharedCacheOptOut(response) ||
+        // The page now sends a CSP nonce, so it renders live from here on.
+        usesCspNonce(response.headers) ||
         (routing.type === 'framework' && !isHtmlResponse(response)))
     ) {
       // Evict the stale shared entry ONLY on an AUTHORITATIVE opt-out render of the
@@ -2979,9 +3010,7 @@ function workerAnsweredPath(routing: RoutingEntry, listed: boolean | undefined):
 
 /** Apply the same origin/cached response policy to static reads and writes. */
 function isStaticCacheResponseEligible(response: Response): boolean {
-  return (
-    response.status === 200 && !isEventStreamResponse(response) && !hasSharedCacheOptOut(response)
-  );
+  return isSharedCacheableResponse(response) && !isEventStreamResponse(response);
 }
 
 /** Only entries written under the current shared-cache policy are safe to serve. */

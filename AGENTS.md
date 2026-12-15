@@ -13,14 +13,19 @@ or [platform](./platform/README.md) guidance when working there.
   the shipped feature is broken. If a fix grows past about 100 production lines, or a review
   finding survives two rounds, revisit the approach before adding more code.
 - Check which consumers share a change. Pages behavior can reach React, Vue, Svelte and
-  Solid. Deployment changes can reach both native Cloudflare and managed Void. Cover the
-  affected paths, including an existing installation when defaults or persisted data change.
-  Look for existing helpers and upstream APIs before adding a wrapper. Keep Void's API small:
+  Solid. Deployment changes can reach both native Cloudflare and managed Void, and both Void
+  Workers and framework Workers such as Astro and TanStack Start. Test new public functions
+  through the entry point apps import. Cover the affected paths, including an existing
+  installation when defaults or persisted data change. Look for existing helpers and upstream
+  APIs before adding a wrapper. Keep Void's API small:
   when Hono or another upstream already covers a need, such as `secureHeaders` middleware or
   `ContextVariableMap` augmentation, make Void work with it instead of adding a Void option.
   Add Void API only where there is no upstream escape hatch. Surface unresolved API or default
   choices before implementing them. Once implemented, state the choices made and why, and list
   known gaps in the user docs and PR description.
+- Use forward slashes in module IDs, import specifiers and cache keys. Use Vite's
+  `normalizePath` for module IDs and `toSlash` from `pathslash` to convert filesystem paths.
+  Add the `test: windows` label to run Windows CI on a PR.
 - Review the current PR head. Trace callers and try the case most likely to break. Keep the
   verdict short and say which behavior you verified, where a finding occurs, and what still
   needs verification. For CI failures, inspect the failing job and step. Verify the current
@@ -32,8 +37,11 @@ or [platform](./platform/README.md) guidance when working there.
 Use the repo's Node version and Vite+. Use Node.js, shell or PowerShell for scripts and
 automation, including ad hoc commands. Do not use Python.
 
-- Start with `vp test run <file>` (optionally `-t <case>`). Then run `vp check` and
-  `vp run test`. The latter builds the workspace and replays unchanged test groups.
+- Start with `vp test run <file>` (optionally `-t <case>`). Before opening a PR, run
+  `vp run build:all`, then `vp check` and `vp run check:types` on the whole repo, not just
+  changed files, plus the suites for the area touched, such as `vp run test:pages:react-vue`,
+  `test:pages:svelte-solid` or `test:platform`. Then run `vp run test`, which builds the
+  workspace and replays unchanged test groups.
 - Finish with `vpr test:all`. For an uncached suite use `vp test run`.
   Investigate hangs or slow tests with isolation enabled. For performance claims,
   compare the same workload and distinguish a cache replay from a measured run.
@@ -41,14 +49,10 @@ automation, including ad hoc commands. Do not use Python.
 
 ## Public docs
 
-Edit `docs/`. The build copies it into the npm package. Explain how to use Void with a
-small, type-correct example. Update guides and shipped skills when public behavior changes.
-Keep internal workarounds and bug history out of app docs. Capture one-off failures in
-regression tests. Add agent guidance only when it changes how a contributor approaches a task.
-
-For shared Pages APIs, use a single example when the syntax is shared. If only the import
-differs, name the other adapter packages in a comment. When the syntax differs, show all
-four adapters in a VitePress code group. Framework-specific guides can use their own syntax.
+Follow [Writing Void docs](./WRITING-DOCS.md) when writing or reviewing public documentation.
+Edit `docs/`. The build copies it into the npm package. Update guides and shipped skills when
+public behavior changes. Capture one-off failures in regression tests. Add agent guidance
+only when it changes how a contributor approaches a task.
 
 When asked to link the theme, set `@voidzero-dev/vitepress-theme` in `docs/package.json`
 to `link:../../../theme` and run `vp install`. Revert the link when asked to unlink it.

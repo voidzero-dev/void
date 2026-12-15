@@ -5,7 +5,7 @@ outline: deep
 
 # Authentication {#auth}
 
-Imported from `"void/auth"`. Client-side helpers imported from `"void/client"`.
+Use `void/auth` in server code and `void/client` in the browser. The [authentication guide](../../guide/auth.md) walks through sign-in and session setup.
 
 ## `defineAuth(config)` {#defineauth-config}
 
@@ -113,6 +113,66 @@ Choose a trusted destination in your app; validate any URL supplied by a user be
 
 ```ts
 function requireAuth(c: CloudContext, options?: { throwRedirect?: string }): AuthUser;
+```
+
+## `cloudflareAccess(options)` {#cloudflareaccess-options}
+
+Add `cloudflareAccess()` to `plugins` in `auth.ts` to use an Access identity for the Void session. See [Cloudflare Access](../../guide/auth.md#cloudflare-access) for audience selection and sign-out behavior.
+
+```ts
+import { defineAuth } from 'void/auth';
+import { cloudflareAccess } from 'void/auth/cloudflare-access';
+
+export default defineAuth(({ defaults }) => ({
+  ...defaults,
+  plugins: [
+    cloudflareAccess({
+      teamDomain: 'https://your-team.cloudflareaccess.com',
+      audience: 'your-application-aud-tag',
+    }),
+  ],
+}));
+```
+
+| Option       | Type                               | Description                                                                                                                                                                                              |
+| ------------ | ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `teamDomain` | `string`                           | Your Zero Trust team domain, an `https` origin with no path. Anything else throws when auth starts.                                                                                                      |
+| `audience`   | `string \| ReadonlyArray<string>`  | The AUD tag of the Access application, or several. A token must carry one. On a host whose Access a Void platform manages, the platform's verified AUD must be one. When it's empty, nobody can sign in. |
+| `devUser`    | `{ email: string; name?: string }` | Optional. Signed in on `void dev` when a request has no Access token. Production builds ignore it.                                                                                                       |
+
+The app serves only the `get-session` and `sign-out` auth endpoints while the plugin is active.
+
+**Signature:**
+
+```ts
+function cloudflareAccess(options: CloudflareAccessOptions): BetterAuthPlugin;
+```
+
+## `getAccessIdentity(request)` {#getaccessidentity-request}
+
+Returns the visitor that a Void platform verified with Cloudflare Access for this project, without Void auth. It returns `null` on a public project, on a host whose Access application the platform doesn't manage, and outside a Void platform. On `void dev`, in apps that use Void's routes, `VOID_DEV_ACCESS_EMAIL` supplies the identity; framework apps such as Astro don't get a dev identity yet. See [What Your App Receives](../../guide/platform/administration/zero-trust.md#what-your-app-receives).
+
+```ts
+import { defineHandler, getAccessIdentity, type AccessIdentity } from 'void';
+
+export const GET = defineHandler((c) => {
+  const visitor: AccessIdentity | null = getAccessIdentity(c.req.raw);
+  return c.json(visitor);
+});
+```
+
+**Signature:**
+
+```ts
+function getAccessIdentity(request: Pick<Request, 'headers'>): AccessIdentity | null;
+
+interface AccessIdentity {
+  email: string;
+  /** `null` when the token has no name. */
+  name: string | null;
+  /** `null` when the token has no `sub`. */
+  sub: string | null;
+}
 ```
 
 ## `AuthUser` {#authuser}

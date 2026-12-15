@@ -21,6 +21,7 @@ import {
 import { hasEmailHandlers } from '../router/email.ts';
 import { requiresSandboxPlatformImage, resolveSandboxConfig } from '../sandbox/config.ts';
 import { resolveRemoteMode } from '../shared/env.ts';
+import { workerOriginalSourcesPath } from '../shared/original-sources.ts';
 import { buildEnv } from '../shared/untrusted-env.ts';
 import { hasWorkerReadiness } from '../shared/worker-readiness.ts';
 import { validateSsrEntry } from '../ssr/entry.ts';
@@ -87,7 +88,7 @@ export async function runFullDeploy(
   detected?: DetectedFramework,
   cliLog?: CliLogger,
   skipMigrations?: boolean,
-  warnIgnoredCloudflare?: (manifest: DeployManifest) => void,
+  assertCloudflareBindingsProvided?: (manifest: DeployManifest) => void,
 ): Promise<void> {
   cliLog?.info('deploy_mode', {
     mode: 'full',
@@ -325,7 +326,7 @@ export async function runFullDeploy(
         // Rules were already merged above.
         undefined,
         cliLog,
-        warnIgnoredCloudflare,
+        assertCloudflareBindingsProvided,
         voidConfig.routing?.notFound,
         voidConfig.routing?.alwaysUseHttps,
         progress,
@@ -508,6 +509,10 @@ export async function runFullDeploy(
   const workerFiles = collectWorkerFiles(workerDir, {
     excludePrecompressed: isNodeTarget(voidConfig.target),
   });
+  const originalSourcesPath = workerOriginalSourcesPath(workerDir);
+  const originalSources = existsSync(originalSourcesPath)
+    ? readFileSync(originalSourcesPath)
+    : undefined;
   assertWorkerMainUploaded(workerFiles, workerMain);
   if (hasWorkerReadiness(workerDir, workerMain ?? 'index.js', workerFiles)) {
     manifest.workerReadiness = true;
@@ -516,7 +521,7 @@ export async function runFullDeploy(
     mode: 'full',
     durationMs: Date.now() - packageStartedAt,
   });
-  warnIgnoredCloudflare?.(manifest);
+  assertCloudflareBindingsProvided?.(manifest);
   const result = await streamDirectR2Deploy({
     client,
     projectId: config.projectId,
@@ -527,6 +532,7 @@ export async function runFullDeploy(
     gitMetadata,
     preflightUsed: skipped > 0,
     workerFiles,
+    originalSources,
     root,
     spinner: s,
     cliLog,

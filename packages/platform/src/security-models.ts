@@ -15,10 +15,10 @@ export type SecurityThirdPartyHost = 'openai' | 'anthropic';
 export type SecurityRefusalRisk = 'low' | 'medium' | 'medium-high';
 
 export const SECURITY_MODEL_IDS = [
-  '@cf/deepseek-ai/deepseek-v4.1-flash-1017',
+  '@cf/deepseek-ai/deepseek-v4.1-flash-1214',
   '@cf/zai-org/glm-5.3',
   'openai/gpt-6.1-terra',
-  'openai/gpt-6.1-sol',
+  'openai/gpt-6.2-sol',
   'anthropic/claude-sonnet-5.5',
   'anthropic/claude-opus-5.5',
 ] as const;
@@ -26,7 +26,7 @@ export const SECURITY_MODEL_IDS = [
 export type SecurityModelId = (typeof SECURITY_MODEL_IDS)[number];
 
 /** The installation default when the policy names none. */
-export const DEFAULT_SECURITY_MODEL: SecurityModelId = '@cf/deepseek-ai/deepseek-v4.1-flash-1017';
+export const DEFAULT_SECURITY_MODEL: SecurityModelId = '@cf/deepseek-ai/deepseek-v4.1-flash-1214';
 
 export type SecurityModelPrice = Readonly<{
   /** USD per million input tokens. */
@@ -54,12 +54,12 @@ export type SecurityModel = Readonly<{
 /** In `SECURITY_MODEL_IDS` order, so the first `@cf/*` entry is the fallback model. */
 export const SECURITY_MODELS: ReadonlyArray<SecurityModel> = [
   {
-    id: '@cf/deepseek-ai/deepseek-v4.1-flash-1017',
+    id: '@cf/deepseek-ai/deepseek-v4.1-flash-1214',
     host: 'workers-ai',
     engine: 'void_loop',
     zeroDataRetention: true,
     refusalRisk: 'low',
-    // Workers AI catalog (ai/models/search), 2026-11-18.
+    // Workers AI catalog (model page), 2026-12-15.
     price: { inputUsdPerMillion: 0.3, outputUsdPerMillion: 1.2, cachedInputUsdPerMillion: 0.006 },
   },
   {
@@ -77,28 +77,27 @@ export const SECURITY_MODELS: ReadonlyArray<SecurityModel> = [
     engine: 'codex_sdk',
     zeroDataRetention: true,
     refusalRisk: 'medium-high',
-    // Short-context price.
-    price: { inputUsdPerMillion: 1, outputUsdPerMillion: 5 },
+    // AI Gateway catalog, short-context price, 2026-12-14.
+    price: { inputUsdPerMillion: 1, outputUsdPerMillion: 5, cachedInputUsdPerMillion: 0.05 },
   },
   {
-    id: 'openai/gpt-6.1-sol',
+    id: 'openai/gpt-6.2-sol',
     host: 'openai',
     engine: 'codex_sdk',
     zeroDataRetention: true,
     refusalRisk: 'medium-high',
-    // Short-context price.
-    price: { inputUsdPerMillion: 2, outputUsdPerMillion: 10 },
+    // AI Gateway catalog, short-context price, 2026-12-14.
+    price: { inputUsdPerMillion: 2, outputUsdPerMillion: 10, cachedInputUsdPerMillion: 0.1 },
   },
   {
     id: 'anthropic/claude-sonnet-5.5',
     host: 'anthropic',
     engine: 'agent_sdk',
-    // The catalog shows no ZDR badge, so it is treated as not ZDR.
-    zeroDataRetention: false,
+    zeroDataRetention: true,
     refusalRisk: 'medium',
-    // The list price is not known yet (design doc 0095, R6). Until it is, the model
-    // is listed but cannot be picked.
-    price: null,
+    // AI Gateway catalog, 2026-12-14. The model proxy bills Anthropic cache reads at the
+    // input price, so no cached-input price is listed.
+    price: { inputUsdPerMillion: 2, outputUsdPerMillion: 10 },
   },
   {
     id: 'anthropic/claude-opus-5.5',
@@ -106,6 +105,7 @@ export const SECURITY_MODELS: ReadonlyArray<SecurityModel> = [
     engine: 'agent_sdk',
     zeroDataRetention: true,
     refusalRisk: 'medium',
+    // AI Gateway catalog, 2026-12-14.
     price: { inputUsdPerMillion: 4, outputUsdPerMillion: 20 },
   },
 ];
@@ -129,6 +129,43 @@ export const SECURITY_RESERVE_OUTPUT_TOKENS = 120_000;
 
 export function isSecurityModelId(value: unknown): value is SecurityModelId {
   return SECURITY_MODEL_IDS.some((id) => id === value);
+}
+
+/** A model ID an earlier release listed; scans claimed before the rename still run on it. */
+export type RenamedSecurityModelId =
+  | '@cf/deepseek-ai/deepseek-v4.1-flash-1017'
+  | 'openai/gpt-6.1-sol';
+
+/**
+ * Each renamed ID mapped to the model that replaced it. Saved policies, project picks and
+ * scans claimed before an upgrade keep the old ID, so a platform rolled back to that release
+ * still reads them; readers map them with `currentSecurityModelId`.
+ */
+const RENAMED_SECURITY_MODEL_IDS: Readonly<Record<RenamedSecurityModelId, SecurityModelId>> = {
+  // Workers AI serves 1017 as 1214 from 2026-12-28, at the same price.
+  '@cf/deepseek-ai/deepseek-v4.1-flash-1017': '@cf/deepseek-ai/deepseek-v4.1-flash-1214',
+  'openai/gpt-6.1-sol': 'openai/gpt-6.2-sol',
+};
+
+export function isRenamedSecurityModelId(value: unknown): value is RenamedSecurityModelId {
+  if (typeof value !== 'string') {
+    return false;
+  }
+  return Object.hasOwn(RENAMED_SECURITY_MODEL_IDS, value);
+}
+
+/** The listed model a saved ID stands for: itself, the model that replaced it, or `null`. */
+export function currentSecurityModelId(value: unknown): SecurityModelId | null {
+  if (isSecurityModelId(value)) {
+    return value;
+  }
+  return isRenamedSecurityModelId(value) ? RENAMED_SECURITY_MODEL_IDS[value] : null;
+}
+
+/** Every ID a saved row may hold for `id`: the ID itself and the IDs renamed to it. */
+export function securityModelSavedIds(id: SecurityModelId): ReadonlyArray<string> {
+  const renamed = Object.entries(RENAMED_SECURITY_MODEL_IDS).filter(([, to]) => to === id);
+  return [id, ...renamed.map(([from]) => from)];
 }
 
 export function getSecurityModel(id: SecurityModelId): SecurityModel {
@@ -273,7 +310,7 @@ export type SecurityPickProblem = 'blocked' | 'unknown' | 'notice' | 'unavailabl
 
 /**
  * The model line note when the project's pick does not run (spec §8.2), shared by the
- * project page and the CLI: `your pick openai/gpt-6.1-sol is blocked by the platform admin`.
+ * project page and the CLI: `your pick openai/gpt-6.2-sol is blocked by the platform admin`.
  */
 export function securityPickProblemNote(pick: string, problem: SecurityPickProblem): string {
   switch (problem) {

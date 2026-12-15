@@ -398,7 +398,10 @@ export async function killChild(child: ReturnType<typeof spawn>): Promise<void> 
     while (descendants.some(isAlive) && Date.now() < patience) {
       await delay(25);
     }
-    for (const pid of descendants.filter(isAlive)) {
+    for (const pid of descendants) {
+      if (!isAlive(pid)) {
+        continue;
+      }
       try {
         process.kill(pid, 'SIGKILL');
       } catch {

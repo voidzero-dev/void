@@ -1447,6 +1447,25 @@ describe('platform lifecycle management', () => {
     });
   });
 
+  it('reports a failure after the recorded uninstall as itself', async () => {
+    const manifest = installedManifest();
+    persistInstallation(manifest, directories);
+    const fake = client(manifest);
+    const failure = Object.assign(new Error('write EPIPE'), { code: 'EPIPE' });
+    vi.mocked(printSuccess).mockImplementationOnce(() => {
+      throw failure;
+    });
+
+    await expect(
+      uninstallPlatform(fake, manifest, uninstallArgs, uninstallDependencies),
+    ).rejects.toBe(failure);
+
+    expect(
+      fake.remoteWrites.map((value) => (JSON.parse(value) as { status?: unknown }).status).at(-1),
+    ).toBe('uninstalled');
+    expect(listInstallationManifests()[0]?.status).toBe('uninstalled');
+  });
+
   it('retains observed traffic attachments when disabling', async () => {
     let manifest = installedManifest();
     const dispatchWorker = manifest.deployment.resources.dispatchWorker;

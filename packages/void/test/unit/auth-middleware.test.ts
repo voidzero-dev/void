@@ -33,6 +33,9 @@ function createApp(sessionResult: { response: AuthState | null; headers: Headers
   mocks.betterAuth.mockReturnValue({
     api: { getSession: mocks.getSession },
     options: {},
+    $context: Promise.resolve({
+      authCookies: { sessionToken: { name: 'better-auth.session_token' } },
+    }),
   });
 
   const app = new Hono();
@@ -375,6 +378,7 @@ describe('cross-origin cookie sessions', () => {
       options,
       $context: Promise.resolve({
         trustedOrigins,
+        authCookies: { sessionToken: { name: 'session' } },
         isTrustedOrigin(this: { trustedOrigins: Array<string> }, url: string) {
           return this.trustedOrigins.includes(url);
         },

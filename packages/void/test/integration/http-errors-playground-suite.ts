@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import spawn from 'cross-spawn';
 import type { Browser, Page } from 'playwright';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vite-plus/test';
+import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import {
   createIsolatedPlayground,
   killChild,
@@ -178,9 +178,9 @@ function httpErrorsSuite(mode: HttpErrorsMode): void {
   });
 
   for (const representation of ['HTML', 'Pages'] as const) {
-    it.each(renderedExamples)(
+    it.concurrent.for(renderedExamples)(
       `${representation}: $path renders $heading with HTTP $status`,
-      async (example) => {
+      async (example, { expect }) => {
         const pages = representation === 'Pages';
         const response = await fetch(base + example.path, { headers: pages ? pagesHeaders : {} });
         expect(response.status).toBe(example.status);
@@ -225,12 +225,14 @@ function httpErrorsSuite(mode: HttpErrorsMode): void {
     );
   }
 
-  describe('browser navigation', () => {
+  describe.concurrent('browser navigation', () => {
     const toastSelector = '.example-page-loaded-toast';
-    let page: Page;
-
-    beforeEach(async () => {
-      page = await browser.newPage();
+    // Every concurrent visit owns its page, context and navigation markers.
+    // Vitest requires destructuring even when a fixture has no dependencies.
+    // eslint-disable-next-line no-empty-pattern
+    const browserTest = it.extend('page', async ({}, { onCleanup }) => {
+      const page = await browser.newPage();
+      onCleanup(() => page.close());
       page.setDefaultTimeout(10_000);
       // Record the hydration signal before the toast's auto-dismiss timer can hide it.
       await page.addInitScript((selector) => {
@@ -250,18 +252,16 @@ function httpErrorsSuite(mode: HttpErrorsMode): void {
           { capture: true },
         );
       }, toastSelector);
-    });
-    afterEach(async () => {
-      await page?.close();
+      return page;
     });
 
-    async function waitForToastToOpen() {
+    async function waitForToastToOpen(page: Page) {
       await page.locator('html[data-test-toast-open-count]').waitFor({ state: 'attached' });
     }
 
-    async function openHome() {
+    async function openHome(page: Page) {
       await page.goto(base);
-      await waitForToastToOpen();
+      await waitForToastToOpen(page);
       await page.evaluate(() => {
         (window as MarkedWindow).__HTTP_ERRORS_DOCUMENT__ = true;
       });
@@ -270,11 +270,35 @@ function httpErrorsSuite(mode: HttpErrorsMode): void {
         .evaluate((element) => element.setAttribute('data-retained', 'yes'));
     }
 
+    // Start the real dismissal timer while independent browser visits run.
+    browserTest(
+      'shows the document-load toast once and does not reopen it on client navigation',
+      async ({ page, expect }) => {
+        await openHome(page);
+        const openToast = page.locator(`${toastSelector}:popover-open`);
+        await openToast.waitFor({ state: 'hidden' });
+        await page
+          .locator('a[href="/loaders/status/403"]')
+          .getByText('Client navigation', { exact: true })
+          .click();
+        await expect
+          .poll(() => page.locator('main h1').textContent())
+          .toBe('Status set in a loader');
+        expect(await openToast.count()).toBe(0);
+        expect(await page.locator('header').getAttribute('data-retained')).toBe('yes');
+        await page.getByRole('link', { name: 'HTTP Errors Example', exact: true }).click();
+        await expect.poll(() => page.locator('main h1').textContent()).toBe('HTTP Errors Example');
+        expect(await openToast.count()).toBe(0);
+        expect(await page.locator('html').getAttribute('data-test-toast-open-count')).toBe('1');
+        expect(await page.title()).toBe('HTTP Errors Example');
+      },
+    );
+
     for (const navigation of ['Document load', 'Client navigation'] as const) {
-      it.each(renderedExamples)(
+      browserTest.for(renderedExamples)(
         `${navigation}: $path renders $heading with HTTP $status`,
-        async (example) => {
-          await openHome();
+        async (example, { page, expect }) => {
+          await openHome(page);
           const responsePromise = page.waitForResponse(
             (response) =>
               response.url() === base + example.path &&
@@ -291,7 +315,7 @@ function httpErrorsSuite(mode: HttpErrorsMode): void {
           expect(response.headers()['retry-after'] ?? null).toBe(example.retryAfter);
           if (navigation === 'Document load') {
             expect(response.headers()['content-type']).toContain('text/html');
-            await waitForToastToOpen();
+            await waitForToastToOpen(page);
           } else {
             expect(response.headers()['x-voidpages']).toBe('true');
           }
@@ -329,20 +353,23 @@ function httpErrorsSuite(mode: HttpErrorsMode): void {
       );
     }
 
-    it('offers document and client navigation for every example', async () => {
-      await openHome();
-      const paths = renderedExamples.map(({ path }) => path).sort();
-      for (const name of ['Document load', 'Client navigation']) {
-        const links = await page.getByRole('link', { name, exact: true }).all();
-        const targets = await Promise.all(links.map((link) => link.getAttribute('href')));
-        expect(targets.sort((a, b) => String(a).localeCompare(String(b)))).toEqual(paths);
-      }
-    });
+    browserTest(
+      'offers document and client navigation for every example',
+      async ({ page, expect }) => {
+        await openHome(page);
+        const paths = renderedExamples.map(({ path }) => path).sort();
+        for (const name of ['Document load', 'Client navigation']) {
+          const links = await page.getByRole('link', { name, exact: true }).all();
+          const targets = await Promise.all(links.map((link) => link.getAttribute('href')));
+          expect(targets.sort((a, b) => String(a).localeCompare(String(b)))).toEqual(paths);
+        }
+      },
+    );
 
-    it.each(['/loaders/errors/403', '/middleware/errors/403'])(
+    browserTest.for(['/loaders/errors/403', '/middleware/errors/403'])(
       'navigates away from %s and restores it through history without reloading',
-      async (path) => {
-        await openHome();
+      async (path, { page, expect }) => {
+        await openHome(page);
         const heading = path.startsWith('/loaders/')
           ? 'Nested error boundary'
           : 'Root error boundary';
@@ -362,10 +389,10 @@ function httpErrorsSuite(mode: HttpErrorsMode): void {
       },
     );
 
-    it.each(['hover', 'focus'] as const)(
+    browserTest.for(['hover', 'focus'] as const)(
       'prefetches complete deferred props on %s without navigating',
-      async (interaction) => {
-        await openHome();
+      async (interaction, { page, expect }) => {
+        await openHome(page);
         const responsePromise = page.waitForResponse(
           (response) =>
             response.url() === base + '/loaders/deferred' &&
@@ -385,23 +412,5 @@ function httpErrorsSuite(mode: HttpErrorsMode): void {
         expect(await page.locator('header').getAttribute('data-retained')).toBe('yes');
       },
     );
-
-    it('shows the document-load toast once and does not reopen it on client navigation', async () => {
-      await openHome();
-      const openToast = page.locator(`${toastSelector}:popover-open`);
-      await openToast.waitFor({ state: 'hidden' });
-      await page
-        .locator('a[href="/loaders/status/403"]')
-        .getByText('Client navigation', { exact: true })
-        .click();
-      await expect.poll(() => page.locator('main h1').textContent()).toBe('Status set in a loader');
-      expect(await openToast.count()).toBe(0);
-      expect(await page.locator('header').getAttribute('data-retained')).toBe('yes');
-      await page.getByRole('link', { name: 'HTTP Errors Example', exact: true }).click();
-      await expect.poll(() => page.locator('main h1').textContent()).toBe('HTTP Errors Example');
-      expect(await openToast.count()).toBe(0);
-      expect(await page.locator('html').getAttribute('data-test-toast-open-count')).toBe('1');
-      expect(await page.title()).toBe('HTTP Errors Example');
-    });
   });
 }

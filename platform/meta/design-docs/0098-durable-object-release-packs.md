@@ -58,11 +58,14 @@ the Cloudflare PUT and the pack PUT use all six. Other I/O in that window queues
 gets its headers, which the measurements above put at 64–196 ms.
 
 The pack is an optimization, not a record. A write that fails drops the pack, and the upload
-goes on. The writer adds no timer. A write that hangs holds the body like a storage read that
-hangs, and the upload's existing idle limit (`WORKER_UPLOAD_IDLE_MS`) cuts the attempt. The
-watchdog then reports a stall on the copy, and later attempts go without a pack. After the body
-ends, the platform waits for the pack only as long as the existing response limit
-(`WORKER_UPLOAD_RESPONSE_MS`) and the deployment deadline allow. A pack that does not end at
+goes on. The writer has its own idle limit (`RELEASE_PACK_IDLE_MS`, 10 seconds), well under the
+upload's (`WORKER_UPLOAD_IDLE_MS`, 60 seconds). While the writer waits on R2, for a chunk or for
+the put's answer after the body ended, R2 must take the chunk or answer within that limit.
+Otherwise the writer drops the pack, ends every write still waiting, and the body goes on
+without it. The limit runs from the last chunk R2 took, so a pack that stops taking chunks costs
+an attempt at most 10 seconds and never the attempt itself, and after the body ends the platform
+waits at most 10 seconds for the pack. A pack that keeps taking chunks, however slowly, paces the
+body like a slow storage read, within the upload's own limits. A pack that does not end at
 the expected length is not stored, because the write has a fixed length. A retried upload writes
 the pack again only if no earlier attempt stored it. An app without custom Durable Objects writes
 no pack and makes no extra call.
@@ -168,15 +171,14 @@ the store or the legacy prefix as before.
 
 ## Limits
 
-The design adds no numeric constant. It relies on these:
+The design adds one numeric constant, the pack idle limit. It relies on these:
 
-| Limit                                      | Value                                         | Source                                                                                                     |
-| ------------------------------------------ | --------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| Connections waiting for headers            | 6 per invocation                              | [Workers limits](https://developers.cloudflare.com/workers/platform/limits/#simultaneous-open-connections) |
-| R2 single PUT                              | 4.995 GiB                                     | [R2 limits](https://developers.cloudflare.com/r2/platform/limits/)                                         |
-| Modules read ahead                         | `WORKER_UPLOAD_READ_AHEAD`, 4 modules / 8 MiB | Existing; leaves one connection beside the PUT                                                             |
-| Idle limit, bounds a hung pack write       | `WORKER_UPLOAD_IDLE_MS`, 60 s                 | Existing upload watchdog                                                                                   |
-| Response limit, bounds the final pack wait | `WORKER_UPLOAD_RESPONSE_MS`, 120 s            | Existing upload watchdog                                                                                   |
+| Limit                                                             | Value                                         | Source                                                                                                     |
+| ----------------------------------------------------------------- | --------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| Connections waiting for headers                                   | 6 per invocation                              | [Workers limits](https://developers.cloudflare.com/workers/platform/limits/#simultaneous-open-connections) |
+| R2 single PUT                                                     | 4.995 GiB                                     | [R2 limits](https://developers.cloudflare.com/r2/platform/limits/)                                         |
+| Modules read ahead                                                | `WORKER_UPLOAD_READ_AHEAD`, 4 modules / 8 MiB | Existing; leaves one connection beside the PUT                                                             |
+| Pack idle limit, bounds a hung pack write and the final pack wait | `RELEASE_PACK_IDLE_MS`, 10 s                  | Release pack writer; under the 60 s upload idle limit                                                      |
 
 ## Not in this design
 
@@ -193,7 +195,7 @@ The design adds no numeric constant. It relies on these:
 - A missing pack falls back to the store. A corrupted pack is deleted, and the replay succeeds
   from the store. A changed store module still fails closed when the pack is gone.
 - A failed pack write does not fail the deployment.
-- A pack write that hangs is cut by the idle limit and reported as a stall on the copy.
+- A pack write that hangs is dropped after the pack idle limit, and the upload finishes without it.
 - A redeploy that changes one module reads the live release's pack once and the store once,
   stores a pack of its own modules, and both releases still replay from their packs.
 - A base slice that differs, and a base read that stalls, fall back to the store and the

@@ -283,9 +283,14 @@ export async function installPlatform(
       'platform: This runtime cannot replace an installed email gateway Worker. Use a runtime with email protocol version 1.',
     );
   }
-  const workerKeys: ReadonlyArray<PlatformWorkerKey> = hasEmailGatewayArtifact
-    ? ['api', 'proxy', 'emailGateway', 'tail', 'dispatch']
-    : ['api', 'proxy', 'tail', 'dispatch'];
+  const servingKeys: ReadonlyArray<PlatformWorkerKey> = hasEmailGatewayArtifact
+    ? ['api', 'proxy', 'emailGateway', 'dispatch']
+    : ['api', 'proxy', 'dispatch'];
+  // With the outbound network policy on, the others bind the tail Worker as their
+  // outbound Worker, so it goes first and serves the policy before they send it requests.
+  const workerKeys: ReadonlyArray<PlatformWorkerKey> = plan.deployment.network
+    ? ['tail', ...servingKeys]
+    : [...servingKeys.slice(0, -1), 'tail', 'dispatch'];
   if (plan.deployment.authentication.configurable && !runtime.authenticationProtocolVersion) {
     throw new Error(
       'platform: This runtime does not support configurable authentication. Upgrade Void or use a compatible runtime.',
@@ -430,7 +435,7 @@ export async function installPlatform(
   const checkResourceCompatibility = async (
     lock: Pick<
       PlatformDatabaseLifecycleLock,
-      'assertWorkflowRollbackSafe' | 'assertFlagsRollbackSafe'
+      'assertWorkflowRollbackSafe' | 'assertFlagsRollbackSafe' | 'assertProjectLimitsRollbackSafe'
     >,
   ) => {
     if (
@@ -452,6 +457,16 @@ export async function installPlatform(
         throw new Error('platform: Cannot check Workflow state on the platform database.');
       }
       await lock.assertWorkflowRollbackSafe();
+    }
+    if (
+      runtime.projectLimits !== 1 &&
+      (state.manifest.projectLimits === 1 ||
+        dependencies.databaseRollbackSource?.manifest.projectLimits === 1)
+    ) {
+      if (!lock.assertProjectLimitsRollbackSafe) {
+        throw new Error('platform: Cannot check saved plan limits in the platform database.');
+      }
+      await lock.assertProjectLimitsRollbackSafe();
     }
   };
   if (upgradePreflightLock) {
@@ -697,6 +712,7 @@ export async function installPlatform(
       ownershipNonce: state.manifest.ownershipNonce,
       platformVersion: version,
       proxyUrl: state.plan.proxyUrl,
+      workersSubdomain: state.plan.workersSubdomain,
       emailGatewayUrl: platformWorkersDevUrl(
         state.plan,
         state.plan.deployment.resources.emailGatewayWorker,
@@ -933,6 +949,7 @@ export async function installPlatform(
         deploymentExecution: runtime.deploymentExecution,
         flagship: runtime.flagship,
         managedWorkflows: runtime.managedWorkflows ?? 0,
+        projectLimits: runtime.projectLimits,
         schemaVersion: runtime.managedWorkflows === 1 ? 2 : 1,
         platformVersion: version,
         runtime: runtimeProvenance,

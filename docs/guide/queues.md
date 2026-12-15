@@ -79,6 +79,8 @@ The first `ack()` or `retry()` call wins for each message. Messages without an e
 
 The `timestamp` field on each message is a `Date` object.
 
+On a Void platform, each batch is held to the plan's CPU and subrequest limits, like a request. A batch that exceeds them fails and its messages are retried, and each of those retries counts toward `maxRetries`. Keep batches small enough for one handler run to finish within the limit, or lower `maxBatchSize`.
+
 ## Consumer options
 
 Export named constants to configure how Cloudflare delivers batches to your consumer:
@@ -133,15 +135,9 @@ Existing deployments keep their queues and messages. To adopt the new naming, pa
 
 ## Local development
 
-In a native Void app, sending a message to `queues.emails` on the dev server runs your email consumer. To try a specific batch, send it to the local queue endpoint.
+In a native Void app, `queues.emails.send()` runs the consumer on the dev server. In a [supported framework](../integrations/frameworks/overview.md), trigger the consumer yourself to test it with the framework’s bindings.
 
-```
-POST /__void/queue
-Content-Type: application/json
-{ "queue": "<queue-name>", "messages": [{ "id": "1", "timestamp": <unix_ms>, "body": <any>, "attempts": 1 }] }
-```
-
-Start the dev server and copy the `curl` command it prints. The command includes the local port and trigger token. This example sends an order confirmation to the `emails` consumer.
+Start the dev server and copy the `curl` command it prints. It includes the server’s port and the token from `.void/dev-trigger-token`. Give it an order confirmation to try the `emails` consumer.
 
 ```bash
 curl -X POST http://localhost:5173/__void/queue \
@@ -150,6 +146,6 @@ curl -X POST http://localhost:5173/__void/queue \
   -d '{"queue":"emails","messages":[{"id":"1","timestamp":'"$(date +%s000)"',"body":{"to":"alice@example.com","subject":"Order confirmed"},"attempts":1}]}'
 ```
 
-A queue name that no consumer handles returns `404`.
+Look for `Send to alice@example.com: Order confirmed` in the terminal. An unknown queue name returns `404`. The trigger is available only on the dev server.
 
-In a supported meta-framework, use the dev endpoint to run the consumer with your framework’s bindings. A local send alone won’t run it. The manual trigger is available in the dev server only.
+In TanStack Start, React Router, and vinext, `send()` accepts messages in dev and preview without running the consumer. Preview reads `queues/` and `env.ts` from your working copy, so rebuild after changing either.

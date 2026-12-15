@@ -5,9 +5,9 @@ outline: deep
 
 # Live Event Streams
 
-`void/live` lets a browser subscribe to several topics over one SSE connection. Publish an event from a route, scheduled job, or queue consumer, and Void delivers it to connected subscribers using Durable Objects.
+When an editor changes a post’s title, readers who already have the post open can see the update. Give the post a topic, subscribe from the browser, and publish the new title after you save it.
 
-For example, a page can subscribe to updates for a post and its comments, then change those subscriptions as the user navigates. If a single request produces the whole stream, such as an AI response, [`void/sse`](./sse.md) is enough.
+`void/live` delivers events from routes, scheduled jobs, and queue consumers. A browser can follow several topics over one server-sent events (SSE) connection. For a stream produced by a single request, such as an AI response, use [`void/sse`](./sse.md).
 
 ## Define A Stream
 
@@ -25,7 +25,9 @@ export const live = defineLiveStream({
 
 This example accepts visitors who are not signed in. Without `onSubscribe`, any connection can subscribe to any topic, so read [Authorization](#authorization) before you publish private data.
 
-Void enables live streams when a [scanned file](../reference/resource-inference.md#scanned-directories) imports `void/live`, so keep this module in `src/` or another scanned directory. To keep it in an unscanned directory such as `lib/`, add that directory to [`inference.scanDirs`](../reference/resource-inference.md#custom-scan-directories) and list the default directories you still use, because `scanDirs` replaces them.
+Give each stream its own `id`. In a built Worker, a second definition with the same `id` throws when its module loads. Elsewhere, defining a stream again replaces it: the dev server, tests and Vite plugins evaluate an edited module again, and the newest definition handles new requests.
+
+Void detects the Durable Objects your stream needs when it finds `void/live` in a [scanned directory](../reference/resource-inference.md#scanned-directories) such as `src/`. If you keep the stream elsewhere, include that directory and the defaults you use in [`inference.scanDirs`](../reference/resource-inference.md#custom-scan-directories).
 
 Expose it from a normal route:
 
@@ -43,38 +45,32 @@ operations for that connection.
 
 ## Subscribe From The Browser
 
-Use the browser helper from `void/live/client`:
+Subscribe to updates for post 12 and log the new title when it changes.
 
 ```ts
 import { connectLiveStream } from 'void/live/client';
 
-const stream = connectLiveStream('/live', {
-  withCredentials: true,
-  retryDelay: 1_000,
-  onError(error) {
-    console.error(error);
-  },
-});
+const stream = connectLiveStream('/live');
 
-const unsubscribePost = await stream.subscribe({
+const unsubscribePost = await stream.subscribe<{ title: string }>({
   id: 'post-card',
   topic: 'post:12',
   onEvent(event) {
     if (event.type === 'updated') {
-      console.log(event.data);
+      console.log(event.data.title);
     }
   },
 });
+```
 
-const unsubscribeComments = await stream.subscribe({
-  id: 'comments',
-  topic: 'comment:2323',
-});
+Leave the subscription open while the reader is on the post. When they leave the page, clean it up:
 
-await unsubscribeComments();
+```ts
 await unsubscribePost();
 stream.close();
 ```
+
+If `unsubscribePost()` rejects, for example because the network dropped, the helper keeps the subscription and restores it on reconnect. Call it again to retry.
 
 Subscription IDs are scoped to a connection. Reusing an ID replaces its subscription. After reconnecting, the helper restores active subscriptions and sends their latest `eventId` as `lastEventId`.
 
@@ -82,14 +78,14 @@ With [`routing.typedRoutes`](../reference/config.md#routing-typedroutes), TypeSc
 
 ## Publish
 
-Publish from any server-side code that has a Void runtime env:
+After saving the post, publish its new title to `post:12`. A reader subscribed in the previous example will see the title in their browser console.
 
 ```ts
 import { live } from '../src/live';
 
 await live.publish(
   'post:12',
-  { title: 'Updated title' },
+  { title: 'A guide to wildflowers' },
   { type: 'updated', eventId: 'post-12-v8' },
 );
 ```
@@ -99,42 +95,18 @@ Choose your own topic names and JSON payloads. Void includes `type` and `eventId
 If you are outside an active request/runtime context, pass env explicitly:
 
 ```ts
-await live.withEnv(env).publish('post:12', { title: 'Updated title' });
+await live
+  .withEnv(env)
+  .publish('post:12', { title: 'A guide to wildflowers' }, { type: 'updated' });
 ```
 
 ## Authorization
 
-Only a connection's owner can change its subscriptions. The example above allows anonymous connections; authenticated streams use the current Void user by default.
+With Void auth, the signed-in user owns the connection. Only that user can change its subscriptions. If you use another authentication system, use `identifyConnection` to return a stable owner ID from the verified session, or pass the same `owner` to `connect()` and `control()`.
 
-The owner decides who can change a connection's subscriptions, not which topics the connection can read.
+If `identifyConnection` returns `null` or `undefined`, Void falls back to `user:${user.id}` for a signed-in user with a string ID. A request without an owner gets `403` unless you enable `allowAnonymousControl`.
 
-For authenticated streams, pass the same owner key to `connect()` and
-`control()`:
-
-```ts
-return live.connect(c, { owner: `user:${session.userId}` });
-return live.control(c, { owner: `user:${session.userId}` });
-```
-
-If every route should derive ownership the same way, define it once with
-`identifyConnection`:
-
-```ts
-export const live = defineLiveStream({
-  id: 'app',
-  async identifyConnection(ctx) {
-    const session = await getSession(ctx.request);
-    return session ? `user:${session.userId}` : null;
-  },
-});
-```
-
-When `identifyConnection` returns `null` or `undefined`, Void falls back to the
-current authenticated user and uses `user:${user.id}` when the user has a string
-`id`. If neither path produces an owner and `allowAnonymousControl` is not set,
-the request is rejected with `403`.
-
-Without `onSubscribe`, any connection that passes the owner check (any signed-in user, or any visitor when `allowAnonymousControl` is set) can subscribe to any topic and receives everything published to it. Topic names are easy to guess. Use `onSubscribe` to decide who can read each topic: return a `Response` to reject the subscription, or return nothing to allow it.
+Ownership alone allows a connection to subscribe to any topic. For private posts, check read permission in `onSubscribe` each time a reader subscribes. In this example, `canReadPost` is your app’s permission check. A reader can also subscribe to their own inbox. Return a `Response` to refuse everything else.
 
 ```ts
 export const live = defineLiveStream({

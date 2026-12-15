@@ -85,7 +85,7 @@ vi.mock('../../src/github/installation-token.ts', () => ({
     return {
       accountId: String(account.id),
       login: account.login,
-      type: account.type === 'Organization' ? 'Organization' : 'User',
+      type: account.type,
     };
   },
 }));
@@ -202,8 +202,22 @@ const GITHUB_APP_USER_OAUTH_ENV = {
 } as const;
 
 // Build a valid signed state exactly the way GET /install-url mints it.
-async function mintInstallState(userId: string, githubAccountId: string): Promise<string> {
-  const encoded = btoa(JSON.stringify({ userId, githubAccountId, nonce: crypto.randomUUID() }));
+// `overrides` lets a test forge an expired or other-purpose state with a valid
+// signature.
+async function mintInstallState(
+  userId: string,
+  githubAccountId: string,
+  overrides: Record<string, unknown> = {},
+): Promise<string> {
+  const encoded = btoa(
+    JSON.stringify({
+      purpose: 'install',
+      userId,
+      githubAccountId,
+      exp: Date.now() + 10 * 60 * 1000,
+      ...overrides,
+    }),
+  );
   const signature = await hmacSignState(encoded, JWT_SECRET);
   return `${encoded}.${signature}`;
 }
@@ -438,7 +452,7 @@ describe('POST /projects/:id/github', () => {
     const owner = await createTestUser(env.db, 'deleting-github-owner');
     const project = await createTestProject(env.db, owner.id, 'deleting-github');
     await upsertGitHubInstallation(env.db, {
-      installationId: 'deleting-111',
+      installationId: '1110',
       userId: owner.id,
       accountLogin: owner.login,
       accountId: 'deleting-owner-account',
@@ -447,7 +461,7 @@ describe('POST /projects/:id/github', () => {
     });
     await createGitHubConnection(env.db, {
       projectId: project.id,
-      installationId: 'deleting-111',
+      installationId: '1110',
       repoFullName: `${owner.login}/app`,
       repositoryId: '9101',
       authorizedByUserId: owner.id,
@@ -459,7 +473,7 @@ describe('POST /projects/:id/github', () => {
         method: 'POST',
         headers: { Authorization: `Bearer ${owner.jwt}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          installationId: 'deleting-111',
+          installationId: '1110',
           repoFullName: `${owner.login}/app`,
         }),
       }),
@@ -509,7 +523,7 @@ describe('POST /projects/:id/github', () => {
       },
     ]);
     await upsertGitHubInstallation(env.db, {
-      installationId: 'team-111',
+      installationId: '1111',
       userId: admin.id,
       accountLogin: admin.login,
       accountId: 'team-admin-account',
@@ -522,7 +536,7 @@ describe('POST /projects/:id/github', () => {
         method: 'POST',
         headers: { Authorization: `Bearer ${admin.jwt}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          installationId: 'team-111',
+          installationId: '1111',
           repoFullName: `${admin.login}/app`,
         }),
       }),
@@ -992,6 +1006,61 @@ describe('POST /projects/:id/github', () => {
     expect(persisted?.repository_id).toBe('9999');
   });
 
+  // The repo name is interpolated into `GET /repos/:full_name`, which is called
+  // with the installation token. A name that is not exactly `owner/name` could
+  // point that token at another GitHub endpoint.
+  it.each([
+    'acme/../../orgs/acme',
+    'acme/new?per_page=1',
+    'acme/new#x',
+    'acme/new/issues',
+    'acme/..',
+    'acme',
+  ])('rejects repoFullName %j before calling GitHub', async (repoFullName) => {
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id, 'gh-all-bad-name');
+    await upsertGitHubInstallation(env.db, {
+      installationId: '888',
+      userId: user.id,
+      accountLogin: 'acme',
+      accountId: 'acc_8',
+      accountType: 'User',
+      repositories: [],
+      repositorySelection: 'all',
+    });
+    const fetchMock = vi.fn(async () => Response.json({ id: 9999 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const res = await app.fetch(
+      new Request(`http://localhost/projects/${project.id}/github`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${user.jwt}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ installationId: '888', repoFullName }),
+      }),
+      env,
+    );
+
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: 'invalid repoFullName' });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(await getGitHubConnection(env.db, project.id)).toBeNull();
+  });
+
+  it('rejects a non-numeric installationId', async () => {
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id, 'gh-bad-install');
+    const res = await app.fetch(
+      new Request(`http://localhost/projects/${project.id}/github`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${user.jwt}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ installationId: '888/../1', repoFullName: 'acme/app' }),
+      }),
+      env,
+    );
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: 'invalid installationId' });
+  });
+
   // Fail-closed: even under an `all` install, a repo the installation can't
   // actually see (GET /repos 404s) is rejected rather than connected blindly.
   it('rejects a repo whose live lookup 404s under an all-repos install', async () => {
@@ -1109,7 +1178,7 @@ describe('GitHub connection project-admin provenance', () => {
       added_by_user_id: owner.id,
     });
     await upsertGitHubInstallation(env.db, {
-      installationId: 'provenance-install',
+      installationId: '1112',
       userId: admin.id,
       accountLogin: admin.login,
       accountId: 'provenance-account',
@@ -1118,7 +1187,7 @@ describe('GitHub connection project-admin provenance', () => {
     });
     const connection = await createGitHubConnection(env.db, {
       projectId: project.id,
-      installationId: 'provenance-install',
+      installationId: '1112',
       repoFullName: `${admin.login}/app`,
       repositoryId: '9101',
       authorizedByUserId: admin.id,
@@ -1162,7 +1231,7 @@ describe('GitHub connection project-admin provenance', () => {
       },
     ]);
     await upsertGitHubInstallation(env.db, {
-      installationId: 'reauthorize-install',
+      installationId: '1113',
       userId: secondAdmin.id,
       accountLogin: secondAdmin.login,
       accountId: 'reauthorize-account',
@@ -1171,7 +1240,7 @@ describe('GitHub connection project-admin provenance', () => {
     });
     const connection = await createGitHubConnection(env.db, {
       projectId: project.id,
-      installationId: 'reauthorize-install',
+      installationId: '1113',
       repoFullName: `${secondAdmin.login}/app`,
       repositoryId: '9201',
       authorizedByUserId: firstAdmin.id,
@@ -1247,7 +1316,7 @@ describe('POST /projects/:id/github — non-owner member connect grant', () => {
       new Request(`http://localhost/projects/${project.id}/github`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${member.jwt}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ installationId: '9999-nonexistent', repoFullName: 'org/app' }),
+        body: JSON.stringify({ installationId: '99999', repoFullName: 'org/app' }),
       }),
       env,
     );
@@ -1761,7 +1830,7 @@ describe('POST /projects/:id/github — non-owner member connect grant', () => {
   // tombstone). The connect gate's in-tx tombstone recheck rejects the stale grant.
   it('deploy-close: a proof-id sever tombstones (install, V) so a pre-removal grant cannot connect', async () => {
     const ORG = '6100';
-    const INSTALL = '6100i';
+    const INSTALL = '6101';
     const X = '6551234'; // the removed GitHub id V proved at join — NOT V's own id
 
     await createTestUser(env.db, 'f1-owner', 'github', 'gh-owner-6100');
@@ -1846,7 +1915,7 @@ describe('POST /projects/:id/github — non-owner member connect grant', () => {
   // and the read-side join/grant githubAccountId are the SAME string form.
   it('deploy-close: a pre-mint (empty-affected-set) removal tombstones (install, X) and blocks BOTH replay gates', async () => {
     const ORG = '6200';
-    const INSTALL = '6200i';
+    const INSTALL = '6201';
     const X = '6559999'; // the attacker's GitHub id — NO Void user exists at removal
 
     // The install exists (owned by someone else). X has no oauth link and no
@@ -2051,7 +2120,7 @@ describe('POST /projects/:id/github — non-owner member connect grant', () => {
   // present this same join_code would bind a membership, so the 503 + empty members
   // proves the redemption honors the kill switch.
   it('fail-closed: /join/complete with App user OAuth unconfigured returns 503 and creates no membership', async () => {
-    const INSTALL = '7100i';
+    const INSTALL = '7101';
     await createTestUser(env.db, 'r101-join-owner', 'github', 'gh-owner-7100');
     await upsertGitHubInstallation(env.db, {
       installationId: INSTALL,
@@ -3363,6 +3432,32 @@ describe('GET /github/install-url', () => {
     );
   });
 
+  it('mints a state the callback accepts, bound to the install flow with a short expiry', async () => {
+    const user = await createTestUser(env.db, 'minted', 'github', '6161');
+    const res = await app.fetch(
+      new Request('http://localhost/github/install-url', authed(user.jwt)),
+      { ...env, GITHUB_APP_SLUG: 'void-deploy' },
+    );
+    const state = new URL((await res.json<{ url: string }>()).url).searchParams.get('state')!;
+    const payload = JSON.parse(atob(state.slice(0, state.lastIndexOf('.')))) as Record<
+      string,
+      unknown
+    >;
+    expect(payload).toMatchObject({ purpose: 'install', userId: user.id, githubAccountId: '6161' });
+    expect(payload.exp).toBeGreaterThan(Date.now());
+    expect(payload.exp).toBeLessThanOrEqual(Date.now() + 10 * 60 * 1000);
+
+    mockInstallationRepos({ login: 'minted', id: 6161, type: 'User' });
+    const callback = await app.fetch(
+      new Request(
+        `http://localhost/github/callback?installation_id=6161&state=${encodeURIComponent(state)}`,
+      ),
+      { ...env, ...GITHUB_APP_ENV },
+    );
+    expect(callback.status).toBe(302);
+    expect((await getGitHubInstallation(env.db, '6161'))?.user_id).toBe(user.id);
+  });
+
   it('returns 403 github_identity_required when the caller has no github identity', async () => {
     // A user authed via a non-github provider has no linked github oauth row,
     // so getCallerGitHubAccountId resolves null and the gate must reject.
@@ -3384,6 +3479,77 @@ describe('GET /github/callback', () => {
     );
     expect(res.status).toBe(503);
   });
+
+  // Each forged state is otherwise valid for this user and installation, so on
+  // its own it would link the installation. Only the state check may stop it.
+  describe('rejects a state that is not a live install-flow state', () => {
+    async function callbackWith(state: string): Promise<Response> {
+      return app.fetch(
+        new Request(
+          `http://localhost/github/callback?installation_id=5151&state=${encodeURIComponent(state)}`,
+        ),
+        { ...env, ...GITHUB_APP_ENV },
+      );
+    }
+
+    async function expectRejected(state: string): Promise<void> {
+      const res = await callbackWith(state);
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({ error: 'invalid state' });
+      expect(await getGitHubInstallation(env.db, '5151')).toBeNull();
+    }
+
+    it('rejects an expired state', async () => {
+      const user = await createTestUser(env.db, 'expired', 'github', '5151');
+      mockInstallationRepos({ login: 'expired', id: 5151, type: 'User' });
+      await expectRejected(await mintInstallState(user.id, '5151', { exp: Date.now() - 1 }));
+    });
+
+    it('rejects a state without an expiry', async () => {
+      const user = await createTestUser(env.db, 'noexp', 'github', '5151');
+      mockInstallationRepos({ login: 'noexp', id: 5151, type: 'User' });
+      await expectRejected(await mintInstallState(user.id, '5151', { exp: undefined }));
+    });
+
+    it('rejects a state minted for another flow', async () => {
+      const user = await createTestUser(env.db, 'linkstate', 'github', '5151');
+      mockInstallationRepos({ login: 'linkstate', id: 5151, type: 'User' });
+      await expectRejected(await mintInstallState(user.id, '5151', { purpose: 'link' }));
+    });
+
+    // Coverage, not a regression guard: the HMAC check already rejected this
+    // before the state gained a purpose and an expiry.
+    it('still rejects a tampered state', async () => {
+      const victim = await createTestUser(env.db, 'victim', 'github', '4040');
+      const attacker = await createTestUser(env.db, 'attacker', 'github', '5151');
+      mockInstallationRepos({ login: 'attacker', id: 5151, type: 'User' });
+      const signed = await mintInstallState(attacker.id, '5151');
+      const dot = signed.lastIndexOf('.');
+      const payload = JSON.parse(atob(signed.slice(0, dot))) as Record<string, unknown>;
+      const forged = btoa(JSON.stringify({ ...payload, userId: victim.id }));
+      await expectRejected(`${forged}${signed.slice(dot)}`);
+    });
+  });
+
+  it.each(['abc', '0', '12/../34', '12?per_page=1'])(
+    'rejects installation_id %j before calling GitHub',
+    async (installationId) => {
+      const user = await createTestUser(env.db, 'self', 'github', '7777');
+      mockInstallationRepos({ login: 'self', id: 7777, type: 'User' });
+      const state = await mintInstallState(user.id, '7777');
+
+      const res = await app.fetch(
+        new Request(
+          `http://localhost/github/callback?installation_id=${encodeURIComponent(installationId)}&state=${encodeURIComponent(state)}`,
+        ),
+        { ...env, ...GITHUB_APP_ENV },
+      );
+
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({ error: 'invalid installation_id' });
+      expect(fetch).not.toHaveBeenCalled();
+    },
+  );
 
   // A Void user (A) must not be able to claim — and re-own — an
   // installation that already belongs to another user (B) just by holding a
@@ -3623,6 +3789,70 @@ describe('GET /github/callback', () => {
     ).toBe(true);
   });
 
+  // GET /user/installations also lists a personal installation to collaborators
+  // on its repositories. Seeing the installation is not owning it: a personal
+  // installation may only be adopted by its own account.
+  it('does not let a collaborator adopt a personal installation via a user-auth code', async () => {
+    const collaborator = await createTestUser(env.db, 'collaborator', 'github', '5151');
+    // The webhook recorded the owner's installation without a linked Void user.
+    await upsertGitHubInstallation(env.db, {
+      installationId: '6060',
+      userId: null,
+      accountLogin: 'owner-a',
+      accountId: '4040',
+      accountType: 'User',
+      repositories: [{ full_name: 'owner-a/app', id: 1 }],
+    });
+    const { calls } = mockUserAuthInstall({
+      owner: { login: 'owner-a', id: 4040, type: 'User' },
+      userInstallationIds: [6060],
+      callerAccountId: 5151,
+    });
+    const state = await mintInstallState(collaborator.id, '5151');
+
+    const res = await app.fetch(
+      new Request(
+        `http://localhost/github/callback?installation_id=6060&code=valid-install-code&state=${encodeURIComponent(state)}`,
+      ),
+      { ...env, ...GITHUB_APP_ENV, ...GITHUB_APP_USER_OAUTH_ENV },
+    );
+
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: 'installation does not belong to the caller' });
+    expect(calls.userInstallations).toBe(true);
+    const persisted = await getGitHubInstallation(env.db, '6060');
+    expect(persisted?.user_id).toBeNull();
+    expect(await getTestGitHubInstallationMembers(env.db, '6060')).toHaveLength(0);
+  });
+
+  // Only User installations are personal. An installation on any other account
+  // type (an enterprise, or one GitHub adds later) whose account id happens to
+  // equal the caller's must not be adopted as theirs.
+  it.each([
+    ['a repository owner', 'repos'],
+    ['the App installation lookup', 'lookup'],
+  ])('refuses an Enterprise installation account resolved from %s', async (_label, source) => {
+    const user = await createTestUser(env.db, 'enterprise', 'github', '7272');
+    const account = { login: 'acme-enterprise', id: 7272, type: 'Enterprise' };
+    if (source === 'repos') {
+      mockInstallationRepos(account);
+    } else {
+      mockEmptyInstallAccount({ account });
+    }
+    const state = await mintInstallState(user.id, '7272');
+
+    const res = await app.fetch(
+      new Request(
+        `http://localhost/github/callback?installation_id=7070&state=${encodeURIComponent(state)}`,
+      ),
+      { ...env, ...GITHUB_APP_ENV },
+    );
+
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: 'installation does not belong to the caller' });
+    expect(await getGitHubInstallation(env.db, '7070')).toBeNull();
+  });
+
   // (b): a code is present but GET /user/installations does NOT include the
   // installation_id (the user cannot manage it). The user-token path fails and
   // the org account id (9001) does not match the caller's personal id (7777),
@@ -3750,8 +3980,8 @@ describe('GET /github/callback', () => {
   // The install-callback membership backstop is Organization-only. A
   // DIFFERENT Void user (A) reaching an existing PERSONAL (account_type='User')
   // install owned by someone else (B), even on the PROVEN user-token path
-  // (authResult.authorized), is a non-shareable collision — a personal install has
-  // no member_removed revocation path. It must fall through to the conflict 403 and
+  // (authResult.authorized), is not the install's account — a personal install has
+  // no member_removed revocation path. It must 403 on the ownership check and
   // mint NO membership. Contrast with the Organization backstop above, which grants.
   it('403s and grants NO membership when a different user hits a personal (User) install on the user-token path', async () => {
     const userB = await createTestUser(env.db, 'personalowner', 'github', '5555');
@@ -3784,9 +4014,9 @@ describe('GET /github/callback', () => {
       { ...env, ...GITHUB_APP_ENV, ...GITHUB_APP_USER_OAUTH_ENV },
     );
 
-    // Conflict 403 — not shareable.
+    // Ownership 403 — not shareable.
     expect(res.status).toBe(403);
-    expect(await res.text()).toContain('installation already linked to another user');
+    expect(await res.text()).toContain('installation does not belong to the caller');
 
     // NO membership row minted for A (or anyone) on this personal install.
     const members = await env.db
