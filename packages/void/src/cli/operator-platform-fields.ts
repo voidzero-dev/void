@@ -3,7 +3,8 @@ import { OperatorClientError } from './operator-client.ts';
 
 /**
  * A request field that only a newer platform understands. An older platform
- * drops it, so its preview does not confirm it. The CLI then stops before applying anything and says to upgrade, rather
+ * either drops it, so its preview does not confirm it, or refuses the request.
+ * Either way the CLI stops before applying anything and says to upgrade, rather
  * than guessing the platform's version or translating the request.
  */
 type NewerPlatformField = {
@@ -14,7 +15,11 @@ type NewerPlatformField = {
   /** Whether this invocation relies on the field. */
   uses: (body: Record<string, unknown>) => boolean;
   /** A platform that understands the field echoes it in the preview. */
-  confirmed: (preview: Record<string, unknown>, body: Record<string, unknown>) => boolean;
+  confirmed?: (preview: Record<string, unknown>, body: Record<string, unknown>) => boolean;
+  /** How an older platform refuses the request. */
+  refused?: (error: OperatorClientError) => boolean;
+  /** A way forward without upgrading. */
+  workaround?: string;
 };
 
 const NEWER_PLATFORM_FIELDS: ReadonlyArray<NewerPlatformField> = [
@@ -35,6 +40,18 @@ const NEWER_PLATFORM_FIELDS: ReadonlyArray<NewerPlatformField> = [
     uses: (body) => body.publicApproval !== undefined,
     confirmed: (preview, body) => preview.publicApproval === body.publicApproval,
   },
+  {
+    // Without a new-project flag the CLI leaves the choice out to keep the saved one,
+    // which an older platform refuses.
+    group: 'zero-trust',
+    action: 'configure',
+    feature: 'keeping the saved new-project choice',
+    uses: (body) => body.protectNewProjects === undefined,
+    refused: (error) =>
+      error.code === 'invalid_zero_trust_configuration' &&
+      error.message === 'protectNewProjects must be a boolean',
+    workaround: 'pass --protect-new-projects or --public-new-projects',
+  },
 ];
 
 function fieldsUsed(args: OperatorArgs): Array<NewerPlatformField> {
@@ -45,9 +62,24 @@ function fieldsUsed(args: OperatorArgs): Array<NewerPlatformField> {
 
 function platformUpgradeRequired(field: NewerPlatformField): OperatorClientError {
   return new OperatorClientError(
-    `This platform does not support ${field.feature}. Upgrade it with \`void platform upgrade\`. No change was requested.`,
+    `This platform does not support ${field.feature}. Upgrade it with \`void platform upgrade\`${field.workaround ? `, or ${field.workaround}` : ''}. No change was requested.`,
     'unsupported',
   );
+}
+
+/** Requests a mutation preview, explaining an older platform's refusal of a newer field. */
+export async function requestSupportedPreview(
+  args: OperatorArgs,
+  request: () => Promise<Record<string, unknown>>,
+): Promise<Record<string, unknown>> {
+  try {
+    return await request();
+  } catch (error) {
+    const refused =
+      error instanceof OperatorClientError &&
+      fieldsUsed(args).find((field) => field.refused?.(error));
+    throw refused ? platformUpgradeRequired(refused) : error;
+  }
 }
 
 /** Stops before applying when the preview shows the platform dropped a newer field. */
@@ -55,7 +87,9 @@ export function assertPreviewConfirmsFields(
   args: OperatorArgs,
   preview: Record<string, unknown>,
 ): void {
-  const dropped = fieldsUsed(args).find((field) => !field.confirmed(preview, args.body));
+  const dropped = fieldsUsed(args).find(
+    (field) => field.confirmed && !field.confirmed(preview, args.body),
+  );
   if (dropped) {
     throw platformUpgradeRequired(dropped);
   }

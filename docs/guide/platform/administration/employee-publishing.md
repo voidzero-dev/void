@@ -62,7 +62,7 @@ printf '%s' "$ACCESS_API_TOKEN" | void platform zero-trust configure \
   --yes
 ```
 
-Pass `--protect-new-projects` every time you run `configure`, for example when you rotate the token. A run without it makes new projects public again.
+A first configuration does both even without `--protect-new-projects` and `--public-approval admin`. An installation configured before keeps its saved choices, so pass both flags there. A later `configure`, for example to rotate the token, keeps both choices unless you pass a flag.
 
 Check the result:
 

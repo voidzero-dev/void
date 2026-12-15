@@ -18,7 +18,10 @@ import {
   saveOperatorToken,
 } from './operator-auth.ts';
 import { OperatorClient, OperatorClientError } from './operator-client.ts';
-import { assertPreviewConfirmsFields } from './operator-platform-fields.ts';
+import {
+  assertPreviewConfirmsFields,
+  requestSupportedPreview,
+} from './operator-platform-fields.ts';
 import { dim, printSuccess, sanitizeTerminalText } from './output.ts';
 import { MINIMAL_RUNTIME_LOGS_NOTE } from './platform-runtime-logs.ts';
 import { OPEN_PUBLIC_REQUEST_STATES } from './security-api-types.ts';
@@ -803,11 +806,13 @@ export async function runOperatorCommand(args: OperatorArgs): Promise<void> {
     ) {
       args = { ...args, body: { ...args.body, apiToken: await readOperatorApiTokenStdin() } };
     }
-    const preview = await client.request(args.path, {
-      method: 'POST',
-      body: { ...args.body, dryRun: true },
-      timeoutMs: args.timeoutMs,
-    });
+    const preview = await requestSupportedPreview(args, () =>
+      client.request(args.path, {
+        method: 'POST',
+        body: { ...args.body, dryRun: true },
+        timeoutMs: args.timeoutMs,
+      }),
+    );
     if (
       preview.dryRun !== true ||
       typeof preview.action !== 'string' ||

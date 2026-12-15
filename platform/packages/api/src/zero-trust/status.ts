@@ -14,6 +14,25 @@ import {
 import type { ZeroTrustConfiguration } from './configuration.ts';
 import { clientForConfiguration, projectZeroTrustState } from './state.ts';
 
+/** Settings that suit an installation where any employee can publish. */
+function zeroTrustRecommendations(configuration: ZeroTrustConfiguration): Array<string> {
+  if (configuration.publicAccess) {
+    return [];
+  }
+  return [
+    ...(configuration.protectNewProjects
+      ? []
+      : [
+          'New projects start public: configure Zero Trust again with --protect-new-projects, or choose it in Admin → Zero Trust.',
+        ]),
+    ...(configuration.publicApproval === 'admin'
+      ? []
+      : [
+          'Only platform administrators should make projects public: configure Zero Trust again with --public-approval admin, or choose it in Admin → Zero Trust.',
+        ]),
+  ];
+}
+
 /**
  * Installation status from saved state. `check` also asks Cloudflare whether
  * the account, selections, and shared application with its health exception
@@ -102,12 +121,6 @@ export async function zeroTrustStatus(
     live,
     projects: projectCounts,
     waitingApproval,
-    // Settings that suit an installation where any employee can publish.
-    recommendations:
-      checked && !configuration?.publicAccess && configuration?.publicApproval === 'project'
-        ? [
-            'Only platform administrators should make projects public: configure Zero Trust again with --public-approval admin, or choose it in Admin → Zero Trust.',
-          ]
-        : [],
+    recommendations: checked && configuration ? zeroTrustRecommendations(configuration) : [],
   };
 }

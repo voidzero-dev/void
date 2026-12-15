@@ -205,7 +205,9 @@ export const operatorCommands: Array<OperatorCommand> = [
     },
     booleans: {
       'token-stdin': 'Read the Access management API token from stdin',
-      'protect-new-projects': 'Protect newly created projects by default',
+      'protect-new-projects':
+        'Protect newly created projects (the default for a first configuration)',
+      'public-new-projects': 'Make newly created projects public',
       'public-apps': 'Manage public app rules without identity policies',
     },
     method: 'POST',
@@ -957,7 +959,17 @@ export function parseOperatorArgs(args: Array<string>): OperatorArgs {
     ) {
       throw new Error('platform: --existing-projects must be protected or public.');
     }
-    // Omitted: the platform keeps the saved choice.
+    if (flags.has('protect-new-projects') && flags.has('public-new-projects')) {
+      throw new Error(
+        'platform: choose --protect-new-projects or --public-new-projects, not both.',
+      );
+    }
+    // Omitted choices: the platform keeps the saved ones.
+    const protectNewProjects = flags.has('protect-new-projects')
+      ? true
+      : flags.has('public-new-projects')
+        ? false
+        : undefined;
     const publicApproval = values['public-approval'];
     if (
       publicApproval !== undefined &&
@@ -975,7 +987,7 @@ export function parseOperatorArgs(args: Array<string>): OperatorArgs {
       ...(publicAccess ? { publicAccess: true } : {}),
       ...(existingProjects ? { existingProjects } : {}),
       ...(publicApproval ? { publicApproval } : {}),
-      protectNewProjects: flags.has('protect-new-projects'),
+      ...(protectNewProjects === undefined ? {} : { protectNewProjects }),
     };
   } else if (group === 'zero-trust' && action === 'status') {
     // A GET carries its options in the query string.

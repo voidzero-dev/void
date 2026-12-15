@@ -40,7 +40,7 @@ printf '%s' "$ACCESS_API_TOKEN" | void platform zero-trust configure \
 ```
 
 - `--existing-projects protected|public` decides what happens to the projects that already exist. It is required when you enable Zero Trust.
-- `--protect-new-projects` protects projects created from now on. Omit it to make new projects public.
+- `--protect-new-projects` protects projects created from now on, and `--public-new-projects` makes them public. Omit both to keep the saved choice. The first configuration protects new projects. Before this change, a rerun without `--protect-new-projects` made new projects public again; now it keeps them protected.
 - `--public-approval admin|project` decides who can make a protected project public. See [Approve Public Projects](#approve-public-projects). Omit it to keep the saved choice. The first configuration uses `admin`.
 - Use `--plan` instead of `--yes` to check the change without applying it.
 
@@ -53,7 +53,7 @@ void platform zero-trust status
 void platform zero-trust status --check
 ```
 
-`status` shows the saved settings, the current operation, how many projects are protected, public, or waiting, and how many public requests wait for your approval. `--check` also compares the settings with Cloudflare Access and recommends settings for an installation where anyone can publish, such as `--public-approval admin`. In the administrator UI, use **Check with Cloudflare**.
+`status` shows the saved settings, the current operation, how many projects are protected, public, or waiting, and how many public requests wait for your approval. `--check` also compares the settings with Cloudflare Access and recommends settings for an installation where anyone can publish: `--protect-new-projects` and `--public-approval admin`. In the administrator UI, use **Check with Cloudflare**.
 
 ## Project Overrides
 
@@ -288,5 +288,5 @@ Requests carrying an Access token or identity bypass [ISR](/guide/edge/revalidat
 - **One project shows an error.** The rest of the change still finishes. Void retries the project every hour, or its owner or a project administrator can run `void project zero-trust reconcile`. Until then, a project that was already protected stays protected, and a project being newly protected is never more open than before.
 - **Adding a domain stays pending because of a project.** Void publishes the new domain only after every project is ready for it. Platform status shows an error that names the projects it could not update. Check each one with `void platform zero-trust project-status <project-id>`, fix the cause, then run `void platform zero-trust reconcile` or rerun the domain command. Void also retries every hour. Your `workers.dev` URLs keep working meanwhile.
 - **A new project could not be set up.** Creating the project still succeeds with a warning. Void retries every hour, or run `void project zero-trust reconcile`.
-- **The saved API token expired or was revoked.** Run `void platform zero-trust configure --token-stdin` with a replacement token and the same identity providers, policies, and `--protect-new-projects` choice. Omit `--existing-projects`. Void continues the unfinished change, including an unfinished disable. Finish it before changing other settings.
+- **The saved API token expired or was revoked.** Run `void platform zero-trust configure --token-stdin` with a replacement token and the same identity providers and policies. Omit `--existing-projects`. Void continues the unfinished change, including an unfinished disable. Finish it before changing other settings.
 - **A selected identity provider or policy was deleted.** Run `void platform zero-trust disable` to stop the unfinished setup and remove its applications. This makes projects public. Then configure Zero Trust again with the new selections.
