@@ -656,6 +656,7 @@ export async function runCloudflareStaticDeploy(
     return exit(1);
   }
   const activationRunner = createCfActivationRunner({
+    root,
     cfOutput,
     accountId,
     apiBaseUrl,

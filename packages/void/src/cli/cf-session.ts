@@ -30,6 +30,14 @@ function session(root: string) {
   return auth;
 }
 
+/**
+ * The cf profile that holds Void's session for this project: CLOUDFLARE_AUTH_PROFILE when set,
+ * otherwise whatever cf binds to the project root, otherwise the default profile.
+ */
+export function resolveCfProfile(root: string): string {
+  return createCfProfileStore({ logger }).resolve({ cwd: root });
+}
+
 /** Borrow only the profile just verified by cf, including its encrypted store. */
 export function readCfSessionCredential(
   root: string,

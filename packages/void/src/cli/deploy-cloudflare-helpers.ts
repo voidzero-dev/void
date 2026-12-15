@@ -302,6 +302,7 @@ export function assertCloudflareDeployTargetUnchanged(options: {
 
 /** Route activation through the pinned cf uploader, or the injected runner when there is no cf output. */
 export function createCfActivationRunner(options: {
+  root: string;
   cfOutput: CfBuildOutput | null;
   accountId: string;
   apiBaseUrl: string;
@@ -319,6 +320,7 @@ export function createCfActivationRunner(options: {
   }
   const runCf = observeCfCommand(
     createCfCommand({
+      root: options.root,
       accountId,
       apiBaseUrl,
       env: deployChildEnv,

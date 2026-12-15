@@ -23,6 +23,7 @@ import type { PlatformClient } from './client.ts';
 import {
   encodeCloudflareOperation,
   decodeCloudflareOperationResult,
+  withCloudflareSessionProfile,
 } from './cloudflare-process.ts';
 import { readGeneratedWranglerConfigFile } from './generated-wrangler-config.ts';
 import { resolveCloudflareOperationArgv } from './preset.ts';
@@ -710,12 +711,13 @@ export function createDefaultSecretListRunner(
   const launcher = options?.launcher ?? resolveCloudflareOperationArgv();
   const timeoutMs = options?.timeoutMs ?? SECRET_LIST_TIMEOUT_MS;
   const [command, ...prefix] = launcher;
-  return (args) =>
-    new Promise<SecretListRunResult>((resolvePromise) => {
+  return async (args) => {
+    const env = await withCloudflareSessionProfile(root, secretListEnv(options?.accountId));
+    return new Promise<SecretListRunResult>((resolvePromise) => {
       const child = spawn(command, [...prefix, ...encodeCloudflareOperation(args)], {
         cwd: root,
         shell: false,
-        env: secretListEnv(options?.accountId),
+        env,
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
       });
@@ -774,6 +776,7 @@ export function createDefaultSecretListRunner(
         });
       });
     });
+  };
 }
 
 /**

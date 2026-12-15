@@ -87,6 +87,7 @@ export async function publishCloudflareWorker(input: {
     return exit(1);
   }
   const activationRunner = createCfActivationRunner({
+    root,
     cfOutput,
     accountId,
     apiBaseUrl,
