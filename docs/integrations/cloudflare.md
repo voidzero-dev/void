@@ -94,6 +94,8 @@ void deploy
 
 Void opens your browser to sign in and asks which account to use when you have several. If the browser doesn't open, follow the link and confirm the code printed in the terminal.
 
+The account list shows only the accounts the signed-in Cloudflare user can access. To use an account that isn't listed, run `void cloudflare login` and sign in as a user who can access it. When `CLOUDFLARE_API_TOKEN` is set, the list is the accounts that token can access instead, so use a token for the account you want. In CI, set `CLOUDFLARE_ACCOUNT_ID` with a `CLOUDFLARE_API_TOKEN` for that account.
+
 To set up deployment later, run `void connect --platform cloudflare`. To select Cloudflare for one deploy, run:
 
 ```sh
