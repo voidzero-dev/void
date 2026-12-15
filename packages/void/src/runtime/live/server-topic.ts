@@ -11,7 +11,6 @@ import {
 } from './server-protocol.ts';
 import type {
   DeliveryRequest,
-  DeliveryResponse,
   LiveDurableObjectEnv,
   PublishRequest,
   RegisterRequest,
@@ -19,7 +18,6 @@ import type {
   RevokeRequest,
   RevokedNotice,
   StaleCheckRequest,
-  StaleCheckResponse,
   SubscriberRow,
 } from './server-protocol.ts';
 import { RevokeMemory } from './server-revokes.ts';
@@ -40,6 +38,11 @@ type PartState = {
 };
 
 const TOPIC_PRUNE_ALARM_DELAY_MS = 60_000;
+/**
+ * The most bytes a subscription id can add to an encoded event: 256 characters that JSON escapes
+ * as `\u0000`. The root doesn't see the ids in its parts, so a topic with parts assumes this.
+ */
+const LONGEST_ENCODED_ID_BYTES = 256 * 6;
 
 /**
  * One topic. Its root (part 0) holds the first 256 subscriptions, which is all a small topic
@@ -51,10 +54,8 @@ export class LiveTopic {
   private publishChain: Promise<void> = Promise.resolve();
   /** The root's position: a random epoch per instance and a sequence bumped on each publish. */
   private readonly cursor = { epoch: crypto.randomUUID().slice(0, 8), seq: 0 };
-  /** The last event a part delivered, so a late request can't deliver out of order. */
-  private lastDelivered: { epoch: string; seq: number } | null = null;
-  /** Parts in the root's directory (the root included), and the longest id sent to one. */
-  private parts: { count: number; idBytes: number } | null = null;
+  /** Parts in the root's directory, the root included. */
+  private parts: { count: number } | null = null;
   private readonly partStates = new Map<number, PartState>();
   private readonly revokes: RevokeMemory;
   private tick = 0;
@@ -159,26 +160,29 @@ export class LiveTopic {
    * at once. It answers after all of them, so the next publish can't overtake this one.
    */
   async publish(message: PublishRequest): Promise<Response> {
-    const rows = await this.state.storage.list<SubscriberRow>({
-      prefix: subscriberPrefix(message.streamId, message.topicKey),
-    });
     if (message.part !== undefined) {
-      return this.publishPart(message, rows);
+      const { response, count } = await this.deliver(await this.rows(message), message);
+      return response.status === 413
+        ? response
+        : Response.json({ ok: true, count } satisfies PartPublishResponse);
     }
+    // Numbered before the rows are read, so a subscriber stored after that starts after this
+    // event. A refused publish leaves a gap, which a resume reports as missed.
+    const event = { ...message, cursor: `${this.cursor.epoch}:${++this.cursor.seq}` };
+    const rows = await this.rows(message);
     const parts = await this.loadParts(message.streamId, message.topicKey);
-    // Every subscriber gets the event or none does: check it against the longest subscription id
-    // in the topic before delivering anywhere.
-    let idBytes = parts.count > 1 ? parts.idBytes : 0;
-    for (const row of rows.values()) {
-      idBytes = Math.max(idBytes, encodedIdBytes(row.subscriptionId));
+    if (parts.count > 1 || rows.size > 0) {
+      // Every subscriber gets the event or none does: check it against the longest subscription
+      // id it could carry before delivering anywhere.
+      let idBytes = parts.count > 1 ? LONGEST_ENCODED_ID_BYTES : 0;
+      for (const row of rows.values()) {
+        idBytes = Math.max(idBytes, encodedIdBytes(row.subscriptionId));
+      }
+      const max = message.limits.maxEncodedEventSize;
+      if (encodedLiveEventSize(liveEvent('', event)) + idBytes > max) {
+        return payloadTooLargeResponse(max);
+      }
     }
-    const max = message.limits.maxEncodedEventSize;
-    const next = `${this.cursor.epoch}:${this.cursor.seq + 1}`;
-    if (encodedLiveEventSize(liveEvent('', { ...message, cursor: next })) + idBytes > max) {
-      return payloadTooLargeResponse(max);
-    }
-    this.cursor.seq++;
-    const event = { ...message, cursor: next };
     const targets: Array<number> = [];
     for (let part = 1; part < parts.count; part++) {
       if (!this.partState(part).empty) {
@@ -205,10 +209,9 @@ export class LiveTopic {
     await this.revokes.record(request.owner, request.revokedAt);
     await this.schedulePruneAlarm();
 
-    const rows = await this.state.storage.list<SubscriberRow>({
-      prefix: subscriberPrefix(request.streamId, request.topicKey),
-    });
-    const revoked = [...rows].filter(([, row]) => row.owner === request.owner);
+    const revoked = [...(await this.rows(request))].filter(
+      ([, row]) => row.owner === request.owner,
+    );
     if (revoked.length > 0) {
       await this.state.storage.delete(revoked.map(([key]) => key));
     }
@@ -229,10 +232,7 @@ export class LiveTopic {
     const forwarded = await Promise.all([
       notify().then(() => null),
       ...Array.from({ length: parts.count - 1 }, (_, index) =>
-        topicStub(this.env, request.streamId, request.topicKey, index + 1).fetch(
-          internalUrl('/revoke'),
-          { method: 'POST', body: JSON.stringify({ ...request, part: index + 1 }) },
-        ),
+        this.toPart('/revoke', request, index + 1),
       ),
     ]);
     for (const response of forwarded) {
@@ -282,19 +282,10 @@ export class LiveTopic {
     if (await this.revokes.refuses(request.owner, request.authorizedAt)) {
       return registerRefusal('revoked');
     }
-    const parts = await this.loadParts(request.streamId, request.topicKey);
-    const idBytes = encodedIdBytes(request.subscriptionId);
-    if (idBytes > parts.idBytes) {
-      parts.idBytes = idBytes;
-      await this.state.storage.put(partIdBytesKey(request.streamId, request.topicKey), idBytes);
-    }
     const state = this.partState(part);
     state.empty = false;
     const { resume: _resume, replacingPart: _replacing, ...forwarded } = request;
-    const response = await topicStub(this.env, request.streamId, request.topicKey, part).fetch(
-      internalUrl('/register'),
-      { method: 'POST', body: JSON.stringify({ ...forwarded, part }) },
-    );
+    const response = await this.toPart('/register', forwarded, part);
     if (response.status === 409) {
       state.full = true;
       return null;
@@ -319,8 +310,7 @@ export class LiveTopic {
     capacity: number,
     reclaim: boolean,
   ): Promise<number | 'full' | 'revoked'> {
-    const prefix = subscriberPrefix(row.streamId, row.topicKey);
-    const current = await this.state.storage.list<SubscriberRow>({ prefix });
+    const current = await this.rows(row);
     const deletedKeys = new Set<string>();
     for (const [key, value] of current) {
       if (
@@ -357,33 +347,11 @@ export class LiveTopic {
     return activeRows.length + 1;
   }
 
-  private async publishPart(
-    message: PublishRequest,
-    rows: Map<string, SubscriberRow>,
-  ): Promise<Response> {
-    const position = parseCursor(message.cursor);
-    const last = this.lastDelivered;
-    if (position && last && position.epoch === last.epoch && position.seq <= last.seq) {
-      // Delivery is at most once: drop an event that arrives after a newer one.
-      return Response.json({ ok: true, count: rows.size } satisfies PartPublishResponse);
-    }
-    this.lastDelivered = position;
-    const { response, count } = await this.deliver(rows, message);
-    return response.status === 413
-      ? response
-      : Response.json({ ok: true, count } satisfies PartPublishResponse);
-  }
-
   private async forwardPublish(message: PublishRequest, part: number): Promise<Response | null> {
     const state = this.partState(part);
     const sentAt = ++this.tick;
-    let response: Response;
-    try {
-      response = await topicStub(this.env, message.streamId, message.topicKey, part).fetch(
-        internalUrl('/publish'),
-        { method: 'POST', body: JSON.stringify({ ...message, part }) },
-      );
-    } catch {
+    const response = await this.toPart('/publish', message, part).catch(() => null);
+    if (!response) {
       return null;
     }
     if (response.ok) {
@@ -420,27 +388,11 @@ export class LiveTopic {
         }) satisfies DeliveryRequest,
       message.limits.deliveryAttemptTimeoutMs,
       async (response, items) => {
-        // A missed delivery does not prove the still-open SSE connection is gone.
-        if (!response) {
-          return false;
-        }
-        if (response.status === 410 || response.status === 404) {
-          removed.push(...items.map((item) => item.key));
-          return false;
-        }
-        if (response.status === 413) {
+        if (response?.status === 413) {
           refused = response;
           return true;
         }
-        if (response.ok) {
-          const result = (await response.json().catch(() => null)) as DeliveryResponse | null;
-          for (const staleIndex of result?.stale ?? []) {
-            const key = items[staleIndex]?.key;
-            if (key) {
-              removed.push(key);
-            }
-          }
-        }
+        removed.push(...(await staleKeys(response, items)));
         return false;
       },
     );
@@ -454,7 +406,7 @@ export class LiveTopic {
     entries: Array<[string, SubscriberRow]>,
     timeoutMs: number,
   ): Promise<Array<string>> {
-    const staleKeys: Array<string> = [];
+    const stale: Array<string> = [];
     await fanOutToConnections(
       this.env,
       entries,
@@ -462,38 +414,36 @@ export class LiveTopic {
       (subscriptions) => ({ subscriptions }) satisfies StaleCheckRequest,
       timeoutMs,
       async (response, items) => {
-        if (!response) {
-          return false;
-        }
-        if (response.status === 410 || response.status === 404) {
-          staleKeys.push(...items.map((item) => item.key));
-          return false;
-        }
-        if (response.ok) {
-          const result = (await response.json().catch(() => null)) as StaleCheckResponse | null;
-          for (const staleIndex of result?.stale ?? []) {
-            const key = items[staleIndex]?.key;
-            if (key) {
-              staleKeys.push(key);
-            }
-          }
-        }
+        stale.push(...(await staleKeys(response, items)));
         return false;
       },
     );
-    return staleKeys;
+    return stale;
   }
 
-  private async loadParts(
-    streamId: string,
-    topicKey: string,
-  ): Promise<{ count: number; idBytes: number }> {
+  private async loadParts(streamId: string, topicKey: string): Promise<{ count: number }> {
     if (!this.parts) {
       const count = await this.state.storage.get<number>(partsKey(streamId, topicKey));
-      const idBytes = await this.state.storage.get<number>(partIdBytesKey(streamId, topicKey));
-      this.parts ??= { count: count ?? 1, idBytes: idBytes ?? 0 };
+      this.parts ??= { count: count ?? 1 };
     }
     return this.parts;
+  }
+
+  private rows(topic: { streamId: string; topicKey: string }): Promise<Map<string, SubscriberRow>> {
+    return this.state.storage.list<SubscriberRow>({
+      prefix: subscriberPrefix(topic.streamId, topic.topicKey),
+    });
+  }
+
+  private toPart(
+    path: string,
+    message: { streamId: string; topicKey: string },
+    part: number,
+  ): Promise<Response> {
+    return topicStub(this.env, message.streamId, message.topicKey, part).fetch(internalUrl(path), {
+      method: 'POST',
+      body: JSON.stringify({ ...message, part }),
+    });
   }
 
   private partState(part: number): PartState {
@@ -528,13 +478,22 @@ function partsKey(streamId: string, topicKey: string): string {
   return `parts:${streamId}:${topicKey}`;
 }
 
-function partIdBytesKey(streamId: string, topicKey: string): string {
-  return `partids:${streamId}:${topicKey}`;
-}
-
-function parseCursor(cursor: string | undefined): { epoch: string; seq: number } | null {
-  const match = cursor ? /^([^:]+):(\d+)$/.exec(cursor) : null;
-  return match ? { epoch: match[1], seq: Number(match[2]) } : null;
+/**
+ * The keys a `/deliver` or `/check` answer says are stale: all of them when the connection is
+ * gone. A missing answer doesn't prove a still-open connection is gone.
+ */
+async function staleKeys(
+  response: Response | null,
+  items: Array<{ key: string }>,
+): Promise<Array<string>> {
+  if (response?.status === 410 || response?.status === 404) {
+    return items.map((item) => item.key);
+  }
+  if (!response?.ok) {
+    return [];
+  }
+  const result = (await response.json().catch(() => null)) as { stale?: Array<number> } | null;
+  return (result?.stale ?? []).flatMap((index) => items[index]?.key ?? []);
 }
 
 function storedRow(row: RegisterRequest): SubscriberRow {

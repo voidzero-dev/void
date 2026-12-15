@@ -1091,39 +1091,6 @@ describe('live topic parts, revoke and resume', () => {
     expect(await harness.subscriberCount(`live:app:topic:${topicKey}:part:1`)).toBe(4);
   });
 
-  it('drops an event that reaches a part after a newer one', async () => {
-    const harness = createHarness();
-    const connection = await openConnection(harness, 'connection-order');
-    await connection.control([subscribe('post:12')]);
-    const topicKey = await topicDigest('app', 'post:12');
-    const partName = `live:app:topic:${topicKey}:part:1`;
-    const part = harness.stub(partName);
-    await part.fetch(jsonRequest('/unregister', {}));
-    for (const [key, row] of await harness
-      .storage(`live:app:topic:${topicKey}`)
-      .list({ prefix: 'sub:' })) {
-      await harness.storage(partName).put(key, row);
-    }
-
-    const publish = (cursor: string, data: string) =>
-      part.fetch(
-        jsonRequest('/publish', {
-          streamId: 'app',
-          topic: 'post:12',
-          topicKey,
-          data,
-          limits: PARTS_LIMITS,
-          part: 1,
-          cursor,
-        }),
-      );
-    await publish('epoch:2', 'new');
-    await publish('epoch:1', 'old');
-    await publish('epoch:3', 'newest');
-    expect(parseData(await readFrame(connection.reader))).toMatchObject({ data: 'new' });
-    expect(parseData(await readFrame(connection.reader))).toMatchObject({ data: 'newest' });
-  });
-
   it('revokes an owner in every tab and refuses subscribes authorized before the revoke', async () => {
     const harness = createHarness();
     const tab1 = await openConnection(harness, 'connection-tab-1', 'user:1');
@@ -1301,6 +1268,15 @@ describe('live topic parts, revoke and resume', () => {
     expect((await reconnected.control([subscribe('post:12')]))[0].ok).toBe(true);
     const topicKey = await topicDigest('app', 'post:12');
     expect(await harness.subscriberCount(`live:app:topic:${topicKey}:part:1`)).toBe(44);
+  });
+
+  it('accepts any publish to a topic with no subscribers, as before parts', async () => {
+    const harness = createHarness();
+    const response = await harness.publish('app', 'post:empty', 'y'.repeat(200), {
+      ...PARTS_LIMITS,
+      maxEncodedEventSize: 100,
+    });
+    expect(response.status).toBe(200);
   });
 
   it('refuses an event too large for any subscriber before delivering it to others', async () => {
