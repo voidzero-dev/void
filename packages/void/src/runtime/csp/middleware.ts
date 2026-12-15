@@ -7,6 +7,7 @@ import { matchPage } from '../../pages/match.ts';
 import type { CloudEnv } from '../handler/index.ts';
 import { requestLocal } from '../request-local.ts';
 import type { RequestLocal } from '../request-local.ts';
+import { isUnchangedStaticAsset } from '../routing/static-asset-marker.ts';
 import { CSP_REPORT_PATH, cspHeader, resolveCspConfig } from './policy.ts';
 import type { CspConfig } from './policy.ts';
 import { createCspReportHandler } from './report.ts';
@@ -87,6 +88,12 @@ export function createCspMiddleware({
     c.set('csp', structuredClone(resolved));
     await next();
 
+    // A file served unchanged from assets, such as public/*.html or a prerendered page, holds
+    // no nonce, so a policy would only block its inline tags. It gets none, as it would
+    // when assets answer before the Worker.
+    if (isUnchangedStaticAsset(c)) {
+      return;
+    }
     const sent = sentPolicies.get();
     const existing = POLICY_HEADERS.flatMap(
       (header) => c.res.headers.get(header)?.split(', ') ?? [],

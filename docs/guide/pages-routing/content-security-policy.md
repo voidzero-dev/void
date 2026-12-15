@@ -246,7 +246,7 @@ A stylesheet or font on another host, from `head.link` or `useHead()`, needs its
 
 A nonce changes on every request, so it can't be cached. Pages with [`revalidate`](../edge/revalidation.md) or [edge prerendering](../edge/prerendering.md), including Markdown pages, render on every request under a policy, and `void build` lists them.
 
-HTML served straight from assets, such as `output: 'static'` builds and `public/*.html`, doesn't pass through the Worker, so it gets no policy from `csp`. Send one with a [header rule](../edge/headers.md) that lists hashes if you need it.
+HTML served unchanged from assets, such as `output: 'static'` builds, `public/*.html` and prerendered pages, has no nonce, so it gets no policy from `csp`, even when the request passes through the Worker. Send one with a [header rule](../edge/headers.md) that lists hashes if you need it.
 
 A missing path with a file extension, such as `/old.html`, gets the `404.html` the build writes. Void's default page gets the request's nonce, but one built from `pages/_not-found` or your own `public/404.html` has none, so its scripts don't run under the policy.
 

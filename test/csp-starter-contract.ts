@@ -33,6 +33,8 @@ const { SCAFFOLD_FRAMEWORKS, createPagesStarterTemplate } = (await import(
 
 type CspTestWindow = Window & { __cspViolations?: Array<string> };
 
+const STATIC_HTML = '<!doctype html><title>static</title><script>document.title = "ran"</script>';
+
 export type CspStarterFramework = {
   framework: 'react' | 'vue' | 'svelte' | 'solid';
   /**
@@ -79,6 +81,8 @@ export function defineCspStarterContract({ framework, aboutPage }: CspStarterFra
       [`pages/about.server.ts`]: 'export const revalidate = 60;\n',
       // A second, secureHeaders policy on one path: an error in dev, a build warning.
       'middleware/01.legacy-csp.ts': `import { NONCE, secureHeaders } from 'hono/secure-headers';\nimport { defineMiddleware } from 'void';\n\nconst legacy = secureHeaders({ contentSecurityPolicy: { scriptSrc: ["'self'", NONCE] } });\n\nexport default defineMiddleware((c, next) => (c.req.path === '/legacy' ? legacy(c, next) : next()));\n`,
+      // A file served unchanged from assets: it holds no nonce, so it must get no policy.
+      'public/static.html': STATIC_HTML,
       'routes/legacy.ts': `import { defineHandler } from 'void';\n\nexport const GET = defineHandler((c) => c.html('<!doctype html><title>legacy</title>'));\n`,
     };
     for (const [path, content] of Object.entries(files)) {
@@ -222,6 +226,14 @@ export function defineCspStarterContract({ framework, aboutPage }: CspStarterFra
       } finally {
         await page.close();
       }
+    });
+
+    it('sends no policy on a static HTML file, whose inline script has no nonce to match', async () => {
+      const response = await fetch(`${server.base}/static.html`);
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe(STATIC_HTML);
+      expect(response.headers.get('content-security-policy')).toBeNull();
+      expect(response.headers.get('content-security-policy-report-only')).toBeNull();
     });
 
     if (mode === 'preview') {

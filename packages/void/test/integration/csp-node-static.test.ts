@@ -1,0 +1,64 @@
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import type spawn from 'cross-spawn';
+import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
+import {
+  createIsolatedPlayground,
+  killChild,
+  spawnTestServer,
+  startServer,
+} from '../../../../test/integration-helpers.ts';
+import type { IsolatedPlayground } from '../../../../test/integration-helpers.ts';
+import { renderVoidConfig } from '../../src/config-write.ts';
+import { readConfig } from '../../src/config.ts';
+
+const repository = join(import.meta.dirname, '..', '..', '..', '..');
+const STATIC_HTML = '<!doctype html><title>static</title><script>document.title = "ran"</script>';
+
+describe('csp on a Node build', () => {
+  let playground: IsolatedPlayground;
+  let base: string;
+  let child: ReturnType<typeof spawn>;
+
+  beforeAll(async () => {
+    playground = createIsolatedPlayground(repository, 'playground/node-app');
+    const root = playground.root;
+    writeFileSync(
+      join(root, 'void.config.ts'),
+      renderVoidConfig({ ...readConfig(root), target: 'node', csp: true }),
+    );
+    mkdirSync(join(root, 'public'), { recursive: true });
+    writeFileSync(join(root, 'public/static.html'), STATIC_HTML);
+    execFileSync('vp', ['build'], { cwd: root, stdio: 'pipe' });
+    const server = await startServer((port) => {
+      child = spawnTestServer(process.execPath, ['dist/ssr/index.js'], {
+        cwd: root,
+        env: { ...process.env, PORT: String(port) },
+      });
+      return child;
+    }, 20_000);
+    base = server.base;
+  }, 180_000);
+
+  afterAll(async () => {
+    if (child) {
+      await killChild(child);
+    }
+    playground?.cleanup();
+  });
+
+  it('sends the policy on rendered pages', async () => {
+    const response = await fetch(`${base}/`);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-security-policy')).toContain("'nonce-");
+  });
+
+  it('sends no policy on a static HTML file, whose inline script has no nonce to match', async () => {
+    const response = await fetch(`${base}/static.html`);
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe(STATIC_HTML);
+    expect(response.headers.get('content-security-policy')).toBeNull();
+    expect(response.headers.get('content-security-policy-report-only')).toBeNull();
+  });
+});
