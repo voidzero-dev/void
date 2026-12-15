@@ -24,9 +24,16 @@ describe('csp on a Node build', () => {
   beforeAll(async () => {
     playground = createIsolatedPlayground(repository, 'playground/node-app');
     const root = playground.root;
+    const config = readConfig(root);
     writeFileSync(
       join(root, 'void.config.ts'),
-      renderVoidConfig({ ...readConfig(root), target: 'node', csp: true }),
+      renderVoidConfig({
+        ...config,
+        target: 'node',
+        csp: true,
+        // A cookie added to the file changes its headers, not what it holds.
+        routing: { ...config.routing, headers: { '/static.html': ['Set-Cookie: seen=1; Path=/'] } },
+      }),
     );
     mkdirSync(join(root, 'public'), { recursive: true });
     writeFileSync(join(root, 'public/static.html'), STATIC_HTML);
@@ -57,6 +64,7 @@ describe('csp on a Node build', () => {
   it('sends no policy on a static HTML file, whose inline script has no nonce to match', async () => {
     const response = await fetch(`${base}/static.html`);
     expect(response.status).toBe(200);
+    expect(response.headers.get('set-cookie')).toBe('seen=1; Path=/');
     expect(await response.text()).toBe(STATIC_HTML);
     expect(response.headers.get('content-security-policy')).toBeNull();
     expect(response.headers.get('content-security-policy-report-only')).toBeNull();
