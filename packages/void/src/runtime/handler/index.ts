@@ -672,6 +672,8 @@ export function defineQueue<T = unknown>(handler: QueueFn<T>): TypedQueueHandler
   return handler as TypedQueueHandler<T>;
 }
 
+export { getAccessIdentity } from '../auth/dispatch-access.ts';
+export type { AccessIdentity } from '../auth/dispatch-access.ts';
 export type { ValidatorSlots, HandlerInput } from './validator.ts';
 export { ValidationError } from '../../pages/validation-error.ts';
 export { defer } from '../../pages/defer.ts';

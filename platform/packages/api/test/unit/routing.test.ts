@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 // oxlint-disable-next-line import/no-namespace -- The test replaces or spies on members of the module object.
 import * as dbModule from '../../src/db.ts';
+import { describeLimitExceeded } from '../../src/routing-limits.ts';
 import {
   applyRoutingSuspension,
   buildRoutingJson,
@@ -287,6 +288,40 @@ describe('computeDispatchLimits', () => {
       cpuMs: 10,
       subRequests: 77,
     });
+  });
+});
+
+describe('describeLimitExceeded', () => {
+  const cpu = new Error('Worker exceeded CPU time limit.');
+  const subrequests = new Error('Too many subrequests.');
+  const limits = { cpuMs: 10, subRequests: 50 };
+
+  it("names the plan's CPU limit when the plan decided it", () => {
+    expect(describeLimitExceeded(cpu, limits, undefined)).toBe(
+      "exceeded the plan's 10 ms CPU limit per invocation",
+    );
+  });
+
+  it("names the app's worker.limits.cpu_ms when that decided the CPU limit", () => {
+    expect(describeLimitExceeded(cpu, { ...limits, cpuMs: 5 }, { cpuMs: 5 })).toBe(
+      'exceeded the 5 ms CPU limit set by worker.limits.cpu_ms',
+    );
+    // A request above the plan's ceiling is clamped, so the plan decided it.
+    expect(describeLimitExceeded(cpu, limits, { cpuMs: 30 })).toBe(
+      "exceeded the plan's 10 ms CPU limit per invocation",
+    );
+  });
+
+  it("names the plan's subrequest limit", () => {
+    expect(describeLimitExceeded(subrequests, limits, { cpuMs: 5 })).toBe(
+      "exceeded the plan's 50 subrequest limit per invocation",
+    );
+  });
+
+  it('leaves other failures and unlimited Workers alone', () => {
+    expect(describeLimitExceeded(new Error('fetch failed'), limits, undefined)).toBeNull();
+    expect(describeLimitExceeded(cpu, null, undefined)).toBeNull();
+    expect(describeLimitExceeded(subrequests, { cpuMs: 10 }, undefined)).toBeNull();
   });
 });
 

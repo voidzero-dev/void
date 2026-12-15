@@ -934,7 +934,7 @@ describe('compileWorkerEntry', () => {
     expect(code).toContain('__setLiveBindingName("VOID_LIVE_abcd1234");');
   });
 
-  it('turns on live dev error messages only in the dev entry', () => {
+  it('turns on live dev error messages in the dev entry and the stream id check in builds', () => {
     const options = {
       hasQueues: false,
       assetsDir: 'assets',
@@ -948,9 +948,14 @@ describe('compileWorkerEntry', () => {
     const devCode = compileWorkerEntry({ ...options, dev: true });
     expect(devCode).toContain('import { __setLiveBindingName, __setLiveDev } from "void/live";');
     expect(devCode).toContain('__setLiveDev(true);');
+    expect(devCode).not.toContain('__checkLiveStreamIds');
 
     const prodCode = compileWorkerEntry(options);
     expect(prodCode).toContain('__setLiveBindingName("VOID_LIVE");');
+    expect(prodCode).toContain(
+      'import { __setLiveBindingName, __checkLiveStreamIds } from "void/live";',
+    );
+    expect(prodCode).toContain('__checkLiveStreamIds();');
     expect(prodCode).not.toContain('__setLiveDev');
     expect(compileWorkerEntry({ ...options, dev: false })).not.toContain('__setLiveDev');
     expect(compileWorkerEntry({ ...options, live: false, dev: true })).not.toContain(
