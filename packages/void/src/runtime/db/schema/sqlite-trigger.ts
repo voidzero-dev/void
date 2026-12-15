@@ -1,4 +1,6 @@
 import type { SQL } from 'drizzle-orm';
+import { entityKind, is } from 'drizzle-orm/entity';
+import type { DrizzleEntity } from 'drizzle-orm/entity';
 import type { SQLiteTable } from 'drizzle-orm/sqlite-core';
 
 /** The `NEW` or `OLD` row of a trigger: one SQL reference per column of the watched table. */
@@ -47,15 +49,14 @@ export class SQLiteTrigger<TTable extends SQLiteTable = SQLiteTable> {
   }
 }
 
-// The schema loader may see triggers from another copy of `void` than its own, so it
-// recognizes them by a registered symbol rather than `instanceof`. A plain symbol, not
-// Drizzle's `is()`, keeps drizzle-orm out of the Worker's runtime imports.
-const SQLITE_TRIGGER: unique symbol = Symbol.for('void.sqliteTrigger');
-Object.defineProperty(SQLiteTrigger.prototype, SQLITE_TRIGGER, { value: true });
+// The schema loader may see triggers from another copy of `void` than its own, so it recognizes
+// them with Drizzle's `is()`, which compares this key rather than using `instanceof`. Assigned
+// after the class: a computed class key cannot be emitted as an isolated declaration.
+Object.defineProperty(SQLiteTrigger, entityKind, { value: 'VoidSQLiteTrigger' });
 
 /** Whether a value is a trigger declared with any copy of `void`. */
 export function isSQLiteTrigger(value: unknown): value is SQLiteTrigger {
-  return typeof value === 'object' && value !== null && SQLITE_TRIGGER in value;
+  return is(value, SQLiteTrigger as typeof SQLiteTrigger & DrizzleEntity);
 }
 
 /**
