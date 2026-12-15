@@ -183,7 +183,7 @@ Access's cookie is `HttpOnly` on every application Void manages, so your app's s
 
 #### Upgrading Apps That Verify the Token
 
-An app that verifies `Cf-Access-Jwt-Assertion` itself receives the placeholder, so its check fails and it refuses visitors. Replace that check with `getAccessIdentity()`, or with `cloudflareAccess()` if the app uses Void auth. Rebuild apps that use `cloudflareAccess()` with a release of `void` that has `getAccessIdentity()`: older builds verify the token themselves and sign every visitor out. Apps that only check whether the header is present keep treating the request as signed in.
+An app that verifies `Cf-Access-Jwt-Assertion` itself receives the placeholder, so its check fails and it refuses visitors. Replace that check with `getAccessIdentity()`, or with `cloudflareAccess()` if the app uses Void auth. Rebuild apps that use `cloudflareAccess()` with `void` 1.16.0 or later: older builds verify the token themselves and sign every visitor out. Apps that only check whether the header is present keep treating the request as signed in.
 
 ### Access Applications Void Creates
 
