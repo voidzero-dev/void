@@ -29,7 +29,7 @@ Use `--plan` to preview changes and affected accounts, then `--yes` to apply the
 
 - `show` reports limits, the signup default, assignments, and pending updates. `show <plan-id>` includes the plan's AI logging default and security scan cap.
 - `--security-cap` on `add` or `set` sets the most each project on the plan may spend on [security scans](./platform-security.md#models-limits-budget) in a month: a USD amount, `none` for no cap, or `inherit` for the default project cap. A limit set for one project comes first. `add` copies the source plan's cap.
-- `reset` restores a built-in plan's original limits and build size.
+- `reset` restores a built-in plan's original limits and build size, and adds a built-in plan the catalog doesn't have.
 - `archive` stops new assignments while keeping existing accounts. Choose another signup default before archiving the current one.
 - `remove` requires a replacement if the plan has accounts or is the signup default.
 - `default` chooses the plan for new accounts. It also changes AI logging for accounts whose assigned plan is missing from the catalog.

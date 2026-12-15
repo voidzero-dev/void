@@ -1,6 +1,6 @@
 {
   "name": "void",
-  "version": "1.15.0",
+  "version": "1.15.1",
   "description": "Full-stack framework and deployment CLI for Cloudflare Workers, powered by Vite.",
   "homepage": "https://void.cloud",
   "bugs": {
@@ -116,11 +116,6 @@
       "types": "./dist/runtime/auth/index.d.mts",
       "import": "./dist/runtime/auth/index.mjs",
       "require": "./dist/runtime/auth/index.mjs"
-    },
-    "./auth/access-identity": {
-      "types": "./dist/runtime/auth/access-identity.d.mts",
-      "import": "./dist/runtime/auth/access-identity.mjs",
-      "require": "./dist/runtime/auth/access-identity.mjs"
     },
     "./auth/cloudflare-access": {
       "types": "./dist/runtime/auth/cloudflare-access.d.mts",
@@ -409,6 +404,7 @@
     "@cloudflare/config": "catalog:",
     "@cloudflare/runtime-types": "catalog:",
     "@cloudflare/sandbox": "catalog:",
+    "@cloudflare/test-server": "catalog:",
     "@cloudflare/vite-plugin": "catalog:",
     "@cloudflare/workers-auth": "catalog:",
     "@cloudflare/workers-types": "catalog:",

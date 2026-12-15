@@ -1,5 +1,6 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import spawn from 'cross-spawn';
 import { expect, it, onTestFinished } from 'vite-plus/test';
 import {
   createIsolatedPlayground,
@@ -115,3 +116,43 @@ async function* readFrames(body: ReadableStream<Uint8Array>): AsyncGenerator<str
     await reader.cancel().catch(() => {});
   }
 }
+
+// A built Worker evaluates each module once, so a second definition of an id is a mistake.
+it('rejects two streams with the same id in a built Worker', async () => {
+  const fixture = createIsolatedPlayground(repository, 'playground/ssr');
+  onTestFinished(fixture.cleanup);
+  const write = (path: string, source: string) => {
+    const file = join(fixture.root, path);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, source);
+  };
+  write('src/live-a.ts', streamModule('a'));
+  write('src/live-b.ts', streamModule('b'));
+  write(
+    'routes/api/feeds.ts',
+    `import { defineHandler } from 'void';
+export const GET = defineHandler(async (c) => {
+  await import('../../src/live-a.ts');
+  await import('../../src/live-b.ts');
+  return c.text('both');
+});
+`,
+  );
+  const build = spawn.sync('vp', ['run', 'build'], {
+    cwd: fixture.root,
+    encoding: 'utf8',
+    env: { ...process.env, VOID_INSPECTOR_PORT: 'false' },
+  });
+  expect(build.status, build.stderr || build.stdout).toBe(0);
+
+  const server = await startServer(
+    (port) => spawnFixtureServer(fixture.root, 'preview', port),
+    20_000,
+  );
+  onTestFinished(() => killChild(server.child));
+  const response = await fetch(`${server.base}/api/feeds`);
+  expect(response.status, server.output()).toBe(500);
+  await expect
+    .poll(server.output)
+    .toContain('live: stream id "feed" is defined twice in this Worker.');
+}, 120_000);

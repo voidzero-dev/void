@@ -142,6 +142,8 @@ const app = new Hono<ApiEnv>()
         ? zeroTrustConfigurationStatus(configuration)
         : 'not_configured',
       protectNewProjects: configuration?.protectNewProjects ?? false,
+      // `admin`: turning protection off opens a request a platform administrator approves.
+      publicApproval: configuration?.enabled ? configuration.publicApproval : 'project',
       project: publicProjectZeroTrustState(state),
     });
   })
@@ -193,7 +195,7 @@ const app = new Hono<ApiEnv>()
             project: {
               ...project,
               state: 'reconciling',
-              last_error: oldCliHeldLine(access.project.slug),
+              last_error: oldCliHeldLine(access.project.slug, request.state),
             },
             publicRequest: await publicRequestView(context.get('db'), request),
             message: requestCopy(access.project.slug, request),

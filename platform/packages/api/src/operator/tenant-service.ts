@@ -47,11 +47,17 @@ import {
   unsuspendUser,
   updateUserPlan,
 } from '../db.ts';
-import type { Db } from '../db.ts';
+import type { Db, DbOrTx } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { cancelContainerBuildDos } from '../github/cancel-builds.ts';
 import { generateId } from '../id.ts';
-import { initialPlanDefaultFor, requireAssignablePlan, resolvePlanLimits } from '../plans.ts';
+import {
+  assertProjectLimit,
+  initialPlanDefaultFor,
+  ProjectLimitError,
+  requireAssignablePlan,
+  resolvePlanLimits,
+} from '../plans.ts';
 import { ProjectOperationInProgressError, teardownProject } from '../provisioning/cleanup.ts';
 import {
   getAccountUsageProjectWindows,
@@ -59,6 +65,7 @@ import {
   queryBatchProjectUsageWindows,
   ZERO_USAGE,
 } from '../routes/usage.ts';
+import { readQueueRoute, serializeQueueRoute, queueRouteKey } from '../routing-records.ts';
 import {
   computeDispatchLimits,
   projectRouteKeys,
@@ -408,6 +415,36 @@ async function getOwnershipTransferBlockers(
   ];
 }
 
+/**
+ * Refuses a transfer that would put the new owner over the limit this project counts
+ * against. The dry run and the transfer share it, so they agree.
+ */
+async function assertTransferProjectLimit(
+  tx: DbOrTx,
+  project: Pick<Project, 'user_id' | 'preview_client_id'>,
+  newOwner: Pick<User, 'id' | 'login'>,
+): Promise<void> {
+  if (project.user_id === newOwner.id) {
+    return;
+  }
+  await assertProjectLimit(
+    tx,
+    newOwner.id,
+    project.preview_client_id ? 'preview' : 'project',
+  ).catch((error: unknown) => {
+    if (!(error instanceof ProjectLimitError)) {
+      throw error;
+    }
+    throw new OperatorError(
+      409,
+      error.kind === 'preview'
+        ? `${newOwner.login} already has ${error.limit} private previews, the most an account can have. Ask them to remove one first.`
+        : `${newOwner.login}'s plan allows ${error.limit} projects, and they already own that many. Move them to a plan with a higher limit first.`,
+      'project_limit',
+    );
+  });
+}
+
 async function inspectOwnershipTransfer(db: Db, projectId: string, targetUserId: string) {
   const project = await requireProject(db, projectId);
   const [currentOwner, newOwner, activeWork, targetMembership, github, domains] = await Promise.all(
@@ -443,6 +480,7 @@ async function inspectOwnershipTransfer(db: Db, projectId: string, targetUserId:
       : []),
     ...activeWork,
   ];
+  await assertTransferProjectLimit(db, project, newOwner);
   const previousTransfer =
     currentOwner.id === newOwner.id ? await getPreviousOwnershipTransfer(db, projectId) : null;
   return {
@@ -591,6 +629,7 @@ async function commitOwnershipTransfer(
         { blockers },
       );
     }
+    await assertTransferProjectLimit(tx, lockedProject, newOwner);
 
     if (openPeriod && openPeriod.owner_user_id !== lockedProject.user_id) {
       throw new OperatorError(
@@ -766,6 +805,18 @@ async function republishProjectOwnerState(
           zeroTrust: protection,
         }),
       );
+    }
+    // The queue relay reads its limits from these entries, as fetch does from the routes above.
+    for (const queue of manifest?.queues ?? []) {
+      const key = queueRouteKey(project.id, queue.name);
+      const raw = await context.env.ROUTING.get(key);
+      const route = raw ? readQueueRoute(raw) : null;
+      if (route) {
+        await context.env.ROUTING.put(
+          key,
+          serializeQueueRoute({ ...route, limits: dispatchLimits }),
+        );
+      }
     }
     // Background runs (cron, queues) pause only for an administrator suspension;
     // usage-limit suspensions keep them running.

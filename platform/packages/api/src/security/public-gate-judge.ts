@@ -23,7 +23,7 @@ import type { SecurityPublicRequestState, SecurityScanStatus } from './schema.ts
 
 export type GateHeldState = Extract<
   SecurityPublicRequestState,
-  'waiting_scan' | 'held_findings' | 'held_no_result' | 'needs_deploy'
+  'waiting_scan' | 'held_findings' | 'held_no_result' | 'needs_deploy' | 'waiting_approval'
 >;
 
 /** What the judge needs to know about the newest usable scan of the live deployment. */

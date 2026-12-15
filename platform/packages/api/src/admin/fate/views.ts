@@ -310,6 +310,8 @@ export const ZeroTrustView = view<AdminZeroTrust>()({
   identityProviderIds: true,
   policyIds: true,
   protectNewProjects: true,
+  publicApproval: true,
+  waitingApproval: true,
   operation: true,
   lastError: true,
   checked: true,
