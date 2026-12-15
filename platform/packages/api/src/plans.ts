@@ -1,16 +1,20 @@
 import type { WorkflowDefinition } from '@void/deploy-core';
-import { createDefaultPlanCatalog, parsePlatformPlanCatalog } from '@void/platform/plans';
+import {
+  createDefaultPlanCatalog,
+  missingPlanLimitDefaults,
+  parsePlatformPlanCatalog,
+} from '@void/platform/plans';
 import type {
   BuiltinPlanId,
   PlanLimits,
   PlatformPlanCatalog,
   PlatformPlanDefinition,
 } from '@void/platform/plans';
-import { count, sql } from 'drizzle-orm';
+import { and, count, eq, isNotNull, isNull, ne, sql } from 'drizzle-orm';
 import type { DbOrTx } from './db.ts';
 import { OperatorError } from './operator/common.ts';
 import { getPlatformSetting, setPlatformSetting } from './platform-settings.ts';
-import { users } from './schema.ts';
+import { projects, users } from './schema.ts';
 import { guardWorkflowStateWrite } from './workflow-lifecycle.ts';
 
 export async function readPlanCatalogWithAccounts(
@@ -100,29 +104,42 @@ export function parseSavedPlanCatalog(
 }
 
 /**
- * Saves the catalog. While Cloudflare Images is off, the Images limit stays out of
- * the saved plans: a runtime from before Images requires exactly its own limit keys
- * and can still be a rollback target. Reads fill the limit back in from the
- * defaults. With Images on, the runtime's `images` flag blocks that rollback.
- * `images` is the installation's `images` capability.
+ * Limits that runtimes an installation can still roll back to don't know. Those
+ * runtimes require exactly their own limit keys, so a plan saves one of these only
+ * when it differs from the value reads fill in, and built-in or untouched plans stay
+ * readable there. While a plan saves one, the CLI refuses that rollback (see
+ * `assertProjectLimitsRollbackSafe`); keep the two lists in step.
  */
+const ROLLBACK_OMITTED_LIMITS: ReadonlySet<string> = new Set(['maxProjects']);
+
+/**
+ * The limits a plan saves. While Cloudflare Images is off, the Images limit stays
+ * out too: a runtime from before Images can still be a rollback target. With Images
+ * on, the runtime's `images` flag blocks that rollback. Reads fill omitted limits
+ * back in from the defaults.
+ */
+function savedPlanLimits(plan: PlatformPlanDefinition, images: boolean) {
+  const defaults: Record<string, number> = missingPlanLimitDefaults(plan);
+  return Object.fromEntries(
+    Object.entries(plan.limits).filter(
+      ([key, value]) =>
+        !(key === 'imageTransformationsPerMonth' && !images) &&
+        !(ROLLBACK_OMITTED_LIMITS.has(key) && value === defaults[key]),
+    ),
+  );
+}
+
+/** Saves the catalog. `images` is the installation's `images` capability. */
 export async function writePlanCatalog(
   db: DbOrTx,
   catalog: PlatformPlanCatalog,
   { images }: { images: boolean },
 ): Promise<void> {
   const parsed = parsePlatformPlanCatalog(catalog);
-  const saved = images
-    ? parsed
-    : {
-        ...parsed,
-        plans: parsed.plans.map((plan) => ({
-          ...plan,
-          limits: Object.fromEntries(
-            Object.entries(plan.limits).filter(([key]) => key !== 'imageTransformationsPerMonth'),
-          ),
-        })),
-      };
+  const saved = {
+    ...parsed,
+    plans: parsed.plans.map((plan) => ({ ...plan, limits: savedPlanLimits(plan, images) })),
+  };
   await db.transaction(async (tx) => {
     await guardWorkflowStateWrite(tx);
     await setPlatformSetting(tx, PLAN_CATALOG_SETTING, saved);
@@ -181,4 +198,66 @@ export async function requireAssignablePlan(
     );
   }
   return plan;
+}
+
+/** The private previews an account can own, across connected apps. */
+const PREVIEW_PROJECT_LIMIT = 10;
+
+/** Which limit a project counts against: private previews have their own. */
+export type ProjectLimitKind = 'project' | 'preview';
+
+/** A new or transferred project would put its owner over its limit. */
+export class ProjectLimitError extends Error {
+  constructor(
+    readonly kind: ProjectLimitKind,
+    readonly limit: number,
+  ) {
+    super(`The account allows ${limit} ${kind === 'preview' ? 'previews' : 'projects'}.`);
+  }
+}
+
+/**
+ * Refuses another project of this kind for `ownerId` at its limit. A private preview
+ * counts against the owner's ten previews. Any other project counts against the
+ * plan's `maxProjects`, where projects being deleted are on their way out and don't
+ * count. Locks the owner so concurrent creates and transfers count each other.
+ * Accounts already above a lowered limit keep their projects.
+ */
+export async function assertProjectLimit(
+  tx: DbOrTx,
+  ownerId: string,
+  kind: ProjectLimitKind,
+): Promise<void> {
+  const [owner] = await tx
+    .select({ plan: users.plan })
+    .from(users)
+    .where(eq(users.id, ownerId))
+    .for('update');
+  if (kind === 'preview') {
+    const [previews] = await tx
+      .select({ count: count() })
+      .from(projects)
+      .where(and(eq(projects.user_id, ownerId), isNotNull(projects.preview_client_id)));
+    if (previews.count >= PREVIEW_PROJECT_LIMIT) {
+      throw new ProjectLimitError(kind, PREVIEW_PROJECT_LIMIT);
+    }
+    return;
+  }
+  const { maxProjects } = await resolvePlanLimits(tx, owner.plan);
+  if (maxProjects === 0) {
+    return;
+  }
+  const [owned] = await tx
+    .select({ count: count() })
+    .from(projects)
+    .where(
+      and(
+        eq(projects.user_id, ownerId),
+        isNull(projects.preview_client_id),
+        ne(projects.status, 'deleting'),
+      ),
+    );
+  if (owned.count >= maxProjects) {
+    throw new ProjectLimitError(kind, maxProjects);
+  }
 }

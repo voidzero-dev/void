@@ -48,6 +48,8 @@ export type PlanLimits = Readonly<{
   concurrentBuilds: number;
   /** Max wall-clock minutes per build before timeout (0 = unlimited) */
   buildTimeoutMinutes: number;
+  /** Max projects an account owns, not counting previews (0 = unlimited) */
+  maxProjects: number;
 }>;
 
 const GB = 1024 * 1024 * 1024;
@@ -73,6 +75,7 @@ const PRO_LIMITS: PlanLimits = {
   imageTransformationsPerMonth: 50_000,
   concurrentBuilds: 3,
   buildTimeoutMinutes: 15,
+  maxProjects: 0,
 };
 
 export const PLAN_LIMITS: Record<BuiltinPlanId, PlanLimits> = {
@@ -98,6 +101,7 @@ export const PLAN_LIMITS: Record<BuiltinPlanId, PlanLimits> = {
     imageTransformationsPerMonth: 1000,
     concurrentBuilds: 1,
     buildTimeoutMinutes: 10,
+    maxProjects: 0,
   },
   solo: {
     requestsPerMonth: 10_000_000,
@@ -120,10 +124,11 @@ export const PLAN_LIMITS: Record<BuiltinPlanId, PlanLimits> = {
     imageTransformationsPerMonth: 10_000,
     concurrentBuilds: 2,
     buildTimeoutMinutes: 15,
+    maxProjects: 0,
   },
   pro: PRO_LIMITS,
   /** The initial default for self-hosted installations: bounded like `pro`. */
-  standard: PRO_LIMITS,
+  standard: { ...PRO_LIMITS, maxProjects: 20 },
   sponsored: {
     requestsPerMonth: 0,
     cpuMsPerRequest: 50,
@@ -145,6 +150,7 @@ export const PLAN_LIMITS: Record<BuiltinPlanId, PlanLimits> = {
     imageTransformationsPerMonth: 0,
     concurrentBuilds: 6,
     buildTimeoutMinutes: 20,
+    maxProjects: 0,
   },
   custom: {
     requestsPerMonth: 0,
@@ -167,6 +173,7 @@ export const PLAN_LIMITS: Record<BuiltinPlanId, PlanLimits> = {
     imageTransformationsPerMonth: 0,
     concurrentBuilds: 0,
     buildTimeoutMinutes: 0,
+    maxProjects: 0,
   },
 };
 
@@ -196,6 +203,7 @@ export const PLAN_EDITABLE_LIMIT_KEYS = [
   'imageTransformationsPerMonth',
   'concurrentBuilds',
   'buildTimeoutMinutes',
+  'maxProjects',
 ] as const;
 export type EditablePlanLimit = (typeof PLAN_EDITABLE_LIMIT_KEYS)[number];
 export type PlanLimitsPatch = Partial<Pick<PlanLimits, EditablePlanLimit>>;
@@ -342,6 +350,7 @@ const ADDED_PLAN_LIMITS = [
   'browserRuntimeSecondsPerMonth',
   'browserRequestsPer10Seconds',
   'imageTransformationsPerMonth',
+  'maxProjects',
 ] as const satisfies ReadonlyArray<keyof PlanLimits>;
 
 /**

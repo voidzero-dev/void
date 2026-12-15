@@ -68,9 +68,10 @@ describe('initial plan for self-hosted installations', () => {
     expect([owner.plan, member.plan]).toEqual(['standard', 'standard']);
     const catalog = await readPlanCatalog(env.db, installationDefault);
     expect(catalog.defaultPlanId).toBe('standard');
-    expect(catalog.plans.find((plan) => plan.id === 'standard')?.limits).toEqual(
-      catalog.plans.find((plan) => plan.id === 'pro')?.limits,
-    );
+    expect(catalog.plans.find((plan) => plan.id === 'standard')?.limits).toEqual({
+      ...catalog.plans.find((plan) => plan.id === 'pro')?.limits,
+      maxProjects: 20,
+    });
   });
 
   it('keeps custom as the signup default of an upgraded installation with accounts', async () => {
