@@ -344,26 +344,58 @@ describe('merging stored sets', () => {
     expect(cut).toMatchObject({ complete: false, floor: 7000, buckets: 1 });
     expect(cut.other?.[0]).toBe((7000 * 7001) / 2);
 
-    // Agent files on 22 hosts: past 10,000 entries the cut is one top 5,000, not one per host.
-    const files = LIST_SPECS.agent_files;
-    const perHost = { kind: 'perHost', n: 2000, asset: 200 } as const;
-    const hosts = Array.from({ length: 22 }, (_, index) => ({
-      rows: Array.from({ length: 1000 }, (_, path) => [
-        `h` + index + '.example.com',
-        'GPTBot',
-        `/f` + path,
-        1,
-        '2',
-        1000 - path,
-        0,
-        0,
-        0,
-      ]),
-      floor: 0,
-      complete: true,
-      other: [0, 0, 0, 0],
-    }));
-    expect(foldListSources(files, null, hosts, { limit: perHost }).rows).toHaveLength(5000);
+    // Agent files: 12,000 busy assets keep their own 200 slots and leave the pages in.
+    const set = (rows: Array<Array<string | number>>, others: number) => [
+      { rows, floor: 0, complete: true, other: Array.from({ length: others }, () => 0) },
+    ];
+    const file = (path: string, kind: number, requests: number) => [
+      'a.example.com',
+      'GPTBot',
+      path,
+      kind,
+      '2',
+      requests,
+      0,
+      0,
+      0,
+    ];
+    const files = foldListSources(
+      LIST_SPECS.agent_files,
+      null,
+      set(
+        [
+          ...Array.from({ length: 12_000 }, (_, index) => file(`/a` + index, 7, 100)),
+          ...Array.from({ length: 10 }, (_, index) => file(`/p` + index, 1, 1)),
+        ],
+        4,
+      ),
+      { limit: { kind: 'perHost', n: 2000, asset: 200 } },
+    );
+    expect(files.rows).toHaveLength(210);
+    expect(files.rows.filter((entry) => entry[3] === 1)).toHaveLength(10);
+
+    // Crawlers are never cut: the Bots report totals every row.
+    const crawlers = foldListSources(
+      LIST_SPECS.crawlers,
+      null,
+      set(
+        Array.from({ length: 12_000 }, (_, index) => [
+          `h` + index + '.example.com',
+          'GPTBot',
+          'ai',
+          1,
+          '2',
+          1,
+          1,
+          10,
+          0,
+        ]),
+        4,
+      ),
+      { limit: { kind: 'all' } },
+    );
+    expect(crawlers).toMatchObject({ complete: true, floor: 0 });
+    expect(crawlers.rows).toHaveLength(12_000);
   });
 
   it('filters by host and then cannot know the other row', () => {

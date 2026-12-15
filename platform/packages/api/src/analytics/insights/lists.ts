@@ -507,18 +507,27 @@ export function mergeListSources(
   };
 }
 
-/**
- * Entries a fold keeps in full. Past this, it keeps the top `FOLD_KEEP` across every
- * host and kind, and the result is an estimate: `complete: false`, its floor in the bound.
- */
+/** Entries a fold keeps in full; past this, `foldCut` applies. */
 const FOLD_ENTRIES = 10_000;
-const FOLD_KEEP = 5000;
+
+/**
+ * What an oversized fold keeps, as an estimate (`complete: false`, its floor in the
+ * bound): a top or whole list its top 5,000; a per-host list its own per-host and asset
+ * allowance, so assets cannot crowd out pages; a list kept whole (crawlers, whose keys
+ * are labels, classes and statuses) is never cut, because reports total all its rows.
+ */
+function foldCut(limit: ListLimit): ListLimit | null {
+  if (limit.kind === 'all') {
+    return null;
+  }
+  return limit.kind === 'perHost' ? limit : { kind: 'top', n: 5000 };
+}
 
 /**
  * Adds more sources to a fold (`null` at first), for a merge read in parts. The fold
  * keeps every entry, so `mergeListSources(spec, [fold, ...rest], options)` at the end
  * gives what one merge of every source gives. Only a fold past `FOLD_ENTRIES` entries
- * is cut early (see there), which bounds memory for a list of many one-off paths.
+ * is cut early (`foldCut`), which bounds memory for a list of many one-off paths.
  */
 export function foldListSources(
   spec: ListSpec,
@@ -533,9 +542,10 @@ export function foldListSources(
     limit: { kind: 'all' },
     host: options.host,
   });
+  const cut = foldCut(options.limit);
   const next =
-    all.rows.length > FOLD_ENTRIES
-      ? mergeListSources(spec, [all], { limit: { kind: 'top', n: FOLD_KEEP }, host: options.host })
+    cut && all.rows.length > FOLD_ENTRIES
+      ? mergeListSources(spec, [all], { limit: cut, host: options.host })
       : all;
   return { ...next, buckets: (fold?.buckets ?? 0) + sources.length };
 }
