@@ -68,11 +68,17 @@ function violation(body: Record<string, unknown>): CspViolation | undefined {
   // `application/csp-report` uses kebab-case; the Reporting API uses camelCase.
   const directive =
     body['effective-directive'] ?? body.effectiveDirective ?? body['violated-directive'];
-  if (typeof directive !== 'string' || directive === '') {
+  if (typeof directive !== 'string') {
+    return undefined;
+  }
+  // `violated-directive` carries the policy's sources after the name. Anything but a plain
+  // directive name is dropped: a newline or terminal escape would forge a log line.
+  const name = directive.split(' ')[0];
+  if (!/^[a-z][a-z-]*$/.test(name)) {
     return undefined;
   }
   return {
-    directive: clip(directive.split(' ')[0]),
+    directive: clip(name),
     blocked: blockedSource(body['blocked-uri'] ?? body.blockedURL),
     documentPath: documentPath(body['document-uri'] ?? body.documentURL),
     reportOnly: (body.disposition ?? 'enforce') === 'report',
@@ -144,6 +150,13 @@ export type CspReportLogOptions = {
 };
 
 function hint(violation: CspViolation): string | undefined {
+  // A nonce covers tags, never attributes.
+  if (violation.directive === 'script-src-attr') {
+    return `→ an inline event handler, such as onclick="…": attach it from a script instead`;
+  }
+  if (violation.directive === 'style-src-attr') {
+    return `→ a style="…" attribute: use a class, or allow it with styleSrcAttr: ["'unsafe-inline'"], as the baseline does`;
+  }
   if (violation.blocked === 'inline') {
     const tag = violation.directive.startsWith('style') ? '<style>' : '<script>';
     return `→ an inline ${tag} without a nonce: pass nonce={useNonce()}\n    docs: https://void.cloud/guide/pages-routing/content-security-policy#use-nonce`;
@@ -202,11 +215,12 @@ export function createCspReportHandler({
       if (seen.has(key)) {
         continue;
       }
-      seen.add(key);
+      // Past the cap, nothing is remembered, so `seen` holds at most one window's lines.
       if (written >= CSP_REPORT_LINES_PER_WINDOW) {
         suppressed++;
         continue;
       }
+      seen.add(key);
       written++;
       const what = `${report.directive} ${report.blocked} on ${route}`;
       if (dev) {

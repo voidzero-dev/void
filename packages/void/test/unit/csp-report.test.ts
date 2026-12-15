@@ -129,6 +129,75 @@ describe('CSP report endpoint', () => {
     ]);
   });
 
+  it('remembers nothing past the cap, so a flood of unique reports holds no memory', async () => {
+    const { lines, handle, advance } = setup();
+    const violation = (i: number) =>
+      legacyReport({
+        'document-uri': 'https://app.example/users/1',
+        'effective-directive': 'img-src',
+        'blocked-uri': `https://host-${i}.example/a.png`,
+      });
+    for (let i = 0; i < CSP_REPORT_LINES_PER_WINDOW; i++) {
+      await handle(violation(i));
+    }
+    // Past the cap a report isn't kept for deduping, so each repeat counts as suppressed.
+    for (let i = 0; i < 3; i++) {
+      await handle(violation(CSP_REPORT_LINES_PER_WINDOW));
+    }
+    advance(60_000);
+    await handle(violation(0));
+    expect(lines.slice(CSP_REPORT_LINES_PER_WINDOW)).toEqual([
+      'CSP reports: 3 more in the last minute, not logged (limit 50/min)',
+      'CSP report: img-src blocked https://host-0.example on /users/[id]',
+    ]);
+  });
+
+  it('drops a report whose directive is not a plain directive name', async () => {
+    const { lines, handle } = setup();
+    for (const directive of [
+      'img-src\nCSP report: script-src blocked https://forged.example on /admin',
+      'img-src\tx',
+      '\u001b[31mimg-src',
+      'IMG-SRC',
+      '',
+    ]) {
+      await handle(
+        legacyReport({
+          'document-uri': 'https://app.example/',
+          'effective-directive': directive,
+          'blocked-uri': 'inline',
+        }),
+      );
+    }
+    expect(lines).toEqual([]);
+    // `violated-directive` carries the policy's sources after the name.
+    await handle(
+      legacyReport({
+        'document-uri': 'https://app.example/',
+        'violated-directive': "img-src 'self'",
+        'blocked-uri': 'data',
+      }),
+    );
+    expect(lines).toEqual(['CSP report: img-src blocked data: on an unknown page']);
+  });
+
+  it('gives attribute violations advice a nonce cannot fix', async () => {
+    const { lines, handle } = setup({ dev: true });
+    for (const directive of ['script-src-attr', 'style-src-attr']) {
+      await handle(
+        legacyReport({
+          'document-uri': 'https://app.example/',
+          'effective-directive': directive,
+          'blocked-uri': 'inline',
+        }),
+      );
+    }
+    expect(lines).toEqual([
+      'CSP blocked script-src-attr inline on an unknown page\n  → an inline event handler, such as onclick="…": attach it from a script instead',
+      'CSP blocked style-src-attr inline on an unknown page\n  → a style="…" attribute: use a class, or allow it with styleSrcAttr: ["\'unsafe-inline\'"], as the baseline does',
+    ]);
+  });
+
   it('drops a body over 16 KB, by header or by streamed size', async () => {
     const { lines, handle } = setup();
     const big = JSON.stringify({
