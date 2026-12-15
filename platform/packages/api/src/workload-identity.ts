@@ -120,6 +120,21 @@ export function workloadIdentityIssuer(apiOrigin: string): string {
   return `${new URL(apiOrigin).origin}${WORKLOAD_IDENTITY_ISSUER_PATH}`;
 }
 
+export const WORKLOAD_IDENTITY_DISCOVERY_PATH = `${WORKLOAD_IDENTITY_ISSUER_PATH}/.well-known/openid-configuration`;
+export const WORKLOAD_IDENTITY_JWKS_PATH = `${WORKLOAD_IDENTITY_ISSUER_PATH}/.well-known/jwks.json`;
+
+/**
+ * Federation services fetch these anonymously. Company Access protection
+ * makes `/oidc/.well-known/*` public at the edge, so the API must not ask for
+ * an Access assertion on them either.
+ */
+export function isWorkloadIdentityDiscoveryRequest(method: string, path: string): boolean {
+  return (
+    (method === 'GET' || method === 'HEAD') &&
+    (path === WORKLOAD_IDENTITY_DISCOVERY_PATH || path === WORKLOAD_IDENTITY_JWKS_PATH)
+  );
+}
+
 export function workloadIdentitySubject(projectId: string): string {
   return `${WORKLOAD_IDENTITY_SUBJECT_PREFIX}${projectId}`;
 }

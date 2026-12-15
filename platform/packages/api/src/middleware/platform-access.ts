@@ -5,6 +5,7 @@ import { verifyJwt } from '../auth/jwt.ts';
 import type { ApiEnv } from '../env.ts';
 import { isProjectId } from '../id.ts';
 import { hasInstallerProbe } from '../platform-probe.ts';
+import { isWorkloadIdentityDiscoveryRequest } from '../workload-identity.ts';
 
 /** These service-binding routes independently validate purpose-bound credentials. */
 function internallyAuthenticated(method: string, path: string): boolean {
@@ -50,6 +51,10 @@ export const platformAccessProtection: MiddlewareHandler<ApiEnv> = async (contex
   // Runtime service-binding calls carry their own scoped credentials, not a human session.
   // Do not exempt a whole /internal prefix or an external installer health probe.
   if (internallyAuthenticated(context.req.method, context.req.path)) {
+    return next();
+  }
+  // Public at the edge through an Access path override, so no assertion arrives.
+  if (isWorkloadIdentityDiscoveryRequest(context.req.method, context.req.path)) {
     return next();
   }
   try {

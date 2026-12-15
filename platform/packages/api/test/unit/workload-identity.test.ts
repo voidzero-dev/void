@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from 'vite-plus/test';
 import {
   clearWorkloadIdentityKeyCache,
   isWorkloadIdentityAudience,
+  isWorkloadIdentityDiscoveryRequest,
   parseWorkloadIdentityKeys,
   signWorkloadToken,
   workloadIdentityIssuer,
@@ -191,6 +192,16 @@ describe('request validation', () => {
     expect(workloadIdentityLifetime(901)).toBeNull();
     expect(workloadIdentityLifetime(120.5)).toBeNull();
     expect(workloadIdentityLifetime('300')).toBeNull();
+  });
+
+  it('exempts only GET and HEAD of the two discovery documents', () => {
+    expect(
+      isWorkloadIdentityDiscoveryRequest('GET', '/oidc/.well-known/openid-configuration'),
+    ).toBe(true);
+    expect(isWorkloadIdentityDiscoveryRequest('HEAD', '/oidc/.well-known/jwks.json')).toBe(true);
+    expect(isWorkloadIdentityDiscoveryRequest('POST', '/oidc/.well-known/jwks.json')).toBe(false);
+    expect(isWorkloadIdentityDiscoveryRequest('GET', '/oidc/.well-known/other')).toBe(false);
+    expect(isWorkloadIdentityDiscoveryRequest('GET', '/oidc/.well-known/jwks.json/')).toBe(false);
   });
 
   it('derives the issuer from the API origin', () => {
