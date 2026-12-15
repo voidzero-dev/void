@@ -366,13 +366,40 @@ export const postsDeleted = sqliteTrigger('posts_deleted', {
     ]);
   });
 
+  it('writes through triggers built in a loop over events', () => {
+    writeTriggers(`
+export const [postInserted, postUpdated, postDeleted] = (['insert', 'update', 'delete'] as const).map(
+  (event) =>
+    sqliteTrigger(\`posts_\${event}\`, {
+      on: posts,
+      timing: 'after',
+      event,
+      run: (rows) => {
+        const row = 'NEW' in rows ? rows.NEW : rows.OLD;
+        return sql\`INSERT INTO \${audit} (post_id, action) VALUES (\${row.id}, \${sql.raw(\`'\${event}'\`)})\`;
+      },
+    }),
+);
+`);
+    generate();
+
+    using db = replay();
+    db.exec("INSERT INTO posts (id, title) VALUES (1, 'a')");
+    db.exec("UPDATE posts SET title = 'b' WHERE id = 1");
+    db.exec('DELETE FROM posts WHERE id = 1');
+    expect(auditRows(db)).toEqual([
+      { postId: 1, action: 'delete' },
+      { postId: 1, action: 'insert' },
+      { postId: 1, action: 'update' },
+    ]);
+  });
+
   it('rejects a row the event does not have', () => {
     writeTriggers(`
 export const postsInserted = sqliteTrigger('posts_inserted', {
   on: posts,
   timing: 'after',
   event: 'insert',
-  // @ts-expect-error An INSERT trigger has no OLD row.
   run: ({ OLD }) => sql\`INSERT INTO \${audit} (post_id, action) VALUES (\${OLD.id}, 'inserted')\`,
 });
 `);

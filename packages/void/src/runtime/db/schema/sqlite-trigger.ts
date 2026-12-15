@@ -24,12 +24,14 @@ export type SQLiteTriggerRows<
     ? { OLD: SQLiteTriggerRow<TTable> }
     : { NEW: SQLiteTriggerRow<TTable>; OLD: SQLiteTriggerRow<TTable> };
 
+// Method signatures, which TypeScript checks bivariantly, let a trigger on one table be used where
+// any `SQLiteTrigger` is expected, such as a package's `Array<SQLiteTrigger>`.
 type SQLiteTriggerCallbacks<TTable extends SQLiteTable, TEvent extends SQLiteTriggerEvent> = {
   event: TEvent;
   /** Fire only when this condition holds (`WHEN`). */
-  when?: (rows: SQLiteTriggerRows<TTable, TEvent>) => SQL;
+  when?(rows: SQLiteTriggerRows<TTable, TEvent>): SQL;
   /** The statements the trigger runs, between `BEGIN` and `END`. */
-  run: (rows: SQLiteTriggerRows<TTable, TEvent>) => SQL | Array<SQL>;
+  run(rows: SQLiteTriggerRows<TTable, TEvent>): SQL | Array<SQL>;
 };
 
 /** A column of the watched table. */

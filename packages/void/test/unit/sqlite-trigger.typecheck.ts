@@ -1,6 +1,11 @@
 import { describe, it } from 'vite-plus/test';
 import { sql } from '../../src/runtime/db/index.ts';
 import { integer, sqliteTable, sqliteTrigger, text } from '../../src/runtime/db/schema/d1.ts';
+import type {
+  SQLiteTrigger,
+  SQLiteTriggerEvent,
+  SQLiteTriggerRows,
+} from '../../src/runtime/db/schema/d1.ts';
 
 const posts = sqliteTable('posts', { id: integer('id').primaryKey(), title: text('title') });
 const comments = sqliteTable('comments', { id: integer('id').primaryKey(), title: text('title') });
@@ -65,6 +70,33 @@ describe('sqliteTrigger types', () => {
       // @ts-expect-error A DELETE trigger has no NEW row.
       run: ({ NEW: _new }) => sql`SELECT 1`,
     });
+  });
+
+  it('types the rows of a trigger built for each event of a list', () => {
+    const events: Array<SQLiteTriggerEvent> = ['insert', 'update', 'delete'];
+    // A trigger on one table fits where any trigger does, as in a package's return type.
+    const triggers: Array<SQLiteTrigger> = events.map((event) =>
+      sqliteTrigger(`posts_${event}`, {
+        on: posts,
+        timing: 'after',
+        event,
+        run: (rows: SQLiteTriggerRows<typeof posts, typeof event>) => {
+          const row = 'NEW' in rows ? rows.NEW : rows.OLD;
+          return sql`SELECT ${row.id}`;
+        },
+      }),
+    );
+
+    events.map((event) =>
+      sqliteTrigger(`posts_${event}`, {
+        on: posts,
+        timing: 'after',
+        event,
+        // @ts-expect-error Without a literal event, TypeScript can't pick the rows.
+        run: (rows) => sql`SELECT ${rows}`,
+      }),
+    );
+    return triggers;
   });
 
   it('allows `of` only with the watched table’s columns on update', () => {

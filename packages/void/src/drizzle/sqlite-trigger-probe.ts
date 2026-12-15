@@ -84,11 +84,15 @@ function renderSql(chunk: SQL, casing: CasingCache, trigger: string): string {
   return query.sql.trim().replace(/;+$/, '');
 }
 
+/** The rows a trigger's callbacks get: only those its event has. */
+type SqliteTriggerProbeRows = { NEW?: Record<string, SQL>; OLD?: Record<string, SQL> };
+
 export function renderSqliteTrigger(
   trigger: SQLiteTrigger,
   casing: CasingCache,
 ): SqliteTriggerDefinition {
-  const { on, timing, event, of, when, run } = trigger.config;
+  const { config } = trigger;
+  const { on, timing, event, of } = config;
   if (!trigger.name) {
     throw new Error('A trigger needs a name.');
   }
@@ -105,20 +109,29 @@ export function renderSqliteTrigger(
         sql.raw(`${prefix}.${quoteSqliteIdentifier(casing.getColumnCasing(column))}`),
       ]),
     ) as Record<string, SQL>;
-  const rows = { NEW: row('NEW'), OLD: row('OLD') };
-  // SQLite has no OLD row in an INSERT trigger and no NEW row in a DELETE trigger. Fail here
-  // rather than with `no such column` on the first write.
+  // SQLite has no OLD row in an INSERT trigger and no NEW row in a DELETE trigger, so leave it out:
+  // `'NEW' in rows` and `{ ...rows }` see only the rows the event has. Reading the missing one
+  // fails here, by name, rather than with `no such column` on the first write.
   const missing = event === 'insert' ? 'OLD' : event === 'delete' ? 'NEW' : undefined;
-  if (missing) {
-    Object.defineProperty(rows, missing, {
-      get() {
+  const present: SqliteTriggerProbeRows = {};
+  if (missing !== 'NEW') {
+    present.NEW = row('NEW');
+  }
+  if (missing !== 'OLD') {
+    present.OLD = row('OLD');
+  }
+  const rows = new Proxy(present, {
+    get(target, key) {
+      if (key === missing) {
         throw new Error(
           `Trigger ${trigger.name} runs on ${event.toUpperCase()}, which has no ${missing} row.`,
         );
-      },
-    });
-  }
-  const statements = [run(rows)]
+      }
+      return key === 'NEW' || key === 'OLD' ? target[key] : undefined;
+    },
+  });
+  // The event's own rows, which is what the callback's type promises.
+  const statements = [config.run(rows as Required<SqliteTriggerProbeRows>)]
     .flat()
     .map((statement) => renderSql(statement, casing, trigger.name));
   if (statements.length === 0) {
@@ -132,7 +145,9 @@ export function renderSqliteTrigger(
       ? ` OF ${of.map((column) => quoteSqliteIdentifier(casing.getColumnCasing(column))).join(', ')}`
       : '') +
     ` ON ${quoteSqliteIdentifier(table)}\nFOR EACH ROW` +
-    (when ? ` WHEN ${renderSql(when(rows), casing, trigger.name)}` : '');
+    (config.when
+      ? ` WHEN ${renderSql(config.when(rows as Required<SqliteTriggerProbeRows>), casing, trigger.name)}`
+      : '');
   return {
     name: trigger.name,
     table,
