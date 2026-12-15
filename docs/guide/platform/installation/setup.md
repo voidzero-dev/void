@@ -113,6 +113,7 @@ With minimal runtime logs:
 - You can still filter by `--level` or search exception names with `--filter`. Log views show that URLs and messages aren't recorded.
 - [Visit analytics](/guide/analytics), which is on for every project by default, still counts page views but records no page paths, referrers, or user agents.
 - The request history in `void project requests` keeps times, methods, statuses, and hosts. Paths and user agents are omitted.
+- [Content Security Policy reports](/guide/pages-routing/content-security-policy#read-reports) are log messages, so their text isn't kept and can't be read.
 
 The setting covers the whole platform. To change it later, see [Change runtime logs](/guide/platform/installation/maintenance#runtime-logs).
 

@@ -42,10 +42,17 @@ export function outsideRequestError(caller: string): Error {
   );
 }
 
+function currentScope(): RequestScopeView | undefined {
+  return (globalThis as { [REQUEST_SCOPE_SYMBOL]?: ScopeStore })[REQUEST_SCOPE_SYMBOL]?.getStore();
+}
+
+/** @internal This request's resources, or `undefined` outside a request. */
+export function currentRequestResources(): RequestResources | undefined {
+  return currentScope()?.resources;
+}
+
 function requireScope(caller: string): RequestScopeView {
-  const scope = (globalThis as { [REQUEST_SCOPE_SYMBOL]?: ScopeStore })[
-    REQUEST_SCOPE_SYMBOL
-  ]?.getStore();
+  const scope = currentScope();
   if (!scope) {
     throw outsideRequestError(caller);
   }

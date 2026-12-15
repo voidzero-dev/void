@@ -3,6 +3,7 @@ import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { basename, dirname, join, relative, resolve } from 'pathslash';
+import pc from 'picocolors';
 import {
   createRunnableDevEnvironment,
   isRunnableDevEnvironment,
@@ -97,6 +98,8 @@ type RoutingPluginOptions = {
   getVersionMetadataBinding?: () => string | undefined;
   devTriggerToken?: string;
   headConfig?: import('./pages/head.ts').HeadConfig;
+  /** `csp` from void.config.ts. */
+  csp?: boolean | import('./runtime/csp/policy.ts').CspConfig;
   prerenderPaths?: Array<string>;
   remoteMode?: boolean;
   bindingNames?: { d1?: string; kv?: string; r2?: string };
@@ -337,6 +340,7 @@ export function routingPlugin(
     };
   }
   const runtimeEmailPath = resolveFile('#self/email');
+  let cspBuildWarned = false;
   const compileOptions: CompileOptions = {
     trailingSlash: options.routing?.trailingSlash,
     runtimeEnvPath: resolveFile('#self/_env'),
@@ -355,6 +359,7 @@ export function routingPlugin(
     managedDispatch: false,
     explicitPrerenderPaths: options.prerenderPaths,
     bindingNames: options.bindingNames,
+    csp: options.csp || undefined,
   };
 
   // Vite's default until `configResolved` reads the real value; null when `publicDir: false`.
@@ -545,6 +550,61 @@ export function routingPlugin(
       mdClientEntryId,
       headConfig: options.headConfig,
     };
+  }
+
+  /** The Markdown copy button's hash, only for an app with `csp` and Markdown pages. */
+  function markdownCspHashes(): Array<string> | undefined {
+    if (
+      !compileOptions.csp ||
+      !scan?.pages.pages.some((page) => page.componentPath.endsWith('.md'))
+    ) {
+      return undefined;
+    }
+    const mdPlugin = resolvedConfig?.plugins?.find((plugin) => plugin.name === 'void-md') as
+      | VoidMdPlugin
+      | undefined;
+    return mdPlugin?.api?.cspScriptHashes;
+  }
+
+  /**
+   * What `void build` says about `csp`: pages that can't be cached under a nonce, and
+   * middleware that sends Hono's own policy beside it.
+   */
+  function warnCspBuild(): void {
+    if (!compileOptions.csp || compileOptions.dev || cspBuildWarned) {
+      return;
+    }
+    cspBuildWarned = true;
+    const logger = resolvedConfig?.logger ?? console;
+    const { pages, middleware } = completedScan();
+    const routing = readConfig(root).routing;
+    const configured = routing?.revalidate;
+    const live =
+      // Node.js, Bun and Deno have no ISR, so nothing there is cached to begin with.
+      options.target || routing?.isr === false
+        ? []
+        : [
+            ...pages.pages
+              .filter((page) => {
+                const ttl = page.revalidate ?? (typeof configured === 'number' ? configured : 0);
+                return page.shouldPrerender || ttl > 0;
+              })
+              .map((page) => page.pattern),
+            ...(configured && typeof configured === 'object' ? Object.keys(configured) : []),
+          ];
+    if (live.length > 0) {
+      logger.warn(
+        `[void] csp: a nonce changes on every request, so these pages render on every request instead of from the ISR cache: ${[...new Set(live)].join(', ')}. https://void.cloud/guide/pages-routing/content-security-policy#cached-and-static-pages`,
+      );
+    }
+    for (const entry of middleware) {
+      const file = join(middlewareDir, entry.filePath);
+      if (existsSync(file) && /\bcontentSecurityPolicy\b/.test(readFileSync(file, 'utf8'))) {
+        logger.warn(
+          `[void] csp: ${relative(root, file)} sets secureHeaders' contentSecurityPolicy while csp is set in void.config.ts. Use one. https://void.cloud/guide/pages-routing/content-security-policy#use-hono-s-secureheaders-instead`,
+        );
+      }
+    }
   }
 
   function completedScan(): ScanResult {
@@ -948,6 +1008,7 @@ export function routingPlugin(
           this.addWatchFile(routesDir);
         }
         await rescan(watchBuild);
+        warnCspBuild();
         if (!compileOptions.dev) {
           const misplacedMiddleware = completedScan().pages.misplacedMiddleware ?? [];
           if (this.meta.watchMode && existsSync(pagesDir)) {
@@ -1105,6 +1166,7 @@ export function routingPlugin(
         if (!scan) {
           await regenerateInOrder(() => rescan());
         }
+        compileOptions.cspScriptHashes = markdownCspHashes();
         return compileRouteTable(
           { ...completedScan(), directoryMiddleware },
           routesDir,
@@ -1130,6 +1192,24 @@ export function routingPlugin(
     },
 
     async configureServer(devServer) {
+      const csp = compileOptions.csp;
+      if (csp) {
+        // Under Vite's URLs, so the policy's mode is in view while you click through reports.
+        const printUrls = devServer.printUrls.bind(devServer);
+        devServer.printUrls = () => {
+          printUrls();
+          const own = csp === true ? {} : csp;
+          const reports =
+            own.report === false
+              ? 'no reports'
+              : typeof own.report === 'string'
+                ? `reports → ${own.report}`
+                : 'reports → terminal';
+          devServer.config.logger.info(
+            `  ${pc.green('➜')}  ${pc.bold('CSP')}:     ${own.reportOnly ? 'report-only' : 'enforced'} · nonce on · ${reports}`,
+          );
+        };
+      }
       const authEnvironment = devServer.environments[AUTH_CONFIG_ENVIRONMENT];
       authConfigEnvironment =
         authEnvironment && isRunnableDevEnvironment(authEnvironment) ? authEnvironment : undefined;

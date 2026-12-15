@@ -20,6 +20,7 @@ import type { ScanResult } from './scan.ts';
 
 const FETCH_SERVER_PATH = fileURLToPath(import.meta.resolve('#self/runtime/fetch-server'));
 const ROUTING_RUNTIME_PATH = fileURLToPath(import.meta.resolve('#self/runtime/routing'));
+const CSP_RUNTIME_PATH = fileURLToPath(import.meta.resolve('#self/runtime/csp'));
 
 /** Hex escapes keep Hono's own checks for `{`, `}` and `(` away from fixed text. */
 function honoRegexText(text: string): string {
@@ -161,6 +162,10 @@ export type CompileOptions = {
   webSocketTombstones?: Array<string>;
   /** Cloudflare queue names chosen by `void deploy --platform cloudflare`. */
   cloudflareQueueNames?: CloudflareQueueNames;
+  /** `csp` from void.config.ts. Unset mounts no CSP step, report route or nonce. */
+  csp?: true | import('../runtime/csp/policy.ts').CspConfig;
+  /** `'sha256-…'` sources for inline scripts Void builds into pages, such as the Markdown copy button. */
+  cspScriptHashes?: Array<string>;
 };
 
 export type SsrCompileOptions = {
@@ -385,6 +390,21 @@ export function compileRouteTable(
     'app.use(__routingRuntime.requestMiddleware);',
     '',
   );
+  // Before routing rules, auth and app middleware: they read and replace `c.get('csp')`,
+  // and the report endpoint must answer signed-out pages too.
+  if (options.csp) {
+    const cspOptions = {
+      config: options.csp,
+      dev: options.dev === true,
+      pages: pages !== null,
+      ...(options.cspScriptHashes?.length && { scriptHashes: options.cspScriptHashes }),
+    };
+    lines.push(
+      `import { createCspMiddleware as __createCspMiddleware } from ${JSON.stringify(CSP_RUNTIME_PATH)};`,
+      `app.use(__createCspMiddleware(${JSON.stringify(cspOptions)}));`,
+      '',
+    );
+  }
 
   // Edge routing middleware. Every target without managed platform dispatch
   // owns routing end-to-end, including native Cloudflare production builds.

@@ -878,6 +878,12 @@ function createHarness(options?: {
 
   return {
     env,
+    partState(name: string, part: number): unknown {
+      const root = instances.get(name) as unknown as {
+        topicRole: { partStates: Map<number, unknown> };
+      };
+      return structuredClone(root.topicRole.partStates.get(part));
+    },
     async alarm(name: string): Promise<void> {
       await instances.get(name)?.alarm?.();
     },
@@ -1268,6 +1274,21 @@ describe('live topic parts, revoke and resume', () => {
     expect((await reconnected.control([subscribe('post:12')]))[0].ok).toBe(true);
     const topicKey = await topicDigest('app', 'post:12');
     expect(await harness.subscriberCount(`live:app:topic:${topicKey}:part:1`)).toBe(44);
+  });
+
+  it('keeps bounded part state when a subscriber repeatedly reconnects between publishes', async () => {
+    const harness = createHarness();
+    const connections = await openConnections(harness, 257);
+    const root = `live:app:topic:${await topicDigest('app', 'post:12')}`;
+    const before = harness.partState(root, 1);
+
+    for (let i = 0; i < 20; i++) {
+      expect((await connections[256].control([subscribe('post:12')]))[0].ok).toBe(true);
+    }
+
+    expect(harness.partState(root, 1)).toEqual(before);
+    await harness.publish('app', 'post:12', { n: 1 }, PARTS_LIMITS);
+    expect(parseData(await readFrame(connections[256].reader))).toMatchObject({ data: { n: 1 } });
   });
 
   it('sizes events by the ids the topic holds after a spike past 256', async () => {

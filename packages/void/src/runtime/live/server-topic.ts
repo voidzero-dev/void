@@ -33,13 +33,12 @@ type PartSummary = {
 type PartState = {
   /** The part refused a subscription or reported it holds its capacity. */
   full: boolean;
-  /** What the part last reported, or `null` when the root hasn't heard since it started. */
-  reported: PartSummary | null;
-  /**
-   * Subscriptions the last report may not include: on their way to the part (`at` is null), or
-   * answered at root tick `at`. Each stays until a report asked for after `at` covers it.
-   */
-  placed: Array<{ idBytes: number; at: number | null }>;
+  /** Longest id covered by the last report, or zero for an empty part. */
+  idBytes: number;
+  /** Longest id placed since the root asked for that report. */
+  placedIdBytes: number;
+  /** Only registrations still awaiting a response need individual tracking. */
+  pending: Set<{ idBytes: number }>;
 };
 
 const TOPIC_PRUNE_ALARM_DELAY_MS = 60_000;
@@ -63,7 +62,6 @@ export class LiveTopic {
   private parts: { count: number } | null = null;
   private readonly partStates = new Map<number, PartState>();
   private readonly revokes: RevokeMemory;
-  private tick = 0;
 
   constructor(
     private readonly state: DurableObjectState,
@@ -133,7 +131,7 @@ export class LiveTopic {
     if (parts.count < partLimit) {
       const part = parts.count++;
       await this.state.storage.put(partsKey(request.streamId, request.topicKey), parts.count);
-      this.partState(part).reported = { count: 0, idBytes: 0 };
+      this.partState(part).idBytes = 0;
       const response = await this.tryPart(request, part);
       if (response) {
         return response;
@@ -305,17 +303,20 @@ export class LiveTopic {
       return registerRefusal('revoked');
     }
     const state = this.partState(part);
-    const placement = {
-      idBytes: encodedIdBytes(request.subscriptionId),
-      at: null as number | null,
-    };
-    state.placed.push(placement);
+    const placement = { idBytes: encodedIdBytes(request.subscriptionId) };
+    state.pending.add(placement);
     const { resume: _resume, replacingPart: _replacing, ...forwarded } = request;
-    const response = await this.toPart('/register', forwarded, part).finally(() => {
-      placement.at = ++this.tick;
-    });
+    let response: Response | undefined;
+    try {
+      response = await this.toPart('/register', forwarded, part);
+    } finally {
+      state.pending.delete(placement);
+      // A lost response may still have placed the subscription.
+      if (response?.status !== 409) {
+        state.placedIdBytes = Math.max(state.placedIdBytes, placement.idBytes);
+      }
+    }
     if (response.status === 409) {
-      state.placed.splice(state.placed.indexOf(placement), 1);
       state.full = true;
       return null;
     }
@@ -384,15 +385,15 @@ export class LiveTopic {
     part: number,
     limits: PublishRequest['limits'],
   ): Promise<Response | null> {
-    const sentAt = ++this.tick;
+    const state = this.partState(part);
+    // Reports are serialized. Keep the old bound if this request fails, and collect
+    // registrations that finish while we wait separately from what the report covers.
+    state.idBytes = Math.max(state.idBytes, state.placedIdBytes);
+    state.placedIdBytes = 0;
     const response = await this.toPart(path, message, part).catch(() => null);
     const summary = response?.ok ? await response.json<PartSummary>().catch(() => null) : null;
     if (summary) {
-      const state = this.partState(part);
-      state.reported = summary;
-      state.placed = state.placed.filter(
-        (placement) => placement.at === null || placement.at > sentAt,
-      );
+      state.idBytes = summary.idBytes;
       state.full = summary.count >= partCapacity(limits.maxSubscriptionsPerTopic, part);
     }
     return response;
@@ -401,10 +402,11 @@ export class LiveTopic {
   /** The longest id an event to this part may carry, as far as the root knows. */
   private partIdBytes(part: number): number {
     const state = this.partState(part);
-    return Math.max(
-      state.reported?.idBytes ?? LONGEST_ENCODED_ID_BYTES,
-      ...state.placed.map((placement) => placement.idBytes),
-    );
+    let longest = Math.max(state.idBytes, state.placedIdBytes);
+    for (const placement of state.pending) {
+      longest = Math.max(longest, placement.idBytes);
+    }
+    return longest;
   }
 
   /** The parts that may hold subscribers. A part that reported none doesn't count. */
@@ -412,7 +414,7 @@ export class LiveTopic {
     const subscribed: Array<number> = [];
     for (let part = 1; part < parts.count; part++) {
       const state = this.partState(part);
-      if (state.reported?.count !== 0 || state.placed.length > 0) {
+      if (state.idBytes > 0 || state.placedIdBytes > 0 || state.pending.size > 0) {
         subscribed.push(part);
       }
     }
@@ -503,7 +505,12 @@ export class LiveTopic {
   private partState(part: number): PartState {
     let state = this.partStates.get(part);
     if (!state) {
-      state = { full: false, reported: null, placed: [] };
+      state = {
+        full: false,
+        idBytes: LONGEST_ENCODED_ID_BYTES,
+        placedIdBytes: 0,
+        pending: new Set(),
+      };
       this.partStates.set(part, state);
     }
     return state;
