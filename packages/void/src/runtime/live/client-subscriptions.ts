@@ -144,18 +144,10 @@ export class LiveClientSubscriptions {
       reported: null,
       settle: null,
       handle: Symbol(),
-      previousHandle: previous?.handle,
+      previousHandle: previous?.removal ? undefined : previous?.handle,
       removal: null,
     };
-    // Calls share one request. If it fails, the subscription stays and is restored on reconnect.
-    let unsubscribing: Promise<void> | null = null;
-    const unsubscribe = (): Promise<void> => {
-      unsubscribing ??= this.remove(subscription).catch((error: unknown) => {
-        unsubscribing = null;
-        throw error;
-      });
-      return unsubscribing;
-    };
+    const unsubscribe = () => this.remove(subscription);
     const promise = new Promise<() => Promise<void>>((resolve, reject) => {
       subscription.settle = { resolve: () => resolve(unsubscribe), reject };
     });
@@ -170,7 +162,7 @@ export class LiveClientSubscriptions {
       this.waiting.delete(previous);
       if (!this.sending.has(previous)) {
         // Nothing will answer it now. The server replaces it in place when the new one arrives.
-        this.settle(previous, new Error('live: subscription was replaced.'));
+        this.takePending(previous)?.reject(new Error('live: subscription was replaced.'));
       }
     }
     this.started = true;
@@ -212,7 +204,7 @@ export class LiveClientSubscriptions {
     const error = closedError();
     this.closed = true;
     for (const subscription of [...this.wanted.values(), ...this.sending]) {
-      this.settle(subscription, error);
+      this.takePending(subscription)?.reject(error);
     }
     for (const subscription of this.removing) {
       subscription.removal?.reject(error);
@@ -396,7 +388,8 @@ export class LiveClientSubscriptions {
         }
         // A subscription still wanted but answered over a dropped stream is sent again.
         if (current || !isWanted) {
-          this.settle(subscription, null);
+          subscription.previousHandle = undefined;
+          this.takePending(subscription)?.resolve();
         }
         continue;
       }
@@ -407,7 +400,7 @@ export class LiveClientSubscriptions {
             `live: missing control result for ${operation.id}.`,
           );
       if (!isWanted) {
-        this.settle(subscription, error);
+        this.takePending(subscription)?.reject(error);
       } else if (!current) {
         // Sent again over the new stream.
       } else if (error.retryable) {
@@ -433,7 +426,7 @@ export class LiveClientSubscriptions {
           subscription.removal = null;
         }
       } else if (this.wanted.get(subscription.id) !== subscription) {
-        this.settle(subscription, error);
+        this.takePending(subscription)?.reject(error);
       } else if (current && !resend && !error.retryable) {
         this.refuse(subscription, error);
       }
@@ -451,6 +444,10 @@ export class LiveClientSubscriptions {
    * nothing.
    */
   private remove(owner: LiveSubscription): Promise<void> {
+    // Share an actual removal, even if a replacement arrived while it was in flight.
+    if (owner.removal) {
+      return owner.removal.promise;
+    }
     const subscription = this.wanted.get(owner.id);
     if (
       !subscription ||
@@ -462,8 +459,7 @@ export class LiveClientSubscriptions {
     if (subscription.removal) {
       return subscription.removal.promise;
     }
-    this.settle(
-      subscription,
+    this.takePending(subscription)?.reject(
       new Error('live: subscription was unsubscribed before it was placed.'),
     );
     let removal!: Settle;
@@ -483,7 +479,7 @@ export class LiveClientSubscriptions {
       this.wanted.delete(subscription.id);
       this.waiting.delete(subscription);
     }
-    this.settle(subscription, reason);
+    this.takePending(subscription)?.reject(reason);
     this.update();
   }
 
@@ -492,7 +488,7 @@ export class LiveClientSubscriptions {
     this.wanted.delete(subscription.id);
     this.waiting.delete(subscription);
     this.report(subscription, { state: 'refused', error });
-    this.settle(subscription, error);
+    this.takePending(subscription)?.reject(error);
   }
 
   /** Arms the one retry timer while subscriptions wait for it, or waits for the tab. */
@@ -546,18 +542,13 @@ export class LiveClientSubscriptions {
   }
 
   /** A superseded request still needs its signal until its answer settles the promise. */
-  private settle(subscription: LiveSubscription, error: unknown): void {
+  private takePending(subscription: LiveSubscription): Settle | null {
     if (this.closed || this.wanted.get(subscription.id) !== subscription) {
       subscription.detachAbort?.();
     }
     const pending = subscription.settle;
     subscription.settle = null;
-    if (error === null) {
-      subscription.previousHandle = undefined;
-      pending?.resolve();
-    } else {
-      pending?.reject(error);
-    }
+    return pending;
   }
 
   private parse<Parsed>(data: string): Parsed | undefined {

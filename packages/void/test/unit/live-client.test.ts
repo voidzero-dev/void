@@ -754,6 +754,14 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
     expect(getEventListeners(signal, 'abort')).toHaveLength(0);
   });
 
+  it('rejects with a null abort reason while connecting', async () => {
+    const controller = new AbortController();
+    const live = openLive(vi.fn());
+    const pending = live.subscribe({ id: 'card', topic: 'post:12', signal: controller.signal });
+    controller.abort(null);
+    await expect(pending).rejects.toBeNull();
+  });
+
   it('rejects at once for a signal that has already aborted', async () => {
     const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => ackAll(init));
     const live = openLive(fetchMock);
@@ -1190,13 +1198,17 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
     );
     const live = openLive(fetchMock, { retryDelay: 25 });
     const first = live.subscribe({ id: 'card', topic: 'post:12' });
-    await emitOpen();
+    const source = await emitOpen();
     const unsubscribe = await first;
 
     full = true;
     const replacement = live.subscribe({ id: 'card', topic: 'post:13' });
+    // A call during the first request does nothing. A later call can still cancel the retry.
+    await unsubscribe();
     await flushMicrotasks(20);
     await unsubscribe();
+    await flushMicrotasks(20);
+    expect(source.closed).toBe(true);
     await expect(replacement).rejects.toThrow('unsubscribed before it was placed');
     const before = fetchMock.mock.calls.length;
     await vi.advanceTimersByTimeAsync(60_000);
