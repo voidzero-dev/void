@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import { CloudflareWorkerInspectionError } from '@void/deploy-cloudflare';
 import type { CloudflareCommandResult, ExistingCloudflareWorker } from '@void/deploy-cloudflare';
 import { isCI as ciInfoIsCI } from 'ci-info';
+import { chooseCloudflareAccount } from './cloudflare-account-picker.ts';
 import {
   CloudflareAuthenticationError,
   cloudflareCredentialOverrides,
@@ -24,7 +25,6 @@ import {
   SelfHostFirstDeployError,
   SelfHostSecretListError,
 } from './env-validation.ts';
-import { isCancel, select } from './interactive-prompts.ts';
 import { getErrorMessage } from './output.ts';
 import { writeProvisionedWranglerConfig } from './wrangler.ts';
 
@@ -145,36 +145,22 @@ export async function chooseCloudflareDeployAccount(options: {
     runWrangler: (operation, capture) => options.runWrangler(operation, { capture }),
     configPath: existsSync(options.configPath) ? options.configPath : undefined,
   });
-  const accounts = session.accounts;
-  let account = accounts[0];
-  if (accounts.length > 1) {
-    if (!process.stdin.isTTY || !process.stdout.isTTY) {
-      throw new Error(
-        'Multiple Cloudflare accounts are available. Set CLOUDFLARE_ACCOUNT_ID in CI, or run `void init` interactively to choose one.',
-      );
-    }
-    const accountId = await select({
-      message: 'Choose a Cloudflare account:',
-      initialValue: account.id,
-      options: accounts.map((candidate) => ({
-        value: candidate.id,
-        label: candidate.name,
-        hint: candidate.id,
-      })),
-    });
-    if (isCancel(accountId) || typeof accountId === 'symbol') {
-      throw new Error('Cloudflare account selection was cancelled.');
-    }
-    account = accounts.find((candidate) => candidate.id === accountId) ?? account;
-  }
-  if (options.persist !== false) {
-    writeProvisionedWranglerConfig(
-      options.root,
-      { accountId: account.id },
-      { configPath: options.configPath },
-    );
-  }
-  log.step(`Configured Cloudflare account: ${account.name}`);
+  const account = await chooseCloudflareAccount({
+    session,
+    interactive: Boolean(process.stdin.isTTY && process.stdout.isTTY),
+    multipleAccountsMessage:
+      'Multiple Cloudflare accounts are available. Set CLOUDFLARE_ACCOUNT_ID in CI, or run `void init` interactively to choose one.',
+    cancelledMessage: 'Cloudflare account selection was cancelled.',
+    save: (chosen) => {
+      if (options.persist !== false) {
+        writeProvisionedWranglerConfig(
+          options.root,
+          { accountId: chosen.id },
+          { configPath: options.configPath },
+        );
+      }
+    },
+  });
   return account.id;
 }
 
