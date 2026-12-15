@@ -66,9 +66,6 @@ function withBoundaryHeads(
     }),
   };
 }
-// Hono's trie matcher cannot match a named catch-all followed by a literal slash.
-// Register that route without the slash, then enforce the public URL and exclude
-// the final separator from the parameter before invoking application code.
 /**
  * Whether a page route hands the request to the Pages fallback instead of
  * rendering: with `trailingSlash`, only a URL that ends in a slash renders the
@@ -79,6 +76,9 @@ function passesToFallback(c: Context, options: PageRouteOptions): boolean {
   return options.trailingSlash === true && !c.req.path.endsWith('/');
 }
 
+// Hono's trie matcher cannot match a named catch-all followed by a literal slash.
+// Register that route without the slash, then enforce the public URL and exclude
+// the final separator from the parameter before invoking application code.
 function preparePageRequest(c: Context, options: PageRouteOptions): boolean {
   markPageResponse(c);
   if (passesToFallback(c, options)) {
@@ -195,21 +195,26 @@ export function createPageRouteMarker(
     // Routes after this one. Later middleware sits further along the matched routes.
     const from = c.req.routeIndex + 1;
     let answer: RouteHandler | null | undefined;
-    const answering = (): RouteHandler | null =>
-      (answer ??=
-        matchedRoutes(c)
-          .slice(from)
-          .find((route) => isRouteHandler(route.handler, c))?.handler ?? null);
+    // The route handler that answers, or null when the fallback does: no route
+    // matched, or a page route passes the request on.
+    const answering = (): RouteHandler | null => {
+      if (answer === undefined) {
+        const handler =
+          matchedRoutes(c)
+            .slice(from)
+            .find((route) => isRouteHandler(route.handler, c))?.handler ?? null;
+        const pageOptions = handler && pageHandlers.get(handler);
+        answer = pageOptions && passesToFallback(c, pageOptions) ? null : handler;
+      }
+      return answer;
+    };
     let page: boolean | undefined;
     installPageRequestKind(c, () => {
       if (page === undefined) {
         const handler = answering();
-        const pageOptions = handler && pageHandlers.get(handler);
-        // A page route that passes the request on answers as the fallback does.
-        page =
-          handler && !(pageOptions && passesToFallback(c, pageOptions))
-            ? pageOptions !== undefined
-            : notFoundPage !== false && answerUnmatched(c, notFoundPage, true) === 'page';
+        page = handler
+          ? pageHandlers.has(handler)
+          : notFoundPage !== false && answerUnmatched(c, notFoundPage, true) === 'page';
       }
       return page;
     });
