@@ -1,7 +1,11 @@
 import { appendSqliteClassMigration } from '@void/deploy-core';
 import type { ApplicationAnalysis } from './application-analysis.ts';
 import { SEND_EMAIL_BINDING } from './cli/email-cloudflare.ts';
-import { combineWorkerFirstRules, workerFirstExclusionNote } from './cli/worker-first-rules.ts';
+import {
+  combineWorkerFirstRules,
+  hasWorkerFirstInclude,
+  workerFirstExclusionNote,
+} from './cli/worker-first-rules.ts';
 import type { resolveLiveBindingConfig } from './cli/wrangler.ts';
 import {
   findBindingNameOwner,
@@ -71,8 +75,8 @@ function currentMigrations(
 type WorkerBindingPatch = {
   patch: Partial<WorkerConfig>;
   versionMetadataBinding: string | undefined;
-  /** Whether `cloudflare.assets.run_worker_first` in void.config.ts adds to Void's rules. */
-  authoredWorkerFirst: boolean;
+  /** Whether `cloudflare.assets.run_worker_first` in void.config.ts sends extra paths to the Worker. */
+  workerFirstAddsRules: boolean;
   /** The note naming authored exclusions dropped from `run_worker_first`. */
   workerFirstNote: string | undefined;
 };
@@ -179,7 +183,7 @@ export function mergeWorkerBindings(
   // `run_worker_first` in void.config.ts adds to Void's rules, combined so
   // Cloudflare accepts them and Void's routes keep reaching the Worker.
   const authoredWorkerFirst = config.cloudflare?.assets?.run_worker_first;
-  let workerFirstCombined = false;
+  let workerFirstAddsRules = false;
   let workerFirstNote: string | undefined;
   if (workerConfig.assets && resolved.assets) {
     delete (resolved.assets as Record<string, unknown>).not_found_handling;
@@ -190,7 +194,8 @@ export function mergeWorkerBindings(
         authoredWorkerFirst,
       );
       result.assets = { ...workerConfig.assets, run_worker_first: combined };
-      workerFirstCombined = true;
+      // `false` and exclusions alone send no extra path to the Worker.
+      workerFirstAddsRules = hasWorkerFirstInclude(authoredWorkerFirst);
       workerFirstNote = workerFirstExclusionNote(authoredWorkerFirst, combined);
     }
   }
@@ -583,7 +588,7 @@ export function mergeWorkerBindings(
   return {
     patch: result,
     versionMetadataBinding,
-    authoredWorkerFirst: workerFirstCombined,
+    workerFirstAddsRules,
     workerFirstNote,
   };
 }

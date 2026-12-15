@@ -8,6 +8,11 @@ function workerFirstRules(value: unknown): Array<string> {
   return value === true ? ['/**'] : Array.isArray(value) ? value.map(String) : [];
 }
 
+/** Whether the rules send any path to the Worker: `true`, or a list with an include rule. */
+export function hasWorkerFirstInclude(value: unknown): boolean {
+  return workerFirstRules(value).some((rule) => !rule.startsWith('!'));
+}
+
 /** Whether some path matches both `run_worker_first` globs, where `*` matches any characters. */
 function workerFirstRulesOverlap(a: string, b: string): boolean {
   const seen = new Map<number, boolean>();

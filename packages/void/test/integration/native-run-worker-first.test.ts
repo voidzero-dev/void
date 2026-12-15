@@ -4,6 +4,7 @@ import { createBuilder, createLogger, preview } from 'vite';
 import type { InlineConfig } from 'vite';
 import { afterEach, expect, it, vi } from 'vite-plus/test';
 import { createPackageFixtureDir } from '../../../../test/integration-helpers.ts';
+import { isAssetBypassRule } from '../../src/asset-worker-bypass.ts';
 import { voidPlugin } from '../../src/index.ts';
 
 const packageRoot = join(import.meta.dirname, '../..');
@@ -17,7 +18,7 @@ afterEach(() => {
   }
 });
 
-function createApp(runWorkerFirst: Array<string>): string {
+function createApp(runWorkerFirst: boolean | Array<string>): string {
   const root = createPackageFixtureDir(packageRoot, 'void-native-run-worker-first-');
   roots.push(root);
   writeFileSync(join(root, 'package.json'), JSON.stringify({ type: 'module' }));
@@ -30,6 +31,9 @@ function createApp(runWorkerFirst: Array<string>): string {
   );
   mkdirSync(join(root, 'routes'));
   writeFileSync(join(root, 'routes/hello.ts'), "export const GET = (c) => c.text('hello');\n");
+  // A client entry gives the build hashed files, which the native bypass serves without the Worker.
+  writeFileSync(join(root, 'index.html'), '<script type="module" src="/main.ts"></script>');
+  writeFileSync(join(root, 'main.ts'), "document.title = 'app';\n");
   mkdirSync(join(root, 'public'));
   writeFileSync(join(root, 'public/logo.svg'), '<svg></svg>');
   vi.spyOn(process, 'cwd').mockReturnValue(root);
@@ -39,6 +43,9 @@ function createApp(runWorkerFirst: Array<string>): string {
 }
 
 it.each([
+  // `false` sends no extra path to the Worker, so hashed files still skip it.
+  [false, 'bypass', []],
+  // Rules that send paths to the Worker turn the bypass off, so the rules stay as combined.
   // `/*` matches the same paths as Void's `/**`, which Cloudflare rejects as redundant.
   [['/*'], ['/**'], []],
   // `!/hello` would send Void's route to the asset layer, which has no file for it.
@@ -60,7 +67,11 @@ it.each([
     const wrangler = JSON.parse(readFileSync(join(root, 'dist/ssr/wrangler.json'), 'utf8')) as {
       assets: { run_worker_first: unknown };
     };
-    expect(wrangler.assets.run_worker_first).toEqual(combined);
+    if (combined === 'bypass') {
+      expect(isAssetBypassRule(wrangler.assets.run_worker_first, 'assets')).toBe(true);
+    } else {
+      expect(wrangler.assets.run_worker_first).toEqual(combined);
+    }
     const notes = warn.mock.calls
       .map(([message]) => message)
       .filter((message) => message.includes('run_worker_first'));

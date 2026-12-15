@@ -431,7 +431,7 @@ export function voidPlugin(options?: {
   // envPlugin.config so mergeBindings can gate credential injection on 'serve'.
   let viteCommand: 'serve' | 'build' = 'build';
   let versionMetadataBinding: string | undefined;
-  let authoredWorkerFirst = false;
+  let workerFirstAddsRules = false;
   let workerFirstNote: string | undefined;
   let workerFirstNoteShown = false;
 
@@ -492,7 +492,7 @@ export function voidPlugin(options?: {
       flagsCredentials,
     });
     versionMetadataBinding = merged.versionMetadataBinding;
-    authoredWorkerFirst = merged.authoredWorkerFirst;
+    workerFirstAddsRules = merged.workerFirstAddsRules;
     workerFirstNote = merged.workerFirstNote;
     return merged.patch;
   }
@@ -1263,10 +1263,10 @@ export function voidPlugin(options?: {
     workflows,
     websocketTombstones,
     onDevAssetRoutingPolicyChange: updateDevAssetRoutingPolicy,
-    // Native builds of eligible apps let Cloudflare serve hashed build files directly. Rules
-    // the app adds to `run_worker_first` keep the Worker in front, so they turn this off.
+    // Native builds of eligible apps let Cloudflare serve hashed build files directly. Paths
+    // the app sends to the Worker with `run_worker_first` keep it in front, so they turn this off.
     get assetWorkerBypass() {
-      return !authoredWorkerFirst;
+      return !workerFirstAddsRules;
     },
   });
 
