@@ -97,6 +97,21 @@ Use `ai.toMarkdown()` to convert documents to markdown:
 const result = await ai.toMarkdown([{ name: 'document.pdf', blob: pdfBytes }]);
 ```
 
+## Calling the Binding Directly
+
+A library that expects a Workers AI binding, or code that calls one itself, can name it in `cloudflare.ai`:
+
+```ts
+// void.config.ts
+import { defineConfig } from 'void/config';
+
+export default defineConfig({
+  cloudflare: { ai: { binding: 'AI' } },
+});
+```
+
+Then `c.env.AI.run()` works on a direct deployment and on a team platform. On a team platform, the binding goes through the platform, like `void/ai`: `run()`, `models()` and `toMarkdown()` work and share the same allowance and gateway, while `gateway()` and `autorag()` throw. Over the allowance, a call rejects with the error `AI usage limit exceeded`. The platform must enable AI, or `void deploy` stops before building.
+
 ## Usage Limits
 
 Workers AI usage is measured in [neurons](https://developers.cloudflare.com/workers-ai/platform/pricing/).

@@ -1,10 +1,9 @@
 /**
- * Request-scoped state, as the code that reads it sees it.
+ * Request-scoped state, as app code sees it.
  *
- * This module imports nothing, so it can load wherever `void` does, including the browser. The
- * scope itself, built on AsyncLocalStorage, lives in `request-scope.ts`, which installs the
- * functions below on `globalThis` when it loads. Only it can open a request, so without it there
- * is none.
+ * Page modules import from `void` beside their loaders, so this module also loads in the
+ * browser and imports nothing. It reads the request scope that `request-scope.ts` keeps on
+ * `globalThis`. Only that server-only module opens a request, so without it there is none.
  */
 
 /** A value that lives for one request. */
@@ -15,17 +14,17 @@ export interface RequestLocal<T> {
   set(value: T): void;
 }
 
-/** @internal What `request-scope.ts` provides to this module. */
-export type RequestLocalRuntime = {
-  read<T>(caller: string, local: RequestLocal<T>, init: () => T): T;
-  write<T>(caller: string, local: RequestLocal<T>, value: T): void;
-};
+/**
+ * @internal The `globalThis` key of the request scope's AsyncLocalStorage. One process or
+ * isolate can evaluate the runtime more than once (Vite's SSR module runner beside a bundled
+ * copy), and every copy must share one store. Change the key when the scope's shape changes.
+ */
+export const REQUEST_SCOPE_SYMBOL: unique symbol = Symbol.for('void.runtimeRequestScope.v2');
 
-/** @internal Change the key when the runtime's shape changes. */
-export const REQUEST_LOCAL_RUNTIME_SYMBOL: unique symbol = Symbol.for(
-  'void.requestLocalRuntime.v1',
-);
-const shared = globalThis as { [REQUEST_LOCAL_RUNTIME_SYMBOL]?: RequestLocalRuntime };
+/** @internal What every copy of this module reads from the current scope. */
+export type RequestResources = Map<object, unknown>;
+
+type ScopeStore = { getStore(): { resources: RequestResources } | undefined };
 
 /** @internal The error for a request local used with no request running. */
 export function outsideRequestError(caller: string): Error {
@@ -36,22 +35,43 @@ export function outsideRequestError(caller: string): Error {
   );
 }
 
-function runtime(caller: string): RequestLocalRuntime {
-  const installed = shared[REQUEST_LOCAL_RUNTIME_SYMBOL];
-  if (!installed) {
-    throw outsideRequestError(caller);
-  }
-  return installed;
+/** @internal This request's resources, or `undefined` outside a request. */
+export function currentRequestResources(): RequestResources | undefined {
+  return (globalThis as { [REQUEST_SCOPE_SYMBOL]?: ScopeStore })[REQUEST_SCOPE_SYMBOL]?.getStore()
+    ?.resources;
 }
 
-/** @internal Create a value that lives for one request. Declare it once, at module scope. */
+function requireResources(caller: string): RequestResources {
+  const resources = currentRequestResources();
+  if (!resources) {
+    throw outsideRequestError(caller);
+  }
+  return resources;
+}
+
+/** @internal Read `key` from a request's resources, creating it with `init` on first use. */
+export function readRequestResource<T>(
+  resources: RequestResources,
+  // oxlint-disable-next-line quality/no-object-parameters -- Resources are keyed by object identity.
+  key: object,
+  init: () => T,
+): T {
+  if (resources.has(key)) {
+    return resources.get(key) as T;
+  }
+  const value = init();
+  resources.set(key, value);
+  return value;
+}
+
+/** Create a value that lives for one request. Declare it once, at module scope. */
 export function requestLocal<T>(init: () => T): RequestLocal<T> {
   const local: RequestLocal<T> = {
     get() {
-      return runtime('requestLocal.get()').read('requestLocal.get()', local, init);
+      return readRequestResource(requireResources('requestLocal.get()'), local, init);
     },
     set(value) {
-      runtime('requestLocal.set()').write('requestLocal.set()', local, value);
+      requireResources('requestLocal.set()').set(local, value);
     },
   };
   return local;

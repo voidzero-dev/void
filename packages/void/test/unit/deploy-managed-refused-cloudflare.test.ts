@@ -19,7 +19,9 @@ const {
   mockPreflight,
   mockCloudflareDeploy,
   mockBuild,
+  mockRequireCapability,
 } = vi.hoisted(() => ({
+  mockRequireCapability: vi.fn<(capability: string, unavailable: string) => Promise<void>>(),
   mockCreateProject: vi.fn<(...args: Array<unknown>) => never>(() => {
     throw new Error('created a project');
   }),
@@ -73,7 +75,9 @@ vi.mock('../../src/cli/client', () => ({
       }
       return { id: 'proj_1', slug, name: slug };
     }
-    async requireCapability() {}
+    requireCapability(capability: string, unavailable: string) {
+      return mockRequireCapability(capability, unavailable);
+    }
     async listDeployments() {
       return { deployments: [], activeDeploymentId: null };
     }
@@ -142,7 +146,9 @@ async function deployToManagedPlatform(
   if (/stop-here/.test(error.message)) {
     return '';
   }
-  expect(error.message).toContain('https://void.cloud/reference/cloudflare-platform-support');
+  if (!/stop-before-build/.test(error.message)) {
+    expect(error.message).toContain('https://void.cloud/reference/cloudflare-platform-support');
+  }
   return error.message;
 }
 
@@ -154,6 +160,7 @@ beforeEach(() => {
   mockPreflight.mockReset();
   mockCloudflareDeploy.mockClear();
   mockBuild.mockClear();
+  mockRequireCapability.mockReset();
   mockPreflight.mockResolvedValue({ needed: ['/index.html'], total: 1, skipped: 0 });
 });
 
@@ -169,6 +176,7 @@ describe('managed `void deploy` with cloudflare settings it cannot honor', () =>
           name: 'myapp',
           analytics_engine_datasets: [{ binding: 'TELEMETRY', dataset: 'myapp_telemetry' }],
           services: [{ binding: 'API', service: 'api' }],
+          // Read as worker.vars.
           vars: { PUBLIC_API_BASE: 'https://api.example.com' },
           // Left out, like an unset key.
           routes: undefined,
@@ -178,12 +186,10 @@ describe('managed `void deploy` with cloudflare settings it cannot honor', () =>
       { skipBuild: false },
     );
     expect(refusal).toContain(
-      "Void platforms don't support cloudflare.analytics_engine_datasets, cloudflare.services, cloudflare.vars in void.config.ts.",
+      "Void platforms don't support cloudflare.analytics_engine_datasets, cloudflare.services in void.config.ts.",
     );
     expect(refusal).toContain('work with `void deploy --platform cloudflare`');
-    expect(refusal).toContain(
-      'Move your cloudflare.vars to worker.vars to use them on both. Leave any __VOID_* entries',
-    );
+    expect(refusal).not.toContain('cloudflare.vars');
     expect(refusal).not.toContain('cloudflare.name');
     expect(refusal).not.toContain('cloudflare.routes');
     expect(mockBuild).not.toHaveBeenCalled();
@@ -201,7 +207,7 @@ describe('managed `void deploy` with cloudflare settings it cannot honor', () =>
         preview_urls: false,
         observability: { enabled: true },
         upload_source_maps: true,
-        assets: { run_worker_first: ['/api/*'] },
+        assets: { not_found_handling: 'single-page-application' },
       },
     });
     expect(refusal).toBe('');
@@ -212,8 +218,22 @@ describe('managed `void deploy` with cloudflare settings it cannot honor', () =>
       'Skipping cloudflare.preview_urls, which applies only to `void deploy --platform cloudflare`. The platform gives every project its own URL.',
       "Skipping cloudflare.observability, which applies only to `void deploy --platform cloudflare`. The platform keeps every project's logs. Read them with `void project logs`.",
       "Skipping cloudflare.upload_source_maps, which applies only to `void deploy --platform cloudflare`. Void platforms don't upload source maps.",
-      'Skipping cloudflare.assets, which applies only to `void deploy --platform cloudflare`. The platform serves assets itself. Configure serving with `routing` in void.config.ts.',
+      'Skipping cloudflare.assets, which applies only to `void deploy --platform cloudflare`. The platform serves assets itself and sets `run_worker_first`, so setting that field stops the deploy for every app type, framework apps included. Configure serving with `routing` in void.config.ts.',
     ]);
+  });
+
+  // The platform writes every app's asset routing, so the key is refused, not skipped with a note.
+  it('refuses run_worker_first before building, without a skip note', async () => {
+    const refusal = await deployToManagedPlatform(
+      { cloudflare: { assets: { run_worker_first: ['/api/*'], not_found_handling: 'none' } } },
+      undefined,
+      { skipBuild: false },
+    );
+    expect(refusal).toContain(
+      'Void platforms set cloudflare.assets.run_worker_first themselves, so void.config.ts cannot set it.',
+    );
+    expect(mockInfo).not.toHaveBeenCalled();
+    expect(mockBuild).not.toHaveBeenCalled();
   });
 
   it('words the refusal for keys Void builds itself on every target', async () => {
@@ -246,11 +266,14 @@ describe('managed `void deploy` with cloudflare settings it cannot honor', () =>
     ]);
   });
 
-  it('refuses variables an app authored beside the ones Void writes', async () => {
+  it('deploys variables an app authored and skips the ones Void writes', async () => {
     const refusal = await deployToManagedPlatform({
       cloudflare: { vars: { __VOID_AI_BINDING: 'MODELS', API_BASE: 'https://api.example.com' } },
     });
-    expect(refusal).toContain("Void platforms don't support cloudflare.vars in void.config.ts.");
+    expect(refusal).toBe('');
+    expect(mockInfo.mock.calls.flat()).toEqual([
+      'Skipping cloudflare.vars.__VOID_AI_BINDING, which Void writes for local development.',
+    ]);
   });
 
   // Dev sync never writes HYPERDRIVE. A migrated Postgres Worker reads its own binding.
@@ -306,10 +329,47 @@ describe('managed `void deploy` with cloudflare settings it cannot honor', () =>
     expect(mockPreflight).not.toHaveBeenCalled();
   });
 
-  it('refuses an authored Workers AI binding', async () => {
-    const refusal = await deployToManagedPlatform({ cloudflare: { ai: { binding: 'AI' } } });
-    expect(refusal).toContain('cloudflare.ai in void.config.ts');
-    expect(refusal).toContain('Use void/ai');
+  it('refuses fields the platform does not honor in a supported key', async () => {
+    const refusal = await deployToManagedPlatform({
+      cloudflare: {
+        placement: { mode: 'targeted', region: 'aws:us-east-1' },
+        limits: { cpu_ms: 50, memory_mb: 256 },
+      },
+    });
+    expect(refusal).toContain(
+      'Void platforms don\'t support cloudflare.placement.region, cloudflare.placement.mode "targeted", cloudflare.limits.memory_mb in void.config.ts.',
+    );
+    expect(mockPreflight).not.toHaveBeenCalled();
+  });
+
+  // Without `mode`, the manifest would carry no placement and the hint would do nothing.
+  it('refuses placement without a mode', async () => {
+    const refusal = await deployToManagedPlatform({
+      cloudflare: { placement: { hint: 'aws:us-east-1' } },
+    });
+    expect(refusal).toContain("Void platforms don't support cloudflare.placement without mode");
+  });
+
+  it('checks the platform for the Worker settings an app uses before building', async () => {
+    // Fail only the shared settings flag, to show each key is checked in table order.
+    mockRequireCapability.mockImplementation(async (capability, unavailable) => {
+      if (capability === 'workerSettings') {
+        throw new Error(`stop-before-build: ${unavailable}`);
+      }
+    });
+    const refusal = await deployToManagedPlatform(
+      { cloudflare: { placement: { mode: 'smart' }, ai: { binding: 'MODELS' } } },
+      undefined,
+      { skipBuild: false },
+    );
+    expect(refusal).toContain(
+      'This Void platform cannot apply cloudflare.placement from void.config.ts. Ask its administrator to upgrade',
+    );
+    expect(mockRequireCapability.mock.calls.map(([capability]) => capability)).toEqual([
+      'workersAi',
+      'workerSettings',
+    ]);
+    expect(mockBuild).not.toHaveBeenCalled();
   });
 
   it('refuses bindings the platform does not provide in per-project keys', async () => {
@@ -405,6 +465,8 @@ describe('managed `void deploy` with cloudflare settings it cannot honor', () =>
   it.each([
     [{ images: { binding: 'IMAGES' } }, 'cloudflare.images binding IMAGES'],
     [{ browser: { binding: 'BROWSER' } }, 'cloudflare.browser binding BROWSER'],
+    [{ ai: { binding: 'AI' } }, 'cloudflare.ai binding AI'],
+    [{ version_metadata: { binding: 'VERSION' } }, 'cloudflare.version_metadata binding VERSION'],
   ])('refuses a static app that sets %o', async (cloudflare, unprovided) => {
     const refusal = await deployToManagedPlatform({
       inference: { appType: 'static', outputDir: 'dist/client' },
@@ -424,4 +486,4 @@ describe('managed `void deploy` with cloudflare settings it cannot honor', () =>
     expect(mockPreflight).not.toHaveBeenCalled();
     expect(mockWarn.mock.calls.flat().join('\n')).not.toContain('cloudflare.');
   });
-});
+}, 30_000);
