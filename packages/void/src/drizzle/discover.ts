@@ -1,5 +1,5 @@
-import { existsSync, statSync } from 'node:fs';
-import { relative } from 'pathslash';
+import { existsSync, globSync, statSync } from 'node:fs';
+import { join, relative } from 'pathslash';
 import { readProjectPaths } from '../project-paths.ts';
 import type { ProjectPaths } from '../project-paths.ts';
 
@@ -39,4 +39,21 @@ export function discoverSchema(
 export function schemaSpecifier(location: SchemaLocation, root: string): string {
   const rel = relative(root, location.path);
   return location.type === 'file' ? `./${rel}` : `./${rel}/*.ts`;
+}
+
+/** The schema modules drizzle-kit reads: `db/schema.ts`, or each `db/schema/*.ts`. */
+export function schemaModuleFiles(
+  root: string,
+  paths: ProjectPaths = readProjectPaths(root),
+): Array<string> {
+  const schema = discoverSchema(root, paths);
+  if (!schema) {
+    return [];
+  }
+  return schema.type === 'file'
+    ? [schema.path]
+    : globSync('*.ts', { cwd: schema.path })
+        .filter((file) => !file.endsWith('.d.ts'))
+        .sort()
+        .map((file) => join(schema.path, file));
 }

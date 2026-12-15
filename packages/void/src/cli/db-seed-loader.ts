@@ -172,9 +172,11 @@ function jsonModule(url: string): string {
 
 export function createSeedModuleLoader(root: string, seed: string): SeedModuleLoader {
   const match = seedPaths(root);
+  // Share jiti's module cache across imports, as native `import` does on the hooks path below, so
+  // a module that two entries reach evaluates once and its exports keep their identity.
   const jiti = createJiti(import.meta.url, {
     fsCache: false,
-    moduleCache: false,
+    moduleCache: true,
     interopDefault: false,
     tsconfigPaths: false,
   });
