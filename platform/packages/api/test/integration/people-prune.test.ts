@@ -176,12 +176,12 @@ describe('hourly People prune', () => {
     ]);
   });
 
-  it('keeps an erase cutoff 7 days, past the usage queue retention', async () => {
+  it('keeps an erase cutoff 15 days, past the longest usage queue retention', async () => {
     const project = await peopleProject('erased');
     const MINUTE_MS = 60 * 1000;
     for (const [n, ago] of [
-      [1, 7 * DAY_MS + MINUTE_MS],
-      [2, 7 * DAY_MS - MINUTE_MS],
+      [1, 15 * DAY_MS + MINUTE_MS],
+      [2, 15 * DAY_MS - MINUTE_MS],
       [3, 0],
     ] as const) {
       await env.db.execute(sql`

@@ -251,7 +251,7 @@ The platform turns each person's Access user ID (the `sub` claim) into a one-way
 | One row per day      | The code, the UTC day and up to 20 areas                               | 120 days                     |
 | First and last day   | The code and the first and last day the person used the app            | 13 months after the last day |
 | Totals and the lists | Counts per day, new people per week, weekly return and areas; no codes | 13 months                    |
-| After an erase       | The code and the time of the erase                                     | 7 days                       |
+| After an erase       | The code and the time of the erase                                     | 15 days                      |
 
 The code is not anonymous. A platform administrator can make it again from a user ID, which is how they [erase one person](#erase-one-person). The codes never go into the request rows that the other reports and custom reports read, nor into logs. Custom reports cannot read People data.
 
@@ -265,13 +265,13 @@ The platform stops storing new activity at once and deletes the totals. Each per
 
 ### Erase one person
 
-When someone asks you to erase their records, pass the request to your platform administrator with their Access user ID. They run [`void platform people erase`](/guide/platform/administration/projects#erase-people-data), which deletes that person's rows in every project. Totals hold no person, so they stay. Visits from before the erase that are still on their way to the platform add nothing: for 7 days, the platform keeps the person's code with the time of the erase. Later use of the app is recorded again.
+When someone asks you to erase their records, pass the request to your platform administrator with their Access user ID. They run [`void platform people erase`](/guide/platform/administration/projects#erase-people-data), which deletes that person's rows in every project. Totals hold no person, so they stay. Visits from before the erase that are still on their way to the platform add nothing: for 15 days, the platform keeps the person's code with the time of the erase. Later use of the app is recorded again.
 
 ### Tell your users
 
 Paste this notice into your app's privacy page, and replace `<contact>`:
 
-> This app counts how many signed-in people use it each day, week and month. Your Cloudflare Access user ID is turned into a one-way code that is different in every app. Your email and name are not stored. For each day you use the app, the code and the app sections you opened are kept about 120 days. The code with the first and last day you used the app is kept until 13 months after your last visit. Totals with no person in them are kept 13 months. After an erase, the code and the time of the erase are kept 7 days. Reports hide app sections and weekly return counts with fewer than 5 people. Totals of people per day, week and month, and of new people, are shown even when they are small. To have your records erased, ask `<contact>`. They pass the request to the platform administrator. Use after the erase is recorded again.
+> This app counts how many signed-in people use it each day, week and month. Your Cloudflare Access user ID is turned into a one-way code that is different in every app. Your email and name are not stored. For each day you use the app, the code and the app sections you opened are kept about 120 days. The code with the first and last day you used the app is kept until 13 months after your last visit. Totals with no person in them are kept 13 months. After an erase, the code and the time of the erase are kept 15 days. Reports hide app sections and weekly return counts with fewer than 5 people. Totals of people per day, week and month, and of new people, are shown even when they are small. To have your records erased, ask `<contact>`. They pass the request to the platform administrator. Use after the erase is recorded again.
 
 People analytics needs a project hosted on a Void platform with [Project Zero Trust](/guide/platform/administration/zero-trust). A platform with [minimal runtime logs](#platforms-that-record-no-paths) does not offer it.
 

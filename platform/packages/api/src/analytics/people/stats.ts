@@ -30,12 +30,13 @@ export const PEOPLE_SERIES_DAYS = PEOPLE_FIRST_SEEN_KEPT;
 export const PEOPLE_DAILY_HOUR = 1;
 /**
  * UTC days each pass reads again, today included. The usage queue keeps a message up to 4
- * days (Cloudflare's default retention; the platform sets none), so a write can land up to 4
- * days after its day. Reading today and the 4 days before puts a late visit into its own
- * day's actives, `people_first_seen` and new people. The daily part reads its whole range
- * again each day, so the next one counts it too.
+ * days (Cloudflare's default retention; the platform sets none), so a write can land late on
+ * the 4th day after its day, after that day's last pass; the next pass is then 5 days on.
+ * 7 days covers that plus a lane that runs late, and puts a late visit into its own day's
+ * actives, `people_first_seen` and new people. The daily part reads its whole range again
+ * each day, so the next one counts it too.
  */
-export const PEOPLE_RECHECK_DAYS = 5;
+export const PEOPLE_RECHECK_DAYS = 7;
 /** Weeks of new people and of cohorts; each cohort follows up to 8 weeks. */
 const WEEKS = 12;
 const COHORT_FOLLOW_WEEKS = 8;

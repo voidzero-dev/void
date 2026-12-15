@@ -14,7 +14,7 @@ import { PEOPLE_DAYS_KEPT, PEOPLE_ERASED_KEPT, PEOPLE_FIRST_SEEN_KEPT } from './
  *    Postgres, both ways, and keep the root in ROUTING while any project is on.
  * 3. Clean-up: all rows of a project that is off, and rows of older generations.
  * 4. Retention: day rows after 120 days, first-seen rows 396 days after the
- *    last day, erase cutoffs after 7 days, `incomplete_days` after 120 days.
+ *    last day, erase cutoffs after 15 days, `incomplete_days` after 120 days.
  *
  * Deletes run in batches of 5,000 until the time budget is used; what is left
  * waits for the next hour. Logs carry counts only.

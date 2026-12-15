@@ -4,7 +4,7 @@
  * it again for every generation a project has had (no scan for it) and deletes the rows by
  * primary key prefix, in one transaction that holds the lock the lane's first-seen merge
  * and the usage consumer's write take, so neither can put back a row the erase removed. The
- * same transaction stores the erase time per actor (`people_erased`, kept 7 days), so a
+ * same transaction stores the erase time per actor (`people_erased`, kept 15 days), so a
  * usage message queued before the erase adds nothing when it arrives later. Totals in
  * `people_stats` hold no person and stay. The `sub` is never stored or logged; the audit
  * target names only the project or `all`. A failed query is logged as its code only,

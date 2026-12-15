@@ -408,11 +408,17 @@ describe('People lane in the InsightsScheduler alarm', () => {
       .where(eq(peopleFirstSeen.actor, actor('late')));
     expect(firstSeen).toMatchObject({ first_day: '2026-12-11', last_day: '2026-12-11' });
 
-    // The next daily part counts the person in the week of 12-07.
+    // Queued late on 12-09 and delivered at the end of the queue's 4 days, late on 12-13:
+    // the first pass to see it runs after midnight, 5 days after its day.
+    await seedDays(projectId, [['edge', '2026-12-09']]);
+    await h.tick(HOUR + 2 * HOUR_MS + 2 * MINUTE_MS);
+    expect((await dayOf('2026-12-09'))?.daily).toBe(1);
+
+    // The next daily part counts both people in the week of 12-07.
     await h.tick(Date.UTC(2026, 11, 15, 1, 2));
     expect((await statsOf(projectId))?.body.newByWeek.at(-1)).toEqual({
       week: '2026-12-07',
-      people: 1,
+      people: 2,
     });
   });
 

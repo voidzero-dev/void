@@ -29,10 +29,10 @@ export const PEOPLE_DAYS_KEPT = 120;
 /** Days a `people_first_seen` row is kept after its `last_day` (13 months). */
 export const PEOPLE_FIRST_SEEN_KEPT = 396;
 /**
- * Days a `people_erased` row is kept. The usage queue keeps a message up to 4 days
- * (Cloudflare's default retention; the platform sets none), plus 3 days of margin.
+ * Days a `people_erased` row is kept: the longest a Cloudflare queue can keep a message
+ * (14 days; the platform keeps the 4-day default, but an operator can raise it) plus a day.
  */
-export const PEOPLE_ERASED_KEPT = 7;
+export const PEOPLE_ERASED_KEPT = 15;
 
 /**
  * One row per person per UTC day they were active. `areas` holds the app
