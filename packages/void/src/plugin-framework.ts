@@ -440,7 +440,7 @@ export function createFrameworkPlugins(input: {
                 : `() => ${callOriginal}`;
               const body = (indent: string): string =>
                 `${indent}const respond = ${respond};\n` +
-                `${indent}return withFrameworkRequest(env, respond);`;
+                `${indent}return withFrameworkRequest(env, respond, ctx);`;
               // The wrapper's own `handle` takes the place of the one that `export *` passes on.
               const wrapped = wrapsHandle
                 ? `export function handle(request, env, ctx) {\n${body('  ')}\n}`

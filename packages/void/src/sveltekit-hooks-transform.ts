@@ -22,7 +22,7 @@ export function injectSvelteKitHooks(
       `    const __triggerResp = await handleDevTrigger(event.request, __voidEnv, undefined);\n` +
       `    if (__triggerResp) return __triggerResp;\n` +
       `    return __origHandle({ event, resolve });\n` +
-      `    });\n  };\n  `,
+      `    }, event.platform?.ctx);\n  };\n  `,
   );
 }
 
@@ -46,7 +46,7 @@ export function injectSvelteKitBuildHooks(
       `      (typeof navigator !== 'undefined' && navigator.userAgent === 'Cloudflare-Workers'\n` +
       `        ? (await import('cloudflare:workers')).env\n` +
       `        : undefined);\n` +
-      `    return withFrameworkRequest(__voidEnv, () => __origHandle({ event, resolve }));\n` +
+      `    return withFrameworkRequest(__voidEnv, () => __origHandle({ event, resolve }), event.platform?.ctx);\n` +
       `  };\n  `,
   );
 }

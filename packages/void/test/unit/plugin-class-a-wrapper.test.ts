@@ -478,7 +478,7 @@ export default {
         }
       }
       return original.fetch(request, env, ctx);
-    });
+    }, ctx);
   },
 };
 `);
@@ -492,7 +492,7 @@ export default {
   fetch(request, env, ctx) {
     return withFrameworkRequest(env, async () => {
       return serveWithAssets(request, env, await original.fetch(request, env, ctx));
-    });
+    }, ctx);
   },
 };
 `);
@@ -524,7 +524,7 @@ export default {
         }
       }
       return original.fetch(request, env, ctx);
-    });
+    }, ctx);
   },
 };
 `);
@@ -538,7 +538,7 @@ export default {
   fetch(request, env, ctx) {
     return withFrameworkRequest(env, async () => {
       return serveWithAssets(request, env, await original.fetch(request, env, ctx));
-    });
+    }, ctx);
   },
 };
 `);
@@ -768,7 +768,7 @@ export default {
         }
       }
       return original.fetch(request, env, ctx);
-    });
+    }, ctx);
   },
 };
 `);
@@ -781,7 +781,7 @@ export default {
     return withFrameworkRequest(env, async () => {
       await _prepareEnv(env);
       return serveWithAssets(request, env, await original.fetch(request, env, ctx));
-    });
+    }, ctx);
   },
 };
 `);

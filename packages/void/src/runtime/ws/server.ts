@@ -379,27 +379,34 @@ export function createWebSocketDurableObject(
     }
 
     fetch(request: Request): Promise<Response> {
-      return withRuntimeEnv(this.env, () => this.#handleFetch(request));
+      return withRuntimeEnv(this.env, () => this.#handleFetch(request), this.state);
     }
 
     async __voidRoomAction(request: RoomActionRequest): Promise<unknown> {
-      return withRuntimeEnv(this.env, () => {
-        const actions = definition.__kind === 'room' ? definition.actions : undefined;
-        const action =
-          actions && Object.hasOwn(actions, request.name) ? actions[request.name] : undefined;
-        if (typeof action !== 'function') {
-          throw new Error(`ws: Unknown room action "${request.name}".`);
-        }
-        const context: RoomActionContext = {
-          id: request.id,
-          params: request.params,
-          env: this.env as CloudEnv['Bindings'],
-          storage: this.state.storage,
-          room: createRoomController<unknown>(this.state, definition.messages.server),
-        };
-        const handler = action as (context: RoomActionContext, ...args: Array<unknown>) => unknown;
-        return handler(context, ...request.args);
-      });
+      return withRuntimeEnv(
+        this.env,
+        () => {
+          const actions = definition.__kind === 'room' ? definition.actions : undefined;
+          const action =
+            actions && Object.hasOwn(actions, request.name) ? actions[request.name] : undefined;
+          if (typeof action !== 'function') {
+            throw new Error(`ws: Unknown room action "${request.name}".`);
+          }
+          const context: RoomActionContext = {
+            id: request.id,
+            params: request.params,
+            env: this.env as CloudEnv['Bindings'],
+            storage: this.state.storage,
+            room: createRoomController<unknown>(this.state, definition.messages.server),
+          };
+          const handler = action as (
+            context: RoomActionContext,
+            ...args: Array<unknown>
+          ) => unknown;
+          return handler(context, ...request.args);
+        },
+        this.state,
+      );
     }
 
     #context(
@@ -480,7 +487,11 @@ export function createWebSocketDurableObject(
       webSocket: WebSocket,
       message: string | ArrayBuffer | ArrayBufferView,
     ): Promise<void> {
-      return withRuntimeEnv(this.env, () => this.#handleWebSocketMessage(webSocket, message));
+      return withRuntimeEnv(
+        this.env,
+        () => this.#handleWebSocketMessage(webSocket, message),
+        this.state,
+      );
     }
 
     async #handleWebSocketMessage(
@@ -517,8 +528,10 @@ export function createWebSocketDurableObject(
       reason: string,
       wasClean: boolean,
     ): Promise<void> {
-      return withRuntimeEnv(this.env, () =>
-        this.#handleWebSocketClose(webSocket, code, reason, wasClean),
+      return withRuntimeEnv(
+        this.env,
+        () => this.#handleWebSocketClose(webSocket, code, reason, wasClean),
+        this.state,
       );
     }
 

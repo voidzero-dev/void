@@ -60,6 +60,28 @@ export default async function (batch, env) {
   await env.EVENTS.put('queue', JSON.stringify(trail.get()));
 }
 `,
+  // Background work that outlives the response, from a route and from a queue consumer,
+  // whose handler gets no ctx of its own.
+  'routes/background.ts': `import { waitUntil } from 'void';
+export function GET(c) {
+  const id = c.req.query('id');
+  waitUntil(
+    new Promise((resolve) => setTimeout(resolve, 50)).then(() =>
+      c.env.EVENTS.put('background:' + id, '"written"'),
+    ),
+  );
+  return c.text('sent');
+}
+`,
+  'queues/audits.ts': `import { waitUntil } from 'void';
+export default async function (batch, env) {
+  waitUntil(
+    new Promise((resolve) => setTimeout(resolve, 50)).then(() =>
+      env.EVENTS.put('queue-background', JSON.stringify(batch.messages.length)),
+    ),
+  );
+}
+`,
 };
 
 async function event(key: string): Promise<unknown> {
@@ -91,7 +113,7 @@ describe('the request scope in a generated Worker', () => {
       filePath,
     });
     const scan: ScanResult = {
-      routes: [route('/visit', 'visit.ts')],
+      routes: [route('/visit', 'visit.ts'), route('/background', 'background.ts')],
       websockets: [
         {
           pattern: '/chat',
@@ -108,7 +130,10 @@ describe('the request scope in a generated Worker', () => {
       ],
       middleware: [],
       jobs: [{ filePath: 'sync.ts', name: 'sync', crons: ['*/5 * * * *'] }],
-      queues: [{ filePath: 'emails.ts', name: 'emails', bindingName: 'QUEUE_EMAILS' }],
+      queues: [
+        { filePath: 'emails.ts', name: 'emails', bindingName: 'QUEUE_EMAILS' },
+        { filePath: 'audits.ts', name: 'audits', bindingName: 'QUEUE_AUDITS' },
+      ],
       pages: { pages: [], layouts: [], namedLayouts: [] },
     };
     const runtimeEnvPath = source('env/runtime.ts');
@@ -181,7 +206,7 @@ describe('the request scope in a generated Worker', () => {
         modulesRoot: output,
         scriptPath: join(output, 'worker.mjs'),
         kvNamespaces: ['EVENTS'],
-        queueConsumers: ['emails'],
+        queueConsumers: ['emails', 'audits'],
         durableObjects: { CHAT_WS: { className: 'ChatWs', useSQLite: true } },
       }),
     );
@@ -229,5 +254,23 @@ describe('the request scope in a generated Worker', () => {
     expect(await event('ws:one')).toEqual(['message one']);
     expect(await event('ws:two')).toEqual(['message two']);
     socket.close(1000, 'done');
+  });
+
+  it('sends the response first and finishes waitUntil() work after it', async () => {
+    const response = await runtime.dispatchFetch(new URL('/background?id=a', url));
+    expect(await response.text()).toBe('sent');
+    const kv = await runtime.getKVNamespace('EVENTS');
+    expect(await kv.get('background:a')).toBeNull();
+    expect(await event('background:a')).toBe('written');
+  });
+
+  it('keeps a queue batch alive for waitUntil() work', async () => {
+    const worker = await runtime.getWorker();
+    const result = await worker.queue('audits', [
+      { id: 'one', timestamp: new Date(), attempts: 1, body: {} },
+      { id: 'two', timestamp: new Date(), attempts: 1, body: {} },
+    ]);
+    expect(result.outcome).toBe('ok');
+    expect(await event('queue-background')).toBe(2);
   });
 });

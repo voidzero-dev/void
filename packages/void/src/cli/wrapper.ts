@@ -899,7 +899,7 @@ function generateHandlersSource(root: string, features: WrapperFeatures): string
       '  if (errors.length) throw new AggregateError(errors, "Scheduled jobs failed");',
       '}',
       'export function handleScheduled(controller, env, ctx) {',
-      '  return withFrameworkRequest(env, () => __runScheduled(controller, env, ctx));',
+      '  return withFrameworkRequest(env, () => __runScheduled(controller, env, ctx), ctx);',
       '}',
     );
   }
@@ -953,7 +953,7 @@ function generateHandlersSource(root: string, features: WrapperFeatures): string
       '  }',
       '}',
       'export function handleQueue(batch, env, ctx) {',
-      '  return withFrameworkRequest(env, () => __runQueue(batch, env, ctx));',
+      '  return withFrameworkRequest(env, () => __runQueue(batch, env, ctx), ctx);',
       '}',
       `
 export async function handleQueueRelay(payload, env, ctx) {

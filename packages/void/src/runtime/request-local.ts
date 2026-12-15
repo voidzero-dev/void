@@ -1,5 +1,5 @@
 /**
- * Request-scoped state, as the code that reads it sees it.
+ * Request-scoped state and background work, as app code sees them.
  *
  * This module imports nothing, so it can load wherever `void` does, including the browser. The
  * scope itself, built on AsyncLocalStorage, lives in `request-scope.ts`, which installs the
@@ -19,15 +19,16 @@ export interface RequestLocal<T> {
 export type RequestLocalRuntime = {
   read<T>(caller: string, local: RequestLocal<T>, init: () => T): T;
   write<T>(caller: string, local: RequestLocal<T>, value: T): void;
+  waitUntil(promise: Promise<unknown>): void;
 };
 
 /** @internal Change the key when the runtime's shape changes. */
 export const REQUEST_LOCAL_RUNTIME_SYMBOL: unique symbol = Symbol.for(
-  'void.requestLocalRuntime.v1',
+  'void.requestLocalRuntime.v2',
 );
 const shared = globalThis as { [REQUEST_LOCAL_RUNTIME_SYMBOL]?: RequestLocalRuntime };
 
-/** @internal The error for a request local used with no request running. */
+/** @internal The error for a request local or background work with no request running. */
 export function outsideRequestError(caller: string): Error {
   return new Error(
     `${caller} ran outside a request. Requests begin when Void receives an HTTP request, ` +
@@ -55,4 +56,13 @@ export function requestLocal<T>(init: () => T): RequestLocal<T> {
     },
   };
   return local;
+}
+
+/**
+ * Keep this request's invocation alive until `promise` settles, without delaying the response.
+ * The work starts when you create the promise. A rejection is logged, not thrown. Works in any
+ * code that runs during a request. Throws outside a request.
+ */
+export function waitUntil(promise: Promise<unknown>): void {
+  runtime('waitUntil()').waitUntil(promise);
 }

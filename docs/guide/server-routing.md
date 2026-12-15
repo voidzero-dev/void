@@ -353,3 +353,30 @@ export const GET = defineHandler(cors({ origin: 'https://app.example.com' }), (c
 Up to 5 middleware can be passed before the handler, with full type inference for each position.
 
 See the [Hono integration guide](../integrations/hono.md) for more examples.
+
+## Background work {#background-work}
+
+To do work the response shouldn't wait for, such as recording an audit event, start it and pass the promise to `waitUntil()` from `void`. The response goes out at once, and the invocation stays alive until the promise settles:
+
+```ts
+// routes/api/posts/[id].ts
+import { defineHandler, waitUntil } from 'void';
+import { recordAudit } from '../../../src/audit';
+import { savePost } from '../../../src/posts';
+
+export const PUT = defineHandler(async (c) => {
+  const id = c.req.param('id') ?? '';
+  const { title } = await c.req.json<{ title: string }>();
+  await savePost(id, title);
+  waitUntil(recordAudit('post.updated', { id }));
+  return c.json({ ok: true });
+});
+```
+
+`waitUntil()` works in any code that runs during a request: a helper, a page loader, a cron job, a queue consumer, a WebSocket hook or a Durable Object method. It throws outside a request.
+
+- **The work starts when you create the promise.** It runs alongside the response body, not after it. To start something only once a write has finished, await the write first, as above.
+- **A failure is logged** as `[void] waitUntil() work failed:` and never reaches the response.
+- **Limits.** On Cloudflare, Void hands the promise to the invocation's own `waitUntil`, which Workers stops 30 seconds after the response ends or the client leaves. On the Node, Bun and Deno targets, the work runs in the server process, and work still running when the process exits is lost. A prerendered page's work finishes before the build moves on, and [`testEnv.run()`](./testing.md#background-work) waits for it.
+
+On Cloudflare, `c.executionCtx.waitUntil()` and `waitUntil` from `cloudflare:workers` keep working. Use the one from `void` in code that also runs on a Node target or under `testEnv.run()`.

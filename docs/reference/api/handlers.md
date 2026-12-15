@@ -274,3 +274,23 @@ function defineHead<P = Record<string, unknown>>(
   handler: (c: CloudContext, props: P) => HeadConfig | undefined,
 ): (c: CloudContext, props: P) => HeadConfig | undefined;
 ```
+
+## `waitUntil(promise)` {#waituntil-promise}
+
+Keeps the current invocation alive until `promise` settles, without delaying the response. Works in any code that runs during a request, including cron jobs, queue consumers, WebSocket hooks and Durable Object methods. A rejection is logged, not thrown. Throws outside a request. See [Background work](../../guide/server-routing.md#background-work).
+
+```ts
+import { defineHandler, waitUntil } from 'void';
+
+export const POST = defineHandler(async (c) => {
+  const event = await c.req.json<{ name: string }>();
+  waitUntil(fetch('https://analytics.example.com/events', { method: 'POST', body: event.name }));
+  return c.body(null, 204);
+});
+```
+
+**Signature:**
+
+```ts
+function waitUntil(promise: Promise<unknown>): void;
+```
