@@ -1,6 +1,7 @@
 import { expect, it } from 'vite-plus/test';
 import {
   currentSecurityModelId,
+  DEFAULT_SECURITY_MODEL,
   isRenamedSecurityModelId,
   securityModelSavedIds,
   securityEstimateInputTokens,
@@ -44,4 +45,12 @@ it('reads a renamed model ID as the model that replaced it', () => {
     'openai/gpt-6.1-sol',
   ]);
   expect(securityModelSavedIds('openai/gpt-6.1-terra')).toEqual(['openai/gpt-6.1-terra']);
+  expect(currentSecurityModelId('@cf/deepseek-ai/deepseek-v4.1-flash-1017')).toBe(
+    '@cf/deepseek-ai/deepseek-v4.1-flash-1214',
+  );
+  expect(securityModelSavedIds('@cf/deepseek-ai/deepseek-v4.1-flash-1214')).toEqual([
+    '@cf/deepseek-ai/deepseek-v4.1-flash-1214',
+    '@cf/deepseek-ai/deepseek-v4.1-flash-1017',
+  ]);
+  expect(DEFAULT_SECURITY_MODEL).toBe('@cf/deepseek-ai/deepseek-v4.1-flash-1214');
 });

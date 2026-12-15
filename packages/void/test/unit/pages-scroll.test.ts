@@ -68,6 +68,7 @@ async function setup(
           ? { getAttribute: () => null }
           : (elements[id] ?? null),
     head: { querySelectorAll: () => [], querySelector: () => null },
+    querySelector: () => null,
   });
   const engine = await createPageNavigationEngine({
     adapter: {

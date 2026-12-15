@@ -782,6 +782,7 @@ export async function acquirePlatformDatabaseLifecycleLockConnection(
     preparePlatformSandboxDrainConnection(client, requiredAdmissionProtocol);
   release.assertFlagsRollbackSafe = () => assertFlagsRollbackSafe(client);
   release.assertWorkflowRollbackSafe = () => assertWorkflowRollbackSafe(client);
+  release.assertProjectLimitsRollbackSafe = () => assertProjectLimitsRollbackSafe(client);
   release.verifyDatabase = (runtimeDirectory, database) =>
     verifyPlatformDatabaseConnection(client, runtimeDirectory, database);
   return release;
@@ -1140,6 +1141,25 @@ export async function assertFlagsRollbackSafe(client: QueryConnection): Promise<
   if (result.rows[0]?.in_use !== false) {
     throw new Error(
       'platform: This installation has feature flag resources or pending cleanup jobs. Choose a runtime that supports feature flags.',
+    );
+  }
+}
+
+/**
+ * Older runtimes require exactly their own plan limit keys, so a catalog that saves a
+ * project limit makes every plan read fail there. The catalog omits a limit at its
+ * default, so only plans an operator changed can block the rollback.
+ */
+export async function assertProjectLimitsRollbackSafe(client: QueryConnection): Promise<void> {
+  const result = await client.query<{ plans: Array<string> | null }>(
+    `SELECT array_agg(plan->>'id' ORDER BY plan->>'id') AS plans
+     FROM platform_settings, LATERAL jsonb_array_elements(value->'plans') plan
+     WHERE key='plans:catalog' AND (plan->'limits') ?| ARRAY['maxProjects']`,
+  );
+  const plans = result.rows[0]?.plans ?? [];
+  if (plans.length > 0) {
+    throw new Error(
+      `platform: The rollback runtime cannot read the project limits saved on these plans: ${plans.join(', ')}. Choose a rollback runtime that supports project limits, or first set those limits to 0 with \`void platform config plans set <plan-id> --file <file>\`, or reset a built-in plan with \`void platform config plans reset <plan-id>\`.`,
     );
   }
 }
