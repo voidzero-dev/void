@@ -4,11 +4,7 @@
  * itself returns (`message` of the 202 reply, the bypass 409).
  */
 import type { PublicApprovalMode } from '@void/platform/security-policy';
-import {
-  publicBypassByProject,
-  publicBypassOffer,
-  urgentDismissalOffer,
-} from '@void/platform/security-policy';
+import { publicBypassOffer, urgentDismissalOffer } from '@void/platform/security-policy';
 import { SECURITY_GATE_UNREAD_FILES } from './public-gate-judge.ts';
 import type { SecurityPublicRequestState } from './schema.ts';
 
@@ -83,8 +79,8 @@ export function publicRequestCopy(input: PublicRequestCopyInput): string {
         : `Stays protected: the live deployment ${deploymentId} cannot be scanned (its code was not kept for scanning). Deploy again; that deploy is scanned before ${slug} goes public.`;
     case 'held_no_result':
       return input.reason === SECURITY_GATE_UNREAD_FILES
-        ? `Stays protected: the security scan could not read some project files (too large, not text, or a path the scanner cannot send). Fix them and deploy again, or ${publicBypassOffer(input.publicApproval, 'reason')}`
-        : `Stays protected: the security scan did not finish (${noResultCause(input.reason)}). Ask again, deploy again, or ${publicBypassOffer(input.publicApproval, 'reason')}`;
+        ? `Stays protected: the security scan could not read some project files (too large, not text, or a path the scanner cannot send). Fix them and deploy again, or ${publicBypassOffer(input.publicApproval, ' with a reason.')}`
+        : `Stays protected: the security scan did not finish (${noResultCause(input.reason)}). Ask again, deploy again, or ${publicBypassOffer(input.publicApproval, ' with a reason.')}`;
     case 'waiting_approval':
       return `Stays protected: a platform administrator must approve making ${slug} public.`;
     case 'passed':
@@ -105,7 +101,7 @@ export function oldCliHeldLine(
   if (state === 'waiting_approval') {
     return `${slug} stays protected until a platform administrator approves its public request.`;
   }
-  return `${slug} stays protected until a security scan passes (public request). Reconcile does not speed this up; you get an email. ${publicBypassByProject(publicApproval) ? 'To bypass, update the void CLI.' : 'A platform administrator can bypass the scan.'}`;
+  return `${slug} stays protected until a security scan passes (public request). Reconcile does not speed this up; you get an email. ${publicApproval === 'project' ? 'To bypass, update the void CLI.' : 'A platform administrator can bypass the scan.'}`;
 }
 
 /** 403 refusals under `zeroTrust.publicApproval: admin`, for project members. */

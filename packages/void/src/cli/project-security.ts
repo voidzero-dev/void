@@ -1,7 +1,6 @@
 import { securityPickProblemNote } from '@void/platform/security-models';
 import {
   PUBLIC_BYPASS_COMMAND,
-  publicBypassByProject,
   publicBypasser,
   publicBypassOffer,
   SECURITY_ERRORS,
@@ -334,8 +333,8 @@ export function publicRequestLines(
   const target = cleanLine(request.targetDeploymentId);
   // Without the status the CLI cannot tell who may bypass: the copy names the one who always can.
   const mode = status.publicApproval ?? null;
-  const membersBypass = publicBypassByProject(mode);
-  const orBypass = publicBypassOffer(mode, 'command');
+  const membersBypass = mode === 'project';
+  const orBypass = publicBypassOffer(mode, `: ${PUBLIC_BYPASS_COMMAND}`);
   const reason = request.heldReason;
   const lines: Array<string> = [];
   switch (request.state) {

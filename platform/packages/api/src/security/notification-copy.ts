@@ -4,11 +4,7 @@
  * can be forwarded. Model text is cut to 120 characters, human text to 300, never a link.
  */
 import type { PublicApprovalMode } from '@void/platform/security-policy';
-import {
-  PUBLIC_BYPASS_COMMAND,
-  publicBypassByProject,
-  publicBypassOffer,
-} from '@void/platform/security-policy';
+import { PUBLIC_BYPASS_COMMAND, publicBypassOffer } from '@void/platform/security-policy';
 import type { SecuritySeverity } from './schema.ts';
 
 const NANO_USD_PER_CENT = 10_000_000;
@@ -446,8 +442,8 @@ export function composeSecurityPublicHeldEmail(
     }
   }
   const review = `Review:  void project zero-trust status --project ${data.slug}`;
-  const members = publicBypassByProject(data.publicApproval);
-  const orBypass = publicBypassOffer(data.publicApproval, 'plain');
+  const members = data.publicApproval === 'project';
+  const orBypass = publicBypassOffer(data.publicApproval, '.');
   const bypassActions = members ? [review, `Bypass:  ${PUBLIC_BYPASS_COMMAND}`] : [review];
   let subject: string;
   let notes: Array<string>;

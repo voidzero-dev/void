@@ -10,7 +10,6 @@ import type { PublicApprovalMode } from '@void/platform/security-policy';
 import {
   PUBLIC_BYPASS_COMMAND,
   parseSecurityFindingLabel,
-  publicBypassByProject,
   publicBypasser,
   publicBypassOffer,
   securityTraceLines,
@@ -98,32 +97,30 @@ export async function loadSecurityPage(
       { state, urgent, severity: null },
       { limit: SECURITY_PAGE_FINDINGS_SHOWN, afterNumber: null },
     );
-  const [status, urgentOpen, open, resolved, request, bypasses, modelChoices, publicApproval] =
-    await Promise.all([
-      projectSecurityStatus({
-        db,
-        project,
-        viewer,
-        capability: input.capability,
-        ...(input.now === undefined ? {} : { now: input.now }),
-      }),
-      // Urgent findings load on their own so none falls past the cap on the other open ones.
-      list('open', true),
-      list('open', false),
-      list('resolved', false),
-      openPublicRequestView(db, project.id),
-      db
-        .select({
-          at: securityScanBypasses.created_at,
-          role: securityScanBypasses.actor_role,
-          reason: securityScanBypasses.reason,
-        })
-        .from(securityScanBypasses)
-        .where(eq(securityScanBypasses.project_id, project.id))
-        .orderBy(desc(securityScanBypasses.created_at)),
-      readSecurityProjectModelChoices(db, project.id),
-      readPublicApprovalMode(db),
-    ]);
+  const [status, urgentOpen, open, resolved, request, bypasses, modelChoices] = await Promise.all([
+    projectSecurityStatus({
+      db,
+      project,
+      viewer,
+      capability: input.capability,
+      ...(input.now === undefined ? {} : { now: input.now }),
+    }),
+    // Urgent findings load on their own so none falls past the cap on the other open ones.
+    list('open', true),
+    list('open', false),
+    list('resolved', false),
+    openPublicRequestView(db, project.id),
+    db
+      .select({
+        at: securityScanBypasses.created_at,
+        role: securityScanBypasses.actor_role,
+        reason: securityScanBypasses.reason,
+      })
+      .from(securityScanBypasses)
+      .where(eq(securityScanBypasses.project_id, project.id))
+      .orderBy(desc(securityScanBypasses.created_at)),
+    readSecurityProjectModelChoices(db, project.id),
+  ]);
   const newest = bypasses[0];
   const openShown = [
     ...urgentOpen.findings,
@@ -166,7 +163,7 @@ export async function loadSecurityPage(
         : null,
     },
     modelChoices,
-    publicApproval,
+    publicApproval: await readPublicApprovalMode(db),
   };
 }
 
@@ -558,12 +555,12 @@ function heldBudgetCopy(data: SecurityPageData): string | null {
     (cause === 'project_cap' || cause === 'project_reserve') &&
     (left === null || (cause === 'project_cap' ? left > 0 : reserve !== null && reserve <= left));
   if (raised) {
-    return `Stays protected: the scan was skipped because this project's monthly scan budget ran out. It was raised since; ask again with void project zero-trust public, or ${publicBypassOffer(data.publicApproval, 'reason')}`;
+    return `Stays protected: the scan was skipped because this project's monthly scan budget ran out. It was raised since; ask again with void project zero-trust public, or ${publicBypassOffer(data.publicApproval, ' with a reason.')}`;
   }
   const skipped = budgetSkipCopy(cause, budget, data.status.model.id);
   const way =
     cause === 'project_cap'
-      ? `A project admin or owner can raise the cap (void project security budget), or ${publicBypassOffer(data.publicApproval, 'reason')}`
+      ? `A project admin or owner can raise the cap (void project security budget), or ${publicBypassOffer(data.publicApproval, ' with a reason.')}`
       : `${publicBypasser(data.publicApproval)} can bypass the scan with a reason.`;
   return `Stays protected until the scan can run. ${skipped} ${way}`;
 }
@@ -639,7 +636,7 @@ function modelLine(data: SecurityPageData): string | null {
 function bypassOffered(data: SecurityPageData): boolean {
   const state = data.request?.state;
   return (
-    publicBypassByProject(data.publicApproval) &&
+    data.publicApproval === 'project' &&
     data.status.urgent.count === 0 &&
     (state === 'waiting_scan' || state === 'held_no_result' || state === 'needs_deploy')
   );
