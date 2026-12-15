@@ -130,7 +130,7 @@ it.each([undefined, false, true])(
     expect(fetch).not.toHaveBeenCalled();
   },
 );
-it('reports the cloudflare settings a managed deployment ignores', async () => {
+it('refuses cloudflare settings a managed deployment cannot honor', async () => {
   writeFileSync(
     join(root, 'void.config.ts'),
     `export default ${JSON.stringify({
@@ -141,14 +141,11 @@ it('reports the cloudflare settings a managed deployment ignores', async () => {
       },
     })};`,
   );
-  const { warnings } = await prepareDeployArtifact(root);
-  expect(warnings).toEqual([
-    expect.stringContaining(
-      'Void platform deploys ignore cloudflare.analytics_engine_datasets, cloudflare.r2_buckets binding UPLOADS in void.config.ts',
-    ),
-  ]);
+  await expect(prepareDeployArtifact(root)).rejects.toThrow(
+    "Void platforms don't support cloudflare.analytics_engine_datasets in void.config.ts.",
+  );
 });
-it('reports only bindings missing from the packaged Worker', async () => {
+it('refuses only bindings missing from the packaged Worker', async () => {
   writeFileSync(
     join(root, 'void.config.ts'),
     `export default {
@@ -158,16 +155,26 @@ it('reports only bindings missing from the packaged Worker', async () => {
       kv_namespaces: [{ binding: 'KV', id: 'local' }],
       r2_buckets: [{ binding: 'FILES', bucket_name: 'files' }],
       hyperdrive: [{ binding: 'HYPERDRIVE', id: 'main' }, { binding: 'REPORTING', id: 'reports' }],
-      ai: { binding: 'MODELS' },
+    },
+  };`,
+  );
+  await expect(prepareDeployArtifact(root)).rejects.toThrow(
+    "Void platforms don't support cloudflare.kv_namespaces binding KV, cloudflare.hyperdrive binding REPORTING in void.config.ts.",
+  );
+
+  writeFileSync(
+    join(root, 'void.config.ts'),
+    `export default {
+    database: 'pg',
+    inference: { bindings: { db: true, kv: false, storage: 'FILES', ai: true } },
+    cloudflare: {
+      r2_buckets: [{ binding: 'FILES', bucket_name: 'files' }],
+      hyperdrive: [{ binding: 'HYPERDRIVE', id: 'main' }],
     },
   };`,
   );
   const { artifact, warnings } = await prepareDeployArtifact(root);
-  expect(warnings).toEqual([
-    expect.stringContaining(
-      'cloudflare.kv_namespaces binding KV, cloudflare.hyperdrive binding REPORTING, cloudflare.ai binding MODELS in void.config.ts',
-    ),
-  ]);
+  expect(warnings).toEqual([]);
   expect(artifact.manifest.bindings).toEqual({
     hyperdrive: ['HYPERDRIVE'],
     r2: ['FILES'],
@@ -175,7 +182,7 @@ it('reports only bindings missing from the packaged Worker', async () => {
   });
 });
 
-it('packages explicit static output without scanning unused Durable Objects for warnings', async () => {
+it('refuses explicit static output bindings without scanning unused Durable Objects', async () => {
   writeFileSync(
     join(root, 'void.config.ts'),
     `export default {
@@ -187,9 +194,9 @@ it('packages explicit static output without scanning unused Durable Objects for 
   for (const name of ['counter-store.ts', 'counterStore.ts']) {
     writeFileSync(join(root, 'durable-objects', name), 'export default class Store {}');
   }
-  const { artifact, warnings } = await prepareDeployArtifact(root);
-  expect(artifact.manifest.type).toBe('static');
-  expect(warnings).toEqual([expect.stringContaining('cloudflare.durable_objects binding COUNTER')]);
+  await expect(prepareDeployArtifact(root)).rejects.toThrow(
+    "Void platforms don't support cloudflare.durable_objects binding COUNTER in void.config.ts.",
+  );
 });
 
 it('reports no warnings when a managed deployment honors every setting', async () => {

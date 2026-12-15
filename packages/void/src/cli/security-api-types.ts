@@ -71,6 +71,11 @@ export type ProjectSecurityStatus = {
     /** The project's own rule; older platforms do not send it. */
     override?: 'inherit' | 'always' | 'never' | null;
   };
+  /**
+   * Who approves going public. Under `admin` only a platform administrator can bypass the
+   * scan or clear an urgent finding by hand. `null`: the platform could not tell.
+   */
+  publicApproval: 'project' | 'admin' | null;
   /** The models this project can pick; older platforms do not send it. */
   modelChoices?: { choices: Array<{ id: string; thirdParty: boolean }> };
   urgent: {

@@ -16,7 +16,7 @@ Choose a plan to inspect or edit it, copy one into a new plan, or choose the def
 
 ## Signup Default
 
-A new installation gives new accounts the `standard` plan. It has the limits of `pro`, plus a limit of 20 projects per account:
+A new installation gives new accounts the `standard` plan. It has the limits of `pro`, plus 20 projects per account and 20 D1, KV, R2 and Queue resources per project:
 
 - Per account each month: 100 million requests, 500,000 AI neurons, 200 Sandbox hours, 20 Browser Run hours and 50,000 image transformations.
 - Per request: 50 ms of CPU by default, up to 30 seconds when an app asks for more, and 1,000 subrequests.
@@ -112,6 +112,7 @@ Limits are nonnegative whole numbers; `0` means unlimited by the plan. Build tim
 | `concurrentBuilds`               | Simultaneous builds                                                                         |
 | `buildTimeoutMinutes`            | Build timeout in minutes                                                                    |
 | `maxProjects`                    | Projects an account owns, not counting previews                                             |
+| `resourcesPerProject`            | D1 databases, KV namespaces, R2 buckets and Queues a project provisions                     |
 
 ### AI neuron limits
 
@@ -138,7 +139,13 @@ To replace a Workflow at the definition limit, remove it and deploy. On the defa
 
 The built-in `standard` plan allows 20 projects. The other built-in plans and your own plans, including one you named `standard`, have no project limit unless you set one.
 
-A plan that sets a project limit other than its default blocks a [rollback](../installation/maintenance.md#upgrade-the-platform) to a runtime from before project limits.
+### Resource limit
+
+`resourcesPerProject` counts a project's D1 databases, KV namespaces, R2 buckets and Queues. A deploy that would provision more is refused before anything is provisioned. A resource stays with its project until the project is deleted, so one the app no longer binds still counts. A project already above a lowered limit keeps deploying as long as it adds no resources.
+
+The built-in `standard` plan allows 20 resources per project. Other plans have no resource limit unless you set one.
+
+A plan that sets `maxProjects` or `resourcesPerProject` to anything other than its default blocks a [rollback](../installation/maintenance.md#upgrade-the-platform) to a runtime from before these limits.
 
 ### Build and runtime limits
 
@@ -148,7 +155,7 @@ The CPU and subrequest limits apply to every invocation of application code: a r
 
 Advanced files can also set `"allowShortSlugs": true` to permit project slugs of five characters or fewer, or `false` to require longer slugs for future changes. Existing project URLs are preserved. Copying a plan inherits this setting; the built-in `free` plan disables it and the other built-in plans enable it.
 
-Storage figures shown for D1, R2, and KV are informational and cannot be edited as enforced quotas. Static deployments keep their existing retention policy.
+Plans have no storage limits. Earlier releases showed D1, R2 and KV storage figures that were never enforced; saved plans that contain them still load, and the figures are dropped. Static deployments keep their existing retention policy.
 
 The preview shows the affected account count and checks a sample for accounts already above a proposed quota. Lowering a quota can restrict existing apps, including accounts outside that sample. Usage history and billing periods are preserved, so a plan change does not reset usage. Manual administrator suspensions remain in effect.
 

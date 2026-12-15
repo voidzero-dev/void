@@ -1155,6 +1155,112 @@ it('uploads Worker limits, placement and cache with pinned secrets', async () =>
   }
 });
 
+it('keeps every Build Output binding when uploading with pinned secrets', async () => {
+  const prepared = await output({ secrets: { required: ['AUTH_SECRET'] } });
+  try {
+    await pinActiveWorkerSecrets({
+      output: prepared,
+      activeVersionId: '11111111-1111-4111-8111-111111111111',
+      bindings: [{ name: 'AUTH_SECRET', type: 'secret_text' }],
+      requiredNames: ['AUTH_SECRET'],
+    });
+    const workerPath = getWorkerConfigPath(prepared.directory);
+    const worker = JSON.parse(readFileSync(workerPath, 'utf8'));
+    worker.env = {
+      ...worker.env,
+      EVENTS: { type: 'pipeline', streamId: 'stream-id' },
+      NETWORK: { type: 'vpc-network', tunnelId: 'tunnel-id' },
+      VIDEOS: { type: 'stream' },
+      LOGS: { type: 'logfwdr', destination: 'audit' },
+      TELEMETRY: { type: 'otlp' },
+      TOKEN: { type: 'oidc-token', audience: 'https://api.example.test', alg: 'ES256' },
+      AWS: {
+        type: 'federated-credential',
+        provider: 'aws',
+        roleArn: 'arn:aws:iam::123456789012:role/app',
+        region: 'us-east-1',
+      },
+      CALLS: { type: 'realtime-kit', id: 'app-id' },
+      MEMORY: { type: 'agent-memory', namespace: 'memories' },
+      SQL: { type: 'analytics-sql' },
+      FUTURE: {
+        type: 'unsafe:future_product',
+        setting: { level: 2 },
+        dev: { plugin: { package: 'future-dev', name: 'FutureProduct' } },
+      },
+    };
+    writeFileSync(workerPath, JSON.stringify(worker));
+    const uploads: Array<Record<string, unknown>> = [];
+    const server = createServer(async (request, response) => {
+      const chunks: Array<Buffer> = [];
+      for await (const chunk of request) {
+        chunks.push(Buffer.from(chunk));
+      }
+      if (request.method === 'POST') {
+        uploads.push(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+      }
+      response.writeHead(200, { 'Content-Type': 'application/json' });
+      response.end(
+        JSON.stringify({
+          success: true,
+          errors: [],
+          result:
+            request.method === 'GET'
+              ? {
+                  id: '11111111-1111-4111-8111-111111111111',
+                  bindings: [{ name: 'AUTH_SECRET', type: 'secret_text' }],
+                }
+              : { id: '22222222-2222-4222-8222-222222222222', urls: [] },
+        }),
+      );
+    });
+    await uploadPinnedCloudflareVersion({
+      output: prepared,
+      accountId: 'account-id',
+      apiBaseUrl: await listen(server),
+      workerName: 'void-test',
+      token: 'synthetic-token',
+      atomic: false,
+      verifyUploader: () => true,
+    });
+    expect(uploads).toHaveLength(1);
+    expect(uploads[0]?.bindings).toEqual(
+      expect.arrayContaining([
+        {
+          name: 'AUTH_SECRET',
+          type: 'inherit',
+          version_id: '11111111-1111-4111-8111-111111111111',
+        },
+        { name: 'EVENTS', type: 'pipelines', stream: 'stream-id' },
+        { name: 'NETWORK', type: 'vpc_network', tunnel_id: 'tunnel-id' },
+        { name: 'VIDEOS', type: 'stream' },
+        { name: 'LOGS', type: 'logfwdr', destination: 'audit' },
+        { name: 'TELEMETRY', type: 'otlp' },
+        {
+          name: 'TOKEN',
+          type: 'oidc_token',
+          audience: 'https://api.example.test',
+          alg: 'ES256',
+        },
+        {
+          name: 'AWS',
+          type: 'federated_credential',
+          provider: 'aws',
+          role_arn: 'arn:aws:iam::123456789012:role/app',
+          region: 'us-east-1',
+        },
+        { name: 'CALLS', type: 'realtimekit', app_id: 'app-id' },
+        { name: 'MEMORY', type: 'agent_memory', namespace: 'memories' },
+        { name: 'SQL', type: 'analytics' },
+        { name: 'FUTURE', type: 'future_product', setting: { level: 2 } },
+      ]),
+    );
+    expect(uploads[0]?.bindings).toHaveLength(12);
+  } finally {
+    await prepared.dispose();
+  }
+});
+
 /** Upload with pinned secrets to a fake API whose upload reply carries `replyPlacement`. */
 async function uploadTargeted(
   placement: Record<string, string>,
@@ -1400,7 +1506,8 @@ it.each(['missing', 'owned', 'foreign', 'malformed', 'unrelated 404'] as const)(
 );
 
 serialIt.each([
-  'unsafe binding',
+  'streaming tail consumers',
+  'image URL transformations',
   'unknown export',
   'scheduler Container',
   'explicit secret collision',
@@ -1419,8 +1526,11 @@ serialIt.each([
       ).toBe(true);
       const workerPath = getWorkerConfigPath(prepared.directory);
       const worker = JSON.parse(readFileSync(workerPath, 'utf8'));
-      if (mode === 'unsafe binding') {
-        worker.env.BAD = { type: 'unsafe:unknown_product', value: 'unapproved' };
+      if (mode === 'streaming tail consumers') {
+        worker.experimental = { streamingTailConsumers: [{ worker: 'streaming-tail-worker' }] };
+      }
+      if (mode === 'image URL transformations') {
+        worker.images = { urlTransformations: { enabled: true } };
       }
       if (mode === 'unknown export') {
         worker.exports = { Job: { type: 'unapproved', name: 'jobs' } };
@@ -1461,13 +1571,15 @@ serialIt.each([
           runCf,
         }),
       ).rejects.toThrow(
-        mode === 'unknown export'
-          ? 'invalid Worker config'
-          : mode === 'scheduler Container'
-            ? 'Scheduler-managed'
-            : mode === 'explicit secret collision'
-              ? 'invalid explicit value or binding'
-              : 'Cloudflare binding BAD cannot be uploaded with pinned secrets.',
+        mode === 'streaming tail consumers'
+          ? 'Cloudflare Worker setting experimental cannot be uploaded with pinned secrets'
+          : mode === 'image URL transformations'
+            ? 'Cloudflare Worker setting images cannot be uploaded with pinned secrets'
+            : mode === 'unknown export'
+              ? 'invalid Worker config'
+              : mode === 'scheduler Container'
+                ? 'Scheduler-managed'
+                : 'invalid explicit value or binding',
       );
       expect(fetch).not.toHaveBeenCalled();
       expect(runCf).not.toHaveBeenCalled();
@@ -2026,12 +2138,13 @@ serialIt.each([
 });
 
 it.each([false, true])(
-  'publishes the intended custom domain before pinned-secret bootstrap readiness (atomic=%s)',
+  'publishes the intended custom domain and Worker settings before pinned-secret bootstrap readiness (atomic=%s)',
   async (atomic) => {
     const current = '11111111-1111-4111-8111-111111111111';
     const next = '22222222-2222-4222-8222-222222222222';
     const domain = 'app.example.com';
     const observability = { enabled: true, logs: { enabled: true }, traces: { enabled: true } };
+    const tailConsumers = [{ service: 'tail-worker' }];
     const triggerConfig = {
       workers_dev: false,
       preview_urls: false,
@@ -2040,9 +2153,11 @@ it.each([false, true])(
       queueConsumers: [],
       workflows: [],
       observability,
+      tailConsumers,
     };
     const prepared = await output({
       observability,
+      tail_consumers: tailConsumers,
       workers_dev: false,
       preview_urls: false,
       routes: triggerConfig.routes,
@@ -2060,9 +2175,20 @@ it.each([false, true])(
         for await (const chunk of request) {
           chunks.push(Buffer.from(chunk));
         }
-        expect(JSON.parse(Buffer.concat(chunks).toString())).toEqual({ observability });
+        expect(JSON.parse(Buffer.concat(chunks).toString())).toEqual({
+          observability,
+          tail_consumers: tailConsumers,
+        });
         expect(active).toBe(next);
         events.push('settings');
+      }
+      if (request.method === 'POST') {
+        const chunks: Array<Buffer> = [];
+        for await (const chunk of request) {
+          chunks.push(Buffer.from(chunk));
+        }
+        // Tail consumers are a Worker setting; the version upload does not apply them.
+        expect(JSON.parse(Buffer.concat(chunks).toString())).not.toHaveProperty('tail_consumers');
       }
       request.resume();
       response.writeHead(200, { 'Content-Type': 'application/json' });
@@ -2580,10 +2706,21 @@ it.each([
   { label: 'disable', observability: { enabled: false }, rejected: false },
   { label: 'omit', observability: undefined, rejected: false },
   { label: 'reject', observability: { enabled: true }, rejected: true },
+  {
+    label: 'tail consumers',
+    observability: undefined,
+    tailConsumers: [{ service: 'tail-worker' }],
+    rejected: false,
+  },
 ])(
-  'publishes explicit observability with the real cf trigger transport: $label',
-  async ({ observability, rejected }) => {
-    const prepared = await output({ workers_dev: false, preview_urls: false, observability });
+  'publishes explicit Worker settings with the real cf trigger transport: $label',
+  async ({ observability, tailConsumers, rejected }) => {
+    const prepared = await output({
+      workers_dev: false,
+      preview_urls: false,
+      observability,
+      tail_consumers: tailConsumers,
+    });
     const requests: Array<{ method: string; path: string; body: unknown; authorization?: string }> =
       [];
     const apiBaseUrl = await listen(
@@ -2633,12 +2770,15 @@ it.each([
       });
       expect(result, result.stdout + result.stderr).toMatchObject({ status: rejected ? 1 : 0 });
       expect(requests.filter(({ method }) => method === 'PATCH')).toEqual(
-        observability
+        observability || tailConsumers
           ? [
               {
                 method: 'PATCH',
                 path: '/client/v4/accounts/account-id/workers/scripts/void-test/script-settings',
-                body: { observability },
+                body: {
+                  ...(observability ? { observability } : {}),
+                  ...(tailConsumers ? { tail_consumers: tailConsumers } : {}),
+                },
                 authorization: 'Bearer synthetic-token',
               },
             ]
@@ -3489,7 +3629,7 @@ describe('settings credential before activation', () => {
     const message = formatCloudflareActivationError(result as Exclude<typeof result, { ok: true }>);
     expect(message).toContain('production traffic is unchanged');
     expect(message).toContain(
-      'Could not get the Cloudflare session credential for publishing Worker settings (observability, logpush), so no version was uploaded: the session uses a Global API Key (CLOUDFLARE_API_KEY), which this step cannot use.',
+      'Could not get the Cloudflare session credential for publishing Worker settings (observability, logpush, tail consumers), so no version was uploaded: the session uses a Global API Key (CLOUDFLARE_API_KEY), which this step cannot use.',
     );
   });
 
