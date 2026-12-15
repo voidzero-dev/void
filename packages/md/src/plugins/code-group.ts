@@ -60,10 +60,8 @@ export function codeGroupPlugin(md: MarkdownExit): void {
           `<input type="radio" name="vmd-code-group-${group}" id="${id}" autocomplete="off"` +
           `${tab === 1 ? ' checked' : ''}>` +
           `<label for="${id}" data-title="${title}">${title}</label>`;
-        // The pre-wrapper turns ` active` into the class that shows the block.
-        if (tab === 1) {
-          child.info += ' active';
-        }
+        // Keep the visible block in sync with the checked radio, even for fences marked active.
+        child.meta = { ...(child.meta as Record<string, unknown>), codeGroupActive: tab === 1 };
       }
 
       return `<div class="code-group"><div class="tabs">${tabs}</div><div class="blocks">\n`;
