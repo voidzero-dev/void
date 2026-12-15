@@ -49,6 +49,12 @@ const SECURE_HEADERS_CONFLICT =
   "Browsers enforce both, so use one: remove `csp`, or remove secureHeaders' contentSecurityPolicy. " +
   'https://void.cloud/guide/pages-routing/content-security-policy#use-hono-s-secureheaders-instead';
 
+const APP_NONCE_CONFLICT =
+  '[void] Middleware replaced secureHeadersNonce while `csp` is set in void.config.ts. ' +
+  "Void rendered this page's tags with the app's nonce, but its policy allows only Void's, so the browser blocks them. " +
+  'Use one: remove `csp`, or stop setting secureHeadersNonce and let Void make the nonce. ' +
+  'https://void.cloud/guide/pages-routing/content-security-policy#use-hono-s-secureheaders-instead';
+
 function isHtml(response: Response): boolean {
   return response.headers.get('content-type')?.toLowerCase().startsWith('text/html') === true;
 }
@@ -67,6 +73,13 @@ export function createCspMiddleware({
       warned.add(key);
       console.warn(message);
     }
+  };
+  /** A second source of policy: an error in `void dev`, a warning once in production. */
+  const conflict = (key: string, message: string): void => {
+    if (dev) {
+      throw new Error(message);
+    }
+    warnOnce(key, message);
   };
   const handleReport =
     resolved.report === true
@@ -102,13 +115,15 @@ export function createCspMiddleware({
     if (existing.some((value) => sent.has(value))) {
       return;
     }
+    // Middleware that makes its own nonce, as apps did before `csp`, leaves Void's tags with a
+    // nonce Void's policy doesn't allow.
+    if (c.get('secureHeadersNonce') !== nonce) {
+      conflict('app-nonce', APP_NONCE_CONFLICT);
+    }
     // Only code that read secureHeadersNonce, such as secureHeaders' NONCE, can put this
     // request's nonce in a policy; a routing.headers rule can't know it.
     if (existing.some((value) => value.includes(`'nonce-${nonce}'`))) {
-      if (dev) {
-        throw new Error(SECURE_HEADERS_CONFLICT);
-      }
-      warnOnce('secure-headers', SECURE_HEADERS_CONFLICT);
+      conflict('secure-headers', SECURE_HEADERS_CONFLICT);
     }
     const policy = c.get('csp');
     if (!policy || !isHtml(c.res)) {

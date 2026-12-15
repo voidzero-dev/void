@@ -291,4 +291,4 @@ export default defineMiddleware(async (c, next) => {
 });
 ```
 
-Use one or the other. With `csp` set, a `secureHeaders` policy built with `NONCE` is an error in `void dev` and a warning in production, and `void build` warns about middleware that sets `contentSecurityPolicy`. `c.get('secureHeadersNonce')` keeps returning Void's nonce under `csp`.
+Use one or the other. With `csp` set, a `secureHeaders` policy built with `NONCE`, or middleware that sets its own `secureHeadersNonce`, is an error in `void dev` and a warning in production, and `void build` warns about middleware that sets `contentSecurityPolicy`. `c.get('secureHeadersNonce')` keeps returning Void's nonce under `csp`.

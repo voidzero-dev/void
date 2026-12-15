@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import type { MiddlewareHandler } from 'hono';
 import { secureHeaders, NONCE } from 'hono/secure-headers';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { compileRouteTable } from '../../src/router/compile.ts';
@@ -154,6 +155,31 @@ describe('CSP step', () => {
     expect(await response.text()).toContain(`<p>${nonceOf(voids ?? null)}</p>`);
     await request(production, '/');
     expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it('is an error in dev, and a warning in production, when middleware sets its own nonce', async () => {
+    // The guide's write-the-header-yourself middleware, left in place after turning on csp.
+    const ownNonce: MiddlewareHandler<CloudEnv> = async (c, next) => {
+      c.set('secureHeadersNonce', 'YXBwLW5vbmNl');
+      c.header('Content-Security-Policy', "script-src 'nonce-YXBwLW5vbmNl'");
+      await next();
+    };
+    const dev = createApp({ dev: true });
+    dev.use(ownNonce);
+    dev.get('/', (c) => c.html(HTML));
+    dev.onError((error) => new Response(error.message, { status: 500 }));
+    const failed = await request(dev, '/');
+    expect(failed.status).toBe(500);
+    expect(await failed.text()).toContain('Middleware replaced secureHeadersNonce');
+
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const production = createApp();
+    production.use(ownNonce);
+    production.get('/', (c) => c.html(HTML));
+    expect((await request(production, '/')).status).toBe(200);
+    await request(production, '/');
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0]?.[0]).toContain('Middleware replaced secureHeadersNonce');
   });
 
   it('answers reports before app middleware, and only when report is true', async () => {
