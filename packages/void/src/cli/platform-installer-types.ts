@@ -63,6 +63,11 @@ export type PlatformInstallationSecrets = Readonly<{
   projectSecretKeysJson: string;
   r2AccessKeyId: string;
   r2SecretAccessKey: string;
+  /** The deployment enables project workload identity (design record 0104). */
+  workloadIdentityEnabled?: boolean;
+  /** Private JWKs keyed by `kid`, and the one the proxy signs with. Empty while off. */
+  workloadIdentityKeysJson?: string;
+  workloadIdentityActiveKid?: string;
   /** Explicitly authorized updates; recovered email identity remains authoritative. */
   workerSecretUpdates?: Readonly<
     Partial<
@@ -72,7 +77,9 @@ export type PlatformInstallationSecrets = Readonly<{
         | 'GITHUB_CLIENT_ID'
         | 'GITHUB_CLIENT_SECRET'
         | 'R2_ACCESS_KEY_ID'
-        | 'R2_SECRET_ACCESS_KEY',
+        | 'R2_SECRET_ACCESS_KEY'
+        | 'WORKLOAD_IDENTITY_ACTIVE_KID'
+        | 'WORKLOAD_IDENTITY_KEYS_JSON',
         string
       >
     >
@@ -88,6 +95,8 @@ export const PLATFORM_WORKER_SECRET_UPDATE_NAMES = [
   'GITHUB_CLIENT_SECRET',
   'R2_ACCESS_KEY_ID',
   'R2_SECRET_ACCESS_KEY',
+  'WORKLOAD_IDENTITY_ACTIVE_KID',
+  'WORKLOAD_IDENTITY_KEYS_JSON',
 ] as const;
 
 export type PlatformWorkerSecretUpdateName = (typeof PLATFORM_WORKER_SECRET_UPDATE_NAMES)[number];

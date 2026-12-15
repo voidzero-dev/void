@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomBytes } from 'node:crypto';
 import { parsePlatformAuthenticationSetup } from '@void/platform';
 import type { PlatformInstallationManifest } from '@void/platform';
 import { Buffer } from './node-buffer.ts';
@@ -48,6 +48,13 @@ export function createPlatformInstallationSecrets(input: {
   projectSecretKeysJson?: string;
   r2AccessKeyId: string;
   r2SecretAccessKey: string;
+  /** The deployment enables workload identity after this run. */
+  workloadIdentityEnabled?: boolean;
+  /** The installed deployment already enables it. */
+  existingWorkloadIdentityEnabled?: boolean;
+  /** Explicit replacement key set and active key ID, supplied together to rotate. */
+  workloadIdentityKeysJson?: string;
+  workloadIdentityActiveKid?: string;
   checkpoint?: Record<string, string> | null;
 }): PlatformInstallationSecrets {
   const checkpoint = input.checkpoint ?? {};
@@ -148,6 +155,21 @@ export function createPlatformInstallationSecrets(input: {
     projectSecretKeysJson: input.projectSecretKeysJson || '',
     required,
   });
+  const workloadIdentityEnabled = input.workloadIdentityEnabled === true;
+  const existingWorkloadIdentityEnabled = input.existingWorkloadIdentityEnabled === true;
+  const workloadIdentityKeyring = resolveWorkloadIdentityKeyring({
+    checkpoint,
+    enabled: workloadIdentityEnabled,
+    existingEnabled: existingWorkloadIdentityEnabled,
+    existingInstallation,
+    keysJson: input.workloadIdentityKeysJson || '',
+    activeKid: input.workloadIdentityActiveKid || '',
+  });
+  // Existing Workers receive the keys when the feature is turned on or an operator rotates them.
+  const workloadIdentityUpdateAuthorized =
+    workloadIdentityKeyring.source !== 'none' &&
+    ((workloadIdentityEnabled && !existingWorkloadIdentityEnabled) ||
+      workloadIdentityKeyring.source === 'explicit');
   const pendingWorkerSecretUpdateIntent = parseWorkerSecretUpdateIntent(
     checkpoint.workerSecretUpdatesJson,
   );
@@ -179,6 +201,12 @@ export function createPlatformInstallationSecrets(input: {
     GITHUB_CLIENT_SECRET: input.githubClientSecret,
     R2_ACCESS_KEY_ID: input.r2AccessKeyId,
     R2_SECRET_ACCESS_KEY: input.r2SecretAccessKey,
+    ...(workloadIdentityUpdateAuthorized
+      ? {
+          WORKLOAD_IDENTITY_ACTIVE_KID: workloadIdentityKeyring.activeKid,
+          WORKLOAD_IDENTITY_KEYS_JSON: workloadIdentityKeyring.keysJson,
+        }
+      : {}),
   });
   return {
     authenticationPreparation: Object.fromEntries(
@@ -240,10 +268,142 @@ export function createPlatformInstallationSecrets(input: {
       'VOID_PLATFORM_R2_SECRET_ACCESS_KEY',
       existingInstallation,
     ),
+    workloadIdentityEnabled,
+    workloadIdentityKeysJson: workloadIdentityKeyring.keysJson,
+    workloadIdentityActiveKid: workloadIdentityKeyring.activeKid,
   };
 }
 
 type ProjectSecretKeyring = Readonly<{ activeVersion: string; keysJson: string; v1Key: string }>;
+
+const WORKLOAD_IDENTITY_KID = /^[A-Za-z0-9._-]{1,64}$/;
+const WORKLOAD_IDENTITY_PRIVATE_FIELDS = ['n', 'e', 'd', 'p', 'q', 'dp', 'dq', 'qi'] as const;
+
+type WorkloadIdentityKeyPair = Readonly<{ activeKid: string; keysJson: string }>;
+
+type WorkloadIdentityKeyring = Readonly<{
+  activeKid: string;
+  keysJson: string;
+  source: 'explicit' | 'checkpoint' | 'generated' | 'none';
+}>;
+
+/** A new RSA signing key for project workload identity tokens (design record 0104). */
+export function generateWorkloadIdentityKeyring(now: Date = new Date()): WorkloadIdentityKeyPair {
+  const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const jwk = privateKey.export({ format: 'jwk' });
+  const activeKid =
+    'wi-' +
+    now.toISOString().slice(0, 10).replaceAll('-', '') +
+    '-' +
+    randomBytes(4).toString('hex');
+  return { activeKid, keysJson: JSON.stringify({ [activeKid]: jwk }) };
+}
+
+function normalizeWorkloadIdentityKeyring(
+  keysJson: string,
+  activeKid: string,
+  keysName: string,
+  activeKidName: string,
+): WorkloadIdentityKeyPair {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(keysJson);
+  } catch {
+    throw new Error(`platform: ${keysName} must be valid JSON.`);
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`platform: ${keysName} must be a JSON object.`);
+  }
+  const entries = Object.entries(parsed);
+  if (entries.length === 0) {
+    throw new Error(`platform: ${keysName} must define at least one key.`);
+  }
+  for (const [kid, jwk] of entries) {
+    if (!WORKLOAD_IDENTITY_KID.test(kid)) {
+      throw new Error(`platform: ${keysName} key ID ${JSON.stringify(kid)} is not valid.`);
+    }
+    const fields = jwk && typeof jwk === 'object' ? (jwk as Record<string, unknown>) : {};
+    if (
+      fields.kty !== 'RSA' ||
+      WORKLOAD_IDENTITY_PRIVATE_FIELDS.some(
+        (field) => typeof fields[field] !== 'string' || fields[field] === '',
+      )
+    ) {
+      throw new Error(
+        `platform: ${keysName} entry ${JSON.stringify(kid)} must be a private RSA JWK.`,
+      );
+    }
+  }
+  if (!Object.hasOwn(parsed, activeKid)) {
+    throw new Error(`platform: ${activeKidName} must identify a key in ${keysName}.`);
+  }
+  return {
+    activeKid,
+    keysJson: JSON.stringify(
+      Object.fromEntries(entries.sort(([left], [right]) => left.localeCompare(right))),
+    ),
+  };
+}
+
+/**
+ * The explicit pair replaces the keys, which is how an operator rotates them.
+ * Otherwise the recovery checkpoint wins, and a key is generated only when the
+ * feature is being turned on.
+ */
+function resolveWorkloadIdentityKeyring(input: {
+  checkpoint: Record<string, string>;
+  enabled: boolean;
+  existingEnabled: boolean;
+  existingInstallation: boolean;
+  keysJson: string;
+  activeKid: string;
+}): WorkloadIdentityKeyring {
+  const explicit = input.keysJson !== '' || input.activeKid !== '';
+  if (explicit && (!input.keysJson || !input.activeKid)) {
+    throw new Error(
+      'platform: VOID_PLATFORM_WORKLOAD_IDENTITY_KEYS_JSON and VOID_PLATFORM_WORKLOAD_IDENTITY_ACTIVE_KID must be supplied together.',
+    );
+  }
+  const inScope = input.enabled || input.existingEnabled;
+  if (explicit && !inScope) {
+    throw new Error(
+      'platform: Workload identity keys were supplied, but workload identity is off. Add --workload-identity.',
+    );
+  }
+  if (explicit) {
+    return {
+      ...normalizeWorkloadIdentityKeyring(
+        input.keysJson,
+        input.activeKid,
+        'VOID_PLATFORM_WORKLOAD_IDENTITY_KEYS_JSON',
+        'VOID_PLATFORM_WORKLOAD_IDENTITY_ACTIVE_KID',
+      ),
+      source: 'explicit',
+    };
+  }
+  const checkpointKeysJson = input.checkpoint.workloadIdentityKeysJson || '';
+  const checkpointActiveKid = input.checkpoint.workloadIdentityActiveKid || '';
+  if (checkpointKeysJson || checkpointActiveKid) {
+    return {
+      ...normalizeWorkloadIdentityKeyring(
+        checkpointKeysJson,
+        checkpointActiveKid,
+        'encrypted recovery workload identity keys',
+        'encrypted recovery workload identity active key',
+      ),
+      source: 'checkpoint',
+    };
+  }
+  if (input.enabled && input.existingEnabled && input.existingInstallation) {
+    throw new Error(
+      'platform: VOID_PLATFORM_WORKLOAD_IDENTITY_KEYS_JSON and VOID_PLATFORM_WORKLOAD_IDENTITY_ACTIVE_KID are required to maintain a workload identity installation without its encrypted recovery state.',
+    );
+  }
+  if (input.enabled) {
+    return { ...generateWorkloadIdentityKeyring(), source: 'generated' };
+  }
+  return { activeKid: '', keysJson: '', source: 'none' };
+}
 
 function resolveProjectSecretKeyring(input: {
   checkpoint: Record<string, string>;
@@ -417,6 +577,12 @@ export function secretCheckpoint(
     projectSecretKeysJson: secrets.projectSecretKeysJson,
     r2AccessKeyId: secrets.r2AccessKeyId,
     r2SecretAccessKey: secrets.r2SecretAccessKey,
+    ...(secrets.workloadIdentityKeysJson && secrets.workloadIdentityActiveKid
+      ? {
+          workloadIdentityActiveKid: secrets.workloadIdentityActiveKid,
+          workloadIdentityKeysJson: secrets.workloadIdentityKeysJson,
+        }
+      : {}),
     ...(workerSecretUpdateIntent
       ? { workerSecretUpdatesJson: JSON.stringify(workerSecretUpdateIntent) }
       : {}),
@@ -529,7 +695,22 @@ export function apiWorkerSecrets(
       : {}),
     R2_ACCESS_KEY_ID: secrets.r2AccessKeyId,
     R2_SECRET_ACCESS_KEY: secrets.r2SecretAccessKey,
+    ...workloadIdentityWorkerSecrets(secrets),
   });
+}
+
+/** The signing keys go to the API, which publishes them, and the proxy, which signs. */
+function workloadIdentityWorkerSecrets(
+  secrets: PlatformInstallationSecrets,
+): Record<string, string> {
+  return secrets.workloadIdentityEnabled &&
+    secrets.workloadIdentityKeysJson &&
+    secrets.workloadIdentityActiveKid
+    ? {
+        WORKLOAD_IDENTITY_ACTIVE_KID: secrets.workloadIdentityActiveKid,
+        WORKLOAD_IDENTITY_KEYS_JSON: secrets.workloadIdentityKeysJson,
+      }
+    : {};
 }
 
 /** Existing Workers inherit live secrets, including complete encryption keyrings. */
@@ -559,7 +740,12 @@ export function platformWorkerSecretPayload(
     worker === 'api'
       ? PLATFORM_WORKER_SECRET_UPDATE_NAMES
       : worker === 'proxy'
-        ? ['CF_API_TOKEN', 'EMAIL_SIGNING_SECRET']
+        ? [
+            'CF_API_TOKEN',
+            'EMAIL_SIGNING_SECRET',
+            'WORKLOAD_IDENTITY_ACTIVE_KID',
+            'WORKLOAD_IDENTITY_KEYS_JSON',
+          ]
         : ['EMAIL_SIGNING_SECRET'];
   const updates = Object.fromEntries(
     Object.entries(secrets.workerSecretUpdates ?? {}).filter(
@@ -612,6 +798,7 @@ function proxyWorkerSecrets(
     CF_API_TOKEN: secrets.cloudflareApiToken,
     ...(secrets.emailEnabled ? { EMAIL_SIGNING_SECRET: secrets.emailSigningSecret } : {}),
     JWT_SECRET: secrets.jwtSecret,
+    ...workloadIdentityWorkerSecrets(secrets),
   });
 }
 
@@ -629,6 +816,19 @@ export function assertRequiredPlatformSecrets(
   const requireSecret = (value: string, name: string) => {
     if (!value) {
       missing.add(name);
+    }
+  };
+  // The API and proxy both need the keys to issue and publish workload identity.
+  const requireWorkloadIdentityKeys = () => {
+    if (plan.deployment.capabilities.workloadIdentity) {
+      requireSecret(
+        secrets.workloadIdentityKeysJson ?? '',
+        'VOID_PLATFORM_WORKLOAD_IDENTITY_KEYS_JSON',
+      );
+      requireSecret(
+        secrets.workloadIdentityActiveKid ?? '',
+        'VOID_PLATFORM_WORKLOAD_IDENTITY_ACTIVE_KID',
+      );
     }
   };
   if (
@@ -676,6 +876,7 @@ export function assertRequiredPlatformSecrets(
     );
     requireSecret(secrets.r2AccessKeyId, 'VOID_PLATFORM_R2_ACCESS_KEY_ID');
     requireSecret(secrets.r2SecretAccessKey, 'VOID_PLATFORM_R2_SECRET_ACCESS_KEY');
+    requireWorkloadIdentityKeys();
   }
   if (
     plan.actions.some(
@@ -688,6 +889,7 @@ export function assertRequiredPlatformSecrets(
     if (plan.deployment.capabilities.email) {
       requireSecret(secrets.emailSigningSecret, 'VOID_PLATFORM_EMAIL_SIGNING_SECRET');
     }
+    requireWorkloadIdentityKeys();
   }
   if (
     plan.actions.some(

@@ -21,6 +21,7 @@ export function assertPlatformWorkerSecretUpdateAuthority(input: {
   localIntent?: PendingWorkerSecretUpdateIntent;
   manifest: PlatformInstallationManifest;
   requiresEmailSigningSecret: boolean;
+  requiresWorkloadIdentityKeys?: boolean;
 }): void {
   const unresolved = unresolvedWorkerSecretUpdate(input.manifest);
   if (!unresolved) {
@@ -35,7 +36,11 @@ export function assertPlatformWorkerSecretUpdateAuthority(input: {
       input.localIntent.generation === unresolved.generation);
   if (
     ownsCurrentIntent ||
-    hasCompleteWorkerSecretReplacement(input.explicitUpdates, input.requiresEmailSigningSecret)
+    hasCompleteWorkerSecretReplacement(
+      input.explicitUpdates,
+      input.requiresEmailSigningSecret,
+      input.requiresWorkloadIdentityKeys === true,
+    )
   ) {
     return;
   }
@@ -87,10 +92,13 @@ function readLatestWorkerGeneration(manifest: PlatformInstallationManifest): num
 function hasCompleteWorkerSecretReplacement(
   updates: Readonly<PlatformWorkerSecretUpdates>,
   requiresEmailSigningSecret: boolean,
+  requiresWorkloadIdentityKeys: boolean,
 ): boolean {
   return PLATFORM_WORKER_SECRET_UPDATE_NAMES.every(
     (name) =>
       (name === 'EMAIL_SIGNING_SECRET' && !requiresEmailSigningSecret) ||
+      ((name === 'WORKLOAD_IDENTITY_ACTIVE_KID' || name === 'WORKLOAD_IDENTITY_KEYS_JSON') &&
+        !requiresWorkloadIdentityKeys) ||
       (typeof updates[name] === 'string' && updates[name] !== ''),
   );
 }

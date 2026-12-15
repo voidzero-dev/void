@@ -255,6 +255,14 @@ Set `VOID_PLATFORM_R2_ACCESS_KEY_ID` and `VOID_PLATFORM_R2_SECRET_ACCESS_KEY` to
 only the secret changed. Void checks the R2 pair against the assets bucket before it changes the
 platform.
 
+To rotate the [workload identity](../../../reference/cli/platform-installation.md) signing key, supply
+`VOID_PLATFORM_WORKLOAD_IDENTITY_KEYS_JSON` (private JWKs keyed by key ID) and
+`VOID_PLATFORM_WORKLOAD_IDENTITY_ACTIVE_KID` together to `upgrade`, in two runs. First add the new
+key and keep the old one active. Relying parties cache the published keys for up to an hour, so
+wait at least that long, then make the new key active. Remove the old key in a later run, at
+least 15 minutes after the switch. After a leak, add and activate a new key and drop the leaked one
+in one run; tokens it signed stop verifying.
+
 Database migrations only move forward. Void checks compatibility before upgrading and tells you if an intermediate release is needed. If deployment fails, it attempts to restore the previous Workers against the compatible database schema. Retrying does not repeat completed migrations.
 
 After a successful upgrade, you can restore a declared-compatible earlier runtime without reversing migrations:
@@ -353,7 +361,7 @@ After discovery, set `VOID_PLATFORM_DATABASE_URL` for migrations and administrat
 | Missing Worker | Credentials to restore                                                                                                                                                                          |
 | -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | API            | Runtime token (`VOID_PLATFORM_RUNTIME_CLOUDFLARE_API_TOKEN`), R2 credentials, JWT signing key and project-encryption keys. For GitHub-only installations, include the GitHub OAuth credentials. |
-| Proxy          | Runtime token and JWT signing key.                                                                                                                                                              |
+| Proxy          | Runtime token and JWT signing key. With workload identity on, also its keys (for the API too).                                                                                                  |
 | Email gateway  | Email signing key (`VOID_PLATFORM_EMAIL_SIGNING_SECRET`).                                                                                                                                       |
 
 For an email-enabled installation without the encrypted recovery file, also supply the email signing key when recreating the API or proxy. Cloudflare cannot recover these secrets for you.
@@ -367,7 +375,7 @@ If you have not rotated the project-encryption key, restore it with `VOID_PLATFO
 Keep a coordinated recovery set for each installation:
 
 - a PostgreSQL backup;
-- the installation identity—the JWT signing secret, the email signing secret when email is enabled, and the complete project-encryption keyring—in a secret manager;
+- the installation identity—the JWT signing secret, the email signing secret when email is enabled, and the complete project-encryption keyring, and the workload identity keys when that is on—in a secret manager;
 - provider-supported backups or exports for every data-bearing provider resource;
 - the immutable runtime artifacts and manifest for the installed version or custom source revision.
 
