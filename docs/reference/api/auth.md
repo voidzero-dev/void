@@ -28,7 +28,7 @@ function defineAuth(config: VoidAuthConfig): VoidAuthConfig;
 
 ## `getUser()` {#getuser}
 
-Returns the current authenticated user, or `null` when no user is present. On a protected Void platform project with no auth of its own, it is the person Cloudflare Access signed in. See [Sign-in on a Void platform](../../guide/auth.md#void-platform).
+Returns the current authenticated user, or `null` when no user is present. It works in any server code during a request and returns `null` outside a request. On a protected Void platform project with no auth of its own, it is the person Cloudflare Access signed in. See [Sign-in on a Void platform](../../guide/auth.md#void-platform).
 
 ```ts
 import { getUser } from 'void/auth';

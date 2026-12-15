@@ -303,7 +303,7 @@ export function createFrameworkPlugins(input: {
       : undefined;
 
   // SvelteKit hooks injection: transform get_hooks() to wrap `handle` with
-  // withRuntimeEnv(adapter env, ...). Kit 2 passes event.platform.env;
+  // withFrameworkRequest(adapter env, ...). Kit 2 passes event.platform.env;
   // Kit 3 exposes cloudflare:workers. This stores the env in
   // AsyncLocalStorage so void/db resolves it via envContext.getStore(), and
   // intercepts /__void/scheduled and /__void/queue so cron and queue
@@ -365,16 +365,14 @@ export function createFrameworkPlugins(input: {
   // Worker entry, and `@astrojs/cloudflare/handler`, whose `handle()` an app's own Worker entry
   // calls. The server entry imports `handle` by a relative path, which this plugin does not see,
   // so each request is wrapped once.
-  // - For PostgreSQL and MySQL, each request runs inside Void's request scope
-  //   (`withRuntimeEnv`), as the Class A wrapper does, so void/db keeps one client per request
-  //   instead of one per query. D1 apps run without it: inside a request scope, void/db reads D1
-  //   through a replica-capable session instead of the primary.
+  // - Each request runs as one request (`withFrameworkRequest`), as the Class A wrapper does,
+  //   so request-scoped state works and void/db keeps one PostgreSQL or MySQL
+  //   client per request instead of one per query. D1 reads stay on the primary.
   // - In dev, Void's own middleware answers `/__void/scheduled` and `/__void/queue`
   //   (`astroDevTriggerInjectPlugin`). When the app has its own middleware, Void cannot add
   //   one, so the wrapper sends these requests to the generated trigger dispatch before Astro
   //   sees them. A build never imports the dispatch file, which exists only in dev and embeds
   //   the dev-trigger token.
-  const scopeAstroRequests = dialect !== 'sqlite';
   let astroDevTriggers = false;
   const astroServerEntryPlugin: Plugin | undefined =
     detected.name === 'astro'
@@ -408,7 +406,6 @@ export function createFrameworkPlugins(input: {
               const scoped =
                 id === ASTRO_HANDLER ? ASTRO_SCOPED_HANDLER : ASTRO_SCOPED_SERVER_ENTRY;
               if (
-                (!scopeAstroRequests && !astroDevTriggers) ||
                 // The wrapper's own import of the module it wraps.
                 importer === scoped ||
                 this.environment?.name === 'client'
@@ -428,9 +425,7 @@ export function createFrameworkPlugins(input: {
                 wrapsHandle
                   ? `import { handle as original } from ${source};`
                   : `import original from ${source};`,
-                ...(scopeAstroRequests
-                  ? [`import { withRuntimeEnv } from ${JSON.stringify(envModuleFile)};`]
-                  : []),
+                `import { withFrameworkRequest } from ${JSON.stringify(envModuleFile)};`,
                 ...(astroDevTriggers
                   ? [
                       `import { handleDevTrigger } from ${JSON.stringify(frameworkTriggersDispatchPath(root))};`,
@@ -445,7 +440,7 @@ export function createFrameworkPlugins(input: {
                 : `() => ${callOriginal}`;
               const body = (indent: string): string =>
                 `${indent}const respond = ${respond};\n` +
-                `${indent}return ${scopeAstroRequests ? 'withRuntimeEnv(env, respond)' : 'respond()'};`;
+                `${indent}return withFrameworkRequest(env, respond);`;
               // The wrapper's own `handle` takes the place of the one that `export *` passes on.
               const wrapped = wrapsHandle
                 ? `export function handle(request, env, ctx) {\n${body('  ')}\n}`
@@ -471,17 +466,17 @@ ${wrapped}
   // Workers: void, drizzle-orm, the driver with every package it depends on, and installed
   // packages that import void. Other dependencies stay external, as in Kit's own build: Kit's
   // analyse step loads this output in Node, and a package's `workerd` build may import
-  // `cloudflare:` modules (capnweb does). Run each request in Void's request scope, as in dev, so
-  // void/db keeps one client per request. D1 apps keep Kit's output: in a request scope, void/db
-  // reads D1 through a replica-capable session instead of the primary.
+  // `cloudflare:` modules (capnweb does). D1 apps keep Kit's output. Every app runs each request
+  // as one request, as in dev, so request-scoped state works and void/db keeps one
+  // PostgreSQL or MySQL client per request. D1 reads stay on the primary.
   const svelteKitWorkerBuildPlugin: Plugin | undefined =
-    detected.class === 'b' && dialect !== 'sqlite'
+    detected.class === 'b'
       ? {
           name: 'void:sveltekit-worker-build',
           apply: 'build',
           enforce: 'pre',
           configEnvironment(name, environment) {
-            if (name !== 'ssr') {
+            if (name !== 'ssr' || dialect === 'sqlite') {
               return;
             }
             return {

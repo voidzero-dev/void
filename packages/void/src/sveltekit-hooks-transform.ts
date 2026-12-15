@@ -14,11 +14,11 @@ export function injectSvelteKitHooks(
   return editGetHooks(
     code,
     id,
-    `\n  const { withRuntimeEnv } = await import("void/_env");\n  const { handleDevTrigger } = await import(${JSON.stringify(dispatchPath)});`,
+    `\n  const { withFrameworkRequest } = await import("void/_env");\n  const { handleDevTrigger } = await import(${JSON.stringify(dispatchPath)});`,
     `const __origHandle = handle ?? (({ event, resolve }) => resolve(event));\n` +
       `  handle = async ({ event, resolve }) => {\n` +
       `    const __voidEnv = event.platform?.env ?? (await import('cloudflare:workers')).env;\n` +
-      `    return withRuntimeEnv(__voidEnv, async () => {\n` +
+      `    return withFrameworkRequest(__voidEnv, async () => {\n` +
       `    const __triggerResp = await handleDevTrigger(event.request, __voidEnv, undefined);\n` +
       `    if (__triggerResp) return __triggerResp;\n` +
       `    return __origHandle({ event, resolve });\n` +
@@ -27,9 +27,9 @@ export function injectSvelteKitHooks(
 }
 
 /**
- * Run each request of a SvelteKit build in Void's request scope. `envModule` is the env module
+ * Run each request of a SvelteKit build as one request. `envModule` is the env module
  * void/db imports. Kit prerenders in Node, where `cloudflare:workers` does not load and Kit 3
- * passes no platform, so those requests run outside the scope.
+ * passes no platform, so those requests run without an env.
  */
 export function injectSvelteKitBuildHooks(
   code: string,
@@ -39,14 +39,14 @@ export function injectSvelteKitBuildHooks(
   return editGetHooks(
     code,
     id,
-    `\n  const { withRuntimeEnv } = await import(${JSON.stringify(envModule)});`,
+    `\n  const { withFrameworkRequest } = await import(${JSON.stringify(envModule)});`,
     `const __origHandle = handle ?? (({ event, resolve }) => resolve(event));\n` +
       `  handle = async ({ event, resolve }) => {\n` +
       `    const __voidEnv = event.platform?.env ??\n` +
       `      (typeof navigator !== 'undefined' && navigator.userAgent === 'Cloudflare-Workers'\n` +
       `        ? (await import('cloudflare:workers')).env\n` +
       `        : undefined);\n` +
-      `    return withRuntimeEnv(__voidEnv, () => __origHandle({ event, resolve }));\n` +
+      `    return withFrameworkRequest(__voidEnv, () => __origHandle({ event, resolve }));\n` +
       `  };\n  `,
   );
 }

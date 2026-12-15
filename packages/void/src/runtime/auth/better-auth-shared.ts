@@ -23,7 +23,6 @@ import {
   isUnchangedRouteResponse,
 } from '../routing/cache-policy-source.ts';
 import { isUnchangedStaticAsset } from '../routing/static-asset-marker.ts';
-import { authContext } from './index.ts';
 import type { AuthState, VoidAuthConfig } from './index.ts';
 import { withPlatformAccess } from './platform-access.ts';
 import { bindVoidAuthRequest } from './request-plugins.ts';
@@ -33,6 +32,7 @@ import {
   requestSessionCookies,
   withSessionCookie,
 } from './response.ts';
+import { withAuthState } from './state.ts';
 import { isTrustedRequestOrigin } from './trusted-origin.ts';
 
 export type VoidAuthDialect = 'sqlite' | 'postgresql' | 'mysql';
@@ -838,9 +838,7 @@ export function createVoidAuthRuntime(
 
     // The session lookup's own cookies are already in `result.headers`.
     forwarder.start();
-    await authContext.run({ user: state?.user ?? null, state }, async () => {
-      await next();
-    });
+    await withAuthState({ user: state?.user ?? null, state }, next);
 
     // `auth.api.*` calls skip Better Auth's origin check, so a cross-site form
     // post must not sign the browser in or out through an app route.

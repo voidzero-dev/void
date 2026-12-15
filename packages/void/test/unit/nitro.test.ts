@@ -45,7 +45,7 @@ type NitroOptions = {
   rollupConfig: { plugins?: unknown };
   buildPlugins?: Array<unknown>;
   noExternals?: boolean | Array<string | RegExp>;
-  cloudflare?: { nodeCompat?: boolean };
+  cloudflare?: { nodeCompat?: boolean; wrangler?: { compatibility_flags?: Array<string> } };
   devServer?: { runner?: string };
 };
 
@@ -125,6 +125,7 @@ describe('void/nitro', () => {
     expect(plugin?.enforce).toBe('pre');
     expect(options.rollupConfig.plugins).toBeUndefined();
     expect(options.cloudflare?.nodeCompat).toBe(true);
+    expect(options.cloudflare?.wrangler?.compatibility_flags).toEqual(['legacy_module_registry']);
     expect(options.noExternals).toContain('app-package');
     expect(options.noExternals).toContain('drizzle-orm');
     const driver = await resolve(plugin, 'mysql2', drizzleMysqlFile);
@@ -134,6 +135,20 @@ describe('void/nitro', () => {
       id: 'node:async_hooks',
       external: true,
     });
+  });
+
+  // Without nodejs_compat, workerd's own node:async_hooks needs nodejs_als, as deploys add.
+  it('gives a D1 app AsyncLocalStorage in Nitro 3 workerd development', () => {
+    const options = setUp(createApp('d1'), {
+      dev: true,
+      devServer: { runner: 'miniflare' },
+      buildPlugins: [],
+    });
+    expect(options.cloudflare?.nodeCompat).toBeUndefined();
+    expect(options.cloudflare?.wrangler?.compatibility_flags).toEqual([
+      'legacy_module_registry',
+      'nodejs_als',
+    ]);
   });
 
   it("serves the app's void/db and @schema before Nitro's own plugins", async () => {
@@ -331,7 +346,7 @@ describe('void/nitro', () => {
     expect(nodeCompat('pg', { dev: true })).toBeUndefined();
   });
 
-  it('runs each PostgreSQL or MySQL request in one Void request scope', async () => {
+  it('runs each request in one Void request scope', async () => {
     const options = setUp(createApp('pg'), { dev: true });
     expect(options.plugins).toHaveLength(1);
     const source = options.virtual[options.plugins[0]] as string;
@@ -416,11 +431,16 @@ describe('void/nitro', () => {
     expect(a[0]).not.toBe(b[0]);
   });
 
-  it('keeps D1 requests and Node modules as Nitro has them', () => {
+  it("runs D1 requests as one request on workerd's own AsyncLocalStorage", () => {
     const options = setUp(createApp('d1'), { dev: false });
-    expect(options.plugins).toEqual([]);
-    expect(options.virtual).toEqual({});
-    expect(options.rollupConfig.plugins).toHaveLength(1);
+    // void/db keeps D1 reads on the primary in these requests (db-session.test.ts).
+    expect(options.plugins).toEqual(['#void/nitro-request-scope']);
+    expect(options.virtual['#void/nitro-request-scope']).toContain('withFrameworkRequest');
+    // Deploys give every Worker nodejs_als, so Nitro's stub, which loses the scope at the
+    // first await, is not needed.
+    const plugins = options.rollupConfig.plugins as Array<Plugin>;
+    expect(plugins.map((plugin) => plugin.name)).toContain('void:nitro-async-hooks');
+    expect(options.cloudflare?.nodeCompat).toBeUndefined();
   });
 
   it('tells an app whose bundle skipped the module to add it', () => {
