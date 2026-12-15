@@ -114,7 +114,7 @@ describe('isDestructiveSql outside SQLite', () => {
     const postgres = [
       'CREATE TRIGGER t AFTER INSERT ON posts FOR EACH ROW EXECUTE FUNCTION f();',
       'DROP TABLE users;',
-      'CREATE FUNCTION g() RETURNS trigger AS $ BEGIN RETURN NEW; END $ LANGUAGE plpgsql;',
+      'CREATE FUNCTION g() RETURNS trigger AS $$ BEGIN RETURN NEW; END $$ LANGUAGE plpgsql;',
     ].join('\n');
     const mysql = [
       'CREATE TRIGGER a BEFORE INSERT ON posts FOR EACH ROW SET NEW.x = 1;',
@@ -134,6 +134,11 @@ describe('isDestructiveSql outside SQLite', () => {
       'DROP TRIGGER t;\nCREATE TRIGGER t AFTER INSERT ON p FOR EACH ROW EXECUTE FUNCTION f();';
 
     expect(isDestructiveSql(replace, 'postgresql')).toBe(true);
+  });
+
+  it('flags a MySQL index or key rename', () => {
+    expect(isDestructiveSql('ALTER TABLE users RENAME INDEX a TO b;', 'mysql')).toBe(true);
+    expect(isDestructiveSql('ALTER TABLE users RENAME KEY a TO b;', 'mysql')).toBe(true);
   });
 
   it('flags a PostgreSQL constraint rename', () => {

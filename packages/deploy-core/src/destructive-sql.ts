@@ -15,8 +15,8 @@ const DESTRUCTIVE_PATTERNS = [
   // <new_col>` (no `COLUMN` keyword). Quoted identifiers are replaced by a placeholder, so quoted
   // forms match the same pattern. `[^;]` keeps each lookahead inside one statement. The legacy
   // branch requires a following `TO`, so `ALTER TABLE x ADD COLUMN rename TEXT` does not match.
-  // PostgreSQL's `RENAME CONSTRAINT … TO …` counts too.
-  /\bALTER\s+TABLE\b[^;]*?\bRENAME\s+(?:TO\b|COLUMN\b|CONSTRAINT\b|[^;\s]+\s+TO\b)/i,
+  // PostgreSQL's `RENAME CONSTRAINT … TO …` and MySQL's `RENAME INDEX|KEY … TO …` count too.
+  /\bALTER\s+TABLE\b[^;]*?\bRENAME\s+(?:TO\b|COLUMN\b|CONSTRAINT\b|INDEX\b|KEY\b|[^;\s]+\s+TO\b)/i,
   /\bTRUNCATE\b/i,
   // `INSERT OR REPLACE` silently deletes any row whose primary key collides with the insert.
   /\bINSERT\s+OR\s+REPLACE\b/i,
