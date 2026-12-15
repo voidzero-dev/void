@@ -6,6 +6,7 @@ import {
   isStaleBuild,
   PAGE_ACTION_RESULT_HEADER,
   PAGES_BUILD_HEADER,
+  PAGES_BUILD_META,
   PAGES_PROTOCOL_VERSION,
 } from '@void/edge';
 import { parse } from 'devalue';
@@ -18,7 +19,6 @@ import {
 import { createActionErrorFromResponse, isAbortError } from './action-result.ts';
 import { pageBoundarySlots, clientPageError, showTerminalPageError } from './boundary-client.ts';
 import type { BoundaryManifest } from './boundary-plans.ts';
-import { pagesBuildId } from './build-id.ts';
 import { isPlainObject } from './form-value-equality.ts';
 import { initClientHead, applyClientHead } from './head-client.ts';
 import { matchRouterPage } from './match.ts';
@@ -269,6 +269,11 @@ function withPageQuery(pageData: PageData, requestUrl: string): PageData {
   return pageData.query === undefined
     ? { ...pageData, query: pageUrlQuery(pageData.url || requestUrl) }
     : pageData;
+}
+
+/** The build of the document this tab started on, empty when it names none (dev, tests, older servers). */
+function readPageBuild(): string {
+  return document.querySelector(`meta[name="${PAGES_BUILD_META}"]`)?.getAttribute('content') ?? '';
 }
 
 function readInitialPageData(): PageData {
@@ -556,6 +561,9 @@ export async function createPageNavigationEngine<Component>(
   // `Link` passes `cacheFor={0}` through, which has always meant the app default.
   const prefetchTtl = (cacheFor: CacheForInput | undefined): CacheForResult =>
     cacheFor ? parseCacheFor(cacheFor) : PREFETCH_DEFAULT_CACHE_FOR;
+
+  // This tab's chunks belong to the build of the page it started on.
+  const pageBuild = readPageBuild();
 
   const hasBoundaries = Object.keys(config.boundaryManifest?.plans ?? {}).length > 0;
   const _prefetchCache = new PrefetchCache(PREFETCH_DEFAULT_CACHE_FOR);
@@ -1167,7 +1175,7 @@ export async function createPageNavigationEngine<Component>(
       headers: {
         'X-VoidPages': 'true',
         'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
-        ...buildHeaders(pagesBuildId()),
+        ...buildHeaders(pageBuild),
         Accept: 'application/json',
         Purpose: 'prefetch',
       },
@@ -1178,7 +1186,7 @@ export async function createPageNavigationEngine<Component>(
     }
     // A visit against a different deployment must take the guarded document reload path.
     const servedBy = response.headers.get(PAGES_BUILD_HEADER);
-    if (servedBy !== null && isStaleBuild(pagesBuildId(), servedBy)) {
+    if (servedBy !== null && isStaleBuild(pageBuild, servedBy)) {
       stalePrefetches.set(url, servedBy);
       return { data: null, reuse: 'visit' };
     }
@@ -1506,7 +1514,7 @@ export async function createPageNavigationEngine<Component>(
       > = {
       'X-VoidPages': 'true',
       'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
-      ...buildHeaders(pagesBuildId()),
+      ...buildHeaders(pageBuild),
       Accept: 'application/json',
     };
     if (options._preservedQuery && method !== 'GET') {
@@ -1628,7 +1636,7 @@ export async function createPageNavigationEngine<Component>(
       // redirected to with a 303. A response that names no build, from an older
       // Void, is not evidence of a new one.
       const servedBy = response?.headers.get(PAGES_BUILD_HEADER) ?? null;
-      if (answeredMethod === 'GET' && servedBy !== null && isStaleBuild(pagesBuildId(), servedBy)) {
+      if (answeredMethod === 'GET' && servedBy !== null && isStaleBuild(pageBuild, servedBy)) {
         // A newer visit owns the page now. Leaving it is not this visit's call, and
         // neither is the reload this tab may spend.
         if (signal.aborted) {
