@@ -159,13 +159,15 @@ export const live = defineLiveStream({
 
 A subscribe that `onSubscribe` allowed just before the revoke could otherwise land just after it. For 5 minutes after a revoke, the topic refuses that owner's subscriptions that were checked before the revoke, with `REVOKED`.
 
+`void/live/client` doesn't handle the `revoked` event yet. A revoked subscription stops receiving events without the client reporting it. When the client reconnects and subscribes again, `onSubscribe` decides.
+
 ## Limits
 
 By default, a stream allows:
 
 - `256` active subscriptions per browser connection
 - `16,384` active subscriptions per topic
-- `100` subscribe or unsubscribe operations per control request, which is also the minimum
+- `100` subscribe or unsubscribe operations per control request
 - `100` queued events per connection
 - `64 KiB` per encoded event envelope
 
@@ -173,7 +175,7 @@ Each topic name has its own limit. For example, `post:${postId}` gives each post
 
 ### Large Topics
 
-A topic's first 256 subscriptions share one Durable Object. Past 256, Void adds a Durable Object for each further 256 subscriptions, up to 64, and keeps the topic name. Your code doesn't change: `publish()` still makes one request, and Void forwards the event to each part. A new subscriber takes the first free place, so a place freed by a reader who left is reused before Void adds a part.
+A topic's first 256 subscriptions share one Durable Object. Past 256, Void adds a Durable Object for each further 256 subscriptions, up to 64, and keeps the topic name. Your code doesn't change: `publish()` still makes one request, and Void forwards the event to each part. A new subscriber takes the first part with room. A place freed in a part is reused once the root learns of it, at the next publish or within a minute, so Void may add a part meanwhile.
 
 Each publish costs one Durable Object request, plus one for each extra part, plus one for each connection that receives it. A post with 1,000 subscribers uses 4 parts, so one publish costs 1 + 3 + 1,000 = 1,004 requests. A topic under 256 subscribers costs the same as before. Workers Free includes 100,000 Durable Object requests a day, so check the cost of publishing often to a large topic.
 
@@ -190,14 +192,12 @@ export const live = defineLiveStream({
 
 `maxSubscriptionsPerTopic` can be at most `16,384`. Past the limit, a subscribe fails with `TOPIC_FULL`. For larger broadcasts, use a dedicated realtime system.
 
-`maxOperationsPerControlRequest` can be raised but not lowered below `100`, because the browser client sends resubscribes in batches of 100. Earlier versions accepted a lower value. `defineLiveStream()` now throws for one, so raise it to at least `100` or remove it.
-
-A tab that closes without unsubscribing keeps its place until Void notices it's gone. A publish notices, and so does a check each topic runs every minute. When a full topic refuses a subscriber, it also looks for places like that, at most once a minute. Earlier versions looked on every subscribe at the limit, so after upgrading, a tab that reconnects to a full topic may wait up to a minute for its place.
+A tab that closes without unsubscribing keeps its place until Void notices it's gone. A publish notices, so does a check each topic runs every minute, and so does a full topic before it refuses a subscriber.
 
 ## Delivery Semantics
 
 Events are ordered within a topic and delivered at most once. That holds for large topics too: Void sends each event to every part before it sends the next, so subscribers in different parts may receive an event a few milliseconds apart, each in publish order. Deploys, rollbacks, restarts, and reconnects can drop live state, so clients may miss events. Raw HTTP clients must resubscribe after reconnecting.
 
-Each event carries a `cursor`. A raw HTTP client can resubscribe with `resume` set to the last cursor it saw. The result then has `missed: true` when the topic published since, or when Void can't tell, for example after the topic restarted. When `revoke()` removes a subscription, its connection receives a `revoked` event whose data is `{ subscriptionId, topic, code: 'REVOKED' }`.
+Each event carries a `cursor`. A raw HTTP client can resubscribe with `resume` set to the last cursor it saw. The result then has `missed: true` when the topic published since, or when Void can't tell, for example after the topic restarted. When `revoke()` removes a subscription, its connection receives a `revoked` event whose data is `{ subscriptionId, topic, code: 'REVOKED' }`. Each stream starts with a `ready` event whose data is `{ maxOperationsPerControlRequest }`, so a client can size its control requests to the stream's limit.
 
 For replay, store events in your application and use `eventId` and `lastEventId` to resume. Void does not store events or manage client state.
