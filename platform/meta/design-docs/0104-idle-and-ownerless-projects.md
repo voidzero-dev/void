@@ -63,13 +63,41 @@ Nothing destructive happens by default.
   person who left never tries to sign in, so the re-check never runs for them. Nothing is recorded
   on the account either way. The admission preview can name accounts a policy change will refuse,
   except "those who left a company login's groups or domain, which only the sign-in can see"
-  (`identities.ts:132-137`). There is no SCIM or identity-provider sync.
+  (`identities.ts:132-137`). See [Identity sources](#identity-sources).
 - Until then the departed person's projects keep serving, and CI credentials they issued keep
   deploying. Their platform sessions last until expiry, unless company admission through Access is
   on, which ties each session to a live Access identity (`api/src/schema.ts:286-288`).
 - The administrator's tools for a departed account are all account-wide: suspending it stops every
   project it owns, and deleting it tears them all down, eight per request
   (`tenant-service.ts:1270-1344`). Neither looks at whether a project has other members.
+
+### Identity sources
+
+- Login methods are `github`, `google`, `oidc` and `cloudflare-access`
+  (`packages/platform/src/authentication.ts:4`). Separately, an installation can put a Cloudflare
+  Access company gate in front of the API and dashboards
+  (`docs/guide/platform/administration/access.md:88-100`).
+- Only OIDC and Access logins can require a group
+  (`packages/platform/src/authentication.ts:312-314`). The platform asks for the `groups` scope
+  and reads the claim from the token at sign-in, and only then
+  (`api/src/auth/oidc.ts:142-147,214-230`). GitHub and Google logins carry no group.
+- Nothing in the platform speaks SCIM, and no login method pushes deprovisioning. Every identity
+  fact the platform has is from the person's last sign-in.
+- Cloudflare Zero Trust accepts SCIM 2.0 from any SAML or OIDC identity provider
+  ([SCIM provisioning](https://developers.cloudflare.com/cloudflare-one/team-and-resources/users/scim/)).
+  With **Enable user deprovisioning**, removing a user "revokes their active Access sessions", and
+  it can also revoke sessions after group changes. Access still decides logins from the token, not
+  from SCIM groups. So on an installation with an Access gate and SCIM into Cloudflare, a departed
+  person loses the gate within minutes, but the platform isn't told: their account, CI credentials
+  and projects are unchanged.
+- Cloudflare's API lists an identity provider's SCIM users with an `active` field
+  ([List SCIM User resources](https://developers.cloudflare.com/api/resources/zero_trust/subresources/identity_providers/subresources/scim/subresources/users/methods/list/),
+  generally available). It filters by username, email or ID, not by `active`, and returns no
+  groups. The
+  [population viewer](https://developers.cloudflare.com/cloudflare-one/team-and-resources/users/scim-population-viewer/)
+  warns that `active` "does not indicate ... whether the latest provisioning request succeeded".
+  Not verified against an account: whether a SCIM user's `id` or `externalId` equals the `sub`
+  of that person's Access token. Matching the two may need the email.
 
 ### What the platform knows about use
 
@@ -145,9 +173,11 @@ day one.
 
 ## 2. Owners who leave
 
-A project's owner is **gone** when the account is suspended by an administrator, deleted, or
-refused at sign-in. The platform learns of it from:
+A project's owner is **gone** when the account is suspended by an administrator, deleted,
+refused at sign-in, or deactivated in the identity provider. The platform learns of it from:
 
+- **The identity provider**, through SCIM (section 3). The only source that doesn't wait for the
+  person to come back.
 - **Refusal at sign-in** (#1272): record `admission_refused_at` on the account when it is refused,
   and clear it if it is admitted again. Today the refusal leaves no trace.
 - **A policy change**: the admission preview already names accounts the new policy refuses. Applying
@@ -157,9 +187,9 @@ refused at sign-in. The platform learns of it from:
 Not signing in is not a departure: CI deploys and a busy app need no sign-in. "Owner hasn't signed
 in for 180 days" is shown next to the owner in the admin dashboard, but it marks nothing.
 
-Groups or domain changes that happen in the identity provider stay invisible until the person tries
-to sign in. Installations that need same-day detection can suspend the account from their offboarding
-process with `void platform user suspend`; the docs say so.
+Without SCIM, a departure in the identity provider stays invisible until the person tries to sign
+in. Those installations can suspend the account from their offboarding process with
+`void platform user suspend`; the docs say so.
 
 **Who becomes responsible.** The project's team stays as it is. The admin dashboard proposes the
 longest-standing project admin as the new owner, and a platform administrator applies it with the
@@ -172,13 +202,104 @@ owned projects that have other members. Deletion refuses while any exist, until 
 or the operator passes `--include-shared-projects`. Suspension of a gone owner suggests transferring
 those projects first.
 
-## 3. Telling someone
+## 3. Hearing about departures from the identity provider (SCIM)
+
+### Options
+
+**(a) A SCIM 2.0 endpoint on the platform API.** The identity provider (Okta, Entra ID, Google
+Workspace through SAML, or any SCIM client) pushes Users to
+`https://<api>/scim/v2/<connection-id>/`.
+
+- Works with every SCIM provider, whatever login method the installation uses, with or without
+  Zero Trust. Changes arrive within the provider's push delay.
+- Costs a new public surface: a bearer token per SCIM connection, the SCIM details providers
+  disagree on (Entra's PATCH shapes, filter syntax), and, when the company gate is on, an Access
+  Bypass application for the `/scim/` path, because the provider can't sign in to Access.
+
+**(b) Read `active` from Cloudflare's SCIM users API.** For installations whose provider already
+pushes SCIM to Cloudflare Zero Trust, the hourly cron lists the identity provider's SCIM users
+with the Zero Trust token the platform already holds and marks accounts whose user is inactive or
+gone.
+
+- No new endpoint, no new secret in the provider, nothing for the provider's administrators to set
+  up if SCIM into Cloudflare exists.
+- Only for installations that use Cloudflare Zero Trust with SCIM. Polling, so up to an hour late.
+  No groups. Matching probably needs the email (see [Identity sources](#identity-sources)), and
+  `active` isn't proof the last push succeeded. A user removed from the provider's scope may vanish
+  rather than turn inactive, so absence must count as departure, which turns any listing bug into
+  a mass departure.
+
+**(c) Poll each identity provider's directory API** (Okta Users, Microsoft Graph, Google
+Directory). One integration and one credential per provider, each with its own rate limits and
+paging. Rejected: (a) gets the same facts in one standard protocol.
+
+**Decision: (a).** It is the only option that works for every installation, and SCIM is what
+identity providers already use to tell applications someone left. (b) stays an idea for
+Access-only installations; both would write the same record, so it can be added later without
+changing anything downstream.
+
+### The endpoint
+
+- **Setup.** `void platform config scim create --login <connection-id>` creates a SCIM connection
+  tied to one login method and prints the base URL and a bearer token once. The platform stores
+  only the token's hash. `rotate` issues a second token and `--revoke-previous` ends the first;
+  `delete` removes the connection and its directory records. The admin dashboard's **People →
+  Access** page shows each connection's last push and the counts of matched, unmatched and inactive
+  users.
+- **Auth.** `Authorization: Bearer <token>`, compared by hash, scoped to that connection's path. A
+  token can't read or change another connection, accounts, or projects.
+- **Minimum resources.** Users only: `GET /Users` with `filter=userName eq "..."` (providers look
+  up before creating), `GET /Users/{id}`, `POST /Users`, `PUT` and `PATCH /Users/{id}` (at least
+  `replace active`), `DELETE /Users/{id}`, and a static `GET /ServiceProviderConfig`. No Groups, no
+  bulk, no sorting, no `/Me`.
+- **What it stores.** A `directory_users` row per SCIM user: connection, SCIM `id` (the platform's),
+  `externalId`, `userName`, primary email, `active`, the matched platform account (nullable), and
+  `deactivated_at`. A SCIM `POST` for someone with no platform account stores the row and creates
+  no account; accounts are still created at first sign-in, which then matches the row.
+- **Matching.** A row matches the account that has an identity on the connection's login method
+  whose subject equals `externalId`, or, if the connection is set to match by email, whose verified
+  email equals the SCIM primary email. Creating the connection previews both and shows how many
+  accounts each would match before anything is enforced.
+- **Idempotency.** Every write is keyed by the SCIM `id` or, on `POST`, by `externalId` and
+  `userName`: a repeated `POST` returns the existing row with 200 rather than 409, and a repeated
+  deactivate changes nothing. `deactivated_at` keeps the first time. Side effects run in the same
+  transaction as the state change, so a retried push never repeats them.
+
+### What `active: false` does
+
+`PATCH active=false`, `PUT` with `active: false`, and `DELETE` all mean the same thing. For a
+matched account, in one transaction:
+
+1. Record the departure (`deactivated_at`, source `scim`). The account is **gone** for section 2:
+   its projects appear on the ownerless list and the owner-transfer flow starts, with project
+   admins and platform administrators notified.
+2. Revoke the account's login sessions (and with them OAuth grants and operator sessions), as a
+   #1272 refusal does.
+3. Revoke the CI deploy credentials the account issued, also as a refusal does (open decision 8).
+4. Refuse its sign-in while the row is inactive, whatever the login method says.
+
+It suspends nothing and deletes nothing: suspending the account would stop every project it owns.
+The account's role on other people's projects stays until an administrator removes it, so a
+returning contractor keeps their memberships.
+
+`active: true` clears `deactivated_at` and lets the person sign in again. Sessions and credentials
+stay revoked. An unmatched row does nothing until an account matches it.
+
+### How it fits with admission (#1272)
+
+SCIM deactivation is one more reason admission refuses, checked at sign-in like the others, and it
+is the only one that also acts without a sign-in. A person removed from a required group but still
+active in the directory is unchanged: #1272 refuses them at their next sign-in, as today. Pushing
+Groups would close that gap, but it means implementing Group resources and member PATCH operations
+for one narrower case, so it waits until an installation needs it (see ideas).
+
+## 4. Telling someone
 
 | When                                       | Who                                     | How                                                                       |
 | ------------------------------------------ | --------------------------------------- | ------------------------------------------------------------------------- |
 | Project becomes idle                       | Owner and project admins                | Email, project page banner, notice on `void deploy` / `void project list` |
 | 7 days before any configured action        | Owner and project admins                | Email and banner, with the date and a **Keep** button                     |
-| Owner gone                                 | Project admins; platform administrators | Email; admin dashboard                                                    |
+| Owner gone (any source, including SCIM)    | Project admins; platform administrators | Email; admin dashboard                                                    |
 | Weekly, when anything is idle or ownerless | Platform administrators                 | One digest email                                                          |
 
 - Recipients reuse `resolveProjectAdminRecipients` and `resolveInstallationAdminRecipients`, so a
@@ -190,7 +311,7 @@ those projects first.
   owner (avatar, last sign-in, state), members, Access applications held, and the scheduled action.
   `void platform project list --idle` and `--ownerless` print the same.
 
-## 4. What happens next
+## 5. What happens next
 
 | Action      | Serves | Data      | Name                              | Frees                                       | Undo                                         |
 | ----------- | ------ | --------- | --------------------------------- | ------------------------------------------- | -------------------------------------------- |
@@ -245,6 +366,22 @@ Defaults for new and existing installations: `--idle-after 90d --idle-action fla
    suspended, with two emails. Never directly from idle.
 6. **Who resumes and keeps.** Recommended: any project admin and the owner. Collaborators can
    deploy, and a deploy resumes, so they can too in effect.
+7. **SCIM endpoint over Cloudflare's SCIM API.** Recommended: (a), the platform's own endpoint,
+   for every installation. Alternative: (b) first, since it needs no new endpoint; rejected because
+   it only covers installations with Zero Trust SCIM and must treat a missing user as departed.
+8. **Can SCIM deactivation alone revoke a person's CI tokens?** Recommended: yes, the same as a
+   refusal at sign-in. A departed person's token deploying to a team's project is the risk SCIM is
+   meant to close; the team sees which tokens were revoked and creates new ones. Alternative:
+   revoke sessions only and list the tokens for an administrator, which leaves them working until
+   someone acts.
+9. **How SCIM users match accounts.** Recommended: `externalId` equals the login subject by default,
+   email as an explicit per-connection choice, with a preview before enforcement. Email is what most
+   providers can send without mapping, but the platform doesn't link accounts by email elsewhere.
+10. **Does SCIM create accounts?** Recommended: no. Accounts still start at first sign-in, so plan
+    defaults, admission and project limits keep one entry point. SCIM only records and deactivates.
+11. **Does an inactive directory row block sign-in?** Recommended: yes, whatever the login method
+    says. Otherwise a person removed from the directory but still able to use, for example, a
+    personal GitHub login keeps their account.
 
 ## Phases
 
@@ -256,11 +393,16 @@ Each is a later PR with docs in `administration/projects.md` and the CLI referen
 2. **Owners who leave.** `admission_refused_at` from #1272 and from applied policy changes,
    the ownerless list, the proposed new owner in the transfer preview, and the shared-project guard
    on account deletion and suspension.
-3. **Notifications and Keep.** Idle and ownerless emails, the weekly digest, the banner and CLI
+3. **SCIM deprovisioning.** SCIM connections with `void platform config scim` and the
+   admin page, the Users endpoint, `directory_users`, matching with its preview, and `active: false`
+   feeding the gone-owner record, session and credential revocation, and sign-in refusal. The
+   Access path bypass when the company gate is on. Docs in `administration/access.md` with setup
+   steps for Okta and Entra ID.
+4. **Notifications and Keep.** Idle and ownerless emails, the weekly digest, the banner and CLI
    notices, the **Keep** action, and the Lifecycle view.
-4. **Project suspension.** Reason `idle`, the 503 page (and a correct body for administrator
+5. **Project suspension.** Reason `idle`, the 503 page (and a correct body for administrator
    suspensions), resume, and `void platform config lifecycle --idle-action suspend`.
-5. **Opt-in deletion.** `--delete-suspended-after`, reusing `teardownProject` from the cron the
+6. **Opt-in deletion.** `--delete-suspended-after`, reusing `teardownProject` from the cron the
    way preview reaping does.
 
 <details>
@@ -269,8 +411,12 @@ Each is a later PR with docs in `administration/projects.md` and the CLI referen
 - **Archive** (release Access applications, hostnames and old scripts, keep data). Reconsider if
   installations hit the Access application limit; the cheap version is dropping a suspended public
   project's public exception and recreating it on resume.
-- **SCIM or identity-provider sync** to learn of departures the day they happen. Large, and
-  provider-specific; offboarding scripts can call `void platform user suspend` today.
+- **SCIM Groups**, so leaving a required group acts without a sign-in. Add when an installation
+  scopes logins by group but doesn't deactivate departed users in the directory.
+- **Reading Cloudflare's SCIM users API** (option b) for Access-only installations that already
+  push SCIM to Cloudflare. It would write the same `directory_users` record.
+- **Polling identity provider directories** (option c).
+- **SCIM-provisioned accounts** and role or plan assignment from the directory.
 - **Automatic ownership transfer** to a project admin. Transfer moves plan limits and can fail on
   `maxProjects`; an administrator should see it.
 - **Storage-size thresholds** ("idle and holding over 1 GB"). Needs the per-resource size reads
