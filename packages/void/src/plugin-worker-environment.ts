@@ -120,8 +120,11 @@ export function createHonoCompressionPlugin(): Plugin {
   };
 }
 
-/** A protocol import such as `node:fs`, `cloudflare:workers` or `virtual:id`, which no file provides. */
-const PROTOCOL_IMPORT = /^[a-z][\w+.-]*:/i;
+/**
+ * A protocol import such as `node:fs`, `cloudflare:workers` or `virtual:id`, which no file provides.
+ * Two or more characters before the colon, so a Windows path such as `C:/app/x.ts` is not one.
+ */
+const PROTOCOL_IMPORT = /^[a-z][\w+.-]+:/i;
 
 /**
  * Find the `package.json` of the package a bare import names, looking in each `node_modules` from
@@ -209,6 +212,14 @@ export function createUnresolvedImportRecoveryPlugin(): Plugin {
     applyToEnvironment(environment) {
       return environment.config.resolve.conditions.includes('workerd');
     },
+    transform: {
+      // Each transform re-records its importer's unresolved imports, so an import that was fixed
+      // or deleted since is forgotten.
+      order: 'pre',
+      handler(_code, id) {
+        unresolved.delete(id);
+      },
+    },
     resolveId: {
       // Resolution stops at the first plugin that returns an id, so this runs only for an import
       // that no other resolver found. It records the import and leaves it unresolved.
@@ -233,6 +244,7 @@ export function createUnresolvedImportRecoveryPlugin(): Plugin {
       // so this one is added first.
       order: 'pre',
       handler(server) {
+        const { logger } = server.config;
         const environments = Object.values(server.environments).filter((environment) =>
           environment.config.resolve.conditions.includes('workerd'),
         );
@@ -246,7 +258,14 @@ export function createUnresolvedImportRecoveryPlugin(): Plugin {
             .finally(() => {
               recovering = undefined;
             });
-          recovering.then(() => next(), next);
+          // A failed check must not fail the request, which may be for an asset or the Vite client.
+          recovering.then(
+            () => next(),
+            (error: unknown) => {
+              logger.error(`[void] Could not recheck unresolved Worker imports: ${String(error)}`);
+              next();
+            },
+          );
         });
       },
     },
