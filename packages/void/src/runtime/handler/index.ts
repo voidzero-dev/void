@@ -576,11 +576,29 @@ function basicAuthChallenge(realm: string, message: string) {
   });
 }
 
-function resolveBasicAuthOption(value: BasicAuthOptionValue | undefined, fallback: string): string {
-  if (value === undefined) {
+function resolveBasicAuthOption(
+  name: keyof BasicAuthOptions,
+  value: BasicAuthOptionValue | undefined,
+  fallback: string,
+): string {
+  const resolved: unknown = typeof value === 'function' ? value() : value;
+  // An unset env var reads as undefined and means "not set", like an omitted option.
+  if (resolved === undefined) {
     return fallback;
   }
-  return typeof value === 'function' ? value() : value;
+  // Anything else, such as an async callback's Promise, would be compared by its
+  // string form and let matching credentials like "[object Promise]" through.
+  if (typeof resolved !== 'string') {
+    const isPromise = resolved instanceof Promise;
+    if (isPromise) {
+      // Report the configuration error below even if the callback rejects later.
+      void resolved.catch(() => {});
+    }
+    throw new Error(
+      `basicAuth: the \`${name}\` option must be a string or a function that returns a string synchronously, but it resolved to ${isPromise ? 'a Promise' : typeof resolved}. Async callbacks are not supported: read the secret before calling basicAuth(), or return it from a sync function.`,
+    );
+  }
+  return resolved;
 }
 
 /**
@@ -598,8 +616,8 @@ export function basicAuth(options: BasicAuthOptions): MiddlewareHandler<CloudEnv
       return;
     }
 
-    const username = resolveBasicAuthOption(options.username, '');
-    const password = resolveBasicAuthOption(options.password, '');
+    const username = resolveBasicAuthOption('username', options.username, '');
+    const password = resolveBasicAuthOption('password', options.password, '');
     // An unset secret must not turn into a gate that accepts an empty password.
     if (!password) {
       throw new Error(
@@ -611,8 +629,8 @@ export function basicAuth(options: BasicAuthOptions): MiddlewareHandler<CloudEnv
     const passwordMatches = credentials && timingSafeStringEqual(credentials.password, password);
 
     if (!usernameMatches || !passwordMatches) {
-      const realm = resolveBasicAuthOption(options.realm, 'Restricted');
-      const message = resolveBasicAuthOption(options.message, 'Authentication required');
+      const realm = resolveBasicAuthOption('realm', options.realm, 'Restricted');
+      const message = resolveBasicAuthOption('message', options.message, 'Authentication required');
       return basicAuthChallenge(realm, message);
     }
 
@@ -654,6 +672,8 @@ export function defineQueue<T = unknown>(handler: QueueFn<T>): TypedQueueHandler
   return handler as TypedQueueHandler<T>;
 }
 
+export { getAccessIdentity } from '../auth/dispatch-access.ts';
+export type { AccessIdentity } from '../auth/dispatch-access.ts';
 export type { ValidatorSlots, HandlerInput } from './validator.ts';
 export { ValidationError } from '../../pages/validation-error.ts';
 export { defer } from '../../pages/defer.ts';

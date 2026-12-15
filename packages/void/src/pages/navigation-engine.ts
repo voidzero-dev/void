@@ -392,8 +392,8 @@ function findHashTarget(fragment: string): HTMLElement | null {
 }
 
 /**
- * How long a navigation keeps looking for a #hash target that is not rendered yet,
- * such as one inside Suspense or data fetched on the client.
+ * How long a navigation or the first render keeps looking for a #hash target that is not
+ * rendered yet, such as one inside Suspense or data fetched on the client.
  */
 const HASH_TARGET_WAIT_MS = 10_000;
 /** Input that shows the reader has moved on, so a late target must not move the page. */
@@ -2228,9 +2228,18 @@ export async function createPageNavigationEngine<Component>(
       const saved = initialScroll;
       initialScroll = null;
       scrollRestoration.commit();
-      if (saved && _nextNavigationId === 0) {
+      if (_nextNavigationId !== 0) {
+        return;
+      }
+      const hash = window.location.hash;
+      if (saved) {
         // A reset runs after the render, once a client-rendered page has its hash target.
-        restoreScroll(saved === 'reset' ? null : saved, window.location.hash);
+        restoreScroll(saved === 'reset' ? null : saved, hash);
+      } else if (hash && window.scrollX === 0 && window.scrollY === 0) {
+        // The browser jumps to a hash target only while the document loads. One rendered
+        // later, by hydration, Suspense or client data, gets the same wait as a navigation.
+        // A page that has moved was scrolled by the browser or the reader, so it stays.
+        restoreScroll(null, hash);
       }
     },
 

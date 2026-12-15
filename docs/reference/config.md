@@ -190,15 +190,15 @@ For direct Cloudflare deployment, this address selects the mail domain and defau
 
 Site-wide HTML `<head>` defaults for pages mode. Sets a title template, default meta tags, links, scripts, and HTML/body attributes. Per-page `head()` exports and middleware defaults merge on top of these with clear precedence: **page > middleware > config**.
 
-| Field           | Type                     | Description                                                      |
-| --------------- | ------------------------ | ---------------------------------------------------------------- |
-| `title`         | `string`                 | Default page title (overridden by page `head()`)                 |
-| `titleTemplate` | `string`                 | Wraps the title at `%s`. Page or middleware templates replace it |
-| `meta`          | `Array<object>`          | Default `<meta>` tags (deduped by `name`/`property`, page wins)  |
-| `link`          | `Array<object>`          | Default `<link>` tags (concatenated: config, middleware, page)   |
-| `script`        | `Array<object>`          | Default `<script>` tags (concatenated: config, middleware, page) |
-| `htmlAttrs`     | `Record<string, string>` | Attributes on `<html>` (shallow merge, page wins)                |
-| `bodyAttrs`     | `Record<string, string>` | Attributes on `<body>` (shallow merge, page wins)                |
+| Field           | Type                     | Description                                                           |
+| --------------- | ------------------------ | --------------------------------------------------------------------- |
+| `title`         | `string`                 | Default page title, used as written when a page sets none             |
+| `titleTemplate` | `string`                 | Wraps a page's title at `%s`. Page or middleware templates replace it |
+| `meta`          | `Array<object>`          | Default `<meta>` tags (deduped by `name`/`property`, page wins)       |
+| `link`          | `Array<object>`          | Default `<link>` tags (concatenated: config, middleware, page)        |
+| `script`        | `Array<object>`          | Default `<script>` tags (concatenated: config, middleware, page)      |
+| `htmlAttrs`     | `Record<string, string>` | Attributes on `<html>` (shallow merge, page wins)                     |
+| `bodyAttrs`     | `Record<string, string>` | Attributes on `<body>` (shallow merge, page wins)                     |
 
 ```json
 {
