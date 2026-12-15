@@ -1,0 +1,51 @@
+---
+name: void-release
+description: Prepare Void release notes, validate a stable release candidate on main, or ship a previously approved candidate to Void Cloud and npm.
+---
+
+# Void releases
+
+Read AGENTS.md, packages/void/AGENTS.md, the [runbook](../../../platform/meta/operations.md#github-actions)
+and [.github/scripts/release-policy.ts](../../../.github/scripts/release-policy.ts).
+Use the checkout's Node version, Vite+ and GitHub CLI. Preserve unrelated changes.
+
+## Scope and release notes
+
+- A notes-only request permits research and a dry run. Keep remote changes, image publishing,
+  staging and production deployments for requests authorizing the corresponding operation.
+- Compare the previous stable tag to the intended source SHA. Check merged PRs, the final
+  code and docs. Use the last published notes as a style guide. Omit internal refactors.
+- Lead with the most useful user-visible changes. Group related work in concise New,
+  Improved and Fixed bullets. For performance claims compare the same workload on the
+  final revision. State what was measured. Use short examples and documentation links
+  for substantial new features. Give concrete migration steps under Upgrade Guide.
+- Verify contributor handles and omit employees. Return copyable Markdown. Leave posting
+  the notes to the requester unless explicitly authorized.
+
+## Prepare
+
+1. Review main, recent CI failures, server changes, migration compatibility, due fallback
+   removals and the planned CLI minimum. Resolve any unavailable or uncertain version.
+   Run `node .github/scripts/release.ts prepare X.Y.Z --dry-run`.
+2. When authorized to prepare a release, run `node .github/scripts/release.ts prepare X.Y.Z`
+   on clean, up-to-date main. This publishes any needed scanner images and pushes a candidate
+   to main. Draft the notes while CI, staging and the full packed tests run.
+3. Watch the main push runs and app checks for the printed SHA. Inspect failures before
+   retrying jobs. Use `node .github/scripts/release.ts ready SHA` to confirm the candidate.
+   Stop here unless the user has authorized shipping. New source changes require a fresh
+   candidate. Keep every previously published tag intact.
+
+## Ship
+
+An explicit request to ship a version authorizes preparation and release. Never promote
+a different version or substitute a new SHA for an explicitly approved candidate.
+
+1. Verify the candidate against the requested scope. Run
+   `node .github/scripts/release.ts ship SHA` with the full SHA. This advances prod, checks
+   production and pushes the annotated tag. Keep the deployment and publishing runs under
+   observation. Never cancel a deployment during migration or Worker rollout.
+2. Follow the [recovery steps](../../../platform/meta/operations.md#ship-an-approved-candidate)
+   for partial deployments or publication. A transient registry 404 after a successful
+   publish calls for waiting. Check the Verify npm propagation workflow separately.
+3. Report the version, exact SHA, production and CI status, publish link and npm verification
+   status. Distinguish a successful publish from completed registry propagation.
