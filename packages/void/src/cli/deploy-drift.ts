@@ -90,7 +90,10 @@ export function hasDeploySchemaDrift(root: string, dialect: DatabaseDialect): bo
       throw new Error(output || 'drizzle-kit generate finished without reporting schema status.');
     }
 
-    return !snapshotsEqual || (dialect === 'sqlite' && hasSqliteTriggerDrift(driftProjectRoot));
+    // The copy exists so drizzle-kit can write without touching the app. Reading triggers needs no
+    // copy, and loading the schema from the app keeps paths that leave it, such as a tsconfig that
+    // extends ../tsconfig.base.json. The app's migrations match the copy's when snapshots are equal.
+    return !snapshotsEqual || (dialect === 'sqlite' && hasSqliteTriggerDrift(root));
   } catch (error) {
     throw new Error(formatDeploySchemaDriftCheckError(error), { cause: error });
   } finally {
