@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { basename, join } from 'pathslash';
-import { chooseCloudflareAccount } from './cloudflare-account-picker.ts';
+import { chooseCloudflareAccount, cloudflareAccountListNote } from './cloudflare-account-picker.ts';
 import {
   createBundledCloudflareAuthRunner,
   ensureCloudflareAuthentication,
@@ -55,7 +55,7 @@ export async function connectCloudflare(
   });
   if (pinnedAccount && !session.accounts.some((entry) => entry.id === pinnedAccount)) {
     throw new Error(
-      `connect: The signed-in Cloudflare session cannot access account ${pinnedAccount}.`,
+      `connect: The signed-in Cloudflare session cannot access account ${pinnedAccount}. ${cloudflareAccountListNote(session)}`,
     );
   }
   const account = await chooseCloudflareAccount({
