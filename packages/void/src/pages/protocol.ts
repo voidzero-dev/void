@@ -38,9 +38,9 @@ import { requestNonce } from './nonce.ts';
 import { withLoaderNotFoundDecision } from './not-found-context.ts';
 import {
   hasDocumentProps,
-  installRequestKind,
-  installRequestKindDefaults,
+  isPageDataRequest,
   resolvesDeferredInline,
+  withLoaderRequestKind,
 } from './request-kind.ts';
 import { escapeScriptJson } from './script-json.ts';
 import { serializePageData } from './serialize.ts';
@@ -159,12 +159,8 @@ type GetAssetTags = (
   nonce: string | undefined,
 ) => Promise<AssetTags>;
 
-function isPagesRequest(c: CloudContext): boolean {
-  return c.req.header('x-voidpages') === 'true';
-}
-
 function needsPageReload(c: CloudContext): boolean {
-  if (!isPagesRequest(c)) {
+  if (!isPageDataRequest(c)) {
     return false;
   }
   // A tab that outlived its deployment holds chunks that are gone. Its next GET
@@ -524,9 +520,8 @@ async function runLoader(
   if (!handler) {
     return render({});
   }
-  installRequestKind(c);
-  try {
-    return await runPageHandler(handler, c, async (leaf) => {
+  return withLoaderRequestKind(c, () =>
+    runPageHandler(handler, c, async (leaf) => {
       let result: unknown;
       let validatedQuery: ValidatedPageQuery | undefined;
       let queryUrl: string | undefined;
@@ -584,12 +579,8 @@ async function runLoader(
         throw error;
       }
       return render(props, validatedQuery);
-    });
-  } finally {
-    // Middleware around the page, such as after `await next()`, answers as it
-    // does elsewhere and cannot make every Pages response vary on Purpose.
-    installRequestKindDefaults(c);
-  }
+    }),
+  );
 }
 
 function isRecoverableHttpException(error: unknown): error is HTTPException {
@@ -781,7 +772,7 @@ async function renderPageFailure(
     };
     try {
       let response: Response;
-      if (isPagesRequest(c) && options?.renderMode !== 'island') {
+      if (isPageDataRequest(c) && options?.renderMode !== 'island') {
         response = pageJsonResponse(c, page);
       } else {
         const { html, assetTags } = await renderPageHtml(
@@ -1138,7 +1129,7 @@ async function runPageGet(
         }
 
         // Island pages always render HTML — no Inertia JSON navigation
-        if (renderMode !== 'island' && isPagesRequest(c)) {
+        if (renderMode !== 'island' && isPageDataRequest(c)) {
           // Prefetch and prerender requests: resolve all deferred props inline
           // (plain JSON, no streaming).
           if (resolvesDeferredInline(c) && hasDeferred) {
@@ -1313,7 +1304,7 @@ async function runPageMutation(
     mutationHandler &&
     '__pageActionResult' in mutationHandler &&
     mutationHandler.__pageActionResult === true &&
-    isPagesRequest(c) &&
+    isPageDataRequest(c) &&
     !needsPageReload(c) &&
     requestedTargetId === pageActionTargetId(new URL(c.req.url))
   ) {
@@ -1362,7 +1353,7 @@ async function runPageMutation(
         async (props, validatedQuery) => {
           const pageObj = buildMutationPageObj(stripDeferred(props), errors, validatedQuery);
           varyPagesResponse(c);
-          if (isPagesRequest(c)) {
+          if (isPageDataRequest(c)) {
             return pageJsonResponse(c, pageObj);
           }
           const { html, assetTags } = await renderPageHtml(

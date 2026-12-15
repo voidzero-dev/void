@@ -4,14 +4,14 @@ import {
   securityProviderNotice,
   securityModelThirdPartyHost,
 } from '@void/platform/security-models';
-import { and, count, desc, eq, gte, lt, sql } from 'drizzle-orm';
+import { and, count, desc, eq, gte, inArray, lt, sql } from 'drizzle-orm';
 import type { Context } from 'hono';
 import { securityAuditsEnabled } from '../capabilities.ts';
 import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { OperatorError } from '../operator/common.ts';
 import { getPlatformSetting, setPlatformSetting } from '../platform-settings.ts';
-import { projects } from '../schema.ts';
+import { projectAuditEvents, projects } from '../schema.ts';
 import {
   formatSecurityUsd,
   NANO_USD_PER_USD,
@@ -47,7 +47,7 @@ import { openPublicRequestView, openUrgentFindingLabels } from '../security/publ
 import {
   securityFindings,
   securityPlatformSpend,
-  securityProjectEvents,
+  SECURITY_PUBLIC_REQUEST_OPEN_STATES,
   securityPublicRequests,
   securityScanBypasses,
   securityScans,
@@ -185,9 +185,7 @@ export async function loadSecurityChrome(
         const [open] = await db
           .select({ total: count() })
           .from(securityPublicRequests)
-          .where(
-            sql`${securityPublicRequests.state} IN ('waiting_scan','held_findings','held_no_result','needs_deploy')`,
-          );
+          .where(inArray(securityPublicRequests.state, [...SECURITY_PUBLIC_REQUEST_OPEN_STATES]));
         const held = open?.total ?? 0;
         text += ` Projects waiting to go public stay protected (${held} public ${held === 1 ? 'request' : 'requests'} held). Those with no urgent finding open can be bypassed with a reason.`;
       }
@@ -291,7 +289,7 @@ async function protectionChurnProjects(db: Db, now: number) {
   const since = new Date(now - SECURITY_PROTECTION_CHURN_DAYS * DAY_MS).toISOString();
   const result = await db.execute(sql`
     SELECT p.id, p.slug, count(*)::int AS changes
-    FROM ${securityProjectEvents} e
+    FROM ${projectAuditEvents} e
     JOIN ${projects} p ON p.id = e.project_id
     WHERE e.action IN ('protection_on', 'protection_off')
       AND e.created_at >= ${since}::timestamptz
@@ -488,9 +486,8 @@ async function loadRequests(
     staleIds: list.requests
       .filter(
         (request) =>
-          ['waiting_scan', 'held_findings', 'held_no_result', 'needs_deploy'].includes(
-            request.state,
-          ) && Date.parse(request.requestedAt ?? '') < cutoff,
+          (SECURITY_PUBLIC_REQUEST_OPEN_STATES as ReadonlyArray<string>).includes(request.state) &&
+          Date.parse(request.requestedAt ?? '') < cutoff,
       )
       .map((request) => request.id),
     bypasses: bypasses.bypasses.map((bypass) => ({
@@ -524,12 +521,10 @@ export async function loadProjectGate(
     bypassable: false,
     urgentIds: [] as Array<string>,
   };
-  if (!securityAuditsEnabled(context.env)) {
-    return off;
-  }
   const db = context.get('db');
-  const policy = await readSecurityPolicyLenient(db);
-  const on = policy.mode !== 'disabled' && policy.publicGate;
+  // A request can also wait for approval alone, with security audits off.
+  const policy = securityAuditsEnabled(context.env) ? await readSecurityPolicyLenient(db) : null;
+  const on = !!policy && policy.mode !== 'disabled' && policy.publicGate;
   const request = await openPublicRequestView(db, project.id);
   if (!request) {
     return { ...off, on };

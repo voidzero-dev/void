@@ -78,6 +78,7 @@ function configurationInput(
     identityProviderIds: ['idp-1'],
     policyIds: ['policy-1'],
     protectNewProjects: true,
+    publicApproval: 'project' as const,
     existingProjects: 'protected',
     ...overrides,
   };
@@ -200,6 +201,7 @@ describe('Zero Trust recovery', () => {
             configurationInput({
               existingProjects: 'public',
               protectNewProjects,
+              publicApproval: 'project' as const,
             }),
           );
           seeded = await getProjectZeroTrustState(env.db, String(result.id));
@@ -265,6 +267,7 @@ describe('Zero Trust recovery', () => {
         configurationInput({
           existingProjects: 'public',
           protectNewProjects: true,
+          publicApproval: 'project' as const,
         }),
       );
       const completed = (await getProjectZeroTrustState(env.db, project.id))!;

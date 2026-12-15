@@ -74,8 +74,10 @@ protection change is finished; if one is refused, the owner or a project
 administrator can run `void project zero-trust reconcile` before you retry.
 These commands do not apply to direct Cloudflare deployments.
 
-When the platform scans before a project goes public, `public` does not make the
-project public at once. The project stays protected, and the command prints why
+When the platform requires an installation administrator to approve public
+projects, `public` opens a request instead, and the project stays protected until
+an administrator approves it. When the platform scans before a project goes public,
+`public` does not make the project public at once either. The project stays protected, and the command prints why
 and what to do next. It exits successfully, because the request was saved.
 `status` shows the open request and the last bypass:
 

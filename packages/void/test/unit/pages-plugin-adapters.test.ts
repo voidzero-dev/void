@@ -105,7 +105,7 @@ describe.each(adapters)('$name Pages plugin contract', (adapter) => {
       };
       // Every Pages client carries the build it was compiled into.
       expect(define).toEqual({
-        'import.meta.env.__VOID_PAGES_BUILD_ID': expect.stringMatching(/^"[0-9a-f]{12}"$/),
+        __VOID_PAGES_BUILD_ID__: expect.stringMatching(/^"[0-9a-f]{12}"$/),
       });
       expect(rest).toEqual(
         adapter.name === 'vue'

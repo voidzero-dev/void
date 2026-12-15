@@ -75,12 +75,15 @@ import { getProjectDeploymentWorkerName } from '../naming.ts';
 import { LOG_ROW_GROUP_BY, runtimeLogsField } from '../observability/log-rows.ts';
 import { hasSqlState } from '../pg-errors.ts';
 import {
+  assertProjectLimit,
   initialPlanDefaultFor,
+  ProjectLimitError,
   resolvePlan,
   resolvePlanLimits,
   workflowScheduleLimitError,
 } from '../plans.ts';
 import { PROJECT_PERMISSION_MESSAGES } from '../project-access.ts';
+import { userActor } from '../project-audit.ts';
 import { MAX_SLUG_LENGTH, heldProjectNameMessage, projectNameError } from '../project-names.ts';
 import { encryptProjectSecret, decryptProjectSecret } from '../project-secrets.ts';
 import { ProjectRequiresNormalizationError, requireNormalizedProject } from '../project-state.ts';
@@ -3131,6 +3134,7 @@ const app = new Hono<ApiEnv>()
             encrypted.ciphertext,
             encrypted.iv,
             encrypted.keyVersion,
+            userActor(context.get('user').id, access.role),
           );
           await createResource(tx, projectId, 'hyperdrive', hyperdriveId, 'HYPERDRIVE');
         } catch (error) {
@@ -3252,6 +3256,7 @@ const app = new Hono<ApiEnv>()
             encrypted.ciphertext,
             encrypted.iv,
             encrypted.keyVersion,
+            userActor(context.get('user').id, access.role),
           );
         } catch (error) {
           throw new DatabaseUrlPersistenceError(error);
@@ -3639,6 +3644,7 @@ export async function createUserProject(
     const project = await context.get('db').transaction(async (tx) => {
       await lockZeroTrustConfiguration(tx, 'shared');
       await lockNewProjectAiLoggingInputs(tx);
+      await assertProjectLimit(tx, userId, 'project');
       const created = await createProject(tx, userId, body.slug);
       // A plan AI logging default applies from the first request. A KV failure
       // rolls the create back, so a retry starts clean.
@@ -3726,6 +3732,14 @@ export async function createUserProject(
       return context.json(
         { error: 'The AI logging setting for the new project could not be applied. Retry.' },
         503,
+      );
+    }
+    if (err instanceof ProjectLimitError) {
+      return context.json(
+        {
+          error: `Your plan allows ${err.limit} projects. Delete one, or ask a platform administrator for a plan with a higher limit.`,
+        },
+        403,
       );
     }
     if (err instanceof ZeroTrustUnavailableError) {

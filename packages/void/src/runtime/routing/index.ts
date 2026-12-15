@@ -65,6 +65,7 @@ export type RoutingContext = Context & {
   rewrite: (path: string | RouteDestination) => Promise<Response>;
   originalUrl: () => URL | null;
   isRewritten: () => boolean;
+  isPageRequest: () => boolean;
   isClientNavigation: () => boolean;
   isPrefetch: () => boolean;
 };
@@ -78,6 +79,8 @@ export type RoutingRuntime = {
   routingMiddleware: (rules: Array<RoutingRule>) => MiddlewareHandler;
   headerMiddleware: (rules: Array<RoutingHeaderRule>, phase?: 'auth-error') => MiddlewareHandler;
   applyFallback: (context: Context, rules: Array<RoutingRule>) => Promise<Response | undefined>;
+  /** Whether `applyFallback` would answer this request with one of `rules`. */
+  answersWithFallback: (context: Context, rules: Array<RoutingRule>) => boolean;
   markNoMatch: (request: Request, response: Response) => Response;
   onError: (handler: ErrorHandler) => void;
   directoryMiddleware: (
@@ -335,12 +338,8 @@ export function createRoutingRuntime(
         : `[void] failed to compile route pattern ${JSON.stringify(pattern)}: ${detail}`,
     );
   };
-  const applyRules = async (
-    c: Context,
-    rules: Array<RoutingRule>,
-    fallback: boolean,
-  ): Promise<Response | undefined> => {
-    const url = new URL(c.req.url);
+  // The first rule for this URL. Every matching rule answers, with a rewrite or a redirect.
+  const matchRule = (rules: Array<RoutingRule>, url: URL, report: boolean) => {
     for (const rule of rules) {
       if (rule.host && rule.host !== url.hostname) {
         continue;
@@ -348,13 +347,27 @@ export function createRoutingRuntime(
       try {
         compilePattern(rule.source);
       } catch (error) {
-        warn(rule.source, error, 'routing');
+        if (report) {
+          warn(rule.source, error, 'routing');
+        }
         continue;
       }
       const params = matchPatternCaptures(rule.source, url.pathname);
-      if (!params) {
-        continue;
+      if (params) {
+        return { rule, params };
       }
+    }
+    return undefined;
+  };
+  const applyRules = async (
+    c: Context,
+    rules: Array<RoutingRule>,
+    fallback: boolean,
+  ): Promise<Response | undefined> => {
+    const url = new URL(c.req.url);
+    const match = matchRule(rules, url, true);
+    if (match) {
+      const { rule, params } = match;
       const destination = substituteParams(rule.destination, params);
       if (rule.status === 200) {
         const q = destination.indexOf('?');
@@ -726,6 +739,8 @@ export function createRoutingRuntime(
     },
     applyFallback: (c, rules) =>
       fallbackHandled.has(c.req.raw) ? Promise.resolve(undefined) : applyRules(c, rules, true),
+    answersWithFallback: (c, rules) =>
+      !fallbackHandled.has(c.req.raw) && matchRule(rules, new URL(c.req.url), false) !== undefined,
     markNoMatch,
   };
 }
@@ -843,7 +858,7 @@ export {
   createPageMutationHandler,
   createPagesFallback,
   renderDirectoryNotFound,
-  createNamedActionMarker,
+  createPageRouteMarker,
   markRouteHandler,
 } from './pages.ts';
 

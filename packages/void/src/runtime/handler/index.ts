@@ -133,13 +133,24 @@ declare module 'hono' {
     isRewritten: () => boolean;
 
     /**
+     * Returns `true` when Void answers this request with a page: a page's loader
+     * or action, or the not-found page for a URL that matches no route.
+     *
+     * Decided from the route that matches the URL, before middleware runs, so
+     * global middleware can load data that only pages use. Returns `false` for a
+     * server route and for apps without Void Pages.
+     */
+    isPageRequest: () => boolean;
+
+    /**
      * Returns `true` when the Pages client requested this page for a client-side
      * navigation or a prefetch, and `false` for a full page load.
      *
      * A prefetch counts as a client navigation: its result is what the
-     * navigation that follows renders. Answers in a page's loader and the
-     * middleware passed to its `defineHandler()`, before the loader returns; returns
-     * `false` elsewhere.
+     * navigation that follows renders. Answers wherever `c.isPageRequest()` is
+     * `true`, including global middleware, and returns `false` elsewhere. Asking
+     * while a full page load renders keeps that page's data out of client
+     * navigations.
      */
     isClientNavigation: () => boolean;
 
@@ -148,9 +159,9 @@ declare module 'hono' {
      * such as on hover.
      *
      * Calling it makes the response vary between prefetches and navigations, so
-     * the navigation that follows a prefetch requests the page again. Answers in a
-     * page's loader and the middleware passed to its `defineHandler()`, before the
-     * loader returns; returns `false` elsewhere.
+     * the navigation that follows a prefetch requests the page again. Answers
+     * wherever `c.isPageRequest()` is `true`, including global middleware, and
+     * returns `false` elsewhere.
      */
     isPrefetch: () => boolean;
   }

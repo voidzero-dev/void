@@ -124,6 +124,15 @@ export const operatorCommands: Array<OperatorCommand> = [
   },
   {
     group: 'project',
+    action: 'audit-log',
+    description:
+      "Read a project's audit log: who changed its team, secrets, security settings, or deleted it",
+    path: '/projects/:id/audit-log',
+    positional: ['id'],
+    paged: true,
+  },
+  {
+    group: 'project',
     action: 'delete',
     description: 'Delete a project and its resources',
     path: '/projects/:id/delete',
@@ -177,6 +186,14 @@ export const operatorCommands: Array<OperatorCommand> = [
   },
   {
     group: 'zero-trust',
+    action: 'requests',
+    description:
+      'List the requests to make a project public that wait for a platform administrator',
+    path: '/zero-trust/public-requests',
+    paged: true,
+  },
+  {
+    group: 'zero-trust',
     action: 'configure',
     description: 'Configure and reconcile project Zero Trust protection',
     path: '/zero-trust/configure',
@@ -184,6 +201,7 @@ export const operatorCommands: Array<OperatorCommand> = [
       'identity-providers': 'Comma-separated Access identity provider IDs',
       policies: 'Comma-separated reusable Access policy IDs',
       'existing-projects': 'Required when enabling: protected or public for existing projects',
+      'public-approval': 'Who turns a project public: admin (platform administrators) or project',
     },
     booleans: {
       'token-stdin': 'Read the Access management API token from stdin',
@@ -939,11 +957,24 @@ export function parseOperatorArgs(args: Array<string>): OperatorArgs {
     ) {
       throw new Error('platform: --existing-projects must be protected or public.');
     }
+    // Omitted: the platform keeps the saved choice.
+    const publicApproval = values['public-approval'];
+    if (
+      publicApproval !== undefined &&
+      publicApproval !== 'admin' &&
+      publicApproval !== 'project'
+    ) {
+      throw new Error('platform: --public-approval must be admin or project.');
+    }
+    if (publicAccess && publicApproval === 'admin') {
+      throw new Error('platform: --public-apps cannot require approval to go public.');
+    }
     parsed.body = {
       identityProviderIds: identityProviderIds ?? [],
       policyIds: policyIds ?? [],
       ...(publicAccess ? { publicAccess: true } : {}),
       ...(existingProjects ? { existingProjects } : {}),
+      ...(publicApproval ? { publicApproval } : {}),
       protectNewProjects: flags.has('protect-new-projects'),
     };
   } else if (group === 'zero-trust' && action === 'status') {

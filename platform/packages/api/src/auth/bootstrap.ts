@@ -4,7 +4,7 @@ import { and, eq, isNotNull, isNull, sql } from 'drizzle-orm';
 import { createOAuthAccount, createUser } from '../db.ts';
 import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
-import { getDefaultPlan, lockPlanCatalog } from '../plans.ts';
+import { getDefaultPlan, initialPlanDefaultFor, lockPlanCatalog } from '../plans.ts';
 import { encryptPlatformCredential } from '../project-secrets.ts';
 import {
   platformAuthAttempts,
@@ -371,7 +371,7 @@ export async function confirmBootstrapIdentity(
       identity.login,
       identity.emailVerified ? identity.email : null,
       'admin',
-      (await getDefaultPlan(transaction, 'custom')).id,
+      (await getDefaultPlan(transaction, initialPlanDefaultFor(env))).id,
     );
     await transaction.insert(platformLoginIdentities).values({
       id: crypto.randomUUID(),
