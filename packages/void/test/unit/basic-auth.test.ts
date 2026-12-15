@@ -186,6 +186,52 @@ describe('basicAuth', () => {
     expect(await res.text()).toBe('ok');
   });
 
+  it.each([
+    [
+      'async credential callbacks',
+      {
+        username: (async () => 'admin') as unknown as string,
+        password: (async () => 'secret') as unknown as string,
+      },
+      '[object Promise]:[object Promise]',
+      'username',
+      'a Promise',
+    ],
+    [
+      'a password callback that returns a number',
+      { username: 'admin', password: (() => 1234) as unknown as string },
+      'admin:1234',
+      'password',
+      'number',
+    ],
+    [
+      'a username callback that returns null',
+      { username: (() => null) as unknown as string, password: 'secret' },
+      'null:secret',
+      'username',
+      'object',
+    ],
+  ])(
+    'rejects %s instead of comparing their string form',
+    async (_label, options, credentials, option, resolvedTo) => {
+      const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const downstream = vi.fn();
+      const app = createApp(options, downstream);
+
+      const res = await app.request('http://localhost/', {
+        headers: { Authorization: authorization(credentials) },
+      });
+
+      expect(res.status).toBe(500);
+      expect(downstream).not.toHaveBeenCalled();
+      expect(consoleError).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message: `basicAuth: the \`${option}\` option must be a string or a function that returns a string synchronously, but it resolved to ${resolvedTo}. Async callbacks are not supported: read the secret before calling basicAuth(), or return it from a sync function.`,
+        }),
+      );
+    },
+  );
+
   it('does not trust x-void-internal on public paths', async () => {
     const app = createApp({ username: 'guest', password: 'wedding' });
 
