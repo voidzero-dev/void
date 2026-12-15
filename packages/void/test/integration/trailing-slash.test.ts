@@ -57,6 +57,17 @@ export const action = (c) => c.json({ value: c.req.param(${JSON.stringify(name)}
       join(fixture.root, 'pages/wild/[...].tsx'),
       'export default function Page() { return <h1>Anonymous route</h1>; }',
     );
+    // Reports what global middleware learned, on every response.
+    mkdirSync(join(fixture.root, 'middleware'), { recursive: true });
+    writeFileSync(
+      join(fixture.root, 'middleware/99.page-request.ts'),
+      `import { defineMiddleware } from 'void';
+export default defineMiddleware(async (c, next) => {
+  const page = c.isPageRequest();
+  await next();
+  c.header('X-Page-Request', String(page));
+});`,
+    );
     mkdirSync(join(fixture.root, 'public'), { recursive: true });
     for (const file of ['asset.js', 'favicon.ico', 'terms.html', 'LICENSE']) {
       writeFileSync(join(fixture.root, 'public', file), 'public file');
@@ -93,6 +104,20 @@ export const action = (c) => c.json({ value: c.req.param(${JSON.stringify(name)}
       await killChild(child);
     }
     fixture?.cleanup();
+  });
+  it('tells global middleware a page renders only at its slash URL, for catch-all routes too', async () => {
+    for (const { base, mode } of servers) {
+      for (const path of ['about', 'posts/hello', 'files/guides/intro', 'wild/a/b']) {
+        const redirect = await fetch(`${base}/${path}`, { redirect: 'manual' });
+        expect([301, 307, 308], `${mode}: /${path}`).toContain(redirect.status);
+        expect(redirect.headers.get('X-Page-Request'), `${mode}: /${path}`).toBe('false');
+        await redirect.text();
+        const page = await fetch(`${base}/${path}/`);
+        expect(page.status, `${mode}: /${path}/`).toBe(200);
+        expect(page.headers.get('X-Page-Request'), `${mode}: /${path}/`).toBe('true');
+        await page.text();
+      }
+    }
   });
   it('builds directory HTML, page-data indexes and a 404 page', () => {
     for (const path of [

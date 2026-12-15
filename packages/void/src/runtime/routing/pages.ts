@@ -69,15 +69,22 @@ function withBoundaryHeads(
 // Hono's trie matcher cannot match a named catch-all followed by a literal slash.
 // Register that route without the slash, then enforce the public URL and exclude
 // the final separator from the parameter before invoking application code.
+/**
+ * Whether a page route hands the request to the Pages fallback instead of
+ * rendering: with `trailingSlash`, only a URL that ends in a slash renders the
+ * page. A catch-all route also matches the URL without one, which the fallback
+ * then redirects.
+ */
+function passesToFallback(c: Context, options: PageRouteOptions): boolean {
+  return options.trailingSlash === true && !c.req.path.endsWith('/');
+}
+
 function preparePageRequest(c: Context, options: PageRouteOptions): boolean {
   markPageResponse(c);
-  if (!options.trailingSlash) {
-    return true;
-  }
-  if (!c.req.path.endsWith('/')) {
+  if (passesToFallback(c, options)) {
     return false;
   }
-  if (options.catchAllParam) {
+  if (options.trailingSlash && options.catchAllParam) {
     const params = c.req.param();
     params[options.catchAllParam] = params[options.catchAllParam].slice(0, -1);
     c.req.param = ((key?: string) => (key ? params[key] : { ...params })) as typeof c.req.param;
@@ -97,8 +104,8 @@ type RouteHandler = ReturnType<MatchedRoutes>[number]['handler'];
 
 const routeHandlers = new WeakMap<RouteHandler, true | ((c: Context) => boolean)>();
 const namedActionHandlers = new WeakSet<RouteHandler>();
-/** Handlers that render a page: page loaders and page actions. */
-const pageHandlers = new WeakSet<RouteHandler>();
+/** Handlers that render a page, page loaders and page actions, with their options. */
+const pageHandlers = new WeakMap<RouteHandler, PageRouteOptions>();
 const pageGetOptions = new WeakMap<RouteHandler, PageRouteOptions>();
 /** Records a handler that answers a route, so the marker can tell it from middleware. */
 export function markRouteHandler<T extends RouteHandler>(
@@ -133,7 +140,7 @@ export function createPageErrorHandler(
     if (c.req.routeIndex >= endpointIndex) {
       return fallback(error, c);
     }
-    if (!options || (options.trailingSlash && !c.req.path.endsWith('/'))) {
+    if (!options || passesToFallback(c, options)) {
       return fallback(error, c);
     }
     recovering.add(c);
@@ -197,9 +204,12 @@ export function createPageRouteMarker(
     installPageRequestKind(c, () => {
       if (page === undefined) {
         const handler = answering();
-        page = handler
-          ? pageHandlers.has(handler)
-          : notFoundPage !== false && answerUnmatched(c, notFoundPage, true) === 'page';
+        const pageOptions = handler && pageHandlers.get(handler);
+        // A page route that passes the request on answers as the fallback does.
+        page =
+          handler && !(pageOptions && passesToFallback(c, pageOptions))
+            ? pageOptions !== undefined
+            : notFoundPage !== false && answerUnmatched(c, notFoundPage, true) === 'page';
       }
       return page;
     });
@@ -261,7 +271,7 @@ export function createPageGetHandler(options: PageRouteOptions): (c: Context) =>
     }
   });
   pageGetOptions.set(handler, options);
-  pageHandlers.add(handler);
+  pageHandlers.set(handler, options);
   return handler;
 }
 
@@ -324,7 +334,7 @@ export function createPageMutationHandler(
   if (options.namedActions) {
     namedActionHandlers.add(mutationHandler);
   }
-  pageHandlers.add(mutationHandler);
+  pageHandlers.set(mutationHandler, options);
   return markRouteHandler(mutationHandler);
 }
 
