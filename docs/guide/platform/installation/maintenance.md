@@ -218,6 +218,8 @@ An upgrade validates the runtime, applies supported pending migrations, deploys 
 
 Install, upgrade, and repair also publish saved [AI Gateway logging](/reference/cli/platform-users#ai-gateway-logging) settings. Affected projects may show `pending` for about 2 minutes afterward, including projects returning to `inherit`. Check progress with `void platform project show <project-id>`.
 
+Queue consumers run under the plan's CPU and subrequest limits. After upgrading from a release that did not apply them, run `void platform system backfill-queue-tokens --plan`, then without `--plan`, repeating with `--cursor` until the result is `complete`. Until then, each existing queue gets its limits at its project's next deploy or plan change.
+
 If the upgrade reports a permission error, look for the credential name. Void checks access to the Cloudflare account, Workers, and existing R2 buckets before it starts, and lists the missing permissions together.
 
 - **Management token.** Set `CLOUDFLARE_API_TOKEN` to a valid management token scoped to the installation’s account, then retry. It overrides the saved token.

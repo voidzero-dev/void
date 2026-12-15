@@ -95,9 +95,9 @@ Limits are nonnegative whole numbers; `0` means unlimited by the plan. Build tim
 | Setting                          | Limit                                                                                       |
 | -------------------------------- | ------------------------------------------------------------------------------------------- |
 | `requestsPerMonth`               | Application requests per account billing month                                              |
-| `cpuMsPerRequest`                | Default CPU milliseconds per application request or scheduled job run                       |
+| `cpuMsPerRequest`                | Default CPU milliseconds per application invocation                                         |
 | `maxCpuMsPerRequest`             | Highest CPU limit an application can request                                                |
-| `subRequestsPerInvocation`       | Subrequests per application request or scheduled job run                                    |
+| `subRequestsPerInvocation`       | Subrequests per application invocation                                                      |
 | `deploysPerDay`                  | Deployments per day                                                                         |
 | `aiNeuronsPerMonth`              | AI neurons per account billing month                                                        |
 | `retainedDeployments`            | Worker versions kept. The previous active version is retained even at the limit.            |
@@ -148,6 +148,8 @@ The built-in `standard` plan allows 20 resources per project. Other plans have n
 A plan that sets `maxProjects` or `resourcesPerProject` to anything other than its default blocks a [rollback](../installation/maintenance.md#upgrade-the-platform) to a runtime from before these limits.
 
 ### Build and runtime limits
+
+The CPU and subrequest limits apply to every invocation of application code: a request, a scheduled job run, a queue batch, a Workflow step, an incoming email, and the readiness check and prerendering a deploy runs before the new version goes live. Deploy migrations run once per deploy without them. A plan change applies the limits to running applications at once, including their queue consumers.
 
 `cpuMsPerRequest` cannot exceed `maxCpuMsPerRequest`. An unlimited default CPU limit requires an unlimited ceiling. Build instance sizes are `standard-3` (2 vCPU, 8 GiB) and `standard-4` (4 vCPU, 12 GiB). New builds use the new size and timeout; running builds keep their recorded settings.
 

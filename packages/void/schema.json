@@ -93,11 +93,11 @@
       "properties": {
         "title": {
           "type": "string",
-          "description": "Default page title"
+          "description": "Default page title, used as written when a page sets none"
         },
         "titleTemplate": {
           "type": "string",
-          "description": "Title template — %s is replaced with the page title. Example: \"%s | My Site\""
+          "description": "Title template — %s is replaced with a title the page sets; the default title is used as written. Example: \"%s | My Site\""
         },
         "meta": {
           "type": "array",
