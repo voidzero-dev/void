@@ -370,8 +370,9 @@ export type PeopleActive = { day: string; daily: number; weekly: number; monthly
  * `people_stats` (design doc 0103). The base fields keep their visit analytics meaning:
  * `enabled` is the saved visit analytics setting, `settingPending` is `false`, `hosts` and
  * `markers` are empty, `bucketSeconds` is one day and `filter` is all hosts, humans.
- * Counts are exact, so `estimated` is `false`. Groups under 5 are hidden when the body is
- * built. Days are `YYYY-MM-DD`; a week is the Monday that starts its UTC ISO week.
+ * Counts are exact, so `estimated` is `false`. Areas and weekly return cells under 5 people
+ * are hidden when the body is built; the other counts are shown as they are. Days are
+ * `YYYY-MM-DD`; a week is the Monday that starts its UTC ISO week.
  */
 export type PeopleReportBody = InsightsReportBase & {
   report: 'people';

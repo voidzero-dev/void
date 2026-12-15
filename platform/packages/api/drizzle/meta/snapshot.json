@@ -1,5 +1,5 @@
 {
-  "id": "0baee0c0-e52c-4a13-a97e-d326fbbd649b",
+  "id": "895a1f69-62ba-43fb-a01a-91a12c48a7b1",
   "prevId": "9be12d63-a967-46d5-8cfa-cc323cc5f9bf",
   "version": "7",
   "dialect": "postgresql",
@@ -11359,6 +11359,33 @@
           "columns": [
             {
               "expression": "last_day",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_people_first_seen_project_first_day": {
+          "name": "idx_people_first_seen_project_first_day",
+          "columns": [
+            {
+              "expression": "project_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "generation",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "first_day",
               "isExpression": false,
               "asc": true,
               "nulls": "last"

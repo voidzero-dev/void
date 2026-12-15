@@ -12,6 +12,8 @@ import {
   it,
   vi,
 } from 'vite-plus/test';
+import { buildPeopleStats } from '../../src/analytics/people/stats.ts';
+import type { DuePeopleProject } from '../../src/analytics/people/stats.ts';
 import { app } from '../../src/index.ts';
 import { ensurePeopleRoot, peopleActor, peopleProjectKey } from '../../src/people-actor.ts';
 import {
@@ -49,6 +51,8 @@ afterEach(() => {
 
 const SUB = 'a1b2c3d4-0000-4000-8000-access-user';
 const OTHER = 'f9e8d7c6-0000-4000-8000-someone-else';
+const DAY = '2026-12-14';
+const NOW = Date.UTC(2026, 11, 14, 10, 2);
 
 function erase(body: unknown) {
   return app.fetch(
@@ -98,6 +102,57 @@ async function rowCounts() {
       (SELECT count(*) FROM people_first_seen)::int AS first_seen,
       (SELECT count(*) FROM people_stats)::int AS stats`);
   return result.rows[0];
+}
+
+/** A project with People on at generation 1 and one day row of SUB, not merged yet. */
+async function dayOfSub(): Promise<DuePeopleProject> {
+  const owner = await createTestUser(env.db, `people-owner-${crypto.randomUUID()}`);
+  const project = await createTestProject(env.db, owner.id);
+  await env.db
+    .update(projects)
+    .set({ people_enabled: true, people_generation: 1 })
+    .where(eq(projects.id, project.id));
+  await env.db.insert(peopleDays).values({
+    project_id: project.id,
+    generation: 1,
+    actor: await actorOf(project.id, 1, SUB),
+    day: DAY,
+  });
+  return {
+    id: project.id,
+    generation: 1,
+    sinceMs: null,
+    statsGeneration: null,
+    dailyThrough: null,
+    firstSeenThrough: null,
+  };
+}
+
+async function personRows(projectId: string) {
+  const result = await env.db.execute<{ days: number; first_seen: number }>(sql`
+    SELECT (SELECT count(*) FROM people_days WHERE project_id = ${projectId})::int AS days,
+      (SELECT count(*) FROM people_first_seen WHERE project_id = ${projectId})::int AS first_seen`);
+  return result.rows[0];
+}
+
+/** Sessions other than this one that wait for a lock. */
+async function lockWaiters(): Promise<number> {
+  const result = await env.db.execute<{ waiters: number }>(sql`
+    SELECT count(*)::int AS waiters FROM pg_stat_activity
+    WHERE datname = current_database() AND pid <> pg_backend_pid() AND wait_event_type = 'Lock'`);
+  return Number(result.rows[0]?.waiters ?? 0);
+}
+
+async function waitUntil(ready: () => boolean | Promise<boolean>): Promise<void> {
+  const deadline = Date.now() + 5000;
+  while (!(await ready())) {
+    if (Date.now() > deadline) {
+      throw new Error('timed out');
+    }
+    await new Promise((resolve) => {
+      setTimeout(resolve, 10);
+    });
+  }
 }
 
 async function projectsOf(owner: string) {
@@ -179,7 +234,7 @@ describe('POST /operator/v1/people/erase', () => {
     expect(missing.status).toBe(404);
   });
 
-  it('answers 503 and logs no actor when the delete fails partway, and a second run finishes', async () => {
+  it('answers 503, changes nothing and logs no actor when the delete fails, and a second run erases it all', async () => {
     const owner = await createTestUser(env.db, 'people-owner');
     const { a, b } = await projectsOf(owner.id);
     const actors = [await actorOf(a, 1, SUB), await actorOf(a, 2, SUB), await actorOf(b, 1, SUB)];
@@ -214,10 +269,11 @@ describe('POST /operator/v1/people/erase', () => {
       expect(text).not.toContain(value);
     }
     expect(text).not.toContain(SUB);
-    expect(await rowCounts()).toEqual({ days: 6, first_seen: 6, stats: 2 });
+    // One transaction: the day rows deleted before the failure are back.
+    expect(await rowCounts()).toEqual({ days: 12, first_seen: 6, stats: 2 });
 
     const again = await erase({ sub: SUB });
-    expect(await again.json()).toEqual({ projects: 2, rows: 3 });
+    expect(await again.json()).toEqual({ projects: 2, rows: 9 });
     expect(await rowCounts()).toEqual({ days: 6, first_seen: 3, stats: 2 });
   });
 
@@ -227,4 +283,77 @@ describe('POST /operator/v1/people/erase', () => {
     expect(res.status).toBe(503);
     expect(await res.json()).toMatchObject({ error: 'people_root_unavailable' });
   });
+
+  it('leaves no first-seen row whether the lane merges before or after an erase', async () => {
+    const mergedFirst = await dayOfSub();
+    await buildPeopleStats(env.db, mergedFirst, NOW);
+    expect(await personRows(mergedFirst.id)).toEqual({ days: 1, first_seen: 1 });
+    expect(await (await erase({ sub: SUB, project: mergedFirst.id })).json()).toEqual({
+      projects: 1,
+      rows: 2,
+    });
+    expect(await personRows(mergedFirst.id)).toEqual({ days: 0, first_seen: 0 });
+
+    const erasedFirst = await dayOfSub();
+    await erase({ sub: SUB, project: erasedFirst.id });
+    await buildPeopleStats(env.db, erasedFirst, NOW);
+    expect(await personRows(erasedFirst.id)).toEqual({ days: 0, first_seen: 0 });
+  });
+
+  // PGlite has one connection, so the overlap needs PostgreSQL (the CI concurrency job).
+  it.runIf(Boolean(process.env.VOID_TEST_DATABASE_URL))(
+    'leaves no first-seen row when an erase runs while the lane merges',
+    async () => {
+      const project = await dayOfSub();
+      const actor = await actorOf(project.id, 1, SUB);
+      // Another session holds an uncommitted first-seen row with the same key, so the
+      // merge stops after it has read the day row, until that session rolls back.
+      let held!: () => void;
+      const holding = new Promise<void>((resolve) => {
+        held = resolve;
+      });
+      let release!: () => void;
+      const released = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const blocker = env.db
+        .transaction(async (tx) => {
+          await tx.insert(peopleFirstSeen).values({
+            project_id: project.id,
+            generation: 1,
+            actor,
+            first_day: DAY,
+            last_day: DAY,
+          });
+          held();
+          await released;
+          tx.rollback();
+        })
+        .catch(() => {});
+      let merge: Promise<boolean> | undefined;
+      let erasing: Promise<Response> | undefined;
+      try {
+        await holding;
+        merge = buildPeopleStats(env.db, project, NOW);
+        await waitUntil(async () => (await lockWaiters()) >= 1);
+        let erased = false;
+        erasing = Promise.resolve(erase({ sub: SUB, project: project.id })).finally(() => {
+          erased = true;
+        });
+        // Without the lock the erase finishes here; with it, it waits for the merge.
+        await waitUntil(async () => erased || (await lockWaiters()) >= 2);
+        release();
+        await blocker;
+        await merge;
+        const res = await erasing;
+        expect(res.status).toBe(200);
+        expect(await res.json()).toEqual({ projects: 1, rows: 2 });
+        expect(await personRows(project.id)).toEqual({ days: 0, first_seen: 0 });
+      } finally {
+        release();
+        await Promise.allSettled([blocker, merge, erasing]);
+      }
+    },
+    15_000,
+  );
 });

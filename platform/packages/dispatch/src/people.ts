@@ -22,9 +22,9 @@ export const PEOPLE_DEADLINE_MS = 1000;
 /** Bytes an area may have, like the other labels. */
 export const MAX_AREA_BYTES = 128;
 
-// The `project-people:<id>` marker read uses the same edge cache TTL, so an
-// "on" or "off" reaches every isolate within about a minute.
-const MARKER_TTL_MS = 60_000;
+// The marker and root reads use the same edge cache TTL, so an "on" or "off"
+// reaches every isolate within about a minute.
+const CACHE_TTL_MS = 60_000;
 const MAX_CACHED = 1024;
 // The longest decimal string that is always a safe integer.
 const MAX_GENERATION_DIGITS = 15;
@@ -40,6 +40,7 @@ const NO_PEOPLE: PeopleFields = {};
 // new key.
 const markers = new Map<string, { generation: number | null; expiresAt: number }>();
 const projectKeys = new Map<string, { root: string; key: CryptoKey }>();
+let cachedRoot: { root: string | null; expiresAt: number } | null = null;
 
 function remember<V>(cache: Map<string, V>, key: string, value: V): void {
   cache.delete(key);
@@ -79,8 +80,18 @@ async function readGeneration(routing: KVNamespace, projectId: string): Promise<
     await routing.get(projectPeopleKey(projectId), { cacheTtl: 60 }),
   );
   // A late answer is still cached for later requests; a failed read is not.
-  remember(markers, projectId, { generation, expiresAt: Date.now() + MARKER_TTL_MS });
+  remember(markers, projectId, { generation, expiresAt: Date.now() + CACHE_TTL_MS });
   return generation;
+}
+
+/** The root, cached like the marker, so a counted request makes no KV read after the first. */
+async function readRoot(routing: KVNamespace): Promise<string | null> {
+  if (cachedRoot && cachedRoot.expiresAt > Date.now()) {
+    return cachedRoot.root;
+  }
+  const root = await readPeopleRoot(routing);
+  cachedRoot = { root, expiresAt: Date.now() + CACHE_TTL_MS };
+  return root;
 }
 
 async function projectKey(root: string, projectId: string, generation: number): Promise<CryptoKey> {
@@ -104,7 +115,7 @@ async function buildFields(
     return NO_PEOPLE;
   }
   // No root yet: the API has not turned People on anywhere.
-  const root = await readPeopleRoot(routing);
+  const root = await readRoot(routing);
   if (!root) {
     return NO_PEOPLE;
   }
@@ -200,8 +211,9 @@ function firstSegment(path: string): string {
   return end === -1 ? path : path.slice(0, end);
 }
 
-/** Test hook: forget every cached marker and key. */
+/** Test hook: forget every cached marker, root and key. */
 export function clearPeopleCache(): void {
   markers.clear();
   projectKeys.clear();
+  cachedRoot = null;
 }

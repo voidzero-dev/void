@@ -1158,7 +1158,7 @@ describe('People report output', () => {
     const lines = people(peopleReport({ areas: null, cohorts: [], newByWeek: [] }));
     expect(lines.slice(4)).toEqual([
       '▃▆█▁',
-      'New people per week, weekly return and areas appear after the daily update at 01:00 UTC.',
+      'New people per week, weekly return and areas appear after 01:00 UTC on the day after People was turned on.',
       'Counts are exact. Times are UTC.',
     ]);
   });
@@ -1319,7 +1319,7 @@ describe('void project analytics people', () => {
     [
       'people-on',
       true,
-      'People analytics is on for shop. Only people who sign in through Cloudflare Access are counted, as a one-way code per project. Actives appear after the next hourly update; areas and retention after the next daily update (01:00 UTC).',
+      'People analytics is on for shop. Only people who sign in through Cloudflare Access are counted, as a one-way code per project. Actives appear after the next hourly update; areas and weekly return after 01:00 UTC on the next UTC day.',
     ],
     [
       'people-off',
@@ -1332,7 +1332,7 @@ describe('void project analytics people', () => {
       Response.json({
         projectId: 'project_1',
         enabled,
-        since: enabled ? '2026-12-14T10:00:00Z' : null,
+        startedAt: enabled ? '2026-12-14T10:00:00Z' : null,
       }),
     );
     vi.stubGlobal('fetch', withPlatformDiscovery(fetchMock));
@@ -1349,7 +1349,7 @@ describe('void project analytics people', () => {
 
   it('prints the raw reply with --json', async () => {
     const root = linkedProject({ slug: 'shop' });
-    const reply = { projectId: 'project_1', enabled: true, since: '2026-12-14T10:00:00Z' };
+    const reply = { projectId: 'project_1', enabled: true, startedAt: '2026-12-14T10:00:00Z' };
     const fetchMock = vi.fn(async (_input: unknown) => Response.json(reply));
     vi.stubGlobal('fetch', withPlatformDiscovery(fetchMock));
     const captured = captureOutput();

@@ -263,6 +263,42 @@ describe('hourly People prune', () => {
     );
   });
 
+  it('keeps the marker of an "on" that commits while the fix-up removes it', async () => {
+    const late = await peopleProject('late-on', { enabled: false, generation: 1 });
+    await env.ROUTING.put(projectPeopleKey(late.id), '1');
+    const jwt = owner?.jwt ?? '';
+    const routingDelete = env.ROUTING.delete.bind(env.ROUTING);
+    let turnedOn: Promise<Response> | undefined;
+    vi.spyOn(env.ROUTING, 'delete').mockImplementation(async (key) => {
+      if (key === projectPeopleKey(late.id) && !turnedOn) {
+        // The owner turns People on after the fix-up read the project as off.
+        turnedOn = Promise.resolve(
+          app.fetch(
+            new Request(`http://localhost/projects/${late.id}/analytics/people`, {
+              method: 'PUT',
+              headers: { Authorization: `Bearer ${jwt}`, 'Content-Type': 'application/json' },
+              body: JSON.stringify({ enabled: true }),
+            }),
+            env,
+          ),
+        );
+        // Without a lock the switch finishes first; with it, it waits for this delete.
+        await Promise.race([
+          turnedOn,
+          new Promise((resolve) => {
+            setTimeout(resolve, 300);
+          }),
+        ]);
+      }
+      return routingDelete(key);
+    });
+
+    await hourly();
+
+    expect((await turnedOn)?.status).toBe(200);
+    expect(await env.ROUTING.get(projectPeopleKey(late.id))).toBe('2');
+  });
+
   it('reads a different window of markers each hour when they do not fit the budget', async () => {
     const count = PEOPLE_MARKER_KV_BUDGET - 40;
     const ids: Array<string> = [];

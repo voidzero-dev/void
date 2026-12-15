@@ -80,6 +80,12 @@ export const peopleFirstSeen = pgTable(
   (table) => [
     primaryKey({ columns: [table.project_id, table.generation, table.actor] }),
     index('idx_people_first_seen_last_day').on(table.last_day),
+    // The lane's new people per day and weekly cohorts read a range of first days.
+    index('idx_people_first_seen_project_first_day').on(
+      table.project_id,
+      table.generation,
+      table.first_day,
+    ),
     check(
       'people_first_seen_actor_length',
       sql`char_length(${table.actor}) = ${sql.raw(String(PEOPLE_ACTOR_LENGTH))}`,

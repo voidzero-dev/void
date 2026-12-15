@@ -68,10 +68,12 @@ function needsWrite(current: string | null | undefined, expected: string | null)
 }
 
 /**
- * Step 2. Every write is decided on a Postgres read made after the ROUTING
- * reads, so an "on" or "off" that commits in between agrees with what the
- * switch itself writes. A listed marker's value is read only for projects
- * that are on, a different window each hour when they do not all fit the budget.
+ * Step 2. Every write is decided on a fresh read of the project row, taken
+ * `FOR SHARE` and held until the write is done. A switch that commits before
+ * the read agrees with it; one that commits after waits for the write, and its
+ * own marker write comes later and wins. A listed marker's value is read only
+ * for projects that are on, a different window each hour when they do not all
+ * fit the budget.
  */
 async function fixMarkers(
   db: DbOrTx,
@@ -129,33 +131,36 @@ async function fixMarkers(
   if (suspects.length === 0) {
     return;
   }
-  const fresh = await db.execute<ProjectState>(sql`
-    SELECT id, people_enabled, people_generation, status FROM projects
-    WHERE id IN (${sql.join(
-      suspects.map((id) => sql`${id}`),
-      sql`, `,
-    )})`);
-  const states = new Map(fresh.rows.map((row) => [row.id, row]));
   for (const id of suspects) {
-    const expected = expectedMarker(states.get(id), minimal);
-    if (!needsWrite(markerOf(id), expected)) {
-      continue;
-    }
     if (budget <= 0) {
       result.more = true;
       return;
     }
-    budget--;
-    try {
-      if (expected === null) {
-        await routing.delete(projectPeopleKey(id));
-        result.markersDeleted++;
-      } else {
-        await routing.put(projectPeopleKey(id), expected);
-        result.markersPut++;
+    const wrote = await db.transaction(async (tx) => {
+      const [state] = (
+        await tx.execute<ProjectState>(sql`
+          SELECT id, people_enabled, people_generation, status FROM projects
+          WHERE id = ${id} FOR SHARE`)
+      ).rows;
+      const expected = expectedMarker(state, minimal);
+      if (!needsWrite(markerOf(id), expected)) {
+        return false;
       }
-    } catch {
-      console.error('[people] marker fix failed', { project: id });
+      try {
+        if (expected === null) {
+          await routing.delete(projectPeopleKey(id));
+          result.markersDeleted++;
+        } else {
+          await routing.put(projectPeopleKey(id), expected);
+          result.markersPut++;
+        }
+      } catch {
+        console.error('[people] marker fix failed', { project: id });
+      }
+      return true;
+    });
+    if (wrote) {
+      budget--;
     }
   }
 }

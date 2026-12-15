@@ -587,7 +587,7 @@ function peopleLines(body: Report<'people'>, columns: number): Array<string> {
   if (body.areas === null) {
     lines.push(
       dim(
-        'New people per week, weekly return and areas appear after the daily update at 01:00 UTC.',
+        'New people per week, weekly return and areas appear after 01:00 UTC on the day after People was turned on.',
       ),
     );
     return lines;

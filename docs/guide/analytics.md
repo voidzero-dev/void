@@ -205,7 +205,7 @@ Say your team's internal tool sits behind [Project Zero Trust](/guide/platform/a
 void project analytics people on
 ```
 
-From then on, the platform counts each person who signs in to the project through Cloudflare Access. The counts appear after the next hourly update. New people per week, weekly return and areas appear after the next daily update at 01:00 UTC. Read the report:
+From then on, the platform counts each person who signs in to the project through Cloudflare Access. The counts appear after the next hourly update. New people per week, weekly return and areas appear after 01:00 UTC on the next UTC day. Read the report:
 
 ```sh
 void project analytics --report people
@@ -237,7 +237,7 @@ Of the 12 people who first came in the week of November 23, 9 came back the next
 - **Active.** A person is active on a UTC day when any request they make to the project carries their Access sign-in: a page, an API call or a file. Weekly counts the 7 days and monthly the 30 days that end on that day. Today's counts grow until midnight UTC.
 - **New.** A person is new on the first day the platform sees them after People was turned on. Right after you turn it on, everyone is new. Weeks start on Monday, UTC. The weekly return table groups people by their first week and shows how many were active in each of the next 8 weeks. Weeks that are not over yet are left out.
 - **Areas.** A successful `GET` for a page also records its area. In a [Pages app](/guide/pages-routing/overview), that is the route that matched, such as `/blog/:slug`. For a catch-all route, and in framework apps such as Astro or TanStack Start, it is the first part of the path, such as `/docs` for `/docs/intro`. A person keeps up to 20 areas a day. The report keeps the 50 areas with the most people; the terminal prints the first 10, and `--json` and the dashboard show all 50.
-- **Small groups.** Areas and weekly return cells with fewer than 5 people are hidden. The active counts and new people per week are shown as they are, so a project with 3 users shows 3.
+- **Small groups.** Areas and weekly return cells with fewer than 5 people are hidden. Everything else is shown as it is, down to 1: daily, weekly and monthly actives, new people per day and per week, and the number of people in each first week of the weekly return table. A project with 3 users shows 3.
 - **Ranges.** `--range` takes `7d` (the default), `30d` or `90d`. People are counted per UTC day, so `24h` is refused.
 
 Some people are not counted: visitors of a public project, of a custom domain with an Access application you manage yourself, and of preview deployments; service tokens; and requests made in the first minute or two after you turn People on. If the platform could not save some visits, for example while its database was slow, the report says how many days in the range may miss some people. In JSON output these days are in `gaps`. A person removed from and added back to your Zero Trust organization gets a new Access user ID and counts as a new person.
@@ -270,7 +270,7 @@ When someone asks you to erase their records, pass the request to your platform 
 
 Paste this notice into your app's privacy page, and replace `<contact>`:
 
-> This app counts how many signed-in people use it each day, week and month. Your Cloudflare Access user ID is turned into a one-way code that is different in every app. Your email and name are not stored. For each day you use the app, the code and the app sections you opened are kept about 120 days. The code with the first and last day you used the app is kept until 13 months after your last visit. Totals with no person in them are kept 13 months. Groups smaller than 5 are hidden. To have your records erased, ask `<contact>`. They pass the request to the platform administrator. Use after the erase is recorded again.
+> This app counts how many signed-in people use it each day, week and month. Your Cloudflare Access user ID is turned into a one-way code that is different in every app. Your email and name are not stored. For each day you use the app, the code and the app sections you opened are kept about 120 days. The code with the first and last day you used the app is kept until 13 months after your last visit. Totals with no person in them are kept 13 months. Reports hide app sections and weekly return counts with fewer than 5 people. Totals of people per day, week and month, and of new people, are shown even when they are small. To have your records erased, ask `<contact>`. They pass the request to the platform administrator. Use after the erase is recorded again.
 
 People analytics needs a project hosted on a Void platform with [Project Zero Trust](/guide/platform/administration/zero-trust). A platform with [minimal runtime logs](#platforms-that-record-no-paths) does not offer it. In a framework app, or under a catch-all route, if the first part of your paths can hold a name or an ID, such as `/alice/settings`, that value is stored as an area with the person's code. The report hides it while fewer than 5 people open it.
 

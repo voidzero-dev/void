@@ -15,6 +15,7 @@ import { clearInsightsFreshnessCache } from '../../src/analytics/insights/freshn
 import { MINUTE_MS } from '../../src/analytics/insights/plan.ts';
 import { clearInsightListCache } from '../../src/analytics/insights/read.ts';
 import type { PeopleReportBody } from '../../src/analytics/insights/report-types.ts';
+import { PeopleRangeError, readPeopleBody } from '../../src/analytics/people/read.ts';
 import type { ProjectAnalyticsBody } from '../../src/analytics/visit-queries.ts';
 import app from '../../src/index.ts';
 import { domains, peopleDays, peopleStats, projectMembers, projects } from '../../src/schema.ts';
@@ -267,6 +268,14 @@ describe('GET /projects/:id/analytics?report=people', () => {
     expect((await get(projectId, owner.jwt, '?report=people&traffic=human')).status).toBe(200);
   });
 
+  it('refuses 24h in the read itself, not only in the route', async () => {
+    const { projectId } = await setup();
+    const [project] = await env.db.select().from(projects).where(eq(projects.id, projectId));
+    const read = readPeopleBody(env.db, project, '24h', NOW, false);
+    await expect(read).rejects.toBeInstanceOf(PeopleRangeError);
+    await expect(read).rejects.toThrow('People are counted per UTC day; use 7d, 30d or 90d.');
+  });
+
   it('answers the off body with no people query while People is off or minimal', async () => {
     const { owner, projectId } = await setup();
     await env.db
@@ -337,10 +346,37 @@ describe('GET /projects/:id/analytics?report=people', () => {
       people: { enabled: true, startedAt: '2026-12-14T10:07:30Z' },
       generatedAt: null,
       active: null,
-      nextUpdateAt: '2026-12-14T10:12:00Z',
+      // This hour's pass ran at 10:02, before the switch, so the lane builds it next hour.
+      nextUpdateAt: '2026-12-14T11:02:00Z',
       areas: null,
     });
     expect(body.series.every((entry) => entry.daily === 0)).toBe(true);
+  });
+
+  it('says when the lane builds a project turned on between 00:00 and 01:00 UTC', async () => {
+    const { owner, projectId } = await setup();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(Date.UTC(2026, 11, 14, 0, 20));
+    const response = await app.fetch(
+      new Request(`http://localhost/projects/${projectId}/analytics/people`, {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${owner.jwt}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: true }),
+      }),
+      env,
+    );
+    expect(response.status).toBe(200);
+
+    // The lane passed at 00:02, before the switch, so the next pass is 01:02.
+    vi.setSystemTime(Date.UTC(2026, 11, 14, 0, 30));
+    const body = await json<PeopleReportBody>(await get(projectId, owner.jwt, '?report=people'));
+    expect(body.nextUpdateAt).toBe('2026-12-14T01:02:00Z');
+    // The daily part waits for a full day since People started: tomorrow, not today.
+    expect(body.lists).toMatchObject({ dataThrough: null, nextUpdateAt: '2026-12-15T01:05:00Z' });
+
+    vi.setSystemTime(Date.UTC(2026, 11, 14, 1, 1));
+    const early = await json<PeopleReportBody>(await get(projectId, owner.jwt, '?report=people'));
+    expect(early.nextUpdateAt).toBe('2026-12-14T01:02:00Z');
   });
 });
 

@@ -41,7 +41,7 @@ import {
   runTier2Lane,
 } from '../custom-reports/runner.ts';
 import type { Tier2LaneCounts, Tier2State } from '../custom-reports/runner.ts';
-import { peopleErrorCode, runPeopleLane } from '../people/stats.ts';
+import { peopleErrorCode, peopleLaneDueAt, runPeopleLane } from '../people/stats.ts';
 import {
   defaultInsightsCapacity,
   isSelfHostedPlatform,
@@ -1875,16 +1875,33 @@ export class InsightsScheduler extends DurableObject<ApiEnv['Bindings']> {
    * or breaking the tick.
    */
   private async peopleLane(): Promise<void> {
+    const minimal = this.env.PLATFORM_RUNTIME_LOGS === 'minimal';
+    let more = false;
     try {
-      await runPeopleLane({
+      ({ more } = await runPeopleLane({
         storage: this.ctx.storage,
         now: Date.now(),
-        minimal: this.env.PLATFORM_RUNTIME_LOGS === 'minimal',
+        minimal,
         budgetMs: PEOPLE_LANE_BUDGET_MS,
         db: () => createDb(this.env.HYPERDRIVE.connectionString),
-      });
+      }));
     } catch (error) {
       console.error('[people] lane failed', { code: peopleErrorCode(error) });
+    }
+    if (minimal) {
+      return;
+    }
+    try {
+      // A pause or a 429 can put the tick's alarm hours ahead. Bring it back to the lane's
+      // next pass: a paused tick that wakes early reads nothing from Analytics Engine.
+      // No alarm means the tick failed, and the runtime retries it.
+      const due = peopleLaneDueAt(Date.now(), more);
+      const alarm = await this.ctx.storage.getAlarm();
+      if (alarm !== null && alarm > due) {
+        await this.ctx.storage.setAlarm(due);
+      }
+    } catch (error) {
+      console.error('[people] alarm not set', { code: peopleErrorCode(error) });
     }
   }
 

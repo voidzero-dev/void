@@ -19,11 +19,14 @@ import { projectPeopleKey } from '../../routing-records.ts';
 import { visitTime } from '../visit-queries.ts';
 import { peopleErrorCode } from './stats.ts';
 
-/** `PUT /projects/:id/analytics/people`. `since` is when People was turned on, `null` while off. */
+/**
+ * `PUT /projects/:id/analytics/people`. `startedAt` is when People was turned on, `null` while
+ * off, as in the report's `people.startedAt`.
+ */
 export type ProjectPeopleSettingsBody = {
   projectId: string;
   enabled: boolean;
-  since: string | null;
+  startedAt: string | null;
 };
 
 /** The people root could not be read or written, so "on" changed nothing. */
@@ -104,6 +107,6 @@ export async function savePeopleSetting(
   return {
     projectId,
     enabled,
-    since: row.since_ms === null ? null : visitTime(new Date(Number(row.since_ms))),
+    startedAt: row.since_ms === null ? null : visitTime(new Date(Number(row.since_ms))),
   };
 }

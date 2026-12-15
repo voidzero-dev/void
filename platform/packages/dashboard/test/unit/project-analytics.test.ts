@@ -716,7 +716,7 @@ describe('people tab', () => {
     );
     const hourly = people({ areas: null, cohorts: [], newByWeek: [] });
     const hourlyHtml = text(render(ownerProps(hourly)));
-    expect(hourlyHtml).toContain('appear after the daily update at 01:00 UTC.');
+    expect(hourlyHtml).toContain('appear after 01:00 UTC on the day after People was turned on.');
     expect(hourlyHtml).not.toContain('Weekly return');
   });
 
@@ -745,7 +745,7 @@ describe('people tab', () => {
     const path = `${PROJECT_PATH}/people`;
     const calls = stubApi({
       [`PUT ${path}`]: () =>
-        Response.json({ projectId: 'proj_1', enabled: true, since: '2026-12-08T12:00:00Z' }),
+        Response.json({ projectId: 'proj_1', enabled: true, startedAt: '2026-12-08T12:00:00Z' }),
     });
     const response = await submit({ enabled: '1' }, DASHBOARD, 'people');
     expect(response.status).toBe(303);
@@ -758,7 +758,8 @@ describe('people tab', () => {
   it('turns People off, keeps the API reason, and refuses a cross-origin post', async () => {
     const path = `${PROJECT_PATH}/people`;
     stubApi({
-      [`PUT ${path}`]: () => Response.json({ projectId: 'proj_1', enabled: false, since: null }),
+      [`PUT ${path}`]: () =>
+        Response.json({ projectId: 'proj_1', enabled: false, startedAt: null }),
     });
     const off = await submit({}, DASHBOARD, 'people');
     expect(off.headers.get('location')).toBe(

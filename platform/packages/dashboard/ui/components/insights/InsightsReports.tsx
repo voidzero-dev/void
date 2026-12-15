@@ -795,7 +795,7 @@ function PeopleReport({ body }: { body: PeopleReportBody }) {
             />
           </Section>
           {areas === null ? (
-            <Note text="New people per week, weekly return and areas appear after the daily update at 01:00 UTC." />
+            <Note text="New people per week, weekly return and areas appear after 01:00 UTC on the day after People was turned on." />
           ) : (
             <>
               <Section title="New people per week">
@@ -861,7 +861,7 @@ function PeopleReport({ body }: { body: PeopleReportBody }) {
           )}
         </>
       )}
-      <Note text="Counts are exact. Groups under 5 are hidden and show as <5." />
+      <Note text="Counts are exact. Areas and weekly return cells with fewer than 5 people are hidden; the other counts are shown as they are, down to 1." />
     </>
   );
 }

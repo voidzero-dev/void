@@ -12,11 +12,12 @@
  *                        new people per week, weekly cohorts
  *                     ─▶ upsert people_stats only while People is still on
  *
- * Groups under 5 are hidden here, so every stored body is already safe to show.
+ * Areas and weekly return cells under 5 people are hidden here, so every stored body is
+ * already safe to show. Actives, new people and cohort sizes are kept as they are.
  */
 import { sql } from 'drizzle-orm';
 import type { Db, DbOrTx } from '../../db.ts';
-import { DAY_MS, HOUR_MS } from '../insights/plan.ts';
+import { ALARM_LAG_MS, DAY_MS, HOUR_MS, TICK_MS } from '../insights/plan.ts';
 import { PEOPLE_DAYS_KEPT, PEOPLE_FIRST_SEEN_KEPT } from './schema.ts';
 
 /** Groups with fewer people than this are hidden. */
@@ -225,6 +226,21 @@ async function dueProjects(
     dailyThrough: row.daily_through,
     firstSeenThrough: row.first_seen_through,
   }));
+}
+
+/**
+ * Keeps an erase and the first-seen merge apart. The merge reads day rows and writes
+ * first-seen rows in one statement, so an erase that ran in between could leave a row
+ * behind. The merge holds this lock shared and an erase holds it exclusive, each inside its
+ * own transaction. The lane is a single Durable Object, so one platform-wide key costs no
+ * concurrency, and an erase across every project still takes one lock.
+ */
+export async function lockPeopleErase(tx: DbOrTx, mode: 'merge' | 'erase'): Promise<void> {
+  await tx.execute(
+    mode === 'erase'
+      ? sql`SELECT pg_advisory_xact_lock(hashtextextended('void:platform:people-erase', 0))`
+      : sql`SELECT pg_advisory_xact_lock_shared(hashtextextended('void:platform:people-erase', 0))`,
+  );
 }
 
 /** Folds `people_days` from `from` through `today` into `people_first_seen`, while People is on. */
@@ -457,7 +473,7 @@ async function writeStats(
 
 /** Builds and stores one project's body. Returns whether a row was written. */
 export async function buildPeopleStats(
-  db: DbOrTx,
+  db: Db,
   project: DuePeopleProject,
   now: number,
 ): Promise<boolean> {
@@ -487,7 +503,10 @@ export async function buildPeopleStats(
     previous = parseStoredPeopleBody(row?.body);
   }
 
-  await mergeFirstSeen(db, project, from, today);
+  await db.transaction(async (tx) => {
+    await lockPeopleErase(tx, 'merge');
+    await mergeFirstSeen(tx, project, from, today);
+  });
   const recent = await activesByDay(db, project, from, today);
   const keepFrom = addDays(today, -(PEOPLE_SERIES_DAYS - 1));
   const series = [
@@ -602,4 +621,13 @@ export async function runPeopleLane(input: PeopleLaneInput): Promise<PeopleLaneR
 /** Days in a People range. */
 export function peopleRangeDays(range: PeopleRange): number {
   return RANGE_DAYS[range];
+}
+
+/**
+ * The latest the lane's next alarm may be: one tick away while the last pass left work, else
+ * the first alarm of the next hour. A tick that is not paused always sets its alarm no later,
+ * so this only pulls back an alarm that a pause or a 429 put further out.
+ */
+export function peopleLaneDueAt(now: number, more: boolean): number {
+  return more ? now + TICK_MS : Math.floor(now / HOUR_MS) * HOUR_MS + HOUR_MS + ALARM_LAG_MS;
 }

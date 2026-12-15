@@ -217,6 +217,36 @@ describe('usage consumer: People fields', () => {
     expect(bobRow?.areas).toEqual(Array.from({ length: 20 }, (_, index) => `/a${index}`));
   });
 
+  it('rewrites a day row only when its areas change', async () => {
+    const { project, generation } = await peopleProject();
+    const alice = await actorOf(project.id, generation, 'alice');
+    const visit = (area?: string): Message => ({
+      projectId: project.id,
+      people: { actor: alice, peopleGeneration: generation, ...(area !== undefined && { area }) },
+    });
+    const version = async () =>
+      (
+        await env.db.execute<{ xmin: string }>(sql`
+          SELECT xmin::text AS xmin FROM people_days WHERE project_id = ${project.id}`)
+      ).rows[0]?.xmin;
+
+    await consume(await batchOf([visit('/docs')]));
+    const first = await version();
+    // A redelivery, or a visit with no new area, leaves the row as it is.
+    await consume(await batchOf([visit('/docs'), visit()]));
+    expect(await version()).toBe(first);
+    await consume(await batchOf([visit('/blog')]));
+    const second = await version();
+    expect(second).not.toBe(first);
+
+    // A row with 20 areas takes no more, so it is not written again either.
+    await consume(await batchOf(Array.from({ length: 18 }, (_, index) => visit(`/a${index}`))));
+    const full = await version();
+    expect(full).not.toBe(second);
+    await consume(await batchOf([visit('/late')]));
+    expect(await version()).toBe(full);
+  });
+
   it('fills the last free area slots across batches', async () => {
     const { project, generation } = await peopleProject();
     const alice = await actorOf(project.id, generation, 'alice');

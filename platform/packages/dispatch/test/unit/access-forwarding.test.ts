@@ -386,7 +386,7 @@ describe('dispatch adds People fields to the usage message', () => {
     expectNoPeople((await events())[0]);
   });
 
-  it('changes the actor after a generation bump and at once after a new root', async () => {
+  it('changes the actor after a generation bump and after a new root', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(Date.now());
     const { state, send, settle, events } = meteredInstallation({ markers: { a: '1' } });
@@ -400,6 +400,8 @@ describe('dispatch adds People fields to the usage message', () => {
     await send('a', headers);
     await settle();
     state.root = 'people-root-repaired';
+    // The root is cached for 60 seconds per isolate too.
+    vi.setSystemTime(Date.now() + 61_000);
     await send('a', headers);
     await settle();
 

@@ -2,13 +2,15 @@
  * Erase one person (design doc 0103): `POST /operator/v1/people/erase {sub, project?,
  * dryRun?}`. The actor is a one-way code per project and generation, so the service makes
  * it again for every generation a project has had (no scan for it) and deletes the rows by
- * primary key prefix. Totals in `people_stats` hold no person and stay. The `sub` is never
- * stored or logged; the audit target names only the project or `all`. A failed query is
- * logged as its code only, because Drizzle puts the actors in its error message.
+ * primary key prefix, in one transaction that holds the lock the lane's first-seen merge
+ * takes, so a merge cannot put back a row the erase removed. Totals in `people_stats` hold
+ * no person and stay. The `sub` is never stored or logged; the audit target names only the
+ * project or `all`. A failed query is logged as its code only, because Drizzle puts the
+ * actors in its error message.
  */
 import { sql } from 'drizzle-orm';
-import { peopleErrorCode } from '../analytics/people/stats.ts';
-import type { Db } from '../db.ts';
+import { lockPeopleErase, peopleErrorCode } from '../analytics/people/stats.ts';
+import type { Db, DbOrTx } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { isProjectId } from '../id.ts';
 import { ensurePeopleRoot, peopleActor, peopleProjectKey } from '../people-actor.ts';
@@ -40,7 +42,7 @@ type Match = { project_id: string; generation: number; actor: string };
 
 /** Rows of one table that hold one of `matches`, deleted unless `dryRun`; one row per hit. */
 async function eraseFrom(
-  db: Db,
+  db: DbOrTx,
   table: 'people_days' | 'people_first_seen',
   matches: ReadonlyArray<Match>,
   dryRun: boolean,
@@ -114,15 +116,21 @@ export async function erasePerson(
       matches.push({ project_id: project.id, generation, actor: await peopleActor(key, sub) });
     }
   }
+  const run = async (tx: DbOrTx) => [
+    ...(await eraseFrom(tx, 'people_days', matches, input.dryRun)),
+    ...(await eraseFrom(tx, 'people_first_seen', matches, input.dryRun)),
+  ];
   let hits: Array<string>;
   try {
-    hits = [
-      ...(await eraseFrom(db, 'people_days', matches, input.dryRun)),
-      ...(await eraseFrom(db, 'people_first_seen', matches, input.dryRun)),
-    ];
+    hits = input.dryRun
+      ? await run(db)
+      : await db.transaction(async (tx) => {
+          await lockPeopleErase(tx, 'erase');
+          return run(tx);
+        });
   } catch (error) {
     // Never the error itself: its message lists every actor, which links the person across
-    // projects. The erase deletes by key, so running it again finishes the rest.
+    // projects. A failed erase changes nothing, so running it again does all of it.
     console.error('[operator] people erase failed', { code: peopleErrorCode(error) });
     throw new OperatorError(
       503,

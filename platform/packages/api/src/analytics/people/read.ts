@@ -7,12 +7,13 @@
 import { sql } from 'drizzle-orm';
 import type { DbOrTx } from '../../db.ts';
 import type { Project } from '../../types.ts';
-import { ALARM_LAG_MS, DAY_MS, HOUR_MS, MINUTE_MS, nextTickAt } from '../insights/plan.ts';
+import { ALARM_LAG_MS, DAY_MS, HOUR_MS, MINUTE_MS, nextRunAt } from '../insights/plan.ts';
 import type { PeopleActive, PeopleReportBody } from '../insights/report-types.ts';
 import { visitTime } from '../visit-queries.ts';
 import type { ProjectAnalyticsBody } from '../visit-queries.ts';
 import {
   PEOPLE_DAILY_HOUR,
+  PEOPLE_RANGES,
   addDays,
   dayStartMs,
   emptyStoredPeopleBody,
@@ -24,6 +25,9 @@ import type { PeopleRange, StoredPeopleBody } from './stats.ts';
 
 /** The lists' daily update runs at 01:00 UTC; this is when a reader can expect it. */
 const DAILY_EXPECTED_MS = PEOPLE_DAILY_HOUR * HOUR_MS + 5 * MINUTE_MS;
+
+/** A range People does not count, such as `24h`. The route answers it with a 400. */
+export class PeopleRangeError extends Error {}
 
 export type PeopleProject = Pick<
   Project,
@@ -44,6 +48,10 @@ type PeopleStats = Readonly<{
   dailyThrough: string | null;
   incompleteDays: ReadonlyArray<string>;
 }>;
+
+function isPeopleRange(range: string): range is PeopleRange {
+  return (PEOPLE_RANGES as ReadonlyArray<string>).includes(range);
+}
 
 function iso(ms: number): string {
   return visitTime(new Date(ms));
@@ -88,15 +96,22 @@ function activeOf(stats: PeopleStats | null): PeopleActive | null {
     : null;
 }
 
-/** The next hourly pass: next hour once this hour's pass ran, else the next alarm. */
+/**
+ * The next pass that builds the project. The lane builds each project once an hour, on its
+ * first alarm of the hour, so a project it has not built this hour waits for the next hour
+ * once that alarm is past.
+ */
 function nextHourly(generatedAt: number | null, now: number): number {
   const hourStart = Math.floor(now / HOUR_MS) * HOUR_MS;
   return generatedAt !== null && generatedAt >= hourStart
     ? hourStart + HOUR_MS + ALARM_LAG_MS
-    : nextTickAt(now);
+    : nextRunAt(now, HOUR_MS, ALARM_LAG_MS);
 }
 
-/** The next daily part: 01:05 UTC, or the next hourly pass when today's is still due. */
+/**
+ * The next daily part: 01:05 UTC, tomorrow once today's is done or People started today,
+ * or the next hourly pass when today's is late.
+ */
 function nextDaily(
   dailyThrough: string | null,
   sinceDay: string | null,
@@ -108,24 +123,28 @@ function nextDaily(
   const todayAt = dayStartMs(today) + DAILY_EXPECTED_MS;
   const done = dailyThrough !== null && dailyThrough >= yesterday;
   const waitsForAFullDay = sinceDay !== null && sinceDay > yesterday;
-  if (now < todayAt) {
-    return todayAt;
+  if (done || waitsForAFullDay) {
+    return todayAt + DAY_MS;
   }
-  return done || waitsForAFullDay ? todayAt + DAY_MS : nextHourly(generatedAt, now);
+  return now < todayAt ? todayAt : nextHourly(generatedAt, now);
 }
 
 /**
  * The People report. `enabled` and `settingPending` keep their visit analytics meaning
  * from the saved column; People's own switch is `people.enabled`. Minimal runtime logs
- * offer no People, so the body is the "off" one with `pathsHidden`.
+ * offer no People, so the body is the "off" one with `pathsHidden`. A range People does not
+ * count throws {@link PeopleRangeError}.
  */
 export async function readPeopleBody(
   db: DbOrTx,
   project: PeopleProject,
-  range: PeopleRange,
+  range: string,
   now: number,
   minimal: boolean,
 ): Promise<PeopleReportBody> {
+  if (!isPeopleRange(range)) {
+    throw new PeopleRangeError('People are counted per UTC day; use 7d, 30d or 90d.');
+  }
   const today = utcDay(now);
   const firstDay = addDays(today, -(peopleRangeDays(range) - 1));
   const from = dayStartMs(firstDay);

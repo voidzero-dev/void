@@ -13,7 +13,7 @@ import {
   isInsightReport,
   refusedReportFilter,
 } from '../analytics/insights/report-types.ts';
-import { readPeopleBody } from '../analytics/people/read.ts';
+import { PeopleRangeError, readPeopleBody } from '../analytics/people/read.ts';
 import { PeopleRootUnavailableError, savePeopleSetting } from '../analytics/people/settings.ts';
 import type { ProjectPeopleSettingsBody } from '../analytics/people/settings.ts';
 import {
@@ -522,21 +522,21 @@ const projectAnalytics = new Hono<ApiEnv>()
 
     // People comes from people_stats alone: no hosts query, no KV read, no Cloudflare call.
     if (report === 'people') {
-      if (rangeParam === '24h') {
-        return badParam(
-          context,
-          'invalid_range',
-          'People are counted per UTC day; use 7d, 30d or 90d.',
+      try {
+        const body = await readPeopleBody(
+          context.get('db'),
+          access.project,
+          rangeParam,
+          Date.now(),
+          pathsHidden,
         );
+        return context.json(body, 200, { 'Cache-Control': 'private, max-age=60' });
+      } catch (error) {
+        if (!(error instanceof PeopleRangeError)) {
+          throw error;
+        }
+        return badParam(context, 'invalid_range', error.message);
       }
-      const body = await readPeopleBody(
-        context.get('db'),
-        access.project,
-        rangeParam,
-        Date.now(),
-        pathsHidden,
-      );
-      return context.json(body, 200, { 'Cache-Control': 'private, max-age=60' });
     }
 
     const scope = await readVisitScope(context, access.project);

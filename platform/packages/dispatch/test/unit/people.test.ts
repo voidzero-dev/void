@@ -157,6 +157,43 @@ describe('people marker and root', () => {
     await expect(peopleFields(env, PROJECT, { sub: SUB, area: '/' })).resolves.toEqual({});
     expect(get).toHaveBeenCalledWith(PEOPLE_ROOT_KV_KEY, { cacheTtl: 60 });
   });
+
+  it('reads the root once per isolate for 60 seconds, across projects', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(Date.UTC(2026, 11, 15, 10));
+    let root = ROOT;
+    let rootDown = false;
+    const { env, get } = routing(async (key) => {
+      if (key !== PEOPLE_ROOT_KV_KEY) {
+        return '1';
+      }
+      if (rootDown) {
+        throw new Error('KV down');
+      }
+      return root;
+    });
+    const rootReads = () => get.mock.calls.filter(([key]) => key === PEOPLE_ROOT_KV_KEY).length;
+
+    await peopleFields(env, PROJECT, { sub: SUB });
+    await expect(peopleFields(env, PROJECT, { sub: 'bob-id' })).resolves.toMatchObject({
+      peopleGeneration: 1,
+    });
+    await peopleFields(env, 'proj_other', { sub: SUB });
+    expect(rootReads()).toBe(1);
+
+    // A failed read is not cached.
+    vi.setSystemTime(Date.UTC(2026, 11, 15, 10, 1, 1));
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    rootDown = true;
+    await expect(peopleFields(env, PROJECT, { sub: SUB })).resolves.toEqual({});
+    rootDown = false;
+    root = 'people-root-repaired';
+    await expect(peopleFields(env, PROJECT, { sub: SUB })).resolves.toEqual({
+      actor: await expectedActor(1, 'people-root-repaired'),
+      peopleGeneration: 1,
+    });
+    expect(rootReads()).toBe(3);
+  });
 });
 
 describe('people area', () => {

@@ -1739,7 +1739,7 @@ describe('PUT /projects/:id/analytics/people', () => {
     expect(await on.json()).toEqual({
       projectId: project.id,
       enabled: true,
-      since: '2026-12-14T10:07:30Z',
+      startedAt: '2026-12-14T10:07:30Z',
     });
     expect(await peopleState(project.id)).toEqual({
       enabled: true,
@@ -1759,13 +1759,13 @@ describe('PUT /projects/:id/analytics/people', () => {
     vi.setSystemTime(Date.UTC(2026, 11, 14, 11));
     // On again: same generation and start time.
     const again = await putPeople(project.id, owner.jwt, { enabled: true });
-    expect(await again.json()).toMatchObject({ enabled: true, since: '2026-12-14T10:00:00Z' });
+    expect(await again.json()).toMatchObject({ enabled: true, startedAt: '2026-12-14T10:00:00Z' });
     expect(await peopleState(project.id)).toMatchObject({ generation: 1, marker: '1' });
 
     await env.db.insert(peopleStats).values({ project_id: project.id, generation: 1 });
     const off = await putPeople(project.id, owner.jwt, { enabled: false });
     expect(off.status).toBe(200);
-    expect(await off.json()).toEqual({ projectId: project.id, enabled: false, since: null });
+    expect(await off.json()).toEqual({ projectId: project.id, enabled: false, startedAt: null });
     expect(await peopleState(project.id)).toEqual({ ...OFF, generation: 1 });
     expect(await env.db.select().from(peopleStats)).toEqual([]);
     // Off twice changes nothing more.
@@ -1774,7 +1774,7 @@ describe('PUT /projects/:id/analytics/people', () => {
 
     vi.setSystemTime(Date.UTC(2026, 11, 14, 12));
     const back = await putPeople(project.id, owner.jwt, { enabled: true });
-    expect(await back.json()).toMatchObject({ since: '2026-12-14T12:00:00Z' });
+    expect(await back.json()).toMatchObject({ startedAt: '2026-12-14T12:00:00Z' });
     expect(await peopleState(project.id)).toMatchObject({
       enabled: true,
       generation: 2,

@@ -269,7 +269,7 @@ function settingMessage(slug: string, enabled: boolean): string {
 
 export function peopleMessage(slug: string, enabled: boolean): string {
   return enabled
-    ? `People analytics is on for ${slug}. Only people who sign in through Cloudflare Access are counted, as a one-way code per project. Actives appear after the next hourly update; areas and retention after the next daily update (01:00 UTC).`
+    ? `People analytics is on for ${slug}. Only people who sign in through Cloudflare Access are counted, as a one-way code per project. Actives appear after the next hourly update; areas and weekly return after 01:00 UTC on the next UTC day.`
     : `People analytics is off for ${slug}. New activity is no longer stored. Stored people rows are deleted in the background; turning it on again starts new codes.`;
 }
 

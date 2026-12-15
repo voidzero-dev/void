@@ -106,11 +106,14 @@ export type ProjectAnalyticsSettingsBody = {
   enabled: boolean;
 };
 
-/** `PUT /projects/:id/analytics/people`. `since` is when People was turned on, `null` while off. */
+/**
+ * `PUT /projects/:id/analytics/people`. `startedAt` is when People was turned on, `null` while
+ * off, as in the report's `people.startedAt`.
+ */
 export type ProjectPeopleSettingsBody = {
   projectId: string;
   enabled: boolean;
-  since: string | null;
+  startedAt: string | null;
 };
 
 export type ProjectAnalyticsQuery = {

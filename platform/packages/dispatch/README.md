@@ -208,10 +208,10 @@ never go on the `void_requests` row or into a log line.
   empty one), outside previews, and not with `PLATFORM_RUNTIME_LOGS=minimal`.
   The message itself is still sent only when the routing entry has a `userId`.
 - **Switch.** The `project-people:<projectId>` ROUTING marker
-  (`projectPeopleKey`) holds the generation while People is on. Dispatch caches
-  it for 60 seconds per isolate. The code uses the root `__void:people-root:v1`,
-  which the API writes; without it no field is sent. The raw `sub`, the root and
-  the project keys stay in dispatch.
+  (`projectPeopleKey`) holds the generation while People is on. The code uses
+  the root `__void:people-root:v1`, which the API writes; without it no field is
+  sent. Dispatch caches the marker and the root for 60 seconds per isolate. The
+  raw `sub`, the root and the project keys stay in dispatch.
 - **Billing first.** The marker and root reads and the hash run next to the
   signing key read with a one-second deadline. A failed or slow read sends the
   message without People fields; it never fails or holds billing longer.

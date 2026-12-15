@@ -37,4 +37,5 @@ ALTER TABLE "people_days" ADD CONSTRAINT "people_days_project_id_projects_id_fk"
 ALTER TABLE "people_first_seen" ADD CONSTRAINT "people_first_seen_project_id_projects_id_fk" FOREIGN KEY ("project_id") REFERENCES "public"."projects"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "people_stats" ADD CONSTRAINT "people_stats_project_id_projects_id_fk" FOREIGN KEY ("project_id") REFERENCES "public"."projects"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 CREATE INDEX "idx_people_days_project_day" ON "people_days" USING btree ("project_id","day");--> statement-breakpoint
-CREATE INDEX "idx_people_first_seen_last_day" ON "people_first_seen" USING btree ("last_day");
+CREATE INDEX "idx_people_first_seen_last_day" ON "people_first_seen" USING btree ("last_day");--> statement-breakpoint
+CREATE INDEX "idx_people_first_seen_project_first_day" ON "people_first_seen" USING btree ("project_id","generation","first_day");

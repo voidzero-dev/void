@@ -159,12 +159,43 @@ function slowFailingProjectDb(projectId: string, onFail: () => void): Db {
   const dialect = new PgDialect();
   return new Proxy(env.db, {
     get(target, property, receiver): unknown {
+      if (property === 'transaction') {
+        // The first-seen merge runs in a transaction; its queries come through here too.
+        return async (run: (tx: unknown) => Promise<unknown>) => run(receiver);
+      }
       if (property === 'execute') {
         return async (query: SQL) => {
           if (dialect.sqlToQuery(query).params.includes(projectId)) {
             onFail();
             vi.setSystemTime(Date.now() + 25_000);
             throw Object.assign(new Error('statement timeout'), { code: '57014' });
+          }
+          return target.execute(query);
+        };
+      }
+      // oxlint-disable-next-line quality/no-reflect-get -- Keep the receiver for every other database property.
+      return Reflect.get(target, property, receiver);
+    },
+  });
+}
+
+/**
+ * The test database, keeping the plan of each lane query that reads a range of first days
+ * (planned with sequential scans off, so it shows which index serves it).
+ */
+function firstDayPlans(plans: Array<string>): Db {
+  const dialect = new PgDialect();
+  return new Proxy(env.db, {
+    get(target, property, receiver): unknown {
+      if (property === 'execute') {
+        return async (query: SQL) => {
+          const text = dialect.sqlToQuery(query).sql;
+          if (text.includes('FROM people_first_seen') && text.includes('first_day >=')) {
+            const plan = await target.transaction(async (tx) => {
+              await tx.execute(sql`SET LOCAL enable_seqscan = off`);
+              return tx.execute<{ 'QUERY PLAN': string }>(sql`EXPLAIN ${query}`);
+            });
+            plans.push(plan.rows.map((row) => row['QUERY PLAN']).join('\n'));
           }
           return target.execute(query);
         };
@@ -368,6 +399,37 @@ describe('People lane in the InsightsScheduler alarm', () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
+  it('wakes for the next hour while a 429 pauses Insights for longer, with no Analytics Engine call', async () => {
+    const user = await owner();
+    const projectId = await peopleProject(user.id);
+    await seedDays(projectId, [['a1', TODAY]]);
+    const fake = fakeAnalytics();
+    const now = HOUR + 2 * MINUTE_MS;
+    const pausedUntil = now + 3 * HOUR_MS;
+    const h = schedulerHarness(env, { state: { ...backfilledState(), pausedUntil } });
+
+    await h.tick(now);
+    // Not the end of the pause: the first alarm of the next hour.
+    expect(h.alarm.at).toBe(HOUR + HOUR_MS + 2 * MINUTE_MS);
+
+    await seedDays(projectId, [['a2', TODAY]]);
+    await h.tick(HOUR + HOUR_MS + 2 * MINUTE_MS);
+    const stats = await statsOf(projectId);
+    expect(Date.parse(stats?.generated_at ?? '')).toBe(HOUR + HOUR_MS + 2 * MINUTE_MS);
+    expect(stats?.body.series.at(-1)).toMatchObject({ day: TODAY, daily: 2 });
+    expect(h.alarm.at).toBe(HOUR + 2 * HOUR_MS + 2 * MINUTE_MS);
+    // Insights stayed paused: no query, and the pause itself is unchanged.
+    expect(fake.queries).toEqual([]);
+    expect(h.state().pausedUntil).toBe(pausedUntil);
+
+    // A short pause keeps its own alarm.
+    const short = schedulerHarness(env, {
+      state: { ...backfilledState(), pausedUntil: now + 10 * MINUTE_MS },
+    });
+    await short.tick(now);
+    expect(short.alarm.at).toBe(now + 10 * MINUTE_MS);
+  });
+
   it('a failing lane leaves the tick that already ran and set its alarm', async () => {
     const user = await owner();
     await peopleProject(user.id);
@@ -519,6 +581,35 @@ describe('People lane in the InsightsScheduler alarm', () => {
     expect(await statsCount()).toBe(0);
     const [project] = await env.db.select().from(projects).where(eq(projects.id, projectId));
     expect(project.people_enabled).toBe(false);
+  });
+
+  it('reads new people per day and per week through the first-day index', async () => {
+    const user = await owner();
+    const projectId = await peopleProject(user.id, '2026-11-02T08:00:00Z');
+    await seedDays(projectId, [
+      ['p1', '2026-11-02'],
+      ['p2', '2026-11-10'],
+      ['p3', TODAY],
+    ]);
+    // A year of people who first came before these weeks, so the plan reflects a project
+    // whose first-seen rows mostly fall outside the range the lane reads.
+    await env.db.execute(sql`
+      INSERT INTO people_first_seen (project_id, generation, actor, first_day, last_day)
+      SELECT ${projectId}, 1, lpad(n::text, 22, 'x'), date '2025-11-01' + n % 360,
+        date '2026-12-01'
+      FROM generate_series(1, 3000) AS n`);
+    await env.db.execute(sql`ANALYZE people_first_seen`);
+    const plans: Array<string> = [];
+    setTestDb(firstDayPlans(plans));
+
+    await schedulerHarness(env, PAUSED).tick(HOUR + 2 * MINUTE_MS);
+
+    // New people per day, the cohort sizes and the cohort members.
+    expect(plans).toHaveLength(3);
+    for (const plan of plans) {
+      expect(plan).toContain('idx_people_first_seen_project_first_day');
+    }
+    expect((await statsOf(projectId))?.body.newByWeek.length).toBeGreaterThan(0);
   });
 
   it('does nothing under minimal runtime logs', async () => {
