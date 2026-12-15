@@ -7,7 +7,7 @@ outline: deep
 
 A Content Security Policy tells the browser which scripts and styles your pages may run. If someone gets markup into a page, through a comment or a profile field your sanitizer missed, the browser refuses the scripts and styles it adds.
 
-Send a nonce-based policy with Hono's `secureHeaders` middleware. List its `NONCE` in `scriptSrc` and `styleSrc`, and Void adds the request's nonce to the inline scripts and styles it renders per request: `head.script` entries, deferred props, the framework's streaming and hydration scripts, React's hoisted styles, dev server styles, and error pages.
+Send a nonce-based policy with Hono's `secureHeaders` middleware. List its `NONCE` in `scriptSrc` and `styleSrc`, and Void adds the request's nonce to the inline scripts and styles it renders per request: `head.script` entries, deferred props, the framework's streaming and hydration scripts, React's hoisted styles (React 19.2 and later), dev server styles, and error pages.
 
 ```ts
 // middleware/01.csp.ts
@@ -107,7 +107,7 @@ Each pattern writes the CSS as is, so selectors with `>` and nesting with `&` wo
 
 `useNonce()` returns the same value on the server and in the browser, so the tag hydrates without a mismatch, and a style the component adds later in the browser is allowed too. One page load has one nonce: client navigation keeps the page's policy, so the nonce stays valid until the next full load. Without a nonce policy, `useNonce()` returns `undefined` and the attribute is left out. Call it where your framework allows context reads: in a component's body, `setup`, or initialization.
 
-In React, a `<style>` with `precedence` must carry the nonce: React hoists it into the head and drops a style whose nonce doesn't match the page's.
+In React, a `<style>` with `precedence` must carry the nonce: React hoists it into the head and drops a style whose nonce doesn't match the page's. React stamps a nonce on the styles it hoists from React 19.2 on. React 19.0 and 19.1 hoist them without one, so the policy blocks them: on those versions, leave out `precedence` or move the CSS into a stylesheet file.
 
 Don't set `nonce` on `head.script` entries yourself: Void adds it, and leaves it out of the page data sent to the browser.
 
