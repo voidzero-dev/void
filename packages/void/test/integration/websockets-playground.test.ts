@@ -1,7 +1,5 @@
 import type { ChildProcess } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import http from 'node:http';
 import { join } from 'node:path';
 import spawn from 'cross-spawn';
 import { chromium } from 'playwright';
@@ -10,6 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import {
   createIsolatedPlayground,
   killChild,
+  requestWebSocketUpgrade,
   spawnFixtureServer,
   startServer,
 } from '../../../../test/integration-helpers.ts';
@@ -224,26 +223,7 @@ describe('playground/websockets', () => {
   });
   it('answers a WebSocket to an unknown path with 404 and keeps serving', async () => {
     // A tab reconnecting a socket during a reload can reach a path the app doesn't handle.
-    const status = await new Promise<number>((resolve, reject) => {
-      const request = http.request(new URL('/no-such-socket', base), {
-        headers: {
-          Connection: 'Upgrade',
-          Upgrade: 'websocket',
-          'Sec-WebSocket-Version': '13',
-          'Sec-WebSocket-Key': randomBytes(16).toString('base64'),
-        },
-      });
-      request.on('response', (response) => {
-        response.resume();
-        resolve(response.statusCode ?? 0);
-      });
-      request.on('upgrade', (_response, socket) => {
-        socket.destroy();
-        reject(new Error('Expected the unknown path not to upgrade'));
-      });
-      request.on('error', reject);
-      request.end();
-    });
+    const status = await requestWebSocketUpgrade(`${base}/no-such-socket`);
     expect(status).toBe(404);
     expect((await fetch(`${base}/notifications`)).status).toBe(200);
   });
