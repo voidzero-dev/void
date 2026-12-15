@@ -227,6 +227,7 @@ async function requestSecurity(
       budget: status.budget ?? null,
       lastScan: status.lastScan ?? null,
       model: status.model,
+      publicApproval: status.publicApproval,
       projectId,
     };
   } catch {

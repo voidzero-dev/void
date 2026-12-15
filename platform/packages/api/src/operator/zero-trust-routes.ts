@@ -21,7 +21,7 @@ import type { ZeroTrustConfiguration } from '../zero-trust/configuration.ts';
 import { ZeroTrustUnavailableError } from '../zero-trust/errors.ts';
 import {
   assertExistingProjectsChoice,
-  configuredPublicApproval,
+  configuredZeroTrustDefaults,
   configurePlatformZeroTrust,
   disablePlatformZeroTrust,
   reconcilePlatformZeroTrust,
@@ -106,8 +106,7 @@ zeroTrustOperatorRoutes.post('/zero-trust/configure', async (context) => {
         ...(input.publicAccess ? { appAccess: 'public' } : {}),
         identityProviderIds: input.identityProviderIds,
         policyIds: input.policyIds,
-        protectNewProjects: input.protectNewProjects,
-        publicApproval: configuredPublicApproval(saved, input),
+        ...configuredZeroTrustDefaults(saved, input),
         existingProjects: input.existingProjects ?? null,
         credential: 'replace-encrypted',
       }),
