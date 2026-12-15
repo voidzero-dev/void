@@ -3,6 +3,8 @@
  * form Cloudflare accepts. In these globs `*` matches any characters, including `/`.
  */
 
+import { MAX_RUN_WORKER_FIRST_RULES } from '../asset-worker-bypass.ts';
+
 /** `run_worker_first` as a rule list. */
 function workerFirstRules(value: unknown): Array<string> {
   return value === true ? ['/**'] : Array.isArray(value) ? value.map(String) : [];
@@ -100,13 +102,21 @@ export function combineWorkerFirstRules(
   if (include.length === 0) {
     return false;
   }
-  return [
+  const combined = [
     ...include,
     ...withoutRedundantWorkerFirstRules([
       ...workerFirstExclusionsOutside(voidRules, appInclude),
       ...workerFirstExclusionsOutside(appRules, voidInclude),
     ]),
   ];
+  if (combined.length > MAX_RUN_WORKER_FIRST_RULES) {
+    // Count rules Void also infers as Void's: removing them from the app's list changes nothing.
+    const added = combined.filter((rule) => voidRules.includes(rule)).length;
+    throw new Error(
+      `cloudflare.assets.run_worker_first in void.config.ts lists ${combined.length - added} rules, and Void adds ${added} for its own routes, ${combined.length} in total. Cloudflare allows at most ${MAX_RUN_WORKER_FIRST_RULES}. Remove ${combined.length - MAX_RUN_WORKER_FIRST_RULES} of your rules, or cover several paths with one pattern such as \`/docs/*\`.`,
+    );
+  }
+  return combined;
 }
 
 /**

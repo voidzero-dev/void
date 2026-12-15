@@ -18,7 +18,7 @@ afterEach(() => {
   }
 });
 
-function createApp(runWorkerFirst: boolean | Array<string>): string {
+function createApp(runWorkerFirst: boolean | Array<string>, route = 'routes/hello.ts'): string {
   const root = createPackageFixtureDir(packageRoot, 'void-native-run-worker-first-');
   roots.push(root);
   writeFileSync(join(root, 'package.json'), JSON.stringify({ type: 'module' }));
@@ -29,8 +29,8 @@ function createApp(runWorkerFirst: boolean | Array<string>): string {
       cloudflare: { assets: { run_worker_first: runWorkerFirst } },
     })};`,
   );
-  mkdirSync(join(root, 'routes'));
-  writeFileSync(join(root, 'routes/hello.ts'), "export const GET = (c) => c.text('hello');\n");
+  mkdirSync(join(root, route, '..'), { recursive: true });
+  writeFileSync(join(root, route), "export const GET = (c) => c.text('hello');\n");
   // A client entry gives the build hashed files, which the native bypass serves without the Worker.
   writeFileSync(join(root, 'index.html'), '<script type="module" src="/main.ts"></script>');
   writeFileSync(join(root, 'main.ts'), "document.title = 'app';\n");
@@ -91,6 +91,33 @@ it.each([
       expect(await (await fetch(new URL('/logo.svg', base))).text()).toBe('<svg></svg>');
     } finally {
       await server.close();
+    }
+  },
+);
+
+// Beside API-only routes, Void adds four rules: `/api`, `/api/*`, `/__void` and `/__void/*`.
+it.each([96, 97])(
+  'checks the 100-rule limit after adding Void rules to %i authored paths in a native build',
+  async (count) => {
+    const paths = Array.from({ length: count }, (_, index) => `/catalog-${index}`);
+    const root = createApp(paths, 'routes/api/hello.ts');
+    const build = async () =>
+      (
+        await createBuilder(
+          { root, configFile: false, logLevel: 'silent', plugins: [voidPlugin()] },
+          null,
+        )
+      ).buildApp();
+    if (count === 96) {
+      await build();
+      const wrangler = JSON.parse(readFileSync(join(root, 'dist/ssr/wrangler.json'), 'utf8')) as {
+        assets: { run_worker_first: Array<string> };
+      };
+      expect(wrangler.assets.run_worker_first).toHaveLength(100);
+    } else {
+      await expect(build()).rejects.toThrow(
+        'cloudflare.assets.run_worker_first in void.config.ts lists 97 rules, and Void adds 4 for its own routes, 101 in total. Cloudflare allows at most 100. Remove 1 of your rules',
+      );
     }
   },
 );

@@ -494,3 +494,23 @@ it.each([
     }
   },
 );
+
+// Beside API-only routes, Void adds four rules: `/api`, `/api/*`, `/__void` and `/__void/*`.
+it.each([96, 97])(
+  'checks the 100-rule limit after adding Void rules to %i authored paths',
+  async (count) => {
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ devDependencies: { vite: '*' } }));
+    mkdirSync(join(root, 'routes/api'), { recursive: true });
+    writeFileSync(join(root, 'routes/api/hello.ts'), "export const GET = () => 'hello';");
+    const paths = Array.from({ length: count }, (_, index) => `/catalog-${index}`);
+    writeConfig({ cloudflare: { assets: { run_worker_first: paths } } });
+    if (count === 96) {
+      const { artifact } = await prepareDeployArtifact(root);
+      expect(artifact.manifest.assetConfig?.run_worker_first).toHaveLength(100);
+    } else {
+      await expect(prepareDeployArtifact(root)).rejects.toThrow(
+        'cloudflare.assets.run_worker_first in void.config.ts lists 97 rules, and Void adds 4 for its own routes, 101 in total. Cloudflare allows at most 100. Remove 1 of your rules',
+      );
+    }
+  },
+);

@@ -376,7 +376,7 @@ cloudflare: {
 
 Void writes a generated Cloudflare config for its tooling and records provisioned resource IDs and append-only migration history in `void.lock.json`. Commit the lock when it changes. Root `wrangler.jsonc` and `wrangler.json` are migrated on `void init` or `void deploy`; Void keeps backup copies under `.void/config-migration/`.
 
-In apps that use Void routing, `assets.run_worker_first` adds to the rules Void infers, on both deploy targets. An exclusion that could match a path Void sends to the Worker is dropped, and the build prints a note naming it. With pages, Void sends every path to the Worker, so every exclusion is dropped. See [Static Assets](../guide/edge/static-assets.md).
+In apps that use Void routing, `assets.run_worker_first` adds to the rules Void infers, on both deploy targets. An exclusion that could match a path Void sends to the Worker is dropped, and the build prints a note naming it. With pages, Void sends every path to the Worker, so every exclusion is dropped. Cloudflare's limit of 100 rules counts the ones Void adds. See [Static Assets](../guide/edge/static-assets.md).
 
 A Void platform honors only some of these keys. [Cloudflare Keys on a Void Platform](./cloudflare-platform-support.md) lists each key's status. When the app sets a key the platform can't honor, `void deploy` stops before building and names it:
 
