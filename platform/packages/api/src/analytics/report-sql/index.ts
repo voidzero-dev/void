@@ -11,7 +11,10 @@
 //     AND timestamp >= toDateTime ( '<from>' ) AND timestamp < toDateTime ( '<to>' )
 //     [AND double10 = 0]            (unless the report reads is_preview)
 //     [AND ( <user WHERE> )]        (one parenthesised group, after the forced predicates)
-//   [GROUP BY …] [HAVING …] [ORDER BY cN …] LIMIT <n> FORMAT JSON
+//   [GROUP BY cN or column , …] [HAVING …] [ORDER BY cN …] LIMIT <n> FORMAT JSON
+//
+// AE takes only aliases and column names in GROUP BY and ORDER BY, and only
+// text comparisons of status in WHERE; check.ts holds those rules.
 
 import { isProjectId } from '../../id.ts';
 import { formatAnalyticsDate } from '../../routes/usage.ts';
@@ -22,7 +25,6 @@ import {
   assertBalanced,
   assertEmittedSql,
   emitIr,
-  emitList,
   stringLiteralToken,
 } from './emit.ts';
 import { ReportSqlError, lexReportSql } from './lexer.ts';
@@ -174,7 +176,12 @@ export function compileReport(source: string, options: CompileReportOptions): Co
     }
     if (!estimate && checked.groupBy.length > 0) {
       tokens.push('GROUP', 'BY');
-      emitList(checked.groupBy, tokens);
+      checked.groupBy.forEach((term, index) => {
+        if (index > 0) {
+          tokens.push(',');
+        }
+        tokens.push(term);
+      });
     }
     if (!estimate && checked.having) {
       tokens.push('HAVING', '(');

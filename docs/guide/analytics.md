@@ -157,6 +157,8 @@ A report is one `SELECT` from the `requests` table, with `WHERE`, `GROUP BY`, `H
 
 Use `count()`, `countIf`, `sum`, `sumIf`, `avg`, `avgIf`, `min` and `max` of a number or time, and `quantile(0.95, duration_ms)`, and string and time functions such as `lower`, `startsWith` and `toStartOfHour`. Grouped numbers are estimates from sampled traffic. String values can't contain a quote or a backslash.
 
+`GROUP BY` takes column names and the names you give with `AS`. To group by an expression, select it with a name and group by that name: `SELECT toStartOfHour(time) AS hour, count() AS hits FROM requests GROUP BY hour`. In `WHERE`, compare `status` with a whole number from 100 to 599, such as `status >= 400`, `status BETWEEN 500 AND 599` or `status IN (404, 410)`. Other uses of `status`, such as `status + 1` or `countIf(status >= 500)`, work in `SELECT` and `HAVING`.
+
 A query copied from Cloudflare's analytics uses other column names. The check names the column to use instead:
 
 | Cloudflare name                       | Void column                                                |

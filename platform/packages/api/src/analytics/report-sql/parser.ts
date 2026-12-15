@@ -69,6 +69,12 @@ interface ReportSelectItem {
   alias: { name: string; offset: number } | null;
 }
 
+interface ReportGroupTerm {
+  expr: ReportExpr;
+  /** The term as written, tokens joined by single spaces, for error messages. */
+  text: string;
+}
+
 interface ReportOrderTerm {
   expr: ReportExpr;
   descending: boolean;
@@ -77,7 +83,7 @@ interface ReportOrderTerm {
 export interface ReportQuery {
   select: Array<ReportSelectItem>;
   where: ReportExpr | null;
-  groupBy: Array<ReportExpr>;
+  groupBy: Array<ReportGroupTerm>;
   having: ReportExpr | null;
   orderBy: Array<ReportOrderTerm>;
   limit: { value: number; offset: number } | null;
@@ -145,11 +151,13 @@ class Parser {
     this.index++;
 
     const where = this.acceptKeyword('WHERE') ? this.expression() : null;
-    const groupBy: Array<ReportExpr> = [];
+    const groupBy: Array<ReportGroupTerm> = [];
     if (this.acceptKeyword('GROUP')) {
       this.expectKeyword('BY', 'Expected BY after GROUP.');
       do {
-        groupBy.push(this.expression());
+        const start = this.index;
+        const expr = this.expression();
+        groupBy.push({ expr, text: this.writtenText(start) });
       } while (this.acceptOp(','));
     }
     const having = this.acceptKeyword('HAVING') ? this.expression() : null;
@@ -384,7 +392,16 @@ class Parser {
     if (!this.acceptOp('(')) {
       return { kind: 'ident', name: token.text, offset: token.offset };
     }
-    return this.nested(token, () => this.callArguments(token));
+    const call = this.nested(token, () => this.callArguments(token));
+    if (this.isOp('(')) {
+      // AE writes parametric functions as quantile(0.95)(x); reports take one pair.
+      this.fail(
+        token.text.toLowerCase() === 'quantile'
+          ? 'Write quantile(level, value), for example quantile(0.95, duration_ms).'
+          : `${token.text}(...) cannot be followed by another (.`,
+      );
+    }
+    return call;
   }
 
   private callArguments(name: ReportToken): ReportExpr {
@@ -461,6 +478,26 @@ class Parser {
     return this.unary() as Literal;
   }
 
+  // Tokens from `start` to here, as the user wrote them: single spaces, none
+  // inside parentheses, before a comma or between a function and its `(`.
+  private writtenText(start: number): string {
+    let text = '';
+    for (let at = start; at < this.index; at++) {
+      const token = this.tokens[at];
+      const previous = this.tokens[at - 1];
+      const tight =
+        at === start ||
+        isOpToken(previous, '(') ||
+        isOpToken(token, ')') ||
+        isOpToken(token, ',') ||
+        (isOpToken(token, '(') &&
+          previous.kind === 'ident' &&
+          !KEYWORDS.has(previous.text.toUpperCase()));
+      text += `${tight ? '' : ' '}${token.kind === 'string' ? `'${token.text}'` : token.text}`;
+    }
+    return text.length > 80 ? `${text.slice(0, 79)}…` : text;
+  }
+
   private nested<T>(token: ReportToken, parse: () => T): T {
     this.depth++;
     if (this.depth > REPORT_SQL_MAX_DEPTH) {
@@ -525,6 +562,10 @@ class Parser {
   }
 }
 
+function isOpToken(token: ReportToken, op: string): boolean {
+  return token.kind === 'op' && token.text === op;
+}
+
 function numberLiteral(token: ReportToken, negative: boolean, offset: number): NumberLiteral {
   return {
     kind: 'number',
@@ -565,7 +606,7 @@ function exprDepth(expr: ReportExpr): number {
 function checkDepth(query: ReportQuery): void {
   const all = [
     ...query.select.map((item) => item.expr),
-    ...query.groupBy,
+    ...query.groupBy.map((term) => term.expr),
     ...query.orderBy.map((term) => term.expr),
     query.where,
     query.having,

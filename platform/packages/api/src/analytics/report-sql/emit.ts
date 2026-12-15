@@ -125,6 +125,15 @@ export function emitIr(ir: ReportIr, out: Array<string>): void {
       out.push(')');
       return;
     case 'call':
+      if (ir.name === 'position') {
+        // AE parses only position ( needle IN haystack ); the IR keeps (haystack, needle).
+        out.push('position', '(');
+        emitIr(ir.args[1], out);
+        out.push('IN');
+        emitIr(ir.args[0], out);
+        out.push(')');
+        return;
+      }
       out.push(ir.name, '(');
       emitList(ir.args, out);
       out.push(')');

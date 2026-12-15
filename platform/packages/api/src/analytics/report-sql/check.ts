@@ -2,11 +2,18 @@
 // columns to fixed AE expressions, checks types and the function allow-list,
 // rewrites aggregates for AE sampling, tracks sensitive columns, applies the
 // minimal-mode block, and enforces the GROUP BY / ORDER BY / LIMIT rules.
+//
+// Analytics Engine rules found live, which the output must follow:
+// - GROUP BY takes only column names and SELECT aliases, never an expression;
+// - ORDER BY refuses an aggregate expression (it already takes aliases only);
+// - WHERE refuses toUInt32 ( blob4 ) with a type error, so status is compared as text;
+// - both branches of if() must have the same type.
 
 import { formatAnalyticsDate } from '../../routes/usage.ts';
 import {
   INTERVAL_UNITS,
   SCALAR_SIGNATURES,
+  STATUS_TEXT_SLOT,
   canonicalFunction,
   cloudflareColumnHint,
   codedLabels,
@@ -39,7 +46,8 @@ export interface ReportColumnInfo {
 export interface CheckedQuery {
   select: Array<{ ir: ReportIr; column: ReportColumnInfo }>;
   where: ReportIr | null;
-  groupBy: Array<ReportIr>;
+  /** One token per term: a `cN` alias or a bare column slot. */
+  groupBy: Array<string>;
   having: ReportIr | null;
   orderBy: Array<{ alias: string; descending: boolean }>;
   limit: number;
@@ -81,12 +89,25 @@ function sum(inner: ReportIr): ReportIr {
   return { k: 'call', name: 'SUM', args: [inner] };
 }
 
-function weighted(value: ReportIr): ReportIr {
-  return { k: 'bin', op: '*', left: SAMPLE_INTERVAL, right: value };
+function weighted(weight: ReportIr, value: ReportIr): ReportIr {
+  return { k: 'bin', op: '*', left: weight, right: value };
 }
 
 function ifZero(condition: ReportIr, then: ReportIr): ReportIr {
   return { k: 'call', name: 'if', args: [condition, then, ZERO] };
+}
+
+const STATUS_IN_WHERE =
+  'In WHERE, compare status with a whole number from 100 to 599, for example status >= 400.';
+const STATUS_TEXT: ReportIr = { k: 'raw', tokens: [STATUS_TEXT_SLOT] };
+
+// A status code literal as the text AE stores in the status slot. Three
+// digits on both sides keep text order the same as number order.
+function statusText(ir: ReportIr): ReportIr | null {
+  if (ir.k !== 'num' || ir.negative || !Number.isInteger(ir.value)) {
+    return null;
+  }
+  return ir.value >= 100 && ir.value <= 599 ? { k: 'str', value: String(ir.value) } : null;
 }
 
 function fail(message: string, offset: number): never {
@@ -144,6 +165,8 @@ class Checker {
   readonly sensitive = new Set<string>();
   includesPreview = false;
   private aliases = new Map<string, Typed>();
+  /** Each `status` read in WHERE and its offset, until it is rewritten to text. */
+  private readonly whereStatus = new Map<ReportIr, number>();
   private readonly options: CheckOptions;
 
   constructor(options: CheckOptions) {
@@ -186,29 +209,50 @@ class Checker {
     });
 
     const where = query.where
-      ? this.typedAs(query.where, WHERE, ['bool'], 'WHERE needs a condition').ir
+      ? this.statusAsText(this.typedAs(query.where, WHERE, ['bool'], 'WHERE needs a condition').ir)
       : null;
+    const leftover = [...this.whereStatus.values()];
+    if (leftover.length > 0) {
+      fail(STATUS_IN_WHERE, Math.min(...leftover));
+    }
 
     if (query.groupBy.length > MAX_GROUP_KEYS) {
       fail(
         `GROUP BY may hold at most ${MAX_GROUP_KEYS} terms.`,
-        query.groupBy[MAX_GROUP_KEYS].offset,
+        query.groupBy[MAX_GROUP_KEYS].expr.offset,
       );
     }
-    const groupBy: Array<ReportIr> = [];
+    const selectKeys = select.map((item) => irKey(item.ir));
+    const groupBy: Array<string> = [];
     const groupKeys = new Set<string>();
     for (const term of query.groupBy) {
-      const result = this.expr(term, { scope: 'group', inAggregate: false });
+      const offset = term.expr.offset;
+      const result = this.expr(term.expr, { scope: 'group', inAggregate: false });
       if (result.aggregate) {
-        fail('GROUP BY cannot hold an aggregate.', term.offset);
+        fail('GROUP BY cannot hold an aggregate.', offset);
       }
       if (isLiteral(result)) {
-        fail('GROUP BY takes columns or expressions, not constants.', term.offset);
+        fail('GROUP BY takes columns or expressions, not constants.', offset);
       }
       const key = irKey(result.ir);
-      if (!groupKeys.has(key)) {
-        groupKeys.add(key);
-        groupBy.push(result.ir);
+      if (groupKeys.has(key)) {
+        continue;
+      }
+      groupKeys.add(key);
+      // AE takes only column names and SELECT aliases here: a selected term is
+      // grouped by every alias it has, any other term must be a bare column.
+      const aliases = select
+        .filter((_, index) => selectKeys[index] === key)
+        .map((item) => item.column.alias);
+      if (aliases.length > 0) {
+        groupBy.push(...aliases);
+      } else if (result.ir.k === 'raw' && result.ir.tokens.length === 1) {
+        groupBy.push(result.ir.tokens[0]);
+      } else {
+        fail(
+          `GROUP BY ${term.text} must also be in SELECT; select it with an alias and group by that alias.`,
+          offset,
+        );
       }
     }
 
@@ -233,7 +277,6 @@ class Checker {
         query.orderBy[MAX_ORDER_TERMS].expr.offset,
       );
     }
-    const selectKeys = select.map((item) => irKey(item.ir));
     const orderBy: CheckedQuery['orderBy'] = [];
     for (const term of query.orderBy) {
       let index = -1;
@@ -273,6 +316,51 @@ class Checker {
       includesPreview: this.includesPreview,
       aggregated,
     };
+  }
+
+  // Analytics Engine refuses toUInt32 ( blob4 ) anywhere in WHERE but compares
+  // the text slot. Through AND, OR and NOT, a comparison of status with a code
+  // from 100 to 599 becomes the same comparison on the slot; each status it
+  // rewrites leaves `whereStatus`, and any status left over is refused.
+  private statusAsText(ir: ReportIr): ReportIr {
+    const isStatus = (node: ReportIr) => this.whereStatus.has(node);
+    const rewrite = (status: ReportIr, built: ReportIr): ReportIr => {
+      this.whereStatus.delete(status);
+      return built;
+    };
+    switch (ir.k) {
+      case 'nary':
+        return { ...ir, items: ir.items.map((item) => this.statusAsText(item)) };
+      case 'not':
+        return { ...ir, operand: this.statusAsText(ir.operand) };
+      case 'bin': {
+        if (isStatus(ir.left)) {
+          const code = statusText(ir.right);
+          return code ? rewrite(ir.left, { ...ir, left: STATUS_TEXT, right: code }) : ir;
+        }
+        if (isStatus(ir.right)) {
+          const code = statusText(ir.left);
+          const op = MIRROR.get(ir.op) ?? ir.op;
+          return code ? rewrite(ir.right, { ...ir, op, left: STATUS_TEXT, right: code }) : ir;
+        }
+        return ir;
+      }
+      case 'in': {
+        const codes = ir.items.map(statusText);
+        return isStatus(ir.operand) && codes.every((code): code is ReportIr => code !== null)
+          ? rewrite(ir.operand, { ...ir, operand: STATUS_TEXT, items: codes })
+          : ir;
+      }
+      case 'between': {
+        const low = statusText(ir.low);
+        const high = statusText(ir.high);
+        return isStatus(ir.operand) && low && high
+          ? rewrite(ir.operand, { ...ir, operand: STATUS_TEXT, low, high })
+          : ir;
+      }
+      default:
+        return ir;
+    }
   }
 
   // A grouped query may only read a column inside an aggregate or as part of
@@ -465,7 +553,11 @@ class Checker {
     if (lower === 'is_preview') {
       this.includesPreview = true;
     }
-    return typed({ k: 'raw', tokens: column.tokens }, column.type, false);
+    const ir: ReportIr = { k: 'raw', tokens: column.tokens };
+    if (lower === 'status' && context.scope === 'where') {
+      this.whereStatus.set(ir, offset);
+    }
+    return typed(ir, column.type, false);
   }
 
   // A time compared with a string literal reads the literal as a UTC time.
@@ -613,12 +705,14 @@ class Checker {
           arity(conditional ? 2 : 1);
           const value = arg(0, ['number'], `${fn.name} needs a number`);
           const condition = conditional ? arg(1, ['bool'], `${fn.name} needs a condition`) : null;
-          const gate = (ir: ReportIr) => (condition ? ifZero(condition.ir, ir) : ir);
-          const total = sum(gate(weighted(value.ir)));
+          // The condition gates the weight, not the value: AE needs both if()
+          // branches of one type, and the weight is always an integer.
+          const weight = condition ? ifZero(condition.ir, SAMPLE_INTERVAL) : SAMPLE_INTERVAL;
+          const total = sum(weighted(weight, value.ir));
           return agg(
             fn.name === 'sum' || fn.name === 'sumIf'
               ? total
-              : { k: 'bin', op: '/', left: total, right: sum(gate(SAMPLE_INTERVAL)) },
+              : { k: 'bin', op: '/', left: total, right: sum(weight) },
             'number',
           );
         }

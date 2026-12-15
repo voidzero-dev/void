@@ -16,6 +16,12 @@ interface ReportColumn {
   readonly sensitive: boolean;
 }
 
+/**
+ * The text slot behind `status`. Analytics Engine refuses `toUInt32 ( blob4 )` in WHERE
+ * with a type error, so the checker compares status codes there as text.
+ */
+export const STATUS_TEXT_SLOT = 'blob4';
+
 function column(
   tokens: ReadonlyArray<string>,
   type: ReportValueType,
@@ -28,7 +34,7 @@ const REPORT_COLUMNS = {
   time: column(['timestamp'], 'time'),
   type: column(['blob2'], 'string'),
   method: column(['blob3'], 'string'),
-  status: column(['toUInt32', '(', 'blob4', ')'], 'number'),
+  status: column(['toUInt32', '(', STATUS_TEXT_SLOT, ')'], 'number'),
   failure: column(['blob6'], 'string'),
   view_kind: column(['blob7'], 'string'),
   page_path: column(['blob8'], 'string', true),

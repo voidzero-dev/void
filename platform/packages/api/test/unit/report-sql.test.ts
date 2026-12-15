@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vite-plus/test';
+import { SCALAR_SIGNATURES } from '../../src/analytics/report-sql/columns.ts';
 import {
   CACHE_STATUS_NAMES,
   CONTENT_CLASS_NAMES,
@@ -149,7 +150,7 @@ describe('compileReport golden SQL', () => {
     [
       'SELECT count() AS n FROM requests WHERE status = 200--1',
       'SELECT SUM ( _sample_interval ) AS c1',
-      ' AND ( ( toUInt32 ( blob4 ) = 200 ) )',
+      " AND ( ( blob4 = '200' ) )",
     ],
     [
       'SELECT bytes - -1 AS x, -duration_ms AS y FROM requests',
@@ -174,8 +175,8 @@ describe('compileReport golden SQL', () => {
     );
     expect(result.sql).toBe(
       `SELECT blob17 AS c1 , blob16 AS c2 , SUM ( _sample_interval ) AS c3${FORCED}${NO_PREVIEW}` +
-        " AND ( ( ( blob18 = 'docs.example.com' ) AND ( toUInt32 ( blob4 ) = 200 ) AND ( double7 != 7 ) ) )" +
-        ' GROUP BY blob17 , blob16 ORDER BY c3 DESC LIMIT 10000 FORMAT JSON',
+        " AND ( ( ( blob18 = 'docs.example.com' ) AND ( blob4 = '200' ) AND ( double7 != 7 ) ) )" +
+        ' GROUP BY c1 , c2 ORDER BY c3 DESC LIMIT 10000 FORMAT JSON',
     );
     expect(result.columns).toEqual([
       { name: 'path', alias: 'c1', type: 'string' },
@@ -203,8 +204,8 @@ LIMIT 10000`;
     const likes = extensions.map((ext) => `( blob17 NOT LIKE '%${ext}' )`).join(' AND ');
     expect(result.sql).toBe(
       `SELECT blob17 AS c1 , blob16 AS c2 , SUM ( _sample_interval ) AS c3${FORCED}${NO_PREVIEW}` +
-        ` AND ( ( ( blob18 = 'docs.example.com' ) AND ( toUInt32 ( blob4 ) = 200 ) AND ${likes} ) )` +
-        ' GROUP BY blob17 , blob16 ORDER BY c3 DESC LIMIT 10000 FORMAT JSON',
+        ` AND ( ( ( blob18 = 'docs.example.com' ) AND ( blob4 = '200' ) AND ${likes} ) )` +
+        ' GROUP BY c1 , c2 ORDER BY c3 DESC LIMIT 10000 FORMAT JSON',
     );
   });
 
@@ -221,12 +222,12 @@ LIMIT 10000`;
         ` , SUM ( ${si} ) AS c2` +
         ` , SUM ( if ( ( toUInt32 ( blob4 ) >= 500 ) , ${si} , 0 ) ) AS c3` +
         ` , SUM ( ( ${si} * double2 ) ) AS c4` +
-        ` , SUM ( if ( ( double5 > 0 ) , ( ${si} * double2 ) , 0 ) ) AS c5` +
+        ` , SUM ( ( if ( ( double5 > 0 ) , ${si} , 0 ) * double2 ) ) AS c5` +
         ` , ( SUM ( ( ${si} * double3 ) ) / SUM ( ${si} ) ) AS c6` +
-        ` , ( SUM ( if ( ( toUInt32 ( blob4 ) = 200 ) , ( ${si} * double3 ) , 0 ) ) / SUM ( if ( ( toUInt32 ( blob4 ) = 200 ) , ${si} , 0 ) ) ) AS c7` +
+        ` , ( SUM ( ( if ( ( toUInt32 ( blob4 ) = 200 ) , ${si} , 0 ) * double3 ) ) / SUM ( if ( ( toUInt32 ( blob4 ) = 200 ) , ${si} , 0 ) ) ) AS c7` +
         ' , min ( double3 ) AS c8 , max ( timestamp ) AS c9' +
         ` , quantileExactWeighted ( 0.95 ) ( double3 , ${si} ) AS c10` +
-        `${FORCED}${NO_PREVIEW} GROUP BY blob18 LIMIT 100 FORMAT JSON`,
+        `${FORCED}${NO_PREVIEW} GROUP BY c1 LIMIT 100 FORMAT JSON`,
     );
     expect(result.columns.map((column) => column.type)).toEqual([
       'string',
@@ -251,7 +252,7 @@ LIMIT 10000`;
     expect(result.sql).toBe(
       `SELECT double7 AS c1 , double8 AS c2 , SUM ( _sample_interval ) AS c3${FORCED}${NO_PREVIEW}` +
         ' AND ( ( ( double7 IN ( 1 , 2 ) ) AND ( double8 != 2 ) AND ( double7 NOT IN ( 7 ) ) ) )' +
-        ' GROUP BY double7 , double8 ORDER BY c3 DESC LIMIT 100 FORMAT JSON',
+        ' GROUP BY c1 , c2 ORDER BY c3 DESC LIMIT 100 FORMAT JSON',
     );
     expect(result.columns.map((column) => column.type)).toEqual(['content', 'cache', 'number']);
     expect(CONTENT_CLASS_NAMES[7]).toBe('asset');
@@ -263,7 +264,7 @@ LIMIT 10000`;
     expect(result.includesPreview).toBe(true);
     expect(result.sql).toBe(
       `SELECT ( double10 > 0 ) AS c1 , SUM ( _sample_interval ) AS c2${FORCED}` +
-        ' GROUP BY ( double10 > 0 ) LIMIT 100 FORMAT JSON',
+        ' GROUP BY c1 LIMIT 100 FORMAT JSON',
     );
     expect(ok('SELECT count() AS n FROM requests').includesPreview).toBe(false);
   });
@@ -291,7 +292,7 @@ LIMIT 10000`;
       "SELECT toStartOfInterval ( timestamp , INTERVAL '5' MINUTE ) AS c1 , SUM ( _sample_interval ) AS c2" +
         `${FORCED}${NO_PREVIEW}` +
         " AND ( ( ( timestamp >= toDateTime ( '2026-12-10 00:00:00' ) ) AND ( timestamp < toDateTime ( '2026-12-12 06:30:00' ) ) ) )" +
-        " GROUP BY toStartOfInterval ( timestamp , INTERVAL '5' MINUTE ) ORDER BY c1 ASC LIMIT 100 FORMAT JSON",
+        ' GROUP BY c1 ORDER BY c1 ASC LIMIT 100 FORMAT JSON',
     );
     expect(result.columns[0].type).toBe('time');
   });
@@ -303,7 +304,7 @@ LIMIT 10000`;
     );
     expect(result.sql).toBe(
       `SELECT lower ( blob18 ) AS c1 , SUM ( _sample_interval ) AS c2${FORCED}${NO_PREVIEW}` +
-        " GROUP BY lower ( blob18 ) HAVING ( ( ( SUM ( _sample_interval ) > 10 ) AND ( lower ( blob18 ) != '' ) ) )" +
+        " GROUP BY c1 HAVING ( ( ( SUM ( _sample_interval ) > 10 ) AND ( lower ( blob18 ) != '' ) ) )" +
         ' ORDER BY c2 DESC , c1 ASC LIMIT 100 FORMAT JSON',
     );
   });
@@ -317,10 +318,10 @@ LIMIT 10000`;
     expect(result.sql).toBe(
       "SELECT if ( startsWith ( blob17 , '/docs' ) , 'docs' , 'other' ) AS c1 , SUM ( _sample_interval ) AS c2" +
         `${FORCED}${NO_PREVIEW}` +
-        " AND ( ( ( position ( blob17 , '.md' ) > 0 ) AND ( double3 NOT BETWEEN 0 AND 10 )" +
+        " AND ( ( ( position ( '.md' IN blob17 ) > 0 ) AND ( double3 NOT BETWEEN 0 AND 10 )" +
         " AND ( NOT empty ( blob16 ) ) AND ( substring ( blob18 , 1 , 4 ) = 'docs' )" +
         " AND ( blob18 ILIKE '%Example%' ) ) )" +
-        " GROUP BY if ( startsWith ( blob17 , '/docs' ) , 'docs' , 'other' ) LIMIT 100 FORMAT JSON",
+        ' GROUP BY c1 LIMIT 100 FORMAT JSON',
     );
   });
 
@@ -560,7 +561,7 @@ describe('compileReport escape suite', () => {
       'Function sleep is not available',
     ],
     ['SELECT now() AS t FROM requests', 'Function now is not available'],
-    ['SELECT topK(10)(path) AS t FROM requests', 'Expected FROM requests'],
+    ['SELECT topK(10)(path) AS t FROM requests', 'topK(...) cannot be followed by another ('],
     ['SELECT topK(path) AS t FROM requests', 'Function topK is not available'],
     ['SELECT count(DISTINCT path) AS n FROM requests', 'count(DISTINCT'],
     ["SELECT dictGet('d', 'a', 1) AS x FROM requests", 'Function dictGet is not available'],
@@ -621,13 +622,13 @@ describe('compileReport escape suite', () => {
       'SELECT host, count() AS n FROM requests GROUP BY host HAVING 1 = 1 OR n > 0',
     );
     expect(result.sql).toContain(
-      `${FORCED}${NO_PREVIEW} GROUP BY blob18 HAVING ( ( ( 1 = 1 ) OR ( SUM ( _sample_interval ) > 0 ) ) )`,
+      `${FORCED}${NO_PREVIEW} GROUP BY c1 HAVING ( ( ( 1 = 1 ) OR ( SUM ( _sample_interval ) > 0 ) ) )`,
     );
   });
 
   it('limits nesting depth', () => {
     const nested = (depth: number) =>
-      `SELECT count() AS n FROM requests WHERE ${'('.repeat(depth)}status = 1${')'.repeat(depth)}`;
+      `SELECT count() AS n FROM requests WHERE ${'('.repeat(depth)}status = 200${')'.repeat(depth)}`;
     ok(nested(30));
     fails(nested(33), 'nests more than 32 levels');
     fails(nested(400), 'nests more than 32 levels');
@@ -661,8 +662,8 @@ describe('compileReport escape suite', () => {
     const many = Array.from({ length: 300 }, () => 'bytes=1').join(' OR ');
     fails(`SELECT host FROM requests WHERE ${many}`, 'more than 1000 tokens');
     const values = (n: number) => Array.from({ length: n }, (_, index) => String(index)).join(', ');
-    ok(`SELECT host FROM requests WHERE status IN (${values(100)})`);
-    fails(`SELECT host FROM requests WHERE status IN (${values(101)})`, 'at most 100 values');
+    ok(`SELECT host FROM requests WHERE bytes IN (${values(100)})`);
+    fails(`SELECT host FROM requests WHERE bytes IN (${values(101)})`, 'at most 100 values');
     fails(`SELECT ${'a'.repeat(65)} FROM requests`, 'at most 64 characters');
     fails(
       `SELECT host FROM requests WHERE host = '${'a'.repeat(1025)}'`,
@@ -707,15 +708,21 @@ describe('compileReport escape suite', () => {
     const strings = ["'a'", "') OR (1 = 1'", "'FROM void_requests'", "'%'", "'x y'", "''"];
     const literals = ['1', '-1', '0.5', '- 1', '200'];
     const numbers = [...literals, '-(1)', '-bytes'];
+    // In WHERE, status compares only with a code from 100 to 599.
+    const codes = ['100', '200', '404', '500.0', '599'];
     const condition = (depth: number): string => {
       const roll = random();
       if (depth > 3 || roll < 0.35) {
         return pick([
           `host = ${pick(strings)}`,
-          `status ${pick(['=', '!=', '<', '>=', '<>'])} ${pick(numbers)}`,
+          `status ${pick(['=', '!=', '<', '>=', '<>'])} ${pick(codes)}`,
+          `${pick(codes)} ${pick(['=', '<', '>='])} status`,
+          `bytes ${pick(['=', '!=', '<', '>=', '<>'])} ${pick(numbers)}`,
           `bytes - ${pick(numbers)} > ${pick(numbers)}`,
           `path ${pick(['LIKE', 'NOT LIKE', 'ILIKE'])} ${pick(strings)}`,
-          `status IN (${pick(literals)}, ${pick(literals)})`,
+          `status ${pick(['IN', 'NOT IN'])} (${pick(codes)}, ${pick(codes)})`,
+          `status ${pick(['BETWEEN', 'NOT BETWEEN'])} ${pick(codes)} AND ${pick(codes)}`,
+          `bytes IN (${pick(literals)}, ${pick(literals)})`,
           `content ${pick(['=', '!='])} 'asset'`,
           `duration_ms BETWEEN ${pick(numbers)} AND ${pick(numbers)}`,
           pick(['TRUE', 'FALSE', 'is_view', '1 = 1']),
@@ -732,6 +739,289 @@ describe('compileReport escape suite', () => {
     for (let run = 0; run < 500; run++) {
       const result = ok(`SELECT count() AS n FROM requests WHERE ${condition(0)}`);
       expect(result.sql).toContain(' AND ( ');
+      expect(result.sql).not.toContain('toUInt32');
+    }
+  });
+});
+
+// Each rule below was found by posting compiled reports to real Analytics
+// Engine: AE refused the SQL this compiler emitted before.
+describe('compileReport SQL that Analytics Engine accepts', () => {
+  const si = '_sample_interval';
+  const tail = `${FORCED}${NO_PREVIEW}`;
+
+  describe('GROUP BY holds only SELECT aliases and column names', () => {
+    it.each([
+      [
+        'SELECT toStartOfHour(time) AS hour, path, count() AS hits FROM requests GROUP BY hour, path',
+        `SELECT toStartOfHour ( timestamp ) AS c1 , blob17 AS c2 , SUM ( ${si} ) AS c3${tail}` +
+          ' GROUP BY c1 , c2',
+      ],
+      [
+        'SELECT status, is_view, count() AS n FROM requests GROUP BY status, is_view ORDER BY n DESC',
+        `SELECT toUInt32 ( blob4 ) AS c1 , ( double5 > 0 ) AS c2 , SUM ( ${si} ) AS c3${tail}` +
+          ' GROUP BY c1 , c2 ORDER BY c3 DESC',
+      ],
+      // Grouped by the expression itself: still its alias.
+      [
+        'SELECT lower(host) AS h, count() AS n FROM requests GROUP BY lower(host)',
+        `SELECT lower ( blob18 ) AS c1 , SUM ( ${si} ) AS c2${tail} GROUP BY c1`,
+      ],
+      // A column that is not selected is grouped by its own name.
+      [
+        'SELECT count() AS n FROM requests GROUP BY path, time',
+        `SELECT SUM ( ${si} ) AS c1${tail} GROUP BY blob17 , timestamp`,
+      ],
+      [
+        'SELECT lower(host) AS h, count() AS n FROM requests GROUP BY host',
+        `SELECT lower ( blob18 ) AS c1 , SUM ( ${si} ) AS c2${tail} GROUP BY blob18`,
+      ],
+      // The same expression selected twice: both aliases are grouped.
+      [
+        'SELECT host AS a, host AS b, count() AS n FROM requests GROUP BY host',
+        `SELECT blob18 AS c1 , blob18 AS c2 , SUM ( ${si} ) AS c3${tail} GROUP BY c1 , c2`,
+      ],
+    ])('emits %j', (input, expected) => {
+      expect(ok(input).sql).toBe(`${expected} LIMIT 100 FORMAT JSON`);
+    });
+
+    const unselected = 'must also be in SELECT; select it with an alias and group by that alias.';
+    it.each([
+      ['SELECT count() AS n FROM requests GROUP BY status', `GROUP BY status ${unselected}`],
+      ['SELECT count() AS n FROM requests GROUP BY is_view', `GROUP BY is_view ${unselected}`],
+      [
+        'SELECT count() AS n FROM requests GROUP BY toStartOfHour(time)',
+        `GROUP BY toStartOfHour(time) ${unselected}`,
+      ],
+      [
+        'SELECT status + 1 AS s, count() AS n FROM requests GROUP BY status',
+        `GROUP BY status ${unselected}`,
+      ],
+      [
+        'SELECT count() AS n FROM requests GROUP BY toStartOfInterval(time, INTERVAL 5 MINUTE)',
+        `GROUP BY toStartOfInterval(time, INTERVAL 5 MINUTE) ${unselected}`,
+      ],
+      [
+        "SELECT count() AS n FROM requests GROUP BY if(path LIKE '/docs%', 'docs', 'other')",
+        `GROUP BY if(path LIKE '/docs%', 'docs', 'other') ${unselected}`,
+      ],
+    ])('refuses %s', (sql, message) => {
+      fails(sql, message);
+    });
+
+    it('points at the GROUP BY term that is not selected', () => {
+      const sql = 'SELECT count() AS n FROM requests GROUP BY host, lower(path)';
+      const result = compile(sql);
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.errors[0].offset).toBe(sql.indexOf('lower'));
+      }
+    });
+  });
+
+  it.each([
+    [
+      'SELECT quantile(0.95)(duration_ms) AS p95 FROM requests',
+      'Write quantile(level, value), for example quantile(0.95, duration_ms).',
+    ],
+    ['SELECT lower(path)(1) AS p FROM requests', 'lower(...) cannot be followed by another (.'],
+  ])('refuses the parametric form %s', (sql, message) => {
+    fails(sql, message);
+  });
+
+  it('weights sumIf and avgIf so both if() branches are integers', () => {
+    const gate = (condition: string) => `if ( ${condition} , ${si} , 0 )`;
+    const view = gate('( double5 > 0 )');
+    expect(
+      ok(
+        'SELECT sumIf(bytes, is_view) AS a, avgIf(duration_ms, is_view) AS b, ' +
+          'sumIf(length(path), status >= 400) AS c FROM requests',
+      ).sql,
+    ).toBe(
+      `SELECT SUM ( ( ${view} * double2 ) ) AS c1` +
+        ` , ( SUM ( ( ${view} * double3 ) ) / SUM ( ${view} ) ) AS c2` +
+        ` , SUM ( ( ${gate('( toUInt32 ( blob4 ) >= 400 )')} * length ( blob17 ) ) ) AS c3` +
+        `${tail} LIMIT 100 FORMAT JSON`,
+    );
+  });
+
+  describe('status in WHERE is compared as text', () => {
+    it.each([
+      ['status >= 400', "( blob4 >= '400' )"],
+      ['400 <= status', "( blob4 >= '400' )"],
+      ['404 = status', "( blob4 = '404' )"],
+      ['status != 200', "( blob4 != '200' )"],
+      ['status <> 200', "( blob4 != '200' )"],
+      ['status < 300', "( blob4 < '300' )"],
+      ['599 > status', "( blob4 < '599' )"],
+      ['status = 100', "( blob4 = '100' )"],
+      ['status = 200.0', "( blob4 = '200' )"],
+      ['status BETWEEN 200 AND 299', "( blob4 BETWEEN '200' AND '299' )"],
+      ['status NOT BETWEEN 200 AND 299', "( blob4 NOT BETWEEN '200' AND '299' )"],
+      ['status IN (404, 500)', "( blob4 IN ( '404' , '500' ) )"],
+      ['status NOT IN (404)', "( blob4 NOT IN ( '404' ) )"],
+      ["(status >= 400 OR bot != '')", "( ( blob4 >= '400' ) OR ( blob14 != '' ) )"],
+      ['NOT status = 404', "( NOT ( blob4 = '404' ) )"],
+      [
+        "host = 'a' AND (status = 404 OR NOT status BETWEEN 500 AND 599)",
+        "( ( blob18 = 'a' ) AND ( ( blob4 = '404' ) OR ( NOT ( blob4 BETWEEN '500' AND '599' ) ) ) )",
+      ],
+    ])('WHERE %s', (where, group) => {
+      expect(ok(`SELECT count() AS n FROM requests WHERE ${where}`).sql).toBe(
+        `SELECT SUM ( ${si} ) AS c1${tail} AND ( ${group} ) LIMIT 100 FORMAT JSON`,
+      );
+    });
+
+    it('keeps toUInt32 outside WHERE', () => {
+      expect(
+        ok(
+          'SELECT status, countIf(status >= 400) AS errors FROM requests WHERE status >= 400 ' +
+            'GROUP BY status HAVING status < 500',
+        ).sql,
+      ).toBe(
+        `SELECT toUInt32 ( blob4 ) AS c1 , SUM ( if ( ( toUInt32 ( blob4 ) >= 400 ) , ${si} , 0 ) ) AS c2` +
+          `${tail} AND ( ( blob4 >= '400' ) ) GROUP BY c1 HAVING ( ( toUInt32 ( blob4 ) < 500 ) )` +
+          ' LIMIT 100 FORMAT JSON',
+      );
+    });
+
+    const message =
+      'In WHERE, compare status with a whole number from 100 to 599, for example status >= 400.';
+    it.each([
+      'status + 1 > 400',
+      'status - 400 >= 0',
+      'status = 0',
+      'status = 99',
+      'status = 600',
+      'status = 404.5',
+      'status = -404',
+      'status > bytes',
+      'status = status',
+      'toHour(time) = status',
+      'status IN (404, 1000)',
+      'status BETWEEN 200 AND bytes',
+      'status BETWEEN 200 AND 600',
+      'if(status >= 400, 1, 0) = 1',
+      "host = 'a' OR NOT (status * 2 = 800)",
+    ])('refuses WHERE %s', (where) => {
+      fails(`SELECT count() AS n FROM requests WHERE ${where}`, message);
+    });
+
+    it('points at the status that cannot be compared as text', () => {
+      const sql = "SELECT count() AS n FROM requests WHERE host = 'a' AND status + 1 > 400";
+      const result = compile(sql);
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.errors[0].offset).toBe(sql.indexOf('status'));
+      }
+    });
+  });
+
+  it('emits position(haystack, needle) as position ( needle IN haystack )', () => {
+    expect(
+      ok(
+        "SELECT position(path, 'a') AS p, position(lower(path), lower('A')) AS q, count() AS n " +
+          "FROM requests WHERE position('.md' IN path) > 0 GROUP BY p, q",
+      ).sql,
+    ).toBe(
+      "SELECT position ( 'a' IN blob17 ) AS c1 , position ( lower ( 'A' ) IN lower ( blob17 ) ) AS c2" +
+        ` , SUM ( ${si} ) AS c3${tail} AND ( ( position ( '.md' IN blob17 ) > 0 ) )` +
+        ' GROUP BY c1 , c2 LIMIT 100 FORMAT JSON',
+    );
+    fails(
+      "SELECT position(path, 'a') AS p, count() AS n FROM requests",
+      'GROUP BY or inside an aggregate',
+    );
+  });
+
+  it('compiles every column and scalar function to GROUP BY terms and filters AE accepts', () => {
+    const columns = (
+      'time type method status failure view_kind page_path referrer_host country device browser ' +
+      'bot bot_group user_agent path host deploy bytes duration_ms content cache is_view is_visit is_preview'
+    ).split(' ');
+    const scalars: Record<string, string> = {
+      lower: 'lower(host)',
+      upper: 'upper(method)',
+      lowerUTF8: 'lowerUTF8(country)',
+      upperUTF8: 'upperUTF8(device)',
+      length: 'length(path)',
+      empty: 'empty(bot)',
+      startsWith: "startsWith(path, '/a')",
+      endsWith: "endsWith(path, '.js')",
+      position: "position(path, 'a')",
+      substring: 'substring(path, 1, 4)',
+      toStartOfFiveMinutes: 'toStartOfFiveMinutes(time)',
+      toStartOfFifteenMinutes: 'toStartOfFifteenMinutes(time)',
+      toStartOfHour: 'toStartOfHour(time)',
+      toStartOfDay: 'toStartOfDay(time)',
+      toStartOfWeek: 'toStartOfWeek(time)',
+      toStartOfMonth: 'toStartOfMonth(time)',
+      toHour: 'toHour(time)',
+      toDayOfWeek: 'toDayOfWeek(time)',
+      toStartOfInterval: 'toStartOfInterval(time, INTERVAL 10 MINUTE)',
+      if: "if(status >= 400, 'error', 'ok')",
+    };
+    expect(Object.keys(scalars).sort()).toEqual(
+      [...Object.keys(SCALAR_SIGNATURES), 'if', 'toStartOfInterval'].sort(),
+    );
+    const reports: Array<string> = [];
+    for (const column of columns) {
+      reports.push(
+        `SELECT ${column} AS k, count() AS n FROM requests GROUP BY k ORDER BY n DESC`,
+        `SELECT ${column}, count() AS n FROM requests GROUP BY ${column}`,
+      );
+    }
+    for (const expression of Object.values(scalars)) {
+      reports.push(
+        `SELECT ${expression} AS k, count() AS n FROM requests GROUP BY k`,
+        `SELECT ${expression} AS k, count() AS n FROM requests GROUP BY ${expression}`,
+      );
+    }
+    reports.push(
+      'SELECT toStartOfHour(time) AS hour, path, bot, status, count() AS hits, sum(bytes) AS sent, ' +
+        "countIf(status >= 400) AS errors FROM requests WHERE content != 'asset' AND status >= 200 " +
+        'GROUP BY hour, path, bot, status, host ORDER BY hits DESC',
+    );
+    for (const where of [
+      'status BETWEEN 200 AND 299',
+      'status NOT BETWEEN 200 AND 299',
+      "(status >= 400 OR bot != '')",
+      'status IN (404, 500) AND NOT status = 410',
+      '500 > status',
+    ]) {
+      reports.push(`SELECT path, count() AS n FROM requests WHERE ${where} GROUP BY path`);
+    }
+
+    const isColumnSlot = (token: string) =>
+      token === 'timestamp' ||
+      ['blob', 'double'].some(
+        (prefix) =>
+          token.startsWith(prefix) &&
+          token.length > prefix.length &&
+          Number.isInteger(Number(token.slice(prefix.length))),
+      );
+    const clauseEnd = (sql: string, from: number) =>
+      Math.min(
+        ...[' HAVING ', ' ORDER BY ', ' LIMIT '].map((word) => {
+          const at = sql.indexOf(word, from);
+          return at === -1 ? sql.length : at;
+        }),
+      );
+    for (const report of reports) {
+      const { sql } = ok(report);
+      const selectPart = sql.slice('SELECT '.length, sql.indexOf(' FROM '));
+      const selectTokens = selectPart.split(' ');
+      const aliases = new Set(selectTokens.filter((_, index) => selectTokens[index - 1] === 'AS'));
+      const groupAt = sql.indexOf(' GROUP BY ');
+      expect(groupAt, report).toBeGreaterThan(0);
+      const start = groupAt + ' GROUP BY '.length;
+      const terms = sql.slice(start, clauseEnd(sql, start)).split(' , ');
+      for (const term of terms) {
+        expect(term.includes(' '), `${report}: ${term}`).toBe(false);
+        expect(aliases.has(term) || isColumnSlot(term), `${report}: ${term}`).toBe(true);
+      }
+      const filter = sql.slice(sql.indexOf(FORCED) + FORCED.length, groupAt);
+      expect(filter.includes('toUInt32'), report).toBe(false);
     }
   });
 });

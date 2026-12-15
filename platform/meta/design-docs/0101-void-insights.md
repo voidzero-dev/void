@@ -261,6 +261,9 @@ Code lives in [analytics/schema.ts](../../packages/api/src/analytics/schema.ts) 
 - Per-tick cap is fixed at scheduled window / 2. A Ratelimit `r=` under 200 skips every low
   lane: new projects, boost, Tier 2, catch-up and backfill.
 - `InsightsScheduler` alarms at boundary + 2 min (+5 min after three SETTLE drifts over 1%).
+  A new install or upgrade has no alarm until a poke or a read: `/freshness` arms a missing one,
+  so the first Insights page view starts it before the hourly cron does. A shard's first CORE
+  pass starts at the open hour, so its 5m rows cover that whole hour.
   Lanes run CORE, then SETTLE, then catch-up (newest first, 6 h chunks, 24 h horizon, then a gap
   record). Watermarks move only after the Postgres commit. A too-large answer splits the shard
   and retries both halves once; a queue answer drops concurrency to 1. One 30 s retry per
@@ -479,6 +482,22 @@ active ─5 failures─▶ paused(failing) · plan downgrade ─▶ newest pause
 - CLI: `void project reports list|show|create|edit|check|preview|submit|pause|resume|
   delete|export`, by report name. Every platform string goes through cleanLine/cleanBlock;
   `export` writes the file as sent to `--out` or a pipe and cleans it on a terminal.
+
+### AE SQL rules found live
+
+The first scheduled run of a real report failed with `http_422`. A 132-query corpus, compiled
+and posted to AE on 2026-12-15, had 57 refusals. All came from the rules below. The compiler
+now follows them, and [report-sql.test.ts](../../packages/api/test/unit/report-sql.test.ts) has
+a regression test for each. After the fix, the corpus plus 18 more cases compiled 141 queries
+and AE ran all of them; the other 9 are refused by the check on purpose.
+
+| AE rule                                                                                                   | Compiler                                                                                                                                                                  |
+| --------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GROUP BY` takes only column names or SELECT aliases ("you may only provide column names")                | A selected term is grouped by its `cN` alias, a column that is not selected by its slot. Any other term must be selected first (check error).                             |
+| `ORDER BY` refuses an aggregate expression, such as `ORDER BY SUM ( _sample_interval )`                   | ORDER BY writes only `cN` aliases.                                                                                                                                        |
+| `toUInt32` on a blob is refused anywhere in `WHERE` ("type error"); SELECT, aggregates and HAVING take it | In WHERE, `status` compared with a code from 100 to 599 becomes the same comparison on `blob4` text. Three digits on both sides keep the order. Any other use is refused. |
+| `position` needs the `IN` form ("must include IN keyword")                                                | `position(h, n)` is written `position ( n IN h )`.                                                                                                                        |
+| Both `if()` branches need one type: `if(c, _sample_interval * double2, 0)` is Double and Integer          | `sumIf` and `avgIf` gate the weight: `SUM ( ( if ( c , _sample_interval , 0 ) * x ) )`.                                                                                   |
 
 ## Phase 6 and the Phase 8 UI as built
 
