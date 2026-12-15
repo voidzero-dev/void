@@ -173,6 +173,8 @@ export type PlatformInstallationManifest = Readonly<{
   flagship?: 1;
   /** Workflow support in the last activated runtime. Unrecorded on earlier installations. */
   managedWorkflows?: 0 | 1;
+  /** Project limit support in the last activated runtime. */
+  projectLimits?: 1;
   /** Desired domain while DNS/TLS activation is pending; current addressing remains live. */
   pendingDomain?: PlatformDeploymentManifest['application'];
   desiredState: 'enabled' | 'disabled';
@@ -588,10 +590,14 @@ export function parsePlatformInstallationManifest(value: unknown): PlatformInsta
   if (value.flagship !== undefined && value.flagship !== 1) {
     throw new Error('Unsupported feature flag protocol.');
   }
+  if (value.projectLimits !== undefined && value.projectLimits !== 1) {
+    throw new Error('Unsupported project limit protocol.');
+  }
   return {
     ...next,
     schemaVersion: value.schemaVersion,
     ...(value.flagship === 1 && { flagship: 1 }),
+    ...(value.projectLimits === 1 && { projectLimits: 1 }),
     ...(value.managedWorkflows !== undefined && { managedWorkflows: value.managedWorkflows }),
     databaseSchemaDigest: recordedDatabaseSchemaDigest,
     updatedAt,

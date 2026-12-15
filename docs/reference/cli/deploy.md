@@ -104,7 +104,7 @@ void deploy --platform cloudflare
 void deploy --platform cloudflare --require-email   # fail instead of deploying without email
 ```
 
-Void signs you in through your browser when needed and saves the selected account. In CI, set `CLOUDFLARE_API_TOKEN` and, if the token can access several accounts, `CLOUDFLARE_ACCOUNT_ID`.
+Void signs you in through your browser when needed and saves the selected account. In CI, set `CLOUDFLARE_API_TOKEN` and, if the token can access several accounts, `CLOUDFLARE_ACCOUNT_ID`. If the account you want isn't offered, run `void cloudflare login` and sign in as a user who can access it. See [Deploy to your own Cloudflare account](../../integrations/cloudflare.md#deploy-to-your-own-cloudflare-account).
 
 | Option or setting              | Cloudflare behavior                                                                                                                           |
 | ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------- |

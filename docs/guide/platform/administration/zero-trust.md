@@ -34,15 +34,17 @@ printf '%s' "$ACCESS_API_TOKEN" | void platform zero-trust configure \
   --policies <id[,id...]> \
   --existing-projects public \
   --protect-new-projects \
+  --public-approval admin \
   --token-stdin \
   --yes
 ```
 
 - `--existing-projects protected|public` decides what happens to the projects that already exist. It is required when you enable Zero Trust.
 - `--protect-new-projects` protects projects created from now on. Omit it to make new projects public.
+- `--public-approval admin|project` decides who can make a protected project public. See [Approve Public Projects](#approve-public-projects). Omit it to keep the saved choice. The first configuration uses `admin`.
 - Use `--plan` instead of `--yes` to check the change without applying it.
 
-To change the identity providers, policies, token, or new-project default later, run the same command without `--existing-projects`. Existing projects keep their protection; use the project overrides below to change one project.
+To change the identity providers, policies, token, new-project default, or public approval later, run the same command without `--existing-projects`. Existing projects keep their protection; use the project overrides below to change one project.
 
 ## Check Status
 
@@ -51,7 +53,7 @@ void platform zero-trust status
 void platform zero-trust status --check
 ```
 
-`status` shows the saved settings, the current operation, and how many projects are protected, public, or waiting. `--check` also compares the settings with Cloudflare Access. In the administrator UI, use **Check with Cloudflare**.
+`status` shows the saved settings, the current operation, how many projects are protected, public, or waiting, and how many public requests wait for your approval. `--check` also compares the settings with Cloudflare Access and recommends settings for an installation where anyone can publish, such as `--public-approval admin`. In the administrator UI, use **Check with Cloudflare**.
 
 ## Project Overrides
 
@@ -69,6 +71,23 @@ void project zero-trust reconcile
 Installation administrators can do the same from the project page in the administrator UI or with `void platform zero-trust project-status|project-protect|project-public|project-reconcile <project-id>`.
 
 Deploys and rollbacks wait until a project's protection change is finished. If one is refused, run `void project zero-trust status` to see why; the owner or a project administrator can run `void project zero-trust reconcile` before you try again. A protected project can have up to 100 custom domains.
+
+## Approve Public Projects
+
+With public approval set to `admin`, only installation administrators can make a protected project public. When a project owner or project administrator runs `void project zero-trust public`, Void saves a public request and the project stays protected. Use this on installations where anyone in your company can sign in and publish.
+
+Requests waiting for you are listed under **Public requests** on the **Zero Trust** page, oldest first, 20 to a page. From the CLI, list them with `void platform zero-trust requests`, adding `--page` and `--limit` (up to 100) to see the rest:
+
+```sh
+void platform zero-trust requests --page 2
+```
+
+- **Approve** makes the project public. From the CLI, run `void platform zero-trust project-public <project-id>`.
+- **Reject** cancels the request and keeps the project protected. From the CLI, run `void platform zero-trust project-protect <project-id>`.
+
+Making a project public yourself, from its project page or with `project-public`, needs no request. With [scan before public](#scan-before-public) also on, a request waits for a clean scan and your approval, in either order.
+
+Installations created before this setting keep `project`, so project owners and administrators make projects public themselves. To require approval, check **Only platform administrators can make a project public** under **Configure** on the **Zero Trust** page, or configure again with `--public-approval admin`. If you turn approval off, requests still waiting are canceled within an hour and their projects stay protected; their owners can ask again. Public-only configurations make every project public, so they cannot require approval.
 
 ## Scan Before Public
 
