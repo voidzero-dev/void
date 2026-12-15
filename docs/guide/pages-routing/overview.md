@@ -746,11 +746,13 @@ A production build puts what the first page needs in a few files, so the page ca
 - **`shell`**: your own modules that the entry and the root layout import.
 - **`common`**: modules the [islands](./islands.md) runtime loads too. Island pages load this file and never the shell.
 
-Each page, and anything the shell loads with `import()`, keeps its own chunks and loads when needed. The client entry stays a file of its own: it waits for the first page, and that page imports the shell, so an entry inside the shell would never finish loading.
+Each page, and anything the shell loads with `import()`, keeps its own chunks and loads when needed. The client entry and the root layout stay small files of their own. The entry waits for the first page, and that page imports the shell, so an entry inside the shell would never finish loading. The client loads the layout with `import()`, like a page.
+
+A module in a group runs when the module that imports it runs, not as soon as the group file loads. So a throw from a module that only the layout imports still happens inside the layout's `import()`, and the page shows your [error page](./errors.md).
 
 A group's stylesheet is one file in the order its modules run, the same order the dev server applies them in. The page links `vendor` styles before `shell` styles, so your own stylesheet still overrides a component library it imports after. A page's own styles come last.
 
-The groups reach the root layout's imports when the layout loads with the entry, which happens when every page that isn't an island renders it. See [How the root layout loads](./layouts.md#how-the-root-layout-loads).
+The groups reach the root layout's imports when the build adds the layout as an entry, which happens when every page that isn't an island renders it. See [How the root layout loads](./layouts.md#how-the-root-layout-loads).
 
 A change to a shell module changes the whole shell file, not one small chunk. A deploy that only changes pages leaves the shell alone. If you deploy shell changes many times a day and would rather keep Rolldown's default splitting, set `codeSplitting` yourself. Void leaves the client output alone when your config sets `codeSplitting`, `advancedChunks` or `manualChunks`:
 
@@ -771,7 +773,7 @@ export default defineConfig({
 });
 ```
 
-To choose your own groups instead, list them. Void adds none of its own:
+To choose your own groups instead, list them. Void adds none of its own, and doesn't turn on `strictExecutionOrder` either. Set it yourself if your groups take what the root layout imports, so a throw there still shows your error page:
 
 ```ts
 // vite.config.ts
@@ -783,6 +785,7 @@ export default defineConfig({
         codeSplitting: {
           groups: [{ name: 'charts', test: /node_modules[\\/]echarts/ }],
         },
+        strictExecutionOrder: true,
       },
     },
   },

@@ -22,13 +22,16 @@ describe('appSetsCodeSplitting', () => {
 describe('firstLoadChunkGroups', () => {
   const PAGES = '\0virtual:void-pages-client';
   const ISLANDS = '\0virtual:void-islands-client';
+  const LAYOUT = '/app/pages/layout.tsx';
   const modules: Record<string, { isEntry?: boolean; importedIds: Array<string> }> = {
-    [PAGES]: {
-      isEntry: true,
-      importedIds: ['/app/pages/layout.tsx', '/nm/node_modules/react/index.js'],
-    },
+    [PAGES]: { isEntry: true, importedIds: ['/nm/node_modules/react/index.js'] },
     [ISLANDS]: { isEntry: true, importedIds: ['/nm/node_modules/react-dom/client.js'] },
-    '/app/pages/layout.tsx': { importedIds: ['/nm/node_modules/icons/index.js'] },
+    // The root layout entry, which belongs to the Pages client like its entry module.
+    [LAYOUT]: {
+      isEntry: true,
+      importedIds: ['/app/src/nav.ts', '/nm/node_modules/icons/index.js'],
+    },
+    '/app/src/nav.ts': { importedIds: [] },
     '/nm/node_modules/react/index.js': { importedIds: [] },
     '/nm/node_modules/react-dom/client.js': { importedIds: ['/nm/node_modules/react/index.js'] },
     '/nm/node_modules/icons/index.js': { importedIds: [] },
@@ -42,7 +45,7 @@ describe('firstLoadChunkGroups', () => {
           ? { isEntry: Boolean(modules[id].isEntry), importedIds: modules[id].importedIds }
           : null,
     },
-    PAGES,
+    new Set([PAGES, LAYOUT]),
     graph,
   );
   const groups = firstLoadChunkGroups(graph).groups!;
@@ -54,12 +57,13 @@ describe('firstLoadChunkGroups', () => {
   it('puts what the islands runtime loads in common, other packages in vendor, app modules in shell', () => {
     expect(groupOf('/nm/node_modules/react/index.js')).toBe('common');
     expect(groupOf('/nm/node_modules/icons/index.js')).toBe('vendor');
-    expect(groupOf('/app/pages/layout.tsx')).toBe('shell');
+    expect(groupOf('/app/src/nav.ts')).toBe('shell');
   });
 
   it('keeps entries out of every group', () => {
     expect(groupOf(PAGES)).toBeUndefined();
     expect(groupOf(ISLANDS)).toBeUndefined();
+    expect(groupOf(LAYOUT)).toBeUndefined();
   });
 
   it('only groups what the first page loads', () => {

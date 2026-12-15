@@ -42,19 +42,22 @@ export function definePagesFirstLoadChunksTest(app: PagesFirstLoadApp): void {
       expect(groupScripts('shell')).toHaveLength(1);
       expect(groupScripts('common')).toHaveLength(1);
 
-      // Everything the entry loads up front is in one of the three groups or Rolldown's runtime.
-      // Today's output splits it across a chunk per combination of pages instead.
+      // Everything the entry and the root layout entry load up front is in one of the three
+      // groups or Rolldown's runtime. Today's output splits it across a chunk per combination of
+      // pages instead.
       const home = out.page('index');
       const entry = out.entryFile;
-      const upFront = out.staticClosure(entry);
+      const layout = out.layoutEntryFile;
+      expect(layout).toMatch(/^pages-root-layout-/);
+      const upFront = new Set([...out.staticClosure(entry), ...out.staticClosure(layout)]);
       expect(upFront.size).toBeGreaterThan(0);
       for (const file of upFront) {
-        expect(file, 'loaded with the entry').toMatch(GROUP_FILE);
+        expect(file, 'loaded with the entries').toMatch(GROUP_FILE);
       }
-      // Beyond those, the homepage loads only the entry and its own page's chunks.
+      // Beyond those, the homepage loads only the two entries and its own page's chunks.
       const pageChunks = out.pageChunks('index');
       expect(pageChunks.size).toBeGreaterThan(0);
-      expect([...home.scripts].sort()).toEqual([entry, ...upFront, ...pageChunks].sort());
+      expect([...home.scripts].sort()).toEqual([entry, layout, ...upFront, ...pageChunks].sort());
 
       // The entry awaits its first page, and the page's chunk imports the shell. An entry
       // inside the shell would wait on itself, so it stays its own file and nothing imports it.
@@ -161,9 +164,8 @@ export default { plugins: [voidPlugin(), ${app.pluginName}()], ${extraConfig} };
     'void.config.ts': `import { defineConfig } from 'void/config';
 export default defineConfig({ output: 'static', worker: { compatibility_date: '2026-02-24' } });
 `,
-    'src/shell-first.css': '.shell-first { --shell-first: 1; }\n',
-    'src/shell-second.css':
-      '.shell-second { --shell-second: 1; }\n.shell { color: rgb(0, 0, 255); }\n',
+    'src/first.css': '.shell-first { --shell-first: 1; }\n',
+    'src/second.css': '.shell-second { --shell-second: 1; }\n.shell { color: rgb(0, 0, 255); }\n',
     // A component library sets the shell's color; the app's own stylesheet, imported after it,
     // overrides it.
     'node_modules/fake-ui/package.json': JSON.stringify({
@@ -174,8 +176,8 @@ export default defineConfig({ output: 'static', worker: { compatibility_date: '2
     'node_modules/fake-ui/index.js': "import './style.css';\nexport const fakeUi = 'fake-ui';\n",
     'node_modules/fake-ui/style.css': '.shell { --fake-ui: 1; color: rgb(255, 0, 0); }\n',
     'src/shell.ts': `import 'fake-ui';
-import './shell-first.css';
-import './shell-second.css';
+import './first.css';
+import './second.css';
 export const shellName = 'shell';
 `,
     'src/shared.ts': "export const shared = (name: string) => 'shared ' + name;\n",
@@ -207,6 +209,8 @@ function build(root: string) {
   >;
   const name = (file: string) => file.slice(file.lastIndexOf('/') + 1);
   const entryFile = name(manifest['virtual:void-pages-client'].file);
+  const layoutKey = Object.keys(manifest).find((key) => /^pages\/layout\.\w+$/.test(key)) ?? '';
+  const layoutEntryFile = name(manifest[layoutKey]?.file ?? '');
   const staticImports = new Map(
     Object.values(manifest).map((chunk) => [
       name(chunk.file),
@@ -215,6 +219,7 @@ function build(root: string) {
   );
   return {
     entryFile,
+    layoutEntryFile,
     staticImports,
     files: readdirSync(assets).sort(),
     text: (file: string) => readFileSync(join(assets, file), 'utf8'),

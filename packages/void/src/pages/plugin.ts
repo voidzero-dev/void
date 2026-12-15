@@ -331,6 +331,8 @@ export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOp
   }
 
   const clientEntryGraph: ClientEntryGraph = { entries: new Set(), otherEntriesLoad: new Set() };
+  // The client build's entries that belong to the Pages client, so `common` leaves them out.
+  const pagesClientEntries = new Set(['\0' + CLIENT_ENTRY_ID]);
 
   return {
     name: options.name,
@@ -356,10 +358,9 @@ export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOp
       }
       const layout = pageScan && clientEntryRootLayout(pageScan);
       if (layout) {
-        return {
-          ...rolldownOptions,
-          input: { ...input, [ROOT_LAYOUT_INPUT]: `${normalizedPagesDir}/${layout.filePath}` },
-        };
+        const layoutEntry = `${normalizedPagesDir}/${layout.filePath}`;
+        pagesClientEntries.add(layoutEntry);
+        return { ...rolldownOptions, input: { ...input, [ROOT_LAYOUT_INPUT]: layoutEntry } };
       }
     },
 
@@ -369,12 +370,16 @@ export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOp
 
     buildEnd() {
       if (this.environment.config.consumer === 'client') {
-        recordClientEntryGraph(this, '\0' + CLIENT_ENTRY_ID, clientEntryGraph);
+        recordClientEntryGraph(this, pagesClientEntries, clientEntryGraph);
       }
     },
 
     // Groups what the first page loads, unless the app chose its own splitting. Rolldown asks for
     // the output options before it builds, so the groups read the entry graph only once it writes.
+    // A group file runs every module in it as soon as it loads, and the client entry imports the
+    // shell, so what only the root layout imports would run as the entry starts, where a throw
+    // can't be caught. Strict execution order runs each module when its importer does, so those
+    // modules run inside the client's `import()` of the layout, which shows the error page.
     outputOptions(output) {
       const { consumer, build } = this.environment.config;
       if (
@@ -382,7 +387,11 @@ export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOp
         buildsPagesClient(build.rolldownOptions.input) &&
         !appSetsCodeSplitting(output)
       ) {
-        return { ...output, codeSplitting: firstLoadChunkGroups(clientEntryGraph) };
+        return {
+          ...output,
+          strictExecutionOrder: output.strictExecutionOrder ?? true,
+          codeSplitting: firstLoadChunkGroups(clientEntryGraph),
+        };
       }
     },
 

@@ -7,7 +7,7 @@ import type { Rolldown } from 'vite';
 export type ClientEntryGraph = {
   /** Every entry module of the client build. */
   entries: Set<string>;
-  /** Modules that an entry other than the Pages client entry, such as the islands runtime, imports statically. */
+  /** Modules that an entry outside the Pages client, such as the islands runtime, imports statically. */
   otherEntriesLoad: Set<string>;
 };
 
@@ -16,10 +16,13 @@ type ModuleGraphContext = {
   getModuleInfo(id: string): { isEntry: boolean; importedIds: ReadonlyArray<string> } | null;
 };
 
-/** Records `graph` from the finished client build. */
+/**
+ * Records `graph` from the finished client build. `pagesEntries` are the entries of the Pages
+ * client: its entry module and, when the build adds one, the root layout entry.
+ */
 export function recordClientEntryGraph(
   context: ModuleGraphContext,
-  pagesEntry: string,
+  pagesEntries: ReadonlySet<string>,
   graph: ClientEntryGraph,
 ): void {
   graph.entries.clear();
@@ -29,7 +32,7 @@ export function recordClientEntryGraph(
       graph.entries.add(id);
     }
   }
-  const pending = [...graph.entries].filter((id) => id !== pagesEntry);
+  const pending = [...graph.entries].filter((id) => !pagesEntries.has(id));
   for (let id = pending.pop(); id !== undefined; id = pending.pop()) {
     if (!graph.otherEntriesLoad.has(id)) {
       graph.otherEntriesLoad.add(id);
