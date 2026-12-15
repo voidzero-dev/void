@@ -205,6 +205,29 @@ it('counts visits', async () => {
 });
 ```
 
+### Request state {#request-state}
+
+Each `t.run()` is one request, so [request locals](./request-state.md) start fresh in every call. With the [request cache](./request-state.md#a-request-cache) from the guide:
+
+```ts
+// src/request-cache.test.ts
+import { expect, it, vi } from 'vite-plus/test';
+import { createTestEnv } from 'void/testing';
+import { cached } from './request-cache';
+
+it('loads a key once per request', async () => {
+  const t = await createTestEnv();
+  const load = vi.fn(async () => ({ name: 'Ada' }));
+  await t.run(async () => {
+    await cached('author:ada', load);
+    await cached('author:ada', load);
+  });
+  await t.run(() => cached('author:ada', load));
+  expect(load).toHaveBeenCalledTimes(2);
+  await t.dispose();
+});
+```
+
 ## Rooms {#rooms}
 
 To test a chat broadcast, connect two users to the same room, send a message from one and inspect what the other received. Pass `rooms: true` to `createTestEnv()` to run the room in a local Worker with the test database.

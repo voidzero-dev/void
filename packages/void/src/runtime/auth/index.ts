@@ -62,8 +62,9 @@ export type AuthContextView = {
 };
 
 /**
- * @deprecated For the signed-in user, use `getUser()` or `getSession()`. `authContext` will be
- * removed in the next minor release.
+ * @deprecated For your own per-request state, use `requestLocal()` from `void`. For the
+ * signed-in user, use `getUser()` or `getSession()`. `authContext` will be removed in the
+ * next minor release.
  */
 export const authContext: AuthContextView = { getStore: readAuthState };
 

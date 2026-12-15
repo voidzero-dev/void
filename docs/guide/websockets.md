@@ -257,6 +257,8 @@ Both `defineRoom()` and `defineWebSocket()` support:
 - `onClose(ctx, details)`: receives `{ code, reason, wasClean }`
 - `onRequest(ctx)`: handles ordinary HTTP requests to the same path
 
+The upgrade, each message and each close run as separate [requests](./request-state.md#what-counts-as-a-request), so request locals start fresh in every hook call.
+
 Void completes the WebSocket close handshake automatically. Use `onClose` for application cleanup;
 you do not need to close the socket again in this hook.
 
