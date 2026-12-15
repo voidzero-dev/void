@@ -394,7 +394,7 @@ By default, a stream allows:
 
 - `256` active subscriptions per browser connection
 - `16,384` active subscriptions per topic
-- `100` subscribe or unsubscribe operations per control request. `void/live/client` splits larger batches to fit the stream's limit.
+- `100` subscribe or unsubscribe operations per control request. `void/live/client` splits larger batches to fit the stream's limit. A server from before the `ready` event doesn't announce its limit, so after waiting a second for it, the client sends up to 100.
 - `100` queued events per connection
 - `64 KiB` per encoded event envelope
 

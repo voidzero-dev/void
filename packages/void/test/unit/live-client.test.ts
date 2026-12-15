@@ -962,6 +962,26 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
     ]);
   });
 
+  it('falls back to 100 operations per request when the server never sends ready', async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => ackAll(init));
+    const live = openLive(fetchMock);
+    const subscribed = Array.from({ length: 150 }, (_, index) =>
+      live.subscribe({ id: `card-${index}`, topic: `post:${index}` }),
+    );
+    await Promise.resolve();
+    // A server from before the ready event sends only a comment, which EventSource hides.
+    MockEventSource.instances[0].emit('open', new Event('open'));
+    await vi.advanceTimersByTimeAsync(999);
+    expect(fetchMock).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await Promise.all(subscribed);
+
+    expect(fetchMock.mock.calls.map(([, init]) => controlBody(init).operations.length)).toEqual([
+      100, 50,
+    ]);
+  });
+
   it('retries every refused subscription on one timer, in one request', async () => {
     vi.useFakeTimers();
     let full = true;
@@ -1507,9 +1527,37 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
     it('stops listening for visibility changes when closed', async () => {
       const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => ackAll(init));
       const live = openLive(fetchMock);
+      void live.subscribe({ id: 'card', topic: 'post:12' }).catch(() => {});
       expect(page.listeners.size).toBe(1);
       live.close();
       expect(page.listeners.size).toBe(0);
+    });
+
+    it('listens for visibility only while the stream is needed and reads it again on reuse', async () => {
+      const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => ackAll(init));
+      const live = openLive(fetchMock);
+      expect(page.listeners.size).toBe(0);
+
+      const first = live.subscribe({ id: 'card', topic: 'post:12' });
+      await emitOpen();
+      const unsubscribe = await first;
+      expect(page.listeners.size).toBe(1);
+      await unsubscribe();
+      expect(MockEventSource.instances[0].closed).toBe(true);
+      expect(page.listeners.size).toBe(0);
+
+      // Hidden while idle: the client wasn't listening, so it reads the state when it's reused.
+      page.visibilityState = 'hidden';
+      const statuses: Array<LiveSubscriptionStatus> = [];
+      void live.subscribe({
+        id: 'card',
+        topic: 'post:13',
+        onStatus: (status) => statuses.push(status),
+      });
+      expect(page.listeners.size).toBe(1);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(MockEventSource.instances[1].closed).toBe(true);
+      expect(statuses.at(-1)).toEqual({ state: 'paused' });
     });
   });
 });

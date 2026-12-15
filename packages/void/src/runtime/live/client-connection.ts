@@ -31,6 +31,13 @@ export type LiveClientConnectionOptions = {
 };
 
 const MAX_RETRY_DELAY_MS = 30_000;
+/**
+ * How long an open stream may go without a `ready` event before the client takes it for a server
+ * from before `ready` existed. A current server sends `ready` as soon as the stream opens.
+ */
+const READY_TIMEOUT_MS = 1000;
+/** The operations per control request a server from before `ready` allows by default. */
+const LEGACY_MAX_OPERATIONS = 100;
 
 /** `retryDelay` doubled for each failure in a row, up to 30 seconds, varied by up to 20%. */
 export function backoff(retryDelay: number, attempt: number): number {
@@ -47,10 +54,10 @@ export class LiveClientConnection {
   state: LiveConnectionState = 'closed';
   generation = 0;
   /** The most operations one control request may carry, from the stream's `ready` event. */
-  maxOperations = 0;
+  maxOperations: number = LEGACY_MAX_OPERATIONS;
   /** While `connecting` waits to reopen: when, and why the stream dropped. */
   retry: { at: number; error: Error } | null = null;
-  hidden: boolean;
+  hidden: boolean = false;
 
   private wanted = false;
   /** The tab stayed hidden for `releaseHiddenAfter`, so the stream stays closed until it's visible. */
@@ -58,17 +65,13 @@ export class LiveClientConnection {
   private source: EventSourceLike | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private hiddenTimer: ReturnType<typeof setTimeout> | null = null;
+  private readyTimer: ReturnType<typeof setTimeout> | null = null;
   /** Failures in a row, for the backoff. */
   private attempt = 0;
   private readonly page: Document | undefined;
 
   constructor(private readonly options: LiveClientConnectionOptions) {
     this.page = options.releaseHiddenAfter === false ? undefined : globalThis.document;
-    this.hidden = this.page?.visibilityState === 'hidden';
-    this.page?.addEventListener('visibilitychange', this.onVisibilityChange);
-    if (this.hidden) {
-      this.startHiddenTimer();
-    }
   }
 
   /** Opens the stream while something needs it, and closes it once nothing does. */
@@ -77,6 +80,7 @@ export class LiveClientConnection {
       return;
     }
     this.wanted = wanted;
+    this.watchVisibility(wanted);
     if (wanted) {
       this.connect();
     } else {
@@ -97,9 +101,8 @@ export class LiveClientConnection {
   }
 
   close(): void {
-    this.page?.removeEventListener('visibilitychange', this.onVisibilityChange);
-    this.clearHiddenTimer();
     this.wanted = false;
+    this.watchVisibility(false);
     this.stop('closed');
   }
 
@@ -118,12 +121,24 @@ export class LiveClientConnection {
         listener(String((event as MessageEvent).data));
       }
     };
+    const opened = (maxOperations: number): void => {
+      this.clearReadyTimer();
+      this.maxOperations = maxOperations;
+      if (this.state !== 'open') {
+        this.set('open');
+      }
+    };
+    source.addEventListener(
+      'open',
+      current(() => {
+        this.readyTimer = setTimeout(() => opened(LEGACY_MAX_OPERATIONS), READY_TIMEOUT_MS);
+      }),
+    );
     source.addEventListener(
       'ready',
-      current((data) => {
-        this.maxOperations = (JSON.parse(data) as LiveReadyEvent).maxOperationsPerControlRequest;
-        this.set('open');
-      }),
+      current((data) =>
+        opened((JSON.parse(data) as LiveReadyEvent).maxOperationsPerControlRequest),
+      ),
     );
     source.addEventListener(
       'message',
@@ -169,6 +184,7 @@ export class LiveClientConnection {
   }
 
   private closeSource(): void {
+    this.clearReadyTimer();
     if (this.source) {
       this.source.close();
       this.source = null;
@@ -197,6 +213,35 @@ export class LiveClientConnection {
         this.stop('paused');
       }
     }, this.options.releaseHiddenAfter as number);
+  }
+
+  private clearReadyTimer(): void {
+    if (this.readyTimer !== null) {
+      clearTimeout(this.readyTimer);
+      this.readyTimer = null;
+    }
+  }
+
+  /**
+   * Listens for the tab's visibility only while the stream is needed, and reads it afresh each
+   * time it's needed again.
+   */
+  private watchVisibility(watch: boolean): void {
+    if (!this.page) {
+      return;
+    }
+    this.clearHiddenTimer();
+    this.released = false;
+    if (watch) {
+      this.page.addEventListener('visibilitychange', this.onVisibilityChange);
+      this.hidden = this.page.visibilityState === 'hidden';
+      if (this.hidden) {
+        this.startHiddenTimer();
+      }
+    } else {
+      this.page.removeEventListener('visibilitychange', this.onVisibilityChange);
+      this.hidden = false;
+    }
   }
 
   private clearHiddenTimer(): void {
