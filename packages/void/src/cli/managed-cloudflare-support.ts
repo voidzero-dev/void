@@ -135,7 +135,7 @@ const SUPPORT = {
   artifacts: { status: 'refused' },
   assets: {
     status: 'native-only',
-    note: 'The platform serves assets itself and sets `run_worker_first`, so setting that field stops the deploy. Configure serving with `routing` in void.config.ts.',
+    note: 'The platform serves assets itself and sets `run_worker_first`, so setting that field stops the deploy for every app type, framework apps included. Configure serving with `routing` in void.config.ts.',
   },
   base_dir: VOID_BUILD_OWNS,
   browser: {

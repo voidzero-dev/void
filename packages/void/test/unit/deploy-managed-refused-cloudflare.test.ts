@@ -218,7 +218,7 @@ describe('managed `void deploy` with cloudflare settings it cannot honor', () =>
       'Skipping cloudflare.preview_urls, which applies only to `void deploy --platform cloudflare`. The platform gives every project its own URL.',
       "Skipping cloudflare.observability, which applies only to `void deploy --platform cloudflare`. The platform keeps every project's logs. Read them with `void project logs`.",
       "Skipping cloudflare.upload_source_maps, which applies only to `void deploy --platform cloudflare`. Void platforms don't upload source maps.",
-      'Skipping cloudflare.assets, which applies only to `void deploy --platform cloudflare`. The platform serves assets itself and sets `run_worker_first`, so setting that field stops the deploy. Configure serving with `routing` in void.config.ts.',
+      'Skipping cloudflare.assets, which applies only to `void deploy --platform cloudflare`. The platform serves assets itself and sets `run_worker_first`, so setting that field stops the deploy for every app type, framework apps included. Configure serving with `routing` in void.config.ts.',
     ]);
   });
 
