@@ -7,7 +7,6 @@ import type { BetterAuthOptions, BetterAuthPlugin } from 'better-auth';
 import { APIError, createAuthMiddleware } from 'better-auth/api';
 import { deleteSessionCookie } from 'better-auth/cookies';
 import {
-  CLOUDFLARE_ACCESS_PLUGIN_ID,
   MISSING,
   accessSessionPlugin,
   dispatchCheck,
@@ -46,6 +45,7 @@ function platformAccessPlugin(bound: VoidAuthRequest): BetterAuthPlugin | null {
       },
       devIdentity: null,
       bound,
+      takeOver: true,
     });
   }
   const devIdentity = devAccessIdentity(bound);
@@ -55,6 +55,7 @@ function platformAccessPlugin(bound: VoidAuthRequest): BetterAuthPlugin | null {
       source: async () => MISSING,
       devIdentity,
       bound,
+      takeOver: true,
     });
   }
   return null;
@@ -97,9 +98,8 @@ function touchedUsers(ctx: TakeoverGuardContext): Map<string, string | null> {
  * endpoint on a platform Worker, including the session lookup behind each page, this finds the
  * users the request touched. For one whose takeover still holds, unless Access verified that
  * person on this request, it runs the wipe again, clears the session cookies (cached session data
- * included) and refuses: a 401, or no session from a lookup. That covers whatever the request
- * saved, a session or a plugin credential, by whichever path, and it runs before the response
- * leaves, so a key the request created never reaches the caller.
+ * included) and refuses: a 401, or no session from a lookup. That covers a password or session the
+ * request saved, by whichever path, before the response leaves.
  */
 function takeoverGuardPlugin(bound: VoidAuthRequest): BetterAuthPlugin {
   return {
@@ -137,16 +137,13 @@ function takeoverGuardPlugin(bound: VoidAuthRequest): BetterAuthPlugin {
 }
 
 /**
- * Adds the Void platform Access sign-in to the options for a protected request, unless the app
- * signs people in with `cloudflareAccess()` itself, which then decides alone as before.
+ * Adds the Void platform Access sign-in to the options for a protected request. Only for an app
+ * with no auth of its own (see `resolveVoidAuthOptions`).
  */
 export function withPlatformAccess(
   options: BetterAuthOptions,
   bound: VoidAuthRequest,
 ): BetterAuthOptions {
-  if (options.plugins?.some((plugin) => plugin.id === CLOUDFLARE_ACCESS_PLUGIN_ID)) {
-    return options;
-  }
   const plugin = platformAccessPlugin(bound);
   // On every request to a platform Worker, since other sign-in happens on its public hosts.
   const guard = hasPlatformAccess() ? takeoverGuardPlugin(bound) : null;

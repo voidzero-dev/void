@@ -6,13 +6,18 @@
 import type { BetterAuthPlugin, Session, User } from 'better-auth';
 import { createAuthMiddleware } from 'better-auth/api';
 import { deleteSessionCookie, setSessionCookie } from 'better-auth/cookies';
-import { getSessionDefaultFields, parseSessionOutput, parseUserOutput } from 'better-auth/db';
+import {
+  getSessionDefaultFields,
+  parseSessionOutput,
+  parseUserOutput,
+  revokeUnprovenAccountAccess,
+} from 'better-auth/db';
 import { nonEmptyString } from './dispatch-access.ts';
 import type { AccessIdentity } from './dispatch-access.ts';
 import type { VoidAuthRequest } from './request-plugins.ts';
 import { isTrustedRequestOrigin } from './trusted-origin.ts';
 
-/** `cloudflareAccess()`'s plugin ID. With it in `auth.ts`, Void doesn't add its own Access sign-in. */
+/** `cloudflareAccess()`'s plugin ID. */
 export const CLOUDFLARE_ACCESS_PLUGIN_ID = 'cloudflare-access';
 
 export type CloudflareAccessIdentity = { email: string; name: string | null };
@@ -203,78 +208,32 @@ export async function activeTakeover(
 }
 
 /**
- * Each plugin table that holds a way to sign in as its user, with the field that names the user:
- * passkeys, API keys, two-factor secrets and backup codes, and Sign-In with Ethereum wallets. The
- * field is named rather than found from `references`, which `apikey.referenceId` doesn't declare.
- */
-const CREDENTIAL_OWNERS = {
-  passkey: 'userId',
-  apikey: 'referenceId',
-  twoFactor: 'userId',
-  walletAddress: 'userId',
-};
-
-/** User fields that plugins sign people in with, and their values once Access takes over. */
-const CREDENTIAL_USER_FIELDS = {
-  phoneNumber: null,
-  phoneNumberVerified: false,
-  twoFactorEnabled: false,
-};
-
-/**
- * Deletes every way into the account but its sessions: linked accounts (passwords, social and
- * OAuth sign-in) and the rows of each credential table the app's plugins add. Returns the user
- * fields to clear, so the caller can write them with its last update. `better-auth/db`'s
- * `revokeUnprovenAccountAccess` isn't enough: it covers linked accounts and sessions only, not
- * plugin credentials, and nothing holds off a sign-in already under way.
- */
-async function deleteCredentials(
-  context: AccessAuthContext,
-  userId: string,
-): Promise<Record<string, unknown>> {
-  await context.internalAdapter.deleteAccounts(userId);
-  for (const [model, field] of Object.entries(CREDENTIAL_OWNERS)) {
-    if (context.tables[model]?.fields[field]) {
-      await context.adapter.deleteMany({ model, where: [{ field, value: userId }] });
-    }
-  }
-  const userFields = context.tables.user?.fields ?? {};
-  return Object.fromEntries(
-    Object.entries(CREDENTIAL_USER_FIELDS).filter(([field]) => field in userFields),
-  );
-}
-
-/**
  * Takes over an account whose email nobody verified, for the person Access verified. Anyone could
- * have signed up with that email while the project was public, so every way into the account goes,
- * then its sessions. A marker written first lets platform Workers refuse, and wipe again after, any
- * other request that touches the account for a minute (see `repeatTakeoverWipe`), which covers
- * sign-ins already under way. The email is marked verified last, in the same write that clears
- * plugin user fields: if a step fails, the account stays unverified and the next Access sign-in
- * tries again.
+ * have signed up with that email while the project was public, so Better Auth's
+ * `revokeUnprovenAccountAccess`, which email proofs such as magic links use for the same case,
+ * deletes its linked accounts and sessions, then marks the email verified. A marker written first
+ * lets platform Workers refuse, and clean up after, any other request that touches the account for
+ * a minute (see `repeatTakeoverWipe`), which covers sign-ins already under way.
  */
-async function adoptUnverifiedUser(ctx: AuthMiddlewareContext, user: User): Promise<User> {
-  const { internalAdapter } = ctx.context;
+async function adoptUnverifiedUser(ctx: AuthMiddlewareContext, user: User): Promise<User | null> {
   await writeVerification(ctx.context, {
     identifier: takeoverMarker(user.id),
     value: user.id,
     expiresAt: new Date(Date.now() + TAKEOVER_GUARD_MS),
   });
-  const cleared = await deleteCredentials(ctx.context, user.id);
-  await internalAdapter.deleteUserSessions(user.id);
-  return await internalAdapter.updateUser(user.id, { ...cleared, emailVerified: true });
+  return await revokeUnprovenAccountAccess(ctx, user.id);
 }
 
 /**
- * Runs the takeover's wipe again while its marker holds, for a request that touched the account
- * and wasn't Access's: every credential and linked account, and every session but those Access
- * started. Whatever the request saved, before or after the takeover, goes with them.
+ * Cleans up again while a takeover's marker holds, for a request that touched the account and
+ * wasn't Access's: every linked account, and every session but those Access started. Whatever
+ * the request saved, before or after the takeover, goes with them.
  */
 export async function repeatTakeoverWipe(
   context: AccessAuthContext,
   userId: string,
 ): Promise<void> {
-  const cleared = await deleteCredentials(context, userId);
+  await context.internalAdapter.deleteAccounts(userId);
   const others: Array<string> = [];
   for (const session of await context.internalAdapter.listSessions(userId)) {
     if (!(await findUnexpired(context, accessSessionRecord(session.id)))) {
@@ -283,9 +242,6 @@ export async function repeatTakeoverWipe(
   }
   if (others.length > 0) {
     await context.internalAdapter.deleteSessions(others);
-  }
-  if (Object.keys(cleared).length > 0) {
-    await context.internalAdapter.updateUser(userId, cleared);
   }
 }
 
@@ -306,10 +262,15 @@ async function recordAccessSession(context: AccessAuthContext, session: Session)
 }
 
 /**
- * Finds or creates the identity's user. An existing user whose email isn't verified is taken over
- * (see `adoptUnverifiedUser`). A user still named after their email takes the token's name.
+ * Finds or creates the identity's user. With `takeOver`, an existing user whose email isn't
+ * verified is taken over (see `adoptUnverifiedUser`). A user still named after their email takes
+ * the token's name.
  */
-async function upsertUser(ctx: AuthMiddlewareContext, identity: CloudflareAccessIdentity) {
+async function upsertUser(
+  ctx: AuthMiddlewareContext,
+  identity: CloudflareAccessIdentity,
+  takeOver: boolean,
+) {
   const adapter = ctx.context.internalAdapter;
   const fallbackName = emailLocalPart(identity.email);
   let user = (await adapter.findUserByEmail(identity.email))?.user ?? null;
@@ -327,9 +288,12 @@ async function upsertUser(ctx: AuthMiddlewareContext, identity: CloudflareAccess
       }
     }
   }
-  if (!user.emailVerified) {
+  if (takeOver && !user.emailVerified) {
     try {
       user = await adoptUnverifiedUser(ctx, user);
+      if (!user) {
+        return null;
+      }
     } catch (error) {
       // Signing in now would hand the person an account someone else may still get into.
       ctx.context.logger.error('Failed to take over an unverified account', error);
@@ -363,15 +327,19 @@ function connectionSession(ctx: AuthMiddlewareContext, user: User): Session {
 /**
  * A plugin that signs visitors in from `source`. It serves only the session lookup and sign-out
  * under the auth base path, and each session lookup keeps, replaces or ends the session to match
- * the request's identity. `devIdentity` stands in when a request presents none.
+ * the request's identity. `devIdentity` stands in when a request presents none. `takeOver` is
+ * for Void's own sign-in on a platform, where the app has no auth of its own: an unverified
+ * account with the visitor's email loses what a stranger could have added. `cloudflareAccess()`
+ * signs people in to an existing account as it always has.
  */
 export function accessSessionPlugin(options: {
   id: string;
   source: AccessIdentitySource;
   devIdentity: CloudflareAccessIdentity | null;
   bound: VoidAuthRequest | null;
+  takeOver: boolean;
 }): BetterAuthPlugin {
-  const { source, devIdentity, bound } = options;
+  const { source, devIdentity, bound, takeOver } = options;
   // Void looks the session up in its middleware and again in the `/api/auth` handler, with
   // the same request's cookies. A plugin bound to one request starts at most one session, so
   // the second lookup reuses it instead of leaving an orphaned row behind.
@@ -428,11 +396,11 @@ export function accessSessionPlugin(options: {
               }
               if (action.kind === 'start') {
                 if (started?.email !== action.identity.email) {
-                  const user = await upsertUser(ctx, action.identity);
+                  const user = await upsertUser(ctx, action.identity, takeOver);
                   const session = user
                     ? await ctx.context.internalAdapter.createSession(user.id)
                     : null;
-                  if (session) {
+                  if (session && takeOver) {
                     await recordAccessSession(ctx.context, session);
                   }
                   started =
@@ -449,7 +417,7 @@ export function accessSessionPlugin(options: {
                 }
               }
               if (action.kind === 'connect') {
-                const user = await upsertUser(ctx, action.identity);
+                const user = await upsertUser(ctx, action.identity, takeOver);
                 state = user && { user, session: connectionSession(ctx, user) };
               }
               // A connection's session sets no cookie, so clear the cookie of one that ended here.

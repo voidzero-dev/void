@@ -34,7 +34,13 @@ function createPlugin(
   const devIdentity: CloudflareAccessIdentity | null = devEmail
     ? { email: devEmail, name: nonEmptyString(devUser?.name) }
     : null;
-  return accessSessionPlugin({ id: CLOUDFLARE_ACCESS_PLUGIN_ID, source, devIdentity, bound });
+  return accessSessionPlugin({
+    id: CLOUDFLARE_ACCESS_PLUGIN_ID,
+    source,
+    devIdentity,
+    bound,
+    takeOver: false,
+  });
 }
 
 /**
