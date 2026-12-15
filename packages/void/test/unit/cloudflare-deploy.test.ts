@@ -9,6 +9,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -52,6 +53,7 @@ import {
 import { GENERATED_ASSET_HEADERS_MARKER } from '../../src/asset-worker-bypass.ts';
 import { createCfVersionRunner } from '../../src/cli/cf-version-runner.ts';
 import { readCloudflareLink } from '../../src/cli/cloudflare-link.ts';
+import { createCloudflareProcessRunner } from '../../src/cli/cloudflare-process.ts';
 import { verifyGeneratedDeployConfig } from '../../src/cli/deploy-artifact-validation.ts';
 import {
   assertWranglerUploaderUnchanged,
@@ -127,6 +129,7 @@ import {
   persistCloudflareConfig,
 } from '../../src/cloudflare-config.ts';
 import { readConfig } from '../../src/config.ts';
+import { listen, tokenEnv } from '../helpers/cloudflare-operation-process.ts';
 
 // `runDeploy` calls `runCloudflareDeploy` without deps. A test that starts from `runDeploy` sets
 // these deps. Calls that pass their own deps are unchanged.
@@ -334,7 +337,7 @@ it('reports successful staging cleanup when deployment status catches up after t
   if (result.ok) {
     throw new Error('Expected staging cleanup to stop activation');
   }
-  expect(formatCloudflareActivationError(result)).toBe(
+  expect(formatCloudflareActivationError(result, 'account-1')).toBe(
     `deploy: Cloudflare deployment status did not show the expected deployment, so Void did not activate Worker version ${candidate}. Void removed its 0% staging deployment, and the previous version still serves all traffic. Inspect \`void project status\` before retrying.`,
   );
 });
@@ -437,10 +440,93 @@ describe('Cloudflare deploy log end record', () => {
 });
 
 describe('Cloudflare activation diagnostics', () => {
+  it('shows why the deployment snapshot was refused and how to reach the account', () => {
+    expect(
+      formatCloudflareActivationError(
+        {
+          ok: false,
+          reason: 'status-failed',
+          status: 1,
+          cloudflareErrorCode: 10_000,
+          diagnostic: '[10000] Authentication error',
+        },
+        'acc123',
+        {
+          accounts: [{ id: 'acc123', name: 'Example Account' }],
+          email: 'developer@example.com',
+          profile: 'personal',
+        },
+      ),
+    ).toBe(
+      [
+        'deploy: could not snapshot the current Cloudflare deployment (exit 1); no version was uploaded. Cloudflare refused access to Workers in account Example Account (acc123). Void is signed in to Cloudflare as developer@example.com through the cf profile "personal", which this project uses. Run `void cloudflare login` in this project and sign in to the "personal" profile as a user who can access Workers in account acc123, or set a CLOUDFLARE_API_TOKEN for that account, then retry.',
+        '',
+        '[10000] Authentication error',
+      ].join('\n'),
+    );
+  });
+
+  it('does not treat code 10000 alone as an authentication error', () => {
+    const message = formatCloudflareActivationError(
+      {
+        ok: false,
+        reason: 'status-failed',
+        status: 1,
+        cloudflareErrorCode: 10_000,
+        diagnostic: '[10000] Invalid request',
+      },
+      'acc123',
+    );
+    expect(message).not.toContain('refused access');
+  });
+
+  it('does not call a server error on a Worker named like a status code a refusal', () => {
+    const message = formatCloudflareActivationError(
+      {
+        ok: false,
+        reason: 'status-failed',
+        status: 1,
+        cloudflareErrorCode: 10_013,
+        diagnostic:
+          'A request to the Cloudflare API (/accounts/acc123/workers/scripts/promo-403/deployments) failed.\nInternal server error 500 [code: 10013]',
+      },
+      'acc123',
+    );
+    expect(message).not.toContain('refused access');
+    expect(message).not.toContain('Cloudflare error code: 10013');
+  });
+
+  it('names the Global API Key that cf uses over a token in the same shell', () => {
+    vi.stubEnv('CLOUDFLARE_API_TOKEN', 'synthetic-token');
+    vi.stubEnv('CLOUDFLARE_API_KEY', 'synthetic-key');
+    vi.stubEnv('CLOUDFLARE_EMAIL', 'developer@example.com');
+    try {
+      expect(
+        formatCloudflareActivationError(
+          {
+            ok: false,
+            reason: 'status-failed',
+            status: 1,
+            cloudflareErrorCode: 9109,
+            diagnostic: 'Unauthorized to access requested resource [code: 9109]',
+          },
+          'acc123',
+        ),
+      ).toContain(
+        'Cloudflare refused access to Workers in account acc123. Void is using the Global API Key in CLOUDFLARE_API_KEY. Set CLOUDFLARE_API_KEY and its email to a key for a user who can access Workers in account acc123, or unset them and set a CLOUDFLARE_API_TOKEN for that account, then retry.',
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('returns the staging-pair diagnostic for a deployment change', () => {
     const diagnostic = 'Open the Worker Deployments tab and check Active Deployment.';
     expect(
-      formatCloudflareActivationError({ ok: false, reason: 'deployment-changed', diagnostic }),
+      formatCloudflareActivationError(
+        { ok: false, reason: 'deployment-changed', diagnostic },
+        'account-1',
+      ),
     ).toBe(diagnostic);
   });
 
@@ -616,13 +702,16 @@ describe('Cloudflare activation diagnostics', () => {
   it.each(['upload-failed', 'bootstrap-failed', 'readiness-staging-failed'] as const)(
     'prints the underlying diagnostic for %s',
     (reason) => {
-      const message = formatCloudflareActivationError({
-        ok: false,
-        reason,
-        status: 1,
-        cloudflareErrorCode: 10_021,
-        diagnostic: 'Uncaught TypeError: Cannot read properties of undefined\n  at index.js:42:1',
-      });
+      const message = formatCloudflareActivationError(
+        {
+          ok: false,
+          reason,
+          status: 1,
+          cloudflareErrorCode: 10_021,
+          diagnostic: 'Uncaught TypeError: Cannot read properties of undefined\n  at index.js:42:1',
+        },
+        'account-1',
+      );
       expect(message).toContain('Cloudflare error code: 10021');
       expect(message).toContain('Uncaught TypeError: Cannot read properties of undefined');
       expect(message).toContain('at index.js:42:1');
@@ -633,7 +722,10 @@ describe('Cloudflare activation diagnostics', () => {
     'explains a live %s version whose URL is unknown',
     (reason) => {
       const versionId = '22222222-2222-4222-8222-222222222222';
-      const withVersion = formatCloudflareActivationError({ ok: false, reason, versionId });
+      const withVersion = formatCloudflareActivationError(
+        { ok: false, reason, versionId },
+        'account-1',
+      );
       expect(withVersion).toContain(versionId);
       expect(withVersion).toContain('could not determine its URL');
       expect(withVersion).toContain('CLOUDFLARE_WORKERS_SUBDOMAIN');
@@ -649,7 +741,7 @@ describe('Cloudflare activation diagnostics', () => {
       } else {
         expect(withVersion).not.toContain('enable workers.dev');
       }
-      expect(formatCloudflareActivationError({ ok: false, reason })).toContain(
+      expect(formatCloudflareActivationError({ ok: false, reason }, 'account-1')).toContain(
         'did not report its version id',
       );
     },
@@ -659,7 +751,10 @@ describe('Cloudflare activation diagnostics', () => {
     'reports the uploaded version when secret inheritance verification stops activation (%s)',
     (reason) => {
       const versionId = '22222222-2222-4222-8222-222222222222';
-      const message = formatCloudflareActivationError({ ok: false, reason, versionId });
+      const message = formatCloudflareActivationError(
+        { ok: false, reason, versionId },
+        'account-1',
+      );
       expect(message).toContain(`Worker version ${versionId} was uploaded but not activated`);
       expect(message).toContain('Production traffic is unchanged');
     },
@@ -676,12 +771,15 @@ describe('Cloudflare activation diagnostics', () => {
     ],
     ['not-needed', ''],
   ] as const)('reports staging cleanup outcome %s', (rollback, details) => {
-    const message = formatCloudflareActivationError({
-      ok: false,
-      reason: 'deployment-changed',
-      beforeActivation: true,
-      rollback,
-    });
+    const message = formatCloudflareActivationError(
+      {
+        ok: false,
+        reason: 'deployment-changed',
+        beforeActivation: true,
+        rollback,
+      },
+      'account-1',
+    );
     expect(message).toBe(
       `deploy: Cloudflare deployment status did not show the expected deployment.${details} Inspect \`void project status\` before retrying.`,
     );
@@ -689,38 +787,47 @@ describe('Cloudflare activation diagnostics', () => {
 
   it('shows the stale deployment diagnostic when a published version cannot be confirmed', () => {
     const diagnostic = 'Cloudflare deployment status still shows the earlier deployment.';
-    const message = formatCloudflareActivationError({
-      ok: false,
-      reason: 'status-failed',
-      versionId: '22222222-2222-4222-8222-222222222222',
-      activeVersionId: null,
-      rollback: 'unsafe',
-      diagnostic,
-    });
+    const message = formatCloudflareActivationError(
+      {
+        ok: false,
+        reason: 'status-failed',
+        versionId: '22222222-2222-4222-8222-222222222222',
+        activeVersionId: null,
+        rollback: 'unsafe',
+        diagnostic,
+      },
+      'account-1',
+    );
     expect(message).toContain('was published');
     expect(message).toContain(diagnostic);
   });
 
   it('reports an uploader change before activation when staging cleanup is unsafe', () => {
-    const message = formatCloudflareActivationError({
-      ok: false,
-      reason: 'uploader-changed',
-      beforeActivation: true,
-      rollback: 'unsafe',
-    });
+    const message = formatCloudflareActivationError(
+      {
+        ok: false,
+        reason: 'uploader-changed',
+        beforeActivation: true,
+        rollback: 'unsafe',
+      },
+      'account-1',
+    );
     expect(message).toBe(
       "deploy: Void's verified Cloudflare uploader changed before version activation, so Void did not run it to remove its 0% staging deployment. Reinstall dependencies from your lockfile and inspect `void project status` immediately.",
     );
   });
 
   it('reports that the current deployment is unchanged when staging ownership is unconfirmed', () => {
-    const message = formatCloudflareActivationError({
-      ok: false,
-      reason: 'deployment-changed',
-      beforeActivation: true,
-      activeVersionId: 'another-version',
-      rollback: 'unsafe',
-    });
+    const message = formatCloudflareActivationError(
+      {
+        ok: false,
+        reason: 'deployment-changed',
+        beforeActivation: true,
+        activeVersionId: 'another-version',
+        rollback: 'unsafe',
+      },
+      'account-1',
+    );
     expect(message).toBe(
       'deploy: Cloudflare deployment status did not show the expected deployment. Worker version another-version now serves traffic. Void could not confirm that the newest deployment is its own 0% staging deployment, so it left it unchanged. Inspect `void project status` before retrying.',
     );
@@ -730,13 +837,16 @@ describe('Cloudflare activation diagnostics', () => {
     const versionId = '22222222-2222-4222-8222-222222222222';
     const diagnostic =
       "Cloudflare accepted Void's 0% staging deployment but did not return its ID, so Void stopped and left it in place.";
-    const message = formatCloudflareActivationError({
-      ok: false,
-      reason: 'status-failed',
-      beforeActivation: true,
-      versionId,
-      diagnostic,
-    });
+    const message = formatCloudflareActivationError(
+      {
+        ok: false,
+        reason: 'status-failed',
+        beforeActivation: true,
+        versionId,
+        diagnostic,
+      },
+      'account-1',
+    );
     expect(message).toContain(`Worker version ${versionId} was uploaded`);
     expect(message.endsWith(`\n\n${diagnostic}`)).toBe(true);
     expect(message).not.toContain('could not confirm');
@@ -744,13 +854,16 @@ describe('Cloudflare activation diagnostics', () => {
 
   it('reports the uploaded version when the final deployment status read fails', () => {
     const versionId = '22222222-2222-4222-8222-222222222222';
-    const message = formatCloudflareActivationError({
-      ok: false,
-      reason: 'status-failed',
-      beforeActivation: true,
-      versionId,
-      rollback: 'succeeded',
-    });
+    const message = formatCloudflareActivationError(
+      {
+        ok: false,
+        reason: 'status-failed',
+        beforeActivation: true,
+        versionId,
+        rollback: 'succeeded',
+      },
+      'account-1',
+    );
     expect(message).toBe(
       `deploy: Worker version ${versionId} was uploaded, but Cloudflare deployment status could not be verified before activation.${' Void removed its 0% staging deployment, and the previous version still serves all traffic.'} Inspect \`void project status\` before retrying.`,
     );
@@ -765,11 +878,14 @@ describe('Cloudflare activation diagnostics', () => {
   ] as const)(
     'describes the upload state when the deployment status shows a traffic split (%s)',
     (versionId, lastLine) => {
-      const message = formatCloudflareActivationError({
-        ok: false,
-        reason: 'traffic-split-unsupported',
-        versionId,
-      });
+      const message = formatCloudflareActivationError(
+        {
+          ok: false,
+          reason: 'traffic-split-unsupported',
+          versionId,
+        },
+        'account-1',
+      );
       expect(message).toBe(
         [
           'deploy: the current Cloudflare deployment splits traffic across multiple Worker Versions.',
@@ -787,12 +903,15 @@ describe('Cloudflare activation diagnostics', () => {
       'bootstrap-output-invalid',
       'atomic-output-invalid',
     ] as const) {
-      const message = formatCloudflareActivationError({
-        ok: false,
-        reason,
-        versionId,
-        workersDev: false,
-      });
+      const message = formatCloudflareActivationError(
+        {
+          ok: false,
+          reason,
+          versionId,
+          workersDev: false,
+        },
+        'account-1',
+      );
       expect(message).not.toContain('CLOUDFLARE_WORKERS_SUBDOMAIN');
       expect(message).not.toContain('enable workers.dev');
     }
@@ -800,28 +919,37 @@ describe('Cloudflare activation diagnostics', () => {
 
   it('keeps the workers.dev subdomain hint when workers.dev is on', () => {
     const versionId = '22222222-2222-4222-8222-222222222222';
-    const preview = formatCloudflareActivationError({
-      ok: false,
-      reason: 'preview-unavailable',
-      versionId,
-      workersDev: true,
-    });
+    const preview = formatCloudflareActivationError(
+      {
+        ok: false,
+        reason: 'preview-unavailable',
+        versionId,
+        workersDev: true,
+      },
+      'account-1',
+    );
     expect(preview).toContain('Set CLOUDFLARE_WORKERS_SUBDOMAIN');
     expect(preview).toContain('production traffic is unchanged');
-    const bootstrap = formatCloudflareActivationError({
-      ok: false,
-      reason: 'bootstrap-output-invalid',
-      versionId,
-      workersDev: true,
-    });
+    const bootstrap = formatCloudflareActivationError(
+      {
+        ok: false,
+        reason: 'bootstrap-output-invalid',
+        versionId,
+        workersDev: true,
+      },
+      'account-1',
+    );
     expect(bootstrap).toContain('CLOUDFLARE_WORKERS_SUBDOMAIN');
     expect(bootstrap).toContain('enable workers.dev for this Worker');
-    const atomic = formatCloudflareActivationError({
-      ok: false,
-      reason: 'atomic-output-invalid',
-      versionId,
-      workersDev: true,
-    });
+    const atomic = formatCloudflareActivationError(
+      {
+        ok: false,
+        reason: 'atomic-output-invalid',
+        versionId,
+        workersDev: true,
+      },
+      'account-1',
+    );
     expect(atomic).toContain('CLOUDFLARE_WORKERS_SUBDOMAIN');
     expect(atomic).not.toContain('enable workers.dev');
   });
@@ -920,26 +1048,32 @@ describe('Cloudflare activation diagnostics', () => {
   });
 
   it('suggests explicit atomic publication for a Durable Object staging conflict', () => {
-    const message = formatCloudflareActivationError({
-      ok: false,
-      reason: 'readiness-staging-failed',
-      status: 1,
-      cloudflareErrorCode: 10_210,
-      diagnostic: 'The version depends on Durable Object migration fate-live-v1.',
-    });
+    const message = formatCloudflareActivationError(
+      {
+        ok: false,
+        reason: 'readiness-staging-failed',
+        status: 1,
+        cloudflareErrorCode: 10_210,
+        diagnostic: 'The version depends on Durable Object migration fate-live-v1.',
+      },
+      'account-1',
+    );
     expect(message).toContain('void deploy --platform cloudflare --atomic');
     expect(message).toContain('deploy.cloudflare.mode');
   });
 
   it('suggests one atomic publication when the versions declare different exports', () => {
-    const message = formatCloudflareActivationError({
-      ok: false,
-      reason: 'readiness-staging-failed',
-      status: 1,
-      cloudflareErrorCode: 100_405,
-      diagnostic:
-        '[100405] All versions in a multi-version deployment must declare identical `exports`.',
-    });
+    const message = formatCloudflareActivationError(
+      {
+        ok: false,
+        reason: 'readiness-staging-failed',
+        status: 1,
+        cloudflareErrorCode: 100_405,
+        diagnostic:
+          '[100405] All versions in a multi-version deployment must declare identical `exports`.',
+      },
+      'account-1',
+    );
     expect(message).toContain('production traffic is unchanged');
     expect(message).toContain('declares different exports from the live version');
     expect(message).toContain('Run `void deploy --platform cloudflare --atomic` once');
@@ -947,39 +1081,51 @@ describe('Cloudflare activation diagnostics', () => {
 
   it('reports readiness restoration outcomes without claiming uncertain traffic is unchanged', () => {
     expect(
-      formatCloudflareActivationError({
-        ok: false,
-        reason: 'readiness-access-denied',
-        rollback: 'succeeded',
-      }),
+      formatCloudflareActivationError(
+        {
+          ok: false,
+          reason: 'readiness-access-denied',
+          rollback: 'succeeded',
+        },
+        'account-1',
+      ),
     ).toContain('traffic was restored to the previous version');
     expect(
-      formatCloudflareActivationError({
-        ok: false,
-        reason: 'readiness-failed',
-        rollback: 'failed',
-      }),
+      formatCloudflareActivationError(
+        {
+          ok: false,
+          reason: 'readiness-failed',
+          rollback: 'failed',
+        },
+        'account-1',
+      ),
     ).toContain('Automatic traffic restoration failed');
     expect(
-      formatCloudflareActivationError({
-        ok: false,
-        reason: 'readiness-failed',
-        rollback: 'unsafe',
-        activeVersionId: null,
-      }),
+      formatCloudflareActivationError(
+        {
+          ok: false,
+          reason: 'readiness-failed',
+          rollback: 'unsafe',
+          activeVersionId: null,
+        },
+        'account-1',
+      ),
     ).toContain(
       'could not confirm that the newest deployment is its own 0% staging deployment, so it left it unchanged. Inspect `void project status` before retrying.',
     );
   });
 
   it('renders the readiness diagnostic for staged readiness failures when available', () => {
-    const message = formatCloudflareActivationError({
-      ok: false,
-      reason: 'readiness-failed',
-      rollback: 'succeeded',
-      diagnostic:
-        'Last readiness reply from https://app.example.com/__void/ready: HTTP 200 (ready=true, versionId=prev-v1) (expected versionId next-v2).',
-    });
+    const message = formatCloudflareActivationError(
+      {
+        ok: false,
+        reason: 'readiness-failed',
+        rollback: 'succeeded',
+        diagnostic:
+          'Last readiness reply from https://app.example.com/__void/ready: HTTP 200 (ready=true, versionId=prev-v1) (expected versionId next-v2).',
+      },
+      'account-1',
+    );
     expect(message).toContain('did not pass /__void/ready');
     expect(message).toContain('traffic was restored to the previous version.');
     expect(message).toContain(
@@ -988,11 +1134,14 @@ describe('Cloudflare activation diagnostics', () => {
   });
 
   it('recommends reinstalling dependencies when uploader verification blocks readiness cleanup', () => {
-    const message = formatCloudflareActivationError({
-      ok: false,
-      reason: 'readiness-failed',
-      rollback: 'unsafe',
-    });
+    const message = formatCloudflareActivationError(
+      {
+        ok: false,
+        reason: 'readiness-failed',
+        rollback: 'unsafe',
+      },
+      'account-1',
+    );
     expect(message).toContain('its verified Cloudflare uploader changed');
     expect(message).toContain('Reinstall dependencies from your lockfile');
     expect(message).not.toContain('Wrangler');
@@ -1001,39 +1150,48 @@ describe('Cloudflare activation diagnostics', () => {
   it.each(['readiness-failed', 'uploader-changed'] as const)(
     'says when a forced %s restore put the old secret values back',
     (reason) => {
-      const forced = formatCloudflareActivationError({
-        ok: false,
-        reason,
-        rollback: 'succeeded',
-        restoredOlderSecrets: true,
-      });
+      const forced = formatCloudflareActivationError(
+        {
+          ok: false,
+          reason,
+          rollback: 'succeeded',
+          restoredOlderSecrets: true,
+        },
+        'account-1',
+      );
       expect(forced).toContain('raffic was restored to the previous version');
       expect(forced).toContain(
         'The previous version runs with its old secret values; deploy again to apply the new ones.',
       );
       expect(
-        formatCloudflareActivationError({ ok: false, reason, rollback: 'succeeded' }),
+        formatCloudflareActivationError({ ok: false, reason, rollback: 'succeeded' }, 'account-1'),
       ).not.toContain('secret');
     },
   );
 
   it('explains the account default-deny case when first-deploy readiness is blocked', () => {
-    const message = formatCloudflareActivationError({
-      ok: false,
-      reason: 'bootstrap-readiness-access-denied',
-    });
+    const message = formatCloudflareActivationError(
+      {
+        ok: false,
+        reason: 'bootstrap-readiness-access-denied',
+      },
+      'account-1',
+    );
     expect(message).toContain('error 1050');
     expect(message).toContain('create an Access application');
     expect(message).not.toContain('CF_ACCESS_READINESS_ORIGIN');
   });
 
   it('names the readiness origin opt-in when Access blocks an uncredentialed custom route', () => {
-    const message = formatCloudflareActivationError({
-      ok: false,
-      reason: 'readiness-access-denied',
-      rollback: 'succeeded',
-      customRouteReadinessOrigin: 'https://dashboard.example.com',
-    });
+    const message = formatCloudflareActivationError(
+      {
+        ok: false,
+        reason: 'readiness-access-denied',
+        rollback: 'succeeded',
+        customRouteReadinessOrigin: 'https://dashboard.example.com',
+      },
+      'account-1',
+    );
     expect(message).toContain('did not send Access credentials to https://dashboard.example.com');
     expect(message).toContain('CF_ACCESS_READINESS_ORIGIN=https://dashboard.example.com');
     expect(message).toContain('only if you control this hostname and it serves this Worker');
@@ -1045,11 +1203,14 @@ describe('Cloudflare activation diagnostics', () => {
   });
 
   it('names the readiness origin opt-in when first-deploy readiness is blocked on a custom domain', () => {
-    const message = formatCloudflareActivationError({
-      ok: false,
-      reason: 'bootstrap-readiness-access-denied',
-      customRouteReadinessOrigin: 'https://dashboard.example.com',
-    });
+    const message = formatCloudflareActivationError(
+      {
+        ok: false,
+        reason: 'bootstrap-readiness-access-denied',
+        customRouteReadinessOrigin: 'https://dashboard.example.com',
+      },
+      'account-1',
+    );
     expect(message).toContain('did not send Access credentials to https://dashboard.example.com');
     expect(message).toContain('CF_ACCESS_READINESS_ORIGIN=https://dashboard.example.com');
     expect(message).toContain('only if you control this hostname and it serves this Worker');
@@ -1058,11 +1219,14 @@ describe('Cloudflare activation diagnostics', () => {
   });
 
   it('names the readiness origin opt-in when an atomic custom-domain probe is blocked', () => {
-    const message = formatCloudflareActivationError({
-      ok: false,
-      reason: 'atomic-readiness-access-denied',
-      customRouteReadinessOrigin: 'https://dashboard.example.com',
-    });
+    const message = formatCloudflareActivationError(
+      {
+        ok: false,
+        reason: 'atomic-readiness-access-denied',
+        customRouteReadinessOrigin: 'https://dashboard.example.com',
+      },
+      'account-1',
+    );
     expect(message).toContain('the atomic Worker deployment is live');
     expect(message).toContain('CF_ACCESS_READINESS_ORIGIN=https://dashboard.example.com');
     expect(message).toContain('only if you control this hostname and it serves this Worker');
@@ -1070,11 +1234,14 @@ describe('Cloudflare activation diagnostics', () => {
   });
 
   it('keeps the workers.dev Access guidance without a custom-route origin', () => {
-    const message = formatCloudflareActivationError({
-      ok: false,
-      reason: 'readiness-access-denied',
-      rollback: 'succeeded',
-    });
+    const message = formatCloudflareActivationError(
+      {
+        ok: false,
+        reason: 'readiness-access-denied',
+        rollback: 'succeeded',
+      },
+      'account-1',
+    );
     expect(message).toContain('CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET');
     expect(message).not.toContain('CF_ACCESS_READINESS_ORIGIN');
   });
@@ -1082,11 +1249,14 @@ describe('Cloudflare activation diagnostics', () => {
   it.each(['bootstrap-readiness-failed', 'atomic-readiness-failed'] as const)(
     'prints Custom Domain propagation retry guidance after %s',
     (reason) => {
-      const message = formatCloudflareActivationError({
-        ok: false,
-        reason,
-        diagnostic: 'Check DNS and TLS, then retry `void deploy --platform cloudflare`.',
-      });
+      const message = formatCloudflareActivationError(
+        {
+          ok: false,
+          reason,
+          diagnostic: 'Check DNS and TLS, then retry `void deploy --platform cloudflare`.',
+        },
+        'account-1',
+      );
       expect(message).toContain('Worker');
       expect(message).toContain('Check DNS and TLS');
       expect(message).toContain('retry `void deploy --platform cloudflare`');
@@ -1100,15 +1270,18 @@ describe('Cloudflare activation diagnostics', () => {
     const reason = 'Queue "jobs" does not exist. [code: 11000]';
     const rollbackHint = `\`void project rollback ${P} --platform cloudflare\``;
     const failure = (fields: Partial<Parameters<typeof formatCloudflareActivationError>[0]>) =>
-      formatCloudflareActivationError({
-        ok: false,
-        reason: 'triggers-failed',
-        status: 1,
-        versionId: N,
-        previousVersionId: P,
-        diagnostic: reason,
-        ...fields,
-      });
+      formatCloudflareActivationError(
+        {
+          ok: false,
+          reason: 'triggers-failed',
+          status: 1,
+          versionId: N,
+          previousVersionId: P,
+          diagnostic: reason,
+          ...fields,
+        },
+        'account-1',
+      );
     // The hint must name a command the CLI accepts, not only a string that looks right.
     const expectRunnableStatusHint = (message: string) => {
       const start = message.indexOf('`void project status');
@@ -1228,28 +1401,37 @@ describe('Cloudflare activation diagnostics', () => {
   });
 
   it('reports uncertain status after publication without claiming nothing was uploaded', () => {
-    const published = formatCloudflareActivationError({
-      ok: false,
-      reason: 'status-failed',
-      versionId: '22222222-2222-4222-8222-222222222222',
-      status: 1,
-    });
-    expect(published).toContain('was published');
-    expect(published).toContain('Inspect `void project status` before retrying');
-    expect(published).not.toContain('no version was uploaded');
-    expect(
-      formatCloudflareActivationError({
+    const published = formatCloudflareActivationError(
+      {
         ok: false,
         reason: 'status-failed',
         versionId: '22222222-2222-4222-8222-222222222222',
         status: 1,
-        rollback: 'not-needed',
-      }),
+      },
+      'account-1',
+    );
+    expect(published).toContain('was published');
+    expect(published).toContain('Inspect `void project status` before retrying');
+    expect(published).not.toContain('no version was uploaded');
+    expect(
+      formatCloudflareActivationError(
+        {
+          ok: false,
+          reason: 'status-failed',
+          versionId: '22222222-2222-4222-8222-222222222222',
+          status: 1,
+          rollback: 'not-needed',
+        },
+        'account-1',
+      ),
     ).toContain(
       'was uploaded, but Cloudflare deployment status could not be verified before activation',
     );
     expect(
-      formatCloudflareActivationError({ ok: false, reason: 'status-failed', status: 1 }),
+      formatCloudflareActivationError(
+        { ok: false, reason: 'status-failed', status: 1 },
+        'account-1',
+      ),
     ).toContain('no version was uploaded');
   });
 });
@@ -1305,12 +1487,18 @@ describe('direct Flagship preflight', () => {
         await expect(
           runCloudflareDeploy(root, { provision: true }, silentCliLog, deps),
         ).rejects.toBeInstanceOf(ExitError);
-        expect(trace).toEqual(['wrangler:whoami', 'flagship:get', 'provision', 'build']);
+        expect(trace).toEqual([
+          'wrangler:whoami',
+          'wrangler:deployments',
+          'flagship:get',
+          'provision',
+          'build',
+        ]);
       } else {
         await expect(
           runCloudflareDeploy(root, { provision: true }, silentCliLog, deps),
         ).rejects.toThrow(/Could not verify FLAGS/);
-        expect(trace).toEqual(['wrangler:whoami', 'flagship:get']);
+        expect(trace).toEqual(['wrangler:whoami', 'wrangler:deployments', 'flagship:get']);
       }
     },
   );
@@ -3998,7 +4186,7 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
     await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
 
     expect(exitCalls).toEqual([]);
-    expect(wranglerArgs.map((args) => args[0])).toEqual(['whoami', 'deploy']);
+    expect(wranglerArgs.map((args) => args[0])).toEqual(['whoami', 'deployments', 'deploy']);
     expect(parseRootWranglerConfig(join(root, 'wrangler.jsonc'))).toEqual({
       account_id: 'acc123',
     });
@@ -4038,7 +4226,7 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
     await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
 
     expect(exitCalls).toEqual([]);
-    expect(wranglerArgs.map((args) => args[0])).toEqual(['whoami', 'deploy']);
+    expect(wranglerArgs.map((args) => args[0])).toEqual(['whoami', 'deployments', 'deploy']);
     expect(parseRootWranglerConfig(generatedStaticConfig(root))).toMatchObject({
       assets: { run_worker_first: true },
     });
@@ -4314,7 +4502,12 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
     await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
 
     expect(exitCalls).toEqual([]);
-    expect(trace).toEqual(['wrangler:whoami', 'static-build', 'wrangler:deploy']);
+    expect(trace).toEqual([
+      'wrangler:whoami',
+      'wrangler:deployments',
+      'static-build',
+      'wrangler:deploy',
+    ]);
     expect(wranglerArgs.at(-1)).toContain(toSlash(generatedStaticConfig(root)));
   });
 
@@ -4425,7 +4618,7 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
     ).rejects.toBeInstanceOf(ExitError);
 
     expect(exitCalls).toEqual([1]);
-    expect(trace).toEqual(['wrangler:whoami', 'static-build']);
+    expect(trace).toEqual(['wrangler:whoami', 'wrangler:deployments', 'static-build']);
     expect(wranglerArgs.some((args) => args[0] === 'deploy')).toBe(false);
   });
 
@@ -4483,7 +4676,7 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
     await runCloudflareDeploy(root, { platform: 'cloudflare', dir: 'public' }, silentCliLog, deps);
 
     expect(exitCalls).toEqual([]);
-    expect(trace).toEqual(['wrangler:whoami', 'wrangler:deploy']);
+    expect(trace).toEqual(['wrangler:whoami', 'wrangler:deployments', 'wrangler:deploy']);
     expect(parseRootWranglerConfig(join(root, 'wrangler.jsonc'))).toEqual({
       account_id: 'acc123',
     });
@@ -4557,7 +4750,12 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
     await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
 
     expect(exitCalls).toEqual([]);
-    expect(trace).toEqual(['wrangler:whoami', 'static-build', 'wrangler:deploy']);
+    expect(trace).toEqual([
+      'wrangler:whoami',
+      'wrangler:deployments',
+      'static-build',
+      'wrangler:deploy',
+    ]);
     expect(parseRootWranglerConfig(generatedStaticConfig(root))).toMatchObject({
       assets: {
         directory: '../../../dist/client',
@@ -4589,7 +4787,12 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
     await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
 
     expect(exitCalls).toEqual([]);
-    expect(trace).toEqual(['wrangler:whoami', 'static-build', 'wrangler:deploy']);
+    expect(trace).toEqual([
+      'wrangler:whoami',
+      'wrangler:deployments',
+      'static-build',
+      'wrangler:deploy',
+    ]);
     expect(parseRootWranglerConfig(join(root, 'wrangler.jsonc'))).toEqual({
       account_id: 'acc123',
     });
@@ -4789,7 +4992,13 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
     await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
 
     expect(exitCalls).toEqual([]);
-    expect(trace).toEqual(['wrangler:whoami', 'build', 'gate', 'wrangler:deploy']);
+    expect(trace).toEqual([
+      'wrangler:whoami',
+      'wrangler:deployments',
+      'build',
+      'gate',
+      'wrangler:deploy',
+    ]);
   });
 
   // An `email/` handler compiles to the worker's `email()` export. The thin static edge
@@ -4815,7 +5024,13 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
     await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
 
     expect(exitCalls).toEqual([]);
-    expect(trace).toEqual(['wrangler:whoami', 'build', 'gate', 'wrangler:deploy']);
+    expect(trace).toEqual([
+      'wrangler:whoami',
+      'wrangler:deployments',
+      'build',
+      'gate',
+      'wrangler:deploy',
+    ]);
   });
 
   it('accepts a valid custom migrations_pattern', async () => {
@@ -4899,7 +5114,13 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
     await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, first.deps);
 
     expect(first.exitCalls).toEqual([]);
-    expect(first.trace).toEqual(['wrangler:whoami', 'build', 'gate', 'wrangler:deploy']);
+    expect(first.trace).toEqual([
+      'wrangler:whoami',
+      'wrangler:deployments',
+      'build',
+      'gate',
+      'wrangler:deploy',
+    ]);
     expect(parseRootWranglerConfig(join(root, 'wrangler.jsonc'))).toMatchObject({
       migrations: [{ tag: 'void-ws-v1', new_sqlite_classes: ['ChatRoomWs'] }],
     });
@@ -4912,7 +5133,13 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
     await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, second.deps);
 
     expect(second.exitCalls).toEqual([]);
-    expect(second.trace).toEqual(['wrangler:whoami', 'build', 'gate', 'wrangler:deploy']);
+    expect(second.trace).toEqual([
+      'wrangler:whoami',
+      'wrangler:deployments',
+      'build',
+      'gate',
+      'wrangler:deploy',
+    ]);
     const raw = readFileSync(join(root, 'wrangler.jsonc'), 'utf8');
     expect(raw).toContain('// Preserve this user-owned configuration.');
     expect(parseRootWranglerConfig(join(root, 'wrangler.jsonc'))).toMatchObject({
@@ -4957,6 +5184,70 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
 });
 
 describe('runCloudflareDeploy — preflight', () => {
+  it('stops before provisioning when the session lists the account but Cloudflare refuses its Workers', async () => {
+    // Unprovisioned D1, so a deploy that got past the check would create a database.
+    const root = d1Project({
+      account_id: 'acc123',
+      name: 'myapp',
+      d1_databases: [{ binding: 'DB', database_name: 'myapp-db' }],
+    });
+    // Let the pinned cf CLI format the refusal exactly as it does during a deploy.
+    const api = await listen(
+      createServer((_request, response) => {
+        response.writeHead(403, { 'Content-Type': 'application/json' });
+        response.end(
+          JSON.stringify({
+            success: false,
+            errors: [{ code: 10_000, message: 'Authentication error' }],
+            result: null,
+          }),
+        );
+      }),
+    );
+    const run = createCloudflareProcessRunner({ root, accountId: 'acc123', env: tokenEnv(api) });
+    const errors: Array<string> = [];
+    const errorSpy = vi.spyOn(log, 'error').mockImplementation((message) => {
+      errors.push(String(message));
+    });
+    const { deps, trace, exitCalls } = harness({
+      runWrangler(operation, options) {
+        trace.push(operation.type);
+        if (operation.type === 'auth.whoami') {
+          return {
+            ...cleanExit,
+            data: {
+              loggedIn: true,
+              email: 'developer@example.com',
+              accounts: [{ id: 'acc123', name: 'Example Account' }],
+              profile: 'personal',
+            },
+          };
+        }
+        return run(operation, options);
+      },
+    });
+
+    try {
+      await expect(
+        runCloudflareDeploy(root, { platform: 'cloudflare', provision: true }, silentCliLog, deps),
+      ).rejects.toBeInstanceOf(ExitError);
+    } finally {
+      errorSpy.mockRestore();
+    }
+
+    expect(exitCalls).toEqual([1]);
+    expect(trace).toEqual(['auth.whoami', 'deployments.status', 'auth.whoami']);
+    const message = errors.join('\n');
+    expect(message).toContain(
+      'Cloudflare refused access to Workers in account Example Account (acc123). Void is signed in to Cloudflare as developer@example.com through the cf profile "personal", which this project uses.',
+    );
+    expect(message).toContain(
+      'Run `void cloudflare login` in this project and sign in to the "personal" profile as a user who can access Workers in account acc123',
+    );
+    expect(message).toContain('Nothing was built or created.');
+    expect(message).toContain('Authentication error');
+  });
+
   it('exits when wrangler is unauthenticated (whoami --json nonzero)', async () => {
     const root = d1Project(PROVISIONED_D1);
     const { deps, trace, exitCalls } = harness({
@@ -5138,7 +5429,7 @@ describe('runCloudflareDeploy — preflight', () => {
     }
 
     expect(exitCalls).toEqual([1]);
-    expect(trace).toEqual(['wrangler:whoami', 'wrangler:containers']);
+    expect(trace).toEqual(['wrangler:whoami', 'wrangler:deployments', 'wrangler:containers']);
     expect(errors.join('\n')).toContain('Cloudflare Containers require the Workers Paid plan');
     expect(errors.join('\n')).toContain('/:account/workers/plans');
     expect(errors.join('\n')).toContain('Containers: Edit');
@@ -5319,6 +5610,7 @@ describe('runCloudflareDeploy — resource provisioning', () => {
     // and the REMOTE D1 apply runs after that (a failed gate never mutates D1).
     expect(trace).toEqual([
       'wrangler:whoami',
+      'wrangler:deployments',
       'provision',
       'build',
       'gate',
@@ -6221,7 +6513,7 @@ describe('runCloudflareDeploy — pre-build queue name validation', () => {
     // Nothing past the gate ran: no probe, no build, no remote D1 apply, no upload.
     expect(wranglerArgs.some((a) => a[0] === 'queues')).toBe(false);
     expect(wranglerArgs.some((a) => a[0] === 'd1')).toBe(false);
-    expect(trace).toEqual(['wrangler:whoami']);
+    expect(trace).toEqual(['wrangler:whoami', 'wrangler:deployments']);
   });
 
   it('rejects a shell-significant name by the grammar', async () => {
@@ -6238,7 +6530,7 @@ describe('runCloudflareDeploy — pre-build queue name validation', () => {
     // The absent-queue branch's `wrangler queues create <name>` guidance is never reached.
     expect(joined).not.toContain('wrangler queues create');
     expect(wranglerArgs.some((a) => a[0] === 'queues')).toBe(false);
-    expect(trace).toEqual(['wrangler:whoami']);
+    expect(trace).toEqual(['wrangler:whoami', 'wrangler:deployments']);
     // Belt and braces: no subshell ever ran.
     expect(existsSync(join(root, 'marker'))).toBe(false);
   });
@@ -12428,6 +12720,36 @@ describe('runCloudflareDeploy — native Cloudflare email step', () => {
     '--env=',
   ];
 
+  it('checks access to the account before email setup changes anything', async () => {
+    const root = emailProject();
+    const { deps, spawns, fetchCalls, exitCalls, trace } = emailHarness({
+      runner: {
+        'deployments status --name myapp --json': {
+          ...cleanExit,
+          status: 1,
+          stderr:
+            'A request to the Cloudflare API (/accounts/acc123/workers/scripts/myapp/deployments) failed.\nAuthentication error [code: 10000]',
+        },
+      },
+    });
+    const errors: Array<string> = [];
+    const errorSpy = vi.spyOn(log, 'error').mockImplementation((message) => {
+      errors.push(String(message));
+    });
+    try {
+      await expect(
+        runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps),
+      ).rejects.toBeInstanceOf(ExitError);
+    } finally {
+      errorSpy.mockRestore();
+    }
+    expect(exitCalls).toEqual([1]);
+    expect(errors.join('\n')).toContain('Nothing was built or created.');
+    expect(spawns.filter(({ args }) => args[0] === 'email')).toEqual([]);
+    expect(fetchCalls).toEqual([]);
+    expect(trace).not.toContain('build');
+  });
+
   it.each([true, false])(
     'sending-only --require-email accepts configured sending (CI: %s)',
     async (isCI) => {
@@ -13988,9 +14310,10 @@ describe('runCloudflareDeploy — previews', () => {
     expect(wranglerArgs.map((args) => args.slice(0, 2))).toEqual([
       ['whoami', '--json'],
       ['deployments', 'status'],
+      ['deployments', 'status'],
       ['previews', 'deploy'],
     ]);
-    expect(wranglerArgs[2]).toEqual(['previews', 'deploy', '--prebuilt', '--preview-name=pr-64']);
+    expect(wranglerArgs[3]).toEqual(['previews', 'deploy', '--prebuilt', '--preview-name=pr-64']);
     expect(existsSync(join(root, '.void/cloudflare-candidate.json'))).toBe(false);
     expect(parseRootWranglerConfig(join(root, 'wrangler.jsonc'))).toEqual({
       name: 'spaapp',

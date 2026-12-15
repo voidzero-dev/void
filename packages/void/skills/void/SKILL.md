@@ -15,6 +15,8 @@ Choose the relevant page under that docs root.
   Use `guide/pages-routing/` for Void Pages or `integrations/frameworks/` for framework integrations.
 - Use `reference/api.md` for public `void` and `@void/*` imports and `reference/config.md`
   for authored settings. Feature guides live under `guide/`.
+- For static files and Worker routing on Cloudflare, see `guide/edge/static-assets.md`.
+  Void can serve copied public files directly. Use middleware or a route when server code must run.
 - For tests, read `guide/testing.md`. Import `createTestEnv()` from `void/testing` for functions
   that need local bindings or a test user. For HTTP requests through middleware, routes,
   pages or Better Auth, run `vp build` first and use `createTestApp()` from `void/testing`.
