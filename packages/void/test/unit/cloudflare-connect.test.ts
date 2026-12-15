@@ -5,7 +5,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 import { connectCloudflare } from '../../src/cli/cloudflare-connect.ts';
 
 const mocks = vi.hoisted(() => ({ authenticate: vi.fn(), select: vi.fn() }));
-vi.mock('../../src/cli/cloudflare-auth.ts', () => ({
+vi.mock('../../src/cli/cloudflare-auth.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/cli/cloudflare-auth.ts')>()),
   createBundledCloudflareAuthRunner: () => vi.fn(),
   ensureCloudflareAuthentication: mocks.authenticate,
 }));

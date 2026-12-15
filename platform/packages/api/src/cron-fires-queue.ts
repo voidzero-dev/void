@@ -1,4 +1,5 @@
 import type { ApiEnv } from './env.ts';
+import { getLimitedUserWorker } from './routing-limits.ts';
 import { previewRouteKey, readRoutingEntry } from './routing-records.ts';
 import type { RoutingEntry } from './routing-records.ts';
 
@@ -54,9 +55,7 @@ async function invokeWorker(
 
   let res: Response;
   try {
-    const worker = limits
-      ? env.DISPATCH.get(message.workerName, {}, { limits })
-      : env.DISPATCH.get(message.workerName);
+    const worker = getLimitedUserWorker(env.DISPATCH, message.workerName, limits);
     res = await worker.fetch(
       new Request('https://internal/__void/scheduled', { method: 'POST', headers, body }),
     );

@@ -379,7 +379,7 @@ describe('plan defaults', () => {
 
   test.each([
     ['hosted, no saved catalog', {}, false, 'free'],
-    ['self-hosted, no saved catalog', { PLATFORM_INSTALLATION_ID: 'install-1' }, false, 'custom'],
+    ['self-hosted, no saved catalog', { PLATFORM_INSTALLATION_ID: 'install-1' }, false, 'standard'],
     ['a saved catalog', {}, true, 'pro'],
   ] as const)(
     'an account on an unknown plan follows the default plan: %s',
