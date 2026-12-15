@@ -49,11 +49,11 @@ Read the [Void documentation](https://void.cloud) online or use the Markdown gui
 ```sh
 git clone https://github.com/voidzero-dev/void.git
 cd void
-vp install
-vp run build:all
+pnpm install
+pnpm vp run build:all
 ```
 
-Use `vp run dev:docs` to preview the docs. See [TESTING.md](./TESTING.md) for verification, [Platform Development](./platform/meta/development/README.md) for platform changes, and [operations](./platform/meta/operations.md) for repository deployments.
+If `vite-plus` is installed globally, you can run `vp install` and `vp run build:all` directly. Use `pnpm vp run dev:docs` to preview the docs. See [TESTING.md](./TESTING.md) for verification, [Platform Development](./platform/meta/development/README.md) for platform changes, and [operations](./platform/meta/operations.md) for repository deployments.
 
 ## License
 
