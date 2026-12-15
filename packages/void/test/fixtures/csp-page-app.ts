@@ -4,7 +4,7 @@ import type { MiddlewareHandler } from 'hono';
 import { NONCE, secureHeaders } from 'hono/secure-headers';
 import { assert, expect } from 'vite-plus/test';
 import { defer } from '../../src/pages/defer.ts';
-import { setPageNonce } from '../../src/pages/nonce.ts';
+import { setPageNonce } from '../../src/pages/page-nonce.ts';
 import { defineMiddleware } from '../../src/runtime/handler/index.ts';
 import { openRequest } from '../../src/runtime/request-scope.ts';
 import { createClientAssetTags } from '../../src/runtime/routing/assets.ts';

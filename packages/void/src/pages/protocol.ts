@@ -33,8 +33,9 @@ import {
   renderHtmlAttrs,
 } from './head.ts';
 import type { HeadConfig } from './head.ts';
-import { requestNonce, setPageNonce } from './nonce.ts';
+import { requestNonce } from './nonce.ts';
 import { withLoaderNotFoundDecision } from './not-found-context.ts';
+import { setPageNonce } from './page-nonce.ts';
 import {
   hasDocumentProps,
   isPageDataRequest,

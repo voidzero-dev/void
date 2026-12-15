@@ -1,23 +1,36 @@
-/**
- * Where the server keeps the nonce of the page it is rendering: a request local that
- * `pages/nonce.ts` creates. It lives on `globalThis` under a `Symbol.for` key so the
- * adapters' copy of this module, which must stay free of server imports, can read it.
- */
-export const PAGE_NONCE_SYMBOL: unique symbol = Symbol.for('void.pageNonce.v1');
+import { currentRequestResources, requestLocal } from '../runtime/request-local.ts';
+import type { RequestLocal } from '../runtime/request-local.ts';
 
-/** @internal The request store's reader for the page's nonce. */
-export type PageNonceSlot = { read(): string | undefined };
+/**
+ * The nonce of the page this request renders, as a request local. A request local is keyed
+ * by its own identity, and the adapters' copy of this module can be a different instance
+ * from the runtime's (Vite's SSR module runner beside the bundled runtime), so every copy
+ * shares the one local under this `Symbol.for` key.
+ */
+const PAGE_NONCE_SYMBOL: unique symbol = Symbol.for('void.pageNonce.v2');
+const shared = globalThis as { [PAGE_NONCE_SYMBOL]?: RequestLocal<string | undefined> };
+shared[PAGE_NONCE_SYMBOL] ??= requestLocal<string | undefined>(() => undefined);
+const pageNonceLocal: RequestLocal<string | undefined> = shared[PAGE_NONCE_SYMBOL];
+
+/**
+ * @internal Record the nonce the page renders with, for `useNonce()` on the server. A
+ * request has one nonce, which rewrites and fallbacks keep, so every page it renders
+ * records the same value.
+ */
+export function setPageNonce(nonce: string): void {
+  pageNonceLocal.set(nonce);
+}
 
 /**
  * @internal What `useNonce()` returns in every adapter. On the server, it is the nonce of
- * the page this request renders, from the request store. In the browser, it is read from
- * the `<meta property="csp-nonce">` tag Void renders when the request has one (Vite's
- * client and preload helper read the same tag). Browsers blank the `nonce` attribute once
- * the page loads, but the property keeps it.
+ * the page this request renders, or `undefined` outside a request. In the browser, it is
+ * read from the `<meta property="csp-nonce">` tag Void renders when the request has one
+ * (Vite's client and preload helper read the same tag). Browsers blank the `nonce`
+ * attribute once the page loads, but the property keeps it.
  */
 export function pageNonce(): string | undefined {
   if (typeof document === 'undefined') {
-    return (globalThis as { [PAGE_NONCE_SYMBOL]?: PageNonceSlot })[PAGE_NONCE_SYMBOL]?.read();
+    return currentRequestResources() ? pageNonceLocal.get() : undefined;
   }
   return document.querySelector<HTMLMetaElement>('meta[property=csp-nonce]')?.nonce || undefined;
 }
