@@ -1,3 +1,8 @@
+import { BROWSER_MANIFEST_VERSION, IMAGES_MANIFEST_VERSION, isRecord } from '@void/deploy-core';
+import type { DeployManifest } from '@void/deploy-core';
+import type { VoidConfig } from '../config.ts';
+import type { InferredBindings } from '../inference/walk.ts';
+
 /**
  * How a Void platform deploy treats each `cloudflare` key in `void.config.ts`.
  *
@@ -12,6 +17,9 @@
  *
  * A key missing from this table is refused, so a new Wrangler key never ships silently.
  * `docs/reference/cloudflare-platform-support.md` renders this table; a test keeps them equal.
+ *
+ * A key the platform applies also carries its `platform` entry here, so its capability check,
+ * its manifest fields and the manifest version it needs can't drift apart.
  */
 export type ManagedCloudflareKeyStatus =
   | 'supported'
@@ -32,7 +40,34 @@ export type ManagedCloudflareKeySupport = {
    * the refusal must not send the user to `--platform cloudflare`.
    */
   readonly voidBuildOwns?: true;
+  /** How a platform applies the key. Every key with an entry is checked and written the same way. */
+  readonly platform?: ManagedCloudflarePlatformSetting;
 };
+
+/** The deploy manifest fields a `cloudflare` key sets on a Void platform. */
+export type ManagedCloudflareManifestFields = {
+  readonly bindings: Partial<DeployManifest['bindings']>;
+};
+
+export type ManagedCloudflarePlatformSetting = {
+  /** The `/capabilities` flag a platform reports when it can apply the key. */
+  readonly capability: string;
+  /** The deploy error from a platform without that capability, thrown before the build. */
+  readonly unavailable: string;
+  /** The oldest manifest version that carries the key, so an older platform refuses it. */
+  readonly manifestVersion: number;
+  /** The manifest fields for this app, or `undefined` when it doesn't use the key. */
+  readonly resolve: (
+    config: VoidConfig,
+    bindings: Pick<InferredBindings, 'needsBrowser'>,
+  ) => ManagedCloudflareManifestFields | undefined;
+};
+
+/** A key's configured `binding` name, when it has one. */
+function configuredBinding(config: VoidConfig, key: string): string | undefined {
+  const value: unknown = config.cloudflare?.[key];
+  return isRecord(value) && typeof value.binding === 'string' ? value.binding : undefined;
+}
 
 const VOID_BUILD_OWNS = {
   status: 'refused',
@@ -66,6 +101,25 @@ const SUPPORT = {
   browser: {
     status: 'proxied',
     note: 'Bound to the platform’s Browser Run proxy. See [Image generation](../guide/image-generation.md).',
+    platform: {
+      capability: 'browserRun',
+      unavailable:
+        'deploy: This Void platform does not support Browser Run, which void/image renders with. Ask its administrator to upgrade with `void platform upgrade`, or set `inference.bindings.browser: false` in void.config.ts if the app renders only with a third-party renderer.',
+      manifestVersion: BROWSER_MANIFEST_VERSION,
+      // `cloudflare.browser` when configured, otherwise the inferred name for an app that imports
+      // `void/image`.
+      resolve(config, bindings) {
+        const inferred = config.inference?.bindings?.browser;
+        const browser =
+          configuredBinding(config, 'browser') ??
+          (bindings.needsBrowser
+            ? typeof inferred === 'string'
+              ? inferred
+              : 'BROWSER'
+            : undefined);
+        return browser === undefined ? undefined : { bindings: { browser } };
+      },
+    },
   },
   build: VOID_BUILD_OWNS,
   cache: { status: 'refused' },
@@ -107,6 +161,16 @@ const SUPPORT = {
   images: {
     status: 'proxied',
     note: 'Bound to the platform’s Images proxy. See [Images](../guide/images.md#void-platform).',
+    platform: {
+      capability: 'images',
+      unavailable:
+        'deploy: This Void platform does not enable Cloudflare Images, which `cloudflare.images` in void.config.ts binds. Ask its administrator to enable Images, or deploy with `void deploy --platform cloudflare`.',
+      manifestVersion: IMAGES_MANIFEST_VERSION,
+      resolve(config) {
+        const images = configuredBinding(config, 'images');
+        return images === undefined ? undefined : { bindings: { images } };
+      },
+    },
   },
   jsx_factory: VOID_BUILD_OWNS,
   jsx_fragment: VOID_BUILD_OWNS,
@@ -210,4 +274,26 @@ export const MANAGED_CLOUDFLARE_KEYS: ReadonlyArray<string> = Object.keys(SUPPOR
 /** The support entry for a `cloudflare` key. Keys Void does not know are refused. */
 export function managedCloudflareKeySupport(key: string): ManagedCloudflareKeySupport {
   return SUPPORT_BY_KEY.get(key) ?? { status: 'refused' };
+}
+
+/** A `cloudflare` key this app uses that the platform applies, with its manifest fields. */
+export type ManagedCloudflareSetting = {
+  readonly key: string;
+  readonly platform: ManagedCloudflarePlatformSetting;
+  readonly fields: ManagedCloudflareManifestFields;
+};
+
+/** Every platform-applied `cloudflare` key this app uses. */
+export function resolveManagedCloudflareSettings(
+  config: VoidConfig,
+  bindings: Pick<InferredBindings, 'needsBrowser'>,
+): Array<ManagedCloudflareSetting> {
+  const settings: Array<ManagedCloudflareSetting> = [];
+  for (const [key, { platform }] of SUPPORT_BY_KEY) {
+    const fields = platform?.resolve(config, bindings);
+    if (platform && fields) {
+      settings.push({ key, platform, fields });
+    }
+  }
+  return settings;
 }

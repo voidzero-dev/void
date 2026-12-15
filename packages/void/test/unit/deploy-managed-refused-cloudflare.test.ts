@@ -73,8 +73,7 @@ vi.mock('../../src/cli/client', () => ({
       }
       return { id: 'proj_1', slug, name: slug };
     }
-    async requireBrowserRunSupport() {}
-    async requireImagesSupport() {}
+    async requireCapability() {}
     async listDeployments() {
       return { deployments: [], activeDeploymentId: null };
     }

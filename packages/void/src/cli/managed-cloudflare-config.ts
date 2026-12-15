@@ -102,8 +102,8 @@ export function checkManagedCloudflareBindings(
     ['r2_buckets', [bindings.r2 ?? [], voidBindingName(inferred.storage, 'STORAGE')]],
     // Dev sync never writes these, so every unbound entry is the app's own.
     ['hyperdrive', [bindings.hyperdrive ?? [], []]],
-    ['browser', [[bindings.browser], []]],
-    ['images', [[bindings.images], []]],
+    // Keys with a `platform` entry in the support table write their own binding, so they always
+    // match here.
   ]);
   const unprovided: Array<string> = [];
   const leftovers: Array<string> = [];
