@@ -24,13 +24,8 @@ import {
   managedCloudflareRefusal,
   managedCloudflareSkipNotes,
 } from './cli/managed-cloudflare-config.ts';
-import {
-  buildStaticManifest,
-  collectAndHashAssets,
-  collectWorkerFiles,
-  resolveBrowserBinding,
-  resolveImagesBinding,
-} from './cli/package.ts';
+import { resolveManagedCloudflareSettings } from './cli/managed-cloudflare-support.ts';
+import { buildStaticManifest, collectAndHashAssets, collectWorkerFiles } from './cli/package.ts';
 import { detectPreset } from './cli/preset.ts';
 import { readConfig, isNodeTarget } from './config.ts';
 import { collectRevalidate } from './isr-config.ts';
@@ -196,8 +191,7 @@ export async function prepareDeployArtifact(
     false,
     {
       bindings,
-      browser: resolveBrowserBinding(config, bindings),
-      images: resolveImagesBinding(config),
+      cloudflareSettings: resolveManagedCloudflareSettings(config, bindings),
       alwaysUseHttps: config.routing?.alwaysUseHttps,
       storage: config.storage,
       database: typeof config.database === 'object' ? config.database : undefined,
