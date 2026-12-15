@@ -431,6 +431,8 @@ test.each([
       projectId: project.id,
       queueName: 'emails',
       proxyToken: heldToken,
+      // Recovery keeps the plan's limits on the queue relay.
+      limits: { cpuMs: 10, subRequests: 50 },
     });
     expect(syncBodies).toHaveLength(1);
     const sync = JSON.parse(syncBodies[0]) as Record<string, unknown>;

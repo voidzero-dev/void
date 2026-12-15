@@ -1321,45 +1321,15 @@ export function voidPlugin(options?: {
   ];
 }
 
-// Re-export runtime types and functions
-export {
-  defineHandler,
-  definePageAction,
-  defineMiddleware,
-  basicAuth,
-  defineScheduled,
-  defineRender,
-  defineHead,
-  matchPage,
-  defineQueue,
-  VoidAssetRewriteError,
-} from './runtime/handler/index.ts';
-
-export type {
-  CloudContext,
-  CloudContextVariables,
-  CloudBindings,
-  CloudEnv,
-  BasicAuthOptions,
-  MatchPageOptions,
-  PageMatch,
-  RenderAssetTags,
-  TypedHandler,
-  TypedQueueHandler,
-  QueueBatch,
-  QueueMessage,
-  QueueRetryOptions,
-} from './runtime/handler/index.ts';
-
-export type { ValidatorSlots, HandlerInput } from './runtime/handler/validator.ts';
+// The handler entry is the public `void/handler`, and the Void plugin sends a bare `void` import
+// there inside an app. Re-export all of it so `void` means the same to TypeScript and Node.
+export * from './runtime/handler/index.ts';
 
 export type { AuthUser } from './runtime/auth/index.ts';
 
 export type { QueueMap } from './runtime/queues/index.ts';
 
-export { defer } from './pages/defer.ts';
-
-export type { Deferred, DeferredState, InferProps } from './pages/defer.ts';
+export type { DeferredState } from './pages/defer.ts';
 
 export type { HeadConfig, HeadDescriptor } from './pages/head.ts';
 

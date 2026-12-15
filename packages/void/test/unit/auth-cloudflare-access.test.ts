@@ -10,7 +10,6 @@ import {
 } from 'jose';
 import type { JWTPayload } from 'jose';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
-import { getAccessIdentity } from '../../src/runtime/auth/access-identity.ts';
 import {
   normalizeTeamDomain,
   resolveIdentitySource,
@@ -20,6 +19,8 @@ import { cloudflareAccess } from '../../src/runtime/auth/cloudflare-access.ts';
 import { DEV_ACCESS_EMAIL } from '../../src/runtime/auth/dispatch-access.ts';
 import { bindVoidAuthRequest } from '../../src/runtime/auth/request-plugins.ts';
 import { envContext } from '../../src/runtime/env/raw.ts';
+// The root `void` entry, where apps import it from.
+import { getAccessIdentity } from '../../src/runtime/handler/index.ts';
 
 const TEAM = 'https://example-team.cloudflareaccess.com';
 const AUD = 'app-aud';

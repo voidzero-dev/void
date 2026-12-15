@@ -3,6 +3,7 @@ import type { AssetConfig, HeaderRule, RedirectRule } from '@void/deploy-core';
 import type { ProjectZeroTrustRouting } from '@void/edge';
 import type { QueryAllowlist } from '@void/isr/core';
 import type { PlatformApplicationProject } from '@void/platform';
+import { getProjectQueueName } from './naming.ts';
 
 /** The routing KV key dispatch serves a custom domain from. */
 export function domainRouteKey(hostname: string): string {
@@ -63,6 +64,9 @@ export type QueueRoutingEntry = Readonly<{
   // without a matching `x-void-internal` header with 401. Absent on entries
   // written by older API versions.
   proxyToken?: string;
+  // The project's plan CPU and subrequest limits, as on its routing entry.
+  // Dispatch applies them to every relay; absent when the plan sets neither.
+  limits?: Record<string, number>;
 }>;
 
 function readRecord(raw: string): Record<string, unknown> | null {
@@ -198,21 +202,57 @@ export function readRoutingEntry(raw: string): RoutingEntry | null {
   return value && isRoutingEntry(value) ? value : null;
 }
 
+function isQueueRoute(value: Record<string, unknown>): value is QueueRoutingEntry {
+  return (
+    typeof value.workerName === 'string' &&
+    typeof value.queueName === 'string' &&
+    ['projectId', 'proxyToken'].every(
+      (key) => value[key] === undefined || typeof value[key] === 'string',
+    ) &&
+    (value.limits === undefined || isNumberMap(value.limits))
+  );
+}
+
 export function readQueueRoute(raw: string): QueueRoutingEntry | null {
   const value = readRecord(raw);
-  if (!value) {
+  if (!value || !isQueueRoute(value)) {
     return null;
   }
-  const { workerName, queueName, projectId, proxyToken } = value;
-  if (
-    typeof workerName !== 'string' ||
-    typeof queueName !== 'string' ||
-    (projectId !== undefined && typeof projectId !== 'string') ||
-    (proxyToken !== undefined && typeof proxyToken !== 'string')
-  ) {
-    return null;
-  }
-  return { workerName, queueName, projectId, proxyToken };
+  const { workerName, queueName, projectId, proxyToken, limits } = value;
+  return { workerName, queueName, projectId, proxyToken, limits };
+}
+
+/** Prefix of the routing keys the dispatch queue relay reads, one per Cloudflare queue. */
+export const QUEUE_ROUTE_PREFIX = 'queue:';
+
+/** The routing key of a project queue's relay entry. */
+export function queueRouteKey(projectId: string, queueName: string): string {
+  return `${QUEUE_ROUTE_PREFIX}${getProjectQueueName(projectId, queueName)}`;
+}
+
+type QueueRouteInput = Omit<QueueRoutingEntry, 'limits'> &
+  Readonly<{ limits: QueueRoutingEntry['limits'] | null }>;
+
+/**
+ * The key and value of a project queue's relay entry. Every write of a new entry
+ * goes through this, so each one carries the plan limits the relay applies, or
+ * none when the plan sets none.
+ */
+export type QueueRouteRecord = Readonly<{ key: string; value: string }>;
+
+export function queueRouteRecord(
+  entry: QueueRouteInput & Readonly<{ projectId: string }>,
+): QueueRouteRecord {
+  return {
+    key: queueRouteKey(entry.projectId, entry.queueName),
+    value: serializeQueueRoute(entry),
+  };
+}
+
+/** Rewrite an existing entry, at the key it was read from, with the same rule. */
+export function serializeQueueRoute(entry: QueueRouteInput): string {
+  const { limits, ...rest } = entry;
+  return JSON.stringify(limits ? { ...rest, limits } : rest);
 }
 
 export function readProjectAlias(raw: string): PlatformApplicationProject | null {
