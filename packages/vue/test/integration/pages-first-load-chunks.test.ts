@@ -15,7 +15,6 @@ import './layout.css';
 import { shellName } from '../src/shell';
 </script>
 <template><main :class="shellName"><slot /></main></template>`,
-    'pages/layout.css': '.root-layout { --root-layout: 1; }\n',
     'pages/index.vue': `<script setup>
 import './index.css';
 import { shared } from '../src/shared';
@@ -25,7 +24,11 @@ import { shared } from '../src/shared';
 import { shared } from '../src/shared';
 </script>
 <template><h1>{{ shared('about') }}</h1></template>`,
-    'pages/counter.island.vue': `<script setup>
+    'pages/counter.island.vue': `<script>
+export const layout = false;
+</script>
+<script setup>
+import './counter.css';
 import Counter from '../src/Counter.vue' with { island: 'load' };
 </script>
 <template><Counter /></template>`,

@@ -16,13 +16,14 @@ export default function Counter() {
     'pages/layout.tsx': `import './layout.css';
 import { shellName } from '../src/shell';
 export default function Layout(props) { return <main class={shellName}>{props.children}</main>; }`,
-    'pages/layout.css': '.root-layout { --root-layout: 1; }\n',
     'pages/index.tsx': `import './index.css';
 import { shared } from '../src/shared';
 export default function Home() { return <h1>{shared('home')}</h1>; }`,
     'pages/about.tsx': `import { shared } from '../src/shared';
 export default function About() { return <h1>{shared('about')}</h1>; }`,
-    'pages/counter.island.tsx': `import Counter from '../src/Counter' with { island: 'load' };
+    'pages/counter.island.tsx': `import './counter.css';
+import Counter from '../src/Counter' with { island: 'load' };
+export const layout = false;
 export default function CounterPage() { return <Counter />; }`,
   },
 });

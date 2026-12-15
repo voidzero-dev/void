@@ -330,7 +330,11 @@ export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOp
     return pendingRescan;
   }
 
-  const clientEntryGraph: ClientEntryGraph = { entries: new Set(), otherEntriesLoad: new Set() };
+  const clientEntryGraph: ClientEntryGraph = {
+    entries: new Set(),
+    pagesLoad: new Set(),
+    otherEntriesLoad: new Set(),
+  };
   // The client build's entries that belong to the Pages client, so `common` leaves them out.
   const pagesClientEntries = new Set(['\0' + CLIENT_ENTRY_ID]);
 

@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'nod
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { expect, it } from 'vite-plus/test';
+import { waitForIslandsHydrated } from './browser-helpers.ts';
 import { createPackageFixtureDir } from './fixture-dir.ts';
 import { killChild, spawnTestServer, startServer } from './integration-helpers.ts';
 import type { StartedServer } from './integration-helpers.ts';
@@ -113,13 +114,6 @@ export function definePagesFirstLoadChunksTest(app: PagesFirstLoadApp): void {
     'applies styles in the order they are imported with $splitting',
     async ({ extraConfig, expected }) => {
       const root = createFixture(app, extraConfig);
-      // Without the island page the islands entry doesn't reach the shell, so with Void's groups
-      // the package's module goes to vendor and the app's to shell. Their styles still share a file.
-      for (const file of readdirSync(join(root, 'pages'))) {
-        if (file.startsWith('counter.island.')) {
-          rmSync(join(root, 'pages', file));
-        }
-      }
       let server: StartedServer | undefined;
       const browser = await launchPagesBrowser();
       try {
@@ -159,6 +153,16 @@ export function definePagesFirstLoadChunksTest(app: PagesFirstLoadApp): void {
           return { color: style.color, background: style.backgroundColor };
         });
         expect(shell).toEqual(expected);
+
+        // The counter opts out of the root layout. Neither entry should link the other's CSS.
+        await page.goto(server.base + '/counter');
+        await waitForIslandsHydrated(page);
+        expect(
+          await page.locator('button').evaluate((button) => getComputedStyle(button).color),
+        ).toBe('rgb(0, 128, 0)');
+        const css = (name: string) => out.page(name).styles.map(out.text).join('\n');
+        expect(css('counter')).not.toContain('--root-layout');
+        expect(css('index')).not.toContain('--counter');
       } finally {
         await browser.close();
         if (server) {
@@ -220,6 +224,8 @@ export const shellName = 'shell';
 `,
     'src/shared.ts': "export const shared = (name: string) => 'shared ' + name;\n",
     'pages/index.css': '.index-page { --index-page: 1; }\n',
+    'pages/counter.css': 'button { --counter: 1; color: green; }\n',
+    'pages/layout.css': '.root-layout { --root-layout: 1; } button { color: red; }\n',
     ...app.files,
   };
   for (const [file, content] of Object.entries(files)) {

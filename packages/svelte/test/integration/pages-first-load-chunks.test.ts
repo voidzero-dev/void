@@ -15,7 +15,6 @@ definePagesFirstLoadChunksTest({
   let { children } = $props();
 </script>
 <main class={shellName}>{@render children()}</main>`,
-    'pages/layout.css': '.root-layout { --root-layout: 1; }\n',
     'pages/index.svelte': `<script>
   import './index.css';
   import { shared } from '../src/shared';
@@ -25,7 +24,11 @@ definePagesFirstLoadChunksTest({
   import { shared } from '../src/shared';
 </script>
 <h1>{shared('about')}</h1>`,
-    'pages/counter.island.svelte': `<script>
+    'pages/counter.island.svelte': `<script module>
+  export const layout = false;
+</script>
+<script>
+  import './counter.css';
   import Counter from '../src/Counter.svelte' with { island: 'load' };
 </script>
 <Counter />`,

@@ -742,7 +742,7 @@ router.visit('/users', { preserveScroll: true });
 
 A production build puts what the first page needs in a few files, so the page can hydrate sooner. Everything the client entry and the root layout import when the page starts goes into a few groups:
 
-- **`styles`**: every stylesheet the first page loads, from packages and from your app, in one file.
+- **`styles`**: the stylesheets your app and its packages import on first load.
 - **`vendor`**: packages from `node_modules`. The file keeps its name until your dependencies change, so returning visitors keep it cached across deploys.
 - **`shell`**: your own modules that the entry and the root layout import.
 - **`common`**: modules the [islands](./islands.md) runtime loads too. Island pages load this file and never the shell.
@@ -751,7 +751,7 @@ Each page, and anything the shell loads with `import()`, keeps its own chunks an
 
 A module in a group runs when the module that imports it runs, not as soon as the group file loads. So a throw from a module that only the layout imports still happens inside the layout's `import()`, and the page shows your [error page](./errors.md).
 
-The `styles` file holds those stylesheets in the order your imports run, the same order the dev server applies them in. Styles split across files could keep that order in only one direction, so with one file a component library still overrides a reset imported before it, and your own stylesheet still overrides the library when you import it after. Island pages load this file too, since they render the root layout. A page's own styles come last.
+Void keeps stylesheets that load together in import order. For example, a component library can override a reset you import before it, and your own stylesheet can override the library. When your app also has island pages, Void separates the styles both entries use from those only one entry needs. This keeps the root layout’s styles off an island page that sets `layout = false` when no other island uses that layout.
 
 The groups reach the root layout's imports when the build adds the layout as an entry, which happens when every page that isn't an island renders it. See [How the root layout loads](./layouts.md#how-the-root-layout-loads).
 
@@ -774,7 +774,7 @@ export default defineConfig({
 });
 ```
 
-To choose your own groups instead, list them. Void adds none of its own, and doesn't turn on `strictExecutionOrder` either. Set it yourself if your groups take what the root layout imports, so a throw there still shows your error page. Keep stylesheets together in one group too: styles spread across files keep their import order in only one direction.
+To choose your own groups instead, list them. Void adds none of its own, and doesn't turn on `strictExecutionOrder` either. Set it yourself if your groups take what the root layout imports, so a throw there still shows your error page. Group stylesheets that load together to preserve their import order. If your app has multiple entries, keep their separate styles in separate groups.
 
 ```ts
 // vite.config.ts
@@ -785,7 +785,7 @@ export default defineConfig({
       output: {
         codeSplitting: {
           groups: [
-            { name: 'styles', tags: ['$initial'], test: /\.css$/, priority: 2 },
+            { name: 'styles', tags: ['$initial'], test: /\.css$/, entriesAware: true, priority: 2 },
             { name: 'charts', test: /node_modules[\\/]echarts/, priority: 1 },
           ],
         },

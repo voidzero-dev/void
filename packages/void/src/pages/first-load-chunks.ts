@@ -8,13 +8,19 @@ import type { Rolldown } from 'vite';
 export type ClientEntryGraph = {
   /** Every entry module of the client build. */
   entries: Set<string>;
-  /** Modules that an entry outside the Pages client, such as the islands runtime, imports statically. */
+  /** Static dependencies of the Pages client and root layout. */
+  pagesLoad: Set<string>;
+  /** Dependencies of other entries, including components hydrated by the islands runtime. */
   otherEntriesLoad: Set<string>;
 };
 
 type ModuleGraphContext = {
   getModuleIds(): IterableIterator<string>;
-  getModuleInfo(id: string): { isEntry: boolean; importedIds: ReadonlyArray<string> } | null;
+  getModuleInfo(id: string): {
+    isEntry: boolean;
+    importedIds: ReadonlyArray<string>;
+    dynamicallyImportedIds: ReadonlyArray<string>;
+  } | null;
 };
 
 /**
@@ -27,17 +33,32 @@ export function recordClientEntryGraph(
   graph: ClientEntryGraph,
 ): void {
   graph.entries.clear();
+  graph.pagesLoad.clear();
   graph.otherEntriesLoad.clear();
   for (const id of context.getModuleIds()) {
     if (context.getModuleInfo(id)?.isEntry) {
       graph.entries.add(id);
     }
   }
-  const pending = [...graph.entries].filter((id) => !pagesEntries.has(id));
-  for (let id = pending.pop(); id !== undefined; id = pending.pop()) {
-    if (!graph.otherEntriesLoad.has(id)) {
-      graph.otherEntriesLoad.add(id);
-      pending.push(...(context.getModuleInfo(id)?.importedIds ?? []));
+  for (const entry of graph.entries) {
+    const pages = pagesEntries.has(entry);
+    const seen = pages ? graph.pagesLoad : graph.otherEntriesLoad;
+    const pending = [entry];
+    for (let id = pending.pop(); id !== undefined; id = pending.pop()) {
+      if (seen.has(id)) {
+        continue;
+      }
+      seen.add(id);
+      const info = context.getModuleInfo(id);
+      if (!info) {
+        continue;
+      }
+      pending.push(...info.importedIds);
+      // The islands runtime loads its components with import(). Their shared dependencies
+      // must stay out of vendor and shell, or hydrating an island can load the layout's CSS.
+      if (!pages) {
+        pending.push(...info.dynamicallyImportedIds);
+      }
     }
   }
 }
@@ -69,20 +90,22 @@ const CSS_AS_VALUE = /[?&](?:inline|url|raw)\b/;
 export function firstLoadChunkGroups(graph: ClientEntryGraph): Rolldown.CodeSplittingOptions {
   return {
     groups: [
-      // Every stylesheet the first page loads, in one file. A page links its stylesheets one file
-      // after another, so styles split across files keep their order only in one direction: a
-      // package's styles could override the layout's, or a reset could override a package's.
-      // One file keeps them in the order their imports run, as in dev. The highest priority claims
-      // them before another group pulls them in with the module that imports them.
+      // Preserve import order within each set of consumers. Merging unrelated styles would
+      // apply the root layout's rules to an island that opted out, or island rules to Pages.
       {
-        name: 'styles',
+        name: (id) => {
+          if (!graph.otherEntriesLoad.has(id)) {
+            return 'styles';
+          }
+          return graph.pagesLoad.has(id) ? 'styles-common' : 'styles-other';
+        },
         tags: ['$initial'],
         test: (id) => isCSSRequest(id) && !CSS_AS_VALUE.test(id),
         priority: 4,
       },
       // What the islands runtime also loads. Rolldown pulls a grouped module's dependencies into
-      // its group, so without this the shell would take them and island pages would load it. The
-      // highest priority claims these modules before vendor and shell can.
+      // its group, so without this the shell would take them and island pages would load it. Claim
+      // these modules before vendor and shell can.
       {
         name: 'common',
         tags: ['$initial'],
