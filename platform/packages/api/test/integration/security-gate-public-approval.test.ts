@@ -59,6 +59,21 @@ async function finding(s: GateSetup) {
 }
 
 describe('publicApproval: admin and the scan gate', () => {
+  it('tells project members who moves the request on', async () => {
+    const status = async (s: GateSetup) => {
+      const response = await app.fetch(
+        new Request(`http://localhost/projects/${s.project.id}/security`, {
+          headers: { Authorization: `Bearer ${s.user.jwt}` },
+        }),
+        s.platform,
+      );
+      return response.json<Record<string, unknown>>();
+    };
+    expect(await status(await setupHeld())).toMatchObject({ publicApproval: 'admin' });
+    await clearTables(env.db);
+    expect(await status(await setupHeld('project'))).toMatchObject({ publicApproval: 'project' });
+  });
+
   it('lets only a platform administrator bypass the scan', async () => {
     const s = await setupHeld();
     const refused = await ownerPost(s, '/zero-trust/public-request/bypass', {

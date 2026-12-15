@@ -108,6 +108,22 @@ export async function publicApprovalRequired(tx: DbOrTx): Promise<boolean> {
 }
 
 /**
+ * Who approves going public, for copy that names who can move a request on: under `admin`
+ * only a platform administrator can bypass the scan. `null` while the saved configuration
+ * is invalid.
+ */
+export async function publicApprovalMode(tx: DbOrTx): Promise<'project' | 'admin' | null> {
+  try {
+    return (await publicApprovalRequired(tx)) ? 'admin' : 'project';
+  } catch (error) {
+    if (error instanceof ZeroTrustConfigurationError) {
+      return null;
+    }
+    throw error;
+  }
+}
+
+/**
  * Under `zeroTrust.publicApproval: admin`, a project member cannot take a step that clears the
  * way to public without an administrator: a scan bypass, or clearing an urgent finding by hand.
  */
