@@ -3289,6 +3289,51 @@ describe('GET /admin/logout', () => {
 });
 
 describe('POST /admin/projects/:id/owner', () => {
+  test('previews a transfer to an account at its project limit as blocked', async () => {
+    const { createDefaultPlanCatalog } = await import('@void/platform/plans');
+    const { writePlanCatalog } = await import('../../src/plans.ts');
+    const catalog = createDefaultPlanCatalog('free');
+    const pro = catalog.plans.find((plan) => plan.id === 'pro')!;
+    await writePlanCatalog(
+      env.db,
+      {
+        ...catalog,
+        plans: [
+          ...catalog.plans,
+          { ...pro, id: 'team', name: 'Team', limits: { ...pro.limits, maxProjects: 1 } },
+        ],
+      },
+      { images: false },
+    );
+    const admin = await createTestUser(env.db, 'admin-limit', 'github', undefined, 'free', 'admin');
+    const owner = await createTestUser(env.db, 'limit-preview-owner');
+    const target = await createTestUser(
+      env.db,
+      'limit-preview-target',
+      'github',
+      undefined,
+      'team',
+    );
+    await createTestProject(env.db, target.id, 'limit-preview-existing');
+    const project = await createTestProject(env.db, owner.id, 'limit-preview-project');
+
+    const response = await req(`/admin/projects/${project.id}/owner/preview`, admin.adminJwt, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ userId: target.id }),
+    });
+
+    expect(response.status).toBe(200);
+    const markup = await response.text();
+    const html = visibleMarkup(markup);
+    expect(html).toContain(`Transfer Ownership: ${project.slug}`);
+    expect(html).toContain(
+      "limit-preview-target's plan allows 1 projects, and they already own that many. Move them to a plan with a higher limit first.",
+    );
+    expect(html).toContain('Resolve the blockers above');
+    expect(markup).not.toContain(`action="/admin/projects/${project.id}/owner"`);
+  });
+
   test('previews owners, plans, suspension, and active-work blockers without auditing', async () => {
     const admin = await createTestUser(
       env.db,
@@ -3329,7 +3374,7 @@ describe('POST /admin/projects/:id/owner', () => {
     expect(html).toContain('pro');
     expect(html).toContain('Suspended (operator_review)');
     expect(visibleMarkup(html)).toContain(`deployment: ${deployment.id} (pending)`);
-    expect(html).toContain('Resolve or cancel all active work');
+    expect(html).toContain('Resolve the blockers above');
     expect(html).not.toContain(`action="/admin/projects/${project.id}/owner"`);
     expect(await env.db.select().from(operatorEvents)).toEqual([]);
     expect(
@@ -3386,7 +3431,7 @@ describe('POST /admin/projects/:id/owner', () => {
     expect(html).toContain('Active work does not block convergence.');
     expect(html).toContain('Apply Convergence');
     expect(html).toContain(`action="/admin/projects/${project.id}/owner"`);
-    expect(html).not.toContain('Resolve or cancel all active work');
+    expect(html).not.toContain('Resolve the blockers above');
     expect(html).not.toContain('The former owner will become');
     expect(html).not.toContain('detach from <code></code>');
     expect(await env.db.select().from(operatorEvents)).toEqual([]);

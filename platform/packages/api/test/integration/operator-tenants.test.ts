@@ -1897,9 +1897,12 @@ test("refuses an ownership transfer that would put the new owner over their plan
       "limit-target's plan allows 1 projects, and they already own that many. Move them to a plan with a higher limit first.",
   };
 
+  // The dry run lists the limit with the other blockers, so a preview still renders.
   const dryRun = await req(`/projects/${project.id}/owner`, { userId: target.id, dryRun: true });
-  expect(dryRun.status).toBe(409);
-  expect(await dryRun.json()).toMatchObject(refusal);
+  expect(dryRun.status).toBe(200);
+  expect((await dryRun.json<{ blockers: unknown }>()).blockers).toEqual([
+    { kind: 'project_limit', id: target.id, status: 'at_limit', message: refusal.message },
+  ]);
   const response = await req(`/projects/${project.id}/owner`, { userId: target.id });
   expect(response.status).toBe(409);
   expect(await response.json()).toMatchObject(refusal);
@@ -1919,4 +1922,27 @@ test("moves a preview at the new owner's project limit, since previews have thei
   expect(
     (await env.db.select().from(projects).where(eq(projects.id, preview.id)))[0],
   ).toMatchObject({ user_id: target.id });
+});
+
+test('refuses to move a preview to an owner who already has ten previews', async () => {
+  const owner = await createTestUser(env.db, 'preview-owner');
+  const target = await createTestUser(env.db, 'preview-target');
+  for (let index = 0; index < 10; index++) {
+    await createTestPreviewProject(env.db, target.id, `preview-full-${index}`);
+  }
+  const preview = await createTestPreviewProject(env.db, owner.id, 'preview-moving');
+  const message =
+    'preview-target already has 10 private previews, the most an account can have. Ask them to remove one first.';
+
+  const dryRun = await req(`/projects/${preview.id}/owner`, { userId: target.id, dryRun: true });
+  expect(dryRun.status).toBe(200);
+  expect((await dryRun.json<{ blockers: unknown }>()).blockers).toEqual([
+    { kind: 'project_limit', id: target.id, status: 'at_limit', message },
+  ]);
+  const response = await req(`/projects/${preview.id}/owner`, { userId: target.id });
+  expect(response.status).toBe(409);
+  expect(await response.json()).toMatchObject({ error: 'project_limit', message });
+  expect(
+    (await env.db.select().from(projects).where(eq(projects.id, preview.id)))[0],
+  ).toMatchObject({ user_id: owner.id });
 });
