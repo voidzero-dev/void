@@ -1,0 +1,581 @@
+import { LIVE_TOPIC_MAX_PARTS, LIVE_TOPIC_PART_SIZE, internalUrl } from './names.ts';
+import {
+  encodedIdBytes,
+  encodedLiveEventSize,
+  fanOutToConnections,
+  liveEvent,
+  payloadTooLargeResponse,
+  subscriberKey,
+  subscriberPrefix,
+  topicStub,
+} from './server-protocol.ts';
+import type {
+  DeliveryRequest,
+  LiveDurableObjectEnv,
+  PublishRequest,
+  RegisterRequest,
+  RegisterResponse,
+  RevokeRequest,
+  RevokedNotice,
+  StaleCheckRequest,
+  SubscriberRow,
+} from './server-protocol.ts';
+import { RevokeMemory } from './server-revokes.ts';
+
+/** A part's subscribers, as it reports them after a publish or when asked. */
+type PartSummary = {
+  count: number;
+  /** The bytes its longest subscription id adds to an encoded event. */
+  idBytes: number;
+};
+
+/** What the root knows about one of its parts. Only in memory: a restarted root asks again. */
+type PartState = {
+  /** The part refused a subscription or reported it holds its capacity. */
+  full: boolean;
+  /** What the part last reported, or `null` when the root hasn't heard since it started. */
+  reported: PartSummary | null;
+  /**
+   * Subscriptions the last report may not include: on their way to the part (`at` is null), or
+   * answered at root tick `at`. Each stays until a report asked for after `at` covers it.
+   */
+  placed: Array<{ idBytes: number; at: number | null }>;
+};
+
+const TOPIC_PRUNE_ALARM_DELAY_MS = 60_000;
+/**
+ * The most bytes a subscription id can add to an encoded event: 256 characters that JSON escapes
+ * as `\u0000`. The root assumes this for a part it hasn't heard from, until it asks.
+ */
+const LONGEST_ENCODED_ID_BYTES = 256 * 6;
+
+/**
+ * One topic. Its root (part 0) holds the first 256 subscriptions, which is all a small topic
+ * has, so a small topic works as it did before parts. A larger topic adds parts of 256 under the
+ * same name: the root places each subscriber in the lowest part with room and forwards every
+ * publish to its parts.
+ */
+export class LiveTopic {
+  private publishChain: Promise<void> = Promise.resolve();
+  /** The root's position: a random epoch per instance and a sequence bumped on each publish. */
+  private readonly cursor = { epoch: crypto.randomUUID().slice(0, 8), seq: 0 };
+  /** Parts in the root's directory, the root included. */
+  private parts: { count: number } | null = null;
+  private readonly partStates = new Map<number, PartState>();
+  private readonly revokes: RevokeMemory;
+  private tick = 0;
+
+  constructor(
+    private readonly state: DurableObjectState,
+    private readonly env: LiveDurableObjectEnv,
+  ) {
+    this.revokes = new RevokeMemory(state.storage);
+  }
+
+  /** Publishes and revokes for a topic run one at a time, in arrival order. */
+  enqueue(task: () => Promise<Response>): Promise<Response> {
+    const run = this.publishChain.catch(() => {}).then(task);
+    this.publishChain = run.then(
+      () => {},
+      () => {},
+    );
+    return run;
+  }
+
+  /**
+   * The root keeps the first subscriptions itself and places the rest in the lowest part with
+   * room, opening a part when every part is full. A replacement goes first to the part holding
+   * the row it replaces, which frees that row's place. When nothing has room, the root looks for
+   * stale rows among its own subscriptions, as a topic without parts always has.
+   */
+  async register(request: RegisterRequest): Promise<Response> {
+    const max = request.limits.maxSubscriptionsPerTopic;
+    if (request.part !== undefined) {
+      const result = await this.store(request, partCapacity(max, request.part), false);
+      return typeof result === 'number'
+        ? Response.json({ ok: true, part: request.part, count: result } satisfies RegisterResponse)
+        : registerRefusal(result);
+    }
+
+    const parts = await this.loadParts(request.streamId, request.topicKey);
+    const partLimit = Math.min(LIVE_TOPIC_MAX_PARTS, Math.ceil(max / LIVE_TOPIC_PART_SIZE));
+    const { replacingPart } = request;
+    if (replacingPart !== undefined && replacingPart > 0 && replacingPart < parts.count) {
+      const response = await this.tryPart(request, replacingPart);
+      if (response) {
+        return response;
+      }
+    }
+    // A topic without parts looks for stale rows as soon as the root is full, as it always has,
+    // so a part opens only past 256 live subscribers.
+    let result = await this.store(
+      request,
+      partCapacity(max, 0),
+      this.subscribedParts(parts).length === 0,
+    );
+    if (typeof result === 'number') {
+      return this.accepted(request, 0, result);
+    }
+    if (result === 'revoked' || partLimit === 1) {
+      return registerRefusal(result);
+    }
+    const markedFull: Array<number> = [];
+    for (let part = 1; part < parts.count; part++) {
+      if (this.partState(part).full) {
+        markedFull.push(part);
+        continue;
+      }
+      const response = await this.tryPart(request, part);
+      if (response) {
+        return response;
+      }
+    }
+    if (parts.count < partLimit) {
+      const part = parts.count++;
+      await this.state.storage.put(partsKey(request.streamId, request.topicKey), parts.count);
+      this.partState(part).reported = { count: 0, idBytes: 0 };
+      const response = await this.tryPart(request, part);
+      if (response) {
+        return response;
+      }
+    }
+    // A part marked full may have room since: an unsubscribe there doesn't reach the root, and
+    // the part replaces this connection's own older row.
+    for (const part of markedFull) {
+      const response = await this.tryPart(request, part);
+      if (response) {
+        return response;
+      }
+    }
+    result = await this.store(request, partCapacity(max, 0), true);
+    return typeof result === 'number' ? this.accepted(request, 0, result) : registerRefusal(result);
+  }
+
+  /** A part's answer to the root asking about its subscribers. */
+  async summary(topic: { streamId: string; topicKey: string }): Promise<Response> {
+    return Response.json(summarize(await this.rows(topic)) satisfies PartSummary);
+  }
+
+  async unregister(row: Partial<SubscriberRow>): Promise<Response> {
+    if (
+      row.streamId &&
+      row.topicKey &&
+      row.connectionId &&
+      row.subscriptionId &&
+      typeof row.generation === 'number' &&
+      typeof row.revision === 'number'
+    ) {
+      await this.state.storage.delete(subscriberKey(row as SubscriberRow));
+    }
+    return Response.json({ ok: true });
+  }
+
+  /**
+   * The root numbers the event, delivers it to its own subscribers and forwards it to every part
+   * at once. It answers after all of them, so the next publish can't overtake this one.
+   */
+  async publish(message: PublishRequest): Promise<Response> {
+    if (message.part !== undefined) {
+      const rows = await this.rows(message);
+      const { response, removed } = await this.deliver(rows, message);
+      return response.status === 413
+        ? response
+        : Response.json(summarize(rows, removed) satisfies PartSummary);
+    }
+    // Numbered before the rows are read, so a subscriber stored after that starts after this
+    // event. A refused publish leaves a gap, which a resume reports as missed.
+    const event = { ...message, cursor: `${this.cursor.epoch}:${++this.cursor.seq}` };
+    const rows = await this.rows(message);
+    const parts = await this.loadParts(message.streamId, message.topicKey);
+    // Every subscriber gets the event or none does: check it against the longest subscription id
+    // it will carry before delivering anywhere. A part the root isn't sure of is asked first.
+    const room = message.limits.maxEncodedEventSize - encodedLiveEventSize(liveEvent('', event));
+    const own = summarize(rows);
+    if (own.count > 0 && own.idBytes > room) {
+      return payloadTooLargeResponse(message.limits.maxEncodedEventSize);
+    }
+    const unsure = this.subscribedParts(parts).filter((part) => this.partIdBytes(part) > room);
+    await Promise.all(
+      unsure.map((part) =>
+        this.exchange(
+          '/summary',
+          { streamId: message.streamId, topicKey: message.topicKey },
+          part,
+          message.limits,
+        ),
+      ),
+    );
+    if (this.subscribedParts(parts).some((part) => this.partIdBytes(part) > room)) {
+      return payloadTooLargeResponse(message.limits.maxEncodedEventSize);
+    }
+    const targets = this.subscribedParts(parts);
+    // Delivery is at most once: a part that doesn't answer misses the event like a connection that
+    // doesn't, and the publish still succeeds, since a retry would deliver it twice elsewhere.
+    const [local, ...forwarded] = await Promise.all([
+      this.deliver(rows, event),
+      ...targets.map((part) => this.exchange('/publish', event, part, event.limits)),
+    ]);
+    for (const response of [local.response, ...forwarded]) {
+      if (response?.status === 413) {
+        return response;
+      }
+    }
+    return Response.json({ ok: true });
+  }
+
+  /**
+   * Removes the owner's rows here and, from the root, in every part, and tells their
+   * connections. The rows are gone when this answers; telling a connection is best effort.
+   */
+  async revoke(request: RevokeRequest): Promise<Response> {
+    await this.revokes.record(request.owner, request.revokedAt);
+    await this.schedulePruneAlarm();
+
+    const revoked = [...(await this.rows(request))].filter(
+      ([, row]) => row.owner === request.owner,
+    );
+    if (revoked.length > 0) {
+      await this.state.storage.delete(revoked.map(([key]) => key));
+    }
+    const notify = (): Promise<void> =>
+      fanOutToConnections(
+        this.env,
+        revoked,
+        '/revoked',
+        (subscriptions) => ({ subscriptions }) satisfies RevokedNotice,
+        1500,
+      );
+
+    if (request.part !== undefined) {
+      await notify();
+      return Response.json({ ok: true });
+    }
+    const parts = await this.loadParts(request.streamId, request.topicKey);
+    const forwarded = await Promise.all([
+      notify().then(() => null),
+      ...Array.from({ length: parts.count - 1 }, (_, index) =>
+        this.toPart('/revoke', request, index + 1),
+      ),
+    ]);
+    for (const response of forwarded) {
+      if (response && !response.ok) {
+        return new Response(`live: revoke failed in a topic part: ${await response.text()}`, {
+          status: 502,
+        });
+      }
+    }
+    return Response.json({ ok: true });
+  }
+
+  /**
+   * Drops rows whose connection is gone and revokes older than five minutes. The root also
+   * forgets which parts were full, so it asks them again after rows left without a publish.
+   */
+  async alarm(): Promise<void> {
+    const rows = await this.state.storage.list<SubscriberRow>({ prefix: 'sub:' });
+    const staleKeys = await this.findStaleSubscriberKeys([...rows], 1500);
+    if (staleKeys.length > 0) {
+      await this.state.storage.delete(staleKeys);
+    }
+    for (const state of this.partStates.values()) {
+      state.full = false;
+    }
+    const revokes = await this.revokes.expire();
+    if (rows.size > staleKeys.length || revokes > 0) {
+      await this.schedulePruneAlarm();
+    }
+  }
+
+  private accepted(request: RegisterRequest, part: number, count: number): Response {
+    // The cursor is read once the row is in place, so an event published before then counts as
+    // missed rather than being lost silently.
+    const cursor = `${this.cursor.epoch}:${this.cursor.seq}`;
+    return Response.json({
+      ok: true,
+      part,
+      count,
+      cursor,
+      ...(request.resume !== undefined && { missed: request.resume !== cursor }),
+    } satisfies RegisterResponse);
+  }
+
+  private async tryPart(request: RegisterRequest, part: number): Promise<Response | null> {
+    // A revoke that finished while this request waited must still hold.
+    if (await this.revokes.refuses(request.owner, request.authorizedAt)) {
+      return registerRefusal('revoked');
+    }
+    const state = this.partState(part);
+    const placement = {
+      idBytes: encodedIdBytes(request.subscriptionId),
+      at: null as number | null,
+    };
+    state.placed.push(placement);
+    const { resume: _resume, replacingPart: _replacing, ...forwarded } = request;
+    const response = await this.toPart('/register', forwarded, part).finally(() => {
+      placement.at = ++this.tick;
+    });
+    if (response.status === 409) {
+      state.placed.splice(state.placed.indexOf(placement), 1);
+      state.full = true;
+      return null;
+    }
+    if (!response.ok) {
+      return response;
+    }
+    const registered = await response.json<RegisterResponse>();
+    // A part this fills is skipped by the next subscriber without asking.
+    state.full = registered.count >= partCapacity(request.limits.maxSubscriptionsPerTopic, part);
+    return this.accepted(request, part, registered.count);
+  }
+
+  /**
+   * Stores the row unless this object already holds `capacity` live rows, looking for stale rows
+   * to make room when `reclaim` is set. Returns the new count.
+   */
+  private async store(
+    row: RegisterRequest,
+    capacity: number,
+    reclaim: boolean,
+  ): Promise<number | 'full' | 'revoked'> {
+    const current = await this.rows(row);
+    const deletedKeys = new Set<string>();
+    for (const [key, value] of current) {
+      if (
+        value.connectionId === row.connectionId &&
+        (value.generation < row.generation || value.subscriptionId === row.subscriptionId)
+      ) {
+        deletedKeys.add(key);
+      }
+    }
+
+    let activeRows = [...current].filter(([key]) => !deletedKeys.has(key));
+    if (reclaim && activeRows.length >= capacity) {
+      for (const key of await this.findStaleSubscriberKeys(
+        activeRows,
+        row.limits.deliveryAttemptTimeoutMs,
+      )) {
+        deletedKeys.add(key);
+      }
+      activeRows = activeRows.filter(([key]) => !deletedKeys.has(key));
+    }
+
+    if (deletedKeys.size > 0) {
+      await this.state.storage.delete([...deletedKeys]);
+    }
+    if (activeRows.length >= capacity) {
+      return 'full';
+    }
+    // Checked after every await above: a revoke that finished meanwhile must still hold.
+    if (await this.revokes.refuses(row.owner, row.authorizedAt)) {
+      return 'revoked';
+    }
+    await this.state.storage.put(subscriberKey(row), storedRow(row));
+    await this.schedulePruneAlarm();
+    return activeRows.length + 1;
+  }
+
+  /**
+   * Sends a part a request whose answer reports its subscribers (a publish, or a summary) and
+   * learns from the answer. A report covers what was placed before it was asked for.
+   */
+  private async exchange(
+    path: '/publish' | '/summary',
+    message: { streamId: string; topicKey: string },
+    part: number,
+    limits: PublishRequest['limits'],
+  ): Promise<Response | null> {
+    const sentAt = ++this.tick;
+    const response = await this.toPart(path, message, part).catch(() => null);
+    const summary = response?.ok ? await response.json<PartSummary>().catch(() => null) : null;
+    if (summary) {
+      const state = this.partState(part);
+      state.reported = summary;
+      state.placed = state.placed.filter(
+        (placement) => placement.at === null || placement.at > sentAt,
+      );
+      state.full = summary.count >= partCapacity(limits.maxSubscriptionsPerTopic, part);
+    }
+    return response;
+  }
+
+  /** The longest id an event to this part may carry, as far as the root knows. */
+  private partIdBytes(part: number): number {
+    const state = this.partState(part);
+    return Math.max(
+      state.reported?.idBytes ?? LONGEST_ENCODED_ID_BYTES,
+      ...state.placed.map((placement) => placement.idBytes),
+    );
+  }
+
+  /** The parts that may hold subscribers. A part that reported none doesn't count. */
+  private subscribedParts(parts: { count: number }): Array<number> {
+    const subscribed: Array<number> = [];
+    for (let part = 1; part < parts.count; part++) {
+      const state = this.partState(part);
+      if (state.reported?.count !== 0 || state.placed.length > 0) {
+        subscribed.push(part);
+      }
+    }
+    return subscribed;
+  }
+
+  /** Sends the event to each connection holding `rows` and drops the rows that are gone. */
+  private async deliver(
+    rows: Map<string, SubscriberRow>,
+    message: PublishRequest,
+  ): Promise<{ response: Response; removed: Set<string> }> {
+    let refused: Response | null = null;
+    const removed: Array<string> = [];
+    await fanOutToConnections(
+      this.env,
+      rows,
+      '/deliver',
+      (subscriptions) =>
+        ({
+          streamId: message.streamId,
+          topic: message.topic,
+          data: message.data,
+          type: message.type,
+          eventId: message.eventId,
+          cursor: message.cursor,
+          subscriptions,
+        }) satisfies DeliveryRequest,
+      message.limits.deliveryAttemptTimeoutMs,
+      async (response, items) => {
+        if (response?.status === 413) {
+          refused = response;
+          return true;
+        }
+        removed.push(...(await staleKeys(response, items)));
+        return false;
+      },
+    );
+    if (removed.length > 0) {
+      await this.state.storage.delete(removed);
+    }
+    return { response: refused ?? Response.json({ ok: true }), removed: new Set(removed) };
+  }
+
+  private async findStaleSubscriberKeys(
+    entries: Array<[string, SubscriberRow]>,
+    timeoutMs: number,
+  ): Promise<Array<string>> {
+    const stale: Array<string> = [];
+    await fanOutToConnections(
+      this.env,
+      entries,
+      '/check',
+      (subscriptions) => ({ subscriptions }) satisfies StaleCheckRequest,
+      timeoutMs,
+      async (response, items) => {
+        stale.push(...(await staleKeys(response, items)));
+        return false;
+      },
+    );
+    return stale;
+  }
+
+  private async loadParts(streamId: string, topicKey: string): Promise<{ count: number }> {
+    if (!this.parts) {
+      const count = await this.state.storage.get<number>(partsKey(streamId, topicKey));
+      this.parts ??= { count: count ?? 1 };
+    }
+    return this.parts;
+  }
+
+  private rows(topic: { streamId: string; topicKey: string }): Promise<Map<string, SubscriberRow>> {
+    return this.state.storage.list<SubscriberRow>({
+      prefix: subscriberPrefix(topic.streamId, topic.topicKey),
+    });
+  }
+
+  private toPart(
+    path: string,
+    message: { streamId: string; topicKey: string },
+    part: number,
+  ): Promise<Response> {
+    return topicStub(this.env, message.streamId, message.topicKey, part).fetch(internalUrl(path), {
+      method: 'POST',
+      body: JSON.stringify({ ...message, part }),
+    });
+  }
+
+  private partState(part: number): PartState {
+    let state = this.partStates.get(part);
+    if (!state) {
+      state = { full: false, reported: null, placed: [] };
+      this.partStates.set(part, state);
+    }
+    return state;
+  }
+
+  private async schedulePruneAlarm(): Promise<void> {
+    await this.state.storage.setAlarm?.(Date.now() + TOPIC_PRUNE_ALARM_DELAY_MS);
+  }
+}
+
+function registerRefusal(reason: 'full' | 'revoked'): Response {
+  return reason === 'revoked'
+    ? new Response('revoked', { status: 403 })
+    : new Response('topic full', { status: 409 });
+}
+
+/** How many subscriptions part `part` may hold under the topic's limit. */
+function partCapacity(maxSubscriptionsPerTopic: number, part: number): number {
+  return Math.max(
+    0,
+    Math.min(LIVE_TOPIC_PART_SIZE, maxSubscriptionsPerTopic - part * LIVE_TOPIC_PART_SIZE),
+  );
+}
+
+function partsKey(streamId: string, topicKey: string): string {
+  return `parts:${streamId}:${topicKey}`;
+}
+
+/** How many rows remain once `removed` are gone, and the longest id among them. */
+function summarize(
+  rows: Map<string, SubscriberRow>,
+  removed: ReadonlySet<string> = new Set(),
+): PartSummary {
+  let count = 0;
+  let idBytes = 0;
+  for (const [key, row] of rows) {
+    if (!removed.has(key)) {
+      count++;
+      idBytes = Math.max(idBytes, encodedIdBytes(row.subscriptionId));
+    }
+  }
+  return { count, idBytes };
+}
+
+/**
+ * The keys a `/deliver` or `/check` answer says are stale: all of them when the connection is
+ * gone. A missing answer doesn't prove a still-open connection is gone.
+ */
+async function staleKeys(
+  response: Response | null,
+  items: Array<{ key: string }>,
+): Promise<Array<string>> {
+  if (response?.status === 410 || response?.status === 404) {
+    return items.map((item) => item.key);
+  }
+  if (!response?.ok) {
+    return [];
+  }
+  const result = (await response.json().catch(() => null)) as { stale?: Array<number> } | null;
+  return (result?.stale ?? []).flatMap((index) => items[index]?.key ?? []);
+}
+
+function storedRow(row: RegisterRequest): SubscriberRow {
+  return {
+    streamId: row.streamId,
+    topic: row.topic,
+    topicKey: row.topicKey,
+    connectionId: row.connectionId,
+    subscriptionId: row.subscriptionId,
+    generation: row.generation,
+    revision: row.revision,
+    lastSeenAt: row.lastSeenAt,
+    owner: row.owner ?? null,
+  };
+}
