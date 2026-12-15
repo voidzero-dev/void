@@ -1396,5 +1396,3 @@ export async function hasPendingSecurityNotifications(db: Db): Promise<boolean> 
     .limit(1);
   return row !== undefined;
 }
-
-export type { SecurityNotificationKind };
