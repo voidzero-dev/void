@@ -288,7 +288,7 @@ Earlier versions rejected `subscribe()` with `TOPIC_FULL`. It now stays pending 
 
 ### Hidden Tabs
 
-Each open tab holds a connection Durable Object, billed for as long as the stream is open. When a tab has been hidden for 60 seconds, the client closes its connection and its subscriptions become `paused`. When the tab is visible again, the client reconnects and resubscribes. Subscriptions go back to `live` with `missed: true` if the topic published while the tab was away. Retries and reconnects also wait while a tab is hidden. Earlier versions kept hidden tabs connected, so if your app relies on background tabs updating, set `releaseHiddenAfter` when you upgrade, as shown below.
+Each open tab holds a connection Durable Object, billed for as long as the stream is open. When a tab has been hidden for 60 seconds, the client closes its connection and its subscriptions become `paused`. When the tab is visible again, the client reconnects and resubscribes. Subscriptions go back to `live` with `missed: true` if the topic published while the tab was away. Retries and reconnects also wait while a tab is hidden, unless `releaseHiddenAfter` is `false`. Earlier versions kept hidden tabs connected, so if your app relies on background tabs updating, set `releaseHiddenAfter` when you upgrade, as shown below.
 
 A topic's Durable Object can restart while no one publishes, and then Void can't tell what a returning tab missed. So after a long absence, expect `missed: true` even on a quiet topic, and keep the reload cheap.
 
@@ -394,7 +394,7 @@ By default, a stream allows:
 
 - `256` active subscriptions per browser connection
 - `16,384` active subscriptions per topic
-- `100` subscribe or unsubscribe operations per control request. `void/live/client` splits larger batches to fit the stream's limit. A server from before the `ready` event doesn't announce its limit, so after waiting a second for it, the client sends up to 100.
+- `100` subscribe or unsubscribe operations per control request. `void/live/client` splits larger batches to fit the stream's limit. If the stream hasn't sent its limit within a second, the client sends at most 100 operations per request until it does.
 - `100` queued events per connection
 - `64 KiB` per encoded event envelope
 

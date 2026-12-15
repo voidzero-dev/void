@@ -982,6 +982,41 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
     ]);
   });
 
+  it('sends a request again within a lower limit that arrives while it is out', async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      if (fetchMock.mock.calls.length === 1) {
+        // The limit arrives behind a buffering proxy, after the fallback sent its request.
+        MockEventSource.instances[0].emit(
+          'ready',
+          JSON.stringify({ maxOperationsPerControlRequest: 10 }),
+        );
+      }
+      return controlBody(init).operations.length > 10
+        ? Response.json(
+            {
+              accepted: false,
+              error: { code: 'BAD_REQUEST', message: 'live: too many operations' },
+            },
+            { status: 400 },
+          )
+        : ackAll(init);
+    });
+    const live = openLive(fetchMock);
+    const subscribed = Array.from({ length: 20 }, (_, index) =>
+      live.subscribe({ id: `card-${index}`, topic: `post:${index}` }),
+    );
+    await Promise.resolve();
+    MockEventSource.instances[0].emit('open', new Event('open'));
+    await vi.advanceTimersByTimeAsync(1000);
+    await Promise.all(subscribed);
+
+    expect(fetchMock.mock.calls.map(([, init]) => controlBody(init).operations.length)).toEqual([
+      20, 10, 10,
+    ]);
+    expect(MockEventSource.instances).toHaveLength(1);
+  });
+
   it('retries every refused subscription on one timer, in one request', async () => {
     vi.useFakeTimers();
     let full = true;

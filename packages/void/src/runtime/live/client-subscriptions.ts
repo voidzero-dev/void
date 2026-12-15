@@ -108,7 +108,7 @@ export class LiveClientSubscriptions {
   private updating = false;
   private dirty = false;
   private started = false;
-  closed = false;
+  private closed = false;
 
   constructor(
     private readonly connection: LiveClientConnection,
@@ -398,9 +398,12 @@ export class LiveClientSubscriptions {
 
   /** The request failed as a whole, so the server's view is unknown. A new stream resets it. */
   private failed(batch: Array<ControlEntry>, error: LiveSubscriptionError, current: boolean): void {
+    // The stream's limit dropped below this request while it was out (a `ready` after the
+    // fallback). The server applied none of it, so the next pass sends it again within the limit.
+    const resend = current && batch.length > this.connection.maxOperations;
     for (const { operation, subscription } of batch) {
       if (operation.kind === 'unsubscribe') {
-        if (subscription.removal && this.wanted.get(subscription.id) === subscription) {
+        if (!resend && subscription.removal && this.wanted.get(subscription.id) === subscription) {
           // It stays wanted, so the new stream restores it.
           this.removing.delete(subscription);
           subscription.removal.reject(error);
@@ -408,11 +411,11 @@ export class LiveClientSubscriptions {
         }
       } else if (this.wanted.get(subscription.id) !== subscription) {
         settle(subscription, error);
-      } else if (current && !error.retryable) {
+      } else if (current && !resend && !error.retryable) {
         this.refuse(subscription, error);
       }
     }
-    if (current) {
+    if (current && !resend) {
       this.connection.drop(error);
     }
   }
@@ -537,7 +540,7 @@ function sameStatus(current: LiveSubscriptionStatus, next: LiveSubscriptionStatu
   }
 }
 
-export function closedError(): Error {
+function closedError(): Error {
   return new Error('live: stream is closed.');
 }
 

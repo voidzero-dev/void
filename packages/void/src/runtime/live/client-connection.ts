@@ -13,7 +13,7 @@ export type EventSourceConstructor = new (
 /**
  * - `closed`: nothing needs the stream.
  * - `connecting`: the stream is opening, or waits for `retry` after it dropped.
- * - `open`: the stream sent `ready`, so control requests can go out.
+ * - `open`: the stream sent `ready`, or a second passed without it, so control requests can go out.
  * - `paused`: the tab is hidden, and the stream waits for it to be visible.
  */
 export type LiveConnectionState = 'closed' | 'connecting' | 'open' | 'paused';
@@ -53,11 +53,11 @@ export function backoff(retryDelay: number, attempt: number): number {
 export class LiveClientConnection {
   state: LiveConnectionState = 'closed';
   generation = 0;
-  /** The most operations one control request may carry, from the stream's `ready` event. */
+  /** The most operations one control request may carry: from `ready`, or 100 until it arrives. */
   maxOperations: number = LEGACY_MAX_OPERATIONS;
   /** While `connecting` waits to reopen: when, and why the stream dropped. */
   retry: { at: number; error: Error } | null = null;
-  hidden: boolean = false;
+  hidden = false;
 
   private wanted = false;
   /** The tab stayed hidden for `releaseHiddenAfter`, so the stream stays closed until it's visible. */
