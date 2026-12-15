@@ -339,7 +339,7 @@ Sessions that Access started continue until they expire or the person signs out.
 
 Either one gives the app auth of its own, so Access sign-in stops when you deploy it, not when the project goes public. Until then, visitors still pass Access to reach the app, then sign in with its methods.
 
-If the project becomes protected again, Access decides on the next request: a session for the same email continues, and a session for anyone else ends.
+If the project becomes protected again and the app still has no auth of its own, Access decides on the next request: a session for the same email continues, and a session for anyone else ends. An app that kept the reset sender or a social provider keeps its own sign-in. To sign visitors in with Access again, add [`cloudflareAccess()`](#cloudflare-access).
 
 Framework apps such as Astro can't use Void auth on a Void platform yet. Read the visitor with [`getAccessIdentity()`](./platform/administration/zero-trust.md#what-your-app-receives) instead.
 
