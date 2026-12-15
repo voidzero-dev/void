@@ -168,16 +168,16 @@ export function AvatarRing({ id, color }: { id: string; color: string }) {
 <!-- components/AvatarRing.vue -->
 <script setup lang="ts">
 import { useNonce } from '@void/vue';
+import { computed } from 'vue';
 
 const { id, color } = defineProps<{ id: string; color: string }>();
 const nonce = useNonce();
+const css = computed(() => `.ring-${id} { box-shadow: 0 0 0 3px ${color}; }`);
 </script>
 
 <template>
-  <!-- templates can't hold a literal <style>, so use component is="style" -->
-  <component is="style" :nonce="nonce">
-    .ring-{{ id }} { box-shadow: 0 0 0 3px {{ color }}; }
-  </component>
+  <!-- templates can't hold a literal <style>, and text children are escaped -->
+  <component is="style" :nonce="nonce" :innerHTML="css" />
   <img :class="`ring-${id}`" :src="`/avatars/${id}.png`" alt="" />
 </template>
 ```
@@ -189,12 +189,12 @@ const nonce = useNonce();
 
   let { id, color }: { id: string; color: string } = $props();
   const nonce = useNonce();
+  // Without a policy there is no nonce, so leave the attribute out.
+  const nonceAttr = nonce ? ` nonce="${nonce}"` : '';
 </script>
 
-<!-- a top-level <style> becomes component CSS, so render this one at runtime -->
-<svelte:element this="style" {nonce}>
-  {`.ring-${id} { box-shadow: 0 0 0 3px ${color}; }`}
-</svelte:element>
+<!-- a top-level <style> becomes component CSS, and text children are escaped -->
+{@html `<style${nonceAttr}>.ring-${id} { box-shadow: 0 0 0 3px ${color}; }</style>`}
 <img class="ring-{id}" src="/avatars/{id}.png" alt="" />
 ```
 
@@ -215,9 +215,11 @@ export function AvatarRing(props: { id: string; color: string }) {
 
 :::
 
-`useNonce()` returns the same value on the server and in the browser, so the tag hydrates without a mismatch, and a style the component adds later in the browser is allowed too. One page load has one nonce: client navigation keeps the page's policy, so the nonce stays valid until the next full load. Without a policy, `useNonce()` returns `undefined` and the attribute is left out. Call it where your framework allows context reads: in a component's body, `setup`, or initialization.
+Each pattern writes the CSS as is, so selectors with `>` and nesting with `&` work. Vue and Svelte escape text children, which would break them, hence `:innerHTML` and `{@html}`. Since nothing is escaped, check values that come from users before they reach the CSS: a `color` containing `</style>` would end the tag early. In Svelte that also happens in the browser, each time `{@html}` renders the tag again with a new value.
 
-In React, a `<style>` with `precedence` must carry the nonce: React hoists it into the head and drops a style whose nonce doesn't match the page's.
+`useNonce()` returns the same value on the server and in the browser, so the tag hydrates without a mismatch, and a style the component adds later in the browser is allowed too. One page load has one nonce: client navigation keeps the page's policy, so the nonce stays valid until the next full load. Without a policy, `useNonce()` returns `undefined` and the attribute is left out. Call it while the component renders: in its body, `setup`, or initialization.
+
+In React, a `<style>` with `precedence` must carry the nonce: React hoists it into the head and drops a style whose nonce doesn't match the page's. React stamps a nonce on the styles it hoists from React 19.2 on. React 19.0 and 19.1 hoist them without one, so the policy blocks them: on those versions, leave out `precedence` or move the CSS into a stylesheet file.
 
 Don't set `nonce` on `head.script` entries yourself: Void adds it, and leaves it out of the page data sent to the browser.
 
@@ -246,7 +248,7 @@ A stylesheet or font on another host, from `head.link` or `useHead()`, needs its
 
 A nonce changes on every request, so it can't be cached. Pages with [`revalidate`](../edge/revalidation.md) or [edge prerendering](../edge/prerendering.md), including Markdown pages, render on every request under a policy, and `void build` lists them.
 
-HTML served unchanged from assets, such as `output: 'static'` builds, `public/*.html` and prerendered pages, has no nonce, so it gets no policy from `csp`, even when the request passes through the Worker. Send one with a [header rule](../edge/headers.md) that lists hashes if you need it.
+HTML served from assets, such as `output: 'static'` builds and `public/*.html`, has no nonce, so it gets no policy from `csp`, even when the request passes through the Worker. Send one with a [header rule](../edge/headers.md) that lists hashes if you need it.
 
 A missing path with a file extension, such as `/old.html`, gets the `404.html` the build writes. Void's default page gets the request's nonce, but one built from `pages/_not-found` or your own `public/404.html` has none, so its scripts don't run under the policy.
 

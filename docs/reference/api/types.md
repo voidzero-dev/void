@@ -80,6 +80,8 @@ declare module 'void' {
 // c.get("requestId") → string
 ```
 
+`CspConfig` is the type of `csp` in `void.config.ts`: `import type { CspConfig } from 'void/config'`. See [Content Security Policy](../../guide/pages-routing/content-security-policy.md).
+
 Variables declared in Hono's `ContextVariableMap`, such as `secureHeadersNonce` from `hono/secure-headers`, are typed as well. If both declare a key, the `CloudContextVariables` type applies to `c.get()` and `c.set()`.
 
 See [Type Safety](../../guide/type-safety.md#context-variables) for details.

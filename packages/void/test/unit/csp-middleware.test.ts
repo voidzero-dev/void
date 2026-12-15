@@ -121,6 +121,23 @@ describe('CSP step', () => {
     );
   });
 
+  it('drops a report destination set at request time that would start another directive', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const app = createApp();
+    app.use(async (c, next) => {
+      const csp = c.get('csp');
+      if (csp) {
+        c.set('csp', { ...csp, report: '/r; script-src *' });
+      }
+      await next();
+    });
+    app.get('/', (c) => c.html(HTML));
+    const policy = (await request(app, '/')).headers.get('content-security-policy');
+    expect(policy).not.toContain('report-uri');
+    expect(policy?.match(/script-src/g)).toHaveLength(1);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('Dropped "/r; script-src *"'));
+  });
+
   it('appends to a policy the app sends itself, so browsers apply both', async () => {
     const app = createApp();
     app.use(async (c, next) => {

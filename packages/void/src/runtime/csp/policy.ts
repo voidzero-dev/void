@@ -245,8 +245,17 @@ export function cspHeader(
     // A directive without sources, such as upgradeInsecureRequests: [], stands alone.
     return sources.length > 0 ? `${kebab(name)} ${sources.join(' ')}` : kebab(name);
   });
-  if (resolved.report !== false) {
-    parts.push(`report-uri ${resolved.report === true ? CSP_REPORT_PATH : resolved.report}`);
+  // Checked here too, since middleware can set it through c.set('csp') after config validation.
+  const report =
+    resolved.report === true
+      ? CSP_REPORT_PATH
+      : resolved.report === false
+        ? undefined
+        : resolved.report;
+  if (report !== undefined && (typeof report !== 'string' || !VALID_SOURCE.test(report))) {
+    onInvalid?.('report', report);
+  } else if (report !== undefined) {
+    parts.push(`report-uri ${report}`);
   }
   return [
     resolved.reportOnly ? 'Content-Security-Policy-Report-Only' : 'Content-Security-Policy',
