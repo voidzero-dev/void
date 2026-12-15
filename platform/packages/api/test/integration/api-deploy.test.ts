@@ -1453,6 +1453,76 @@ describe('POST /projects/:id/deploy', () => {
     expect(resource.binding_name).toBe('DB');
   });
 
+  describe('resourcesPerProject', () => {
+    async function teamWithResourceLimit(resourcesPerProject: number) {
+      const catalog = createDefaultPlanCatalog('free');
+      const pro = catalog.plans.find((plan) => plan.id === 'pro')!;
+      await writePlanCatalog(
+        env.db,
+        {
+          ...catalog,
+          plans: [
+            ...catalog.plans,
+            { ...pro, id: 'team', name: 'Team', limits: { ...pro.limits, resourcesPerProject } },
+          ],
+        },
+        { images: false },
+      );
+      const user = await createTestUser(env.db, 'resource-owner', 'github', undefined, 'team');
+      const project = await createTestProject(env.db, user.id, 'resource-app');
+      await env.db.insert(resources).values({
+        id: 'res_db',
+        project_id: project.id,
+        type: 'd1',
+        cf_id: 'existing-d1-uuid',
+        binding_name: 'DB',
+      });
+      return { user, project };
+    }
+
+    it('refuses a deploy that adds resources past the plan limit before provisioning', async () => {
+      const { user, project } = await teamWithResourceLimit(2);
+      const fetchMock = mockCfApi();
+
+      const res = await app.fetch(
+        await buildDeployRequest(env, project.id, user.jwt, {
+          manifest: { version: 3, bindings: { d1: ['DB', 'OTHER'], kv: ['CACHE'] } },
+        }),
+        env,
+      );
+      expect(res.status).toBe(400);
+      await expect(res.json()).resolves.toMatchObject({
+        message:
+          "This deployment adds 2 resources (D1 OTHER, KV CACHE) to the 1 the project has, and your plan allows 2 resources per project. A project keeps its resources until it is deleted, so removing a binding doesn't free one. Ask a platform administrator for a plan with a higher limit.",
+      });
+      expect(
+        await env.db.select().from(resources).where(eq(resources.project_id, project.id)),
+      ).toHaveLength(1);
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('keeps deploying a project above a lowered limit while it adds none', async () => {
+      const { user, project } = await teamWithResourceLimit(1);
+      await env.db.insert(resources).values({
+        id: 'res_cache',
+        project_id: project.id,
+        type: 'kv',
+        cf_id: 'existing-kv-uuid',
+        binding_name: 'CACHE',
+      });
+      mockCfApi();
+
+      const res = await app.fetch(
+        await buildDeployRequest(env, project.id, user.jwt, {
+          manifest: { version: 3, bindings: { d1: ['DB'], kv: ['CACHE'] } },
+        }),
+        env,
+      );
+      expect(res.status).toBe(200);
+      requireEvent<DoneEvent>(await readAllEvents(res), 'done');
+    });
+  });
+
   it('skips provisioning when resource already exists', async () => {
     const user = await createTestUser(env.db);
     const project = await createTestProject(env.db, user.id, 'existing-d1');

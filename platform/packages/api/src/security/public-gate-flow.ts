@@ -9,6 +9,7 @@
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
+import type { ProjectAuditActor } from '../project-audit.ts';
 import { ZeroTrustConfigurationError } from '../zero-trust/configuration.ts';
 import { errorMessage, ZeroTrustUnavailableError } from '../zero-trust/errors.ts';
 import { reconcileProjectZeroTrustGated } from '../zero-trust/project.ts';
@@ -19,7 +20,7 @@ import { pokeSecurityScanScheduler, securityAuditsOn } from './enqueue.ts';
 import { SecurityApiError } from './errors.ts';
 import { securityWorkPaused } from './paused.ts';
 import { parseBypassReason, readOpenPublicRequest } from './public-gate.ts';
-import type { GateActor, PublicRequestRow } from './public-gate.ts';
+import type { PublicRequestRow } from './public-gate.ts';
 import {
   SECURITY_PUBLIC_REQUEST_OPEN_STATES,
   securityPublicRequests,
@@ -102,7 +103,7 @@ export type BypassInput = Readonly<{
   /** The open request the caller saw; closed meanwhile is a 409 under the lock. */
   requestId?: string | null;
   reason: unknown;
-  actor: GateActor & { kind: 'user' | 'installation_admin'; userId: string };
+  actor: ProjectAuditActor & { kind: 'user' | 'installation_admin'; userId: string };
 }>;
 
 /** Bypass the open request's gate scan (§5.5), checked under the flip lock; refusals record nothing. */

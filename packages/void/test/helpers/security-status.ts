@@ -31,6 +31,7 @@ export function securityStatus(
   overrides: Partial<ProjectSecurityStatus> = {},
 ): ProjectSecurityStatus {
   return {
+    publicApproval: 'project',
     policy: {
       mode: 'all',
       applies: true,

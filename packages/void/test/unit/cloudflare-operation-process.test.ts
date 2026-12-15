@@ -123,6 +123,7 @@ it.each([
   { logpush: true },
   { logpush: false },
   { observability: { enabled: false }, logpush: false },
+  { tail_consumers: [{ service: 'tail-worker' }] },
 ])(
   'publishes explicit Worker settings from the trigger operation: %j',
   async (settings) => {

@@ -1,4 +1,4 @@
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import {
   afterAll,
   afterEach,
@@ -36,6 +36,7 @@ import {
   projectDeployCredentials,
   projectInvitations,
   projectMembers,
+  projectAuditEvents,
   projectOwnershipPeriods,
   projects,
   resources,
@@ -557,6 +558,25 @@ describe('operator tenant mutations', () => {
     expect(
       await env.db.select().from(projectMembers).where(eq(projectMembers.project_id, project.id)),
     ).toMatchObject([{ user_id: owner.id, role: 'admin', added_by_user_id: operatorAdminId }]);
+    const transferEntries = () =>
+      env.db
+        .select()
+        .from(projectAuditEvents)
+        .where(
+          and(
+            eq(projectAuditEvents.project_id, project.id),
+            eq(projectAuditEvents.action, 'owner_changed'),
+          ),
+        );
+    // The audit log names the administrator, the new owner and the previous one.
+    expect(await transferEntries()).toMatchObject([
+      {
+        actor_kind: 'installation_admin',
+        actor_user_id: operatorAdminId,
+        subject_user_id: target.id,
+        details: { previousOwnerUserId: owner.id },
+      },
+    ]);
     expect(
       await env.db
         .select()
@@ -633,6 +653,8 @@ describe('operator tenant mutations', () => {
         .where(eq(projectOwnershipPeriods.project_id, project.id)),
     ).toHaveLength(2);
     expect(counterCalls.map((call) => call.path)).toEqual(['/detach-project', '/attach-project']);
+    // A retry that changes nothing records nothing.
+    expect(await transferEntries()).toHaveLength(1);
   });
 
   test('converges plan, suspension, and restore changes interleaved with a transfer', async () => {

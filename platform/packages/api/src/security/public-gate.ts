@@ -16,7 +16,9 @@ import type { SQL } from 'drizzle-orm';
 import type { DbOrTx } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { generateId } from '../id.ts';
-import { projectRoleForUser } from '../project-access.ts';
+import { ProjectAccessDeniedError, projectRoleForUser } from '../project-access.ts';
+import { recordProjectAuditEvent, SYSTEM_ACTOR } from '../project-audit.ts';
+import type { ProjectAuditAction, ProjectAuditActor } from '../project-audit.ts';
 import {
   deploymentOperations,
   deployments,
@@ -27,6 +29,7 @@ import {
 import {
   ZeroTrustConfigurationError,
   readZeroTrustConfigurationStrict,
+  requiresPublicApproval,
 } from '../zero-trust/configuration.ts';
 import { ZeroTrustUnavailableError } from '../zero-trust/errors.ts';
 import { projectZeroTrustAvailable } from '../zero-trust/state.ts';
@@ -40,7 +43,7 @@ import {
   SECURITY_NOT_SELECTED_SKIP_REASON,
   SECURITY_PROJECT_POLICY_SKIP_REASON,
 } from './project-policy.ts';
-import { urgentFindingsRefusal } from './public-gate-copy.ts';
+import { BYPASS_NEEDS_ADMINISTRATOR, urgentFindingsRefusal } from './public-gate-copy.ts';
 import { bypassSkips, judgeGate, SECURITY_GATE_UNREAD_FILES } from './public-gate-judge.ts';
 import type {
   GateHeldState,
@@ -52,29 +55,17 @@ import {
   SECURITY_PUBLIC_REQUEST_OPEN_STATES,
   SECURITY_BYPASSABLE_REQUEST_STATES,
   securityFindings,
-  securityProjectEvents,
   securityPublicRequests,
   securityScanBypasses,
   securityScans,
 } from './schema.ts';
-import type {
-  SecurityBypassableRequestState,
-  SecurityProjectEventAction,
-  SecurityPublicRequestState,
-} from './schema.ts';
+import type { SecurityBypassableRequestState, SecurityPublicRequestState } from './schema.ts';
 
 export type PublicRequestRow = typeof securityPublicRequests.$inferSelect;
 
 export const SECURITY_BYPASS_REASON_MAX_CHARS = 4000;
 
 /** Who acts: a project member (with their role), an installation admin, or the platform. */
-export type GateActor = Readonly<{
-  kind: 'user' | 'installation_admin' | 'system';
-  userId: string | null;
-  role: string | null;
-}>;
-
-const SYSTEM: GateActor = { kind: 'system', userId: null, role: null };
 
 export type GateRequestedVia = 'project' | 'admin' | 'operator';
 
@@ -103,8 +94,21 @@ export async function readGateState(
  * waits for a platform administrator. Bad Zero Trust data throws, like the Zero Trust change itself.
  */
 export async function publicApprovalRequired(tx: DbOrTx): Promise<boolean> {
-  const configuration = await readZeroTrustConfigurationStrict(tx);
-  return !!configuration?.enabled && configuration.publicApproval === 'admin';
+  return requiresPublicApproval(await readZeroTrustConfigurationStrict(tx));
+}
+
+/**
+ * Under `zeroTrust.publicApproval: admin`, a project member cannot take a step that clears the
+ * way to public without an administrator: a scan bypass, or clearing an urgent finding by hand.
+ */
+export async function assertPublicStepAllowed(
+  tx: DbOrTx,
+  byProjectMember: boolean,
+  refusal: string,
+): Promise<void> {
+  if (byProjectMember && (await publicApprovalRequired(tx))) {
+    throw new ProjectAccessDeniedError('platform administrator required', refusal);
+  }
 }
 
 /** Whether the gate is on, strictly read (bad policy data throws, 503). */
@@ -402,19 +406,15 @@ async function judgeRequest(
 async function writeEvent(
   tx: DbOrTx,
   projectId: string,
-  action: SecurityProjectEventAction,
-  actor: GateActor,
+  action: ProjectAuditAction,
+  actor: ProjectAuditActor,
   request?: Readonly<{ id: string; state: SecurityPublicRequestState }>,
 ): Promise<void> {
-  await tx.insert(securityProjectEvents).values({
-    id: generateId('spe'),
-    project_id: projectId,
-    actor_kind: actor.kind,
-    actor_user_id: actor.userId,
-    actor_role: actor.role,
+  await recordProjectAuditEvent(tx, {
+    projectId,
+    actor,
     action,
-    request_id: request?.id,
-    request_state: request?.state,
+    details: request ? { requestId: request.id, requestState: request.state } : {},
   });
 }
 
@@ -426,10 +426,10 @@ type Insert = typeof securityPublicRequests.$inferInsert;
  */
 export async function recordProtectionChange(
   tx: DbOrTx,
-  input: Readonly<{ projectId: string; protectedNow: boolean; actor: GateActor | null }>,
+  input: Readonly<{ projectId: string; protectedNow: boolean; actor: ProjectAuditActor | null }>,
 ): Promise<void> {
   const action = input.protectedNow ? 'protection_on' : 'protection_off';
-  await writeEvent(tx, input.projectId, action, input.actor ?? SYSTEM);
+  await writeEvent(tx, input.projectId, action, input.actor ?? SYSTEM_ACTOR);
 }
 
 async function insertRequest(
@@ -496,7 +496,7 @@ async function applyHold(
   verdict: Extract<GateVerdict, { kind: 'hold' }>,
   options: Readonly<{
     mode: SecurityMode;
-    actor: GateActor;
+    actor: ProjectAuditActor;
     effects: GateEffects;
     askAgain?: boolean;
     created?: boolean;
@@ -540,7 +540,10 @@ async function applyHold(
     (state === 'held_findings' || state === 'held_no_result' || state === 'needs_deploy') &&
     (options.created === true || request.state !== state || request.gate_scan_id !== scanId)
   ) {
-    await writeEvent(tx, request.project_id, 'public_held', SYSTEM, { id: request.id, state });
+    await writeEvent(tx, request.project_id, 'public_held', SYSTEM_ACTOR, {
+      id: request.id,
+      state,
+    });
     if (
       await enqueueSecurityNotification(tx, {
         kind: 'public_held',
@@ -582,7 +585,7 @@ async function cancelRequest(
   tx: DbOrTx,
   request: PublicRequestRow,
   cause: 'protect' | 'gate_off' | 'policy_off',
-  actor: GateActor,
+  actor: ProjectAuditActor,
   notify: boolean,
 ): Promise<PublicRequestRow> {
   const { id, project_id: projectId } = request;
@@ -640,7 +643,7 @@ function goPassed(
     async complete(tx) {
       const { id, project_id: projectId } = request;
       const closed = await closeRequest(tx, request, 'passed', { scanId });
-      await writeEvent(tx, projectId, 'public_passed', SYSTEM, { id, state: 'passed' });
+      await writeEvent(tx, projectId, 'public_passed', SYSTEM_ACTOR, { id, state: 'passed' });
       const notice = { kind: 'public_now_public', projectId, requestId: id } as const;
       // Security emails go out only while the scan gate runs; an approval alone sends none.
       if (gate.on && (await enqueueSecurityNotification(tx, notice))) {
@@ -663,7 +666,7 @@ export async function gateAsk(
   input: Readonly<{
     project: GateProject;
     via: GateRequestedVia;
-    actor: GateActor;
+    actor: ProjectAuditActor;
     effects: GateEffects;
   }>,
 ): Promise<GateStep> {
@@ -674,7 +677,7 @@ export async function gateAsk(
   if ((!gate.on && !approval) || project.slug.startsWith('preview-')) {
     // Left open when approval was turned off: nothing holds the project now.
     if (existing) {
-      await cancelRequest(tx, existing, 'gate_off', SYSTEM, false);
+      await cancelRequest(tx, existing, 'gate_off', SYSTEM_ACTOR, false);
     }
     return { kind: 'open' };
   }
@@ -737,7 +740,13 @@ export async function gateFlip(
     // The policy write that turned the gate off cancels the requests in its own
     // transaction; a request seen open here is a missed one (or approval was turned
     // off), never a pass.
-    const canceled = await cancelRequest(tx, request, 'gate_off', SYSTEM, securityAuditsOn(env));
+    const canceled = await cancelRequest(
+      tx,
+      request,
+      'gate_off',
+      SYSTEM_ACTOR,
+      securityAuditsOn(env),
+    );
     return { kind: 'held', request: canceled };
   }
   const active = await activeDeploymentOf(tx, input.projectId);
@@ -747,7 +756,7 @@ export async function gateFlip(
   }
   const held = await applyHold(tx, request, judged, judged.verdict, {
     mode: gate.mode,
-    actor: SYSTEM,
+    actor: SYSTEM_ACTOR,
     effects: input.effects,
   });
   return { kind: 'held', request: held };
@@ -759,7 +768,7 @@ export type GateBypassInput = Readonly<{
   /** The request the caller saw; it must still be open. */
   requestId: string | null;
   reason: string;
-  actor: GateActor & { kind: 'user' | 'installation_admin'; userId: string };
+  actor: ProjectAuditActor & { kind: 'user' | 'installation_admin'; userId: string };
   effects: GateEffects;
 }>;
 
@@ -831,6 +840,7 @@ export async function gateBypass(
   env: Pick<ApiEnv['Bindings'], 'PLATFORM_CAPABILITIES'>,
   input: GateBypassInput,
 ): Promise<GateStep> {
+  await assertPublicStepAllowed(tx, input.actor.kind === 'user', BYPASS_NEEDS_ADMINISTRATOR);
   const { open, state, unproven } = await checkBypassable(tx, env, input);
   const { actor, effects } = input;
   return {
@@ -901,7 +911,7 @@ export async function gateBypass(
 export async function cancelOpenRequestForProtect(
   tx: DbOrTx,
   projectId: string,
-  actor: GateActor,
+  actor: ProjectAuditActor,
 ): Promise<PublicRequestRow | null> {
   const open = await readOpenPublicRequest(tx, projectId);
   if (!open) {
@@ -914,7 +924,7 @@ export async function cancelOpenRequestForProtect(
 export async function cancelAllOpenRequests(
   tx: DbOrTx,
   cause: 'gate_off' | 'policy_off',
-  actor: GateActor = SYSTEM,
+  actor: ProjectAuditActor = SYSTEM_ACTOR,
 ): Promise<ReadonlyArray<PublicRequestRow>> {
   const rows = await tx
     .select()
