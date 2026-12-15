@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vite-plus/test';
 import { killChild, spawnTestServer, startServer } from '../../../../test/integration-helpers.ts';
 import type { StartedServer } from '../../../../test/integration-helpers.ts';
 
@@ -16,7 +16,7 @@ const VOID_DEV_ACCESS_EMAIL = 'Developer@Example.test';
  * A Void app with Void auth and no `auth.ts`: nothing about Access anywhere. The vars are the
  * ones a Void platform deploys with a project's Worker.
  */
-function createApp(): string {
+function createApp({ raceHooks = false }: { raceHooks?: boolean } = {}): string {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'void-platform-access-')));
   const write = (path: string, source: string) => {
     const file = join(root, path);
@@ -57,6 +57,63 @@ export const GET = defineHandler((c) => {
 });
 `,
   );
+  if (raceHooks) {
+    // Database hooks that make each race with Access sign-in happen on cue. `/gate` holds a
+    // password sign-in after it has checked the password and before it saves its session.
+    write(
+      'fixture-gate.ts',
+      'export const gate = { hold: false, waiting: false, injected: false };\n',
+    );
+    write(
+      'routes/gate.ts',
+      `import { gate } from '../fixture-gate.ts';
+export const GET = () => Response.json({ waiting: gate.waiting });
+export const POST = async (c) => {
+  gate.hold = (await c.req.json()).hold;
+  gate.waiting = false;
+  return new Response(null, { status: 204 });
+};
+`,
+    );
+    write(
+      'auth.ts',
+      `import { defineAuth } from 'void/auth';
+import { gate } from './fixture-gate.ts';
+
+export default defineAuth(({ defaults }) => ({
+  ...defaults,
+  databaseHooks: {
+    user: {
+      create: {
+        // A password sign-up for the same email lands between Access's lookup and its insert.
+        before: async (user, ctx) => {
+          if (user.email !== 'raced-signup@example.test' || !ctx || gate.injected) return;
+          gate.injected = true;
+          const adapter = ctx.context.internalAdapter;
+          const created = await adapter.createUser({ email: user.email, name: 'Signed Up', emailVerified: false });
+          await adapter.linkAccount({
+            providerId: 'credential',
+            accountId: created.id,
+            userId: created.id,
+            password: await ctx.context.password.hash('password-123456'),
+          });
+        },
+      },
+    },
+    session: {
+      create: {
+        before: async (_session, ctx) => {
+          if (ctx?.path !== '/sign-in/email' || !gate.hold) return;
+          gate.waiting = true;
+          while (gate.hold) await new Promise((resolve) => setTimeout(resolve, 10));
+        },
+      },
+    },
+  },
+}));
+`,
+    );
+  }
   // Stands in for a verification email the person followed.
   write(
     'routes/verify-email.ts',
@@ -174,10 +231,14 @@ function run(cwd: string, entry: string, args: Array<string>, env: NodeJS.Proces
   expect(result.status, result.stdout + result.stderr).toBe(0);
 }
 
-function startApp(mode: 'dev' | 'production', env: NodeJS.ProcessEnv) {
+function startApp(
+  mode: 'dev' | 'production',
+  env: NodeJS.ProcessEnv,
+  fixture: { raceHooks?: boolean } = {},
+) {
   const state: { root: string; server: StartedServer } = {} as never;
   beforeAll(async () => {
-    state.root = createApp();
+    state.root = createApp(fixture);
     if (mode === 'production') {
       // The preview reads the local D1 database, which needs the auth tables first.
       run(state.root, cli, ['db', 'push']);
@@ -390,6 +451,66 @@ describe('Access sign-in on a Void platform, with no auth.ts (production)', () =
 
   it('ignores VOID_DEV_ACCESS_EMAIL in a production build', async () => {
     expect(await me(new CookieJar())).toBeNull();
+  });
+});
+
+describe('Access sign-in racing password sign-up and sign-in (production)', () => {
+  const app = startApp('production', {}, { raceHooks: true });
+
+  function post(path: string, body: unknown, headers: Record<string, string> = {}) {
+    return fetch(app.server.base + path, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: app.server.base, ...headers },
+      body: JSON.stringify(body),
+    });
+  }
+
+  function signIn(email: string) {
+    return post('/api/auth/sign-in/email', { email, password: 'password-123456' });
+  }
+
+  async function me(jar: CookieJar, headers: Record<string, string> = {}) {
+    const response = await fetch(`${app.server.base}/me`, {
+      headers: { ...headers, ...jar.header() },
+    });
+    jar.apply(response);
+    return response.status === 401 ? null : await response.json<{ email: string }>();
+  }
+
+  it('takes over an account a password sign-up created while Access was signing its email in', async () => {
+    expect((await me(new CookieJar(), dispatched('raced-signup@example.test')))?.email).toBe(
+      'raced-signup@example.test',
+    );
+    expect((await signIn('raced-signup@example.test')).status).toBe(401);
+  });
+
+  it('refuses a password sign-in that read the password before Access sign-in deleted it', async () => {
+    expect(
+      (
+        await post('/api/auth/sign-up/email', {
+          email: 'racer@example.test',
+          password: 'password-123456',
+          name: 'Racer',
+        })
+      ).status,
+    ).toBe(200);
+
+    // The password checks out, and the sign-in waits to save its session.
+    expect((await post('/gate', { hold: true })).status).toBe(204);
+    const attempt = signIn('racer@example.test');
+    await vi.waitFor(async () => {
+      expect(await (await fetch(`${app.server.base}/gate`)).json()).toEqual({ waiting: true });
+    });
+
+    // Meanwhile Access signs the real person in, which deletes the password and the sessions.
+    expect((await me(new CookieJar(), dispatched('racer@example.test')))?.email).toBe(
+      'racer@example.test',
+    );
+
+    await post('/gate', { hold: false });
+    const response = await attempt;
+    expect(response.status).toBe(401);
+    expect(await me(new CookieJar().apply(response))).toBeNull();
   });
 });
 

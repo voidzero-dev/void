@@ -48,6 +48,22 @@ function decodeName(value: string | null): string | null {
   }
 }
 
+/** The Worker's env when a Void platform deployed it with Access identity, otherwise `null`. */
+function platformAccessEnv(): Record<string, unknown> | null {
+  let env: Record<string, unknown>;
+  try {
+    env = getRawRuntimeEnv();
+  } catch {
+    return null;
+  }
+  return env[ACCESS_IDENTITY_BINDING] === undefined ? null : env;
+}
+
+/** Whether a Void platform deployed this Worker with Access identity, so Access can sign people in. */
+export function hasPlatformAccess(): boolean {
+  return platformAccessEnv() !== null;
+}
+
 /** What platform dispatch verified for a request to a host whose Access it manages. */
 type DispatchAccess = { identity: AccessIdentity | null; audience: string | null };
 
@@ -62,14 +78,9 @@ type DispatchAccess = { identity: AccessIdentity | null; audience: string | null
  * count. The project check keeps an identity verified for another project's hostname out.
  */
 export function readDispatchAccess(headers: Headers): DispatchAccess | undefined {
-  let env: Record<string, unknown>;
-  try {
-    env = getRawRuntimeEnv();
-  } catch {
-    return undefined;
-  }
+  const env = platformAccessEnv();
   const project = headers.get(ACCESS_PROJECT_HEADER);
-  if (env[ACCESS_IDENTITY_BINDING] === undefined || project === null) {
+  if (!env || project === null) {
     return undefined;
   }
   const audience = nonEmptyString(headers.get(ACCESS_AUDIENCE_HEADER));

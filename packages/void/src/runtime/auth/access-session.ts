@@ -163,9 +163,22 @@ async function adoptUnverifiedUser(ctx: AuthMiddlewareContext, user: User): Prom
 async function upsertUser(ctx: AuthMiddlewareContext, identity: CloudflareAccessIdentity) {
   const adapter = ctx.context.internalAdapter;
   const fallbackName = emailLocalPart(identity.email);
-  const found = await adapter.findUserByEmail(identity.email);
-  let user = found?.user ?? null;
-  if (user && !user.emailVerified) {
+  let user = (await adapter.findUserByEmail(identity.email))?.user ?? null;
+  if (!user) {
+    try {
+      return await adapter.createUser(
+        { email: identity.email, name: identity.name ?? fallbackName, emailVerified: true },
+        { method: 'cloudflare-access' },
+      );
+    } catch {
+      // Another request created the same user first, perhaps a password sign-up.
+      user = (await adapter.findUserByEmail(identity.email))?.user ?? null;
+      if (!user) {
+        return null;
+      }
+    }
+  }
+  if (!user.emailVerified) {
     try {
       user = await adoptUnverifiedUser(ctx, user);
     } catch (error) {
@@ -174,17 +187,7 @@ async function upsertUser(ctx: AuthMiddlewareContext, identity: CloudflareAccess
       return null;
     }
   }
-  if (!user) {
-    try {
-      user = await adapter.createUser(
-        { email: identity.email, name: identity.name ?? fallbackName, emailVerified: true },
-        { method: 'cloudflare-access' },
-      );
-    } catch {
-      // Another request created the same user first.
-      user = (await adapter.findUserByEmail(identity.email))?.user ?? null;
-    }
-  } else if (identity.name && identity.name !== user.name && user.name === fallbackName) {
+  if (identity.name && identity.name !== user.name && user.name === fallbackName) {
     user = await adapter.updateUser(user.id, { name: identity.name });
   }
   return user;
