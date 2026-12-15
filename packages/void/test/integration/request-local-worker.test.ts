@@ -1,7 +1,10 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { gzipSync } from 'node:zlib';
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
 import { build } from 'vite';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
@@ -14,6 +17,19 @@ const source = (file: string) =>
 const directory = mkdtempSync(join(tmpdir(), 'void-request-local-'));
 let runtime: Miniflare;
 let url: URL;
+
+// An upstream that compresses its body, as most origins do.
+const UPSTREAM_BODY = 'upstream '.repeat(200);
+const upstreamServer = createServer((_request, response) => {
+  const compressed = gzipSync(UPSTREAM_BODY);
+  response.writeHead(200, {
+    'content-type': 'text/plain',
+    'content-encoding': 'gzip',
+    'content-length': String(compressed.length),
+  });
+  response.end(compressed);
+});
+let upstreamUrl: string;
 
 function write(path: string, contents: string): void {
   const file = join(directory, path);
@@ -59,6 +75,23 @@ export function GET(c) {
     await c.env.EVENTS.put('sized', '"done"');
   });
   return new Response('hello world', { headers: { 'content-length': '11' } });
+}
+`,
+  // Passes through an upstream response, as a proxy with a logging callback does.
+  'routes/proxy.ts': `import { afterResponse } from 'void';
+export function GET(c) {
+  afterResponse(async () => {
+    await c.env.EVENTS.put('proxy', '"done"');
+  });
+  return fetch(c.req.query('upstream'));
+}
+`,
+  'routes/bad-length.ts': `import { afterResponse } from 'void';
+export function GET(c) {
+  afterResponse(async () => {
+    await c.env.EVENTS.put('bad-length', '"done"');
+  });
+  return new Response('hello', { headers: { 'content-length': 'abc' } });
 }
 `,
   'routes/plain.ts': `import { trail } from '../src/trail.ts';
@@ -117,6 +150,10 @@ async function event(key: string): Promise<unknown> {
 
 describe('requestLocal and afterResponse in a generated Worker', () => {
   beforeAll(async () => {
+    await new Promise<void>((resolve) => {
+      upstreamServer.listen(0, '127.0.0.1', resolve);
+    });
+    upstreamUrl = `http://127.0.0.1:${(upstreamServer.address() as AddressInfo).port}`;
     for (const [path, contents] of Object.entries(files)) {
       write(path, contents);
     }
@@ -133,6 +170,8 @@ describe('requestLocal and afterResponse in a generated Worker', () => {
       routes: [
         route('/stream', 'stream.ts'),
         route('/sized', 'sized.ts'),
+        route('/proxy', 'proxy.ts'),
+        route('/bad-length', 'bad-length.ts'),
         route('/plain', 'plain.ts'),
       ],
       websockets: [
@@ -229,6 +268,7 @@ describe('requestLocal and afterResponse in a generated Worker', () => {
 
   afterAll(async () => {
     await runtime?.dispose();
+    upstreamServer.close();
     rmSync(directory, { recursive: true, force: true });
   });
 
@@ -252,6 +292,31 @@ describe('requestLocal and afterResponse in a generated Worker', () => {
     expect(response.headers.get('transfer-encoding')).toBeNull();
     expect(await response.text()).toBe('hello world');
     expect(await event('sized')).toBe('done');
+  });
+
+  // workerd hands JS a compressed upstream body decoded, but keeps its encoding and its
+  // compressed length, which the decoded bytes overrun.
+  it.each(['identity', 'gzip'])(
+    'sends a proxied gzip upstream in full while a callback waits (accept: %s)',
+    async (encoding) => {
+      const upstream = new URL('/', upstreamUrl).href;
+      const response = await fetch(
+        new URL(`/proxy?upstream=${encodeURIComponent(upstream)}`, url),
+        { headers: { 'accept-encoding': encoding } },
+      );
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe(UPSTREAM_BODY);
+      expect(await event('proxy')).toBe('done');
+    },
+  );
+
+  it('sends a body whose Content-Length is not a number', async () => {
+    const response = await fetch(new URL('/bad-length', url), {
+      headers: { 'accept-encoding': 'identity' },
+    });
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe('hello');
+    expect(await event('bad-length')).toBe('done');
   });
 
   it('gives each request a fresh value', async () => {

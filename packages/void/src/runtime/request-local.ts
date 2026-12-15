@@ -299,13 +299,21 @@ function settleRequest<T>(scope: RuntimeRequestScope, value: T): T {
 /**
  * workerd sends a plain stream chunked and drops its `Content-Length`. A fixed-length
  * stream keeps the header the handler set. Node keeps it as it is.
+ *
+ * Only a plain number on an unencoded body: workerd hands JS a compressed `fetch()` body
+ * decoded but keeps its encoding and its compressed length, which the bytes would overrun.
  */
 function keepLength(
   body: ReadableStream<Uint8Array>,
   headers: Headers,
 ): ReadableStream<Uint8Array> {
   const length = headers.get('content-length');
-  if (length === null || typeof FixedLengthStream !== 'function') {
+  if (
+    length === null ||
+    !/^\d+$/.test(length) ||
+    headers.has('content-encoding') ||
+    typeof FixedLengthStream !== 'function'
+  ) {
     return body;
   }
   const fixed = new FixedLengthStream(Number(length));
