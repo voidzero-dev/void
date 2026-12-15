@@ -1208,6 +1208,89 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
     expect(onEvent).toHaveBeenCalledTimes(1);
   });
 
+  it('restores a subscription when the connection drops while its request loads headers', async () => {
+    vi.useFakeTimers();
+    let headersLoaded: (() => void) | undefined;
+    let calls = 0;
+    const headers = () => {
+      calls += 1;
+      if (calls > 1) {
+        return {};
+      }
+      return new Promise<HeadersInit>((resolve) => {
+        headersLoaded = () => resolve({});
+      });
+    };
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => ackAll(init));
+    const statuses: Array<LiveSubscriptionStatus> = [];
+    const live = openLive(fetchMock, { retryDelay: 25, headers });
+    const pending = live.subscribe({
+      id: 'card',
+      topic: 'post:12',
+      onStatus: (status) => statuses.push(status),
+    });
+    const dropped = await emitOpen();
+    await flushMicrotasks();
+    expect(headersLoaded).toBeDefined();
+
+    dropped.emit('error', new Event('error'));
+    headersLoaded?.();
+    await flushMicrotasks(20);
+    // Answered for the dropped connection: it waits for the reconnect instead of reporting live.
+    expect(statuses.at(-1)).toMatchObject({ state: 'retrying' });
+
+    await vi.advanceTimersByTimeAsync(30);
+    MockEventSource.instances[1].emit('open', new Event('open'));
+    await pending;
+    await flushMicrotasks(20);
+    const subscribes = fetchMock.mock.calls.flatMap(([, init]) =>
+      controlBody(init).operations.filter((op) => op.kind === 'subscribe'),
+    );
+    expect(subscribes).toHaveLength(2);
+    expect(statuses.at(-1)).toMatchObject({ state: 'live' });
+  });
+
+  it('does not bring back a replaced subscription after a reconnect', async () => {
+    vi.useFakeTimers();
+    let answer: (() => void) | undefined;
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      const { topic } = controlBody(init).operations[0];
+      if (topic === 'post:13' && !answer) {
+        await new Promise<void>((resolve) => {
+          answer = resolve;
+        });
+        return ackAll(init);
+      }
+      return topic === 'post:13' ? refuseAll(init, 'FORBIDDEN', 'Forbidden') : ackAll(init);
+    });
+    const live = openLive(fetchMock, { retryDelay: 25 });
+    const onEvent = vi.fn();
+    const first = live.subscribe({ id: 'card', topic: 'post:12', onEvent });
+    const dropped = await emitOpen();
+    await first;
+
+    // The replacement is out when the connection drops, and its answer lands late.
+    const replacement = live.subscribe({ id: 'card', topic: 'post:13' }).catch((e: unknown) => e);
+    await flushMicrotasks();
+    dropped.emit('error', new Event('error'));
+    answer?.();
+    await flushMicrotasks(20);
+    await vi.advanceTimersByTimeAsync(30);
+    const reopened = MockEventSource.instances[1];
+    reopened.emit('open', new Event('open'));
+    await flushMicrotasks(20);
+
+    // The restore sends the replacement, which is refused. The server never held the first one
+    // on this connection, so it isn't brought back.
+    expect(await replacement).toMatchObject({ code: 'FORBIDDEN' });
+    const topics = fetchMock.mock.calls.flatMap(([, init]) =>
+      controlBody(init).operations.map((op) => op.topic),
+    );
+    expect(topics).toEqual(['post:12', 'post:13', 'post:13']);
+    reopened.emit('message', JSON.stringify({ subscriptionId: 'card', topic: 'post:12', data: 1 }));
+    expect(onEvent).not.toHaveBeenCalled();
+  });
+
   describe('hidden tabs', () => {
     let page: FakeDocument;
 
