@@ -101,7 +101,7 @@ type ProjectReconciliationOptions = {
 };
 
 /** What a checkpoint committed. `held`: the request holds the project, the row is unchanged. */
-export type CheckpointResult = Readonly<{
+type CheckpointResult = Readonly<{
   row: ProjectZeroTrust;
   request: PublicRequestRow | null;
   held: boolean;

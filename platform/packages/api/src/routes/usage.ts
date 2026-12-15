@@ -1039,7 +1039,6 @@ export {
   analyticsStringLiteral,
   formatAnalyticsDate,
   getRequestsDataset,
-  queryProjectUsage,
   queryBatchProjectUsageWindows,
   queryTopProjectTraffic,
   queryProjectRequestOverview,

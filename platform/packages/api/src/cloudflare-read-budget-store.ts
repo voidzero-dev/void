@@ -34,7 +34,7 @@ export type ReadBudgetLimits = Readonly<{
 
 export const READ_BUDGET_LIMITS: ReadBudgetLimits = { limit: 300, graphqlLimit: 30 };
 
-export const READ_WINDOW_MS = 300_000;
+const READ_WINDOW_MS = 300_000;
 const SLOT_MS = 10_000;
 /** One extra slot so a unit taken late in its slot is still counted for 300 s. */
 const COUNTED_SPAN_MS = READ_WINDOW_MS + SLOT_MS;
@@ -43,7 +43,7 @@ const MAX_RATE_LIMIT_SECONDS = 600;
 
 export const CACHE_FRESH_MS = 60_000;
 export const CACHE_STALE_MS = 24 * 60 * 60 * 1000;
-export const CACHE_MAX_ENTRIES = 256;
+const CACHE_MAX_ENTRIES = 256;
 export const CACHE_MAX_BODY_BYTES = 96 * 1024;
 const MAX_CACHE_KEY_LENGTH = 128;
 
@@ -79,7 +79,7 @@ export interface ReadBudgetStorage {
 /** `[slot start ms, all units, graphql units]`. */
 type Slot = [number, number, number];
 
-export type WindowState = {
+type WindowState = {
   slots: Array<Slot>;
   /** Epoch ms until which every read is refused after a Cloudflare 429. */
   blockedUntil: number;
@@ -118,7 +118,7 @@ export type BeginReadResult =
 
 export type RateLimitResult = { retryAfterSeconds: number; stale?: CachedCopy };
 
-export function emptyWindow(): WindowState {
+function emptyWindow(): WindowState {
   return { slots: [], blockedUntil: 0, graphqlBlockedUntil: 0 };
 }
 
@@ -163,12 +163,12 @@ function retryAfterFor(slots: ReadonlyArray<Slot>, column: 1 | 2, needed: number
   return Math.ceil(COUNTED_SPAN_MS / 1000);
 }
 
-export type TakeResult =
+type TakeResult =
   | { ok: true; state: WindowState }
   | { ok: false; retryAfterSeconds: number; blocked: boolean; blockScope?: RateLimitScope };
 
 /** Take `units` from the window, or say how long to wait. Never mutates `state`. */
-export function takeUnits(
+function takeUnits(
   state: WindowState,
   units: number,
   kind: ReadKind,
@@ -235,7 +235,7 @@ export function clampRetryAfter(seconds: number | undefined): number {
  * Block the reads `scope` names until `now + retryAfter`. Never shortens a
  * longer block. Any scope other than `graphql` blocks every read.
  */
-export function blockWindow(
+function blockWindow(
   state: WindowState,
   retryAfterSeconds: number,
   now: number,

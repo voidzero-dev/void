@@ -131,7 +131,7 @@ export class ReleasePackError extends Error {
 }
 
 /** Why a pack read fell back to the store. */
-export type PackFallback = 'missing' | 'size' | 'unreadable';
+type PackFallback = 'missing' | 'size' | 'unreadable';
 
 type PackState =
   | Readonly<{ kind: 'store'; reason: PackFallback }>

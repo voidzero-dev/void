@@ -82,7 +82,7 @@ export const STORED_MODULE_CHECK_MS = 30_000;
  * How many suspect store objects one worker-upload-urls request reads. The
  * rest get no URL this time; the next request reads them.
  */
-export const STORED_MODULE_CHECK_READS = 32;
+const STORED_MODULE_CHECK_READS = 32;
 
 /**
  * Validate a single `assets[]` entry from `POST /:id/deploy/upload-urls`.

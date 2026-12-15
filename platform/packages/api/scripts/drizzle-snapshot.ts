@@ -11,7 +11,7 @@ export const DRIZZLE_SNAPSHOT_NAME = 'snapshot.json';
  * `NNNN_snapshot.json`, so a stray numbered snapshot would make the next generate diff
  * against a stale schema and repeat the same changes.
  */
-export function listDrizzleSnapshots(metaDir: string): Array<string> {
+function listDrizzleSnapshots(metaDir: string): Array<string> {
   return readdirSync(metaDir)
     .filter((name) => !name.startsWith('_'))
     .sort();

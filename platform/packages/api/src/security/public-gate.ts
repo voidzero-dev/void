@@ -93,7 +93,7 @@ export async function readGateState(
  * `zeroTrust.publicApproval: admin` on an enabled installation: a request from a project member
  * waits for a platform administrator. Bad Zero Trust data throws, like the Zero Trust change itself.
  */
-export async function publicApprovalRequired(tx: DbOrTx): Promise<boolean> {
+async function publicApprovalRequired(tx: DbOrTx): Promise<boolean> {
   return requiresPublicApproval(await readZeroTrustConfigurationStrict(tx));
 }
 

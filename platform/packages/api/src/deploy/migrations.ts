@@ -142,9 +142,9 @@ export async function probeWorkerMigrationCapabilities(
 }
 
 /** The longest one migration request may take. */
-export const MIGRATION_REQUEST_MS = 300_000;
+const MIGRATION_REQUEST_MS = 300_000;
 /** A migration request starts only when at least this long is left before the run deadline. */
-export const MIGRATION_MIN_START_MS = 30_000;
+const MIGRATION_MIN_START_MS = 30_000;
 export const MIGRATION_OUT_OF_TIME = 'Migrations ran out of deploy time. Deploy again.';
 
 /**
