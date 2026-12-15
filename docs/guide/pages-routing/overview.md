@@ -737,3 +737,56 @@ router.visit('/users', { preserveScroll: true });
 ```
 
 :::
+
+## What the first page loads
+
+A production build puts what the first page needs in a few files, so the page can hydrate sooner. Everything the client entry and the root layout import when the page starts goes into three groups:
+
+- **`vendor`**: packages from `node_modules`. The file keeps its name until your dependencies change, so returning visitors keep it cached across deploys.
+- **`shell`**: your own modules that the entry and the root layout import.
+- **`common`**: modules the [islands](./islands.md) runtime loads too. Island pages load this file and never the shell.
+
+Each page, and anything the shell loads with `import()`, keeps its own chunks and loads when needed. The client entry stays a file of its own: it waits for the first page, and that page imports the shell, so an entry inside the shell would never finish loading.
+
+A group's stylesheet is one file in the order its modules run, the same order the dev server applies them in. A page's own styles still come after it.
+
+The groups reach the root layout's imports when the layout loads with the entry, which happens when every page that isn't an island renders it. See [How the root layout loads](./layouts.md#how-the-root-layout-loads).
+
+A change to a shell module changes the whole shell file, not one small chunk. A deploy that only changes pages leaves the shell alone. If you deploy shell changes many times a day and would rather keep Rolldown's default splitting, set `codeSplitting` yourself. Void leaves the client output alone when your config sets `codeSplitting`, `advancedChunks` or `manualChunks`:
+
+```ts
+// vite.config.ts
+import { voidReact } from '@void/react/plugin'; // or @void/vue/plugin, @void/svelte/plugin, @void/solid/plugin
+import { defineConfig } from 'vite';
+import { voidPlugin } from 'void';
+
+export default defineConfig({
+  plugins: [voidPlugin(), voidReact()],
+  build: {
+    rolldownOptions: {
+      // Rolldown's default splitting
+      output: { codeSplitting: true },
+    },
+  },
+});
+```
+
+To choose your own groups instead, list them. Void adds none of its own:
+
+```ts
+// vite.config.ts
+export default defineConfig({
+  plugins: [voidPlugin(), voidReact()],
+  build: {
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [{ name: 'charts', test: /node_modules[\\/]echarts/ }],
+        },
+      },
+    },
+  },
+});
+```
+
+The dev server serves modules one at a time, as before. See Rolldown's [manual code splitting](https://rolldown.rs/in-depth/manual-code-splitting) guide for the group options.

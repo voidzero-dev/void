@@ -1,0 +1,92 @@
+import type { Rolldown } from 'vite';
+
+/**
+ * The client build's entries and what the other entries load, recorded when the build ends
+ * so the chunk groups can read it while Rolldown writes the output.
+ */
+export type ClientEntryGraph = {
+  /** Every entry module of the client build. */
+  entries: Set<string>;
+  /** Modules that an entry other than the Pages client entry, such as the islands runtime, imports statically. */
+  otherEntriesLoad: Set<string>;
+};
+
+type ModuleGraphContext = {
+  getModuleIds(): IterableIterator<string>;
+  getModuleInfo(id: string): { isEntry: boolean; importedIds: ReadonlyArray<string> } | null;
+};
+
+/** Records `graph` from the finished client build. */
+export function recordClientEntryGraph(
+  context: ModuleGraphContext,
+  pagesEntry: string,
+  graph: ClientEntryGraph,
+): void {
+  graph.entries.clear();
+  graph.otherEntriesLoad.clear();
+  for (const id of context.getModuleIds()) {
+    if (context.getModuleInfo(id)?.isEntry) {
+      graph.entries.add(id);
+    }
+  }
+  const pending = [...graph.entries].filter((id) => id !== pagesEntry);
+  for (let id = pending.pop(); id !== undefined; id = pending.pop()) {
+    if (!graph.otherEntriesLoad.has(id)) {
+      graph.otherEntriesLoad.add(id);
+      pending.push(...(context.getModuleInfo(id)?.importedIds ?? []));
+    }
+  }
+}
+
+/** Whether the app chose how its client output splits, so Void adds no groups. */
+export function appSetsCodeSplitting(output: Rolldown.OutputOptions): boolean {
+  return (
+    output.codeSplitting !== undefined ||
+    output.advancedChunks !== undefined ||
+    output.manualChunks !== undefined
+  );
+}
+
+const NODE_MODULES = /[\\/]node_modules[\\/]/;
+
+/**
+ * Default chunk groups for the Pages client build. Rolldown's default splitting makes one chunk
+ * per combination of pages that share a module, so an app's shell (the entry and the root
+ * layout's imports) arrives as hundreds of small files the first page must all preload. These
+ * groups put what the first page loads (`$initial`) in three files; pages and later `import()`s
+ * keep Rolldown's splitting.
+ *
+ * Entries stay out of every group. The Pages client entry awaits its first page at the top level,
+ * and the page's chunk imports the shell, so an entry inside the shell would wait on itself and
+ * the page would never hydrate.
+ */
+export function firstLoadChunkGroups(graph: ClientEntryGraph): Rolldown.CodeSplittingOptions {
+  const sharedWithOtherEntries = (id: string) => graph.otherEntriesLoad.has(id);
+  return {
+    groups: [
+      // What the islands runtime also loads. Rolldown pulls a grouped module's dependencies into
+      // its group, so without this the shell would take them and island pages would load it.
+      {
+        name: 'common',
+        tags: ['$initial'],
+        test: (id) => sharedWithOtherEntries(id) && !graph.entries.has(id),
+        priority: 3,
+      },
+      // Packages change when dependencies do, not on every deploy, so returning visitors keep
+      // this file cached.
+      {
+        name: 'vendor',
+        tags: ['$initial'],
+        test: (id) => NODE_MODULES.test(id) && !sharedWithOtherEntries(id),
+        priority: 2,
+      },
+      // The app's own modules that the entry and the root layout import.
+      {
+        name: 'shell',
+        tags: ['$initial'],
+        test: (id) => !graph.entries.has(id) && !sharedWithOtherEntries(id),
+        priority: 1,
+      },
+    ],
+  };
+}

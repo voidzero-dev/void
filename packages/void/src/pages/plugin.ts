@@ -7,6 +7,12 @@ import type { RoutingConfig } from '../config.ts';
 import { computePagesBuildId, endPagesBuild } from './build-id-source.ts';
 import type { PagesBuildInputs } from './build-id-source.ts';
 import { PAGES_BUILD_ID_DEFINE } from './build-id.ts';
+import {
+  appSetsCodeSplitting,
+  firstLoadChunkGroups,
+  recordClientEntryGraph,
+} from './first-load-chunks.ts';
+import type { ClientEntryGraph } from './first-load-chunks.ts';
 import { clientEntryRootLayout } from './layout-resolution.ts';
 import { escapeRegex } from './manifest.ts';
 import { hotPageModuleCode } from './page-hot.ts';
@@ -263,6 +269,11 @@ function withPageMatcher(code: string, routingRules: Array<ClientRoutingRule>): 
   ].join('\n');
 }
 
+/** Whether a build's input includes the Pages client entry, which adapters add when a page hydrates. */
+function buildsPagesClient(input: Rolldown.InputOption | undefined): boolean {
+  return typeof input === 'object' && Object.values(input).includes(CLIENT_ENTRY_ID);
+}
+
 /** Shared Vite lifecycle; adapters own their generated code and environment configuration. */
 export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOptions): Plugin {
   let pageScan: PageScanResult | null = null;
@@ -319,6 +330,8 @@ export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOp
     return pendingRescan;
   }
 
+  const clientEntryGraph: ClientEntryGraph = { entries: new Set(), otherEntriesLoad: new Set() };
+
   return {
     name: options.name,
 
@@ -352,6 +365,25 @@ export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOp
 
     async buildStart() {
       await runRescan();
+    },
+
+    buildEnd() {
+      if (this.environment.config.consumer === 'client') {
+        recordClientEntryGraph(this, '\0' + CLIENT_ENTRY_ID, clientEntryGraph);
+      }
+    },
+
+    // Groups what the first page loads, unless the app chose its own splitting. Rolldown asks for
+    // the output options before it builds, so the groups read the entry graph only once it writes.
+    outputOptions(output) {
+      const { consumer, build } = this.environment.config;
+      if (
+        consumer === 'client' &&
+        buildsPagesClient(build.rolldownOptions.input) &&
+        !appSetsCodeSplitting(output)
+      ) {
+        return { ...output, codeSplitting: firstLoadChunkGroups(clientEntryGraph) };
+      }
     },
 
     resolveId: {

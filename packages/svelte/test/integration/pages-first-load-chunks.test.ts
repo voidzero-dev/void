@@ -1,0 +1,33 @@
+import { join } from 'node:path';
+import { definePagesFirstLoadChunksTest } from '../../../../test/pages-first-load-chunks.ts';
+
+definePagesFirstLoadChunksTest({
+  packageDir: join(import.meta.dirname, '../..'),
+  pluginName: 'voidSvelte',
+  files: {
+    'src/Counter.svelte': `<script>
+  let count = $state(0);
+</script>
+<button onclick={() => count++}>{count}</button>`,
+    'pages/layout.svelte': `<script>
+  import './layout.css';
+  import { shellName } from '../src/shell';
+  let { children } = $props();
+</script>
+<main class={shellName}>{@render children()}</main>`,
+    'pages/layout.css': '.root-layout { --root-layout: 1; }\n',
+    'pages/index.svelte': `<script>
+  import './index.css';
+  import { shared } from '../src/shared';
+</script>
+<h1>{shared('home')}</h1>`,
+    'pages/about.svelte': `<script>
+  import { shared } from '../src/shared';
+</script>
+<h1>{shared('about')}</h1>`,
+    'pages/counter.island.svelte': `<script>
+  import Counter from '../src/Counter.svelte' with { island: 'load' };
+</script>
+<Counter />`,
+  },
+});

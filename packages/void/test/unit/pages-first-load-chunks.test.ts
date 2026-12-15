@@ -1,0 +1,70 @@
+import { describe, expect, it } from 'vite-plus/test';
+import {
+  appSetsCodeSplitting,
+  firstLoadChunkGroups,
+  recordClientEntryGraph,
+} from '../../src/pages/first-load-chunks.ts';
+import type { ClientEntryGraph } from '../../src/pages/first-load-chunks.ts';
+
+describe('appSetsCodeSplitting', () => {
+  it.each([
+    [{}, false],
+    [{ codeSplitting: true }, true],
+    [{ codeSplitting: false }, true],
+    [{ codeSplitting: { groups: [] } }, true],
+    [{ advancedChunks: { groups: [] } }, true],
+    [{ manualChunks: () => undefined }, true],
+  ])('%j → %s', (output, expected) => {
+    expect(appSetsCodeSplitting(output)).toBe(expected);
+  });
+});
+
+describe('firstLoadChunkGroups', () => {
+  const PAGES = '\0virtual:void-pages-client';
+  const ISLANDS = '\0virtual:void-islands-client';
+  const modules: Record<string, { isEntry?: boolean; importedIds: Array<string> }> = {
+    [PAGES]: {
+      isEntry: true,
+      importedIds: ['/app/pages/layout.tsx', '/nm/node_modules/react/index.js'],
+    },
+    [ISLANDS]: { isEntry: true, importedIds: ['/nm/node_modules/react-dom/client.js'] },
+    '/app/pages/layout.tsx': { importedIds: ['/nm/node_modules/icons/index.js'] },
+    '/nm/node_modules/react/index.js': { importedIds: [] },
+    '/nm/node_modules/react-dom/client.js': { importedIds: ['/nm/node_modules/react/index.js'] },
+    '/nm/node_modules/icons/index.js': { importedIds: [] },
+  };
+  const graph: ClientEntryGraph = { entries: new Set(), otherEntriesLoad: new Set() };
+  recordClientEntryGraph(
+    {
+      getModuleIds: () => Object.keys(modules).values(),
+      getModuleInfo: (id) =>
+        modules[id]
+          ? { isEntry: Boolean(modules[id].isEntry), importedIds: modules[id].importedIds }
+          : null,
+    },
+    PAGES,
+    graph,
+  );
+  const groups = firstLoadChunkGroups(graph).groups!;
+  const groupOf = (id: string) =>
+    groups
+      .filter((group) => typeof group.test === 'function' && group.test(id))
+      .sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0))[0]?.name;
+
+  it('puts what the islands runtime loads in common, other packages in vendor, app modules in shell', () => {
+    expect(groupOf('/nm/node_modules/react/index.js')).toBe('common');
+    expect(groupOf('/nm/node_modules/icons/index.js')).toBe('vendor');
+    expect(groupOf('/app/pages/layout.tsx')).toBe('shell');
+  });
+
+  it('keeps entries out of every group', () => {
+    expect(groupOf(PAGES)).toBeUndefined();
+    expect(groupOf(ISLANDS)).toBeUndefined();
+  });
+
+  it('only groups what the first page loads', () => {
+    for (const group of groups) {
+      expect(group.tags).toEqual(['$initial']);
+    }
+  });
+});
