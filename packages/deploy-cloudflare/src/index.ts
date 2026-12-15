@@ -49,6 +49,7 @@ export {
   extractWorkersDevSubdomain,
   normalizeReadinessAccessOrigin,
   normalizeWorkersDevSubdomain,
+  cloudflareWorkerSettingsFromSnapshot,
   parseCloudflareVersionMessage,
   readCloudflareTriggerConfig,
   stabilizeCloudflareVersionTriggers,

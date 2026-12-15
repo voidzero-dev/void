@@ -11,7 +11,7 @@ import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { OperatorError } from '../operator/common.ts';
 import { getPlatformSetting, setPlatformSetting } from '../platform-settings.ts';
-import { projects } from '../schema.ts';
+import { projectAuditEvents, projects } from '../schema.ts';
 import {
   formatSecurityUsd,
   NANO_USD_PER_USD,
@@ -47,7 +47,6 @@ import { openPublicRequestView, openUrgentFindingLabels } from '../security/publ
 import {
   securityFindings,
   securityPlatformSpend,
-  securityProjectEvents,
   SECURITY_PUBLIC_REQUEST_OPEN_STATES,
   securityPublicRequests,
   securityScanBypasses,
@@ -290,7 +289,7 @@ async function protectionChurnProjects(db: Db, now: number) {
   const since = new Date(now - SECURITY_PROTECTION_CHURN_DAYS * DAY_MS).toISOString();
   const result = await db.execute(sql`
     SELECT p.id, p.slug, count(*)::int AS changes
-    FROM ${securityProjectEvents} e
+    FROM ${projectAuditEvents} e
     JOIN ${projects} p ON p.id = e.project_id
     WHERE e.action IN ('protection_on', 'protection_off')
       AND e.created_at >= ${since}::timestamptz
@@ -538,6 +537,8 @@ export async function loadProjectGate(
       blockers: { count: request.blockers.count, ids: [...request.blockers.ids] },
     },
     copy: publicRequestCopy({
+      // Read by platform administrators, who can always bypass.
+      publicApproval: 'project',
       slug: project.slug,
       state: request.state,
       reason: request.heldReason,

@@ -124,6 +124,15 @@ export const operatorCommands: Array<OperatorCommand> = [
   },
   {
     group: 'project',
+    action: 'audit-log',
+    description:
+      "Read a project's audit log: who changed its team, secrets, security settings, or deleted it",
+    path: '/projects/:id/audit-log',
+    positional: ['id'],
+    paged: true,
+  },
+  {
+    group: 'project',
     action: 'delete',
     description: 'Delete a project and its resources',
     path: '/projects/:id/delete',
@@ -196,7 +205,9 @@ export const operatorCommands: Array<OperatorCommand> = [
     },
     booleans: {
       'token-stdin': 'Read the Access management API token from stdin',
-      'protect-new-projects': 'Protect newly created projects by default',
+      'protect-new-projects':
+        'Protect newly created projects (the default for a first configuration)',
+      'public-new-projects': 'Make newly created projects public',
       'public-apps': 'Manage public app rules without identity policies',
     },
     method: 'POST',
@@ -948,7 +959,18 @@ export function parseOperatorArgs(args: Array<string>): OperatorArgs {
     ) {
       throw new Error('platform: --existing-projects must be protected or public.');
     }
-    // Omitted: the platform keeps the saved choice.
+    if (flags.has('protect-new-projects') && flags.has('public-new-projects')) {
+      throw new Error(
+        'platform: choose --protect-new-projects or --public-new-projects, not both.',
+      );
+    }
+    // Public app access makes every project public, so new ones too. Otherwise an omitted
+    // choice keeps the saved one.
+    const protectNewProjects = flags.has('protect-new-projects')
+      ? true
+      : publicAccess || flags.has('public-new-projects')
+        ? false
+        : undefined;
     const publicApproval = values['public-approval'];
     if (
       publicApproval !== undefined &&
@@ -966,7 +988,7 @@ export function parseOperatorArgs(args: Array<string>): OperatorArgs {
       ...(publicAccess ? { publicAccess: true } : {}),
       ...(existingProjects ? { existingProjects } : {}),
       ...(publicApproval ? { publicApproval } : {}),
-      protectNewProjects: flags.has('protect-new-projects'),
+      ...(protectNewProjects === undefined ? {} : { protectNewProjects }),
     };
   } else if (group === 'zero-trust' && action === 'status') {
     // A GET carries its options in the query string.

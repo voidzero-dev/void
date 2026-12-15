@@ -16,6 +16,8 @@ import mime from 'mime';
 import { extname, join, relative } from 'pathslash';
 import type { CfBuildOutput } from './cf-build-output.ts';
 import { record as object } from './cf-config-migrate.ts';
+import { cloudflareUploadBinding } from './cf-upload-binding.ts';
+import type { CloudflareUploadBinding } from './cf-upload-binding.ts';
 import { getVoidUserAgent } from './cf-user-agent.ts';
 import { remainingCloudflareTimeMs } from './cloudflare-operation-timeout.ts';
 import { Buffer } from './node-buffer.ts';
@@ -49,13 +51,6 @@ function assertUploaderUnchanged(verifyUploader: () => boolean): void {
 
 function requiredString(value: unknown, label: string): string {
   if (typeof value !== 'string' || !value) {
-    throw new Error(`The Cloudflare ${label} is missing from the verified Worker output.`);
-  }
-  return value;
-}
-
-function textValue(value: unknown, label: string): string {
-  if (typeof value !== 'string') {
     throw new Error(`The Cloudflare ${label} is missing from the verified Worker output.`);
   }
   return value;
@@ -105,20 +100,20 @@ const moduleContentTypes = new Map([
 ]);
 
 function bindingsFromOutput(
-  env: Json,
+  env: NonNullable<ParsedBuildOutputWorkerConfig['env']>,
   workerName: string,
   activeSecrets: NonNullable<CfBuildOutput['activeSecrets']>,
   explicitSecrets: Json,
-): Array<Json> {
+): Array<CloudflareUploadBinding> {
   const inherited = new Map(activeSecrets.bindings.map((binding) => [binding.name, binding.type]));
   const names = new Set([
     ...Object.keys(env),
     ...inherited.keys(),
     ...Object.keys(explicitSecrets),
   ]);
-  const bindings: Array<Json> = [];
+  const bindings: Array<CloudflareUploadBinding> = [];
   for (const name of names) {
-    const value = object(env[name]);
+    const value = env[name];
     const explicit = explicitSecrets[name];
     if (explicit !== undefined) {
       if (
@@ -141,192 +136,7 @@ function bindingsFromOutput(
     if (!value) {
       throw new Error(`Cloudflare binding ${name} is missing from the Worker output.`);
     }
-    switch (value.type) {
-      case 'text':
-        bindings.push({ name, type: 'plain_text', text: textValue(value.value, name) });
-        break;
-      case 'json':
-        bindings.push({ name, type: 'json', json: value.value });
-        break;
-      case 'kv':
-        bindings.push({ name, type: 'kv_namespace', namespace_id: requiredString(value.id, name) });
-        break;
-      case 'd1':
-        bindings.push({ name, type: 'd1', database_id: requiredString(value.id, name) });
-        break;
-      case 'r2':
-        bindings.push({
-          name,
-          type: 'r2_bucket',
-          bucket_name: requiredString(value.name, name),
-          ...(value.jurisdiction ? { jurisdiction: value.jurisdiction } : {}),
-        });
-        break;
-      case 'durable-object':
-        bindings.push({
-          name,
-          type: 'durable_object_namespace',
-          class_name: requiredString(value.exportName, name),
-          ...(value.worker !== workerName
-            ? { script_name: requiredString(value.worker, name) }
-            : {}),
-        });
-        break;
-      case 'unsafe:durable_object_namespace':
-        // The config translator uses this exact local form for Container DOs.
-        // Do not turn arbitrary unsafe bindings into upload metadata.
-        if (Object.keys(value).some((key) => !['type', 'class_name', 'dev'].includes(key))) {
-          throw new Error(`Cloudflare binding ${name} is not a verified local Durable Object.`);
-        }
-        bindings.push({
-          name,
-          type: 'durable_object_namespace',
-          class_name: requiredString(value.class_name, name),
-        });
-        break;
-      case 'queue':
-        bindings.push({
-          name,
-          type: 'queue',
-          queue_name: requiredString(value.name, name),
-          ...(value.deliveryDelay === undefined ? {} : { delivery_delay: value.deliveryDelay }),
-        });
-        break;
-      case 'rate-limit':
-        bindings.push({
-          name,
-          type: 'ratelimit',
-          namespace_id: requiredString(value.namespace, name),
-          simple: value.simple,
-        });
-        break;
-      case 'ai':
-      case 'browser':
-      case 'images':
-      case 'media':
-        bindings.push({ name, type: value.type });
-        break;
-      case 'ai-search':
-        bindings.push({ name, type: 'ai_search', instance_name: requiredString(value.name, name) });
-        break;
-      case 'ai-search-namespace':
-      case 'artifacts':
-        bindings.push({
-          name,
-          type: value.type.replaceAll('-', '_'),
-          namespace: requiredString(value.namespace, name),
-        });
-        break;
-      case 'flagship':
-        bindings.push({ name, type: 'flagship', app_id: requiredString(value.id, name) });
-        break;
-      case 'hyperdrive':
-        bindings.push({ name, type: 'hyperdrive', id: requiredString(value.id, name) });
-        break;
-      case 'k2':
-        bindings.push({ name, type: 'k2', stream: requiredString(value.id, name) });
-        break;
-      case 'mtls-certificate':
-        bindings.push({
-          name,
-          type: 'mtls_certificate',
-          certificate_id: requiredString(value.id, name),
-        });
-        break;
-      case 'secrets-store-secret':
-        bindings.push({
-          name,
-          type: 'secrets_store_secret',
-          store_id: requiredString(value.storeId, name),
-          secret_name: requiredString(value.secretName, name),
-        });
-        break;
-      case 'vpc-service':
-        bindings.push({ name, type: 'vpc_service', service_id: requiredString(value.id, name) });
-        break;
-      case 'worker':
-        bindings.push({
-          name,
-          type: 'service',
-          service: requiredString(value.worker, name),
-          ...(value.exportName === undefined ? {} : { entrypoint: value.exportName }),
-          ...(value.props === undefined ? {} : { props: value.props }),
-        });
-        break;
-      case 'workflow':
-        bindings.push({
-          name,
-          type: 'workflow',
-          workflow_name: requiredString(value.name, name),
-          ...(value.worker === workerName
-            ? { class_name: requiredString(value.exportName, name) }
-            : { script_name: requiredString(value.worker, name) }),
-        });
-        break;
-      case 'send-email':
-        bindings.push({
-          name,
-          type: 'send_email',
-          ...(value.destinationAddress === undefined
-            ? {}
-            : { destination_address: value.destinationAddress }),
-          ...(value.allowedDestinationAddresses === undefined
-            ? {}
-            : { allowed_destination_addresses: value.allowedDestinationAddresses }),
-          ...(value.allowedSenderAddresses === undefined
-            ? {}
-            : { allowed_sender_addresses: value.allowedSenderAddresses }),
-        });
-        break;
-      case 'analytics-engine-dataset':
-        bindings.push({
-          name,
-          type: 'analytics_engine',
-          ...(value.name === undefined ? {} : { dataset: value.name }),
-        });
-        break;
-      case 'vectorize':
-        bindings.push({
-          name,
-          type: 'vectorize',
-          index_name: requiredString(value.name, name),
-        });
-        break;
-      case 'dispatch-namespace': {
-        const outbound = object(value.outbound);
-        bindings.push({
-          name,
-          type: 'dispatch_namespace',
-          namespace: requiredString(value.namespace, name),
-          ...(outbound
-            ? {
-                outbound: {
-                  worker: { service: requiredString(outbound.worker, name) },
-                  ...(Array.isArray(outbound.parameters)
-                    ? {
-                        params: (outbound.parameters as Array<unknown>).map((parameter) => ({
-                          name: parameter,
-                        })),
-                      }
-                    : {}),
-                },
-              }
-            : {}),
-        });
-        break;
-      }
-      case 'assets':
-        bindings.push({ name, type: 'assets' });
-        break;
-      case 'version-metadata':
-        bindings.push({ name, type: 'version_metadata' });
-        break;
-      case 'worker-loader':
-        bindings.push({ name, type: 'worker_loader' });
-        break;
-      default:
-        throw new Error(`Cloudflare binding ${name} cannot be uploaded with pinned secrets.`);
-    }
+    bindings.push(cloudflareUploadBinding(name, value, workerName));
   }
   return bindings;
 }
@@ -1152,6 +962,49 @@ async function uploadAssets(options: {
   return requiredString(completionJwt, 'asset completion token');
 }
 
+type PinnedWorkerSettingTarget =
+  /** Sent in the version upload. */
+  | 'version'
+  /** Published from the version's trigger snapshot after traffic moves. */
+  | 'worker-setting'
+  /** Configures local development only. */
+  | 'local-only'
+  /** No confirmed API publishes it after a version upload, so the upload is refused. */
+  | 'unsupported';
+
+/**
+ * Where each Build Output Worker setting goes on a pinned upload. This is exhaustive over
+ * `@cloudflare/config`'s Worker schema, so a new setting fails type checking when the pinned
+ * dependency is updated instead of being dropped silently.
+ */
+const pinnedWorkerSettingTargets: Record<
+  keyof ParsedBuildOutputWorkerConfig,
+  PinnedWorkerSettingTarget
+> = {
+  name: 'version',
+  compatibilityDate: 'version',
+  compatibilityFlags: 'version',
+  assets: 'version',
+  cache: 'version',
+  env: 'version',
+  exports: 'version',
+  limits: 'version',
+  manifest: 'version',
+  placement: 'version',
+  unsafe: 'version',
+  domains: 'worker-setting',
+  logpush: 'worker-setting',
+  observability: 'worker-setting',
+  previewUrls: 'worker-setting',
+  tailConsumers: 'worker-setting',
+  triggers: 'worker-setting',
+  workersDev: 'worker-setting',
+  access: 'local-only',
+  // Streaming tail consumers and image URL transformations.
+  experimental: 'unsupported',
+  images: 'unsupported',
+};
+
 /** The Workers beta API is the only upload endpoint that accepts a version UUID as an inheritance source. */
 export async function uploadPinnedCloudflareVersion(options: {
   output: CfBuildOutput;
@@ -1178,35 +1031,12 @@ export async function uploadPinnedCloudflareVersion(options: {
   ) {
     throw new Error('The verified Cloudflare Worker output changed before upload.');
   }
-  const unsupported = Object.keys(config).filter(
-    (key) =>
-      !new Set([
-        'name',
-        'compatibilityDate',
-        'compatibilityFlags',
-        'assets',
-        'domains',
-        'observability',
-        'workersDev',
-        'previewUrls',
-        'unsafe',
-        'env',
-        'exports',
-        'manifest',
-        'triggers',
-        'limits',
-        'placement',
-        'cache',
-        // Worker-level settings that version uploads cannot set. Observability and
-        // Logpush are published separately during post-activation trigger
-        // synchronization; tail consumers are not applied.
-        'logpush',
-        'tailConsumers',
-      ]).has(key),
-  );
-  if (unsupported.length) {
+  const unsupported = (
+    Object.keys(pinnedWorkerSettingTargets) as Array<keyof ParsedBuildOutputWorkerConfig>
+  ).find((key) => pinnedWorkerSettingTargets[key] === 'unsupported' && config[key] !== undefined);
+  if (unsupported) {
     throw new Error(
-      `Cloudflare Worker setting ${unsupported[0]} cannot be uploaded with pinned secrets.`,
+      `Cloudflare Worker setting ${unsupported} cannot be uploaded with pinned secrets: Void has no confirmed API that publishes it after a version upload.`,
     );
   }
   const placement = placementFromOutput(config.placement);

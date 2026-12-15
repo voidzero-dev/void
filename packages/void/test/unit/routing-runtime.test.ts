@@ -1431,6 +1431,36 @@ describe('typed Pages and SSR execution', () => {
       expect(response.headers.get('location')).toBe('/login');
     });
 
+    it('sends the given location when a catch-all page passes its no-slash URL to the fallback', async () => {
+      const app = new Hono();
+      const runtime = createRoutingRuntime(app, { nodeTarget: true });
+      app.use(runtime.contextMiddleware);
+      app.use(createPageRouteMarker(matchedRoutes, { notFoundPage: false }));
+      app.use(async (c, next) => (c.req.header('x-anon') ? c.redirect('/login') : next()));
+      // As the routing compiler registers pages/parts/[...slug] with trailingSlash:
+      // without the slash, so the route also matches the URL without one.
+      app.post(
+        '/parts/:slug{.+}',
+        createPageMutationHandler({
+          ...pageOptions,
+          load: async () => ({ actions: { delete: () => undefined } }),
+          namedActions: true,
+          trailingSlash: true,
+          catchAllParam: 'slug',
+        }),
+      );
+      const headers = { 'x-anon': '1' };
+      const passed = await app.fetch(
+        new Request('https://app.test/parts/a?delete&page=2', { method: 'POST', headers }),
+      );
+      expect(passed.headers.get('location')).toBe('/login');
+      // The URL with the slash renders the page, so its action key still counts.
+      const rendered = await app.fetch(
+        new Request('https://app.test/parts/a/?delete&page=2', { method: 'POST', headers }),
+      );
+      expect(rendered.headers.get('location')).toBe('/login?page=2');
+    });
+
     it('leaves the key out of the page URL when the action renders the page again', async () => {
       const response = await createNamedActionApp().fetch(
         new Request('https://app.test/named?save&page=2', {

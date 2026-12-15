@@ -57,12 +57,11 @@ import { printDeploySuccess, printDeploySummary } from './deploy-summary.ts';
 import { MANAGED_DEPLOY_BUILD_ENV } from './deploy-transport.ts';
 import type { GitDeployMetadata } from './git-metadata.ts';
 import type { CliLogger } from './log-file.ts';
+import { resolveManagedCloudflareSettings } from './managed-cloudflare-support.ts';
 import { createSpinner } from './output.ts';
 import {
   collectAndHashAssets,
   collectWorkerFiles,
-  resolveBrowserBinding,
-  resolveImagesBinding,
   detectNonSpaFallbackWarning,
 } from './package.ts';
 import { formatProjectCommand } from './preset.ts';
@@ -88,7 +87,7 @@ export async function runFullDeploy(
   detected?: DetectedFramework,
   cliLog?: CliLogger,
   skipMigrations?: boolean,
-  warnIgnoredCloudflare?: (manifest: DeployManifest) => void,
+  assertCloudflareBindingsProvided?: (manifest: DeployManifest) => void,
 ): Promise<void> {
   cliLog?.info('deploy_mode', {
     mode: 'full',
@@ -100,11 +99,8 @@ export async function runFullDeploy(
     config: voidConfig,
     environment: 'prod',
   }).bindings;
-  if (resolveBrowserBinding(voidConfig, preBuildBindings) !== undefined) {
-    await client.requireBrowserRunSupport();
-  }
-  if (resolveImagesBinding(voidConfig) !== undefined) {
-    await client.requireImagesSupport();
+  for (const { platform } of resolveManagedCloudflareSettings(voidConfig, preBuildBindings)) {
+    await client.requireCapability(platform.capability, platform.unavailable);
   }
   if (preBuildBindings.needsFlags) {
     await client.requireFlagsSupport();
@@ -221,8 +217,6 @@ export async function runFullDeploy(
     process.exit(1);
   }
 
-  const browserBinding = resolveBrowserBinding(voidConfig, bindings);
-
   const sandboxConfig = bindings.needsSandbox ? resolveSandboxConfig(voidConfig, root) : undefined;
   if (bindings.needsSandbox && requiresSandboxPlatformImage(voidConfig)) {
     log.error(
@@ -326,7 +320,7 @@ export async function runFullDeploy(
         // Rules were already merged above.
         undefined,
         cliLog,
-        warnIgnoredCloudflare,
+        assertCloudflareBindingsProvided,
         voidConfig.routing?.notFound,
         voidConfig.routing?.alwaysUseHttps,
         progress,
@@ -455,8 +449,7 @@ export async function runFullDeploy(
       bindings: liveConfig ? { ...bindings, needsLive: true } : bindings,
       alwaysUseHttps: voidConfig.routing?.alwaysUseHttps,
       storage: voidConfig.storage,
-      browser: browserBinding,
-      images: resolveImagesBinding(voidConfig),
+      cloudflareSettings: resolveManagedCloudflareSettings(voidConfig, bindings),
       database: typeof voidConfig.database === 'object' ? voidConfig.database : undefined,
       hasEmailHandlers:
         !isFrameworkMode && routeScan.email !== undefined && hasEmailHandlers(routeScan.email),
@@ -521,7 +514,7 @@ export async function runFullDeploy(
     mode: 'full',
     durationMs: Date.now() - packageStartedAt,
   });
-  warnIgnoredCloudflare?.(manifest);
+  assertCloudflareBindingsProvided?.(manifest);
   const result = await streamDirectR2Deploy({
     client,
     projectId: config.projectId,

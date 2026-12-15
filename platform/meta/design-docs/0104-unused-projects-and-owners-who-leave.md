@@ -6,8 +6,7 @@ created: 2026-12-15
 
 # What happens to unused projects and projects whose owner left
 
-Background: [employee publishing restrictions](https://github.com/voidzero-dev/void/pull/1253)
-(0101, proposed), [installation plans](./0090-installation-plans.md),
+Background: [employee publishing restrictions](./0101-employee-publishing-restrictions.md), [installation plans](./0090-installation-plans.md),
 [project teams and ownership](./0080-project-teams.md),
 [project Zero Trust](./0083-project-zero-trust.md). No code has changed.
 
