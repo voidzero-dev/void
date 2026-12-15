@@ -298,11 +298,11 @@ has a PR names it.
 | 1   | Employee installation guide (landed, #1282)                              | Docs                  |
 | 2   | Limits on the queue relay, deploy probes and prewarm (landed, #1293)     | Code fix              |
 | 3a  | `zeroTrust.publicApproval`, CLI flag and admin control (landed, #1279)   | New operator setting  |
-| 3b  | `admin` covers gate bypass and urgent findings (being built, #1285)      | New operator setting  |
-| 4   | Protect new projects by default (landed, #1289; fix in #1285)            | Code fix              |
+| 3b  | `admin` covers gate bypass and urgent findings (landed, #1285)           | New operator setting  |
+| 4   | Protect new projects by default (landed via #1285, which carried #1289)  | Code fix              |
 | 5   | `standard` initial plan with the catalog migration (landed, #1273)       | Code fix              |
 | 6   | `maxProjects` (landed, #1280; dry-run fix in #1324)                      | New operator setting  |
-| 7   | `resourcesPerProject`; remove storage limits (being built, #1288)        | New setting, code fix |
+| 7   | `resourcesPerProject`; remove storage limits (landed, #1288)             | New setting, code fix |
 | 8   | Name quarantine (landed, #1271)                                          | Code fix              |
 | 9   | Derived hostname labels and role names (landed, #1274)                   | Code fix              |
 | 10  | `domains.verifiedZones` (landed, #1276)                                  | New operator setting  |
