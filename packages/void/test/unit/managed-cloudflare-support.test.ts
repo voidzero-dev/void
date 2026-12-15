@@ -71,6 +71,15 @@ describe('managed Cloudflare support table', () => {
     expect(missing).toEqual([]);
   });
 
+  // The deploy refuses or skips a key before its platform entry could apply it.
+  it('gives a platform entry only to keys a platform deploy keeps', () => {
+    const unreachable = MANAGED_CLOUDFLARE_KEYS.filter((key) => {
+      const { status, platform } = managedCloudflareKeySupport(key);
+      return platform !== undefined && status !== 'supported' && status !== 'proxied';
+    });
+    expect(unreachable).toEqual([]);
+  });
+
   it('matches the docs page', () => {
     const page = readFileSync(DOCS_PAGE, 'utf8');
     const start = page.indexOf(START);

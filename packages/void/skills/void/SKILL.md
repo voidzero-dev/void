@@ -23,6 +23,8 @@ Choose the relevant page under that docs root.
   `app.env` again after each reset. Void doesn't migrate or reset external databases.
 - For per-request state, read `guide/request-state.md`. Use `requestLocal()` from `void`, not
   `authContext` or a new `AsyncLocalStorage`.
+- For a Content Security Policy, send one with Hono's `secureHeaders` and pass `useNonce()` to
+  inline `<style>` or `<script>` tags in components. See `guide/pages-routing/content-security-policy.md`.
 - Find the command group in `reference/cli.md` and read its page for syntax and target.
   Use the Void CLI for Cloudflare operations. See `guide/deployment.md` for app deploys and
   `guide/self-hosted-platform.md` for platform installation and recovery.

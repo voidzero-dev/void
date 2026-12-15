@@ -4,6 +4,7 @@ import attrs from 'markdown-it-attrs';
 import { full as emoji } from 'markdown-it-emoji';
 import footnote from 'markdown-it-footnote';
 import type { CodeHighlighter } from './highlight.ts';
+import { codeGroupPlugin } from './plugins/code-group.ts';
 import { containerPlugin } from './plugins/containers.ts';
 import { gitHubAlertsPlugin } from './plugins/github-alerts.ts';
 import { headingAnchorPlugin } from './plugins/heading-anchor.ts';
@@ -55,6 +56,7 @@ export function createMarkdown(setup: MarkdownSetup = {}): MarkdownExit {
   markdown.use(preWrapperPlugin, { copyLabel: setup.copyLabel });
 
   markdown.use(containerPlugin);
+  markdown.use(codeGroupPlugin);
   markdown.use(imagePlugin, { lazyLoading: true });
   markdown.use(linkPlugin);
   markdown.use(lineNumberPlugin);

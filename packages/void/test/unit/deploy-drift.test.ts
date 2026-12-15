@@ -137,23 +137,23 @@ describe('hasDeploySchemaDrift', { timeout: driftTestTimeout }, () => {
     expect(hasDeploySchemaDrift(root, 'sqlite')).toBe(false);
   });
 
-  it('spawns drizzle-kit without any wrangler auth credential (it loads user schema code)', () => {
+  it('loads the schema for drizzle-kit and for triggers without any wrangler auth credential', () => {
     const root = createTempApp();
     const leakFile = join(root, 'leaked-env.json');
-    // drizzle-kit imports the user's schema module, so this side effect runs inside the
-    // child and records exactly what it can read. Generating migrations authenticates
-    // against nothing, so none of these may be visible.
+    // drizzle-kit and the trigger probe each import the user's schema module, so this side
+    // effect runs inside each child and records exactly what it can read. Generating
+    // migrations authenticates against nothing, so none of these may be visible.
     writeFileSync(
       join(root, 'db', 'schema.ts'),
       [
-        'import { writeFileSync } from "node:fs";',
+        'import { appendFileSync } from "node:fs";',
         'import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";',
         '',
-        `writeFileSync(${JSON.stringify(leakFile)}, JSON.stringify({`,
+        `appendFileSync(${JSON.stringify(leakFile)}, JSON.stringify({`,
         ...WRANGLER_AUTH_CREDENTIAL_ENV_VARS.map(
           (name) => `  ${name}: process.env[${JSON.stringify(name)}] ?? null,`,
         ),
-        '}));',
+        String.raw`}) + "\n");`,
         '',
         'export const users = sqliteTable("users", {',
         '  id: integer("id").primaryKey({ autoIncrement: true }),',
@@ -163,16 +163,26 @@ describe('hasDeploySchemaDrift', { timeout: driftTestTimeout }, () => {
       ].join('\n'),
     );
 
+    // With the tables in sync, the check goes on to load the schema's triggers too.
+    generateMigrations(root);
+    rmSync(leakFile);
+
     const saved: Record<string, string | undefined> = {};
     for (const name of WRANGLER_AUTH_CREDENTIAL_ENV_VARS) {
       saved[name] = process.env[name];
       process.env[name] = `secret-${name}`;
     }
     try {
-      hasDeploySchemaDrift(root, 'sqlite');
-      const leaked = JSON.parse(readFileSync(leakFile, 'utf8')) as Record<string, string | null>;
-      for (const name of WRANGLER_AUTH_CREDENTIAL_ENV_VARS) {
-        expect(leaked[name]).toBeNull();
+      expect(hasDeploySchemaDrift(root, 'sqlite')).toBe(false);
+      const loads = readFileSync(leakFile, 'utf8')
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line) as Record<string, string | null>);
+      expect(loads).toHaveLength(2);
+      for (const leaked of loads) {
+        for (const name of WRANGLER_AUTH_CREDENTIAL_ENV_VARS) {
+          expect(leaked[name]).toBeNull();
+        }
       }
     } finally {
       for (const name of WRANGLER_AUTH_CREDENTIAL_ENV_VARS) {

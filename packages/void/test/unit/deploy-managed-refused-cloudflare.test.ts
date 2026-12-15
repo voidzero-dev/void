@@ -73,8 +73,7 @@ vi.mock('../../src/cli/client', () => ({
       }
       return { id: 'proj_1', slug, name: slug };
     }
-    async requireBrowserRunSupport() {}
-    async requireImagesSupport() {}
+    async requireCapability() {}
     async listDeployments() {
       return { deployments: [], activeDeploymentId: null };
     }
@@ -400,6 +399,18 @@ describe('managed `void deploy` with cloudflare settings it cannot honor', () =>
     expect(refusal).toContain(
       'cloudflare.durable_objects binding COUNTER, cloudflare.hyperdrive binding REPORTING',
     );
+  });
+
+  // A static manifest has no Worker to carry the binding, so the platform has nothing to bind.
+  it.each([
+    [{ images: { binding: 'IMAGES' } }, 'cloudflare.images binding IMAGES'],
+    [{ browser: { binding: 'BROWSER' } }, 'cloudflare.browser binding BROWSER'],
+  ])('refuses a static app that sets %o', async (cloudflare, unprovided) => {
+    const refusal = await deployToManagedPlatform({
+      inference: { appType: 'static', outputDir: 'dist/client' },
+      cloudflare,
+    });
+    expect(refusal).toContain(unprovided);
   });
 
   it('leaves direct Cloudflare deploys alone', async () => {

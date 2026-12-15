@@ -29,6 +29,8 @@ async function readJsonText(locator: Locator): Promise<unknown> {
 
 type TestWindow = Window & {
   __SPA_MARKER?: boolean;
+  /** Content Security Policy violations the page reported. */
+  __cspViolations?: Array<string>;
   __userPrefetches?: Array<{ id: string; path: string; appName: string; dataClient: string }>;
   /** The path whose next page prefetch rejects. */
   __failUserPrefetch?: string;
@@ -135,6 +137,49 @@ export function registerSharedClientTests({
   let BASE: string;
   beforeAll(() => {
     BASE = getBase();
+  });
+
+  it('renders under a strict nonce CSP without violations, with useNonce() styles', async () => {
+    const page = await newPage();
+    // Errors and warnings both count: a hydration mismatch on the nonce only warns.
+    const problems: Array<string> = [];
+    page.on('console', (message) => {
+      const type = message.type();
+      if (
+        (type === 'error' || type === 'warning') &&
+        !message.text().startsWith('Failed to load resource')
+      ) {
+        problems.push(`${type}: ${message.text()}`);
+      }
+    });
+    await page.addInitScript(() => {
+      const violations: Array<string> = [];
+      (window as TestWindow).__cspViolations = violations;
+      document.addEventListener('securitypolicyviolation', (event) => {
+        violations.push(`${event.violatedDirective} ${event.blockedURI}`);
+      });
+    });
+    const color = (selector: string) =>
+      page.locator(selector).evaluate((element) => getComputedStyle(element).color);
+    try {
+      const response = await page.goto(BASE + '/csp-nonce');
+      expect(response?.headers()['content-security-policy']).toContain("'nonce-");
+      await waitForHydration(page);
+      // The server rendered the style with the request's nonce.
+      expect(await color('.csp-server-styled')).toBe('rgb(0, 128, 0)');
+      // A style mounted in the browser gets the same nonce from useNonce().
+      await page.getByRole('button', { name: 'Add a style' }).click();
+      await page.locator('.csp-client-styled').waitFor();
+      expect(await color('.csp-client-styled')).toBe('rgb(0, 0, 255)');
+      // Client navigation keeps the document's policy, so the next page must not break it.
+      await page.getByTestId('csp-home').click();
+      await page.waitForURL(BASE + '/');
+      await page.getByText('Welcome').first().waitFor();
+      expect(await page.evaluate(() => (window as TestWindow).__cspViolations)).toEqual([]);
+      expect(problems).toEqual([]);
+    } finally {
+      await page.context().close();
+    }
   });
 
   it('navigates to a deferred page while its prefetch is still pending', async () => {
