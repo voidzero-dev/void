@@ -748,7 +748,7 @@ A production build puts what the first page needs in a few files, so the page ca
 
 Each page, and anything the shell loads with `import()`, keeps its own chunks and loads when needed. The client entry stays a file of its own: it waits for the first page, and that page imports the shell, so an entry inside the shell would never finish loading.
 
-A group's stylesheet is one file in the order its modules run, the same order the dev server applies them in. A page's own styles still come after it.
+A group's stylesheet is one file in the order its modules run, the same order the dev server applies them in. The page links `vendor` styles before `shell` styles, so your own stylesheet still overrides a component library it imports after. A page's own styles come last.
 
 The groups reach the root layout's imports when the layout loads with the entry, which happens when every page that isn't an island renders it. See [How the root layout loads](./layouts.md#how-the-root-layout-loads).
 

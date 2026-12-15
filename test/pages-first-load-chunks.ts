@@ -4,6 +4,9 @@ import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { expect, it } from 'vite-plus/test';
 import { createPackageFixtureDir } from './fixture-dir.ts';
+import { killChild, spawnTestServer, startServer } from './integration-helpers.ts';
+import type { StartedServer } from './integration-helpers.ts';
+import { launchPagesBrowser } from './pages-browser.ts';
 
 /** A group file, or Rolldown's runtime helpers, which stay their own chunk. */
 const GROUP_FILE = /^(vendor|shell|common|rolldown-runtime)-/;
@@ -82,6 +85,57 @@ export function definePagesFirstLoadChunksTest(app: PagesFirstLoadApp): void {
     }
   }, 240_000);
 
+  it("keeps a package's styles before the app styles that override them, across groups", async () => {
+    const root = createFixture(app);
+    // Without the island page the islands entry doesn't reach the shell, so the package's styles
+    // go to vendor and the app's to shell: two files whose order the page decides.
+    for (const file of readdirSync(join(root, 'pages'))) {
+      if (file.startsWith('counter.island.')) {
+        rmSync(join(root, 'pages', file));
+      }
+    }
+    let server: StartedServer | undefined;
+    const browser = await launchPagesBrowser();
+    try {
+      const out = build(root);
+      const home = out.page('index');
+      const vendorCss = home.styles.find((file) => out.text(file).includes('--fake-ui'));
+      const shellCss = home.styles.find((file) => out.text(file).includes('--shell-second'));
+      expect(vendorCss).toMatch(/^vendor-/);
+      expect(shellCss).toMatch(/^shell-/);
+
+      server = await startServer(
+        (port) =>
+          spawnTestServer(
+            'vp',
+            [
+              'preview',
+              '--configLoader',
+              'native',
+              '--host',
+              '127.0.0.1',
+              '--port',
+              String(port),
+              '--strictPort',
+            ],
+            { cwd: root },
+          ),
+        30_000,
+      );
+      const page = await browser.newPage();
+      await page.goto(server.base + '/');
+      await page.waitForSelector('#app[data-hydrated="true"]');
+      const color = await page.$eval('.shell', (element) => getComputedStyle(element).color);
+      expect(color).toBe('rgb(0, 0, 255)');
+    } finally {
+      await browser.close();
+      if (server) {
+        await killChild(server.child);
+      }
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 240_000);
+
   it('leaves the output to the app when it sets codeSplitting', () => {
     const root = createFixture(
       app,
@@ -108,8 +162,19 @@ export default { plugins: [voidPlugin(), ${app.pluginName}()], ${extraConfig} };
 export default defineConfig({ output: 'static', worker: { compatibility_date: '2026-02-24' } });
 `,
     'src/shell-first.css': '.shell-first { --shell-first: 1; }\n',
-    'src/shell-second.css': '.shell-second { --shell-second: 1; }\n',
-    'src/shell.ts': `import './shell-first.css';
+    'src/shell-second.css':
+      '.shell-second { --shell-second: 1; }\n.shell { color: rgb(0, 0, 255); }\n',
+    // A component library sets the shell's color; the app's own stylesheet, imported after it,
+    // overrides it.
+    'node_modules/fake-ui/package.json': JSON.stringify({
+      name: 'fake-ui',
+      type: 'module',
+      main: 'index.js',
+    }),
+    'node_modules/fake-ui/index.js': "import './style.css';\nexport const fakeUi = 'fake-ui';\n",
+    'node_modules/fake-ui/style.css': '.shell { --fake-ui: 1; color: rgb(255, 0, 0); }\n',
+    'src/shell.ts': `import 'fake-ui';
+import './shell-first.css';
 import './shell-second.css';
 export const shellName = 'shell';
 `,
