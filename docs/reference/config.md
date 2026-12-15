@@ -376,14 +376,14 @@ cloudflare: {
 
 Void writes a generated Cloudflare config for its tooling and records provisioned resource IDs and append-only migration history in `void.lock.json`. Commit the lock when it changes. Root `wrangler.jsonc` and `wrangler.json` are migrated on `void init` or `void deploy`; Void keeps backup copies under `.void/config-migration/`.
 
-In an app that uses Void routing, Void sets `assets.run_worker_first` from your routes, so the build stops if `void.config.ts` sets it. See [Static Assets](../guide/edge/static-assets.md).
+Void sets `assets.run_worker_first` itself for apps that use Void routing, static deploys and Void platforms, so `void.config.ts` can set it only for a framework app on `--platform cloudflare`. See [Static Assets](../guide/edge/static-assets.md#navigation-and-middleware).
 
 A Void platform honors only some of these keys. [Cloudflare Keys on a Void Platform](./cloudflare-platform-support.md) lists each key's status. When the app sets a key the platform can't honor, `void deploy` stops before building and names it:
 
 - When the app uses D1, KV, or R2, the platform binds each resource as `DB`, `KV`, or `STORAGE`, respectively, or uses the name in [`inference.bindings`](#inference-bindings). PostgreSQL and MySQL apps use `HYPERDRIVE`. Other binding names in `d1_databases`, `kv_namespaces`, `r2_buckets`, or `hyperdrive` stop the deploy.
 - `browser` and `images` bind the platform's [Browser Run](../guide/image-generation.md) and [Images](../guide/images.md#void-platform) proxies when the platform enables them.
 - [`void/ai`](../guide/ai.md) and a named [`ai` binding](../guide/ai.md#calling-the-binding-directly) both reach Workers AI through the platform proxy.
-- `vars` merge with [`worker.vars`](#worker), and `limits.cpu_ms` works like `worker.limits.cpu_ms`. `limits.subrequests`, Smart Placement (`placement`) and `version_metadata` apply as written, within the platform plan's limits. The platform serves assets itself, so it skips `assets`.
+- `vars` merge with [`worker.vars`](#worker), and `limits.cpu_ms` works like `worker.limits.cpu_ms`. `limits.subrequests`, Smart Placement (`placement`) and `version_metadata` apply as written, within the platform plan's limits. The platform serves assets itself, so it skips `assets` and refuses `assets.run_worker_first`.
 - The platform provides the Durable Objects defined in `durable-objects/`, WebSocket routes, live updates, and the sandbox, with their migrations and the sandbox's container. Other `durable_objects` bindings and `containers` stop the deploy.
 
 Keys such as `analytics_engine_datasets` or `services` work only with `void deploy --platform cloudflare`. A platform deploy skips keys that don't change what your code receives, such as `account_id`, `routes` and `observability`, and prints the platform's equivalent.

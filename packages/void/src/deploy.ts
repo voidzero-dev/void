@@ -23,6 +23,7 @@ import {
   managedCloudflareLeftoverNote,
   managedCloudflareRefusal,
   managedCloudflareSkipNotes,
+  managedRunWorkerFirstRefusal,
   managedVoidConfig,
 } from './cli/managed-cloudflare-config.ts';
 import { resolveManagedCloudflareSettings } from './cli/managed-cloudflare-support.ts';
@@ -100,7 +101,9 @@ export async function prepareDeployArtifact(
   if (isNodeTarget(authoredConfig.target) || authoredConfig.output === 'static') {
     throw new Error('Artifact preparation requires a Void Cloudflare Worker build.');
   }
-  const refusal = managedCloudflareRefusal(findRefusedManagedCloudflareKeys(authoredConfig));
+  const refusal =
+    managedCloudflareRefusal(findRefusedManagedCloudflareKeys(authoredConfig)) ??
+    managedRunWorkerFirstRefusal(authoredConfig);
   if (refusal) {
     throw refusal;
   }

@@ -46,7 +46,7 @@ export type ManagedCloudflareKeySupport = {
    * as `cloudflare.<key>.<field>`.
    */
   readonly fields?: ReadonlyArray<string>;
-  /** Values the platform accepts for a field. Any other value is refused. */
+  /** Fields the platform needs, with the values it accepts. A missing field or other value is refused. */
   readonly fieldValues?: Readonly<Record<string, ReadonlyArray<string>>>;
   /**
    * Void's build sets or drops the key on every target, so a direct deploy ignores it too, and
@@ -81,8 +81,8 @@ export type ManagedCloudflareKeyPlatform = {
 /** Platform settings that need manifest v10, from a platform that reports `workerSettings`. */
 function workerSetting(
   setting: string,
-  resolve: ManagedCloudflarePlatformSetting['resolve'],
-): ManagedCloudflarePlatformSetting {
+  resolve: ManagedCloudflareKeyPlatform['resolve'],
+): ManagedCloudflareKeyPlatform {
   return {
     capability: 'workerSettings',
     unavailable: `deploy: This Void platform cannot apply ${setting} from void.config.ts. Ask its administrator to upgrade with \`void platform upgrade\`.`,
@@ -119,7 +119,7 @@ const SUPPORT = {
     platform: {
       capability: 'workersAi',
       unavailable:
-        'deploy: This Void platform does not enable Workers AI, which `cloudflare.ai` in void.config.ts binds. Ask its administrator to enable AI, or deploy with `void deploy --platform cloudflare`.',
+        'deploy: This Void platform does not enable Workers AI, which `cloudflare.ai` in void.config.ts binds. Ask its administrator to enable AI or upgrade with `void platform upgrade`, or deploy with `void deploy --platform cloudflare`.',
       manifestVersion: WORKER_SETTINGS_MANIFEST_VERSION,
       resolve(config) {
         const workersAi = configuredBinding(config, 'ai');
@@ -135,7 +135,7 @@ const SUPPORT = {
   artifacts: { status: 'refused' },
   assets: {
     status: 'native-only',
-    note: 'The platform serves assets itself. Configure serving with `routing` in void.config.ts.',
+    note: 'The platform serves assets itself and sets `run_worker_first`, so setting that field stops the deploy. Configure serving with `routing` in void.config.ts.',
   },
   base_dir: VOID_BUILD_OWNS,
   browser: {
@@ -223,7 +223,7 @@ const SUPPORT = {
   },
   limits: {
     status: 'supported',
-    note: '`cpu_ms` works like [`worker.limits`](./config.md#worker). The platform’s plan caps both `cpu_ms` and `subrequests`.',
+    note: '`cpu_ms` works like [`worker.limits`](./config.md#worker). A deploy that asks for more `cpu_ms` or `subrequests` than the platform’s plan allows is refused.',
     fields: ['cpu_ms', 'subrequests'],
     // `cpu_ms` becomes `worker.limits.cpu_ms` in `managedVoidConfig`, which older platforms apply.
     platform: workerSetting('cloudflare.limits.subrequests', (config) => {

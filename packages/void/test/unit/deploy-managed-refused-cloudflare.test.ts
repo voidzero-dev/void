@@ -207,7 +207,7 @@ describe('managed `void deploy` with cloudflare settings it cannot honor', () =>
         preview_urls: false,
         observability: { enabled: true },
         upload_source_maps: true,
-        assets: { run_worker_first: ['/api/*'] },
+        assets: { not_found_handling: 'single-page-application' },
       },
     });
     expect(refusal).toBe('');
@@ -218,8 +218,22 @@ describe('managed `void deploy` with cloudflare settings it cannot honor', () =>
       'Skipping cloudflare.preview_urls, which applies only to `void deploy --platform cloudflare`. The platform gives every project its own URL.',
       "Skipping cloudflare.observability, which applies only to `void deploy --platform cloudflare`. The platform keeps every project's logs. Read them with `void project logs`.",
       "Skipping cloudflare.upload_source_maps, which applies only to `void deploy --platform cloudflare`. Void platforms don't upload source maps.",
-      'Skipping cloudflare.assets, which applies only to `void deploy --platform cloudflare`. The platform serves assets itself. Configure serving with `routing` in void.config.ts.',
+      'Skipping cloudflare.assets, which applies only to `void deploy --platform cloudflare`. The platform serves assets itself and sets `run_worker_first`, so setting that field stops the deploy. Configure serving with `routing` in void.config.ts.',
     ]);
+  });
+
+  // The platform writes every app's asset routing, so the key is refused, not skipped with a note.
+  it('refuses run_worker_first before building, without a skip note', async () => {
+    const refusal = await deployToManagedPlatform(
+      { cloudflare: { assets: { run_worker_first: ['/api/*'], not_found_handling: 'none' } } },
+      undefined,
+      { skipBuild: false },
+    );
+    expect(refusal).toContain(
+      'Void platforms set cloudflare.assets.run_worker_first themselves, so void.config.ts cannot set it.',
+    );
+    expect(mockInfo).not.toHaveBeenCalled();
+    expect(mockBuild).not.toHaveBeenCalled();
   });
 
   it('words the refusal for keys Void builds itself on every target', async () => {
@@ -328,8 +342,16 @@ describe('managed `void deploy` with cloudflare settings it cannot honor', () =>
     expect(mockPreflight).not.toHaveBeenCalled();
   });
 
+  // Without `mode`, the manifest would carry no placement and the hint would do nothing.
+  it('refuses placement without a mode', async () => {
+    const refusal = await deployToManagedPlatform({
+      cloudflare: { placement: { hint: 'aws:us-east-1' } },
+    });
+    expect(refusal).toContain("Void platforms don't support cloudflare.placement without mode");
+  });
+
   it('checks the platform for the Worker settings an app uses before building', async () => {
-    // A platform with Workers AI enabled that predates the other manifest v10 settings.
+    // Fail only the shared settings flag, to show each key is checked in table order.
     mockRequireCapability.mockImplementation(async (capability, unavailable) => {
       if (capability === 'workerSettings') {
         throw new Error(`stop-before-build: ${unavailable}`);
@@ -443,6 +465,8 @@ describe('managed `void deploy` with cloudflare settings it cannot honor', () =>
   it.each([
     [{ images: { binding: 'IMAGES' } }, 'cloudflare.images binding IMAGES'],
     [{ browser: { binding: 'BROWSER' } }, 'cloudflare.browser binding BROWSER'],
+    [{ ai: { binding: 'AI' } }, 'cloudflare.ai binding AI'],
+    [{ version_metadata: { binding: 'VERSION' } }, 'cloudflare.version_metadata binding VERSION'],
   ])('refuses a static app that sets %o', async (cloudflare, unprovided) => {
     const refusal = await deployToManagedPlatform({
       inference: { appType: 'static', outputDir: 'dist/client' },

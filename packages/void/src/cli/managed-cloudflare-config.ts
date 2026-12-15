@@ -38,10 +38,9 @@ export function findRefusedManagedCloudflareKeys(config: VoidConfig): Array<stri
     }
     for (const [field, accepted] of Object.entries(fieldValues ?? {})) {
       const fieldValue = value[field];
-      if (
-        fieldValue !== undefined &&
-        (typeof fieldValue !== 'string' || !accepted.includes(fieldValue))
-      ) {
+      if (fieldValue === undefined) {
+        refused.push(`cloudflare.${key} without ${field}`);
+      } else if (typeof fieldValue !== 'string' || !accepted.includes(fieldValue)) {
         refused.push(`cloudflare.${key}.${field} ${JSON.stringify(fieldValue)}`);
       }
     }
@@ -123,6 +122,19 @@ export function managedVoidConfig(config: VoidConfig): VoidConfig {
  * where a direct deploy goes, with the platform's equivalent, and variables Void writes for
  * local development.
  */
+/**
+ * A Void platform serves assets itself, so it writes the asset routing for every app and an app's
+ * own `run_worker_first` can't apply. Checked before the skip notes, which would otherwise say
+ * the key is skipped.
+ */
+export function managedRunWorkerFirstRefusal(config: VoidConfig): Error | undefined {
+  return config.cloudflare?.assets?.run_worker_first === undefined
+    ? undefined
+    : new Error(
+        `deploy: Void platforms set cloudflare.assets.run_worker_first themselves, so void.config.ts cannot set it. Remove it. For paths that need the Worker first, add a route or middleware. See ${MANAGED_CLOUDFLARE_SUPPORT_DOCS}.`,
+      );
+}
+
 export function managedCloudflareSkipNotes(config: VoidConfig): Array<string> {
   return Object.entries(config.cloudflare ?? {}).flatMap(([key, value]) => {
     if (value === undefined) {

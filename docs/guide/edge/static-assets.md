@@ -91,4 +91,10 @@ SvelteKit, Nuxt, Analog, and Astro handle their own error pages and ignore `rout
 
 On direct Cloudflare deployments, SvelteKit, Nuxt, Analog, and Astro serve built files and prerendered pages without running the Worker. Other requests reach the framework.
 
-Void sets Cloudflare's [`run_worker_first`](https://developers.cloudflare.com/workers/static-assets/binding/#run_worker_first) from your routes, so each path that needs the Worker reaches it first. In an app that uses Void routing, `cloudflare.assets.run_worker_first` in `void.config.ts` stops the build. To run server code before a path's asset, add a route or middleware for that path. Framework apps and static deploys with `void deploy --dir` still pass `run_worker_first` to Cloudflare.
+Void sets Cloudflare's [`run_worker_first`](https://developers.cloudflare.com/workers/static-assets/binding/#run_worker_first) itself, so each path that needs the Worker reaches it first. Wherever Void writes these rules, `cloudflare.assets.run_worker_first` in `void.config.ts` stops with an error:
+
+- In an app that uses Void routing, `void dev` and the build stop. To run server code before a path's asset, add a route or middleware for that path.
+- A static deploy, including `void deploy --dir`, stops before it starts.
+- A deploy to a Void platform stops before the build, because the platform serves assets itself.
+
+Framework apps that deploy with `void deploy --platform cloudflare` still pass `run_worker_first` to Cloudflare.
