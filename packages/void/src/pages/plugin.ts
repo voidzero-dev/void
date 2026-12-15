@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'pathslash';
 import { loadEnv, mergeConfig, normalizePath } from 'vite';
-import type { Plugin, ResolvedConfig, UserConfig } from 'vite';
+import type { Plugin, ResolvedConfig, Rolldown, UserConfig } from 'vite';
 import { convertRedirectsConfig, convertRewritesConfig, readConfig } from '../config.ts';
 import type { RoutingConfig } from '../config.ts';
 import { computePagesBuildId, endPagesBuild } from './build-id-source.ts';
@@ -22,6 +22,18 @@ const RENDERER_ID = 'virtual:void-pages-renderer';
 const CLIENT_ENTRY_ID = 'virtual:void-pages-client';
 /** The client build's input name for the root layout; see `clientEntryRootLayout`. */
 const ROOT_LAYOUT_INPUT = 'pages-root-layout';
+
+/**
+ * Whether the client output can have more than one chunk. A single-bundle build
+ * (`codeSplitting: false`) takes one input only, so the root layout can't be an entry of its own.
+ */
+function splitsClientOutput(
+  output: Rolldown.OutputOptions | Array<Rolldown.OutputOptions> | undefined,
+): boolean {
+  return (Array.isArray(output) ? output : [output]).every(
+    (options) => options?.codeSplitting !== false && options?.inlineDynamicImports !== true,
+  );
+}
 
 // The generated client entry reaches void/pages-client, which imports devalue, through a virtual
 // module and the adapter package, so the client scan does not find it. A linked void is served as
@@ -319,7 +331,10 @@ export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOp
         this.environment?.config.consumer !== 'client' ||
         typeof input !== 'object' ||
         Array.isArray(input) ||
-        input['pages-client'] !== CLIENT_ENTRY_ID
+        input['pages-client'] !== CLIENT_ENTRY_ID ||
+        // The app's own input of that name stays. The layout then loads as on main, lazily.
+        ROOT_LAYOUT_INPUT in input ||
+        !splitsClientOutput(this.environment.config.build.rolldownOptions.output)
       ) {
         return;
       }

@@ -68,6 +68,49 @@ export default defineConfig({ output: 'static', worker: { compatibility_date: '2
     }
   }, 240_000);
 
+  // A single-bundle build takes one input, and an input the app named 'pages-root-layout' is the
+  // app's. Either way the build adds no layout entry, and the layout loads lazily, as on main.
+  it.each([
+    {
+      when: 'the output is one bundle',
+      config: 'build: { rolldownOptions: { output: { codeSplitting: false } } }',
+    },
+    {
+      when: "the app already has an input named 'pages-root-layout'",
+      config:
+        "environments: { client: { build: { rolldownOptions: { input: { 'pages-root-layout': './src/extra.ts' } } } } }",
+    },
+  ])(
+    'leaves the client input alone when $when',
+    ({ config }) => {
+      const root = createPackageFixtureDir(app.packageDir, '__tmp_root_layout_input_');
+      try {
+        const plugin = pathToFileURL(join(app.packageDir, 'dist/plugin.mjs')).href;
+        write(root, {
+          'vite.config.mjs': `import { voidPlugin } from 'void';
+import { ${app.pluginName} } from ${JSON.stringify(plugin)};
+export default { plugins: [voidPlugin(), ${app.pluginName}()], ${config} };
+`,
+          'void.config.ts': `import { defineConfig } from 'void/config';
+export default defineConfig({ output: 'static', worker: { compatibility_date: '2026-02-24' } });
+`,
+          'pages/layout.css': LAYOUT_CSS,
+          'src/extra.ts': "console.log('app script marker');\n",
+          ...app.files,
+        });
+        const out = build(root);
+        expect(out.layoutIsEntry).toBe(false);
+        expect(out.layoutCssIn('index')).toBe(true);
+        if (config.includes('extra.ts')) {
+          expect(out.assetsInclude('app script marker')).toBe(true);
+        }
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+    240_000,
+  );
+
   it('shows the error page when the root layout throws as it loads in the browser', async () => {
     const root = createPackageFixtureDir(app.packageDir, '__tmp_root_layout_error_');
     let server: StartedServer | undefined;
@@ -149,6 +192,8 @@ function build(root: string): {
   layoutIsLazy: boolean;
   layoutPreloadedIn: (page: 'index' | 'about') => boolean;
   layoutCssIn: (page: 'index' | 'about') => boolean;
+  /** Whether a built client script contains `text`. */
+  assetsInclude: (text: string) => boolean;
 } {
   rmSync(join(root, 'dist'), { recursive: true, force: true });
   // The native loader keeps the config's imports in the adapter package scope.
@@ -177,5 +222,10 @@ function build(root: string): {
       html(page).includes(`<link rel="modulepreload" href="/${manifest[layoutKey].file}"`),
     layoutCssIn: (page) =>
       readFileSync(join(client, `${page}.html`), 'utf8').includes(`/assets/${layoutCss}`),
+    assetsInclude: (text) =>
+      readdirSync(join(client, 'assets')).some(
+        (file) =>
+          file.endsWith('.js') && readFileSync(join(client, 'assets', file), 'utf8').includes(text),
+      ),
   };
 }

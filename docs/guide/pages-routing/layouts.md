@@ -227,6 +227,8 @@ The client still loads the layout like a page, so if the layout or something it 
 
 A page that leaves the root layout out, with `layout = false`, a `!name` layout, or a named layout that replaces the root, makes it an ordinary lazy import again. That page doesn't load the layout's styles.
 
+The build also leaves the layout a lazy import when the client output is one bundle (`codeSplitting: false`), which takes a single entry, or when your config already has a client input named `pages-root-layout`. The error page works the same either way.
+
 ## Shared Data
 
 Middleware can inject data available on every page via `c.set("shared", {...})`. Augment `CloudContextVariables` to type the shared data, and `useShared()` will infer the type automatically:
