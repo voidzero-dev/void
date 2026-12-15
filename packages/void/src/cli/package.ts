@@ -20,7 +20,7 @@ import type { WebSocketRouteDefinition } from '../router/websocket.ts';
 import type { ResolvedSandboxConfig } from '../sandbox/config.ts';
 import { collectFiles } from '../shared/collect-files.ts';
 import { WRANGLER_JSON_FILES } from '../shared/wrangler-config-files.ts';
-import type { ManagedCloudflareSetting } from './managed-cloudflare-support.ts';
+import type { ResolvedManagedCloudflareSetting } from './managed-cloudflare-support.ts';
 import { Buffer } from './node-buffer.ts';
 import type {
   AssetConfig,
@@ -426,7 +426,7 @@ function requireManifestVersion(manifest: DeployManifest, version: number): void
 /** Write the platform-applied `cloudflare` keys this app uses into its manifest. */
 function applyManagedCloudflareSettings(
   manifest: DeployManifest,
-  settings: ReadonlyArray<ManagedCloudflareSetting> | undefined,
+  settings: ReadonlyArray<ResolvedManagedCloudflareSetting> | undefined,
 ): void {
   for (const { platform, fields } of settings ?? []) {
     Object.assign(manifest.bindings, fields.bindings);
@@ -491,7 +491,7 @@ export function buildVoidManifest(opts: {
   workflows?: ReadonlyArray<WorkflowDefinition>;
   durableObjects?: ReadonlyArray<{ bindingName: string; className: string }>;
   /** The platform-applied `cloudflare` keys, from `resolveManagedCloudflareSettings`. */
-  cloudflareSettings?: ReadonlyArray<ManagedCloudflareSetting>;
+  cloudflareSettings?: ReadonlyArray<ResolvedManagedCloudflareSetting>;
 }): DeployManifest {
   const {
     bindings,
@@ -804,7 +804,7 @@ export function buildFrameworkManifest(opts: {
   fallbackRules?: Array<DevRedirectRule>;
   dialect?: 'sqlite' | 'postgresql' | 'mysql';
   /** The platform-applied `cloudflare` keys, from `resolveManagedCloudflareSettings`. */
-  cloudflareSettings?: ReadonlyArray<ManagedCloudflareSetting>;
+  cloudflareSettings?: ReadonlyArray<ResolvedManagedCloudflareSetting>;
 }): DeployManifest {
   const po = opts.packageOptions;
   const dialect = opts.dialect ?? 'sqlite';

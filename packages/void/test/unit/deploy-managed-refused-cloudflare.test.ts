@@ -401,6 +401,18 @@ describe('managed `void deploy` with cloudflare settings it cannot honor', () =>
     );
   });
 
+  // A static manifest has no Worker to carry the binding, so the platform has nothing to bind.
+  it.each([
+    [{ images: { binding: 'IMAGES' } }, 'cloudflare.images binding IMAGES'],
+    [{ browser: { binding: 'BROWSER' } }, 'cloudflare.browser binding BROWSER'],
+  ])('refuses a static app that sets %o', async (cloudflare, unprovided) => {
+    const refusal = await deployToManagedPlatform({
+      inference: { appType: 'static', outputDir: 'dist/client' },
+      cloudflare,
+    });
+    expect(refusal).toContain(unprovided);
+  });
+
   it('leaves direct Cloudflare deploys alone', async () => {
     const root = makeProject({
       cloudflare: {

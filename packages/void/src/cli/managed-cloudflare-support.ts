@@ -2,6 +2,7 @@ import { BROWSER_MANIFEST_VERSION, IMAGES_MANIFEST_VERSION, isRecord } from '@vo
 import type { DeployManifest } from '@void/deploy-core';
 import type { VoidConfig } from '../config.ts';
 import type { InferredBindings } from '../inference/walk.ts';
+import type { PlatformCapability } from './client.ts';
 
 /**
  * How a Void platform deploy treats each `cloudflare` key in `void.config.ts`.
@@ -41,7 +42,7 @@ export type ManagedCloudflareKeySupport = {
    */
   readonly voidBuildOwns?: true;
   /** How a platform applies the key. Every key with an entry is checked and written the same way. */
-  readonly platform?: ManagedCloudflarePlatformSetting;
+  readonly platform?: ManagedCloudflareKeyPlatform;
 };
 
 /** The deploy manifest fields a `cloudflare` key sets on a Void platform. */
@@ -49,9 +50,9 @@ export type ManagedCloudflareManifestFields = {
   readonly bindings: Partial<DeployManifest['bindings']>;
 };
 
-export type ManagedCloudflarePlatformSetting = {
+export type ManagedCloudflareKeyPlatform = {
   /** The `/capabilities` flag a platform reports when it can apply the key. */
-  readonly capability: string;
+  readonly capability: PlatformCapability;
   /** The deploy error from a platform without that capability, thrown before the build. */
   readonly unavailable: string;
   /** The oldest manifest version that carries the key, so an older platform refuses it. */
@@ -277,9 +278,9 @@ export function managedCloudflareKeySupport(key: string): ManagedCloudflareKeySu
 }
 
 /** A `cloudflare` key this app uses that the platform applies, with its manifest fields. */
-export type ManagedCloudflareSetting = {
+export type ResolvedManagedCloudflareSetting = {
   readonly key: string;
-  readonly platform: ManagedCloudflarePlatformSetting;
+  readonly platform: ManagedCloudflareKeyPlatform;
   readonly fields: ManagedCloudflareManifestFields;
 };
 
@@ -287,8 +288,8 @@ export type ManagedCloudflareSetting = {
 export function resolveManagedCloudflareSettings(
   config: VoidConfig,
   bindings: Pick<InferredBindings, 'needsBrowser'>,
-): Array<ManagedCloudflareSetting> {
-  const settings: Array<ManagedCloudflareSetting> = [];
+): Array<ResolvedManagedCloudflareSetting> {
+  const settings: Array<ResolvedManagedCloudflareSetting> = [];
   for (const [key, { platform }] of SUPPORT_BY_KEY) {
     const fields = platform?.resolve(config, bindings);
     if (platform && fields) {

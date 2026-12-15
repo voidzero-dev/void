@@ -455,6 +455,9 @@ export type ProjectZeroTrustState = {
   updated_at: string;
 };
 
+/** `/capabilities` flags that a `cloudflare` key's platform entry can require. */
+export type PlatformCapability = 'browserRun' | 'images';
+
 /** `GET /projects/:id/zero-trust`. */
 export type ProjectZeroTrustResponse = {
   /** Whether a project owner or admin can change protection now. */
@@ -978,7 +981,7 @@ export class PlatformClient {
    * Stop before the build when the platform lacks a capability, since an older platform would
    * refuse the manifest only after the upload starts.
    */
-  async requireCapability(capability: string, unavailable: string): Promise<void> {
+  async requireCapability(capability: PlatformCapability, unavailable: string): Promise<void> {
     if ((await this.capabilities())?.[capability] !== true) {
       throw new Error(unavailable);
     }
