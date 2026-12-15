@@ -1,4 +1,3 @@
-import { readFile } from 'node:fs/promises';
 import { eq } from 'drizzle-orm';
 import { chromium } from 'playwright';
 import {
@@ -46,6 +45,7 @@ import {
   projects,
   users,
 } from '../../src/schema.ts';
+import { routeAdminToApp } from './admin-browser.ts';
 import { adminFateSnapshot } from './admin-page-data.ts';
 import {
   setupEnv,
@@ -72,6 +72,15 @@ function visibleMarkup(html: string): string {
 beforeAll(async () => {
   env = await setupEnv();
 });
+
+// The first admin render in a worker loads and compiles the server render path: about
+// a second on an idle machine and past the 5s test timeout on a loaded one, against
+// about 25ms after that. Pay it once here, with its own budget, so the first test that
+// renders a page does not.
+beforeAll(async () => {
+  const admin = await createTestUser(env.db, 'warm-admin', 'github', undefined, 'free', 'admin');
+  expect((await req('/admin/', admin.adminJwt)).status).toBe(200);
+}, 30_000);
 
 afterAll(async () => {
   await teardownEnv();
@@ -434,10 +443,6 @@ describe('auth middleware', () => {
     );
     const project = await createTestProject(env.db, admin.id, 'log-settings-project');
     const deployment = await createTestDeployment(env.db, project.id, 'live');
-    const client = await readFile(
-      new URL('../../dist/admin-assets/admin/client.js', import.meta.url),
-    );
-    const css = await readFile(new URL('../../dist/admin-assets/admin/style.css', import.meta.url));
     const browser = await chromium.launch();
     try {
       const context = await browser.newContext();
@@ -447,32 +452,7 @@ describe('auth middleware', () => {
       const page = await context.newPage();
       const errors: Array<string> = [];
       page.on('pageerror', (error) => errors.push(error.message));
-      await page.route('**/*', async (route) => {
-        const incoming = route.request();
-        const url = new URL(incoming.url());
-        if (url.origin !== 'http://localhost') {
-          return route.abort();
-        }
-        if (url.pathname === '/admin/client.js' || url.pathname === '/admin/style.css') {
-          return route.fulfill({
-            contentType: url.pathname.endsWith('.js') ? 'text/javascript' : 'text/css',
-            body: url.pathname.endsWith('.js') ? client : css,
-          });
-        }
-        const response = await app.fetch(
-          new Request(incoming.url(), {
-            method: incoming.method(),
-            headers: await incoming.allHeaders(),
-            ...(incoming.method() === 'POST' ? { body: incoming.postData() ?? '' } : {}),
-          }),
-          { ...env, DEV_AUTH_BYPASS: 'true' },
-        );
-        await route.fulfill({
-          status: response.status,
-          headers: Object.fromEntries(response.headers),
-          body: (Buffer as BufferConstructor).from(await response.arrayBuffer()),
-        });
-      });
+      await routeAdminToApp(page, { ...env, DEV_AUTH_BYPASS: 'true' });
       await page.goto(`http://localhost/admin/deployments/${deployment.id}`);
       await page.locator('[data-hydrated="true"]').waitFor();
       await page.getByPlaceholder('Filter logs').fill('remember-this-filter');
@@ -509,10 +489,6 @@ describe('auth middleware', () => {
       'free',
       'admin',
     );
-    const client = await readFile(
-      new URL('../../dist/admin-assets/admin/client.js', import.meta.url),
-    );
-    const css = await readFile(new URL('../../dist/admin-assets/admin/style.css', import.meta.url));
     const browser = await chromium.launch();
     const detail =
       'The upstream service did not respond before the health-check deadline. Please retry later.';
@@ -549,32 +525,7 @@ describe('auth middleware', () => {
         const errors: Array<string> = [];
         page.on('pageerror', (error) => errors.push(error.message));
         await page.clock.install();
-        await page.route('**/*', async (route) => {
-          const incoming = route.request();
-          const url = new URL(incoming.url());
-          if (url.origin !== 'http://localhost') {
-            return route.abort();
-          }
-          if (url.pathname === '/admin/client.js' || url.pathname === '/admin/style.css') {
-            return route.fulfill({
-              contentType: url.pathname.endsWith('.js') ? 'text/javascript' : 'text/css',
-              body: url.pathname.endsWith('.js') ? client : css,
-            });
-          }
-          const response = await app.fetch(
-            new Request(incoming.url(), {
-              method: incoming.method(),
-              headers: await incoming.allHeaders(),
-              ...(incoming.method() === 'POST' ? { body: incoming.postData() ?? '' } : {}),
-            }),
-            { ...env, DEV_AUTH_BYPASS: 'true' },
-          );
-          await route.fulfill({
-            status: response.status,
-            headers: Object.fromEntries(response.headers),
-            body: (Buffer as BufferConstructor).from(await response.arrayBuffer()),
-          });
-        });
+        await routeAdminToApp(page, { ...env, DEV_AUTH_BYPASS: 'true' });
         await page.goto('http://localhost/admin/');
         await page.locator('[data-hydrated="true"]').waitFor();
         await expect.poll(() => releaseHealth !== undefined).toBe(true);
@@ -1283,10 +1234,6 @@ describe('GET /admin/ (dashboard)', () => {
     const failed = await createTestDeployment(env.db, project.id, 'failed', 'cli', error);
     const email = `${'long-email-address-'.repeat(5)}@example.com`;
     await env.db.update(users).set({ email }).where(eq(users.id, admin.id));
-    const client = await readFile(
-      new URL('../../dist/admin-assets/admin/client.js', import.meta.url),
-    );
-    const css = await readFile(new URL('../../dist/admin-assets/admin/style.css', import.meta.url));
     const browser = await chromium.launch();
     try {
       for (const width of [1280, 390]) {
@@ -1307,38 +1254,11 @@ describe('GET /admin/ (dashboard)', () => {
         const errors: Array<string> = [];
         let emailEnabled = false;
         page.on('pageerror', (error) => errors.push(error.message));
-        await page.route('**/*', async (route) => {
-          const incoming = route.request();
-          const url = new URL(incoming.url());
-          if (url.origin !== 'http://localhost') {
-            return route.abort();
-          }
-          if (url.pathname === '/admin/client.js' || url.pathname === '/admin/style.css') {
-            return route.fulfill({
-              contentType: url.pathname.endsWith('.js') ? 'text/javascript' : 'text/css',
-              body: url.pathname.endsWith('.js') ? client : css,
-            });
-          }
-          const response = await app.fetch(
-            new Request(incoming.url(), {
-              method: incoming.method(),
-              headers: await incoming.allHeaders(),
-              ...(incoming.method() === 'POST' ? { body: incoming.postData() ?? '' } : {}),
-            }),
-            {
-              ...env,
-              DEV_AUTH_BYPASS: 'true',
-              ...(emailEnabled
-                ? { EMAIL_GATEWAY_ORIGIN: 'https://email-gateway.example.test' }
-                : {}),
-            },
-          );
-          await route.fulfill({
-            status: response.status,
-            headers: Object.fromEntries(response.headers),
-            body: (Buffer as BufferConstructor).from(await response.arrayBuffer()),
-          });
-        });
+        await routeAdminToApp(page, () => ({
+          ...env,
+          DEV_AUTH_BYPASS: 'true',
+          ...(emailEnabled ? { EMAIL_GATEWAY_ORIGIN: 'https://email-gateway.example.test' } : {}),
+        }));
         for (const path of [
           '/admin/',
           '/admin/deployments',
@@ -2740,10 +2660,6 @@ describe('GET /admin/projects/:id', () => {
     const owner = await createTestUser(env.db, 'pick-owner');
     const teammate = await createTestUser(env.db, 'pick-teammate');
     const project = await createTestProject(env.db, owner.id, 'pick-project');
-    const client = await readFile(
-      new URL('../../dist/admin-assets/admin/client.js', import.meta.url),
-    );
-    const css = await readFile(new URL('../../dist/admin-assets/admin/style.css', import.meta.url));
     const browser = await chromium.launch();
     try {
       const context = await browser.newContext();
@@ -2754,32 +2670,7 @@ describe('GET /admin/projects/:id', () => {
       page.setDefaultTimeout(5000);
       const errors: Array<string> = [];
       page.on('pageerror', (error) => errors.push(error.message));
-      await context.route('**/*', async (route) => {
-        const incoming = route.request();
-        const url = new URL(incoming.url());
-        if (url.origin !== 'http://localhost') {
-          return route.abort();
-        }
-        if (url.pathname === '/admin/client.js' || url.pathname === '/admin/style.css') {
-          return route.fulfill({
-            contentType: url.pathname.endsWith('.js') ? 'text/javascript' : 'text/css',
-            body: url.pathname.endsWith('.js') ? client : css,
-          });
-        }
-        const response = await app.fetch(
-          new Request(incoming.url(), {
-            method: incoming.method(),
-            headers: await incoming.allHeaders(),
-            ...(incoming.method() === 'POST' ? { body: incoming.postData() ?? '' } : {}),
-          }),
-          { ...env, DEV_AUTH_BYPASS: 'true' },
-        );
-        await route.fulfill({
-          status: response.status,
-          headers: Object.fromEntries(response.headers),
-          body: (Buffer as BufferConstructor).from(await response.arrayBuffer()),
-        });
-      });
+      const { redirects } = await routeAdminToApp(context, { ...env, DEV_AUTH_BYPASS: 'true' });
       await page.goto(`http://localhost/admin/projects/${project.id}`);
       await page.locator('[data-hydrated="true"]').waitFor();
 
@@ -2804,13 +2695,14 @@ describe('GET /admin/projects/:id', () => {
       await teamBox.locator('button:focus', { hasText: 'pick-teammate' }).waitFor();
       expect(await teamBox.locator('input[name="userId"]').inputValue()).toBe(teammate.id);
       expect(await addMember.isEnabled()).toBe(true);
-      await addMember.click();
-      await page.waitForURL(`http://localhost/admin/projects/${project.id}**`);
-      await expect
-        .poll(async () =>
-          (await env.db.select().from(projectMembers)).map((member) => member.user_id),
-        )
-        .toContain(teammate.id);
+      await Promise.all([
+        page.waitForURL(`http://localhost/admin/projects/${project.id}/team/add`),
+        addMember.click(),
+      ]);
+      expect(redirects).toEqual([`302 /admin/projects/${project.id}#team`]);
+      expect((await env.db.select().from(projectMembers)).map((member) => member.user_id)).toEqual([
+        teammate.id,
+      ]);
 
       const userPage = await context.newPage();
       userPage.setDefaultTimeout(5000);
@@ -2822,17 +2714,16 @@ describe('GET /admin/projects/:id', () => {
       await userPage.getByRole('option', { name: 'Administrator', exact: true }).click();
       expect(await roleForm.locator('input[name="role"]').inputValue()).toBe('admin');
       await Promise.all([
-        userPage.waitForResponse(
-          (response) =>
-            response.url().endsWith(`/users/${teammate.id}/role`) && response.status() === 303,
-        ),
+        userPage.waitForURL(`http://localhost/admin/users/${teammate.id}/role`),
         roleForm.getByRole('button', { name: 'Save role' }).click(),
       ]);
-      await expect
-        .poll(
-          async () => (await env.db.select().from(users).where(eq(users.id, teammate.id)))[0]?.role,
-        )
-        .toBe('admin');
+      expect(redirects).toEqual([
+        `302 /admin/projects/${project.id}#team`,
+        `303 /admin/users/${teammate.id}`,
+      ]);
+      expect((await env.db.select().from(users).where(eq(users.id, teammate.id)))[0]?.role).toBe(
+        'admin',
+      );
       expect(errors).toEqual([]);
       await context.close();
     } finally {
@@ -3068,10 +2959,6 @@ describe('GET /admin/deployments/:id', () => {
     expect(html).toContain('0 * * * *');
     expect(html).toContain('Raw JSON');
 
-    const client = await readFile(
-      new URL('../../dist/admin-assets/admin/client.js', import.meta.url),
-    );
-    const css = await readFile(new URL('../../dist/admin-assets/admin/style.css', import.meta.url));
     const browser = await chromium.launch();
     try {
       for (const width of [1280, 390]) {
@@ -3086,32 +2973,7 @@ describe('GET /admin/deployments/:id', () => {
         page.setDefaultTimeout(5000);
         const errors: Array<string> = [];
         page.on('pageerror', (error) => errors.push(error.message));
-        await page.route('**/*', async (route) => {
-          const incoming = route.request();
-          const url = new URL(incoming.url());
-          if (url.origin !== 'http://localhost') {
-            return route.abort();
-          }
-          if (url.pathname === '/admin/client.js' || url.pathname === '/admin/style.css') {
-            return route.fulfill({
-              contentType: url.pathname.endsWith('.js') ? 'text/javascript' : 'text/css',
-              body: url.pathname.endsWith('.js') ? client : css,
-            });
-          }
-          const response = await app.fetch(
-            new Request(incoming.url(), {
-              method: incoming.method(),
-              headers: await incoming.allHeaders(),
-              ...(incoming.method() === 'POST' ? { body: incoming.postData() ?? '' } : {}),
-            }),
-            { ...env, DEV_AUTH_BYPASS: 'true' },
-          );
-          await route.fulfill({
-            status: response.status,
-            headers: Object.fromEntries(response.headers),
-            body: (Buffer as BufferConstructor).from(await response.arrayBuffer()),
-          });
-        });
+        await routeAdminToApp(page, { ...env, DEV_AUTH_BYPASS: 'true' });
         await page.goto(`http://localhost/admin/deployments/${id}`);
         await page.locator('[data-hydrated="true"]').waitFor();
         const card = page

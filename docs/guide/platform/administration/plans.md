@@ -70,9 +70,9 @@ Limits are nonnegative whole numbers; `0` means unlimited by the plan. Build tim
 | Setting                          | Limit                                                                                       |
 | -------------------------------- | ------------------------------------------------------------------------------------------- |
 | `requestsPerMonth`               | Application requests per account billing month                                              |
-| `cpuMsPerRequest`                | Default CPU milliseconds per application request or scheduled job run                       |
+| `cpuMsPerRequest`                | Default CPU milliseconds per application invocation                                         |
 | `maxCpuMsPerRequest`             | Highest CPU limit an application can request                                                |
-| `subRequestsPerInvocation`       | Subrequests per application request or scheduled job run                                    |
+| `subRequestsPerInvocation`       | Subrequests per application invocation                                                      |
 | `deploysPerDay`                  | Deployments per day                                                                         |
 | `aiNeuronsPerMonth`              | AI neurons per account billing month                                                        |
 | `retainedDeployments`            | Worker versions kept. The previous active version is retained even at the limit.            |
@@ -107,6 +107,8 @@ The schedule limit counts each cron expression across the project's Workflows, i
 To replace a Workflow at the definition limit, remove it and deploy. On the default Free plan, deploy once more without it so the last version that used it leaves rollback retention. Plans that keep more versions may need more deploys. Once no retained version uses the old Workflow and its Cloudflare instances and results have expired, deploy the replacement. If your plan retains every deployment, you can raise the definition limit instead.
 
 ### Build and runtime limits
+
+The CPU and subrequest limits apply to every invocation of application code: a request, a scheduled job run, a queue batch, a Workflow step, an incoming email, and the readiness check and prerendering a deploy runs before the new version goes live. Deploy migrations run once per deploy without them. A plan change applies the limits to running applications at once, including their queue consumers.
 
 `cpuMsPerRequest` cannot exceed `maxCpuMsPerRequest`. An unlimited default CPU limit requires an unlimited ceiling. Build instance sizes are `standard-3` (2 vCPU, 8 GiB) and `standard-4` (4 vCPU, 12 GiB). New builds use the new size and timeout; running builds keep their recorded settings.
 
