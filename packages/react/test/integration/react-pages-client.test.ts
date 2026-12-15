@@ -541,59 +541,61 @@ function defineShallowVisitTests(getBase: () => string) {
     }
   });
 
-  it('shows the arriving entry when Back shares its URL with a shallow entry', async () => {
-    const page = await browser.newPage();
-    try {
-      await page.goto(getBase() + '/shallow?panel=a');
-      await page.waitForSelector('#app[data-hydrated="true"]');
-      const outcome = await page.evaluate(async () => {
-        const router = window.__shallowRouter;
-        if (!router) {
-          return null;
-        }
-        const stamp = () => document.getElementById('shallow-rendered-at')?.textContent ?? '';
-        const requests: Array<string> = [];
-        const original = window.fetch.bind(window);
-        window.fetch = (input, init) => {
-          requests.push(String(input instanceof Request ? input.url : input));
-          return original(input, init);
-        };
+  for (const fragment of ['', '#top']) {
+    it(`shows the arriving entry when Back shares its URL with a shallow entry${fragment ? ' with a fragment' : ''}`, async () => {
+      const page = await browser.newPage();
+      try {
+        await page.goto(getBase() + '/shallow?panel=a' + fragment);
+        await page.waitForSelector('#app[data-hydrated="true"]');
+        const outcome = await page.evaluate(async () => {
+          const router = window.__shallowRouter;
+          if (!router) {
+            return null;
+          }
+          const stamp = () => document.getElementById('shallow-rendered-at')?.textContent ?? '';
+          const requests: Array<string> = [];
+          const original = window.fetch.bind(window);
+          window.fetch = (input, init) => {
+            requests.push(String(input instanceof Request ? input.url : input));
+            return original(input, init);
+          };
 
-        // A full visit renders ?panel=b, then a shallow replace reuses its entry with ?panel=a.
-        await router.visit('/shallow?panel=b');
-        await new Promise((resolve) => {
-          setTimeout(resolve, 200);
+          // A full visit renders ?panel=b, then a shallow replace reuses its entry with ?panel=a.
+          await router.visit('/shallow?panel=b');
+          await new Promise((resolve) => {
+            setTimeout(resolve, 200);
+          });
+          const bStamp = stamp();
+          await router.visit('?panel=a', { shallow: true, replace: true });
+          await new Promise((resolve) => {
+            setTimeout(resolve, 100);
+          });
+
+          const beforeBack = requests.length;
+          history.back();
+          await new Promise((resolve) => {
+            setTimeout(resolve, 2000);
+          });
+
+          return {
+            bStamp,
+            afterBackUrl: location.pathname + location.search + location.hash,
+            afterBackStamp: stamp(),
+            fetchesOnBack: requests.length - beforeBack,
+          };
         });
-        const bStamp = stamp();
-        await router.visit('/shallow?panel=a', { shallow: true, replace: true });
-        await new Promise((resolve) => {
-          setTimeout(resolve, 100);
-        });
 
-        const beforeBack = requests.length;
-        history.back();
-        await new Promise((resolve) => {
-          setTimeout(resolve, 2000);
-        });
-
-        return {
-          bStamp,
-          afterBackUrl: location.pathname + location.search,
-          afterBackStamp: stamp(),
-          fetchesOnBack: requests.length - beforeBack,
-        };
-      });
-
-      expect(outcome).not.toBeNull();
-      // Back returns to the entry the document loaded with: the URL matches, the entry does not,
-      // so the page swaps to that entry's loader data instead of keeping ?panel=b on screen.
-      expect(outcome?.afterBackUrl).toBe('/shallow?panel=a');
-      expect(outcome?.afterBackStamp).not.toBe(outcome?.bStamp);
-      expect(outcome?.fetchesOnBack).toBe(1);
-    } finally {
-      await page.context().close();
-    }
-  });
+        expect(outcome).not.toBeNull();
+        // Back returns to the entry the document loaded with: the URL matches, the entry does not,
+        // so the page swaps to that entry's loader data instead of keeping ?panel=b on screen.
+        expect(outcome?.afterBackUrl).toBe('/shallow?panel=a' + fragment);
+        expect(outcome?.afterBackStamp).not.toBe(outcome?.bStamp);
+        expect(outcome?.fetchesOnBack).toBe(1);
+      } finally {
+        await page.context().close();
+      }
+    });
+  }
 
   it('keeps the loading state of a slow visit while shallow visits come and go', async () => {
     const page = await browser.newPage();

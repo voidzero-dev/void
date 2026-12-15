@@ -118,6 +118,36 @@ onMounted(() => {
   <p id="race-url">{{ router.url.pathname + router.url.search }}</p>
 </template>`,
   );
+  writeFileSync(
+    join(fixture.root, 'pages/probe.server.ts'),
+    `import { defineHandler } from 'void';
+
+export type Props = Readonly<{ renderedAt: string }>;
+
+export const loader = defineHandler<Props>(async () => {
+  return { renderedAt: new Date().toISOString() };
+});
+`,
+  );
+  writeFileSync(
+    join(fixture.root, 'pages/probe.vue'),
+    `<script setup lang="ts">
+import { onMounted } from 'vue';
+import { useRouter } from '@void/vue';
+import type { Props } from './probe.server.ts';
+
+const { renderedAt } = defineProps<Props>();
+const router = useRouter();
+
+onMounted(() => {
+  (window as Window & { __probe?: typeof router }).__probe = router;
+});
+</script>
+<template>
+  <p id="probe-rendered-at">{{ renderedAt }}</p>
+  <p id="probe-url">{{ router.url.pathname + router.url.search }}</p>
+</template>`,
+  );
   browser = await launchPagesBrowser();
 });
 
@@ -157,6 +187,73 @@ function defineClientTests(getBase: () => string, coverage: 'smoke' | 'full' = '
   const clientSuite = coverage === 'smoke' ? describe : describe.concurrent;
   clientSuite('shared client behavior', () => registerClientTests(getBase, coverage));
   describe.concurrent('pending view transition', () => defineTransitionRaceTests(getBase));
+  describe.concurrent('shallow visits', () => defineShallowVisitTests(getBase));
+}
+
+/** A shallow visit leaves the original history entry with its loader data on Back. */
+function defineShallowVisitTests(getBase: () => string) {
+  it('shows the arriving entry when Back returns to a fragmented URL a shallow visit reused', async () => {
+    const page = await browser.newPage();
+    try {
+      await page.goto(getBase() + '/probe?p=a#top');
+      await page.waitForSelector('#app[data-hydrated="true"]');
+      await page.waitForFunction(
+        () => Boolean((window as Window & { __probe?: unknown }).__probe),
+        undefined,
+        { timeout: 15_000 },
+      );
+      const outcome = await page.evaluate(async () => {
+        const router = (
+          window as Window & {
+            __probe?: {
+              visit(url: string, options?: { shallow?: boolean; replace?: boolean }): Promise<void>;
+            };
+          }
+        ).__probe;
+        if (!router) {
+          return null;
+        }
+        const stamp = () => document.getElementById('probe-rendered-at')?.textContent ?? '';
+        const requests: Array<string> = [];
+        const original = window.fetch.bind(window);
+        window.fetch = (input, init) => {
+          requests.push(String(input instanceof Request ? input.url : input));
+          return original(input, init);
+        };
+
+        // A full visit renders ?p=b, then a shallow replace reuses its entry with ?p=a.
+        await router.visit('/probe?p=b');
+        await new Promise((resolve) => {
+          setTimeout(resolve, 200);
+        });
+        const bStamp = stamp();
+        await router.visit('?p=a', { shallow: true, replace: true });
+        await new Promise((resolve) => {
+          setTimeout(resolve, 100);
+        });
+
+        const beforeBack = requests.length;
+        history.back();
+        await new Promise((resolve) => {
+          setTimeout(resolve, 2000);
+        });
+
+        return {
+          bStamp,
+          afterBackUrl: location.pathname + location.search + location.hash,
+          afterBackStamp: stamp(),
+          fetchesOnBack: requests.length - beforeBack,
+        };
+      });
+
+      expect(outcome).not.toBeNull();
+      expect(outcome?.afterBackUrl).toBe('/probe?p=a#top');
+      expect(outcome?.afterBackStamp).not.toBe(outcome?.bStamp);
+      expect(outcome?.fetchesOnBack).toBe(1);
+    } finally {
+      await page.context().close();
+    }
+  });
 }
 
 /** A shallow visit must not take the pending slot of a slow visit with a view transition. */

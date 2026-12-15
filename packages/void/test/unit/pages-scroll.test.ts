@@ -175,6 +175,20 @@ describe('scroll positions across history traversal', () => {
     window.location.pathname = '/';
     expect(restore.pop({ __voidScrollKey: first })).toEqual({ x: 0, y: 300 });
   });
+
+  it('marks a fragment entry created without state as a fresh fragment navigation', () => {
+    stubTraversalGlobals();
+    const restore = createScrollRestoration();
+    restore.start();
+    restore.commit();
+    const first = restore.currentKey;
+    expect(first).not.toBeNull();
+
+    window.location.hash = '#top';
+    expect(restore.pop(null)).toBeNull();
+    expect(restore.incomingFragment).toBe(true);
+    expect(restore.incomingKey).not.toBe(first);
+  });
 });
 
 describe('Pages scroll restoration', () => {

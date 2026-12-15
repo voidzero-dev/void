@@ -12,7 +12,7 @@ type ScrollRestoration = {
   readonly currentKey: string | null;
   /** The entry the browser moved to on the last pop, until the page for it commits. */
   readonly incomingKey: string | null;
-  /** Whether that entry came from a plain fragment link, which copies the previous state. */
+  /** Whether that entry came from a fresh fragment navigation on the visible page. */
   readonly incomingFragment: boolean;
   start(): RestoredScroll;
   save(): void;
@@ -171,9 +171,9 @@ export function createScrollRestoration(restore = true): ScrollRestoration {
       const state = rawState as HistoryState;
       let key = readKey(state);
       const returning = key !== null;
-      // Ordinary fragment links copy the previous entry's state. Give the new
-      // fragment entry its own identity before the adapter commits it.
-      const newFragment = key === renderedKey && currentUrl() !== renderedUrl;
+      // A fresh fragment entry can arrive with no state or with the previous entry's
+      // copied state. Give it its own identity before the adapter commits it.
+      const newFragment = (key === null || key === renderedKey) && currentUrl() !== renderedUrl;
       if (!key || newFragment) {
         key = newKey();
         history.replaceState({ ...state, __voidScrollKey: key }, '');

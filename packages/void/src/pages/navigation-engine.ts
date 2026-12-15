@@ -2110,12 +2110,13 @@ export async function createPageNavigationEngine<Component>(
       const poppedKey = options._popstate
         ? (scrollRestoration.incomingKey ?? scrollRestoration.currentKey)
         : null;
-      // Only a fragment of the visible page, or an entry with no key, may match by URL: two
-      // entries can share one address and still belong to different renders.
+      // Only a fragment the browser just opened on the visible page, or an entry with no key,
+      // may match by URL: two entries can share one address, fragment included, and still
+      // belong to different renders.
       const samePageEntry =
         (poppedKey !== null && _renderedKeys.has(poppedKey)) ||
         (effectiveFetchUrl === _currentUrl &&
-          (poppedKey === null || hash !== '' || scrollRestoration.incomingFragment));
+          (poppedKey === null || scrollRestoration.incomingFragment));
       const samePageBaseUrl = options._popstate ? samePageEntry : effectiveFetchUrl === currentPath;
 
       if (options.shallow) {

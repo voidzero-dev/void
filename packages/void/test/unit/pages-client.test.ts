@@ -3591,6 +3591,37 @@ describe('createVoidRouter', () => {
       expect(router.url.pathname + router.url.search + router.url.hash).toBe('/page?panel=b#help');
     });
 
+    it('renders a plain hash link with no history state after a shallow visit without fetching', async () => {
+      stubClientGlobals();
+      window.location.pathname = '/page';
+      window.location.search = '?panel=a';
+      const fetchMock = vi.fn(() => Promise.resolve(pageJson({ component: 'home', props: {} })));
+      vi.stubGlobal('fetch', fetchMock);
+      const { router, start, commitInitialRender } = await createTestRouter();
+      start();
+      commitInitialRender();
+      const popstate = vi
+        .mocked(window.addEventListener)
+        .mock.calls.find(([type]) => String(type) === 'popstate')?.[1] as unknown as (event: {
+        state: unknown;
+      }) => void;
+      expect(popstate).toBeTypeOf('function');
+
+      await router.visit('?panel=b', { shallow: true });
+      expect(fetchMock).not.toHaveBeenCalled();
+
+      // Chromium creates an anchor entry with no state; the browser moved the bar already.
+      window.location.search = '?panel=b';
+      window.location.hash = '#help';
+      popstate({ state: null });
+      await new Promise((resolve) => {
+        setTimeout(resolve, 0);
+      });
+
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(router.url.pathname + router.url.search + router.url.hash).toBe('/page?panel=b#help');
+    });
+
     it('renders a shallow entry on Back and fetches a same-URL entry it never wrote', async () => {
       stubClientGlobals();
       window.location.pathname = '/page';
@@ -3642,6 +3673,49 @@ describe('createVoidRouter', () => {
         setTimeout(resolve, 0);
       });
       expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    it('fetches when Back returns to an entry with a fragment whose URL a shallow visit reused', async () => {
+      stubClientGlobals();
+      window.location.pathname = '/probe';
+      window.location.search = '?p=a';
+      window.location.hash = '#top';
+      const fetchMock = vi.fn((url: string) =>
+        Promise.resolve(pageJson({ component: 'home', props: { url }, url })),
+      );
+      vi.stubGlobal('fetch', fetchMock);
+      const applyUpdate = vi.fn();
+      const { router, start, commitInitialRender } = await createTestRouter({
+        adapter: { applyUpdate },
+      });
+      start();
+      commitInitialRender();
+      const initialEntry = vi.mocked(history.replaceState).mock.calls[0][0];
+      const popstate = vi
+        .mocked(window.addEventListener)
+        .mock.calls.find(([type]) => String(type) === 'popstate')?.[1] as unknown as (event: {
+        state: unknown;
+      }) => void;
+      expect(popstate).toBeTypeOf('function');
+
+      // A full visit renders ?p=b, then a shallow replace reuses its entry with the old URL.
+      await router.visit('/probe?p=b');
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      await router.visit('?p=a', { shallow: true, replace: true });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      applyUpdate.mockClear();
+
+      // Back returns to the entry the document loaded with: the URL and its fragment match,
+      // the entry does not, so the page swaps to that entry's loader data.
+      window.location.search = '?p=a';
+      window.location.hash = '#top';
+      popstate({ state: initialEntry });
+      await new Promise((resolve) => {
+        setTimeout(resolve, 0);
+      });
+
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(applyUpdate).toHaveBeenCalledTimes(1);
     });
 
     it('rejects a shallow visit to a page that has not committed, and keeps its visit', async () => {
