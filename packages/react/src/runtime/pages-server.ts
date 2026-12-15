@@ -1,6 +1,6 @@
 import React from 'react';
 import type { ComponentType, ReactElement } from 'react';
-import { renderToReadableStream } from 'react-dom/server';
+import { renderToReadableStream, version as reactDomVersion } from 'react-dom/server';
 import { createSsrRouter, idleNavigationState } from 'void/pages-client';
 import { renderBodyAttrs, renderHeadToString, renderHtmlAttrs } from 'void/pages-head';
 import type { PageObject } from 'void/pages-protocol';
@@ -15,6 +15,27 @@ import {
 } from './context.ts';
 import { DEFERRED_SHELL_CANCEL_REASON, DEFERRED_SHELL_DIGEST } from './deferred-shell.ts';
 import { concatStreams } from './page-streams.ts';
+
+const [reactDomMajor = 0, reactDomMinor = 0] = reactDomVersion.split('.').map(Number);
+// React 19.2 added the `{ script, style }` nonce. 19.0 and 19.1 write an object as
+// `nonce="[object Object]"`, which the policy blocks, so their streamed Suspense reveals never
+// run. They take the string, which covers scripts only: hoisted `<style precedence>` tags
+// ship without a nonce there.
+const reactTakesStyleNonce = reactDomMajor > 19 || (reactDomMajor === 19 && reactDomMinor >= 2);
+
+/**
+ * The `nonce` render option for the installed React. From 19.2 React also stamps the nonce on
+ * the `<style precedence>` tags it hoists, and keeps a component's style only when its nonce
+ * matches, which useNonce() returns.
+ */
+function reactNonceOption(
+  nonce: string | undefined,
+): string | { script: string; style: string } | undefined {
+  if (!nonce) {
+    return undefined;
+  }
+  return reactTakesStyleNonce ? { script: nonce, style: nonce } : nonce;
+}
 
 // oxlint-disable-next-line no-explicit-any -- component props are narrowed by generated route types
 type ComponentModule = { default: ComponentType<any> };
@@ -112,9 +133,7 @@ export async function renderReactPage({
     // them with $RC after a paint plus ~300ms. By default keep them inline, so only boundaries
     // that are still pending when the shell flushes stream later.
     progressiveChunkSize,
-    // React stamps the style nonce on the <style precedence> tags it hoists, and keeps a
-    // component's style only when its nonce matches, which useNonce() returns.
-    nonce: assetTags.nonce ? { script: assetTags.nonce, style: assetTags.nonce } : undefined,
+    nonce: reactNonceOption(assetTags.nonce),
     signal: deferredAbort?.signal,
     onError(error) {
       if (error === DEFERRED_SHELL_CANCEL_REASON) {
@@ -167,7 +186,7 @@ export async function renderReactIslandHtml(
 ): Promise<string> {
   const stream = await renderToReadableStream(
     React.createElement(NonceContext.Provider, { value: nonce }, element),
-    { nonce: nonce ? { script: nonce, style: nonce } : undefined },
+    { nonce: reactNonceOption(nonce) },
   );
   await stream.allReady;
   return new Response(stream).text();
