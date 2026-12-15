@@ -50,7 +50,8 @@ Mutations support `--plan`, `--yes`, and `--timeout`; use `--plan` instead of
 is accepted only on standard input. Zero Trust uses the Cloudflare account that
 hosts the platform. `--protect-new-projects` protects new projects and `--public-new-projects` makes
 them public. Omit both to keep the saved choice; the first configuration protects
-new projects. `--public-approval admin` lets only installation administrators make
+new projects. A platform older than the CLI needs one of them, and `configure`
+says so before changing anything. `--public-approval admin` lets only installation administrators make
 a protected project public; a project owner or administrator opens a request
 instead. `status` counts the requests waiting for approval, and `requests` lists them a
 page at a time, oldest first (`--limit` defaults to 20, up to 100). Approve one with

@@ -194,6 +194,40 @@ describe('zero-trust operator output', () => {
     });
   });
 
+  it('asks for an upgrade when an older platform needs the new-project choice', async () => {
+    // A platform from before the saved choice refuses a configure without the field.
+    const older = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      Response.json(
+        {
+          error: 'invalid_zero_trust_configuration',
+          message: 'protectNewProjects must be a boolean',
+        },
+        { status: 400 },
+      ),
+    );
+    stubOperator(older);
+    vi.spyOn(process, 'stdin', 'get').mockReturnValue(Readable.from(['access-token']) as never);
+    await expect(
+      runOperatorCommand(
+        parseOperatorArgs([
+          'zero-trust',
+          'configure',
+          '--identity-providers',
+          'idp-1',
+          '--policies',
+          'policy-1',
+          '--token-stdin',
+          '--yes',
+        ]),
+      ),
+    ).rejects.toMatchObject({
+      code: 'unsupported',
+      message:
+        'This platform does not support keeping the saved new-project choice. Upgrade it with `void platform upgrade`, or pass --protect-new-projects or --public-new-projects. No change was requested.',
+    });
+    expect(older).toHaveBeenCalledTimes(1);
+  });
+
   it('reports a finished change as completed', async () => {
     const output = await reconcile({ status: 'ready', operation: null, lastError: null });
     expect(output.printed()).not.toContain('still applying');
