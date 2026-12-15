@@ -7,7 +7,7 @@ import { chooseCloudflareAccount } from '../../src/cli/cloudflare-account-picker
 import type { CloudflareAccount, CloudflareAuthRunResult } from '../../src/cli/cloudflare-auth.ts';
 import { connectCloudflare } from '../../src/cli/cloudflare-connect.ts';
 import { chooseCloudflareDeployAccount } from '../../src/cli/deploy-cloudflare-auth.ts';
-import { log } from '../../src/cli/output.ts';
+import { highlightCommands, log } from '../../src/cli/output.ts';
 
 const mocks = vi.hoisted(() => ({
   select: vi.fn(),
@@ -31,10 +31,13 @@ const TWO_ACCOUNTS = [
   { id: 'one', name: 'One' },
   { id: 'two', name: 'Two' },
 ];
-const LOGIN_NOTE =
+// Commands lose their backticks when the terminal shows color, as in CI.
+const shown = (note: string) => stripVTControlCharacters(highlightCommands(note));
+const LOGIN_NOTE = shown(
   'Only accounts the signed-in Cloudflare user can access are available. For another, run ' +
-  '`void cloudflare login` as a user who can access it, or in CI set `CLOUDFLARE_ACCOUNT_ID` ' +
-  'with a `CLOUDFLARE_API_TOKEN` for it.';
+    '`void cloudflare login` as a user who can access it, or in CI set `CLOUDFLARE_ACCOUNT_ID` ' +
+    'with a `CLOUDFLARE_API_TOKEN` for it.',
+);
 
 let root: string;
 let output: Array<string>;
@@ -144,7 +147,7 @@ describe.each([
     await choose();
 
     expect(output[0]).toBe(
-      'info: Only accounts `CLOUDFLARE_API_TOKEN` can access are available. For another, use a token that can access it.',
+      `info: ${shown('Only accounts `CLOUDFLARE_API_TOKEN` can access are available. For another, use a token that can access it.')}`,
     );
     expect(output.join('\n')).not.toContain('void cloudflare login');
   });
