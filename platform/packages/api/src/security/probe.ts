@@ -178,7 +178,7 @@ function securityProbeWorkersAiModel(policy: SecurityPolicy): SecurityModelId {
   if (model.host === 'workers-ai' && !policy.blockedModels.includes(model.id)) {
     return model.id;
   }
-  return securityFallbackModel(policy.blockedModels) ?? '@cf/deepseek-ai/deepseek-v4.1-flash-1017';
+  return securityFallbackModel(policy.blockedModels) ?? '@cf/deepseek-ai/deepseek-v4.1-flash-1214';
 }
 
 /** One priced model per third-party host, called the way its engine calls it. */
