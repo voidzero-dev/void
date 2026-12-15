@@ -1437,15 +1437,16 @@ describe('typed Pages and SSR execution', () => {
       app.use(runtime.contextMiddleware);
       app.use(createPageRouteMarker(matchedRoutes, { notFoundPage: false }));
       app.use(async (c, next) => (c.req.header('x-anon') ? c.redirect('/login') : next()));
-      // With trailingSlash, a catch-all page also matches the URL without the slash.
+      // As the routing compiler registers pages/parts/[...slug] with trailingSlash:
+      // without the slash, so the route also matches the URL without one.
       app.post(
-        '/parts/*',
+        '/parts/:slug{.+}',
         createPageMutationHandler({
           ...pageOptions,
           load: async () => ({ actions: { delete: () => undefined } }),
           namedActions: true,
           trailingSlash: true,
-          catchAllParam: '*',
+          catchAllParam: 'slug',
         }),
       );
       const headers = { 'x-anon': '1' };
