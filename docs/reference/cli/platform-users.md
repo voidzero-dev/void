@@ -48,6 +48,7 @@ List projects across the platform, filter them by owner, or inspect one project'
 ```sh
 void platform project list [--user <user-id>] [--search <text>] [--page <n>] [--limit <n>]
 void platform project show <id>
+void platform project audit-log <id> [--page <n>] [--limit <n>]
 void platform project normalize <id> [--plan | --yes]
 void platform project delete <id>
 void platform project owner <project-id> <user-id>
@@ -56,6 +57,8 @@ void platform project browser-rate <project-id> <inherit|0|1|300> [--plan | --ye
 ```
 
 Search matches a project's slug, ID, or owner's login. `show` includes resources, domains, the latest 10 deployments, and the latest 20 builds. `delete` removes the project and its resources.
+
+`audit-log` lists the project's [audit log](../../guide/platform/administration/projects.md#project-audit-log), newest first, 20 per page by default and up to 100 with `--limit`. It still works after the project is deleted.
 
 If a deployment asks you to normalize the project, finish any active deployment or recovery first. Then preview the repair and apply it:
 
@@ -66,9 +69,21 @@ void platform project normalize <id> --yes
 
 The project keeps serving traffic with its existing Cloudflare resources. If verification fails, check the route or queue name in the error before retrying. If the active deployment is missing, finish recovery on the previous compatible runtime before you upgrade.
 
-`owner` transfers a project to another registered user. Preview it with `--plan`; apply it interactively or with `--yes`. The preview reports active-work blockers and the account plan that will apply. The former owner becomes a project administrator, existing project-scoped CI deploy credentials are revoked, and usage already incurred remains with the former owner.
+`owner` transfers a project to another registered user. Preview it with `--plan`; apply it interactively or with `--yes`. The preview reports blockers, such as active work or the new owner's project limit, and the account plan that will apply. The former owner becomes a project administrator, existing project-scoped CI deploy credentials are revoked, and usage already incurred remains with the former owner.
 
 Use `browser-rate` to override the owner’s plan for one project: `1` or `300` requests per 10 seconds, `0` for unlimited, or `inherit` to return to the plan rate. See [Browser Run rate](../../guide/platform/administration/projects.md#browser-run-rate).
+
+### Custom Domains in Verified Zones {#operator-custom-domains}
+
+Require a TXT record before projects add hostnames in your company's zones, and approve a hostname whose record can't be published:
+
+```sh
+void platform custom-domains verified-zones
+void platform custom-domains verified-zones-set <zones|none> [--plan | --yes]
+void platform custom-domains approve <project-id> <hostname> [--plan | --yes]
+```
+
+Separate zones with commas. `none` clears the list. See [Require a TXT record in company zones](../../guide/platform/installation/domains.md#verified-zones).
 
 ### AI Gateway Logging
 

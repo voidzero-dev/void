@@ -49,6 +49,7 @@ import { defineConfig } from 'void/config';
 
 export default defineConfig({
   head: {
+    title: 'My Site',
     titleTemplate: '%s | My Site',
     htmlAttrs: { lang: 'en' },
     meta: [
@@ -60,6 +61,8 @@ export default defineConfig({
 ```
 
 `titleTemplate` wraps the page title. `%s` is replaced with whatever `head()` returns as `title`. A page returning `{ title: "About" }` with the template above produces `<title>About | My Site</title>`.
+
+`title` is the default for pages that don't set one, and it is used as written. A page without a title produces `<title>My Site</title>`, not `My Site | My Site`.
 
 ## Middleware defaults
 
@@ -120,14 +123,16 @@ The browser tab now reads `My Site | Guides and Tutorials`. Other pages still us
 
 When multiple layers provide head data, they merge with this precedence:
 
-| Field       | Behavior                                                                                                             |
-| ----------- | -------------------------------------------------------------------------------------------------------------------- |
-| `title`     | Page wins. `titleTemplate` from the page, or else middleware, or else config, wraps the winning title.               |
-| `meta`      | Deduplicates by `name` or `property`. Page entries override matching keys, and non-conflicting entries are appended. |
-| `link`      | Concatenated: config first, then middleware, then page.                                                              |
-| `script`    | Concatenated: config first, then middleware, then page.                                                              |
-| `htmlAttrs` | Shallow merge, page wins conflicts.                                                                                  |
-| `bodyAttrs` | Shallow merge, page wins conflicts.                                                                                  |
+| Field       | Behavior                                                                                                                                                            |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `title`     | Page wins, wrapped by `titleTemplate` from the page, or else middleware, or else config. Without a page title, the middleware or config `title` is used as written. |
+| `meta`      | Deduplicates by `name` or `property`. Page entries override matching keys, and non-conflicting entries are appended.                                                |
+| `link`      | Concatenated: config first, then middleware, then page.                                                                                                             |
+| `script`    | Concatenated: config first, then middleware, then page.                                                                                                             |
+| `htmlAttrs` | Shallow merge, page wins conflicts.                                                                                                                                 |
+| `bodyAttrs` | Shallow merge, page wins conflicts.                                                                                                                                 |
+
+A default `title` from config or middleware used to be wrapped by the template too. If you relied on that, write the full title in the default, such as `title: 'Dashboard | My Site'`.
 
 ## Social Preview URLs {#absolute-crawler-urls}
 
@@ -161,56 +166,9 @@ Absolute URLs and other tags keep the values you provide. For prerendered pages,
 
 ## Content Security Policy
 
-To block injected markup from running scripts or adding styles, send a nonce-based policy with Hono's `secureHeaders` middleware. List its `NONCE` in `scriptSrc` and `styleSrc`, and Void adds the request's nonce to the inline scripts and styles it renders per request: `head.script` entries, deferred props, the framework's streaming and hydration scripts, dev server styles, and error pages.
+To send a nonce-based policy with Hono's `secureHeaders`, see [Content Security Policy](./content-security-policy.md), including [inline tags in components](./content-security-policy.md#use-nonce) with `useNonce()`.
 
-```ts
-// middleware/01.csp.ts
-import { NONCE, secureHeaders } from 'hono/secure-headers';
-
-export default secureHeaders({
-  contentSecurityPolicy: {
-    defaultSrc: ["'self'"],
-    scriptSrc: ["'self'", NONCE],
-    styleSrc: ["'self'", NONCE],
-    // Page data, actions, prefetching, `void/ws` and the dev server's HMR socket.
-    connectSrc: ["'self'"],
-    // Markdown code blocks color tokens with `style` attributes and can embed `data:` images.
-    styleSrcAttr: ["'unsafe-inline'"],
-    imgSrc: ["'self'", 'data:'],
-    objectSrc: ["'none'"],
-    baseUri: ["'none'"],
-  },
-});
-```
-
-Void needs neither `'unsafe-eval'` nor `blob:`. Module scripts and preloads also carry the nonce, so you can add `'strict-dynamic'` to `scriptSrc`. Don't set `nonce` on `head.script` entries yourself: Void adds it, and leaves it out of the page data sent to the browser.
-
-The copy button on Markdown code blocks uses an inline script that is built into the page, so it can't carry the nonce. Add its hash to `scriptSrc`, or the button won't copy. Open a Markdown page with a code block in Chrome: the console error for the blocked script names the `'sha256-…'` source to add. The hash changes only when a Void update changes the script.
-
-```ts
-scriptSrc: ["'self'", NONCE, "'sha256-…'"],
-```
-
-If your middleware writes the header itself, generate a nonce for each request and set it as `secureHeadersNonce`, the key `secureHeaders` uses, before calling `next()`:
-
-```ts
-// middleware/01.csp.ts
-import { defineMiddleware } from 'void';
-
-export default defineMiddleware(async (c, next) => {
-  const nonce = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))));
-  c.set('secureHeadersNonce', nonce);
-  c.header(
-    'Content-Security-Policy',
-    `default-src 'self'; script-src 'self' 'nonce-${nonce}'; style-src 'self' 'nonce-${nonce}'`,
-  );
-  await next();
-});
-```
-
-[ISR](../edge/revalidation.md) and [edge prerendering](../edge/prerendering.md) don't store a page whose policy uses a nonce, since every visitor would get the same one. Those pages, including Markdown pages, render on every request. To keep a page cached, send it a policy with hashes instead of a nonce.
-
-A missing path with a file extension, such as `/old.html`, gets the `404.html` the build writes. Void's default page gets the request's nonce, but one built from `pages/_not-found` or your own `public/404.html` has none, so its scripts don't run under the policy.
+Under a nonce policy, Void adds the nonce to every `head.script` entry when it renders. Don't set `nonce` on them yourself: Void ignores it and leaves it out of the page data sent to the browser.
 
 ## HeadDescriptor
 
@@ -334,10 +292,79 @@ A `useHead()` override lasts until its component unmounts. Put it in a shared la
 
 `useHead()` changes the page's head as follows:
 
-- `title` replaces the page title, wrapped by the same [`titleTemplate`](#page-title-templates) as the page's own. Pass `titleTemplate` to use another one, or `''` to use the title as written. A `titleTemplate` only applies to a `title` from `useHead()`. It does not rewrap the page's own title.
+- `title` replaces the page title, wrapped by the same [`titleTemplate`](#page-title-templates) as the page's own. Pass `titleTemplate` with it to use another one, or `''` to use the title as written.
+- `titleTemplate` without a `title` wraps the page's current title, outside the page's own template. See [prefixing every title](#title-prefix).
 - `meta` entries replace the ones with the same `name` or `property`.
 - An `icon` link replaces every icon from config, middleware, or `head()`, so the icon above replaces both a `.ico` and an `.svg`. It leaves `apple-touch-icon` alone. An `apple-touch-icon`, `mask-icon`, `canonical`, or `manifest` link replaces the one with the same `rel`, and an `alternate` link replaces the one with the same `hreflang`, `type`, and `media`. Any other link, such as a `stylesheet` or `preconnect`, is added alongside the page's links.
 
-If several components call `useHead()`, a child wins over its parent, and a component that mounts later wins over those already on the page. In Vue, a component cached by `<KeepAlive>` removes its changes while it is inactive.
+If several components call `useHead()`, a child wins over its parent, and a component that mounts later wins over those already on the page. Calls with only a `titleTemplate` nest instead: a child's or later call's template wraps outside the others. In Vue, a component cached by `<KeepAlive>` removes its changes while it is inactive.
+
+### Prefixing every title {#title-prefix}
+
+To show an unread count in the browser tab, call `useHead()` with only a `titleTemplate` in a layout. It wraps whatever title the current page has:
+
+::: code-group
+
+```tsx [React]
+// pages/layout.tsx
+import { useHead } from '@void/react';
+import type { ReactNode } from 'react';
+
+export default function Layout({ children }: { children: ReactNode }) {
+  const unread = useUnreadCount(); // a number from your client-side state
+
+  useHead({ titleTemplate: unread > 0 ? `(${unread}) %s` : undefined });
+
+  return <main>{children}</main>;
+}
+```
+
+```vue [Vue]
+<!-- pages/layout.vue -->
+<script setup lang="ts">
+import { useHead } from '@void/vue';
+
+const unread = useUnreadCount(); // a ref to a number from your client-side state
+
+useHead(() => ({ titleTemplate: unread.value > 0 ? `(${unread.value}) %s` : undefined }));
+</script>
+
+<template>
+  <main><slot /></main>
+</template>
+```
+
+```svelte [Svelte]
+<!-- pages/layout.svelte -->
+<script lang="ts">
+  import type { Snippet } from 'svelte';
+  import { useHead } from '@void/svelte';
+
+  let { children }: { children: Snippet } = $props();
+  const inbox = useUnreadCount(); // inbox.unread is a number from your client-side state
+
+  useHead(() => ({ titleTemplate: inbox.unread > 0 ? `(${inbox.unread}) %s` : undefined }));
+</script>
+
+<main>{@render children()}</main>
+```
+
+```tsx [Solid]
+// pages/layout.tsx
+import { useHead } from '@void/solid';
+import type { JSX } from 'solid-js';
+
+export default function Layout(props: { children: JSX.Element }) {
+  const unread = useUnreadCount(); // an accessor for a number from your client-side state
+
+  useHead(() => ({ titleTemplate: unread() > 0 ? `(${unread()}) %s` : undefined }));
+
+  return <main>{props.children}</main>;
+}
+```
+
+:::
+
+With the [site defaults](#site-defaults) above and 3 unread messages, the About page reads `(3) About | My Site`, and a page without a title reads `(3) My Site`. The prefix follows you as you navigate between the layout's pages and disappears when the count drops to zero.
 
 Set titles and metadata that crawlers should see in `head()`. `useHead()` applies after hydration on pages with client-side navigation. Island pages use the server-rendered head.

@@ -47,7 +47,7 @@ import type { ApiEnv } from '../env.ts';
 import { checkCliVersionOrRespond } from '../middleware/cli-version.ts';
 import { createDeployLogger } from '../observability/logger.ts';
 import type { DeployLogger } from '../observability/logger.ts';
-import { resolvePlanLimits, workflowScheduleLimitError } from '../plans.ts';
+import { resolvePlanLimits, resourceLimitError, workflowScheduleLimitError } from '../plans.ts';
 import { ProjectAccessDeniedError, projectAccessErrorBody } from '../project-access.ts';
 import { ProjectRequiresNormalizationError, requireNormalizedProject } from '../project-state.ts';
 import { assertManagedSandboxEntitlement } from '../provisioning/sandbox-controller.ts';
@@ -812,6 +812,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
     | { conflictingFlagSecret: string }
     | { recoveryFailed: string }
     | { cpuLimit: Readonly<{ requested: number; maximum: number }> }
+    | { resourceLimit: string }
     | { missingWorkerModules: ReadonlyArray<string> };
   // Set only inside the admission transaction; read only after it commits.
   let recoveredSecurityScan: SecurityScanEnqueued | null = null;
@@ -841,10 +842,18 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
           return { conflictingFlagSecret: collision.name } as const;
         }
       }
+      const planLimits = await resolvePlanLimits(tx, lockedAccess.owner.plan);
       const requestedCpuMs = incomingManifest.limits?.cpuMs;
-      const maxCpuMs = (await resolvePlanLimits(tx, lockedAccess.owner.plan)).maxCpuMsPerRequest;
+      const maxCpuMs = planLimits.maxCpuMsPerRequest;
       if (requestedCpuMs !== undefined && maxCpuMs > 0 && requestedCpuMs > maxCpuMs) {
         return { cpuLimit: { requested: requestedCpuMs, maximum: maxCpuMs } } as const;
+      }
+      // A project runs one deployment at a time (ConcurrentDeployError), and this claim
+      // holds the project row lock, so no other deploy adds resources between this count
+      // and provisioning.
+      const resourceLimit = await resourceLimitError(tx, projectId, incomingManifest, planLimits);
+      if (resourceLimit) {
+        return { resourceLimit } as const;
       }
       await requireNormalizedProject(tx, lockedProject);
       if (execution) {
@@ -1331,6 +1340,9 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       },
       400,
     );
+  }
+  if ('resourceLimit' in precheckResult) {
+    return context.json({ event: 'error', message: precheckResult.resourceLimit }, 400);
   }
   if ('canceling' in precheckResult) {
     return context.json(

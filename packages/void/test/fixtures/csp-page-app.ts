@@ -143,3 +143,42 @@ export async function requestCspPage(
 
   return { html, nonce, csp };
 }
+
+/**
+ * Requests a production page with no deferred props under the `secureHeaders` policy, so
+ * anything the page suspends on streams through the framework's own inline reveal scripts.
+ */
+export async function requestStreamingCspPage(
+  render: PageRender,
+): Promise<{ html: string; nonce: string; csp: string }> {
+  const { app } = createCspApp();
+  const assets = createClientAssetTags(
+    {
+      entryId: 'client.ts',
+      entryUrl: '/@id/__x00__virtual:void-pages-client',
+      kind: 'pages',
+      dev: false,
+      pageCssKeys: { index: [] },
+      devCss: async () => [],
+    },
+    async () => ({ 'client.ts': { file: 'assets/client.js' } }),
+  );
+  app.get(
+    '/',
+    createPageGetHandler({
+      componentId: 'index',
+      load: async () => ({ loader: () => ({}) }),
+      render,
+      assets,
+      headConfig: null,
+      renderOptions: { dev: false },
+    }),
+  );
+  const response = await app.request('/');
+  expect(response.status).toBe(200);
+  return {
+    html: await response.text(),
+    nonce: cspNonce(response),
+    csp: response.headers.get('content-security-policy') ?? '',
+  };
+}

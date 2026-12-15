@@ -216,6 +216,9 @@ function auditTarget(
     if (segments[2] === 'delete' || segments[2] === 'normalize') {
       return JSON.stringify({ projectId: id });
     }
+    if (segments[2] === 'custom-domains' && segments[3] === 'approve') {
+      return JSON.stringify({ projectId: id, hostname: boundedString(body.hostname, 253, true) });
+    }
   }
   if (segments[0] === 'email' && segments[1] === 'operations' && segments[3] === 'resolve') {
     return JSON.stringify({
@@ -258,6 +261,9 @@ function auditTarget(
   }
   if (segments[0] === 'deployments' && id && segments[2] === 'cancel') {
     return JSON.stringify({ deploymentId: id });
+  }
+  if (segments[0] === 'custom-domains' && segments[1] === 'verified-zones') {
+    return JSON.stringify({ zones: boundedString(body.zones, 100 * 254, true) });
   }
   if (segments[0] === 'email') {
     if (segments[1] === 'policy') {
@@ -328,7 +334,9 @@ function auditTarget(
         accountId: boundedString(body.accountId, 128),
         identityProviderIds: boundedList(body.identityProviderIds, 16, 128),
         policyIds: boundedList(body.policyIds, 16, 128),
-        protectNewProjects: body.protectNewProjects === true,
+        protectNewProjects:
+          typeof body.protectNewProjects === 'boolean' ? body.protectNewProjects : null,
+        publicApproval: boundedString(body.publicApproval, 16),
         existingProjects: boundedString(body.existingProjects, 16),
       });
     }

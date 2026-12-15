@@ -329,11 +329,11 @@ async function runRescan(
     const whole =
       preview.clientAssets === true
         ? 'This reviews the whole app, and the sources of its client bundles.'
-        : 'This reviews the whole app.';
+        : 'This reviews the whole app, or its next part while it is reviewed in parts.';
     const first =
       preview.alreadyScanned === true
-        ? `Live deployment ${id} was already scanned. Run a full scan with ${model}? ${whole}`
-        : `Run a full scan of live deployment ${id} with ${model}? ${whole}`;
+        ? `Live deployment ${id} was already scanned. Run a scan with ${model}? ${whole}`
+        : `Run a scan of live deployment ${id} with ${model}? ${whole}`;
     process.stderr.write(
       `${first}${estimateOf(preview) === undefined ? '' : ` Estimated cost: up to ${money(estimateOf(preview))}.`}\n${dim('Monthly caps apply; raise the cap first if a rescan is refused.')}\n`,
     );

@@ -20,8 +20,14 @@ import {
   writeIsrCache,
 } from '@void/isr/runtime';
 import type { IsrCacheEnv, IsrCacheMetadata, RenderFn } from '@void/isr/runtime';
+import { Hono } from 'hono';
+import type { Context } from 'hono';
+import { matchedRoutes } from 'hono/route';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { PAGES_PROTOCOL_VERSION } from '../../../edge/src/pages-protocol.ts';
+import { serializePageData } from '../../src/pages/serialize.ts';
+import { createRoutingRuntime } from '../../src/runtime/routing/index.ts';
+import { createPageGetHandler, createPageRouteMarker } from '../../src/runtime/routing/pages.ts';
 import { createCspApp } from '../fixtures/csp-page-app.ts';
 
 // Collapsed self-host deployment id (baked as a compile-time literal on the real
@@ -1219,6 +1225,46 @@ describe('handleIsr', () => {
     expect(edge.store.has(jsonEdgeKey(HOST, '/blog/post', DPL))).toBe(false);
   });
 
+  it.each([
+    ['asked how the page was requested', (c: Context) => c.isClientNavigation(), false],
+    ['only asked whether it renders a page', (c: Context) => c.isPageRequest(), true],
+  ])(
+    'stores a JSON variant for a document whose global middleware %s',
+    async (_, read, jsonVariant) => {
+      // A page app as the routing compiler generates it, with a framework
+      // renderer that embeds the page data in the HTML.
+      const app = new Hono();
+      const routing = createRoutingRuntime(app, { nodeTarget: true });
+      app.use(routing.contextMiddleware);
+      app.use(createPageRouteMarker(matchedRoutes, { notFoundPage: false }));
+      app.use(async (c, next) => {
+        read(c);
+        await next();
+      });
+      app.get(
+        '/blog/post',
+        createPageGetHandler({
+          componentId: 'Blog',
+          load: async () => ({ loader: () => ({ title: 'Post' }) }),
+          render: async (page) =>
+            `<html><script id="__VOID_PAGE_DATA__" type="application/json">${serializePageData(page)}</script></html>`,
+          assets: async () => ({ css: '', body: '', preloads: '' }),
+          headConfig: undefined,
+          renderOptions: { renderMode: 'server' },
+        }),
+      );
+      const { kv } = createKvMock();
+      const { ctx, flush } = createCtx();
+      const response = await handleIsr(htmlRequest(), makeEnv(kv), ctx, OPTS, async (request) =>
+        app.fetch(request),
+      );
+      await flush();
+      expect(response!.status).toBe(200);
+      expect(edge.store.has(htmlEdgeKey(HOST, '/blog/post', DPL))).toBe(true);
+      expect(edge.store.has(jsonEdgeKey(HOST, '/blog/post', DPL))).toBe(jsonVariant);
+    },
+  );
+
   it('bypasses a cached JSON variant that belongs to another build', async () => {
     const { kv } = createKvMock();
     const env = makeEnv(kv);
@@ -1601,6 +1647,29 @@ describe('handleIsr', () => {
     expect(
       await handleIsr(
         htmlRequest('/blog/post', { 'Cf-Access-Jwt-Assertion': 'signed-access-assertion' }),
+        makeEnv(kv),
+        ctx,
+        OPTS,
+        render,
+      ),
+    ).toBeNull();
+
+    expect(edge.match).not.toHaveBeenCalled();
+    expect(getWithMetadata).not.toHaveBeenCalled();
+    expect(edge.put).not.toHaveBeenCalled();
+    expect(put).not.toHaveBeenCalled();
+    expect(spy).not.toHaveBeenCalled();
+    expect(tasks).toHaveLength(0);
+  });
+
+  it('bypasses all shared ISR work for a request with a platform Access identity', async () => {
+    const { kv, getWithMetadata, put } = createKvMock();
+    const { render, spy } = createRender(() => new Response('private profile'));
+    const { ctx, tasks } = createCtx();
+
+    expect(
+      await handleIsr(
+        htmlRequest('/blog/post', { 'Void-Access-Sub': 'person-id' }),
         makeEnv(kv),
         ctx,
         OPTS,

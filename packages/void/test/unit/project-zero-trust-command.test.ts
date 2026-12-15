@@ -347,6 +347,63 @@ describe('project Zero Trust with a public request', () => {
     expect(out.output()).not.toContain('is public');
   });
 
+  it('says a held public waits for a platform administrator', async () => {
+    const reply = { ok: true, project, publicRequest: request('waiting_approval') };
+    const root = setup(vi.fn(async () => Response.json(reply, { status: 202 })));
+    const out = captureOutput();
+    await runProjectCommand(root, { ...bypass, action: 'public' });
+    expect(out.output()).toContain('a platform administrator must approve');
+    expect(out.output()).not.toContain('is public');
+  });
+
+  it('sends members to a platform administrator instead of bypass under admin approval', async () => {
+    const held = async (
+      publicApproval: 'project' | 'admin',
+      state = 'held_no_result',
+      heldReason = 'timed_out',
+    ) => {
+      const publicRequest = {
+        ...request(state),
+        heldReason,
+        blockers: state === 'held_findings' ? { count: 1, ids: ['F-3'] } : { count: 0, ids: [] },
+      };
+      const reply = { ok: true, project, publicRequest };
+      const root = setup(
+        vi.fn(async (input: RequestInfo | URL) =>
+          String(input).endsWith('/security')
+            ? Response.json({ backlogFiles: 0, budget: null, publicApproval })
+            : Response.json(reply, { status: 202 }),
+        ),
+      );
+      const out = captureOutput();
+      await runProjectCommand(root, { ...bypass, action: 'public' });
+      // The terminal wraps long lines.
+      return out.output().replaceAll(/\s+/g, ' ');
+    };
+
+    const admin = await held('admin');
+    expect(admin).toContain('ask a platform administrator to bypass the scan.');
+    expect(admin).not.toContain('void project zero-trust bypass');
+    // Project approval keeps the command a member can run.
+    expect(await held('project')).toContain('bypass the scan: void project zero-trust bypass');
+
+    // The scan could not run: who can bypass.
+    const broken = await held('admin', 'held_no_result', 'failed_installation');
+    expect(broken).toContain('A platform administrator can bypass the scan.');
+    expect(broken).not.toContain('void project zero-trust bypass');
+    expect(await held('project', 'held_no_result', 'failed_installation')).toContain(
+      'A project admin or owner can bypass the scan: void project zero-trust bypass',
+    );
+
+    // Urgent findings: only a platform administrator dismisses one without a fix.
+    expect(await held('admin', 'held_findings', 'findings')).toContain(
+      'or ask a platform administrator to resolve it as false-positive or accepted-risk;',
+    );
+    expect(await held('project', 'held_findings', 'findings')).toContain(
+      'or as false-positive or accepted-risk with a comment;',
+    );
+  });
+
   it('bypasses with the reason and the request it saw, and refuses while urgent findings are open', async () => {
     let post = () => Response.json({ ok: true, project, publicRequest: request('bypassed') });
     const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) =>

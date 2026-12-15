@@ -436,6 +436,9 @@ async function deploy(projectId: string, jwt: string): Promise<string> {
   return done!.deployment!;
 }
 
+/** The owner's plan limits, which every rewritten queue entry carries for the relay. */
+const QUEUE_LIMITS = { cpuMs: 10, subRequests: 50 };
+
 describe('proxy token rotation', () => {
   it('patches native Durable Object credentials within the provider budget before revoking old tokens', async () => {
     const cf = cfApi();
@@ -558,6 +561,7 @@ describe('proxy token rotation', () => {
       projectId: fx.projectId,
       queueName: 'emails',
       proxyToken: token,
+      limits: QUEUE_LIMITS,
     });
     expect(await job(fx.projectId)).toBeUndefined();
     for (const id of [...fx.retained, fx.active]) {
@@ -638,12 +642,13 @@ describe('proxy token rotation', () => {
       queue: (await routing.get(fx.queueKey, 'json')) as Record<string, unknown>,
       cron: cron.states.get(fx.projectId) as Record<string, unknown>,
     });
-    const tokens = (proxyToken: string) => ({
+    const tokens = (proxyToken: string, limits?: typeof QUEUE_LIMITS) => ({
       queue: {
         workerName: fx.worker(fx.active),
         projectId: fx.projectId,
         queueName: 'emails',
         proxyToken,
+        ...(limits && { limits }),
       },
       cron: {
         workerName: fx.worker(fx.active),
@@ -667,7 +672,8 @@ describe('proxy token rotation', () => {
     });
     expect(beforeActivePatch).toEqual(tokens(fx.legacy));
     expect(scriptToken(cf, fx.worker(fx.active))).toBe(token);
-    expect(await copies()).toEqual(tokens(token));
+    // The rewritten entry carries the owner's plan limits for the queue relay.
+    expect(await copies()).toEqual(tokens(token, QUEUE_LIMITS));
     expect(events.indexOf(`kv ${fx.queueKey}`)).toBeGreaterThan(
       events.indexOf(`PATCH ${fx.worker(fx.active)}`),
     );
@@ -675,7 +681,8 @@ describe('proxy token rotation', () => {
 
     await step(fx.projectId);
     expect(await floor(fx.projectId)).toEqual({ gen: 1 });
-    expect(await copies()).toEqual(tokens(token));
+    // The rewritten entry carries the owner's plan limits for the queue relay.
+    expect(await copies()).toEqual(tokens(token, QUEUE_LIMITS));
     expect(await step(fx.projectId)).toEqual({ status: 'done', gen: 1 });
   });
 
@@ -743,6 +750,7 @@ describe('proxy token rotation', () => {
       projectId: fx.projectId,
       queueName: 'emails',
       proxyToken: token,
+      limits: QUEUE_LIMITS,
     });
     expect(cron.states.get(fx.projectId)).toMatchObject({ proxyToken: token });
     // The PATCH from the failed attempt still drains before the floor rises.
@@ -1059,6 +1067,7 @@ describe('proxy token rotation', () => {
       projectId: fx.projectId,
       queueName: 'emails',
       proxyToken: fx.legacy,
+      limits: QUEUE_LIMITS,
     });
 
     expect(await advance(fx.projectId, { waitMs: 60_000 })).toMatchObject({
@@ -1072,6 +1081,7 @@ describe('proxy token rotation', () => {
       projectId: fx.projectId,
       queueName: 'emails',
       proxyToken: token,
+      limits: QUEUE_LIMITS,
     });
     await step(fx.projectId);
     expect(await step(fx.projectId)).toEqual({ status: 'done', gen: 1 });

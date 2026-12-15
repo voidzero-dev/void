@@ -108,7 +108,12 @@ operationsRoutes.get('/system/cli-versions', async (context) =>
 );
 operationsRoutes.post('/system/backfill-queue-tokens', async (context) => {
   const body = await readBody(context);
-  const result = await backfillPlatformQueueTokens(context.env, dryRun(body), body.cursor);
+  const result = await backfillPlatformQueueTokens(
+    context.get('db'),
+    context.env,
+    dryRun(body),
+    body.cursor,
+  );
   return context.json(
     dryRun(body)
       ? preview('system.backfill-queue-tokens', 'queue:*', { ...result })

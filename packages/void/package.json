@@ -1,6 +1,6 @@
 {
   "name": "void",
-  "version": "1.15.0",
+  "version": "1.15.1",
   "description": "Full-stack framework and deployment CLI for Cloudflare Workers, powered by Vite.",
   "homepage": "https://void.cloud",
   "bugs": {
@@ -404,6 +404,7 @@
     "@cloudflare/config": "catalog:",
     "@cloudflare/runtime-types": "catalog:",
     "@cloudflare/sandbox": "catalog:",
+    "@cloudflare/test-server": "catalog:",
     "@cloudflare/vite-plugin": "catalog:",
     "@cloudflare/workers-auth": "catalog:",
     "@cloudflare/workers-types": "catalog:",
@@ -468,6 +469,7 @@
     "valibot": "^1.5.0",
     "vite": "catalog:",
     "vite-plus": "catalog:",
+    "wrangler": "catalog:",
     "zod": "^4.6.7"
   },
   "peerDependencies": {

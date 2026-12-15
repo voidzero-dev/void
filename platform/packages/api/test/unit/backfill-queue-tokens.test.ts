@@ -61,6 +61,8 @@ function makeOpts(overrides: FetchTokenOptions = {}) {
     apiToken: TOKEN,
     dispatchNamespace: NAMESPACE,
     jwtSecret: JWT_SECRET,
+    // Plans without CPU or subrequest limits, so these cases exercise tokens alone.
+    resolveLimits: async () => null,
     fetchToken:
       overrides.fetchToken ??
       (async (workerName: string): Promise<ProxyTokenLookup> => ({
@@ -88,6 +90,7 @@ describe('backfillQueueTokens', () => {
       skipped: 0,
       raced: 0,
       errored: 0,
+      limitUpdates: [],
       complete: true,
     });
     const patched = JSON.parse(kv.store.get('queue:proj-a-emails')!);
@@ -114,6 +117,7 @@ describe('backfillQueueTokens', () => {
       skipped: 0,
       raced: 0,
       errored: 0,
+      limitUpdates: [],
       complete: true,
     });
     const expected = await hmacSignState('proj_legacy', JWT_SECRET);
@@ -139,10 +143,93 @@ describe('backfillQueueTokens', () => {
       skipped: 1,
       raced: 0,
       errored: 0,
+      limitUpdates: [],
       complete: true,
     });
     const patched = JSON.parse(kv.store.get('queue:proj-a-emails')!);
     expect(patched.proxyToken).toBe('already-set');
+  });
+
+  describe('plan limits', () => {
+    const LIMITS = { cpuMs: 50, subRequests: 1000 };
+    const entry = (fields: Record<string, unknown> = {}) =>
+      JSON.stringify({
+        workerName: 'user-a',
+        projectId: 'proj_a',
+        queueName: 'emails',
+        proxyToken: 'already-set',
+        ...fields,
+      });
+
+    it.each([
+      ['missing', {}],
+      ['from an earlier plan', { limits: { cpuMs: 10, subRequests: 50 } }],
+    ])('stamps the current limits on an entry whose limits are %s', async (_, fields) => {
+      const kv = createMockKV({ 'queue:proj-a-emails': entry(fields) });
+      const fetchToken = vi.fn();
+
+      const result = await backfillQueueTokens(kv, {
+        ...makeOpts({ fetchToken }),
+        resolveLimits: async () => LIMITS,
+      });
+
+      expect(result).toMatchObject({ updated: 1, limitUpdates: ['queue:proj-a-emails'] });
+      expect(JSON.parse(kv.store.get('queue:proj-a-emails')!)).toEqual({
+        workerName: 'user-a',
+        projectId: 'proj_a',
+        queueName: 'emails',
+        proxyToken: 'already-set',
+        limits: LIMITS,
+      });
+      // The entry already holds a token, so no binding is read.
+      expect(fetchToken).not.toHaveBeenCalled();
+    });
+
+    it('removes limits the current plan no longer sets', async () => {
+      const kv = createMockKV({ 'queue:proj-a-emails': entry({ limits: LIMITS }) });
+
+      const result = await backfillQueueTokens(kv, makeOpts());
+
+      expect(result).toMatchObject({ updated: 1, limitUpdates: ['queue:proj-a-emails'] });
+      expect(JSON.parse(kv.store.get('queue:proj-a-emails')!)).not.toHaveProperty('limits');
+    });
+
+    it('skips an entry whose limits are current', async () => {
+      const kv = createMockKV({
+        'queue:proj-a-emails': entry({ limits: { subRequests: 1000, cpuMs: 50 } }),
+      });
+
+      const result = await backfillQueueTokens(kv, {
+        ...makeOpts(),
+        resolveLimits: async () => LIMITS,
+      });
+
+      expect(result).toMatchObject({ updated: 0, skipped: 1, limitUpdates: [] });
+    });
+
+    it('leaves limits alone for a project that no longer exists', async () => {
+      const kv = createMockKV({ 'queue:proj-a-emails': entry({ limits: LIMITS }) });
+
+      const result = await backfillQueueTokens(kv, {
+        ...makeOpts(),
+        resolveLimits: async () => undefined,
+      });
+
+      expect(result).toMatchObject({ updated: 0, skipped: 1, limitUpdates: [] });
+    });
+
+    it('lists the entries a dry run would give limits without writing', async () => {
+      const kv = createMockKV({ 'queue:proj-a-emails': entry() });
+
+      const result = await backfillQueueTokens(kv, {
+        ...makeOpts(),
+        resolveLimits: async () => LIMITS,
+        dryRun: true,
+      });
+
+      expect(result).toMatchObject({ wouldUpdate: 1, limitUpdates: ['queue:proj-a-emails'] });
+      expect(kv.put).not.toHaveBeenCalled();
+    });
   });
 
   it('counts entries as `errored` and does not overwrite when the CF binding read fails', async () => {
@@ -171,6 +258,7 @@ describe('backfillQueueTokens', () => {
         skipped: 0,
         raced: 0,
         errored: 1,
+        limitUpdates: [],
         complete: true,
       });
       // Value must be untouched — writing a re-derived token on a transient
@@ -215,6 +303,7 @@ describe('backfillQueueTokens', () => {
       skipped: 0,
       raced: 0,
       errored: 0,
+      limitUpdates: [],
       complete: true,
     });
     expect(kv.list).toHaveBeenCalledTimes(2);
@@ -252,12 +341,23 @@ describe('backfillQueueTokens', () => {
       skipped: 1,
       raced: 0,
       errored: 0,
+      limitUpdates: [],
       complete: true,
     });
     expect(JSON.parse(kv.store.get('queue:bogus')!)).toEqual({
       projectId: 'proj_x',
       queueName: 'emails',
     });
+  });
+
+  it('skips entries with no queue name, which the relay rejects', async () => {
+    const raw = JSON.stringify({ workerName: 'user-x', projectId: 'proj_x' });
+    const kv = createMockKV({ 'queue:nameless': raw });
+
+    const result = await backfillQueueTokens(kv, makeOpts());
+
+    expect(result).toMatchObject({ scanned: 1, updated: 0, skipped: 1 });
+    expect(kv.store.get('queue:nameless')).toBe(raw);
   });
 
   it('detects concurrent writes and skips the put to avoid clobbering', async () => {
@@ -302,6 +402,7 @@ describe('backfillQueueTokens', () => {
       skipped: 0,
       raced: 1,
       errored: 0,
+      limitUpdates: [],
       complete: true,
     });
     // The concurrent writer's value must survive — backfill must not overwrite.
@@ -314,7 +415,11 @@ describe('backfillQueueTokens', () => {
     const entries = Object.fromEntries(
       Array.from({ length: 600 }, (_, index) => [
         `queue:proj-${String(index).padStart(4, '0')}-jobs`,
-        JSON.stringify({ workerName: `user-p${index}-dpl`, projectId: `proj_${index}` }),
+        JSON.stringify({
+          workerName: `user-p${index}-dpl`,
+          projectId: `proj_${index}`,
+          queueName: 'emails',
+        }),
       ]),
     );
     const kv = createMockKV(entries, 1000);

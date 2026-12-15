@@ -831,6 +831,25 @@ describe('POST /webhooks/github', () => {
     expect(rows.length).toBe(0);
   });
 
+  it('does not record an installation on an unsupported account type', async () => {
+    const { app, appEnv } = makeApp(env);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const res = await post(app, appEnv, 'installation', {
+      action: 'created',
+      installation: {
+        id: 9002,
+        account: { login: 'acme-enterprise', id: 43, type: 'Enterprise' },
+        repository_selection: 'selected',
+      },
+      repositories: [],
+    });
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true, ignored: 'unsupported account type' });
+    expect(await getGitHubInstallation(env.db, '9002')).toBeNull();
+    warn.mockRestore();
+  });
+
   it('upserts an installation on installation:created', async () => {
     const { app, appEnv } = makeApp(env);
     const res = await post(app, appEnv, 'installation', {

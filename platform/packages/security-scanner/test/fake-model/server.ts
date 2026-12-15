@@ -5,7 +5,7 @@ import { createServer } from 'node:http';
 import type { IncomingMessage, Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
-export type FakeReply = { json: unknown };
+export type FakeReply = { json: unknown; headers?: Record<string, string> };
 
 export type RecordedRequest = { path: string; headers: Record<string, string>; body: unknown };
 
@@ -21,7 +21,9 @@ export async function startFakeModel(script: Array<FakeReply>): Promise<FakeMode
       res.writeHead(500, { 'content-type': 'text/plain' }).end('fake model: no scripted reply');
       return;
     }
-    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(reply.json));
+    res
+      .writeHead(200, { 'content-type': 'application/json', ...reply.headers })
+      .end(JSON.stringify(reply.json));
   });
   await new Promise<void>((resolve) => {
     server.listen(0, '127.0.0.1', resolve);

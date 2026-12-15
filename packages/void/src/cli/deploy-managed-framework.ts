@@ -29,14 +29,9 @@ import { printDeploySuccess, printDeploySummary } from './deploy-summary.ts';
 import { MANAGED_DEPLOY_BUILD_ENV } from './deploy-transport.ts';
 import type { GitDeployMetadata } from './git-metadata.ts';
 import type { CliLogger } from './log-file.ts';
+import { resolveManagedCloudflareSettings } from './managed-cloudflare-support.ts';
 import { createSpinner } from './output.ts';
-import {
-  collectAndHashAssets,
-  buildFrameworkManifest,
-  collectWorkerFiles,
-  resolveBrowserBinding,
-  resolveImagesBinding,
-} from './package.ts';
+import { collectAndHashAssets, buildFrameworkManifest, collectWorkerFiles } from './package.ts';
 import { formatProjectCommand, resolveProjectCommand } from './preset.ts';
 import type { FrameworkPreset } from './preset.ts';
 import type { ProjectConfig } from './project.ts';
@@ -58,7 +53,7 @@ export async function runFrameworkDeploy(
   gitMetadata?: GitDeployMetadata,
   cliLog?: CliLogger,
   skipMigrations?: boolean,
-  warnIgnoredCloudflare?: (manifest: DeployManifest) => void,
+  assertCloudflareBindingsProvided?: (manifest: DeployManifest) => void,
 ): Promise<void> {
   log.info(`${detected.name} framework deploy`);
   cliLog?.info('deploy_mode', { mode: 'framework', framework: detected.name });
@@ -68,11 +63,8 @@ export async function runFrameworkDeploy(
     config: voidConfig,
     environment: 'prod',
   }).bindings;
-  if (resolveBrowserBinding(voidConfig, preBuildBindings) !== undefined) {
-    await client.requireBrowserRunSupport();
-  }
-  if (resolveImagesBinding(voidConfig) !== undefined) {
-    await client.requireImagesSupport();
+  for (const { platform } of resolveManagedCloudflareSettings(voidConfig, preBuildBindings)) {
+    await client.requireCapability(platform.capability, platform.unavailable);
   }
   if (preBuildBindings.needsFlags) {
     await client.requireFlagsSupport();
@@ -142,8 +134,6 @@ export async function runFrameworkDeploy(
     log.error('deploy: void/live is currently supported in Void apps only.');
     process.exit(1);
   }
-
-  const browserBinding = resolveBrowserBinding(voidConfig, bindings);
 
   assertDeploySchemaDriftFree(root, dialect);
 
@@ -241,8 +231,7 @@ export async function runFrameworkDeploy(
     frameworkName: detected.name,
     alwaysUseHttps: voidConfig.routing?.alwaysUseHttps,
     storage: voidConfig.storage,
-    browser: browserBinding,
-    images: resolveImagesBinding(voidConfig),
+    cloudflareSettings: resolveManagedCloudflareSettings(voidConfig, bindings),
     database: typeof voidConfig.database === 'object' ? voidConfig.database : undefined,
     workerMain: actualWorkerMain,
     bindings,
@@ -278,7 +267,7 @@ export async function runFrameworkDeploy(
   // by the framework via `runtime/db/migrations`); the deploy body only
   // needs `manifest.migrations.pending` so the platform knows to invoke
   // the worker's `/__void/migrate` endpoint after dispatch.
-  warnIgnoredCloudflare?.(manifest);
+  assertCloudflareBindingsProvided?.(manifest);
   const result = await streamDirectR2Deploy({
     client,
     projectId: config.projectId,

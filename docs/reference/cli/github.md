@@ -27,7 +27,7 @@ A GitHub identity can belong to only one Void account. If it is already linked e
 void github install
 ```
 
-Open the GitHub App install page in your browser. If your account has no linked GitHub identity yet, `void github install` first runs the GitHub link automatically (browser authorize), then continues. After installing, run `void github connect` to link a repository to your project.
+Open the GitHub App install page in your browser. If your account has no linked GitHub identity yet, `void github install` first runs the GitHub link automatically (browser authorize), then continues. After installing, run `void github connect` to link a repository to your project. Complete the install within 10 minutes of opening the page. If it takes longer, run `void github install` again.
 
 ## `void github installations` {#void-github-installations}
 

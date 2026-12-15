@@ -73,6 +73,7 @@ const referenceItems: Array<SidebarItem> = [
     items: [
       { text: 'Project Structure', link: '/reference/structure' },
       { text: 'Resource Inference', link: '/reference/resource-inference' },
+      { text: 'Cloudflare Keys on a Platform', link: '/reference/cloudflare-platform-support' },
     ],
   },
   {
@@ -194,6 +195,10 @@ const platformSidebar = [
     collapsed: false,
     items: [
       { text: 'Overview', link: '/guide/platform-administration' },
+      {
+        text: 'Let Every Employee Publish',
+        link: '/guide/platform/administration/employee-publishing',
+      },
       { text: 'Sign-in and Access', link: '/guide/platform/administration/access' },
       { text: 'Connected apps', link: '/guide/platform/administration/connected-apps' },
       { text: 'Users and Projects', link: '/guide/platform/administration/projects' },
@@ -314,6 +319,10 @@ export default extendConfig(
                   { text: 'Not Found & Errors', link: '/guide/pages-routing/errors' },
                   { text: 'View Transitions', link: '/guide/pages-routing/view-transitions' },
                   { text: 'Head Management', link: '/guide/pages-routing/head' },
+                  {
+                    text: 'Content Security Policy',
+                    link: '/guide/pages-routing/content-security-policy',
+                  },
                   { text: 'Islands', link: '/guide/pages-routing/islands' },
                   { text: 'Markdown', link: '/guide/pages-routing/markdown' },
                 ],

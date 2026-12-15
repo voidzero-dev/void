@@ -134,7 +134,11 @@ For Google, create an OAuth client and register the printed callback URL. You
 can restrict it to named Google Workspace domains. For OIDC or Access login,
 provide the issuer URL, client ID, and client secret. Select **Company-approved
 users** when the configured company policy should allow colleagues to create
-accounts automatically without individual invitations.
+accounts automatically without individual invitations. The installer offers it
+for Google restricted to Workspace domains and for Cloudflare Access. It doesn't
+ask for OIDC groups, so without Access protection an OIDC-only installation
+offers invited or public signup. To use company signup with OIDC, set `requiredGroups` in an
+`--auth-config` file, or [add a group after installation](../administration/access.md#giving-people-access).
 
 When using the configurable setup, installation prints a one-time setup code
 and a `/setup` URL. Enter the code, authenticate with the chosen administrator
@@ -168,6 +172,11 @@ environment-variable references for secrets. For example:
   }
 }
 ```
+
+For company signup through an OIDC login, give that connection
+`"requiredGroups": ["employees"]` with a group your identity provider's
+administrators control. Void refuses company signup through OIDC without one,
+because any account at the issuer could otherwise join.
 
 `--plan` reads this configuration without requiring the referenced secret.
 Supply the secret through your secret manager when applying the installation.

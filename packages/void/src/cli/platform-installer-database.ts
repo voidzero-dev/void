@@ -10,6 +10,7 @@ import type {
   PlatformRuntimeManifest,
 } from '@void/platform/installer';
 import { platformDatabaseSchemaDigest } from '@void/platform/installer';
+import { missingPlanLimitDefaults } from '@void/platform/plans';
 import type { Pool } from 'pg';
 import { projectPlatformAiLoggingConnection } from './platform-ai-logging-projection.ts';
 import { verifyPlatformDatabaseArtifacts } from './platform-installer-runtime.ts';
@@ -782,6 +783,7 @@ export async function acquirePlatformDatabaseLifecycleLockConnection(
     preparePlatformSandboxDrainConnection(client, requiredAdmissionProtocol);
   release.assertFlagsRollbackSafe = () => assertFlagsRollbackSafe(client);
   release.assertWorkflowRollbackSafe = () => assertWorkflowRollbackSafe(client);
+  release.assertProjectLimitsRollbackSafe = () => assertProjectLimitsRollbackSafe(client);
   release.verifyDatabase = (runtimeDirectory, database) =>
     verifyPlatformDatabaseConnection(client, runtimeDirectory, database);
   return release;
@@ -1142,6 +1144,48 @@ export async function assertFlagsRollbackSafe(client: QueryConnection): Promise<
       'platform: This installation has feature flag resources or pending cleanup jobs. Choose a runtime that supports feature flags.',
     );
   }
+}
+
+/** Plan limits that runtimes without `projectLimits` reject in a saved catalog. */
+const ROLLBACK_BLOCKING_LIMITS = ['maxProjects', 'resourcesPerProject'] as const;
+
+/**
+ * Older runtimes require exactly their own plan limit keys, so a catalog that saves a
+ * project or resource limit makes every plan read fail there. The catalog omits a
+ * limit at its plan's default, so only limits an operator changed block the rollback,
+ * and the error names each one with the default that clears it.
+ */
+export async function assertProjectLimitsRollbackSafe(client: QueryConnection): Promise<void> {
+  const result = await client.query<{
+    id: string;
+    builtin: boolean;
+    limits: Record<string, unknown>;
+  }>(
+    `SELECT plan->>'id' AS id, coalesce(plan->'builtin' = 'true'::jsonb, false) AS builtin,
+       plan->'limits' AS limits
+     FROM platform_settings, LATERAL jsonb_array_elements(value->'plans') plan
+     WHERE key='plans:catalog' AND (plan->'limits') ?| $1::text[]
+     ORDER BY plan->>'id'`,
+    [[...ROLLBACK_BLOCKING_LIMITS]],
+  );
+  if (result.rows.length === 0) {
+    return;
+  }
+  const plans = result.rows.map((plan) => {
+    const defaults = missingPlanLimitDefaults({
+      id: plan.id,
+      ...(plan.builtin && { builtin: true }),
+    });
+    const limits = ROLLBACK_BLOCKING_LIMITS.flatMap((key) =>
+      Object.hasOwn(plan.limits, key)
+        ? [`${key} is ${String(plan.limits[key])}, default ${defaults[key]}`]
+        : [],
+    );
+    return `${plan.id} (${limits.join('; ')})`;
+  });
+  throw new Error(
+    `platform: The rollback runtime cannot read the project or resource limits saved on these plans: ${plans.join(', ')}. Choose a rollback runtime that supports them, or first set each limit back to its default with \`void platform config plans set <plan-id> --file <file>\`, or reset a built-in plan with \`void platform config plans reset <plan-id>\`.`,
+  );
 }
 
 /** Older runtimes cannot run an existing Workflow, clean up its owner, or parse a catalog saved with Workflow limits. */

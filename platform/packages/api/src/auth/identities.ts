@@ -1,9 +1,9 @@
-import { parsePlatformAdmissionPolicy } from '@void/platform';
+import { companyLoginsWithoutMembership, parsePlatformAdmissionPolicy } from '@void/platform';
 import { and, eq } from 'drizzle-orm';
 import { createOAuthAccount, createUser, getUserByEmail } from '../db.ts';
 import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
-import { getDefaultPlan, lockPlanCatalog } from '../plans.ts';
+import { getDefaultPlan, initialPlanDefaultFor, lockPlanCatalog } from '../plans.ts';
 import {
   platformCompanyIdentities,
   platformLoginIdentities,
@@ -149,10 +149,15 @@ export async function resolvePlatformLogin(
         );
       }
       const admission = parsePlatformAdmissionPolicy(settings.admission);
+      const trusted = admission.mode === 'company' && admission.connections.includes(connection.id);
+      // A policy saved before the membership rule may trust a login that cannot admit anyone.
+      const unadmitted =
+        companyLoginsWithoutMembership(admission, [revision.configuration], settings.protection)
+          .length > 0;
       const allowed =
         admission.mode === 'public' ||
         (admission.mode === 'company' &&
-          (admission.connections.includes(connection.id) ||
+          ((trusted && !unadmitted) ||
             (admission.access && !!settings.protection && !!companyIdentity))) ||
         ((admission.mode === 'restricted' || admission.mode === 'company') &&
           isSignupAllowed(
@@ -165,7 +170,9 @@ export async function resolvePlatformLogin(
           ));
       if (!allowed) {
         throw new AuthenticationConfigurationError(
-          'This identity is not approved to join the platform.',
+          unadmitted
+            ? `Company signup through ${revision.configuration.label} needs a required group. An administrator can add one in its settings under Authentication.`
+            : 'This identity is not approved to join the platform.',
           'signup_restricted',
           403,
         );
@@ -177,7 +184,7 @@ export async function resolvePlatformLogin(
         identity.login,
         identity.emailVerified ? identity.email : null,
         'user',
-        (await getDefaultPlan(transaction, env.PLATFORM_INSTALLATION_ID ? 'custom' : 'free')).id,
+        (await getDefaultPlan(transaction, initialPlanDefaultFor(env))).id,
       );
       await transaction.insert(platformLoginIdentities).values({
         id: crypto.randomUUID(),

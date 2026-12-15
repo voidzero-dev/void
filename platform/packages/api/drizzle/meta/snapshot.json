@@ -1,6 +1,6 @@
 {
-  "id": "4b15d072-f167-40ae-8fd5-6158aeeb446a",
-  "prevId": "8d115b79-812b-490c-88bf-6df5cf01d2e4",
+  "id": "74355feb-62d7-4b30-ba3d-e648821e2c5f",
+  "prevId": "10c8e7e6-f4e1-48b0-bd85-0fc90f60f46c",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -710,6 +710,65 @@
         }
       },
       "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.domain_challenges": {
+      "name": "domain_challenges",
+      "schema": "",
+      "columns": {
+        "project_id": {
+          "name": "project_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "hostname": {
+          "name": "hostname",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "token": {
+          "name": "token",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "approved_by": {
+          "name": "approved_by",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "domain_challenges_project_id_projects_id_fk": {
+          "name": "domain_challenges_project_id_projects_id_fk",
+          "tableFrom": "domain_challenges",
+          "tableTo": "projects",
+          "columnsFrom": ["project_id"],
+          "columnsTo": ["id"],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "domain_challenges_project_id_hostname_pk": {
+          "name": "domain_challenges_project_id_hostname_pk",
+          "columns": ["project_id", "hostname"]
+        }
+      },
       "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {},
@@ -1837,6 +1896,37 @@
           "with": {}
         }
       },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.held_project_names": {
+      "name": "held_project_names",
+      "schema": "",
+      "columns": {
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "former_owner_id": {
+          "name": "former_owner_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "held_until": {
+          "name": "held_until",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {},
       "foreignKeys": {},
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
@@ -3928,6 +4018,114 @@
         "project_ai_logging_mode": {
           "name": "project_ai_logging_mode",
           "value": "\"project_ai_logging\".\"mode\" IN ('off', 'metadata', 'full')"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.project_audit_events": {
+      "name": "project_audit_events",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "project_id": {
+          "name": "project_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "project_slug": {
+          "name": "project_slug",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "actor_kind": {
+          "name": "actor_kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "actor_user_id": {
+          "name": "actor_user_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "actor_role": {
+          "name": "actor_role",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "action": {
+          "name": "action",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "subject_user_id": {
+          "name": "subject_user_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "details": {
+          "name": "details",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{}'::jsonb"
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "idx_project_audit_events_project_created": {
+          "name": "idx_project_audit_events_project_created",
+          "columns": [
+            {
+              "expression": "project_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "project_audit_events_actor_kind_check": {
+          "name": "project_audit_events_actor_kind_check",
+          "value": "\"project_audit_events\".\"actor_kind\" IN ('user', 'installation_admin', 'system')"
         }
       },
       "isRLSEnabled": false
@@ -8401,7 +8599,7 @@
         },
         "security_project_events_request_state": {
           "name": "security_project_events_request_state",
-          "value": "(\"security_project_events\".\"request_state\" IS NULL OR (\"security_project_events\".\"request_state\" IN ('waiting_scan', 'held_findings', 'held_no_result', 'needs_deploy', 'passed', 'bypassed', 'canceled')))"
+          "value": "(\"security_project_events\".\"request_state\" IS NULL OR (\"security_project_events\".\"request_state\" IN ('waiting_scan', 'held_findings', 'held_no_result', 'needs_deploy', 'waiting_approval', 'passed', 'bypassed', 'canceled')))"
         }
       },
       "isRLSEnabled": false
@@ -8567,6 +8765,18 @@
           "primaryKey": false,
           "notNull": false
         },
+        "approved_by_user_id": {
+          "name": "approved_by_user_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "approved_at": {
+          "name": "approved_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
         "closed_by_user_id": {
           "name": "closed_by_user_id",
           "type": "text",
@@ -8613,7 +8823,7 @@
             }
           ],
           "isUnique": true,
-          "where": "(\"security_public_requests\".\"state\" IN ('waiting_scan', 'held_findings', 'held_no_result', 'needs_deploy'))",
+          "where": "(\"security_public_requests\".\"state\" IN ('waiting_scan', 'held_findings', 'held_no_result', 'needs_deploy', 'waiting_approval'))",
           "concurrently": false,
           "method": "btree",
           "with": {}
@@ -8678,7 +8888,7 @@
       "checkConstraints": {
         "security_public_requests_state": {
           "name": "security_public_requests_state",
-          "value": "(\"security_public_requests\".\"state\" IN ('waiting_scan', 'held_findings', 'held_no_result', 'needs_deploy', 'passed', 'bypassed', 'canceled'))"
+          "value": "(\"security_public_requests\".\"state\" IN ('waiting_scan', 'held_findings', 'held_no_result', 'needs_deploy', 'waiting_approval', 'passed', 'bypassed', 'canceled'))"
         },
         "security_public_requests_requested_via": {
           "name": "security_public_requests_requested_via",
@@ -8690,7 +8900,7 @@
         },
         "security_public_requests_closed": {
           "name": "security_public_requests_closed",
-          "value": "(\"security_public_requests\".\"closed_at\" IS NULL) = (\"security_public_requests\".\"state\" IN ('waiting_scan', 'held_findings', 'held_no_result', 'needs_deploy'))"
+          "value": "(\"security_public_requests\".\"closed_at\" IS NULL) = (\"security_public_requests\".\"state\" IN ('waiting_scan', 'held_findings', 'held_no_result', 'needs_deploy', 'waiting_approval'))"
         },
         "security_public_requests_blockers": {
           "name": "security_public_requests_blockers",

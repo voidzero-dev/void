@@ -115,6 +115,11 @@ export type CompileOptions = {
    * commands.
    */
   devTriggerToken?: string;
+  /**
+   * The Access identity `getAccessIdentity()` returns on the dev server, from
+   * `VOID_DEV_ACCESS_EMAIL`. Only emitted when `dev` is true.
+   */
+  devAccessEmail?: string;
   /** Auth configuration (null = disabled) */
   auth: AuthCompileOptions | null;
   /** `node`/`bun`/`deno` target — omits executionCtx from ALS context */
@@ -265,7 +270,7 @@ export function compileRouteTable(
 
   lines.push(
     `import { AsyncLocalStorage } from "node:async_hooks";`,
-    `import { Hono, createRoutingRuntime as __createRoutingRuntime, createHttpRouteHandler as __createHttpRouteHandler, createErrorRenderer as __createErrorRenderer, createPageGetHandler as __createPageGetHandler, createStaticNotFound as __createStaticNotFound, createPageMutationHandler as __createPageMutationHandler, createNamedActionMarker as __createNamedActionMarker, markRouteHandler as __markRouteHandler, createPagesFallback as __createPagesFallback, createModuleLoader as __createModuleLoader, createClientAssetTags as __createClientAssetTags, createManifestLoader as __createManifestLoader, createSsrFallback as __createSsrFallback, createAssetNotFound as __createAssetNotFound, buildPrerenderPath as __buildPrerenderPath } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
+    `import { Hono, createRoutingRuntime as __createRoutingRuntime, createHttpRouteHandler as __createHttpRouteHandler, createErrorRenderer as __createErrorRenderer, createPageGetHandler as __createPageGetHandler, createStaticNotFound as __createStaticNotFound, createPageMutationHandler as __createPageMutationHandler, createPageRouteMarker as __createPageRouteMarker, markRouteHandler as __markRouteHandler, createPagesFallback as __createPagesFallback, createModuleLoader as __createModuleLoader, createClientAssetTags as __createClientAssetTags, createManifestLoader as __createManifestLoader, createSsrFallback as __createSsrFallback, createAssetNotFound as __createAssetNotFound, buildPrerenderPath as __buildPrerenderPath } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
   );
   if (pages) {
     lines.push(
@@ -276,6 +281,11 @@ export function compileRouteTable(
     lines.push(`const withRuntimeEnv = (_env, fn) => fn();`);
   } else {
     lines.push(`import { withRuntimeEnv } from ${JSON.stringify(options.runtimeEnvPath)};`);
+  }
+  if (options.dev === true && options.devAccessEmail) {
+    lines.push(
+      `globalThis[Symbol.for("void.devAccessEmail.v1")] = ${JSON.stringify(options.devAccessEmail)};`,
+    );
   }
 
   if (auth) {
@@ -392,14 +402,19 @@ export function compileRouteTable(
   }
 
   // After routing rules, which ignore the action key as platform dispatch does,
-  // and before auth and user middleware, so their c.redirect() drops it too.
+  // and before auth and user middleware, so their c.redirect() drops it too and
+  // they can ask `c.isPageRequest()`.
   if (pages) {
+    const pagePatterns = options.trailingSlash
+      ? `[${scan.pages.pages.map((page) => patternToRegex(page.pattern)).join(', ')}]`
+      : 'undefined';
+    // The marker and the Pages fallback read the same routing, so
+    // c.isPageRequest() expects the not-found page exactly where it renders.
     lines.push(
       `import { matchedRoutes as __matchedRoutes } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
+      `const __pagesFallbackRouting = { routing: __routingRuntime, fallbackRules: ${fallbackRulesJson}, trailingSlash: ${options.trailingSlash === true}, pagePatterns: ${pagePatterns} };`,
+      `app.use(__createPageRouteMarker(__matchedRoutes, { notFoundPage: ${createBoundaryManifest(scan.pages).root ? '__pagesFallbackRouting' : 'false'} }));`,
     );
-    if (scan.pages.pages.some((page) => page.methods.includes('actions'))) {
-      lines.push('app.use(__createNamedActionMarker(__matchedRoutes));');
-    }
   }
 
   const headerRules = emitEdgeRules ? options.headerRules : undefined;
@@ -612,11 +627,8 @@ export function compileRouteTable(
         (boundary) => boundary.kind === 'not-found' && !boundary.directory,
       ))
   ) {
-    const pagePatterns = options.trailingSlash
-      ? `[${scan.pages.pages.map((page) => patternToRegex(page.pattern)).join(', ')}]`
-      : 'undefined';
     registerNotFound(
-      `__createPagesFallback({ ${createBoundaryManifest(scan.pages).root ? 'pageNotFound: __voidRootNotFound, ' : ''}routing: __routingRuntime, errors: __errorRenderer, assetsDir: ${JSON.stringify(options.assetsDir)}, fallbackRules: ${fallbackRulesJson}, trailingSlash: ${options.trailingSlash === true}, pagePatterns: ${pagePatterns} })`,
+      `__createPagesFallback({ ...__pagesFallbackRouting, ${createBoundaryManifest(scan.pages).root ? 'pageNotFound: __voidRootNotFound, ' : ''}errors: __errorRenderer, assetsDir: ${JSON.stringify(options.assetsDir)} })`,
     );
   }
 
@@ -1367,7 +1379,8 @@ export interface WorkerEntryOptions {
   live?: boolean | { bindingName?: string; className?: string };
   /**
    * Whether the entry is compiled for the Vite dev server. Dev lets void/live
-   * send the real internal error message to the client; builds never set it.
+   * send the real internal error message to the client. Built and preview
+   * entries check that each live stream id is defined once.
    */
   dev?: boolean;
   /**
@@ -1475,13 +1488,14 @@ export function compileWorkerEntry(options: WorkerEntryOptions = {}): string {
   const liveRouteImport = hasLive ? ', VoidLiveStreamDurableObject' : '';
   const liveDev = hasLive && dev === true;
   const liveRuntimeImport = hasLive
-    ? `import { __setLiveBindingName${liveDev ? ', __setLiveDev' : ''} } from "void/live";\n`
+    ? `import { __setLiveBindingName, ${liveDev ? '__setLiveDev' : '__checkLiveStreamIds'} } from "void/live";\n`
     : '';
-  const liveDevCall = liveDev ? '__setLiveDev(true);\n' : '';
+  // Route modules load lazily, after this runs, so a repeat defined later throws too.
+  const liveModeCall = liveDev ? '__setLiveDev(true);\n' : '__checkLiveStreamIds();\n';
   const liveExport = hasLive
     ? liveClassName === 'VoidLiveStreamDurableObject'
-      ? `export { VoidLiveStreamDurableObject };\n__setLiveBindingName(${JSON.stringify(liveBindingName)});\n${liveDevCall}`
-      : `export { VoidLiveStreamDurableObject as ${liveClassName} };\n__setLiveBindingName(${JSON.stringify(liveBindingName)});\n${liveDevCall}`
+      ? `export { VoidLiveStreamDurableObject };\n__setLiveBindingName(${JSON.stringify(liveBindingName)});\n${liveModeCall}`
+      : `export { VoidLiveStreamDurableObject as ${liveClassName} };\n__setLiveBindingName(${JSON.stringify(liveBindingName)});\n${liveModeCall}`
     : '';
   const workflowOptions = [
     isr && 'isrDeploymentId: __voidIsrDeploymentId',

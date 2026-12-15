@@ -55,11 +55,46 @@ describe('cf-customer client', () => {
       expect(seen).toEqual([{ status: 429, retryAfter: '120', used: false }]);
     });
 
-    it('keeps today’s behaviour without a hook: a plain-text 429 fails to parse', async () => {
+    it('reports a plain-text 429 without a hook as an API error with its status', async () => {
       fetchMock.mockResolvedValueOnce(plainTextLimit());
       const client = createCfCustomerClient(CREDENTIAL);
 
-      await expect(client.listRoutingRules(ZONE)).rejects.toBeInstanceOf(SyntaxError);
+      await expect(client.listRoutingRules(ZONE)).rejects.toMatchObject({
+        name: 'CloudflareApiError',
+        status: 429,
+      });
+    });
+  });
+
+  describe('response envelopes', () => {
+    it('reports an HTML 502 from the edge with its status, request and body', async () => {
+      fetchMock.mockResolvedValueOnce(
+        new Response('<html><title>502 Bad Gateway</title></html>', {
+          status: 502,
+          headers: { 'Content-Type': 'text/html' },
+        }),
+      );
+      const client = createCfCustomerClient(CREDENTIAL);
+
+      const error = await client.onboardSending(ZONE, 'acme.com').catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(CloudflareApiError);
+      expect(error).toMatchObject({
+        status: 502,
+        request: `POST /client/v4/zones/${ZONE}/email/sending/subdomains`,
+      });
+      expect((error as Error).message).toBe(
+        'Cloudflare API error: HTTP 502: <html><title>502 Bad Gateway</title></html>',
+      );
+    });
+
+    it('reports a failed JSON body without an errors list as an API error', async () => {
+      fetchMock.mockResolvedValueOnce(Response.json({ success: false }, { status: 403 }));
+      const client = createCfCustomerClient(CREDENTIAL);
+
+      const error = await client.findZone('acme.com').catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(CloudflareApiError);
+      expect(error).toMatchObject({ status: 403, request: 'GET /client/v4/zones' });
+      expect((error as Error).message).toBe('Cloudflare API error: HTTP 403: {"success":false}');
     });
   });
 
@@ -240,11 +275,100 @@ describe('cf-customer client', () => {
       expect(result.at(-1)).toEqual({ name: 'mail.acme.com', enabled: true });
     });
 
-    it('returns [] when the result is not an array', async () => {
+    it('throws when a page is not an array rather than returning the pages before it', async () => {
+      const full = Array.from({ length: 50 }, (_, index) => ({
+        name: `sub-${index}.acme.com`,
+        enabled: true,
+      }));
+      fetchMock.mockResolvedValueOnce(cfSuccess(full));
       fetchMock.mockResolvedValueOnce(cfSuccess({}));
       const client = createCfCustomerClient(CREDENTIAL);
 
-      await expect(client.listSendingSubdomains(ZONE)).resolves.toEqual([]);
+      await expect(client.listSendingSubdomains(ZONE)).rejects.toThrow(
+        'Cloudflare sending subdomains response was not an array',
+      );
+    });
+
+    // 1,000 entries is the most a list may hold; 1,001 must never come back as 1,000.
+    const subdomainPage = (
+      page: number,
+      size: number,
+      info?: Readonly<{ total_pages?: number | null; total_count?: number | null }>,
+    ) =>
+      Response.json({
+        success: true,
+        errors: [],
+        result: Array.from({ length: size }, (_, index) => ({
+          name: `sub-${page}-${index}.acme.com`,
+          enabled: true,
+        })),
+        ...(info && { result_info: info }),
+      });
+    const pageOf = (url: string) => Number(new URL(url).searchParams.get('page'));
+
+    it.each([
+      ['total_pages', { total_pages: 20 }],
+      ['total_count', { total_count: 1000 }],
+    ])('returns exactly 1,000 entries when %s says page 20 is the last', async (_, info) => {
+      fetchMock.mockImplementation(async (url: string) => subdomainPage(pageOf(url), 50, info));
+      const client = createCfCustomerClient(CREDENTIAL);
+
+      await expect(client.listSendingSubdomains(ZONE)).resolves.toHaveLength(1000);
+      expect(fetchMock).toHaveBeenCalledTimes(20);
+    });
+
+    it.each([
+      ['total_pages', { total_pages: 21 }],
+      ['total_count', { total_count: 1001 }],
+    ])('throws after the first page when %s promises 1,001 entries', async (_, info) => {
+      fetchMock.mockImplementation(async (url: string) => subdomainPage(pageOf(url), 50, info));
+      const client = createCfCustomerClient(CREDENTIAL);
+
+      await expect(client.listSendingSubdomains(ZONE)).rejects.toThrow(
+        'Cloudflare sending subdomains list exceeded 1,000 entries',
+      );
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('treats null totals as missing and pages until a short page', async () => {
+      const info = { total_pages: null, total_count: null };
+      fetchMock.mockImplementation(async (url: string) => {
+        const page = pageOf(url);
+        return subdomainPage(page, page <= 3 ? 50 : 7, info);
+      });
+      const client = createCfCustomerClient(CREDENTIAL);
+
+      await expect(client.listSendingSubdomains(ZONE)).resolves.toHaveLength(157);
+      expect(fetchMock).toHaveBeenCalledTimes(4);
+    });
+
+    it('stops after 21 requests even when the totals keep promising more', async () => {
+      fetchMock.mockImplementation(async (url: string) =>
+        subdomainPage(pageOf(url), 1, { total_count: 1000 }),
+      );
+      const client = createCfCustomerClient(CREDENTIAL);
+
+      await expect(client.listSendingSubdomains(ZONE)).rejects.toThrow(
+        'Cloudflare sending subdomains list exceeded 1,000 entries',
+      );
+      expect(fetchMock).toHaveBeenCalledTimes(21);
+    });
+
+    it('reads page 21 without totals to tell 1,000 entries from 1,001', async () => {
+      let lastPageSize = 0;
+      fetchMock.mockImplementation(async (url: string) => {
+        const page = pageOf(url);
+        return subdomainPage(page, page <= 20 ? 50 : lastPageSize);
+      });
+      const client = createCfCustomerClient(CREDENTIAL);
+
+      await expect(client.listSendingSubdomains(ZONE)).resolves.toHaveLength(1000);
+      expect(fetchMock).toHaveBeenCalledTimes(21);
+
+      lastPageSize = 1;
+      await expect(client.listSendingSubdomains(ZONE)).rejects.toThrow(
+        'Cloudflare sending subdomains list exceeded 1,000 entries',
+      );
     });
   });
 

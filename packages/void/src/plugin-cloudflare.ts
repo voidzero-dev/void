@@ -13,6 +13,7 @@ import type { BuildEnvironment, Plugin } from 'vite';
 import { readGeneratedWranglerConfigFile } from './cli/generated-wrangler-config.ts';
 import { configuredD1Databases } from './local-d1.ts';
 import { voidWarn } from './log.ts';
+import { isPathInside } from './path-inside.ts';
 import {
   addLocalQueueProducers,
   mergeCloudflareConfig,
@@ -43,11 +44,6 @@ import { recordWorkerReadiness } from './shared/worker-readiness.ts';
 export type { WorkerConfig, AuxiliaryWorkerConfig } from './plugin-cloudflare-config.ts';
 
 const buildRoot = new AsyncLocalStorage<string>();
-
-function isInside(directory: string, path: string): boolean {
-  const child = relative(directory, path);
-  return child !== '..' && !child.startsWith('../') && !isAbsolute(child);
-}
 
 /**
  * Vitest runs tests in Node.js, in a Vite server of its own that turns off dependency
@@ -371,8 +367,8 @@ export function cloudflare(options: {
           // project itself, an external directory, or the native output being copied.
           if (
             directory !== root &&
-            isInside(root, directory) &&
-            !isInside(directory, worker.bundleDir)
+            isPathInside(root, directory) &&
+            !isPathInside(directory, worker.bundleDir)
           ) {
             rmSync(directory, { recursive: true, force: true });
           }

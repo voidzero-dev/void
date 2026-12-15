@@ -69,6 +69,7 @@ async function setup(
           ? { getAttribute: () => null }
           : (elements[id] ?? null),
     head: { querySelectorAll: () => [], querySelector: () => null },
+    querySelector: () => null,
   });
   const engine = await createPageNavigationEngine({
     adapter: {
@@ -527,6 +528,38 @@ describe('Pages scroll restoration', () => {
       page.engine.commitInitialRender();
       expect(page.window.scrollTo).not.toHaveBeenCalled();
       expect(page.window.scrollY).toBe(120);
+    });
+
+    it('leaves a fresh entry with a hash where the browser or reader put it', async () => {
+      const target = { scrollIntoView: vi.fn() };
+      const page = await setup({ app: 'new entry' }, undefined, {
+        ...disabled,
+        elements: { api: target },
+        hash: '#api',
+        navigationType: 'navigate',
+      });
+      page.window.scrollY = 120;
+      page.engine.start();
+      page.engine.commitInitialRender();
+      expect(target.scrollIntoView).not.toHaveBeenCalled();
+      expect(page.window.scrollTo).not.toHaveBeenCalled();
+      expect(page.window.scrollY).toBe(120);
+    });
+
+    it('scrolls a fresh entry to the hash target its render created', async () => {
+      const elements: Record<string, object> = {};
+      const page = await setup({ app: 'new entry' }, undefined, {
+        ...disabled,
+        elements,
+        hash: '#api',
+        navigationType: 'navigate',
+      });
+      page.engine.start();
+      const target = { scrollIntoView: vi.fn() };
+      elements.api = target;
+      page.engine.commitInitialRender();
+      expect(target.scrollIntoView).toHaveBeenCalledOnce();
+      expect(page.window.scrollTo).not.toHaveBeenCalled();
     });
 
     it('does not reset over a navigation that starts before the first render commits', async () => {

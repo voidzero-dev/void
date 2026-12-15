@@ -33,7 +33,7 @@ For Drizzle projects, deploy performs a read-only schema drift check. If a new m
 | ------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
 | `--platform <cloudflare\|void>` | Override the platform stored in `.void/project.json`                                                             |
 | `--project <name>`              | Target a specific Void project by slug; not supported with `--platform cloudflare`                               |
-| `--dir <path>`                  | Deploy a pre-built static directory (skips build)                                                                |
+| `--dir <path>`                  | Deploy a pre-built static folder such as `dist` (skips build); not the project root or `.void`                   |
 | `--spa`                         | Use SPA mode instead of SSG for static deploys                                                                   |
 | `--skip-build`                  | Skip the build step; on Cloudflare this is supported for static/SPA/SSG deploys only                             |
 | `--skip-migrations`             | Deploy without applying application or authentication SQL migrations; supported on Cloudflare and Void platforms |
@@ -104,7 +104,7 @@ void deploy --platform cloudflare
 void deploy --platform cloudflare --require-email   # fail instead of deploying without email
 ```
 
-Void signs you in through your browser when needed and saves the selected account. In CI, set `CLOUDFLARE_API_TOKEN` and, if the token can access several accounts, `CLOUDFLARE_ACCOUNT_ID`.
+Void signs you in through your browser when needed and saves the selected account. In CI, set `CLOUDFLARE_API_TOKEN` and, if the token can access several accounts, `CLOUDFLARE_ACCOUNT_ID`. If the account you want isn't offered, run `void cloudflare login` and sign in as a user who can access it. See [Deploy to your own Cloudflare account](../../integrations/cloudflare.md#deploy-to-your-own-cloudflare-account).
 
 | Option or setting              | Cloudflare behavior                                                                                                                           |
 | ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -122,7 +122,9 @@ After `--skip-migrations`, direct Cloudflare deployment history shows the applie
 
 When using an API token, grant **Workers Admin** to create the Worker or **Workers Editor** to update it. See [Cloudflare CI credentials](../../integrations/cloudflare.md#deploying-from-ci) for zone and resource permissions. Commit `void.lock.json` after the first deploy before using other machines or CI. If the deploy creates `void.config.ts`, commit it and any `.gitignore` changes too.
 
-Use `void secret put <NAME>` for production server values. Local `.env` values are never deployed. Run `void db generate` and commit schema changes before deploying.
+Use `void secret put <NAME>` for production server values. Local `.env` values are never deployed. A redeploy keeps the secrets set on the live Worker and uploads every binding from your Cloudflare config. A redeploy that keeps secrets doesn't support `streaming_tail_consumers` or image URL transformations yet. Run `void db generate` and commit schema changes before deploying.
+
+`observability`, `logpush`, and `tail_consumers` in your Cloudflare config are Worker-wide settings. Void applies them once the new version is live, and a deploy that rolls back restores the values the previous version recorded. Removing one from the config leaves the current value in place; set `tail_consumers: []` to detach tail consumers. Applying these settings needs `void cloudflare login` or a `CLOUDFLARE_API_TOKEN`. A Global API Key (`CLOUDFLARE_API_KEY`) can't apply them, so the deploy stops before uploading.
 
 Sandbox requires [Workers Paid](https://dash.cloudflare.com/?to=/:account/workers/plans), Docker, and Containers access. API tokens need Account / Containers: Edit and Account / Cloudchamber: Edit.
 

@@ -18,9 +18,14 @@ import type {
   VoidRouter,
   VoidActionError,
 } from 'void/pages-client';
-import type { ActionUrl, ResolveActionBody, ActionFormOptions } from 'void/routes';
+import type {
+  ActionFormOptions,
+  ActionUrl,
+  ResolveActionBody,
+  ResolveActionResult,
+} from 'void/routes';
 
-type FormReturn<TData> = FormState<TData, 'in-place'> &
+type FormReturn<TData, TResult = undefined> = FormState<TData, 'in-place', TResult> &
   Readonly<{
     post(opts?: FormSubmitOptions): Promise<void>;
     put(opts?: FormSubmitOptions): Promise<void>;
@@ -33,13 +38,13 @@ export function useForm<U extends ActionUrl & string>(
   url: U,
   defaults: ResolveActionBody<U>,
   options?: ActionFormOptions<U>,
-): FormReturn<ResolveActionBody<U>>;
+): FormReturn<ResolveActionBody<U>, ResolveActionResult<U>>;
 
 export function useForm(
   url: string,
   defaults: Record<string, unknown>,
   options?: { params?: Record<string, string>; resetOnSuccess?: boolean; throwOnError?: boolean },
-): FormReturn<Record<string, unknown>> {
+): FormReturn<Record<string, unknown>, unknown> {
   const router = getContext<VoidRouter>('__void_router');
 
   const initialDefaults = cloneFormValue(defaults);
@@ -49,6 +54,7 @@ export function useForm(
   let pending = $state(false);
   let wasSuccessful = $state(false);
   let recentlySuccessful = $state(false);
+  let result = $state<unknown>(undefined);
 
   let defaults_ = $state.raw(initialDefaults);
   let successTimeout: ReturnType<typeof setTimeout> | null = null;
@@ -131,6 +137,7 @@ export function useForm(
     pending = true;
     wasSuccessful = false;
     recentlySuccessful = false;
+    result = undefined;
     if (successTimeout) {
       clearTimeout(successTimeout);
     }
@@ -140,7 +147,7 @@ export function useForm(
     try {
       // Params are filled in on submit, so a param that would change the
       // request path (such as "..") fails this submit, not the page render.
-      const result = await submitAction(
+      const reply = await submitAction(
         router,
         interpolateRouteParams(url, options?.params),
         {
@@ -155,22 +162,23 @@ export function useForm(
         return;
       }
 
-      if (!result.ok) {
-        const validationErrors = isCallSiteActionError(result.error)
-          ? getValidationErrors(result.error.body)
+      if (!reply.ok) {
+        const validationErrors = isCallSiteActionError(reply.error)
+          ? getValidationErrors(reply.error.body)
           : null;
         if (validationErrors) {
           clearPendingEditErrors();
           // oxlint-disable-next-line quality/no-known-value-widening -- Error keys come from the server response.
           errors = { ...errors, ...validationErrors };
         } else {
-          error = result.error;
+          error = reply.error;
         }
         return;
       }
 
       wasSuccessful = true;
       recentlySuccessful = true;
+      result = reply.result;
       if (options?.resetOnSuccess) {
         if (isEqualFormValue(data, submittedData)) {
           data = cloneFormValue(initialDefaults);
@@ -215,6 +223,9 @@ export function useForm(
     },
     get recentlySuccessful() {
       return recentlySuccessful;
+    },
+    get result() {
+      return result;
     },
     reset,
     setError,

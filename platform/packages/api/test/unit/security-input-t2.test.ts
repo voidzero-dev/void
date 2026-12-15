@@ -406,20 +406,40 @@ describe('buildSecurityScanInput in parts', () => {
     expect(built.notes).toEqual(expect.arrayContaining(['no-usable-base', 'in-parts']));
   });
 
-  it('keeps an in-parts backlog through a whole-app rescan and a sweep', () => {
+  it('keeps an in-parts backlog through a whole-app sweep; a rescan takes the next batch', () => {
     const backlog = names.slice(25);
-    for (const trigger of ['rescan', 'sweep'] as const) {
-      const built = buildSecurityScanInput(
-        plan({ ...app(files), scan: { trigger }, tier: FULL(trigger), backlog }),
-      );
-      expect(built.task.changed_files).toEqual([]);
-      expect(built.batched).toBe(false);
-      expect(built.backlog).toEqual(backlog);
-      expect(built.filesScanned).toBe(60);
-      expect(built.notes).not.toContain('in-parts');
-      // Files kept in the backlog keep their hashes, for the next diff's built-only check.
-      expect([...built.sourceIndex.keys()].sort()).toEqual([...names].sort());
-    }
+    const sweep = buildSecurityScanInput(
+      plan({ ...app(files), scan: { trigger: 'sweep' }, tier: FULL('sweep'), backlog }),
+    );
+    expect(sweep.task.changed_files).toEqual([]);
+    expect(sweep.batched).toBe(false);
+    expect(sweep.backlog).toEqual(backlog);
+    expect(sweep.filesScanned).toBe(60);
+    expect(sweep.notes).not.toContain('in-parts');
+    // Files kept in the backlog keep their hashes, for the next diff's built-only check.
+    expect([...sweep.sourceIndex.keys()].sort()).toEqual([...names].sort());
+
+    // A rescan reviews the next batch from the backlog only: reviewed files stay out of it.
+    const rescan = buildSecurityScanInput(
+      plan({
+        ...app(files),
+        scan: { trigger: 'rescan' },
+        tier: FULL('rescan'),
+        backlog,
+        baseIsLive: true,
+      }),
+    );
+    expect(rescan.batched).toBe(true);
+    expect(rescan.notes).toContain('in-parts');
+    expect(rescan.task.changed_files).toEqual(backlog.slice(0, 25));
+    expect(rescan.backlog).toEqual(backlog.slice(25));
+    // On a newer deployment than the base covered, a rescan reads the whole app.
+    const newer = buildSecurityScanInput(
+      plan({ ...app(files), scan: { trigger: 'rescan' }, tier: FULL('rescan'), backlog }),
+    );
+    expect(newer.batched).toBe(false);
+    expect(newer.backlog).toEqual(backlog);
+    expect(newer.filesScanned).toBe(60);
 
     // With no backlog, a rescan reads the whole app and leaves none.
     const whole = buildSecurityScanInput(

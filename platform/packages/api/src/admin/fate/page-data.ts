@@ -1,4 +1,9 @@
-import { PLATFORM_LOGIN_KINDS, parsePlatformLoginConfiguration } from '@void/platform';
+import {
+  PLATFORM_LOGIN_KINDS,
+  companyLoginsWithoutMembership,
+  establishesCompanyMembership,
+  parsePlatformLoginConfiguration,
+} from '@void/platform';
 import type { PlatformLoginConfiguration } from '@void/platform';
 import { and, eq, gt, inArray, ne } from 'drizzle-orm';
 import type { Context } from 'hono';
@@ -33,6 +38,7 @@ import {
 import { getPlatformApiUrl, platformConnectCommand } from '../../platform-identity.ts';
 import { projectUrl, projectWithUrl } from '../../project-url.ts';
 import { invitations, platformLoginTests } from '../../schema.ts';
+import { listPublicRequestsWaitingApproval } from '../../security/public-gate.ts';
 import type { DeployManifest } from '../../types.ts';
 import { loadProjectGate, loadProjectSecurity, loadPublicGateOn } from '../security-data.ts';
 
@@ -315,43 +321,42 @@ export async function loadSignupPage(context: AdminContext, path: string) {
         .where(and(inArray(invitations.email, exactEmailGrants), ne(invitations.status, 'revoked')))
     : [];
   const invitedEmails = new Set(invitationGrants.map(({ email }) => email));
-  const invitationGrantIndexes = new Map(
-    signup.entries.flatMap((entry, index) =>
-      entry.type === 'email' &&
-      !entry.pattern.startsWith('*@') &&
-      invitedEmails.has(entry.pattern.toLowerCase())
-        ? [[entry.pattern.toLowerCase(), index] as const]
-        : [],
-    ),
+  const directEntries = signup.entries.filter(
+    (entry) =>
+      entry.type !== 'email' ||
+      entry.pattern.startsWith('*@') ||
+      !invitedEmails.has(entry.pattern.toLowerCase()),
   );
-  const directEntries = signup.entries
-    .map((entry, index) => ({ ...entry, index }))
-    .filter(
-      (entry) =>
-        entry.type !== 'email' ||
-        entry.pattern.startsWith('*@') ||
-        !invitedEmails.has(entry.pattern.toLowerCase()),
-    );
   const apiUrl = getPlatformApiUrl(context.env, context.req.url);
+  const admission = authentication.initialized ? authentication.admission : null;
   return {
     id: path,
     ...signup,
     directEntries,
     initialized: authentication.initialized,
     revision: authentication.initialized ? authentication.revision : null,
-    methods: authentication.methods.map(({ id, kind, label, enabled }) => ({
-      id,
-      kind,
-      label,
-      enabled,
-    })),
+    methods: authentication.methods.map((method) => {
+      // Judge the active revision, as admission validation and sign-in do.
+      const active =
+        method.enabled && 'activeConfiguration' in method ? method.activeConfiguration : undefined;
+      return {
+        id: method.id,
+        kind: method.kind,
+        label: method.label,
+        enabled: method.enabled,
+        company: !!active && establishesCompanyMembership(active),
+        companySignupOff:
+          !!active &&
+          !!admission &&
+          companyLoginsWithoutMembership(admission, [active], authentication.protection).length > 0,
+      };
+    }),
     protection: Boolean(authentication.protection),
     invitations: invitationPage.invitations.map((invitation) => ({
       ...invitation,
-      grantIndex:
-        invitation.status === 'revoked'
-          ? null
-          : (invitationGrantIndexes.get(invitation.email.toLowerCase()) ?? null),
+      // Whether the allowlist still holds this invitation's exact-email grant.
+      hasSignupGrant:
+        invitation.status !== 'revoked' && invitedEmails.has(invitation.email.toLowerCase()),
     })),
     page: invitationPage.page,
     totalPages: invitationPage.totalPages,
@@ -472,6 +477,11 @@ export async function loadZeroTrustPage(context: AdminContext, path: string) {
     check: url.searchParams.get('check') === '1',
   });
   const saved = 'accountId' in status ? status : null;
+  const page = pageNumber(url);
+  const waiting = await listPublicRequestsWaitingApproval(context.get('db'), {
+    limit: PAGE_SIZE,
+    offset: (page - 1) * PAGE_SIZE,
+  });
   return {
     id: path,
     publicGate: await loadPublicGateOn(context),
@@ -483,6 +493,13 @@ export async function loadZeroTrustPage(context: AdminContext, path: string) {
     identityProviderIds: [...(saved?.identityProviderIds ?? [])],
     policyIds: [...(saved?.policyIds ?? [])],
     protectNewProjects: saved?.protectNewProjects ?? null,
+    publicApproval: saved?.publicApproval ?? null,
+    waitingApproval: {
+      requests: waiting.requests,
+      total: waiting.total,
+      page,
+      totalPages: Math.max(1, Math.ceil(waiting.total / PAGE_SIZE)),
+    },
     operation: saved?.operation
       ? {
           kind: saved.operation.kind,

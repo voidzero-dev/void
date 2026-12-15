@@ -1,6 +1,16 @@
 export { isClientManifest } from './client-manifest.ts';
 export type { ClientManifest } from './client-manifest.ts';
-export type { ProjectZeroTrustRouting } from './access.ts';
+export {
+  ACCESS_AUDIENCE_HEADER,
+  ACCESS_EMAIL_HEADER,
+  ACCESS_IDENTITY_BINDING,
+  ACCESS_IDENTITY_HEADER_PREFIX,
+  ACCESS_NAME_HEADER,
+  ACCESS_PROJECT_HEADER,
+  ACCESS_SUB_HEADER,
+  hasAccessIdentityHeaders,
+  type ProjectZeroTrustRouting,
+} from './access.ts';
 export {
   buildHeaders,
   hasProtectedPageActionContentType,
@@ -12,6 +22,7 @@ export {
   PAGE_ACTION_VALIDATION_HEADER,
   pagesPayloadFitsBuild,
   PAGES_BUILD_HEADER,
+  PAGES_BUILD_META,
   PAGES_PROTOCOL_VERSION,
   protectPageActionResultCache,
 } from './pages-protocol.ts';

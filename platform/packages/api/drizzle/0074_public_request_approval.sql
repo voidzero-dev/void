@@ -1,0 +1,10 @@
+ALTER TABLE "security_project_events" DROP CONSTRAINT "security_project_events_request_state";--> statement-breakpoint
+ALTER TABLE "security_public_requests" DROP CONSTRAINT "security_public_requests_state";--> statement-breakpoint
+ALTER TABLE "security_public_requests" DROP CONSTRAINT "security_public_requests_closed";--> statement-breakpoint
+DROP INDEX "security_public_requests_open_project";--> statement-breakpoint
+ALTER TABLE "security_public_requests" ADD COLUMN "approved_by_user_id" text;--> statement-breakpoint
+ALTER TABLE "security_public_requests" ADD COLUMN "approved_at" timestamp with time zone;--> statement-breakpoint
+CREATE UNIQUE INDEX "security_public_requests_open_project" ON "security_public_requests" USING btree ("project_id") WHERE ("security_public_requests"."state" IN ('waiting_scan', 'held_findings', 'held_no_result', 'needs_deploy', 'waiting_approval'));--> statement-breakpoint
+ALTER TABLE "security_project_events" ADD CONSTRAINT "security_project_events_request_state" CHECK (("security_project_events"."request_state" IS NULL OR ("security_project_events"."request_state" IN ('waiting_scan', 'held_findings', 'held_no_result', 'needs_deploy', 'waiting_approval', 'passed', 'bypassed', 'canceled'))));--> statement-breakpoint
+ALTER TABLE "security_public_requests" ADD CONSTRAINT "security_public_requests_state" CHECK (("security_public_requests"."state" IN ('waiting_scan', 'held_findings', 'held_no_result', 'needs_deploy', 'waiting_approval', 'passed', 'bypassed', 'canceled')));--> statement-breakpoint
+ALTER TABLE "security_public_requests" ADD CONSTRAINT "security_public_requests_closed" CHECK (("security_public_requests"."closed_at" IS NULL) = ("security_public_requests"."state" IN ('waiting_scan', 'held_findings', 'held_no_result', 'needs_deploy', 'waiting_approval')));

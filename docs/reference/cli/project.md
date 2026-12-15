@@ -74,8 +74,10 @@ protection change is finished; if one is refused, the owner or a project
 administrator can run `void project zero-trust reconcile` before you retry.
 These commands do not apply to direct Cloudflare deployments.
 
-When the platform scans before a project goes public, `public` does not make the
-project public at once. The project stays protected, and the command prints why
+When the platform requires an installation administrator to approve public
+projects, `public` opens a request instead, and the project stays protected until
+an administrator approves it. When the platform scans before a project goes public,
+`public` does not make the project public at once either. The project stays protected, and the command prints why
 and what to do next. It exits successfully, because the request was saved.
 `status` shows the open request and the last bypass:
 
@@ -135,7 +137,7 @@ Your severity override persists across scans. Lowering a high or critical findin
 
 ### Check local changes or scan a deployment
 
-Run `check` from the app directory to review code before deploying. Run `scan` to review the full live deployment.
+Run `check` from the app directory to review code before deploying. Run `scan` to review the live deployment. While a large app is still reviewed in parts, `scan` without `--client-assets` reviews its next part, up to 25 files.
 
 ```sh
 void project security check
@@ -371,6 +373,8 @@ This command is hosted-only. Direct Cloudflare deploys are local operations and 
 ## `void project delete [name]` {#void-project-delete-name}
 
 Permanently delete a hosted Void project and all its resources (databases, KV namespaces, R2 buckets, deployments). Requires typing the project slug to confirm; `--force` (`-f`) skips the prompt.
+
+After deletion, the slug and any email alias are [held for 30 days](../../guide/platform/administration/projects.md#deleted-project-names): only you or a platform administrator can reuse them.
 
 If `[name]` is omitted, uses the linked project.
 

@@ -104,6 +104,7 @@ export type TestEnv = {
   GOOGLE_CLIENT_SECRET: string;
   DASHBOARD_URL?: string;
   AUTH_REDIRECT_URI?: string;
+  PROXY_URL?: string;
   DEV_AUTH_BYPASS?: string;
   SITE_DOMAIN?: string;
   EMAIL?: SendEmail;
@@ -826,6 +827,8 @@ export async function clearTables(db: Db): Promise<void> {
     // Not removed by the project cascade: platform cap emails and the month total.
     schema.securityNotifications,
     schema.securityPlatformSpend,
+    // Kept after a project is deleted.
+    schema.projectAuditEvents,
     sandboxDrainCheckpoints,
     domains,
     resources,
@@ -854,6 +857,7 @@ export async function clearTables(db: Db): Promise<void> {
     schema.platformLoginConnections,
     schema.platformAuthSettings,
     platformSettings,
+    schema.heldProjectNames,
   ];
   await db.execute(sql`do $$ begin
     ${sql.join(

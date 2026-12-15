@@ -9,14 +9,18 @@ import {
   importJWK,
 } from 'jose';
 import type { JWTPayload } from 'jose';
-import { describe, expect, it, vi } from 'vite-plus/test';
+import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import {
   normalizeTeamDomain,
   resolveIdentitySource,
   verifyAccessJwt,
 } from '../../src/runtime/auth/cloudflare-access-identity.ts';
 import { cloudflareAccess } from '../../src/runtime/auth/cloudflare-access.ts';
+import { DEV_ACCESS_EMAIL } from '../../src/runtime/auth/dispatch-access.ts';
 import { bindVoidAuthRequest } from '../../src/runtime/auth/request-plugins.ts';
+import { envContext } from '../../src/runtime/env/raw.ts';
+// The root `void` entry, where apps import it from.
+import { getAccessIdentity } from '../../src/runtime/handler/index.ts';
 
 const TEAM = 'https://example-team.cloudflareaccess.com';
 const AUD = 'app-aud';
@@ -217,5 +221,103 @@ describe('cloudflareAccess() options', () => {
     expect(options.plugins[0]).toBe(plugin);
     const other = { plugins: [{ id: 'other' }] };
     expect(bindVoidAuthRequest(other, request)).toBe(other);
+  });
+});
+
+describe('behind Void platform dispatch', () => {
+  const platformEnv = { __VOID_ACCESS_IDENTITY: '1', __PROJECT_ID: 'project-a' };
+  const dispatched = new Headers({
+    'void-access-email': 'Person@Example.com',
+    'void-access-sub': 'person-id',
+    'void-access-name': encodeURIComponent('Person Émile'),
+    'void-access-project': 'project-a',
+    'void-access-audience': AUD,
+  });
+  const identity = (env: Record<string, unknown>, headers: HeadersInit = dispatched) =>
+    envContext.run(env, () => getAccessIdentity(new Request('https://app.test/', { headers })));
+
+  it('getAccessIdentity() returns the identity dispatch verified', () => {
+    expect(identity(platformEnv)).toEqual({
+      email: 'Person@Example.com',
+      name: 'Person Émile',
+      sub: 'person-id',
+    });
+  });
+
+  it('getAccessIdentity() returns a null name when the token carried none', () => {
+    const headers = new Headers(dispatched);
+    headers.delete('void-access-name');
+    expect(identity(platformEnv, headers)).toMatchObject({ name: null });
+  });
+
+  it('getAccessIdentity() returns null on a public project', () => {
+    expect(identity(platformEnv, {})).toBeNull();
+  });
+
+  it('getAccessIdentity() returns null for an identity verified for another project', () => {
+    expect(identity({ ...platformEnv, __PROJECT_ID: 'project-b' })).toBeNull();
+  });
+
+  it('getAccessIdentity() ignores the headers where no dispatch owns them', () => {
+    // A native deploy, the dev server, or a platform too old to own these headers.
+    expect(identity({ __PROJECT_ID: 'project-a' })).toBeNull();
+  });
+
+  it('cloudflareAccess() signs in from the identity dispatch verified', async () => {
+    const source = resolveIdentitySource({ teamDomain: TEAM, audience: AUD });
+    expect(await envContext.run(platformEnv, () => source(dispatched))).toEqual({
+      status: 'verified',
+      identity: { email: 'person@example.com', name: 'Person Émile' },
+    });
+    expect(await envContext.run(platformEnv, () => source(new Headers()))).toEqual({
+      status: 'missing',
+    });
+  });
+
+  it('getAccessIdentity() returns null on a host whose Access the platform does not manage', () => {
+    const headers = new Headers(dispatched);
+    headers.delete('void-access-project');
+    expect(identity(platformEnv, headers)).toBeNull();
+  });
+
+  it('cloudflareAccess() refuses an identity verified for an audience the app does not accept', async () => {
+    const source = resolveIdentitySource({ teamDomain: TEAM, audience: 'other-aud' });
+    expect(await envContext.run(platformEnv, () => source(dispatched))).toEqual({
+      status: 'invalid',
+    });
+  });
+
+  it('cloudflareAccess() still verifies the token itself elsewhere', async () => {
+    const source = resolveIdentitySource({ teamDomain: TEAM, audience: AUD });
+    // Dispatch headers alone prove nothing without the platform binding.
+    expect(await envContext.run({}, () => source(dispatched))).toEqual({ status: 'missing' });
+  });
+});
+
+describe('getAccessIdentity() on the dev server', () => {
+  const dev = globalThis as { [DEV_ACCESS_EMAIL]?: string };
+
+  afterEach(() => {
+    delete dev[DEV_ACCESS_EMAIL];
+  });
+
+  it('returns the identity from VOID_DEV_ACCESS_EMAIL that the dev route module set', () => {
+    dev[DEV_ACCESS_EMAIL] = 'dev@example.com';
+    const identity = envContext.run({}, () => getAccessIdentity(new Request('https://app.test/')));
+    expect(identity).toEqual({ email: 'dev@example.com', name: null, sub: null });
+  });
+
+  it('never replaces the platform identity', () => {
+    dev[DEV_ACCESS_EMAIL] = 'dev@example.com';
+    const platform = { __VOID_ACCESS_IDENTITY: '1', __PROJECT_ID: 'p' };
+    const request = (headers: Record<string, string>) =>
+      envContext.run(platform, () =>
+        getAccessIdentity(new Request('https://app.test/', { headers })),
+      );
+    expect(
+      request({ 'void-access-project': 'p', 'void-access-email': 'person@example.com' }),
+    ).toEqual({ email: 'person@example.com', name: null, sub: null });
+    // A request dispatch rejected never reaches the app; one without an email has no identity.
+    expect(request({ 'void-access-project': 'p' })).toBeNull();
   });
 });

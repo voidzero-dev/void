@@ -91,6 +91,7 @@ export type {
   PrefetchOptions,
   VisitOptions,
 } from './navigation-engine.ts';
+export { documentNonce } from './document-nonce.ts';
 export { latestHotPageModule } from './page-hot.ts';
 export type { ClientRoutingRule } from './routing-rules.ts';
 export {
@@ -404,12 +405,12 @@ export function refreshPage(
   });
 }
 
-export async function submitAction(
+export async function submitAction<TResult = unknown>(
   router: VoidRouter,
   url: string,
   options: VisitOptions,
   errorOptions?: { throwOnError?: boolean },
-): Promise<ActionResult> {
+): Promise<ActionResult<PageData | undefined, TResult>> {
   // An action on the page it runs on re-renders that page, so its loader sees the
   // page query and the URL, scroll and history entry stay as they are.
   const page = withPageQuery(url, window.location);
@@ -417,8 +418,16 @@ export async function submitAction(
     url = page.url;
     options = { ...options, _preservedQuery: page.preserved };
   }
+  // A "reload: false" action answers with its result alone. Asking for it costs
+  // nothing on servers that re-render instead: they ignore the request.
+  let published: { result: TResult } | undefined;
   try {
-    const pageData = await router.visit(url, options);
+    const pageData = await router.visit(url, {
+      ...options,
+      _onActionResult: (result) => {
+        published = { result: result as TResult };
+      },
+    });
     if (
       typeof pageData === 'object' &&
       pageData !== null &&
@@ -435,7 +444,7 @@ export async function submitAction(
         }),
       };
     }
-    return { ok: true, pageData: pageData as PageData };
+    return { ok: true, pageData: pageData as PageData, ...published };
   } catch (error) {
     if (
       isCallSiteActionError(error) ||
@@ -494,17 +503,12 @@ export function createActionClient(
       url,
       options?.params as Record<string, string> | undefined,
     );
-    let published: { result: ResolveActionResult<U> } | undefined;
-    const reply = await submitAction(_router, resolvedUrl, {
+    return submitAction<ResolveActionResult<U>>(_router, resolvedUrl, {
       method,
       data,
       preserveScroll: options?.preserveScroll,
       ...defaults,
-      _onActionResult: (result) => {
-        published = { result: result as ResolveActionResult<U> };
-      },
     });
-    return reply.ok && published ? { ...reply, ...published } : reply;
   }
 
   return { action, setActionRouter };

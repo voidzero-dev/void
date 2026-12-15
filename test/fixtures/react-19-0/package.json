@@ -1,0 +1,12 @@
+{
+  "name": "test-react-19-0",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "@vitejs/plugin-react": "catalog:",
+    "@void/react": "workspace:*",
+    "react": "19.0.0",
+    "react-dom": "19.0.0",
+    "void": "workspace:*"
+  }
+}

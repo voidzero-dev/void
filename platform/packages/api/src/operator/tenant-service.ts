@@ -46,11 +46,18 @@ import {
   unsuspendUser,
   updateUserPlan,
 } from '../db.ts';
-import type { Db } from '../db.ts';
+import type { Db, DbOrTx } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { cancelContainerBuildDos } from '../github/cancel-builds.ts';
 import { generateId } from '../id.ts';
-import { initialPlanDefaultFor, requireAssignablePlan, resolvePlanLimits } from '../plans.ts';
+import {
+  assertProjectLimit,
+  initialPlanDefaultFor,
+  ProjectLimitError,
+  requireAssignablePlan,
+  resolvePlanLimits,
+} from '../plans.ts';
+import { installationAdminActor, recordProjectAuditEvent } from '../project-audit.ts';
 import { ProjectOperationInProgressError, teardownProject } from '../provisioning/cleanup.ts';
 import {
   getAccountUsageProjectWindows,
@@ -58,6 +65,7 @@ import {
   queryBatchProjectUsageWindows,
   ZERO_USAGE,
 } from '../routes/usage.ts';
+import { readQueueRoute, serializeQueueRoute, queueRouteKey } from '../routing-records.ts';
 import {
   computeDispatchLimits,
   projectRouteKeys,
@@ -326,10 +334,20 @@ export async function setOperatorProjectBrowserRate(
   return { ok: true, action: 'project.browser-rate', target, before, after };
 }
 
-type OwnershipTransferBlocker = Readonly<{
-  kind: 'deletion' | 'deployment' | 'rollback' | 'build' | 'sandbox_controller';
+type OwnershipTransferBlocker =
+  | Readonly<{
+      kind: 'deletion' | 'deployment' | 'rollback' | 'build' | 'sandbox_controller';
+      id: string;
+      status: string;
+    }>
+  | ProjectLimitBlocker;
+
+/** The new owner is at the limit this project counts against; `id` is theirs. */
+type ProjectLimitBlocker = Readonly<{
+  kind: 'project_limit';
   id: string;
-  status: string;
+  status: 'at_limit';
+  message: string;
 }>;
 
 function accountSummary(user: User) {
@@ -407,6 +425,38 @@ async function getOwnershipTransferBlockers(
   ];
 }
 
+/**
+ * Whether the transfer would put the new owner over the limit this project counts
+ * against. The dry run lists it with the other blockers and the transfer refuses
+ * with it, so the two agree.
+ */
+async function transferProjectLimitBlocker(
+  tx: DbOrTx,
+  project: Pick<Project, 'user_id' | 'preview_client_id'>,
+  newOwner: Pick<User, 'id' | 'login'>,
+): Promise<ProjectLimitBlocker | null> {
+  if (project.user_id === newOwner.id) {
+    return null;
+  }
+  try {
+    await assertProjectLimit(tx, newOwner.id, project.preview_client_id ? 'preview' : 'project');
+    return null;
+  } catch (error) {
+    if (!(error instanceof ProjectLimitError)) {
+      throw error;
+    }
+    return {
+      kind: 'project_limit',
+      id: newOwner.id,
+      status: 'at_limit',
+      message:
+        error.kind === 'preview'
+          ? `${newOwner.login} already has ${error.limit} private previews, the most an account can have. Ask them to remove one first.`
+          : `${newOwner.login}'s plan allows ${error.limit} projects, and they already own that many. Move them to a plan with a higher limit first.`,
+    };
+  }
+}
+
 async function inspectOwnershipTransfer(db: Db, projectId: string, targetUserId: string) {
   const project = await requireProject(db, projectId);
   const [currentOwner, newOwner, activeWork, targetMembership, github, domains] = await Promise.all(
@@ -442,6 +492,10 @@ async function inspectOwnershipTransfer(db: Db, projectId: string, targetUserId:
       : []),
     ...activeWork,
   ];
+  const projectLimit = await transferProjectLimitBlocker(db, project, newOwner);
+  if (projectLimit) {
+    blockers.push(projectLimit);
+  }
   const previousTransfer =
     currentOwner.id === newOwner.id ? await getPreviousOwnershipTransfer(db, projectId) : null;
   return {
@@ -590,6 +644,10 @@ async function commitOwnershipTransfer(
         { blockers },
       );
     }
+    const projectLimit = await transferProjectLimitBlocker(tx, lockedProject, newOwner);
+    if (projectLimit) {
+      throw new OperatorError(409, projectLimit.message, 'project_limit');
+    }
 
     if (openPeriod && openPeriod.owner_user_id !== lockedProject.user_id) {
       throw new OperatorError(
@@ -657,6 +715,13 @@ async function commitOwnershipTransfer(
         target: [projectMembers.project_id, projectMembers.user_id],
         set: { role: 'admin', updated_at: sql`now()` },
       });
+    await recordProjectAuditEvent(tx, {
+      projectId,
+      actor: installationAdminActor(operatorUserId),
+      action: 'owner_changed',
+      subjectUserId: newOwner.id,
+      details: { previousOwnerUserId: currentOwner.id },
+    });
     return {
       project: updatedProject,
       previousOwner: currentOwner,
@@ -765,6 +830,18 @@ async function republishProjectOwnerState(
           zeroTrust: protection,
         }),
       );
+    }
+    // The queue relay reads its limits from these entries, as fetch does from the routes above.
+    for (const queue of manifest?.queues ?? []) {
+      const key = queueRouteKey(project.id, queue.name);
+      const raw = await context.env.ROUTING.get(key);
+      const route = raw ? readQueueRoute(raw) : null;
+      if (route) {
+        await context.env.ROUTING.put(
+          key,
+          serializeQueueRoute({ ...route, limits: dispatchLimits }),
+        );
+      }
     }
     // Background runs (cron, queues) pause only for an administrator suspension;
     // usage-limit suspensions keep them running.
@@ -1190,7 +1267,9 @@ export async function deleteOperatorProject(context: Context<ApiEnv>, id: string
     return preview('project.delete', target, { resources, domains });
   }
   try {
-    const { warnings } = await teardownProject(context, id, project);
+    const { warnings } = await teardownProject(context, id, project, {
+      actor: installationAdminActor(context.get('user').id),
+    });
     return { action: 'project.delete', target, deleted: true, warnings };
   } catch (error) {
     if (error instanceof ProjectOperationInProgressError) {
@@ -1260,6 +1339,7 @@ export async function deleteOperatorUser(context: Context<ApiEnv>, id: string, d
     for (const project of batch) {
       currentProject = project.id;
       const result = await teardownProject(context, project.id, project, {
+        actor: installationAdminActor(context.get('user').id),
         expectedOwnerUserId: id,
       });
       if (result.ownerChanged) {

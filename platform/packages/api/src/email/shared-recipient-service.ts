@@ -5,7 +5,10 @@ import type { ReadBudget } from '../cloudflare-read-budget.ts';
 import type { Db, DbOrTx } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { generateId } from '../id.ts';
-import { CloudflareApiError } from '../provisioning/cloudflare-api.ts';
+import {
+  CloudflareApiError,
+  isDefinitiveCloudflareRefusal,
+} from '../provisioning/cloudflare-api.ts';
 import { deployments, projects } from '../schema.ts';
 import { createCfCustomerClient } from './cf-customer.ts';
 import type { CfEmailRoutingRule } from './cf-customer.ts';
@@ -704,11 +707,7 @@ async function reconcileProjectRecipient(
     }
     await finish(db, row, { status: 'ready', reason: null, create_started_at: null });
   } catch (error) {
-    const rejected =
-      error instanceof CloudflareApiError &&
-      error.status >= 400 &&
-      error.status < 500 &&
-      error.status !== 408;
+    const rejected = isDefinitiveCloudflareRefusal(error);
     await finish(db, row, {
       status: row.create_started_at && !row.rule_id && !rejected ? 'unknown' : 'blocked',
       reason: failureReason(error),

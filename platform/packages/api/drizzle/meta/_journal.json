@@ -456,6 +456,41 @@
       "when": 1796930093795,
       "tag": "0071_deployment_progress",
       "breakpoints": true
+    },
+    {
+      "idx": 72,
+      "version": "7",
+      "when": 1797253766728,
+      "tag": "0072_domain_challenges",
+      "breakpoints": true
+    },
+    {
+      "idx": 73,
+      "version": "7",
+      "when": 1797255375124,
+      "tag": "0073_held_project_names",
+      "breakpoints": true
+    },
+    {
+      "idx": 74,
+      "version": "7",
+      "when": 1797255601581,
+      "tag": "0074_public_request_approval",
+      "breakpoints": true
+    },
+    {
+      "idx": 75,
+      "version": "7",
+      "when": 1797316390242,
+      "tag": "0075_keep_custom_initial_plan",
+      "breakpoints": true
+    },
+    {
+      "idx": 76,
+      "version": "7",
+      "when": 1797316978382,
+      "tag": "0076_project_audit_events",
+      "breakpoints": true
     }
   ]
 }

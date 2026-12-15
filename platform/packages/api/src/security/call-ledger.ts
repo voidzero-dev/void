@@ -7,6 +7,13 @@
 /** The parts of `DurableObjectStorage` this uses. */
 export type CallLedgerStorage = Pick<DurableObjectStorage, 'get' | 'put' | 'delete' | 'list'>;
 
+/**
+ * Calls per agent session, for the engines that send `x-void-scan-session` (A and C, whose
+ * runner is baked into the pinned scanner images with its own 40-turn limit). Engine B sends
+ * no session: its hunts run until the scan's caps, with a wrap-up warning (`model-proxy.ts`).
+ * Revisit this in the change that updates the image pins in `scanner-images.json`: a rebuilt
+ * image reads `TASK_LIMITS.maxTurns` (1000), and A and C do not read the wrap-up header.
+ */
 export const SECURITY_SESSION_CALL_LIMIT = 40;
 /** Sessions in one scan: one hunt, at most ten verify sessions, with room to spare. */
 export const SECURITY_MAX_SESSION_INDEX = 63;
