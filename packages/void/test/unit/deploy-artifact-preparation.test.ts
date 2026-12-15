@@ -2,6 +2,8 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { deployArtifactDigest } from '@void/deploy-core';
+import type { DeployArtifact } from '@void/deploy-core';
+import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { beforeEach, afterEach, it, expect, vi } from 'vite-plus/test';
 import { Buffer } from '../../src/cli/node-buffer.ts';
 import { prepareDeployArtifact } from '../../src/deploy.ts';
@@ -407,3 +409,78 @@ it.each([
   writeConfig(config);
   await expect(prepareDeployArtifact(root)).rejects.toThrow(message);
 });
+
+/** Serve a prepared artifact the way the platform does: its Worker, assets and asset config. */
+async function serveArtifact(artifact: DeployArtifact): Promise<Miniflare> {
+  const modulesRoot = join(root, 'artifact-worker');
+  mkdirSync(modulesRoot, { recursive: true });
+  for (const [name, contents] of Object.entries(artifact.workerFiles ?? {})) {
+    writeFileSync(join(modulesRoot, name), Buffer.from(contents, 'base64'));
+  }
+  const { assetConfig } = artifact.manifest;
+  return new Miniflare(
+    convertV4MiniflareOptions({
+      compatibilityDate: '2026-10-08',
+      compatibilityFlags: ['nodejs_compat'],
+      modules: true,
+      modulesRoot,
+      scriptPath: join(modulesRoot, 'index.js'),
+      assets: {
+        directory: join(root, 'dist/client'),
+        binding: 'ASSETS',
+        run_worker_first: assetConfig?.run_worker_first,
+        routerConfig: { has_user_worker: true },
+        assetConfig: { not_found_handling: assetConfig?.not_found_handling },
+      },
+    }),
+  );
+}
+
+// A stand-in for a built Void Worker: it answers its routes and serves everything else from
+// ASSETS, marking those responses so a test can tell whether the Worker ran.
+const ROUTING_WORKER = `export default {
+  async fetch(request, env) {
+    const { pathname } = new URL(request.url);
+    if (pathname === '/hello' || pathname.startsWith('/api/')) return new Response('hello');
+    const asset = await env.ASSETS.fetch(request);
+    return new Response(asset.body, { status: asset.status, headers: { 'x-served-by': 'worker' } });
+  },
+};`;
+
+it.each([
+  // Void sends every path to the Worker (`/**`). `/*` covers the same paths, and an
+  // exclusion cannot take a path away from Void's routes.
+  ['routes/hello.ts', ['/*'], ['/*'], '/hello', 'worker'],
+  ['routes/hello.ts', ['/hello*', '!/hello'], ['/**', '/hello*'], '/hello', 'worker'],
+  // An exclusion outside Void's own rules still skips the Worker.
+  [
+    'routes/api/hello.ts',
+    ['/*.svg', '!/logo.svg'],
+    ['/api', '/api/*', '/__void', '/__void/*', '/*.svg', '!/logo.svg'],
+    '/api/hello',
+    null,
+  ],
+])(
+  'serves %s in Miniflare with authored run_worker_first %j',
+  async (route, authored, combined, path, logoServedBy) => {
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ devDependencies: { vite: '*' } }));
+    writeFileSync(join(root, 'dist/server/index.js'), ROUTING_WORKER);
+    writeFileSync(join(root, 'dist/client/logo.svg'), '<svg></svg>');
+    mkdirSync(join(root, route, '..'), { recursive: true });
+    writeFileSync(join(root, route), "export const GET = () => 'hello';");
+    writeConfig({ cloudflare: { assets: { run_worker_first: authored } } });
+    const { artifact } = await prepareDeployArtifact(root);
+    expect(artifact.manifest.assetConfig?.run_worker_first).toEqual(combined);
+    const runtime = await serveArtifact(artifact);
+    try {
+      const response = await runtime.dispatchFetch(`https://app.test${path}`);
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe('hello');
+      const logo = await runtime.dispatchFetch('https://app.test/logo.svg');
+      expect(await logo.text()).toBe('<svg></svg>');
+      expect(logo.headers.get('x-served-by')).toBe(logoServedBy);
+    } finally {
+      await runtime.dispose();
+    }
+  },
+);
