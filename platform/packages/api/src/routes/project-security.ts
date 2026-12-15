@@ -52,10 +52,11 @@ import {
   projectSecurityStatus,
   securityDetailLevel,
 } from '../security/project-view.ts';
-import { openPublicRequestView, publicApprovalMode } from '../security/public-gate.ts';
+import { openPublicRequestView } from '../security/public-gate.ts';
 import { SECURITY_SEVERITIES } from '../security/schema.ts';
 import type { SecuritySeverity } from '../security/schema.ts';
 import type { ProjectCapability } from '../types.ts';
+import { readPublicApprovalMode } from '../zero-trust/configuration.ts';
 import { requireProjectRouteCapability } from './project-access.ts';
 
 type RouteContext = Context<ApiEnv>;
@@ -180,7 +181,7 @@ const app = new Hono<ApiEnv>()
         ...status,
         publicRequest: await openPublicRequestView(db, projectId),
         // Who can bypass the scan or clear an urgent finding by hand, for the request copy.
-        publicApproval: await publicApprovalMode(db),
+        publicApproval: await readPublicApprovalMode(db),
         // The caller may resolve findings (`settings`, a user session): the deploy notice
         // then names the resolve command (spec §11.1).
         canResolve:

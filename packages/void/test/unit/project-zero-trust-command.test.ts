@@ -357,8 +357,17 @@ describe('project Zero Trust with a public request', () => {
   });
 
   it('sends members to a platform administrator instead of bypass under admin approval', async () => {
-    const held = async (publicApproval: 'project' | 'admin') => {
-      const reply = { ok: true, project, publicRequest: request('held_no_result') };
+    const held = async (
+      publicApproval: 'project' | 'admin',
+      state = 'held_no_result',
+      heldReason = 'timed_out',
+    ) => {
+      const publicRequest = {
+        ...request(state),
+        heldReason,
+        blockers: state === 'held_findings' ? { count: 1, ids: ['F-3'] } : { count: 0, ids: [] },
+      };
+      const reply = { ok: true, project, publicRequest };
       const root = setup(
         vi.fn(async (input: RequestInfo | URL) =>
           String(input).endsWith('/security')
@@ -377,6 +386,22 @@ describe('project Zero Trust with a public request', () => {
     expect(admin).not.toContain('void project zero-trust bypass');
     // Project approval keeps the command a member can run.
     expect(await held('project')).toContain('bypass the scan: void project zero-trust bypass');
+
+    // The scan could not run: who can bypass.
+    const broken = await held('admin', 'held_no_result', 'failed_installation');
+    expect(broken).toContain('A platform administrator can bypass the scan.');
+    expect(broken).not.toContain('void project zero-trust bypass');
+    expect(await held('project', 'held_no_result', 'failed_installation')).toContain(
+      'A project admin or owner can bypass the scan: void project zero-trust bypass',
+    );
+
+    // Urgent findings: only a platform administrator dismisses one without a fix.
+    expect(await held('admin', 'held_findings', 'findings')).toContain(
+      'or ask a platform administrator to resolve it as false-positive or accepted-risk;',
+    );
+    expect(await held('project', 'held_findings', 'findings')).toContain(
+      'or as false-positive or accepted-risk with a comment;',
+    );
   });
 
   it('bypasses with the reason and the request it saw, and refuses while urgent findings are open', async () => {

@@ -3,6 +3,12 @@
  * Titles, severity and file path only: no code, trace, line or exploit detail, since email
  * can be forwarded. Model text is cut to 120 characters, human text to 300, never a link.
  */
+import type { PublicApprovalMode } from '@void/platform/security-policy';
+import {
+  PUBLIC_BYPASS_COMMAND,
+  publicBypassByProject,
+  publicBypassOffer,
+} from '@void/platform/security-policy';
 import type { SecuritySeverity } from './schema.ts';
 
 const NANO_USD_PER_CENT = 10_000_000;
@@ -408,8 +414,6 @@ export type SecurityPublicEmailData = Readonly<{
   blockerCount: number;
 }>;
 
-const BYPASS_LINE = 'void project zero-trust bypass --reason "…"';
-
 export function composeSecurityPublicHeldEmail(
   data: SecurityPublicEmailData &
     Readonly<{
@@ -418,6 +422,8 @@ export function composeSecurityPublicHeldEmail(
       noResultReason: string | null;
       /** The scan finished but left project files unread: asking again reads no more. */
       unreadFiles?: boolean;
+      /** Who can bypass: the recipients only under `project`. */
+      publicApproval: PublicApprovalMode;
     }>,
   reason: SecurityEmailReason,
 ): SecurityEmailContent {
@@ -440,7 +446,9 @@ export function composeSecurityPublicHeldEmail(
     }
   }
   const review = `Review:  void project zero-trust status --project ${data.slug}`;
-  const bypassActions = [review, `Bypass:  ${BYPASS_LINE}`];
+  const members = publicBypassByProject(data.publicApproval);
+  const orBypass = publicBypassOffer(data.publicApproval, 'plain');
+  const bypassActions = members ? [review, `Bypass:  ${PUBLIC_BYPASS_COMMAND}`] : [review];
   let subject: string;
   let notes: Array<string>;
   let actions = bypassActions;
@@ -448,23 +456,21 @@ export function composeSecurityPublicHeldEmail(
     subject = `${bracket(data.platform)} ${data.slug} stays protected: ${data.blockerCount} urgent security ${plural(data.blockerCount, 'finding', 'findings')} must be resolved first`;
     // Never a bypass: it is refused while an urgent finding is open.
     notes = [
-      `Resolve ${plural(data.blockerCount, 'it', 'them')}, then ${data.slug} goes public. A fix needs a new deploy that scans clean.`,
+      `Resolve ${plural(data.blockerCount, 'it', 'them')}, then ${data.slug} goes public. A fix needs a new deploy that scans clean.${members ? '' : ' Only a platform administrator can resolve an urgent finding as false-positive or accepted-risk.'}`,
     ];
     actions = [review];
   } else if (data.state === 'held_no_result' && data.unreadFiles === true) {
     subject = `${bracket(data.platform)} ${data.slug} stays protected: the security scan could not read some project files`;
     notes = [
-      `${data.slug} stays protected by Zero Trust. Some project files are too large, not text, or have a path the scanner cannot send. Fix them and deploy again, or bypass the scan.`,
+      `${data.slug} stays protected by Zero Trust. Some project files are too large, not text, or have a path the scanner cannot send. Fix them and deploy again, or ${orBypass}`,
     ];
   } else if (data.state === 'held_no_result') {
     subject = `${bracket(data.platform)} ${data.slug} stays protected: the security scan did not finish${data.noResultReason ? ` (${data.noResultReason})` : ''}`;
-    notes = [
-      `${data.slug} stays protected by Zero Trust. Ask again, deploy again, or bypass the scan.`,
-    ];
+    notes = [`${data.slug} stays protected by Zero Trust. Ask again, deploy again, or ${orBypass}`];
   } else {
     subject = `${bracket(data.platform)} ${data.slug} stays protected: deploy again so the live code can be scanned`;
     notes = [
-      `${data.slug} goes public when the scan of the next deploy is clean. An unchanged static redeploy does not count: change something, or bypass the scan.`,
+      `${data.slug} goes public when the scan of the next deploy is clean. An unchanged static redeploy does not count: change something, or ${orBypass}`,
     ];
   }
   return email(reason, data, {

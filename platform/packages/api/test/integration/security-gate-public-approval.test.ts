@@ -11,6 +11,7 @@ import {
 } from 'vite-plus/test';
 import { app } from '../../src/index.ts';
 import { securityFindings, securityScanBypasses } from '../../src/schema.ts';
+import { mintSecurityPageToken } from '../../src/security/page-token.ts';
 import { bypassPublicRequest } from '../../src/security/public-gate-flow.ts';
 import { clearTables, setupEnv, teardownEnv } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
@@ -59,6 +60,37 @@ async function finding(s: GateSetup) {
 }
 
 describe('publicApproval: admin and the scan gate', () => {
+  it('offers the bypass on the project security page only under project approval', async () => {
+    const page = async (publicApproval: 'admin' | 'project') => {
+      await clearTables(env.db);
+      const s = await setupHeld(publicApproval);
+      const { token } = await mintSecurityPageToken(
+        { userId: s.user.id, projectId: s.project.id },
+        env.JWT_SECRET,
+        Date.now(),
+      );
+      const path = `/security/projects/${s.project.slug}`;
+      const redeemed = await app.fetch(
+        new Request(`http://localhost${path}?t=${token}`, { redirect: 'manual' }),
+        s.platform,
+      );
+      const cookie = redeemed.headers.get('set-cookie')!.split(';')[0];
+      const response = await app.fetch(
+        new Request(`http://localhost${path}`, { headers: { Cookie: cookie } }),
+        s.platform,
+      );
+      expect(response.status).toBe(200);
+      return response.text();
+    };
+
+    const admin = await page('admin');
+    expect(admin).not.toContain('void project zero-trust bypass');
+    expect(admin).not.toContain('/bypass"');
+    const project = await page('project');
+    expect(project).toContain('void project zero-trust bypass');
+    expect(project).toContain('/bypass"');
+  });
+
   it('tells project members who moves the request on', async () => {
     const status = async (s: GateSetup) => {
       const response = await app.fetch(

@@ -1,5 +1,13 @@
 import { securityPickProblemNote } from '@void/platform/security-models';
-import { SECURITY_ERRORS, securityTraceLines } from '@void/platform/security-policy';
+import {
+  PUBLIC_BYPASS_COMMAND,
+  publicBypassByProject,
+  publicBypasser,
+  publicBypassOffer,
+  SECURITY_ERRORS,
+  securityTraceLines,
+  urgentDismissalOffer,
+} from '@void/platform/security-policy';
 import { isCI } from 'ci-info';
 import { hasOwnKey } from '../shared/has-own-key.ts';
 import { getToken, openBrowser } from './auth.ts';
@@ -324,13 +332,10 @@ export function publicRequestLines(
 ): Array<string> {
   const ids = request.blockers.ids.map(cleanLine).join(', ');
   const target = cleanLine(request.targetDeploymentId);
-  const bypass = 'void project zero-trust bypass --reason "…"';
-  // Under `admin` approval only a platform administrator can bypass or clear an urgent
-  // finding by hand. Without the status the CLI cannot tell, so it names the one who always can.
-  const membersBypass = status.publicApproval === 'project';
-  const orBypass = membersBypass
-    ? `bypass the scan: ${bypass}`
-    : 'ask a platform administrator to bypass the scan.';
+  // Without the status the CLI cannot tell who may bypass: the copy names the one who always can.
+  const mode = status.publicApproval ?? null;
+  const membersBypass = publicBypassByProject(mode);
+  const orBypass = publicBypassOffer(mode, 'command');
   const reason = request.heldReason;
   const lines: Array<string> = [];
   switch (request.state) {
@@ -349,7 +354,7 @@ export function publicRequestLines(
     case 'held_findings': {
       const count = request.blockers.ids.length;
       lines.push(
-        `Stays protected: ${count} urgent ${count === 1 ? 'finding' : 'findings'} must be resolved before Zero Trust is turned off (${ids}). Resolve each one as fixed (then deploy the fix), or ${membersBypass ? 'as false-positive or accepted-risk with a comment' : 'ask a platform administrator to resolve it as false-positive or accepted-risk'}; then the request unlocks.`,
+        `Stays protected: ${count} urgent ${count === 1 ? 'finding' : 'findings'} must be resolved before Zero Trust is turned off (${ids}). Resolve each one as fixed (then deploy the fix), or ${urgentDismissalOffer(mode)}; then the request unlocks.`,
         '→ void project security list --urgent',
       );
       break;
@@ -370,7 +375,7 @@ export function publicRequestLines(
         );
       } else if (reason === 'failed_installation') {
         lines.push(
-          `Stays protected: the security scan could not run (a platform problem; your platform admin can see it). ${membersBypass ? `A project admin or owner can bypass the scan: ${bypass}` : 'A platform administrator can bypass the scan.'}`,
+          `Stays protected: the security scan could not run (a platform problem; your platform admin can see it). ${publicBypasser(mode)} can bypass the scan${membersBypass ? `: ${PUBLIC_BYPASS_COMMAND}` : '.'}`,
         );
       } else if (reason === 'skipped_budget') {
         const gate =
@@ -384,7 +389,7 @@ export function publicRequestLines(
           );
         } else if (copy.next === null) {
           lines.push(
-            `Stays protected: ${copy.why}, so the scan could not run.${resets} ${membersBypass ? `Ask your platform admin, or bypass the scan: ${bypass}` : 'Ask your platform admin, who can also bypass the scan.'}`,
+            `Stays protected: ${copy.why}, so the scan could not run.${resets} ${membersBypass ? `Ask your platform admin, or ${orBypass}` : 'Ask your platform admin, who can also bypass the scan.'}`,
           );
         } else {
           lines.push(

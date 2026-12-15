@@ -4,6 +4,7 @@ import {
   platformProjectIngressPrefix,
   readPlatformApplication,
 } from '@void/platform';
+import type { PublicApprovalMode } from '@void/platform/security-policy';
 import { and, eq, sql } from 'drizzle-orm';
 import type { DbOrTx } from '../db.ts';
 import { getPlatformSetting, setPlatformSetting } from '../platform-settings.ts';
@@ -452,6 +453,26 @@ export async function readZeroTrustConfigurationStrict(
   } catch (error) {
     if (error instanceof ZeroTrustConfigurationError) {
       throw new ZeroTrustSavedConfigurationError(error.message);
+    }
+    throw error;
+  }
+}
+
+/** Whether going public needs a platform administrator (`zeroTrust.publicApproval: admin`). */
+export function requiresPublicApproval(configuration: ZeroTrustConfiguration | null): boolean {
+  return !!configuration?.enabled && configuration.publicApproval === 'admin';
+}
+
+/**
+ * Who approves going public, for copy that names who can bypass the scan. `null` while the
+ * saved configuration is invalid.
+ */
+export async function readPublicApprovalMode(db: DbOrTx): Promise<PublicApprovalMode> {
+  try {
+    return requiresPublicApproval(await readZeroTrustConfigurationStrict(db)) ? 'admin' : 'project';
+  } catch (error) {
+    if (error instanceof ZeroTrustConfigurationError) {
+      return null;
     }
     throw error;
   }

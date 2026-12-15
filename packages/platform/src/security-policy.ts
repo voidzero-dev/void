@@ -750,3 +750,53 @@ export function parseSecurityUsdText(text: string): number | null | undefined {
   }
   return Number(amount);
 }
+
+/**
+ * `zeroTrust.publicApproval` as copy about a public request sees it. `null`: the platform
+ * could not tell (an invalid saved configuration, or a status the CLI could not read).
+ */
+export type PublicApprovalMode = 'project' | 'admin' | null;
+
+/** The command a project admin or owner runs to bypass the scan. */
+export const PUBLIC_BYPASS_COMMAND = 'void project zero-trust bypass --reason "…"';
+
+/**
+ * Who can bypass the scan before a project goes public, and clear an urgent finding by
+ * hand (false-positive, accepted-risk, lower severity). Under `project` approval a project
+ * admin or owner can. Otherwise only a platform administrator can, so copy sends project
+ * members there; a platform administrator always can.
+ */
+export function publicBypassByProject(mode: PublicApprovalMode): boolean {
+  return mode === 'project';
+}
+
+/** Who can bypass the scan, to start a sentence. */
+export function publicBypasser(mode: PublicApprovalMode): string {
+  return publicBypassByProject(mode) ? 'A project admin or owner' : 'A platform administrator';
+}
+
+/**
+ * The bypass offered to a project member, ending a sentence after "…, or ". `command` names
+ * the CLI command, `reason` says a reason is required. Where a member cannot bypass, it
+ * says to ask a platform administrator instead.
+ */
+export function publicBypassOffer(
+  mode: PublicApprovalMode,
+  form: 'command' | 'reason' | 'plain',
+): string {
+  if (!publicBypassByProject(mode)) {
+    return 'ask a platform administrator to bypass the scan.';
+  }
+  return form === 'command'
+    ? `bypass the scan: ${PUBLIC_BYPASS_COMMAND}`
+    : form === 'reason'
+      ? 'bypass the scan with a reason.'
+      : 'bypass the scan.';
+}
+
+/** How a project member clears an urgent finding without a fix, after "…, or ". */
+export function urgentDismissalOffer(mode: PublicApprovalMode): string {
+  return publicBypassByProject(mode)
+    ? 'as false-positive or accepted-risk with a comment'
+    : 'ask a platform administrator to resolve it as false-positive or accepted-risk';
+}

@@ -27,6 +27,7 @@ import {
 import {
   ZeroTrustConfigurationError,
   readZeroTrustConfigurationStrict,
+  requiresPublicApproval,
 } from '../zero-trust/configuration.ts';
 import { ZeroTrustUnavailableError } from '../zero-trust/errors.ts';
 import { projectZeroTrustAvailable } from '../zero-trust/state.ts';
@@ -103,24 +104,7 @@ export async function readGateState(
  * waits for a platform administrator. Bad Zero Trust data throws, like the Zero Trust change itself.
  */
 export async function publicApprovalRequired(tx: DbOrTx): Promise<boolean> {
-  const configuration = await readZeroTrustConfigurationStrict(tx);
-  return !!configuration?.enabled && configuration.publicApproval === 'admin';
-}
-
-/**
- * Who approves going public, for copy that names who can move a request on: under `admin`
- * only a platform administrator can bypass the scan. `null` while the saved configuration
- * is invalid.
- */
-export async function publicApprovalMode(tx: DbOrTx): Promise<'project' | 'admin' | null> {
-  try {
-    return (await publicApprovalRequired(tx)) ? 'admin' : 'project';
-  } catch (error) {
-    if (error instanceof ZeroTrustConfigurationError) {
-      return null;
-    }
-    throw error;
-  }
+  return requiresPublicApproval(await readZeroTrustConfigurationStrict(tx));
 }
 
 /**
