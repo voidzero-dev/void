@@ -9,7 +9,7 @@ import type { StartedServer } from './integration-helpers.ts';
 import { launchPagesBrowser } from './pages-browser.ts';
 
 /** A group file, or Rolldown's runtime helpers, which stay their own chunk. */
-const GROUP_FILE = /^(vendor|shell|common|rolldown-runtime)-/;
+const GROUP_FILE = /^(styles|vendor|shell|common|rolldown-runtime)-/;
 
 type PagesFirstLoadApp = {
   /** The adapter package directory, e.g. `packages/react`. */
@@ -42,7 +42,7 @@ export function definePagesFirstLoadChunksTest(app: PagesFirstLoadApp): void {
       expect(groupScripts('shell')).toHaveLength(1);
       expect(groupScripts('common')).toHaveLength(1);
 
-      // Everything the entry and the root layout entry load up front is in one of the three
+      // Everything the entry and the root layout entry load up front is in one of the
       // groups or Rolldown's runtime. Today's output splits it across a chunk per combination of
       // pages instead.
       const home = out.page('index');
@@ -66,12 +66,15 @@ export function definePagesFirstLoadChunksTest(app: PagesFirstLoadApp): void {
         expect(imports.includes(entry), file).toBe(false);
       }
 
-      // Stylesheets: a group's in module order, then the page's own. The island page renders the
-      // same root layout, so the layout's styles are in common.
+      // Stylesheets: everything the first page loads in one file, in the order the imports run,
+      // then the page's own.
       const shellCss = home.styles.find((file) => out.text(file).includes('--shell-first')) ?? '';
-      expect(shellCss).toMatch(/^(shell|common)-/);
+      expect(shellCss).toMatch(/^styles-/);
       const shellText = out.text(shellCss);
-      expect(shellText.indexOf('--shell-first')).toBeLessThan(shellText.indexOf('--shell-second'));
+      const authored = ['--reset', '--fake-ui', '--shell-first', '--shell-second'];
+      const positions = authored.map((marker) => shellText.indexOf(marker));
+      expect(positions.every((position) => position >= 0)).toBe(true);
+      expect(positions).toEqual([...positions].sort((a, b) => a - b));
       const pageCss = home.styles.find((file) => out.text(file).includes('--index-page')) ?? '';
       expect(pageCss).not.toBe('');
       expect(home.styles.indexOf(shellCss)).toBeLessThan(home.styles.indexOf(pageCss));
@@ -81,17 +84,17 @@ export function definePagesFirstLoadChunksTest(app: PagesFirstLoadApp): void {
       expect(island.scripts.some((file) => file.startsWith('islands-client-'))).toBe(true);
       expect(island.scripts.some((file) => file.startsWith('common-'))).toBe(true);
       for (const file of [...island.scripts, ...island.styles]) {
-        expect(file, 'island page file').not.toMatch(/^(shell|vendor)-/);
+        expect(file, 'island page file').not.toMatch(/^(shell|vendor)-.*\.js$/);
       }
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
   }, 240_000);
 
-  it("keeps a package's styles before the app styles that override them, across groups", async () => {
+  it('applies styles in the order they are imported, around a package', async () => {
     const root = createFixture(app);
-    // Without the island page the islands entry doesn't reach the shell, so the package's styles
-    // go to vendor and the app's to shell: two files whose order the page decides.
+    // Without the island page the islands entry doesn't reach the shell, so the package's module
+    // goes to vendor and the app's to shell. Their styles still share one file.
     for (const file of readdirSync(join(root, 'pages'))) {
       if (file.startsWith('counter.island.')) {
         rmSync(join(root, 'pages', file));
@@ -102,10 +105,11 @@ export function definePagesFirstLoadChunksTest(app: PagesFirstLoadApp): void {
     try {
       const out = build(root);
       const home = out.page('index');
-      const vendorCss = home.styles.find((file) => out.text(file).includes('--fake-ui'));
-      const shellCss = home.styles.find((file) => out.text(file).includes('--shell-second'));
-      expect(vendorCss).toMatch(/^vendor-/);
-      expect(shellCss).toMatch(/^shell-/);
+      expect(out.files.filter((file) => /^vendor-.*\.js$/.test(file))).toHaveLength(1);
+      const packageCss = home.styles.find((file) => out.text(file).includes('--fake-ui'));
+      const appCss = home.styles.find((file) => out.text(file).includes('--shell-second'));
+      expect(packageCss).toMatch(/^styles-/);
+      expect(appCss).toBe(packageCss);
 
       server = await startServer(
         (port) =>
@@ -128,8 +132,12 @@ export function definePagesFirstLoadChunksTest(app: PagesFirstLoadApp): void {
       const page = await browser.newPage();
       await page.goto(server.base + '/');
       await page.waitForSelector('#app[data-hydrated="true"]');
-      const color = await page.$eval('.shell', (element) => getComputedStyle(element).color);
-      expect(color).toBe('rgb(0, 0, 255)');
+      const shell = await page.$eval('.shell', (element) => {
+        const style = getComputedStyle(element);
+        return { color: style.color, background: style.backgroundColor };
+      });
+      // The app's color overrides the package's, and the package's background overrides the reset's.
+      expect(shell).toEqual({ color: 'rgb(0, 0, 255)', background: 'rgb(255, 0, 0)' });
     } finally {
       await browser.close();
       if (server) {
@@ -166,16 +174,21 @@ export default defineConfig({ output: 'static', worker: { compatibility_date: '2
 `,
     'src/first.css': '.shell-first { --shell-first: 1; }\n',
     'src/second.css': '.shell-second { --shell-second: 1; }\n.shell { color: rgb(0, 0, 255); }\n',
-    // A component library sets the shell's color; the app's own stylesheet, imported after it,
-    // overrides it.
+    // A reset sets the shell's background and color. A component library imported after it sets
+    // both again, and the app's own stylesheet, imported last, overrides only the color. The
+    // authored order wins in both directions: red background, blue text.
+    'src/reset.css':
+      '.shell { --reset: 1; color: rgb(128, 128, 128); background-color: rgb(128, 128, 128); }\n',
     'node_modules/fake-ui/package.json': JSON.stringify({
       name: 'fake-ui',
       type: 'module',
       main: 'index.js',
     }),
     'node_modules/fake-ui/index.js': "import './style.css';\nexport const fakeUi = 'fake-ui';\n",
-    'node_modules/fake-ui/style.css': '.shell { --fake-ui: 1; color: rgb(255, 0, 0); }\n',
-    'src/shell.ts': `import 'fake-ui';
+    'node_modules/fake-ui/style.css':
+      '.shell { --fake-ui: 1; color: rgb(255, 0, 0); background-color: rgb(255, 0, 0); }\n',
+    'src/shell.ts': `import './reset.css';
+import 'fake-ui';
 import './first.css';
 import './second.css';
 export const shellName = 'shell';

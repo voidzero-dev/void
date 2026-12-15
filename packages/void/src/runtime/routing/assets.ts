@@ -145,16 +145,14 @@ function collectRouteCss(manifest: ClientManifest, roots: Array<string>): Set<st
     if (!chunk) {
       return;
     }
-    // A chunk's styles override those of the chunks it imports, as its CSS imports run after
-    // theirs, so they come later in the document.
-    if (Array.isArray(chunk.imports)) {
-      for (const imported of chunk.imports) {
-        visit(imported);
-      }
-    }
     if (Array.isArray(chunk.css)) {
       for (const file of chunk.css) {
         css.add(file);
+      }
+    }
+    if (Array.isArray(chunk.imports)) {
+      for (const imported of chunk.imports) {
+        visit(imported);
       }
     }
   };

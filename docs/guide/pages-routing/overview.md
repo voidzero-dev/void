@@ -740,8 +740,9 @@ router.visit('/users', { preserveScroll: true });
 
 ## What the first page loads
 
-A production build puts what the first page needs in a few files, so the page can hydrate sooner. Everything the client entry and the root layout import when the page starts goes into three groups:
+A production build puts what the first page needs in a few files, so the page can hydrate sooner. Everything the client entry and the root layout import when the page starts goes into a few groups:
 
+- **`styles`**: every stylesheet the first page loads, from packages and from your app, in one file.
 - **`vendor`**: packages from `node_modules`. The file keeps its name until your dependencies change, so returning visitors keep it cached across deploys.
 - **`shell`**: your own modules that the entry and the root layout import.
 - **`common`**: modules the [islands](./islands.md) runtime loads too. Island pages load this file and never the shell.
@@ -750,7 +751,7 @@ Each page, and anything the shell loads with `import()`, keeps its own chunks an
 
 A module in a group runs when the module that imports it runs, not as soon as the group file loads. So a throw from a module that only the layout imports still happens inside the layout's `import()`, and the page shows your [error page](./errors.md).
 
-A group's stylesheet is one file in the order its modules run, the same order the dev server applies them in. The page links `vendor` styles before `shell` styles, so your own stylesheet still overrides a component library it imports after. A page's own styles come last.
+The `styles` file holds those stylesheets in the order your imports run, the same order the dev server applies them in. Styles split across files could keep that order in only one direction, so with one file a component library still overrides a reset imported before it, and your own stylesheet still overrides the library when you import it after. Island pages load this file too, since they render the root layout. A page's own styles come last.
 
 The groups reach the root layout's imports when the build adds the layout as an entry, which happens when every page that isn't an island renders it. See [How the root layout loads](./layouts.md#how-the-root-layout-loads).
 

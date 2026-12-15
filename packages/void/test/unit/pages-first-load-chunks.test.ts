@@ -60,6 +60,13 @@ describe('firstLoadChunkGroups', () => {
     expect(groupOf('/app/src/nav.ts')).toBe('shell');
   });
 
+  it('puts every stylesheet in styles, whatever imports it', () => {
+    expect(groupOf('/app/src/reset.css')).toBe('styles');
+    expect(groupOf('/nm/node_modules/icons/style.css')).toBe('styles');
+    expect(groupOf('/app/src/Nav.vue?vue&type=style&index=0&lang.css')).toBe('styles');
+    expect(groupOf('/app/src/code.css?inline')).not.toBe('styles');
+  });
+
   it('keeps entries out of every group', () => {
     expect(groupOf(PAGES)).toBeUndefined();
     expect(groupOf(ISLANDS)).toBeUndefined();

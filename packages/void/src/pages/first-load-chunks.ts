@@ -1,3 +1,4 @@
+import { isCSSRequest } from 'vite';
 import type { Rolldown } from 'vite';
 
 /**
@@ -51,12 +52,14 @@ export function appSetsCodeSplitting(output: Rolldown.OutputOptions): boolean {
 }
 
 const NODE_MODULES = /[\\/]node_modules[\\/]/;
+/** CSS that Vite imports as a string or URL, which adds no stylesheet to the page. */
+const CSS_AS_VALUE = /[?&](?:inline|url|raw)\b/;
 
 /**
  * Default chunk groups for the Pages client build. Rolldown's default splitting makes one chunk
  * per combination of pages that share a module, so an app's shell (the entry and the root
  * layout's imports) arrives as hundreds of small files the first page must all preload. These
- * groups put what the first page loads (`$initial`) in three files; pages and later `import()`s
+ * groups put what the first page loads (`$initial`) in a few files; pages and later `import()`s
  * keep Rolldown's splitting.
  *
  * Entries stay out of every group. The Pages client entry awaits its first page at the top level,
@@ -66,6 +69,17 @@ const NODE_MODULES = /[\\/]node_modules[\\/]/;
 export function firstLoadChunkGroups(graph: ClientEntryGraph): Rolldown.CodeSplittingOptions {
   return {
     groups: [
+      // Every stylesheet the first page loads, in one file. A page links its stylesheets one file
+      // after another, so styles split across files keep their order only in one direction: a
+      // package's styles could override the layout's, or a reset could override a package's.
+      // One file keeps them in the order their imports run, as in dev. The highest priority claims
+      // them before another group pulls them in with the module that imports them.
+      {
+        name: 'styles',
+        tags: ['$initial'],
+        test: (id) => isCSSRequest(id) && !CSS_AS_VALUE.test(id),
+        priority: 4,
+      },
       // What the islands runtime also loads. Rolldown pulls a grouped module's dependencies into
       // its group, so without this the shell would take them and island pages would load it. The
       // highest priority claims these modules before vendor and shell can.

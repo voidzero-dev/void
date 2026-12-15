@@ -2246,9 +2246,8 @@ describe('typed client asset tags', () => {
       loader,
     );
     const tags = await pages(request, env, 'example');
-    // The entry imports shared, whose modules run first, so its styles come first.
     expect(tags.css).toBe(
-      ['shared.css', 'base.css', 'layout.css', 'component.css']
+      ['base.css', 'shared.css', 'layout.css', 'component.css']
         .map((file) => `<link rel="stylesheet" href="/${file}">`)
         .join('\n'),
     );
