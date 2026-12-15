@@ -211,6 +211,11 @@ import { sql } from 'void/db';
 import { integer, sqliteTable, sqliteTrigger, text } from 'void/schema-d1';
 import type { SQLiteTriggerRows } from 'void/schema-d1';
 
+export const posts = sqliteTable('posts', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  title: text('title').notNull(),
+});
+
 export const changes = sqliteTable('changes', {
   postId: integer('post_id').notNull(),
   event: text('event').notNull(),

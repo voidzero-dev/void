@@ -121,13 +121,14 @@ export function renderSqliteTrigger(
     present.OLD = row('OLD');
   }
   const rows = new Proxy(present, {
-    get(target, key) {
+    get(target, key, receiver) {
       if (key === missing) {
         throw new Error(
           `Trigger ${trigger.name} runs on ${event.toUpperCase()}, which has no ${missing} row.`,
         );
       }
-      return key === 'NEW' || key === 'OLD' ? target[key] : undefined;
+      // oxlint-disable-next-line quality/no-reflect-get -- Forward every other key, prototype members included.
+      return Reflect.get(target, key, receiver) as unknown;
     },
   });
   // The event's own rows, which is what the callback's type promises.

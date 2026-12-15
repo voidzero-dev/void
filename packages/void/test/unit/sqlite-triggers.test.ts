@@ -61,6 +61,23 @@ describe('renderSqliteTrigger rows', () => {
     expect(renderSqliteTrigger(deleted, new CasingCache()).sql).toContain('VALUES (OLD.`id`)');
   });
 
+  it('keeps the rows an ordinary object', () => {
+    const inserted = sqliteTrigger('posts_inserted', {
+      on: posts,
+      timing: 'after',
+      event: 'insert',
+      run: (rows) => {
+        expect(Object.hasOwn(rows, 'OLD')).toBe(false);
+        // oxlint-disable-next-line no-prototype-builtins -- Helpers call it on the rows directly.
+        expect(rows.hasOwnProperty('NEW')).toBe(true);
+        expect(String(rows)).toBe('[object Object]');
+        return audit(rows.NEW);
+      },
+    });
+
+    expect(renderSqliteTrigger(inserted, new CasingCache()).sql).toContain('VALUES (NEW.`id`)');
+  });
+
   it('names the row an event does not have', () => {
     const inserted = sqliteTrigger('posts_inserted', {
       on: posts,
