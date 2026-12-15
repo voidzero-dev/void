@@ -1917,6 +1917,7 @@ test("moves a preview at the new owner's project limit, since previews have thei
 
   const dryRun = await req(`/projects/${preview.id}/owner`, { userId: target.id, dryRun: true });
   expect(dryRun.status, await dryRun.clone().text()).toBe(200);
+  expect((await dryRun.json<{ blockers: unknown }>()).blockers).toEqual([]);
   const response = await req(`/projects/${preview.id}/owner`, { userId: target.id });
   expect(response.status, await response.clone().text()).toBe(200);
   expect(
