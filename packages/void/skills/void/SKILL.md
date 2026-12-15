@@ -15,7 +15,12 @@ Choose the relevant page under that docs root.
   Use `guide/pages-routing/` for Void Pages or `integrations/frameworks/` for framework integrations.
 - Use `reference/api.md` for public `void` and `@void/*` imports and `reference/config.md`
   for authored settings. Feature guides live under `guide/`.
-- For tests, read `guide/testing.md`. Use `void/testing` for local bindings, not `void/_env`.
+- For tests, read `guide/testing.md`. Import `createTestEnv()` from `void/testing` for functions
+  that need local bindings or a test user. For HTTP requests through middleware, routes,
+  pages or Better Auth, run `vp build` first and use `createTestApp()` from `void/testing`.
+  Use a Cloudflare Worker build, including Pages with prerendering. Supply required values
+  in `vars`, including a test `DATABASE_URL` for PostgreSQL or MySQL. Read `app.url` and
+  `app.env` again after each reset. Void doesn't migrate or reset external databases.
 - For per-request state or work after the response, read `guide/request-state.md`. Use
   `requestLocal()` and `afterResponse()` from `void`, not `authContext` or a new `AsyncLocalStorage`.
 - Find the command group in `reference/cli.md` and read its page for syntax and target.
