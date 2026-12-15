@@ -27,8 +27,8 @@ const voidRedirect: Plugin = {
 };
 
 const pages = {
-  void: `import { defer } from 'void';\ndocument.body.dataset.loaded = typeof defer;\n`,
-  'void/handler': `import { defer } from 'void/handler';\ndocument.body.dataset.loaded = typeof defer;\n`,
+  void: `import { defer, requestLocal } from 'void';\ndocument.body.dataset.loaded = typeof defer + ' ' + typeof requestLocal;\n`,
+  'void/handler': `import { defer, requestLocal } from 'void/handler';\ndocument.body.dataset.loaded = typeof defer + ' ' + typeof requestLocal;\n`,
 };
 
 function writeApp(): void {
@@ -72,7 +72,9 @@ async function expectPagesToLoad(origin: string): Promise<void> {
       await page.waitForFunction(() => document.body.dataset.loaded !== undefined, undefined, {
         timeout: 10_000,
       });
-      expect(await page.evaluate(() => document.body.dataset.loaded), specifier).toBe('function');
+      expect(await page.evaluate(() => document.body.dataset.loaded), specifier).toBe(
+        'function function',
+      );
       expect(errors, `${specifier}\n${diagnostics()}`).toEqual([]);
     } catch (error) {
       throw new Error(`${specifier}: ${String(error)}\n${diagnostics()}`, { cause: error });

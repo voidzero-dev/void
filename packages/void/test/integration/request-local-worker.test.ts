@@ -24,7 +24,7 @@ function write(path: string, contents: string): void {
 // Each handler records what its request saw across an await and writes that to KV, so the
 // test can tell every invocation had a request of its own.
 const files = {
-  'src/trail.ts': `import { requestLocal } from '#request-local';
+  'src/trail.ts': `import { requestLocal } from 'void';
 export const trail = requestLocal(() => []);
 `,
   'routes/visit.ts': `import { trail } from '../src/trail.ts';
@@ -152,10 +152,6 @@ describe('the request scope in a generated Worker', () => {
             // App code imports bare `void`, which the Void plugin points at the runtime.
             if (id === 'void') {
               return source('handler/index.ts');
-            }
-            // The fixture reads the request scope through Void's internal request locals.
-            if (id === '#request-local') {
-              return source('request-local.ts');
             }
           },
         },
