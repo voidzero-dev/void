@@ -214,14 +214,23 @@ it('allows an additive schema rollback until a Workflow, cleanup job or saved Wo
 
 it('refuses a rollback past project limits only while the catalog saves one', async () => {
   await database.exec('CREATE TABLE platform_settings (key text, value jsonb)');
-  const check = () => assertProjectLimitsRollbackSafe({ query: (text) => database.query(text) });
+  const check = () =>
+    assertProjectLimitsRollbackSafe({
+      query: (text, values) => database.query(text, values as Array<unknown>),
+    });
   await check();
   // Plans at their default omit the limit, so a catalog without changes stays readable.
   await database.exec(
     `INSERT INTO platform_settings VALUES ('plans:catalog', '{"plans":[{"id":"standard","limits":{"requestsPerMonth":1}},{"id":"employee","limits":{"maxProjects":20}}]}')`,
   );
   await expect(check()).rejects.toThrow(
-    'The rollback runtime cannot read the project limits saved on these plans: employee.',
+    'The rollback runtime cannot read the project or resource limits saved on these plans: employee (maxProjects is 20, default 0).',
+  );
+  await database.exec(
+    `UPDATE platform_settings SET value = '{"plans":[{"id":"team","limits":{"resourcesPerProject":5}}]}'`,
+  );
+  await expect(check()).rejects.toThrow(
+    'saved on these plans: team (resourcesPerProject is 5, default 0).',
   );
   await database.exec(
     `UPDATE platform_settings SET value = '{"plans":[{"id":"employee","limits":{"requestsPerMonth":1}}]}'`,

@@ -1785,8 +1785,8 @@ describe('GET /admin/users/:id', () => {
     expect(html).toContain('3,000,000');
     expect(html).toContain('CPU ms / request');
     expect(html).toContain('Deploys / day');
-    expect(html).toContain('D1 storage');
-    expect(html).toContain('1 GB');
+    expect(html).not.toContain('D1 storage');
+    expect(html).toContain('D1, KV, R2 and Queue resources / project');
   });
 
   test('shows deploy count today', async () => {
