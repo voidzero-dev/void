@@ -32,6 +32,7 @@ import {
 import { VoidAssetRewriteError } from '../handler/index.ts';
 import type { CloudContext } from '../handler/index.ts';
 import { convertReturnValue } from '../handler/response.ts';
+import { getRequestScope, openRequest } from '../request-scope.ts';
 import { ASSET_EXTENSIONS } from './assets.ts';
 import { markRouteResponse, markRuleCachePolicy } from './cache-policy-source.ts';
 import { markRouteHandler } from './pages.ts';
@@ -620,12 +621,19 @@ export function createRoutingRuntime(
       if (middlewareDiagnostic) {
         return c.text(middlewareDiagnostic, 500, { 'Cache-Control': 'no-store' });
       }
-      await requestContext.run(
-        options.nodeTarget
-          ? { request: c.req.raw }
-          : { request: c.req.raw, executionCtx: c.executionCtx },
-        next,
-      );
+      const run = () =>
+        requestContext.run(
+          options.nodeTarget
+            ? { request: c.req.raw }
+            : { request: c.req.raw, executionCtx: c.executionCtx },
+          next,
+        );
+      if (!options.nodeTarget || getRequestScope()) {
+        await run();
+        return;
+      }
+      // Node targets have no Worker entry around the app, so the app opens each request.
+      await openRequest(run, true);
     },
     routingMiddleware: (rules) => async (c, next) => {
       if (originalUrls.has(c.req.raw)) {

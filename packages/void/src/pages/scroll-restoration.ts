@@ -8,6 +8,12 @@ export type RestoredScroll = ScrollPosition | 'reset' | null;
 type HistoryState = { __voidScrollKey?: unknown; scrollX?: unknown; scrollY?: unknown } | null;
 type ScrollRestoration = {
   readonly ready: boolean;
+  /** The scroll key of the history entry the page on screen occupies, once one is written. */
+  readonly currentKey: string | null;
+  /** The entry the browser moved to on the last pop, until the page for it commits. */
+  readonly incomingKey: string | null;
+  /** Whether that entry came from a fresh fragment navigation on the visible page. */
+  readonly incomingFragment: boolean;
   start(): RestoredScroll;
   save(): void;
   writeHistory(url: string, replace: boolean): void;
@@ -62,6 +68,8 @@ function currentUrl(): string {
 export function createScrollRestoration(restore = true): ScrollRestoration {
   const positions = new Map<string, ScrollPosition>();
   let renderedKey: string | null = null;
+  let incomingKey: string | null = null;
+  let incomingFragment = false;
   let renderedUrl = currentUrl();
   let ready = false;
 
@@ -104,6 +112,18 @@ export function createScrollRestoration(restore = true): ScrollRestoration {
       return ready;
     },
 
+    get currentKey() {
+      return renderedKey;
+    },
+
+    get incomingKey() {
+      return incomingKey;
+    },
+
+    get incomingFragment() {
+      return incomingFragment;
+    },
+
     start(): RestoredScroll {
       renderedKey = readKey(history.state);
       const returning = renderedKey !== null;
@@ -139,6 +159,8 @@ export function createScrollRestoration(restore = true): ScrollRestoration {
     },
 
     commit(): void {
+      incomingKey = null;
+      incomingFragment = false;
       renderedKey = readKey(history.state) ?? renderedKey;
       renderedUrl = currentUrl();
       ready = true;
@@ -149,13 +171,16 @@ export function createScrollRestoration(restore = true): ScrollRestoration {
       const state = rawState as HistoryState;
       let key = readKey(state);
       const returning = key !== null;
-      // Ordinary fragment links copy the previous entry's state. Give the new
-      // fragment entry its own identity before the adapter commits it.
-      const newFragment = key === renderedKey && currentUrl() !== renderedUrl;
+      // A fresh fragment entry can arrive with no state or with the previous entry's
+      // copied state. Give it its own identity before the adapter commits it.
+      const newFragment = (key === null || key === renderedKey) && currentUrl() !== renderedUrl;
       if (!key || newFragment) {
         key = newKey();
         history.replaceState({ ...state, __voidScrollKey: key }, '');
       }
+      // Positions stay with the rendered entry until the page for this one commits.
+      incomingKey = key;
+      incomingFragment = newFragment;
       if (newFragment) {
         return null;
       }
