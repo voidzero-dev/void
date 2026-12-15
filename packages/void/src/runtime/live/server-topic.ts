@@ -33,14 +33,13 @@ type PartSummary = {
 type PartState = {
   /** The part refused a subscription or reported it holds its capacity. */
   full: boolean;
-  /** The part reported no subscribers, and the root has placed none there since it asked. */
-  empty: boolean;
-  /** When the part last accepted a subscription, as a root tick. */
-  lastAdded: number;
-  /** The part's longest id, as it last reported, or `null` when the root doesn't know. */
-  idBytes: number | null;
-  /** The ids of subscriptions on their way to the part. */
-  adding: Array<number>;
+  /** What the part last reported, or `null` when the root hasn't heard since it started. */
+  reported: PartSummary | null;
+  /**
+   * Subscriptions the last report may not include: on their way to the part (`at` is null), or
+   * answered at root tick `at`. Each stays until a report asked for after `at` covers it.
+   */
+  placed: Array<{ idBytes: number; at: number | null }>;
 };
 
 const TOPIC_PRUNE_ALARM_DELAY_MS = 60_000;
@@ -134,7 +133,7 @@ export class LiveTopic {
     if (parts.count < partLimit) {
       const part = parts.count++;
       await this.state.storage.put(partsKey(request.streamId, request.topicKey), parts.count);
-      this.partState(part).idBytes = 0;
+      this.partState(part).reported = { count: 0, idBytes: 0 };
       const response = await this.tryPart(request, part);
       if (response) {
         return response;
@@ -196,14 +195,25 @@ export class LiveTopic {
       return payloadTooLargeResponse(message.limits.maxEncodedEventSize);
     }
     const unsure = this.subscribedParts(parts).filter((part) => this.partIdBytes(part) > room);
-    await Promise.all(unsure.map((part) => this.askPart(message, part)));
+    await Promise.all(
+      unsure.map((part) =>
+        this.exchange(
+          '/summary',
+          { streamId: message.streamId, topicKey: message.topicKey },
+          part,
+          message.limits,
+        ),
+      ),
+    );
     if (this.subscribedParts(parts).some((part) => this.partIdBytes(part) > room)) {
       return payloadTooLargeResponse(message.limits.maxEncodedEventSize);
     }
     const targets = this.subscribedParts(parts);
+    // Delivery is at most once: a part that doesn't answer misses the event like a connection that
+    // doesn't, and the publish still succeeds, since a retry would deliver it twice elsewhere.
     const [local, ...forwarded] = await Promise.all([
       this.deliver(rows, event),
-      ...targets.map((part) => this.forwardPublish(event, part)),
+      ...targets.map((part) => this.exchange('/publish', event, part, event.limits)),
     ]);
     for (const response of [local.response, ...forwarded]) {
       if (response?.status === 413) {
@@ -295,14 +305,17 @@ export class LiveTopic {
       return registerRefusal('revoked');
     }
     const state = this.partState(part);
-    state.empty = false;
-    const idBytes = encodedIdBytes(request.subscriptionId);
-    state.adding.push(idBytes);
+    const placement = {
+      idBytes: encodedIdBytes(request.subscriptionId),
+      at: null as number | null,
+    };
+    state.placed.push(placement);
     const { resume: _resume, replacingPart: _replacing, ...forwarded } = request;
     const response = await this.toPart('/register', forwarded, part).finally(() => {
-      state.adding.splice(state.adding.indexOf(idBytes), 1);
+      placement.at = ++this.tick;
     });
     if (response.status === 409) {
+      state.placed.splice(state.placed.indexOf(placement), 1);
       state.full = true;
       return null;
     }
@@ -310,11 +323,6 @@ export class LiveTopic {
       return response;
     }
     const registered = await response.json<RegisterResponse>();
-    state.empty = false;
-    state.lastAdded = ++this.tick;
-    if (state.idBytes !== null) {
-      state.idBytes = Math.max(state.idBytes, idBytes);
-    }
     // A part this fills is skipped by the next subscriber without asking.
     state.full = registered.count >= partCapacity(request.limits.maxSubscriptionsPerTopic, part);
     return this.accepted(request, part, registered.count);
@@ -366,56 +374,45 @@ export class LiveTopic {
     return activeRows.length + 1;
   }
 
-  private async forwardPublish(message: PublishRequest, part: number): Promise<Response | null> {
+  /**
+   * Sends a part a request whose answer reports its subscribers (a publish, or a summary) and
+   * learns from the answer. A report covers what was placed before it was asked for.
+   */
+  private async exchange(
+    path: '/publish' | '/summary',
+    message: { streamId: string; topicKey: string },
+    part: number,
+    limits: PublishRequest['limits'],
+  ): Promise<Response | null> {
     const sentAt = ++this.tick;
-    const response = await this.toPart('/publish', message, part).catch(() => null);
-    if (response?.ok) {
-      const summary = (await response.json().catch(() => null)) as PartSummary | null;
-      this.learn(message, part, sentAt, summary);
+    const response = await this.toPart(path, message, part).catch(() => null);
+    const summary = response?.ok ? await response.json<PartSummary>().catch(() => null) : null;
+    if (summary) {
+      const state = this.partState(part);
+      state.reported = summary;
+      state.placed = state.placed.filter(
+        (placement) => placement.at === null || placement.at > sentAt,
+      );
+      state.full = summary.count >= partCapacity(limits.maxSubscriptionsPerTopic, part);
     }
     return response;
-  }
-
-  /** Asks a part for its subscribers, without delivering anything. */
-  private async askPart(message: PublishRequest, part: number): Promise<void> {
-    const sentAt = ++this.tick;
-    const response = await this.toPart('/summary', message, part).catch(() => null);
-    const summary = response?.ok ? await response.json<PartSummary>().catch(() => null) : null;
-    this.learn(message, part, sentAt, summary);
-  }
-
-  private learn(
-    message: PublishRequest,
-    part: number,
-    sentAt: number,
-    summary: PartSummary | null,
-  ): void {
-    if (!summary) {
-      return;
-    }
-    const state = this.partState(part);
-    state.full = summary.count >= partCapacity(message.limits.maxSubscriptionsPerTopic, part);
-    // A subscriber placed after the request was sent may not have been counted.
-    const settled = sentAt > state.lastAdded;
-    state.empty = summary.count === 0 && settled;
-    state.idBytes = settled
-      ? summary.idBytes
-      : state.idBytes === null
-        ? null
-        : Math.max(state.idBytes, summary.idBytes);
   }
 
   /** The longest id an event to this part may carry, as far as the root knows. */
   private partIdBytes(part: number): number {
     const state = this.partState(part);
-    return Math.max(state.idBytes ?? LONGEST_ENCODED_ID_BYTES, ...state.adding);
+    return Math.max(
+      state.reported?.idBytes ?? LONGEST_ENCODED_ID_BYTES,
+      ...state.placed.map((placement) => placement.idBytes),
+    );
   }
 
   /** The parts that may hold subscribers. A part that reported none doesn't count. */
   private subscribedParts(parts: { count: number }): Array<number> {
     const subscribed: Array<number> = [];
     for (let part = 1; part < parts.count; part++) {
-      if (!this.partState(part).empty) {
+      const state = this.partState(part);
+      if (state.reported?.count !== 0 || state.placed.length > 0) {
         subscribed.push(part);
       }
     }
@@ -506,7 +503,7 @@ export class LiveTopic {
   private partState(part: number): PartState {
     let state = this.partStates.get(part);
     if (!state) {
-      state = { full: false, empty: false, lastAdded: 0, idBytes: null, adding: [] };
+      state = { full: false, reported: null, placed: [] };
       this.partStates.set(part, state);
     }
     return state;

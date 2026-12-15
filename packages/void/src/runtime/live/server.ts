@@ -57,7 +57,7 @@ export function createLiveDurableObject(): LiveDurableObjectClass {
         case '/unregister':
           return this.topic().unregister(await request.json<Partial<SubscriberRow>>());
         case '/summary':
-          return this.topic().summary(await request.json<PublishRequest>());
+          return this.topic().summary(await request.json<{ streamId: string; topicKey: string }>());
         case '/publish': {
           const topic = this.topic();
           return topic.enqueue(async () => topic.publish(await request.json<PublishRequest>()));
