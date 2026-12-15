@@ -28,7 +28,7 @@ vp build
 vp test run
 ```
 
-With plain Vite, run `vite build` and then `vitest run`. This works with Void Pages (React, Vue, Svelte and Solid), TanStack Start, React Router and vinext. You can test [prerendered Pages](./ssg.md) with `output: 'static'` alongside dynamic routes. Static sites without a Worker, Node.js, Bun and Deno targets, SvelteKit, Nuxt, Analog and Astro are unsupported.
+This works with Void Pages (React, Vue, Svelte and Solid), TanStack Start, React Router and vinext. You can test [prerendered Pages](./ssg.md) with `output: 'static'` alongside dynamic routes. Static sites without a Worker, Node.js, Bun and Deno targets, SvelteKit, Nuxt, Analog and Astro are unsupported.
 
 For example, in an app with email and password sign-up enabled, protect a profile route with [`requireAuth()`](./auth.md).
 
