@@ -436,6 +436,11 @@ describe('void/nitro', () => {
     // void/db keeps D1 reads on the primary in these requests (db-session.test.ts).
     expect(options.plugins).toEqual(['#void/nitro-request-scope']);
     expect(options.virtual['#void/nitro-request-scope']).toContain('withFrameworkRequest');
+    // Only dev warns about callbacks past production's 30-second cutoff.
+    expect(options.virtual['#void/nitro-request-scope']).not.toContain('markDevRequests()');
+    expect(setUp(createApp('d1'), { dev: true }).virtual['#void/nitro-request-scope']).toContain(
+      'markDevRequests();',
+    );
     // Deploys give every Worker nodejs_als, so Nitro's stub, which loses the scope at the
     // first await, is not needed.
     const plugins = options.rollupConfig.plugins as Array<Plugin>;

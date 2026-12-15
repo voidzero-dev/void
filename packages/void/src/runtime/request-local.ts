@@ -2,8 +2,9 @@
  * Request-scoped state and after-response work.
  *
  * One scope exists per invocation: an HTTP request, cron run, queue batch, email,
- * WebSocket message or Durable Object call. Entry points open it through
- * `withRuntimeEnv`, and nested calls (rewrites, fallbacks) reuse it. App code reaches
+ * WebSocket message or Durable Object call. Void's entry points open it through
+ * `withRuntimeEnv`, framework wrappers through `withFrameworkRequest`, and nested calls
+ * (rewrites, fallbacks) reuse it. App code reaches
  * it through `requestLocal()` and `afterResponse()`, exported from `void`.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';

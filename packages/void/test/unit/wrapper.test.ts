@@ -1260,7 +1260,7 @@ export default async function () {
   try {
     setSession('first-primary');
   } catch (error) {
-    if (String(error).includes("requires Void's request scope")) return;
+    if (String(error).includes("isn't available in a framework's handlers")) return;
     throw error;
   }
   throw new Error('shared a D1 session');

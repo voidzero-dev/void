@@ -153,9 +153,9 @@ export function getOriginalFrameworkEntry(
  * first, dispatches `/__void/{scheduled,queue}` if it matches, and otherwise
  * delegates to the framework's original entry.
  *
- * For PostgreSQL and MySQL, both shapes run the framework inside Void's request scope
- * (`withRuntimeEnv`), so void/db keeps one client per request. In dev, SQLite apps run with just
- * the imported Worker bindings in scope, keeping D1 reads on the primary.
+ * Both shapes run each request as one request (`withFrameworkRequest`), so request locals and
+ * `afterResponse()` work and void/db keeps one PostgreSQL or MySQL client per request. D1 reads
+ * stay on the primary. In D1 dev, the scope gets the imported Worker bindings.
  *
  * We emit two shapes of the wrapper depending on the Vite command:
  *
@@ -223,10 +223,16 @@ export function generateClassATriggerWrapper(
   // keeps one PostgreSQL or MySQL client per request. D1 reads stay on the primary. In D1 dev,
   // the Vite module runner can resolve the runtime's dynamic Workers import after fetch starts,
   // so the wrapper passes the Workers env itself, through Void's own copy of the env module.
+  // Dev warns about callbacks that would run past production's 30-second cutoff.
   const d1Dev = dialect === 'sqlite' && !isBuild;
-  const scopeImports = d1Dev
-    ? `import { env as workerEnv } from "cloudflare:workers";\nimport { withFrameworkRequest } from ${JSON.stringify(fileURLToPath(import.meta.resolve('#self/_env')))};\n`
-    : 'import { withFrameworkRequest } from "void/_env";\n';
+  const envModule = d1Dev
+    ? JSON.stringify(fileURLToPath(import.meta.resolve('#self/_env')))
+    : '"void/_env"';
+  const scopeImports =
+    (d1Dev ? 'import { env as workerEnv } from "cloudflare:workers";\n' : '') +
+    (isBuild
+      ? `import { withFrameworkRequest } from ${envModule};\n`
+      : `import { markDevRequests, withFrameworkRequest } from ${envModule};\nmarkDevRequests();\n`);
   const fetchMethod = `  fetch(request, env, ctx) {
     return withFrameworkRequest(${d1Dev ? 'workerEnv' : 'env'}, async () => {
 ${fetchBody.replaceAll(/^/gm, '  ')}

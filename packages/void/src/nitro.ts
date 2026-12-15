@@ -46,14 +46,15 @@ function nitroModuleId(path: string): string {
 }
 
 /**
- * A Nitro runtime plugin that runs each request in Void's request scope, as the Class A wrapper
- * does, so void/db keeps one PostgreSQL or MySQL client per request instead of one per query.
+ * A Nitro runtime plugin that runs each request as one request, as the Class A wrapper does, so
+ * request locals and `afterResponse()` work and void/db keeps one PostgreSQL or MySQL client per
+ * request instead of one per query.
  */
-function requestScopePluginSource(): string {
-  return `import { getRuntimeEnv, withFrameworkRequest } from ${JSON.stringify(envModuleFile)};
+function requestScopePluginSource(dev: boolean): string {
+  return `import { getRuntimeEnv, markDevRequests, withFrameworkRequest } from ${JSON.stringify(envModuleFile)};
 
 export default function voidRequestScope(nitroApp) {
-  // Nitro's Cloudflare entry and dev plugins keep the env here; a dev plugin may first set a
+${dev ? "  // Dev warns about callbacks that would run past production's 30-second cutoff.\n  markDevRequests();\n" : ''}  // Nitro's Cloudflare entry and dev plugins keep the env here; a dev plugin may first set a
   // promise of it.
   if (nitroApp.h3App) {
     const handler = nitroApp.h3App.handler;
@@ -150,7 +151,7 @@ const voidNitroModule = {
     }
     // Each request runs as one request, so request locals and afterResponse() work and void/db
     // keeps one PostgreSQL or MySQL client per request. D1 reads stay on the primary.
-    options.virtual[REQUEST_SCOPE_PLUGIN] = requestScopePluginSource();
+    options.virtual[REQUEST_SCOPE_PLUGIN] = requestScopePluginSource(options.dev);
     options.plugins.push(REQUEST_SCOPE_PLUGIN);
     if (workerd) {
       plugins.push(nativeAsyncHooksPlugin);

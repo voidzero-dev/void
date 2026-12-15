@@ -303,7 +303,7 @@ export function createFrameworkPlugins(input: {
       : undefined;
 
   // SvelteKit hooks injection: transform get_hooks() to wrap `handle` with
-  // withRuntimeEnv(adapter env, ...). Kit 2 passes event.platform.env;
+  // withFrameworkRequest(adapter env, ...). Kit 2 passes event.platform.env;
   // Kit 3 exposes cloudflare:workers. This stores the env in
   // AsyncLocalStorage so void/db resolves it via envContext.getStore(), and
   // intercepts /__void/scheduled and /__void/queue so cron and queue
@@ -373,6 +373,7 @@ export function createFrameworkPlugins(input: {
   //   one, so the wrapper sends these requests to the generated trigger dispatch before Astro
   //   sees them. A build never imports the dispatch file, which exists only in dev and embeds
   //   the dev-trigger token.
+  let astroDev = false;
   let astroDevTriggers = false;
   const astroServerEntryPlugin: Plugin | undefined =
     detected.name === 'astro'
@@ -398,7 +399,8 @@ export function createFrameworkPlugins(input: {
             },
           },
           configResolved(resolvedConfig) {
-            astroDevTriggers = resolvedConfig.command === 'serve' && hasOwnAstroMiddleware(root);
+            astroDev = resolvedConfig.command === 'serve';
+            astroDevTriggers = astroDev && hasOwnAstroMiddleware(root);
           },
           resolveId: {
             filter: { id: /^@astrojs\/cloudflare\/(?:entrypoints\/server(?:\.js)?|handler)$/ },
@@ -425,7 +427,13 @@ export function createFrameworkPlugins(input: {
                 wrapsHandle
                   ? `import { handle as original } from ${source};`
                   : `import original from ${source};`,
-                `import { withFrameworkRequest } from ${JSON.stringify(envModuleFile)};`,
+                // Dev warns about callbacks that would run past production's 30-second cutoff.
+                ...(astroDev
+                  ? [
+                      `import { markDevRequests, withFrameworkRequest } from ${JSON.stringify(envModuleFile)};`,
+                      'markDevRequests();',
+                    ]
+                  : [`import { withFrameworkRequest } from ${JSON.stringify(envModuleFile)};`]),
                 ...(astroDevTriggers
                   ? [
                       `import { handleDevTrigger } from ${JSON.stringify(frameworkTriggersDispatchPath(root))};`,

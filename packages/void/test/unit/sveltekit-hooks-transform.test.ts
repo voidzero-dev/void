@@ -34,6 +34,8 @@ export async function get_hooks ( ) {
 
   it.each([2, 3])('uses Kit %i adapter bindings for requests and dev triggers', async (major) => {
     const env = { name: `Kit ${major}` };
+    // Dev warns about callbacks past production's cutoff; the real one would stay on.
+    const devRequests = vi.fn();
     const originalHandle = vi.fn(() => new Response(String(getRawRuntimeEnv().name)));
     const dispatch = vi.fn((request: Request, bindings: unknown) => {
       expect(bindings).toBe(env);
@@ -42,7 +44,7 @@ export async function get_hooks ( ) {
     });
     const load = vi.fn(async (id: string) => {
       if (id === 'void/_env') {
-        return { withFrameworkRequest };
+        return { markDevRequests: devRequests, withFrameworkRequest };
       }
       if (id === '/trigger.js') {
         return { handleDevTrigger: dispatch };
@@ -77,6 +79,7 @@ export async function get_hooks ( ) {
     expect(await (await handle({ event: event('/__void/scheduled') })).text()).toBe('scheduled');
     expect(originalHandle).toHaveBeenCalledTimes(1);
     expect(load.mock.calls.some(([id]) => id === 'cloudflare:workers')).toBe(major === 3);
+    expect(devRequests).toHaveBeenCalledOnce();
   });
 
   describe('in a production build', () => {

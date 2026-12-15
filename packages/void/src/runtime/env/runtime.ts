@@ -1,5 +1,7 @@
 import { getRequestScope, openRequest, runRequestToCompletion } from '../request-local.ts';
 import type { RequestInvocation } from '../request-local.ts';
+/** @internal Framework dev wrappers turn on the warning about callbacks past 30 seconds. */
+export { markDevRequests } from '../request-local.ts';
 /**
  * Public runtime env API — exposed via "void/_env".
  *
@@ -82,11 +84,6 @@ function enterRequest<T>(
 export function withRuntimeRequest<T>(env: RuntimeEnv, fn: () => T | Promise<T>): Promise<T> {
   // Await inside the env: `fn` can return a lazy thenable, such as a Drizzle query.
   return runRequestToCompletion(() => envContext.run(env, async () => fn()));
-}
-
-export function withRuntimeBindings<T>(env: unknown, fn: () => T): T {
-  const bindings = asEnv(env);
-  return bindings ? envContext.run(bindings, fn) : fn();
 }
 
 /** Whether `name` is a framework binding hidden from user code; `rawEnv` is the unfiltered env. */

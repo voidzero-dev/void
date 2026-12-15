@@ -14,7 +14,7 @@ export function injectSvelteKitHooks(
   return editGetHooks(
     code,
     id,
-    `\n  const { withFrameworkRequest } = await import("void/_env");\n  const { handleDevTrigger } = await import(${JSON.stringify(dispatchPath)});`,
+    `\n  const { markDevRequests, withFrameworkRequest } = await import("void/_env");\n  markDevRequests();\n  const { handleDevTrigger } = await import(${JSON.stringify(dispatchPath)});`,
     `const __origHandle = handle ?? (({ event, resolve }) => resolve(event));\n` +
       `  handle = async ({ event, resolve }) => {\n` +
       `    const __voidEnv = event.platform?.env ?? (await import('cloudflare:workers')).env;\n` +

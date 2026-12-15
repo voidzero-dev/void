@@ -1545,8 +1545,8 @@ describe('Astro server entry', () => {
         .replaceAll(JSON.stringify(entry), '"./adapter-module.mjs"')
         .replaceAll(JSON.stringify(handler), '"./adapter-module.mjs"')
         .replace(
-          /^import \{ withFrameworkRequest \} from .*;$/m,
-          `import { withFrameworkRequest } from ${JSON.stringify(envUrl)};`,
+          /^import \{ ((?:markDevRequests, )?withFrameworkRequest) \} from .*;$/m,
+          (_line, names: string) => `import { ${names} } from ${JSON.stringify(envUrl)};`,
         )
         .replace(
           /^import \{ handleDevTrigger \} from .*;$/m,
@@ -1662,6 +1662,8 @@ export default { marker: "kept", fetch: handle };
         await server.close();
       }
       expect(code).toContain(JSON.stringify(normalizePath(join(root, '.void/dev-triggers.ts'))));
+      // Dev warns about callbacks that would run past production's 30-second cutoff.
+      expect(code).toContain('markDevRequests();');
       const wrapper = await importWrapper(
         root,
         code,
@@ -1708,6 +1710,7 @@ export default { marker: "kept", fetch: handle };
       expect(buildCode).toContain('withFrameworkRequest(env, respond, ctx)');
       expect(buildCode).not.toContain('dev-triggers');
       expect(buildCode).not.toContain('handleDevTrigger');
+      expect(buildCode).not.toContain('markDevRequests');
     },
   );
 
