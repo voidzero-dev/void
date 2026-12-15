@@ -277,8 +277,7 @@ describe('connectLiveStream', () => {
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
-  // The app has no handle for a replacement until it's placed, so the old one must still work.
-  it('removes an in-flight replacement through the handle it replaces', async () => {
+  it('does not let stale unsubscribe functions race in-flight replacements', async () => {
     let resolveReplacement: ((value: Response | PromiseLike<Response>) => void) | undefined;
     const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
       if (controlBody(init).operations[0]?.topic === 'post:13') {
@@ -308,8 +307,8 @@ describe('connectLiveStream', () => {
     await flushMicrotasks();
     expect(fetchMock).toHaveBeenCalledTimes(2);
 
-    const removed = unsubscribeOld();
-    await expect(secondUnsubscribe).rejects.toThrow('unsubscribed before it was placed');
+    await unsubscribeOld();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
 
     resolveReplacement!(
       Response.json({
@@ -318,18 +317,17 @@ describe('connectLiveStream', () => {
         results: [{ ok: true, kind: 'subscribe', id: 'card', topic: 'post:13' }],
       }),
     );
-    await removed;
-    expect(fetchMock).toHaveBeenCalledTimes(3);
-    expect(controlBody(fetchMock.mock.calls[2][1]).operations).toEqual([
-      { kind: 'unsubscribe', id: 'card' },
-    ]);
+    const unsubscribeNew = await secondUnsubscribe;
 
     source.emit(
       'message',
       JSON.stringify({ subscriptionId: 'card', topic: 'post:13', data: { ok: true } }),
     );
     expect(oldHandler).not.toHaveBeenCalled();
-    expect(newHandler).not.toHaveBeenCalled();
+    expect(newHandler).toHaveBeenCalledTimes(1);
+
+    await unsubscribeNew();
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
   it('serializes control requests while a previous flush is in flight', async () => {

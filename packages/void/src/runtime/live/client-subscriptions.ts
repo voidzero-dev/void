@@ -438,13 +438,18 @@ export class LiveClientSubscriptions {
   }
 
   /**
-   * Removes the subscription the handle belongs to. While a replacement for its id hasn't been
-   * placed yet, the app has no other handle for it, so this removes the replacement and whatever
-   * the server holds for the id. Once the replacement is placed, the old handle does nothing.
+   * Removes the subscription the handle belongs to. A replacement that's waiting to retry has no
+   * handle of its own yet, so the old handle removes it and whatever the server holds for the id.
+   * One still on its first request is left alone: switching without a gap subscribes the
+   * replacement first and then unsubscribes the old handle. Once placed, the old handle does
+   * nothing.
    */
   private remove(handle: LiveSubscription): Promise<void> {
     const subscription = this.wanted.get(handle.id);
-    if (!subscription || (subscription !== handle && subscription.resolved)) {
+    if (
+      !subscription ||
+      (subscription !== handle && (subscription.resolved || subscription.error === undefined))
+    ) {
       return Promise.resolve();
     }
     if (subscription.removal) {
