@@ -691,4 +691,6 @@ export { defer } from '../../pages/defer.ts';
 export { waitUntil } from '../request-local.ts';
 export type { Deferred, InferProps } from '../../pages/defer.ts';
 export { matchPage } from '../../pages/match.ts';
+export { requestLocal } from '../request-local.ts';
+export type { RequestLocal } from '../request-local.ts';
 export type { MatchPageOptions, PageMatch } from '../../pages/match.ts';

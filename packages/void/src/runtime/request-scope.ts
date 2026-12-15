@@ -5,11 +5,11 @@
  * WebSocket message or Durable Object call. Void's entry points open it through
  * `withRuntimeEnv`, framework wrappers through `withFrameworkRequest`, and nested calls
  * (rewrites, fallbacks) reuse it. Request locals and `waitUntil()` from `request-local.ts`
- * reach it through `globalThis`, so that module never imports this one.
+ * read the same store through `globalThis`, so that module never imports this one.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { outsideRequestError, REQUEST_LOCAL_RUNTIME_SYMBOL } from './request-local.ts';
-import type { RequestLocal, RequestLocalRuntime } from './request-local.ts';
+import { REQUEST_SCOPE_SYMBOL } from './request-local.ts';
+import type { RequestLocal, RequestScopeView } from './request-local.ts';
 import { isPrerender } from './routing/prerender-context.ts';
 
 /**
@@ -20,8 +20,7 @@ export type WaitUntilHost = {
   waitUntil(promise: Promise<unknown>): void;
 };
 
-export type RuntimeRequestScope = {
-  resources: Map<object, unknown>;
+export type RuntimeRequestScope = RequestScopeView & {
   /**
    * Void handles the whole request, including D1 bookmarks, so `void/db` may read D1
    * through one replica-capable session for it. A framework's request reads the primary.
@@ -36,16 +35,9 @@ export type RuntimeRequestScope = {
   onBackgroundError?: (error: unknown) => void;
 };
 
-/**
- * One process or isolate can evaluate this module more than once (Vite's SSR module
- * runner beside a bundled copy), so the store lives on `globalThis`. Change the key
- * when the scope's shape changes.
- */
-const REQUEST_SCOPE_SYMBOL: unique symbol = Symbol.for('void.runtimeRequestScope.v3');
-const shared = globalThis as {
-  [REQUEST_SCOPE_SYMBOL]?: AsyncLocalStorage<RuntimeRequestScope>;
-  [REQUEST_LOCAL_RUNTIME_SYMBOL]?: RequestLocalRuntime;
-};
+// Every copy of this module and of `request-local.ts` shares one store, under the key
+// `request-local.ts` documents.
+const shared = globalThis as { [REQUEST_SCOPE_SYMBOL]?: AsyncLocalStorage<RuntimeRequestScope> };
 shared[REQUEST_SCOPE_SYMBOL] ??= new AsyncLocalStorage<RuntimeRequestScope>();
 const requestScopeStorage: AsyncLocalStorage<RuntimeRequestScope> = shared[REQUEST_SCOPE_SYMBOL];
 
@@ -63,25 +55,7 @@ if (typeof navigator !== 'undefined' && navigator.userAgent === 'Cloudflare-Work
     .catch(() => {});
 }
 
-function requireScope(caller: string): RuntimeRequestScope {
-  const scope = requestScopeStorage.getStore();
-  if (!scope) {
-    throw outsideRequestError(caller);
-  }
-  return scope;
-}
-
-function readLocal<T>(scope: RuntimeRequestScope, key: RequestLocal<T>, init: () => T): T {
-  if (scope.resources.has(key)) {
-    return scope.resources.get(key) as T;
-  }
-  const value = init();
-  scope.resources.set(key, value);
-  return value;
-}
-
-function waitUntil(promise: Promise<unknown>): void {
-  const scope = requireScope('waitUntil()');
+function trackBackgroundWork(scope: RuntimeRequestScope, promise: Promise<unknown>): void {
   const work: Promise<void> = Promise.resolve(promise).then(
     () => {},
     (error: unknown) => {
@@ -101,15 +75,6 @@ function waitUntil(promise: Promise<unknown>): void {
   }
 }
 
-// Another copy of this module may have installed these first. Both share the store above.
-shared[REQUEST_LOCAL_RUNTIME_SYMBOL] ??= {
-  read: (caller, local, init) => readLocal(requireScope(caller), local, init),
-  write: (caller, local, value) => {
-    requireScope(caller).resources.set(local, value);
-  },
-  waitUntil,
-};
-
 /** @internal Read a local without throwing outside a request. */
 export function peekRequestLocal<T>(local: RequestLocal<T>): T | undefined {
   return requestScopeStorage.getStore() ? local.get() : undefined;
@@ -124,7 +89,14 @@ function createScope(
   sharesD1Session: boolean,
   host: WaitUntilHost | undefined,
 ): RuntimeRequestScope {
-  return { resources: new Map(), sharesD1Session, host, background: new Set() };
+  const scope: RuntimeRequestScope = {
+    resources: new Map(),
+    sharesD1Session,
+    host,
+    background: new Set(),
+    waitUntil: (promise) => trackBackgroundWork(scope, promise),
+  };
+  return scope;
 }
 
 async function settleBackground(scope: RuntimeRequestScope): Promise<void> {

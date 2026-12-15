@@ -21,6 +21,8 @@ Choose the relevant page under that docs root.
   Use a Cloudflare Worker build, including Pages with prerendering. Supply required values
   in `vars`, including a test `DATABASE_URL` for PostgreSQL or MySQL. Read `app.url` and
   `app.env` again after each reset. Void doesn't migrate or reset external databases.
+- For per-request state, read `guide/request-state.md`. Use `requestLocal()` from `void`, not
+  `authContext` or a new `AsyncLocalStorage`.
 - For work a response shouldn't wait for, use `waitUntil()` from `void`, which works on every
   target and in tests. See `guide/server-routing.md#background-work`.
 - For a Content Security Policy, send one with Hono's `secureHeaders` and pass `useNonce()` to

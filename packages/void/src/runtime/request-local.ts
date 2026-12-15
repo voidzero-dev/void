@@ -1,10 +1,9 @@
 /**
  * Request-scoped state and background work, as app code sees them.
  *
- * This module imports nothing, so it can load wherever `void` does, including the browser. The
- * scope itself, built on AsyncLocalStorage, lives in `request-scope.ts`, which installs the
- * functions below on `globalThis` when it loads. Only it can open a request, so without it there
- * is none.
+ * Page modules import from `void` beside their loaders, so this module also loads in the
+ * browser and imports nothing. It reads the request scope that `request-scope.ts` keeps on
+ * `globalThis`. Only that server-only module opens a request, so without it there is none.
  */
 
 /** A value that lives for one request. */
@@ -15,18 +14,24 @@ export interface RequestLocal<T> {
   set(value: T): void;
 }
 
-/** @internal What `request-scope.ts` provides to this module. */
-export type RequestLocalRuntime = {
-  read<T>(caller: string, local: RequestLocal<T>, init: () => T): T;
-  write<T>(caller: string, local: RequestLocal<T>, value: T): void;
+/**
+ * @internal The `globalThis` key of the request scope's AsyncLocalStorage. One process or
+ * isolate can evaluate the runtime more than once (Vite's SSR module runner beside a bundled
+ * copy), and every copy must share one store. Change the key when the scope's shape changes.
+ */
+export const REQUEST_SCOPE_SYMBOL: unique symbol = Symbol.for('void.runtimeRequestScope.v3');
+
+/** @internal What every copy of this module reads from the current scope. */
+export type RequestResources = Map<object, unknown>;
+
+/** @internal What every copy of this module uses from the current scope. */
+export type RequestScopeView = {
+  resources: RequestResources;
+  /** Tracks `promise` for this request and hands it to the entry point's `waitUntil`. */
   waitUntil(promise: Promise<unknown>): void;
 };
 
-/** @internal Change the key when the runtime's shape changes. */
-export const REQUEST_LOCAL_RUNTIME_SYMBOL: unique symbol = Symbol.for(
-  'void.requestLocalRuntime.v2',
-);
-const shared = globalThis as { [REQUEST_LOCAL_RUNTIME_SYMBOL]?: RequestLocalRuntime };
+type ScopeStore = { getStore(): RequestScopeView | undefined };
 
 /** @internal The error for a request local or background work with no request running. */
 export function outsideRequestError(caller: string): Error {
@@ -37,22 +42,39 @@ export function outsideRequestError(caller: string): Error {
   );
 }
 
-function runtime(caller: string): RequestLocalRuntime {
-  const installed = shared[REQUEST_LOCAL_RUNTIME_SYMBOL];
-  if (!installed) {
+function requireScope(caller: string): RequestScopeView {
+  const scope = (globalThis as { [REQUEST_SCOPE_SYMBOL]?: ScopeStore })[
+    REQUEST_SCOPE_SYMBOL
+  ]?.getStore();
+  if (!scope) {
     throw outsideRequestError(caller);
   }
-  return installed;
+  return scope;
 }
 
-/** @internal Create a value that lives for one request. Declare it once, at module scope. */
+/** @internal Read `key` from a request's resources, creating it with `init` on first use. */
+export function readRequestResource<T>(
+  resources: RequestResources,
+  // oxlint-disable-next-line quality/no-object-parameters -- Resources are keyed by object identity.
+  key: object,
+  init: () => T,
+): T {
+  if (resources.has(key)) {
+    return resources.get(key) as T;
+  }
+  const value = init();
+  resources.set(key, value);
+  return value;
+}
+
+/** Create a value that lives for one request. Declare it once, at module scope. */
 export function requestLocal<T>(init: () => T): RequestLocal<T> {
   const local: RequestLocal<T> = {
     get() {
-      return runtime('requestLocal.get()').read('requestLocal.get()', local, init);
+      return readRequestResource(requireScope('requestLocal.get()').resources, local, init);
     },
     set(value) {
-      runtime('requestLocal.set()').write('requestLocal.set()', local, value);
+      requireScope('requestLocal.set()').resources.set(local, value);
     },
   };
   return local;
@@ -64,5 +86,5 @@ export function requestLocal<T>(init: () => T): RequestLocal<T> {
  * code that runs during a request. Throws outside a request.
  */
 export function waitUntil(promise: Promise<unknown>): void {
-  runtime('waitUntil()').waitUntil(promise);
+  requireScope('waitUntil()').waitUntil(promise);
 }

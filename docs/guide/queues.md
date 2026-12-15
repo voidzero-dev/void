@@ -34,6 +34,8 @@ export default defineQueue<Message>(async (batch, env) => {
 
 Files or directories starting with `_` are ignored.
 
+Each batch is one [request](./request-state.md#what-counts-as-a-request): request locals start fresh for every batch.
+
 A queue handler gets no `ctx`. To keep work running after the batch, use [`waitUntil()`](./server-routing.md#background-work) from `void`.
 
 ## Sending messages

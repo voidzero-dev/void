@@ -1247,11 +1247,15 @@ export default async function () {
     writeFileSync(join(projectRoot, 'db', 'schema.ts'), 'export {};\n');
     const jobs = writeReadEnvJobs(
       projectRoot,
-      `import { setSession } from 'void/db';
+      `import { requestLocal } from 'void/handler';
+import { setSession } from 'void/db';
+
+const runs = requestLocal(() => 0);
 
 export default async function () {
-  // Still in the job's request after an await.
+  runs.set(runs.get() + 1);
   await Promise.resolve();
+  if (runs.get() !== 1) throw new Error('lost the request local');
   try {
     setSession('first-primary');
   } catch (error) {

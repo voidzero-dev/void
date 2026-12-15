@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -5,8 +6,15 @@ import { fileURLToPath } from 'node:url';
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
 import { build } from 'vite';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
+import {
+  createIsolatedPlayground,
+  killChild,
+  spawnFixtureServer,
+  startServer,
+} from '../../../../test/integration-helpers.ts';
 import { compileRouteTable, compileWorkerEntry } from '../../src/router/compile.ts';
 import type { ScanResult } from '../../src/router/scan.ts';
+import { createTestApp } from '../../src/testing/index.ts';
 
 const source = (file: string) =>
   fileURLToPath(new URL(`../../src/runtime/${file}`, import.meta.url));
@@ -24,7 +32,7 @@ function write(path: string, contents: string): void {
 // Each handler records what its request saw across an await and writes that to KV, so the
 // test can tell every invocation had a request of its own.
 const files = {
-  'src/trail.ts': `import { requestLocal } from '#request-local';
+  'src/trail.ts': `import { requestLocal } from 'void';
 export const trail = requestLocal(() => []);
 `,
   'routes/visit.ts': `import { trail } from '../src/trail.ts';
@@ -51,6 +59,13 @@ export default async function (controller, env) {
   trail.get().push('cron ' + controller.cron);
   await Promise.resolve();
   await env.EVENTS.put('cron', JSON.stringify(trail.get()));
+}
+`,
+  'email/_default.ts': `import { trail } from '../src/trail.ts';
+export default async function (message, env) {
+  trail.get().push('email ' + message.from);
+  await Promise.resolve();
+  await env.EVENTS.put('email', JSON.stringify(trail.get()));
 }
 `,
   'queues/emails.ts': `import { trail } from '../src/trail.ts';
@@ -135,6 +150,7 @@ describe('the request scope in a generated Worker', () => {
         { filePath: 'audits.ts', name: 'audits', bindingName: 'QUEUE_AUDITS' },
       ],
       pages: { pages: [], layouts: [], namedLayouts: [] },
+      email: { addresses: [], defaultHandler: '_default.ts' },
     };
     const runtimeEnvPath = source('env/runtime.ts');
     const routeTable = join(directory, 'generated-routes.ts');
@@ -154,13 +170,20 @@ describe('the request scope in a generated Worker', () => {
           homeDir: directory,
           reactRefresh: false,
           auth: null,
+          emailDir: join(directory, 'email'),
         },
       ),
     );
     const entry = join(directory, 'worker.ts');
     writeFileSync(
       entry,
-      compileWorkerEntry({ webSocketClasses: ['ChatWs'], hasQueues: true, runtimeEnvPath }),
+      compileWorkerEntry({
+        webSocketClasses: ['ChatWs'],
+        hasQueues: true,
+        hasEmail: true,
+        runtimeEnvPath,
+        runtimeEmailPath: source('email/index.ts'),
+      }),
     );
     const output = join(directory, 'output');
     await build({
@@ -178,9 +201,8 @@ describe('the request scope in a generated Worker', () => {
             if (id === 'void') {
               return source('handler/index.ts');
             }
-            // The fixture reads the request scope through Void's internal request locals.
-            if (id === '#request-local') {
-              return source('request-local.ts');
+            if (id === 'void/_email-protocol') {
+              return source('email/protocol.ts');
             }
           },
         },
@@ -207,6 +229,8 @@ describe('the request scope in a generated Worker', () => {
         scriptPath: join(output, 'worker.mjs'),
         kvNamespaces: ['EVENTS'],
         queueConsumers: ['emails', 'audits'],
+        // Lets the test deliver mail through Miniflare's local email endpoint.
+        unsafeTriggerHandlers: true,
         durableObjects: { CHAT_WS: { className: 'ChatWs', useSQLite: true } },
       }),
     );
@@ -242,6 +266,23 @@ describe('the request scope in a generated Worker', () => {
     expect(await event('queue')).toEqual(['message 1', 'message 2']);
   });
 
+  it('runs each inbound email as one request', async () => {
+    const raw = [
+      'From: sender@example.com',
+      'To: inbox@example.com',
+      'Subject: Hello',
+      'Message-ID: <request-local@example.com>',
+      '',
+      'Body',
+    ].join('\r\n');
+    const response = await runtime.dispatchFetch(
+      new URL('/cdn-cgi/local/email?from=sender@example.com&to=inbox@example.com', url),
+      { method: 'POST', body: raw },
+    );
+    expect(response.status).toBe(200);
+    expect(await event('email')).toEqual(['email sender@example.com']);
+  });
+
   it('runs each WebSocket message as its own request', async () => {
     const response = await runtime.dispatchFetch(new URL('/chat', url), {
       headers: { Upgrade: 'websocket' },
@@ -273,4 +314,112 @@ describe('the request scope in a generated Worker', () => {
     expect(result.outcome).toBe('ok');
     expect(await event('queue-background')).toBe(2);
   });
+});
+
+// Built and served with `voidPlugin()`, so pages import `void` the way apps do: through the
+// plugin's alias and code-split chunks in a build, and through Vite's SSR module runner in dev.
+describe('request locals in a Pages app built with voidPlugin', () => {
+  const pages = {
+    'vite.config.ts': `import { voidReact } from '@void/react/plugin';
+import { voidPlugin } from 'void';
+export default { plugins: [voidPlugin(), voidReact()] };
+`,
+    'src/trail.ts': `import { requestLocal } from 'void';
+export const trail = requestLocal((): Array<string> => []);
+`,
+    'middleware/01.trail.ts': `import { defineMiddleware } from 'void';
+import { trail } from '../src/trail.ts';
+export default defineMiddleware(async (c, next) => {
+  trail.get().push('middleware ' + c.req.query('id'));
+  await next();
+});
+`,
+    'pages/trail.server.ts': `import type { Deferred } from '@void/react';
+import { defineHandler, defer } from 'void';
+import { trail } from '../src/trail.ts';
+const tick = () => new Promise((resolve) => setTimeout(resolve, 10));
+export type Props = Readonly<{ loaded: string; streamed: Deferred<string> }>;
+export const loader = defineHandler<Props>(async () => {
+  trail.get().push('loader');
+  await tick();
+  return {
+    loaded: 'loaded=' + trail.get().join('|'),
+    streamed: defer(async () => {
+      await tick();
+      trail.get().push('defer');
+      return 'streamed=' + trail.get().join('|');
+    }),
+  };
+});
+`,
+    'pages/trail.tsx': `import { Suspense, use } from 'react';
+import type { Props } from './trail.server.ts';
+function Streamed({ streamed }: Pick<Props, 'streamed'>) {
+  return <p>{use(streamed)}</p>;
+}
+export default function TrailPage({ loaded, streamed }: Props) {
+  return (
+    <main>
+      <p>{loaded}</p>
+      <Suspense fallback={<p>waiting</p>}>
+        <Streamed streamed={streamed} />
+      </Suspense>
+    </main>
+  );
+}
+`,
+  };
+  let root: string;
+  let cleanup: () => void;
+
+  beforeAll(() => {
+    // The playground brings its installed `@void/react` and React; its own app files go.
+    ({ root, cleanup } = createIsolatedPlayground(
+      fileURLToPath(new URL('../../../..', import.meta.url)),
+      'playground/react-pages',
+    ));
+    for (const path of ['db', 'middleware', 'pages', 'public', 'routes', 'src', 'void.config.ts']) {
+      rmSync(join(root, path), { recursive: true, force: true });
+    }
+    for (const [path, contents] of Object.entries(pages)) {
+      mkdirSync(dirname(join(root, path)), { recursive: true });
+      writeFileSync(join(root, path), contents);
+    }
+    execFileSync('vp', ['build'], { cwd: root, stdio: 'pipe' });
+  }, 120_000);
+
+  afterAll(() => {
+    cleanup?.();
+  });
+
+  it('shares one value across middleware, the loader and defer()', async () => {
+    await using app = await createTestApp({ root });
+    const [a, b] = await Promise.all(['a', 'b'].map((id) => app.fetch(`/trail?id=${id}`)));
+    const [htmlA, htmlB] = await Promise.all([a.text(), b.text()]);
+    expect(htmlA).toContain('loaded=middleware a|loader');
+    expect(htmlA).toContain('streamed=middleware a|loader|defer');
+    expect(htmlB).toContain('loaded=middleware b|loader');
+    expect(htmlB).toContain('streamed=middleware b|loader|defer');
+  });
+
+  it('shares one value across middleware, the loader and defer() in vp dev', async () => {
+    let child: ReturnType<typeof spawnFixtureServer> | undefined;
+    try {
+      const server = await startServer(
+        (port) => (child = spawnFixtureServer(root, 'dev', port)),
+        60_000,
+      );
+      const [a, b] = await Promise.all(
+        ['a', 'b'].map(async (id) => (await fetch(`${server.base}/trail?id=${id}`)).text()),
+      );
+      expect(a).toContain('loaded=middleware a|loader');
+      expect(a).toContain('streamed=middleware a|loader|defer');
+      expect(b).toContain('loaded=middleware b|loader');
+      expect(b).toContain('streamed=middleware b|loader|defer');
+    } finally {
+      if (child) {
+        await killChild(child);
+      }
+    }
+  }, 90_000);
 });
