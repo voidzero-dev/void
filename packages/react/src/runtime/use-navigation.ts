@@ -1,5 +1,6 @@
 import {
   createElement,
+  use,
   useContext,
   useLayoutEffect,
   useMemo,
@@ -9,7 +10,11 @@ import {
   useSyncExternalStore,
 } from 'react';
 import type { JSX, ReactNode } from 'react';
-import { createNavigationStore, createStaticNavigationStore } from 'void/pages-client';
+import {
+  createNavigationStore,
+  createStaticNavigationStore,
+  idleNavigationState,
+} from 'void/pages-client';
 import type { NavigationState, NavigationStore } from 'void/pages-client';
 import { NavigationContext, NavigationStoreContext } from './context.ts';
 
@@ -22,11 +27,15 @@ export function useNavigation(): NavigationState {
   return useNavigationSelection(store, store.subscribe, identity);
 }
 
+/**
+ * Under a router, NavigationContext changes on every visit, so reading it would re-render every
+ * Link. Without one, as in tests or Storybook, NavigationContext supplies the state.
+ */
 export function useNavigationStore(): NavigationStore {
-  const navigation = useContext(NavigationContext);
   const store = useContext(NavigationStoreContext);
+  const navigation = store === null ? use(NavigationContext) : null;
   return useMemo(
-    () => (navigation === null ? store : createStaticNavigationStore(navigation)),
+    () => store ?? createStaticNavigationStore(navigation ?? idleNavigationState()),
     [navigation, store],
   );
 }
@@ -76,5 +85,9 @@ export function RouterNavigationProvider({
   useLayoutEffect(() => {
     store.set(value);
   }, [store, value]);
-  return createElement(NavigationStoreContext.Provider, { value: store }, children);
+  return createElement(
+    NavigationContext.Provider,
+    { value },
+    createElement(NavigationStoreContext.Provider, { value: store }, children),
+  );
 }

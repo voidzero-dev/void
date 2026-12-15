@@ -5,6 +5,7 @@ import {
   createElement,
   Fragment,
   startTransition,
+  useContext,
   useEffect,
   useLayoutEffect,
   useState,
@@ -190,12 +191,20 @@ it('re-renders only the store readers whose selection a visit changes', () => {
       return href;
     },
   });
+  const contextStates: Array<string> = [];
   function NavigationProbe() {
     const { state } = useNavigation();
     const { pending } = useLinkStatus('/posts/2');
     useLayoutEffect(() => {
       states.push(state + '/' + pending);
     }, [state, pending]);
+    return null;
+  }
+  function ContextProbe() {
+    const { state } = useContext(NavigationContext);
+    useLayoutEffect(() => {
+      contextStates.push(state);
+    }, [state]);
     return null;
   }
   const container = document.createElement('div');
@@ -212,23 +221,13 @@ it('re-renders only the store readers whose selection a visit changes', () => {
             Router,
             null,
             createElement(NavigationProbe),
+            createElement(ContextProbe),
             hrefs.map((href) => createElement(Link, { key: href, ...countedLink(href) })),
-            createElement(
-              NavigationContext.Provider,
-              {
-                value: {
-                  state: 'loading',
-                  location: new URL('/scoped', router.url),
-                  method: 'GET',
-                },
-              },
-              createElement(Link, { href: '/scoped' }, 'Scoped'),
-            ),
           ),
         ),
       );
     });
-    expect(pendingHrefs()).toEqual(['/scoped']);
+    expect(pendingHrefs()).toEqual([]);
 
     act(() =>
       setNavigation({
@@ -237,13 +236,14 @@ it('re-renders only the store readers whose selection a visit changes', () => {
         method: 'GET',
       }),
     );
-    expect(pendingHrefs()).toEqual(['/posts/2', '/scoped']);
+    expect(pendingHrefs()).toEqual(['/posts/2']);
     expect(Object.fromEntries(renders)).toEqual({ '/posts/1': 1, '/posts/2': 2, '/posts/3': 1 });
 
     act(() => setNavigation(idleNavigationState()));
-    expect(pendingHrefs()).toEqual(['/scoped']);
+    expect(pendingHrefs()).toEqual([]);
     expect(Object.fromEntries(renders)).toEqual({ '/posts/1': 1, '/posts/2': 3, '/posts/3': 1 });
     expect(states).toEqual(['idle/false', 'loading/true', 'idle/false']);
+    expect(contextStates).toEqual(['idle', 'loading', 'idle']);
   } finally {
     act(() => root.unmount());
   }
