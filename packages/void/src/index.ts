@@ -431,6 +431,9 @@ export function voidPlugin(options?: {
   // envPlugin.config so mergeBindings can gate credential injection on 'serve'.
   let viteCommand: 'serve' | 'build' = 'build';
   let versionMetadataBinding: string | undefined;
+  let authoredWorkerFirst = false;
+  let workerFirstNote: string | undefined;
+  let workerFirstNoteShown = false;
 
   // Merge curated wrangler fields from void.config.ts
   const wranglerCompat = isNodeTarget(config.target) ? undefined : readWranglerCompat(root, config);
@@ -489,6 +492,8 @@ export function voidPlugin(options?: {
       flagsCredentials,
     });
     versionMetadataBinding = merged.versionMetadataBinding;
+    authoredWorkerFirst = merged.authoredWorkerFirst;
+    workerFirstNote = merged.workerFirstNote;
     return merged.patch;
   }
 
@@ -669,6 +674,12 @@ export function voidPlugin(options?: {
       return { ...serverConfig, environments };
     },
     configResolved(resolved) {
+      // The Cloudflare plugin's `config` hook, which runs `mergeBindings`, has run by now.
+      // A build resolves the config once per environment, so the note prints once.
+      if (workerFirstNote && !workerFirstNoteShown) {
+        workerFirstNoteShown = true;
+        resolved.logger.warn(workerFirstNote);
+      }
       if (resolved.command === 'build') {
         for (const { build } of Object.values(resolved.environments)) {
           if ('voidKeepFrameworkNames' in build) {
@@ -1252,8 +1263,11 @@ export function voidPlugin(options?: {
     workflows,
     websocketTombstones,
     onDevAssetRoutingPolicyChange: updateDevAssetRoutingPolicy,
-    // Native builds of eligible apps let Cloudflare serve hashed build files directly.
-    assetWorkerBypass: true,
+    // Native builds of eligible apps let Cloudflare serve hashed build files directly. Rules
+    // the app adds to `run_worker_first` keep the Worker in front, so they turn this off.
+    get assetWorkerBypass() {
+      return !authoredWorkerFirst;
+    },
   });
 
   return [

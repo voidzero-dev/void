@@ -1,0 +1,85 @@
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { createBuilder, createLogger, preview } from 'vite';
+import type { InlineConfig } from 'vite';
+import { afterEach, expect, it, vi } from 'vite-plus/test';
+import { createPackageFixtureDir } from '../../../../test/integration-helpers.ts';
+import { voidPlugin } from '../../src/index.ts';
+
+const packageRoot = join(import.meta.dirname, '../..');
+const roots: Array<string> = [];
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  for (const root of roots.splice(0)) {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+function createApp(runWorkerFirst: Array<string>): string {
+  const root = createPackageFixtureDir(packageRoot, 'void-native-run-worker-first-');
+  roots.push(root);
+  writeFileSync(join(root, 'package.json'), JSON.stringify({ type: 'module' }));
+  writeFileSync(
+    join(root, 'void.config.ts'),
+    `export default ${JSON.stringify({
+      worker: { compatibility_date: '2026-02-24' },
+      cloudflare: { assets: { run_worker_first: runWorkerFirst } },
+    })};`,
+  );
+  mkdirSync(join(root, 'routes'));
+  writeFileSync(join(root, 'routes/hello.ts'), "export const GET = (c) => c.text('hello');\n");
+  mkdirSync(join(root, 'public'));
+  writeFileSync(join(root, 'public/logo.svg'), '<svg></svg>');
+  vi.spyOn(process, 'cwd').mockReturnValue(root);
+  // Other test files start Workers at the same time; leave the default inspector port to them.
+  vi.stubEnv('VOID_INSPECTOR_PORT', 'false');
+  return root;
+}
+
+it.each([
+  // `/*` matches the same paths as Void's `/**`, which Cloudflare rejects as redundant.
+  [['/*'], ['/**'], []],
+  // `!/hello` would send Void's route to the asset layer, which has no file for it.
+  [['/hello*', '!/hello'], ['/**', '/hello*'], ['!/hello']],
+])(
+  'combines authored run_worker_first %j with Void rules in a native build',
+  async (authored, combined, dropped) => {
+    const root = createApp(authored);
+    const logger = createLogger('silent');
+    const warn = vi.spyOn(logger, 'warn');
+    const config = (): InlineConfig => ({
+      root,
+      configFile: false,
+      customLogger: logger,
+      plugins: [voidPlugin()],
+    });
+    // `null` picks the builder as `vp build` does.
+    await (await createBuilder(config(), null)).buildApp();
+    const wrangler = JSON.parse(readFileSync(join(root, 'dist/ssr/wrangler.json'), 'utf8')) as {
+      assets: { run_worker_first: unknown };
+    };
+    expect(wrangler.assets.run_worker_first).toEqual(combined);
+    const notes = warn.mock.calls
+      .map(([message]) => message)
+      .filter((message) => message.includes('run_worker_first'));
+    expect(notes).toEqual(
+      dropped.length
+        ? [
+            `Skipping cloudflare.assets.run_worker_first ${dropped.join(', ')}, which could match a path Void sends to the Worker. Those requests run the Worker first.`,
+          ]
+        : [],
+    );
+    const server = await preview({ ...config(), preview: { host: '127.0.0.1', port: 0 } });
+    try {
+      const base = server.resolvedUrls!.local[0];
+      const hello = await fetch(new URL('/hello', base));
+      expect(hello.status).toBe(200);
+      expect(await hello.text()).toBe('hello');
+      expect(await (await fetch(new URL('/logo.svg', base))).text()).toBe('<svg></svg>');
+    } finally {
+      await server.close();
+    }
+  },
+);

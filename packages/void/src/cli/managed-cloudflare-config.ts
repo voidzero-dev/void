@@ -2,7 +2,7 @@ import { isRecord } from '@void/deploy-core';
 import type { DeployManifest } from '@void/deploy-core';
 import type { VoidConfig } from '../config.ts';
 import { managedCloudflareKeySupport } from './managed-cloudflare-support.ts';
-import { coversWorkerFirstRule } from './worker-first-rules.ts';
+import { workerFirstExclusionNote } from './worker-first-rules.ts';
 
 export const MANAGED_CLOUDFLARE_SUPPORT_DOCS =
   'https://void.cloud/reference/cloudflare-platform-support';
@@ -333,16 +333,8 @@ export function managedWorkerFirstNote(
   config: VoidConfig,
   manifest: DeployManifest,
 ): string | undefined {
-  const authored = config.cloudflare?.assets?.run_worker_first;
-  const packaged = manifest.assetConfig?.run_worker_first;
-  const kept = Array.isArray(packaged) ? packaged : [];
-  // A kept exclusion ending in `*` also covers the narrower ones Cloudflare calls redundant.
-  const dropped = (Array.isArray(authored) ? authored : []).filter(
-    (rule) =>
-      rule.startsWith('!') &&
-      !kept.some((other) => other === rule || coversWorkerFirstRule(other, rule)),
+  return workerFirstExclusionNote(
+    config.cloudflare?.assets?.run_worker_first,
+    manifest.assetConfig?.run_worker_first,
   );
-  return dropped.length
-    ? `Skipping cloudflare.assets.run_worker_first ${dropped.join(', ')}, which could match a path Void sends to the Worker. Those requests run the Worker first.`
-    : undefined;
 }

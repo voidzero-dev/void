@@ -1,6 +1,7 @@
 import { appendSqliteClassMigration } from '@void/deploy-core';
 import type { ApplicationAnalysis } from './application-analysis.ts';
 import { SEND_EMAIL_BINDING } from './cli/email-cloudflare.ts';
+import { combineWorkerFirstRules, workerFirstExclusionNote } from './cli/worker-first-rules.ts';
 import type { resolveLiveBindingConfig } from './cli/wrangler.ts';
 import {
   findBindingNameOwner,
@@ -70,6 +71,10 @@ function currentMigrations(
 type WorkerBindingPatch = {
   patch: Partial<WorkerConfig>;
   versionMetadataBinding: string | undefined;
+  /** Whether `cloudflare.assets.run_worker_first` in void.config.ts adds to Void's rules. */
+  authoredWorkerFirst: boolean;
+  /** The note naming authored exclusions dropped from `run_worker_first`. */
+  workerFirstNote: string | undefined;
 };
 
 export function mergeWorkerBindings(
@@ -171,9 +176,23 @@ export function mergeWorkerBindings(
   // wrangler settings instead of letting the Cloudflare plugin concatenate
   // them with generated rules. This preserves static-first behavior for
   // API-only apps while avoiding asset-served HTML bypassing middleware.
+  // `run_worker_first` in void.config.ts adds to Void's rules, combined so
+  // Cloudflare accepts them and Void's routes keep reaching the Worker.
+  const authoredWorkerFirst = config.cloudflare?.assets?.run_worker_first;
+  let workerFirstCombined = false;
+  let workerFirstNote: string | undefined;
   if (workerConfig.assets && resolved.assets) {
     delete (resolved.assets as Record<string, unknown>).not_found_handling;
     delete (resolved.assets as Record<string, unknown>).run_worker_first;
+    if (authoredWorkerFirst !== undefined) {
+      const combined = combineWorkerFirstRules(
+        (workerConfig.assets as { run_worker_first?: unknown }).run_worker_first,
+        authoredWorkerFirst,
+      );
+      result.assets = { ...workerConfig.assets, run_worker_first: combined };
+      workerFirstCombined = true;
+      workerFirstNote = workerFirstExclusionNote(authoredWorkerFirst, combined);
+    }
   }
 
   // D1 — auth requires the app DB only for sqlite apps
@@ -561,5 +580,10 @@ export function mergeWorkerBindings(
       ? [{ name: liveConfig.bindingName, class_name: liveConfig.className }]
       : []),
   ]);
-  return { patch: result, versionMetadataBinding };
+  return {
+    patch: result,
+    versionMetadataBinding,
+    authoredWorkerFirst: workerFirstCombined,
+    workerFirstNote,
+  };
 }

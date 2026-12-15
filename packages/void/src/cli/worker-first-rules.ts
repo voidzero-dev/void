@@ -34,7 +34,7 @@ function workerFirstRulesOverlap(a: string, b: string): boolean {
  * Whether Cloudflare counts `rule` as redundant beside `wide`: `wide` ends with `*` and
  * `rule` starts with the text before it. Every path `rule` matches, `wide` matches too.
  */
-export function coversWorkerFirstRule(wide: string, rule: string): boolean {
+function coversWorkerFirstRule(wide: string, rule: string): boolean {
   return wide.endsWith('*') && rule.startsWith(wide.slice(0, -1));
 }
 
@@ -102,4 +102,21 @@ export function combineWorkerFirstRules(
       ...workerFirstExclusionsOutside(appRules, voidInclude),
     ]),
   ];
+}
+
+/**
+ * The note for authored exclusions missing from the combined rules because they could match
+ * a path Void sends to the Worker, or `undefined` for none. A kept exclusion ending in `*`
+ * also covers the narrower ones Cloudflare calls redundant.
+ */
+export function workerFirstExclusionNote(authored: unknown, combined: unknown): string | undefined {
+  const kept = workerFirstRules(combined);
+  const dropped = workerFirstRules(authored).filter(
+    (rule) =>
+      rule.startsWith('!') &&
+      !kept.some((other) => other === rule || coversWorkerFirstRule(other, rule)),
+  );
+  return dropped.length
+    ? `Skipping cloudflare.assets.run_worker_first ${dropped.join(', ')}, which could match a path Void sends to the Worker. Those requests run the Worker first.`
+    : undefined;
 }

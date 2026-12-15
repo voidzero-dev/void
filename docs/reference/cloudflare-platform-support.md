@@ -4,7 +4,7 @@ description: 'Which cloudflare keys in void.config.ts work on a Void platform, a
 
 # Cloudflare Keys on a Void Platform
 
-`void deploy --platform cloudflare` passes every [`cloudflare`](./config.md#cloudflare) key in `void.config.ts` to your Worker. A Void platform runs your app as one project among many in its own Cloudflare account, so it honors only the keys below. It skips keys that don't change what your code receives, such as `routes`. When your config sets a key the platform can't honor, `void deploy` stops before building and names the key.
+`void deploy --platform cloudflare` passes every [`cloudflare`](./config.md#cloudflare) key in `void.config.ts` to your Worker, adding `assets.run_worker_first` to the rules Void infers. A Void platform runs your app as one project among many in its own Cloudflare account, so it honors only the keys below. It skips keys that don't change what your code receives, such as `routes`. When your config sets a key the platform can't honor, `void deploy` stops before building and names the key.
 
 ## When a Deploy Stops
 
