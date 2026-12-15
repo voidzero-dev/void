@@ -100,25 +100,37 @@ export class LiveTopic {
         return response;
       }
     }
-    // A topic that fits in the root looks for stale rows as soon as it's full, as it always has.
-    let result = await this.store(request, partCapacity(max, 0), partLimit === 1);
+    // A topic without parts looks for stale rows as soon as the root is full, as it always has,
+    // so a part opens only past 256 live subscribers.
+    let result = await this.store(request, partCapacity(max, 0), parts.count === 1);
     if (typeof result === 'number') {
       return this.accepted(request, 0, result);
     }
     if (result === 'revoked' || partLimit === 1) {
       return registerRefusal(result);
     }
+    const markedFull: Array<number> = [];
     for (let part = 1; part < parts.count; part++) {
-      if (!this.partState(part).full) {
-        const response = await this.tryPart(request, part);
-        if (response) {
-          return response;
-        }
+      if (this.partState(part).full) {
+        markedFull.push(part);
+        continue;
+      }
+      const response = await this.tryPart(request, part);
+      if (response) {
+        return response;
       }
     }
     if (parts.count < partLimit) {
       const part = parts.count++;
       await this.state.storage.put(partsKey(request.streamId, request.topicKey), parts.count);
+      const response = await this.tryPart(request, part);
+      if (response) {
+        return response;
+      }
+    }
+    // A part marked full may have room since: an unsubscribe there doesn't reach the root, and
+    // the part replaces this connection's own older row.
+    for (const part of markedFull) {
       const response = await this.tryPart(request, part);
       if (response) {
         return response;

@@ -1250,7 +1250,7 @@ describe('live topic parts, revoke and resume', () => {
     });
   });
 
-  it('places subscribers in a part without checking every root connection', async () => {
+  it('checks the root connections only for the subscribe that opens part 1', async () => {
     let checks = 0;
     const harness = createHarness({
       fetch(_name, request) {
@@ -1261,7 +1261,46 @@ describe('live topic parts, revoke and resume', () => {
       },
     });
     await openConnections(harness, 260);
-    expect(checks).toBe(0);
+    // Subscriber 257 finds no stale rows among the root's 256 and opens part 1. The rest go
+    // straight there.
+    expect(checks).toBe(256);
+  });
+
+  it('keeps a topic under 256 live subscribers in the root when some rows are stale', async () => {
+    const harness = createHarness();
+    await openConnections(harness, 256);
+    for (let index = 0; index < 10; index++) {
+      harness.restart(`live:app:connection:connection-${index}`);
+    }
+    const late = await openConnection(harness, 'connection-late-root');
+    expect((await late.control([subscribe('post:12')]))[0].ok).toBe(true);
+
+    const topicKey = await topicDigest('app', 'post:12');
+    expect(await harness.subscriberCount(`live:app:topic:${topicKey}`)).toBe(247);
+    expect(await harness.subscriberCount(`live:app:topic:${topicKey}:part:1`)).toBe(0);
+  });
+
+  it('takes a place freed in a part the root marked full', async () => {
+    const harness = createHarness();
+    const limits = { ...PARTS_LIMITS, maxSubscriptionsPerTopic: 300 };
+    const connections = await openConnections(harness, 300, limits);
+
+    // The unsubscribe goes straight to part 1, so the root still thinks it's full.
+    await connections[280].control([{ kind: 'unsubscribe', id: 'card' }]);
+    const late = await openConnection(harness, 'connection-late-full', 'user:1', limits);
+    expect((await late.control([subscribe('post:12')]))[0].ok).toBe(true);
+  });
+
+  it('replaces its own row in a full part after its connection object restarted', async () => {
+    const harness = createHarness();
+    const limits = { ...PARTS_LIMITS, maxSubscriptionsPerTopic: 300 };
+    await openConnections(harness, 300, limits);
+
+    harness.restart('live:app:connection:connection-299');
+    const reconnected = await openConnection(harness, 'connection-299', 'user:1', limits);
+    expect((await reconnected.control([subscribe('post:12')]))[0].ok).toBe(true);
+    const topicKey = await topicDigest('app', 'post:12');
+    expect(await harness.subscriberCount(`live:app:topic:${topicKey}:part:1`)).toBe(44);
   });
 
   it('refuses an event too large for any subscriber before delivering it to others', async () => {
@@ -1364,6 +1403,7 @@ describe('live topic parts, revoke and resume', () => {
     const limits = { ...LIMITS, maxSubscriptionsPerTopic: 768 };
     await openConnections(harness, 768, limits);
     const extra = await openConnection(harness, 'connection-refused', 'user:1', limits);
+    checks = 0;
 
     expect((await extra.control([subscribe('post:12')]))[0]).toMatchObject({
       error: { code: 'TOPIC_FULL' },
