@@ -18,7 +18,7 @@ import {
   proxyTokenRotationTarget,
 } from '../../src/proxy-token-rotation.ts';
 import {
-  projectAccessEvents,
+  projectAuditEvents,
   projectCleanupJobs,
   projectInvitations,
   projectMembers,
@@ -306,7 +306,9 @@ describe('project team API', () => {
     expect(await env.db.select().from(projectInvitations)).toMatchObject([
       { id: invitation.id, status: 'pending' },
     ]);
-    expect(await env.db.select().from(projectAccessEvents)).toMatchObject([{ action: 'invited' }]);
+    expect(await env.db.select().from(projectAuditEvents)).toMatchObject([
+      { action: 'invited', actor_kind: 'user', actor_user_id: owner.id },
+    ]);
   });
 
   it('rechecks owner suspension under the project lock before a team mutation', async () => {
@@ -477,8 +479,8 @@ describe('project team API', () => {
     ).toHaveLength(1);
     const events = await env.db
       .select()
-      .from(projectAccessEvents)
-      .where(eq(projectAccessEvents.project_id, project.id));
+      .from(projectAuditEvents)
+      .where(eq(projectAuditEvents.project_id, project.id));
     expect(events.map((event) => event.action)).toEqual(['invited', 'accepted']);
   });
 
@@ -545,7 +547,7 @@ describe('project team API', () => {
     const other = await createTestProject(env.db, owner.id, 'other-project');
     const invitation = await invite(source.id, owner.jwt, 'target@example.com', 'reader');
     const beforeInvitations = await env.db.select().from(projectInvitations);
-    const beforeEvents = await env.db.select().from(projectAccessEvents);
+    const beforeEvents = await env.db.select().from(projectAuditEvents);
 
     for (const action of ['accept', 'decline']) {
       const response = await app.fetch(
@@ -561,7 +563,7 @@ describe('project team API', () => {
           'This invitation belongs to a different account. Sign in with the account that received it, or ask a project admin or owner to invite your current account.',
       });
       expect(await env.db.select().from(projectInvitations)).toEqual(beforeInvitations);
-      expect(await env.db.select().from(projectAccessEvents)).toEqual(beforeEvents);
+      expect(await env.db.select().from(projectAuditEvents)).toEqual(beforeEvents);
       expect(await env.db.select().from(projectMembers)).toEqual([]);
     }
     const crossProjectResend = await app.fetch(
@@ -587,7 +589,7 @@ describe('project team API', () => {
       message: expect.stringMatching(/Check your pending invitations.*send a new one/),
     });
     expect(await env.db.select().from(projectInvitations)).toEqual(beforeInvitations);
-    expect(await env.db.select().from(projectAccessEvents)).toEqual(beforeEvents);
+    expect(await env.db.select().from(projectAuditEvents)).toEqual(beforeEvents);
 
     const targetAccept = await app.fetch(
       request(`/project-invitations/${invitation.id}/accept`, target.jwt, { method: 'POST' }),
@@ -633,7 +635,7 @@ describe('project team API', () => {
     );
     expect(revoked.status).toBe(204);
     const beforeInvitations = await env.db.select().from(projectInvitations);
-    const beforeEvents = await env.db.select().from(projectAccessEvents);
+    const beforeEvents = await env.db.select().from(projectAuditEvents);
 
     const acceptRevoked = await app.fetch(
       request(`/project-invitations/${first.id}/accept`, target.jwt, { method: 'POST' }),
@@ -645,7 +647,7 @@ describe('project team API', () => {
       message: expect.stringMatching(/no longer pending.*send a new invitation/),
     });
     expect(await env.db.select().from(projectInvitations)).toEqual(beforeInvitations);
-    expect(await env.db.select().from(projectAccessEvents)).toEqual(beforeEvents);
+    expect(await env.db.select().from(projectAuditEvents)).toEqual(beforeEvents);
     expect(await env.db.select().from(projectMembers)).toEqual([]);
   });
 
@@ -862,8 +864,8 @@ describe('project team API', () => {
 
     const events = await env.db
       .select()
-      .from(projectAccessEvents)
-      .where(eq(projectAccessEvents.project_id, project.id));
+      .from(projectAuditEvents)
+      .where(eq(projectAuditEvents.project_id, project.id));
     expect(events.map((event) => event.action).sort()).toEqual(
       ['accepted', 'invited', 'left', 'member_removed', 'role_changed'].sort(),
     );
@@ -1027,7 +1029,7 @@ describe('project team API', () => {
         });
         expect(await env.db.select().from(projectInvitations)).toEqual(before);
         expect(await liveInvitationCount(project.id)).toBe(100);
-        expect(await env.db.select().from(projectAccessEvents)).toEqual([]);
+        expect(await env.db.select().from(projectAuditEvents)).toEqual([]);
         expect(send).not.toHaveBeenCalled();
       },
     );
@@ -1081,7 +1083,7 @@ describe('project team API', () => {
           },
         });
         expect(await liveInvitationCount(project.id)).toBe(100);
-        expect(await env.db.select().from(projectAccessEvents)).toMatchObject([
+        expect(await env.db.select().from(projectAuditEvents)).toMatchObject([
           { action: action === 'resend' ? 'invitation_resent' : 'invited' },
         ]);
       },
@@ -1120,7 +1122,7 @@ describe('project team API', () => {
         expect(after.role).toBe(action === 'resend' ? 'reader' : 'admin');
         expect(await liveInvitationCount(project.id)).toBe(100);
         expect(await env.db.select().from(projectInvitations)).toHaveLength(101);
-        expect(await env.db.select().from(projectAccessEvents)).toHaveLength(1);
+        expect(await env.db.select().from(projectAuditEvents)).toHaveLength(1);
       },
     );
 
@@ -1161,7 +1163,7 @@ describe('project team API', () => {
         200, 409,
       ]);
       expect(await liveInvitationCount(project.id)).toBe(100);
-      expect(await env.db.select().from(projectAccessEvents)).toHaveLength(1);
+      expect(await env.db.select().from(projectAuditEvents)).toHaveLength(1);
     });
   });
 

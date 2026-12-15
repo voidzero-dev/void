@@ -104,6 +104,7 @@ const limitLabels: Record<(typeof PLAN_EDITABLE_LIMIT_KEYS)[number], string> = {
   concurrentBuilds: 'Concurrent builds',
   buildTimeoutMinutes: 'Build timeout (minutes)',
   maxProjects: 'Projects per account',
+  resourcesPerProject: 'D1, KV, R2 and Queue resources per project',
 };
 
 /** The limits the API returned; an older platform omits limits added after it. */

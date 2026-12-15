@@ -484,6 +484,13 @@
       "when": 1797316390242,
       "tag": "0075_keep_custom_initial_plan",
       "breakpoints": true
+    },
+    {
+      "idx": 76,
+      "version": "7",
+      "when": 1797316978382,
+      "tag": "0076_project_audit_events",
+      "breakpoints": true
     }
   ]
 }
