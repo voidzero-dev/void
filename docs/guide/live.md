@@ -275,14 +275,15 @@ Each error code lands in one state:
 | Code                                                                                                                   | State      | Retries                 |
 | ---------------------------------------------------------------------------------------------------------------------- | ---------- | ----------------------- |
 | `TOPIC_FULL`                                                                                                           | `retrying` | Yes                     |
-| `INTERNAL_ERROR`, a failed request                                                                                     | `retrying` | Yes                     |
+| `INTERNAL_ERROR`                                                                                                       | `retrying` | Yes                     |
+| A failed request (network error or 5xx)                                                                                | `retrying` | Yes, with the reconnect |
 | `CONNECTION_NOT_FOUND` (the server lost the connection)                                                                | `retrying` | Yes                     |
 | `CONNECTION_CLOSED` (the stream dropped)                                                                               | `retrying` | Yes, with the reconnect |
 | `FORBIDDEN` (from `onSubscribe`)                                                                                       | `refused`  | No                      |
 | `REVOKED` (from [`live.revoke()`](#revoke-access))                                                                     | `refused`  | No                      |
 | `SUBSCRIPTION_LIMIT`, `INVALID_TOPIC`, `INVALID_SUBSCRIPTION_ID`, `BAD_REQUEST`, `OWNER_MISMATCH`, `PAYLOAD_TOO_LARGE` | `refused`  | No                      |
 
-Retries and reconnects start at `retryDelay` (default `1000` ms), double after each failure in a row up to 30 seconds, and vary by up to 20% so tabs don't retry together. With `retryDelay: 0` they start at 1 ms and still double. To try a refused subscription again, call `subscribe()` with the same `id`.
+Retries and reconnects start at `retryDelay` (default `1000` ms), double after each failure in a row up to 30 seconds, and vary by up to 20% so tabs don't retry together. With `retryDelay: 0` they start at 1 ms and still double. A dropped stream or a failed request waits for one reconnect, which restores every subscription in the fewest requests, and the delay starts over once that succeeds. To try a refused subscription again, call `subscribe()` with the same `id`.
 
 Earlier versions rejected `subscribe()` with `TOPIC_FULL`. It now stays pending and retries, so if your code caught `TOPIC_FULL` to retry or show a message, use `onStatus` instead.
 
