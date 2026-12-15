@@ -168,18 +168,18 @@ export const postsTouch = sqliteTrigger('posts_touch', {
 });
 ```
 
-Export each trigger from your schema, as you do tables. `NEW` and `OLD` refer to the row being written, with your table's columns. Run `void db generate`, then rename a post: its `updated_at` changes.
+Export each trigger from your schema, as you do tables. `NEW` and `OLD` refer to the row being written, with your table's columns. An `'insert'` trigger gets `NEW`, a `'delete'` trigger gets `OLD`, and an `'update'` trigger gets both, matching the rows SQLite lets each trigger read. Run `void db generate`, then rename a post: its `updated_at` changes.
 
 Columns render without their table name. In a correlated subquery, `${posts.authorId} = ${counts.authorId}` therefore names the inner table's column on both sides; write the outer side as `${NEW.authorId}`.
 
-| Option   | Value                                                         |
-| -------- | ------------------------------------------------------------- |
-| `on`     | The table the trigger watches                                 |
-| `timing` | `'before'` or `'after'`                                       |
-| `event`  | `'insert'`, `'update'` or `'delete'`                          |
-| `of`     | Optional. For `'update'`, only fire when these columns change |
-| `when`   | Optional. `({ NEW, OLD }) => sql\`…\`` condition              |
-| `run`    | `({ NEW, OLD }) => sql\`…\``, or an array of statements       |
+| Option   | Value                                                                                 |
+| -------- | ------------------------------------------------------------------------------------- |
+| `on`     | The table the trigger watches                                                         |
+| `timing` | `'before'` or `'after'`                                                               |
+| `event`  | `'insert'`, `'update'` or `'delete'`                                                  |
+| `of`     | Optional. For `'update'`, only fire when these columns change                         |
+| `when`   | Optional. A function of the rows that returns the `WHEN` condition                    |
+| `run`    | A function of the rows that returns the statements, as one `sql` template or an array |
 
 #### Triggers from a package
 
