@@ -88,7 +88,7 @@ describe('first administrator dashboard login', () => {
       login: 'owner',
       email: 'owner@example.com',
       role: 'admin',
-      plan: 'custom',
+      plan: 'standard',
     });
     expect(await env.db.select().from(oauthAccounts)).toEqual([
       expect.objectContaining({ user_id: owner.id, provider: 'github', provider_id: '4242' }),

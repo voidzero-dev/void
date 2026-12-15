@@ -6,12 +6,13 @@ import type { Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createDefaultPlanCatalog } from '@void/platform/plans';
 import { afterAll, beforeAll, beforeEach, expect, onTestFinished, test, vi } from 'vite-plus/test';
 import { aiLoggingKey } from '../../src/ai-logging-policy.ts';
 import { getUser } from '../../src/db.ts';
 import type { ApiEnv } from '../../src/env.ts';
 import { app } from '../../src/index.ts';
-import { readPlanCatalog } from '../../src/plans.ts';
+import { readPlanCatalog, writePlanCatalog } from '../../src/plans.ts';
 import { deriveAiUsageTag, deriveProxyToken } from '../../src/proxy-token.ts';
 import { deployments } from '../../src/schema.ts';
 import {
@@ -300,6 +301,26 @@ test('built CLI previews, grants, and removes platform administrator access', as
     expect(JSON.parse(result.stdout)).toMatchObject({ action: 'user.role', role, changed: true });
     expect(await getUser(env.db, user.id)).toMatchObject({ role });
   }
+});
+
+test('built CLI adds the built-in standard plan to a catalog saved before it existed', async () => {
+  const older = createDefaultPlanCatalog('custom');
+  await writePlanCatalog(
+    env.db,
+    { ...older, plans: older.plans.filter((plan) => plan.id !== 'standard') },
+    { images: false },
+  );
+  const reset = await run(['config', 'plans', 'reset', 'standard', '--yes', '--json']);
+  expect(reset.code, reset.stderr).toBe(0);
+  const defaulted = await run(['config', 'plans', 'default', 'standard', '--yes', '--json']);
+  expect(defaulted.code, defaulted.stderr).toBe(0);
+  const catalog = await readPlanCatalog(env.db);
+  expect(catalog.defaultPlanId).toBe('standard');
+  expect(catalog.plans.find((plan) => plan.id === 'standard')).toEqual(
+    createDefaultPlanCatalog().plans.find((plan) => plan.id === 'standard'),
+  );
+  const missing = await run(['config', 'plans', 'set', 'nonexistent', '--yes', '--json']);
+  expect(missing.code).toBe(1);
 });
 
 test('built CLI manages plans and refreshes existing app limits against recorded usage', async () => {

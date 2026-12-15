@@ -21,7 +21,6 @@ import {
 } from '../db.ts';
 import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
-import { getProjectQueueName } from '../naming.ts';
 import { resolvePlanLimits } from '../plans.ts';
 import { requireProjectCapability } from '../project-access.ts';
 import { ProjectRequiresNormalizationError, requireNormalizedProject } from '../project-state.ts';
@@ -32,7 +31,12 @@ import {
 } from '../provisioning/cloudflare-api.ts';
 import { reconcileManagedResources } from '../provisioning/reconcile.ts';
 import { requestRotationIfReplacingUntrustedCode } from '../proxy-token-rotation.ts';
-import { recentAssetDeploymentsKey, RECENT_ASSET_DEPLOYMENT_LIMIT } from '../routing-records.ts';
+import {
+  recentAssetDeploymentsKey,
+  RECENT_ASSET_DEPLOYMENT_LIMIT,
+  queueRouteKey,
+  queueRouteRecord,
+} from '../routing-records.ts';
 import { domainRouteKey, projectRouteKey } from '../routing.ts';
 import { buildRoutingJson, buildStaticRoutingJson, computeDispatchLimits } from '../routing.ts';
 import { deployments, projects } from '../schema.ts';
@@ -316,7 +320,7 @@ async function detachProjectQueue(
       dispatchWorkerName,
     );
   }
-  await env.ROUTING.delete(`queue:${getProjectQueueName(projectId, queueName)}`);
+  await env.ROUTING.delete(queueRouteKey(projectId, queueName));
 }
 
 /** Idempotently make every authoritative external surface match one deployment. */
@@ -450,10 +454,14 @@ export async function replayDeploymentCutover(
     if (consumer.status === 'conflict') {
       throw new Error(`queue consumer conflict: ${queue.name} owned by ${consumer.ownerScript}`);
     }
-    await env.ROUTING.put(
-      `queue:${getProjectQueueName(project.id, queue.name)}`,
-      JSON.stringify({ workerName, projectId: project.id, queueName: queue.name, proxyToken }),
-    );
+    const route = queueRouteRecord({
+      workerName,
+      projectId: project.id,
+      queueName: queue.name,
+      proxyToken: proxyToken ?? undefined,
+      limits: computeDispatchLimits(planLimits, manifest.limits),
+    });
+    await env.ROUTING.put(route.key, route.value);
   }
 
   for (const queueName of historicalQueueNames) {

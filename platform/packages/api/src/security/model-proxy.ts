@@ -743,7 +743,8 @@ function meteredStream(
 
 type CallPlan = Readonly<{
   scanId: string;
-  model: SecurityModelId;
+  /** The model Workers AI runs: the verdict's `sendAs`, so a renamed `@cf` model keeps its ID. */
+  model: SecurityModelId | RenamedSecurityModelId;
   route: ModelApi;
   body: Record<string, unknown>;
   stream: boolean;
@@ -1281,7 +1282,15 @@ export async function handleSecurityModelRequest(
   };
 
   const tag = await deps.scanTag(scanId);
-  const plan: CallPlan = { scanId, model, route, body, stream, headers: request.headers, ownKey };
+  const plan: CallPlan = {
+    scanId,
+    model: verdict.sendAs,
+    route,
+    body,
+    stream,
+    headers: request.headers,
+    ownKey,
+  };
   const upstream =
     route === 'chat' ? await callWorkersAi(deps, plan, tag) : await callGateway(deps, plan, tag);
 
