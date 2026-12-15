@@ -96,7 +96,8 @@ export type ZeroTrustConfigureInput = Readonly<{
   apiToken: string;
   identityProviderIds: ReadonlyArray<string>;
   policyIds: ReadonlyArray<string>;
-  protectNewProjects: boolean;
+  /** Omitted: the saved value, or protected for a first protected configuration. */
+  protectNewProjects?: boolean;
   /** Omitted: the saved value, or `admin` for a first protected configuration. */
   publicApproval?: ZeroTrustPublicApproval;
   /** Required when enabling from disabled; rejected otherwise. */
@@ -409,7 +410,7 @@ function parseZeroTrustConfiguration(value: unknown): ZeroTrustConfiguration | n
 
 export function normalizeZeroTrustConfigureInput(input: unknown): ZeroTrustConfigureInput {
   const value = record(input, 'Zero Trust configuration');
-  if (typeof value.protectNewProjects !== 'boolean') {
+  if (value.protectNewProjects !== undefined && typeof value.protectNewProjects !== 'boolean') {
     throw new ZeroTrustConfigurationError('protectNewProjects must be a boolean');
   }
   const existingProjects = value.existingProjects ?? undefined;
@@ -432,7 +433,9 @@ export function normalizeZeroTrustConfigureInput(input: unknown): ZeroTrustConfi
       value.publicAccess === true ? 0 : 1,
     ),
     policyIds: ids(value.policyIds, 'policies', value.publicAccess === true ? 0 : 1),
-    protectNewProjects: value.protectNewProjects,
+    ...(value.protectNewProjects === undefined
+      ? {}
+      : { protectNewProjects: value.protectNewProjects }),
     ...(value.publicApproval === undefined
       ? {}
       : { publicApproval: parsePublicApproval(value.publicApproval) }),
