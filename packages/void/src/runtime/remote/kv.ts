@@ -1,5 +1,6 @@
 import { bytesToBase64 } from '../../shared/base64.ts';
 import type { ProxyClient } from './client.ts';
+import { KV_METADATA_HEADER } from './kv-metadata.ts';
 
 /**
  * KVNamespace implementation backed by the remote proxy.
@@ -25,20 +26,14 @@ export class ProxyKVNamespace {
     options?: { type?: string } | string,
   ): Promise<string | ArrayBuffer | ReadableStream | unknown | null> {
     const type = typeof options === 'string' ? options : (options?.type ?? 'text');
-    const res = await this.client.fetch('/kv/get', {
-      binding: this.binding,
-      key,
+    return readValue(
+      await this.client.fetch('/kv/get', {
+        binding: this.binding,
+        key,
+        type,
+      }),
       type,
-    });
-
-    // A missing key is JSON `null` for every type; binary values arrive as octet-stream.
-    if (
-      (type !== 'arrayBuffer' && type !== 'stream') ||
-      res.headers.get('content-type')?.includes('application/json')
-    ) {
-      return res.json();
-    }
-    return type === 'arrayBuffer' ? res.arrayBuffer() : res.body;
+    );
   }
 
   async getWithMetadata<T = string, M = unknown>(
@@ -50,8 +45,19 @@ export class ProxyKVNamespace {
       requested === 'json' || requested === 'arrayBuffer' || requested === 'stream'
         ? requested
         : 'text';
-    const value = (await this.get(key, type as never)) as T | null;
-    return { value, metadata: null, cacheStatus: null };
+    const res = await this.client.fetch('/kv/get', {
+      binding: this.binding,
+      key,
+      type,
+      withMetadata: true,
+    });
+    // Older handlers and the REST fallback send no metadata.
+    const metadata = res.headers.get(KV_METADATA_HEADER);
+    return {
+      value: (await readValue(res, type)) as T | null,
+      metadata: metadata ? (JSON.parse(decodeURIComponent(metadata)) as M | null) : null,
+      cacheStatus: null,
+    };
   }
 
   async put(
@@ -86,7 +92,16 @@ export class ProxyKVNamespace {
     if (options?.metadata) {
       body.metadata = options.metadata;
     }
-    await this.client.fetch('/kv/put', body);
+    const res = await this.client.fetch('/kv/put', body);
+    if (body.metadata !== undefined) {
+      // Older handlers and the REST fallback store the value and ignore the metadata.
+      const { storedMetadata } = await res.json<{ storedMetadata?: boolean }>();
+      if (!storedMetadata) {
+        throw new Error(
+          `remote: KV put() stored "${key}" without metadata. Remote KV metadata needs a project deployment with the current Void version. Deploy the project, then put the value again.`,
+        );
+      }
+    }
   }
 
   async delete(key: string): Promise<void> {
@@ -104,4 +119,18 @@ export class ProxyKVNamespace {
     });
     return await res.json<KVNamespaceListResult<M, string>>();
   }
+}
+
+function readValue(
+  res: Response,
+  type: string,
+): Promise<unknown> | ReadableStream<Uint8Array> | null {
+  // A missing key is JSON `null` for every type; binary values arrive as octet-stream.
+  if (
+    (type !== 'arrayBuffer' && type !== 'stream') ||
+    res.headers.get('content-type')?.includes('application/json')
+  ) {
+    return res.json();
+  }
+  return type === 'arrayBuffer' ? res.arrayBuffer() : res.body;
 }
