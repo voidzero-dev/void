@@ -119,7 +119,7 @@ Built-in Basic authentication middleware for temporary site gates and pre-launch
 
 Void’s reserved `/__void` endpoints use their own authentication and are excluded from Basic auth.
 
-When credentials come from `void/env`, wrap the reads in functions so they are resolved per request after Void has bound the runtime env.
+When credentials come from `void/env`, wrap the reads in functions so they are resolved per request after Void has bound the runtime env. These functions must return a string synchronously. Async functions are not supported, and any other return value fails the request with a server error.
 
 If `password` resolves to an empty value, requests fail with a server error instead of passing the gate.
 
