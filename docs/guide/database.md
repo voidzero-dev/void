@@ -203,6 +203,34 @@ export const [postInserted, postUpdated, postDeleted] = eventTriggers(posts, {
 
 The package builds them with `sqliteTrigger`, so `void db generate` treats them like triggers you write yourself.
 
+When `event` is a variable instead of a literal, as in a loop over events, TypeScript can't tell which rows the callbacks get. Annotate them with `SQLiteTriggerRows`, and check which row is there:
+
+```ts
+// db/schema.ts
+import { sql } from 'void/db';
+import { integer, sqliteTable, sqliteTrigger, text } from 'void/schema-d1';
+import type { SQLiteTriggerRows } from 'void/schema-d1';
+
+export const changes = sqliteTable('changes', {
+  postId: integer('post_id').notNull(),
+  event: text('event').notNull(),
+});
+
+export const [postInserted, postUpdated, postDeleted] = (
+  ['insert', 'update', 'delete'] as const
+).map((event) =>
+  sqliteTrigger(`posts_${event}`, {
+    on: posts,
+    timing: 'after',
+    event,
+    run: (rows: SQLiteTriggerRows<typeof posts, typeof event>) => {
+      const row = 'NEW' in rows ? rows.NEW : rows.OLD;
+      return sql`INSERT INTO ${changes} (post_id, event) VALUES (${row.id}, ${sql.raw(`'${event}'`)})`;
+    },
+  }),
+);
+```
+
 #### How migrations handle triggers
 
 Generated triggers are marked `-- void:managed`. A changed trigger is dropped and recreated in the same migration. When a table change rebuilds a table, Void recreates that table's triggers after it. Removing or renaming a trigger is a destructive change: add `-- void:allow-destructive` to the migration after reviewing it.
