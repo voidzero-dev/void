@@ -59,6 +59,8 @@ afterAll(async () => {
 it('renders again once a package removed during a transform is installed again', async () => {
   // An install replaces package links, so for a moment `@void/react` does not resolve.
   // `@void/react` is excluded from the optimizer, so the Worker resolves it from disk.
+  // Both the layout and `\0virtual:void-islands-renderer` import it. Saving the layout does not
+  // invalidate the virtual module, so this only passes if that importer recovers too.
   const link = join(fixture.root, 'node_modules', '@void', 'react');
   const target = readlinkSync(link);
   rmSync(link);
