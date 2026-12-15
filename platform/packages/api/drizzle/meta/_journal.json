@@ -491,13 +491,6 @@
       "when": 1797316978382,
       "tag": "0076_project_audit_events",
       "breakpoints": true
-    },
-    {
-      "idx": 77,
-      "version": "7",
-      "when": 1797370103772,
-      "tag": "0077_worker_module_counts",
-      "breakpoints": true
     }
   ]
 }

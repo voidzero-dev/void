@@ -6,28 +6,11 @@
  * arrived any other way. Deployments reference store objects through a plain
  * `modules.json` beside their bundle, admitted operations through their input
  * payload. A collector holding the project lock deletes the rest.
- *
- * Admission checks the store before its transaction, so no R2 call holds the
- * project lock or a database transaction open. Before it starts, admission
- * counts a check and the collector counts a collection on the project row,
- * outside the lock. For a collection and an admission's check:
- *
- * - A collection holding the lock when admission counts makes the count wait,
- *   so its deletions land before admission's check reads the store.
- * - A collection counted before admission's check, but locking after it,
- *   finds the check count moved and deletes nothing.
- * - A collection counted after admission's check either waits for the lock
- *   until admission has committed the references that protect its modules,
- *   or moves the collection count, which admission finds under the lock. It
- *   then checks the store again outside the transaction and retries.
- *
- * A collection's count commits before it deletes anything, so one whose
- * transaction fails after deleting still moves it.
  */
 import { and, eq, inArray, notInArray, or, sql } from 'drizzle-orm';
 import { PENDING_UPLOAD_PROTECTION_SECONDS, paginatedR2Delete } from './assets.ts';
 import { R2_CONCURRENCY, uploadPool } from './concurrency.ts';
-import type { Db } from './db.ts';
+import type { Db, Tx } from './db.ts';
 import { TERMINAL_DEPLOYMENT_STATUSES } from './db/deployments.ts';
 import { deploymentOperations, deployments, projects } from './schema.ts';
 import { getR2Object, streamSha256 } from './worker-upload.ts';
@@ -242,12 +225,14 @@ export async function findStoredWorkerModules(
       if (!page.truncated) {
         return;
       }
+      const settled = next;
       const last = page.objects.at(-1)?.key;
-      // R2 may cut a page short; one with no keys settles nothing, so follow its cursor.
-      cursor = last === undefined ? page.cursor : undefined;
       while (last !== undefined && next < run.length && `${prefix}${run[next]}` <= last) {
         next++;
       }
+      // A page R2 cut short can settle nothing; starting at the same hash again
+      // would return it again, so follow its cursor instead.
+      cursor = next === settled ? page.cursor : undefined;
     }
   });
   console.info('[worker-modules] store searched', {
@@ -281,20 +266,6 @@ export async function missingWorkerModules(
       ),
     ),
   ];
-}
-
-/**
- * Count a store check admission is about to make, and return the project's
- * collection count to compare under the lock, or null for a project that is
- * gone. The update waits for a collection holding the project lock.
- */
-export async function beginWorkerModuleCheck(db: Db, projectId: string): Promise<number | null> {
-  const [row] = await db
-    .update(projects)
-    .set({ worker_module_checks: sql`${projects.worker_module_checks} + 1` })
-    .where(eq(projects.id, projectId))
-    .returning({ collections: projects.worker_module_collections });
-  return row?.collections ?? null;
 }
 
 /**
@@ -347,11 +318,12 @@ export async function checkStoredWorkerModule(
 }
 
 /**
- * Delete store objects nothing references. Holds the project row lock, which
- * admission holds while it records its references, so an admitted operation's
- * modules stay until its input is released. Gives way to an admission that
- * began a store check since this began (see the top of this file). Returns the
- * number deleted; a reference that cannot be read stops the collection.
+ * Delete store objects nothing references. The store is listed first, outside
+ * any transaction: the listing only names candidates old enough to collect.
+ * References are read under the project row lock, which admission holds while
+ * it checks the store and records its own, so an admitted operation's modules
+ * stay until its input is released. Returns the number deleted; a reference
+ * that cannot be read stops the collection.
  */
 export async function collectWorkerModules(
   db: Db,
@@ -359,27 +331,41 @@ export async function collectWorkerModules(
   projectId: string,
   now = Date.now(),
 ): Promise<number> {
-  const [counted] = await db
-    .update(projects)
-    .set({ worker_module_collections: sql`${projects.worker_module_collections} + 1` })
-    .where(eq(projects.id, projectId))
-    .returning({ checks: projects.worker_module_checks });
-  if (!counted) {
+  const startedAt = Date.now();
+  const skip = (reason: string): number => {
+    console.info('[worker-modules] collection skipped', { projectId, reason });
     return 0;
+  };
+  const candidates = new Map<string, string>();
+  for (const [hash, object] of await listStoredWorkerModules(r2, projectId, 'collect')) {
+    if (object.uploaded.getTime() < now - WORKER_MODULE_PROTECTION_MS) {
+      candidates.set(hash, object.key);
+    }
   }
-  return await db.transaction(async (tx) => {
+  const lockProject = async (tx: Tx): Promise<void> => {
     await tx.execute(sql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
+  };
+  const collected = (deleted: number): number => {
+    console.info('[worker-modules] collected', {
+      projectId,
+      candidates: candidates.size,
+      deleted,
+      durationMs: Date.now() - startedAt,
+    });
+    return deleted;
+  };
+  // With no candidates, the lock and the references are not needed.
+  if (candidates.size === 0) {
+    return collected(0);
+  }
+  const deleted = await db.transaction(async (tx) => {
+    await lockProject(tx);
     const [project] = await tx
-      .select({
-        status: projects.status,
-        active: projects.active_deployment_id,
-        checks: projects.worker_module_checks,
-      })
+      .select({ status: projects.status, active: projects.active_deployment_id })
       .from(projects)
       .where(eq(projects.id, projectId));
-    // A new check can be an admission whose modules nothing references yet.
-    if (!project || project.status === 'deleting' || project.checks !== counted.checks) {
-      return 0;
+    if (!project || project.status === 'deleting') {
+      return skip('project is gone or being deleted');
     }
     const referencing = await tx
       .select({ id: deployments.id })
@@ -397,19 +383,19 @@ export async function collectWorkerModules(
       );
     // Read the indexes a few at a time: the project lock is held until this returns.
     const referenced = new Set<string>();
-    let unreadable = false;
+    const unreadable: Array<string> = [];
     await uploadPool(referencing, R2_CONCURRENCY, async ({ id }) => {
       const index = await readWorkerModuleIndex(r2, projectId, id);
       if (index === null) {
-        unreadable = true;
+        unreadable.push(id);
         return;
       }
       for (const hash of index.modules) {
         referenced.add(hash);
       }
     });
-    if (unreadable) {
-      return 0;
+    if (unreadable.length > 0) {
+      return skip(`module index unreadable for ${unreadable.sort().join(', ')}`);
     }
     // Queued and running operations, and inputs a security scan still holds.
     const operations = await tx
@@ -432,17 +418,19 @@ export async function collectWorkerModules(
         }
       }
     }
-    const unreferenced: Array<string> = [];
-    for (const [hash, object] of await listStoredWorkerModules(r2, projectId, 'collect')) {
-      if (!referenced.has(hash) && object.uploaded.getTime() < now - WORKER_MODULE_PROTECTION_MS) {
-        unreferenced.push(object.key);
-      }
-    }
+    const unreferenced = [...candidates].flatMap(([hash, key]) =>
+      referenced.has(hash) ? [] : [key],
+    );
     for (let index = 0; index < unreferenced.length; index += R2_DELETE_BATCH) {
+      // Confirm the lock right before deleting. A connection lost since has
+      // released it, and admission may have referenced a candidate since:
+      // this query then fails, and nothing more is deleted.
+      await lockProject(tx);
       await r2.delete(unreferenced.slice(index, index + R2_DELETE_BATCH));
     }
     return unreferenced.length;
   });
+  return collected(deleted);
 }
 
 /**

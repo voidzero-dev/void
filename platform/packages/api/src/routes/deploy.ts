@@ -387,7 +387,7 @@ async function storeWorkerUploadUrls(
     }
     byHash.set(module.sha256, { size: module.size, md5 });
   }
-  // Admission checks again before it admits; this only skips uploads.
+  // Admission checks again under the project lock; this only skips uploads.
   const r2 = context.env.STATIC_ASSETS_R2;
   const stored = await findStoredWorkerModules(r2, projectId, byHash.keys(), 'worker_upload_urls');
   // A missing hash gets a PUT that cannot overwrite. An object whose size or

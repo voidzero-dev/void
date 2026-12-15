@@ -25,7 +25,6 @@ import {
   getBuild,
   ACTIVE_BUILD_STATUSES,
 } from '../db.ts';
-import type { Tx } from '../db.ts';
 import {
   assertDeploymentExecutionAuthority,
   deploymentInputModule,
@@ -60,7 +59,6 @@ import type { SecurityScanEnqueued } from '../security/enqueue.ts';
 import { recheckPublicRequestBestEffort } from '../security/public-gate-flow.ts';
 import type { DeployManifest, Deployment, Project } from '../types.ts';
 import {
-  beginWorkerModuleCheck,
   missingWorkerModules,
   workerModuleKey,
   writeWorkerModuleIndex,
@@ -107,24 +105,8 @@ import {
 } from './shared.ts';
 import type { WorkerInput } from './shared.ts';
 
-const STALE_STORE_CHECK = { staleStoreCheck: true } as const;
-type StaleStoreCheck = typeof STALE_STORE_CHECK;
-
 const WORKER_UPLOAD_CLAIMED_MESSAGE =
   'this Worker upload belongs to another deployment; run the deploy again';
-
-/** The 409 a CLI answers by uploading `missing` again and retrying once. */
-function workerModulesMissingResponse(context: Context<ApiEnv>, missing: ReadonlyArray<string>) {
-  return context.json(
-    {
-      event: 'error',
-      error: 'worker_modules_missing',
-      message: `${missing.length === 1 ? '1 Worker module is' : `${missing.length} Worker modules are`} no longer stored. Upload ${missing.length === 1 ? 'it' : 'them'} again.`,
-      missing,
-    },
-    409,
-  );
-}
 
 /**
  * JSON-mode (manifest-only) deploy handler — direct-to-R2 asset upload flow.
@@ -800,42 +782,6 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       return context.json({ event: 'error', message: uploadProblem }, 400);
     }
   }
-  // Store modules must still exist. Check outside the transaction: a database
-  // connection left idle in a transaction while R2 answers can be closed under
-  // it. The collection count read here tells the transaction whether a
-  // collection may have run since (see worker-modules.ts).
-  let checkedCollections: number | null = null;
-  const checkStoreModules = async (): Promise<Response | null> => {
-    checkedCollections = await beginWorkerModuleCheck(context.get('db'), projectId);
-    const missing = await missingWorkerModules(
-      context.env.STATIC_ASSETS_R2,
-      projectId,
-      storeObjects,
-      'admission',
-    );
-    return missing.length > 0 ? workerModulesMissingResponse(context, missing) : null;
-  };
-  /** Runs `admit`, checking the store again each time it finds the check stale. */
-  const admitAfterStoreCheck = async <Admission extends object>(
-    admit: (tx: Tx) => Promise<Admission | StaleStoreCheck>,
-  ): Promise<Admission | Response> => {
-    for (;;) {
-      const admission = await context.get('db').transaction(admit);
-      if (!('staleStoreCheck' in admission)) {
-        return admission;
-      }
-      const missing = await checkStoreModules();
-      if (missing) {
-        return missing;
-      }
-    }
-  };
-  if (workerInput && storeInput) {
-    const missing = await checkStoreModules();
-    if (missing) {
-      return missing;
-    }
-  }
 
   // Pre-validation done — now run the atomic precheck-and-claim
   // transaction. FOR UPDATE on the project row, 10-minute stale-deploy
@@ -879,14 +825,14 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
         }>;
       }
     | { resourceLimit: string }
-    | Response;
+    | { missingWorkerModules: ReadonlyArray<string> };
   // Set only inside the admission transaction; read only after it commits.
   let recoveredSecurityScan: SecurityScanEnqueued | null = null;
   let recoveredDeploymentId: string | null = null;
   let replacedDeploymentId: string | null = null;
   const transactionStartedAt = Date.now();
   try {
-    precheckResult = await admitAfterStoreCheck(async (tx) => {
+    precheckResult = await context.get('db').transaction(async (tx) => {
       recoveredSecurityScan = null;
       recoveredDeploymentId = null;
       if (
@@ -899,15 +845,6 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       const lockedProject = await getProject(tx, projectId);
       if (!lockedProject || lockedProject.status === 'deleting') {
         throw new Error(PROJECT_DELETING_ERROR_MESSAGE);
-      }
-      // A collection began since the store check and may have deleted what it
-      // found. Leave before changing anything, and check again.
-      if (
-        workerInput &&
-        storeInput &&
-        lockedProject.worker_module_collections !== checkedCollections
-      ) {
-        return STALE_STORE_CHECK;
       }
       const lockedAccess = await requireActiveDeployAccess(tx, projectId, actor.id);
       if (usesFlags) {
@@ -1281,6 +1218,21 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       const currentLiveDeployment =
         recoveredCutover ??
         (committedActiveDeploymentId ? await getDeployment(tx, committedActiveDeploymentId) : null);
+      // Store modules must still exist. The collector takes this lock too, and
+      // the module index written below protects them once this commits. The
+      // lookup reads only the hashes this deploy names, so a store that grows
+      // does not hold this transaction open for longer.
+      if (workerInput && storeInput) {
+        const missing = await missingWorkerModules(
+          context.env.STATIC_ASSETS_R2,
+          projectId,
+          storeObjects,
+          'admission',
+        );
+        if (missing.length > 0) {
+          return { missingWorkerModules: missing } as const;
+        }
+      }
       const deployment = await createDeployment(tx, projectId, null, null, null, {
         cliVersion,
         // Protect reused objects before the first inventory read. Unlike new
@@ -1304,7 +1256,6 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
           payload: stagedInput.input,
         });
       }
-      // Collections read this once the transaction commits, so the checked modules stay.
       if (workerInput && storeInput) {
         await writeWorkerModuleIndex(
           context.env.STATIC_ASSETS_R2,
@@ -1346,9 +1297,6 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
     throw err;
   }
   const transactionEndedAt = Date.now();
-  if (precheckResult instanceof Response) {
-    return precheckResult;
-  }
   if (recoveredDeploymentId) {
     await publishRecentAssetDeployments(
       context.get('db'),
@@ -1386,6 +1334,18 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
         deployment: precheckResult.recoveryFailed,
       },
       503,
+    );
+  }
+  if ('missingWorkerModules' in precheckResult) {
+    const missing = precheckResult.missingWorkerModules;
+    return context.json(
+      {
+        event: 'error',
+        error: 'worker_modules_missing',
+        message: `${missing.length === 1 ? '1 Worker module is' : `${missing.length} Worker modules are`} no longer stored. Upload ${missing.length === 1 ? 'it' : 'them'} again.`,
+        missing,
+      },
+      409,
     );
   }
   if ('planLimit' in precheckResult) {

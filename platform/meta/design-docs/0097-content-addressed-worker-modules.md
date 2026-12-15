@@ -86,13 +86,10 @@ type Request = { modules: Array<{ name; size; sha256; md5 }>; store: true };
 type Response = { id: string; uploads: Record<string, { url; headers }> }; // keyed by sha256
 ```
 
-To decide which modules are missing, the platform lists `worker-modules/{projectId}/`,
-starting each listing just before the first requested hash it has not yet seen. Listings
-return sizes and ETags for up to 1,000 keys, so this costs at most one call per requested
-hash and never more than one call per 1,000 keys of the store. It is never dearer than a
-HEAD per module, and a store that grows with old uploads does not slow it down. The
-response presigns only missing hashes, once per hash, even when two module names share the
-same bytes. The CLI uploads those and then finalizes with
+To decide which modules are missing, the platform lists `worker-modules/{projectId}/`.
+That costs one call per 1,000 keys and returns sizes and ETags, so it is cheaper than one
+HEAD per module. The response presigns only missing hashes, once per hash, even when two module
+names share the same bytes. The CLI uploads those and then finalizes with
 `workerInput: { id, modules, store: true }`. The admitted input points each module's `key`
 at `worker-modules/{projectId}/{sha256}`. The executor streams every module from
 `DeploymentInput.modules[i].key`, and the security scan reads staged input the same way.
@@ -100,26 +97,11 @@ Before it runs, the queued executor confirms each module and its size with one l
 store keys are confirmed by one listing of the store instead of the upload prefix. The
 `id` prefix still holds the input receipt, so idempotency and input cleanup do not change.
 
-Admission repeats the store check **before** its transaction, so no R2 call holds the
-project row lock or a database transaction open. A Hyperdrive connection left idle inside a
-transaction while R2 answers can be closed under it. Before it starts, admission counts a
-check in `projects.worker_module_checks` and the garbage collector counts a collection in
-`projects.worker_module_collections`, both outside the lock, so a module present at the
-check stays present while the operation runs:
-
-- The count waits for a collection holding the lock, so that collection's deletions land
-  before admission's check reads the store.
-- A collection counted before admission's check, but locking after it, finds the check
-  count moved and deletes nothing.
-- A collection counted after admission's check either waits for the lock until admission
-  has committed the references that protect its modules, or moves the collection count.
-  Admission finds that under the lock, leaves the transaction before changing anything,
-  checks the store again and retries.
-
-A collection's count commits before it deletes anything, so a collection whose transaction
-fails after deleting still moves it. Concurrent admissions do not disturb each other.
-
-If a module disappeared between the URL request and admission, admission returns `409
+Admission repeats the store listing **inside** the admission transaction, after the
+project row is locked with `FOR UPDATE`. The static deploy path already does its last R2
+existence check under this lock. The garbage collector takes the same lock, so a module
+that is present when admission commits stays present while the operation runs. If a
+module disappeared between the URL request and admission, admission returns `409
 worker_modules_missing` with the missing hashes. The CLI requests URLs for those hashes,
 uploads them, and retries once. Store keys skip the 12-hour input age check, because
 references protect them instead of time.
@@ -189,8 +171,6 @@ Worker deploy. It holds the project row lock (`FOR UPDATE`), like
    in the payload of every `deployment_operations` row with `inputs_deleted = false`.
    That covers queued and running operations, and inputs that a waiting security scan
    holds.
-   It deletes nothing when an admission began a store check since the collection was
-   counted (see admission above).
 2. **Unreferenced objects.** It lists `worker-modules/{projectId}/` and deletes keys that
    are not referenced and were uploaded more than an hour ago, using the window of
    `PENDING_UPLOAD_PROTECTION_SECONDS`. The window covers modules uploaded but not yet
