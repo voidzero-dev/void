@@ -162,13 +162,44 @@ function accessSessionRecord(sessionId: string): string {
 /** The auth context hooks and endpoints see. */
 export type AccessAuthContext = AuthMiddlewareContext['context'];
 
+/**
+ * An unexpired `verification` row with this identifier, in one indexed read. The guard asks on every
+ * session lookup, so it reads through the adapter: `internalAdapter.findVerificationValue` also
+ * sweeps expired rows, a scan and a delete on each fresh Better Auth instance, which Void builds
+ * for every request. Better Auth's own verification flows still sweep expired markers. Rows are
+ * written through the adapter too, so the identifier is stored as written whatever
+ * `verification.storeIdentifier` says.
+ */
+async function findUnexpired(
+  context: AccessAuthContext,
+  identifier: string,
+): Promise<{ expiresAt: Date } | null> {
+  return await context.adapter.findOne<{ expiresAt: Date }>({
+    model: 'verification',
+    where: [
+      { field: 'identifier', value: identifier },
+      { field: 'expiresAt', operator: 'gt', value: new Date() },
+    ],
+  });
+}
+
+async function writeVerification(
+  context: AccessAuthContext,
+  data: { identifier: string; value: string; expiresAt: Date },
+): Promise<void> {
+  const now = new Date();
+  await context.adapter.create({
+    model: 'verification',
+    data: { ...data, createdAt: now, updatedAt: now },
+  });
+}
+
 /** The user's takeover marker while it holds, otherwise `null`. */
 export async function activeTakeover(
   context: AccessAuthContext,
   userId: string,
 ): Promise<{ expiresAt: Date } | null> {
-  const marker = await context.internalAdapter.findVerificationValue(takeoverMarker(userId));
-  return marker && new Date(marker.expiresAt).getTime() > Date.now() ? marker : null;
+  return await findUnexpired(context, takeoverMarker(userId));
 }
 
 /**
@@ -224,7 +255,7 @@ async function deleteCredentials(
  */
 async function adoptUnverifiedUser(ctx: AuthMiddlewareContext, user: User): Promise<User> {
   const { internalAdapter } = ctx.context;
-  await internalAdapter.createVerificationValue({
+  await writeVerification(ctx.context, {
     identifier: takeoverMarker(user.id),
     value: user.id,
     expiresAt: new Date(Date.now() + TAKEOVER_GUARD_MS),
@@ -246,7 +277,7 @@ export async function repeatTakeoverWipe(
   const cleared = await deleteCredentials(context, userId);
   const others: Array<string> = [];
   for (const session of await context.internalAdapter.listSessions(userId)) {
-    if (!(await context.internalAdapter.findVerificationValue(accessSessionRecord(session.id)))) {
+    if (!(await findUnexpired(context, accessSessionRecord(session.id)))) {
       others.push(session.token);
     }
   }
@@ -266,7 +297,7 @@ export async function repeatTakeoverWipe(
 async function recordAccessSession(context: AccessAuthContext, session: Session): Promise<void> {
   const takeover = await activeTakeover(context, session.userId);
   if (takeover) {
-    await context.internalAdapter.createVerificationValue({
+    await writeVerification(context, {
       identifier: accessSessionRecord(session.id),
       value: session.userId,
       expiresAt: takeover.expiresAt,
