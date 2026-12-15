@@ -132,6 +132,12 @@ A failed build or validation can leave provisioned resources in your account. Ru
 
 Apps using email need `email.from` in `void.config.ts`. Void reviews the domain's setup before building and asks before changing it. See [Email](../guide/email/domains.md#your-own-cloudflare-account).
 
+#### Signed in as the wrong Cloudflare user
+
+Before building or creating anything, Void checks that its Cloudflare session can read Workers in the deployment account. A user can be a member of an account without Workers access, so seeing the account in `void cloudflare status` isn't enough. If Cloudflare refuses, the deploy stops with an error that names the account and the user Void is signed in as. Run `void cloudflare login` and sign in as a user who can access Workers in that account. When `CLOUDFLARE_API_TOKEN` is set, Void uses that token instead, so replace it with a token for the account.
+
+Void uses only the session from `void cloudflare login` or `CLOUDFLARE_API_TOKEN`. A separate `wrangler login` doesn't change which user Void deploys as.
+
 ### Deploying from CI
 
 Set these CI secrets and variables as needed:
