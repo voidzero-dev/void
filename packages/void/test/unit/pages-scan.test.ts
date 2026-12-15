@@ -1884,10 +1884,18 @@ describe('generateComponentManifest root layout import', () => {
       files: {},
       staticImport: false,
     },
+    {
+      name: 'there is no root layout, only a nested one',
+      layout: null,
+      files: { 'docs/layout.tsx': 'export default () => null;', 'docs/intro.tsx': '' },
+      staticImport: false,
+    },
   ])(
     'client entry: $name',
     async ({ layout = 'layout.tsx', index = 'index.tsx', files, staticImport }) => {
-      writeFile(layout, 'export default () => null;');
+      if (layout) {
+        writeFile(layout, 'export default () => null;');
+      }
       writeFile(index, 'export default () => null;');
       for (const [file, content] of Object.entries(files)) {
         writeFile(file, content);
@@ -1895,9 +1903,14 @@ describe('generateComponentManifest root layout import', () => {
       const scan = await scanPages(TMP);
       const client = generateComponentManifest(scan, '/p', { client: true });
       expect(client.includes(STATIC)).toBe(staticImport);
-      expect(client.includes(`components["layout"] = () => import("/p/${layout}");`)).toBe(
-        !staticImport,
-      );
+      if (layout) {
+        expect(client.includes(`components["layout"] = () => import("/p/${layout}");`)).toBe(
+          !staticImport,
+        );
+      } else {
+        expect(client).not.toContain('components["layout"]');
+        expect(client).toContain('components["docs/layout"] = () => import("/p/docs/layout.tsx");');
+      }
       // The server renderer keeps every layout lazy.
       expect(generateComponentManifest(scan, '/p')).not.toContain(STATIC);
     },
