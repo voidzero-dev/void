@@ -39,16 +39,17 @@ The API Worker serves the issuer at `https://<api host>/oidc`:
 - `GET /oidc/.well-known/jwks.json`: the public keys of every retained signing key, with
   `Cache-Control: max-age=3600`.
 
-Federation services fetch both anonymously, so `platform-access.ts` lets `GET` requests under
-`/oidc/.well-known/` through without a session. When company Access protection gates the API
-origin, the installer adds a
-[public path override](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/#make-specific-paths-public)
-to the API hostname's destination in the company application:
-`{ behavior: 'public', path_pattern: '/oidc/.well-known/*' }`. The installer already writes
-overrides for `/health` (`platformAccessPublicApplication` in
-`packages/void/src/cli/platform-access-provision.ts`), and the drift check
-(`platformAccessHasHealthOverride` in `packages/platform/src/access-policy.ts`) accepts the new
-pattern too.
+Federation services fetch both anonymously, so `platform-access.ts` lets `GET` and `HEAD` of
+exactly these two documents through without a session. When company Access protection gates the
+API origin, the installer also creates a path-scoped Access application for
+`<api host>/oidc/.well-known` with a single Bypass policy for Everyone. A more specific path
+application takes precedence over the company application on the hostname. This is the same
+reconciler and pattern as the `/health` exception on the dispatch health hostname
+(`platformAccessWorkloadIdentityTargets` in `packages/void/src/cli/platform-access-health.ts`).
+An operator who manages Access themselves is asked to create that exception.
+
+The company application is not changed. Its definition is fingerprinted when protection is
+enabled, so adding a public path override to it later would be refused as drift.
 
 ### Signing keys
 
