@@ -32,7 +32,7 @@ import {
   setProjectRule,
 } from './security-fixtures.ts';
 
-const CF = '@cf/deepseek-ai/deepseek-v4.1-flash-1017';
+const CF = '@cf/deepseek-ai/deepseek-v4.1-flash-1214';
 
 let env: TestEnv;
 let onEnv: TestEnv;

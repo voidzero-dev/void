@@ -14,17 +14,22 @@ import {
   vi,
 } from 'vite-plus/test';
 import { app } from '../../src/index.ts';
+import { installationAdminActor, userActor } from '../../src/project-audit.ts';
 import {
   operatorEvents,
+  projectAuditEvents,
   projects,
   projectZeroTrust,
   securityFindings,
   securityPublicRequests,
 } from '../../src/schema.ts';
+import { setProjectSecurityCeiling } from '../../src/security/operator.ts';
+import { recordProtectionChange } from '../../src/security/public-gate.ts';
 import { routeAdminToApp } from './admin-browser.ts';
 import { clearTables, createTestUser, setupEnv, teardownEnv } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
 import {
+  insertSecurityFinding,
   liveProject,
   saveSecurityPolicy,
   securityBindings,
@@ -157,6 +162,54 @@ describe('admin security pages', () => {
     expect((await post(path, { ...fields, step: 'preview' })).status).toBe(200);
     expect((await post(path, { ...fields, step: 'apply' })).status).toBe(302);
     expect((await readPolicy()).limits).toEqual({ ...limits, concurrency: 5 });
+  });
+
+  it('flags repeated protection changes from the project history while an urgent finding is open', async () => {
+    const { project, owner: ownerUser } = await liveProject(env, 'churning-app');
+    const owner = ownerUser.id;
+    await recordProtectionChange(env.db, {
+      projectId: project.id,
+      protectedNow: true,
+      actor: userActor(owner, 'owner'),
+    });
+    await recordProtectionChange(env.db, {
+      projectId: project.id,
+      protectedNow: false,
+      actor: installationAdminActor('admin-user'),
+    });
+    expect(text(await (await get('/admin/security/scans')).text())).not.toContain(
+      'Protection changed 2 or more times',
+    );
+    await insertSecurityFinding(env, project.id, { severity: 'critical' });
+    expect(text(await (await get('/admin/security/scans')).text())).toContain(
+      'Protection changed 2 or more times in 7 days while urgent findings are open, so some deploys may not have been scanned: churning-app (2 changes).',
+    );
+    await setProjectSecurityCeiling(env.db, {
+      projectId: project.id,
+      userId: 'admin-user',
+      cents: 5000,
+    });
+    expect(
+      (
+        await env.db
+          .select()
+          .from(projectAuditEvents)
+          .where(eq(projectAuditEvents.project_id, project.id))
+          .orderBy(projectAuditEvents.created_at, projectAuditEvents.id)
+      ).map((event) => ({
+        action: event.action,
+        actor: [event.actor_kind, event.actor_user_id, event.actor_role],
+        details: event.details,
+      })),
+    ).toEqual([
+      { action: 'protection_on', actor: ['user', owner, 'owner'], details: {} },
+      { action: 'protection_off', actor: ['installation_admin', 'admin-user', null], details: {} },
+      {
+        action: 'cap_changed',
+        actor: ['installation_admin', 'admin-user', null],
+        details: { capKind: 'ceiling', oldCents: null, newCents: 5000 },
+      },
+    ]);
   });
 
   it('offers no bypass while findings hold a public request, and refuses one (I6)', async () => {

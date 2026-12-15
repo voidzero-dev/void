@@ -48,6 +48,7 @@ List projects across the platform, filter them by owner, or inspect one project'
 ```sh
 void platform project list [--user <user-id>] [--search <text>] [--page <n>] [--limit <n>]
 void platform project show <id>
+void platform project audit-log <id> [--page <n>] [--limit <n>]
 void platform project normalize <id> [--plan | --yes]
 void platform project delete <id>
 void platform project owner <project-id> <user-id>
@@ -56,6 +57,8 @@ void platform project browser-rate <project-id> <inherit|0|1|300> [--plan | --ye
 ```
 
 Search matches a project's slug, ID, or owner's login. `show` includes resources, domains, the latest 10 deployments, and the latest 20 builds. `delete` removes the project and its resources.
+
+`audit-log` lists the project's [audit log](../../guide/platform/administration/projects.md#project-audit-log), newest first, 20 per page by default and up to 100 with `--limit`. It still works after the project is deleted.
 
 If a deployment asks you to normalize the project, finish any active deployment or recovery first. Then preview the repair and apply it:
 

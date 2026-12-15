@@ -12,7 +12,7 @@ import {
 import type { SecurityPolicy, SecurityPolicyLimits } from '../../src/security-policy.ts';
 
 const CHECKED_AT = '2026-11-18T03:00:00.000Z';
-const CF_DEFAULT = '@cf/deepseek-ai/deepseek-v4.1-flash-1017';
+const CF_DEFAULT = '@cf/deepseek-ai/deepseek-v4.1-flash-1214';
 
 // oxlint-disable-next-line quality/no-unknown-returns -- The test feeds the parser untrusted stored JSON.
 function stored(overrides: Partial<Record<keyof SecurityPolicy, unknown>> = {}): unknown {

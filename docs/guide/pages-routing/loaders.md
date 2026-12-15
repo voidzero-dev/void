@@ -434,11 +434,13 @@ Calling `c.isPrefetch()` gives prefetches and navigations different results, so 
 
 ### Caching
 
-Call these methods in a page's loader, or in middleware passed to its `defineHandler()`, before the loader returns, not in a deferred prop. In global middleware or a server route they return `false`. Void keeps the results apart in its caches:
+Call these methods in global middleware, in a page's loader or action, or in middleware passed to its `defineHandler()`, before the loader returns, not in a deferred prop. In a server route, or on any other request that doesn't render a page, they return `false`. Void keeps the results apart in its caches:
 
-- With [ISR](../edge/revalidation.md), full page loads are still served from the cache. Client navigations to a page whose loader called either method run the loader each time.
+- With [ISR](../edge/revalidation.md), full page loads are still served from the cache. Client navigations to a page that called either method while rendering, including from global middleware, run the loader each time.
 - A [prerendered](../ssg.md) page's HTML gets the full page load result. Its page data file gets the client navigation result and serves prefetches too, so `c.isPrefetch()` returns `false` while prerendering.
 - `c.isPrefetch()` adds `Vary: Purpose` to client navigation responses, so HTTP caches keep prefetches and navigations apart.
+
+`c.isPageRequest()` gives full page loads and client navigations the same answer, so calling it doesn't change how a page is cached.
 
 ## Prefetching Client Data
 

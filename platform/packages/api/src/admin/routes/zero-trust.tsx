@@ -44,15 +44,19 @@ app.post('/configure', async (context) => {
   let input;
   try {
     const saved = await readZeroTrustConfigurationStrict(context.get('db'));
+    const publicAccess =
+      !!saved?.publicAccess &&
+      !values(form.identityProviderIds).length &&
+      !values(form.policyIds).length;
     input = normalizeZeroTrustConfigureInput({
-      publicAccess:
-        !!saved?.publicAccess &&
-        !values(form.identityProviderIds).length &&
-        !values(form.policyIds).length,
+      publicAccess,
       apiToken: form.apiToken,
       identityProviderIds: values(form.identityProviderIds),
       policyIds: values(form.policyIds),
       protectNewProjects: form.protectNewProjects === 'yes',
+      ...(publicAccess
+        ? {}
+        : { publicApproval: form.publicApproval === 'admin' ? 'admin' : 'project' }),
       existingProjects: form.existingProjects,
     });
   } catch (error) {

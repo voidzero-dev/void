@@ -18,6 +18,10 @@ import {
   saveOperatorToken,
 } from './operator-auth.ts';
 import { OperatorClient, OperatorClientError } from './operator-client.ts';
+import {
+  assertPreviewConfirmsFields,
+  requestSupportedPreview,
+} from './operator-platform-fields.ts';
 import { dim, printSuccess, sanitizeTerminalText } from './output.ts';
 import { MINIMAL_RUNTIME_LOGS_NOTE } from './platform-runtime-logs.ts';
 import { OPEN_PUBLIC_REQUEST_STATES } from './security-api-types.ts';
@@ -802,11 +806,13 @@ export async function runOperatorCommand(args: OperatorArgs): Promise<void> {
     ) {
       args = { ...args, body: { ...args.body, apiToken: await readOperatorApiTokenStdin() } };
     }
-    const preview = await client.request(args.path, {
-      method: 'POST',
-      body: { ...args.body, dryRun: true },
-      timeoutMs: args.timeoutMs,
-    });
+    const preview = await requestSupportedPreview(args, () =>
+      client.request(args.path, {
+        method: 'POST',
+        body: { ...args.body, dryRun: true },
+        timeoutMs: args.timeoutMs,
+      }),
+    );
     if (
       preview.dryRun !== true ||
       typeof preview.action !== 'string' ||
@@ -837,18 +843,7 @@ export async function runOperatorCommand(args: OperatorArgs): Promise<void> {
       }
       recoveryFence = { recoveryFence: target.recoveryFence };
     }
-    // An older platform ignores outboundOnly and would take over the domain's MX.
-    if (
-      args.group === 'email' &&
-      args.action === 'domain-add' &&
-      args.body.outboundOnly === true &&
-      (preview.target as Record<string, unknown> | null)?.inboundMode !== 'none'
-    ) {
-      throw new OperatorClientError(
-        'This platform does not support outbound-only email domains. Upgrade it first. No change was requested.',
-        'unsupported',
-      );
-    }
+    assertPreviewConfirmsFields(args, preview);
     if (aiLogging && args.plan && !args.json) {
       console.log(aiLoggingPreviewLines(aiLoggingProjectId(args), preview).join('\n'));
       return;

@@ -305,6 +305,30 @@ describe('metering (I7)', () => {
     ]);
   });
 
+  it('keeps a @cf scan claimed before its model was renamed on its original model', async () => {
+    const old = '@cf/deepseek-ai/deepseek-v4.1-flash-1017';
+    const current = '@cf/deepseek-ai/deepseek-v4.1-flash-1214';
+    h.scan = scanRow({ modelUsed: old });
+    h.aiRun.mockResolvedValue({
+      response: 'ok',
+      usage: { prompt_tokens: 1000, completion_tokens: 200 },
+    });
+    // The runner from before the upgrade still names the old model.
+    const response = await call('/v1/chat/completions', chatBody({ model: old }));
+    expect(response.status).toBe(200);
+    // Run as the original model, metered at its replacement's (same) list price, and
+    // rate-limited with the replacement, which the scheduler counts it as.
+    const ranAs = (n: number) => (h.aiRun.mock.calls[n] as unknown as [string])[0];
+    expect(ranAs(0)).toBe(old);
+    await expect(response.json()).resolves.toMatchObject({ model: old });
+    expect(h.admit).toHaveBeenCalledWith(expect.objectContaining({ rateModel: current }));
+    expect(h.settles.at(-1)?.actualNano).toBe(securityModelCostNanoUsd(current, 1000, 200));
+    // A scan claimed after the upgrade runs the replacement.
+    h.scan = scanRow({ modelUsed: current });
+    expect((await call('/v1/chat/completions', chatBody({ model: current }))).status).toBe(200);
+    expect(ranAs(1)).toBe(current);
+  });
+
   it('keeps each hold and adds fallback tokens when billing is unknown', async () => {
     h.aiRun.mockRejectedValueOnce(new Error('Network connection lost.'));
     expect((await call('/v1/chat/completions', chatBody())).status).toBe(502);
