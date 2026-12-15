@@ -277,7 +277,8 @@ describe('connectLiveStream', () => {
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
-  it('does not let stale unsubscribe functions race in-flight replacements', async () => {
+  // The app has no handle for a replacement until it's placed, so the old one must still work.
+  it('removes an in-flight replacement through the handle it replaces', async () => {
     let resolveReplacement: ((value: Response | PromiseLike<Response>) => void) | undefined;
     const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
       if (controlBody(init).operations[0]?.topic === 'post:13') {
@@ -307,8 +308,8 @@ describe('connectLiveStream', () => {
     await flushMicrotasks();
     expect(fetchMock).toHaveBeenCalledTimes(2);
 
-    await unsubscribeOld();
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const removed = unsubscribeOld();
+    await expect(secondUnsubscribe).rejects.toThrow('unsubscribed before it was placed');
 
     resolveReplacement!(
       Response.json({
@@ -317,17 +318,18 @@ describe('connectLiveStream', () => {
         results: [{ ok: true, kind: 'subscribe', id: 'card', topic: 'post:13' }],
       }),
     );
-    const unsubscribeNew = await secondUnsubscribe;
+    await removed;
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(controlBody(fetchMock.mock.calls[2][1]).operations).toEqual([
+      { kind: 'unsubscribe', id: 'card' },
+    ]);
 
     source.emit(
       'message',
       JSON.stringify({ subscriptionId: 'card', topic: 'post:13', data: { ok: true } }),
     );
     expect(oldHandler).not.toHaveBeenCalled();
-    expect(newHandler).toHaveBeenCalledTimes(1);
-
-    await unsubscribeNew();
-    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(newHandler).not.toHaveBeenCalled();
   });
 
   it('serializes control requests while a previous flush is in flight', async () => {
@@ -1051,6 +1053,106 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
       'b',
     ]);
     expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  // Each topic holds one subscription, and both replacements wait for room the other holds.
+  it('releases replaced subscriptions so two can swap full topics', async () => {
+    vi.useFakeTimers();
+    const server = new Map<string, string>();
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      const body = controlBody(init);
+      const results = body.operations.map((op) => {
+        if (op.kind === 'unsubscribe') {
+          server.delete(op.id);
+          return { ok: true, kind: op.kind, id: op.id };
+        }
+        const full = [...server].some(([id, topic]) => topic === op.topic && id !== op.id);
+        if (full) {
+          return {
+            ok: false,
+            kind: op.kind,
+            id: op.id,
+            error: { code: 'TOPIC_FULL', message: '' },
+          };
+        }
+        server.set(op.id, op.topic!);
+        return { ok: true, kind: op.kind, id: op.id, topic: op.topic };
+      });
+      return Response.json({ accepted: true, connectionId: body.connectionId, results });
+    });
+    const live = openLive(fetchMock, { retryDelay: 25 });
+    const one = live.subscribe({ id: 'one', topic: 'x' });
+    const two = live.subscribe({ id: 'two', topic: 'y' });
+    await emitOpen();
+    await Promise.all([one, two]);
+
+    const swapped = Promise.all([
+      live.subscribe({ id: 'one', topic: 'y' }),
+      live.subscribe({ id: 'two', topic: 'x' }),
+    ]);
+    await vi.advanceTimersByTimeAsync(100);
+    await swapped;
+    expect(Object.fromEntries(server)).toEqual({ one: 'y', two: 'x' });
+  });
+
+  it('keeps a replaced subscription on the same topic while its replacement retries', async () => {
+    vi.useFakeTimers();
+    let refuse = false;
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) =>
+      refuse ? refuseAll(init, 'INTERNAL_ERROR', 'try again') : ackAll(init),
+    );
+    const live = openLive(fetchMock, { retryDelay: 25 });
+    const first = live.subscribe({ id: 'card', topic: 'post:12' });
+    await emitOpen();
+    await first;
+
+    refuse = true;
+    const statuses: Array<string> = [];
+    const replacement = live.subscribe({
+      id: 'card',
+      topic: 'post:12',
+      lastEventId: 'e1',
+      onStatus: (status) => statuses.push(status.state),
+    });
+    await flushMicrotasks(20);
+    expect(statuses.at(-1)).toBe('retrying');
+    refuse = false;
+    await vi.advanceTimersByTimeAsync(100);
+    await replacement;
+
+    const kinds = fetchMock.mock.calls.flatMap(([, init]) =>
+      controlBody(init).operations.map((op) => op.kind),
+    );
+    expect(kinds).toEqual(['subscribe', 'subscribe', 'subscribe']);
+  });
+
+  it('removes a retrying replacement through the handle it replaces', async () => {
+    vi.useFakeTimers();
+    let full = false;
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) =>
+      full && controlBody(init).operations[0].kind === 'subscribe'
+        ? refuseAll(init, 'TOPIC_FULL', 'Topic is full')
+        : ackAll(init),
+    );
+    const live = openLive(fetchMock, { retryDelay: 25 });
+    const first = live.subscribe({ id: 'card', topic: 'post:12' });
+    await emitOpen();
+    const unsubscribe = await first;
+
+    full = true;
+    const replacement = live.subscribe({ id: 'card', topic: 'post:13' });
+    await flushMicrotasks(20);
+    await unsubscribe();
+    await expect(replacement).rejects.toThrow('unsubscribed before it was placed');
+    const before = fetchMock.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(fetchMock.mock.calls.length).toBe(before);
+    expect(fetchMock.mock.calls.map(([, init]) => controlBody(init).operations)).toEqual([
+      [{ kind: 'subscribe', id: 'card', topic: 'post:12' }],
+      [{ kind: 'subscribe', id: 'card', topic: 'post:13' }],
+      [{ kind: 'unsubscribe', id: 'card' }],
+    ]);
   });
 
   it('does not retry a subscription after it is unsubscribed', async () => {

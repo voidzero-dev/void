@@ -73,8 +73,10 @@ type LiveSubscription = {
   reported: LiveSubscriptionStatus | null;
   /** The `subscribe()` promise, until it settles. */
   settle: Settle | null;
+  /** `subscribe()` resolved, so the app holds this subscription's `unsubscribe`. */
+  resolved: boolean;
   /** The `unsubscribe()` promise, while the server still holds it. */
-  removal: Settle | null;
+  removal: (Settle & { promise: Promise<void> }) | null;
 };
 
 type ControlEntry = { operation: LiveControlOperation; subscription: LiveSubscription };
@@ -138,6 +140,7 @@ export class LiveClientSubscriptions {
       missed: false,
       reported: null,
       settle: null,
+      resolved: false,
       removal: null,
     };
     // Calls share one request. If it fails, the subscription stays and is restored on reconnect.
@@ -244,7 +247,12 @@ export class LiveClientSubscriptions {
       this.held.clear();
     }
     for (const subscription of this.removing) {
-      if (this.held.get(subscription.id) !== subscription && !this.sending.has(subscription)) {
+      const holder = this.held.get(subscription.id);
+      // Removing a replacement also waits for the server to drop the one it replaced.
+      const held =
+        holder === subscription ||
+        (holder !== undefined && this.wanted.get(subscription.id) === subscription);
+      if (!held && !this.sending.has(subscription)) {
         this.removing.delete(subscription);
         if (this.wanted.get(subscription.id) === subscription) {
           this.wanted.delete(subscription.id);
@@ -286,12 +294,21 @@ export class LiveClientSubscriptions {
     return CONNECTING;
   }
 
-  /** What the server should change: unsubscribes first, so they free room for subscribes. */
+  /**
+   * What the server should change: unsubscribes first, so they free room for subscribes. A
+   * replacement on the same topic keeps the old subscription until the server places the new one.
+   * One on another topic that's waiting to retry releases the old one, since holding it could keep
+   * the room another replacement waits for, such as two subscriptions swapping full topics.
+   */
   private pendingOperations(): Array<ControlEntry> {
     const entries: Array<ControlEntry> = [];
     for (const [id, subscription] of this.held) {
       const wanted = this.wanted.get(id);
-      if (!wanted || (wanted === subscription && this.removing.has(subscription))) {
+      if (
+        !wanted ||
+        this.removing.has(wanted) ||
+        (wanted.error !== undefined && wanted.topic !== subscription.topic)
+      ) {
         entries.push({ operation: { kind: 'unsubscribe', id }, subscription });
       }
     }
@@ -420,13 +437,25 @@ export class LiveClientSubscriptions {
     }
   }
 
-  private remove(subscription: LiveSubscription): Promise<void> {
-    if (this.wanted.get(subscription.id) !== subscription) {
+  /**
+   * Removes the subscription the handle belongs to. While a replacement for its id hasn't been
+   * placed yet, the app has no other handle for it, so this removes the replacement and whatever
+   * the server holds for the id. Once the replacement is placed, the old handle does nothing.
+   */
+  private remove(handle: LiveSubscription): Promise<void> {
+    const subscription = this.wanted.get(handle.id);
+    if (!subscription || (subscription !== handle && subscription.resolved)) {
       return Promise.resolve();
     }
+    if (subscription.removal) {
+      return subscription.removal.promise;
+    }
+    settle(subscription, new Error('live: subscription was unsubscribed before it was placed.'));
+    let removal!: Settle;
     const promise = new Promise<void>((resolve, reject) => {
-      subscription.removal = { resolve, reject };
+      removal = { resolve, reject };
     });
+    subscription.removal = { ...removal, promise };
     this.removing.add(subscription);
     this.waiting.delete(subscription);
     this.update();
@@ -516,6 +545,7 @@ function settle(subscription: LiveSubscription, error: unknown): void {
   const pending = subscription.settle;
   subscription.settle = null;
   if (error === null) {
+    subscription.resolved ||= pending !== null;
     pending?.resolve();
   } else {
     pending?.reject(error);
