@@ -1,5 +1,6 @@
 /* Void Markdown — Code Blocks */
 
+.void-md .code-group,
 .void-md div[class*='language-'] {
   position: relative;
   margin: 1em 0;
@@ -9,11 +10,13 @@
 }
 
 @media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) .void-md .code-group,
   :root:not([data-theme='light']) .void-md div[class*='language-'] {
     background: #1e293b;
   }
 }
 
+:root[data-theme='dark'] .void-md .code-group,
 :root[data-theme='dark'] .void-md div[class*='language-'] {
   background: #1e293b;
 }
@@ -85,37 +88,19 @@
 
 /* Code groups */
 .void-md .code-group {
-  margin: 1em 0;
-}
-
-.void-md .code-group .tabs {
   display: flex;
   flex-wrap: wrap;
-  padding: 0 0.5em;
-  border-radius: 8px 8px 0 0;
-  background: var(--vmd-bg-soft, #f8fafc);
-  box-shadow: inset 0 -1px var(--vmd-border, #e2e8f0);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme='light']) .void-md .code-group .tabs {
-    background: #1e293b;
-  }
-}
-
-:root[data-theme='dark'] .void-md .code-group .tabs {
-  background: #1e293b;
 }
 
 /* Keep the radios focusable for keyboard users without taking up space */
-.void-md .code-group .tabs input {
+.void-md .code-group > input {
   width: 0;
   margin: 0;
   opacity: 0;
   pointer-events: none;
 }
 
-.void-md .code-group .tabs label {
+.void-md .code-group > label {
   padding: 0 0.75em;
   border-bottom: 2px solid transparent;
   font-size: 0.875em;
@@ -127,28 +112,37 @@
   transition: color 0.15s;
 }
 
-.void-md .code-group .tabs label:hover,
-.void-md .code-group .tabs input:checked + label {
+.void-md .code-group > label:hover,
+.void-md .code-group > input:checked + label {
   color: var(--vmd-text, #1a1a2e);
 }
 
-.void-md .code-group .tabs input:checked + label {
+.void-md .code-group > input:checked + label {
   border-bottom-color: var(--vmd-link, #2563eb);
 }
 
-.void-md .code-group .tabs input:focus-visible + label {
+.void-md .code-group > input:focus-visible + label {
   outline: 2px solid var(--vmd-link, #2563eb);
   outline-offset: -2px;
 }
 
-.void-md .code-group > .blocks > div[class*='language-'] {
+/* Keep all labels above the selected block, even when they wrap. */
+.void-md .code-group > :not(input, label) {
+  order: 1;
+  flex-basis: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.void-md .code-group > input + label + div {
   display: none;
   margin: 0;
+  border-top: 1px solid var(--vmd-border, #e2e8f0);
   border-top-left-radius: 0;
   border-top-right-radius: 0;
 }
 
-.void-md .code-group > .blocks > div[class*='language-'].active {
+.void-md .code-group > input:checked + label + div {
   display: block;
 }
 

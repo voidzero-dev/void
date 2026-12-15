@@ -324,7 +324,7 @@ Users who want full control can skip the import and write their own CSS.
 
 ## Markdown Features
 
-Markdown features render as static HTML. Code-copy buttons and code group tabs add a small client script.
+Markdown features render as static HTML. Code-copy buttons add a small client script.
 
 ### Containers
 
@@ -436,7 +436,7 @@ pnpm add @void/md
 :::
 ````
 
-A block without a title uses its language as the tab title. The first tab starts selected. Switching tabs adds a small client script to the page.
+A block without a title uses its language as the tab title. The first tab starts selected. With either [default theme](#default-css-theme), you can click a tab or use the arrow keys to switch examples without JavaScript.
 
 ### Emoji
 

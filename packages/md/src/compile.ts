@@ -2,13 +2,11 @@ import type MarkdownExit from 'markdown-exit';
 import { createCodeHighlighter } from './highlight.ts';
 import { createMarkdown } from './markdown.ts';
 import { parseFrontmatter } from './metadata.ts';
-import { CODE_GROUP_SCRIPT } from './plugins/code-group.ts';
 import { extractHeadings } from './plugins/heading-anchor.ts';
 import { CODE_COPY_SCRIPT } from './plugins/pre-wrapper.ts';
 
 interface MarkdownRenderEnvironment {
   codeCopy?: boolean;
-  codeGroups?: number;
 }
 
 export type Heading = Readonly<{
@@ -70,9 +68,6 @@ export async function compile(source: string, options?: CompileOptions): Promise
   // paired island tags, which would also drop a script placed among them.
   if (env.codeCopy) {
     html += CODE_COPY_SCRIPT;
-  }
-  if (env.codeGroups) {
-    html += CODE_GROUP_SCRIPT;
   }
 
   const title =

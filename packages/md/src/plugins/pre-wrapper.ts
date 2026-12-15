@@ -53,13 +53,12 @@ export function preWrapperPlugin(md: MarkdownExit, options?: { copyLabel?: strin
     const token = tokens[idx];
     // Strip title bracket notation before rendering
     token.info = token.info.replace(/\[.*\]/, '');
-    const meta = token.meta as { codeGroupActive?: boolean } | null;
-    const active = meta?.codeGroupActive ?? / active( |$)/.test(token.info);
+    const active = / active( |$)/.test(token.info) ? ' active' : '';
     token.info = token.info.replace(/ active$/, '').replace(/ active /, ' ');
     const lang = extractLang(token.info);
     const highlighted = await fence(...args);
     return (
-      `<div class="language-${lang}${active ? ' active' : ''}">` +
+      `<div class="language-${lang}${active}">` +
       `<button title="${copyLabel}" class="copy"></button>` +
       `<span class="lang">${lang}</span>` +
       highlighted +

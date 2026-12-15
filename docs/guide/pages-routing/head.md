@@ -190,10 +190,10 @@ export default secureHeaders({
 
 Void needs neither `'unsafe-eval'` nor `blob:`. Module scripts and preloads also carry the nonce, so you can add `'strict-dynamic'` to `scriptSrc`. Don't set `nonce` on `head.script` entries yourself: Void adds it, and leaves it out of the page data sent to the browser.
 
-The copy button on Markdown code blocks and the tabs of Markdown [code groups](./markdown.md#code-groups) use inline scripts that are built into the page, so they can't carry the nonce. Add each script's hash to `scriptSrc`, or the button won't copy and the tabs won't switch. Open a Markdown page with a code group in Chrome: the console errors for the blocked scripts name the `'sha256-…'` sources to add. A hash changes only when a Void update changes its script.
+The copy button on Markdown code blocks uses an inline script that is built into the page, so it can't carry the nonce. Add its hash to `scriptSrc`, or the button won't copy. Open a Markdown page with a code block in Chrome: the console error for the blocked script names the `'sha256-…'` source to add. The hash changes only when a Void update changes the script.
 
 ```ts
-scriptSrc: ["'self'", NONCE, "'sha256-…'", "'sha256-…'"],
+scriptSrc: ["'self'", NONCE, "'sha256-…'"],
 ```
 
 If your middleware writes the header itself, generate a nonce for each request and set it as `secureHeadersNonce`, the key `secureHeaders` uses, before calling `next()`:

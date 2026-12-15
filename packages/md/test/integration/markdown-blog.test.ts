@@ -92,8 +92,8 @@ function defineCodeCopyTests(getBase: () => string) {
     }
   });
 
-  it('code group tabs switch the visible code block', async () => {
-    const page = await newPage();
+  it('code group tabs switch the visible code block without JavaScript', async () => {
+    const page = await browser.newPage({ javaScriptEnabled: false });
     try {
       await page.goto(`${BASE}/posts/code-examples`);
 
@@ -108,7 +108,7 @@ function defineCodeCopyTests(getBase: () => string) {
       expect(await npm.isVisible()).toBe(false);
       expect(await group.locator('input#vmd-code-group-1-2').isChecked()).toBe(true);
 
-      await group.locator('label', { hasText: /^npm$/ }).click();
+      await page.keyboard.press('ArrowLeft');
       await npm.waitFor({ state: 'visible' });
       expect(await pnpm.isVisible()).toBe(false);
     } finally {

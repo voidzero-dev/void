@@ -1,7 +1,6 @@
 import MarkdownExit from 'markdown-exit';
 import { describe, expect, it } from 'vite-plus/test';
 import { compile } from '../../src/compile.ts';
-import { CODE_GROUP_SCRIPT } from '../../src/plugins/code-group.ts';
 import { CODE_COPY_SCRIPT, preWrapperPlugin } from '../../src/plugins/pre-wrapper.ts';
 
 interface ClipboardWrite {
@@ -123,17 +122,14 @@ describe('plugins', () => {
     it('renders a tab per code block and shows the first block', async () => {
       const { html } = await compile(npmAndPnpm);
       expect(html).toContain(
-        '<div class="code-group"><div class="tabs">' +
-          '<input type="radio" name="vmd-code-group-1" id="vmd-code-group-1-1" autocomplete="off" checked>' +
+        '<input type="radio" name="vmd-code-group-1" id="vmd-code-group-1-1" checked>' +
           '<label for="vmd-code-group-1-1" data-title="npm">npm</label>' +
-          '<input type="radio" name="vmd-code-group-1" id="vmd-code-group-1-2" autocomplete="off">' +
-          '<label for="vmd-code-group-1-2" data-title="pnpm">pnpm</label>' +
-          '</div><div class="blocks">',
+          '<div class="language-sh">',
       );
-      expect(html.match(/<div class="language-sh active">/g)).toHaveLength(1);
-      expect(html.match(/<div class="language-sh">/g)).toHaveLength(1);
-      expect(html.indexOf('<div class="language-sh active">')).toBeLessThan(
-        html.indexOf('<div class="language-sh">'),
+      expect(html).toContain(
+        '<input type="radio" name="vmd-code-group-1" id="vmd-code-group-1-2">' +
+          '<label for="vmd-code-group-1-2" data-title="pnpm">pnpm</label>' +
+          '<div class="language-sh">',
       );
       expect(html).not.toContain('[npm]');
     });
@@ -165,7 +161,7 @@ describe('plugins', () => {
       const { html } = await compile(
         '::: code-group\n```ts [a.ts] :line-numbers {1}\nconst a = 1;\nconst b = 2;\n```\n:::',
       );
-      expect(html).toContain('class="language-ts active line-numbers-mode"');
+      expect(html).toContain('class="language-ts line-numbers-mode"');
       expect(html).toContain('highlighted');
       expect(html).toContain('line-numbers-wrapper');
     });
@@ -176,53 +172,9 @@ describe('plugins', () => {
       expect(html).not.toContain('code-group');
     });
 
-    it('adds one tab script per page with code groups', async () => {
+    it('only includes the copy script on pages with code groups', async () => {
       const { html } = await compile(`${npmAndPnpm}\n\n${npmAndPnpm}`);
-      expect(html.match(/__voidMdCodeGroup/g)).toHaveLength(2);
-      expect(html.endsWith(CODE_GROUP_SCRIPT)).toBe(true);
-      expect(CODE_GROUP_SCRIPT.slice('<script>'.length, -'</script>'.length)).not.toContain('<');
-
-      const plain = await compile('```sh\nnpm i\n```');
-      expect(plain.html).not.toContain('__voidMdCodeGroup');
-    });
-
-    it('tab script shows the block of the selected tab', () => {
-      class FakeElement {
-        matches = (selector: string) => selector === '.code-group>.tabs>input';
-        parentElement: unknown;
-      }
-      const classes = (active: boolean) => {
-        const set = new Set(active ? ['active'] : []);
-        return {
-          has: (name: string) => set.has(name),
-          toggle: (name: string, force: boolean) => void (force ? set.add(name) : set.delete(name)),
-        };
-      };
-      const blocks = [{ classList: classes(true) }, { classList: classes(false) }];
-      const inputs = [new FakeElement(), new FakeElement()];
-      const group = {
-        querySelectorAll: (selector: string) => (selector.includes('.tabs') ? inputs : blocks),
-      };
-      for (const input of inputs) {
-        input.parentElement = { parentElement: group };
-      }
-      let onChange: ((event: { target: unknown }) => void) | undefined;
-      const body = CODE_GROUP_SCRIPT.slice('<script>'.length, -'</script>'.length);
-      // oxlint-disable-next-line typescript/no-unsafe-call -- Execute the generated fixture with its test bindings.
-      new Function('window', 'document', 'Element', body)(
-        {},
-        {
-          addEventListener: (_type: string, listener: typeof onChange) => {
-            onChange = listener;
-          },
-        },
-        FakeElement,
-      );
-
-      onChange!({ target: inputs[1] });
-      expect(blocks.map((block) => block.classList.has('active'))).toEqual([false, true]);
-      onChange!({ target: {} });
-      expect(blocks.map((block) => block.classList.has('active'))).toEqual([false, true]);
+      expect(html.match(/<script>.*?<\/script>/gs)).toEqual([CODE_COPY_SCRIPT]);
     });
   });
 
