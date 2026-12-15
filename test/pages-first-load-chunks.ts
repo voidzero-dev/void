@@ -93,9 +93,10 @@ export function definePagesFirstLoadChunksTest(app: PagesFirstLoadApp): void {
 
   // Void's styles group keeps the authored order both ways: the app's color beats the package's,
   // and the package's background beats the reset's. With the app's own groups, Void neither groups
-  // nor reorders, so the page gets what Rolldown's default walk gives today: this app's groups put
-  // the package's styles and the app's in two files, which keeps the order only one way, and the
-  // reset's background wins. Apps that split their own chunks keep CSS together themselves.
+  // nor reorders, so the page links stylesheets as main does. This app moves the package into a
+  // chunk of its own that only the layout imports, and main links a chunk's own stylesheets before
+  // those of the chunks it imports, so the package's rules land last. Apps that split their own
+  // chunks keep stylesheets together themselves, as the Pages routing guide says.
   const stylesheetCases = [
     {
       splitting: "Void's groups",
@@ -104,8 +105,8 @@ export function definePagesFirstLoadChunksTest(app: PagesFirstLoadApp): void {
     },
     {
       splitting: "the app's own groups",
-      expected: { color: 'rgb(0, 0, 255)', background: 'rgb(128, 128, 128)' },
-      extraConfig: `build: { rolldownOptions: { output: { codeSplitting: { groups: [{ name: 'packages', test: /node_modules/ }] } } } }`,
+      extraConfig: `build: { rolldownOptions: { output: { codeSplitting: { groups: [{ name: 'ui', test: /node_modules[\\\\/]fake-ui[\\\\/]/ }] } } } }`,
+      expected: { color: 'rgb(255, 0, 0)', background: 'rgb(255, 0, 0)' },
     },
   ];
   it.each(stylesheetCases)(
@@ -210,9 +211,11 @@ export default defineConfig({ output: 'static', worker: { compatibility_date: '2
     'node_modules/fake-ui/style.css':
       '.shell { --fake-ui: 1; color: rgb(255, 0, 0); background-color: rgb(255, 0, 0); }\n',
     'src/shell.ts': `import './reset.css';
-import 'fake-ui';
+import { fakeUi } from 'fake-ui';
 import './first.css';
 import './second.css';
+// Uses the package, so its module keeps code in whichever chunk holds it.
+(globalThis as { fakeUi?: string }).fakeUi = fakeUi;
 export const shellName = 'shell';
 `,
     'src/shared.ts': "export const shared = (name: string) => 'shared ' + name;\n",
