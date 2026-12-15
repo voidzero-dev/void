@@ -1,5 +1,6 @@
 import { createDefaultPlanCatalog, PLAN_LIMITS } from '@void/platform/plans';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vite-plus/test';
+import { assertProjectLimitsRollbackSafe } from '../../../../../packages/void/src/cli/platform-installer-database.ts';
 import {
   PLAN_CATALOG_SETTING,
   readPlanCatalog,
@@ -133,4 +134,52 @@ describe('resourcesPerProject and the removed storage limits', () => {
       "This deployment adds 1 resource (Queue JOBS) to the 1 the project has, and your plan allows 1 resource per project. A project keeps its resources until it is deleted, so removing a binding doesn't free one. Ask a platform administrator for a plan with a higher limit.",
     );
   });
+});
+
+it('clears the rollback guard once each limit is set back to the default it names', async () => {
+  // The installer runs this check against the platform database before a rollback.
+  const rollbackGuard = () =>
+    assertProjectLimitsRollbackSafe(
+      env.db.$client as unknown as Parameters<typeof assertProjectLimitsRollbackSafe>[0],
+    );
+  const setLimit = async (
+    id: string,
+    key: 'maxProjects' | 'resourcesPerProject',
+    value: number,
+  ) => {
+    const catalog = await readPlanCatalog(env.db);
+    await writePlanCatalog(
+      env.db,
+      {
+        ...catalog,
+        plans: catalog.plans.map((plan) =>
+          plan.id === id ? { ...plan, limits: { ...plan.limits, [key]: value } } : plan,
+        ),
+      },
+      { images: false },
+    );
+  };
+  const catalog = createDefaultPlanCatalog('standard');
+  const { builtin: _, ...standard } = catalog.plans.find((plan) => plan.id === 'standard')!;
+  await writePlanCatalog(
+    env.db,
+    { ...catalog, plans: [...catalog.plans, { ...standard, id: 'employee', name: 'Employee' }] },
+    { images: false },
+  );
+  await setLimit('standard', 'resourcesPerProject', 5);
+
+  const refusal = await rollbackGuard().then(
+    () => null,
+    (error: unknown) => (error as Error).message,
+  );
+  // The copy keeps the 20 it was copied with, which is not its own default of 0.
+  expect(refusal).toContain(
+    'employee (maxProjects is 20, default 0; resourcesPerProject is 20, default 0), standard (resourcesPerProject is 5, default 20)',
+  );
+  for (const [, id, limits] of refusal!.matchAll(/(\S+) \(([^)]+)\)/g)) {
+    for (const [, key, value] of limits.matchAll(/(\w+) is \d+, default (\d+)/g)) {
+      await setLimit(id, key as 'maxProjects' | 'resourcesPerProject', Number(value));
+    }
+  }
+  await rollbackGuard();
 });
