@@ -16,7 +16,7 @@ import {
 } from '../../src/db.ts';
 import { proxyTokenRotationTarget } from '../../src/proxy-token-rotation-request.ts';
 import {
-  projectAccessEvents,
+  projectAuditEvents,
   projectCleanupJobs,
   projectInvitations,
   projectMembers,
@@ -135,8 +135,8 @@ describe('project team lifecycle', () => {
 
     const events = await env.db
       .select()
-      .from(projectAccessEvents)
-      .where(eq(projectAccessEvents.project_id, project.id));
+      .from(projectAuditEvents)
+      .where(eq(projectAuditEvents.project_id, project.id));
     expect(events.map((event) => event.action)).toEqual(['invited', 'accepted']);
     expect(events.every((event) => event.subject_user_id === member.id)).toBe(true);
   });
@@ -327,7 +327,7 @@ describe('project team lifecycle', () => {
     );
   });
 
-  it('project deletion cascades all team, invitation, ownership, and access-history rows', async () => {
+  it('project deletion cascades team, invitation and ownership rows and keeps the project audit log', async () => {
     const owner = await createTestUser(env.db, 'owner');
     const member = await createTestUser(env.db, 'member');
     const invitee = await createTestUser(env.db, 'invitee');
@@ -356,14 +356,16 @@ describe('project team lifecycle', () => {
     await deleteProjectCascade(env.db, project.id);
 
     expect(await getProject(env.db, project.id)).toBeNull();
-    for (const table of [
-      projectMembers,
-      projectInvitations,
-      projectOwnershipPeriods,
-      projectAccessEvents,
-    ] as const) {
+    for (const table of [projectMembers, projectInvitations, projectOwnershipPeriods] as const) {
       expect(await env.db.select().from(table).where(eq(table.project_id, project.id))).toEqual([]);
     }
+    // The project audit log outlives it.
+    expect(
+      await env.db
+        .select()
+        .from(projectAuditEvents)
+        .where(eq(projectAuditEvents.project_id, project.id)),
+    ).not.toEqual([]);
   });
 
   it('requires owned projects to be torn down before deleting an owner, without deleting shared projects', async () => {

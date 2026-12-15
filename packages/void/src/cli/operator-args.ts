@@ -132,6 +132,15 @@ export const operatorCommands: Array<OperatorCommand> = [
   },
   {
     group: 'project',
+    action: 'audit-log',
+    description:
+      "Read a project's audit log: who changed its team, secrets, security settings, or deleted it",
+    path: '/projects/:id/audit-log',
+    positional: ['id'],
+    paged: true,
+  },
+  {
+    group: 'project',
     action: 'delete',
     description: 'Delete a project and its resources',
     path: '/projects/:id/delete',

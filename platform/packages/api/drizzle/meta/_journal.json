@@ -488,15 +488,22 @@
     {
       "idx": 76,
       "version": "7",
-      "when": 1797318376188,
-      "tag": "0076_login_identity_username",
+      "when": 1797316978382,
+      "tag": "0076_project_audit_events",
       "breakpoints": true
     },
     {
       "idx": 77,
       "version": "7",
-      "when": 1797318686383,
-      "tag": "0077_session_seven_day_default",
+      "when": 1797320936356,
+      "tag": "0077_login_identity_username",
+      "breakpoints": true
+    },
+    {
+      "idx": 78,
+      "version": "7",
+      "when": 1797321149649,
+      "tag": "0078_session_seven_day_default",
       "breakpoints": true
     }
   ]

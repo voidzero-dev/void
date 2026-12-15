@@ -26,6 +26,7 @@ import {
 import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { getProjectDeploymentWorkerName } from '../naming.ts';
+import { userActor } from '../project-audit.ts';
 import { deleteWorkerSecret, encryptProjectSecret, putWorkerSecret } from '../project-secrets.ts';
 import { cfFetch, flagshipAppUrl } from '../provisioning/cloudflare-api.ts';
 import { isReservedBindingName } from '../reserved-bindings.ts';
@@ -125,14 +126,14 @@ const app = new Hono<ApiEnv>()
         }
       }
 
-      await upsertProjectSecret(
-        db,
+      await upsertProjectSecret(db, {
         projectId,
-        secretName,
-        encrypted.ciphertext,
-        encrypted.iv,
-        encrypted.keyVersion,
-      );
+        name: secretName,
+        ciphertext: encrypted.ciphertext,
+        iv: encrypted.iv,
+        keyVersion: encrypted.keyVersion,
+        actor: userActor(context.get('user').id, access.role),
+      });
 
       if (project.active_deployment_id) {
         const dispatchNamespace = context.env.DISPATCH_NAMESPACE ?? DEFAULT_DISPATCH_NAMESPACE;
@@ -208,7 +209,11 @@ const app = new Hono<ApiEnv>()
     }
 
     return withProjectConfiguration(context, 'secret', async (db, project) => {
-      await deleteProjectSecret(db, projectId, secretName);
+      await deleteProjectSecret(db, {
+        projectId,
+        name: secretName,
+        actor: userActor(context.get('user').id, access.role),
+      });
 
       if (project.active_deployment_id) {
         const dispatchNamespace = context.env.DISPATCH_NAMESPACE ?? DEFAULT_DISPATCH_NAMESPACE;
