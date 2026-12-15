@@ -753,6 +753,16 @@ async function activate(
     .set({ decision, decided_by: deciderId, decided_at: new Date(now).toISOString() })
     .where(eq(customReportRevisions.id, revisionId));
   const state: CustomReportState = report.paused_reason === null ? 'active' : 'paused';
+  // A first approval runs at the next tick. A new revision on the same tier keeps
+  // the schedule, so approving again never brings a run forward.
+  const keepSchedule =
+    report.approved_revision_id !== null &&
+    report.tier === settings.tier &&
+    report.next_run_at !== null;
+  const firstRun =
+    report.approved_revision_id === null
+      ? floorTo(now, TICK_MS) + TICK_MS
+      : nextRunAt(report.id, settings.tier, now);
   const [updated] = await tx
     .update(customReports)
     .set({
@@ -763,7 +773,7 @@ async function activate(
       row_cap: settings.rowCap,
       approved_at: new Date(now).toISOString(),
       consecutive_failures: 0,
-      next_run_at: new Date(floorTo(now, TICK_MS) + TICK_MS).toISOString(),
+      ...(keepSchedule ? {} : { next_run_at: new Date(firstRun).toISOString() }),
       updated_at: sql`now()`,
     })
     .where(eq(customReports.id, report.id))

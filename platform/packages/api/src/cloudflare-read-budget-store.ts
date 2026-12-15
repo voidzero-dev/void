@@ -271,12 +271,16 @@ function takeUnits(
     }
     return { ok: true, state: { ...state, slots: addToSlots(slots, now, 0, 0, units) } };
   }
+  const preview = kind === 'preview' ? units : 0;
+  const previewLimit = limits.previewLimit ?? PREVIEW_READ_LIMIT;
+  const previewWait =
+    preview > 0 && previewUsed + preview > previewLimit
+      ? retryAfterFor(slots, 4, previewUsed + preview - previewLimit, now)
+      : null;
   if (used + units > limits.limit) {
-    return {
-      ok: false,
-      retryAfterSeconds: retryAfterFor(slots, 1, used + units - limits.limit, now),
-      blocked: false,
-    };
+    // When the preview share is full too, wait for whichever frees last.
+    const wait = retryAfterFor(slots, 1, used + units - limits.limit, now);
+    return { ok: false, retryAfterSeconds: Math.max(wait, previewWait ?? 0), blocked: false };
   }
   const graphqlUnits = kind === 'graphql' ? units : 0;
   if (graphqlUsed + graphqlUnits > limits.graphqlLimit) {
@@ -291,14 +295,8 @@ function takeUnits(
       blocked: false,
     };
   }
-  const preview = kind === 'preview' ? units : 0;
-  const previewLimit = limits.previewLimit ?? PREVIEW_READ_LIMIT;
-  if (preview > 0 && previewUsed + preview > previewLimit) {
-    return {
-      ok: false,
-      retryAfterSeconds: retryAfterFor(slots, 4, previewUsed + preview - previewLimit, now),
-      blocked: false,
-    };
+  if (previewWait !== null) {
+    return { ok: false, retryAfterSeconds: previewWait, blocked: false };
   }
   return {
     ok: true,

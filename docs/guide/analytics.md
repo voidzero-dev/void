@@ -117,7 +117,7 @@ void project reports submit agent-files
 
 The preview prints at most 100 rows. Run the same preview again within 5 minutes, without editing the report or changing `--window`, and you get the stored answer and its age. It makes no new read and doesn't count toward a preview limit. The whole platform runs at most 100 previews every 5 minutes. When they are used up, the preview tells you when to try again.
 
-After you submit, the platform estimates how much data the query reads, then starts it, by default every hour over the last 7 days. Add `--tier` (`5m`, `15m`, `30m`, `1h` or `1d`) and `--window` (up to `90d`) to `create` or `edit` to change that. On a self-hosted platform an administrator approves each report first, unless they turned on auto-approval. When the platform starts a report on its own, the first result arrives within about 10 minutes of submitting. After an administrator approves it, the first result arrives within about 7 minutes. Later runs follow the tier.
+After you submit, the platform estimates how much data the query reads, then starts it, by default every hour over the last 7 days. Add `--tier` (`5m`, `15m`, `30m`, `1h` or `1d`) and `--window` (up to `90d`) to `create` or `edit` to change that. On a self-hosted platform an administrator approves each report first, unless they turned on auto-approval. When the platform starts a report on its own, the first result arrives within about 10 minutes of submitting. After an administrator approves it, the first result arrives within about 7 minutes. Later runs follow the tier. A new revision of a running report keeps its schedule.
 
 Read the newest result, or save it for a spreadsheet:
 

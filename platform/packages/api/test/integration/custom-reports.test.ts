@@ -371,10 +371,9 @@ describe('custom reports: save → check → preview → submit → estimate →
     const scheduled = (await runsOf(report.id)).filter((run) => run.kind === 'scheduled');
     expect(scheduled).toHaveLength(1);
     expect(scheduled[0]).toMatchObject({ status: 'ok', rows: 2, sensitive: true, estimated: true });
-    // Then the report runs on its hashed slot.
-    expect(Date.parse((await reportRow(report.id)).next_run_at ?? '')).toBe(
-      nextRunAt(report.id, '1h', HOUR + 5 * MINUTE_MS),
-    );
+    // Then the report runs on its hashed slot, at least an hour later.
+    const slot = (await reportRow(report.id)).next_run_at;
+    expect(Date.parse(slot ?? '')).toBe(nextRunAt(report.id, '1h', HOUR + 60 * MINUTE_MS));
 
     const csv = await act(h, user.jwt, report, 'runs/latest?format=csv', 'GET');
     expect(csv.status).toBe(200);
@@ -400,6 +399,14 @@ describe('custom reports: save → check → preview → submit → estimate →
         ['/docs/a', '@agent', 7],
       ],
     });
+
+    // A new revision on the same tier keeps the schedule: approving again brings no run forward.
+    await act(h, user.jwt, report, '', 'PATCH', {
+      sql: 'SELECT method, count() AS hits FROM requests GROUP BY method',
+    });
+    expect((await act(h, user.jwt, report, 'submit')).status).toBe(200);
+    await h.tick(HOUR + 12 * MINUTE_MS);
+    expect(await reportRow(report.id)).toMatchObject({ state: 'active', next_run_at: slot });
   });
 
   it('a reader can view and export but not create, preview or submit', async () => {
@@ -815,8 +822,9 @@ describe('admin queue', () => {
     expect((await runsOf(report.id)).filter((run) => run.kind === 'scheduled')).toMatchObject([
       { status: 'ok', window_from: '2026-11-14 10:10:00+00', window_to: '2026-12-14 10:10:00+00' },
     ]);
+    // The next run is at least a day later, so the early run adds no run to the day.
     expect(Date.parse((await reportRow(report.id)).next_run_at ?? '')).toBe(
-      nextRunAt(report.id, '1d', HOUR + 10 * MINUTE_MS),
+      nextRunAt(report.id, '1d', HOUR + 10 * MINUTE_MS + DAY_MS - 5 * MINUTE_MS),
     );
 
     // A second approval of the same revision is stale too (it is no longer pending).

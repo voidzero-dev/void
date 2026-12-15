@@ -25,7 +25,7 @@ import { customReportRuns } from '../../schema.ts';
 import type { CustomReportRunKind, CustomReportRunStatus } from '../../schema.ts';
 import { isAdminSuspended } from '../../suspension.ts';
 import type { InsightTier, InsightsCapacity } from '../insights/capacity.ts';
-import { DAY_MS, HOUR_MS, recentCalls } from '../insights/plan.ts';
+import { DAY_MS, HOUR_MS, TICK_MS, recentCalls } from '../insights/plan.ts';
 import type { CompileReportResult } from '../report-sql/index.ts';
 import {
   MAX_ROW_CAP,
@@ -256,7 +256,9 @@ async function recordScheduled(
       return 'gone';
     }
     const ok = record.status === 'ok' || record.status === 'truncated';
-    const next = new Date(nextRunAt(record.row.id, tier, slot)).toISOString();
+    // At least one period after this run, so an early first run adds no run to the day.
+    const after = slot + tierPeriodMs(tier) - TICK_MS;
+    const next = new Date(nextRunAt(record.row.id, tier, after)).toISOString();
     const result = await tx.execute<{ paused_reason: string | null }>(sql`
       UPDATE custom_reports SET
         next_run_at = ${next},

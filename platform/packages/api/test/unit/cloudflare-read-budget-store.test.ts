@@ -473,6 +473,18 @@ describe('preview share', () => {
     expect(await read(storage, 100, T0 + 371_000, 'preview')).toEqual(granted);
   });
 
+  it('waits for whichever frees last when the user window and the share are both full', async () => {
+    const storage = memoryStorage();
+    expect(await read(storage, 200, T0, 'rest')).toEqual(granted);
+    expect(await read(storage, 100, T0 + 60_000, 'preview')).toEqual(granted);
+    // The user window frees at T0 + 310 s, the preview share only at T0 + 370 s.
+    expect(await read(storage, 1, T0 + 300_000, 'preview')).toEqual({
+      status: 'refused',
+      blocked: false,
+      retryAfterSeconds: 70,
+    });
+  });
+
   it('counts previews in the 300 user units', async () => {
     const storage = memoryStorage();
     expect(await read(storage, 250, T0, 'rest')).toEqual(granted);

@@ -434,8 +434,10 @@ active ─5 failures─▶ paused(failing) · plan downgrade ─▶ newest pause
   their own record, not in the Insights call record, so they never count against the
   Insights soft cap.
 - Schedule: `next_run_at = k × period + hash(report id) mod (period / 5 min) × 5 min`.
-  Approval sets the first `next_run_at` to the next 5-minute boundary, so the first result
-  comes 2-7 min after approval; that run moves the report onto its slot.
+  A report's first approval sets `next_run_at` to the next 5-minute boundary, so the first
+  result comes 2-7 min after approval. The next slot is the first one at least a period after
+  that run, so the early run adds no run to the day. Approving a new revision on the same tier
+  keeps `next_run_at`; a new tier takes its next slot.
 - Retention (hourly cron, 500-row batches): runs whose window ended over 91 days ago;
   failed/skipped/estimate runs after 7 days; scheduled runs past the newest 30 or 5 MiB per
   report; owner events after 2 h. Minimal mode clears `result` of every sensitive run, and
