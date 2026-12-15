@@ -215,8 +215,11 @@ export function createLiveDurableObject(): LiveDurableObjectClass {
     private tick = 0;
     /** When the root last looked for stale rows while placing a subscriber. */
     private lastReclaimAt = 0;
-    /** In a part: where it sits and whether it last refused or filled up. */
-    private partSlot: PartSlot | null = null;
+    /**
+     * In a part: where it sits and whether it last refused or filled up. `null` once storage says
+     * this object isn't a part, `undefined` before it has looked.
+     */
+    private partSlot: PartSlot | null | undefined;
 
     constructor(
       public readonly state: DurableObjectState,
@@ -644,9 +647,17 @@ export function createLiveDurableObject(): LiveDurableObjectClass {
       return registerRefusal(result);
     }
 
+    /** Reads the part slot once per instance, remembering a root or small topic has none. */
+    private async loadPartSlot(): Promise<PartSlot | null> {
+      if (this.partSlot === undefined) {
+        this.partSlot = (await this.state.storage.get<PartSlot>(PART_SLOT_KEY)) ?? null;
+      }
+      return this.partSlot;
+    }
+
     /** Stored, so a part that restarts still tells the root when it has room again. */
     private async savePartSlot(slot: PartSlot): Promise<void> {
-      const previous = this.partSlot ?? (await this.state.storage.get<PartSlot>(PART_SLOT_KEY));
+      const previous = await this.loadPartSlot();
       this.partSlot = slot;
       if (previous?.full !== slot.full || previous.capacity !== slot.capacity) {
         await this.state.storage.put(PART_SLOT_KEY, slot);
@@ -655,8 +666,7 @@ export function createLiveDurableObject(): LiveDurableObjectClass {
 
     /** Called after this part removes rows. Tells the root once when a full part has room again. */
     private async notePartRoom(): Promise<void> {
-      this.partSlot ??= (await this.state.storage.get<PartSlot>(PART_SLOT_KEY)) ?? null;
-      const slot = this.partSlot;
+      const slot = await this.loadPartSlot();
       if (!slot?.full) {
         return;
       }

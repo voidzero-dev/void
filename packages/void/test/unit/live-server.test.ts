@@ -1382,6 +1382,26 @@ describe('live topic parts, revoke and resume', () => {
     expect(await harness.subscriberCount(`live:app:topic:${topicKey}:part:2`)).toBe(0);
   });
 
+  it('reads the missing part slot of a small topic once', async () => {
+    const harness = createHarness();
+    const connections = await Promise.all(
+      [0, 1, 2].map((index) => openConnection(harness, `connection-slot-${index}`)),
+    );
+    for (const connection of connections) {
+      expect((await connection.control([subscribe('post:12')]))[0].ok).toBe(true);
+    }
+    const topicKey = await topicDigest('app', 'post:12');
+    const storage = harness.storage(`live:app:topic:${topicKey}`);
+    const get = vi.spyOn(storage, 'get');
+
+    for (const connection of connections) {
+      await connection.control([{ kind: 'unsubscribe', id: 'card' }]);
+    }
+
+    const slotReads = get.mock.calls.filter(([key]) => String(key) === 'partslot');
+    expect(slotReads).toHaveLength(1);
+  });
+
   it('tells a resumed subscription whether the topic published since its cursor', async () => {
     const harness = createHarness();
     const connection = await openConnection(harness, 'connection-resume');
