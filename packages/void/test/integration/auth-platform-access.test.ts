@@ -184,6 +184,34 @@ function run(cwd: string, entry: string, args: Array<string>, env: NodeJS.Proces
   expect(result.status, result.stdout + result.stderr).toBe(0);
 }
 
+function build(root: string): void {
+  // The preview reads the local D1 database, which needs the auth tables first.
+  run(root, cli, ['db', 'push']);
+  // Set for the build too: a production build must ignore it.
+  run(root, vp, ['build'], { NODE_ENV: 'production', VOID_DEV_ACCESS_EMAIL });
+}
+
+function serve(root: string, mode: 'dev' | 'production', env: NodeJS.ProcessEnv = {}) {
+  return startServer(
+    (port) =>
+      spawnTestServer(
+        process.execPath,
+        [
+          vp,
+          mode === 'dev' ? 'dev' : 'preview',
+          '--host',
+          '127.0.0.1',
+          '--port',
+          String(port),
+          '--strictPort',
+        ],
+        { cwd: root, env: { ...process.env, VOID_INSPECTOR_PORT: 'false', ...env } },
+      ),
+    60_000,
+    { expectStatus: 200 },
+  );
+}
+
 function startApp(
   mode: 'dev' | 'production',
   env: NodeJS.ProcessEnv,
@@ -193,29 +221,9 @@ function startApp(
   beforeAll(async () => {
     state.root = createApp(fixture);
     if (mode === 'production') {
-      // The preview reads the local D1 database, which needs the auth tables first.
-      run(state.root, cli, ['db', 'push']);
-      // Set for the build too: a production build must ignore it.
-      run(state.root, vp, ['build'], { NODE_ENV: 'production', VOID_DEV_ACCESS_EMAIL });
+      build(state.root);
     }
-    state.server = await startServer(
-      (port) =>
-        spawnTestServer(
-          process.execPath,
-          [
-            vp,
-            mode === 'dev' ? 'dev' : 'preview',
-            '--host',
-            '127.0.0.1',
-            '--port',
-            String(port),
-            '--strictPort',
-          ],
-          { cwd: state.root, env: { ...process.env, VOID_INSPECTOR_PORT: 'false', ...env } },
-        ),
-      60_000,
-      { expectStatus: 200 },
-    );
+    state.server = await serve(state.root, mode, env);
   }, 150_000);
   afterAll(async () => {
     if (state.server) {
@@ -448,6 +456,102 @@ describe('an app with an auth.ts on a protected Void platform project (productio
     // And the session from before still works.
     expect((await me(owner))?.email).toBe('owner@example.test');
   });
+});
+
+describe('an Access user getting back in once the project is public (production)', () => {
+  const state: { root?: string; server?: StartedServer } = {};
+  afterAll(async () => {
+    if (state.server) {
+      await killChild(state.server.child);
+    }
+    if (state.root) {
+      rmSync(state.root, { recursive: true, force: true });
+    }
+  });
+
+  function post(path: string, body: unknown, jar = new CookieJar()) {
+    return fetch(state.server!.base + path, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: state.server!.base, ...jar.header() },
+      body: JSON.stringify(body),
+    });
+  }
+
+  async function me(jar: CookieJar, headers: Record<string, string> = {}) {
+    const response = await fetch(`${state.server!.base}/me`, {
+      headers: { ...headers, ...jar.header() },
+    });
+    jar.apply(response);
+    return response.status === 401 ? null : await response.json<{ email: string; name: string }>();
+  }
+
+  it('resets the password Access never gave them, then signs in to the same account', async () => {
+    const root = createApp();
+    state.root = root;
+    build(root);
+    state.server = await serve(root, 'production');
+
+    // Protected: Access creates the user, who has no password.
+    const person = { email: 'returning@example.test', name: 'Returning Person' };
+    expect(await me(new CookieJar(), dispatched(person.email, person.name))).toEqual(person);
+    await killChild(state.server.child);
+    state.server = undefined;
+
+    // Before the project goes public, the app sets up password reset, as the guide says. The
+    // fixture's sender keeps each reset token where the test can read it, in place of an email.
+    const write = (path: string, source: string) => {
+      mkdirSync(dirname(join(root, path)), { recursive: true });
+      writeFileSync(join(root, path), source);
+    };
+    write('fixture-outbox.ts', 'export const outbox = new Map<string, string>();\n');
+    write(
+      'routes/outbox.ts',
+      `import { outbox } from '../fixture-outbox.ts';
+export const GET = (c) => Response.json({ token: outbox.get(c.req.query('email')) ?? null });
+`,
+    );
+    write(
+      'auth.ts',
+      `import { defineAuth } from 'void/auth';
+import { outbox } from './fixture-outbox.ts';
+
+export default defineAuth(({ defaults }) => ({
+  ...defaults,
+  emailAndPassword: {
+    ...defaults.emailAndPassword,
+    enabled: true,
+    sendResetPassword: async ({ user, token }) => {
+      outbox.set(user.email, token);
+    },
+  },
+}));
+`,
+    );
+    build(root);
+    state.server = await serve(root, 'production');
+
+    // Public: requests carry no Access identity.
+    expect(await me(new CookieJar())).toBeNull();
+    expect((await post('/api/auth/request-password-reset', { email: person.email })).status).toBe(
+      200,
+    );
+    const outbox = await fetch(`${state.server.base}/outbox?email=${person.email}`);
+    const { token } = await outbox.json<{ token: string | null }>();
+    expect(token).toEqual(expect.any(String));
+    const reset = await post('/api/auth/reset-password', {
+      token,
+      newPassword: 'new-password-123456',
+    });
+    expect(reset.status).toBe(200);
+
+    const signIn = await post('/api/auth/sign-in/email', {
+      email: person.email,
+      password: 'new-password-123456',
+    });
+    expect(signIn.status).toBe(200);
+    // The account Access created, with the name its token gave it.
+    expect(await me(new CookieJar().apply(signIn))).toEqual(person);
+  }, 300_000);
 });
 
 describe('Access sign-in on void dev with VOID_DEV_ACCESS_EMAIL', () => {
