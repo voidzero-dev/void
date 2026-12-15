@@ -330,7 +330,7 @@ describe('merging stored sets', () => {
     );
     expect(finishFold(spec, fold, { limit }).rows[0]).toEqual(row('/a', 14));
 
-    // 12,000 one-off paths: the fold keeps 4 times the limit and says it is an estimate.
+    // 12,000 one-off paths: the fold keeps the top 5,000 and says it is an estimate.
     const many = Array.from({ length: 12_000 }, (_, index) => row(`/p` + index, 12_000 - index));
     const cut = foldListSources(
       spec,
@@ -340,9 +340,30 @@ describe('merging stored sets', () => {
         limit,
       },
     );
-    expect(cut.rows).toHaveLength(8);
-    expect(cut).toMatchObject({ complete: false, floor: 11_992, buckets: 1 });
-    expect(cut.other?.[0]).toBe((11_992 * 11_993) / 2);
+    expect(cut.rows).toHaveLength(5000);
+    expect(cut).toMatchObject({ complete: false, floor: 7000, buckets: 1 });
+    expect(cut.other?.[0]).toBe((7000 * 7001) / 2);
+
+    // Agent files on 22 hosts: past 10,000 entries the cut is one top 5,000, not one per host.
+    const files = LIST_SPECS.agent_files;
+    const perHost = { kind: 'perHost', n: 2000, asset: 200 } as const;
+    const hosts = Array.from({ length: 22 }, (_, index) => ({
+      rows: Array.from({ length: 1000 }, (_, path) => [
+        `h` + index + '.example.com',
+        'GPTBot',
+        `/f` + path,
+        1,
+        '2',
+        1000 - path,
+        0,
+        0,
+        0,
+      ]),
+      floor: 0,
+      complete: true,
+      other: [0, 0, 0, 0],
+    }));
+    expect(foldListSources(files, null, hosts, { limit: perHost }).rows).toHaveLength(5000);
   });
 
   it('filters by host and then cannot know the other row', () => {

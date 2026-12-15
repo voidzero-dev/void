@@ -356,8 +356,10 @@ Code: [dims-query.ts](../../packages/api/src/analytics/insights/dims-query.ts) (
   JSON; read at once they could outgrow a Worker's 128 MB. Each part is added to a fold that
   keeps every entry, and the list's limit is applied once at the end, so the result is the
   same as one merge: a page split across parts keeps its full count. Only a fold past 10,000
-  entries (many one-off paths) is cut early, to 4 times the list's limit; that list is then
-  marked estimated, with the cut in its bound.
+  entries (many one-off paths, or many hosts) is cut early, to its top 5,000 across every
+  host; that list is then marked estimated, with the cut in its bound. A stored list keeps
+  the top of the closed days only, so a page that today's hours lift from below that cut
+  shows today's views alone, within the list's bound.
 
 ## Phase 5 as built
 

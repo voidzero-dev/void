@@ -508,21 +508,11 @@ export function mergeListSources(
 }
 
 /**
- * Entries a fold keeps in full. Past this, it keeps `FOLD_FACTOR` times the list's
- * limit and the result is an estimate: `complete: false`, its floor in the bound.
+ * Entries a fold keeps in full. Past this, it keeps the top `FOLD_KEEP` across every
+ * host and kind, and the result is an estimate: `complete: false`, its floor in the bound.
  */
 const FOLD_ENTRIES = 10_000;
-const FOLD_FACTOR = 4;
-
-function widenLimit(limit: ListLimit): ListLimit {
-  if (limit.kind === 'all') {
-    return limit;
-  }
-  if (limit.kind === 'perHost') {
-    return { kind: 'perHost', n: limit.n * FOLD_FACTOR, asset: limit.asset * FOLD_FACTOR };
-  }
-  return { kind: limit.kind, n: limit.n * FOLD_FACTOR };
-}
+const FOLD_KEEP = 5000;
 
 /**
  * Adds more sources to a fold (`null` at first), for a merge read in parts. The fold
@@ -545,7 +535,7 @@ export function foldListSources(
   });
   const next =
     all.rows.length > FOLD_ENTRIES
-      ? mergeListSources(spec, [all], { limit: widenLimit(options.limit), host: options.host })
+      ? mergeListSources(spec, [all], { limit: { kind: 'top', n: FOLD_KEEP }, host: options.host })
       : all;
   return { ...next, buckets: (fold?.buckets ?? 0) + sources.length };
 }
