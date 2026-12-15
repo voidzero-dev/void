@@ -1291,6 +1291,9 @@ importers:
       '@voidcloud/api':
         specifier: workspace:*
         version: link:../api
+      hono:
+        specifier: 'catalog:'
+        version: 4.13.26
       jose:
         specifier: 'catalog:'
         version: 6.3.1
