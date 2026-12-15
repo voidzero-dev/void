@@ -784,7 +784,9 @@ export async function runPlatformPlansConfig(args: PlatformPlansArgs): Promise<v
   } else if (args.action === 'sync') {
     path = '/config/plans/sync';
   } else {
-    if (!plan) {
+    // Resetting a built-in plan the catalog lacks adds it, and the API knows which IDs
+    // are built in.
+    if (!plan && args.action !== 'reset') {
       throw new Error('platform: Plan not found. Run void platform config plans show.');
     }
     if (args.action === 'set') {

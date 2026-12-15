@@ -12,7 +12,7 @@ import type {
   PlatformPlanCatalog,
   PlatformPlanDefinition,
 } from '@void/platform/plans';
-import { and, count, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
+import { and, count, eq, inArray, isNotNull, isNull, ne, sql } from 'drizzle-orm';
 import type { DbOrTx } from './db.ts';
 import { OperatorError } from './operator/common.ts';
 import { getPlatformSetting, setPlatformSetting } from './platform-settings.ts';
@@ -209,25 +209,49 @@ export async function requireAssignablePlan(
   return plan;
 }
 
-/** A new or transferred project would put its owner over the plan's `maxProjects`. */
+/** The private previews an account can own, across connected apps. */
+const PREVIEW_PROJECT_LIMIT = 10;
+
+/** Which limit a project counts against: private previews have their own. */
+export type ProjectLimitKind = 'project' | 'preview';
+
+/** A new or transferred project would put its owner over its limit. */
 export class ProjectLimitError extends Error {
-  constructor(readonly limit: number) {
-    super(`The plan allows ${limit} projects per account.`);
+  constructor(
+    readonly kind: ProjectLimitKind,
+    readonly limit: number,
+  ) {
+    super(`The account allows ${limit} ${kind === 'preview' ? 'previews' : 'projects'}.`);
   }
 }
 
 /**
- * Refuses another project for `ownerId` at the plan's `maxProjects`. Previews have
- * their own limit and projects being deleted are on their way out, so neither
- * counts. Locks the owner so concurrent creates and transfers count each other.
+ * Refuses another project of this kind for `ownerId` at its limit. A private preview
+ * counts against the owner's ten previews. Any other project counts against the
+ * plan's `maxProjects`, where projects being deleted are on their way out and don't
+ * count. Locks the owner so concurrent creates and transfers count each other.
  * Accounts already above a lowered limit keep their projects.
  */
-export async function assertProjectLimit(tx: DbOrTx, ownerId: string): Promise<void> {
+export async function assertProjectLimit(
+  tx: DbOrTx,
+  ownerId: string,
+  kind: ProjectLimitKind,
+): Promise<void> {
   const [owner] = await tx
     .select({ plan: users.plan })
     .from(users)
     .where(eq(users.id, ownerId))
     .for('update');
+  if (kind === 'preview') {
+    const [previews] = await tx
+      .select({ count: count() })
+      .from(projects)
+      .where(and(eq(projects.user_id, ownerId), isNotNull(projects.preview_client_id)));
+    if (previews.count >= PREVIEW_PROJECT_LIMIT) {
+      throw new ProjectLimitError(kind, PREVIEW_PROJECT_LIMIT);
+    }
+    return;
+  }
   const { maxProjects } = await resolvePlanLimits(tx, owner.plan);
   if (maxProjects === 0) {
     return;
@@ -243,7 +267,7 @@ export async function assertProjectLimit(tx: DbOrTx, ownerId: string): Promise<v
       ),
     );
   if (owned.count >= maxProjects) {
-    throw new ProjectLimitError(maxProjects);
+    throw new ProjectLimitError(kind, maxProjects);
   }
 }
 
