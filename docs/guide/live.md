@@ -276,8 +276,7 @@ Each error code lands in one state:
 | ---------------------------------------------------------------------------------------------------------------------- | ---------- | ----------------------- |
 | `TOPIC_FULL`                                                                                                           | `retrying` | Yes                     |
 | `INTERNAL_ERROR`                                                                                                       | `retrying` | Yes                     |
-| A failed request (network error or 5xx)                                                                                | `retrying` | Yes, with the reconnect |
-| `CONNECTION_NOT_FOUND` (the server lost the connection)                                                                | `retrying` | Yes                     |
+| A failed request: a network error, a 5xx, or `CONNECTION_NOT_FOUND` (a 404, the server lost the connection)            | `retrying` | Yes, with the reconnect |
 | `CONNECTION_CLOSED` (the stream dropped)                                                                               | `retrying` | Yes, with the reconnect |
 | `FORBIDDEN` (from `onSubscribe`)                                                                                       | `refused`  | No                      |
 | `REVOKED` (from [`live.revoke()`](#revoke-access))                                                                     | `refused`  | No                      |
