@@ -74,6 +74,10 @@ export default function Home() {
 `,
       );
       writeFileSync(join(root, 'pages/index.css'), '.counter { color: rgb(12, 34, 56); }');
+      // The client entry imports the root layout statically, so its styles come with the entry.
+      const layout = join(root, 'pages/layout.tsx');
+      writeFileSync(layout, `import './layout.css';\n${readFileSync(layout, 'utf8')}`);
+      writeFileSync(join(root, 'pages/layout.css'), 'nav { outline-offset: 13px; }');
       mkdirSync(join(root, 'public'));
       writeFileSync(join(root, 'public/health.txt'), 'public asset');
       execFileSync('vp', ['build'], { cwd: root, stdio: 'pipe' });
@@ -118,6 +122,10 @@ export default function Home() {
       expect(manifest['pages/layout.tsx']).toBeUndefined();
       expect(preloads).toContain('/' + manifest['pages/index.tsx'].file);
       expect(preloads).not.toContain('/' + manifest['pages/about.tsx'].file);
+      const servedCss = await Promise.all(
+        styles.map(async (url) => (await fetch(new URL(url, base))).text()),
+      );
+      expect(servedCss.some((text) => text.includes('outline-offset:13px'))).toBe(true);
       for (const [urls, mime] of [
         [scripts, /javascript/],
         [preloads, /javascript/],
