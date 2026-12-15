@@ -139,7 +139,8 @@ describe('InsightsScheduler', () => {
 
   it('a tick with no traffic opens no Postgres connection', async () => {
     const fake = fakeAnalytics();
-    const h = harness();
+    // The hourly poke stored the capacity.
+    const h = schedulerHarness(env, { capacity: {} });
     const { queries } = await captureQueries(env.db, () => h.tick(HOUR + 2 * MINUTE_MS));
     expect(queries).toEqual([]);
     // CORE and the slot-0 bundle (SETTLE + D1-D5) ran and moved their watermarks.
@@ -308,6 +309,29 @@ describe('InsightsScheduler', () => {
     h.alarm.at = HOUR + 27 * MINUTE_MS;
     await read();
     expect(h.alarm.at).toBe(HOUR + 27 * MINUTE_MS);
+  });
+
+  it('a scheduler no poke has reached reads the saved pause before its first tick', async () => {
+    await setPlatformSetting(env.db, INSIGHTS_CAPACITY_SETTING, { paused: true });
+    const fake = fakeAnalytics();
+    const h = harness();
+    expect(h.storage.get('insights:capacity')).toBeUndefined();
+    await h.tick(HOUR + 2 * MINUTE_MS);
+    expect(fake.queries).toEqual([]);
+    expect(h.storage.get('insights:capacity')).toMatchObject({ paused: true });
+  });
+
+  it('a scheduler that cannot read its saved capacity reads nothing and retries', async () => {
+    const fake = fakeAnalytics();
+    const h = harness();
+    vi.spyOn(env.db, 'select').mockImplementation(() => {
+      throw new Error('Postgres is down');
+    });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    await h.tick(HOUR + 2 * MINUTE_MS);
+    expect(fake.queries).toEqual([]);
+    expect(h.storage.get('insights:capacity')).toBeUndefined();
+    expect(h.alarm.at).toBe(HOUR + 2 * MINUTE_MS + 30_000);
   });
 
   it('recovers a killed alarm on the hourly poke and catches up inside the lane cap', async () => {

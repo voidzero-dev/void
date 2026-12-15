@@ -262,8 +262,10 @@ Code lives in [analytics/schema.ts](../../packages/api/src/analytics/schema.ts) 
   lane: new projects, boost, Tier 2, catch-up and backfill.
 - `InsightsScheduler` alarms at boundary + 2 min (+5 min after three SETTLE drifts over 1%).
   A new install or upgrade has no alarm until a poke or a read: `/freshness` arms a missing one,
-  so the first Insights page view starts it before the hourly cron does. A shard's first CORE
-  pass starts at the open hour, so its 5m rows cover that whole hour.
+  so the first Insights page view starts it before the hourly cron does. A scheduler no poke
+  has reached reads `insights:capacity` from Postgres before its first tick, so a saved pause
+  holds; if that read fails it retries in 30 s and reads no AE. A shard's first CORE pass starts
+  at the open hour, so its 5m rows cover that whole hour.
   Lanes run CORE, then SETTLE, then catch-up (newest first, 6 h chunks, 24 h horizon, then a gap
   record). Watermarks move only after the Postgres commit. A too-large answer splits the shard
   and retries both halves once; a queue answer drops concurrency to 1. One 30 s retry per

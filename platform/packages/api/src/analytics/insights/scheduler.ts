@@ -41,6 +41,7 @@ import {
   isSelfHostedPlatform,
   parseInsightsCapacity,
   ratelimitRemaining,
+  readInsightsCapacity,
   tickCallCap,
   tiersOf,
 } from './capacity.ts';
@@ -1419,6 +1420,25 @@ export class InsightsScheduler extends DurableObject<ApiEnv['Bindings']> {
       : parseInsightsCapacity(stored, selfHosted);
   }
 
+  /**
+   * The capacity a tick runs with. Pokes store it, but a scheduler first woken by a
+   * read, a submit or a deploy has none yet: it reads the saved setting once, so an
+   * admin pause holds even when the poke of that save failed.
+   */
+  private async tickCapacity(): Promise<InsightsCapacity> {
+    if ((await this.ctx.storage.get<unknown>(CAPACITY_KEY)) === undefined) {
+      const saved = await readInsightsCapacity(
+        createDb(this.env.HYPERDRIVE.connectionString),
+        isSelfHostedPlatform(this.env),
+      );
+      // A poke that landed during the read is newer.
+      if ((await this.ctx.storage.get<unknown>(CAPACITY_KEY)) === undefined) {
+        await this.ctx.storage.put(CAPACITY_KEY, saved);
+      }
+    }
+    return this.capacity();
+  }
+
   private async state(): Promise<InsightsState> {
     const stored = await this.ctx.storage.get<InsightsState>(STATE_KEY);
     return stored?.version === 1 ? normalizeInsightsState(stored) : emptyInsightsState();
@@ -1556,7 +1576,15 @@ export class InsightsScheduler extends DurableObject<ApiEnv['Bindings']> {
       return;
     }
     await this.cleanUpMinimal();
-    const capacity = await this.capacity();
+    let capacity: InsightsCapacity;
+    try {
+      capacity = await this.tickCapacity();
+    } catch (error) {
+      // Without the saved setting a tick could ignore an admin pause: read nothing.
+      console.error('[insights] capacity read failed', error);
+      await this.ctx.storage.setAlarm(now + RETRY_MS);
+      return;
+    }
     const state = await this.state();
     const lag = insightsAlarmLag(state);
     if (capacity.paused || !this.env.CF_ACCOUNT_ID || !this.env.CF_API_TOKEN) {
