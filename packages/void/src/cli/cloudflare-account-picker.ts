@@ -31,7 +31,6 @@ export async function chooseCloudflareAccount(
     if (!options.interactive) {
       throw new Error(options.multipleAccountsMessage);
     }
-    log.info(cloudflareAccountListNote(options.session));
     const id = await select({
       message: 'Choose a Cloudflare account:',
       initialValue: account.id,
@@ -44,7 +43,8 @@ export async function chooseCloudflareAccount(
   }
   options.save(account);
   log.step(`Configured Cloudflare account: ${account.name}`);
-  if (!pinned && accounts.length === 1) {
+  // Below the choice rather than above the prompt, so the list reads first.
+  if (!pinned) {
     log.info(cloudflareAccountListNote(options.session));
   }
   return account;
