@@ -175,6 +175,25 @@ interface AccessIdentity {
 }
 ```
 
+## `getWorkloadToken(options)` and `verifyWorkloadToken(request)` {#workload-identity}
+
+Short-lived tokens that prove which project is calling, from `void/workload-identity`. They need a Void platform with workload identity on, and throw an error naming that requirement elsewhere. See [Workload Identity](../../guide/platform/administration/workload-identity.md).
+
+**Signature:**
+
+```ts
+function getWorkloadToken(options: {
+  audience: string;
+  /** From 60 to 900. The default is 300. */
+  lifetimeSeconds?: number;
+}): Promise<{ token: string; expiresAt: number }>;
+
+/** `null` unless the bearer token is valid and addressed to this project. */
+function verifyWorkloadToken(
+  request: Pick<Request, 'headers'>,
+): Promise<{ projectId: string } | null>;
+```
+
 ## `AuthUser` {#authuser}
 
 Better Auth user shape re-exported by Void. It also includes the fields that Better Auth plugins and `user.additionalFields` in `auth.ts` add, for example `role` from `admin()` or a custom `plan` field. Your tsconfig needs the generated Void types for this; see [Type Safety setup](../../guide/type-safety.md#setup).

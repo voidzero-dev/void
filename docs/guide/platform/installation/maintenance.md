@@ -255,7 +255,7 @@ Set `VOID_PLATFORM_R2_ACCESS_KEY_ID` and `VOID_PLATFORM_R2_SECRET_ACCESS_KEY` to
 only the secret changed. Void checks the R2 pair against the assets bucket before it changes the
 platform.
 
-To rotate the [workload identity](../../../reference/cli/platform-installation.md) signing key, supply
+To rotate the [workload identity](../administration/workload-identity.md) signing key, supply
 `VOID_PLATFORM_WORKLOAD_IDENTITY_KEYS_JSON` (private JWKs keyed by key ID) and
 `VOID_PLATFORM_WORKLOAD_IDENTITY_ACTIVE_KID` together to `upgrade`, in two runs. First add the new
 key and keep the old one active. Relying parties cache the published keys for up to an hour, so
