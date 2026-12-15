@@ -503,6 +503,27 @@ export function registerSharedClientTests({
     }
   });
 
+  it('scrolls to a hash target that renders after the first page load', async ({ expect }) => {
+    const page = await newPage();
+    try {
+      await page.goto(BASE + '/scroll-restoration?page=late#late-details');
+      await waitForHydration(page);
+      // The browser's own jump found no target.
+      expect(await page.evaluate(() => window.scrollY)).toBe(0);
+
+      // Stands in for Suspense or client-fetched content that commits after hydration.
+      await page.getByTestId('scroll-row-60').evaluate((row) => {
+        row.insertAdjacentHTML('beforeend', '<h3 id="late-details">Late details</h3>');
+      });
+      await page.waitForFunction(() => {
+        const target = document.getElementById('late-details');
+        return target !== null && Math.abs(target.getBoundingClientRect().top) < 1;
+      });
+    } finally {
+      await page.context().close();
+    }
+  });
+
   it('keeps the page query and scroll for actions and forms, with resets for overrides and redirects', async ({
     expect,
   }) => {
