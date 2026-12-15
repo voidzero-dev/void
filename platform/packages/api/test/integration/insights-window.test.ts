@@ -260,21 +260,28 @@ describe('one window per range', () => {
     const stored = await env.db.select().from(insightLists).where(eq(insightLists.project_id, id));
     expect(stored).toEqual([]);
   });
-  it('reads 89 days of 1d rows in parts and gets the list one merge would', async () => {
+  it('reads days in parts and still ranks a page split across parts first', async () => {
     const { id } = await project();
-    // 300 long paths that barely compress, on each of 89 days: several MB of stored JSON.
-    const paths = Array.from({ length: 300 }, (_, index) => {
+    // 300 long paths that barely compress, 1 view a day for 89 days: several MB of JSON.
+    const filler = Array.from({ length: 300 }, (_, index) => {
       const hex = createHash('sha256').update(String(index)).digest('hex');
       return `/` + hex + hex;
     });
+    // 1,200 one-off pages of 100 views (more than the list's 500), on days 89-87 and
+    // 3-1, and /winner with 99 views on day 88, day 1 and today.
+    const crowd = (offset: number): Array<[string, number]> =>
+      Array.from({ length: 200 }, (_, index) => [`/crowd-${offset}-${index}`, 100]);
     for (let offset = 1; offset <= 89; offset++) {
-      await seedPages(
-        id,
-        '1d',
-        day(offset),
-        paths.map((path, index): [string, number] => [path, index + 1 + (offset % 3)]),
-      );
+      const rows: Array<[string, number]> = filler.map((path) => [path, 1]);
+      if (offset <= 3 || offset >= 87) {
+        rows.push(...crowd(offset));
+      }
+      if (offset === 1 || offset === 88) {
+        rows.push(['/winner', 99]);
+      }
+      await seedPages(id, '1d', day(offset), rows);
     }
+    await seedPages(id, '1h', HOUR - HOUR_MS, [['/winner', 99]]);
     const where = {
       projectId: id,
       grain: '1d' as const,
@@ -289,29 +296,51 @@ describe('one window per range', () => {
     expect(parts.length).toBeGreaterThan(1);
     expect(parts.reduce((total, count) => total + count, 0)).toBe(89);
 
-    // The list the old single read made from every day at once.
+    // What one merge of every stored day (and today's hours) gives.
     const spec = LIST_SPECS.pages;
-    const all = await env.db
-      .select()
-      .from(insightDims)
-      .where(and(eq(insightDims.project_id, id), eq(insightDims.grain, '1d')));
-    const whole = mergeListSources(
-      spec,
-      all.flatMap((row) => readStoredSet(spec, row.entries, row.other) ?? []),
-      { limit: spec.daily },
-    );
-    const sameList = (body: InsightListBody) => ({ ...body, buckets: whole.buckets });
-
-    const merged = await readInsightList(env.db, {
-      projectId: id,
-      list: 'pages',
-      range: '90d',
-      now: NOW,
-      minimal: false,
+    const rowsOf = async (grain: '1h' | '1d', from: number) =>
+      (
+        await env.db
+          .select()
+          .from(insightDims)
+          .where(and(eq(insightDims.project_id, id), eq(insightDims.grain, grain)))
+      )
+        .filter((row) => new Date(row.bucket_start).getTime() >= from)
+        .flatMap((row) => readStoredSet(spec, row.entries, row.other) ?? []);
+    const oneMerge = async (from: number, hours: boolean) =>
+      mergeListSources(
+        spec,
+        [...(await rowsOf('1d', from)), ...(hours ? await rowsOf('1h', TODAY) : [])],
+        { limit: spec.daily },
+      );
+    const read = async (range: '7d' | '90d') => {
+      clearInsightListCache();
+      return readInsightList(env.db, {
+        projectId: id,
+        list: 'pages',
+        range,
+        now: NOW,
+        minimal: false,
+      });
+    };
+    const top = (body: InsightListBody) => body.rows[0];
+    const sameList = (body: InsightListBody, like: InsightListBody) => ({
+      ...body,
+      buckets: like.buckets,
     });
-    expect(merged.source).toBe('merged');
-    expect(sameList(merged.body)).toEqual(whole);
 
+    // 90d before today's rebuild, merged from the parts and today's hours.
+    const whole90 = await oneMerge(day(89), true);
+    expect(top(whole90)).toEqual([HOST, '/winner', 'document', 297, 3]);
+    const merged = await read('90d');
+    expect(merged.source).toBe('merged');
+    expect(sameList(merged.body, whole90)).toEqual(whole90);
+    // 7d: day 1 from its 1d row and today from hourly rows.
+    const whole7 = await oneMerge(day(6), true);
+    expect(top(whole7)).toEqual([HOST, '/winner', 'document', 198, 2]);
+    expect(sameList((await read('7d')).body, whole7)).toEqual(whole7);
+
+    // The daily rebuild folds the same parts.
     await rebuildLists(TODAY);
     const [stored] = await env.db
       .select()
@@ -323,6 +352,7 @@ describe('one window per range', () => {
           eq(insightLists.range, '90d'),
         ),
       );
-    expect(stored.body).toEqual(whole);
+    expect(stored.body).toEqual(await oneMerge(day(89), false));
+    expect(top((await read('90d')).body)).toEqual([HOST, '/winner', 'document', 297, 3]);
   });
 });

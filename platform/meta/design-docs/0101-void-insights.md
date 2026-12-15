@@ -352,8 +352,12 @@ Code: [dims-query.ts](../../packages/api/src/analytics/insights/dims-query.ts) (
   and otherwise merges the 1d rows of the range, so a list of a project gone quiet is never
   served.
 - The rebuild and that merge read 1d rows in parts of about 1 MB of stored JSON
-  (`dimsParts`), one project at a time, and fold each part into the list so far. 89 days of a
-  busy project are many MB of JSON; read at once they could outgrow a Worker's 128 MB.
+  (`dimsParts`), one project and one dim at a time. 89 days of a busy project are many MB of
+  JSON; read at once they could outgrow a Worker's 128 MB. Each part is added to a fold that
+  keeps every entry, and the list's limit is applied once at the end, so the result is the
+  same as one merge: a page split across parts keeps its full count. Only a fold past 10,000
+  entries (many one-off paths) is cut early, to 4 times the list's limit; that list is then
+  marked estimated, with the cut in its bound.
 
 ## Phase 5 as built
 

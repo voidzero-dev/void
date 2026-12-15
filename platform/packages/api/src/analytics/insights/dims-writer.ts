@@ -20,6 +20,7 @@ import {
   fitListBody,
   LIST_NAMES,
   LIST_SPECS,
+  finishFold,
   foldListSources,
   readStoredSet,
 } from './lists.ts';
@@ -270,39 +271,50 @@ export async function rebuildProjectLists(
   const generatedAt = new Date().toISOString();
   let written = 0;
   for (const id of ids) {
-    const merged = new Map<string, InsightListBody>();
-    const parts = dimsParts(db, {
-      projectId: id,
-      grain: '1d',
-      from: input.dayEnd - LIST_RANGES['90d'] * DAY_MS,
-      to: input.dayEnd,
-    });
-    for await (const part of parts) {
-      for (const [range, days] of Object.entries(LIST_RANGES)) {
-        const from = input.dayEnd - days * DAY_MS;
-        for (const name of names) {
+    const bodies = new Map<string, InsightListBody>();
+    // One dim at a time, so at most its lists (2 per range) are being folded.
+    for (const dim of new Set(names.map((name) => DIM_OF_LIST[name]))) {
+      const lists = names.filter((name) => DIM_OF_LIST[name] === dim);
+      const folds = new Map<string, InsightListBody>();
+      const parts = dimsParts(db, {
+        projectId: id,
+        grain: '1d',
+        from: input.dayEnd - LIST_RANGES['90d'] * DAY_MS,
+        to: input.dayEnd,
+        dim,
+      });
+      for await (const part of parts) {
+        for (const [range, days] of Object.entries(LIST_RANGES)) {
+          const from = input.dayEnd - days * DAY_MS;
+          const rows = part.filter((row) => new Date(row.bucket_start).getTime() >= from);
+          for (const name of lists) {
+            const spec = LIST_SPECS[name];
+            const sources = rows.flatMap(
+              (row) => readStoredSet(spec, row.entries, row.other) ?? [],
+            );
+            const key = `${range}:${name}`;
+            folds.set(
+              key,
+              foldListSources(spec, folds.get(key) ?? null, sources, { limit: spec.daily }),
+            );
+          }
+        }
+      }
+      for (const range of Object.keys(LIST_RANGES)) {
+        for (const name of lists) {
           const spec = LIST_SPECS[name];
-          const sources = part.flatMap((row) =>
-            row.dim === DIM_OF_LIST[name] && new Date(row.bucket_start).getTime() >= from
-              ? (readStoredSet(spec, row.entries, row.other) ?? [])
-              : [],
-          );
-          const key = `${range}:${name}`;
-          merged.set(
-            key,
-            foldListSources(spec, merged.get(key) ?? null, sources, { limit: spec.daily }),
-          );
+          const fold = folds.get(`${range}:${name}`);
+          if (fold) {
+            const body = finishFold(spec, fold, { limit: spec.daily });
+            bodies.set(`${range}:${name}`, fitListBody(spec, body, CACHE_MAX_BODY_BYTES));
+          }
         }
       }
     }
     const records = await Promise.all(
       Object.keys(LIST_RANGES).flatMap((range) =>
         names.map(async (name) => {
-          const spec = LIST_SPECS[name];
-          const folded = merged.get(`${range}:${name}`);
-          const body = folded
-            ? fitListBody(spec, folded, CACHE_MAX_BODY_BYTES)
-            : emptyListBody(spec);
+          const body = bodies.get(`${range}:${name}`) ?? emptyListBody(LIST_SPECS[name]);
           return {
             project_id: id,
             list: name,

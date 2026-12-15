@@ -508,24 +508,55 @@ export function mergeListSources(
 }
 
 /**
- * Adds more sources to a list merged earlier (`null` for none). The earlier list
- * counts as one incomplete source when it dropped entries, so its floor widens
- * the bound, and reading many buckets in parts keeps at most `limit` entries.
+ * Entries a fold keeps in full. Past this, it keeps `FOLD_FACTOR` times the list's
+ * limit and the result is an estimate: `complete: false`, its floor in the bound.
+ */
+const FOLD_ENTRIES = 10_000;
+const FOLD_FACTOR = 4;
+
+function widenLimit(limit: ListLimit): ListLimit {
+  if (limit.kind === 'all') {
+    return limit;
+  }
+  if (limit.kind === 'perHost') {
+    return { kind: 'perHost', n: limit.n * FOLD_FACTOR, asset: limit.asset * FOLD_FACTOR };
+  }
+  return { kind: limit.kind, n: limit.n * FOLD_FACTOR };
+}
+
+/**
+ * Adds more sources to a fold (`null` at first), for a merge read in parts. The fold
+ * keeps every entry, so `mergeListSources(spec, [fold, ...rest], options)` at the end
+ * gives what one merge of every source gives. Only a fold past `FOLD_ENTRIES` entries
+ * is cut early (see there), which bounds memory for a list of many one-off paths.
  */
 export function foldListSources(
   spec: ListSpec,
-  merged: InsightListBody | null,
+  fold: InsightListBody | null,
   sources: ReadonlyArray<ListSource>,
   options: Parameters<typeof mergeListSources>[2],
 ): InsightListBody {
-  if (merged === null) {
-    return mergeListSources(spec, sources, options);
+  if (fold !== null && sources.length === 0) {
+    return fold;
   }
-  if (sources.length === 0) {
-    return merged;
-  }
-  const next = mergeListSources(spec, [merged, ...sources], options);
-  return { ...next, buckets: merged.buckets + sources.length };
+  const all = mergeListSources(spec, fold ? [fold, ...sources] : sources, {
+    limit: { kind: 'all' },
+    host: options.host,
+  });
+  const next =
+    all.rows.length > FOLD_ENTRIES
+      ? mergeListSources(spec, [all], { limit: widenLimit(options.limit), host: options.host })
+      : all;
+  return { ...next, buckets: (fold?.buckets ?? 0) + sources.length };
+}
+
+/** The list a fold ends as: its own limit applied once. */
+export function finishFold(
+  spec: ListSpec,
+  fold: InsightListBody,
+  options: Parameters<typeof mergeListSources>[2],
+): InsightListBody {
+  return { ...mergeListSources(spec, [fold], options), buckets: fold.buckets };
 }
 
 /**

@@ -9,7 +9,9 @@ import type { DimsRow } from '../../src/analytics/insights/dims-query.ts';
 import {
   LIST_SPECS,
   buildDims,
+  finishFold,
   fitListBody,
+  foldListSources,
   histogramQuantile,
   mergeBins,
   mergeListSources,
@@ -305,6 +307,42 @@ describe('merging stored sets', () => {
     expect(merged.floor).toBe(11);
     expect(merged.other).toEqual([16, 0]);
     expect(merged.complete).toBe(false);
+  });
+
+  it('folds parts to what one merge gives, and cuts only a fold past 10,000 entries', () => {
+    const limit = { kind: 'top', n: 2 } as const;
+    const parts = [
+      [
+        {
+          rows: [row('/c', 8), row('/d', 8), row('/a', 7)],
+          floor: 2,
+          complete: false,
+          other: [5, 0],
+        },
+      ],
+      [{ rows: [row('/a', 7), row('/b', 9)], floor: 0, complete: true, other: [3, 0] }],
+    ];
+    const first = foldListSources(spec, null, parts[0], { limit });
+    const fold = foldListSources(spec, first, parts[1], { limit });
+    // /a wins only once both parts are added; a fold that kept 2 entries would have lost it.
+    expect(finishFold(spec, fold, { limit })).toEqual(
+      mergeListSources(spec, parts.flat(), { limit }),
+    );
+    expect(finishFold(spec, fold, { limit }).rows[0]).toEqual(row('/a', 14));
+
+    // 12,000 one-off paths: the fold keeps 4 times the limit and says it is an estimate.
+    const many = Array.from({ length: 12_000 }, (_, index) => row(`/p` + index, 12_000 - index));
+    const cut = foldListSources(
+      spec,
+      null,
+      [{ rows: many, floor: 0, complete: true, other: [0, 0] }],
+      {
+        limit,
+      },
+    );
+    expect(cut.rows).toHaveLength(8);
+    expect(cut).toMatchObject({ complete: false, floor: 11_992, buckets: 1 });
+    expect(cut.other?.[0]).toBe((11_992 * 11_993) / 2);
   });
 
   it('filters by host and then cannot know the other row', () => {
