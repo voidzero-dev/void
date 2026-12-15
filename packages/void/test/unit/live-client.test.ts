@@ -37,7 +37,7 @@ describe('connectLiveStream', () => {
     expect(source.url).toContain('/live?connectionId=');
     expect(source.options?.withCredentials).toBe(true);
 
-    source.emit('open', new Event('open'));
+    openStream(source);
     await pending;
 
     expect(fetchMock).toHaveBeenCalledWith('/live', {
@@ -191,7 +191,7 @@ describe('connectLiveStream', () => {
     expect(privateHandler).not.toHaveBeenCalled();
   });
 
-  it('keeps the previous subscription handler when replacement fails', async () => {
+  it('unsubscribes the previous subscription when its replacement is refused', async () => {
     const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
       const body = controlBody(init);
       const operation = body.operations[0];
@@ -228,8 +228,16 @@ describe('connectLiveStream', () => {
       JSON.stringify({ subscriptionId: 'card', topic: 'post:12', data: { ok: true } }),
     );
 
-    expect(oldHandler).toHaveBeenCalledTimes(1);
+    // Replacing removed the old one, and the server's copy of it is unsubscribed.
+    expect(oldHandler).not.toHaveBeenCalled();
     expect(newHandler).not.toHaveBeenCalled();
+    await flushMicrotasks(20);
+    expect(fetchMock.mock.calls.map(([, init]) => controlBody(init).operations)).toEqual([
+      [{ kind: 'subscribe', id: 'card', topic: 'post:12' }],
+      [{ kind: 'subscribe', id: 'card', topic: 'post:blocked' }],
+      [{ kind: 'unsubscribe', id: 'card' }],
+    ]);
+    expect(source.closed).toBe(true);
   });
 
   it('does not let stale unsubscribe functions remove replacement subscriptions', async () => {
@@ -364,7 +372,8 @@ describe('connectLiveStream', () => {
     expect(String(fetchMock.mock.calls[2][1]?.body)).toContain('"topic":"post:14"');
   });
 
-  it('retries an unsubscribe that the server did not acknowledge', async () => {
+  it('keeps a subscription whose unsubscribe failed and restores it over a new stream', async () => {
+    vi.useFakeTimers();
     let failUnsubscribe = true;
     const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
       if (failUnsubscribe && controlBody(init).operations[0]?.kind === 'unsubscribe') {
@@ -374,26 +383,31 @@ describe('connectLiveStream', () => {
       return ackAll(init);
     });
     const handler = vi.fn();
-    const live = openLive(fetchMock);
+    const live = openLive(fetchMock, { retryDelay: 25 });
     const subscribe = live.subscribe({ id: 'card', topic: 'post:12', onEvent: handler });
     const source = await emitOpen();
     const unsubscribe = await subscribe;
 
     await expect(unsubscribe()).rejects.toThrow('Failed to fetch');
-    // The server still has the subscription, so the client keeps routing its events.
-    source.emit('message', JSON.stringify({ subscriptionId: 'card', topic: 'post:12', data: 1 }));
+    // The server's view is unknown, so the client starts over on a new stream and restores it.
+    expect(source.closed).toBe(true);
+    await vi.advanceTimersByTimeAsync(40);
+    const reopened = MockEventSource.instances[1];
+    openStream(reopened);
+    await flushMicrotasks(20);
+    reopened.emit('message', JSON.stringify({ subscriptionId: 'card', topic: 'post:12', data: 1 }));
     expect(handler.mock.calls).toEqual([[{ subscriptionId: 'card', topic: 'post:12', data: 1 }]]);
-    expect(source.closed).toBe(false);
 
     await unsubscribe();
 
     expect(fetchMock.mock.calls.map(([, init]) => controlBody(init).operations)).toEqual([
       [{ kind: 'subscribe', id: 'card', topic: 'post:12' }],
       [{ kind: 'unsubscribe', id: 'card' }],
+      [{ kind: 'subscribe', id: 'card', topic: 'post:12' }],
       [{ kind: 'unsubscribe', id: 'card' }],
     ]);
-    expect(source.closed).toBe(true);
-    source.emit('message', JSON.stringify({ subscriptionId: 'card', topic: 'post:12', data: 2 }));
+    expect(reopened.closed).toBe(true);
+    reopened.emit('message', JSON.stringify({ subscriptionId: 'card', topic: 'post:12', data: 2 }));
     expect(handler).toHaveBeenCalledTimes(1);
   });
 
@@ -465,14 +479,11 @@ describe('connectLiveStream', () => {
     expect(handler).toHaveBeenCalledTimes(1);
   });
 
-  it('resubscribes after a reconnect when an unsubscribe fails, then retries it', async () => {
+  it('finishes an unsubscribe when the stream drops while it is out', async () => {
     vi.useFakeTimers();
     let failUnsubscribe: ((error: Error) => void) | undefined;
     const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
-      if (
-        failUnsubscribe === undefined &&
-        controlBody(init).operations[0]?.kind === 'unsubscribe'
-      ) {
+      if (controlBody(init).operations[0]?.kind === 'unsubscribe') {
         return new Promise<Response>((_resolve, reject) => {
           failUnsubscribe = reject;
         });
@@ -486,24 +497,14 @@ describe('connectLiveStream', () => {
 
     const unsubscribing = unsubscribe();
     await flushMicrotasks();
+    // The server forgets a connection's subscriptions with its stream.
     firstSource.emit('error', new Event('error'));
-    await vi.advanceTimersByTimeAsync(30);
-    const secondSource = MockEventSource.instances[1];
-    secondSource.emit('open', new Event('open'));
+    await expect(unsubscribing).resolves.toBeUndefined();
     failUnsubscribe!(new Error('live: connection is not open.'));
-    await expect(unsubscribing).rejects.toThrow('live: connection is not open.');
-    await flushMicrotasks(20);
-    expect(secondSource.closed).toBe(false);
+    await vi.advanceTimersByTimeAsync(60_000);
 
-    await unsubscribe();
-
-    expect(fetchMock.mock.calls.map(([, init]) => controlBody(init).operations)).toEqual([
-      [{ kind: 'subscribe', id: 'card', topic: 'post:12' }],
-      [{ kind: 'unsubscribe', id: 'card' }],
-      [{ kind: 'subscribe', id: 'card', topic: 'post:12' }],
-      [{ kind: 'unsubscribe', id: 'card' }],
-    ]);
-    expect(secondSource.closed).toBe(true);
+    expect(MockEventSource.instances).toHaveLength(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
   it('reconnects and resubscribes active subscriptions with lastEventId', async () => {
@@ -523,7 +524,7 @@ describe('connectLiveStream', () => {
 
     await vi.advanceTimersByTimeAsync(30);
     const secondSource = MockEventSource.instances[1];
-    secondSource.emit('open', new Event('open'));
+    openStream(secondSource);
     await Promise.resolve();
     await Promise.resolve();
 
@@ -535,7 +536,7 @@ describe('connectLiveStream', () => {
     });
   });
 
-  it('preserves resubscribe when a control operation interrupts a reconnect timer', async () => {
+  it('sends a subscribe made during a reconnect with the restore', async () => {
     vi.useFakeTimers();
     const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => ackAll(init));
     const live = openLive(fetchMock, { retryDelay: 25 });
@@ -551,22 +552,16 @@ describe('connectLiveStream', () => {
     firstSource.emit('error', new Event('error'));
 
     const second = live.subscribe({ id: 'comments', topic: 'comment:2323' });
-    await flushMicrotasks();
-    const secondSource = MockEventSource.instances[1];
-    secondSource.emit('open', new Event('open'));
-    await second;
-
-    expect(fetchMock).toHaveBeenLastCalledWith('/live', {
-      method: 'POST',
-      headers: expect.any(Headers),
-      credentials: 'same-origin',
-      body: expect.stringContaining('"id":"post-card"'),
-    });
-    expect(String(fetchMock.mock.calls.at(-1)?.[1]?.body)).toContain('"id":"comments"');
-    expect(String(fetchMock.mock.calls.at(-1)?.[1]?.body)).toContain('"lastEventId":"v2"');
-
     await vi.advanceTimersByTimeAsync(30);
     expect(MockEventSource.instances).toHaveLength(2);
+    openStream(MockEventSource.instances[1]);
+    await second;
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(controlBody(fetchMock.mock.calls[1][1]).operations).toEqual([
+      { kind: 'subscribe', id: 'post-card', topic: 'post:12', lastEventId: 'v2' },
+      { kind: 'subscribe', id: 'comments', topic: 'comment:2323' },
+    ]);
   });
 });
 
@@ -676,7 +671,7 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
     live.close();
   });
 
-  it('treats a failed control request as a lost connection and retries it', async () => {
+  it('treats a failed control request as a lost connection and reconnects', async () => {
     vi.useFakeTimers();
     let fail = true;
     const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
@@ -701,7 +696,9 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
       error: { code: 'CONNECTION_CLOSED', message: 'Failed to fetch' },
     });
 
+    expect(MockEventSource.instances[0].closed).toBe(true);
     await vi.advanceTimersByTimeAsync(400);
+    openStream(MockEventSource.instances[1]);
     await pending;
     expect(statuses.at(-1)).toEqual({ state: 'live', missed: false });
   });
@@ -796,7 +793,7 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
       error: { code: 'CONNECTION_CLOSED' },
     });
     await vi.advanceTimersByTimeAsync(30);
-    MockEventSource.instances[1].emit('open', new Event('open'));
+    openStream(MockEventSource.instances[1]);
     await flushMicrotasks(20);
 
     expect(controlBody(fetchMock.mock.calls.at(-1)?.[1]).operations).toEqual([
@@ -823,7 +820,7 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
 
     first.emit('error', new Event('error'));
     await vi.advanceTimersByTimeAsync(30);
-    MockEventSource.instances[1].emit('open', new Event('open'));
+    openStream(MockEventSource.instances[1]);
     await flushMicrotasks(20);
 
     expect(controlBody(fetchMock.mock.calls.at(-1)?.[1]).operations[0]).toMatchObject({
@@ -851,7 +848,7 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
     await flushMicrotasks(20);
     first.emit('error', new Event('error'));
     await vi.advanceTimersByTimeAsync(30);
-    MockEventSource.instances[1].emit('open', new Event('open'));
+    openStream(MockEventSource.instances[1]);
     await flushMicrotasks(20);
     releaseUnsubscribe?.();
     await unsubscribed;
@@ -896,7 +893,7 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
 
     const retrying = statuses.at(-1) as Extract<LiveSubscriptionStatus, { state: 'retrying' }>;
     await vi.advanceTimersByTimeAsync(retrying.retryAt - Date.now());
-    MockEventSource.instances.at(-1)?.emit('open', new Event('open'));
+    openStream(MockEventSource.instances.at(-1)!);
     await flushMicrotasks(20);
     expect(statuses.at(-1)).toMatchObject({ state: 'live' });
     MockEventSource.instances.at(-1)?.emit('error', new Event('error'));
@@ -932,12 +929,73 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
 
     first.emit('error', new Event('error'));
     await vi.advanceTimersByTimeAsync(30);
-    MockEventSource.instances[1].emit('open', new Event('open'));
+    openStream(MockEventSource.instances[1]);
     await flushMicrotasks(40);
 
     const sizes = fetchMock.mock.calls.map(([, init]) => controlBody(init).operations.length);
     expect(Math.max(...sizes)).toBeLessThanOrEqual(100);
     expect([...statuses.values()].every((status) => status.state === 'live')).toBe(true);
+  });
+
+  it('batches control requests at the limit the stream sends', async () => {
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) =>
+      controlBody(init).operations.length > 10
+        ? Response.json(
+            {
+              accepted: false,
+              error: { code: 'BAD_REQUEST', message: 'live: too many operations' },
+            },
+            { status: 400 },
+          )
+        : ackAll(init),
+    );
+    const live = openLive(fetchMock);
+    const subscribed = Array.from({ length: 25 }, (_, index) =>
+      live.subscribe({ id: `card-${index}`, topic: `post:${index}` }),
+    );
+    await Promise.resolve();
+    openStream(MockEventSource.instances[0], 10);
+    await Promise.all(subscribed);
+
+    expect(fetchMock.mock.calls.map(([, init]) => controlBody(init).operations.length)).toEqual([
+      10, 10, 5,
+    ]);
+  });
+
+  it('retries every refused subscription on one timer, in one request', async () => {
+    vi.useFakeTimers();
+    let full = true;
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) =>
+      full ? refuseAll(init, 'TOPIC_FULL', 'Topic is full') : ackAll(init),
+    );
+    const statuses = new Map<string, LiveSubscriptionStatus>();
+    const live = openLive(fetchMock, { retryDelay: 1000 });
+    const first = live.subscribe({
+      id: 'a',
+      topic: 'post:1',
+      onStatus: (status) => statuses.set('a', status),
+    });
+    await emitOpen();
+    await flushMicrotasks(20);
+    const second = live.subscribe({
+      id: 'b',
+      topic: 'post:2',
+      onStatus: (status) => statuses.set('b', status),
+    });
+    await flushMicrotasks(20);
+
+    const a = statuses.get('a') as Extract<LiveSubscriptionStatus, { state: 'retrying' }>;
+    expect(a).toMatchObject({ state: 'retrying', error: { code: 'TOPIC_FULL' } });
+    expect(statuses.get('b')).toEqual(a);
+
+    full = false;
+    await vi.advanceTimersByTimeAsync(a.retryAt - Date.now());
+    await Promise.all([first, second]);
+    expect(controlBody(fetchMock.mock.calls.at(-1)?.[1]).operations.map((op) => op.id)).toEqual([
+      'a',
+      'b',
+    ]);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
   it('does not retry a subscription after it is unsubscribed', async () => {
@@ -956,7 +1014,7 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
     full = true;
     first.emit('error', new Event('error'));
     await vi.advanceTimersByTimeAsync(30);
-    MockEventSource.instances[1].emit('open', new Event('open'));
+    openStream(MockEventSource.instances[1]);
     await flushMicrotasks(20);
     const before = fetchMock.mock.calls.length;
 
@@ -1002,8 +1060,8 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
     first.emit('error', new Event('error'));
 
     const replacement = live.subscribe({ id: 'card', topic: 'post:private' });
-    await flushMicrotasks();
-    MockEventSource.instances.at(-1)?.emit('open', new Event('open'));
+    await vi.advanceTimersByTimeAsync(40);
+    openStream(MockEventSource.instances[1]);
     await expect(replacement).rejects.toThrow('Forbidden');
     await vi.advanceTimersByTimeAsync(60_000);
 
@@ -1039,7 +1097,7 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
     await expect(second).resolves.toEqual(expect.any(Function));
   });
 
-  it('retries a failed control request once for every subscription in it', async () => {
+  it('restores every subscription with one reconnect when a control request fails', async () => {
     vi.useFakeTimers();
     let fail = false;
     const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
@@ -1074,15 +1132,17 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
     expect(retryAts.has(undefined)).toBe(false);
     // One retry for the connection, reported to every subscription that waits for it.
     expect(retryAts.size).toBe(1);
-    expect(statuses.get('held')?.at(-1)).toEqual({ state: 'live', missed: false });
+    const reconnect = statuses.get('held')?.at(-1);
+    expect(reconnect).toMatchObject({ state: 'retrying', retryAt: [...retryAts][0] });
 
     await vi.advanceTimersByTimeAsync(60_000);
+    openStream(MockEventSource.instances[1]);
     await Promise.all(subscribed);
     expect(fetchMock).toHaveBeenCalledTimes(3);
+    // The new stream holds nothing yet, so one request restores all of them.
     const retried = controlBody(fetchMock.mock.calls[2][1]).operations.map((op) => op.id);
-    // The server still holds `held`, so the retry leaves it alone.
-    expect(retried).toHaveLength(ids.length);
-    expect(new Set(retried)).toEqual(new Set(ids));
+    expect(new Set(retried)).toEqual(new Set(['held', ...ids]));
+    expect(statuses.get('held')?.at(-1)).toEqual({ state: 'live', missed: true });
   });
 
   it('keeps backing off when the stream reopens but restoring fails', async () => {
@@ -1109,7 +1169,7 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
     const reconnect = statuses.at(-1) as { retryAt: number };
     failRestore = true;
     await vi.advanceTimersByTimeAsync(reconnect.retryAt - Date.now());
-    MockEventSource.instances[1].emit('open', new Event('open'));
+    openStream(MockEventSource.instances[1]);
     await flushMicrotasks(20);
 
     const retrying = statuses.at(-1) as Extract<LiveSubscriptionStatus, { state: 'retrying' }>;
@@ -1117,10 +1177,12 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
     // The second failure in a row: the delay doubled instead of starting over at open.
     expect(retrying.retryAt - Date.now()).toBeGreaterThanOrEqual(1600);
     await vi.advanceTimersByTimeAsync(retrying.retryAt - Date.now());
+    openStream(MockEventSource.instances[2]);
+    await flushMicrotasks(20);
     expect(statuses.at(-1)).toEqual({ state: 'live', missed: true });
   });
 
-  it('reports a replaced subscription as live when it is restored', async () => {
+  it('settles a replaced subscription by its answer and reports only the replacement', async () => {
     let answer: (() => void) | undefined;
     const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
       const { topic } = controlBody(init).operations[0];
@@ -1150,14 +1212,17 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
 
     answer?.();
     await expect(original).resolves.toEqual(expect.any(Function));
-    // The server accepted it, but it's been replaced, so it doesn't report yet.
-    expect(first).toEqual([{ state: 'connecting' }]);
     await expect(replacement).rejects.toThrow('Forbidden');
+    await flushMicrotasks(20);
 
+    // Replacing removed the original: it doesn't report, and the server's copy is unsubscribed.
+    expect(first).toEqual([{ state: 'connecting' }]);
     expect(second.at(-1)).toMatchObject({ state: 'refused' });
-    expect(first).toEqual([{ state: 'connecting' }, { state: 'live', missed: false }]);
+    expect(controlBody(fetchMock.mock.calls.at(-1)?.[1]).operations).toEqual([
+      { kind: 'unsubscribe', id: 'card' },
+    ]);
     source.emit('message', JSON.stringify({ subscriptionId: 'card', topic: 'post:12', data: 1 }));
-    expect(onEvent).toHaveBeenCalledTimes(1);
+    expect(onEvent).not.toHaveBeenCalled();
   });
 
   it('restores a subscription whose answer arrives after its connection dropped', async () => {
@@ -1190,7 +1255,7 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
     dropped.emit('error', new Event('error'));
     await vi.advanceTimersByTimeAsync(30);
     const replacement = MockEventSource.instances[1];
-    replacement.emit('open', new Event('open'));
+    openStream(replacement);
     answer?.();
     await pending;
     await flushMicrotasks(20);
@@ -1240,7 +1305,7 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
     expect(statuses.at(-1)).toMatchObject({ state: 'retrying' });
 
     await vi.advanceTimersByTimeAsync(30);
-    MockEventSource.instances[1].emit('open', new Event('open'));
+    openStream(MockEventSource.instances[1]);
     await pending;
     await flushMicrotasks(20);
     const subscribes = fetchMock.mock.calls.flatMap(([, init]) =>
@@ -1277,7 +1342,7 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
     await flushMicrotasks(20);
     await vi.advanceTimersByTimeAsync(30);
     const reopened = MockEventSource.instances[1];
-    reopened.emit('open', new Event('open'));
+    openStream(reopened);
     await flushMicrotasks(20);
 
     // The restore sends the replacement, which is refused. The server never held the first one
@@ -1327,7 +1392,7 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
       expect(statuses.at(-1)).toEqual({ state: 'connecting' });
       await flushMicrotasks();
       expect(MockEventSource.instances).toHaveLength(2);
-      MockEventSource.instances[1].emit('open', new Event('open'));
+      openStream(MockEventSource.instances[1]);
       await flushMicrotasks(20);
 
       expect(controlBody(fetchMock.mock.calls.at(-1)?.[1]).operations).toEqual([
@@ -1358,7 +1423,7 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
       page.setVisibility('visible');
       expect(statuses.at(-1)).toEqual({ state: 'connecting' });
       expect(MockEventSource.instances).toHaveLength(2);
-      MockEventSource.instances[1].emit('open', new Event('open'));
+      openStream(MockEventSource.instances[1]);
       await flushMicrotasks(20);
       expect(statuses.at(-1)).toMatchObject({ state: 'live' });
     });
@@ -1420,7 +1485,7 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
 
       page.setVisibility('visible');
       await flushMicrotasks();
-      MockEventSource.instances[1].emit('open', new Event('open'));
+      openStream(MockEventSource.instances[1]);
       await pending;
       expect(statuses.at(-1)).toEqual({ state: 'live', missed: false });
     });
@@ -1524,7 +1589,7 @@ function openLive(fetchMock: unknown, options: ConnectLiveStreamOptions = {}) {
 async function emitOpen(): Promise<MockEventSource> {
   await Promise.resolve();
   const source = MockEventSource.instances[0];
-  source.emit('open', new Event('open'));
+  openStream(source);
   return source;
 }
 
@@ -1532,4 +1597,10 @@ async function flushMicrotasks(count = 5): Promise<void> {
   for (let i = 0; i < count; i++) {
     await Promise.resolve();
   }
+}
+
+/** Opens the stream the way the server does: `open`, then `ready` with the stream's limit. */
+function openStream(source: MockEventSource, maxOperationsPerControlRequest = 100): void {
+  source.emit('open', new Event('open'));
+  source.emit('ready', JSON.stringify({ maxOperationsPerControlRequest }));
 }
