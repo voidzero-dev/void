@@ -88,6 +88,11 @@ type RegisterRequest = SubscriberRow & {
   resume?: string;
   /** Set by the root when it forwards the subscription to one of its parts. */
   part?: number;
+  /**
+   * The part holding the row this subscribe replaces on the same topic. That part takes the
+   * replacement first: it frees the old row's place, so it never needs another.
+   */
+  replacingPart?: number;
 };
 
 type RegisterResponse = {
@@ -399,6 +404,7 @@ export function createLiveDurableObject(): LiveDurableObjectClass {
                 limits: message.limits,
                 authorizedAt: message.authorizedAt,
                 resume: operation.resume,
+                ...(existing?.topicKey === topicKey && { replacingPart: existing.part }),
               } satisfies RegisterRequest),
             },
           );
@@ -596,13 +602,6 @@ export function createLiveDurableObject(): LiveDurableObjectClass {
 
       const parts = await this.loadParts(request.streamId, request.topicKey);
       const partLimit = Math.min(LIVE_TOPIC_MAX_PARTS, Math.ceil(max / LIVE_TOPIC_PART_SIZE));
-      let result = await this.registerLocal(request, partCapacity(max, 0), false);
-      if (typeof result === 'number') {
-        return accepted(0, result);
-      }
-      if (result === 'revoked') {
-        return registerRefusal(result);
-      }
       const tryPart = async (part: number): Promise<Response | null> => {
         // A revoke that finished while this request waited must still hold.
         if (await this.isRevoked(request)) {
@@ -620,6 +619,21 @@ export function createLiveDurableObject(): LiveDurableObjectClass {
         this.partState(part).full = registered.count >= partCapacity(max, part);
         return accepted(part, registered.count);
       };
+      const { replacingPart } = request;
+      if (replacingPart !== undefined && replacingPart > 0 && replacingPart < parts.count) {
+        // Even a full part has room for a replacement of a row it holds.
+        const response = await tryPart(replacingPart);
+        if (response) {
+          return response;
+        }
+      }
+      let result = await this.registerLocal(request, partCapacity(max, 0), false);
+      if (typeof result === 'number') {
+        return accepted(0, result);
+      }
+      if (result === 'revoked') {
+        return registerRefusal(result);
+      }
 
       for (let part = 1; part < Math.min(parts.count, partLimit); part++) {
         if (!this.partState(part).full) {
