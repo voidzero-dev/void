@@ -23,6 +23,7 @@ import {
 import * as dbModule from '../../src/db.ts';
 import type { ApiEnv } from '../../src/env.ts';
 import { app } from '../../src/index.ts';
+import { getProjectQueueName } from '../../src/naming.ts';
 import { deriveProxyInternalAuth, PROXY_INTERNAL_AUTH_HEADER } from '../../src/proxy-token.ts';
 import {
   builds,
@@ -1136,6 +1137,32 @@ describe('operator tenant mutations', () => {
     expect((await req(`/users/${user.id}/plan`, { plan: 'pro' })).status).toBe(200);
 
     expect(await env.ROUTING.get(`project-suspended:${project.id}`)).toBeNull();
+  });
+
+  test("moves the project's queue relays to the new plan's limits", async () => {
+    const user = await createTestUser(env.db, 'queue-plan-user');
+    const project = await createTestProject(env.db, user.id, 'queue-plan-project');
+    const deployment = await createTestDeployment(env.db, project.id);
+    await env.db
+      .update(deployments)
+      .set({ manifest: JSON.stringify({ version: 3, bindings: {}, queues: [{ name: 'emails' }] }) })
+      .where(eq(deployments.id, deployment.id));
+    await env.db
+      .update(projects)
+      .set({ active_deployment_id: deployment.id })
+      .where(eq(projects.id, project.id));
+    const workerName = `user-${project.slug}-${deployment.id}`;
+    await env.ROUTING.put(project.slug, JSON.stringify({ workerName, projectId: project.id }));
+    // Written before queue entries carried limits.
+    const queueKey = `queue:${getProjectQueueName(project.id, 'emails')}`;
+    const legacy = { workerName, projectId: project.id, queueName: 'emails', proxyToken: 'token' };
+    await env.ROUTING.put(queueKey, JSON.stringify(legacy));
+
+    expect((await req(`/users/${user.id}/plan`, { plan: 'pro' })).status).toBe(200);
+
+    const limits = { cpuMs: 50, subRequests: 1000 };
+    expect(JSON.parse((await env.ROUTING.get(project.slug))!).limits).toEqual(limits);
+    expect(JSON.parse((await env.ROUTING.get(queueKey))!)).toEqual({ ...legacy, limits });
   });
 
   test('queues proxy token rotations for a suspended administrator when routing fails', async () => {
