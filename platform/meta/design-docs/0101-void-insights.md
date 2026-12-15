@@ -499,7 +499,7 @@ and AE ran all of them; the other 9 are refused by the check on purpose.
 | `ORDER BY` refuses an aggregate expression, such as `ORDER BY SUM ( _sample_interval )`                   | ORDER BY writes only `cN` aliases.                                                                                                                                        |
 | `toUInt32` on a blob is refused anywhere in `WHERE` ("type error"); SELECT, aggregates and HAVING take it | In WHERE, `status` compared with a code from 100 to 599 becomes the same comparison on `blob4` text. Three digits on both sides keep the order. Any other use is refused. |
 | `position` needs the `IN` form ("must include IN keyword")                                                | `position(h, n)` is written `position ( n IN h )`.                                                                                                                        |
-| Both `if()` branches need one type: `if(c, _sample_interval * double2, 0)` is Double and Integer          | `sumIf` and `avgIf` gate the weight: `SUM ( ( if ( c , _sample_interval , 0 ) * x ) )`.                                                                                   |
+| Both `if()` branches need one type: `if(c, _sample_interval * double2, 0)` is Double and Integer          | `sumIf` and `avgIf` gate the weight: `SUM ( ( if ( c , _sample_interval , 0 ) * x ) )`. D3's nav views do the same, and the test fake refuses mixed `if()` branches.      |
 
 ## Phase 6 and the Phase 8 UI as built
 

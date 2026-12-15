@@ -249,6 +249,43 @@ export type FakeAnalytics = {
 };
 
 /** Replaces `fetch` with the fake; any other URL throws. */
+/** The top-level arguments of the call that opens at `open` (the index of its `(`). */
+function callArguments(query: string, open: number): Array<string> {
+  const args: Array<string> = [];
+  let depth = 0;
+  let start = open + 1;
+  for (let at = open; at < query.length; at++) {
+    const char = query[at];
+    if (char === '(') {
+      depth++;
+    } else if (char === ')' && --depth === 0) {
+      args.push(query.slice(start, at).trim());
+      return args;
+    } else if (char === ',' && depth === 1) {
+      args.push(query.slice(start, at).trim());
+      start = at + 1;
+    }
+  }
+  return args;
+}
+
+/**
+ * Real AE refuses an if() whose branches differ in type: a weighted double
+ * (`_sample_interval * double5`) against the integer `0` is "Double and Integer".
+ */
+function mixedIfBranches(query: string): string | null {
+  for (let at = query.indexOf('if('); at >= 0; at = query.indexOf('if(', at + 3)) {
+    const [, then, otherwise] = callArguments(query, at + 2);
+    const double = (arg: string | undefined) => arg?.includes('* double') === true;
+    const integer = (arg: string | undefined) =>
+      arg !== undefined && arg.length > 0 && String(Number.parseInt(arg, 10)) === arg;
+    if ((double(then) && integer(otherwise)) || (integer(then) && double(otherwise))) {
+      return query.slice(at, query.indexOf(')', at) + 1);
+    }
+  }
+  return null;
+}
+
 export function fakeAnalytics(options: { abr?: string } = {}): FakeAnalytics {
   const fake: FakeAnalytics = { events: [], queries: [], queued: [] };
   vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
@@ -261,6 +298,13 @@ export function fakeAnalytics(options: { abr?: string } = {}): FakeAnalytics {
     const queued = fake.queued.shift();
     if (queued) {
       return queued();
+    }
+    const mixed = mixedIfBranches(query);
+    if (mixed) {
+      return new Response(
+        `Input was invalid: the 2nd and 3rd arguments to IF() function must have the same type but instead had Double and Integer: ${mixed}`,
+        { status: 422 },
+      );
     }
     return Response.json(
       { data: answer(fake.events, query) },

@@ -71,9 +71,12 @@ const VIEWS: readonly [string, string] = [`SUM(${SI} * double5)`, 'm_views'];
 const VISITS: readonly [string, string] = [`SUM(${SI} * double9)`, 'm_visits'];
 const REQUESTS: readonly [string, string] = [`SUM(${SI})`, 'm_req'];
 const LAST_SEEN: readonly [string, string] = ['max(toUnixTimestamp(timestamp))', 'm_last'];
-/** Views of client navigations (blob7 kind 'nav'); the rest are document views. */
+/**
+ * Views of client navigations (blob7 kind 'nav'); the rest are document views. The if()
+ * gates the integer weight: AE refuses if() branches of Double and Integer.
+ */
 const NAV_VIEWS: readonly [string, string] = [
-  `SUM(if(blob7 = 'nav', ${SI} * double5, 0))`,
+  `SUM(if(blob7 = 'nav', ${SI}, 0) * double5)`,
   'm_nav',
 ];
 const IS_BOT: readonly [string, string] = ["if(blob15 != '', 1, 0)", 'c_bot'];
