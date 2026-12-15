@@ -15,7 +15,7 @@ import { executeComposedHandler, getHandlerComposition } from '../runtime/handle
 import type { HandlerLeaf, LoaderValidationOptions } from '../runtime/handler/composition.ts';
 import type { CloudBindings, CloudContext } from '../runtime/handler/index.ts';
 import { isConvertedResponse } from '../runtime/handler/response.ts';
-import { holdRequest } from '../runtime/request-local.ts';
+import { holdRequest } from '../runtime/request-scope.ts';
 import { isPrerender } from '../runtime/routing/prerender-context.ts';
 import type { StandardSchemaV1 } from '../standard-schema.ts';
 import { hasActionKey, pageActionTargetId, searchWithoutActionKey } from './action-key.ts';

@@ -1,5 +1,6 @@
-import { peekRequestLocal, requestLocal } from '../request-local.ts';
+import { requestLocal } from '../request-local.ts';
 import type { RequestLocal } from '../request-local.ts';
+import { peekRequestLocal } from '../request-scope.ts';
 import type { AuthState, AuthUser } from './index.ts';
 
 export type AuthContextStore = { user: AuthUser | null; state: AuthState | null };

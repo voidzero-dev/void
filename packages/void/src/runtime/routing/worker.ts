@@ -2,7 +2,7 @@ import { redirectToHttps, safeDecodePathname } from '@void/edge';
 import type { ExecutionContext } from 'hono';
 import { getPath } from 'hono/utils/url';
 import type { AssetBinding } from '../env/bindings.ts';
-import type { RequestInvocation } from '../request-local.ts';
+import type { RequestInvocation } from '../request-scope.ts';
 import { createManifestLoader } from './assets.ts';
 import type { ManifestLoader } from './assets.ts';
 import { isVoidInternalPath } from './internal-path.ts';

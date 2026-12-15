@@ -1,5 +1,5 @@
 import type { MiddlewareHandler } from 'hono';
-import { openRequest } from '../../src/runtime/request-local.ts';
+import { openRequest } from '../../src/runtime/request-scope.ts';
 
 /**
  * Open one request per app request, as a generated app's request middleware does, for a test

@@ -1,7 +1,7 @@
-import { getRequestScope, openRequest, runRequestToCompletion } from '../request-local.ts';
-import type { RequestInvocation } from '../request-local.ts';
+import { getRequestScope, openRequest, runRequestToCompletion } from '../request-scope.ts';
+import type { RequestInvocation } from '../request-scope.ts';
 /** @internal Framework dev wrappers turn on the warning about callbacks past 30 seconds. */
-export { markDevRequests } from '../request-local.ts';
+export { markDevRequests } from '../request-scope.ts';
 /**
  * Public runtime env API — exposed via "void/_env".
  *

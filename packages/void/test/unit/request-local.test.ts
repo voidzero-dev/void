@@ -197,7 +197,7 @@ describe('afterResponse', () => {
   });
 
   it('waits for deferred streaming before late callbacks', async () => {
-    const { holdRequest } = await import('../../src/runtime/request-local.ts');
+    const { holdRequest } = await import('../../src/runtime/request-scope.ts');
     const events: Array<string> = [];
     let finishStream!: () => void;
     const { invocation, settle } = fakeInvocation();
@@ -258,7 +258,7 @@ describe('afterResponse', () => {
   });
 
   it('warns in dev when a callback runs past the production cutoff', async () => {
-    const { markDevRequests } = await import('../../src/runtime/request-local.ts');
+    const { markDevRequests } = await import('../../src/runtime/request-scope.ts');
     markDevRequests();
     vi.useFakeTimers();
     try {
