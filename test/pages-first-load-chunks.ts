@@ -91,61 +91,83 @@ export function definePagesFirstLoadChunksTest(app: PagesFirstLoadApp): void {
     }
   }, 240_000);
 
-  it('applies styles in the order they are imported, around a package', async () => {
-    const root = createFixture(app);
-    // Without the island page the islands entry doesn't reach the shell, so the package's module
-    // goes to vendor and the app's to shell. Their styles still share one file.
-    for (const file of readdirSync(join(root, 'pages'))) {
-      if (file.startsWith('counter.island.')) {
-        rmSync(join(root, 'pages', file));
+  // Void's styles group keeps the authored order both ways: the app's color beats the package's,
+  // and the package's background beats the reset's. With the app's own groups, Void neither groups
+  // nor reorders, so the page gets what Rolldown's default walk gives today: this app's groups put
+  // the package's styles and the app's in two files, which keeps the order only one way, and the
+  // reset's background wins. Apps that split their own chunks keep CSS together themselves.
+  const stylesheetCases = [
+    {
+      splitting: "Void's groups",
+      extraConfig: '',
+      expected: { color: 'rgb(0, 0, 255)', background: 'rgb(255, 0, 0)' },
+    },
+    {
+      splitting: "the app's own groups",
+      expected: { color: 'rgb(0, 0, 255)', background: 'rgb(128, 128, 128)' },
+      extraConfig: `build: { rolldownOptions: { output: { codeSplitting: { groups: [{ name: 'packages', test: /node_modules/ }] } } } }`,
+    },
+  ];
+  it.each(stylesheetCases)(
+    'applies styles in the order they are imported with $splitting',
+    async ({ extraConfig, expected }) => {
+      const root = createFixture(app, extraConfig);
+      // Without the island page the islands entry doesn't reach the shell, so with Void's groups
+      // the package's module goes to vendor and the app's to shell. Their styles still share a file.
+      for (const file of readdirSync(join(root, 'pages'))) {
+        if (file.startsWith('counter.island.')) {
+          rmSync(join(root, 'pages', file));
+        }
       }
-    }
-    let server: StartedServer | undefined;
-    const browser = await launchPagesBrowser();
-    try {
-      const out = build(root);
-      const home = out.page('index');
-      expect(out.files.filter((file) => /^vendor-.*\.js$/.test(file))).toHaveLength(1);
-      const packageCss = home.styles.find((file) => out.text(file).includes('--fake-ui'));
-      const appCss = home.styles.find((file) => out.text(file).includes('--shell-second'));
-      expect(packageCss).toMatch(/^styles-/);
-      expect(appCss).toBe(packageCss);
+      let server: StartedServer | undefined;
+      const browser = await launchPagesBrowser();
+      try {
+        const out = build(root);
+        if (!extraConfig) {
+          const home = out.page('index');
+          expect(out.files.filter((file) => /^vendor-.*\.js$/.test(file))).toHaveLength(1);
+          const packageCss = home.styles.find((file) => out.text(file).includes('--fake-ui'));
+          const appCss = home.styles.find((file) => out.text(file).includes('--shell-second'));
+          expect(packageCss).toMatch(/^styles-/);
+          expect(appCss).toBe(packageCss);
+        }
 
-      server = await startServer(
-        (port) =>
-          spawnTestServer(
-            'vp',
-            [
-              'preview',
-              '--configLoader',
-              'native',
-              '--host',
-              '127.0.0.1',
-              '--port',
-              String(port),
-              '--strictPort',
-            ],
-            { cwd: root },
-          ),
-        30_000,
-      );
-      const page = await browser.newPage();
-      await page.goto(server.base + '/');
-      await page.waitForSelector('#app[data-hydrated="true"]');
-      const shell = await page.$eval('.shell', (element) => {
-        const style = getComputedStyle(element);
-        return { color: style.color, background: style.backgroundColor };
-      });
-      // The app's color overrides the package's, and the package's background overrides the reset's.
-      expect(shell).toEqual({ color: 'rgb(0, 0, 255)', background: 'rgb(255, 0, 0)' });
-    } finally {
-      await browser.close();
-      if (server) {
-        await killChild(server.child);
+        server = await startServer(
+          (port) =>
+            spawnTestServer(
+              'vp',
+              [
+                'preview',
+                '--configLoader',
+                'native',
+                '--host',
+                '127.0.0.1',
+                '--port',
+                String(port),
+                '--strictPort',
+              ],
+              { cwd: root },
+            ),
+          30_000,
+        );
+        const page = await browser.newPage();
+        await page.goto(server.base + '/');
+        await page.waitForSelector('#app[data-hydrated="true"]');
+        const shell = await page.$eval('.shell', (element) => {
+          const style = getComputedStyle(element);
+          return { color: style.color, background: style.backgroundColor };
+        });
+        expect(shell).toEqual(expected);
+      } finally {
+        await browser.close();
+        if (server) {
+          await killChild(server.child);
+        }
+        rmSync(root, { recursive: true, force: true });
       }
-      rmSync(root, { recursive: true, force: true });
-    }
-  }, 240_000);
+    },
+    240_000,
+  );
 
   it('leaves the output to the app when it sets codeSplitting', () => {
     const root = createFixture(

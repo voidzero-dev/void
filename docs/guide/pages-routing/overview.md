@@ -774,7 +774,7 @@ export default defineConfig({
 });
 ```
 
-To choose your own groups instead, list them. Void adds none of its own, and doesn't turn on `strictExecutionOrder` either. Set it yourself if your groups take what the root layout imports, so a throw there still shows your error page:
+To choose your own groups instead, list them. Void adds none of its own, and doesn't turn on `strictExecutionOrder` either. Set it yourself if your groups take what the root layout imports, so a throw there still shows your error page. Keep stylesheets together in one group too: styles spread across files keep their import order in only one direction.
 
 ```ts
 // vite.config.ts
@@ -784,7 +784,10 @@ export default defineConfig({
     rolldownOptions: {
       output: {
         codeSplitting: {
-          groups: [{ name: 'charts', test: /node_modules[\\/]echarts/ }],
+          groups: [
+            { name: 'styles', tags: ['$initial'], test: /\.css$/, priority: 2 },
+            { name: 'charts', test: /node_modules[\\/]echarts/, priority: 1 },
+          ],
         },
         strictExecutionOrder: true,
       },
