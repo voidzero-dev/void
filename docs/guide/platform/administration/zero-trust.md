@@ -142,8 +142,7 @@ Void verifies the Access token before a protected project's code runs. It then p
 Read them with `getAccessIdentity()`. It returns the visitor's `email`, `sub` and `name`, without a further request:
 
 ```ts [routes/me.ts]
-import { defineHandler } from 'void';
-import { getAccessIdentity } from 'void/auth/access-identity';
+import { defineHandler, getAccessIdentity } from 'void';
 
 export const GET = defineHandler((c) => {
   const visitor = getAccessIdentity(c.req.raw);
