@@ -1,3 +1,4 @@
+import { setImmediate } from 'node:timers/promises';
 import { Hono } from 'hono';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { env } from '../../src/runtime/env/public.ts';
@@ -231,6 +232,22 @@ describe('basicAuth', () => {
       );
     },
   );
+
+  it('reports an async option without leaving its rejection unhandled', async () => {
+    const app = createApp({
+      username: 'guest',
+      password: 'wedding',
+      realm: () => Promise.reject(new Error('realm lookup failed')) as unknown as string,
+    });
+    app.onError((error, c) => c.text(error.message, 500));
+
+    const res = await app.request('http://localhost/');
+
+    expect(res.status).toBe(500);
+    expect(await res.text()).toContain('resolved to a Promise');
+    // Give the runtime a turn to report an unhandled rejection to Vitest.
+    await setImmediate();
+  });
 
   it('does not trust x-void-internal on public paths', async () => {
     const app = createApp({ username: 'guest', password: 'wedding' });

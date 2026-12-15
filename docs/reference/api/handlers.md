@@ -119,9 +119,9 @@ Built-in Basic authentication middleware for temporary site gates and pre-launch
 
 Void’s reserved `/__void` endpoints use their own authentication and are excluded from Basic auth.
 
-When credentials come from `void/env`, wrap the reads in functions so they are resolved per request after Void has bound the runtime env. These functions must return a string synchronously. Async functions are not supported, and any other return value fails the request with a server error.
+When credentials come from `void/env`, read them inside synchronous functions so Void can bind the environment before each request. Return a string. Void treats `undefined` as an unset option. Any other non-string value, including a Promise, causes a server error.
 
-If `password` resolves to an empty value, requests fail with a server error instead of passing the gate.
+An empty or missing `username` allows password-only access. An empty or missing `password` causes a server error.
 
 For app-specific bypasses such as health checks or public webhooks, compose that logic in your own middleware before calling `basicAuth()`.
 

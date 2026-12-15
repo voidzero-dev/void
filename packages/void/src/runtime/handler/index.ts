@@ -589,8 +589,13 @@ function resolveBasicAuthOption(
   // Anything else, such as an async callback's Promise, would be compared by its
   // string form and let matching credentials like "[object Promise]" through.
   if (typeof resolved !== 'string') {
+    const isPromise = resolved instanceof Promise;
+    if (isPromise) {
+      // Report the configuration error below even if the callback rejects later.
+      void resolved.catch(() => {});
+    }
     throw new Error(
-      `basicAuth: the \`${name}\` option must be a string or a function that returns a string synchronously, but it resolved to ${resolved instanceof Promise ? 'a Promise' : typeof resolved}. Async callbacks are not supported: read the secret before calling basicAuth(), or return it from a sync function.`,
+      `basicAuth: the \`${name}\` option must be a string or a function that returns a string synchronously, but it resolved to ${isPromise ? 'a Promise' : typeof resolved}. Async callbacks are not supported: read the secret before calling basicAuth(), or return it from a sync function.`,
     );
   }
   return resolved;
