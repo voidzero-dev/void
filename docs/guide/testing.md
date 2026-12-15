@@ -232,6 +232,8 @@ it('loads a key once per request', async () => {
 
 `t.run()` resolves once your function and the work it passed to [`waitUntil()`](./server-routing.md#background-work) finish, so you can assert what that work did. It rejects with the first failure.
 
+Work that a room or Durable Object starts in the test's local Worker goes to that object's own `waitUntil`, so `t.run()` doesn't wait for it.
+
 ```ts
 // src/posts.test.ts
 import { expect, it } from 'vite-plus/test';
