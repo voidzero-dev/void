@@ -1,1 +1,1 @@
-export { applyRoutingRules, mergeQueryIntoLocation, type RedirectRule } from '@void/edge';
+export { applyRoutingRules, mergeQueryIntoLocation } from '@void/edge';

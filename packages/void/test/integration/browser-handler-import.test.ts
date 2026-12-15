@@ -1,4 +1,12 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { createServer as createHttpServer } from 'node:http';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -14,7 +22,8 @@ import { launchPagesBrowser } from '../../../../test/pages-browser.ts';
 
 // Page code shares its imports with server code: a page module imports `defer` beside its
 // loader. The browser bundle must load without server-only modules such as node:async_hooks.
-const root = mkdtempSync(join(tmpdir(), 'void-browser-imports-'));
+// Expand Windows short names like RUNNER~1 so Vite sees the same root for both HTML inputs.
+const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'void-browser-imports-')));
 const handlerFile = fileURLToPath(new URL('../../dist/runtime/handler/index.mjs', import.meta.url));
 
 /** The Void plugin points bare `void` at the handler entry, in the browser as on the server. */
@@ -27,8 +36,8 @@ const voidRedirect: Plugin = {
 };
 
 const pages = {
-  void: `import { defer } from 'void';\ndocument.body.dataset.loaded = typeof defer;\n`,
-  'void/handler': `import { defer } from 'void/handler';\ndocument.body.dataset.loaded = typeof defer;\n`,
+  void: `import { defer, requestLocal } from 'void';\ndocument.body.dataset.loaded = typeof defer + ' ' + typeof requestLocal;\n`,
+  'void/handler': `import { defer, requestLocal } from 'void/handler';\ndocument.body.dataset.loaded = typeof defer + ' ' + typeof requestLocal;\n`,
 };
 
 function writeApp(): void {
@@ -72,7 +81,9 @@ async function expectPagesToLoad(origin: string): Promise<void> {
       await page.waitForFunction(() => document.body.dataset.loaded !== undefined, undefined, {
         timeout: 10_000,
       });
-      expect(await page.evaluate(() => document.body.dataset.loaded), specifier).toBe('function');
+      expect(await page.evaluate(() => document.body.dataset.loaded), specifier).toBe(
+        'function function',
+      );
       expect(errors, `${specifier}\n${diagnostics()}`).toEqual([]);
     } catch (error) {
       throw new Error(`${specifier}: ${String(error)}\n${diagnostics()}`, { cause: error });

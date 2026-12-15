@@ -345,8 +345,6 @@ export async function renderIslandPage(pageObj, assetTags) {
 
   const { html, head } = render(App, {
     csp: { nonce: assetTags.nonce },
-    // useNonce() reads it on the server.
-    context: new Map([["__void_nonce", assetTags.nonce]]),
     props: {
       page: PageComponent,
       layouts: layoutComponents,

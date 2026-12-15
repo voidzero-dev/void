@@ -91,7 +91,7 @@ export type {
   PrefetchOptions,
   VisitOptions,
 } from './navigation-engine.ts';
-export { documentNonce } from './document-nonce.ts';
+export { pageNonce } from './page-nonce.ts';
 export { latestHotPageModule } from './page-hot.ts';
 export type { ClientRoutingRule } from './routing-rules.ts';
 export {

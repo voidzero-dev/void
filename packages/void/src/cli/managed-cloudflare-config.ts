@@ -1,5 +1,6 @@
 import { isRecord } from '@void/deploy-core';
 import type { DeployManifest } from '@void/deploy-core';
+import { MAX_WORKER_CPU_MS, isWorkerCpuMs } from '../config.ts';
 import type { VoidConfig } from '../config.ts';
 import {
   managedCloudflareKeySupport,
@@ -15,24 +16,122 @@ const VOID_VAR = /^__VOID_/;
 /** Migration tags Void writes for WebSocket routes and live updates, and their numbered successors. */
 const VOID_MIGRATION_TAG = /^(?:void-ws-v1|live-v1)(?:-\d+)?$/;
 
-/** Variables an app authored in `cloudflare.vars`, without the ones Void writes. */
-function authoredVars(value: unknown): Array<string> {
-  return isRecord(value) ? Object.keys(value).filter((name) => !VOID_VAR.test(name)) : [];
-}
-
 /**
  * Authored `cloudflare` keys a Void platform refuses, in config order. It reads only the
  * config, so `void deploy` checks it before building.
  */
 export function findRefusedManagedCloudflareKeys(config: VoidConfig): Array<string> {
-  return Object.entries(config.cloudflare ?? {})
-    .filter(
-      ([key, value]) =>
-        value !== undefined &&
-        managedCloudflareKeySupport(key).status === 'refused' &&
-        (key !== 'vars' || authoredVars(value).length > 0),
-    )
-    .map(([key]) => `cloudflare.${key}`);
+  const refused: Array<string> = [];
+  for (const [key, value] of Object.entries(config.cloudflare ?? {})) {
+    if (value === undefined) {
+      continue;
+    }
+    const { status, fields, fieldValues } = managedCloudflareKeySupport(key);
+    if (status === 'refused') {
+      refused.push(`cloudflare.${key}`);
+      continue;
+    }
+    if (!isRecord(value)) {
+      continue;
+    }
+    if (fields) {
+      refused.push(...otherFields(value, fields).map((field) => `cloudflare.${key}.${field}`));
+    }
+    for (const [field, accepted] of Object.entries(fieldValues ?? {})) {
+      const fieldValue = value[field];
+      if (fieldValue === undefined) {
+        refused.push(`cloudflare.${key} without ${field}`);
+      } else if (typeof fieldValue !== 'string' || !accepted.includes(fieldValue)) {
+        refused.push(`cloudflare.${key}.${field} ${JSON.stringify(fieldValue)}`);
+      }
+    }
+  }
+  return refused;
+}
+
+/** The fields set in a key's value that the platform doesn't honor. */
+function otherFields(value: Record<string, unknown>, fields: ReadonlyArray<string>): Array<string> {
+  return Object.keys(value).filter(
+    (field) => value[field] !== undefined && !fields.includes(field),
+  );
+}
+
+/**
+ * The config a Void platform deploy builds from: `cloudflare.vars` merged into `worker.vars`
+ * and `cloudflare.limits.cpu_ms` read as `worker.limits.cpu_ms`, so every managed path reads
+ * one place. A name set differently in both is an error rather than a silent winner.
+ */
+export function managedVoidConfig(config: VoidConfig): VoidConfig {
+  const vars = config.cloudflare?.vars;
+  const limits = config.cloudflare?.limits;
+  if (vars === undefined && limits === undefined) {
+    return config;
+  }
+  const worker = { ...config.worker };
+  if (vars !== undefined) {
+    if (!isRecord(vars)) {
+      throw new Error('deploy: cloudflare.vars in void.config.ts must be an object.');
+    }
+    const merged = { ...worker.vars };
+    for (const [name, value] of Object.entries(vars)) {
+      if (VOID_VAR.test(name)) {
+        continue;
+      }
+      if (typeof value !== 'string') {
+        throw new Error(
+          `deploy: Void platforms take only string variables, so cloudflare.vars.${name} must be a string.`,
+        );
+      }
+      if (Object.hasOwn(merged, name) && merged[name] !== value) {
+        throw new Error(
+          `deploy: cloudflare.vars.${name} and worker.vars.${name} differ in void.config.ts. Keep one.`,
+        );
+      }
+      merged[name] = value;
+    }
+    worker.vars = merged;
+  }
+  if (limits !== undefined) {
+    if (!isRecord(limits)) {
+      throw new Error('deploy: cloudflare.limits in void.config.ts must be an object.');
+    }
+    if (limits.cpu_ms !== undefined && !isWorkerCpuMs(limits.cpu_ms)) {
+      throw new Error(
+        `deploy: cloudflare.limits.cpu_ms in void.config.ts must be an integer between 1 and ${MAX_WORKER_CPU_MS}, like worker.limits.cpu_ms.`,
+      );
+    }
+    const { subrequests } = limits;
+    if (
+      subrequests !== undefined &&
+      (typeof subrequests !== 'number' || !Number.isInteger(subrequests) || subrequests < 1)
+    ) {
+      throw new Error(
+        'deploy: cloudflare.limits.subrequests in void.config.ts must be a positive integer.',
+      );
+    }
+    if (typeof limits.cpu_ms === 'number') {
+      if (worker.limits?.cpu_ms !== undefined && worker.limits.cpu_ms !== limits.cpu_ms) {
+        throw new Error(
+          'deploy: cloudflare.limits.cpu_ms and worker.limits.cpu_ms differ in void.config.ts. Keep one.',
+        );
+      }
+      worker.limits = { ...worker.limits, cpu_ms: limits.cpu_ms };
+    }
+  }
+  return { ...config, worker };
+}
+
+/**
+ * A Void platform serves assets itself, so it writes the asset routing for every app and an app's
+ * own `run_worker_first` can't apply. Checked before the skip notes, which would otherwise say
+ * the key is skipped.
+ */
+export function managedRunWorkerFirstRefusal(config: VoidConfig): Error | undefined {
+  return config.cloudflare?.assets?.run_worker_first === undefined
+    ? undefined
+    : new Error(
+        `deploy: Void platforms set cloudflare.assets.run_worker_first themselves, so void.config.ts cannot set it. Remove it. For paths that need the Worker first, add a route or middleware. See ${MANAGED_CLOUDFLARE_SUPPORT_DOCS}.`,
+      );
 }
 
 /**
@@ -45,15 +144,18 @@ export function managedCloudflareSkipNotes(config: VoidConfig): Array<string> {
     if (value === undefined) {
       return [];
     }
-    if (key === 'vars' && isRecord(value) && authoredVars(value).length === 0) {
-      const names = Object.keys(value).map((name) => `cloudflare.vars.${name}`);
-      return [`Skipping ${names.join(', ')}, which Void writes for local development.`];
+    const native = 'which applies only to `void deploy --platform cloudflare`.';
+    if (key === 'vars' && isRecord(value)) {
+      const names = Object.keys(value)
+        .filter((name) => VOID_VAR.test(name))
+        .map((name) => `cloudflare.vars.${name}`);
+      return names.length
+        ? [`Skipping ${names.join(', ')}, which Void writes for local development.`]
+        : [];
     }
     const { status, note } = managedCloudflareKeySupport(key);
     return status === 'native-only' && note
-      ? [
-          `Skipping cloudflare.${key}, which applies only to \`void deploy --platform cloudflare\`. ${note}`,
-        ]
+      ? [`Skipping cloudflare.${key}, ${native} ${note}`]
       : [];
   });
 }
@@ -205,14 +307,6 @@ export function managedCloudflareRefusal(settings: ReadonlyArray<string>): Error
     lines.push(
       `Void builds the Worker itself and ignores ${buildOwned.join(', ')} in void.config.ts on every deploy. Remove them to deploy to a Void platform.`,
     );
-  }
-  if (settings.includes('cloudflare.vars')) {
-    lines.push(
-      'Move your cloudflare.vars to worker.vars to use them on both. Leave any __VOID_* entries, which Void writes for local development.',
-    );
-  }
-  if (settings.includes('cloudflare.ai')) {
-    lines.push('Use void/ai for Workers AI on a Void platform.');
   }
   if (
     settings.some((setting) =>

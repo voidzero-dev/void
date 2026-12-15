@@ -14,6 +14,7 @@ import type { RewriteDestination, RouteDestination, RouteUrl, RouteUrlInput } fr
 import type { HeadConfig } from '../../pages/head.ts';
 import { base64ToBytes } from '../../shared/base64.ts';
 import type { AuthSession, AuthUser } from '../auth/index.ts';
+import type { CspConfig } from '../csp/policy.ts';
 import type { CloudBindings } from '../env/bindings.ts';
 import { isVoidInternalPath } from '../routing/internal-path.ts';
 import type { TypedRoutes } from '../routing/route-url.ts';
@@ -54,6 +55,11 @@ export interface CloudContextVariables {
   user: AuthUser | null;
   session: AuthSession | null;
   headDefaults?: HeadConfig;
+  /**
+   * This request's Content Security Policy when `csp` is set in `void.config.ts`: the
+   * config with the baseline filled in. Set another policy, or `false` for none.
+   */
+  csp?: CspConfig | false;
   [key: string]: unknown;
 }
 
@@ -690,4 +696,6 @@ export { ValidationError } from '../../pages/validation-error.ts';
 export { defer } from '../../pages/defer.ts';
 export type { Deferred, InferProps } from '../../pages/defer.ts';
 export { matchPage } from '../../pages/match.ts';
+export { requestLocal } from '../request-local.ts';
+export type { RequestLocal } from '../request-local.ts';
 export type { MatchPageOptions, PageMatch } from '../../pages/match.ts';

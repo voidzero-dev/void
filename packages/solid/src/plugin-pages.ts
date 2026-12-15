@@ -76,7 +76,6 @@ export function pagesPlugin(pagesDir: string, options?: PagesPluginOptions): Plu
 function generateRendererModule(scan: PageScanResult, pagesDir: string): string {
   return `
 import { PageErrorBoundary } from "@void/solid/pages-boundary";
-import { nonceRoot } from "@void/solid/pages-nonce";
 import { renderToStringAsync, generateHydrationScript } from "solid-js/web";
 import { createComponent } from "solid-js";
 import { SharedContext, ErrorsContext, ParamsContext, RouterContext, NavigationContext } from "@void/solid";
@@ -135,8 +134,8 @@ export async function renderPage(pageObj, assetTags, requestUrl) {
     });
   }
 
-  // The client wraps the same root, so useNonce() reads it here and hydration keys line up.
-  const html = await renderToStringAsync(nonceRoot(assetTags.nonce, ServerApp), { nonce: assetTags.nonce });
+  // Use createComponent to match the client's hydration tree structure
+  const html = await renderToStringAsync(() => createComponent(ServerApp, {}), { nonce: assetTags.nonce });
 
   const pageData = serializePageData(pageObj);
   const headHtml = pageObj.head ? renderHeadToString(pageObj.head, assetTags.nonce) : "";
@@ -172,9 +171,8 @@ import { createSignal, createComponent, createMemo, mergeProps, untrack, batch }
 import { createMutable } from "solid-js/store";
 import { hydrate, render } from "solid-js/web";
 import { PageErrorBoundary } from "@void/solid/pages-boundary";
-import { nonceRoot } from "@void/solid/pages-nonce";
 import { SharedContext, ErrorsContext, ParamsContext, RouterContext, NavigationContext, setActionRouter } from "@void/solid";
-import { documentNonce, pageBoundarySlots, showTerminalPageError, createLivePageQuery, createRouterFacade, createVoidRouter, idleNavigationState, latestHotPageModule } from "void/pages-client";
+import { pageBoundarySlots, showTerminalPageError, createLivePageQuery, createRouterFacade, createVoidRouter, idleNavigationState, latestHotPageModule } from "void/pages-client";
 import { parseCacheFor } from "void/pages-prefetch";
 
 ${generateComponentManifest(scan, pagesDir)}
@@ -335,12 +333,10 @@ function App() {
 
 const appEl = document.getElementById("app");
 if (!appEl) throw new Error("pages: Missing #app element for Void Solid pages hydration.");
-// The server renders the same root, so hydration keys line up.
-const root = nonceRoot(documentNonce(), App);
 if (appEl.getAttribute("data-void-ssr") === "false") {
-  render(root, appEl);
+  render(() => createComponent(App, {}), appEl);
 } else {
-  hydrate(root, appEl);
+  hydrate(() => createComponent(App, {}), appEl);
 }
 appEl.setAttribute("data-hydrated", "true");
 export { reactiveRouter as router };
