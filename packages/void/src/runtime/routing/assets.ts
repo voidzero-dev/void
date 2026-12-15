@@ -1,5 +1,6 @@
-import { isClientManifest } from '@void/edge';
+import { isClientManifest, PAGES_BUILD_META } from '@void/edge';
 import type { ClientManifest } from '@void/edge';
+import { pagesBuildId } from '../../pages/build-id.ts';
 import { nonceAttr } from '../../pages/head.ts';
 import type { DevCssAsset } from '../../pages/types.ts';
 import type { RuntimeEnvironment } from './worker.ts';
@@ -258,13 +259,19 @@ export function createClientAssetTags(
     if (hasExtra) {
       body += '\n' + script('/' + extraFile);
     }
+    const preloadTags = [...preloads].map(
+      (file) => `<link rel="modulepreload" href="/${escapeAttribute(file)}"${attr}>`,
+    );
+    // The Pages client reads its build from the page, so no chunk carries the id.
+    const build = options.kind === 'pages' ? pagesBuildId() : '';
+    if (build !== '') {
+      preloadTags.unshift(`<meta name="${PAGES_BUILD_META}" content="${escapeAttribute(build)}">`);
+    }
     return {
       css: [...css]
         .map((file) => `<link rel="stylesheet" href="/${escapeAttribute(file)}">`)
         .join('\n'),
-      preloads: [...preloads]
-        .map((file) => `<link rel="modulepreload" href="/${escapeAttribute(file)}"${attr}>`)
-        .join('\n'),
+      preloads: preloadTags.join('\n'),
       body,
     };
   };

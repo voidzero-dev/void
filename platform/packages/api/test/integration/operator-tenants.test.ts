@@ -1864,3 +1864,59 @@ describe('operator signup access and invitations', () => {
     expect(await env.db.select().from(invitations)).toHaveLength(1);
   });
 });
+
+/** An account on a plan allowing one project, which already owns one. */
+async function targetAtProjectLimit() {
+  const { createDefaultPlanCatalog } = await import('@void/platform/plans');
+  const { writePlanCatalog } = await import('../../src/plans.ts');
+  const catalog = createDefaultPlanCatalog('free');
+  const pro = catalog.plans.find((plan) => plan.id === 'pro')!;
+  await writePlanCatalog(
+    env.db,
+    {
+      ...catalog,
+      plans: [
+        ...catalog.plans,
+        { ...pro, id: 'team', name: 'Team', limits: { ...pro.limits, maxProjects: 1 } },
+      ],
+    },
+    { images: false },
+  );
+  const owner = await createTestUser(env.db, 'limit-owner');
+  const target = await createTestUser(env.db, 'limit-target', 'github', undefined, 'team');
+  await createTestProject(env.db, target.id, 'target-project');
+  return { owner, target };
+}
+
+test("refuses an ownership transfer that would put the new owner over their plan's project limit", async () => {
+  const { owner, target } = await targetAtProjectLimit();
+  const project = await createTestProject(env.db, owner.id, 'moving-project');
+  const refusal = {
+    error: 'project_limit',
+    message:
+      "limit-target's plan allows 1 projects, and they already own that many. Move them to a plan with a higher limit first.",
+  };
+
+  const dryRun = await req(`/projects/${project.id}/owner`, { userId: target.id, dryRun: true });
+  expect(dryRun.status).toBe(409);
+  expect(await dryRun.json()).toMatchObject(refusal);
+  const response = await req(`/projects/${project.id}/owner`, { userId: target.id });
+  expect(response.status).toBe(409);
+  expect(await response.json()).toMatchObject(refusal);
+  expect(
+    (await env.db.select().from(projects).where(eq(projects.id, project.id)))[0],
+  ).toMatchObject({ user_id: owner.id });
+});
+
+test("moves a preview at the new owner's project limit, since previews have their own", async () => {
+  const { owner, target } = await targetAtProjectLimit();
+  const preview = await createTestPreviewProject(env.db, owner.id, 'preview-limit');
+
+  const dryRun = await req(`/projects/${preview.id}/owner`, { userId: target.id, dryRun: true });
+  expect(dryRun.status, await dryRun.clone().text()).toBe(200);
+  const response = await req(`/projects/${preview.id}/owner`, { userId: target.id });
+  expect(response.status, await response.clone().text()).toBe(200);
+  expect(
+    (await env.db.select().from(projects).where(eq(projects.id, preview.id)))[0],
+  ).toMatchObject({ user_id: target.id });
+});

@@ -208,6 +208,7 @@ describe('deployment compensation during Zero Trust changes', () => {
         identityProviderIds: ['idp-1'],
         policyIds: ['policy-1'],
         protectNewProjects: !protectedAfter,
+        publicApproval: 'project' as const,
         existingProjects: protectedAfter ? 'public' : 'protected',
       });
 

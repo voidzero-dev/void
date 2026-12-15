@@ -3,6 +3,7 @@ import { sql } from 'drizzle-orm';
 import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { projectZeroTrust } from '../schema.ts';
+import { countPublicRequestsWaitingApproval } from '../security/public-gate.ts';
 import { resolveZeroTrustApplicationEnvironment } from './application.ts';
 import {
   ZeroTrustConfigurationError,
@@ -43,6 +44,7 @@ export async function zeroTrustStatus(
     state: projectZeroTrustState({ status, desired_protected: desiredProtected }),
     count,
   }));
+  const waitingApproval = await countPublicRequestsWaitingApproval(db);
   let configuration: ZeroTrustConfiguration | null;
   try {
     configuration = await readZeroTrustConfigurationStrict(db);
@@ -58,6 +60,8 @@ export async function zeroTrustStatus(
       checked: false,
       live: null,
       projects: projectCounts,
+      waitingApproval,
+      recommendations: [],
     };
   }
   const checked =
@@ -97,5 +101,13 @@ export async function zeroTrustStatus(
     checked,
     live,
     projects: projectCounts,
+    waitingApproval,
+    // Settings that suit an installation where any employee can publish.
+    recommendations:
+      checked && !configuration?.publicAccess && configuration?.publicApproval === 'project'
+        ? [
+            'Only platform administrators should make projects public: configure Zero Trust again with --public-approval admin, or choose it in Admin → Zero Trust.',
+          ]
+        : [],
   };
 }

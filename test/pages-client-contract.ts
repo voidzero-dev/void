@@ -269,6 +269,62 @@ export function registerSharedClientTests({
     }
   });
 
+  it('tells global middleware which requests render a page, and how', async ({ expect }) => {
+    const page = await newPage();
+    // Turns on the playground middleware that reports what it learned.
+    await page.context().addCookies([{ name: 'void-request-kind', value: '1', url: BASE }]);
+    const kindOf = (headers: Record<string, string>) => [
+      headers['x-request-kind'],
+      headers['x-request-kind-after'],
+    ];
+    const pageData = (search: string, purpose?: string) =>
+      page.waitForResponse((response) => {
+        const headers = response.request().headers();
+        return (
+          new URL(response.url()).search === search &&
+          headers['x-voidpages'] === 'true' &&
+          headers['purpose'] === purpose
+        );
+      });
+    try {
+      const document = await page.goto(BASE + '/request-kind');
+      assert(document);
+      expect(kindOf(document.headers())).toEqual(['page', 'page']);
+      await waitForHydration(page);
+
+      const prefetch = pageData('?navigation', 'prefetch');
+      await page.hover('[data-testid="navigation-link"]');
+      expect(kindOf((await prefetch).headers())).toEqual([
+        'page navigation prefetch',
+        'page navigation prefetch',
+      ]);
+      // The middleware asked c.isPrefetch(), so the navigation asks again.
+      const navigation = pageData('?navigation');
+      await page.click('[data-testid="navigation-link"]');
+      expect(kindOf((await navigation).headers())).toEqual(['page navigation', 'page navigation']);
+
+      // A page action the Pages client submits answers like a navigation.
+      await page.goto(BASE + '/form-reset');
+      await waitForHydration(page);
+      const form = page.getByTestId('manual-form');
+      const action = page.waitForResponse(
+        (response) =>
+          response.url() === BASE + '/form-reset' && response.request().method() === 'POST',
+      );
+      await form.getByRole('button', { name: 'Save', exact: true }).click();
+      expect(kindOf((await action).headers())).toEqual(['page navigation', 'page navigation']);
+
+      // A server route, and URLs that match no page in an app without a
+      // not-found page, render no page.
+      for (const path of ['/api/health', '/no-such-page', '/no-such-file.png']) {
+        const response = await page.request.get(BASE + path, { headers: { Accept: 'text/html' } });
+        expect(kindOf(response.headers()), path).toEqual(['none', 'none']);
+      }
+    } finally {
+      await page.context().close();
+    }
+  });
+
   describe("a page's client prefetch", () => {
     // Count only the rewritten link's calls.
     // `context` merges the playground's integration context and its own prefetch.context.

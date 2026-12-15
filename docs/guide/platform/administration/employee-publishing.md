@@ -5,7 +5,7 @@ outline: deep
 
 # Let Every Employee Publish
 
-A common setup is one platform for your company's internal apps, where any employee can sign in and deploy without asking. Apps are isolated from each other, but the defaults assume you trust everyone who can deploy: apps are public, and every account has unlimited quotas.
+A common setup is one platform for your company's internal apps, where any employee can sign in and deploy without asking. Apps are isolated from each other, but the defaults assume you trust everyone who can deploy: apps are public, and on a platform installed before the bounded `standard` plan, every account has unlimited quotas.
 
 This page sets up a platform for Example Co, where only employees can join, apps stay behind company sign-in, and each account has a fixed budget. Run the commands as a platform administrator:
 
@@ -57,6 +57,7 @@ printf '%s' "$ACCESS_API_TOKEN" | void platform zero-trust configure \
   --policies <employees-policy-id> \
   --existing-projects protected \
   --protect-new-projects \
+  --public-approval admin \
   --token-stdin \
   --yes
 ```
@@ -69,7 +70,9 @@ Check the result:
 void platform zero-trust status --check
 ```
 
-The owner or a project administrator can still make their project public with `void project zero-trust public`. To review that change first, turn on [scan before a project goes public](./security-audits.md#scan-before-public):
+With `--public-approval admin`, only a platform administrator can make a project public. When the owner or a project administrator runs `void project zero-trust public`, the project stays protected and the request waits under **Public requests** on the **Zero Trust** page until a platform administrator approves or rejects it. See [Approve Public Projects](./zero-trust.md#approve-public-projects).
+
+To have a scan check the live deployment as well, turn on [scan before a project goes public](./security-audits.md#scan-before-public):
 
 ```sh
 void platform security public-gate on
@@ -79,13 +82,15 @@ The project then stays protected until a scan of its live deployment finds nothi
 
 ## Give Each Account a Budget {#bounded-plan}
 
-Unless you changed the default, a self-hosted platform gives new accounts the `custom` plan, and every `custom` limit is unlimited. One account could use the platform's whole AI, Sandbox, Browser Run and build allowance. Copy the built-in `pro` plan into an `employee` plan:
+A new platform gives new accounts the [`standard` plan](./plans.md#signup-default), which has the limits of `pro`. A platform that had accounts before `standard` existed keeps giving new accounts the `custom` plan, and every `custom` limit is unlimited. One account could use the platform's whole AI, Sandbox, Browser Run and build allowance.
+
+To set your own budget, copy `standard` into an `employee` plan. If your catalog has no `standard` plan, [add it first](./plans.md#signup-default).
 
 ```sh
-void platform config plans add employee --copy pro --name "Employee" --yes
+void platform config plans add employee --copy standard --name "Employee" --yes
 ```
 
-Adjust any limit with a file. Omitted limits keep the `pro` values:
+Adjust any limit with a file. Omitted limits keep the `standard` values:
 
 ```json
 {
