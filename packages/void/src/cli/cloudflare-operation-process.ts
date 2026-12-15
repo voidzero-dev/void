@@ -654,10 +654,10 @@ async function sessionCredential(): Promise<
 }
 
 async function auth(): Promise<Result> {
+  // cf auth login and logout always act on the default profile, even where the project is bound
+  // to another. Sign in to and out of the profile every other command here resolves, so neither
+  // can leave the project on a user it didn't mean.
   if (operation.type === 'auth.login') {
-    // `cf auth login` always writes the default profile, even where the project is bound to
-    // another. Sign in to the profile every other command here resolves, so a login can't
-    // leave the project on the user it replaced.
     const { persistCfKeyringPreference, resolveCfProfile } = await import('./cf-session.ts');
     const profile = resolveCfProfile(process.cwd());
     const loggedIn = await runInteractiveCf(
@@ -669,7 +669,14 @@ async function auth(): Promise<Result> {
     return loggedIn;
   }
   if (operation.type === 'auth.logout') {
-    return runCf(['auth', 'logout']);
+    const { logoutCfProfile, resolveCfProfile } = await import('./cf-session.ts');
+    const profile = resolveCfProfile(process.cwd());
+    if (profile === 'default') {
+      return runCf(['auth', 'logout']);
+    }
+    // `cf auth delete <name>` would also drop the profile's directory bindings.
+    await logoutCfProfile(process.cwd(), profile);
+    return result(0);
   }
   if (operation.type === 'auth.whoami') {
     const called = runCf(['auth', 'whoami']);
