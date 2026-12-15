@@ -85,13 +85,13 @@ project-scoped credential with `void project token create` instead.
 Use Void's Cloudflare commands to sign in and manage credentials. No separate Cloudflare CLI is needed. Browser credentials are encrypted and protected by your system keychain.
 
 - `void cloudflare login` — sign in through your browser or switch Cloudflare users.
-- `void cloudflare status` — show your identity, credential source, accessible accounts, and deployment account.
-- `void cloudflare logout` — remove the local browser session.
+- `void cloudflare status` — show your identity, credential source, `cf` profile, accessible accounts, and deployment account.
+- `void cloudflare logout` — sign out of the local browser session.
 
 Interactive `void connect --platform cloudflare`, `void init`, and `void deploy --platform cloudflare` invoke the same login flow automatically when necessary. Non-interactive CI must set `CLOUDFLARE_API_TOKEN`.
 
 Signing in changes the browser session, not `account_id` in the project configuration. Check `void cloudflare status` after switching users; if the new user cannot access the pinned account, resolve the project target separately before deploying.
 
-When the project folder is bound to a `cf` profile, or `CLOUDFLARE_AUTH_PROFILE` is set, `void cloudflare login` signs in to that profile instead of the default one, and deploys use the same profile. Run it from the project folder.
+When the project folder is bound to a `cf` profile, or `CLOUDFLARE_AUTH_PROFILE` is set, `void cloudflare login` and `logout` act on that profile instead of the default one, and deploys use the same profile. Logout revokes and removes the profile's saved sign-in but keeps the profile bound to the folder, so the next login signs in to it again. Run these commands from the project folder; `void cloudflare status` shows which profile is in use.
 
 A global API key pair or an API token in the environment takes precedence over browser credentials, and the key pair wins when both are set. Explicit browser login stops with the names of these overrides; remove them from that shell before signing in. `status` reports the active credential source, and `logout` warns if environment credentials remain active. Explicit browser login requires an interactive terminal; automatic deployment checks continue to reuse valid sessions.
