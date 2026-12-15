@@ -308,6 +308,82 @@ describe('void db generate with SQLite triggers', { timeout: 120_000 }, () => {
   });
 });
 
+describe('trigger rows by event', { timeout: 120_000 }, () => {
+  function writeTriggers(triggers: string): void {
+    writeFileSync(
+      join(root, 'db/schema.ts'),
+      `import { sql } from 'void/db';
+import { integer, sqliteTable, sqliteTrigger, text } from 'void/schema-d1';
+
+export const posts = sqliteTable('posts', {
+  id: integer('id').primaryKey(),
+  title: text('title'),
+});
+
+export const audit = sqliteTable('audit', {
+  postId: integer('post_id').notNull(),
+  action: text('action').notNull(),
+});
+${triggers}`,
+    );
+  }
+
+  it('writes through INSERT, UPDATE and DELETE triggers', () => {
+    writeTriggers(`
+export const postsInserted = sqliteTrigger('posts_inserted', {
+  on: posts,
+  timing: 'after',
+  event: 'insert',
+  run: ({ NEW }) => sql\`INSERT INTO \${audit} (post_id, action) VALUES (\${NEW.id}, 'inserted ' || \${NEW.title})\`,
+});
+
+export const postsUpdated = sqliteTrigger('posts_updated', {
+  on: posts,
+  timing: 'after',
+  event: 'update',
+  when: ({ NEW, OLD }) => sql\`\${NEW.title} IS NOT \${OLD.title}\`,
+  run: ({ NEW, OLD }) => sql\`INSERT INTO \${audit} (post_id, action) VALUES (\${NEW.id}, 'renamed ' || \${OLD.title} || ' to ' || \${NEW.title})\`,
+});
+
+export const postsDeleted = sqliteTrigger('posts_deleted', {
+  on: posts,
+  timing: 'after',
+  event: 'delete',
+  run: ({ OLD }) => sql\`INSERT INTO \${audit} (post_id, action) VALUES (\${OLD.id}, 'deleted ' || \${OLD.title})\`,
+});
+`);
+    generate();
+
+    using db = replay();
+    db.exec("INSERT INTO posts (id, title) VALUES (1, 'a')");
+    db.exec("UPDATE posts SET title = 'b' WHERE id = 1");
+    db.exec("UPDATE posts SET title = 'b' WHERE id = 1");
+    db.exec('DELETE FROM posts WHERE id = 1');
+    expect(auditRows(db)).toEqual([
+      { postId: 1, action: 'deleted b' },
+      { postId: 1, action: 'inserted a' },
+      { postId: 1, action: 'renamed a to b' },
+    ]);
+  });
+
+  it('rejects a row the event does not have', () => {
+    writeTriggers(`
+export const postsInserted = sqliteTrigger('posts_inserted', {
+  on: posts,
+  timing: 'after',
+  event: 'insert',
+  // @ts-expect-error An INSERT trigger has no OLD row.
+  run: ({ OLD }) => sql\`INSERT INTO \${audit} (post_id, action) VALUES (\${OLD.id}, 'inserted')\`,
+});
+`);
+    // Before, generate wrote this trigger and the first insert failed with `no such column: OLD.id`.
+    const { status, output } = runVoid('db', 'generate');
+    expect(status).not.toBe(0);
+    expect(output).toContain('Trigger posts_inserted runs on INSERT, which has no OLD row.');
+    expect(sqlFiles()).toEqual([]);
+  });
+});
+
 describe('deploy drift with SQLite triggers', { timeout: 120_000 }, () => {
   it('reports a declared trigger the migrations do not create', () => {
     writeSchema({ trigger: false });

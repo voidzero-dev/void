@@ -106,6 +106,18 @@ export function renderSqliteTrigger(
       ]),
     ) as Record<string, SQL>;
   const rows = { NEW: row('NEW'), OLD: row('OLD') };
+  // SQLite has no OLD row in an INSERT trigger and no NEW row in a DELETE trigger. Fail here
+  // rather than with `no such column` on the first write.
+  const missing = event === 'insert' ? 'OLD' : event === 'delete' ? 'NEW' : undefined;
+  if (missing) {
+    Object.defineProperty(rows, missing, {
+      get() {
+        throw new Error(
+          `Trigger ${trigger.name} runs on ${event.toUpperCase()}, which has no ${missing} row.`,
+        );
+      },
+    });
+  }
   const statements = [run(rows)]
     .flat()
     .map((statement) => renderSql(statement, casing, trigger.name));

@@ -8,11 +8,29 @@ export type SQLiteTriggerRow<TTable extends SQLiteTable> = {
   [Key in keyof TTable['_']['columns']]: SQL;
 };
 
-/** The rows a trigger's `when` and `run` callbacks receive. */
-export interface SQLiteTriggerRows<TTable extends SQLiteTable> {
-  NEW: SQLiteTriggerRow<TTable>;
-  OLD: SQLiteTriggerRow<TTable>;
-}
+/** The statement a trigger fires on. */
+export type SQLiteTriggerEvent = 'insert' | 'update' | 'delete';
+
+/**
+ * The rows a trigger's `when` and `run` callbacks receive: `NEW` for an insert, `OLD` for a
+ * delete and both for an update, the rows SQLite lets each trigger read.
+ */
+export type SQLiteTriggerRows<
+  TTable extends SQLiteTable,
+  TEvent extends SQLiteTriggerEvent,
+> = TEvent extends 'insert'
+  ? { NEW: SQLiteTriggerRow<TTable> }
+  : TEvent extends 'delete'
+    ? { OLD: SQLiteTriggerRow<TTable> }
+    : { NEW: SQLiteTriggerRow<TTable>; OLD: SQLiteTriggerRow<TTable> };
+
+type SQLiteTriggerCallbacks<TTable extends SQLiteTable, TEvent extends SQLiteTriggerEvent> = {
+  event: TEvent;
+  /** Fire only when this condition holds (`WHEN`). */
+  when?: (rows: SQLiteTriggerRows<TTable, TEvent>) => SQL;
+  /** The statements the trigger runs, between `BEGIN` and `END`. */
+  run: (rows: SQLiteTriggerRows<TTable, TEvent>) => SQL | Array<SQL>;
+};
 
 /** A column of the watched table. */
 export type SQLiteTriggerColumn<TTable extends SQLiteTable> =
@@ -22,17 +40,13 @@ export type SQLiteTriggerConfig<TTable extends SQLiteTable> = {
   /** The table the trigger watches. */
   on: TTable;
   timing: 'before' | 'after';
-  /** Fire only when this condition holds (`WHEN`). */
-  when?: (rows: SQLiteTriggerRows<TTable>) => SQL;
-  /** The statements the trigger runs, between `BEGIN` and `END`. */
-  run: (rows: SQLiteTriggerRows<TTable>) => SQL | Array<SQL>;
 } & (
-  | {
-      event: 'update';
+  | (SQLiteTriggerCallbacks<TTable, 'update'> & {
       /** Fire only when one of these columns of the watched table changes (`UPDATE OF`). */
       of?: Array<SQLiteTriggerColumn<TTable>>;
-    }
-  | { event: 'insert' | 'delete'; of?: never }
+    })
+  | (SQLiteTriggerCallbacks<TTable, 'insert'> & { of?: never })
+  | (SQLiteTriggerCallbacks<TTable, 'delete'> & { of?: never })
 );
 
 /**

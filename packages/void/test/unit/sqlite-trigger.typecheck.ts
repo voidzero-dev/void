@@ -25,6 +25,48 @@ describe('sqliteTrigger types', () => {
     });
   });
 
+  it('gives each event only the rows SQLite lets it read', () => {
+    sqliteTrigger('posts_insert_new', {
+      on: posts,
+      timing: 'after',
+      event: 'insert',
+      when: ({ NEW }) => sql`${NEW.title} IS NOT NULL`,
+      run: ({ NEW }) => sql`SELECT ${NEW.id}`,
+    });
+
+    sqliteTrigger('posts_insert_old', {
+      on: posts,
+      timing: 'after',
+      event: 'insert',
+      // @ts-expect-error An INSERT trigger has no OLD row.
+      run: ({ OLD: _old }) => sql`SELECT 1`,
+    });
+
+    sqliteTrigger('posts_insert_old_when', {
+      on: posts,
+      timing: 'after',
+      event: 'insert',
+      // @ts-expect-error An INSERT trigger has no OLD row.
+      when: ({ OLD: _old }) => sql`1`,
+      run: ({ NEW }) => sql`SELECT ${NEW.id}`,
+    });
+
+    sqliteTrigger('posts_delete_old', {
+      on: posts,
+      timing: 'after',
+      event: 'delete',
+      run: ({ OLD }) => sql`SELECT ${OLD.id}`,
+    });
+
+    sqliteTrigger('posts_delete_new', {
+      on: posts,
+      timing: 'after',
+      event: 'delete',
+      // @ts-expect-error A DELETE trigger has no NEW row.
+      run: ({ NEW: _new }) => sql`SELECT 1`,
+    });
+  });
+
   it('allows `of` only with the watched table’s columns on update', () => {
     sqliteTrigger('posts_other_table', {
       on: posts,
