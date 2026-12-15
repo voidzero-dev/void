@@ -57,6 +57,7 @@ import {
   requireAssignablePlan,
   resolvePlanLimits,
 } from '../plans.ts';
+import { installationAdminActor, recordProjectAuditEvent } from '../project-audit.ts';
 import { ProjectOperationInProgressError, teardownProject } from '../provisioning/cleanup.ts';
 import {
   getAccountUsageProjectWindows,
@@ -714,6 +715,13 @@ async function commitOwnershipTransfer(
         target: [projectMembers.project_id, projectMembers.user_id],
         set: { role: 'admin', updated_at: sql`now()` },
       });
+    await recordProjectAuditEvent(tx, {
+      projectId,
+      actor: installationAdminActor(operatorUserId),
+      action: 'owner_changed',
+      subjectUserId: newOwner.id,
+      details: { previousOwnerUserId: currentOwner.id },
+    });
     return {
       project: updatedProject,
       previousOwner: currentOwner,
@@ -1259,7 +1267,9 @@ export async function deleteOperatorProject(context: Context<ApiEnv>, id: string
     return preview('project.delete', target, { resources, domains });
   }
   try {
-    const { warnings } = await teardownProject(context, id, project);
+    const { warnings } = await teardownProject(context, id, project, {
+      actor: installationAdminActor(context.get('user').id),
+    });
     return { action: 'project.delete', target, deleted: true, warnings };
   } catch (error) {
     if (error instanceof ProjectOperationInProgressError) {
@@ -1329,6 +1339,7 @@ export async function deleteOperatorUser(context: Context<ApiEnv>, id: string, d
     for (const project of batch) {
       currentProject = project.id;
       const result = await teardownProject(context, project.id, project, {
+        actor: installationAdminActor(context.get('user').id),
         expectedOwnerUserId: id,
       });
       if (result.ownerChanged) {

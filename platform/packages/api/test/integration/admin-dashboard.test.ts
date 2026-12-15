@@ -36,7 +36,7 @@ import {
   platformLoginConnections,
   platformLoginRevisions,
   operatorEvents,
-  projectAccessEvents,
+  projectAuditEvents,
   projectCleanupJobs,
   projectInvitations,
   projectMembers,
@@ -1785,8 +1785,8 @@ describe('GET /admin/users/:id', () => {
     expect(html).toContain('3,000,000');
     expect(html).toContain('CPU ms / request');
     expect(html).toContain('Deploys / day');
-    expect(html).toContain('D1 storage');
-    expect(html).toContain('1 GB');
+    expect(html).not.toContain('D1 storage');
+    expect(html).toContain('D1, KV, R2 and Queue resources / project');
   });
 
   test('shows deploy count today', async () => {
@@ -2595,11 +2595,14 @@ describe('GET /admin/projects/:id', () => {
     expect(
       (await env.db.select().from(projects).where(eq(projects.id, project.id)))[0]?.user_id,
     ).toBe(owner.id);
-    const adminAccessEvents = (await env.db.select().from(projectAccessEvents)).filter((event) =>
+    const adminAccessEvents = (await env.db.select().from(projectAuditEvents)).filter((event) =>
       ['member_added', 'role_changed', 'member_removed'].includes(event.action),
     );
     expect(adminAccessEvents).toHaveLength(3);
-    expect(adminAccessEvents.every((event) => event.actor_user_id === admin.id)).toBe(true);
+    // Recorded as the installation administrator, not as an ordinary user.
+    expect(
+      adminAccessEvents.map((event) => [event.actor_kind, event.actor_user_id, event.actor_role]),
+    ).toEqual(Array.from({ length: 3 }, () => ['installation_admin', admin.id, null]));
     expect((await env.db.select().from(operatorEvents)).map((event) => event.action)).toEqual(
       expect.arrayContaining([
         `projects/${project.id}/team/add`,
@@ -2643,9 +2646,16 @@ describe('GET /admin/projects/:id', () => {
       user_id: teammate.id,
       role: 'collaborator',
     });
-    expect((await env.db.select().from(projectAccessEvents)).map((event) => event.action)).toEqual(
-      expect.arrayContaining(['invited', 'invitation_revoked', 'member_added']),
-    );
+    // Every step was the administrator's, from the dashboard.
+    expect(
+      (await env.db.select().from(projectAuditEvents))
+        .map((event) => [event.action, event.actor_kind, event.actor_user_id])
+        .sort(([a], [b]) => String(a).localeCompare(String(b))),
+    ).toEqual([
+      ['invitation_revoked', 'installation_admin', admin.id],
+      ['invited', 'installation_admin', admin.id],
+      ['member_added', 'installation_admin', admin.id],
+    ]);
     await expect(
       respondToProjectInvitation(env.db, {
         invitationId: invitation.id,

@@ -173,6 +173,7 @@ describe('operator installation plans', () => {
     expect(standard).toEqual(catalog.plans.find((plan) => plan.id === 'standard'));
     expect(standard?.builtin).toBe(true);
     expect(standard?.limits.maxProjects).toBe(20);
+    expect(standard?.limits.resourcesPerProject).toBe(20);
 
     // A copy is the operator's own plan: it keeps the copied values, not the marker.
     expect((await change('/add', { id: 'team', name: 'Team', copyFrom: 'standard' })).status).toBe(
@@ -255,10 +256,19 @@ describe('operator installation plans', () => {
       return plans.map((plan) => Object.keys(plan.limits).sort());
     };
     // A runtime from before Images requires exactly its own limit keys, so a rename
-    // must save those and no others. maxProjects at its default stays out too.
-    const preImagesKeys = Object.keys(PLAN_LIMITS.free)
-      .filter((key) => key !== 'imageTransformationsPerMonth' && key !== 'maxProjects')
-      .sort();
+    // must save those and no others: limits added later stay out at their defaults,
+    // and the removed storage limits are still saved.
+    const preImagesKeys = [
+      ...Object.keys(PLAN_LIMITS.free).filter(
+        (key) =>
+          key !== 'imageTransformationsPerMonth' &&
+          key !== 'maxProjects' &&
+          key !== 'resourcesPerProject',
+      ),
+      'd1StorageBytes',
+      'r2StorageBytes',
+      'kvStorageBytes',
+    ].sort();
     expect((await change('/free/set', { name: 'Starter' })).status).toBe(200);
     const saved = await savedLimitKeys();
     expect(saved).toHaveLength(6);

@@ -88,7 +88,7 @@ export async function runFullDeploy(
   detected?: DetectedFramework,
   cliLog?: CliLogger,
   skipMigrations?: boolean,
-  warnIgnoredCloudflare?: (manifest: DeployManifest) => void,
+  assertCloudflareBindingsProvided?: (manifest: DeployManifest) => void,
 ): Promise<void> {
   cliLog?.info('deploy_mode', {
     mode: 'full',
@@ -326,7 +326,7 @@ export async function runFullDeploy(
         // Rules were already merged above.
         undefined,
         cliLog,
-        warnIgnoredCloudflare,
+        assertCloudflareBindingsProvided,
         voidConfig.routing?.notFound,
         voidConfig.routing?.alwaysUseHttps,
         progress,
@@ -521,7 +521,7 @@ export async function runFullDeploy(
     mode: 'full',
     durationMs: Date.now() - packageStartedAt,
   });
-  warnIgnoredCloudflare?.(manifest);
+  assertCloudflareBindingsProvided?.(manifest);
   const result = await streamDirectR2Deploy({
     client,
     projectId: config.projectId,

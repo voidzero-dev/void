@@ -1,8 +1,10 @@
-import type { WorkflowDefinition } from '@void/deploy-core';
+import { createDeployResourcePlan } from '@void/deploy-core';
+import type { DeployManifest, DeployResource, WorkflowDefinition } from '@void/deploy-core';
 import {
   createDefaultPlanCatalog,
   missingPlanLimitDefaults,
   parsePlatformPlanCatalog,
+  REMOVED_PLAN_LIMITS,
 } from '@void/platform/plans';
 import type {
   BuiltinPlanId,
@@ -10,11 +12,11 @@ import type {
   PlatformPlanCatalog,
   PlatformPlanDefinition,
 } from '@void/platform/plans';
-import { and, count, eq, isNotNull, isNull, ne, sql } from 'drizzle-orm';
+import { and, count, eq, inArray, isNotNull, isNull, ne, sql } from 'drizzle-orm';
 import type { DbOrTx } from './db.ts';
 import { OperatorError } from './operator/common.ts';
 import { getPlatformSetting, setPlatformSetting } from './platform-settings.ts';
-import { projects, users } from './schema.ts';
+import { projects, resources, users } from './schema.ts';
 import { guardWorkflowStateWrite } from './workflow-lifecycle.ts';
 
 export async function readPlanCatalogWithAccounts(
@@ -110,23 +112,30 @@ export function parseSavedPlanCatalog(
  * readable there. While a plan saves one, the CLI refuses that rollback (see
  * `assertProjectLimitsRollbackSafe`); keep the two lists in step.
  */
-const ROLLBACK_OMITTED_LIMITS: ReadonlySet<string> = new Set(['maxProjects']);
+const ROLLBACK_OMITTED_LIMITS: ReadonlySet<string> = new Set([
+  'maxProjects',
+  'resourcesPerProject',
+]);
 
 /**
  * The limits a plan saves. While Cloudflare Images is off, the Images limit stays
  * out too: a runtime from before Images can still be a rollback target. With Images
  * on, the runtime's `images` flag blocks that rollback. Reads fill omitted limits
- * back in from the defaults.
+ * back in from the defaults. The removed storage limits are saved as 0 because
+ * those runtimes require them; nothing reads them.
  */
 function savedPlanLimits(plan: PlatformPlanDefinition, images: boolean) {
   const defaults: Record<string, number> = missingPlanLimitDefaults(plan);
-  return Object.fromEntries(
-    Object.entries(plan.limits).filter(
-      ([key, value]) =>
-        !(key === 'imageTransformationsPerMonth' && !images) &&
-        !(ROLLBACK_OMITTED_LIMITS.has(key) && value === defaults[key]),
+  return {
+    ...Object.fromEntries(REMOVED_PLAN_LIMITS.map((key) => [key, 0])),
+    ...Object.fromEntries(
+      Object.entries(plan.limits).filter(
+        ([key, value]) =>
+          !(key === 'imageTransformationsPerMonth' && !images) &&
+          !(ROLLBACK_OMITTED_LIMITS.has(key) && value === defaults[key]),
+      ),
     ),
-  );
+  };
 }
 
 /** Saves the catalog. `images` is the installation's `images` capability. */
@@ -260,4 +269,71 @@ export async function assertProjectLimit(
   if (owned.count >= maxProjects) {
     throw new ProjectLimitError(kind, maxProjects);
   }
+}
+
+const LIMITED_RESOURCE_TYPES = ['d1', 'kv', 'r2', 'queue'] as const;
+type LimitedResourceType = (typeof LIMITED_RESOURCE_TYPES)[number];
+const LIMITED_RESOURCE_LABELS: Record<LimitedResourceType, string> = {
+  d1: 'D1',
+  kv: 'KV',
+  r2: 'R2',
+  queue: 'Queue',
+};
+
+function resourceCount(n: number) {
+  return `${n} ${n === 1 ? 'resource' : 'resources'}`;
+}
+
+function isLimitedResource(
+  resource: DeployResource,
+): resource is Extract<DeployResource, { type: LimitedResourceType }> {
+  return (LIMITED_RESOURCE_TYPES as ReadonlyArray<string>).includes(resource.type);
+}
+
+/**
+ * Refuses a deployment that would provision D1, KV, R2 or Queue resources past
+ * the plan's `resourcesPerProject`. Resources stay with a project until it is
+ * deleted, so every `resources` row counts. A project already above a lowered
+ * limit keeps deploying while it adds none.
+ */
+export async function resourceLimitError(
+  tx: DbOrTx,
+  projectId: string,
+  manifest: DeployManifest,
+  limits: PlanLimits,
+): Promise<string | null> {
+  const limit = limits.resourcesPerProject;
+  if (limit === 0) {
+    return null;
+  }
+  const rows = await tx
+    .select({ type: resources.type, name: resources.binding_name })
+    .from(resources)
+    .where(
+      and(
+        eq(resources.project_id, projectId),
+        inArray(resources.type, [...LIMITED_RESOURCE_TYPES]),
+      ),
+    );
+  const existing = new Set(rows.map((row) => `${row.type}:${row.name}`));
+  const added = new Map<string, string>();
+  for (const resource of createDeployResourcePlan(manifest).resources) {
+    if (!isLimitedResource(resource)) {
+      continue;
+    }
+    // Provisioning keys a queue's row by its queue name, not its binding.
+    const key = `${resource.type}:${resource.type === 'queue' ? resource.resourceName : resource.bindingName}`;
+    if (!existing.has(key)) {
+      added.set(key, `${LIMITED_RESOURCE_LABELS[resource.type]} ${resource.bindingName}`);
+    }
+  }
+  if (added.size === 0 || existing.size + added.size <= limit) {
+    return null;
+  }
+  const adds = `This deployment adds ${resourceCount(added.size)} (${[...added.values()].join(', ')})`;
+  return [
+    `${existing.size === 0 ? adds : `${adds} to the ${existing.size} the project has`}, and your plan allows ${resourceCount(limit)} per project.`,
+    "A project keeps its resources until it is deleted, so removing a binding doesn't free one.",
+    'Ask a platform administrator for a plan with a higher limit.',
+  ].join(' ');
 }
