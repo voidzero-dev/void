@@ -101,9 +101,9 @@ export type VisitOptions = {
   /** @internal Used by router.refresh() to refetch the current URL even when it has a hash */
   _refresh?: boolean;
   /**
-   * Change only the query and hash of the current page: history, scroll bookkeeping and
-   * route state follow the new URL, and no page data is fetched or rendered. Keeps scroll
-   * unless `preserveScroll` is false. Combine with `replace` to keep one history entry.
+   * Update the current page's query or hash without fetching page data. Use this for
+   * client-only state. Components that read the URL can re-render. Keeps scroll unless
+   * `preserveScroll` is false. Combine with `replace` to reuse the current history entry.
    */
   shallow?: boolean;
   /** @internal Used by actions: the page query they added to the URL, which redirects leave out */

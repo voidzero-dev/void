@@ -365,20 +365,25 @@ You can also pass URL strings or `URL` instances to these router methods. See [T
 
 #### Shallow URL updates
 
-Pass `shallow: true` to change only the query and hash of the page on screen. Nothing is fetched or re-rendered, deferred props keep their values, and scroll stays where it is unless you pass `preserveScroll: false`. Combine it with `replace` to reuse the current history entry:
+Use `shallow: true` for state that only affects the client, such as which settings panel is open. If a query parameter changes what your loader returns, use a regular visit so the page data matches the URL.
+
+On `/settings?panel=files`, call `showBilling()` to switch to `/settings?panel=billing` without fetching page data. The page keeps its state and deferred props.
 
 ```ts
 import { useRouter } from '@void/vue'; // or "@void/react", "@void/svelte", "@void/solid"
 
 const router = useRouter();
 
-// /settings?panel=files becomes /settings?panel=billing in place.
-await router.visit('?panel=billing', { shallow: true, replace: true });
-
-router.url.searchParams.get('panel'); // 'billing'
+function showBilling() {
+  return router.visit('?panel=billing', { shallow: true, replace: true });
+}
 ```
 
-Read the new values from `router.url` and `router.query`. `usePageQuery()` keeps the query of the rendered page, since a shallow visit renders nothing. A shallow visit cannot leave the current page or send `data`, and other visits still fetch and render. Back and Forward between shallow entries of the same page render nothing either.
+Read `router.query.get('panel')` when rendering the panel. Components that read `router.query` or `router.url` can re-render when the URL changes. In React, the event handler still sees the values from its render, even after `await router.visit(...)`. `usePageQuery()` keeps the query that produced the current page data.
+
+`replace: true` reuses the current history entry. Omit it to let Back and Forward switch panels without fetching the page again. Scroll stays in place unless you pass `preserveScroll: false`.
+
+Shallow visits only support GET requests that change the current page's query or hash. You can't pass `data`.
 
 For dynamic route params, use `useParams()` from the same adapter package. Pass the page's URL pattern as the type argument to type the result:
 
