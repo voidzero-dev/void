@@ -250,6 +250,9 @@ catalogs:
     '@cloudflare/sandbox':
       specifier: ^1.0.3
       version: 1.0.3
+    '@cloudflare/test-server':
+      specifier: 0.1.8
+      version: 0.1.8
     '@cloudflare/vite-plugin':
       specifier: 2.0.3
       version: 2.0.3
@@ -843,6 +846,9 @@ importers:
       '@cloudflare/sandbox':
         specifier: 'catalog:'
         version: 1.0.3
+      '@cloudflare/test-server':
+        specifier: 'catalog:'
+        version: 0.1.8(@cloudflare/workers-types@5.20261210.1)(@types/node@26.6.12)
       '@cloudflare/vite-plugin':
         specifier: 'catalog:'
         version: 2.0.3(@types/node@26.6.12)(@voidzero-dev/vite-plus-core@8.4.2000(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.4)(tsx@4.23.15)(typescript@7.0.2)(yaml@2.9.1))(workerd@1.20261208.1)
@@ -1285,6 +1291,9 @@ importers:
       '@voidcloud/api':
         specifier: workspace:*
         version: link:../api
+      hono:
+        specifier: 'catalog:'
+        version: 4.13.26
       jose:
         specifier: 'catalog:'
         version: 6.3.1
@@ -3177,6 +3186,14 @@ packages:
 
   '@cloudflare/sandbox@1.0.3':
     resolution: {integrity: sha512-QbpiKDVztiRSG3CETxsocYc16CviM0tV2DzPU9MIcAX09Ee+j7MDS5ec6gJfMCv+rDd1hOGvOJOQ4ztCTuZj2Q==}
+
+  '@cloudflare/test-server@0.1.8':
+    resolution: {integrity: sha512-213D0ZM/FpeewJQedbR+aRJE5jc+aZ1M2znROC2qyIGZOI/wjfFEyLOxtd9uE68pFPcmBke9XOc4CnOHqmeXpg==}
+    peerDependencies:
+      '@cloudflare/workers-types': ^5.20261201.1
+    peerDependenciesMeta:
+      '@cloudflare/workers-types':
+        optional: true
 
   '@cloudflare/unenv-preset@2.16.2':
     resolution: {integrity: sha512-JBP1+Z7ZSNG/d4mRP+y8VC5dka3tZVMLEZRvS+rzQ4DGV1EoxRFQckcJTTkXbHSQiTj0DtNI01Zwb/V2fX0mvQ==}
@@ -12234,6 +12251,19 @@ snapshots:
     dependencies:
       aws4fetch: 1.0.20
       zod: 4.6.7
+
+  '@cloudflare/test-server@0.1.8(@cloudflare/workers-types@5.20261210.1)(@types/node@26.6.12)':
+    dependencies:
+      '@cloudflare/build-output-utils': 1.0.2
+      '@cloudflare/config': 1.1.1
+      miniflare: 5.20261208.1(@types/node@26.6.12)
+    optionalDependencies:
+      '@cloudflare/workers-types': 5.20261210.1
+    transitivePeerDependencies:
+      - '@types/node'
+      - bufferutil
+      - kerberos
+      - utf-8-validate
 
   '@cloudflare/unenv-preset@2.16.2(unenv@2.0.0-rc.24)(workerd@1.20261208.1)':
     dependencies:
