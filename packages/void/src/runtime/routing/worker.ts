@@ -115,7 +115,7 @@ export function createAssetCachePolicy(
 }
 
 /**
- * Fetch the static file for a request from the `ASSETS` binding. A WebSocket upgrade gets a 404
+ * Fetch the static file for a request from the `ASSETS` binding. An upgrade request gets a 404
  * without reaching the binding: no file can accept it, and in `vite dev` the binding is a Node
  * handler that crashes Miniflare when it receives an upgrade.
  */
