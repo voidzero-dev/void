@@ -1839,7 +1839,7 @@ describe('pageFileEnvironment', () => {
 });
 
 describe('generateComponentManifest root layout import', () => {
-  const STATIC = 'import * as __voidRootLayout from "/p/layout.tsx";';
+  const STATIC = 'import * as __voidRootLayout from';
 
   beforeEach(() => {
     rmSync(TMP, { recursive: true, force: true });
@@ -1877,19 +1877,29 @@ describe('generateComponentManifest root layout import', () => {
       files: { '_layouts/home.tsx': '', 'docs/home.tsx': "export const layout = '!home';" },
       staticImport: false,
     },
-  ])('client entry: $name', async ({ files, staticImport }) => {
-    writeFile('layout.tsx', 'export default () => null;');
-    writeFile('index.tsx', 'export default () => null;');
-    for (const [file, content] of Object.entries(files)) {
-      writeFile(file, content);
-    }
-    const scan = await scanPages(TMP);
-    const client = generateComponentManifest(scan, '/p', { client: true });
-    expect(client.includes(STATIC)).toBe(staticImport);
-    expect(client.includes('components["layout"] = () => import("/p/layout.tsx");')).toBe(
-      !staticImport,
-    );
-    // The server renderer keeps every layout lazy.
-    expect(generateComponentManifest(scan, '/p')).not.toContain(STATIC);
-  });
+    {
+      name: 'the root layout is an island layout',
+      layout: 'layout.island.tsx',
+      index: 'index.island.tsx',
+      files: {},
+      staticImport: false,
+    },
+  ])(
+    'client entry: $name',
+    async ({ layout = 'layout.tsx', index = 'index.tsx', files, staticImport }) => {
+      writeFile(layout, 'export default () => null;');
+      writeFile(index, 'export default () => null;');
+      for (const [file, content] of Object.entries(files)) {
+        writeFile(file, content);
+      }
+      const scan = await scanPages(TMP);
+      const client = generateComponentManifest(scan, '/p', { client: true });
+      expect(client.includes(STATIC)).toBe(staticImport);
+      expect(client.includes(`components["layout"] = () => import("/p/${layout}");`)).toBe(
+        !staticImport,
+      );
+      // The server renderer keeps every layout lazy.
+      expect(generateComponentManifest(scan, '/p')).not.toContain(STATIC);
+    },
+  );
 });

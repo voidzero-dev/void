@@ -162,11 +162,11 @@ function matchRoute(path) {
  * statically: the first page needs it anyway, and Rolldown then counts what it imports as part of
  * the entry (`$initial`) rather than splitting it by which pages share each module. A page with
  * `layout = false` or an exclusive named layout keeps it dynamic, so its stylesheets stay off
- * that page.
+ * that page. An island layout (`layout.island.*`) stays dynamic: it renders on the server.
  */
 function staticRootLayout(scan: PageScanResult): LayoutDefinition | undefined {
   const root = scan.layouts.find((layout) => layout.directory === '');
-  if (!root) {
+  if (!root || root.island) {
     return undefined;
   }
   const rootId = toLayoutId(root);
