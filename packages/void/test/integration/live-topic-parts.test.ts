@@ -13,7 +13,8 @@ const repository = join(import.meta.dirname, '../../../..');
 const SUBSCRIBERS = 300;
 
 // Real Durable Objects in workerd, through a built Worker: a topic past 256 subscribers splits
-// into parts, every subscriber gets each publish, and a revoke reaches a subscriber in a part.
+// into parts, every subscriber gets each publish, a subscriber replaces itself in a full topic,
+// and a revoke reaches a subscriber in a part.
 it('serves 300 subscribers on one topic and revokes one of them', async () => {
   const fixture = createIsolatedPlayground(repository, 'playground/ssr');
   onTestFinished(fixture.cleanup);
@@ -25,7 +26,11 @@ it('serves 300 subscribers on one topic and revokes one of them', async () => {
   write(
     'src/live.ts',
     `import { defineLiveStream } from 'void/live';
-export const live = defineLiveStream({ id: 'parts', allowAnonymousControl: true });
+export const live = defineLiveStream({
+  id: 'parts',
+  allowAnonymousControl: true,
+  limits: { maxSubscriptionsPerTopic: ${SUBSCRIBERS} },
+});
 `,
   );
   write(
@@ -89,6 +94,21 @@ export const DELETE = defineHandler(async (c) => {
   const missed = first.flatMap((frame, index) => (frame?.includes('"n":1') ? [] : [index]));
   expect(missed).toEqual([]);
   expect(responses).toHaveLength(SUBSCRIBERS);
+
+  // The topic is full. Subscribing again with the same id replaces the row in place, in the root
+  // (the first subscriber) and in part 1 (the last).
+  for (const index of [0, SUBSCRIBERS - 1]) {
+    const control = await fetch(`${url}?owner=user:${index}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        connectionId: `connection-${String(index).padStart(8, '0')}`,
+        operations: [{ kind: 'subscribe', id: 'news', topic: 'news' }],
+      }),
+    });
+    const { results } = await control.json<{ results: Array<{ ok: boolean }> }>();
+    expect(results[0], `replacing subscriber ${index}`).toMatchObject({ ok: true });
+  }
 
   // The last subscriber is in part 1.
   const last = subscribers[SUBSCRIBERS - 1];

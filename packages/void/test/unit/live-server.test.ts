@@ -1382,6 +1382,24 @@ describe('live topic parts, revoke and resume', () => {
     expect(await harness.subscriberCount(`live:app:topic:${topicKey}:part:2`)).toBe(0);
   });
 
+  it('replaces a subscription in place when the topic is full, in the root and in a part', async () => {
+    const harness = createHarness();
+    const limits = { ...PARTS_LIMITS, maxSubscriptionsPerTopic: 260 };
+    const connections = await openConnections(harness, 260, limits);
+    const extra = await openConnection(harness, 'connection-extra', 'user:1', limits);
+    expect((await extra.control([subscribe('post:12')]))[0]).toMatchObject({
+      error: { code: 'TOPIC_FULL' },
+    });
+
+    // The first subscriber is in the root, the last in part 1. Neither needs another place.
+    for (const connection of [connections[0], connections[259]]) {
+      expect((await connection.control([subscribe('post:12')]))[0].ok).toBe(true);
+    }
+    const topicKey = await topicDigest('app', 'post:12');
+    expect(await harness.subscriberCount(`live:app:topic:${topicKey}`)).toBe(256);
+    expect(await harness.subscriberCount(`live:app:topic:${topicKey}:part:1`)).toBe(4);
+  });
+
   it('reads the missing part slot of a small topic once', async () => {
     const harness = createHarness();
     const connections = await Promise.all(
