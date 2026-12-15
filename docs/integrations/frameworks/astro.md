@@ -11,13 +11,11 @@ Use [Astro 7 or later](https://astro.build/blog/astro-7/). The setup below uses 
 
 ## Setup
 
-In an existing Astro app, install `void` and run [`void init`](../../reference/cli/setup.md#void-init). It installs `@astrojs/cloudflare`, adds the adapter and `voidPlugin()` to your Astro config, and creates `void.config.ts`. The rest of your config stays as it is.
+In an existing Astro app, [`void init`](../../reference/cli/setup.md#void-init) does steps 2 to 4 for you. It edits an Astro config in the standard form: `export default defineConfig({ ... })` with the helper from `astro/config`, where `adapter` is unset or a `cloudflare()` call and `vite.plugins` is unset or an array.
 
-If you use another adapter or your Astro config calls `voidPlugin()` conditionally or inside an integration hook, init shows how to finish setup by hand. It only checks `astro.config.*` for existing plugins. If you import a plugin list from another file, check that `voidPlugin()` is registered only once.
+For any other config, and for an app without a config file, init prints the config of step 3 for you to apply. It does the same when a script passes `--config` or `--root` to Astro, and when your installed Astro or `@astrojs/cloudflare` is not a release that the steps below work with.
 
-When adding the Cloudflare adapter, init checks that your Astro version is supported. If you use a prerelease, it prompts you to switch to a supported stable release and run `void init` again. If your app already has `@astrojs/cloudflare` in a version other than 14, init leaves your Astro config as it is and asks you to install `@astrojs/cloudflare@14`.
-
-To set up a project by hand, follow these steps.
+Init reads your Astro config and no other file. If an integration or another module of yours registers `voidPlugin()` or sets the adapter, check after init that your app gets each one once.
 
 ### 1. Create a new project
 

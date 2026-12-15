@@ -1,7 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'pathslash';
 import { parseSync } from 'vite';
-import { ASTRO_CONFIG_FILES } from '../shared/astro-config.ts';
 import { MODULE_EXTENSIONS, SCRIPT_EXTENSIONS } from '../shared/file-extensions.ts';
 import { VITE_CONFIG_FILES } from '../shared/vite-config.ts';
 import { WRANGLER_JSON_FILES } from '../shared/wrangler-config-files.ts';
@@ -10,7 +9,7 @@ const GENERATED_PATH = './.void-wrangler.jsonc';
 const CONFIG_FILES = [
   ...VITE_CONFIG_FILES,
   ...SCRIPT_EXTENSIONS.map((ext) => `svelte.config.${ext}`),
-  ...ASTRO_CONFIG_FILES,
+  ...SCRIPT_EXTENSIONS.map((ext) => `astro.config.${ext}`),
   ...MODULE_EXTENSIONS.map((ext) => `nuxt.config.${ext}`),
 ];
 

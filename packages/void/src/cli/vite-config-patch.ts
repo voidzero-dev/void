@@ -9,21 +9,18 @@ export type Node = {
   value?: unknown;
   body?: Array<Node>;
   declaration?: Node;
-  declarations?: Array<Node>;
-  id?: Node;
   callee?: Node;
   arguments?: Array<Node>;
-  argument?: Node;
   properties?: Array<Node>;
-  elements?: Array<Node | null>;
+  elements?: Array<Node>;
   key?: Node;
   computed?: boolean;
   kind?: string;
+  importKind?: string;
   source?: Node;
   specifiers?: Array<Node>;
   imported?: Node;
   local?: Node;
-  importKind?: string;
   expression?: Node;
 };
 
@@ -42,7 +39,7 @@ export function unwrap(node: Node | undefined): Node | undefined {
   return node;
 }
 
-export function configObject(program: Node): Node | undefined {
+function configObject(program: Node): Node | undefined {
   const declaration = program.body?.find(
     (node) => node.type === 'ExportDefaultDeclaration',
   )?.declaration;
@@ -59,7 +56,7 @@ export function configObject(program: Node): Node | undefined {
   return undefined;
 }
 
-function propertyName(property: Node): string | undefined {
+export function propertyName(property: Node): string | undefined {
   if (property.type !== 'Property' || property.computed || property.kind !== 'init') {
     return undefined;
   }
