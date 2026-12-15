@@ -116,20 +116,6 @@ export function managedVoidConfig(config: VoidConfig): VoidConfig {
 }
 
 /**
- * The settings in `cloudflare` that need a platform accepting manifest v10, so `void deploy`
- * can check before building.
- */
-export function findManagedWorkerSettings(config: VoidConfig): Array<string> {
-  const { placement, version_metadata, limits, ai } = config.cloudflare ?? {};
-  return [
-    placement !== undefined && 'cloudflare.placement',
-    version_metadata !== undefined && 'cloudflare.version_metadata',
-    isRecord(limits) && limits.subrequests !== undefined && 'cloudflare.limits.subrequests',
-    isRecord(ai) && typeof ai.binding === 'string' && 'cloudflare.ai',
-  ].filter((setting): setting is string => typeof setting === 'string');
-}
-
-/**
  * One line per `cloudflare` key a platform deploy skips before building: keys that only say
  * where a direct deploy goes, with the platform's equivalent, and variables Void writes for
  * local development.
@@ -202,9 +188,8 @@ export function checkManagedCloudflareBindings(
     ['r2_buckets', [bindings.r2 ?? [], voidBindingName(inferred.storage, 'STORAGE')]],
     // Dev sync never writes these, so every unbound entry is the app's own.
     ['hyperdrive', [bindings.hyperdrive ?? [], []]],
-    ['browser', [[bindings.browser], []]],
-    ['images', [[bindings.images], []]],
-    ['ai', [[bindings.workersAi], []]],
+    // Keys with a `platform` entry in the support table write their own binding, so they always
+    // match here.
   ]);
   const unprovided: Array<string> = [];
   const leftovers: Array<string> = [];

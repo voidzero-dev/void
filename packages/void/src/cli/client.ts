@@ -974,6 +974,16 @@ export class PlatformClient {
     return this.capabilitiesRequest;
   }
 
+  /**
+   * Stop before the build when the platform lacks a capability, since an older platform would
+   * refuse the manifest only after the upload starts.
+   */
+  async requireCapability(capability: string, unavailable: string): Promise<void> {
+    if ((await this.capabilities())?.[capability] !== true) {
+      throw new Error(unavailable);
+    }
+  }
+
   /** Older servers otherwise ignore the execution mode and apply SQL anyway. */
   async requireMigrationSkipSupport(): Promise<void> {
     if ((await this.capabilities())?.skipMigrations !== true) {
@@ -992,15 +1002,6 @@ export class PlatformClient {
     }
   }
 
-  /** Older platforms reject the manifest of an app with a Browser Run binding after the upload starts. */
-  async requireBrowserRunSupport(): Promise<void> {
-    if ((await this.capabilities())?.browserRun !== true) {
-      throw new Error(
-        'deploy: This Void platform does not support Browser Run, which void/image renders with. Ask its administrator to upgrade with `void platform upgrade`, or set `inference.bindings.browser: false` in void.config.ts if the app renders only with a third-party renderer.',
-      );
-    }
-  }
-
   /** Older platforms accept a deploy and drop its original sources, which its maps no longer hold. */
   async requireOriginalSourcesSupport(): Promise<void> {
     if ((await this.capabilities())?.originalSources !== true) {
@@ -1010,42 +1011,10 @@ export class PlatformClient {
     }
   }
 
-  /** Older platforms refuse manifest v10 only after the upload starts. */
-  async requireWorkerSettingsSupport(settings: ReadonlyArray<string>): Promise<void> {
-    if ((await this.capabilities())?.workerSettings !== true) {
-      throw new Error(
-        `deploy: This Void platform cannot apply ${settings.join(', ')} from void.config.ts. Ask its administrator to upgrade with \`void platform upgrade\`.`,
-      );
-    }
-  }
-
-  async requireWorkersAiSupport(): Promise<void> {
-    if ((await this.capabilities())?.workersAi !== true) {
-      throw new Error(
-        'deploy: This Void platform does not enable Workers AI, which `cloudflare.ai` in void.config.ts binds. Ask its administrator to enable AI, or deploy with `void deploy --platform cloudflare`.',
-      );
-    }
-  }
-
   async requireFlagsSupport(): Promise<void> {
     if ((await this.capabilities())?.flagship !== true) {
       throw new Error(
         'deploy: Feature flags are unavailable on this Void platform. Choose a platform with feature flags enabled or configure flags for a direct Cloudflare deployment. See https://void.cloud/guide/flags.',
-      );
-    }
-  }
-
-  async requireImagesSupport(): Promise<void> {
-    const response = await this.request(`${this.baseUrl}/capabilities`, {
-      signal: AbortSignal.timeout(15_000),
-    });
-    if (!response.ok && response.status !== 404) {
-      await throwPlatformApiError('Failed to check Cloudflare Images support', response, 'deploy');
-    }
-    const capabilities = response.ok ? await response.json<{ images?: unknown }>() : null;
-    if (capabilities?.images !== true) {
-      throw new Error(
-        'deploy: This Void platform does not enable Cloudflare Images, which `cloudflare.images` in void.config.ts binds. Ask its administrator to enable Images, or deploy with `void deploy --platform cloudflare`.',
       );
     }
   }

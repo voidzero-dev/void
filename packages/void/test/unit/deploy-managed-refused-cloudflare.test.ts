@@ -19,9 +19,9 @@ const {
   mockPreflight,
   mockCloudflareDeploy,
   mockBuild,
-  mockRequireWorkerSettings,
+  mockRequireCapability,
 } = vi.hoisted(() => ({
-  mockRequireWorkerSettings: vi.fn<(settings: ReadonlyArray<string>) => Promise<void>>(),
+  mockRequireCapability: vi.fn<(capability: string, unavailable: string) => Promise<void>>(),
   mockCreateProject: vi.fn<(...args: Array<unknown>) => never>(() => {
     throw new Error('created a project');
   }),
@@ -75,12 +75,9 @@ vi.mock('../../src/cli/client', () => ({
       }
       return { id: 'proj_1', slug, name: slug };
     }
-    async requireBrowserRunSupport() {}
-    async requireImagesSupport() {}
-    requireWorkerSettingsSupport(settings: ReadonlyArray<string>) {
-      return mockRequireWorkerSettings(settings);
+    requireCapability(capability: string, unavailable: string) {
+      return mockRequireCapability(capability, unavailable);
     }
-    async requireWorkersAiSupport() {}
     async listDeployments() {
       return { deployments: [], activeDeploymentId: null };
     }
@@ -163,8 +160,7 @@ beforeEach(() => {
   mockPreflight.mockReset();
   mockCloudflareDeploy.mockClear();
   mockBuild.mockClear();
-  mockRequireWorkerSettings.mockReset();
-  mockRequireWorkerSettings.mockRejectedValue(new Error('stop-before-build: an older platform'));
+  mockRequireCapability.mockReset();
   mockPreflight.mockResolvedValue({ needed: ['/index.html'], total: 1, skipped: 0 });
 });
 
@@ -333,15 +329,23 @@ describe('managed `void deploy` with cloudflare settings it cannot honor', () =>
   });
 
   it('checks the platform for the Worker settings an app uses before building', async () => {
+    // A platform with Workers AI enabled that predates the other manifest v10 settings.
+    mockRequireCapability.mockImplementation(async (capability, unavailable) => {
+      if (capability === 'workerSettings') {
+        throw new Error(`stop-before-build: ${unavailable}`);
+      }
+    });
     const refusal = await deployToManagedPlatform(
       { cloudflare: { placement: { mode: 'smart' }, ai: { binding: 'MODELS' } } },
       undefined,
       { skipBuild: false },
     );
-    expect(refusal).toContain('stop-before-build');
-    expect(mockRequireWorkerSettings).toHaveBeenCalledWith([
-      'cloudflare.placement',
-      'cloudflare.ai',
+    expect(refusal).toContain(
+      'This Void platform cannot apply cloudflare.placement from void.config.ts. Ask its administrator to upgrade',
+    );
+    expect(mockRequireCapability.mock.calls.map(([capability]) => capability)).toEqual([
+      'workersAi',
+      'workerSettings',
     ]);
     expect(mockBuild).not.toHaveBeenCalled();
   });
