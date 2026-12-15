@@ -174,7 +174,9 @@ export async function renderReactPage({
   ]);
 }
 
-const ISLAND_SHELL_DONE = 'Void island shell complete';
+// In dev, React shows this as the boundary's reason for switching to client rendering.
+const ISLAND_SHELL_DONE =
+  "Island pages send a pending Suspense boundary's fallback and render it in the browser.";
 
 /**
  * @internal The generated island renderer's HTML for a page. It renders like `renderToString`,
@@ -199,6 +201,10 @@ export async function renderReactIslandHtml(
       },
     },
   );
+  // Unlike renderToString's `<!--$!-->` marker, an aborted boundary ships React's inline `$RT`
+  // and `$RX` scripts on 19.2 and later. They carry the nonce, but an app whose own policy has
+  // no nonce gets reports for them. The DOM ends up the same. `prerender` would avoid the
+  // scripts, but it takes neither a shell-ready point to abort at nor a nonce.
   shellDone.abort(ISLAND_SHELL_DONE);
   return new Response(stream).text();
 }
