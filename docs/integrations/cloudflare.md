@@ -136,9 +136,17 @@ Apps using email need `email.from` in `void.config.ts`. Void reviews the domain'
 
 #### Signed in as the wrong Cloudflare user
 
-Before building or creating anything, Void checks that its Cloudflare session can read Workers in the deployment account. A user can be a member of an account without Workers access, so seeing the account in `void cloudflare status` isn't enough. If Cloudflare refuses, the deploy stops with an error that names the account and the user Void is signed in as. Run `void cloudflare login` and sign in as a user who can access Workers in that account. When `CLOUDFLARE_API_TOKEN` is set, Void uses that token instead, so replace it with a token for the account.
+Before building or creating anything, Void checks that its Cloudflare credentials can read Workers in the deployment account. A user can be a member of an account without Workers access, so seeing the account in `void cloudflare status` isn't enough. If Cloudflare refuses, the deploy stops with an error that names the account and the user Void is signed in as. Run `void cloudflare login` in the project folder and sign in as a user who can access Workers in that account.
 
-Void uses only the session from `void cloudflare login` or `CLOUDFLARE_API_TOKEN`. A separate `wrangler login` doesn't change which user Void deploys as. If you use `cf` profiles, every step of a deploy uses the profile for the project folder, or `CLOUDFLARE_AUTH_PROFILE` when it's set.
+Void uses the first of these it finds, in the same order as the `cf` CLI:
+
+1. `CLOUDFLARE_API_KEY` with `CLOUDFLARE_EMAIL` (a Global API Key).
+2. `CLOUDFLARE_API_TOKEN`.
+3. The session from `void cloudflare login`.
+
+When one of the variables is set, replace it with credentials for the account, or unset it to use your login. A separate `wrangler login` doesn't change which user Void deploys as.
+
+If you use `cf` profiles, Void signs in to and deploys with the profile bound to the project folder, or `CLOUDFLARE_AUTH_PROFILE` when it's set, and the error names that profile. `void cloudflare login` re-authenticates that profile, not your default one.
 
 ### Deploying from CI
 

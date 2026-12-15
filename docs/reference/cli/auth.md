@@ -92,4 +92,6 @@ Interactive `void connect --platform cloudflare`, `void init`, and `void deploy 
 
 Signing in changes the browser session, not `account_id` in the project configuration. Check `void cloudflare status` after switching users; if the new user cannot access the pinned account, resolve the project target separately before deploying.
 
-An API token or global API key pair in the environment takes precedence over browser credentials. Explicit browser login stops with the names of these overrides; remove them from that shell before signing in. `status` reports the active credential source, and `logout` warns if environment credentials remain active. Explicit browser login requires an interactive terminal; automatic deployment checks continue to reuse valid sessions.
+When the project folder is bound to a `cf` profile, or `CLOUDFLARE_AUTH_PROFILE` is set, `void cloudflare login` signs in to that profile instead of the default one, and deploys use the same profile. Run it from the project folder.
+
+A global API key pair or an API token in the environment takes precedence over browser credentials, and the key pair wins when both are set. Explicit browser login stops with the names of these overrides; remove them from that shell before signing in. `status` reports the active credential source, and `logout` warns if environment credentials remain active. Explicit browser login requires an interactive terminal; automatic deployment checks continue to reuse valid sessions.
