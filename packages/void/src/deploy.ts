@@ -23,6 +23,7 @@ import {
   managedCloudflareLeftoverNote,
   managedCloudflareRefusal,
   managedCloudflareSkipNotes,
+  managedWorkerFirstNote,
   managedVoidConfig,
 } from './cli/managed-cloudflare-config.ts';
 import {
@@ -116,8 +117,11 @@ export async function prepareDeployArtifact(
     if (error) {
       throw error;
     }
-    const leftoverNote = managedCloudflareLeftoverNote(leftovers);
-    return [...managedCloudflareSkipNotes(config), ...(leftoverNote ? [leftoverNote] : [])];
+    const notes = [
+      managedCloudflareLeftoverNote(leftovers),
+      managedWorkerFirstNote(config, manifest),
+    ].filter((note) => note !== undefined);
+    return [...managedCloudflareSkipNotes(config), ...notes];
   }
   let preset = resolveStaticDeployPreset(root, config);
   let analysis: Awaited<ReturnType<typeof analyzeApplication>> | undefined;

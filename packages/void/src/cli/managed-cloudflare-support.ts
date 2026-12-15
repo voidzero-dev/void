@@ -73,7 +73,7 @@ const SUPPORT = {
   artifacts: { status: 'refused' },
   assets: {
     status: 'supported',
-    note: "Adds `run_worker_first` rules to the ones Void infers. The platform serves assets itself under the `ASSETS` binding, which Void's runtime reads, and skips other fields. Configure serving with [`routing`](./config.md#routing).",
+    note: "Adds `run_worker_first` rules to the ones Void infers, dropping exclusions that could match a path Void sends to the Worker. The platform serves assets itself under the `ASSETS` binding, which Void's runtime reads, and skips other fields. Configure serving with [`routing`](./config.md#routing).",
     fields: ['run_worker_first'],
     otherFieldsSkipped:
       'The platform serves assets itself. Configure serving with `routing` in void.config.ts.',

@@ -448,29 +448,39 @@ const ROUTING_WORKER = `export default {
 };`;
 
 it.each([
-  // Void sends every path to the Worker (`/**`). `/*` covers the same paths, and an
-  // exclusion cannot take a path away from Void's routes.
-  ['routes/hello.ts', ['/*'], ['/*'], '/hello', 'worker'],
-  ['routes/hello.ts', ['/hello*', '!/hello'], ['/**', '/hello*'], '/hello', 'worker'],
-  // An exclusion outside Void's own rules still skips the Worker.
+  // Void sends every path to the Worker (`/**`). It keeps `/**` over the app's `/*`, which
+  // matches the same paths, and drops exclusions, which could take a path from its routes.
+  ['routes/hello.ts', ['/*'], ['/**'], [], '/hello', 'worker'],
+  ['routes/hello.ts', ['/hello*', '!/hello'], ['/**', '/hello*'], ['!/hello'], '/hello', 'worker'],
+  // Beside API-only rules, an exclusion that can't match an API path still skips the Worker.
+  // `!/*.svg` could match `/api/x.svg`, so it is dropped.
   [
     'routes/api/hello.ts',
     ['/*.svg', '!/logo.svg'],
     ['/api', '/api/*', '/__void', '/__void/*', '/*.svg', '!/logo.svg'],
+    [],
     '/api/hello',
     null,
   ],
+  ['routes/api/hello.ts', ['/*', '!/*.svg'], ['/*'], ['!/*.svg'], '/api/hello', 'worker'],
 ])(
   'serves %s in Miniflare with authored run_worker_first %j',
-  async (route, authored, combined, path, logoServedBy) => {
+  async (route, authored, combined, dropped, path, logoServedBy) => {
     writeFileSync(join(root, 'package.json'), JSON.stringify({ devDependencies: { vite: '*' } }));
     writeFileSync(join(root, 'dist/server/index.js'), ROUTING_WORKER);
     writeFileSync(join(root, 'dist/client/logo.svg'), '<svg></svg>');
     mkdirSync(join(root, route, '..'), { recursive: true });
     writeFileSync(join(root, route), "export const GET = () => 'hello';");
     writeConfig({ cloudflare: { assets: { run_worker_first: authored } } });
-    const { artifact } = await prepareDeployArtifact(root);
+    const { artifact, warnings } = await prepareDeployArtifact(root);
     expect(artifact.manifest.assetConfig?.run_worker_first).toEqual(combined);
+    expect(warnings).toEqual(
+      dropped.length
+        ? [
+            `Skipping cloudflare.assets.run_worker_first ${dropped.join(', ')}, which could match a path Void sends to the Worker. Those requests run the Worker first.`,
+          ]
+        : [],
+    );
     const runtime = await serveArtifact(artifact);
     try {
       const response = await runtime.dispatchFetch(`https://app.test${path}`);

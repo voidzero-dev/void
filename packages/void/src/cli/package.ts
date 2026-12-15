@@ -38,6 +38,7 @@ import type {
   WebSocketManifestMeta,
 } from './types.ts';
 export type { DeployAssetManifestEntry as AssetManifestEntry } from './types.ts';
+import { combineWorkerFirstRules } from './worker-first-rules.ts';
 import { DEFAULT_LIVE_BINDING, DEFAULT_LIVE_CLASS, LIVE_MIGRATION_TAG } from './wrangler.ts';
 import type { LiveBindingConfig } from './wrangler.ts';
 
@@ -463,90 +464,6 @@ function applyImagesBinding(manifest: DeployManifest, images: string | undefined
     manifest.bindings.images = images;
     requireManifestVersion(manifest, IMAGES_MANIFEST_VERSION);
   }
-}
-
-/** `run_worker_first` as a rule list. */
-function workerFirstRules(value: unknown): Array<string> {
-  return value === true ? ['/**'] : Array.isArray(value) ? value.map(String) : [];
-}
-
-/** Whether some path matches both `run_worker_first` globs, where `*` matches any characters. */
-function workerFirstRulesOverlap(a: string, b: string): boolean {
-  const seen = new Map<number, boolean>();
-  const overlap = (i: number, j: number): boolean => {
-    const key = i * (b.length + 1) + j;
-    let result = seen.get(key);
-    if (result === undefined) {
-      result =
-        i === a.length && j === b.length
-          ? true
-          : a[i] === '*'
-            ? overlap(i + 1, j) || (j < b.length && overlap(i, j + 1))
-            : b[j] === '*'
-              ? overlap(i, j + 1) || (i < a.length && overlap(i + 1, j))
-              : i < a.length && a[i] === b[j] && overlap(i + 1, j + 1);
-      seen.set(key, result);
-    }
-    return result;
-  };
-  return overlap(0, 0);
-}
-
-/** Sort key that puts the rules covering the most paths first. */
-function workerFirstRuleBreadth(rule: string): number {
-  return rule.endsWith('*') ? rule.length : Infinity;
-}
-
-/**
- * Drop rules another rule in the list already covers. Cloudflare rejects a rule that
- * starts with another rule's text before its trailing `*`, such as `/*` beside `/**`.
- */
-function withoutRedundantWorkerFirstRules(rules: Array<string>): Array<string> {
-  const unique = [...new Set(rules)];
-  const kept: Array<string> = [];
-  // The broadest rules go first, so a rule is checked against every rule that could cover it.
-  for (const rule of [...unique].sort(
-    (a, b) => workerFirstRuleBreadth(a) - workerFirstRuleBreadth(b),
-  )) {
-    if (!kept.some((wide) => wide.endsWith('*') && rule.startsWith(wide.slice(0, -1)))) {
-      kept.push(rule);
-    }
-  }
-  return unique.filter((rule) => kept.includes(rule));
-}
-
-/** The exclusions (`!/path`) that cannot match a path the other side's rules include. */
-function workerFirstExclusionsOutside(rules: Array<string>, include: Array<string>): Array<string> {
-  return rules.filter(
-    (rule) =>
-      rule.startsWith('!') &&
-      !include.some((other) => workerFirstRulesOverlap(rule.slice(1), other)),
-  );
-}
-
-/**
- * Add the app's `run_worker_first` rules to Void's. A path reaches the Worker when either
- * side sends it there, so an exclusion (`!/path`) on one side applies only to paths the
- * other side does not send to the Worker. Void's routes keep reaching the Worker, and the
- * app's own rules keep working.
- */
-function combineWorkerFirstRules(inferred: unknown, authored: unknown): Array<string> | false {
-  const voidRules = workerFirstRules(inferred);
-  const appRules = workerFirstRules(authored);
-  const voidInclude = voidRules.filter((rule) => !rule.startsWith('!'));
-  const appInclude = appRules.filter((rule) => !rule.startsWith('!'));
-  const include = withoutRedundantWorkerFirstRules([...voidInclude, ...appInclude]);
-  // Cloudflare rejects a list without an include rule, and nothing reaches the Worker first.
-  if (include.length === 0) {
-    return false;
-  }
-  return [
-    ...include,
-    ...withoutRedundantWorkerFirstRules([
-      ...workerFirstExclusionsOutside(voidRules, appInclude),
-      ...workerFirstExclusionsOutside(appRules, voidInclude),
-    ]),
-  ];
 }
 
 /**
