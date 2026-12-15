@@ -73,8 +73,10 @@ type LiveSubscription = {
   reported: LiveSubscriptionStatus | null;
   /** The `subscribe()` promise, until it settles. */
   settle: Settle | null;
-  /** `subscribe()` resolved, so the app holds this subscription's `unsubscribe`. */
-  resolved: boolean;
+  /** Only the handle we directly replaced can cancel a retry before our first placement. */
+  readonly handle: symbol;
+  previousHandle?: symbol;
+  detachAbort?: () => void;
   /** The `unsubscribe()` promise, while the server still holds it. */
   removal: (Settle & { promise: Promise<void> }) | null;
 };
@@ -130,6 +132,7 @@ export class LiveClientSubscriptions {
     if (signal?.aborted) {
       return Promise.reject(signal.reason);
     }
+    const previous = this.wanted.get(options.id);
     const subscription: LiveSubscription = {
       id: options.id,
       topic: options.topic,
@@ -140,7 +143,8 @@ export class LiveClientSubscriptions {
       missed: false,
       reported: null,
       settle: null,
-      resolved: false,
+      handle: Symbol(),
+      previousHandle: previous?.handle,
       removal: null,
     };
     // Calls share one request. If it fails, the subscription stays and is restored on reconnect.
@@ -155,19 +159,20 @@ export class LiveClientSubscriptions {
     const promise = new Promise<() => Promise<void>>((resolve, reject) => {
       subscription.settle = { resolve: () => resolve(unsubscribe), reject };
     });
-    signal?.addEventListener('abort', () => this.abort(subscription, signal.reason), {
-      once: true,
-    });
+    if (signal) {
+      const onAbort = () => this.abort(subscription, signal.reason);
+      signal.addEventListener('abort', onAbort, { once: true });
+      subscription.detachAbort = () => signal.removeEventListener('abort', onAbort);
+    }
 
-    const previous = this.wanted.get(subscription.id);
+    this.wanted.set(subscription.id, subscription);
     if (previous) {
       this.waiting.delete(previous);
       if (!this.sending.has(previous)) {
         // Nothing will answer it now. The server replaces it in place when the new one arrives.
-        settle(previous, new Error('live: subscription was replaced.'));
+        this.settle(previous, new Error('live: subscription was replaced.'));
       }
     }
-    this.wanted.set(subscription.id, subscription);
     this.started = true;
     this.update();
     return promise;
@@ -207,7 +212,7 @@ export class LiveClientSubscriptions {
     const error = closedError();
     this.closed = true;
     for (const subscription of [...this.wanted.values(), ...this.sending]) {
-      settle(subscription, error);
+      this.settle(subscription, error);
     }
     for (const subscription of this.removing) {
       subscription.removal?.reject(error);
@@ -256,6 +261,7 @@ export class LiveClientSubscriptions {
         this.removing.delete(subscription);
         if (this.wanted.get(subscription.id) === subscription) {
           this.wanted.delete(subscription.id);
+          subscription.detachAbort?.();
         }
         subscription.removal?.resolve();
         subscription.removal = null;
@@ -390,7 +396,7 @@ export class LiveClientSubscriptions {
         }
         // A subscription still wanted but answered over a dropped stream is sent again.
         if (current || !isWanted) {
-          settle(subscription, null);
+          this.settle(subscription, null);
         }
         continue;
       }
@@ -401,7 +407,7 @@ export class LiveClientSubscriptions {
             `live: missing control result for ${operation.id}.`,
           );
       if (!isWanted) {
-        settle(subscription, error);
+        this.settle(subscription, error);
       } else if (!current) {
         // Sent again over the new stream.
       } else if (error.retryable) {
@@ -427,7 +433,7 @@ export class LiveClientSubscriptions {
           subscription.removal = null;
         }
       } else if (this.wanted.get(subscription.id) !== subscription) {
-        settle(subscription, error);
+        this.settle(subscription, error);
       } else if (current && !resend && !error.retryable) {
         this.refuse(subscription, error);
       }
@@ -444,18 +450,22 @@ export class LiveClientSubscriptions {
    * replacement first and then unsubscribes the old handle. Once placed, the old handle does
    * nothing.
    */
-  private remove(handle: LiveSubscription): Promise<void> {
-    const subscription = this.wanted.get(handle.id);
+  private remove(owner: LiveSubscription): Promise<void> {
+    const subscription = this.wanted.get(owner.id);
     if (
       !subscription ||
-      (subscription !== handle && (subscription.resolved || subscription.error === undefined))
+      (subscription !== owner &&
+        (subscription.previousHandle !== owner.handle || subscription.error === undefined))
     ) {
       return Promise.resolve();
     }
     if (subscription.removal) {
       return subscription.removal.promise;
     }
-    settle(subscription, new Error('live: subscription was unsubscribed before it was placed.'));
+    this.settle(
+      subscription,
+      new Error('live: subscription was unsubscribed before it was placed.'),
+    );
     let removal!: Settle;
     const promise = new Promise<void>((resolve, reject) => {
       removal = { resolve, reject };
@@ -473,7 +483,7 @@ export class LiveClientSubscriptions {
       this.wanted.delete(subscription.id);
       this.waiting.delete(subscription);
     }
-    settle(subscription, reason);
+    this.settle(subscription, reason);
     this.update();
   }
 
@@ -482,7 +492,7 @@ export class LiveClientSubscriptions {
     this.wanted.delete(subscription.id);
     this.waiting.delete(subscription);
     this.report(subscription, { state: 'refused', error });
-    settle(subscription, error);
+    this.settle(subscription, error);
   }
 
   /** Arms the one retry timer while subscriptions wait for it, or waits for the tab. */
@@ -535,6 +545,21 @@ export class LiveClientSubscriptions {
     }
   }
 
+  /** A superseded request still needs its signal until its answer settles the promise. */
+  private settle(subscription: LiveSubscription, error: unknown): void {
+    if (this.closed || this.wanted.get(subscription.id) !== subscription) {
+      subscription.detachAbort?.();
+    }
+    const pending = subscription.settle;
+    subscription.settle = null;
+    if (error === null) {
+      subscription.previousHandle = undefined;
+      pending?.resolve();
+    } else {
+      pending?.reject(error);
+    }
+  }
+
   private parse<Parsed>(data: string): Parsed | undefined {
     try {
       return JSON.parse(data) as Parsed;
@@ -542,18 +567,6 @@ export class LiveClientSubscriptions {
       this.options.onError(error);
       return undefined;
     }
-  }
-}
-
-/** Settles the `subscribe()` promise once: resolved when `error` is null, else rejected. */
-function settle(subscription: LiveSubscription, error: unknown): void {
-  const pending = subscription.settle;
-  subscription.settle = null;
-  if (error === null) {
-    subscription.resolved ||= pending !== null;
-    pending?.resolve();
-  } else {
-    pending?.reject(error);
   }
 }
 

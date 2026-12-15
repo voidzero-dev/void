@@ -1,3 +1,4 @@
+import { getEventListeners } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { connectLiveStream, LiveSubscriptionError } from '../../src/runtime/live/client.ts';
 import type {
@@ -384,11 +385,13 @@ describe('connectLiveStream', () => {
     });
     const handler = vi.fn();
     const live = openLive(fetchMock, { retryDelay: 25 });
-    const subscribe = live.subscribe({ id: 'card', topic: 'post:12', onEvent: handler });
+    const { signal } = new AbortController();
+    const subscribe = live.subscribe({ id: 'card', topic: 'post:12', onEvent: handler, signal });
     const source = await emitOpen();
     const unsubscribe = await subscribe;
 
     await expect(unsubscribe()).rejects.toThrow('Failed to fetch');
+    expect(getEventListeners(signal, 'abort')).toHaveLength(1);
     // The server's view is unknown, so the client starts over on a new stream and restores it.
     expect(source.closed).toBe(true);
     await vi.advanceTimersByTimeAsync(40);
@@ -399,6 +402,7 @@ describe('connectLiveStream', () => {
     expect(handler.mock.calls).toEqual([[{ subscriptionId: 'card', topic: 'post:12', data: 1 }]]);
 
     await unsubscribe();
+    expect(getEventListeners(signal, 'abort')).toHaveLength(0);
 
     expect(fetchMock.mock.calls.map(([, init]) => controlBody(init).operations)).toEqual([
       [{ kind: 'subscribe', id: 'card', topic: 'post:12' }],
@@ -724,6 +728,30 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
     // The server never held it, so there is nothing to unsubscribe.
     expect(kinds).toEqual(['subscribe']);
     expect(source.closed).toBe(true);
+  });
+
+  it('releases shared abort listeners on replacement, unsubscribe, refusal and close', async () => {
+    const { signal } = new AbortController();
+    const live = openLive(
+      async (_url: string, init?: RequestInit) =>
+        controlBody(init).operations[0].topic === 'private'
+          ? refuseAll(init, 'FORBIDDEN', 'Forbidden')
+          : ackAll(init),
+      { keepOpen: true },
+    );
+    const subscribe = (topic: string) => live.subscribe({ id: 'card', topic, signal });
+    const first = subscribe('post:12');
+    await emitOpen();
+    await first;
+    const unsubscribe = await subscribe('post:13');
+    expect(getEventListeners(signal, 'abort')).toHaveLength(1);
+    await unsubscribe();
+    expect(getEventListeners(signal, 'abort')).toHaveLength(0);
+    await expect(subscribe('private')).rejects.toThrow('Forbidden');
+    expect(getEventListeners(signal, 'abort')).toHaveLength(0);
+    await subscribe('post:14');
+    live.close();
+    expect(getEventListeners(signal, 'abort')).toHaveLength(0);
   });
 
   it('rejects at once for a signal that has already aborted', async () => {
@@ -1124,6 +1152,34 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
     expect(kinds).toEqual(['subscribe', 'subscribe', 'subscribe']);
   });
 
+  it('ignores an older handle when the next replacement is already live and a third retries', async () => {
+    vi.useFakeTimers();
+    let full = true;
+    const live = openLive(
+      async (_url: string, init?: RequestInit) =>
+        full && controlBody(init).operations[0].topic === 'post:14'
+          ? refuseAll(init, 'TOPIC_FULL', 'Topic is full')
+          : ackAll(init),
+      { retryDelay: 25 },
+    );
+    const first = live.subscribe({ id: 'card', topic: 'post:12' });
+    await emitOpen();
+    const unsubscribeFirst = await first;
+    await live.subscribe({ id: 'card', topic: 'post:13' });
+
+    const onStatus = vi.fn();
+    const result = live
+      .subscribe({ id: 'card', topic: 'post:14', onStatus })
+      .catch((error: unknown) => error);
+    await flushMicrotasks(20);
+    expect(onStatus).toHaveBeenLastCalledWith(expect.objectContaining({ state: 'retrying' }));
+    await unsubscribeFirst();
+    full = false;
+    await vi.advanceTimersByTimeAsync(100);
+    expect(await result).toEqual(expect.any(Function));
+    live.close();
+  });
+
   it('removes a retrying replacement through the handle it replaces', async () => {
     vi.useFakeTimers();
     let full = false;
@@ -1352,7 +1408,9 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
     const first: Array<LiveSubscriptionStatus> = [];
     const second: Array<LiveSubscriptionStatus> = [];
     const onEvent = vi.fn();
+    const { signal } = new AbortController();
     const original = live.subscribe({
+      signal,
       id: 'card',
       topic: 'post:12',
       onEvent,
@@ -1370,6 +1428,7 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
     await expect(replacement).rejects.toThrow('Forbidden');
     await flushMicrotasks(20);
 
+    expect(getEventListeners(signal, 'abort')).toHaveLength(0);
     // Replacing removed the original: it doesn't report, and the server's copy is unsubscribed.
     expect(first).toEqual([{ state: 'connecting' }]);
     expect(second.at(-1)).toMatchObject({ state: 'refused' });
