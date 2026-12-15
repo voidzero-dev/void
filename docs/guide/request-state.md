@@ -7,9 +7,11 @@ outline: deep
 
 Some values belong to one request, such as a cache of the reads it made. `requestLocal()` from `void` keeps one per request, in every route, middleware, page loader and background handler.
 
+Read request locals in server code (routes, middleware, loaders, actions); pass what a component needs through loader props.
+
 ## A request cache {#a-request-cache}
 
-A page loader, a layout and an API helper can all ask for the same author in one request. Keep the reads in a request local, and KV is read once per request:
+Middleware, a page loader and an API helper can all ask for the same author in one request. Keep the reads in a request local, and KV is read once per request:
 
 ```ts
 // src/request-cache.ts
@@ -31,13 +33,15 @@ export function cached<T>(key: string, load: () => Promise<T>): Promise<T> {
 ```ts
 // routes/api/authors/[username].ts
 import { defineHandler } from 'void';
-import { authors } from '../../../src/authors';
+import { kv } from 'void/kv';
 import { cached } from '../../../src/request-cache';
+
+type Author = { username: string; name: string };
 
 export const GET = defineHandler(async (c) => {
   const username = c.req.param('username');
   if (!username) return c.notFound();
-  const author = await cached(`author:${username}`, () => authors.get(username));
+  const author = await cached(`author:${username}`, () => kv.get<Author>(`author:${username}`));
   return author ? c.json(author) : c.notFound();
 });
 ```
@@ -46,21 +50,17 @@ Declare a request local once, at module scope. `init` runs on the first `.get()`
 
 ## What counts as a request {#what-counts-as-a-request}
 
-One request is one invocation of your Worker or one of its Durable Objects:
+One request is one invocation of your Worker:
 
-| Entry point                                                         | Scope                                                      |
-| ------------------------------------------------------------------- | ---------------------------------------------------------- |
-| HTTP: middleware, handlers, page loaders, actions, render           | One per incoming request. Rewrites and fallbacks share it. |
-| `defer()` streaming                                                 | Its page request, while chunks stream.                     |
-| [WebSocket rooms](./websockets.md)                                  | The upgrade, and each message and close, on their own.     |
-| [Cron jobs](./jobs.md)                                              | One per run.                                               |
-| [Queue consumers](./queues.md)                                      | One per batch.                                             |
-| [Inbound email](./email/receiving.md)                               | One per message.                                           |
-| [Durable state](./durable-state.md) and [workflows](./workflows.md) | One per call; one per workflow invocation.                 |
-| Prerendering at build                                               | Each prerendered page.                                     |
-| [`testEnv.run()`](./testing.md#request-state)                       | One per `run()`.                                           |
-
-Framework apps such as Astro, SvelteKit, Nuxt, React Router, TanStack Start and vinext get one request per incoming request, cron run and queue batch too. Their `void/db` reads D1 from the primary, since Void carries no [D1 bookmark](./database/d1.md#read-replication) for them.
+| Entry point                                    | Scope                                                      |
+| ---------------------------------------------- | ---------------------------------------------------------- |
+| HTTP: middleware, route handlers, page loaders | One per incoming request. Rewrites and fallbacks share it. |
+| `defer()` streaming                            | Its page request, while chunks stream.                     |
+| [WebSocket rooms](./websockets.md)             | The upgrade, and each message and close, on their own.     |
+| [Cron jobs](./jobs.md)                         | One per run.                                               |
+| [Queue consumers](./queues.md)                 | One per batch.                                             |
+| [Inbound email](./email/receiving.md)          | One per message.                                           |
+| [`testEnv.run()`](./testing.md#request-state)  | One per `run()`.                                           |
 
 ## Outside a request {#outside-a-request}
 
