@@ -58,6 +58,61 @@ export const GET = defineHandler((c) => {
 `,
   );
   if (raceHooks) {
+    // The app installs Better Auth itself to use its plugins.
+    symlinkSync(
+      realpathSync.native(join(packageRoot, 'node_modules/better-auth')),
+      join(root, 'node_modules/better-auth'),
+      'junction',
+    );
+    // Seeds every kind of credential on an account, and reports which remain.
+    write(
+      'routes/credentials.ts',
+      `import { getAuth } from 'void/auth';
+
+const owned = { account: 'userId', twoFactor: 'userId', walletAddress: 'userId', passkey: 'userId', apikey: 'referenceId' };
+
+async function lookup(c, email) {
+  const ctx = await getAuth(c).$context;
+  return { ctx, user: (await ctx.internalAdapter.findUserByEmail(email)).user };
+}
+
+export const POST = async (c) => {
+  const { ctx, user } = await lookup(c, (await c.req.json()).email);
+  await ctx.internalAdapter.linkAccount({ providerId: 'github', accountId: \`gh-\${user.id}\`, userId: user.id });
+  await ctx.adapter.create({ model: 'twoFactor', data: { secret: 'secret', backupCodes: 'codes', userId: user.id } });
+  await ctx.adapter.create({
+    model: 'walletAddress',
+    data: { userId: user.id, address: \`0x\${user.id}\`, chainId: 1, isPrimary: true, createdAt: new Date() },
+  });
+  await ctx.adapter.create({ model: 'passkey', data: { userId: user.id, publicKey: 'public-key' } });
+  await ctx.adapter.create({ model: 'apikey', data: { referenceId: user.id, key: 'hashed-key' } });
+  await ctx.internalAdapter.updateUser(user.id, {
+    twoFactorEnabled: true,
+    phoneNumber: \`+1555\${Date.now()}\`,
+    phoneNumberVerified: true,
+  });
+  return new Response(null, { status: 204 });
+};
+
+export const GET = async (c) => {
+  const { ctx, user } = await lookup(c, c.req.query('email'));
+  const rows = {};
+  for (const [model, field] of Object.entries(owned)) {
+    const found = await ctx.adapter.findMany({ model, where: [{ field, value: user.id }] });
+    rows[model] = found.map((row) => row.providerId ?? model);
+  }
+  return Response.json({
+    rows,
+    user: {
+      emailVerified: user.emailVerified,
+      twoFactorEnabled: user.twoFactorEnabled,
+      phoneNumber: user.phoneNumber ?? null,
+      phoneNumberVerified: user.phoneNumberVerified,
+    },
+  });
+};
+`,
+    );
     // Database hooks that make each race with Access sign-in happen on cue. `/gate` holds a
     // password sign-in after it has checked the password and before it saves its session.
     write(
@@ -77,11 +132,25 @@ export const POST = async (c) => {
     );
     write(
       'auth.ts',
-      `import { defineAuth } from 'void/auth';
+      `import { phoneNumber, siwe, twoFactor } from 'better-auth/plugins';
+import { defineAuth } from 'void/auth';
 import { gate } from './fixture-gate.ts';
+
+// Stand-ins for @better-auth/passkey and @better-auth/api-key, which aren't installed here: their
+// tables, which is all an Access takeover touches.
+const owner = { type: 'string', required: true, references: { model: 'user', field: 'id' } };
+const passkey = { id: 'passkey', schema: { passkey: { fields: { publicKey: { type: 'string' }, userId: owner } } } };
+const apiKey = { id: 'api-key', schema: { apikey: { fields: { key: { type: 'string' }, referenceId: owner } } } };
 
 export default defineAuth(({ defaults }) => ({
   ...defaults,
+  plugins: [
+    twoFactor(),
+    phoneNumber({ sendOTP: () => {} }),
+    siwe({ domain: 'example.test', getNonce: async () => 'nonce', verifyMessage: async () => false }),
+    passkey,
+    apiKey,
+  ],
   databaseHooks: {
     user: {
       create: {
@@ -97,6 +166,7 @@ export default defineAuth(({ defaults }) => ({
             userId: created.id,
             password: await ctx.context.password.hash('password-123456'),
           });
+          await adapter.linkAccount({ providerId: 'github', accountId: 'gh-raced', userId: created.id });
         },
       },
     },
@@ -482,6 +552,47 @@ describe('Access sign-in racing password sign-up and sign-in (production)', () =
       'raced-signup@example.test',
     );
     expect((await signIn('raced-signup@example.test')).status).toBe(401);
+    const left = await fetch(`${app.server.base}/credentials?email=raced-signup@example.test`);
+    expect((await left.json<{ rows: { account: Array<string> } }>()).rows.account).toEqual([]);
+  });
+
+  it('deletes every credential on an unverified account it takes over', async () => {
+    expect(
+      (
+        await post('/api/auth/sign-up/email', {
+          email: 'everything@example.test',
+          password: 'password-123456',
+          name: 'Everything',
+        })
+      ).status,
+    ).toBe(200);
+    expect((await post('/credentials', { email: 'everything@example.test' })).status).toBe(204);
+    const seeded = await fetch(`${app.server.base}/credentials?email=everything@example.test`);
+    expect(await seeded.json()).toMatchObject({
+      rows: {
+        account: expect.arrayContaining(['credential', 'github']),
+        twoFactor: ['twoFactor'],
+        walletAddress: ['walletAddress'],
+        passkey: ['passkey'],
+        apikey: ['apikey'],
+      },
+      user: { emailVerified: false, twoFactorEnabled: true, phoneNumberVerified: true },
+    });
+
+    expect((await me(new CookieJar(), dispatched('everything@example.test')))?.email).toBe(
+      'everything@example.test',
+    );
+
+    const left = await fetch(`${app.server.base}/credentials?email=everything@example.test`);
+    expect(await left.json()).toEqual({
+      rows: { account: [], twoFactor: [], walletAddress: [], passkey: [], apikey: [] },
+      user: {
+        emailVerified: true,
+        twoFactorEnabled: false,
+        phoneNumber: null,
+        phoneNumberVerified: false,
+      },
+    });
   });
 
   it('refuses a password sign-in that read the password before Access sign-in deleted it', async () => {

@@ -140,20 +140,42 @@ function emailLocalPart(email: string): string {
 type AuthMiddlewareContext = Parameters<Parameters<typeof createAuthMiddleware>[0]>[0];
 
 /**
+ * Plugin tables whose rows sign someone in as their user: passkeys, API keys, two-factor secrets
+ * and backup codes, and Sign-In with Ethereum wallets. An app has only the ones its plugins add.
+ */
+const CREDENTIAL_TABLES = ['passkey', 'apikey', 'twoFactor', 'walletAddress'];
+
+/** User fields that plugins sign people in with, and their values once Access takes over. */
+const CREDENTIAL_USER_FIELDS = {
+  phoneNumber: null,
+  phoneNumberVerified: false,
+  twoFactorEnabled: false,
+};
+
+/**
  * Takes over an account whose email nobody verified, for the person Access verified. Anyone could
- * have signed up with that email while the project was public, so the password logins and sessions
- * they made end here. The email is marked verified last: if a step fails, the account stays
- * unverified and the next Access sign-in tries again.
+ * have signed up with that email while the project was public, so every way into the account goes:
+ * linked accounts (passwords, social and OAuth sign-in), plugin credentials, then sessions. The
+ * email is marked verified last, in the same write that clears plugin user fields: if a step fails,
+ * the account stays unverified and the next Access sign-in tries again.
  */
 async function adoptUnverifiedUser(ctx: AuthMiddlewareContext, user: User): Promise<User> {
-  const adapter = ctx.context.internalAdapter;
-  for (const account of await adapter.findAccounts(user.id)) {
-    if (account.providerId === 'credential') {
-      await adapter.deleteAccount(account.id);
+  const { adapter, internalAdapter, tables } = ctx.context;
+  await internalAdapter.deleteAccounts(user.id);
+  for (const model of CREDENTIAL_TABLES) {
+    for (const [field, attribute] of Object.entries(tables[model]?.fields ?? {})) {
+      if (attribute.references?.model === 'user') {
+        await adapter.deleteMany({ model, where: [{ field, value: user.id }] });
+      }
     }
   }
-  await adapter.deleteUserSessions(user.id);
-  return await adapter.updateUser(user.id, { emailVerified: true });
+  await internalAdapter.deleteUserSessions(user.id);
+  const userFields = tables.user?.fields ?? {};
+  const cleared = Object.entries(CREDENTIAL_USER_FIELDS).filter(([field]) => field in userFields);
+  return await internalAdapter.updateUser(user.id, {
+    ...Object.fromEntries(cleared),
+    emailVerified: true,
+  });
 }
 
 /**
