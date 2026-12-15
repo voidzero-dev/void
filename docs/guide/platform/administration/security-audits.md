@@ -96,13 +96,13 @@ Anyone with deploy access can run a check on a project covered by the scan polic
 
 | Model                                                | Run by     |
 | ---------------------------------------------------- | ---------- |
-| `@cf/deepseek-ai/deepseek-v4.1-flash-1017` (default) | Cloudflare |
+| `@cf/deepseek-ai/deepseek-v4.1-flash-1214` (default) | Cloudflare |
 | `@cf/zai-org/glm-5.3`                                | Cloudflare |
 | `openai/gpt-6.1-terra`, `openai/gpt-6.2-sol`         | OpenAI     |
 | `anthropic/claude-sonnet-5.5`                        | Anthropic  |
 | `anthropic/claude-opus-5.5`                          | Anthropic  |
 
-`openai/gpt-6.2-sol` replaces `openai/gpt-6.1-sol`. A platform default, blocked model or project pick saved as `openai/gpt-6.1-sol` now means `openai/gpt-6.2-sol`.
+`@cf/deepseek-ai/deepseek-v4.1-flash-1214` replaces `@cf/deepseek-ai/deepseek-v4.1-flash-1017`, and `openai/gpt-6.2-sol` replaces `openai/gpt-6.1-sol`. A platform default, blocked model or project pick saved under an old ID now means its replacement. A scan that was already running when you upgraded finishes on its old model.
 
 Before you choose OpenAI or Anthropic, decide whether the provider may receive the project’s changed code, related files, and past findings and comments. Providers may retain request data for a limited time or refuse a scan. A refusal appears in the scan result.
 
