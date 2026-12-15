@@ -119,14 +119,16 @@ export const GET = async (c) => {
     // password login).
     write(
       'fixture-gate.ts',
-      'export const gate = { point: null, waiting: false, injected: false };\n',
+      'export const gate = { point: null, waiting: false, injected: false, cookieCache: false };\n',
     );
     write(
       'routes/gate.ts',
       `import { gate } from '../fixture-gate.ts';
 export const GET = () => Response.json({ waiting: gate.waiting });
 export const POST = async (c) => {
-  gate.point = (await c.req.json()).point;
+  const body = await c.req.json();
+  if ('point' in body) gate.point = body.point;
+  if ('cookieCache' in body) gate.cookieCache = body.cookieCache;
   gate.waiting = false;
   return new Response(null, { status: 204 });
 };
@@ -134,24 +136,51 @@ export const POST = async (c) => {
     );
     write(
       'auth.ts',
-      `import { phoneNumber, siwe, twoFactor } from 'better-auth/plugins';
+      `import { createAuthEndpoint, sessionMiddleware } from 'better-auth/api';
+import { phoneNumber, siwe, twoFactor } from 'better-auth/plugins';
 import { defineAuth } from 'void/auth';
 import { gate } from './fixture-gate.ts';
 
-// Stand-ins for @better-auth/passkey and @better-auth/api-key, which aren't installed here: their
-// tables, which is all an Access takeover touches.
-const owner = { type: 'string', required: true, references: { model: 'user', field: 'id' } };
-const passkey = { id: 'passkey', schema: { passkey: { fields: { publicKey: { type: 'string' }, userId: owner } } } };
 async function hold(point) {
   if (gate.point !== point) return;
   gate.waiting = true;
   while (gate.point === point) await new Promise((resolve) => setTimeout(resolve, 10));
 }
 
-const apiKey = { id: 'api-key', schema: { apikey: { fields: { key: { type: 'string' }, referenceId: owner } } } };
+// Stand-ins for @better-auth/passkey and @better-auth/api-key, which aren't installed here, with
+// their tables' shapes: passkey.userId references the user, and apikey.referenceId doesn't. Like
+// the real plugins, the passkey endpoint saves with adapter.create, which skips database hooks.
+const passkey = {
+  id: 'passkey',
+  schema: {
+    passkey: {
+      fields: {
+        publicKey: { type: 'string' },
+        userId: { type: 'string', required: true, references: { model: 'user', field: 'id' } },
+      },
+    },
+  },
+  endpoints: {
+    registerFixturePasskey: createAuthEndpoint(
+      '/passkey/fixture-register',
+      { method: 'POST', use: [sessionMiddleware] },
+      async (ctx) => {
+        const userId = ctx.context.session.user.id;
+        await hold('passkey:register');
+        await ctx.context.adapter.create({ model: 'passkey', data: { userId, publicKey: 'late-key' } });
+        return ctx.json({ registered: true });
+      },
+    ),
+  },
+};
+const apiKey = {
+  id: 'api-key',
+  schema: { apikey: { fields: { key: { type: 'string' }, referenceId: { type: 'string', required: true } } } },
+};
 
 export default defineAuth(({ defaults }) => ({
   ...defaults,
+  session: gate.cookieCache ? { cookieCache: { enabled: true, maxAge: 300 } } : defaults.session,
   plugins: [
     twoFactor({ skipVerificationOnEnable: true }),
     phoneNumber({ sendOTP: () => {} }),
@@ -178,6 +207,13 @@ export default defineAuth(({ defaults }) => ({
             password: await ctx.context.password.hash('password-123456'),
           });
           await adapter.linkAccount({ providerId: 'github', accountId: 'gh-raced', userId: created.id });
+        },
+      },
+    },
+    account: {
+      create: {
+        before: async (_account, ctx) => {
+          await hold(\`account:\${ctx?.path}\`);
         },
       },
     },
@@ -667,6 +703,46 @@ describe('Access sign-in racing password sign-up and sign-in (production)', () =
       session: ['session'],
     });
     expect((await signIn('split@example.test')).status).toBe(401);
+  });
+
+  async function signUpHeldAtPasswordLogin(email: string) {
+    const response = await takeOverDuring('account:/sign-up/email', email, () =>
+      post('/api/auth/sign-up/email', { email, password: 'password-123456', name: 'Held' }),
+    );
+    expect(response.status).toBe(401);
+    const jar = new CookieJar().apply(response);
+    expect(await me(jar)).toBeNull();
+    expect((await credentials(email)).rows).toMatchObject({ account: [], session: ['session'] });
+    return jar;
+  }
+
+  it('refuses a sign-up held before its password login while Access takes over', async () => {
+    await signUpHeldAtPasswordLogin('held@example.test');
+  });
+
+  it('leaves a refused sign-up no cached session cookie', async () => {
+    expect((await post('/gate', { cookieCache: true })).status).toBe(204);
+    try {
+      const jar = await signUpHeldAtPasswordLogin('held-cached@example.test');
+      expect(
+        Array.from(jar.cookies.keys()).filter((name) => name.endsWith('session_data')),
+      ).toEqual([]);
+    } finally {
+      await post('/gate', { cookieCache: false });
+    }
+  });
+
+  it('deletes a credential a plugin saves during the takeover and refuses the request', async () => {
+    const attacker = await signUp('late-passkey@example.test');
+    // The endpoint reads the session, then waits to save its passkey.
+    const response = await takeOverDuring('passkey:register', 'late-passkey@example.test', () =>
+      post('/api/auth/passkey/fixture-register', {}, attacker.header()),
+    );
+    expect(response.status).toBe(401);
+    expect((await credentials('late-passkey@example.test')).rows).toMatchObject({
+      passkey: [],
+      session: ['session'],
+    });
   });
 
   it('refuses the new session of a password change that raced the takeover', async () => {

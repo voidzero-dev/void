@@ -147,18 +147,41 @@ type AuthMiddlewareContext = Parameters<Parameters<typeof createAuthMiddleware>[
 const TAKEOVER_GUARD_MS = 60_000;
 
 /** The `verification` row that marks a recent takeover of the user. It expires on its own. */
-export function takeoverMarker(userId: string): string {
+function takeoverMarker(userId: string): string {
   return `void-access-takeover:${userId}`;
 }
 
-/** The user an Access request is starting a session for, which the takeover guard lets through. */
-export const startingAccessSession: WeakMap<VoidAuthRequest, string> = new WeakMap();
+/**
+ * The `verification` row that records a session Access started while a takeover holds. Only Access
+ * writes it, server side, so another request can't make its session look like Access's.
+ */
+function accessSessionRecord(sessionId: string): string {
+  return `void-access-session:${sessionId}`;
+}
+
+/** The auth context hooks and endpoints see. */
+export type AccessAuthContext = AuthMiddlewareContext['context'];
+
+/** The user's takeover marker while it holds, otherwise `null`. */
+export async function activeTakeover(
+  context: AccessAuthContext,
+  userId: string,
+): Promise<{ expiresAt: Date } | null> {
+  const marker = await context.internalAdapter.findVerificationValue(takeoverMarker(userId));
+  return marker && new Date(marker.expiresAt).getTime() > Date.now() ? marker : null;
+}
 
 /**
- * Plugin tables whose rows sign someone in as their user: passkeys, API keys, two-factor secrets
- * and backup codes, and Sign-In with Ethereum wallets. An app has only the ones its plugins add.
+ * Each plugin table that holds a way to sign in as its user, with the field that names the user:
+ * passkeys, API keys, two-factor secrets and backup codes, and Sign-In with Ethereum wallets. The
+ * field is named rather than found from `references`, which `apikey.referenceId` doesn't declare.
  */
-const CREDENTIAL_TABLES = ['passkey', 'apikey', 'twoFactor', 'walletAddress'];
+const CREDENTIAL_OWNERS = {
+  passkey: 'userId',
+  apikey: 'referenceId',
+  twoFactor: 'userId',
+  walletAddress: 'userId',
+};
 
 /** User fields that plugins sign people in with, and their values once Access takes over. */
 const CREDENTIAL_USER_FIELDS = {
@@ -168,37 +191,87 @@ const CREDENTIAL_USER_FIELDS = {
 };
 
 /**
+ * Deletes every way into the account but its sessions: linked accounts (passwords, social and
+ * OAuth sign-in) and the rows of each credential table the app's plugins add. Returns the user
+ * fields to clear, so the caller can write them with its last update. `better-auth/db`'s
+ * `revokeUnprovenAccountAccess` isn't enough: it covers linked accounts and sessions only, not
+ * plugin credentials, and nothing holds off a sign-in already under way.
+ */
+async function deleteCredentials(
+  context: AccessAuthContext,
+  userId: string,
+): Promise<Record<string, unknown>> {
+  await context.internalAdapter.deleteAccounts(userId);
+  for (const [model, field] of Object.entries(CREDENTIAL_OWNERS)) {
+    if (context.tables[model]?.fields[field]) {
+      await context.adapter.deleteMany({ model, where: [{ field, value: userId }] });
+    }
+  }
+  const userFields = context.tables.user?.fields ?? {};
+  return Object.fromEntries(
+    Object.entries(CREDENTIAL_USER_FIELDS).filter(([field]) => field in userFields),
+  );
+}
+
+/**
  * Takes over an account whose email nobody verified, for the person Access verified. Anyone could
- * have signed up with that email while the project was public, so every way into the account goes:
- * linked accounts (passwords, social and OAuth sign-in), plugin credentials, then sessions. A
- * marker written first lets platform Workers refuse any other session or login for the account
- * for a minute (see `withTakeoverGuard`), which covers sign-ins already under way. The
- * email is marked verified last, in the same write that clears plugin user fields: if a step fails,
- * the account stays unverified and the next Access sign-in tries again.
+ * have signed up with that email while the project was public, so every way into the account goes,
+ * then its sessions. A marker written first lets platform Workers refuse, and wipe again after, any
+ * other request that touches the account for a minute (see `repeatTakeoverWipe`), which covers
+ * sign-ins already under way. The email is marked verified last, in the same write that clears
+ * plugin user fields: if a step fails, the account stays unverified and the next Access sign-in
+ * tries again.
  */
 async function adoptUnverifiedUser(ctx: AuthMiddlewareContext, user: User): Promise<User> {
-  const { adapter, internalAdapter, tables } = ctx.context;
-  // First, so a sign-in racing what follows can't keep a session or login it adds afterwards.
+  const { internalAdapter } = ctx.context;
   await internalAdapter.createVerificationValue({
     identifier: takeoverMarker(user.id),
     value: user.id,
     expiresAt: new Date(Date.now() + TAKEOVER_GUARD_MS),
   });
-  await internalAdapter.deleteAccounts(user.id);
-  for (const model of CREDENTIAL_TABLES) {
-    for (const [field, attribute] of Object.entries(tables[model]?.fields ?? {})) {
-      if (attribute.references?.model === 'user') {
-        await adapter.deleteMany({ model, where: [{ field, value: user.id }] });
-      }
+  const cleared = await deleteCredentials(ctx.context, user.id);
+  await internalAdapter.deleteUserSessions(user.id);
+  return await internalAdapter.updateUser(user.id, { ...cleared, emailVerified: true });
+}
+
+/**
+ * Runs the takeover's wipe again while its marker holds, for a request that touched the account
+ * and wasn't Access's: every credential and linked account, and every session but those Access
+ * started. Whatever the request saved, before or after the takeover, goes with them.
+ */
+export async function repeatTakeoverWipe(
+  context: AccessAuthContext,
+  userId: string,
+): Promise<void> {
+  const cleared = await deleteCredentials(context, userId);
+  const others: Array<string> = [];
+  for (const session of await context.internalAdapter.listSessions(userId)) {
+    if (!(await context.internalAdapter.findVerificationValue(accessSessionRecord(session.id)))) {
+      others.push(session.token);
     }
   }
-  await internalAdapter.deleteUserSessions(user.id);
-  const userFields = tables.user?.fields ?? {};
-  const cleared = Object.entries(CREDENTIAL_USER_FIELDS).filter(([field]) => field in userFields);
-  return await internalAdapter.updateUser(user.id, {
-    ...Object.fromEntries(cleared),
-    emailVerified: true,
-  });
+  if (others.length > 0) {
+    await context.internalAdapter.deleteSessions(others);
+  }
+  if (Object.keys(cleared).length > 0) {
+    await context.internalAdapter.updateUser(userId, cleared);
+  }
+}
+
+/**
+ * Records a session Access started, so `repeatTakeoverWipe` keeps it while the user's takeover
+ * holds. A wipe that lands between the session and its record ends it, and Access starts another
+ * on the person's next request.
+ */
+async function recordAccessSession(context: AccessAuthContext, session: Session): Promise<void> {
+  const takeover = await activeTakeover(context, session.userId);
+  if (takeover) {
+    await context.internalAdapter.createVerificationValue({
+      identifier: accessSessionRecord(session.id),
+      value: session.userId,
+      expiresAt: takeover.expiresAt,
+    });
+  }
 }
 
 /**
@@ -325,18 +398,11 @@ export function accessSessionPlugin(options: {
               if (action.kind === 'start') {
                 if (started?.email !== action.identity.email) {
                   const user = await upsertUser(ctx, action.identity);
-                  let session = null;
-                  if (user) {
-                    if (bound) {
-                      startingAccessSession.set(bound, user.id);
-                    }
-                    try {
-                      session = await ctx.context.internalAdapter.createSession(user.id);
-                    } finally {
-                      if (bound) {
-                        startingAccessSession.delete(bound);
-                      }
-                    }
+                  const session = user
+                    ? await ctx.context.internalAdapter.createSession(user.id)
+                    : null;
+                  if (session) {
+                    await recordAccessSession(ctx.context, session);
                   }
                   started =
                     user && session && bound
