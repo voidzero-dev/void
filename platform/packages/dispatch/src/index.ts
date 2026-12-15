@@ -2323,7 +2323,9 @@ const dispatcher = {
       attempts: message.attempts,
     }));
 
-    const worker = env.DISPATCH.get(workerName);
+    // Limits come from the routing entry at relay time, not from the message,
+    // so a message queued before a plan change runs under the current plan.
+    const worker = getWorker(env, routing);
     try {
       const body = JSON.stringify({ queue: queueName, messages });
       const queueHeaders: QueueRelayHeaders = { 'Content-Type': 'application/json' };
@@ -2604,7 +2606,7 @@ async function fetchStaticAssetOnce(
 }
 
 /** Get a dispatch worker, applying custom limits if configured. */
-function getWorker(env: Env, routing: RoutingEntry): Fetcher {
+function getWorker(env: Env, routing: Pick<RoutingEntry, 'workerName' | 'limits'>): Fetcher {
   if (routing.workerName === undefined) {
     throw new Error('Worker routing entry is missing a Worker name');
   }

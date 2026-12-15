@@ -24,9 +24,9 @@ import type { ResolvedDeferredGroup } from './defer.ts';
 import { isPlainObject } from './form-value-equality.ts';
 import {
   absolutizeHead,
-  applyTitleTemplate,
   nonceAttr,
   resolveHead,
+  resolvePageTitle,
   resolveTitleTemplate,
   renderBodyAttrs,
   renderHeadToString,
@@ -654,7 +654,7 @@ async function boundaryPageHead(
     const titleTemplate = resolveTitleTemplate(configHead, middlewareHead, declared);
     return {
       ...resolved,
-      title: applyTitleTemplate(titleTemplate, defaultTitle),
+      title: resolvePageTitle({ page: defaultTitle, template: titleTemplate }),
       ...(titleTemplate && { titleTemplate }),
     };
   };

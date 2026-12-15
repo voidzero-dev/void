@@ -1377,7 +1377,8 @@ export interface WorkerEntryOptions {
   live?: boolean | { bindingName?: string; className?: string };
   /**
    * Whether the entry is compiled for the Vite dev server. Dev lets void/live
-   * send the real internal error message to the client; builds never set it.
+   * send the real internal error message to the client. Built and preview
+   * entries check that each live stream id is defined once.
    */
   dev?: boolean;
   /**
@@ -1485,13 +1486,14 @@ export function compileWorkerEntry(options: WorkerEntryOptions = {}): string {
   const liveRouteImport = hasLive ? ', VoidLiveStreamDurableObject' : '';
   const liveDev = hasLive && dev === true;
   const liveRuntimeImport = hasLive
-    ? `import { __setLiveBindingName${liveDev ? ', __setLiveDev' : ''} } from "void/live";\n`
+    ? `import { __setLiveBindingName, ${liveDev ? '__setLiveDev' : '__checkLiveStreamIds'} } from "void/live";\n`
     : '';
-  const liveDevCall = liveDev ? '__setLiveDev(true);\n' : '';
+  // Route modules load lazily, after this runs, so a repeat defined later throws too.
+  const liveModeCall = liveDev ? '__setLiveDev(true);\n' : '__checkLiveStreamIds();\n';
   const liveExport = hasLive
     ? liveClassName === 'VoidLiveStreamDurableObject'
-      ? `export { VoidLiveStreamDurableObject };\n__setLiveBindingName(${JSON.stringify(liveBindingName)});\n${liveDevCall}`
-      : `export { VoidLiveStreamDurableObject as ${liveClassName} };\n__setLiveBindingName(${JSON.stringify(liveBindingName)});\n${liveDevCall}`
+      ? `export { VoidLiveStreamDurableObject };\n__setLiveBindingName(${JSON.stringify(liveBindingName)});\n${liveModeCall}`
+      : `export { VoidLiveStreamDurableObject as ${liveClassName} };\n__setLiveBindingName(${JSON.stringify(liveBindingName)});\n${liveModeCall}`
     : '';
   const workflowOptions = [
     isr && 'isrDeploymentId: __voidIsrDeploymentId',
