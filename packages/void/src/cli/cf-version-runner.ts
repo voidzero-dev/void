@@ -33,7 +33,7 @@ import {
   remainingCloudflareTimeMs,
   withCloudflareOperationDeadline,
 } from './cloudflare-operation-timeout.ts';
-import { isCleanCloudflareExit } from './cloudflare-process.ts';
+import { isCleanCloudflareExit, withCloudflareSessionProfile } from './cloudflare-process.ts';
 import type { WranglerAuthTokenResult } from './deploy-cloudflare-auth.ts';
 import { Buffer } from './node-buffer.ts';
 
@@ -265,6 +265,8 @@ export function createCfResourceVerifier(options: {
 
 /** Run the pinned package-local cf binary with Void's existing Cloudflare session. */
 export function createCfCommand(options: {
+  /** The project root, whose cf profile holds Void's session. */
+  root: string;
   accountId: string;
   apiBaseUrl: string;
   env: (accountId: string, apiBaseUrl: string) => NodeJS.ProcessEnv;
@@ -277,7 +279,10 @@ export function createCfCommand(options: {
     }
     // Keep credentials in the verified CLI even if cwd resolves another cf.
     const env: NodeJS.ProcessEnv = {
-      ...options.env(options.accountId, options.apiBaseUrl),
+      ...(await withCloudflareSessionProfile(
+        options.root,
+        options.env(options.accountId, options.apiBaseUrl),
+      )),
       CF_DELEGATION: '1',
       CLI_VERSION: getCfCliVersion(),
       // Void owns the terminal UI. Keep cf's notices, progress, and telemetry out

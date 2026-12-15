@@ -77,6 +77,7 @@ function pinnedCf(
   env: NodeJS.ProcessEnv = {},
 ): ReturnType<typeof createCfCommand> {
   return createCfCommand({
+    root: tmpdir(),
     accountId,
     apiBaseUrl,
     verifyUploader: () => true,
