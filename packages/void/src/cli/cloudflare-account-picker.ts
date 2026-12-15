@@ -51,10 +51,19 @@ export async function chooseCloudflareAccount(
 }
 
 /** Where the account list comes from, and how to get another account into it. */
-function cloudflareAccountListNote(session: CloudflareAuthSession): string {
-  // An API token in the environment replaces the browser session, and its own account scope
-  // decides the list. `void cloudflare login` refuses to run while one is set.
+export function cloudflareAccountListNote(session: CloudflareAuthSession): string {
+  // Credentials in the environment replace the browser session, and `void cloudflare login`
+  // refuses to run while they are set. A token reaches only the accounts it was scoped to; a
+  // Global API Key reaches every account its user can access.
   const [credential] = cloudflareCredentialOverrides();
+  if (credential?.endsWith('_API_KEY') || (!credential && session.authType === 'Global API Key')) {
+    const source = credential
+      ? `the user behind \`${credential}\``
+      : "the Cloudflare API key's user";
+    return highlightCommands(
+      `Only accounts ${source} can access are available. For another, use a key or token for a user who can access it.`,
+    );
+  }
   if (credential || (session.authType && session.authType !== 'OAuth Token')) {
     const source = credential ? `\`${credential}\`` : 'the Cloudflare API token';
     return highlightCommands(

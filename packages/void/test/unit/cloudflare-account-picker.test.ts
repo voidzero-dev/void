@@ -2,8 +2,8 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
+import { CANCEL_SYMBOL } from '@voidzero-dev/vite-plus-prompts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
-import { chooseCloudflareAccount } from '../../src/cli/cloudflare-account-picker.ts';
 import type { CloudflareAccount, CloudflareAuthRunResult } from '../../src/cli/cloudflare-auth.ts';
 import { connectCloudflare } from '../../src/cli/cloudflare-connect.ts';
 import { chooseCloudflareDeployAccount } from '../../src/cli/deploy-cloudflare-auth.ts';
@@ -21,11 +21,6 @@ vi.mock('../../src/cli/cloudflare-auth.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/cli/cloudflare-auth.ts')>()),
   createBundledCloudflareAuthRunner: () => mocks.whoami,
 }));
-vi.mock('../../src/cli/cloudflare-account-picker.ts', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('../../src/cli/cloudflare-account-picker.ts')>();
-  return { chooseCloudflareAccount: vi.fn(actual.chooseCloudflareAccount) };
-});
 
 const TWO_ACCOUNTS = [
   { id: 'one', name: 'One' },
@@ -78,6 +73,8 @@ beforeEach(() => {
     'CF_API_TOKEN',
     'CLOUDFLARE_API_KEY',
     'CF_API_KEY',
+    'CLOUDFLARE_EMAIL',
+    'CF_EMAIL',
     'CLOUDFLARE_ENV',
     'CLOUDFLARE_VITE_WRANGLER_CONFIG_PATH',
   ]) {
@@ -111,13 +108,16 @@ afterEach(() => {
 });
 
 describe.each([
-  ['void deploy', deploy],
-  ['void connect', () => connectCloudflare(root, true)],
-])('%s', (_, choose) => {
+  ['void deploy', deploy, 'Cloudflare account selection was cancelled.'],
+  [
+    'void connect',
+    () => connectCloudflare(root, true),
+    'connect: Cloudflare account selection was cancelled.',
+  ],
+])('%s', (_, choose, cancelled) => {
   it('explains where the account list comes from before the prompt', async () => {
     await choose();
 
-    expect(chooseCloudflareAccount).toHaveBeenCalledOnce();
     expect(output).toEqual([
       `info: ${LOGIN_NOTE}`,
       'prompt: Choose a Cloudflare account:',
@@ -132,7 +132,6 @@ describe.each([
 
     await choose();
 
-    expect(chooseCloudflareAccount).toHaveBeenCalledOnce();
     expect(mocks.select).not.toHaveBeenCalled();
     expect(output.slice(-2)).toEqual([
       'step: Configured Cloudflare account: One',
@@ -151,6 +150,25 @@ describe.each([
     );
     expect(output.join('\n')).not.toContain('void cloudflare login');
   });
+
+  it('treats a Global API Key as reaching every account its user can access', async () => {
+    vi.stubEnv('CLOUDFLARE_API_KEY', 'synthetic-key');
+    vi.stubEnv('CLOUDFLARE_EMAIL', 'developer@example.com');
+    mocks.whoami.mockReturnValue(signedIn(TWO_ACCOUNTS, 'Global API Key'));
+
+    await choose();
+
+    expect(output[0]).toBe(
+      `info: ${shown('Only accounts the user behind `CLOUDFLARE_API_KEY` can access are available. For another, use a key or token for a user who can access it.')}`,
+    );
+  });
+
+  it('stops without saving when the prompt is cancelled', async () => {
+    mocks.select.mockReturnValue(CANCEL_SYMBOL);
+
+    await expect(choose()).rejects.toThrow(cancelled);
+    expect(output.some((line) => line.startsWith('step: Configured'))).toBe(false);
+  });
 });
 
 it('keeps each command’s own error when several accounts are listed without a terminal', async () => {
@@ -160,6 +178,20 @@ it('keeps each command’s own error when several accounts are listed without a 
   );
   await expect(connectCloudflare(root, false)).rejects.toThrow(
     'connect: Multiple Cloudflare accounts are available. Set CLOUDFLARE_ACCOUNT_ID.',
+  );
+  expect(mocks.select).not.toHaveBeenCalled();
+});
+
+it('tells connect how to reach an account the session cannot access', async () => {
+  vi.stubEnv('CLOUDFLARE_ACCOUNT_ID', 'three');
+
+  const error = await connectCloudflare(root, true).then(
+    () => undefined,
+    (failure: unknown) => failure,
+  );
+
+  expect(stripVTControlCharacters(String(error))).toBe(
+    `Error: connect: The signed-in Cloudflare session cannot access account three. ${LOGIN_NOTE}`,
   );
   expect(mocks.select).not.toHaveBeenCalled();
 });
