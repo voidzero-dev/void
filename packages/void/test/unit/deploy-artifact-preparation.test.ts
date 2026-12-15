@@ -376,6 +376,13 @@ it('passes cloudflare Worker settings to a Void platform', async () => {
   });
 });
 
+// A variable named like an Object.prototype property has no worker.vars counterpart to differ from.
+it('passes a variable named like an inherited property', async () => {
+  writeConfig({ cloudflare: { vars: { constructor: 'set' } } });
+  const { manifest } = (await prepareDeployArtifact(root)).artifact;
+  expect(manifest.vars).toEqual({ constructor: 'set' });
+});
+
 it('keeps the manifest version for an app without Worker settings', async () => {
   writeConfig({ cloudflare: { assets: { binding: 'ASSETS' } } });
   const { manifest } = (await prepareDeployArtifact(root)).artifact;
@@ -395,6 +402,11 @@ it.each([
     'cloudflare.limits.cpu_ms and worker.limits.cpu_ms differ',
   ],
   [{ cloudflare: { limits: { subrequests: 0 } } }, 'subrequests in void.config.ts must be'],
+  // The same range `worker.limits.cpu_ms` accepts, so neither key can carry a limit the other can't.
+  [
+    { cloudflare: { limits: { cpu_ms: 300_001 } } },
+    'cloudflare.limits.cpu_ms in void.config.ts must be an integer between 1 and 300000',
+  ],
 ])('refuses %j', async (config, message) => {
   writeConfig(config);
   await expect(prepareDeployArtifact(root)).rejects.toThrow(message);

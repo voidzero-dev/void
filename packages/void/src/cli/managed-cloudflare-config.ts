@@ -1,5 +1,6 @@
 import { isRecord } from '@void/deploy-core';
 import type { DeployManifest } from '@void/deploy-core';
+import { MAX_WORKER_CPU_MS, isWorkerCpuMs } from '../config.ts';
 import type { VoidConfig } from '../config.ts';
 import {
   managedCloudflareKeySupport,
@@ -81,7 +82,7 @@ export function managedVoidConfig(config: VoidConfig): VoidConfig {
           `deploy: Void platforms take only string variables, so cloudflare.vars.${name} must be a string.`,
         );
       }
-      if (merged[name] !== undefined && merged[name] !== value) {
+      if (Object.hasOwn(merged, name) && merged[name] !== value) {
         throw new Error(
           `deploy: cloudflare.vars.${name} and worker.vars.${name} differ in void.config.ts. Keep one.`,
         );
@@ -94,16 +95,19 @@ export function managedVoidConfig(config: VoidConfig): VoidConfig {
     if (!isRecord(limits)) {
       throw new Error('deploy: cloudflare.limits in void.config.ts must be an object.');
     }
-    for (const field of ['cpu_ms', 'subrequests'] as const) {
-      const value = limits[field];
-      if (
-        value !== undefined &&
-        (typeof value !== 'number' || !Number.isInteger(value) || value < 1)
-      ) {
-        throw new Error(
-          `deploy: cloudflare.limits.${field} in void.config.ts must be a positive integer.`,
-        );
-      }
+    if (limits.cpu_ms !== undefined && !isWorkerCpuMs(limits.cpu_ms)) {
+      throw new Error(
+        `deploy: cloudflare.limits.cpu_ms in void.config.ts must be an integer between 1 and ${MAX_WORKER_CPU_MS}, like worker.limits.cpu_ms.`,
+      );
+    }
+    const { subrequests } = limits;
+    if (
+      subrequests !== undefined &&
+      (typeof subrequests !== 'number' || !Number.isInteger(subrequests) || subrequests < 1)
+    ) {
+      throw new Error(
+        'deploy: cloudflare.limits.subrequests in void.config.ts must be a positive integer.',
+      );
     }
     if (typeof limits.cpu_ms === 'number') {
       if (worker.limits?.cpu_ms !== undefined && worker.limits.cpu_ms !== limits.cpu_ms) {
@@ -118,11 +122,6 @@ export function managedVoidConfig(config: VoidConfig): VoidConfig {
 }
 
 /**
- * One line per `cloudflare` key a platform deploy skips before building: keys that only say
- * where a direct deploy goes, with the platform's equivalent, and variables Void writes for
- * local development.
- */
-/**
  * A Void platform serves assets itself, so it writes the asset routing for every app and an app's
  * own `run_worker_first` can't apply. Checked before the skip notes, which would otherwise say
  * the key is skipped.
@@ -135,6 +134,11 @@ export function managedRunWorkerFirstRefusal(config: VoidConfig): Error | undefi
       );
 }
 
+/**
+ * One line per `cloudflare` key a platform deploy skips before building: keys that only say
+ * where a direct deploy goes, with the platform's equivalent, and variables Void writes for
+ * local development.
+ */
 export function managedCloudflareSkipNotes(config: VoidConfig): Array<string> {
   return Object.entries(config.cloudflare ?? {}).flatMap(([key, value]) => {
     if (value === undefined) {
