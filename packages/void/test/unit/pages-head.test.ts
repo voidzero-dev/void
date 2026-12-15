@@ -37,10 +37,12 @@ describe('resolveHead', () => {
     expect(resolveHead(config, undefined, page)?.title).toBe('About | My Site');
   });
 
-  it('applies titleTemplate to middleware title too', () => {
-    const config: HeadConfig = { titleTemplate: '%s | My Site' };
+  it('uses a default title from config or middleware as written', () => {
+    const config: HeadConfig = { title: 'My Site', titleTemplate: '%s · My Site' };
+    expect(resolveHead(config, undefined, undefined)?.title).toBe('My Site');
+    expect(resolveHead(config, undefined, { title: 'About' })?.title).toBe('About · My Site');
     const middleware: HeadDescriptor = { title: 'Dashboard' };
-    expect(resolveHead(config, middleware, undefined)?.title).toBe('Dashboard | My Site');
+    expect(resolveHead(config, middleware, undefined)?.title).toBe('Dashboard');
   });
 
   it('middleware titleTemplate wins over config', () => {
@@ -88,10 +90,10 @@ describe('resolveHead', () => {
     }
   });
 
-  it('wraps a lower-layer title with the page titleTemplate', () => {
+  it('does not wrap a default title with a page titleTemplate alone', () => {
     const middleware: HeadConfig = { title: 'Dashboard', titleTemplate: '%s | Admin' };
     const page: HeadConfig = { titleTemplate: '%s | Reports' };
-    expect(resolveHead(undefined, middleware, page)?.title).toBe('Dashboard | Reports');
+    expect(resolveHead(undefined, middleware, page)?.title).toBe('Dashboard');
   });
 
   it('keeps the middleware or config template when the page sets none', () => {
