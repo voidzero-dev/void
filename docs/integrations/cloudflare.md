@@ -136,7 +136,7 @@ Apps using email need `email.from` in `void.config.ts`. Void reviews the domain'
 
 Before building or creating anything, Void checks that its Cloudflare session can read Workers in the deployment account. A user can be a member of an account without Workers access, so seeing the account in `void cloudflare status` isn't enough. If Cloudflare refuses, the deploy stops with an error that names the account and the user Void is signed in as. Run `void cloudflare login` and sign in as a user who can access Workers in that account. When `CLOUDFLARE_API_TOKEN` is set, Void uses that token instead, so replace it with a token for the account.
 
-Void uses only the session from `void cloudflare login` or `CLOUDFLARE_API_TOKEN`. A separate `wrangler login` doesn't change which user Void deploys as.
+Void uses only the session from `void cloudflare login` or `CLOUDFLARE_API_TOKEN`. A separate `wrangler login` doesn't change which user Void deploys as. If you use `cf` profiles, every step of a deploy uses the profile for the project folder, or `CLOUDFLARE_AUTH_PROFILE` when it's set.
 
 ### Deploying from CI
 
