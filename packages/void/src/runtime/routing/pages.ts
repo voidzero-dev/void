@@ -23,7 +23,7 @@ import { markPageResponse } from './cache-policy-source.ts';
 import type { ErrorRenderer } from './errors.ts';
 import type { RoutingContext, RoutingRule, RoutingRuntime } from './index.ts';
 import { markStaticAsset } from './static-asset-marker.ts';
-import { applyAssetCachePolicy, createAssetCachePolicy } from './worker.ts';
+import { applyAssetCachePolicy, createAssetCachePolicy, fetchStaticAsset } from './worker.ts';
 import type { RuntimeEnvironment } from './worker.ts';
 
 type PageGetArguments = Parameters<typeof handlePageGet>;
@@ -369,7 +369,7 @@ export function createPagesFallback(options: {
     const assetResponse: Response = handlesPageLoaderNotFound(c)
       ? new Response('Not Found', { status: 404 })
       : assets && typeof assets.fetch === 'function'
-        ? await assets.fetch(c.req.raw)
+        ? await fetchStaticAsset(assets, c.req.raw)
         : options.routing.markNoMatch(c.req.raw, new Response('Not Found', { status: 404 }));
     const filePath = path.includes('/.') || path.slice(path.lastIndexOf('/') + 1).includes('.');
     // Directory indexes may be served without a redirect by the asset binding.
@@ -455,7 +455,7 @@ export function createSsrFallback(options: {
     if (!binding || typeof binding.fetch !== 'function') {
       return options.routing.markNoMatch(c.req.raw, new Response('Not Found', { status: 404 }));
     }
-    const response: Response = await binding.fetch(c.req.raw);
+    const response: Response = await fetchStaticAsset(binding, c.req.raw);
     return response.status === 404
       ? options.routing.markNoMatch(c.req.raw, new Response('Not Found', { status: 404 }))
       : cacheStaticAsset(c, response, cachePolicy);
@@ -505,7 +505,7 @@ export function createAssetNotFound(options: {
     if (!options.nodeTarget) {
       const assets = (c.env as RuntimeEnvironment | undefined)?.ASSETS;
       if (assets && typeof assets.fetch === 'function') {
-        const response: Response = await assets.fetch(c.req.raw);
+        const response: Response = await fetchStaticAsset(assets, c.req.raw);
         if (response.status !== 404) {
           return cacheStaticAsset(c, response, cachePolicy);
         }
