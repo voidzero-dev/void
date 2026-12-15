@@ -102,7 +102,7 @@ Protection follows the project to every hostname it answers on:
 | The project's `workers.dev` testing URL   | Sign-in required  | Open to anyone |
 | Custom domains, such as `app.example.com` | Sign-in required  | Open to anyone |
 
-On a public project, the app's own sign-in applies. On a protected one, apps that use Void auth sign in the visitor Access verified.
+On a public project, the app's own sign-in applies. On a protected one, apps that use Void auth with no `auth.ts` or `auth.providers` sign in the visitor Access verified. Apps with auth of their own keep it either way.
 
 Void only covers the `workers.dev` testing URLs of this installation. Other Workers in the account are not affected. On an installation without a domain, the `workers.dev` testing URL is the only project URL, and the shared project application covers only those URLs.
 
@@ -160,7 +160,7 @@ export const GET = defineHandler((c) => {
 - The identity belongs to this project. `getAccessIdentity()` returns it only when `Void-Access-Project` matches the project the code is deployed to, so an identity verified on another project's hostname never counts.
 - On `void dev`, set `VOID_DEV_ACCESS_EMAIL` to the email `getAccessIdentity()` should return. `name` and `sub` are `null`. Production builds and the platform ignore it. It works in apps that use Void's routes; framework apps such as Astro don't get a dev identity yet.
 
-Apps that use Void auth sign the visitor in automatically. See [Sign-in on a Void platform](/guide/auth#void-platform).
+Apps that use Void auth and have no `auth.ts` or `auth.providers` sign the visitor in automatically. See [Sign-in on a Void platform](/guide/auth#void-platform). Other apps can add [`cloudflareAccess()`](/guide/auth#cloudflare-access) to create users and sessions from the identity.
 
 The request still carries the Access token in `Cf-Access-Jwt-Assertion` and the `CF_Authorization` cookie. All protected projects share one Access application, so a token Access issued for one project's hostname is accepted on the others. Until a future platform release stops passing the token on, an owner of another protected project who collects visitors' tokens could replay them to sign in to this project as those visitors. Only protect projects whose owners trust each other.
 

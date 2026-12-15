@@ -28,7 +28,7 @@ function defineAuth(config: VoidAuthConfig): VoidAuthConfig;
 
 ## `getUser()` {#getuser}
 
-Returns the current authenticated user, or `null` when no user is present. On a protected Void platform project, it is the person Cloudflare Access signed in. See [Sign-in on a Void platform](../../guide/auth.md#void-platform).
+Returns the current authenticated user, or `null` when no user is present. On a protected Void platform project with no auth of its own, it is the person Cloudflare Access signed in. See [Sign-in on a Void platform](../../guide/auth.md#void-platform).
 
 ```ts
 import { getUser } from 'void/auth';
@@ -44,7 +44,7 @@ function getUser(): AuthUser | null;
 
 ## `getSession()` {#getsession}
 
-Returns the current user and session, or `null` when signed out. On a protected Void platform project, the user is the person Cloudflare Access signed in.
+Returns the current user and session, or `null` when signed out. On a protected Void platform project with no auth of its own, the user is the person Cloudflare Access signed in.
 
 ```ts
 import { getSession } from 'void/auth';
@@ -117,7 +117,7 @@ function requireAuth(c: CloudContext, options?: { throwRedirect?: string }): Aut
 
 ## `cloudflareAccess(options)` {#cloudflareaccess-options}
 
-Add `cloudflareAccess()` to `plugins` in `auth.ts` to use the identity from an Access application you manage for the Void session. It isn't needed on a Void platform, where protected projects [sign visitors in](../../guide/auth.md#void-platform) without it. See [Cloudflare Access](../../guide/auth.md#cloudflare-access) for audience selection and sign-out behavior.
+Add `cloudflareAccess()` to `plugins` in `auth.ts` to use the identity from an Access application you manage for the Void session. On a Void platform, an app with no auth of its own [signs visitors in](../../guide/auth.md#void-platform) without it. See [Cloudflare Access](../../guide/auth.md#cloudflare-access) for audience selection and sign-out behavior.
 
 ```ts
 import { defineAuth } from 'void/auth';
