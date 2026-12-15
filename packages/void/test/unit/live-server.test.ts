@@ -1295,6 +1295,115 @@ describe('live topic parts, revoke and resume', () => {
     expect(parseData(await readFrame(connections[256].reader))).toMatchObject({ data: { n: 1 } });
   });
 
+  it('counts an id placed in a part while the part answer is still being read', async () => {
+    const topicKey = await topicDigest('app', 'post:12');
+    const partName = `live:app:topic:${topicKey}:part:1`;
+    let hold = false;
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let answered!: () => void;
+    const answer = new Promise<void>((resolve) => {
+      answered = resolve;
+    });
+    const harness = createHarness({
+      fetch(name, request) {
+        if (!hold || name !== partName || new URL(request.url).pathname !== '/register') {
+          return undefined;
+        }
+        hold = false;
+        return harness
+          .stub(name)
+          .fetch(request)
+          .then(async (response) => {
+            const body = await response.text();
+            answered();
+            // The part has stored the row. Its answer's body arrives later.
+            return new Response(
+              new ReadableStream({
+                async start(controller) {
+                  await released;
+                  controller.enqueue(new TextEncoder().encode(body));
+                  controller.close();
+                },
+              }),
+              { status: response.status, headers: response.headers },
+            );
+          });
+      },
+    });
+    const small = { ...PARTS_LIMITS, maxEncodedEventSize: 1024 };
+    const connections = await openConnections(harness, 257, small);
+    const long = await openConnection(harness, 'connection-long-id', 'user:3', small);
+
+    hold = true;
+    const placing = long.control([subscribe('post:12', { id: 'x'.repeat(250) })]);
+    await answer;
+    await flushMicrotasks();
+    // Fits a short id, not the 250-character one now stored in part 1.
+    const nearLimit = await harness.publish('app', 'post:12', 'y'.repeat(832), small);
+    release();
+    expect((await placing)[0].ok).toBe(true);
+
+    expect(nearLimit.status).toBe(413);
+    await harness.publish('app', 'post:12', { n: 2 }, small);
+    // Refused before delivering to anyone: the root's subscribers never saw it.
+    expect(parseData(await readFrame(connections[0].reader))).toMatchObject({ data: { n: 2 } });
+  });
+
+  it('takes a part report over a stale long id when a subscriber is placed during the ask', async () => {
+    const topicKey = await topicDigest('app', 'post:12');
+    const partName = `live:app:topic:${topicKey}:part:1`;
+    let hold = false;
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let asked!: () => void;
+    const ask = new Promise<void>((resolve) => {
+      asked = resolve;
+    });
+    const harness = createHarness({
+      fetch(name, request) {
+        if (!hold || name !== partName || new URL(request.url).pathname !== '/summary') {
+          return undefined;
+        }
+        hold = false;
+        asked();
+        return released.then(() => harness.stub(name).fetch(request));
+      },
+    });
+    const small = { ...PARTS_LIMITS, maxEncodedEventSize: 1024 };
+    await openConnections(harness, 256, small);
+    const long = await openConnection(harness, 'connection-long-id', 'user:3', small);
+    expect((await long.control([subscribe('post:12', { id: 'x'.repeat(250) })]))[0].ok).toBe(true);
+    await harness.publish('app', 'post:12', { n: 1 }, small);
+    await long.control([{ kind: 'unsubscribe', id: 'x'.repeat(250) }]);
+
+    hold = true;
+    const publishing = harness.publish('app', 'post:12', 'y'.repeat(832), small);
+    await ask;
+    const late = await openConnection(harness, 'connection-late-short', 'user:4', small);
+    expect((await late.control([subscribe('post:12')]))[0].ok).toBe(true);
+    release();
+
+    expect((await publishing).status).toBe(200);
+    expect(parseData(await readFrame(late.reader))).toMatchObject({ data: 'y'.repeat(832) });
+  });
+
+  it('publishes a near-limit event once a long-id subscriber leaves a part', async () => {
+    const harness = createHarness();
+    const small = { ...PARTS_LIMITS, maxEncodedEventSize: 1024 };
+    await openConnections(harness, 256, small);
+    const long = await openConnection(harness, 'connection-long-id', 'user:3', small);
+    expect((await long.control([subscribe('post:12', { id: 'x'.repeat(250) })]))[0].ok).toBe(true);
+    expect((await harness.publish('app', 'post:12', 'y'.repeat(832), small)).status).toBe(413);
+
+    await long.control([{ kind: 'unsubscribe', id: 'x'.repeat(250) }]);
+    expect((await harness.publish('app', 'post:12', 'y'.repeat(832), small)).status).toBe(200);
+  });
+
   it('accepts any publish to a topic with no subscribers, as before parts', async () => {
     const harness = createHarness();
     const response = await harness.publish('app', 'post:empty', 'y'.repeat(200), {
@@ -1546,4 +1655,10 @@ async function openConnections(
     connections.push(connection);
   }
   return connections;
+}
+
+async function flushMicrotasks(count = 10): Promise<void> {
+  for (let index = 0; index < count; index++) {
+    await Promise.resolve();
+  }
 }
