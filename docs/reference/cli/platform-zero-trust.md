@@ -54,7 +54,9 @@ a protected project public; a project owner or administrator opens a request
 instead. `status` counts the requests waiting for approval, and `requests` lists them a
 page at a time, oldest first (`--limit` defaults to 20, up to 100). Approve one with
 `project-public` or reject it with `project-protect`. Omit `--public-approval` to
-keep the saved choice; the first configuration uses `admin`. See
+keep the saved choice; the first configuration uses `admin`. A platform older than
+the CLI cannot save it, so `configure` stops before changing anything and asks you
+to run `void platform upgrade` first. See
 [Approve Public Projects](../../guide/platform/administration/zero-trust.md#approve-public-projects). `--existing-projects` is required when you enable Zero Trust and
 rejected once it is enabled; later configuration changes keep each project's
 protection. `status` reports saved state; `--check` also compares it with

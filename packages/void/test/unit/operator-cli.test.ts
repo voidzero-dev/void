@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Readable } from 'node:stream';
 import { stripVTControlCharacters } from 'node:util';
 import {
   createPlatformDeploymentManifest,
@@ -126,6 +127,71 @@ describe('zero-trust operator output', () => {
       'Zero Trust is still applying this change. Void continues it within a few minutes; follow it with `void platform zero-trust status`.',
     );
     expect(output.terminal()).not.toContain('✓');
+  });
+
+  it('stops before applying when an older platform drops --public-approval', async () => {
+    const args = parseOperatorArgs([
+      'zero-trust',
+      'configure',
+      '--identity-providers',
+      'idp-1',
+      '--policies',
+      'policy-1',
+      '--protect-new-projects',
+      '--public-approval',
+      'admin',
+      '--token-stdin',
+      '--yes',
+    ]);
+    // configure reads the Access token from a pipe.
+    const pipeToken = () =>
+      vi.spyOn(process, 'stdin', 'get').mockReturnValue(Readable.from(['access-token']) as never);
+    const changes = {
+      accountId: 'account',
+      identityProviderIds: ['idp-1'],
+      policyIds: ['policy-1'],
+      protectNewProjects: true,
+      existingProjects: null,
+      credential: 'replace-encrypted',
+    };
+    // The preview of a platform from before public approval leaves the field out.
+    const older = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      Response.json({
+        ...changes,
+        dryRun: true,
+        action: 'zero-trust.configure',
+        target: 'platform',
+      }),
+    );
+    stubOperator(older);
+    pipeToken();
+    await expect(runOperatorCommand(args)).rejects.toMatchObject({
+      code: 'unsupported',
+      message:
+        'This platform does not support approval before a project goes public (--public-approval). Upgrade it with `void platform upgrade`. No change was requested.',
+    });
+    expect(older).toHaveBeenCalledTimes(1);
+
+    const current = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        Response.json({
+          ...changes,
+          publicApproval: 'admin',
+          dryRun: true,
+          action: 'zero-trust.configure',
+          target: 'platform',
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({ ok: true, configuration: { status: 'ready', operation: null } }),
+      );
+    stubOperator(current);
+    pipeToken();
+    await runOperatorCommand(args);
+    expect(JSON.parse(String(current.mock.calls[1][1]!.body))).toMatchObject({
+      publicApproval: 'admin',
+    });
   });
 
   it('reports a finished change as completed', async () => {
