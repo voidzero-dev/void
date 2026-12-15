@@ -7,8 +7,7 @@ import {
   resolveManagedCloudflareSettings,
 } from './managed-cloudflare-support.ts';
 
-export const MANAGED_CLOUDFLARE_SUPPORT_DOCS =
-  'https://void.cloud/reference/cloudflare-platform-support';
+const MANAGED_CLOUDFLARE_SUPPORT_DOCS = 'https://void.cloud/reference/cloudflare-platform-support';
 
 /** Variables Void writes into `cloudflare.vars` for local development. */
 const VOID_VAR = /^__VOID_/;

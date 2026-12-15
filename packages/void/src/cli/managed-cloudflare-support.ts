@@ -58,13 +58,13 @@ export type ManagedCloudflareKeySupport = {
 };
 
 /** The deploy manifest fields a `cloudflare` key sets on a Void platform. */
-export type ManagedCloudflareManifestFields = {
+type ManagedCloudflareManifestFields = {
   readonly bindings?: Partial<DeployManifest['bindings']>;
   readonly limits?: DeployManifest['limits'];
   readonly placement?: DeployManifest['placement'];
 };
 
-export type ManagedCloudflareKeyPlatform = {
+type ManagedCloudflareKeyPlatform = {
   /** The `/capabilities` flag a platform reports when it can apply the key. */
   readonly capability: PlatformCapability;
   /** The deploy error from a platform without that capability, thrown before the build. */

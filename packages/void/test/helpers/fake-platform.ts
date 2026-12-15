@@ -15,14 +15,14 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { Buffer } from '../../src/cli/node-buffer.ts';
 
 /** A deploy event as the platform streams it. The CLI validates the shape. */
-export type FakeDeployEvent = { event: string; [key: string]: unknown };
+type FakeDeployEvent = { event: string; [key: string]: unknown };
 
 /**
  * One scripted deploy event, emitted `afterMs` after the previous one. `step` is the
  * executor's step from then on, as its heartbeats report it; it defaults to the event's
  * name. With `executorSilent`, the executor stops reporting until the next entry.
  */
-export type FakeTimelineEntry = {
+type FakeTimelineEntry = {
   afterMs: number;
   event: FakeDeployEvent;
   step?: string;
@@ -70,7 +70,7 @@ export type FakeWorkerModuleStore = {
 };
 
 /** The deployment in the way of a `conflict` scenario, as the deployment list shows it. */
-export type FakeRunningDeployment = {
+type FakeRunningDeployment = {
   id: string;
   commit: string | null;
   status: 'pending' | 'uploading' | 'migrating' | 'prerendering';
@@ -245,7 +245,7 @@ export function slowStepScenario(): FakePlatformScenario {
  * the CLI's 30-second silence threshold and its 30-second stream read timeout, so the CLI
  * warns and then follows the deploy by polling.
  */
-export function apiOutageScenario(): FakePlatformScenario {
+function apiOutageScenario(): FakePlatformScenario {
   const success = successScenario();
   return {
     ...success,
@@ -278,7 +278,7 @@ export function conflictScenario(
   };
 }
 
-export const fakePlatformScenarios: Record<string, () => FakePlatformScenario> = {
+const fakePlatformScenarios: Record<string, () => FakePlatformScenario> = {
   success: successScenario,
   snapshot: durableSnapshotScenario,
   stall: () => stallScenario(),

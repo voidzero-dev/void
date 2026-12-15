@@ -27,7 +27,7 @@ import { scanWorkflowModules } from './workflows/scan.ts';
 const SOURCE_GLOB = `**/*.{${ROUTE_EXTENSIONS.join(',')},astro}`;
 
 /** Framework class determines integration depth. */
-export type FrameworkClass = 'a' | 'b' | 'c';
+type FrameworkClass = 'a' | 'b' | 'c';
 
 export type DetectedFramework = {
   name: string;

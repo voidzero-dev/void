@@ -21,7 +21,7 @@ import { viteConfigImportsVoidPlugin } from './vite-config-patch.ts';
 import { findWorkspaceMemberRoot } from './workspace.ts';
 
 /** Build output conventions for a known SSG (static site generator). */
-export type SsgPreset = {
+type SsgPreset = {
   /** Package name to detect in package.json dependencies. */
   dep: string;
   /** Default build command (binary name — localBin resolves the full path). */
@@ -38,7 +38,7 @@ export type SsgPreset = {
  * Known output conventions for SSGs.
  * Keyed by the SSG name — detection iterates in insertion order.
  */
-export const SSG_PRESETS: Record<'vitepress' | 'docusaurus', SsgPreset> = {
+const SSG_PRESETS: Record<'vitepress' | 'docusaurus', SsgPreset> = {
   vitepress: {
     dep: 'vitepress',
     buildCommand: 'vitepress build',
