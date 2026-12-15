@@ -72,7 +72,7 @@ stream.close();
 
 If `unsubscribePost()` rejects, for example because the network dropped, the helper keeps the subscription and restores it on reconnect. Call it again to retry.
 
-Subscription IDs are scoped to a connection. Reusing an ID replaces its subscription. After reconnecting, the helper restores active subscriptions, sends their latest `eventId` as `lastEventId`, and reports whether they [missed events](#subscription-status).
+Subscription IDs are scoped to a connection. Reusing an ID replaces its subscription. If the server refuses the replacement, the old subscription is gone too, and the new one reports `refused`. After reconnecting, the helper restores active subscriptions, sends their latest `eventId` as `lastEventId`, and reports whether they [missed events](#subscription-status).
 
 With [`routing.typedRoutes`](../reference/config.md#routing-typedroutes), TypeScript checks the URL against your routes. External `http://` and `https://` URLs also work. For a URL you validate at runtime, use `as RouteUrl` from `void/routes` to skip the type check.
 
@@ -282,7 +282,7 @@ Each error code lands in one state:
 | `REVOKED` (from [`live.revoke()`](#revoke-access))                                                                     | `refused`  | No                      |
 | `SUBSCRIPTION_LIMIT`, `INVALID_TOPIC`, `INVALID_SUBSCRIPTION_ID`, `BAD_REQUEST`, `OWNER_MISMATCH`, `PAYLOAD_TOO_LARGE` | `refused`  | No                      |
 
-Retries and reconnects start at `retryDelay` (default `1000` ms), double after each failure in a row up to 30 seconds, and vary by up to 20% so tabs don't retry together. With `retryDelay: 0` they start at 1 ms and still double. A dropped stream or a failed request waits for one reconnect, which restores every subscription in the fewest requests, and the delay starts over once that succeeds. To try a refused subscription again, call `subscribe()` with the same `id`.
+Retries and reconnects start at `retryDelay` (default `1000` ms), double after each failure in a row up to 30 seconds, and vary by up to 20% so tabs don't retry together. With `retryDelay: 0` they start at 1 ms and still double. A failed request closes the stream too, because the client can't tell what the server applied. A dropped stream or a failed request waits for one reconnect, which restores every subscription in requests as large as the stream allows, and the delay starts over once that succeeds. Subscriptions refused with `TOPIC_FULL` or `INTERNAL_ERROR` share one retry timer, so they retry together in one request. To try a refused subscription again, call `subscribe()` with the same `id`.
 
 Earlier versions rejected `subscribe()` with `TOPIC_FULL`. It now stays pending and retries, so if your code caught `TOPIC_FULL` to retry or show a message, use `onStatus` instead.
 
@@ -386,7 +386,7 @@ export const live = defineLiveStream({
 
 A subscribe that `onSubscribe` allowed just before the revoke could otherwise land just after it. For 5 minutes after a revoke, the topic refuses that owner's subscriptions that were checked before the revoke, with `REVOKED`.
 
-`void/live/client` doesn't handle the `revoked` event yet. A revoked subscription stops receiving events without the client reporting it. When the client reconnects and subscribes again, `onSubscribe` decides.
+`void/live/client` reports a revoked subscription as `refused` with `REVOKED` and stops calling its `onEvent`. Clients from earlier versions don't handle the `revoked` event: the subscription stops receiving events without the client reporting it, and when the client reconnects and subscribes again, `onSubscribe` decides.
 
 ## Limits
 
@@ -394,7 +394,7 @@ By default, a stream allows:
 
 - `256` active subscriptions per browser connection
 - `16,384` active subscriptions per topic
-- `100` subscribe or unsubscribe operations per control request
+- `100` subscribe or unsubscribe operations per control request. `void/live/client` splits larger batches to fit the stream's limit.
 - `100` queued events per connection
 - `64 KiB` per encoded event envelope
 
