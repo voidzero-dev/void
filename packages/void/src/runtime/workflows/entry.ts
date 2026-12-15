@@ -90,7 +90,7 @@ export function createWorkflowEntrypoint(
       if (options.validateEnv) {
         await options.validateEnv(env);
       }
-      return withRuntimeEnv(env, () => super.run(event, scopedStep(step, env)), this.ctx);
+      return withRuntimeEnv(env, () => super.run(event, scopedStep(step, env)));
     }
   };
 }

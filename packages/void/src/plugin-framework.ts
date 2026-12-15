@@ -366,14 +366,13 @@ export function createFrameworkPlugins(input: {
   // calls. The server entry imports `handle` by a relative path, which this plugin does not see,
   // so each request is wrapped once.
   // - Each request runs as one request (`withFrameworkRequest`), as the Class A wrapper does,
-  //   so request locals and `afterResponse()` work and void/db keeps one PostgreSQL or MySQL
+  //   so request-scoped state works and void/db keeps one PostgreSQL or MySQL
   //   client per request instead of one per query. D1 reads stay on the primary.
   // - In dev, Void's own middleware answers `/__void/scheduled` and `/__void/queue`
   //   (`astroDevTriggerInjectPlugin`). When the app has its own middleware, Void cannot add
   //   one, so the wrapper sends these requests to the generated trigger dispatch before Astro
   //   sees them. A build never imports the dispatch file, which exists only in dev and embeds
   //   the dev-trigger token.
-  let astroDev = false;
   let astroDevTriggers = false;
   const astroServerEntryPlugin: Plugin | undefined =
     detected.name === 'astro'
@@ -399,8 +398,7 @@ export function createFrameworkPlugins(input: {
             },
           },
           configResolved(resolvedConfig) {
-            astroDev = resolvedConfig.command === 'serve';
-            astroDevTriggers = astroDev && hasOwnAstroMiddleware(root);
+            astroDevTriggers = resolvedConfig.command === 'serve' && hasOwnAstroMiddleware(root);
           },
           resolveId: {
             filter: { id: /^@astrojs\/cloudflare\/(?:entrypoints\/server(?:\.js)?|handler)$/ },
@@ -427,13 +425,7 @@ export function createFrameworkPlugins(input: {
                 wrapsHandle
                   ? `import { handle as original } from ${source};`
                   : `import original from ${source};`,
-                // Dev warns about callbacks that would run past production's 30-second cutoff.
-                ...(astroDev
-                  ? [
-                      `import { markDevRequests, withFrameworkRequest } from ${JSON.stringify(envModuleFile)};`,
-                      'markDevRequests();',
-                    ]
-                  : [`import { withFrameworkRequest } from ${JSON.stringify(envModuleFile)};`]),
+                `import { withFrameworkRequest } from ${JSON.stringify(envModuleFile)};`,
                 ...(astroDevTriggers
                   ? [
                       `import { handleDevTrigger } from ${JSON.stringify(frameworkTriggersDispatchPath(root))};`,
@@ -448,7 +440,7 @@ export function createFrameworkPlugins(input: {
                 : `() => ${callOriginal}`;
               const body = (indent: string): string =>
                 `${indent}const respond = ${respond};\n` +
-                `${indent}return withFrameworkRequest(env, respond, ctx);`;
+                `${indent}return withFrameworkRequest(env, respond);`;
               // The wrapper's own `handle` takes the place of the one that `export *` passes on.
               const wrapped = wrapsHandle
                 ? `export function handle(request, env, ctx) {\n${body('  ')}\n}`
@@ -475,7 +467,7 @@ ${wrapped}
   // packages that import void. Other dependencies stay external, as in Kit's own build: Kit's
   // analyse step loads this output in Node, and a package's `workerd` build may import
   // `cloudflare:` modules (capnweb does). D1 apps keep Kit's output. Every app runs each request
-  // as one request, as in dev, so request locals and `afterResponse()` work and void/db keeps one
+  // as one request, as in dev, so request-scoped state works and void/db keeps one
   // PostgreSQL or MySQL client per request. D1 reads stay on the primary.
   const svelteKitWorkerBuildPlugin: Plugin | undefined =
     detected.class === 'b'

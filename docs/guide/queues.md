@@ -34,7 +34,7 @@ export default defineQueue<Message>(async (batch, env) => {
 
 Files or directories starting with `_` are ignored.
 
-Each batch is one [request](./request-state.md#what-counts-as-a-request): request locals start fresh for every batch, and `afterResponse()` callbacks run once the handler settles.
+Each batch is one [request](./request-state.md#what-counts-as-a-request): request locals start fresh for every batch.
 
 ## Sending messages
 

@@ -37,7 +37,7 @@ Wrap a handler with [`defineScheduled()`](../reference/api/handlers.md#definesch
 
 Jobs sharing a cron expression each run once per invocation. Void waits for all matching jobs and reports any failures. Files and directories starting with `_` are ignored.
 
-Each run is one [request](./request-state.md#what-counts-as-a-request): request locals start fresh, and `afterResponse()` callbacks run once the jobs settle.
+Each run is one [request](./request-state.md#what-counts-as-a-request): request locals start fresh for every run.
 
 ## Local development
 

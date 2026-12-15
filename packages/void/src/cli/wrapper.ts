@@ -854,8 +854,8 @@ function generateWrapperSource(
 function generateHandlersSource(root: string, features: WrapperFeatures): string {
   const lines: Array<string> = [];
   const paths = readProjectPaths(root);
-  // Each cron run and queue batch runs as one request, as a Void app's do, so request locals and
-  // afterResponse() work and void/db keeps one PostgreSQL or MySQL pool for the event instead of
+  // Each cron run and queue batch runs as one request, as a Void app's do, so request-scoped state
+  // starts fresh for each and void/db keeps one PostgreSQL or MySQL pool for the event instead of
   // opening one for each query. D1 reads stay on the primary, as in the framework's requests.
   lines.push(`import { withFrameworkRequest } from ${JSON.stringify(envModuleFile)};`);
   // The app's entry loads env.ts when the Worker starts, and the copy of `void/env` that
@@ -899,7 +899,7 @@ function generateHandlersSource(root: string, features: WrapperFeatures): string
       '  if (errors.length) throw new AggregateError(errors, "Scheduled jobs failed");',
       '}',
       'export function handleScheduled(controller, env, ctx) {',
-      '  return withFrameworkRequest(env, () => __runScheduled(controller, env, ctx), { waitUntil: (p) => ctx.waitUntil(p), label: "cron " + controller.cron });',
+      '  return withFrameworkRequest(env, () => __runScheduled(controller, env, ctx));',
       '}',
     );
   }
@@ -953,7 +953,7 @@ function generateHandlersSource(root: string, features: WrapperFeatures): string
       '  }',
       '}',
       'export function handleQueue(batch, env, ctx) {',
-      '  return withFrameworkRequest(env, () => __runQueue(batch, env, ctx), { waitUntil: (p) => ctx.waitUntil(p), label: "queue " + batch.queue });',
+      '  return withFrameworkRequest(env, () => __runQueue(batch, env, ctx));',
       '}',
       `
 export async function handleQueueRelay(payload, env, ctx) {

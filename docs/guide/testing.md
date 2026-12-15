@@ -207,20 +207,23 @@ it('counts visits', async () => {
 
 ### Request state {#request-state}
 
-Each `t.run()` is one request, so [request locals](./request-state.md) start fresh in every call. `t.run()` resolves once your function and its `afterResponse()` callbacks finish, so you can assert what a callback did. It rejects with the first callback error.
+Each `t.run()` is one request, so [request locals](./request-state.md) start fresh in every call. With the [request cache](./request-state.md#a-request-cache) from the guide:
 
 ```ts
-// src/held-publishes.test.ts
+// src/request-cache.test.ts
 import { expect, it, vi } from 'vite-plus/test';
 import { createTestEnv } from 'void/testing';
-import { publishAfterWrites } from './held-publishes';
-import { live } from './live';
+import { cached } from './request-cache';
 
-it('publishes after the response', async () => {
+it('loads a key once per request', async () => {
   const t = await createTestEnv();
-  const publish = vi.spyOn(live, 'publish').mockResolvedValue(undefined);
-  await t.run(() => publishAfterWrites('post:12', { title: 'Hi' }));
-  expect(publish).toHaveBeenCalledWith('post:12', { title: 'Hi' });
+  const load = vi.fn(async () => ({ name: 'Ada' }));
+  await t.run(async () => {
+    await cached('author:ada', load);
+    await cached('author:ada', load);
+  });
+  await t.run(() => cached('author:ada', load));
+  expect(load).toHaveBeenCalledTimes(2);
   await t.dispose();
 });
 ```

@@ -14,7 +14,7 @@ export function injectSvelteKitHooks(
   return editGetHooks(
     code,
     id,
-    `\n  const { markDevRequests, withFrameworkRequest } = await import("void/_env");\n  markDevRequests();\n  const { handleDevTrigger } = await import(${JSON.stringify(dispatchPath)});`,
+    `\n  const { withFrameworkRequest } = await import("void/_env");\n  const { handleDevTrigger } = await import(${JSON.stringify(dispatchPath)});`,
     `const __origHandle = handle ?? (({ event, resolve }) => resolve(event));\n` +
       `  handle = async ({ event, resolve }) => {\n` +
       `    const __voidEnv = event.platform?.env ?? (await import('cloudflare:workers')).env;\n` +
@@ -22,7 +22,7 @@ export function injectSvelteKitHooks(
       `    const __triggerResp = await handleDevTrigger(event.request, __voidEnv, undefined);\n` +
       `    if (__triggerResp) return __triggerResp;\n` +
       `    return __origHandle({ event, resolve });\n` +
-      `    }, event.platform?.ctx);\n  };\n  `,
+      `    });\n  };\n  `,
   );
 }
 
@@ -46,7 +46,7 @@ export function injectSvelteKitBuildHooks(
       `      (typeof navigator !== 'undefined' && navigator.userAgent === 'Cloudflare-Workers'\n` +
       `        ? (await import('cloudflare:workers')).env\n` +
       `        : undefined);\n` +
-      `    return withFrameworkRequest(__voidEnv, () => __origHandle({ event, resolve }), event.platform?.ctx);\n` +
+      `    return withFrameworkRequest(__voidEnv, () => __origHandle({ event, resolve }));\n` +
       `  };\n  `,
   );
 }

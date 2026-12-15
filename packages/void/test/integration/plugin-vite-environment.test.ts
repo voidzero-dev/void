@@ -1468,7 +1468,6 @@ describe('Astro server entry', () => {
   const handler = '@astrojs/cloudflare/handler';
   const scopedHandler = '\0void:astro-handler';
   const envUrl = new URL('../../src/runtime/env/runtime.ts', import.meta.url).href;
-  const requestLocalUrl = new URL('../../src/runtime/request-local.ts', import.meta.url).href;
 
   type Respond = (request: Request, env: unknown, ctx: unknown) => Promise<Response>;
   type WrapperModule = {
@@ -1545,8 +1544,8 @@ describe('Astro server entry', () => {
         .replaceAll(JSON.stringify(entry), '"./adapter-module.mjs"')
         .replaceAll(JSON.stringify(handler), '"./adapter-module.mjs"')
         .replace(
-          /^import \{ ((?:markDevRequests, )?withFrameworkRequest) \} from .*;$/m,
-          (_line, names: string) => `import { ${names} } from ${JSON.stringify(envUrl)};`,
+          /^import \{ withFrameworkRequest \} from .*;$/m,
+          `import { withFrameworkRequest } from ${JSON.stringify(envUrl)};`,
         )
         .replace(
           /^import \{ handleDevTrigger \} from .*;$/m,
@@ -1612,12 +1611,10 @@ describe('Astro server entry', () => {
           root,
           loadedCode(await container.load(scoped)),
           `import { getRuntimeBinding, getRuntimeRequestResource } from ${JSON.stringify(envUrl)};
-import { afterResponse } from ${JSON.stringify(requestLocalUrl)};
 export const named = "kept";
 export function handle(request, env, ctx) {
   // Throws outside a request scope.
   getRuntimeRequestResource({}, () => ({}));
-  afterResponse(() => {});
   return Response.json({ url: request.url, database: getRuntimeBinding("DATABASE_URL"), id: ctx.id });
 }
 export default { marker: "kept", fetch: handle };
@@ -1628,19 +1625,16 @@ export default { marker: "kept", fetch: handle };
         // The module's other exports pass through, and so do the entry's other members.
         expect(wrapper.named).toBe('kept');
         expect(wrapper.default?.marker).toBe(scoped === scopedEntry ? 'kept' : undefined);
-        const waitUntil = vi.fn();
         const response = await respondWith(wrapper)(
           new Request('http://localhost/api'),
           { DATABASE_URL: 'postgres://request' },
-          { id: 'ctx', waitUntil },
+          { id: 'ctx' },
         );
         expect(await response.json()).toEqual({
           url: 'http://localhost/api',
           database: 'postgres://request',
           id: 'ctx',
         });
-        // The callback runs in the request's own waitUntil.
-        expect(waitUntil).toHaveBeenCalled();
       } finally {
         await server.close();
       }
@@ -1662,8 +1656,6 @@ export default { marker: "kept", fetch: handle };
         await server.close();
       }
       expect(code).toContain(JSON.stringify(normalizePath(join(root, '.void/dev-triggers.ts'))));
-      // Dev warns about callbacks that would run past production's 30-second cutoff.
-      expect(code).toContain('markDevRequests();');
       const wrapper = await importWrapper(
         root,
         code,
@@ -1707,10 +1699,9 @@ export default { marker: "kept", fetch: handle };
       expect(resolved).toBe(scoped);
       const load = getHookHandler(plugin.load) as (id: string) => unknown;
       const buildCode = loadedCode(await load(scoped));
-      expect(buildCode).toContain('withFrameworkRequest(env, respond, ctx)');
+      expect(buildCode).toContain('withFrameworkRequest(env, respond)');
       expect(buildCode).not.toContain('dev-triggers');
       expect(buildCode).not.toContain('handleDevTrigger');
-      expect(buildCode).not.toContain('markDevRequests');
     },
   );
 

@@ -236,21 +236,17 @@ export function defineWorkflow(
       event: Readonly<WorkflowEvent<unknown>>,
       step: WorkflowStep,
     ): Promise<unknown> {
-      return withRuntimeEnv(
-        this.env,
-        async () => {
-          const context = { env: getRuntimeEnv(), ctx: this.ctx };
-          if (!params) {
-            return run(event, step, context);
-          }
-          const result = await params['~standard'].validate(event.payload);
-          if (result.issues) {
-            throw new WorkflowParamsError(result.issues);
-          }
-          return run({ ...event, payload: result.value }, step, context);
-        },
-        this.ctx,
-      );
+      return withRuntimeEnv(this.env, async () => {
+        const context = { env: getRuntimeEnv(), ctx: this.ctx };
+        if (!params) {
+          return run(event, step, context);
+        }
+        const result = await params['~standard'].validate(event.payload);
+        if (result.issues) {
+          throw new WorkflowParamsError(result.issues);
+        }
+        return run({ ...event, payload: result.value }, step, context);
+      });
     }
   }
 

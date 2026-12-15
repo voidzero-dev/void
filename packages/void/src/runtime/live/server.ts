@@ -1,4 +1,3 @@
-import { withRuntimeEnv } from '../env/runtime.ts';
 import { eventStream } from '../sse/index.ts';
 import type { SseStream } from '../sse/index.ts';
 import { __getLiveBindingName } from './index.ts';
@@ -117,16 +116,7 @@ export function createLiveDurableObject(): LiveDurableObjectClass {
       public readonly env: LiveDurableObjectEnv,
     ) {}
 
-    // Each call is its own request, like every other Void entry point.
-    fetch(request: Request): Promise<Response> {
-      return withRuntimeEnv(this.env, () => this.handleFetch(request), this.state);
-    }
-
-    alarm(): Promise<void> {
-      return withRuntimeEnv(this.env, () => this.handleAlarm(), this.state);
-    }
-
-    private async handleFetch(request: Request): Promise<Response> {
+    async fetch(request: Request): Promise<Response> {
       const { pathname } = new URL(request.url);
       if (request.method !== 'POST') {
         return new Response('Method Not Allowed', { status: 405 });
@@ -155,7 +145,7 @@ export function createLiveDurableObject(): LiveDurableObjectClass {
       return new Response('Not Found', { status: 404 });
     }
 
-    private async handleAlarm(): Promise<void> {
+    async alarm(): Promise<void> {
       await this.pruneAllSubscribers();
     }
 

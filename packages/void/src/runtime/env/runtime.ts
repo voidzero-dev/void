@@ -1,7 +1,4 @@
-import { getRequestScope, openRequest, runRequestToCompletion } from '../request-scope.ts';
-import type { RequestInvocation } from '../request-scope.ts';
-/** @internal Framework dev wrappers turn on the warning about callbacks past 30 seconds. */
-export { markDevRequests } from '../request-scope.ts';
+import { getRequestScope, openRequest } from '../request-scope.ts';
 /**
  * Public runtime env API — exposed via "void/_env".
  *
@@ -46,10 +43,9 @@ export function getRuntimeRequestResource<T>(
 /**
  * Run one of Void's entry points (fetch, cron, queue, email, Durable Object call) as one
  * request. Inside an existing request, such as a rewrite, only the env changes.
- * `invocation` supplies the `waitUntil` that after-response callbacks run in.
  */
-export function withRuntimeEnv<T>(env: unknown, fn: () => T, invocation?: RequestInvocation): T {
-  return enterRequest(env, fn, invocation ?? {}, true);
+export function withRuntimeEnv<T>(env: unknown, fn: () => T): T {
+  return enterRequest(env, fn, true);
 }
 
 /**
@@ -57,33 +53,23 @@ export function withRuntimeEnv<T>(env: unknown, fn: () => T, invocation?: Reques
  * Start, vinext) or a framework app's cron or queue batch as one request. Void doesn't
  * carry D1 bookmarks for these, so `void/db` reads D1 from the primary.
  */
-export function withFrameworkRequest<T>(
-  env: unknown,
-  fn: () => T,
-  invocation?: RequestInvocation,
-): T {
-  return enterRequest(env, fn, invocation ?? {}, false);
+export function withFrameworkRequest<T>(env: unknown, fn: () => T): T {
+  return enterRequest(env, fn, false);
 }
 
-function enterRequest<T>(
-  env: unknown,
-  fn: () => T,
-  invocation: RequestInvocation,
-  sharesD1Session: boolean,
-): T {
+function enterRequest<T>(env: unknown, fn: () => T, sharesD1Session: boolean): T {
   const resolved = asEnv(env);
   const run = resolved ? () => envContext.run(resolved, fn) : fn;
-  return getRequestScope() ? run() : openRequest(invocation, run, sharesD1Session);
+  return getRequestScope() ? run() : openRequest(run, sharesD1Session);
 }
 
 /**
- * @internal Run `fn` as a new request with `env`, even inside another request, and wait
- * for its after-response callbacks. `void/testing` uses it so a nested `run()` never
- * reuses the outer request's database client or session.
+ * @internal Run `fn` as a new request with `env`, even inside another request. `void/testing`
+ * uses it so a nested `run()` never reuses the outer request's database client or session.
  */
 export function withRuntimeRequest<T>(env: RuntimeEnv, fn: () => T | Promise<T>): Promise<T> {
   // Await inside the env: `fn` can return a lazy thenable, such as a Drizzle query.
-  return runRequestToCompletion(() => envContext.run(env, async () => fn()));
+  return openRequest(() => envContext.run(env, async () => fn()), true);
 }
 
 /** Whether `name` is a framework binding hidden from user code; `rawEnv` is the unfiltered env. */

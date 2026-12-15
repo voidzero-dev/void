@@ -107,8 +107,7 @@ export type TestEnv = {
   readonly env: Record<string, unknown>;
   /**
    * Run `fn` in its own request scope, as one route or room callback would run. A nested
-   * `run()` starts a new scope too. Resolves once `fn` and its `afterResponse()` callbacks
-   * finish, and rejects with the first callback failure.
+   * `run()` starts a new scope too.
    */
   run<T>(fn: () => T | Promise<T>, options?: TestRunOptions): Promise<T>;
   /** A room from `routes/`, running as it does in `vp dev`. Needs `createTestEnv({ rooms: true })`. */
