@@ -5,7 +5,7 @@ outline: deep
 
 # Request State
 
-Some values belong to one request: a cache of the reads it made, a CSP nonce. `requestLocal()` from `void` keeps one per request, in every route, middleware, page loader and background handler.
+Some values belong to one request, such as a cache of the reads it made. `requestLocal()` from `void` keeps one per request, in every route, middleware, page loader and background handler.
 
 ## A request cache {#a-request-cache}
 
@@ -43,44 +43,6 @@ export const GET = defineHandler(async (c) => {
 ```
 
 Declare a request local once, at module scope. `init` runs on the first `.get()` in each request, and its return type is the local's type. `.set(value)` replaces the value for the rest of the request. The handle is the key, so another module can't read or overwrite your value unless you export the handle.
-
-## A CSP nonce {#a-csp-nonce}
-
-A nonce must be the same everywhere it's used in one request: the header, the scripts Void renders, and your own components. A request local with a lazy `init` gives you one value per request, whoever reads it first:
-
-```ts
-// src/csp.ts
-import { requestLocal } from 'void';
-
-export const cspNonce = requestLocal(() =>
-  btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16)))),
-);
-```
-
-```ts
-// middleware/01.csp.ts
-import { defineMiddleware } from 'void';
-import { cspNonce } from '../src/csp';
-
-export default defineMiddleware(async (c, next) => {
-  const nonce = cspNonce.get();
-  // Void's renderers read this key.
-  c.set('secureHeadersNonce', nonce);
-  c.header('Content-Security-Policy', `script-src 'self' 'nonce-${nonce}'`);
-  await next();
-});
-```
-
-```tsx
-// src/components/analytics-tag.tsx
-import { cspNonce } from '../csp';
-
-export function AnalyticsTag() {
-  return <script nonce={cspNonce.get()} src="/a.js" async />;
-}
-```
-
-The component needs no Hono context. It reads the same nonce in a [rewritten](./edge/rewrites.md) route and in a `defer()` chunk streamed after the response starts. See [Content Security Policy](./pages-routing/head.md#content-security-policy) for the policy itself.
 
 ## What counts as a request {#what-counts-as-a-request}
 
