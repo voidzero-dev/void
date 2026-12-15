@@ -346,10 +346,14 @@ Code: [dims-query.ts](../../packages/api/src/analytics/insights/dims-query.ts) (
 - SETTLE and D1-D5 trim missed spans at the hour the 24 h horizon falls in, so catch-up
   always reads whole hours.
 - 30d/90d lists: rebuilt after each shard's daily pass and after the backfill finishes. They
-  hold the 29 or 89 closed days; the read adds today's 1h rows. An unchanged body (same
-  SHA-256) is not written, so its `data_through` stays at the day it last changed. The read
-  uses a list only when `data_through` is today, and otherwise merges the 1d rows of the
-  range, so a list of a project gone quiet is never served.
+  hold the 29 or 89 closed days; the read adds today's 1h rows. A list whose body (same
+  SHA-256) and `data_through` are unchanged is not written; a new day moves `data_through`
+  even when the body is the same. The read uses a list only when `data_through` is today,
+  and otherwise merges the 1d rows of the range, so a list of a project gone quiet is never
+  served.
+- The rebuild and that merge read 1d rows in parts of about 1 MB of stored JSON
+  (`dimsParts`), one project at a time, and fold each part into the list so far. 89 days of a
+  busy project are many MB of JSON; read at once they could outgrow a Worker's 128 MB.
 
 ## Phase 5 as built
 

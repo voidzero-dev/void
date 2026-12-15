@@ -795,15 +795,16 @@ async function pagesBody(loaded: Loaded): Promise<PagesReportBody> {
   const [pages, landing, files] =
     hidden === null
       ? await Promise.all([
-          list(loaded, 'pages'),
-          list(loaded, 'landing'),
+          // Page lists and their tiles count human views only.
+          humans ? list(loaded, 'pages') : Promise.resolve(null),
+          humans ? list(loaded, 'landing') : Promise.resolve(null),
           bots ? list(loaded, 'agent_files') : Promise.resolve(null),
         ])
       : [null, null, null];
   // [host, path, views, visits] of human pages and of agent files with views.
   const totals = sumBy(
     [
-      ...(humans ? (pages?.body.rows ?? []) : []).map((row) => [row[0], row[1], row[3], row[4]]),
+      ...(pages?.body.rows ?? []).map((row) => [row[0], row[1], row[3], row[4]]),
       ...(files?.body.rows ?? [])
         .filter((row) => num(row[6]) > 0)
         .map((row) => [row[0], row[2], row[6], 0]),
@@ -839,7 +840,7 @@ async function pagesBody(loaded: Loaded): Promise<PagesReportBody> {
         : hidden === null
           ? []
           : null,
-    kinds: hidden === null ? { document: round(document), nav: round(nav) } : null,
+    kinds: hidden === null && humans ? { document: round(document), nav: round(nav) } : null,
     other:
       hidden === null && other && humans
         ? { views: round(num(other[0])), visits: round(num(other[1])) }

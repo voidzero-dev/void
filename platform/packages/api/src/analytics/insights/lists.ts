@@ -508,6 +508,27 @@ export function mergeListSources(
 }
 
 /**
+ * Adds more sources to a list merged earlier (`null` for none). The earlier list
+ * counts as one incomplete source when it dropped entries, so its floor widens
+ * the bound, and reading many buckets in parts keeps at most `limit` entries.
+ */
+export function foldListSources(
+  spec: ListSpec,
+  merged: InsightListBody | null,
+  sources: ReadonlyArray<ListSource>,
+  options: Parameters<typeof mergeListSources>[2],
+): InsightListBody {
+  if (merged === null) {
+    return mergeListSources(spec, sources, options);
+  }
+  if (sources.length === 0) {
+    return merged;
+  }
+  const next = mergeListSources(spec, [merged, ...sources], options);
+  return { ...next, buckets: merged.buckets + sources.length };
+}
+
+/**
  * Drops the lowest rows until the body's JSON fits `maxBytes` (UTF-8). The
  * dropped rows go into `other` and raise the floor.
  */

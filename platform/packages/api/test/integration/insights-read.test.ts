@@ -445,6 +445,21 @@ describe('GET /projects/:id/analytics from the Insights rollups', () => {
       { host: 'shop.void.app', path: '/docs', views: 30, visits: 10 },
       { host: 'shop.example.com', path: '/blog', views: 5, visits: 2 },
     ]);
+    // Bots only: the files agents viewed, with no human tiles, landing pages or rest.
+    const botPages = await report('pages', '&traffic=bots');
+    expect(botPages).toMatchObject({ hidden: null, kinds: null, landing: [], other: null });
+    expect(botPages.pages).toEqual([
+      { host: 'shop.void.app', path: '/docs', views: 8, visits: 0 },
+      { host: 'shop.example.com', path: '/blog', views: 2, visits: 0 },
+    ]);
+    const allPages = await report('pages', '&traffic=all');
+    expect(allPages.kinds).toEqual({ document: 30, nav: 5 });
+    expect(allPages.pages?.[0]).toEqual({
+      host: 'shop.void.app',
+      path: '/docs',
+      views: 38,
+      visits: 10,
+    });
 
     const deploys = await report('deploys');
     expect(deploys.deploys.map((entry: { id: string }) => entry.id)).toEqual([

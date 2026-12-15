@@ -12,13 +12,21 @@
  *   30d  insight_lists(30d) built for today (29 closed days) + today's hourly dims,
  *        else the 7d merge over 29 closed days
  *   90d  the same with 89 closed days
+ *
+ * The merge reads 1d rows in parts (`dimsParts`) and folds each into the list so far.
  */
 import { VISIT_RANGES } from '@void/edge/visit-analytics';
 import type { VisitRangeId } from '@void/edge/visit-analytics';
 import { sql } from 'drizzle-orm';
 import type { DbOrTx } from '../../db.ts';
-import { DIM_OF_LIST } from './dims-writer.ts';
-import { emptyListBody, LIST_SPECS, mergeListSources, readStoredSet } from './lists.ts';
+import { DIM_OF_LIST, dimsParts } from './dims-writer.ts';
+import {
+  emptyListBody,
+  foldListSources,
+  LIST_SPECS,
+  mergeListSources,
+  readStoredSet,
+} from './lists.ts';
 import type { InsightListBody, InsightListName, ListLimit, ListSource } from './lists.ts';
 import { DAY_MS, HOUR_MS } from './plan.ts';
 
@@ -114,12 +122,13 @@ async function readUncached(db: DbOrTx, input: InsightListRead): Promise<Insight
   const merge = (
     read: ReadonlyArray<DimsRead>,
     provisional = false,
-    stored: ListSource | null = null,
+    base: ListSource | null = null,
+    source: InsightListResult['source'] = 'merged',
   ) => {
     const sources = read.flatMap((row) => readStoredSet(spec, row.entries, row.other) ?? []);
     return result(
-      mergeListSources(spec, stored ? [stored, ...sources] : sources, options),
-      stored ? 'prebuilt' : 'merged',
+      mergeListSources(spec, base ? [base, ...sources] : sources, options),
+      source,
       provisional || read.some((row) => row.provisional),
       input.now,
     );
@@ -145,16 +154,31 @@ async function readUncached(db: DbOrTx, input: InsightListRead): Promise<Insight
         other:
           Array.isArray(other) && other.every((cell) => typeof cell === 'number') ? other : null,
       };
-      return merge(await rows('1h', today, hour + HOUR_MS), false, source);
+      return merge(await rows('1h', today, hour + HOUR_MS), false, source, 'prebuilt');
     }
   }
-  const [days, hours] = await Promise.all([
-    rows('1d', start, today),
-    rows('1h', start, hour + HOUR_MS),
-  ]);
+  // Closed days are read in parts and folded as they come, so up to 89 days of 1d
+  // rows are never held at once.
+  const daily = new Set<number>();
+  let days: InsightListBody | null = null;
+  let provisional = false;
+  const parts = dimsParts(db, {
+    projectId: input.projectId,
+    grain: '1d',
+    from: start,
+    to: today,
+    dim: DIM_OF_LIST[input.list],
+  });
+  for await (const part of parts) {
+    for (const row of part) {
+      daily.add(new Date(row.bucket_start).getTime());
+      provisional ||= row.provisional;
+    }
+    const sources = part.flatMap((row) => readStoredSet(spec, row.entries, row.other) ?? []);
+    days = foldListSources(spec, days, sources, options);
+  }
+  const hours = await rows('1h', start, hour + HOUR_MS);
   // 1d rows win their day; hourly rows count for today and any closed day without one.
-  const daily = new Set(days.map((row) => new Date(row.bucket_start).getTime()));
-  let fallback = false;
   const kept = hours.filter((row) => {
     const day = Math.floor(new Date(row.bucket_start).getTime() / DAY_MS) * DAY_MS;
     if (day >= today) {
@@ -163,10 +187,10 @@ async function readUncached(db: DbOrTx, input: InsightListRead): Promise<Insight
     if (daily.has(day)) {
       return false;
     }
-    fallback = true;
+    provisional = true;
     return true;
   });
-  return merge([...days, ...kept], fallback);
+  return merge(kept, provisional, days, 'merged');
 }
 
 /** One list for one range, from Postgres, cached for 60 s. */

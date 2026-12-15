@@ -1,6 +1,7 @@
 // One window per range (PR #1270 review): the overview, the host filter and both page lists
 // count the same UTC days, and a project that went quiet keeps no expired list.
-import { eq } from 'drizzle-orm';
+import { createHash } from 'node:crypto';
+import { and, eq } from 'drizzle-orm';
 import {
   afterAll,
   afterEach,
@@ -11,14 +12,20 @@ import {
   it,
   vi,
 } from 'vite-plus/test';
-import { rebuildProjectLists } from '../../src/analytics/insights/dims-writer.ts';
+import {
+  DIM_OF_LIST,
+  dimsParts,
+  rebuildProjectLists,
+} from '../../src/analytics/insights/dims-writer.ts';
 import { clearInsightsFreshnessCache } from '../../src/analytics/insights/freshness.ts';
+import { LIST_SPECS, mergeListSources, readStoredSet } from '../../src/analytics/insights/lists.ts';
+import type { InsightListBody } from '../../src/analytics/insights/lists.ts';
 import { DAY_MS, HOUR_MS, MINUTE_MS } from '../../src/analytics/insights/plan.ts';
-import { clearInsightListCache } from '../../src/analytics/insights/read.ts';
+import { clearInsightListCache, readInsightList } from '../../src/analytics/insights/read.ts';
 import type { PagesReportBody } from '../../src/analytics/insights/report-types.ts';
 import type { ProjectAnalyticsBody } from '../../src/analytics/visit-queries.ts';
 import app from '../../src/index.ts';
-import { insightLists } from '../../src/schema.ts';
+import { insightDims, insightLists } from '../../src/schema.ts';
 import {
   clearTables,
   createTestProject,
@@ -252,5 +259,70 @@ describe('one window per range', () => {
     // The rebuild no longer reaches the project, so the prune drops its lists.
     const stored = await env.db.select().from(insightLists).where(eq(insightLists.project_id, id));
     expect(stored).toEqual([]);
+  });
+  it('reads 89 days of 1d rows in parts and gets the list one merge would', async () => {
+    const { id } = await project();
+    // 300 long paths that barely compress, on each of 89 days: several MB of stored JSON.
+    const paths = Array.from({ length: 300 }, (_, index) => {
+      const hex = createHash('sha256').update(String(index)).digest('hex');
+      return `/` + hex + hex;
+    });
+    for (let offset = 1; offset <= 89; offset++) {
+      await seedPages(
+        id,
+        '1d',
+        day(offset),
+        paths.map((path, index): [string, number] => [path, index + 1 + (offset % 3)]),
+      );
+    }
+    const where = {
+      projectId: id,
+      grain: '1d' as const,
+      from: day(89),
+      to: TODAY,
+      dim: DIM_OF_LIST.pages,
+    };
+    const parts: Array<number> = [];
+    for await (const part of dimsParts(env.db, where)) {
+      parts.push(part.length);
+    }
+    expect(parts.length).toBeGreaterThan(1);
+    expect(parts.reduce((total, count) => total + count, 0)).toBe(89);
+
+    // The list the old single read made from every day at once.
+    const spec = LIST_SPECS.pages;
+    const all = await env.db
+      .select()
+      .from(insightDims)
+      .where(and(eq(insightDims.project_id, id), eq(insightDims.grain, '1d')));
+    const whole = mergeListSources(
+      spec,
+      all.flatMap((row) => readStoredSet(spec, row.entries, row.other) ?? []),
+      { limit: spec.daily },
+    );
+    const sameList = (body: InsightListBody) => ({ ...body, buckets: whole.buckets });
+
+    const merged = await readInsightList(env.db, {
+      projectId: id,
+      list: 'pages',
+      range: '90d',
+      now: NOW,
+      minimal: false,
+    });
+    expect(merged.source).toBe('merged');
+    expect(sameList(merged.body)).toEqual(whole);
+
+    await rebuildLists(TODAY);
+    const [stored] = await env.db
+      .select()
+      .from(insightLists)
+      .where(
+        and(
+          eq(insightLists.project_id, id),
+          eq(insightLists.list, 'pages'),
+          eq(insightLists.range, '90d'),
+        ),
+      );
+    expect(stored.body).toEqual(whole);
   });
 });

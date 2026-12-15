@@ -20,7 +20,7 @@ import {
   fitListBody,
   LIST_NAMES,
   LIST_SPECS,
-  mergeListSources,
+  foldListSources,
   readStoredSet,
 } from './lists.ts';
 import type { DimsRecord, InsightListBody, InsightListName } from './lists.ts';
@@ -159,13 +159,65 @@ export async function findNewProjects(
 const LIST_RANGES = { '30d': 29, '90d': 89 } as const;
 export type ListRange = keyof typeof LIST_RANGES;
 
-type DimsRowRead = {
-  project_id: string;
+/** One `insight_dims` row as the list reads see it. */
+export type DimsPartRow = {
   bucket_start: string | Date;
   dim: string;
   entries: unknown;
   other: unknown;
+  provisional: boolean;
 };
+
+/**
+ * Stored JSON one part of a long dims read may carry (`pg_column_size`, so
+ * compressed bytes). A 90-day read of a busy project is many MB of JSON; read whole,
+ * its parsed rows can outgrow a Worker's memory.
+ */
+const DIMS_PART_BYTES = 1024 * 1024;
+
+/**
+ * Reads the dims rows of one project in key order, in parts of about
+ * `DIMS_PART_BYTES` (at least one row each). The caller folds a part before the
+ * next is read, so it holds one part at a time.
+ */
+export async function* dimsParts(
+  db: DbOrTx,
+  where: Readonly<{
+    projectId: string;
+    grain: '1h' | '1d';
+    from: number;
+    to: number;
+    dim?: string;
+  }>,
+): AsyncGenerator<ReadonlyArray<DimsPartRow>> {
+  let after: DimsPartRow | undefined;
+  for (;;) {
+    const result = await db.execute<DimsPartRow>(sql`
+      SELECT bucket_start, dim, entries, other, provisional FROM (
+        SELECT bucket_start, dim, entries, other, provisional,
+          pg_column_size(entries) + pg_column_size(other) AS size,
+          sum(pg_column_size(entries) + pg_column_size(other))
+            OVER (ORDER BY bucket_start, dim) AS upto
+        FROM insight_dims
+        WHERE project_id = ${where.projectId} AND grain = ${where.grain}
+          AND bucket_start >= ${new Date(where.from).toISOString()}::timestamptz
+          AND bucket_start < ${new Date(where.to).toISOString()}::timestamptz
+          ${where.dim === undefined ? sql`` : sql`AND dim = ${where.dim}`}
+          ${
+            after === undefined
+              ? sql``
+              : sql`AND (bucket_start, dim) > (${new Date(after.bucket_start).toISOString()}::timestamptz, ${after.dim})`
+          }
+      ) part
+      WHERE upto - size < ${DIMS_PART_BYTES}
+      ORDER BY bucket_start, dim`);
+    if (result.rows.length === 0) {
+      return;
+    }
+    yield result.rows;
+    after = result.rows.at(-1);
+  }
+}
 
 /** SHA-256 of a body, as hex. */
 async function hashListBody(body: InsightListBody): Promise<string> {
@@ -181,32 +233,12 @@ export const DIM_OF_LIST = Object.fromEntries(
   LIST_NAMES.map((name) => [name, FAMILY_DIM[LIST_SPECS[name].family]]),
 ) as Readonly<Record<InsightListName, string>>;
 
-/** A 30d or 90d list from stored 1d dims rows of one project. */
-function buildRangeList(
-  name: InsightListName,
-  rows: ReadonlyArray<Pick<DimsRowRead, 'dim' | 'entries' | 'other'>>,
-): InsightListBody {
-  const spec = LIST_SPECS[name];
-  const dim = DIM_OF_LIST[name];
-  const sources = rows.flatMap((row) => {
-    const source = row.dim === dim ? readStoredSet(spec, row.entries, row.other) : null;
-    return source ? [source] : [];
-  });
-  if (sources.length === 0) {
-    return emptyListBody(spec);
-  }
-  return fitListBody(
-    spec,
-    mergeListSources(spec, sources, { limit: spec.daily }),
-    CACHE_MAX_BODY_BYTES,
-  );
-}
-
 /**
  * Rebuilds the 30d and 90d lists of up to `limit` projects in `range` whose
  * id sorts after `after`, from 1d dims rows of the 29 or 89 days before `dayEnd`.
- * A list whose hash is unchanged is not written. `minimal` leaves out lists
- * with paths or referrers.
+ * Each project is read in parts (`dimsParts`) and written before the next, so a
+ * round holds one project's lists at a time. A list whose hash and day are
+ * unchanged is not written. `minimal` leaves out lists with paths or referrers.
  */
 export async function rebuildProjectLists(
   db: Db,
@@ -234,33 +266,44 @@ export async function rebuildProjectLists(
   if (ids.length === 0) {
     return { projects: 0, written: 0, last: null };
   }
-  const dimsRows = await db.execute<DimsRowRead>(sql`
-    SELECT project_id, bucket_start, dim, entries, other FROM insight_dims
-    WHERE grain = '1d' AND bucket_start >= ${since}::timestamptz AND bucket_start < ${until}::timestamptz
-      AND project_id IN (${sql.join(
-        ids.map((id) => sql`${id}`),
-        sql`, `,
-      )})`);
-  const byProject = new Map<string, Array<DimsRowRead>>();
-  for (const row of dimsRows.rows) {
-    const list = byProject.get(row.project_id) ?? [];
-    list.push(row);
-    byProject.set(row.project_id, list);
-  }
-  const records: Array<Promise<Record<string, unknown>>> = [];
+  const names = LIST_NAMES.filter((name) => !(input.minimal && LIST_SPECS[name].minimalHidden));
   const generatedAt = new Date().toISOString();
+  let written = 0;
   for (const id of ids) {
-    const rows = byProject.get(id) ?? [];
-    for (const [range, days] of Object.entries(LIST_RANGES)) {
-      const from = input.dayEnd - days * DAY_MS;
-      const inRange = rows.filter((row) => new Date(row.bucket_start).getTime() >= from);
-      for (const name of LIST_NAMES) {
-        if (input.minimal && LIST_SPECS[name].minimalHidden) {
-          continue;
+    const merged = new Map<string, InsightListBody>();
+    const parts = dimsParts(db, {
+      projectId: id,
+      grain: '1d',
+      from: input.dayEnd - LIST_RANGES['90d'] * DAY_MS,
+      to: input.dayEnd,
+    });
+    for await (const part of parts) {
+      for (const [range, days] of Object.entries(LIST_RANGES)) {
+        const from = input.dayEnd - days * DAY_MS;
+        for (const name of names) {
+          const spec = LIST_SPECS[name];
+          const sources = part.flatMap((row) =>
+            row.dim === DIM_OF_LIST[name] && new Date(row.bucket_start).getTime() >= from
+              ? (readStoredSet(spec, row.entries, row.other) ?? [])
+              : [],
+          );
+          const key = `${range}:${name}`;
+          merged.set(
+            key,
+            foldListSources(spec, merged.get(key) ?? null, sources, { limit: spec.daily }),
+          );
         }
-        const body = buildRangeList(name, inRange);
-        records.push(
-          hashListBody(body).then((hash) => ({
+      }
+    }
+    const records = await Promise.all(
+      Object.keys(LIST_RANGES).flatMap((range) =>
+        names.map(async (name) => {
+          const spec = LIST_SPECS[name];
+          const folded = merged.get(`${range}:${name}`);
+          const body = folded
+            ? fitListBody(spec, folded, CACHE_MAX_BODY_BYTES)
+            : emptyListBody(spec);
+          return {
             project_id: id,
             list: name,
             range,
@@ -269,37 +312,30 @@ export async function rebuildProjectLists(
             data_through: until,
             tier: input.tier,
             estimated: !body.complete,
-            body_hash: hash,
-          })),
-        );
-      }
-    }
+            body_hash: await hashListBody(body),
+          };
+        }),
+      ),
+    );
+    const result = await db.execute<{ project_id: string }>(sql`
+      INSERT INTO insight_lists ("project_id", "list", "range", "body", "generated_at",
+        "data_through", "tier", "estimated", "body_hash")
+      SELECT v.project_id, v.list, v.range, v.body, v.generated_at, v.data_through, v.tier,
+        v.estimated, v.body_hash
+      FROM jsonb_to_recordset(${JSON.stringify(records)}::jsonb) AS v(project_id text, list text,
+        range text, body jsonb, generated_at timestamptz, data_through timestamptz, tier text,
+        estimated boolean, body_hash text)
+      JOIN projects p ON p.id = v.project_id AND p.status = 'active'
+      ON CONFLICT ("project_id", "list", "range") DO UPDATE SET
+        "body" = excluded."body", "generated_at" = excluded."generated_at",
+        "data_through" = excluded."data_through", "tier" = excluded."tier",
+        "estimated" = excluded."estimated", "body_hash" = excluded."body_hash"
+      WHERE insight_lists.body_hash IS DISTINCT FROM excluded.body_hash
+        -- A new day moves data_through even when the body is the same, so reads keep using it.
+        OR insight_lists.data_through IS DISTINCT FROM excluded.data_through
+      RETURNING insight_lists.project_id`);
+    written += result.rows.length;
   }
-  const rows = await Promise.all(records);
-  let written = 0;
-  await db.transaction(async (tx) => {
-    for (let start = 0; start < rows.length; start += RECORDS_PER_STATEMENT) {
-      const chunk = JSON.stringify(rows.slice(start, start + RECORDS_PER_STATEMENT));
-      const result = await tx.execute<{ project_id: string }>(sql`
-        INSERT INTO insight_lists ("project_id", "list", "range", "body", "generated_at",
-          "data_through", "tier", "estimated", "body_hash")
-        SELECT v.project_id, v.list, v.range, v.body, v.generated_at, v.data_through, v.tier,
-          v.estimated, v.body_hash
-        FROM jsonb_to_recordset(${chunk}::jsonb) AS v(project_id text, list text, range text,
-          body jsonb, generated_at timestamptz, data_through timestamptz, tier text,
-          estimated boolean, body_hash text)
-        JOIN projects p ON p.id = v.project_id AND p.status = 'active'
-        ON CONFLICT ("project_id", "list", "range") DO UPDATE SET
-          "body" = excluded."body", "generated_at" = excluded."generated_at",
-          "data_through" = excluded."data_through", "tier" = excluded."tier",
-          "estimated" = excluded."estimated", "body_hash" = excluded."body_hash"
-        WHERE insight_lists.body_hash IS DISTINCT FROM excluded.body_hash
-          -- A new day moves data_through even when the body is the same, so reads keep using it.
-          OR insight_lists.data_through IS DISTINCT FROM excluded.data_through
-        RETURNING insight_lists.project_id`);
-      written += result.rows.length;
-    }
-  });
   return { projects: ids.length, written, last: ids.at(-1) ?? null };
 }
 
