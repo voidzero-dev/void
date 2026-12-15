@@ -531,9 +531,9 @@ async function runPush(root: string, dialect: DatabaseDialect): Promise<void> {
   } catch (error) {
     failure = error;
   }
-  // drizzle-kit failed or couldn't start, or the declared triggers don't fit the tables it left:
-  // it exits 0 after an abort at its prompt. The tables are as they were, or partly pushed, so put
-  // back the triggers dropped above as they were, not as declared.
+  // drizzle-kit failed, was aborted or couldn't start, or SQLite rejected a declared trigger. The
+  // tables are as they were, or partly pushed, so put back the triggers dropped above as they
+  // were, not as declared.
   using db = new DatabaseSync(databasePath);
   const lost = restoreSqliteTriggers(db, before);
   if (failure !== undefined) {

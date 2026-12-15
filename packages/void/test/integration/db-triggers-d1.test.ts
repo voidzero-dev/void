@@ -372,8 +372,7 @@ describe('void db push with a trigger SQLite rejects', { timeout: 120_000 }, () 
     voidCli('db', 'push');
     const databasePath = resolveLocalD1Target(root).databasePath;
 
-    // drizzle-kit exits 0 after an abort at its prompt, leaving tables the declared triggers may
-    // not fit. A trigger SQLite rejects reaches the same point without a terminal.
+    // The push itself succeeds, then SQLite rejects a declared trigger.
     writeSchema({ action: 'inserted' });
     appendFileSync(
       join(root, 'db/schema.ts'),
