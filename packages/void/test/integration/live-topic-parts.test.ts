@@ -15,7 +15,7 @@ const SUBSCRIBERS = 300;
 // Real Durable Objects in workerd, through a built Worker: a topic past 256 subscribers splits
 // into parts, every subscriber gets each publish, a subscriber replaces itself in a full topic,
 // and a revoke reaches a subscriber in a part.
-it('serves 300 subscribers on one topic and revokes one of them', async () => {
+it('serves 300 subscribers on one full topic, replaces two in place and revokes one', async () => {
   const fixture = createIsolatedPlayground(repository, 'playground/ssr');
   onTestFinished(fixture.cleanup);
   const write = (path: string, source: string) => {
@@ -76,6 +76,7 @@ export const DELETE = defineHandler(async (c) => {
     expect(connection.status, server.output()).toBe(200);
     responses.push(connection);
     const frames = readEvents(connection.body!);
+    expect((await frames.next()).value).toContain('event: ready');
     subscribers.push(frames);
     const control = await fetch(`${url}?owner=${owner}`, {
       method: 'POST',

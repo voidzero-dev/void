@@ -3318,6 +3318,52 @@ describe('Cloudflare version activation', () => {
     },
   );
 
+  it.each([[[{ service: 'tail-worker' }]], [[]]])(
+    'carries explicit tail consumers through the version snapshot and trigger config: %j',
+    async (tailConsumers) => {
+      const directory = mkdtempSync(join(tmpdir(), 'void-version-tail-consumers-'));
+      const configPath = join(directory, 'wrangler.json');
+      const sourcePath = join(directory, 'source.json');
+      try {
+        writeFileSync(configPath, JSON.stringify({ name: 'app', tail_consumers: tailConsumers }));
+        const snapshot = readCloudflareTriggerConfig(configPath);
+        expect(snapshot.tailConsumers).toEqual(tailConsumers);
+        expect(
+          parseCloudflareVersionMessage(encodeCloudflareVersionMessage([], snapshot)),
+        ).toMatchObject({ triggerConfig: { tailConsumers } });
+        let applied: Record<string, unknown> | undefined;
+        const publish = (triggerConfig: CloudflareTriggerConfig) =>
+          deployCloudflareVersionTriggers({
+            runWrangler: operationFixture(async (args) => {
+              applied = readConfigArg(args);
+              return ok();
+            }),
+            workerName: 'app',
+            configPath,
+            triggerConfig,
+          });
+        await publish(snapshot);
+        expect(applied?.tail_consumers).toEqual(tailConsumers);
+        // Only authored tail consumers update the live Worker.
+        writeFileSync(sourcePath, JSON.stringify({ name: 'app' }));
+        const omitted = readCloudflareTriggerConfig(configPath, sourcePath);
+        expect(omitted).not.toHaveProperty('tailConsumers');
+        await publish(omitted);
+        expect(applied).not.toHaveProperty('tail_consumers');
+        applied = undefined;
+        await publish({ ...snapshot, preserve: true });
+        expect(applied).toBeUndefined();
+        expect(
+          parseCloudflareVersionMessage(
+            `void:${JSON.stringify({ schema: 2, migrations: [], triggerConfig: { ...snapshot, tailConsumers: [{ worker: 'tail-worker' }] } })}`,
+          ),
+        ).toBeNull();
+      } finally {
+        rmSync(directory, { recursive: true, force: true });
+      }
+    },
+  );
+
   it('carries Email Routing addresses through the trigger snapshot and the trigger config', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'void-version-addresses-'));
     const configPath = join(directory, 'wrangler.json');
@@ -5170,6 +5216,7 @@ describe('Cloudflare version activation', () => {
       crons: ['0 * * * *'],
       observability: { enabled: false },
       logpush: true,
+      tailConsumers: [{ service: 'previous-tail-worker' }],
     });
     const liveTraffic = {
       workers_dev: false,
@@ -5211,6 +5258,7 @@ describe('Cloudflare version activation', () => {
         crons: ['*/10 * * * *'],
         observability: { enabled: true, traces: { enabled: true } },
         logpush: false,
+        tailConsumers: [{ service: 'next-tail-worker' }],
       }),
       fetch: async () => Response.json({ ready: true }),
     });
@@ -5221,12 +5269,15 @@ describe('Cloudflare version activation', () => {
       triggers: { crons: ['*/10 * * * *'] },
       observability: { enabled: true, traces: { enabled: true } },
       logpush: false,
+      tail_consumers: [{ service: 'next-tail-worker' }],
     });
+    // Compensation republishes the previous version's tail consumers with its other settings.
     expect(publications[1]).toMatchObject({
       ...liveTraffic,
       triggers: { crons: ['0 * * * *'] },
       observability: { enabled: false },
       logpush: true,
+      tail_consumers: [{ service: 'previous-tail-worker' }],
     });
     expect(publications[1].queues).toEqual({ consumers: [] });
   });

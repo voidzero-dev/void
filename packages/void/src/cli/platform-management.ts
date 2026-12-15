@@ -828,6 +828,7 @@ export async function runInstalledPlatformCommand(
           checkpoint: databaseLock?.checkpoint,
           assertWorkflowRollbackSafe: databaseLock?.assertWorkflowRollbackSafe,
           assertFlagsRollbackSafe: databaseLock?.assertFlagsRollbackSafe,
+          assertProjectLimitsRollbackSafe: databaseLock?.assertProjectLimitsRollbackSafe,
           liftProjectZeroTrustFence: databaseLock?.liftProjectZeroTrustFence,
           prepareDatabase: databaseLock?.prepareDatabase,
           prepareSandboxDrain: databaseLock?.prepareSandboxDrain,

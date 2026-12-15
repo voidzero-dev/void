@@ -1,0 +1,419 @@
+import { eventStream } from '../sse/index.ts';
+import type { SseStream } from '../sse/index.ts';
+import type {
+  LiveControlErrorCode,
+  LiveControlOperationResult,
+  LiveControlResponse,
+  LiveLimits,
+  LiveReadyEvent,
+} from './index.ts';
+import { internalUrl, topicDigest } from './names.ts';
+import {
+  encodedLiveEventSize,
+  liveEvent,
+  payloadTooLargeResponse,
+  topicStub,
+} from './server-protocol.ts';
+import type {
+  ConnectRequest,
+  ControlRequest,
+  DeliveryRequest,
+  DeliveryResponse,
+  LiveDurableObjectEnv,
+  RegisterRequest,
+  RegisterResponse,
+  RevokedNotice,
+  StaleCheckRequest,
+  StaleCheckResponse,
+  SubscriberRow,
+} from './server-protocol.ts';
+
+type ActiveSubscription = {
+  id: string;
+  topic: string;
+  topicKey: string;
+  /** The topic part holding this subscription's row. */
+  part: number;
+  generation: number;
+  revision: number;
+  active: boolean;
+};
+
+type ActiveConnection = {
+  stream: SseStream;
+  abort: AbortController;
+  owner: string | null;
+  generation: number;
+  subscriptions: Map<string, ActiveSubscription>;
+  writeChain: Promise<void>;
+  queued: number;
+  /**
+   * The last subscription revision this connection issued. It never restarts, so a topic row
+   * left by an earlier subscription with the same id can't match a newer one.
+   */
+  revision: number;
+  /**
+   * Subscribe revisions whose topic registration hasn't answered yet, and whether a revoke reached
+   * them meanwhile. The topic may already deliver to them, so they aren't stale.
+   */
+  registering: Map<number, { revoked: boolean }>;
+  limits: LiveLimits;
+};
+
+const GENERATION_KEY = 'connection:generation';
+
+/**
+ * One browser connection: its event stream, its subscriptions, and the control requests that
+ * change them. Topics deliver to it and ask it which of their rows are stale.
+ */
+export class LiveConnection {
+  private connection: ActiveConnection | null = null;
+
+  constructor(
+    private readonly state: DurableObjectState,
+    private readonly env: LiveDurableObjectEnv,
+  ) {}
+
+  async connect(message: ConnectRequest): Promise<Response> {
+    const previous = this.connection;
+    if (previous) {
+      const active = [...previous.subscriptions.values()].filter((sub) => sub.active);
+      for (const subscription of previous.subscriptions.values()) {
+        subscription.active = false;
+      }
+      previous.abort.abort();
+      await this.unregisterTopics(message.streamId, message.connectionId, active);
+    }
+
+    const generation = ((await this.state.storage.get<number>(GENERATION_KEY)) ?? 0) + 1;
+    await this.state.storage.put(GENERATION_KEY, generation);
+    const abort = new AbortController();
+
+    return eventStream(
+      async (stream) => {
+        const subscriptions =
+          previous?.owner === message.owner
+            ? previous.subscriptions
+            : new Map<string, ActiveSubscription>();
+        for (const subscription of subscriptions.values()) {
+          subscription.active = false;
+        }
+        this.connection = {
+          stream,
+          abort,
+          owner: message.owner,
+          generation,
+          subscriptions,
+          writeChain: Promise.resolve(),
+          queued: 0,
+          revision: 0,
+          registering: new Map(),
+          limits: message.limits,
+        };
+        try {
+          await stream.comment('connected');
+          // Clients size their control requests by this.
+          await stream.send({
+            event: 'ready',
+            data: {
+              maxOperationsPerControlRequest: message.limits.maxOperationsPerControlRequest,
+            } satisfies LiveReadyEvent,
+          });
+          await stream.closed;
+        } finally {
+          const active = [...subscriptions.values()].filter(
+            (sub) => sub.active && sub.generation === generation,
+          );
+          for (const sub of active) {
+            sub.active = false;
+          }
+          if (this.connection?.generation === generation) {
+            this.connection = null;
+          }
+          await this.unregisterTopics(message.streamId, message.connectionId, active);
+        }
+      },
+      { signal: abort.signal, keepAlive: { intervalMs: 15_000, comment: 'keep-alive' } },
+    );
+  }
+
+  async control(message: ControlRequest): Promise<Response> {
+    const connection = this.connection;
+    if (!connection) {
+      return controlBatchError('CONNECTION_NOT_FOUND', 'live: connection is not open.', 404);
+    }
+    if (connection.owner !== message.owner) {
+      return controlBatchError('OWNER_MISMATCH', 'live: connection owner mismatch.', 403);
+    }
+
+    const results: Array<LiveControlOperationResult> = [];
+    for (const operation of message.operations) {
+      if (operation.kind === 'unsubscribe') {
+        const existing = connection.subscriptions.get(operation.id);
+        if (existing) {
+          existing.active = false;
+          await this.unregisterTopics(message.streamId, message.connectionId, [existing]);
+          connection.subscriptions.delete(operation.id);
+        }
+        results.push({ ok: true, kind: 'unsubscribe', id: operation.id });
+        continue;
+      }
+
+      if (
+        !connection.subscriptions.has(operation.id) &&
+        activeSubscriptionCount(connection) >= message.limits.maxSubscriptionsPerConnection
+      ) {
+        results.push({
+          ok: false,
+          kind: 'subscribe',
+          id: operation.id,
+          error: { code: 'SUBSCRIPTION_LIMIT', message: 'live: subscription limit reached.' },
+        });
+        continue;
+      }
+
+      const topicKey = await topicDigest(message.streamId, operation.topic);
+      const existing = connection.subscriptions.get(operation.id);
+      const revision = ++connection.revision;
+      const row: SubscriberRow = {
+        streamId: message.streamId,
+        topic: operation.topic,
+        topicKey,
+        connectionId: message.connectionId,
+        subscriptionId: operation.id,
+        generation: connection.generation,
+        revision,
+        lastSeenAt: Date.now(),
+        owner: connection.owner,
+      };
+      const registration = { revoked: false };
+      // The topic may deliver to the row or revoke it as soon as it's stored, so it counts as
+      // live until the subscription below is active.
+      connection.registering.set(revision, registration);
+      try {
+        const response = await topicStub(this.env, message.streamId, topicKey).fetch(
+          internalUrl('/register'),
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              ...row,
+              limits: message.limits,
+              authorizedAt: message.authorizedAt,
+              resume: operation.resume,
+              ...(existing?.topicKey === topicKey && { replacingPart: existing.part }),
+            } satisfies RegisterRequest),
+          },
+        );
+        if (!response.ok && !registration.revoked) {
+          results.push({
+            ok: false,
+            kind: 'subscribe',
+            id: operation.id,
+            error:
+              response.status === 409
+                ? { code: 'TOPIC_FULL', message: 'live: topic subscription limit reached.' }
+                : response.status === 403
+                  ? revokedError()
+                  : { code: 'INTERNAL_ERROR', message: await response.text() },
+          });
+          continue;
+        }
+        const registered = registration.revoked ? null : await response.json<RegisterResponse>();
+        if (existing && registered) {
+          existing.active = false;
+          await this.unregisterTopics(message.streamId, message.connectionId, [existing]);
+        }
+        if (!registered || registration.revoked) {
+          if (existing && registered) {
+            // The old subscription was unregistered above, so it's gone too.
+            connection.subscriptions.delete(operation.id);
+          }
+          results.push({ ok: false, kind: 'subscribe', id: operation.id, error: revokedError() });
+          continue;
+        }
+        connection.subscriptions.set(operation.id, {
+          id: operation.id,
+          topic: operation.topic,
+          topicKey,
+          part: registered.part,
+          generation: connection.generation,
+          revision,
+          active: true,
+        });
+        results.push({
+          ok: true,
+          kind: 'subscribe',
+          id: operation.id,
+          topic: operation.topic,
+          ...(registered.cursor !== undefined && { cursor: registered.cursor }),
+          ...(registered.missed !== undefined && { missed: registered.missed }),
+        });
+      } finally {
+        connection.registering.delete(revision);
+      }
+    }
+
+    return Response.json({
+      accepted: true,
+      connectionId: message.connectionId,
+      results,
+    } satisfies LiveControlResponse);
+  }
+
+  deliver(message: DeliveryRequest): Response {
+    const connection = this.connection;
+    if (!connection) {
+      return new Response('connection missing', { status: 410 });
+    }
+
+    let delivered = 0;
+    const stale: Array<number> = [];
+    for (const [index, row] of message.subscriptions.entries()) {
+      if (isStaleSubscriber(row, connection)) {
+        stale.push(index);
+        continue;
+      }
+      if (connection.queued >= connection.limits.maxQueuedEventsPerConnection) {
+        connection.abort.abort();
+        if (this.connection === connection) {
+          this.connection = null;
+        }
+        return new Response('connection queue full', { status: 410 });
+      }
+      const event = liveEvent(row.subscriptionId, message);
+      if (encodedLiveEventSize(event) > connection.limits.maxEncodedEventSize) {
+        return payloadTooLargeResponse(connection.limits.maxEncodedEventSize);
+      }
+      this.write(connection, 'message', event);
+      delivered++;
+    }
+    return Response.json({ delivered, stale } satisfies DeliveryResponse);
+  }
+
+  /** A topic removed these subscriptions with `live.revoke()`. Tell the client and forget them. */
+  revoked(message: RevokedNotice): Response {
+    const connection = this.connection;
+    if (!connection) {
+      return new Response('connection missing', { status: 410 });
+    }
+    for (const row of message.subscriptions) {
+      const registration =
+        row.generation === connection.generation
+          ? connection.registering.get(row.revision)
+          : undefined;
+      if (registration) {
+        // Its subscribe answers REVOKED instead of a revoked event.
+        registration.revoked = true;
+        continue;
+      }
+      if (isStaleSubscriber(row, connection)) {
+        continue;
+      }
+      const subscription = connection.subscriptions.get(row.subscriptionId);
+      if (subscription) {
+        subscription.active = false;
+        connection.subscriptions.delete(row.subscriptionId);
+      }
+      this.write(connection, 'revoked', {
+        subscriptionId: row.subscriptionId,
+        topic: row.topic,
+        code: 'REVOKED' satisfies LiveControlErrorCode,
+      });
+    }
+    return Response.json({ ok: true });
+  }
+
+  private write(connection: ActiveConnection, event: string, data: unknown): void {
+    connection.queued++;
+    connection.writeChain = connection.writeChain
+      .catch(() => {})
+      .then(() => connection.stream.send({ event, data }))
+      .catch(() => {
+        if (this.connection === connection) {
+          this.connection = null;
+        }
+        connection.abort.abort();
+      })
+      .finally(() => {
+        connection.queued--;
+      });
+  }
+
+  check(message: StaleCheckRequest): Response {
+    const connection = this.connection;
+    if (!connection) {
+      return new Response('connection missing', { status: 410 });
+    }
+
+    const stale: Array<number> = [];
+    for (const [index, row] of message.subscriptions.entries()) {
+      if (isStaleSubscriber(row, connection)) {
+        stale.push(index);
+      }
+    }
+    return Response.json({ stale } satisfies StaleCheckResponse);
+  }
+
+  /**
+   * Remove the topic rows of subscriptions that are already inactive. This is cleanup only:
+   * a row a topic keeps is stale, so its next publish or prune drops it instead of
+   * delivering. One topic failing must not stop the others, or the caller.
+   */
+  private async unregisterTopics(
+    streamId: string,
+    connectionId: string,
+    subscriptions: Array<ActiveSubscription>,
+  ): Promise<void> {
+    await Promise.allSettled(
+      subscriptions.map((subscription) =>
+        topicStub(this.env, streamId, subscription.topicKey, subscription.part).fetch(
+          internalUrl('/unregister'),
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              streamId,
+              topic: subscription.topic,
+              topicKey: subscription.topicKey,
+              connectionId,
+              subscriptionId: subscription.id,
+              revision: subscription.revision,
+              generation: subscription.generation,
+            }),
+          },
+        ),
+      ),
+    );
+  }
+}
+
+function revokedError() {
+  return {
+    code: 'REVOKED',
+    message: 'live: access to this topic was revoked.',
+  } satisfies { code: LiveControlErrorCode; message: string };
+}
+
+function controlBatchError(code: LiveControlErrorCode, message: string, status: number): Response {
+  return Response.json({ accepted: false, error: { code, message } }, { status });
+}
+
+function activeSubscriptionCount(connection: ActiveConnection): number {
+  let count = 0;
+  for (const subscription of connection.subscriptions.values()) {
+    if (subscription.active) {
+      count++;
+    }
+  }
+  return count;
+}
+
+function isStaleSubscriber(row: SubscriberRow, connection: ActiveConnection): boolean {
+  if (row.generation !== connection.generation) {
+    return true;
+  }
+  if (connection.registering.has(row.revision)) {
+    return false;
+  }
+  const subscription = connection.subscriptions.get(row.subscriptionId);
+  return !subscription || !subscription.active || subscription.revision !== row.revision;
+}

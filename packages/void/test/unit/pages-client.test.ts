@@ -35,7 +35,7 @@ import type { CloudContext } from '../../src/runtime/handler/index.ts';
 import {
   createPageGetHandler,
   createPageMutationHandler,
-  createNamedActionMarker,
+  createPageRouteMarker,
   createRoutingRuntime,
 } from '../../src/runtime/routing/index.ts';
 import type { RoutingContext } from '../../src/runtime/routing/index.ts';
@@ -59,6 +59,20 @@ declare module 'void/routes' {
 type TestRouterConfig = Partial<Omit<VoidRouterConfig, 'adapter'>> & {
   adapter?: Partial<VoidRouterConfig['adapter']>;
 };
+
+/** The build the stubbed document names in its `<meta>`, as a server-rendered page does. */
+let stubbedPageBuild: string | null = null;
+
+function stubPageBuild(build: string): void {
+  stubbedPageBuild = build;
+}
+
+function stubPageBuildMeta(selector: string): { getAttribute(name: string): string | null } | null {
+  const build = stubbedPageBuild;
+  return selector === 'meta[name="void-pages-build"]' && build !== null
+    ? { getAttribute: (name) => (name === 'content' ? build : null) }
+    : null;
+}
 
 function stubClientGlobals(origin = 'http://localhost') {
   const documentStub = {
@@ -85,7 +99,7 @@ function stubClientGlobals(origin = 'http://localhost') {
       querySelectorAll: vi.fn(() => []),
     },
     body: { replaceChildren: vi.fn() },
-    querySelector: vi.fn(() => null),
+    querySelector: vi.fn(stubPageBuildMeta),
   };
 
   vi.stubGlobal('document', documentStub);
@@ -154,6 +168,7 @@ function createTestRouter({ adapter, ...config }: TestRouterConfig = {}) {
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
+  stubbedPageBuild = null;
 });
 
 describe('Pages build recovery', () => {
@@ -172,7 +187,7 @@ describe('Pages build recovery', () => {
 
   it('reloads the destination when another build answered the navigation', async () => {
     stubClientGlobals();
-    vi.stubEnv('__VOID_PAGES_BUILD_ID', 'build-2');
+    stubPageBuild('build-2');
     const fetch = vi.fn(async () => staleJson(stalePage));
     vi.stubGlobal('fetch', fetch);
     const applyUpdate = vi.fn();
@@ -194,7 +209,7 @@ describe('Pages build recovery', () => {
 
   it('drops a prefetch from another build and reloads on the visit instead', async () => {
     stubClientGlobals();
-    vi.stubEnv('__VOID_PAGES_BUILD_ID', 'build-2');
+    stubPageBuild('build-2');
     vi.stubGlobal(
       'fetch',
       vi.fn(async () => staleJson(stalePage)),
@@ -210,7 +225,7 @@ describe('Pages build recovery', () => {
 
   it('treats a response from a server with no build id as unchanged', async () => {
     stubClientGlobals();
-    vi.stubEnv('__VOID_PAGES_BUILD_ID', 'build-2');
+    stubPageBuild('build-2');
     // An older Void names no build. It is not evidence of a new one.
     vi.stubGlobal(
       'fetch',
@@ -245,7 +260,7 @@ describe('Pages build recovery', () => {
     ['a reload response for another build', staleReloadResponse],
   ])('reloads a destination once, then stops on %s', async (_, response) => {
     stubClientGlobals();
-    vi.stubEnv('__VOID_PAGES_BUILD_ID', 'build-2');
+    stubPageBuild('build-2');
     stubReloadGuard();
     vi.stubGlobal(
       'fetch',
@@ -272,7 +287,7 @@ describe('Pages build recovery', () => {
     ['the recovery page', true],
   ])('skips %s when a newer visit took over', async (_, reloadSpent) => {
     stubClientGlobals();
-    vi.stubEnv('__VOID_PAGES_BUILD_ID', 'build-2');
+    stubPageBuild('build-2');
     stubReloadGuard();
     if (reloadSpent) {
       sessionStorage.setItem(
@@ -312,7 +327,7 @@ describe('Pages build recovery', () => {
 
   it('reloads when a refresh of a URL with a fragment is answered by another build', async () => {
     stubClientGlobals();
-    vi.stubEnv('__VOID_PAGES_BUILD_ID', 'build-2');
+    stubPageBuild('build-2');
     stubReloadGuard();
     const reload = vi.fn();
     Object.assign(window.location, { pathname: '/docs', hash: '#install', reload });
@@ -332,7 +347,7 @@ describe('Pages build recovery', () => {
 
   it('reloads a refresh with a fragment inside a Capacitor app', async () => {
     stubClientGlobals('capacitor://localhost');
-    vi.stubEnv('__VOID_PAGES_BUILD_ID', 'build-2');
+    stubPageBuild('build-2');
     stubReloadGuard();
     const reload = vi.fn();
     Object.assign(window.location, { pathname: '/docs', hash: '#install', reload });
@@ -351,7 +366,7 @@ describe('Pages build recovery', () => {
 
   it('shows the recovery page inside a Capacitor app when the retry is stale too', async () => {
     stubClientGlobals('capacitor://localhost');
-    vi.stubEnv('__VOID_PAGES_BUILD_ID', 'build-2');
+    stubPageBuild('build-2');
     stubReloadGuard();
     vi.stubGlobal(
       'fetch',
@@ -368,7 +383,7 @@ describe('Pages build recovery', () => {
 
   it('reloads a back/forward visit to an entry with a fragment answered by another build', async () => {
     stubClientGlobals();
-    vi.stubEnv('__VOID_PAGES_BUILD_ID', 'build-2');
+    stubPageBuild('build-2');
     stubReloadGuard();
     const reload = vi.fn();
     vi.stubGlobal(
@@ -387,7 +402,7 @@ describe('Pages build recovery', () => {
 
   it('reloads a back/forward visit whose prefetch was answered by another build', async () => {
     stubClientGlobals();
-    vi.stubEnv('__VOID_PAGES_BUILD_ID', 'build-2');
+    stubPageBuild('build-2');
     const reload = vi.fn();
     vi.stubGlobal(
       'fetch',
@@ -404,7 +419,7 @@ describe('Pages build recovery', () => {
 
   it('spends one reload on a stale prefetch, then stops when the retry is stale too', async () => {
     stubClientGlobals();
-    vi.stubEnv('__VOID_PAGES_BUILD_ID', 'build-2');
+    stubPageBuild('build-2');
     stubReloadGuard();
     vi.stubGlobal(
       'fetch',
@@ -444,7 +459,7 @@ describe('Pages build recovery', () => {
 
   it('reloads the page a mutation redirected to when another build rendered it', async () => {
     stubClientGlobals();
-    vi.stubEnv('__VOID_PAGES_BUILD_ID', 'build-2');
+    stubPageBuild('build-2');
     stubReloadGuard();
     const fetch = redirectThen(303, staleJson({ ...stalePage, url: '/items/1' }));
     vi.stubGlobal('fetch', fetch);
@@ -462,7 +477,7 @@ describe('Pages build recovery', () => {
 
   it('keeps a mutation response that a 307 redirect answered, from any build', async () => {
     stubClientGlobals();
-    vi.stubEnv('__VOID_PAGES_BUILD_ID', 'build-2');
+    stubPageBuild('build-2');
     stubReloadGuard();
     vi.stubGlobal('fetch', redirectThen(307, staleJson({ ...stalePage, url: '/items/1' })));
     const applyUpdate = vi.fn();
@@ -477,7 +492,7 @@ describe('Pages build recovery', () => {
 
   it('applies a mutation answered by another build and never reloads', async () => {
     stubClientGlobals();
-    vi.stubEnv('__VOID_PAGES_BUILD_ID', 'build-2');
+    stubPageBuild('build-2');
     vi.stubGlobal(
       'fetch',
       vi.fn(async () => staleJson(stalePage)),
@@ -971,7 +986,7 @@ describe('createVoidRouter', () => {
       const app = new Hono();
       const runtime = createRoutingRuntime(app, { nodeTarget: true });
       app.use(runtime.contextMiddleware);
-      app.use(createNamedActionMarker(matchedRoutes));
+      app.use(createPageRouteMarker(matchedRoutes, { notFoundPage: false }));
       app.post(
         '/editor',
         createPageMutationHandler({
@@ -5617,7 +5632,7 @@ describe('page clientProps', () => {
   });
 
   it('recovers from a newer deployment whose chunks this tab cannot load', async () => {
-    vi.stubEnv('__VOID_PAGES_BUILD_ID', 'build-1');
+    stubPageBuild('build-1');
     const { router, fetch, applyUpdate } = await createRouter(async () => {
       throw new TypeError('Failed to fetch dynamically imported module');
     });

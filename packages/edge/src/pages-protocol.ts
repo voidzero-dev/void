@@ -8,6 +8,14 @@ export const PAGES_PROTOCOL_VERSION = '2';
  */
 export const PAGES_BUILD_HEADER = 'X-VoidPages-Build';
 
+/**
+ * The `<meta name>` that carries the build of a server-rendered or prerendered
+ * page. The Pages client reads its own build from the document it started on, so
+ * the id never sits in a JavaScript chunk, where it would rename the chunk, and
+ * every chunk importing it, on each deploy.
+ */
+export const PAGES_BUILD_META = 'void-pages-build';
+
 export const PAGE_ACTION_RESULT_HEADER = 'X-VoidPages-Action-Result';
 export const PAGE_ACTION_RESULT_TYPE = 'application/vnd.void.action-result+json';
 export const PAGE_ACTION_VALIDATION_HEADER = 'X-VoidPages-Action-Validation';

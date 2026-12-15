@@ -39,7 +39,7 @@ import type { TestEnv } from './helpers.ts';
 import { liveProject, saveSecurityPolicy } from './security-fixtures.ts';
 
 const CF = '@cf/zai-org/glm-5.3';
-const DEEPSEEK = '@cf/deepseek-ai/deepseek-v4.1-flash-1017';
+const DEEPSEEK = '@cf/deepseek-ai/deepseek-v4.1-flash-1214';
 const OPUS = 'anthropic/claude-opus-5.5';
 const NOV = '2026-11-01';
 const NOW = Date.parse('2026-11-18T12:00:00.000Z');

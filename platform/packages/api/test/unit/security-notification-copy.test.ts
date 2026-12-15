@@ -1,5 +1,8 @@
-import { expect, it } from 'vite-plus/test';
-import { composeSecurityFindingsEmail } from '../../src/security/notification-copy.ts';
+import { describe, expect, it } from 'vite-plus/test';
+import {
+  composeSecurityFindingsEmail,
+  composeSecurityPublicHeldEmail,
+} from '../../src/security/notification-copy.ts';
 import type { SecurityFindingsEmailData } from '../../src/security/notification-copy.ts';
 
 const DATA: SecurityFindingsEmailData = {
@@ -40,4 +43,44 @@ it('says a full scan in parts covered part of the project, not the whole of it',
   );
   const diff = { ...DATA, tier: 'built_diff' as const, baseDeploymentId: 'dpl_7c20' };
   expect(scanned({ ...diff, inParts: true })).toContain('changes since dpl_7c20 · built diff');
+});
+
+describe('the held-request email under public approval', () => {
+  const held = (
+    publicApproval: 'project' | 'admin',
+    state: 'held_no_result' | 'held_findings' | 'needs_deploy',
+  ) => {
+    const content = composeSecurityPublicHeldEmail(
+      {
+        platform: 'Acme',
+        slug: 'acme-web',
+        requestedBy: 'a project admin',
+        requestedAt: Date.UTC(2026, 11, 1),
+        scanned: null,
+        blockers: [],
+        blockerCount: state === 'held_findings' ? 1 : 0,
+        state,
+        noResultReason: state === 'held_no_result' ? 'failed installation' : null,
+        publicApproval,
+      },
+      { kind: 'requester' },
+    );
+    return [...content.notes, ...content.actions].join('\n');
+  };
+
+  it('offers the bypass command only when project members can bypass', () => {
+    for (const state of ['held_no_result', 'needs_deploy'] as const) {
+      expect(held('project', state)).toContain('Bypass:  void project zero-trust bypass');
+      expect(held('project', state)).toContain('or bypass the scan.');
+      expect(held('admin', state)).not.toContain('void project zero-trust bypass');
+      expect(held('admin', state)).toContain('or ask a platform administrator to bypass the scan.');
+    }
+  });
+
+  it('says only a platform administrator dismisses an urgent finding under admin approval', () => {
+    expect(held('admin', 'held_findings')).toContain(
+      'Only a platform administrator can resolve an urgent finding as false-positive or accepted-risk.',
+    );
+    expect(held('project', 'held_findings')).not.toContain('platform administrator');
+  });
 });
