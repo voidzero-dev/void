@@ -647,6 +647,18 @@ describe('operator argument and help coverage', () => {
       "Unknown flag '--all'",
     );
   });
+  it('pages a project audit log', () => {
+    expect(
+      parseOperatorArgs(['project', 'audit-log', 'prj_1', '--page', '2', '--limit', '50']),
+    ).toMatchObject({
+      method: 'GET',
+      path: '/projects/prj_1/audit-log',
+      query: { page: '2', limit: '50' },
+    });
+    expect(() => parseOperatorArgs(['project', 'audit-log', 'prj_1', '--limit', '101'])).toThrow(
+      '--limit must be an integer from 1 to 100',
+    );
+  });
   it('routes asset migration inventory with bounded pagination', () => {
     expect(
       parsePlatformArgs(['system', 'asset-migrations', '--page', '2', '--limit', '100']),
