@@ -1,7 +1,10 @@
 import { isRecord } from '@void/deploy-core';
 import type { DeployManifest } from '@void/deploy-core';
 import type { VoidConfig } from '../config.ts';
-import { managedCloudflareKeySupport } from './managed-cloudflare-support.ts';
+import {
+  managedCloudflareKeySupport,
+  resolveManagedCloudflareSettings,
+} from './managed-cloudflare-support.ts';
 
 export const MANAGED_CLOUDFLARE_SUPPORT_DOCS =
   'https://void.cloud/reference/cloudflare-platform-support';
@@ -188,11 +191,19 @@ export function checkManagedCloudflareBindings(
     ['r2_buckets', [bindings.r2 ?? [], voidBindingName(inferred.storage, 'STORAGE')]],
     // Dev sync never writes these, so every unbound entry is the app's own.
     ['hyperdrive', [bindings.hyperdrive ?? [], []]],
-    // Keys with a `platform` entry in the support table write their own binding, so they always
-    // match here.
   ]);
   const unprovided: Array<string> = [];
   const leftovers: Array<string> = [];
+  // A Worker manifest carries every binding a key's platform entry resolves; a static one carries
+  // none, so the platform would have nothing to bind.
+  for (const { key, fields } of resolveManagedCloudflareSettings(config, { needsBrowser: false })) {
+    const resolved = fields.bindings ?? {};
+    for (const field of Object.keys(resolved) as Array<keyof typeof resolved>) {
+      if (bindings[field] !== resolved[field]) {
+        unprovided.push(`cloudflare.${key} binding ${String(resolved[field])}`);
+      }
+    }
+  }
   for (const [key, value] of Object.entries(config.cloudflare ?? {})) {
     const kind = kinds.get(key);
     if (kind) {
