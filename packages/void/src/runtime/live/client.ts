@@ -89,7 +89,8 @@ type AcceptedResult = Extract<LiveControlOperationResult, { ok: true }>;
 
 /**
  * Everything the client knows about one `subscribe()` call: its status, its one retry timer,
- * whether a request for it is out, and its promise. Only the functions that take it change it.
+ * whether a request for it is out, and its promise. Only the transition functions under
+ * "Subscriptions" write its lifecycle fields.
  */
 type Subscription = {
   readonly id: string;
@@ -98,6 +99,11 @@ type Subscription = {
   readonly onEvent?: (event: LiveClientEvent) => void;
   readonly onStatus?: (status: LiveSubscriptionStatus) => void;
   status: LiveSubscriptionStatus;
+  /**
+   * The status `onStatus` last received. Only the current subscription for an id reports, so a
+   * replaced one that the server accepts reports `live` only if it's restored.
+   */
+  reported: LiveSubscriptionStatus | null;
   /** The last topic cursor this subscription saw, sent as `resume` when it subscribes again. */
   cursor?: string;
   /** The server accepted it at least once, so a later subscribe is a resume. */
@@ -123,7 +129,8 @@ type Subscription = {
 type PendingOperation = {
   operation: LiveControlOperation;
   resolve: (result: AcceptedResult) => void;
-  reject: (error: unknown) => void;
+  /** `wholeRequest` is true when the request failed as a whole, not this one operation. */
+  reject: (error: unknown, wholeRequest?: boolean) => void;
 };
 
 type LiveRevokedEvent = { subscriptionId: string; topic: string; code: LiveControlErrorCode };
@@ -177,11 +184,14 @@ export function connectLiveStream(
     source: null as EventSourceLike | null,
     opening: null as Promise<void> | null,
     rejectOpening: null as ((error: Error) => void) | null,
+    /** One retry for the whole connection: reopening the stream or restoring its subscriptions. */
     timer: null as ReturnType<typeof setTimeout> | null,
     retryAt: 0,
-    /** Failed opens since the last successful one. */
+    /** Why the connection is retrying, reported to subscriptions that wait for it. */
+    error: null as LiveSubscriptionError | null,
+    /** Failures in a row since the last restore succeeded. */
     attempt: 0,
-    /** A reconnect is waiting for the tab to be visible. */
+    /** The retry is waiting for the tab to be visible. */
     waitingForVisible: false,
     /** The server lost this connection's subscriptions: the next request restores them. */
     resubscribe: false,
@@ -206,43 +216,58 @@ export function connectLiveStream(
     }
   }
 
-  // Subscriptions
+  // Subscriptions. The functions in this section are the only writers of a subscription's
+  // lifecycle fields, so each change leaves the record whole.
 
   function isCurrent(subscription: Subscription): boolean {
     return !closed && subscriptions.get(subscription.id) === subscription;
   }
 
   function setStatus(subscription: Subscription, status: LiveSubscriptionStatus): void {
-    if (sameStatus(subscription.status, status)) {
-      return;
-    }
     subscription.status = status;
-    emitStatus(subscription);
+    if (isCurrent(subscription)) {
+      report(subscription);
+    }
   }
 
-  function emitStatus(subscription: Subscription): void {
+  /** Tells `onStatus` the subscription's status, unless it already has it. */
+  function report(subscription: Subscription): void {
+    const { status, reported } = subscription;
+    if (reported && sameStatus(reported, status)) {
+      return;
+    }
+    subscription.reported = status;
     try {
-      subscription.onStatus?.(subscription.status);
+      subscription.onStatus?.(status);
     } catch (error) {
       reportError(error);
     }
   }
 
-  function clearRetry(subscription: Subscription): void {
+  /** Replaces the subscription's retry with none, one when the tab is visible, or a timer. */
+  function setRetry(subscription: Subscription, retry: number | 'visible' | null): void {
     if (subscription.timer !== null) {
       clearTimeout(subscription.timer);
       subscription.timer = null;
     }
-    subscription.retryWhenVisible = false;
+    subscription.retryWhenVisible = retry === 'visible';
+    if (typeof retry === 'number') {
+      subscription.timer = setTimeout(() => {
+        subscription.timer = null;
+        if (isCurrent(subscription) && !subscription.ended && !subscription.removing) {
+          sendSubscribe(subscription);
+        }
+      }, retry);
+    }
   }
 
   function subscribeEntry(subscription: Subscription): PendingOperation {
-    clearRetry(subscription);
+    setRetry(subscription, null);
     subscription.sending = true;
     return {
       operation: subscribeOperation(subscription),
       resolve: (result) => accepted(subscription, result),
-      reject: (error) => failed(subscription, error),
+      reject: (error, wholeRequest) => failed(subscription, error, wholeRequest === true),
     };
   }
 
@@ -252,20 +277,23 @@ export function connectLiveStream(
 
   function accepted(subscription: Subscription, result: AcceptedResult): void {
     subscription.sending = false;
-    subscription.held = true;
-    if (subscription.ended || !isCurrent(subscription)) {
-      // Replaced, aborted or closed while the request was out. Whatever replaced or ended it
-      // takes over from here.
+    if (subscription.ended) {
+      // Aborted or closed while the request was out. Whatever ended it takes over from here.
       settle(subscription, closed ? closedError() : null);
       return;
     }
     const resumed = subscription.wasLive;
+    subscription.held = true;
     subscription.wasLive = true;
     subscription.attempt = 0;
-    subscription.previous = undefined;
     if (result.cursor !== undefined) {
       subscription.cursor = laterCursor(subscription.cursor, result.cursor);
     }
+    if (isCurrent(subscription)) {
+      subscription.previous = undefined;
+    }
+    // A replaced subscription keeps this status quietly: it's reported if its replacement is
+    // refused and it's restored.
     setStatus(
       subscription,
       released
@@ -275,7 +303,7 @@ export function connectLiveStream(
     settle(subscription, null);
   }
 
-  function failed(subscription: Subscription, cause: unknown): void {
+  function failed(subscription: Subscription, cause: unknown, wholeRequest: boolean): void {
     subscription.sending = false;
     const error = toSubscriptionError(cause);
     if (subscription.ended || !isCurrent(subscription)) {
@@ -290,59 +318,73 @@ export function connectLiveStream(
       setStatus(subscription, { state: 'paused' });
       return;
     }
-    if (!stream.source || stream.timer !== null || stream.waitingForVisible) {
-      // The stream itself is down. Reopening it restores every subscription.
+    if (wholeRequest || !stream.source || stream.timer !== null || stream.waitingForVisible) {
+      // The request or the stream failed, not this subscription. One retry for the connection
+      // restores every subscription the server doesn't hold.
       stream.resubscribe = true;
-      setStatus(
-        subscription,
-        stream.waitingForVisible
-          ? { state: 'paused' }
-          : { state: 'retrying', error, retryAt: stream.retryAt },
-      );
+      scheduleReconnect(error);
       return;
     }
     scheduleRetry(subscription, error);
   }
 
+  /** Retries one refused operation, such as `TOPIC_FULL`, on the subscription's own backoff. */
   function scheduleRetry(subscription: Subscription, error: LiveSubscriptionError): void {
-    clearRetry(subscription);
     if (hidden) {
-      subscription.retryWhenVisible = true;
+      setRetry(subscription, 'visible');
       setStatus(subscription, { state: 'paused' });
       return;
     }
-    const delay = backoff(subscription.attempt++);
+    const delay = backoff(subscription.attempt);
+    subscription.attempt += 1;
+    setRetry(subscription, delay);
     setStatus(subscription, { state: 'retrying', error, retryAt: Date.now() + delay });
-    subscription.timer = setTimeout(() => {
-      subscription.timer = null;
-      if (isCurrent(subscription) && !subscription.ended && !subscription.removing) {
-        sendSubscribe(subscription);
-      }
-    }, delay);
+  }
+
+  /** The tab is hidden: a waiting retry waits for it to be visible instead. */
+  function pauseRetry(subscription: Subscription): void {
+    if (subscription.timer !== null) {
+      setRetry(subscription, 'visible');
+      setStatus(subscription, { state: 'paused' });
+    }
+  }
+
+  /** The server dropped it with the connection. */
+  function lost(subscription: Subscription): void {
+    setRetry(subscription, null);
+    subscription.held = false;
+  }
+
+  function markRemoving(subscription: Subscription, removing: boolean): void {
+    if (removing) {
+      setRetry(subscription, null);
+    }
+    subscription.removing = removing;
   }
 
   /** A permanent refusal: forget the subscription and say why. */
   function refuse(subscription: Subscription, error: LiveSubscriptionError): void {
-    clearRetry(subscription);
+    setRetry(subscription, null);
     subscription.held = false;
     subscription.ended = true;
+    setStatus(subscription, { state: 'refused', error });
     if (isCurrent(subscription)) {
       const { previous } = subscription;
       if (previous && previous.held && !previous.ended && !subscription.wasLive) {
         // The server keeps the old subscription when it refuses its replacement.
         subscriptions.set(previous.id, previous);
+        report(previous);
       } else {
         subscriptions.delete(subscription.id);
       }
     }
-    setStatus(subscription, { state: 'refused', error });
     settle(subscription, error);
     queueMicrotask(closeIfIdle);
   }
 
   /** Drops a subscription for good, rejecting its promise with `reason` if that is still pending. */
   function end(subscription: Subscription, reason: unknown): void {
-    clearRetry(subscription);
+    setRetry(subscription, null);
     subscription.ended = true;
     subscription.held = false;
     if (isCurrent(subscription)) {
@@ -445,17 +487,14 @@ export function connectLiveStream(
       if (stream.source !== current) {
         return;
       }
-      stream.attempt = 0;
-      if (opened) {
-        // The browser reconnected this EventSource on its own.
-        stream.resubscribe = subscriptions.size > 0;
-      } else {
-        opened = true;
-        stream.rejectOpening = null;
-        resolveOpening();
-      }
+      opened = true;
+      stream.rejectOpening = null;
+      resolveOpening();
       if (stream.resubscribe) {
+        // The backoff resets once the restore succeeds.
         scheduleFlush();
+      } else {
+        stream.attempt = 0;
       }
     }
     function onError(event: Event): void {
@@ -463,6 +502,7 @@ export function connectLiveStream(
       if (stream.source !== current) {
         return;
       }
+      // The client reopens the stream itself, so the browser doesn't reconnect behind it.
       detach();
       stream.source = null;
       stream.opening = null;
@@ -473,8 +513,7 @@ export function connectLiveStream(
       if (opened) {
         // The server forgets this connection's subscriptions with the stream.
         for (const subscription of subscriptions.values()) {
-          subscription.held = false;
-          clearRetry(subscription);
+          lost(subscription);
         }
       } else {
         rejectOpening(
@@ -493,30 +532,44 @@ export function connectLiveStream(
     return opening;
   }
 
-  function scheduleReconnect(): void {
-    if (closed || released || stream.timer !== null) {
+  /**
+   * Schedules the connection's one retry, unless one is waiting, and reports it to every
+   * subscription the server doesn't hold. The retry reopens the stream if it's closed and
+   * restores subscriptions.
+   */
+  function scheduleReconnect(
+    error = new LiveSubscriptionError('CONNECTION_CLOSED', 'live: connection lost.'),
+  ): void {
+    if (closed || released) {
       return;
     }
     if (!options.keepOpen && subscriptions.size === 0) {
       return;
     }
-    if (hidden) {
-      stream.waitingForVisible = true;
-      for (const subscription of subscriptions.values()) {
-        setStatus(subscription, { state: 'paused' });
+    if (stream.timer === null && !stream.waitingForVisible) {
+      stream.error = error;
+      if (hidden) {
+        stream.waitingForVisible = true;
+      } else {
+        const delay = backoff(stream.attempt);
+        stream.attempt += 1;
+        stream.retryAt = Date.now() + delay;
+        stream.timer = setTimeout(() => {
+          stream.timer = null;
+          reconnect();
+        }, delay);
       }
-      return;
     }
-    const delay = backoff(stream.attempt++);
-    stream.retryAt = Date.now() + delay;
-    const error = new LiveSubscriptionError('CONNECTION_CLOSED', 'live: connection lost.');
     for (const subscription of subscriptions.values()) {
-      setStatus(subscription, { state: 'retrying', error, retryAt: stream.retryAt });
+      if (!subscription.held && !subscription.sending) {
+        setStatus(
+          subscription,
+          stream.waitingForVisible
+            ? { state: 'paused' }
+            : { state: 'retrying', error: stream.error ?? error, retryAt: stream.retryAt },
+        );
+      }
     }
-    stream.timer = setTimeout(() => {
-      stream.timer = null;
-      reconnect();
-    }, delay);
   }
 
   function reconnect(): void {
@@ -527,7 +580,12 @@ export function connectLiveStream(
       scheduleReconnect();
       return;
     }
-    void openStream().catch(() => {});
+    if (stream.source) {
+      // Only the request failed: the stream is fine, so restore over it.
+      scheduleFlush();
+    } else {
+      void openStream().catch(() => {});
+    }
   }
 
   function clearReconnect(): void {
@@ -554,6 +612,11 @@ export function connectLiveStream(
     }
   }
 
+  /** Subscriptions need restoring and no retry is waiting to do it. */
+  function restoreDue(): boolean {
+    return stream.resubscribe && stream.timer === null && !stream.waitingForVisible;
+  }
+
   // Control requests
 
   function queue(entry: PendingOperation): void {
@@ -578,7 +641,7 @@ export function connectLiveStream(
       if (pendingFlush === scheduled) {
         pendingFlush = null;
       }
-      if (pendingOperations.length > 0 || (stream.resubscribe && stream.source !== null)) {
+      if (pendingOperations.length > 0 || (restoreDue() && stream.source !== null)) {
         scheduleFlush();
       }
     });
@@ -593,15 +656,21 @@ export function connectLiveStream(
     if (batch.length === 0 && !stream.resubscribe) {
       return;
     }
+    let restoring = false;
     try {
       await ensureOpen();
-      if (stream.resubscribe) {
+      if (restoreDue()) {
         stream.resubscribe = false;
+        restoring = true;
         // Built from the subscriptions that exist now, so an unsubscribe the server acknowledged
         // while the connection reopened isn't undone.
         const queued = new Set(batch.map((entry) => entry.operation.id));
         const restore = [...subscriptions.values()].filter(
-          (subscription) => !queued.has(subscription.id) && !subscription.ended,
+          (subscription) =>
+            !queued.has(subscription.id) &&
+            !subscription.held &&
+            !subscription.ended &&
+            !subscription.removing,
         );
         batch = [...restore.map(subscribeEntry), ...batch];
       }
@@ -628,6 +697,9 @@ export function connectLiveStream(
           ? new LiveSubscriptionError('INTERNAL_ERROR', response.statusText)
           : new LiveSubscriptionError(result.error.code, result.error.message);
       }
+      if (restoring) {
+        stream.attempt = 0;
+      }
       const remaining = [...result.results];
       for (const entry of batch) {
         const index = remaining.findIndex(
@@ -649,7 +721,7 @@ export function connectLiveStream(
       }
     } catch (error) {
       for (const entry of batch) {
-        entry.reject(error);
+        entry.reject(error, true);
       }
     }
   }
@@ -666,8 +738,7 @@ export function connectLiveStream(
     stream.rejectOpening?.(releasedError());
     closeStream();
     for (const subscription of subscriptions.values()) {
-      clearRetry(subscription);
-      subscription.held = false;
+      lost(subscription);
       setStatus(subscription, { state: 'paused' });
     }
   }
@@ -677,16 +748,11 @@ export function connectLiveStream(
     hiddenTimer = setTimeout(release, releaseHiddenAfter as number);
     // Retries wait until the tab is visible.
     if (stream.timer !== null) {
-      clearTimeout(stream.timer);
-      stream.timer = null;
-      scheduleReconnect();
+      clearReconnect();
+      scheduleReconnect(stream.error ?? undefined);
     }
     for (const subscription of subscriptions.values()) {
-      if (subscription.timer !== null) {
-        clearRetry(subscription);
-        subscription.retryWhenVisible = true;
-        setStatus(subscription, { state: 'paused' });
-      }
+      pauseRetry(subscription);
     }
   }
 
@@ -713,9 +779,11 @@ export function connectLiveStream(
       return;
     }
     if (stream.waitingForVisible) {
-      stream.waitingForVisible = false;
+      clearReconnect();
       for (const subscription of subscriptions.values()) {
-        setStatus(subscription, { state: 'connecting' });
+        if (!subscription.held && !subscription.sending) {
+          setStatus(subscription, { state: 'connecting' });
+        }
       }
       reconnect();
     }
@@ -766,6 +834,7 @@ export function connectLiveStream(
         onEvent: subscribeOptions.onEvent as ((event: LiveClientEvent) => void) | undefined,
         onStatus: subscribeOptions.onStatus,
         status: released ? { state: 'paused' } : { state: 'connecting' },
+        reported: null,
         wasLive: false,
         held: false,
         sending: false,
@@ -778,7 +847,7 @@ export function connectLiveStream(
         settle: null,
       };
       if (previous) {
-        clearRetry(previous);
+        setRetry(previous, null);
         if (!previous.sending) {
           // Nothing will answer it now, so its promise settles here.
           settle(previous, new Error('live: subscription was replaced.'));
@@ -799,12 +868,11 @@ export function connectLiveStream(
           closeIfIdle();
           return;
         }
-        subscription.removing = true;
-        clearRetry(subscription);
+        markRemoving(subscription, true);
         try {
           await enqueue({ kind: 'unsubscribe', id: subscription.id });
         } catch (error) {
-          subscription.removing = false;
+          markRemoving(subscription, false);
           throw error;
         }
         end(subscription, null);
@@ -840,7 +908,7 @@ export function connectLiveStream(
         { once: true },
       );
 
-      emitStatus(subscription);
+      report(subscription);
       if (!released) {
         sendSubscribe(subscription);
       }
@@ -855,12 +923,10 @@ export function connectLiveStream(
         hiddenTimer = null;
       }
       for (const subscription of subscriptions.values()) {
-        clearRetry(subscription);
-        subscription.ended = true;
-        settle(subscription, error);
+        end(subscription, error);
         // A replaced subscription still waiting for its answer won't get one now.
         if (subscription.previous) {
-          settle(subscription.previous, error);
+          end(subscription.previous, error);
         }
       }
       subscriptions.clear();

@@ -863,7 +863,7 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
     expect(subscribes).toHaveLength(1);
   });
 
-  it('backs off between failed reconnects and starts over once the stream opens', async () => {
+  it('backs off between failed reconnects and starts over once the restore succeeds', async () => {
     vi.useFakeTimers();
     const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => ackAll(init));
     const statuses: Array<LiveSubscriptionStatus> = [];
@@ -1037,6 +1037,127 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
     await expect(first).rejects.toThrow('gone');
     answer?.();
     await expect(second).resolves.toEqual(expect.any(Function));
+  });
+
+  it('retries a failed control request once for every subscription in it', async () => {
+    vi.useFakeTimers();
+    let fail = false;
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      if (fail) {
+        fail = false;
+        return Response.json(
+          { accepted: false, error: { code: 'INTERNAL_ERROR', message: 'Boom' } },
+          { status: 500 },
+        );
+      }
+      return ackAll(init);
+    });
+    const statuses = new Map<string, Array<LiveSubscriptionStatus>>();
+    const track = (id: string) => (status: LiveSubscriptionStatus) => {
+      statuses.set(id, [...(statuses.get(id) ?? []), status]);
+    };
+    const live = openLive(fetchMock, { retryDelay: 1000 });
+    const held = live.subscribe({ id: 'held', topic: 'post:0', onStatus: track('held') });
+    await emitOpen();
+    await held;
+
+    fail = true;
+    const ids = Array.from({ length: 20 }, (_, index) => `card-${index}`);
+    const subscribed = ids.map((id) => live.subscribe({ id, topic: id, onStatus: track(id) }));
+    await flushMicrotasks(20);
+    const retryAts = new Set(
+      ids.map((id) => {
+        const status = statuses.get(id)?.at(-1);
+        return status?.state === 'retrying' ? status.retryAt : undefined;
+      }),
+    );
+    expect(retryAts.has(undefined)).toBe(false);
+    // One retry for the connection, reported to every subscription that waits for it.
+    expect(retryAts.size).toBe(1);
+    expect(statuses.get('held')?.at(-1)).toEqual({ state: 'live', missed: false });
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    await Promise.all(subscribed);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    const retried = controlBody(fetchMock.mock.calls[2][1]).operations.map((op) => op.id);
+    // The server still holds `held`, so the retry leaves it alone.
+    expect(retried).toHaveLength(ids.length);
+    expect(new Set(retried)).toEqual(new Set(ids));
+  });
+
+  it('keeps backing off when the stream reopens but restoring fails', async () => {
+    vi.useFakeTimers();
+    let failRestore = false;
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      if (failRestore) {
+        failRestore = false;
+        throw new TypeError('Failed to fetch');
+      }
+      return ackAll(init);
+    });
+    const statuses: Array<LiveSubscriptionStatus> = [];
+    const live = openLive(fetchMock, { retryDelay: 1000 });
+    const pending = live.subscribe({
+      id: 'card',
+      topic: 'post:12',
+      onStatus: (status) => statuses.push(status),
+    });
+    const first = await emitOpen();
+    await pending;
+
+    first.emit('error', new Event('error'));
+    const reconnect = statuses.at(-1) as { retryAt: number };
+    failRestore = true;
+    await vi.advanceTimersByTimeAsync(reconnect.retryAt - Date.now());
+    MockEventSource.instances[1].emit('open', new Event('open'));
+    await flushMicrotasks(20);
+
+    const retrying = statuses.at(-1) as Extract<LiveSubscriptionStatus, { state: 'retrying' }>;
+    expect(retrying).toMatchObject({ state: 'retrying', error: { message: 'Failed to fetch' } });
+    // The second failure in a row: the delay doubled instead of starting over at open.
+    expect(retrying.retryAt - Date.now()).toBeGreaterThanOrEqual(1600);
+    await vi.advanceTimersByTimeAsync(retrying.retryAt - Date.now());
+    expect(statuses.at(-1)).toEqual({ state: 'live', missed: true });
+  });
+
+  it('reports a replaced subscription as live when it is restored', async () => {
+    let answer: (() => void) | undefined;
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      const { topic } = controlBody(init).operations[0];
+      if (topic === 'post:12') {
+        await new Promise<void>((resolve) => {
+          answer = resolve;
+        });
+      }
+      return topic === 'post:private' ? refuseAll(init, 'FORBIDDEN', 'Forbidden') : ackAll(init);
+    });
+    const live = openLive(fetchMock);
+    const first: Array<LiveSubscriptionStatus> = [];
+    const second: Array<LiveSubscriptionStatus> = [];
+    const onEvent = vi.fn();
+    const original = live.subscribe({
+      id: 'card',
+      topic: 'post:12',
+      onEvent,
+      onStatus: (status) => first.push(status),
+    });
+    const source = await emitOpen();
+    const replacement = live.subscribe({
+      id: 'card',
+      topic: 'post:private',
+      onStatus: (status) => second.push(status),
+    });
+
+    answer?.();
+    await expect(original).resolves.toEqual(expect.any(Function));
+    // The server accepted it, but it's been replaced, so it doesn't report yet.
+    expect(first).toEqual([{ state: 'connecting' }]);
+    await expect(replacement).rejects.toThrow('Forbidden');
+
+    expect(second.at(-1)).toMatchObject({ state: 'refused' });
+    expect(first).toEqual([{ state: 'connecting' }, { state: 'live', missed: false }]);
+    source.emit('message', JSON.stringify({ subscriptionId: 'card', topic: 'post:12', data: 1 }));
+    expect(onEvent).toHaveBeenCalledTimes(1);
   });
 
   describe('hidden tabs', () => {
