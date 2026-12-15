@@ -19,7 +19,7 @@ import { activeOAuthGrant, oauthBearer, OAuthError } from '../auth/oauth.ts';
 import { hashLoginProof, randomLoginProof } from '../auth/proofs.ts';
 import { createProject, getProject } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
-import { initialPlanDefaultFor } from '../plans.ts';
+import { assertProjectLimit, initialPlanDefaultFor, ProjectLimitError } from '../plans.ts';
 import { projectUrl } from '../project-url.ts';
 import { initializeNewProjectUsagePolicy } from '../routing.ts';
 import { oauthRequests, previewTickets, projects, users } from '../schema.ts';
@@ -101,17 +101,15 @@ app.post('/previews', async (context) => {
         .returning();
       return renewed;
     }
-    const [total] = await tx
-      .select({ count: count() })
-      .from(projects)
-      .where(and(eq(projects.user_id, user.id), sql`${projects.preview_client_id} IS NOT NULL`));
-    if (total.count >= 10) {
-      throw new OAuthError(
-        'access_denied',
-        'Remove an unused preview before creating another (limit 10).',
-        403,
-      );
-    }
+    await assertProjectLimit(tx, user.id, 'preview').catch((error: unknown) => {
+      throw error instanceof ProjectLimitError
+        ? new OAuthError(
+            'access_denied',
+            `Remove an unused preview before creating another (limit ${error.limit}).`,
+            403,
+          )
+        : error;
+    });
     const created = await createProject(
       tx,
       user.id,

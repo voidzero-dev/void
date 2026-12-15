@@ -195,7 +195,7 @@ export function insertCompletedScan(
   overrides: ScanRow = {},
 ): Promise<string> {
   return insertSecurityScan(env, projectId, deploymentId, {
-    model_used: '@cf/deepseek-ai/deepseek-v4.1-flash-1017',
+    model_used: '@cf/deepseek-ai/deepseek-v4.1-flash-1214',
     engine: 'void_loop',
     tier: 'built_diff',
     coverage: 'complete',

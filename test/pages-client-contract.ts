@@ -269,6 +269,62 @@ export function registerSharedClientTests({
     }
   });
 
+  it('tells global middleware which requests render a page, and how', async ({ expect }) => {
+    const page = await newPage();
+    // Turns on the playground middleware that reports what it learned.
+    await page.context().addCookies([{ name: 'void-request-kind', value: '1', url: BASE }]);
+    const kindOf = (headers: Record<string, string>) => [
+      headers['x-request-kind'],
+      headers['x-request-kind-after'],
+    ];
+    const pageData = (search: string, purpose?: string) =>
+      page.waitForResponse((response) => {
+        const headers = response.request().headers();
+        return (
+          new URL(response.url()).search === search &&
+          headers['x-voidpages'] === 'true' &&
+          headers['purpose'] === purpose
+        );
+      });
+    try {
+      const document = await page.goto(BASE + '/request-kind');
+      assert(document);
+      expect(kindOf(document.headers())).toEqual(['page', 'page']);
+      await waitForHydration(page);
+
+      const prefetch = pageData('?navigation', 'prefetch');
+      await page.hover('[data-testid="navigation-link"]');
+      expect(kindOf((await prefetch).headers())).toEqual([
+        'page navigation prefetch',
+        'page navigation prefetch',
+      ]);
+      // The middleware asked c.isPrefetch(), so the navigation asks again.
+      const navigation = pageData('?navigation');
+      await page.click('[data-testid="navigation-link"]');
+      expect(kindOf((await navigation).headers())).toEqual(['page navigation', 'page navigation']);
+
+      // A page action the Pages client submits answers like a navigation.
+      await page.goto(BASE + '/form-reset');
+      await waitForHydration(page);
+      const form = page.getByTestId('manual-form');
+      const action = page.waitForResponse(
+        (response) =>
+          response.url() === BASE + '/form-reset' && response.request().method() === 'POST',
+      );
+      await form.getByRole('button', { name: 'Save', exact: true }).click();
+      expect(kindOf((await action).headers())).toEqual(['page navigation', 'page navigation']);
+
+      // A server route, and URLs that match no page in an app without a
+      // not-found page, render no page.
+      for (const path of ['/api/health', '/no-such-page', '/no-such-file.png']) {
+        const response = await page.request.get(BASE + path, { headers: { Accept: 'text/html' } });
+        expect(kindOf(response.headers()), path).toEqual(['none', 'none']);
+      }
+    } finally {
+      await page.context().close();
+    }
+  });
+
   describe("a page's client prefetch", () => {
     // Count only the rewritten link's calls.
     // `context` merges the playground's integration context and its own prefetch.context.
@@ -870,6 +926,46 @@ export function registerSharedClientTests({
       expect(new Set(iconSets)).toEqual(
         new Set([avatar.join(), parentIcon.join(), loaderIcons.join()]),
       );
+    } finally {
+      await page.context().close();
+    }
+  });
+
+  it('wraps the page title with a useHead titleTemplate, and leaves a default title unwrapped', async () => {
+    // The server renders a default title as written and wraps the page's own.
+    const ssrTitle = async (path: string) =>
+      /<title>(.*?)<\/title>/.exec(await (await fetch(BASE + path)).text())?.[1];
+    expect(await ssrTitle('/head-prefix/untitled')).toBe('Head Demo');
+    expect(await ssrTitle('/head-prefix')).toBe('Inbox | Head Demo');
+
+    const page = await newPage();
+    const waitForTitle = (title: string) =>
+      page.waitForFunction((expected) => document.title === expected, title);
+    const unread = page.getByRole('button', { name: 'Unread', exact: true });
+    try {
+      await page.goto(BASE + '/head-prefix/untitled');
+      await waitForHydration(page);
+      expect(await page.title()).toBe('Head Demo');
+
+      await unread.click();
+      await waitForTitle('(1) Head Demo');
+
+      // A navigation's title is wrapped again, outside the page's template.
+      await page.click('a[href="/head-prefix"]');
+      await page.getByRole('heading', { name: 'Inbox', exact: true }).waitFor();
+      await waitForTitle('(1) Inbox | Head Demo');
+
+      await unread.click();
+      await waitForTitle('(2) Inbox | Head Demo');
+
+      await page.click('a[href="/head-prefix/untitled"]');
+      await page.getByRole('heading', { name: 'Untitled', exact: true }).waitFor();
+      await waitForTitle('(2) Head Demo');
+
+      // Leaving the layout unmounts its useHead, so the prefix goes with it.
+      await page.click('a[href="/head-override/next"]');
+      await page.getByRole('heading', { name: 'Next', exact: true }).waitFor();
+      await waitForTitle('Next | Head Demo');
     } finally {
       await page.context().close();
     }
@@ -1907,14 +2003,114 @@ export default function Page() {
   },
 };
 
-/** Write the `/head-override` pages that {@link registerSharedClientTests} uses for `useHead`. */
-export function writeHeadOverrideFixture(root: string, framework: PagesFramework): void {
-  const dir = join(root, 'pages/head-override');
-  mkdirSync(dir);
-  for (const [file, source] of Object.entries({
-    ...HEAD_OVERRIDE_SERVER,
-    ...HEAD_OVERRIDE_PAGES[framework],
-  })) {
-    writeFileSync(join(dir, file), source);
+// Middleware gives the section a default title and a template. The layout prefixes every page's
+// title with an unread count through `useHead({ titleTemplate })`, which has no title of its own.
+const HEAD_PREFIX_MIDDLEWARE = `import { defineMiddleware } from 'void';
+export default defineMiddleware(async (c, next) => {
+  if (c.req.path.startsWith('/head-prefix')) {
+    c.set('headDefaults', { ...c.get('headDefaults'), title: 'Head Demo', titleTemplate: '%s | Head Demo' });
   }
+  await next();
+});
+`;
+
+const HEAD_PREFIX_LINKS = `<Link href="/head-prefix">Inbox</Link>
+  <Link href="/head-prefix/untitled">Untitled</Link>
+  <Link href="/head-override/next">Leave</Link>`;
+
+const HEAD_PREFIX_PAGES: Record<PagesFramework, Record<string, string>> = {
+  react: {
+    'layout.tsx': `import { useState } from 'react';
+import type { ReactNode } from 'react';
+import { Link, useHead } from '@void/react';
+export default function Layout({ children }: { children: ReactNode }) {
+  const [unread, setUnread] = useState(0);
+  useHead({ titleTemplate: unread ? '(' + unread + ') %s' : undefined });
+  return <>
+    <button onClick={() => setUnread(unread + 1)}>Unread</button>
+    ${HEAD_PREFIX_LINKS}
+    {children}
+  </>;
+}
+`,
+    'index.tsx': `export default function Page() { return <h1>Inbox</h1>; }
+`,
+    'untitled.tsx': `export default function Page() { return <h1>Untitled</h1>; }
+`,
+  },
+  vue: {
+    'layout.vue': `<script setup lang="ts">
+import { ref } from 'vue';
+import { Link, useHead } from '@void/vue';
+const unread = ref(0);
+useHead(() => ({ titleTemplate: unread.value ? '(' + unread.value + ') %s' : undefined }));
+</script>
+<template>
+  <button @click="unread++">Unread</button>
+  ${HEAD_PREFIX_LINKS}
+  <slot />
+</template>
+`,
+    'index.vue': `<template><h1>Inbox</h1></template>
+`,
+    'untitled.vue': `<template><h1>Untitled</h1></template>
+`,
+  },
+  svelte: {
+    'layout.svelte': `<script lang="ts">
+  import type { Snippet } from 'svelte';
+  import { Link, useHead } from '@void/svelte';
+  let { children }: { children: Snippet } = $props();
+  let unread = $state(0);
+  useHead(() => ({ titleTemplate: unread ? '(' + unread + ') %s' : undefined }));
+</script>
+<button onclick={() => unread++}>Unread</button>
+${HEAD_PREFIX_LINKS}
+{@render children()}
+`,
+    'index.svelte': `<h1>Inbox</h1>
+`,
+    'untitled.svelte': `<h1>Untitled</h1>
+`,
+  },
+  solid: {
+    'layout.tsx': `import { createSignal } from 'solid-js';
+import type { JSX } from 'solid-js';
+import { Link, useHead } from '@void/solid';
+export default function Layout(props: { children: JSX.Element }) {
+  const [unread, setUnread] = createSignal(0);
+  useHead(() => ({ titleTemplate: unread() ? '(' + unread() + ') %s' : undefined }));
+  return <>
+    <button onClick={() => setUnread(unread() + 1)}>Unread</button>
+    ${HEAD_PREFIX_LINKS}
+    {props.children}
+  </>;
+}
+`,
+    'index.tsx': `export default function Page() { return <h1>Inbox</h1>; }
+`,
+    'untitled.tsx': `export default function Page() { return <h1>Untitled</h1>; }
+`,
+  },
+};
+
+/**
+ * Write the `/head-override` and `/head-prefix` pages that {@link registerSharedClientTests}
+ * uses for `useHead` and title templates.
+ */
+export function writeHeadOverrideFixture(root: string, framework: PagesFramework): void {
+  const write = (dir: string, files: Record<string, string>) => {
+    mkdirSync(join(root, dir), { recursive: true });
+    for (const [file, source] of Object.entries(files)) {
+      writeFileSync(join(root, dir, file), source);
+    }
+  };
+  write('pages/head-override', { ...HEAD_OVERRIDE_SERVER, ...HEAD_OVERRIDE_PAGES[framework] });
+  write('pages/head-prefix', {
+    'index.server.ts': `import { defineHead } from 'void';
+export const head = defineHead(() => ({ title: 'Inbox' }));
+`,
+    ...HEAD_PREFIX_PAGES[framework],
+  });
+  write('middleware', { '03.head-prefix.ts': HEAD_PREFIX_MIDDLEWARE });
 }

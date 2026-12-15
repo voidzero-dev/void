@@ -52,7 +52,7 @@ describe('deploy security notice', () => {
   });
   it('prints the queued scan and urgent rows for a user session, with ANSI stripped', async () => {
     const text = (await run(async () => status({ urgent: urgent(2) }))).lines.join('\n');
-    expect(text).toContain('Security scan queued · model @cf/deepseek-ai/deepseek-v4.1-flash-1017');
+    expect(text).toContain('Security scan queued · model @cf/deepseek-ai/deepseek-v4.1-flash-1214');
     expect(text).toContain(
       '⚠ 2 urgent security findings are open in acme-web (1 critical, 1 high):',
     );
