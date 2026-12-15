@@ -58,6 +58,7 @@ import {
   queryBatchProjectUsageWindows,
   ZERO_USAGE,
 } from '../routes/usage.ts';
+import { readQueueRoute, serializeQueueRoute, queueRouteKey } from '../routing-records.ts';
 import {
   computeDispatchLimits,
   projectRouteKeys,
@@ -765,6 +766,18 @@ async function republishProjectOwnerState(
           zeroTrust: protection,
         }),
       );
+    }
+    // The queue relay reads its limits from these entries, as fetch does from the routes above.
+    for (const queue of manifest?.queues ?? []) {
+      const key = queueRouteKey(project.id, queue.name);
+      const raw = await context.env.ROUTING.get(key);
+      const route = raw ? readQueueRoute(raw) : null;
+      if (route) {
+        await context.env.ROUTING.put(
+          key,
+          serializeQueueRoute({ ...route, limits: dispatchLimits }),
+        );
+      }
     }
     // Background runs (cron, queues) pause only for an administrator suspension;
     // usage-limit suspensions keep them running.

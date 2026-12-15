@@ -71,7 +71,7 @@ import { isDevBypass } from '../env.ts';
 import type { ApiEnv } from '../env.ts';
 import { validateSubmittedExecutionPlans } from '../migrations/execution-plan.ts';
 import { ensureTrackingTable, queryD1, runRemoteMigrations } from '../migrations/remote-runner.ts';
-import { getProjectDeploymentWorkerName, getProjectQueueName } from '../naming.ts';
+import { getProjectDeploymentWorkerName } from '../naming.ts';
 import { LOG_ROW_GROUP_BY, runtimeLogsField } from '../observability/log-rows.ts';
 import { hasSqlState } from '../pg-errors.ts';
 import {
@@ -113,6 +113,7 @@ import {
   proxyTokenRotationWarnings,
   requestRotationIfReplacingUntrustedCode,
 } from '../proxy-token-rotation.ts';
+import { queueRouteKey, queueRouteRecord } from '../routing-records.ts';
 import {
   domainRouteKey,
   isDomainRouteKey,
@@ -1643,22 +1644,21 @@ const app = new Hono<ApiEnv>()
                 throw new Error('Rollback requires the Worker proxy token for queues.');
               }
               for (const q of manifest.queues) {
-                await putRouting(
-                  `queue:${getProjectQueueName(projectId, q.name)}`,
-                  JSON.stringify({
-                    workerName,
-                    projectId,
-                    queueName: q.name,
-                    proxyToken: targetProxyToken,
-                  }),
-                );
+                const route = queueRouteRecord({
+                  workerName,
+                  projectId,
+                  queueName: q.name,
+                  proxyToken: targetProxyToken,
+                  limits: dispatchLimits,
+                });
+                await putRouting(route.key, route.value);
               }
             }
             for (const name of sweepQueueNames) {
               if (targetQueueNames.has(name)) {
                 continue;
               }
-              await deleteRouting(`queue:${getProjectQueueName(projectId, name)}`);
+              await deleteRouting(queueRouteKey(projectId, name));
             }
           } catch (externalError) {
             const compensationErrors: Array<unknown> = [];

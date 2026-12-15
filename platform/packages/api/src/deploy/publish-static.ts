@@ -13,10 +13,10 @@ import {
 } from '../db.ts';
 import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
-import { getProjectQueueName } from '../naming.ts';
 import type { DeployLogger } from '../observability/logger.ts';
 import { removeQueueConsumer } from '../provisioning/cloudflare-api.ts';
 import { reconcileManagedResources } from '../provisioning/reconcile.ts';
+import { queueRouteKey } from '../routing-records.ts';
 import { domainRouteKey, projectRouteKey } from '../routing.ts';
 import { buildStaticRoutingJson } from '../routing.ts';
 import { deployments } from '../schema.ts';
@@ -181,7 +181,7 @@ export async function publishStaticDeployment(input: {
           dispatchWorkerName,
         );
       }
-      await deleteTrackedRouting(`queue:${getProjectQueueName(projectId, previousQueue.name)}`);
+      await deleteTrackedRouting(queueRouteKey(projectId, previousQueue.name));
     }
   });
   await snapshotCronState();
