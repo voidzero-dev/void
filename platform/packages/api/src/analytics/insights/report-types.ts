@@ -23,6 +23,53 @@ export function isInsightReport(value: string): value is InsightReportName {
   return (INSIGHT_REPORTS as ReadonlyArray<string>).includes(value);
 }
 
+/**
+ * The filters each report can apply. insight_core and the D5 path lists have no host, D2
+ * referrers hold human views only and D4 bots only. `host: false`: every number covers all
+ * hosts. `traffic`: the values the report takes, the first when `traffic` is left out; one
+ * value is what the report always counts. The route refuses anything else with a 400, so no
+ * body ignores a filter it was asked for. Two filters apply to part of a report, and the body
+ * says so: `host` on traffic (`requestsWholeProject`), `traffic` on errors (`totalsAllTraffic`).
+ */
+export const INSIGHT_REPORT_FILTERS: Readonly<
+  Record<InsightReportName, Readonly<{ host: boolean; traffic: ReadonlyArray<VisitTraffic> }>>
+> = {
+  traffic: { host: true, traffic: ['all'] },
+  pages: { host: true, traffic: ['human', 'bots', 'all'] },
+  sources: { host: true, traffic: ['human'] },
+  audience: { host: true, traffic: ['human', 'bots', 'all'] },
+  bots: { host: true, traffic: ['bots'] },
+  errors: { host: false, traffic: ['human', 'bots', 'all'] },
+  performance: { host: false, traffic: ['all'] },
+  deploys: { host: false, traffic: ['all'] },
+};
+
+const TRAFFIC_TEXT: Readonly<Record<VisitTraffic, string>> = {
+  human: 'humans only',
+  bots: 'AI & bots only',
+  all: 'humans and bots',
+};
+
+/** The 400 for a filter `report` cannot apply, or `null`. A filter left out is `null`. */
+export function refusedReportFilter(
+  report: InsightReportName,
+  host: string | null,
+  traffic: VisitTraffic | null,
+): { name: 'host' | 'traffic'; message: string } | null {
+  const filters = INSIGHT_REPORT_FILTERS[report];
+  if (host !== null && !filters.host) {
+    return { name: 'host', message: `The ${report} report covers all hosts; leave out host.` };
+  }
+  if (traffic !== null && !filters.traffic.includes(traffic)) {
+    const only = filters.traffic[0];
+    return {
+      name: 'traffic',
+      message: `The ${report} report counts ${TRAFFIC_TEXT[only]}; leave out traffic or use ${only}.`,
+    };
+  }
+  return null;
+}
+
 /** Freshness of a set of lists, when it differs from the body's own series. */
 export type InsightsListMeta = {
   tier: InsightTier;
@@ -80,6 +127,7 @@ export type InsightsReportBase = InsightsMeta & {
   /** `PLATFORM_RUNTIME_LOGS=minimal`: paths and referrers are hidden, also from stored rows. */
   pathsHidden: boolean;
   hosts: Array<string>;
+  /** The filters applied; `traffic` is the report's own when it takes one value. */
   filter: { host: string | null; path: null; traffic: VisitTraffic };
   stale?: InsightsStale;
   /** Production deploys that went live inside the range, oldest first (at most 50). */
@@ -217,6 +265,11 @@ export type FailingPathEntry = {
 
 export type ErrorsReportBody = InsightsReportBase & {
   report: 'errors';
+  /**
+   * Totals, rates and series always count all traffic; `filter.traffic` applies to `topPaths`
+   * only. `true` when that filter is narrower than all traffic.
+   */
+  totalsAllTraffic: boolean;
   totals: {
     requests: number;
     s4xx: number;

@@ -482,7 +482,7 @@ describe('launch backfill and the 7d long tail', () => {
     expect(result.body.rows.some((row) => row[2] === '/today/b.md')).toBe(true);
     expect(result).toMatchObject({ source: 'merged', hostFiltered: true, hidden: false });
 
-    // 30d before the first daily build: the same merge over 1d rows.
+    // 30d before the first daily build: the same merge over 1d rows, and today's 1h rows.
     const month = await readInsightList(env.db, {
       projectId: id,
       list: 'crawlers',
@@ -493,6 +493,7 @@ describe('launch backfill and the 7d long tail', () => {
     expect(month.source).toBe('merged');
     expect(month.body.rows).toEqual([
       ['docs.example.com', 'GPTBot', 'ai', 2, '2', 3000, 0, 0, expect.any(Number)],
+      ['docs.example.com', 'ClaudeBot', 'ai', 2, '2', 2, 0, 0, expect.any(Number)],
     ]);
   });
 });
@@ -788,7 +789,8 @@ describe('read path', () => {
       minimal: false,
       host: 'docs.example.com',
     });
-    expect(month).toMatchObject({ source: 'prebuilt', hostFiltered: true, dataThrough: TODAY });
+    // The stored list holds the closed days; today's hourly rows are added up to now.
+    expect(month).toMatchObject({ source: 'prebuilt', hostFiltered: true, dataThrough: now });
     expect(month.body.rows).toEqual([['docs.example.com', '/guide', 'document', 7, 2]]);
     expect(month.body.other).toBeNull();
   });

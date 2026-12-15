@@ -337,16 +337,19 @@ Code: [dims-query.ts](../../packages/api/src/analytics/insights/dims-query.ts) (
   never degrades): 1 fast DIMS → 1h, 2 CORE 5m → 15m, 3 CORE 15m → 30m, 4 bundles over 11
   slots. The tick report carries the step and the tiers used.
 - Prune once a day after the daily pass, 5,000 rows per grain per round: core 5m 26 h, 1h 8 d,
-  1d `coreDailyRetentionDays`; dims 1h 25 h, 1d 91 d; lists whose data ends over 91 d ago.
+  1d `coreDailyRetentionDays`; dims 1h 25 h, 1d 91 d; the lists of a project with no 1d dims
+  row in the last 89 days (the rebuild no longer reaches them).
 - Minimal mode: each alarm empties pages, sources and paths dims, drops `agent_files` from
   bots, deletes the path and referrer lists and clears up to 10,000 sensitive Tier 2 results,
   until no backlog is left. It needs no AE call, so it also runs while the scheduler is
   paused, blocked by a 429 or held back. Only a disabled or staged platform skips it.
 - SETTLE and D1-D5 trim missed spans at the hour the 24 h horizon falls in, so catch-up
   always reads whole hours.
-- 30d/90d lists: rebuilt after each shard's daily pass and after the backfill finishes. An
-  unchanged body (same SHA-256) is not written, so its `data_through` stays at the day it last
-  changed.
+- 30d/90d lists: rebuilt after each shard's daily pass and after the backfill finishes. They
+  hold the 29 or 89 closed days; the read adds today's 1h rows. An unchanged body (same
+  SHA-256) is not written, so its `data_through` stays at the day it last changed. The read
+  uses a list only when `data_through` is today, and otherwise merges the 1d rows of the
+  range, so a list of a project gone quiet is never served.
 
 ## Phase 5 as built
 
@@ -365,6 +368,12 @@ GET /projects ──▶ insight_core 5m rows: 20-bucket sparkline, requests5m, h
 - Effective core rows: 1d wins its UTC day (only for day buckets), 1h wins its hour, 5m
   fills hours without a 1h row. 1d dims rows are spread over smaller buckets in proportion
   to the core weights; those series are estimates.
+- One window per range (PR #1270 review): the series, a host's series and the lists count
+  the same time. 24h is the last 24 hours; a longer range is N - 1 whole UTC days and today
+  (`rangeStart` in read.ts), and `from` says where it starts. Hourly dims are kept 25 h, so
+  a part of an older day cannot be split by host or page. The 7d grid of 6 h buckets
+  therefore starts at its first whole day and has 25 to 28 buckets; the live read with
+  `path` keeps 28.
 - Freshness comes from the scheduler DO, not Postgres: `generatedAt` = last tick,
   `dataThrough` = the project's shard watermark, `nextUpdateAt` = next CORE or bundle slot
   plus the alarm lag. Without the DO (tests, older installs) the meta falls back to the
@@ -379,6 +388,14 @@ GET /projects ──▶ insight_core 5m rows: 20-bucket sparkline, requests5m, h
 - The CLI sends `?report=` and refuses a body whose `report` differs (older platform).
   Native Cloudflare targets refuse `--report` before any request; their overview output is
   unchanged.
+- Report filters (`INSIGHT_REPORT_FILTERS`, PR #1270 review): core and D5 have no host, D2
+  holds human views only and D4 bots only. `host` on errors, performance or deploys, and a
+  `traffic` a report does not record (sources: human; bots: bots; traffic, performance,
+  deploys: all) answer 400 with the reason. Left out, `traffic` is the report's own and
+  `filter.traffic` says which. Two filters apply to part of a report and the body says so:
+  `host` on traffic (`requestsWholeProject`) and `traffic` on errors, which narrows the
+  failing paths only (`totalsAllTraffic`). The CLI sends `traffic` only with `--traffic`;
+  the dashboard sends each tab only the filters it takes.
 - Not built in v1: hit vs miss latency split, an AI-referrals series, a crawler operator
   map, and a pre-v2 deploy time split. Change values compare whole hours (24h) or whole UTC
   days (7d, 30d, 90d); 90d change is null unless retention covers 181 days.

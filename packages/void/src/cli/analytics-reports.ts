@@ -382,8 +382,12 @@ function errorsLines(body: Report<'errors'>, columns: number): Array<string> {
     ...table('Failing path (5xx)', body.topPaths.s5xx),
     '',
     ...table('Not found (404)', body.topPaths.s404),
-    dim('Details: `void project requests --status 5xx` and `void project logs`.'),
   );
+  if (body.totalsAllTraffic) {
+    const who = body.filter.traffic === 'bots' ? 'AI & bots' : 'humans';
+    lines.push(dim(`The paths count ${who} only; the rates above count every request.`));
+  }
+  lines.push(dim('Details: `void project requests --status 5xx` and `void project logs`.'));
   return lines;
 }
 

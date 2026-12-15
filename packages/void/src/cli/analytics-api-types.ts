@@ -94,7 +94,8 @@ export type ProjectAnalyticsQuery = {
   range: VisitRangeId;
   host: string;
   path: string;
-  traffic: VisitTraffic;
+  /** `null` leaves it out: the platform default (`human`, or a report's own). */
+  traffic: VisitTraffic | null;
   /** One Insights report instead of the overview. */
   report?: InsightReportName;
 };
@@ -115,7 +116,8 @@ export type InsightReportName = (typeof INSIGHT_REPORTS)[number];
 type InsightsReportBase = InsightsMeta & {
   range: VisitRangeId;
   pathsHidden: boolean;
-  filter: { host: string | null };
+  /** The filters applied; `traffic` is the report's own when it takes one value. */
+  filter: { host: string | null; traffic: VisitTraffic };
   stale?: { retryAfterSeconds: number };
 };
 
@@ -213,6 +215,8 @@ type FailingPath = {
 
 export type ErrorsReportBody = InsightsReportBase & {
   report: 'errors';
+  /** Totals, rates and series count all traffic; `filter.traffic` applies to `topPaths` only. */
+  totalsAllTraffic: boolean;
   totals: {
     requests: number;
     s4xx: number;

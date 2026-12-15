@@ -17,7 +17,7 @@ import type { VisitRangeId } from '@void/edge/visit-analytics';
 import type { DbOrTx } from '../../db.ts';
 import type { ApiEnv } from '../../env.ts';
 import { CONTENT_CLASS_NAMES } from '../report-sql/columns.ts';
-import { VISIT_TOP_LIMIT, foldBotLabels, visitTime, visitWindow } from '../visit-queries.ts';
+import { VISIT_TOP_LIMIT, foldBotLabels, visitTime } from '../visit-queries.ts';
 import type { ProjectAnalyticsBody, VisitTraffic, VisitWindow } from '../visit-queries.ts';
 import { INSIGHT_TIER_MINUTES, isSelfHostedPlatform, readInsightsCapacity } from './capacity.ts';
 import type { InsightTier, InsightsCapacity } from './capacity.ts';
@@ -43,6 +43,7 @@ import {
   coreSpans,
   effectiveCoreRows,
   effectiveDimsRows,
+  insightsWindow,
   readCoreRows,
   readDimsBuckets,
   readDeployMarkers,
@@ -1155,6 +1156,7 @@ async function errorsBody(loaded: Loaded): Promise<ErrorsReportBody> {
   return {
     ...head(loaded, 'core', rows, { kind: 'd5', results: [failing] }),
     report: 'errors',
+    totalsAllTraffic: input.traffic !== 'all',
     totals: roundValues({ requests, s4xx, s404, s5xx, botS4xx, platformFailures }),
     rate5xx: ratio(s5xx, requests),
     rate4xxExcl404: ratio(s4xx - s404, requests),
@@ -1383,7 +1385,7 @@ const REPORT_BUILDERS: Readonly<
 export async function readInsightsBody(
   input: InsightsReadInput,
 ): Promise<ProjectAnalyticsBody | InsightsReportBody> {
-  const window = visitWindow(VISIT_RANGES[input.range], new Date(input.now));
+  const window = insightsWindow(input.range, input.now);
   const [freshness, since, markers] = await Promise.all([
     loadFreshness(input),
     readOldestCoreBucket(input.db, input.projectId),

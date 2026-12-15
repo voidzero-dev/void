@@ -582,7 +582,7 @@ describe('parseProjectArgs preview', () => {
 });
 
 describe('parseProjectArgs analytics', () => {
-  it('reads the last 7 days of human views by default', () => {
+  it('reads the last 7 days by default and leaves traffic to the platform', () => {
     expect(parseProjectArgs(['analytics'])).toEqual({
       subcommand: 'analytics',
       action: 'show',
@@ -590,7 +590,7 @@ describe('parseProjectArgs analytics', () => {
       range: '7d',
       host: '',
       path: '',
-      traffic: 'human',
+      traffic: null,
       by: [],
       limit: 100,
       report: null,
@@ -636,7 +636,17 @@ describe('parseProjectArgs analytics', () => {
   it('reads --report with the range, host and traffic filters', () => {
     expect(
       parseProjectArgs('analytics --report bots --range 30d --host docs.example.com'.split(' ')),
-    ).toMatchObject({ action: 'show', report: 'bots', range: '30d', host: 'docs.example.com' });
+    ).toMatchObject({
+      action: 'show',
+      report: 'bots',
+      range: '30d',
+      host: 'docs.example.com',
+      traffic: null,
+    });
+    expect(parseProjectArgs('analytics --report errors --traffic all'.split(' '))).toMatchObject({
+      report: 'errors',
+      traffic: 'all',
+    });
   });
 
   it.each([

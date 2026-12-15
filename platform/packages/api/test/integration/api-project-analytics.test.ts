@@ -221,10 +221,16 @@ describe('GET /projects/:id/analytics', () => {
 
   it.each([
     ['24h', 3600, 24],
-    ['7d', 21_600, 28],
+    // 6 whole UTC days and today's buckets up to 10:07.
+    ['7d', 21_600, 26],
     ['30d', 86_400, 30],
     ['90d', 86_400, 90],
   ])('zero-fills every %s bucket', async (range, bucketSeconds, buckets) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(Date.UTC(2026, 11, 14, 10, 7, 30));
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     const { reader, project } = await setup();
     mockAnalytics();
 

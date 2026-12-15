@@ -286,17 +286,19 @@ void project analytics --path /pricing --range 30d
 
 On a Void platform, the overview shows views over time, referrers, countries, devices, browsers, and bot traffic. `--report` prints one of eight reports: `traffic`, `pages`, `sources`, `audience`, `bots`, `errors`, `performance` or `deploys`. [Reports](/guide/analytics#reports) A direct Cloudflare project reads page loads from its zone. [What counts as a page view](/guide/analytics#what-counts-as-a-page-view)
 
-| Flag               | Purpose                                                                                                     | Default        |
-| ------------------ | ----------------------------------------------------------------------------------------------------------- | -------------- |
-| `--range <range>`  | Time range: `24h`, `7d`, `30d`, or `90d`.                                                                   | `7d`           |
-| `--host <host>`    | Count only views of one of the project's hosts, such as its custom domain.                                  | all hosts      |
-| `--path <path>`    | Count only views of one page, such as `/pricing`. Not used with `--report`.                                 | all pages      |
-| `--traffic <kind>` | What the top lists count: `human`, `bots`, or `all`. The totals and trend line always show humans and bots. | `human`        |
-| `--by <columns>`   | List views per `path`, per user agent (`ua`), or per pair (`path,ua`) instead of the report.                | report         |
-| `--limit <n>`      | Rows of the `--by` list, from 1 to 1000.                                                                    | `100`          |
-| `--report <name>`  | Print one report instead of the overview. Not used with `--by`.                                             | overview       |
-| `--project <name>` | Read a project other than the linked one.                                                                   | linked project |
-| `--json`           | Print the data as JSON, for scripts.                                                                        | off            |
+| Flag               | Purpose                                                                                                     | Default                                    |
+| ------------------ | ----------------------------------------------------------------------------------------------------------- | ------------------------------------------ |
+| `--range <range>`  | Time range: `24h`, `7d`, `30d`, or `90d`.                                                                   | `7d`                                       |
+| `--host <host>`    | Count only views of one host. Not used with `--report errors`, `performance` or `deploys`.                  | all hosts                                  |
+| `--path <path>`    | Count only views of one page, such as `/pricing`. Not used with `--report`.                                 | all pages                                  |
+| `--traffic <kind>` | What the top lists count: `human`, `bots`, or `all`. The totals and trend line always show humans and bots. | `human`; with `--report`, the report's own |
+| `--by <columns>`   | List views per `path`, per user agent (`ua`), or per pair (`path,ua`) instead of the report.                | report                                     |
+| `--limit <n>`      | Rows of the `--by` list, from 1 to 1000.                                                                    | `100`                                      |
+| `--report <name>`  | Print one report instead of the overview. Not used with `--by`.                                             | overview                                   |
+| `--project <name>` | Read a project other than the linked one.                                                                   | linked project                             |
+| `--json`           | Print the data as JSON, for scripts.                                                                        | off                                        |
+
+A report takes `--host` and `--traffic` only where it has the data to split them, and refuses them otherwise. [Report filters](/guide/analytics#reports)
 
 Counts are estimates and are marked with `≈`. The overview and the reports come from stored rollups; the first line says when they were updated. Request totals, `traffic`, `errors`, `performance` and `deploys` refresh every 5 minutes. Top lists, `pages`, `sources`, `audience` and `bots` refresh every hour. A self-hosted platform refreshes every 15 minutes by default. In JSON output, read `generatedAt`, `dataThrough`, `nextUpdateAt` and `gaps`.
 

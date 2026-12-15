@@ -309,7 +309,9 @@ describe('GET /projects/:id/analytics from the Insights rollups', () => {
       'performance' as const,
       'deploys' as const,
     ]) {
-      const query = report ? `?range=24h&traffic=all&report=${report}` : '?range=24h&traffic=all';
+      // Sources count humans only and bots AI & bots only; they take no other traffic.
+      const traffic = report === 'sources' || report === 'bots' ? '' : '&traffic=all';
+      const query = report ? `?range=24h${traffic}&report=${report}` : `?range=24h${traffic}`;
       const name = report === '' ? 'overview' : report;
       bodies[name] = await json(await get(project.id, owner.jwt, query, minimal));
     }

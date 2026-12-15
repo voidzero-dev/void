@@ -2500,7 +2500,10 @@ export class PlatformClient {
     projectId: string,
     query: ProjectAnalyticsQuery,
   ): Promise<ProjectAnalyticsBody> {
-    const params = new URLSearchParams({ range: query.range, traffic: query.traffic });
+    const params = new URLSearchParams({ range: query.range });
+    if (query.traffic) {
+      params.set('traffic', query.traffic);
+    }
     if (query.host) {
       params.set('host', query.host);
     }
@@ -2541,9 +2544,11 @@ export class PlatformClient {
     const params = new URLSearchParams({
       by: query.by.join(','),
       range: query.range,
-      traffic: query.traffic,
       limit: String(query.limit),
     });
+    if (query.traffic) {
+      params.set('traffic', query.traffic);
+    }
     if (query.host) {
       params.set('host', query.host);
     }

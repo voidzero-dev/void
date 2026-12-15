@@ -61,7 +61,22 @@ void project analytics --report errors --range 24h
 
 In the dashboard, each report is a tab on the **Insights** page. Time charts mark each production deploy with a dashed line, and a new project shows when its first update is due. The **Errors** tab keeps 404s apart from the 4xx rate, because most 404s come from bots and scanners.
 
-The platform builds the reports on a schedule, so reading one never waits on Cloudflare. A self-hosted platform refreshes every 15 minutes by default. When the platform holds the schedule back, the report says so and shows the last update. `--range`, `--host` and `--traffic` work as in the overview. A report covers the whole project, so it does not take `--path`. Use `--json` to read a report from a script and check `generatedAt`, `dataThrough` and `nextUpdateAt`.
+The platform builds the reports on a schedule, so reading one never waits on Cloudflare. A self-hosted platform refreshes every 15 minutes by default. When the platform holds the schedule back, the report says so and shows the last update. Use `--json` to read a report from a script and check `generatedAt`, `dataThrough` and `nextUpdateAt`.
+
+Every report takes `--range`. A report covers the whole project, so it does not take `--path`. `--host` and `--traffic` work only where the report has the data to split them. Leave out `--traffic` to get the report's own default.
+
+| Report        | `--host`                                        | `--traffic`                                       |
+| ------------- | ----------------------------------------------- | ------------------------------------------------- |
+| `traffic`     | Views and visits only; requests cover all hosts | Not taken: shows humans and bots with a bot share |
+| `pages`       | Yes                                             | `human` (default), `bots` or `all`                |
+| `sources`     | Yes                                             | `human` only: referrers are kept for humans only  |
+| `audience`    | Yes                                             | `human` (default), `bots` or `all`                |
+| `bots`        | Yes                                             | `bots` only                                       |
+| `errors`      | No: covers all hosts                            | Failing paths only; the rates count every request |
+| `performance` | No: covers all hosts                            | Not taken: counts humans and bots                 |
+| `deploys`     | No: covers all hosts                            | Not taken: counts humans and bots                 |
+
+The platform refuses a filter the report cannot apply and says why, so a report never shows numbers that ignore a filter. On the **Insights** page, the **Host** and **Count** choices show only on the tabs that take them.
 
 Read the labels as follows:
 
@@ -69,6 +84,7 @@ Read the labels as follows:
 - **Server response time.** Performance measures the time until your app sent the response headers, not the time a visitor waited for the page.
 - **Visits, not visitors.** A visit is a view whose referrer is missing or names another site. Moving between two of a project's own hosts starts a new visit. Void does not count unique visitors.
 - **Estimates.** Counts marked with `≈` come from sampled traffic. Lists keep the top entries and count the rest as one row.
+- **Whole UTC days.** On a Void platform without `--path`, `7d`, `30d` and `90d` cover the earlier whole UTC days and today, so `7d` is 6 days and today. `24h` covers the last 24 hours. The totals, a host's numbers and the lists all count the same days. Within the current hour, totals can run ahead, because they refresh every 5 minutes and host numbers and lists every hour.
 - **Previews excluded.** Requests to preview deployments are not counted in any report.
 - **Bandwidth from `Content-Length`.** Bytes come from the response's `Content-Length` header, so a streamed response without one counts as 0 bytes.
 

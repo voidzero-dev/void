@@ -1,15 +1,19 @@
 /**
  * Read-time lists (design doc 0101 D12): 24h and 7d lists are merged from
- * `insight_dims` when they are read; 30d and 90d come from `insight_lists`,
- * or the same merge over 1d rows until the first daily build. Results are
- * kept for 60 s per isolate. No Cloudflare call, no read budget.
+ * `insight_dims` when they are read; 30d and 90d take their closed days from
+ * `insight_lists`, or the same merge over 1d rows when no list was built for
+ * today. Results are kept for 60 s per isolate. No Cloudflare call, no read budget.
+ *
+ * Each list covers the window the series use (`rangeStart`):
  *
  *   24h  hourly dims of the last 24 hours (the current hour is provisional)
  *   7d   6 closed days (1d dims) + today's hourly dims; a closed day without its 1d
  *        row yet (before its daily pass) is read from its hourly dims, provisional
- *   30d  insight_lists(30d), else 30 closed days of 1d dims
- *   90d  insight_lists(90d), else 90 closed days of 1d dims
+ *   30d  insight_lists(30d) built for today (29 closed days) + today's hourly dims,
+ *        else the 7d merge over 29 closed days
+ *   90d  the same with 89 closed days
  */
+import { VISIT_RANGES } from '@void/edge/visit-analytics';
 import type { VisitRangeId } from '@void/edge/visit-analytics';
 import { sql } from 'drizzle-orm';
 import type { DbOrTx } from '../../db.ts';
@@ -55,6 +59,17 @@ export function clearInsightListCache(): void {
   cache.clear();
 }
 
+/**
+ * Where a range starts: 24h at the hour 23 hours before the current one, a longer
+ * range at the UTC day N - 1 days before today. Hourly dims are kept 25 h, so a
+ * longer range holds whole days; the series and the lists both start here.
+ */
+export function rangeStart(range: VisitRangeId, now: number): number {
+  const span = VISIT_RANGES[range].buckets * VISIT_RANGES[range].bucketSeconds * 1000;
+  const unit = span > DAY_MS ? DAY_MS : HOUR_MS;
+  return Math.floor(now / unit) * unit - span + unit;
+}
+
 type DimsRead = {
   bucket_start: string | Date;
   entries: unknown;
@@ -96,56 +111,62 @@ async function readUncached(db: DbOrTx, input: InsightListRead): Promise<Insight
   }
   const rows = (grain: '1h' | '1d', from: number, to: number) =>
     dimsRows(db, input.projectId, DIM_OF_LIST[input.list], grain, from, to);
-  const merge = (read: ReadonlyArray<DimsRead>, dataThrough: number, provisional = false) => {
+  const merge = (
+    read: ReadonlyArray<DimsRead>,
+    provisional = false,
+    stored: ListSource | null = null,
+  ) => {
     const sources = read.flatMap((row) => readStoredSet(spec, row.entries, row.other) ?? []);
     return result(
-      mergeListSources(spec, sources, options),
-      'merged',
+      mergeListSources(spec, stored ? [stored, ...sources] : sources, options),
+      stored ? 'prebuilt' : 'merged',
       provisional || read.some((row) => row.provisional),
-      dataThrough,
+      input.now,
     );
   };
+  const start = rangeStart(input.range, input.now);
   if (input.range === '24h') {
-    return merge(await rows('1h', hour - 23 * HOUR_MS, hour + HOUR_MS), input.now);
+    return merge(await rows('1h', start, hour + HOUR_MS));
   }
-  if (input.range === '7d') {
-    const [days, hours] = await Promise.all([
-      rows('1d', today - 6 * DAY_MS, today),
-      rows('1h', today - 6 * DAY_MS, hour + HOUR_MS),
-    ]);
-    // 1d rows win their day; hourly rows count for today and any closed day without one.
-    const daily = new Set(days.map((row) => new Date(row.bucket_start).getTime()));
-    let fallback = false;
-    const kept = hours.filter((row) => {
-      const day = Math.floor(new Date(row.bucket_start).getTime() / DAY_MS) * DAY_MS;
-      if (day >= today) {
-        return true;
-      }
-      if (daily.has(day)) {
-        return false;
-      }
-      fallback = true;
+  if (input.range !== '7d') {
+    const stored = await db.execute<{ body: unknown; data_through: string | Date }>(sql`
+      SELECT body, data_through FROM insight_lists
+      WHERE project_id = ${input.projectId} AND list = ${input.list} AND range = ${input.range}`);
+    const row = stored.rows[0];
+    const set = row ? readStoredSet(spec, { [input.list]: row.body }, null) : null;
+    // A stored list holds the closed days before the day it was built for, so only one
+    // built for today fits the window. An older one (a project gone quiet, today's
+    // rebuild not run yet) is skipped for the merge below.
+    if (row && set && new Date(row.data_through).getTime() === today) {
+      // A stored `other` that is not all numbers reads as unknown (`null`).
+      const other = (row.body as { other?: unknown }).other;
+      const source: ListSource = {
+        ...set,
+        other:
+          Array.isArray(other) && other.every((cell) => typeof cell === 'number') ? other : null,
+      };
+      return merge(await rows('1h', today, hour + HOUR_MS), false, source);
+    }
+  }
+  const [days, hours] = await Promise.all([
+    rows('1d', start, today),
+    rows('1h', start, hour + HOUR_MS),
+  ]);
+  // 1d rows win their day; hourly rows count for today and any closed day without one.
+  const daily = new Set(days.map((row) => new Date(row.bucket_start).getTime()));
+  let fallback = false;
+  const kept = hours.filter((row) => {
+    const day = Math.floor(new Date(row.bucket_start).getTime() / DAY_MS) * DAY_MS;
+    if (day >= today) {
       return true;
-    });
-    return merge([...days, ...kept], input.now, fallback);
-  }
-  const stored = await db.execute<{ body: unknown; data_through: string | Date }>(sql`
-    SELECT body, data_through FROM insight_lists
-    WHERE project_id = ${input.projectId} AND list = ${input.list} AND range = ${input.range}`);
-  const row = stored.rows[0];
-  const set = row ? readStoredSet(spec, { [input.list]: row.body }, null) : null;
-  if (row && set) {
-    // A stored `other` that is not all numbers reads as unknown (`null`).
-    const other = (row.body as { other?: unknown }).other;
-    const source: ListSource = {
-      ...set,
-      other: Array.isArray(other) && other.every((cell) => typeof cell === 'number') ? other : null,
-    };
-    const dataThrough = new Date(row.data_through).getTime();
-    return result(mergeListSources(spec, [source], options), 'prebuilt', false, dataThrough);
-  }
-  // Before the first daily build: merge the 1d rows now.
-  return merge(await rows('1d', today - (input.range === '30d' ? 30 : 90) * DAY_MS, today), today);
+    }
+    if (daily.has(day)) {
+      return false;
+    }
+    fallback = true;
+    return true;
+  });
+  return merge([...days, ...kept], fallback);
 }
 
 /** One list for one range, from Postgres, cached for 60 s. */

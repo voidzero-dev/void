@@ -8,21 +8,40 @@
  *   bucket values ─▶ window buckets; a whole-day value is spread over smaller
  *               buckets by a weight series from core rows
  */
+import { VISIT_RANGES } from '@void/edge/visit-analytics';
+import type { VisitRangeId } from '@void/edge/visit-analytics';
 import { sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import type { DbOrTx } from '../../db.ts';
 import type { InsightCoreGrain } from '../schema.ts';
-import { visitTime } from '../visit-queries.ts';
+import { visitTime, visitWindow } from '../visit-queries.ts';
 import type { VisitWindow } from '../visit-queries.ts';
 import { CORE_MEASURES } from './core-query.ts';
 import type { CoreMeasure } from './core-query.ts';
 import { DAY_MS, HOUR_MS, MINUTE_MS } from './plan.ts';
+import { rangeStart } from './read.ts';
 
 export const GRAIN_MS: Readonly<Record<InsightCoreGrain, number>> = {
   '5m': 5 * MINUTE_MS,
   '1h': HOUR_MS,
   '1d': DAY_MS,
 };
+
+/**
+ * The window of a range read from the rollups. It starts where the lists start
+ * (`rangeStart`), so the series, a host's series and the lists count the same
+ * days. Only 7d differs from the live window: its 6 h grid drops the buckets
+ * before the first whole UTC day.
+ */
+export function insightsWindow(range: VisitRangeId, now: number): VisitWindow {
+  const window = visitWindow(VISIT_RANGES[range], new Date(now));
+  const from = rangeStart(range, now);
+  return {
+    ...window,
+    from: new Date(from),
+    buckets: window.buckets.filter((bucket) => bucket * 1000 >= from),
+  };
+}
 
 export type CoreBucketRow = {
   grain: InsightCoreGrain;

@@ -18,7 +18,7 @@ export const REPORT_TABS: ReadonlyArray<Readonly<{ id: InsightReportName; label:
   { id: 'deploys', label: 'Deploys' },
 ];
 
-/** Tabs whose lists can be cut to one host. */
+/** Tabs whose lists can be cut to one host. Matches the API's `INSIGHT_REPORT_FILTERS`. */
 export const HOST_REPORTS: ReadonlySet<InsightReportName> = new Set([
   'traffic',
   'pages',
@@ -27,7 +27,10 @@ export const HOST_REPORTS: ReadonlySet<InsightReportName> = new Set([
   'bots',
 ]);
 
-/** Tabs whose lists follow the humans / bots / everyone choice. */
+/**
+ * Tabs whose lists follow the humans / bots / everyone choice. The others count one kind
+ * (sources: humans, bots: AI & bots, the rest: everyone) and the API refuses the choice.
+ */
 export const TRAFFIC_REPORTS: ReadonlySet<InsightReportName> = new Set([
   'pages',
   'audience',

@@ -6,7 +6,13 @@
 // again with the API's reason.
 import type { Context } from 'hono';
 import { defineHandler, defineHead } from 'void';
-import { DEFAULT_FILTERS, analyticsHref, readFilters } from '../../../lib/analytics.ts';
+import {
+  DEFAULT_FILTERS,
+  HOST_REPORTS,
+  TRAFFIC_REPORTS,
+  analyticsHref,
+  readFilters,
+} from '../../../lib/analytics.ts';
 import type { AnalyticsFilters } from '../../../lib/analytics.ts';
 import { apiClient, fetchApi, getApiErrorMessage, readApiJson } from '../../../lib/api.ts';
 import type { InsightsReportBody } from '../../../lib/api.ts';
@@ -109,8 +115,12 @@ async function readAnalytics(
   const url = analytics(context).$url({ param: { id: projectId } });
   url.searchParams.set('report', filters.report);
   url.searchParams.set('range', filters.range);
-  url.searchParams.set('traffic', filters.traffic);
-  if (filters.host !== null) {
+  // A tab sends only the filters its report takes; the API refuses the others. The page
+  // keeps them in the links, so the next tab that takes one uses it again.
+  if (TRAFFIC_REPORTS.has(filters.report)) {
+    url.searchParams.set('traffic', filters.traffic);
+  }
+  if (filters.host !== null && HOST_REPORTS.has(filters.report)) {
     url.searchParams.set('host', filters.host);
   }
   let response: Response;

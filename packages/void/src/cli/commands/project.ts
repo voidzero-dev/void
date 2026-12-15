@@ -397,7 +397,8 @@ const analyticsCommand = refuseRepeatedOptions(
         type: 'string',
         value: '<kind>',
         choices: ['human', 'bots', 'all'] satisfies ReadonlyArray<VisitTraffic>,
-        description: 'Top lists count human|bots|all (default: human); totals show both',
+        description:
+          "Top lists count human|bots|all (default: human, or the report's own); totals show both",
       },
       report: {
         type: 'string',

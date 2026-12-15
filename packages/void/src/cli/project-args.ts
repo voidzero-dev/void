@@ -40,7 +40,8 @@ export type ProjectAnalyticsArgs =
       range: VisitRangeId;
       host: string;
       path: string;
-      traffic: VisitTraffic;
+      /** `null` without `--traffic`: the platform default (`human`, or the report's own). */
+      traffic: VisitTraffic | null;
       /** Group views on these columns; empty for the usual report. */
       by: Array<AnalyticsBreakdownColumn>;
       /** Rows of the `--by` table. */
@@ -218,7 +219,7 @@ function toAnalyticsArgs(
     range: (values.range ?? '7d') as VisitRangeId,
     host: values.host ?? '',
     path,
-    traffic: (values.traffic ?? 'human') as VisitTraffic,
+    traffic: (values.traffic ?? null) as VisitTraffic | null,
     by: values.by === undefined ? [] : parseBreakdownBy(values.by),
     limit:
       values.limit === undefined

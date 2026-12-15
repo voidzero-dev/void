@@ -179,6 +179,7 @@ export function errors(overrides: Partial<ErrorsReportBody> = {}): ErrorsReportB
     tier: '5m',
     lists: { ...LISTS, tier: '30m' },
     report: 'errors',
+    totalsAllTraffic: true,
     totals: { requests: 1000, s4xx: 60, s404: 40, s5xx: 5, botS4xx: 45, platformFailures: 1 },
     rate5xx: 0.005,
     rate4xxExcl404: 0.02,

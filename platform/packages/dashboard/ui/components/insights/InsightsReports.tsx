@@ -498,7 +498,14 @@ function ErrorsReport({ body }: { body: ErrorsReportBody }) {
           full={formatFull(body.totals.platformFailures)}
         />
       </Tiles>
-      <Section title="Errors over time">
+      <Section
+        title="Errors over time"
+        note={
+          body.totalsAllTraffic
+            ? 'The rates and this chart count everyone; Count applies to the failing paths.'
+            : null
+        }
+      >
         <StackedBarChart
           label={`Error responses, ${rangeLabel(body)}`}
           otherName="Other"

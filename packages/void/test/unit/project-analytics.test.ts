@@ -661,6 +661,7 @@ function errorsReport(overrides: Partial<ErrorsReportBody> = {}): ErrorsReportBo
   return {
     ...reportBase('errors'),
     report: 'errors',
+    totalsAllTraffic: true,
     totals: { requests: 160, s4xx: 6, s404: 4, s5xx: 2, botS4xx: 3, platformFailures: 0 },
     rate5xx: 2 / 160,
     rate4xxExcl404: 2 / 160,
@@ -762,6 +763,25 @@ describe('Insights output', () => {
     expect(visible).toContain('Bots & AI (by user agent) (24h, all hosts)');
   });
 
+  it('says which traffic the failing paths count and that the rates count every request', () => {
+    const note = (body: ErrorsReportBody) =>
+      plain(reportLines(body, { columns: 100, now: NOW })).filter((line) =>
+        line.startsWith('The paths count'),
+      );
+    expect(note(errorsReport())).toEqual([
+      'The paths count humans only; the rates above count every request.',
+    ]);
+    const bots = errorsReport({ filter: { host: null, traffic: 'bots' } });
+    expect(note(bots)).toEqual([
+      'The paths count AI & bots only; the rates above count every request.',
+    ]);
+    const all = errorsReport({
+      totalsAllTraffic: false,
+      filter: { host: null, traffic: 'all' },
+    });
+    expect(note(all)).toEqual([]);
+  });
+
   it('hides path tables in minimal mode', () => {
     const hidden = errorsReport({ pathsHidden: true, topPaths: null });
     const lines = plain(reportLines(hidden, { columns: 100, now: NOW }));
@@ -818,6 +838,68 @@ describe('void project analytics --report', () => {
     captured.restore();
     expect(JSON.parse(captured.output())).toEqual(body);
   });
+
+  it('sends no traffic without --traffic, so the platform uses the report’s own', async () => {
+    const root = linkedProject({ slug: 'shop' });
+    const fetchMock = vi.fn(async (_input: unknown) => Response.json(errorsReport()));
+    vi.stubGlobal('fetch', withPlatformDiscovery(fetchMock));
+    const captured = captureOutput();
+    await runProjectCommand(root, { ...args, host: '', traffic: null });
+    captured.restore();
+    const url = new URL(String(fetchMock.mock.calls[0]?.[0]));
+    expect(Object.fromEntries(url.searchParams)).toEqual({ range: '24h', report: 'errors' });
+  });
+
+  // The platform's answers to filters a report cannot apply (see the API's insights-filters test).
+  it.each([
+    [
+      'errors',
+      { host: 'shop.void.app' },
+      'host',
+      'The errors report covers all hosts; leave out host.',
+    ],
+    [
+      'errors',
+      { host: 'shop.example.com' },
+      'host',
+      'The errors report covers all hosts; leave out host.',
+    ],
+    [
+      'performance',
+      { host: 'shop.void.app' },
+      'host',
+      'The performance report covers all hosts; leave out host.',
+    ],
+    [
+      'performance',
+      { host: 'shop.example.com' },
+      'host',
+      'The performance report covers all hosts; leave out host.',
+    ],
+    [
+      'sources',
+      { traffic: 'bots' },
+      'traffic',
+      'The sources report counts humans only; leave out traffic or use human.',
+    ],
+  ] as const)(
+    'shows the refusal of --report %s %o and prints no report',
+    async (report, filter, name, message) => {
+      const root = linkedProject({ slug: 'shop' });
+      const fetchMock = vi.fn(async (_input: unknown) =>
+        Response.json({ error: `invalid ${name} parameter`, message }, { status: 400 }),
+      );
+      vi.stubGlobal('fetch', withPlatformDiscovery(fetchMock));
+      const captured = captureOutput();
+      await expect(
+        runProjectCommand(root, { ...args, host: '', traffic: null, report, ...filter }),
+      ).rejects.toThrow(message);
+      captured.restore();
+      expect(captured.output()).toBe('');
+      const url = new URL(String(fetchMock.mock.calls[0]?.[0]));
+      expect(Object.fromEntries(url.searchParams)).toEqual({ range: '24h', report, ...filter });
+    },
+  );
 
   it('asks for a platform upgrade when the platform answers the overview instead', async () => {
     const root = linkedProject({ slug: 'shop' });

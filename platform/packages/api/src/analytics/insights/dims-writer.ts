@@ -155,7 +155,8 @@ export async function findNewProjects(
 // 30d / 90d lists.
 // ---------------------------------------------------------------------------
 
-const LIST_RANGES = { '30d': 30, '90d': 90 } as const;
+/** Closed days a stored list holds: the range but today, which the read adds from 1h rows. */
+const LIST_RANGES = { '30d': 29, '90d': 89 } as const;
 export type ListRange = keyof typeof LIST_RANGES;
 
 type DimsRowRead = {
@@ -203,7 +204,7 @@ function buildRangeList(
 
 /**
  * Rebuilds the 30d and 90d lists of up to `limit` projects in `range` whose
- * id sorts after `after`, from 1d dims rows of the 90 days before `dayEnd`.
+ * id sorts after `after`, from 1d dims rows of the 29 or 89 days before `dayEnd`.
  * A list whose hash is unchanged is not written. `minimal` leaves out lists
  * with paths or referrers.
  */
@@ -293,6 +294,8 @@ export async function rebuildProjectLists(
           "data_through" = excluded."data_through", "tier" = excluded."tier",
           "estimated" = excluded."estimated", "body_hash" = excluded."body_hash"
         WHERE insight_lists.body_hash IS DISTINCT FROM excluded.body_hash
+          -- A new day moves data_through even when the body is the same, so reads keep using it.
+          OR insight_lists.data_through IS DISTINCT FROM excluded.data_through
         RETURNING insight_lists.project_id`);
       written += result.rows.length;
     }
@@ -337,9 +340,15 @@ export async function pruneInsights(
       WHERE grain = ${grain} AND bucket_start < ${new Date(now - age).toISOString()}::timestamptz
       LIMIT ${PRUNE_BATCH}) RETURNING project_id`);
   }
+  // Lists of a project with no 1d row in the rebuild's range: the rebuild no longer
+  // reaches them, and the read skips a list not built for today.
+  const listsFrom = Math.floor(now / DAY_MS) * DAY_MS - LIST_RANGES['90d'] * DAY_MS;
   steps.push(sql`DELETE FROM insight_lists WHERE (project_id, list, range) IN (
-    SELECT project_id, list, range FROM insight_lists
-    WHERE data_through < ${new Date(now - DIMS_RETENTION_MS['1d']).toISOString()}::timestamptz
+    SELECT l.project_id, l.list, l.range FROM insight_lists l
+    WHERE NOT EXISTS (
+      SELECT 1 FROM insight_dims d
+      WHERE d.project_id = l.project_id AND d.grain = '1d'
+        AND d.bucket_start >= ${new Date(listsFrom).toISOString()}::timestamptz)
     LIMIT ${PRUNE_BATCH}) RETURNING project_id`);
   let deleted = 0;
   let more = false;

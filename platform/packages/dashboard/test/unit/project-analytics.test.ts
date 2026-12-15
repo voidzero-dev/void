@@ -112,25 +112,44 @@ describe('insights loader', () => {
     const props = await load('?report=sql&range=1y&traffic=robots&host=evil.example%2F..%2Fme');
     expect(props.filters).toEqual({ report: 'traffic', range: '7d', host: null, traffic: 'human' });
     const read = calls.find((call) => call.path === PROJECT_PATH);
+    // The traffic tab counts humans and bots, so it sends no traffic filter.
     expect(Object.fromEntries(new URLSearchParams(read?.search))).toEqual({
       report: 'traffic',
       range: '7d',
-      traffic: 'human',
     });
     expect(props.report?.report).toBe('traffic');
   });
 
   it('asks for the tab’s report with the known filters, the host lowercased', async () => {
     const calls = stubApi({ 'GET /projects': projectList(), [`GET ${PROJECT_PATH}`]: reports() });
-    const props = await load('?report=bots&range=30d&traffic=bots&host=DOCS.example.com');
+    const props = await load('?report=pages&range=30d&traffic=bots&host=DOCS.example.com');
     const read = calls.find((call) => call.path === PROJECT_PATH);
     expect(Object.fromEntries(new URLSearchParams(read?.search))).toEqual({
-      report: 'bots',
+      report: 'pages',
       range: '30d',
       traffic: 'bots',
       host: 'docs.example.com',
     });
-    expect(props.report?.report).toBe('bots');
+    expect(props.report?.report).toBe('pages');
+  });
+
+  it.each([
+    ['bots', { host: 'docs.example.com' }],
+    ['sources', { host: 'docs.example.com' }],
+    ['errors', { traffic: 'all' }],
+    ['performance', {}],
+    ['deploys', {}],
+  ])('sends the %s tab only the filters its report takes', async (report, sent) => {
+    const calls = stubApi({ 'GET /projects': projectList(), [`GET ${PROJECT_PATH}`]: reports() });
+    const props = await load(`?report=${report}&traffic=all&host=docs.example.com`);
+    const read = calls.find((call) => call.path === PROJECT_PATH);
+    expect(Object.fromEntries(new URLSearchParams(read?.search))).toEqual({
+      report,
+      range: '7d',
+      ...sent,
+    });
+    // The links keep both filters for the next tab.
+    expect(props.filters).toMatchObject({ host: 'docs.example.com', traffic: 'all' });
   });
 
   it('works out the freshness line on the server', async () => {
@@ -402,6 +421,16 @@ describe('insights tabs', () => {
     expect(html).toContain('mostly bots and scanners (75% of 4xx from bots)');
     expect(html).toContain('/wp-login.php');
     expect(html).toContain('/api/checkout');
+  });
+
+  it('says the Errors rates count everyone when Count narrows the failing paths', () => {
+    const note = 'The rates and this chart count everyone; Count applies to the failing paths.';
+    expect(tab(errors())).toContain(note);
+    const everyone = errors({
+      totalsAllTraffic: false,
+      filter: { host: null, path: null, traffic: 'all' },
+    });
+    expect(tab(everyone)).not.toContain(note);
   });
 
   it('says when traffic first appears for a project with no request yet', () => {
