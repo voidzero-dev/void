@@ -125,6 +125,15 @@ type PartState = {
 
 type PartRoomNotice = { part: number };
 
+/** A topic part's place in its topic, and whether it last refused or filled up. */
+type PartSlot = {
+  streamId: string;
+  topicKey: string;
+  part: number;
+  capacity: number;
+  full: boolean;
+};
+
 /** A topic removed these subscriptions with `live.revoke()`. */
 type RevokedNotice = { subscriptions: Array<SubscriberRow> };
 
@@ -186,6 +195,7 @@ const GENERATION_KEY = 'connection:generation';
 const REVOKE_PREFIX = 'revoke:';
 const TOPIC_PRUNE_ALARM_DELAY_MS = 60_000;
 const RECLAIM_INTERVAL_MS = 60_000;
+const PART_SLOT_KEY = 'partslot';
 /** How long a topic refuses subscriptions an owner had authorized before it was revoked. */
 const REVOKE_MEMORY_MS = 5 * 60_000;
 const LIVE_FANOUT_CONCURRENCY = 6;
@@ -206,13 +216,7 @@ export function createLiveDurableObject(): LiveDurableObjectClass {
     /** When the root last looked for stale rows while placing a subscriber. */
     private lastReclaimAt = 0;
     /** In a part: where it sits and whether it last refused or filled up. */
-    private partSlot: {
-      streamId: string;
-      topicKey: string;
-      part: number;
-      capacity: number;
-      full: boolean;
-    } | null = null;
+    private partSlot: PartSlot | null = null;
 
     constructor(
       public readonly state: DurableObjectState,
@@ -415,6 +419,10 @@ export function createLiveDurableObject(): LiveDurableObjectClass {
             await this.unregisterTopics(message.streamId, message.connectionId, [existing]);
           }
           if (!registered || registration.revoked) {
+            if (existing && registered) {
+              // The old subscription was unregistered above, so it's gone too.
+              connection.subscriptions.delete(operation.id);
+            }
             results.push({ ok: false, kind: 'subscribe', id: operation.id, error: revokedError() });
             continue;
           }
@@ -554,13 +562,13 @@ export function createLiveDurableObject(): LiveDurableObjectClass {
       if (request.part !== undefined) {
         const capacity = partCapacity(max, request.part);
         const result = await this.registerLocal(request, capacity, false);
-        this.partSlot = {
+        await this.savePartSlot({
           streamId: request.streamId,
           topicKey: request.topicKey,
           part: request.part,
           capacity,
           full: result === 'full' || (typeof result === 'number' && result >= capacity),
-        };
+        });
         return typeof result === 'number'
           ? Response.json({
               ok: true,
@@ -605,6 +613,8 @@ export function createLiveDurableObject(): LiveDurableObjectClass {
           return response;
         }
         const registered = await response.json<RegisterResponse>();
+        // A part this fills is skipped by the next subscriber without asking.
+        this.partState(part).full = registered.count >= partCapacity(max, part);
         return accepted(part, registered.count);
       };
 
@@ -634,8 +644,18 @@ export function createLiveDurableObject(): LiveDurableObjectClass {
       return registerRefusal(result);
     }
 
+    /** Stored, so a part that restarts still tells the root when it has room again. */
+    private async savePartSlot(slot: PartSlot): Promise<void> {
+      const previous = this.partSlot ?? (await this.state.storage.get<PartSlot>(PART_SLOT_KEY));
+      this.partSlot = slot;
+      if (previous?.full !== slot.full || previous.capacity !== slot.capacity) {
+        await this.state.storage.put(PART_SLOT_KEY, slot);
+      }
+    }
+
     /** Called after this part removes rows. Tells the root once when a full part has room again. */
     private async notePartRoom(): Promise<void> {
+      this.partSlot ??= (await this.state.storage.get<PartSlot>(PART_SLOT_KEY)) ?? null;
       const slot = this.partSlot;
       if (!slot?.full) {
         return;
@@ -646,7 +666,7 @@ export function createLiveDurableObject(): LiveDurableObjectClass {
       if (rows.size >= slot.capacity) {
         return;
       }
-      slot.full = false;
+      await this.savePartSlot({ ...slot, full: false });
       await this.topicStub(slot.streamId, slot.topicKey)
         .fetch(internalUrl('/part-room'), {
           method: 'POST',
