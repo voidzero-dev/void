@@ -335,6 +335,7 @@ function auditTarget(
         identityProviderIds: boundedList(body.identityProviderIds, 16, 128),
         policyIds: boundedList(body.policyIds, 16, 128),
         protectNewProjects: body.protectNewProjects === true,
+        publicApproval: boundedString(body.publicApproval, 16),
         existingProjects: boundedString(body.existingProjects, 16),
       });
     }

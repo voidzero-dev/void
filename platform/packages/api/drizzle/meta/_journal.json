@@ -470,6 +470,13 @@
       "when": 1797255375124,
       "tag": "0073_held_project_names",
       "breakpoints": true
+    },
+    {
+      "idx": 74,
+      "version": "7",
+      "when": 1797255601581,
+      "tag": "0074_public_request_approval",
+      "breakpoints": true
     }
   ]
 }

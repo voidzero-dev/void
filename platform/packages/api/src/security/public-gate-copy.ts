@@ -77,6 +77,8 @@ export function publicRequestCopy(input: PublicRequestCopyInput): string {
       return input.reason === SECURITY_GATE_UNREAD_FILES
         ? `Stays protected: the security scan could not read some project files (too large, not text, or a path the scanner cannot send). Fix them and deploy again, or bypass the scan with a reason.`
         : `Stays protected: the security scan did not finish (${noResultCause(input.reason)}). Ask again, deploy again, or bypass the scan with a reason.`;
+    case 'waiting_approval':
+      return `Stays protected: a platform administrator must approve making ${slug} public.`;
     case 'passed':
       return `Security scan passed (nothing urgent found). Zero Trust is being turned off for ${slug}.`;
     case 'bypassed':
@@ -87,7 +89,10 @@ export function publicRequestCopy(input: PublicRequestCopyInput): string {
 }
 
 /** The line an old CLI prints as a warning while a request holds the project (spec §13.3). */
-export function oldCliHeldLine(slug: string): string {
+export function oldCliHeldLine(slug: string, state: SecurityPublicRequestState): string {
+  if (state === 'waiting_approval') {
+    return `${slug} stays protected until a platform administrator approves its public request.`;
+  }
   return `${slug} stays protected until a security scan passes (public request). Reconcile does not speed this up; you get an email. To bypass, update the void CLI.`;
 }
 

@@ -252,7 +252,7 @@ void platform security public-gate on
 
 The gate needs a scan mode of Public, All or Selected, a recent probe pass, and platform Zero Trust on and not public-only. While it is on, platform Zero Trust cannot be disabled or switched to public-only. Turning the gate off, or setting the mode to Off, cancels open requests; those projects stay protected.
 
-When someone runs `void project zero-trust public`, the project **stays protected** and the request waits for a scan. Deploys keep working. A large app goes public only after every part is reviewed; Void queues the next part each time one finishes.
+When someone runs `void project zero-trust public`, the project **stays protected** and the request waits for a scan. Deploys keep working. A large app goes public only after every part is reviewed; Void queues the next part each time one finishes. With [public approval](./zero-trust.md#approve-public-projects) set to `admin`, a clean scan also waits for an installation administrator to approve the request.
 
 | State            | Meaning                                                                                    | What to do                                  |
 | ---------------- | ------------------------------------------------------------------------------------------ | ------------------------------------------- |
