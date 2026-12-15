@@ -33,6 +33,7 @@ function tempRoot(prefix: string): string {
 
 afterEach(() => {
   vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
   // Each test stands for its own build process.
   endPagesBuild();
   for (const root of roots.splice(0)) {
@@ -43,7 +44,7 @@ afterEach(() => {
 
 describe('pagesBuildId', () => {
   it('reads the id the build defines', () => {
-    vi.stubEnv('__VOID_PAGES_BUILD_ID', 'build-2');
+    vi.stubGlobal('__VOID_PAGES_BUILD_ID__', 'build-2');
     expect(pagesBuildId()).toBe('build-2');
   });
 
@@ -335,7 +336,7 @@ describe('createPagesPlugin build id', () => {
     return root;
   }
 
-  const DEFINE = 'import.meta.env.__VOID_PAGES_BUILD_ID';
+  const DEFINE = '__VOID_PAGES_BUILD_ID__';
 
   function idIn(config: BuildConfig): string | undefined {
     return config?.define?.[DEFINE];

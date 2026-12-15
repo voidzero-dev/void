@@ -435,7 +435,7 @@ export async function installPlatform(
   const checkResourceCompatibility = async (
     lock: Pick<
       PlatformDatabaseLifecycleLock,
-      'assertWorkflowRollbackSafe' | 'assertFlagsRollbackSafe'
+      'assertWorkflowRollbackSafe' | 'assertFlagsRollbackSafe' | 'assertProjectLimitsRollbackSafe'
     >,
   ) => {
     if (
@@ -457,6 +457,16 @@ export async function installPlatform(
         throw new Error('platform: Cannot check Workflow state on the platform database.');
       }
       await lock.assertWorkflowRollbackSafe();
+    }
+    if (
+      runtime.projectLimits !== 1 &&
+      (state.manifest.projectLimits === 1 ||
+        dependencies.databaseRollbackSource?.manifest.projectLimits === 1)
+    ) {
+      if (!lock.assertProjectLimitsRollbackSafe) {
+        throw new Error('platform: Cannot check saved plan limits in the platform database.');
+      }
+      await lock.assertProjectLimitsRollbackSafe();
     }
   };
   if (upgradePreflightLock) {
@@ -939,6 +949,7 @@ export async function installPlatform(
         deploymentExecution: runtime.deploymentExecution,
         flagship: runtime.flagship,
         managedWorkflows: runtime.managedWorkflows ?? 0,
+        projectLimits: runtime.projectLimits,
         schemaVersion: runtime.managedWorkflows === 1 ? 2 : 1,
         platformVersion: version,
         runtime: runtimeProvenance,
