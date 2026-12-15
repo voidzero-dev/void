@@ -232,6 +232,11 @@ describe('platform usage queue bindings', () => {
         namespace_id: '7211',
         simple: { limit: 1, period: 10 },
       },
+      {
+        name: 'WORKLOAD_IDENTITY_RATE_LIMIT',
+        namespace_id: '7221',
+        simple: { limit: 60, period: 60 },
+      },
     ]);
   });
 

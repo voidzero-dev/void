@@ -325,6 +325,13 @@ export function createPlatformWorkerConfigs(input: {
         namespace_id: '7211',
         simple: { limit: 1, period: 10 },
       },
+      // Per-project workload identity mints. The period must match
+      // WORKLOAD_IDENTITY_RATE_LIMIT_PERIOD_SECONDS in the proxy.
+      {
+        name: 'WORKLOAD_IDENTITY_RATE_LIMIT',
+        namespace_id: '7221',
+        simple: { limit: 60, period: 60 },
+      },
     ],
     queues: { producers: [{ binding: 'USAGE_QUEUE', queue: names.usageQueue }] },
     // Browser Run time for usage reporting, beside dispatch's request data points.

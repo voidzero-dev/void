@@ -45,6 +45,25 @@ export class WorkloadIdentityConfigError extends Error {
   override name = 'WorkloadIdentityConfigError';
 }
 
+/**
+ * The issuer to bind into tenant Workers, or undefined while workload identity
+ * is off. A broken key set is logged and treated as off, so deploys continue
+ * and tenant code gets the SDK's "not enabled" error instead of failed mints.
+ */
+export function workloadIdentityBindingIssuer(
+  env: WorkloadIdentityEnv & Readonly<{ WORKLOAD_IDENTITY_ISSUER?: string }>,
+): string | undefined {
+  if (!env.WORKLOAD_IDENTITY_ISSUER) {
+    return undefined;
+  }
+  try {
+    return parseWorkloadIdentityKeys(env) ? env.WORKLOAD_IDENTITY_ISSUER : undefined;
+  } catch (error) {
+    console.error('[workload-identity] invalid key configuration; not binding:', error);
+    return undefined;
+  }
+}
+
 /** Parses the installation key set. Returns null when the feature is not configured. */
 export function parseWorkloadIdentityKeys(env: WorkloadIdentityEnv): WorkloadIdentityKeys | null {
   const raw = env.WORKLOAD_IDENTITY_KEYS_JSON;

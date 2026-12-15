@@ -24,7 +24,12 @@ async function keysJson(): Promise<string> {
 }
 
 async function createEnv(
-  options: { configured?: boolean; kv?: Record<string, string>; issuer?: boolean } = {},
+  options: {
+    configured?: boolean;
+    kv?: Record<string, string>;
+    issuer?: boolean;
+    limited?: boolean;
+  } = {},
 ) {
   const kv = new Map(Object.entries(options.kv ?? {}));
   const configured = options.configured ?? true;
@@ -35,6 +40,11 @@ async function createEnv(
       ? { WORKLOAD_IDENTITY_KEYS_JSON: await keysJson(), WORKLOAD_IDENTITY_ACTIVE_KID: 'k1' }
       : {}),
     ...(options.issuer === false ? {} : { WORKLOAD_IDENTITY_ISSUER: ISSUER }),
+    WORKLOAD_IDENTITY_RATE_LIMIT: {
+      limit: vi.fn(async ({ key }: { key: string }) => ({
+        success: !options.limited || key !== PROJECT_ID,
+      })),
+    },
   } as unknown as Env;
 }
 
@@ -108,6 +118,14 @@ describe('mintWorkloadToken', () => {
     await expect(mintWorkloadToken(env, PROJECT_ID, { audience: 'aud' })).rejects.toThrow(
       'Platform disabled',
     );
+  });
+
+  it('refuses a project over its mint rate limit', async () => {
+    const env = await createEnv({ limited: true });
+    await expect(mintWorkloadToken(env, PROJECT_ID, { audience: 'aud' })).rejects.toThrow(
+      /rate limit/,
+    );
+    expect(env.WORKLOAD_IDENTITY_RATE_LIMIT?.limit).toHaveBeenCalledWith({ key: PROJECT_ID });
   });
 
   it('validates the audience and lifetime', async () => {

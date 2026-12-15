@@ -115,6 +115,47 @@ describe('reserved binding names cover every platform-injected binding', () => {
   });
 });
 
+it('binds workload identity to the project through props only while the issuer is set', async () => {
+  const args = [
+    stubDb,
+    'test-account',
+    'test-token',
+    'proj_abc123',
+    EMPTY_MANIFEST,
+    'void-proxy',
+  ] as const;
+  const off = await provisionBindings(...args, {
+    projectSlug: 'my-app',
+    proxyToken: 'test-proxy-token',
+  });
+  expect(off.map((binding) => binding.name)).not.toContain('__VOID_IDENTITY');
+  expect(off.map((binding) => binding.name)).not.toContain('__VOID_IDENTITY_ISSUER');
+
+  const on = await provisionBindings(...args, {
+    projectSlug: 'my-app',
+    proxyToken: 'test-proxy-token',
+    workloadIdentityIssuer: 'https://api.example.com/oidc',
+  });
+  expect(on).toContainEqual({
+    type: 'service',
+    name: '__VOID_IDENTITY',
+    service: 'void-proxy',
+    entrypoint: 'WorkloadIdentity',
+    props: { projectId: 'proj_abc123' },
+  });
+  expect(on).toContainEqual({
+    type: 'plain_text',
+    name: '__VOID_IDENTITY_ISSUER',
+    text: 'https://api.example.com/oidc',
+  });
+  for (const binding of on) {
+    expect(
+      isReservedBindingName(binding.name),
+      `provisionBindings emits "${binding.name}" — add it to RESERVED_BINDING_NAMES`,
+    ).toBe(true);
+  }
+});
+
 it('pins managed email to its deployment identity and reserves that binding', async () => {
   const args = [
     stubDb,

@@ -6,6 +6,7 @@ import {
   isWorkloadIdentityDiscoveryRequest,
   parseWorkloadIdentityKeys,
   signWorkloadToken,
+  workloadIdentityBindingIssuer,
   workloadIdentityIssuer,
   workloadIdentityJwks,
   workloadIdentityLifetime,
@@ -202,6 +203,27 @@ describe('request validation', () => {
     expect(isWorkloadIdentityDiscoveryRequest('POST', '/oidc/.well-known/jwks.json')).toBe(false);
     expect(isWorkloadIdentityDiscoveryRequest('GET', '/oidc/.well-known/other')).toBe(false);
     expect(isWorkloadIdentityDiscoveryRequest('GET', '/oidc/.well-known/jwks.json/')).toBe(false);
+  });
+
+  it('binds the issuer only when the keys are usable', async () => {
+    const keys = JSON.stringify({ k1: await privateJwk() });
+    const issuer = 'https://api.example.com/oidc';
+    expect(workloadIdentityBindingIssuer({})).toBeUndefined();
+    expect(workloadIdentityBindingIssuer({ WORKLOAD_IDENTITY_ISSUER: issuer })).toBeUndefined();
+    expect(
+      workloadIdentityBindingIssuer({
+        WORKLOAD_IDENTITY_ISSUER: issuer,
+        WORKLOAD_IDENTITY_KEYS_JSON: keys,
+        WORKLOAD_IDENTITY_ACTIVE_KID: 'k1',
+      }),
+    ).toBe(issuer);
+    expect(
+      workloadIdentityBindingIssuer({
+        WORKLOAD_IDENTITY_ISSUER: issuer,
+        WORKLOAD_IDENTITY_KEYS_JSON: keys,
+        WORKLOAD_IDENTITY_ACTIVE_KID: 'missing',
+      }),
+    ).toBeUndefined();
   });
 
   it('derives the issuer from the API origin', () => {

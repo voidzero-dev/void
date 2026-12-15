@@ -90,6 +90,8 @@ export type Env = Readonly<{
   WORKLOAD_IDENTITY_ISSUER?: string;
   WORKLOAD_IDENTITY_KEYS_JSON?: string;
   WORKLOAD_IDENTITY_ACTIVE_KID?: string;
+  /** Per-project mint limit, keyed by project ID. */
+  WORKLOAD_IDENTITY_RATE_LIMIT?: RateLimit;
 }>;
 
 export type JwtPayload = Readonly<{

@@ -87,6 +87,12 @@ export async function provisionBindings(
      */
     emailSenderDomain?: string;
     storageLocationHint?: string;
+    /**
+     * Workload identity issuer URL, set only while the installation has
+     * workload identity keys (design record 0104). Binds `__VOID_IDENTITY`
+     * to the proxy's `WorkloadIdentity` entrypoint with this project's ID.
+     */
+    workloadIdentityIssuer?: string;
   },
 ): Promise<ReadonlyArray<WorkerBinding>> {
   const existing = await getProjectResources(db, projectId);
@@ -272,6 +278,25 @@ export async function provisionBindings(
       entrypoint: 'Images',
       props: { projectId },
     });
+  }
+
+  // The props are the project's identity: only the platform deploys this Worker,
+  // so the proxy can sign for `projectId` without a token from tenant code.
+  if (platform.workloadIdentityIssuer) {
+    bindings.push(
+      {
+        type: 'service',
+        name: '__VOID_IDENTITY',
+        service: aiProxyService,
+        entrypoint: 'WorkloadIdentity',
+        props: { projectId },
+      },
+      {
+        type: 'plain_text',
+        name: '__VOID_IDENTITY_ISSUER',
+        text: platform.workloadIdentityIssuer,
+      },
+    );
   }
 
   return bindings;

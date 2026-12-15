@@ -13,6 +13,9 @@ export type WorkloadIdentityProps = Readonly<{ projectId: string }>;
 
 export type WorkloadTokenOptions = Readonly<{ audience: string; lifetimeSeconds?: number }>;
 
+/** Seconds in one window of the proxy's `WORKLOAD_IDENTITY_RATE_LIMIT` binding. */
+export const WORKLOAD_IDENTITY_RATE_LIMIT_PERIOD_SECONDS = 60;
+
 export const WORKLOAD_IDENTITY_UNAVAILABLE =
   'This Void platform does not enable workload identity.';
 
@@ -39,6 +42,12 @@ export async function mintWorkloadToken(
   // Written by the API (suspension.ts projectSuspensionKey) while the owner is suspended.
   if ((await env.ROUTING.get(`project-suspended:${projectId}`, { cacheTtl: 60 })) !== null) {
     throw new Error('This project is suspended.');
+  }
+  const limit = await env.WORKLOAD_IDENTITY_RATE_LIMIT?.limit({ key: projectId });
+  if (limit && !limit.success) {
+    throw new Error(
+      `Workload identity rate limit exceeded. Retry in ${WORKLOAD_IDENTITY_RATE_LIMIT_PERIOD_SECONDS} seconds, and cache what the token is exchanged for.`,
+    );
   }
   const input = typeof options === 'object' && options !== null ? options : {};
   const audience = (input as { audience?: unknown }).audience;
