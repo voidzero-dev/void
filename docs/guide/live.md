@@ -72,9 +72,242 @@ stream.close();
 
 If `unsubscribePost()` rejects, for example because the network dropped, the helper keeps the subscription and restores it on reconnect. Call it again to retry.
 
-Subscription IDs are scoped to a connection. Reusing an ID replaces its subscription. After reconnecting, the helper restores active subscriptions and sends their latest `eventId` as `lastEventId`.
+Subscription IDs are scoped to a connection. Reusing an ID replaces its subscription. On the same topic, the old subscription keeps receiving events until the server accepts the new one. On another topic, a replacement that has to retry, such as for a full topic, releases the old one first, so two subscriptions can swap full topics. If the server refuses the replacement, the old subscription is gone too, and the new one reports `refused`.
+
+To switch without a gap, start the replacement before calling the old `unsubscribe`. While the first request is in flight, the old `unsubscribe` leaves the replacement alone. If the replacement is waiting to retry, the old `unsubscribe` cancels it and its `subscribe()` rejects. Once the server accepts the replacement, the old `unsubscribe` has no effect, even if you reuse the ID again.
+
+To cancel a pending replacement at any point, pass a `signal` to its `subscribe()` and abort it.
+
+After reconnecting, the helper restores active subscriptions, sends their latest `eventId` as `lastEventId`, and reports whether they [missed events](#subscription-status).
 
 With [`routing.typedRoutes`](../reference/config.md#routing-typedroutes), TypeScript checks the URL against your routes. External `http://` and `https://` URLs also work. For a URL you validate at runtime, use `as RouteUrl` from `void/routes` to skip the type check.
+
+### Subscription Status
+
+A subscription is always in one of five states. Pass `onStatus` to show it, and `signal` to clean it up:
+
+| State        | When                                                                                                                               |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `connecting` | The subscribe request is on its way.                                                                                               |
+| `live`       | The server accepted it. `missed` is `true` when events were published while it wasn't live.                                        |
+| `retrying`   | A temporary refusal or a lost connection. It tries again at `retryAt`.                                                             |
+| `paused`     | The tab is hidden. It released its connection after `releaseHiddenAfter` (a minute by default), or a retry is waiting for the tab. |
+| `refused`    | A permanent refusal. `error.code` says why. It doesn't retry.                                                                      |
+
+`subscribe()` resolves when the subscription is `live`, stays pending while it's `retrying`, and rejects with a `LiveSubscriptionError` when it's `refused`. Aborting the `signal` removes the subscription, even while it retries, and rejects with `signal.reason`.
+
+Open one connection per tab and share it between components:
+
+```ts
+// src/live-client.ts
+import { connectLiveStream } from 'void/live/client';
+import type { LiveClient } from 'void/live/client';
+
+let stream: LiveClient | undefined;
+
+export function liveStream(): LiveClient {
+  return (stream ??= connectLiveStream('/live'));
+}
+```
+
+Then each component turns `onStatus` into state. Here the post's title updates live, and when `missed` is `true` the component fetches the title again. Effects don't run during server rendering, so the `EventSource` only opens in the browser.
+
+::: code-group
+
+```tsx [React]
+// pages/posts/PostTitle.tsx
+import { useEffect, useState } from 'react';
+import type { LiveSubscriptionStatus } from 'void/live/client';
+import { liveStream } from '../../src/live-client';
+import { fetchTitle } from '../../src/posts-client';
+import { StatusPill } from './StatusPill';
+
+export function PostTitle({ postId, initial }: { postId: string; initial: string }) {
+  const [title, setTitle] = useState(initial);
+  const [status, setStatus] = useState<LiveSubscriptionStatus>({ state: 'connecting' });
+
+  useEffect(() => {
+    const controller = new AbortController();
+    liveStream()
+      .subscribe<{ title: string }>({
+        id: `post-title:${postId}`,
+        topic: `post:${postId}`,
+        signal: controller.signal,
+        onEvent: (event) => setTitle(event.data.title),
+        onStatus: (next) => {
+          setStatus(next);
+          if (next.state === 'live' && next.missed) void fetchTitle(postId).then(setTitle);
+        },
+      })
+      .catch(() => {}); // a refusal is already in `status`
+    return () => controller.abort();
+  }, [postId]);
+
+  return (
+    <h1>
+      {title} <StatusPill status={status} />
+    </h1>
+  );
+}
+```
+
+```ts [Vue]
+// composables/usePostTitle.ts
+import type { LiveSubscriptionStatus } from 'void/live/client';
+import { onBeforeUnmount, onMounted, ref, shallowRef } from 'vue';
+import { liveStream } from '../src/live-client';
+import { fetchTitle } from '../src/posts-client';
+
+export function usePostTitle(postId: string, initial: string) {
+  const title = ref(initial);
+  const status = shallowRef<LiveSubscriptionStatus>({ state: 'connecting' });
+  const controller = new AbortController();
+
+  onMounted(() => {
+    liveStream()
+      .subscribe<{ title: string }>({
+        id: `post-title:${postId}`,
+        topic: `post:${postId}`,
+        signal: controller.signal,
+        onEvent: (event) => {
+          title.value = event.data.title;
+        },
+        onStatus: (next) => {
+          status.value = next;
+          if (next.state === 'live' && next.missed) {
+            void fetchTitle(postId).then((value) => {
+              title.value = value;
+            });
+          }
+        },
+      })
+      .catch(() => {});
+  });
+  onBeforeUnmount(() => controller.abort());
+
+  return { title, status };
+}
+```
+
+```svelte [Svelte]
+<!-- pages/posts/PostTitle.svelte -->
+<script lang="ts">
+  import type { LiveSubscriptionStatus } from 'void/live/client';
+  import { liveStream } from '../../src/live-client';
+  import { fetchTitle } from '../../src/posts-client';
+  import StatusPill from './StatusPill.svelte';
+
+  let { postId, initial }: { postId: string; initial: string } = $props();
+  let title = $state(initial);
+  let status = $state<LiveSubscriptionStatus>({ state: 'connecting' });
+
+  $effect(() => {
+    const controller = new AbortController();
+    liveStream()
+      .subscribe<{ title: string }>({
+        id: `post-title:${postId}`,
+        topic: `post:${postId}`,
+        signal: controller.signal,
+        onEvent: (event) => (title = event.data.title),
+        onStatus: (next) => {
+          status = next;
+          if (next.state === 'live' && next.missed) void fetchTitle(postId).then((v) => (title = v));
+        },
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  });
+</script>
+
+<h1>{title} <StatusPill {status} /></h1>
+```
+
+```tsx [Solid]
+// pages/posts/PostTitle.tsx
+import { createEffect, createSignal, onCleanup } from 'solid-js';
+import type { LiveSubscriptionStatus } from 'void/live/client';
+import { liveStream } from '../../src/live-client';
+import { fetchTitle } from '../../src/posts-client';
+import { StatusPill } from './StatusPill';
+
+export function PostTitle(props: { postId: string; initial: string }) {
+  const [title, setTitle] = createSignal(props.initial);
+  const [status, setStatus] = createSignal<LiveSubscriptionStatus>({ state: 'connecting' });
+
+  createEffect(() => {
+    const postId = props.postId;
+    const controller = new AbortController();
+    liveStream()
+      .subscribe<{ title: string }>({
+        id: `post-title:${postId}`,
+        topic: `post:${postId}`,
+        signal: controller.signal,
+        onEvent: (event) => setTitle(event.data.title),
+        onStatus: (next) => {
+          setStatus(next);
+          if (next.state === 'live' && next.missed) void fetchTitle(postId).then(setTitle);
+        },
+      })
+      .catch(() => {});
+    onCleanup(() => controller.abort());
+  });
+
+  return (
+    <h1>
+      {title()} <StatusPill status={status()} />
+    </h1>
+  );
+}
+```
+
+:::
+
+`StatusPill` is your own component. Suggested copy for each state:
+
+| Status                                  | Label            | Detail                      |
+| --------------------------------------- | ---------------- | --------------------------- |
+| `connecting`                            | Connecting       | Updated 3 min ago           |
+| `live`, `missed: false`                 | Live             | Updated just now            |
+| `live`, `missed: true`                  | Live · refreshed | Changed while you were away |
+| `paused`                                | Paused           | Tab hidden for 60 s         |
+| `retrying` with `TOPIC_FULL`            | Retrying in 4 s  | Lots of readers right now   |
+| `retrying`, other codes                 | Retrying in 4 s  | Updates may be late         |
+| `refused` with `REVOKED` or `FORBIDDEN` | Access removed   | No more updates             |
+
+Count down to `retryAt` for the retry label, and reload your data before showing "Live · refreshed".
+
+Each error code lands in one state:
+
+| Code                                                                                                                   | State      | Retries                 |
+| ---------------------------------------------------------------------------------------------------------------------- | ---------- | ----------------------- |
+| `TOPIC_FULL`                                                                                                           | `retrying` | Yes                     |
+| `INTERNAL_ERROR`                                                                                                       | `retrying` | Yes                     |
+| A failed request: a network error, a 5xx, or `CONNECTION_NOT_FOUND` (a 404, the server lost the connection)            | `retrying` | Yes, with the reconnect |
+| `CONNECTION_CLOSED` (the stream dropped)                                                                               | `retrying` | Yes, with the reconnect |
+| `FORBIDDEN` (from `onSubscribe`)                                                                                       | `refused`  | No                      |
+| `REVOKED` (from [`live.revoke()`](#revoke-access))                                                                     | `refused`  | No                      |
+| `SUBSCRIPTION_LIMIT`, `INVALID_TOPIC`, `INVALID_SUBSCRIPTION_ID`, `BAD_REQUEST`, `OWNER_MISMATCH`, `PAYLOAD_TOO_LARGE` | `refused`  | No                      |
+
+Retries and reconnects start at `retryDelay` (default `1000` ms), double after each failure in a row up to 30 seconds, and vary by up to 20% so tabs don't retry together. With `retryDelay: 0` they start at 1 ms and still double. A failed request closes the stream too, because the client can't tell what the server applied. A dropped stream or a failed request waits for one reconnect, which restores every subscription in requests as large as the stream allows, and the delay starts over once that succeeds. Subscriptions refused with `TOPIC_FULL` or `INTERNAL_ERROR` share one retry timer, so they retry together in one request. To try a refused subscription again, call `subscribe()` with the same `id`.
+
+Earlier versions rejected `subscribe()` with `TOPIC_FULL`. It now stays pending and retries, so if your code caught `TOPIC_FULL` to retry or show a message, use `onStatus` instead.
+
+### Hidden Tabs
+
+Each open tab holds a connection Durable Object, billed for as long as the stream is open. When a tab has been hidden for 60 seconds, the client closes its connection and its subscriptions become `paused`. When the tab is visible again, the client reconnects and resubscribes. Subscriptions go back to `live` with `missed: true` if the topic published while the tab was away. Retries and reconnects also wait while a tab is hidden, unless `releaseHiddenAfter` is `false`. Earlier versions kept hidden tabs connected, so if your app relies on background tabs updating, set `releaseHiddenAfter` when you upgrade, as shown below.
+
+A topic's Durable Object can restart while no one publishes, and then Void can't tell what a returning tab missed. So after a long absence, expect `missed: true` even on a quiet topic, and keep the reload cheap.
+
+To keep background tabs updating, for example to show an unread count in the tab title, turn this off or wait longer:
+
+```ts
+// src/live-client.ts
+// Keep background tabs updating (unread counts in the title):
+connectLiveStream('/live', { releaseHiddenAfter: false });
+
+// Or wait longer before releasing:
+connectLiveStream('/live', { releaseHiddenAfter: 5 * 60_000 });
+```
 
 ## Publish
 
@@ -159,7 +392,7 @@ export const live = defineLiveStream({
 
 A subscribe that `onSubscribe` allowed just before the revoke could otherwise land just after it. For 5 minutes after a revoke, the topic refuses that owner's subscriptions that were checked before the revoke, with `REVOKED`.
 
-`void/live/client` doesn't handle the `revoked` event yet. A revoked subscription stops receiving events without the client reporting it. When the client reconnects and subscribes again, `onSubscribe` decides.
+`void/live/client` reports a revoked subscription as `refused` with `REVOKED` and stops calling its `onEvent`. Clients from earlier versions don't handle the `revoked` event: the subscription stops receiving events without the client reporting it, and when the client reconnects and subscribes again, `onSubscribe` decides.
 
 ## Limits
 
@@ -167,7 +400,7 @@ By default, a stream allows:
 
 - `256` active subscriptions per browser connection
 - `16,384` active subscriptions per topic
-- `100` subscribe or unsubscribe operations per control request
+- `100` subscribe or unsubscribe operations per control request. `void/live/client` splits larger batches to fit the stream's limit. If the stream hasn't sent its limit within a second, the client sends at most 100 operations per request until it does.
 - `100` queued events per connection
 - `64 KiB` per encoded event envelope
 
@@ -192,7 +425,7 @@ export const live = defineLiveStream({
 });
 ```
 
-`maxSubscriptionsPerTopic` can be at most `16,384`. Past the limit, a subscribe fails with `TOPIC_FULL`. For larger broadcasts, use a dedicated realtime system.
+`maxSubscriptionsPerTopic` can be at most `16,384`. Past the limit, a subscribe gets `TOPIC_FULL`, and the browser client [retries it](#subscription-status) until a place frees up. For larger broadcasts, use a dedicated realtime system.
 
 A tab that closes without unsubscribing keeps its place until Void notices it's gone. A publish notices, and so does a check each topic runs every minute. Before a full topic refuses a subscriber, it also checks the 256 subscribers in its first Durable Object.
 
