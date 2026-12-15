@@ -7,7 +7,6 @@ export default defineConfig({
       'src/plugin.ts',
       'src/runtime/index.ts',
       'src/runtime/context.ts',
-      'src/runtime/nonce-root.ts',
     ],
     format: 'esm',
     dts: true,

@@ -139,6 +139,15 @@ export function registerSharedClientTests({
     BASE = getBase();
   });
 
+  it('sends no policy, nonce or report route when csp is not set', async () => {
+    const response = await fetch(BASE, { headers: { accept: 'text/html' } });
+    expect(response.headers.get('content-security-policy')).toBeNull();
+    expect(response.headers.get('content-security-policy-report-only')).toBeNull();
+    expect(await response.text()).not.toContain('csp-nonce');
+    const report = await fetch(`${BASE}/_void/csp-report`, { method: 'POST', body: '{}' });
+    expect(report.status).toBe(404);
+  });
+
   it('renders under a strict nonce CSP without violations, with useNonce() styles', async () => {
     const page = await newPage();
     // Errors and warnings both count: a hydration mismatch on the nonce only warns.

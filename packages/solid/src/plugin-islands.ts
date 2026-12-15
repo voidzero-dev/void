@@ -238,7 +238,6 @@ function generateIslandRenderer(
 import { renderToStringAsync, generateHydrationScript } from "solid-js/web";
 import { createComponent } from "solid-js";
 import { SharedContext, ErrorsContext, ParamsContext, FrontmatterContext } from "@void/solid";
-import { nonceRoot } from "@void/solid/pages-nonce";
 import { renderHeadToString, renderHtmlAttrs, renderBodyAttrs } from "void/pages-head";
 import { islandFrontmatterScript } from "void/pages-server";
 
@@ -292,8 +291,7 @@ export async function renderIslandPage(pageObj, assetTags) {
     });
   }
 
-  // Islands hydrate with their own render ids, so the wrapper changes no hydration keys.
-  const html = await renderToStringAsync(nonceRoot(assetTags.nonce, ServerApp), { nonce: assetTags.nonce });
+  const html = await renderToStringAsync(() => createComponent(ServerApp, {}), { nonce: assetTags.nonce });
 
   // Islands hydrate as separate roots. Send the page frontmatter so their
   // useFrontmatter() returns the same value in the browser.

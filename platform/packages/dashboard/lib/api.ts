@@ -243,7 +243,6 @@ export function apiClient(context: Context): Client {
 export type ProjectListItem = InferResponseType<Client['projects']['$get'], 200>[number];
 export type {
   ProjectAnalyticsBody,
-  ProjectAnalyticsSettingsBody,
   ProjectSecurityBody,
   ProjectSecurityFindingsBody,
   ProjectSecurityScansBody,

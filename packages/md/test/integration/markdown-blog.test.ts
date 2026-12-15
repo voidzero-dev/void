@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { chromium } from 'playwright';
 import type { Browser, Page } from 'playwright';
@@ -375,5 +376,64 @@ describe('markdown-blog playground', () => {
     defineMdClientEntryTests(() => PREVIEW_BASE);
     defineClientScriptTests(() => PREVIEW_BASE);
     defineCodeCopyTests(() => PREVIEW_BASE);
+  });
+});
+
+describe('markdown-blog under csp', () => {
+  let fixture: IsolatedPlayground;
+  let child: ChildProcess | undefined;
+  let base: string;
+
+  beforeAll(async () => {
+    fixture = createIsolatedPlayground(ROOT, 'playground/markdown-blog');
+    // Served by the Worker, so the policy applies to every page.
+    const configPath = join(fixture.root, 'void.config.ts');
+    writeFileSync(
+      configPath,
+      readFileSync(configPath, 'utf8').replace("output: 'static',", 'csp: true,'),
+    );
+    execFileSync('vp', ['run', 'build'], { cwd: fixture.root, stdio: 'pipe' });
+    const server = await startServer(
+      (port) => (child = spawnFixtureServer(fixture.root, 'preview', port)),
+      20_000,
+    );
+    base = server.base;
+  }, 120_000);
+
+  afterAll(async () => {
+    if (child) {
+      await killChild(child);
+    }
+    fixture?.cleanup();
+  });
+
+  it("runs the copy button's inline script by its hash, with no violations", async () => {
+    const context = await browser.newContext({
+      permissions: ['clipboard-read', 'clipboard-write'],
+    });
+    const page = await context.newPage();
+    page.setDefaultTimeout(10_000);
+    const violations: Array<string> = [];
+    await page.exposeFunction('reportViolation', (line: string) => violations.push(line));
+    await page.addInitScript(() => {
+      document.addEventListener('securitypolicyviolation', (event) => {
+        (window as unknown as { reportViolation: (line: string) => void }).reportViolation(
+          `${event.effectiveDirective} ${event.blockedURI}`,
+        );
+      });
+    });
+    try {
+      const response = await page.goto(`${base}/posts/code-examples`, { waitUntil: 'networkidle' });
+      expect(response?.headers()['content-security-policy']).toMatch(
+        /script-src 'self' 'nonce-[^']+' 'strict-dynamic' 'sha256-[A-Za-z0-9+/]+=*';/,
+      );
+      const block = page.locator('div.language-ts').first();
+      await block.hover();
+      await block.locator('button.copy').click();
+      await block.locator('button.copy.copied').waitFor();
+      expect(violations).toEqual([]);
+    } finally {
+      await context.close();
+    }
   });
 });

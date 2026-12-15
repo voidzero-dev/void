@@ -45,12 +45,7 @@ import {
 } from './project-policy.ts';
 import { BYPASS_NEEDS_ADMINISTRATOR, urgentFindingsRefusal } from './public-gate-copy.ts';
 import { bypassSkips, judgeGate, SECURITY_GATE_UNREAD_FILES } from './public-gate-judge.ts';
-import type {
-  GateHeldState,
-  GateJudgeInput,
-  GateScanFacts,
-  GateVerdict,
-} from './public-gate-judge.ts';
+import type { GateJudgeInput, GateScanFacts, GateVerdict } from './public-gate-judge.ts';
 import {
   SECURITY_PUBLIC_REQUEST_OPEN_STATES,
   SECURITY_BYPASSABLE_REQUEST_STATES,
@@ -1096,5 +1091,3 @@ export async function openPublicRequestView(
   const open = await readOpenPublicRequest(db, projectId);
   return open ? publicRequestView(db, open) : null;
 }
-
-export type { GateHeldState };

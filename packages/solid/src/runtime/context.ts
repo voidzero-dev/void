@@ -13,8 +13,6 @@ export const ParamsContext: Context<Record<string, string> | null> = createConte
   string,
   string
 > | null>(null);
-// The request's CSP nonce, provided by the server renderers for useNonce().
-export const NonceContext: Context<string | undefined> = createContext<string | undefined>();
 export const RouterContext: Context<VoidRouter | null> = createContext<VoidRouter | null>(null);
 export const NavigationContext: Context<(() => NavigationState) | null> = createContext<
   (() => NavigationState) | null
