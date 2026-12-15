@@ -110,13 +110,13 @@ export default function Home() {
       );
       expect(scripts.length).toBeGreaterThan(0);
       expect(styles.length).toBeGreaterThan(0);
-      // The entry imports the route by dynamic import: its chunks must still load with the HTML.
+      // The entry imports the page by dynamic import: its chunks must still load with the HTML.
+      // The root layout ships with the entry, so it has no chunk of its own.
       const manifest = JSON.parse(
         readFileSync(join(root, 'dist/client/.vite/manifest.json'), 'utf8'),
       ) as Record<string, { file: string }>;
-      for (const key of ['pages/layout.tsx', 'pages/index.tsx']) {
-        expect(preloads, key).toContain('/' + manifest[key].file);
-      }
+      expect(manifest['pages/layout.tsx']).toBeUndefined();
+      expect(preloads).toContain('/' + manifest['pages/index.tsx'].file);
       expect(preloads).not.toContain('/' + manifest['pages/about.tsx'].file);
       for (const [urls, mime] of [
         [scripts, /javascript/],
