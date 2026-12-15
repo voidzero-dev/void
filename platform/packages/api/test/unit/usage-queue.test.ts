@@ -842,6 +842,7 @@ describe('processUsageEventBatch — People contract with dispatch', () => {
         projectId: 'p1',
         generation: 3,
         actor: await peopleActor(await peopleProjectKey(ROOT, 'p1', 3), 'alice-id'),
+        at: AT,
         day: '2026-12-15',
         area: '/docs',
       },

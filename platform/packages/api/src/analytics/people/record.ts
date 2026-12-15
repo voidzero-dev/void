@@ -2,13 +2,15 @@ import { within } from '@void/deploy-core/async';
 import { sql } from 'drizzle-orm';
 import type { DbOrTx } from '../../db.ts';
 import { PEOPLE_MAX_AREAS } from './schema.ts';
+import { lockPeopleErase } from './stats.ts';
 
 /**
  * The usage consumer's People write (design doc 0103). It runs after billing has
- * acked or retried every message: one statement, one try, and a short wait, so
+ * acked or retried every message: one transaction, one try, and a short wait, so
  * a slow or failed write never delays or changes billing. A failed write marks
- * its days as maybe incomplete instead. Logs carry an error code, a project and
- * a day, never an actor, an area or the error itself (a database error can
+ * its days as maybe incomplete instead. A visit queued at or before an erase of
+ * its person (`people_erased`) is dropped. Logs carry an error code, a project
+ * and a day, never an actor, an area or the error itself (a database error can
  * hold the failing row).
  */
 
@@ -17,7 +19,9 @@ export type PeopleVisit = Readonly<{
   projectId: string;
   generation: number;
   actor: string;
-  /** UTC day, `YYYY-MM-DD`. */
+  /** When dispatch queued the message (the queue's timestamp), in epoch ms. */
+  at: number;
+  /** UTC day of `at`, `YYYY-MM-DD`. */
   day: string;
   area?: string;
 }>;
@@ -88,6 +92,66 @@ function writeDays(db: DbOrTx, records: ReadonlyArray<DayRecord>) {
       AND cardinality(people_days.areas) < ${PEOPLE_MAX_AREAS}`);
 }
 
+function personKey(projectId: string, generation: number, actor: string): string {
+  // A project ID has no newline, and the other parts are fixed shapes.
+  return `${projectId}\n${generation}\n${actor}`;
+}
+
+/** The visits not queued at or before an erase of their person. */
+async function withoutErased(
+  tx: DbOrTx,
+  visits: ReadonlyArray<PeopleVisit>,
+): Promise<ReadonlyArray<PeopleVisit>> {
+  const people = new Map<string, { project_id: string; generation: number; actor: string }>();
+  for (const visit of visits) {
+    people.set(personKey(visit.projectId, visit.generation, visit.actor), {
+      project_id: visit.projectId,
+      generation: visit.generation,
+      actor: visit.actor,
+    });
+  }
+  const erased = await tx.execute<{
+    project_id: string;
+    generation: number;
+    actor: string;
+    erased_ms: number;
+  }>(sql`
+    SELECT e.project_id, e.generation, e.actor,
+      (extract(epoch from e.erased_at) * 1000)::float8 AS erased_ms
+    FROM people_erased e
+    JOIN jsonb_to_recordset(${JSON.stringify([...people.values()])}::jsonb)
+      AS v(project_id text, generation int, actor text)
+      ON e.project_id = v.project_id AND e.generation = v.generation AND e.actor = v.actor`);
+  if (erased.rows.length === 0) {
+    return visits;
+  }
+  const cutoffs = new Map(
+    erased.rows.map((row) => [
+      personKey(row.project_id, Number(row.generation), row.actor),
+      Number(row.erased_ms),
+    ]),
+  );
+  return visits.filter((visit) => {
+    const cutoff = cutoffs.get(personKey(visit.projectId, visit.generation, visit.actor));
+    return cutoff === undefined || visit.at > cutoff;
+  });
+}
+
+/**
+ * Drops erased visits and upserts the rest in one transaction that holds the erase lock
+ * shared: an erase either runs after this commits and deletes what it wrote, or commits
+ * first, and then this reads its cutoffs.
+ */
+function writeVisits(db: DbOrTx, visits: ReadonlyArray<PeopleVisit>) {
+  return db.transaction(async (tx) => {
+    await lockPeopleErase(tx, 'record');
+    const kept = await withoutErased(tx, visits);
+    if (kept.length > 0) {
+      await writeDays(tx, dayRecords(kept));
+    }
+  });
+}
+
 /** Adds `days` to each project's `incomplete_days`, under the same switch check. */
 function markIncomplete(
   db: DbOrTx,
@@ -133,14 +197,14 @@ export async function recordPeople(db: DbOrTx, visits: ReadonlyArray<PeopleVisit
   if (visits.length === 0) {
     return;
   }
-  const records = dayRecords(visits);
   try {
     await within({ ms: PEOPLE_WRITE_DEADLINE_MS, reason: writeTimeout }, () =>
-      writeDays(db, records),
+      writeVisits(db, visits),
     );
     return;
   } catch (error) {
     const code = errorCode(error);
+    const records = dayRecords(visits);
     const marks = new Map<
       string,
       { project_id: string; generation: number; days: Array<string> }

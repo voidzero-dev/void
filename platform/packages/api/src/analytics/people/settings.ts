@@ -1,9 +1,10 @@
 /**
  * The People switch (design doc 0103): `PUT /projects/:id/analytics/people {enabled}`.
  *
- *   on : ensurePeopleRoot (KV; a failure changes nothing) ─▶ UPDATE projects
- *        (enabled, generation + 1 when it was off, since)
- *   off: UPDATE projects (enabled = false, since = NULL) + DELETE people_stats
+ *   on : ensurePeopleRoot (KV; a failure changes nothing) ─▶ lock the project row, check the
+ *        caller again ─▶ UPDATE projects (enabled, generation + 1 when it was off, since)
+ *   off: lock the project row, check the caller again ─▶ UPDATE projects (enabled = false,
+ *        since = NULL) + DELETE people_stats
  *   then, best effort: put project-people:<id> = generation, or delete it
  *
  * Postgres decides: the usage consumer and the lane write only while the saved switch is on
@@ -62,14 +63,18 @@ async function writePeopleMarker(
 
 /**
  * Saves the switch. "On" twice keeps the generation and start time; "on" after "off" adds 1
- * to the generation, so codes start fresh. Returns `null` when the project is gone.
+ * to the generation, so codes start fresh. `authorize` checks the caller again under the
+ * project row lock, which member changes also take, so an admin removed after the route's
+ * first check changes nothing; a `Response` from it is returned as is. Returns `null` when
+ * the project is gone.
  */
 export async function savePeopleSetting(
   db: Db,
   env: Pick<ApiEnv['Bindings'], 'ROUTING' | 'JWT_SECRET'>,
   projectId: string,
   enabled: boolean,
-): Promise<ProjectPeopleSettingsBody | null> {
+  authorize: (tx: Db) => Promise<Response | null>,
+): Promise<ProjectPeopleSettingsBody | Response | null> {
   if (enabled) {
     try {
       await ensurePeopleRoot(env.ROUTING, env.JWT_SECRET);
@@ -81,6 +86,11 @@ export async function savePeopleSetting(
   const now = new Date().toISOString();
   const on = sql`${enabled}::boolean`;
   const row = await db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
+    const denied = await authorize(tx);
+    if (denied) {
+      return denied;
+    }
     const [updated] = (
       await tx.execute<{ generation: number; since_ms: number | null }>(sql`
         UPDATE projects SET
@@ -100,8 +110,8 @@ export async function savePeopleSetting(
     }
     return updated;
   });
-  if (!row) {
-    return null;
+  if (!row || row instanceof Response) {
+    return row ?? null;
   }
   await writePeopleMarker(env.ROUTING, projectId, enabled ? Number(row.generation) : null);
   return {

@@ -28,6 +28,11 @@ export const PEOPLE_MAX_AREAS = 20;
 export const PEOPLE_DAYS_KEPT = 120;
 /** Days a `people_first_seen` row is kept after its `last_day` (13 months). */
 export const PEOPLE_FIRST_SEEN_KEPT = 396;
+/**
+ * Days a `people_erased` row is kept. The usage queue keeps a message up to 4 days
+ * (Cloudflare's default retention; the platform sets none), plus 3 days of margin.
+ */
+export const PEOPLE_ERASED_KEPT = 7;
 
 /**
  * One row per person per UTC day they were active. `areas` holds the app
@@ -120,3 +125,29 @@ export const peopleStats = pgTable('people_stats', {
     .notNull()
     .default(sql`'{}'::date[]`),
 });
+
+/**
+ * One row per person an erase removed, for each project that had People on, in its current
+ * generation: the erase time. The usage consumer drops a visit of that actor queued at or
+ * before it, so a message already in the queue cannot bring the person back. Kept
+ * `PEOPLE_ERASED_KEPT` days.
+ */
+export const peopleErased = pgTable(
+  'people_erased',
+  {
+    project_id: text('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'cascade' }),
+    generation: integer('generation').notNull(),
+    actor: text('actor').notNull(),
+    erased_at: timestamp('erased_at', { mode: 'string', withTimezone: true }).notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.project_id, table.generation, table.actor] }),
+    index('idx_people_erased_erased_at').on(table.erased_at),
+    check(
+      'people_erased_actor_length',
+      sql`char_length(${table.actor}) = ${sql.raw(String(PEOPLE_ACTOR_LENGTH))}`,
+    ),
+  ],
+);

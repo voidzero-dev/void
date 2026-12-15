@@ -198,7 +198,7 @@ describe('people marker and root', () => {
 
 describe('people area', () => {
   const page = {
-    pages: undefined,
+    pages: [{ pattern: '/docs/:slug' }, { pattern: '/' }],
     method: 'GET',
     status: 200,
     pathname: '/docs/intro',
@@ -206,12 +206,19 @@ describe('people area', () => {
     pageData: false,
   };
 
-  it('is the first segment of a page path', () => {
-    expect(peopleArea(page)).toBe('/docs');
-    expect(peopleArea({ ...page, pathname: '/docs/' })).toBe('/docs');
-    expect(peopleArea({ ...page, pathname: '/docs' })).toBe('/docs');
+  it('is the declared page route of a page path', () => {
+    expect(peopleArea(page)).toBe('/docs/:slug');
     expect(peopleArea({ ...page, pathname: '/' })).toBe('/');
-    expect(peopleArea({ ...page, status: 304 })).toBe('/docs');
+    expect(peopleArea({ ...page, status: 304 })).toBe('/docs/:slug');
+  });
+
+  it('is unset when no declared page route matches, so no path text is stored', () => {
+    const pages = [{ pattern: '/blog/:slug' }, { pattern: '/:path{.+}' }];
+    for (const pathname of ['/alice@example.com/settings', '/docs/intro', '/docs', '/']) {
+      expect(peopleArea({ ...page, pages: undefined, pathname }), pathname).toBeUndefined();
+      // A broad catch-all names nothing either.
+      expect(peopleArea({ ...page, pages, pathname }), pathname).toBeUndefined();
+    }
   });
 
   it('is the first page pattern that matches', () => {
@@ -222,14 +229,14 @@ describe('people area', () => {
       { pattern: '/:path{.+}' },
     ];
     expect(peopleArea({ ...page, pages, pathname: '/blog/hello' })).toBe('/blog/:slug');
-    // A broad catch-all names nothing, so the first segment is used.
-    expect(peopleArea({ ...page, pages, pathname: '/docs/a/b' })).toBe('/docs');
-    expect(peopleArea({ ...page, pages, pathname: '/team/42' })).toBe('/team');
+    // A broad catch-all names nothing, so there is no area.
+    expect(peopleArea({ ...page, pages, pathname: '/docs/a/b' })).toBeUndefined();
+    expect(peopleArea({ ...page, pages, pathname: '/team/42' })).toBeUndefined();
   });
 
   it('reads a static page-data file as its page path', () => {
     const data = { ...page, contentClass: CONTENT_CLASS.data };
-    expect(peopleArea({ ...data, pathname: '/_void/pages/docs/intro.json' })).toBe('/docs');
+    expect(peopleArea({ ...data, pathname: '/_void/pages/docs/intro.json' })).toBe('/docs/:slug');
     expect(peopleArea({ ...data, pathname: '/_void/pages/index.json' })).toBe('/');
     expect(
       peopleArea({
@@ -241,7 +248,9 @@ describe('people area', () => {
   });
 
   it('counts a Void Pages navigation answered with page data', () => {
-    expect(peopleArea({ ...page, contentClass: CONTENT_CLASS.data, pageData: true })).toBe('/docs');
+    expect(peopleArea({ ...page, contentClass: CONTENT_CLASS.data, pageData: true })).toBe(
+      '/docs/:slug',
+    );
   });
 
   it('is unset for anything that is not a page', () => {
@@ -263,7 +272,11 @@ describe('people area', () => {
 
   it('is cut to 128 bytes on a character boundary', () => {
     const long = `/${'界'.repeat(100)}`;
-    const area = peopleArea({ ...page, pathname: `${long}/more` });
+    const area = peopleArea({
+      ...page,
+      pages: [{ pattern: `${long}/:id` }],
+      pathname: `${long}/more`,
+    });
     expect(new TextEncoder().encode(area).length).toBeLessThanOrEqual(MAX_AREA_BYTES);
     expect(area?.endsWith('…')).toBe(true);
     expect(area).not.toContain('�');

@@ -1845,4 +1845,38 @@ describe('PUT /projects/:id/analytics/people', () => {
     expect(res.status).toBe(400);
     expect(await peopleState(project.id)).toEqual(OFF);
   });
+
+  it('answers 403 and changes nothing when an admin is removed or demoted before the save', async () => {
+    const { owner, project } = await setup();
+    const removed = await member(project.id, owner.id, 'admin');
+    const demoted = await member(project.id, owner.id, 'admin');
+    // The change commits after the admin passed the first check, before the save.
+    let before: (() => Promise<unknown>) | null = null;
+    const realTransaction = env.db.transaction.bind(env.db);
+    setTestDb(
+      withTestTransaction(env.db, async (fn) => {
+        const change = before;
+        before = null;
+        await change?.();
+        return realTransaction(fn);
+      }),
+    );
+    onTestFinished(() => setTestDb(env.db));
+
+    before = () => env.db.delete(projectMembers).where(eq(projectMembers.user_id, removed.id));
+    expect((await putPeople(project.id, removed.jwt, { enabled: true })).status).toBe(403);
+    expect(before).toBeNull();
+    expect(await peopleState(project.id)).toEqual(OFF);
+
+    expect((await putPeople(project.id, owner.jwt, { enabled: true })).status).toBe(200);
+    const on = await peopleState(project.id);
+    before = () =>
+      env.db
+        .update(projectMembers)
+        .set({ role: 'collaborator' })
+        .where(eq(projectMembers.user_id, demoted.id));
+    expect((await putPeople(project.id, demoted.jwt, { enabled: false })).status).toBe(403);
+    expect(before).toBeNull();
+    expect(await peopleState(project.id)).toEqual(on);
+  });
 });

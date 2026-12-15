@@ -2,6 +2,8 @@
 // bills a dispatch message unchanged, strips its People fields before the usage
 // counter, and writes one `people_days` row per person and UTC day after billing.
 import { sql } from 'drizzle-orm';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import {
   afterAll,
   afterEach,
@@ -10,6 +12,7 @@ import {
   describe,
   expect,
   it,
+  onTestFinished,
   vi,
 } from 'vite-plus/test';
 import { PEOPLE_WRITE_DEADLINE_MS } from '../../src/analytics/people/record.ts';
@@ -27,6 +30,7 @@ import {
   teardownEnv,
 } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
+import { setTestDb } from './setup.ts';
 
 let env: TestEnv;
 
@@ -149,6 +153,35 @@ async function statsRow(projectId: string) {
     SELECT generation, incomplete_days::text AS incomplete_days FROM people_stats
     WHERE project_id = ${projectId}`);
   return result.rows[0] ?? null;
+}
+
+/**
+ * The consumer's database for this test, with transactions run inline (PGlite has one
+ * connection), where `around` runs once in place of the People upsert; `run` sends it.
+ */
+function aroundPeopleWrite(around: (run: () => Promise<unknown>) => Promise<unknown>): void {
+  const dialect = new PgDialect();
+  let done = false;
+  const db = new Proxy(env.db, {
+    get(target, property, receiver): unknown {
+      if (property === 'transaction') {
+        return async (run: (tx: unknown) => Promise<unknown>) => run(receiver);
+      }
+      if (property === 'execute') {
+        return async (query: SQL) => {
+          if (!done && dialect.sqlToQuery(query).sql.includes('INSERT INTO people_days')) {
+            done = true;
+            return around(() => target.execute(query));
+          }
+          return target.execute(query);
+        };
+      }
+      // oxlint-disable-next-line quality/no-reflect-get -- Keep the receiver for every other database property.
+      return Reflect.get(target, property, receiver);
+    },
+  });
+  setTestDb(db);
+  onTestFinished(() => setTestDb(env.db));
 }
 
 describe('usage consumer: People fields', () => {
@@ -304,13 +337,12 @@ describe('usage consumer: People fields', () => {
       },
     ]);
     // "Off" commits after the handler read the project but before the insert.
-    const execute = env.db.execute.bind(env.db);
-    vi.spyOn(env.db, 'execute').mockImplementationOnce((async (
-      query: Parameters<typeof execute>[0],
-    ) => {
-      await execute(sql`UPDATE projects SET people_enabled = false WHERE id = ${project.id}`);
-      return execute(query);
-    }) as unknown as typeof execute);
+    aroundPeopleWrite(async (run) => {
+      await env.db.execute(
+        sql`UPDATE projects SET people_enabled = false WHERE id = ${project.id}`,
+      );
+      return run();
+    });
 
     await consume(batch);
 
@@ -326,7 +358,9 @@ describe('usage consumer: People fields', () => {
     const failure = Object.assign(new Error(`Failed query: params: ${alice}`), {
       cause: Object.assign(new Error('deadlock detected'), { code: '40P01' }),
     });
-    vi.spyOn(env.db, 'execute').mockRejectedValueOnce(failure);
+    aroundPeopleWrite(async () => {
+      throw failure;
+    });
     const batch = await batchOf([
       { projectId: project.id, people: { actor: alice, peopleGeneration: generation, area: '/x' } },
       {
@@ -360,7 +394,9 @@ describe('usage consumer: People fields', () => {
     expect(JSON.stringify(error.mock.calls)).not.toContain('/x');
 
     // A later failure on a day already marked leaves the list as it is.
-    vi.spyOn(env.db, 'execute').mockRejectedValueOnce(new Error('connection lost'));
+    aroundPeopleWrite(async () => {
+      throw new Error('connection lost');
+    });
     await consume(
       await batchOf([
         { projectId: project.id, people: { actor: alice, peopleGeneration: generation } },
@@ -375,7 +411,7 @@ describe('usage consumer: People fields', () => {
   it('stops waiting for a slow write after two seconds', async () => {
     const { project, generation } = await peopleProject();
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});
-    vi.spyOn(env.db, 'execute').mockImplementationOnce(() => new Promise(() => {}) as never);
+    aroundPeopleWrite(() => new Promise(() => {}));
     const batch = await batchOf([
       {
         projectId: project.id,

@@ -34,8 +34,10 @@ by default per project, and only for projects on a Void platform with Project Ze
 
 ```
  owner/admin ── PUT /projects/:id/analytics/people {enabled} ──▶ API
-   on : ensurePeopleRoot (KV, else 503) ─▶ UPDATE projects (enabled, gen+1 if it was off, since)
-   off: UPDATE projects (enabled=false, since=NULL) + DELETE people_stats   (one transaction)
+   on : ensurePeopleRoot (KV, else 503) ─▶ lock project row, check caller again
+        ─▶ UPDATE projects (enabled, gen+1 if it was off, since)
+   off: lock project row, check caller again
+        ─▶ UPDATE projects (enabled=false, since=NULL) + DELETE people_stats   (one transaction)
    then best effort: put project-people:<id> = gen, or delete it (one retry)
 
  request ─▶ Access ─▶ dispatch (verify JWT, sub) ─▶ meter()
@@ -48,15 +50,19 @@ by default per project, and only for projects on a Void platform with Project Ze
  API usage consumer (batch ≤ 100)
    parse the People part apart (a bad part drops only itself)
    strip it ─▶ UsageCounter /record (billing unchanged) ─▶ ack / retry per owner
-   recordPeople: one upsert JOIN projects (active, on, same generation), 2 s wait
+   recordPeople: one transaction, erase lock shared, 2 s wait:
+     drop visits queued at or before an erase (people_erased) ─▶ one upsert JOIN projects
+     (active, on, same generation)
      fail ─▶ mark the days in people_stats.incomplete_days (1 s wait), log code + project + day
 
  InsightsScheduler alarm: tick (AE) ─▶ finally peopleLane (Postgres only, own try/catch, 20 s)
-   people_days ─▶ people_first_seen ─▶ people_stats.body (small areas and cells hidden)
+   people_days (today and the 4 days before) ─▶ people_first_seen ─▶ people_stats.body
+   (small areas and cells hidden)
 
  hourly cron: prunePeople (minimal off · marker fix-up · clean-up · retention, 60 s budget)
  viewers: GET /analytics?report=people, overview `people`, dashboard tab ─▶ people_stats only
  operator: POST /operator/v1/people/erase {sub, project?, dryRun?} ─▶ delete by key prefix
+   + store the erase time per actor (people_erased, 7 days)
 ```
 
 ## Decisions
@@ -67,7 +73,7 @@ by default per project, and only for projects on a Void platform with Project Ze
 | D2  | The root is its own KV value, `__void:people-root:v1`, made like the usage signing key with its own context string.                                                                                | A future usage key `v2` must not change the codes.                                                                              |
 | D3  | The switch lives in `projects.people_enabled` and `people_generation`. Dispatch reads the ROUTING marker `project-people:<id>`, whose value is the generation; no marker means off.                | Same shape as the visit analytics marker.                                                                                       |
 | D4  | Active = any metered request with a `sub`. An area is set only for a page: a GET with a page-view status (`isCountedStatus`) answered with HTML, Void Pages page data, or a static page-data file. | The usage message already goes out for every metered request; page views already use `isCountedStatus`.                         |
-| D5  | The consumer writes People rows after its ack loop: one statement, one try, a 2 s wait. On failure it marks the days and logs only an error code, the project and the day.                         | The queue handler awaits usage inline, so billing latency comes first. A database error detail can hold the failing row.        |
+| D5  | The consumer writes People rows after its ack loop: one transaction, one try, a 2 s wait. On failure it marks the days and logs only an error code, the project and the day.                       | The queue handler awaits usage inline, so billing latency comes first. A database error detail can hold the failing row.        |
 | D6  | The lane runs in `InsightsScheduler.alarm()` after the tick has set its alarm, on every exit path, in its own try/catch with a 20 s budget.                                                        | A People failure must not hold up or break the Insights tick.                                                                   |
 | D7  | Retention, "off" clean-up, marker fix-up and minimal mode run in the hourly cron under a 60 s budget.                                                                                              | The hourly tier already prunes Postgres-only data.                                                                              |
 | D8  | New route `PUT /projects/:id/analytics/people {enabled}`. The analytics settings route is unchanged.                                                                                               | Old CLIs keep sending `{enabled}` to `/analytics/settings`.                                                                     |
@@ -79,6 +85,9 @@ by default per project, and only for projects on a Void platform with Project Ze
 | D14 | People can be on for a project that is not behind Access. It then counts no one. The CLI always says that only Access sign-ins count. No new response field.                                       | Keeps the API small.                                                                                                            |
 | D15 | The People body extends `InsightsReportBase`. `enabled` and `settingPending` keep their visit analytics meaning. People state is in `people: {enabled, startedAt}`.                                | The dashboard draws the visit switch from `report.enabled`; the CLI heading reads `filter.host`.                                |
 | D16 | An unknown project role has no rights (`hasProjectCapability` checks `Object.hasOwn`).                                                                                                             | The analyst role ships in a later release. A rollback below it must not throw on an `analyst` row, including in member removal. |
+| D17 | An area comes only from a declared route: the first `routing.pages` pattern that matches and is not a broad catch-all. Otherwise there is no area.                                                 | A path can hold a name, an email or an ID. Framework apps declare no routes yet, so they get no area.                           |
+| D18 | Erase stores its time per actor in `people_erased` for 7 days. The consumer drops visits queued at or before it, under the erase lock held shared.                                                 | The queue keeps a message 4 days. The lock puts each write before the erase deletes, or after it commits.                       |
+| D19 | Each lane pass reads today and the 4 days before again (`PEOPLE_RECHECK_DAYS`).                                                                                                                    | A queued visit can land 4 days late. The daily part reads its whole range each day.                                             |
 
 ## Identity and hashing
 
@@ -139,9 +148,8 @@ response never waits.
   It is cached as above, so billing waits on it only on a cache miss, at most 1 s, and never
   fails because of it.
 - `peopleArea`: the first `routing.pages` pattern that matches, unless it is a broad catch-all
-  (`*` or `{.+}`); else the first path segment (string scan). Cut to 128 bytes with
-  `truncateUtf8`. Framework apps have no `pages` in their manifest, so they always get the first
-  segment.
+  (`*` or `{.+}`); else no area, so no path text is stored (D17). Cut to 128 bytes with
+  `truncateUtf8`. Framework apps have no `pages` in their manifest, so they get no area.
 
 **Consumer (`usage-queue.ts`).**
 
@@ -152,8 +160,10 @@ response never waits.
 - `withoutPeopleFields` strips the keys from every message before `/record`.
 - After the ack loop, minimal mode skips. Records whose project is `active`, People on and the
   same generation go to `recordPeople`. Day = UTC day of the enqueue time.
-- `recordPeople` merges per `(project, generation, actor, day)` with up to 20 areas, sorts the
-  keys so every consumer takes locks in one order, and runs one
+- `recordPeople` runs one transaction that takes the erase lock shared, reads the
+  `people_erased` times of the batch's actors and drops each visit queued (message timestamp) at
+  or before its person's erase. It merges the rest per `(project, generation, actor, day)` with up
+  to 20 areas, sorts the keys so every consumer takes locks in one order, and runs one
   `INSERT … SELECT … FROM jsonb_to_recordset … JOIN projects … ON CONFLICT DO UPDATE`. The JOIN
   checks the switch again at insert time.
 
@@ -173,6 +183,7 @@ tables; each one cascades with its project.
 | `projects` (+3)     | `people_enabled`, `people_generation` (0 = never on), `people_since`                                                         |                                                               |
 | `people_days`       | PK `(project_id, generation, actor, day)`, `areas text[]` (≤ 20); index `(project_id, day)`                                  | 120 days                                                      |
 | `people_first_seen` | PK `(project_id, generation, actor)`, `first_day`, `last_day`; indexes `(last_day)`, `(project_id, generation, first_day)`   | 396 days after `last_day`                                     |
+| `people_erased`     | PK `(project_id, generation, actor)`, `erased_at`; index `(erased_at)`                                                       | 7 days                                                        |
 | `people_stats`      | PK `project_id`, `generation`, `body`, `body_hash`, `generated_at`, `daily_through`, `first_seen_through`, `incomplete_days` | Deleted on "off"; series 396 days; `incomplete_days` 120 days |
 
 The PK lets erase find `(project, generation, actor)` by prefix and the prune find
@@ -191,8 +202,8 @@ make a row to mark a day before the lane's first pass.
    that commits later waits, and its own marker write comes after the fix-up's.
 4. Clean-up: every row of a project that is off, and rows of older generations. One
    `CROSS JOIN LATERAL` statement over projects, so each project is an index seek.
-5. Retention: day rows after 120 days, first-seen rows 396 days after `last_day`,
-   `incomplete_days` trimmed to 120 days.
+5. Retention: day rows after 120 days, first-seen rows 396 days after `last_day`, erase times
+   after 7 days (the queue's 4-day retention plus margin), `incomplete_days` trimmed to 120 days.
 
 Deletes run in batches of 5,000 until the 60 s budget is used; the rest waits for the next hour.
 Logs carry counts only. Project teardown also deletes the marker (`lateKeys`).
@@ -217,14 +228,17 @@ neither.
   every pass.
 - Per project: merge `people_first_seen` from `people_days` in a transaction that holds the erase
   lock shared (see Erase); count daily, 7-day and 30-day
-  actives and new people per day; keep 396 days of series. The upsert takes `FOR SHARE` on the
-  project row and writes only while People is still on with the same generation, so an "off"
+  actives and new people per day; keep 396 days of series. Once current, a pass reads today and
+  the 4 days before again (`PEOPLE_RECHECK_DAYS = 5`, D19), so a visit the queue delivers up to
+  4 days late reaches its own day, `people_first_seen` and new people. The upsert takes
+  `FOR SHARE` on the project row and writes only while People is still on with the same generation, so an "off"
   that commits meanwhile leaves no row. `body` is rewritten only when its hash changed.
 - Daily part, on the first pass at or after 01:00 UTC once `daily_through` is before yesterday
   and People started before today: areas over 7, 30 and 90 days (top 50 each), new people per
   ISO week (12 finished weeks, from the week People started), cohorts (12 weeks × W1-W8; W1 is
   the week after the first week; unfinished weeks left out; cohorts of 0 left out). A week is
-  named by its Monday.
+  named by its Monday. It reads its whole range from `people_days` and `people_first_seen` each
+  time, so late visits reach it on the next day.
 - `hideSmall` (threshold 5): areas under 5 are dropped and counted in `areasHidden`; cohort cells
   under 5 become `null` (`<5`). Actives, new people per day and per week, and cohort sizes are
   shown as they are, down to 1.
@@ -241,7 +255,10 @@ neither.
   `Cache-Control: private, max-age=60`. The overview gains `people?`: absent in minimal mode,
   `{enabled: false}` while off (no query), counts while on.
 - **Switch.** `settings` capability (owner and admin). Minimal → 409. "On" ensures the root
-  first (KV failure → 503, nothing changed). One UPDATE bumps the generation only on off → on;
+  first (KV failure → 503, nothing changed). The save transaction locks the project row
+  `FOR UPDATE` and checks the capability again, as the analytics setting does; member changes
+  take the same lock, so an admin removed after the first check gets 403 and changes nothing.
+  One UPDATE bumps the generation only on off → on;
   "on" twice keeps the generation and start time. "Off" also deletes the stats row. Then the
   marker, best effort, one retry. Answers `{projectId, enabled, startedAt}`, the name the report uses in `people.startedAt`.
 - **Erase.** `POST /operator/v1/people/erase {sub, project?, dryRun?}` behind `operatorAuth`
@@ -249,11 +266,15 @@ neither.
   the one given (404 if unknown) or all with `people_generation > 0`. For each generation
   1…N it makes the actor (no scan), then deletes from `people_days` and `people_first_seen` by
   key, 500 actors per statement, in one transaction that holds the erase lock
-  (`pg_advisory_xact_lock` on one platform-wide key). The lane's first-seen merge holds it
-  shared, so a merge that read a person's day row cannot write their first-seen row back after
-  the erase. The lane is one Durable Object, so a key per project would buy nothing, and an
-  erase in every project still takes one lock. Returns `{projects, rows}`, where `projects` counts projects
-  that held rows. `dryRun` only counts and is not audited. Totals stay. A failed query answers
+  (`pg_advisory_xact_lock` on one platform-wide key). The same transaction stores the erase time
+  (Worker clock, taken after the lock) in `people_erased` for each project with People on, in its
+  current generation (D18). Only those can take new rows. The lane's first-seen merge and the
+  consumer's write hold the lock shared: a merge that read a person's day row cannot write their
+  first-seen row back after the erase, and a write either commits before the erase deletes or
+  reads its time after it commits (both races have PostgreSQL tests in the concurrency job).
+  Shared holders never wait for each other, and an erase is
+  rare and short, so one key costs little; an erase in every project still takes one lock.
+  Returns `{projects, rows}`, where `projects` counts projects that held rows. `dryRun` only counts and is not audited. Totals stay. A failed query answers
   503 `people_erase_failed` and logs only its code, because Drizzle puts the actors in its
   error message. A failed erase changes nothing; running it again does all of it.
 
@@ -305,8 +326,7 @@ known. Add it, with the schema digest, before release.
 | The two-connection race between the lane and the switch is not tested (PGlite has one connection).                                            | `FOR SHARE` and the guarded upsert cover it by design; only "off between build and write" is tested. The erase and merge race runs on PostgreSQL in the concurrency job. |
 | One try for the People write.                                                                                                                 | Days are marked instead. Move People to its own queue if failures show up.                                                                                               |
 | Anyone with ROUTING and Postgres can test known `sub`s.                                                                                       | Docs say "one-way code per app". A generation bump unlinks.                                                                                                              |
-| In framework apps the area is the first path segment, which can hold a name or an ID.                                                         | Documented. Hidden in the report under 5 people, but stored for 120 days. Routes for framework apps would fix it.                                                        |
-| Erase cannot stop messages already in the queue or later use.                                                                                 | The CLI prints a line and the docs say so.                                                                                                                               |
+| Erase cannot stop later use. Its cutoff covers only a queue that keeps a message 7 days or less (default 4).                                  | The CLI prints a line about later use; the docs say so. Raise `PEOPLE_ERASED_KEPT` with the queue retention.                                                             |
 | A person removed and re-added to Zero Trust gets a new `sub`.                                                                                 | Counts as new; erase each ID. Documented.                                                                                                                                |
 | Until the [token replay](./0102-cross-project-access-token-replay.md) fix ships, a replayed token counts as that person in the other project. | Same trust limit as the identity headers.                                                                                                                                |
 | The 128-byte area limit is defined in both dispatch `people.ts` and API `usage-queue.ts`.                                                     | Move it to `people-actor.ts` later.                                                                                                                                      |
@@ -318,5 +338,5 @@ known. Add it, with the schema digest, before release.
 - The analyst role ships in a later release, after the unknown-role guard (D16) has shipped.
   That release drops compatibility entries for releases without the guard and adds a hosted
   rollback note to the operations guide.
-- Route patterns for framework apps, so their areas are routes too.
+- Route patterns for framework apps, so they get areas. Today they record none (D17).
 - Measure the lane and the prune at scale.

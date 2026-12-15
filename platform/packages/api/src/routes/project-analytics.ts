@@ -875,9 +875,19 @@ const projectAnalytics = new Hono<ApiEnv>()
         'This platform keeps minimal runtime logs, so it does not offer People analytics.',
       );
     }
-    let result: ProjectPeopleSettingsBody | null;
+    let result: ProjectPeopleSettingsBody | Response | null;
     try {
-      result = await savePeopleSetting(context.get('db'), context.env, projectId, enabled);
+      // As for the analytics setting: check the caller again under the project row lock.
+      result = await savePeopleSetting(
+        context.get('db'),
+        context.env,
+        projectId,
+        enabled,
+        async (tx) => {
+          const locked = await requireProjectRouteCapability(context, projectId, 'settings', tx);
+          return locked instanceof Response ? locked : null;
+        },
+      );
     } catch (error) {
       if (!(error instanceof PeopleRootUnavailableError)) {
         throw error;
@@ -894,6 +904,9 @@ const projectAnalytics = new Hono<ApiEnv>()
     }
     if (!result) {
       return projectAccessErrorResponse(context, new ProjectNotFoundError());
+    }
+    if (result instanceof Response) {
+      return result;
     }
     return context.json(result);
   });

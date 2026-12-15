@@ -4,7 +4,7 @@ import type { DbOrTx } from '../../db.ts';
 import type { ApiEnv } from '../../env.ts';
 import { ensurePeopleRoot } from '../../people-actor.ts';
 import { projectPeopleKey } from '../../routing-records.ts';
-import { PEOPLE_DAYS_KEPT, PEOPLE_FIRST_SEEN_KEPT } from './schema.ts';
+import { PEOPLE_DAYS_KEPT, PEOPLE_ERASED_KEPT, PEOPLE_FIRST_SEEN_KEPT } from './schema.ts';
 
 /**
  * Hourly People upkeep (design doc 0103), in this order:
@@ -14,7 +14,7 @@ import { PEOPLE_DAYS_KEPT, PEOPLE_FIRST_SEEN_KEPT } from './schema.ts';
  *    Postgres, both ways, and keep the root in ROUTING while any project is on.
  * 3. Clean-up: all rows of a project that is off, and rows of older generations.
  * 4. Retention: day rows after 120 days, first-seen rows 396 days after the
- *    last day, `incomplete_days` after 120 days.
+ *    last day, erase cutoffs after 7 days, `incomplete_days` after 120 days.
  *
  * Deletes run in batches of 5,000 until the time budget is used; what is left
  * waits for the next hour. Logs carry counts only.
@@ -258,6 +258,13 @@ export async function prunePeople(
     DELETE FROM people_first_seen WHERE (project_id, generation, actor) IN (
       SELECT project_id, generation, actor FROM people_first_seen
       WHERE last_day < ${firstSeenFrom}::date LIMIT ${BATCH})
+    RETURNING 1`);
+  // Past the queue's retention no message from before the erase can still arrive.
+  await drain(sql`
+    DELETE FROM people_erased WHERE (project_id, generation, actor) IN (
+      SELECT project_id, generation, actor FROM people_erased
+      WHERE erased_at < ${new Date(now - PEOPLE_ERASED_KEPT * DAY_MS).toISOString()}::timestamptz
+      LIMIT ${BATCH})
     RETURNING 1`);
   if (Date.now() < deadline) {
     await db.execute(sql`

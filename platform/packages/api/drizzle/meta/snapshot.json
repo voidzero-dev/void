@@ -1,5 +1,5 @@
 {
-  "id": "895a1f69-62ba-43fb-a01a-91a12c48a7b1",
+  "id": "7aaa1773-4f9b-4b80-a184-1826f7eb03a6",
   "prevId": "9be12d63-a967-46d5-8cfa-cc323cc5f9bf",
   "version": "7",
   "dialect": "postgresql",
@@ -11314,6 +11314,79 @@
         "people_days_areas_max": {
           "name": "people_days_areas_max",
           "value": "cardinality(\"people_days\".\"areas\") <= 20"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.people_erased": {
+      "name": "people_erased",
+      "schema": "",
+      "columns": {
+        "project_id": {
+          "name": "project_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "generation": {
+          "name": "generation",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "actor": {
+          "name": "actor",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "erased_at": {
+          "name": "erased_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "idx_people_erased_erased_at": {
+          "name": "idx_people_erased_erased_at",
+          "columns": [
+            {
+              "expression": "erased_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "people_erased_project_id_projects_id_fk": {
+          "name": "people_erased_project_id_projects_id_fk",
+          "tableFrom": "people_erased",
+          "tableTo": "projects",
+          "columnsFrom": ["project_id"],
+          "columnsTo": ["id"],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "people_erased_project_id_generation_actor_pk": {
+          "name": "people_erased_project_id_generation_actor_pk",
+          "columns": ["project_id", "generation", "actor"]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "people_erased_actor_length": {
+          "name": "people_erased_actor_length",
+          "value": "char_length(\"people_erased\".\"actor\") = 22"
         }
       },
       "isRLSEnabled": false

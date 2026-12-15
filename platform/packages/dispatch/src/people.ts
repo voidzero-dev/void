@@ -166,8 +166,8 @@ export function peopleFields(
  * GET with a page-view status whose answer is HTML, page data for a Void Pages
  * navigation, or a static page-data file (read as its page path). The area is
  * the first `routing.pages` pattern that matches, unless that pattern is a broad
- * catch-all; else the first path segment (`/docs/intro` is `/docs`). At most
- * {@link MAX_AREA_BYTES} bytes.
+ * catch-all. With no such pattern there is no area: a path can hold a name or an
+ * ID, so path text is never stored. At most {@link MAX_AREA_BYTES} bytes.
  */
 export function peopleArea(
   input: Readonly<{
@@ -186,9 +186,9 @@ export function peopleArea(
   if (pageDataPath === null && !input.pageData && input.contentClass !== CONTENT_CLASS.page) {
     return undefined;
   }
-  const path = pageDataPath ?? input.pathname;
   try {
-    return truncateUtf8(pagePattern(input.pages, path) ?? firstSegment(path), MAX_AREA_BYTES);
+    const pattern = pagePattern(input.pages, pageDataPath ?? input.pathname);
+    return pattern === null ? undefined : truncateUtf8(pattern, MAX_AREA_BYTES);
   } catch {
     // A pattern that does not compile gives no area; the request still counts.
     return undefined;
@@ -203,12 +203,6 @@ function pagePattern(pages: RoutingEntry['pages'], path: string): string | null 
     }
   }
   return null;
-}
-
-/** `/docs/intro` and `/docs/` give `/docs`; `/` gives `/`. */
-function firstSegment(path: string): string {
-  const end = path.indexOf('/', 1);
-  return end === -1 ? path : path.slice(0, end);
 }
 
 /** Test hook: forget every cached marker, root and key. */

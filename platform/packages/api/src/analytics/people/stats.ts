@@ -28,6 +28,14 @@ export const PEOPLE_PROJECTS_PER_PASS = 50;
 export const PEOPLE_SERIES_DAYS = PEOPLE_FIRST_SEEN_KEPT;
 /** The daily part runs on the first pass at or after this UTC hour. */
 export const PEOPLE_DAILY_HOUR = 1;
+/**
+ * UTC days each pass reads again, today included. The usage queue keeps a message up to 4
+ * days (Cloudflare's default retention; the platform sets none), so a write can land up to 4
+ * days after its day. Reading today and the 4 days before puts a late visit into its own
+ * day's actives, `people_first_seen` and new people. The daily part reads its whole range
+ * again each day, so the next one counts it too.
+ */
+export const PEOPLE_RECHECK_DAYS = 5;
 /** Weeks of new people and of cohorts; each cohort follows up to 8 weeks. */
 const WEEKS = 12;
 const COHORT_FOLLOW_WEEKS = 8;
@@ -229,13 +237,20 @@ async function dueProjects(
 }
 
 /**
- * Keeps an erase and the first-seen merge apart. The merge reads day rows and writes
- * first-seen rows in one statement, so an erase that ran in between could leave a row
- * behind. The merge holds this lock shared and an erase holds it exclusive, each inside its
- * own transaction. The lane is a single Durable Object, so one platform-wide key costs no
- * concurrency, and an erase across every project still takes one lock.
+ * Keeps an erase apart from the writes that could bring a person back. The merge reads day
+ * rows and writes first-seen rows in one statement, so an erase that ran in between could
+ * leave a row behind. The usage consumer's write (`record`) checks the erase cutoffs and
+ * then inserts, so an erase that committed in between could miss its row. Both hold this
+ * lock shared and an erase holds it exclusive, each inside its own transaction: a write
+ * either commits before the erase starts deleting, or starts after the erase committed and
+ * sees its cutoffs. Shared holders never wait for each other. One platform-wide key costs
+ * little, because an erase is rare and short, and an erase across every project still takes
+ * one lock.
  */
-export async function lockPeopleErase(tx: DbOrTx, mode: 'merge' | 'erase'): Promise<void> {
+export async function lockPeopleErase(
+  tx: DbOrTx,
+  mode: 'merge' | 'record' | 'erase',
+): Promise<void> {
   await tx.execute(
     mode === 'erase'
       ? sql`SELECT pg_advisory_xact_lock(hashtextextended('void:platform:people-erase', 0))`
@@ -479,6 +494,7 @@ export async function buildPeopleStats(
 ): Promise<boolean> {
   const today = utcDay(now);
   const yesterday = addDays(today, -1);
+  const recheckFrom = addDays(today, -(PEOPLE_RECHECK_DAYS - 1));
   const sinceDay = project.sinceMs === null ? null : utcDay(project.sinceMs);
   // A new generation starts clean: its first pass reads every kept day since People started.
   const fresh = project.statsGeneration !== project.generation;
@@ -486,7 +502,7 @@ export async function buildPeopleStats(
   let from =
     fresh || project.firstSeenThrough === null
       ? (sinceDay ?? oldest)
-      : earlierDay(project.firstSeenThrough, yesterday);
+      : earlierDay(project.firstSeenThrough, recheckFrom);
   from = laterDay(from, oldest);
   if (sinceDay !== null) {
     from = laterDay(from, sinceDay);

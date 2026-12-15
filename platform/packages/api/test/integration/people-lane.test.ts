@@ -372,6 +372,50 @@ describe('People lane in the InsightsScheduler alarm', () => {
     expect((await statsOf(projectId))?.body.areas).toEqual(after?.body.areas);
   });
 
+  it('adds a visit that arrives days late to its own day, its first seen and its week', async () => {
+    const user = await owner();
+    const projectId = await peopleProject(user.id);
+    await seedDays(projectId, [
+      ['a1', '2026-12-02'],
+      ['a1', TODAY],
+    ]);
+    const h = schedulerHarness(env, PAUSED);
+    const dayOf = async (day: string) =>
+      (await statsOf(projectId))?.body.series.find((entry) => entry.day === day);
+
+    await h.tick(HOUR + 2 * MINUTE_MS);
+    expect(await dayOf('2026-12-11')).toEqual({
+      day: '2026-12-11',
+      daily: 0,
+      weekly: 0,
+      monthly: 1,
+      new: 0,
+    });
+
+    // A queued visit of a new person on Friday 12-11 is written 3 days later.
+    await seedDays(projectId, [['late', '2026-12-11']]);
+    await h.tick(HOUR + HOUR_MS + 2 * MINUTE_MS);
+    expect(await dayOf('2026-12-11')).toEqual({
+      day: '2026-12-11',
+      daily: 1,
+      weekly: 1,
+      monthly: 2,
+      new: 1,
+    });
+    const [firstSeen] = await env.db
+      .select()
+      .from(peopleFirstSeen)
+      .where(eq(peopleFirstSeen.actor, actor('late')));
+    expect(firstSeen).toMatchObject({ first_day: '2026-12-11', last_day: '2026-12-11' });
+
+    // The next daily part counts the person in the week of 12-07.
+    await h.tick(Date.UTC(2026, 11, 15, 1, 2));
+    expect((await statsOf(projectId))?.body.newByWeek.at(-1)).toEqual({
+      week: '2026-12-07',
+      people: 1,
+    });
+  });
+
   it('runs while paused, without Cloudflare credentials and under a 429, with no Analytics Engine call', async () => {
     const user = await owner();
     const projectId = await peopleProject(user.id);

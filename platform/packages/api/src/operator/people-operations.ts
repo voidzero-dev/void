@@ -3,10 +3,12 @@
  * dryRun?}`. The actor is a one-way code per project and generation, so the service makes
  * it again for every generation a project has had (no scan for it) and deletes the rows by
  * primary key prefix, in one transaction that holds the lock the lane's first-seen merge
- * takes, so a merge cannot put back a row the erase removed. Totals in `people_stats` hold
- * no person and stay. The `sub` is never stored or logged; the audit target names only the
- * project or `all`. A failed query is logged as its code only, because Drizzle puts the
- * actors in its error message.
+ * and the usage consumer's write take, so neither can put back a row the erase removed. The
+ * same transaction stores the erase time per actor (`people_erased`, kept 7 days), so a
+ * usage message queued before the erase adds nothing when it arrives later. Totals in
+ * `people_stats` hold no person and stay. The `sub` is never stored or logged; the audit
+ * target names only the project or `all`. A failed query is logged as its code only,
+ * because Drizzle puts the actors in its error message.
  */
 import { sql } from 'drizzle-orm';
 import { lockPeopleErase, peopleErrorCode } from '../analytics/people/stats.ts';
@@ -68,6 +70,29 @@ async function eraseFrom(
 }
 
 /**
+ * Stores `erasedAt` for each match in a project that has People on in that generation. Only
+ * those can take new rows: an "off" project takes none, and turning it on starts a new
+ * generation. A later erase moves the time forward.
+ */
+async function storeCutoffs(
+  db: DbOrTx,
+  matches: ReadonlyArray<Match>,
+  erasedAt: string,
+): Promise<void> {
+  for (let start = 0; start < matches.length; start += ACTORS_PER_STATEMENT) {
+    const chunk = JSON.stringify(matches.slice(start, start + ACTORS_PER_STATEMENT));
+    await db.execute(sql`
+      INSERT INTO people_erased (project_id, generation, actor, erased_at)
+      SELECT v.project_id, v.generation, v.actor, ${erasedAt}::timestamptz
+      FROM jsonb_to_recordset(${chunk}::jsonb) AS v(project_id text, generation int, actor text)
+      JOIN projects p ON p.id = v.project_id AND p.people_enabled
+        AND p.people_generation = v.generation
+      ON CONFLICT (project_id, generation, actor) DO UPDATE
+      SET erased_at = GREATEST(people_erased.erased_at, excluded.erased_at)`);
+  }
+}
+
+/**
  * Erases (or, with `dryRun`, counts) every per-person row of `sub`, in one project or in
  * every project that ever had People on. `projects` counts the projects that held rows.
  */
@@ -126,7 +151,11 @@ export async function erasePerson(
       ? await run(db)
       : await db.transaction(async (tx) => {
           await lockPeopleErase(tx, 'erase');
-          return run(tx);
+          // Taken under the lock: a visit queued before this is dropped when it arrives.
+          const erasedAt = new Date().toISOString();
+          const erased = await run(tx);
+          await storeCutoffs(tx, matches, erasedAt);
+          return erased;
         });
   } catch (error) {
     // Never the error itself: its message lists every actor, which links the person across

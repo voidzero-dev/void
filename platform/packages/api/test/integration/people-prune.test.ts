@@ -176,6 +176,27 @@ describe('hourly People prune', () => {
     ]);
   });
 
+  it('keeps an erase cutoff 7 days, past the usage queue retention', async () => {
+    const project = await peopleProject('erased');
+    const MINUTE_MS = 60 * 1000;
+    for (const [n, ago] of [
+      [1, 7 * DAY_MS + MINUTE_MS],
+      [2, 7 * DAY_MS - MINUTE_MS],
+      [3, 0],
+    ] as const) {
+      await env.db.execute(sql`
+        INSERT INTO people_erased (project_id, generation, actor, erased_at)
+        VALUES (${project.id}, 1, ${actor(n)}, ${new Date(NOW - ago).toISOString()}::timestamptz)`);
+    }
+
+    await hourly();
+
+    expect(
+      await rows(sql`SELECT actor FROM people_erased WHERE project_id = ${project.id}
+        ORDER BY erased_at`),
+    ).toEqual([{ actor: actor(2) }, { actor: actor(3) }]);
+  });
+
   it('deletes every row of a project that is off and the older generations of one that is on', async () => {
     const off = await peopleProject('off', { enabled: false, generation: 2 });
     const on = await peopleProject('on', { generation: 3 });

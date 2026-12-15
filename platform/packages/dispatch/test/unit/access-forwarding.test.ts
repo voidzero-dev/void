@@ -192,7 +192,8 @@ type Project = 'a' | 'b';
 const PROJECT_IDS = { a: 'project-a', b: 'project-b' } as const;
 
 /**
- * Two metered projects of one owner. Each answers HTML, so a page gets an area.
+ * Two metered projects of one owner. Each answers HTML. Project a declares a
+ * page route, so its pages get an area; project b declares none.
  * `markers` holds each project's People marker value; `readMarker` replaces
  * the marker read. Every `waitUntil` promise is kept for `settle`.
  */
@@ -214,6 +215,7 @@ function meteredInstallation(
       version: `deployment-${project}`,
       userId: 'owner-1',
       ...(protectedProjects ? { zeroTrust: protection } : {}),
+      ...(project === 'a' ? { pages: [{ pattern: '/dashboard/:section' }] } : {}),
       ...extra,
     });
   const sent: Array<unknown> = [];
@@ -314,9 +316,11 @@ describe('dispatch adds People fields to the usage message', () => {
       requests: 1,
       actor: await actorFor('a', 1),
       peopleGeneration: 1,
-      area: '/dashboard',
+      area: '/dashboard/:section',
     });
     expect(b).toMatchObject({ projectId: 'project-b', actor: await actorFor('b', 1) });
+    // No declared route matches in project b, so the path is not stored as an area.
+    expect(Object.hasOwn(b, 'area')).toBe(false);
     expect(a.actor).not.toBe(b.actor);
     expect(a.actor).toHaveLength(22);
   });

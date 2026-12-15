@@ -198,9 +198,8 @@ function output(value: unknown, json: boolean): void {
   console.log(json ? JSON.stringify(value) : humanLines(value).join('\n'));
 }
 
-/** Erase cannot reach usage messages still in the queue, nor later visits. */
-const PEOPLE_ERASE_NOTE =
-  'Messages already in the queue and later use of the app can add rows for this person again.';
+/** Erase drops queued visits from before it, but not later ones. */
+const PEOPLE_ERASE_NOTE = 'Later use of the app adds rows for this person again.';
 
 const ZERO_TRUST_STATUS_COMMAND = '`void platform zero-trust status`';
 

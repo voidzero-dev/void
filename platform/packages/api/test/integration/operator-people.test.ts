@@ -14,6 +14,7 @@ import {
 } from 'vite-plus/test';
 import { buildPeopleStats } from '../../src/analytics/people/stats.ts';
 import type { DuePeopleProject } from '../../src/analytics/people/stats.ts';
+import type { ApiEnv } from '../../src/env.ts';
 import { app } from '../../src/index.ts';
 import { ensurePeopleRoot, peopleActor, peopleProjectKey } from '../../src/people-actor.ts';
 import {
@@ -23,6 +24,8 @@ import {
   peopleStats,
   projects,
 } from '../../src/schema.ts';
+import { ensureUsageSigningKey, signUsageEvent } from '../../src/usage-auth.ts';
+import { processUsageEventBatch } from '../../src/usage-queue.ts';
 import {
   clearTables,
   createOperatorToken,
@@ -155,6 +158,77 @@ async function waitUntil(ready: () => boolean | Promise<boolean>): Promise<void>
   }
 }
 
+/** The erase cutoffs, by project and generation. */
+async function cutoffs() {
+  const result = await env.db.execute<{
+    project_id: string;
+    generation: number;
+    actor: string;
+    erased_ms: number;
+  }>(sql`
+    SELECT project_id, generation, actor,
+      (extract(epoch from erased_at) * 1000)::float8 AS erased_ms
+    FROM people_erased`);
+  return result.rows
+    .map((row) => ({
+      ...row,
+      generation: Number(row.generation),
+      erased_ms: Number(row.erased_ms),
+    }))
+    .sort((x, y) =>
+      x.project_id < y.project_id
+        ? -1
+        : x.project_id > y.project_id
+          ? 1
+          : x.generation - y.generation,
+    );
+}
+
+/** Runs the usage consumer on one signed dispatch message per visit, queued at `at`. */
+async function deliver(
+  visits: ReadonlyArray<{ projectId: string; actor: string; generation: number; at: number }>,
+) {
+  const key = await ensureUsageSigningKey(env.ROUTING, env.JWT_SECRET);
+  const messages = await Promise.all(
+    visits.map(async (visit, index) => ({
+      id: `message-${index}`,
+      body: await signUsageEvent(key, 'dispatch', `event-${index}`, {
+        projectId: visit.projectId,
+        userId: 'producer-hint',
+        slug: 'producer-hint',
+        requests: 1,
+        responseBytes: 100,
+        actor: visit.actor,
+        peopleGeneration: visit.generation,
+      }),
+      timestamp: new Date(visit.at),
+      ack: () => {},
+      retry: () => {},
+    })),
+  );
+  const counter = {
+    idFromName: (name: string) => name,
+    get: () => ({ fetch: async () => Response.json({ totalRequests: 1, suspended: false }) }),
+  };
+  await processUsageEventBatch(
+    {
+      queue: 'void-usage-events',
+      messages,
+      retryAll: () => {},
+      ackAll: () => {},
+    } as unknown as MessageBatch<unknown>,
+    { ...env, USAGE_COUNTER: counter } as unknown as ApiEnv['Bindings'],
+  );
+}
+
+async function dayActors(projectId: string): Promise<Array<string>> {
+  const rows = await env.db
+    .select({ actor: peopleDays.actor })
+    .from(peopleDays)
+    .where(eq(peopleDays.project_id, projectId));
+  return rows.map((row) => row.actor).sort();
+}
+
 async function projectsOf(owner: string) {
   const a = await createTestProject(env.db, owner);
   const b = await createTestProject(env.db, owner);
@@ -183,6 +257,7 @@ describe('POST /operator/v1/people/erase', () => {
     });
     expect(await rowCounts()).toEqual({ days: 12, first_seen: 6, stats: 2 });
     expect(await env.db.select().from(operatorEvents)).toEqual([]);
+    expect(await cutoffs()).toEqual([]);
 
     const res = await erase({ sub: SUB });
     expect(res.status).toBe(200);
@@ -196,6 +271,13 @@ describe('POST /operator/v1/people/erase', () => {
       await actorOf(b, 1, OTHER),
     ]);
     expect(left.every((row) => others.has(row.actor))).toBe(true);
+    // One cutoff per project, in the generation that can still take rows.
+    expect((await cutoffs()).map(({ erased_ms: _, ...key }) => key)).toEqual(
+      [
+        { project_id: a, generation: 2, actor: await actorOf(a, 2, SUB) },
+        { project_id: b, generation: 1, actor: await actorOf(b, 1, SUB) },
+      ].sort((x, y) => (x.project_id < y.project_id ? -1 : 1)),
+    );
 
     const events = await env.db.select().from(operatorEvents);
     expect(events).toHaveLength(1);
@@ -277,6 +359,32 @@ describe('POST /operator/v1/people/erase', () => {
     expect(await rowCounts()).toEqual({ days: 6, first_seen: 3, stats: 2 });
   });
 
+  it('drops a visit queued before the erase that arrives after it, and counts later visits', async () => {
+    const project = await dayOfSub();
+    const sub = await actorOf(project.id, 1, SUB);
+    const other = await actorOf(project.id, 1, OTHER);
+    const before = Date.now();
+    expect(await (await erase({ sub: SUB, project: project.id })).json()).toEqual({
+      projects: 1,
+      rows: 1,
+    });
+    const [cutoff] = await cutoffs();
+    expect(cutoff).toMatchObject({ project_id: project.id, generation: 1, actor: sub });
+    expect(cutoff.erased_ms).toBeGreaterThanOrEqual(before);
+
+    // Messages dispatch queued before the erase finished, delivered after it.
+    await deliver([
+      { projectId: project.id, actor: sub, generation: 1, at: before - 60_000 },
+      { projectId: project.id, actor: sub, generation: 1, at: cutoff.erased_ms },
+      { projectId: project.id, actor: other, generation: 1, at: before - 60_000 },
+    ]);
+    expect(await dayActors(project.id)).toEqual([other]);
+
+    // A visit after the erase counts again.
+    await deliver([{ projectId: project.id, actor: sub, generation: 1, at: cutoff.erased_ms + 1 }]);
+    expect(await dayActors(project.id)).toEqual([other, sub].sort());
+  });
+
   it('answers 503 when the people root cannot be read', async () => {
     vi.spyOn(env.ROUTING, 'get').mockRejectedValue(new Error('KV GET failed: 500'));
     const res = await erase({ sub: SUB, dryRun: true });
@@ -352,6 +460,63 @@ describe('POST /operator/v1/people/erase', () => {
       } finally {
         release();
         await Promise.allSettled([blocker, merge, erasing]);
+      }
+    },
+    15_000,
+  );
+
+  it.runIf(Boolean(process.env.VOID_TEST_DATABASE_URL))(
+    'removes a visit whose write was under way when the erase started',
+    async () => {
+      const project = await dayOfSub();
+      await env.db.delete(peopleDays).where(eq(peopleDays.project_id, project.id));
+      const actor = await actorOf(project.id, 1, SUB);
+      const at = Date.now() - 60_000;
+      // Another session holds an uncommitted day row with the same key, so the consumer's
+      // upsert stops after it has read the erase cutoffs, until that session rolls back.
+      let held!: () => void;
+      const holding = new Promise<void>((resolve) => {
+        held = resolve;
+      });
+      let release!: () => void;
+      const released = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const blocker = env.db
+        .transaction(async (tx) => {
+          await tx.insert(peopleDays).values({
+            project_id: project.id,
+            generation: 1,
+            actor,
+            day: new Date(at).toISOString().slice(0, 10),
+          });
+          held();
+          await released;
+          tx.rollback();
+        })
+        .catch(() => {});
+      let writing: Promise<void> | undefined;
+      let erasing: Promise<Response> | undefined;
+      try {
+        await holding;
+        writing = deliver([{ projectId: project.id, actor, generation: 1, at }]);
+        await waitUntil(async () => (await lockWaiters()) >= 1);
+        let erased = false;
+        erasing = Promise.resolve(erase({ sub: SUB, project: project.id })).finally(() => {
+          erased = true;
+        });
+        // Without the lock the erase finishes here; with it, it waits for the write.
+        await waitUntil(async () => erased || (await lockWaiters()) >= 2);
+        release();
+        await blocker;
+        await writing;
+        const res = await erasing;
+        expect(res.status).toBe(200);
+        expect(await res.json()).toEqual({ projects: 1, rows: 1 });
+        expect(await dayActors(project.id)).toEqual([]);
+      } finally {
+        release();
+        await Promise.allSettled([blocker, writing, erasing]);
       }
     },
     15_000,

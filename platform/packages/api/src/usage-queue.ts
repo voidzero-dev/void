@@ -410,6 +410,7 @@ export async function processUsageEventBatch(
           projectId: event.projectId,
           generation: people.generation,
           actor: people.actor,
+          at,
           day: utcDay(at),
           ...(people.area !== undefined && { area: people.area }),
         });
