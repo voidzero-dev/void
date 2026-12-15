@@ -170,10 +170,18 @@ export type LiveStream = {
 
 let liveBindingName = 'VOID_LIVE';
 // Only the worker entry compiled by the Vite dev server turns this on. Builds
-// never call the setter, so production clients get a fixed internal error and
-// a repeated stream ID always throws.
+// never call the setter, so production clients get a fixed internal error.
 let liveDev = false;
-const registeredStreamIds = new Set<string>();
+// The dev server, a Vite plugin in Node and test runners evaluate an edited module
+// again while this module keeps its state, so a repeated stream id replaces the
+// earlier stream there. Each stream keeps its hooks in its own closure, and the
+// edited module's importers are evaluated again too. A built Worker evaluates each
+// module once, so its entry turns on the check: there a repeat is a second definition.
+// Middleware and WebSocket routes load before the entry turns the check on, so the ids
+// stay recorded until then.
+const definedStreamIds = new Set<string>();
+let repeatedStreamId: string | undefined;
+let checkStreamIds = false;
 const DEFAULT_LIMITS: LiveLimits = {
   maxSubscriptionsPerConnection: 256,
   maxSubscriptionsPerTopic: LIVE_TOPIC_PART_SIZE * LIVE_TOPIC_MAX_PARTS,
@@ -198,17 +206,31 @@ export function __setLiveDev(dev: boolean): void {
   liveDev = dev === true;
 }
 
+/**
+ * Called by the built Worker entry. Throws if a stream id was already defined twice, and makes
+ * a later repeat throw.
+ */
+export function __checkLiveStreamIds(): void {
+  checkStreamIds = true;
+  if (repeatedStreamId !== undefined) {
+    throw duplicateStreamIdError(repeatedStreamId);
+  }
+}
+
+function duplicateStreamIdError(streamId: string): Error {
+  return new Error(`live: stream id "${streamId}" is defined twice in this Worker.`);
+}
+
 export function defineLiveStream(options: LiveStreamOptions): LiveStream {
   const streamId = assertStreamId(options.id);
   const limits = resolveLiveLimits(options.limits);
-  // The dev server evaluates an edited module again while this module keeps its
-  // state, so there a repeated ID replaces the earlier stream. Each stream keeps
-  // its hooks in its own closure, and the edited module's importers are evaluated
-  // again too, so nothing keeps calling the replaced stream's hooks.
-  if (registeredStreamIds.has(streamId) && !liveDev) {
-    throw new Error(`live: duplicate stream id "${streamId}".`);
+  if (definedStreamIds.has(streamId)) {
+    if (checkStreamIds) {
+      throw duplicateStreamIdError(streamId);
+    }
+    repeatedStreamId ??= streamId;
   }
-  registeredStreamIds.add(streamId);
+  definedStreamIds.add(streamId);
 
   async function resolveOwner(
     ctx: CloudContext,

@@ -25,7 +25,7 @@ export const live = defineLiveStream({
 
 This example accepts visitors who are not signed in. Without `onSubscribe`, any connection can subscribe to any topic, so read [Authorization](#authorization) before you publish private data.
 
-Give each stream its own `id`. Reusing an ID throws in production. In dev you can edit the module and reload its definition.
+Give each stream its own `id`. In a built Worker, a second definition with the same `id` throws when its module loads. Elsewhere, defining a stream again replaces it: the dev server, tests and Vite plugins evaluate an edited module again, and the newest definition handles new requests.
 
 Void detects the Durable Objects your stream needs when it finds `void/live` in a [scanned directory](../reference/resource-inference.md#scanned-directories) such as `src/`. If you keep the stream elsewhere, include that directory and the defaults you use in [`inference.scanDirs`](../reference/resource-inference.md#custom-scan-directories).
 

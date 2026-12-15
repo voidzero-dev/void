@@ -107,7 +107,7 @@ interface HeadDescriptor {
 
 Use `HeadConfig` for a page’s `defineHead` result, middleware `headDefaults`, or the `head` field in `void.config.ts`. It accepts the fields in [`HeadDescriptor`](#headdescriptor) plus `titleTemplate`.
 
-For example, `titleTemplate: "%s | My Site"` turns `About` into `About | My Site`. A page can supply its own template or set it to `""` to use the title as written. Otherwise Void uses the middleware template, then the one from `void.config.ts`.
+For example, `titleTemplate: "%s | My Site"` turns `About` into `About | My Site`. A page can supply its own template or set it to `""` to use the title as written. Otherwise Void uses the middleware template, then the one from `void.config.ts`. A default `title` from middleware or `void.config.ts` is used as written when the page has none.
 
 ```ts
 type HeadConfig = HeadDescriptor & {
