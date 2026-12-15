@@ -58,12 +58,12 @@ function cloudflareAccountListNote(session: CloudflareAuthSession): string {
   if (credential || (session.authType && session.authType !== 'OAuth Token')) {
     const source = credential ? `\`${credential}\`` : 'the Cloudflare API token';
     return highlightCommands(
-      `Accounts are the ones ${source} can access. To use another account, set a token that can access it.`,
+      `Only accounts ${source} can access are available. For another, use a token that can access it.`,
     );
   }
   return highlightCommands(
-    'Accounts are the ones the signed-in Cloudflare user can access. To use another account, ' +
-      'run `void cloudflare login` and sign in as a user who can access it. In CI, set ' +
-      '`CLOUDFLARE_ACCOUNT_ID` with a `CLOUDFLARE_API_TOKEN` for that account.',
+    'Only accounts the signed-in Cloudflare user can access are available. For another, run ' +
+      '`void cloudflare login` as a user who can access it, or in CI set `CLOUDFLARE_ACCOUNT_ID` ' +
+      'with a `CLOUDFLARE_API_TOKEN` for it.',
   );
 }

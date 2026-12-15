@@ -32,9 +32,9 @@ const TWO_ACCOUNTS = [
   { id: 'two', name: 'Two' },
 ];
 const LOGIN_NOTE =
-  'Accounts are the ones the signed-in Cloudflare user can access. To use another account, ' +
-  'run `void cloudflare login` and sign in as a user who can access it. In CI, set ' +
-  '`CLOUDFLARE_ACCOUNT_ID` with a `CLOUDFLARE_API_TOKEN` for that account.';
+  'Only accounts the signed-in Cloudflare user can access are available. For another, run ' +
+  '`void cloudflare login` as a user who can access it, or in CI set `CLOUDFLARE_ACCOUNT_ID` ' +
+  'with a `CLOUDFLARE_API_TOKEN` for it.';
 
 let root: string;
 let output: Array<string>;
@@ -144,7 +144,7 @@ describe.each([
     await choose();
 
     expect(output[0]).toBe(
-      'info: Accounts are the ones `CLOUDFLARE_API_TOKEN` can access. To use another account, set a token that can access it.',
+      'info: Only accounts `CLOUDFLARE_API_TOKEN` can access are available. For another, use a token that can access it.',
     );
     expect(output.join('\n')).not.toContain('void cloudflare login');
   });
@@ -167,6 +167,6 @@ it('uses an account the project already names without the note', async () => {
   await connectCloudflare(root, true);
 
   expect(mocks.select).not.toHaveBeenCalled();
-  expect(output.filter((line) => line.startsWith('info: Accounts'))).toEqual([]);
+  expect(output.filter((line) => line.startsWith('info: Only accounts'))).toEqual([]);
   expect(output.at(-1)).toBe('step: Configured Cloudflare account: Two');
 });
