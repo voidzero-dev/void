@@ -327,6 +327,7 @@ app.route('/email', email);
 export default { fetch: app.fetch };
 export { BrowserRun } from './browser.ts';
 export { Images } from './images.ts';
+export { WorkersAi } from './workers-ai.ts';
 
 // --- JWT verification ---
 

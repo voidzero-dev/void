@@ -571,6 +571,7 @@ export async function uploadDeploymentWorker(input: {
   const applicationBindings = [
     ...workerBindings.map((binding) => binding.name),
     ...(manifest.workflows ?? []).map((binding) => binding.bindingName),
+    ...(manifest.bindings.versionMetadata ? [manifest.bindings.versionMetadata] : []),
   ];
   const shadowedBindings = applicationBindings.filter((name) => secretNames.has(name));
   if (shadowedBindings.length > 0) {
@@ -652,6 +653,9 @@ export async function uploadDeploymentWorker(input: {
     ...sandboxBindings,
     ...liveBindings,
     ...(completionJwt ? [{ name: 'ASSETS', type: 'assets' }] : []),
+    ...(manifest.bindings.versionMetadata
+      ? [{ name: manifest.bindings.versionMetadata, type: 'version_metadata' }]
+      : []),
   ];
 
   if (!manifest.compatibilityDate) {
@@ -672,6 +676,7 @@ export async function uploadDeploymentWorker(input: {
     ...(completionJwt ? { assets: buildAssetMetadata(completionJwt, assetConfig) } : {}),
     observability: projectObservability(context.env),
     tail_consumers: [{ service: tailServiceName }],
+    ...(manifest.placement ? { placement: manifest.placement } : {}),
   };
   if (manifest.durableObjects?.bindings.length) {
     const customNames = new Set(customDurableBindings.map((binding) => binding.name));

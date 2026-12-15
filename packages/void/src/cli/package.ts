@@ -430,6 +430,12 @@ function applyManagedCloudflareSettings(
 ): void {
   for (const { platform, fields } of settings ?? []) {
     Object.assign(manifest.bindings, fields.bindings);
+    if (fields.limits) {
+      manifest.limits = { ...manifest.limits, ...fields.limits };
+    }
+    if (fields.placement) {
+      manifest.placement = fields.placement;
+    }
     requireManifestVersion(manifest, platform.manifestVersion);
   }
 }
@@ -636,7 +642,7 @@ export function buildVoidManifest(opts: {
     manifest.compatibilityFlags = options.compatibilityFlags;
   }
   if (options?.cpuMs) {
-    manifest.limits = { cpuMs: options.cpuMs };
+    manifest.limits = { ...manifest.limits, cpuMs: options.cpuMs };
   }
 
   if (hashedAssetsPrefix) {
@@ -864,7 +870,7 @@ export function buildFrameworkManifest(opts: {
     manifest.compatibilityFlags = po.compatibilityFlags;
   }
   if (po?.cpuMs) {
-    manifest.limits = { cpuMs: po.cpuMs };
+    manifest.limits = { ...manifest.limits, cpuMs: po.cpuMs };
   }
 
   if (opts.hashedAssetsPrefix) {

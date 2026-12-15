@@ -2411,6 +2411,26 @@ describe('existing Cloudflare site handoff', () => {
     },
   );
 
+  // Workers Free: what a Void platform passes through or proxies (placement, version
+  // metadata, Workers AI, Media, Send Email) must not reach a native app that uses none of it.
+  it('deploys an app without paid features with no entitlement probe or extra binding', async () => {
+    const root = site();
+    const operations: Array<string> = [];
+    const { deps } = harness({ runBuild: () => build(root) });
+    const run = deps.runWrangler!;
+    deps.runWrangler = (operation, options) => {
+      operations.push(operation.type);
+      return run(operation, options);
+    };
+
+    await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
+    expect(operations.filter((type) => type.endsWith('.entitlement'))).toEqual([]);
+    const deployed = JSON.parse(readFileSync(join(root, 'dist/ssr/wrangler.json'), 'utf8'));
+    for (const key of ['placement', 'version_metadata', 'ai', 'media', 'send_email', 'limits']) {
+      expect(deployed).not.toHaveProperty(key);
+    }
+  });
+
   it('uses the project Cloudflare deploy mode on subsequent plain deploys', async () => {
     const root = site();
     const configPath = join(root, 'wrangler.jsonc');
@@ -4421,6 +4441,32 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
     ).rejects.toBeInstanceOf(ExitError);
     expect(exitCalls).toEqual([1]);
     expect(trace).toEqual([]);
+  });
+
+  it('refuses an authored run_worker_first on a --dir deploy before any account op', async () => {
+    const root = makeProject({
+      'package.json': JSON.stringify({ name: 'app' }),
+      'void.json': JSON.stringify({ cloudflare: { assets: { run_worker_first: ['/api/*'] } } }),
+      'wrangler.jsonc': JSON.stringify({ account_id: 'acc123' }),
+      'public/index.html': '<h1>Static</h1>',
+    });
+    const errors: Array<string> = [];
+    const errorSpy = vi.spyOn(log, 'error').mockImplementation((message) => {
+      errors.push(String(message));
+    });
+    const { deps, trace, exitCalls } = harness();
+    try {
+      await expect(
+        runCloudflareDeploy(root, { platform: 'cloudflare', dir: 'public' }, silentCliLog, deps),
+      ).rejects.toBeInstanceOf(ExitError);
+    } finally {
+      errorSpy.mockRestore();
+    }
+    expect(exitCalls).toEqual([1]);
+    expect(trace).toEqual([]);
+    expect(errors).toContain(
+      'deploy: Void sets cloudflare.assets.run_worker_first for static deploys, so void.config.ts cannot set it. Remove it.',
+    );
   });
 
   it('deploys an explicit pre-built directory without running a build', async () => {

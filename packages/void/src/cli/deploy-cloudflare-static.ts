@@ -410,6 +410,13 @@ export async function runCloudflareStaticDeploy(
   reporter: CloudflareChildReporter,
 ): Promise<void> {
   const exit = deps.exit ?? ((code: number): never => process.exit(code));
+  // Void writes a static deploy's asset routing, so an app's own rules would be overwritten.
+  if (voidConfig.cloudflare?.assets?.run_worker_first !== undefined) {
+    log.error(
+      'deploy: Void sets cloudflare.assets.run_worker_first for static deploys, so void.config.ts cannot set it. Remove it.',
+    );
+    return exit(1);
+  }
   // Before any account call or file write, so a refused layout leaves nothing behind.
   const outputProblem = findCloudflareStaticOutputProblem(root, preset.outputDir);
   if (outputProblem) {

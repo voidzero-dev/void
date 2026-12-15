@@ -47,7 +47,6 @@ const documentRouteSource = `export const GET = () =>
 const staleCloudflareAssets = {
   binding: 'ASSETS',
   not_found_handling: 'none',
-  run_worker_first: ['/', '/*.html'],
 } as const;
 
 let child: ReturnType<typeof spawn> | undefined;
@@ -67,10 +66,7 @@ function writeStaleCloudflareConfig(): void {
       ...config,
       cloudflare: {
         ...config.cloudflare,
-        assets: {
-          ...staleCloudflareAssets,
-          run_worker_first: [...staleCloudflareAssets.run_worker_first],
-        },
+        assets: { ...staleCloudflareAssets },
       },
     }),
   );

@@ -456,7 +456,7 @@ export type ProjectZeroTrustState = {
 };
 
 /** `/capabilities` flags that a `cloudflare` key's platform entry can require. */
-export type PlatformCapability = 'browserRun' | 'images';
+export type PlatformCapability = 'browserRun' | 'images' | 'workersAi' | 'workerSettings';
 
 /** `GET /projects/:id/zero-trust`. */
 export type ProjectZeroTrustResponse = {

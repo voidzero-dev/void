@@ -1,4 +1,9 @@
-import { BROWSER_MANIFEST_VERSION, IMAGES_MANIFEST_VERSION, isRecord } from '@void/deploy-core';
+import {
+  BROWSER_MANIFEST_VERSION,
+  IMAGES_MANIFEST_VERSION,
+  WORKER_SETTINGS_MANIFEST_VERSION,
+  isRecord,
+} from '@void/deploy-core';
 import type { DeployManifest } from '@void/deploy-core';
 import type { VoidConfig } from '../config.ts';
 import type { InferredBindings } from '../inference/walk.ts';
@@ -37,6 +42,13 @@ export type ManagedCloudflareKeySupport = {
    */
   readonly note?: string;
   /**
+   * The fields the platform honors, when it honors only some. Any other field is refused
+   * as `cloudflare.<key>.<field>`.
+   */
+  readonly fields?: ReadonlyArray<string>;
+  /** Fields the platform needs, with the values it accepts. A missing field or other value is refused. */
+  readonly fieldValues?: Readonly<Record<string, ReadonlyArray<string>>>;
+  /**
    * Void's build sets or drops the key on every target, so a direct deploy ignores it too, and
    * the refusal must not send the user to `--platform cloudflare`.
    */
@@ -47,7 +59,9 @@ export type ManagedCloudflareKeySupport = {
 
 /** The deploy manifest fields a `cloudflare` key sets on a Void platform. */
 export type ManagedCloudflareManifestFields = {
-  readonly bindings: Partial<DeployManifest['bindings']>;
+  readonly bindings?: Partial<DeployManifest['bindings']>;
+  readonly limits?: DeployManifest['limits'];
+  readonly placement?: DeployManifest['placement'];
 };
 
 export type ManagedCloudflareKeyPlatform = {
@@ -63,6 +77,19 @@ export type ManagedCloudflareKeyPlatform = {
     bindings: Pick<InferredBindings, 'needsBrowser'>,
   ) => ManagedCloudflareManifestFields | undefined;
 };
+
+/** Platform settings that need manifest v10, from a platform that reports `workerSettings`. */
+function workerSetting(
+  setting: string,
+  resolve: ManagedCloudflareKeyPlatform['resolve'],
+): ManagedCloudflareKeyPlatform {
+  return {
+    capability: 'workerSettings',
+    unavailable: `deploy: This Void platform cannot apply ${setting} from void.config.ts. Ask its administrator to upgrade with \`void platform upgrade\`.`,
+    manifestVersion: WORKER_SETTINGS_MANIFEST_VERSION,
+    resolve,
+  };
+}
 
 /** A key's configured `binding` name, when it has one. */
 function configuredBinding(config: VoidConfig, key: string): string | undefined {
@@ -85,8 +112,20 @@ const SUPPORT = {
   addresses: { status: 'refused' },
   agent_memory: { status: 'refused' },
   ai: {
-    status: 'refused',
-    note: 'Use [`void/ai`](../guide/ai.md). Its requests go through the platform proxy.',
+    status: 'proxied',
+    note: 'Bound to the platform’s Workers AI proxy, which shares the [`void/ai`](../guide/ai.md) allowance, when the platform enables AI. `run()`, `models()` and `toMarkdown()` work.',
+    fields: ['binding', 'remote'],
+    // The platform release that reports `workersAi` also applies the other manifest v10 settings.
+    platform: {
+      capability: 'workersAi',
+      unavailable:
+        'deploy: This Void platform does not enable Workers AI, which `cloudflare.ai` in void.config.ts binds. Ask its administrator to enable AI or upgrade with `void platform upgrade`, or deploy with `void deploy --platform cloudflare`.',
+      manifestVersion: WORKER_SETTINGS_MANIFEST_VERSION,
+      resolve(config) {
+        const workersAi = configuredBinding(config, 'ai');
+        return workersAi === undefined ? undefined : { bindings: { workersAi } };
+      },
+    },
   },
   ai_search: { status: 'refused' },
   ai_search_namespaces: { status: 'refused' },
@@ -96,7 +135,7 @@ const SUPPORT = {
   artifacts: { status: 'refused' },
   assets: {
     status: 'native-only',
-    note: 'The platform serves assets itself. Configure serving with `routing` in void.config.ts.',
+    note: 'The platform serves assets itself and sets `run_worker_first`, so setting that field stops the deploy for every app type, framework apps included. Configure serving with `routing` in void.config.ts.',
   },
   base_dir: VOID_BUILD_OWNS,
   browser: {
@@ -183,13 +222,24 @@ const SUPPORT = {
     note: 'Only the KV binding Void infers: `KV`, or the name in [`inference.bindings`](./config.md#inference-bindings).',
   },
   limits: {
-    status: 'refused',
-    note: 'Use [`worker.limits`](./config.md#worker).',
+    status: 'supported',
+    note: '`cpu_ms` works like [`worker.limits`](./config.md#worker). A deploy that asks for more `cpu_ms` or `subrequests` than the platform’s plan allows is refused.',
+    fields: ['cpu_ms', 'subrequests'],
+    // `cpu_ms` becomes `worker.limits.cpu_ms` in `managedVoidConfig`, which older platforms apply.
+    platform: workerSetting('cloudflare.limits.subrequests', (config) => {
+      const limits = config.cloudflare?.limits;
+      return isRecord(limits) && typeof limits.subrequests === 'number'
+        ? { limits: { subRequests: limits.subrequests } }
+        : undefined;
+    }),
   },
   logfwdr: { status: 'refused' },
   logpush: { status: 'refused' },
   main: { status: 'supported' },
-  media: { status: 'refused' },
+  media: {
+    status: 'refused',
+    note: 'Not supported on a Void platform yet.',
+  },
   migrations: {
     status: 'per-project',
     note: 'The platform writes migrations for the Durable Objects it provides.',
@@ -207,7 +257,20 @@ const SUPPORT = {
   otlp: { status: 'refused' },
   pages_build_output_dir: { status: 'refused' },
   pipelines: { status: 'refused' },
-  placement: { status: 'refused' },
+  placement: {
+    status: 'supported',
+    note: 'Smart Placement only: `mode` (`smart` or `off`) and `hint`.',
+    fields: ['mode', 'hint'],
+    fieldValues: { mode: ['smart', 'off'] },
+    platform: workerSetting('cloudflare.placement', (config) => {
+      const placement = config.cloudflare?.placement;
+      if (!isRecord(placement) || (placement.mode !== 'smart' && placement.mode !== 'off')) {
+        return undefined;
+      }
+      const hint = typeof placement.hint === 'string' ? { hint: placement.hint } : {};
+      return { placement: { mode: placement.mode, ...hint } };
+    }),
+  },
   preserve_file_names: VOID_BUILD_OWNS,
   preview_urls: { status: 'native-only', note: 'The platform gives every project its own URL.' },
   previews: { status: 'refused' },
@@ -232,7 +295,7 @@ const SUPPORT = {
   secrets_store_secrets: { status: 'refused' },
   send_email: {
     status: 'refused',
-    note: 'Use [`void/email`](../guide/email.md).',
+    note: 'Not supported on a Void platform yet. Send email with [`void/email`](../guide/email.md).',
   },
   send_metrics: { status: 'refused' },
   services: { status: 'refused' },
@@ -250,11 +313,17 @@ const SUPPORT = {
   unsafe_hello_world: { status: 'refused' },
   upload_source_maps: { status: 'native-only', note: "Void platforms don't upload source maps." },
   vars: {
-    status: 'refused',
-    note: 'Use [`worker.vars`](./config.md#worker). Deploys skip the `__VOID_*` variables Void writes for local development.',
+    status: 'supported',
+    note: 'String values, merged with [`worker.vars`](./config.md#worker). Deploys skip the `__VOID_*` variables Void writes for local development.',
   },
   vectorize: { status: 'refused' },
-  version_metadata: { status: 'refused' },
+  version_metadata: {
+    status: 'supported',
+    platform: workerSetting('cloudflare.version_metadata', (config) => {
+      const versionMetadata = configuredBinding(config, 'version_metadata');
+      return versionMetadata === undefined ? undefined : { bindings: { versionMetadata } };
+    }),
+  },
   vpc_networks: { status: 'refused' },
   vpc_services: { status: 'refused' },
   wasm_modules: { status: 'refused' },
