@@ -141,6 +141,111 @@ export const posts = pgTable('posts', {
 
 Omit `dialect` for D1. If your database already has tables, run `void db generate` after you change `casing` and review the migration before you apply it.
 
+### Triggers <Badge type="tip" text="D1" /> {#triggers}
+
+Drizzle can't declare SQLite triggers, and drizzle-kit doesn't track them in migrations ([drizzle-team/drizzle-orm#843](https://github.com/drizzle-team/drizzle-orm/issues/843)). When drizzle-kit rebuilds a table, it also deletes that table's triggers without a warning ([drizzle-team/drizzle-orm#6693](https://github.com/drizzle-team/drizzle-orm/issues/6693)). `sqliteTrigger` is Void's own addition for this, and `void db generate` keeps your triggers through table rebuilds.
+
+Declare SQLite triggers in your schema with `sqliteTrigger`. `void db generate` writes the `CREATE TRIGGER` statements into the same migration as your table changes, and updates them when you change the declaration.
+
+```ts
+// db/schema.ts
+import { sql } from 'void/db';
+import { integer, sqliteTable, sqliteTrigger, text } from 'void/schema-d1';
+
+export const posts = sqliteTable('posts', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  title: text('title').notNull(),
+  updatedAt: text('updated_at'),
+});
+
+export const postsTouch = sqliteTrigger('posts_touch', {
+  on: posts,
+  timing: 'after',
+  event: 'update',
+  of: [posts.title],
+  run: ({ NEW }) =>
+    sql`UPDATE ${posts} SET ${posts.updatedAt} = datetime('now') WHERE ${posts.id} = ${NEW.id}`,
+});
+```
+
+Export each trigger from your schema, as you do tables. `NEW` and `OLD` refer to the row being written, with your table's columns. An `'insert'` trigger gets `NEW`, a `'delete'` trigger gets `OLD`, and an `'update'` trigger gets both, matching the rows SQLite lets each trigger read. Run `void db generate`, then rename a post: its `updated_at` changes.
+
+Columns render without their table name. In a correlated subquery, `${posts.authorId} = ${counts.authorId}` therefore names the inner table's column on both sides; write the outer side as `${NEW.authorId}`.
+
+| Option   | Value                                                                                 |
+| -------- | ------------------------------------------------------------------------------------- |
+| `on`     | The table the trigger watches                                                         |
+| `timing` | `'before'` or `'after'`                                                               |
+| `event`  | `'insert'`, `'update'` or `'delete'`                                                  |
+| `of`     | Optional. For `'update'`, only fire when these columns change                         |
+| `when`   | Optional. A function of the rows that returns the `WHEN` condition                    |
+| `run`    | A function of the rows that returns the statements, as one `sql` template or an array |
+
+#### Triggers from a package
+
+A package can return triggers for your tables. Export them from your schema:
+
+```ts
+// db/schema.ts
+import { integer, sqliteTable, text } from 'void/schema-d1';
+import { eventTriggers } from 'your-events-package';
+
+export const posts = sqliteTable('posts', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  title: text('title').notNull(),
+});
+
+export const [postInserted, postUpdated, postDeleted] = eventTriggers(posts, {
+  topic: 'post',
+  key: 'id',
+});
+```
+
+The package builds them with `sqliteTrigger`, so `void db generate` treats them like triggers you write yourself.
+
+When `event` is a variable instead of a literal, as in a loop over events, TypeScript can't tell which rows the callbacks get. Annotate them with `SQLiteTriggerRows`, and check which row is there:
+
+```ts
+// db/schema.ts
+import { sql } from 'void/db';
+import { integer, sqliteTable, sqliteTrigger, text } from 'void/schema-d1';
+import type { SQLiteTriggerRows } from 'void/schema-d1';
+
+export const posts = sqliteTable('posts', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  title: text('title').notNull(),
+});
+
+export const changes = sqliteTable('changes', {
+  postId: integer('post_id').notNull(),
+  event: text('event').notNull(),
+});
+
+export const [postInserted, postUpdated, postDeleted] = (
+  ['insert', 'update', 'delete'] as const
+).map((event) =>
+  sqliteTrigger(`posts_${event}`, {
+    on: posts,
+    timing: 'after',
+    event,
+    run: (rows: SQLiteTriggerRows<typeof posts, typeof event>) => {
+      const row = 'NEW' in rows ? rows.NEW : rows.OLD;
+      return sql`INSERT INTO ${changes} (post_id, event) VALUES (${row.id}, ${sql.raw(`'${event}'`)})`;
+    },
+  }),
+);
+```
+
+#### How migrations handle triggers
+
+Generated triggers are marked `-- void:managed`. A changed trigger is dropped and recreated in the same migration. When a table change rebuilds a table, Void recreates that table's triggers after it. Removing or renaming a trigger is a destructive change: add `-- void:allow-destructive` to the migration after reviewing it.
+
+**Existing triggers.** If earlier migrations already create a trigger, declare it with the same definition. Your next `void db generate` adopts it without creating it twice. Triggers you don't declare are left in place, and put back when a table change rebuilds their table.
+
+`void db push` creates, updates and removes declared triggers in your local database as well. If the push fails or you abort it, your triggers stay as they were.
+
+PostgreSQL and MySQL don't support `sqliteTrigger`. Write their triggers in a migration from [`void gen migration`](#hand-written-migrations).
+
 ## Querying
 
 Void re-exports all common [Drizzle query operators](https://orm.drizzle.team/docs/select) from `void/db` so you don't need to install `drizzle-orm` separately. Import `db` from `void/db` and your tables from `@schema`:
@@ -433,7 +538,7 @@ To keep an existing migration history:
 
 Review and commit the metadata, then run `void deploy` again. If no database has applied the SQL yet, you can instead replace it with migrations from `void db generate`.
 
-For D1 migrations containing triggers, and MySQL migrations containing triggers, procedures, functions or events, add a `--> statement-breakpoint` line after each complete SQL statement, including the trigger's closing `END;`. Keep the trigger body together.
+On D1, declare triggers in your schema with [`sqliteTrigger`](#triggers) instead. For a D1 trigger you don't declare, and MySQL migrations containing triggers, procedures, functions or events, add a `--> statement-breakpoint` line after each complete SQL statement, including the trigger's closing `END;`. Keep the trigger body together.
 
 ## Scaffolding
 

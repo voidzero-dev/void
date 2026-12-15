@@ -114,7 +114,7 @@ export function migrationPlugin(
             const pending = allMigrations.filter((migration) => !appliedSet.has(migration.name));
             if (pending.length > 0) {
               try {
-                validateMigrations(pending);
+                validateMigrations(pending, dialect);
               } catch (err) {
                 refuse(err);
                 return;
@@ -161,7 +161,7 @@ export function migrationPlugin(
           const pending = allMigrations.filter((m) => !appliedSet.has(m.name));
           if (pending.length > 0) {
             try {
-              validateMigrations(pending);
+              validateMigrations(pending, dialect);
             } catch (err) {
               refuse(err);
               return;

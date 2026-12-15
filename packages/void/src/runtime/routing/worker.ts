@@ -114,6 +114,17 @@ export function createAssetCachePolicy(
   };
 }
 
+/**
+ * Fetch the static file for a request from the `ASSETS` binding. An upgrade request gets a 404
+ * without reaching the binding: no file can accept it, and in `vite dev` the binding is a Node
+ * handler that crashes Miniflare when it receives an upgrade.
+ */
+export async function fetchStaticAsset(assets: AssetBinding, request: Request): Promise<Response> {
+  return request.headers.has('upgrade')
+    ? new Response('Not Found', { status: 404 })
+    : assets.fetch(request);
+}
+
 export function createAssetFallback(
   options: AssetFallbackOptions = {},
 ): (request: Request, env: RuntimeEnvironment, response: Response) => Promise<Response> {
@@ -127,7 +138,8 @@ export function createAssetFallback(
     ) {
       return response;
     }
-    const asset = await env.ASSETS.fetch(
+    const asset = await fetchStaticAsset(
+      env.ASSETS,
       new Request(request.url, { method: request.method, headers: request.headers }),
     );
     if (asset.status !== 404) {

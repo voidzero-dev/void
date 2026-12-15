@@ -1,20 +1,17 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import {
-  BROWSER_MANIFEST_VERSION,
-  IMAGES_MANIFEST_VERSION,
   FLAGS_MANIFEST_VERSION,
   DURABLE_OBJECTS_MANIFEST_VERSION,
   WORKFLOWS_MANIFEST_VERSION,
   STORAGE_MANIFEST_VERSION,
-  isRecord,
 } from '@void/deploy-core';
 import type { StorageConfig, WorkflowDefinition } from '@void/deploy-core';
 import { hash as blake3hash } from 'blake3-jit';
 import ignore from 'ignore';
 import { extname, join, relative } from 'pathslash';
 import { needsApplicationDatabase } from '../application-features.ts';
-import type { NotFoundHandling, VoidConfig } from '../config.ts';
+import type { NotFoundHandling } from '../config.ts';
 import type { InferredBindings } from '../inference/walk.ts';
 import { buildMigrationPlanBundle } from '../migrations/plan.ts';
 import type { MigrationFile } from '../migrations/validate.ts';
@@ -23,6 +20,7 @@ import type { WebSocketRouteDefinition } from '../router/websocket.ts';
 import type { ResolvedSandboxConfig } from '../sandbox/config.ts';
 import { collectFiles } from '../shared/collect-files.ts';
 import { WRANGLER_JSON_FILES } from '../shared/wrangler-config-files.ts';
+import type { ResolvedManagedCloudflareSetting } from './managed-cloudflare-support.ts';
 import { Buffer } from './node-buffer.ts';
 import type {
   AssetConfig,
@@ -418,31 +416,6 @@ function applyResourceBindings(
 }
 
 /**
- * The Browser Run binding name: `cloudflare.browser` when configured, otherwise the
- * `inference.bindings.browser` name or `BROWSER` for an app that imports `void/image`.
- */
-export function resolveBrowserBinding(
-  config: VoidConfig,
-  bindings: Pick<InferredBindings, 'needsBrowser'>,
-): string | undefined {
-  const browser = config.cloudflare?.browser;
-  if (isRecord(browser) && typeof browser.binding === 'string') {
-    return browser.binding;
-  }
-  if (!bindings.needsBrowser) {
-    return undefined;
-  }
-  const name = config.inference?.bindings?.browser;
-  return typeof name === 'string' ? name : 'BROWSER';
-}
-
-/** The Cloudflare Images binding name from `cloudflare.images`. */
-export function resolveImagesBinding(config: VoidConfig): string | undefined {
-  const images = config.cloudflare?.images;
-  return isRecord(images) && typeof images.binding === 'string' ? images.binding : undefined;
-}
-
-/**
  * Raise the manifest version to the one a feature needs, so platforms without
  * the feature refuse the deployment. Never lowers it: features apply in any order.
  */
@@ -450,17 +423,14 @@ function requireManifestVersion(manifest: DeployManifest, version: number): void
   manifest.version = Math.max(manifest.version, version);
 }
 
-function applyBrowserBinding(manifest: DeployManifest, browser: string | undefined): void {
-  if (browser) {
-    manifest.bindings.browser = browser;
-    requireManifestVersion(manifest, BROWSER_MANIFEST_VERSION);
-  }
-}
-
-function applyImagesBinding(manifest: DeployManifest, images: string | undefined): void {
-  if (images) {
-    manifest.bindings.images = images;
-    requireManifestVersion(manifest, IMAGES_MANIFEST_VERSION);
+/** Write the platform-applied `cloudflare` keys this app uses into its manifest. */
+function applyManagedCloudflareSettings(
+  manifest: DeployManifest,
+  settings: ReadonlyArray<ResolvedManagedCloudflareSetting> | undefined,
+): void {
+  for (const { platform, fields } of settings ?? []) {
+    Object.assign(manifest.bindings, fields.bindings);
+    requireManifestVersion(manifest, platform.manifestVersion);
   }
 }
 
@@ -520,10 +490,8 @@ export function buildVoidManifest(opts: {
   webSockets?: Array<WebSocketRouteDefinition>;
   workflows?: ReadonlyArray<WorkflowDefinition>;
   durableObjects?: ReadonlyArray<{ bindingName: string; className: string }>;
-  /** Browser Run binding name from `cloudflare.browser`. */
-  browser?: string;
-  /** Cloudflare Images binding name from `cloudflare.images`. */
-  images?: string;
+  /** The platform-applied `cloudflare` keys, from `resolveManagedCloudflareSettings`. */
+  cloudflareSettings?: ReadonlyArray<ResolvedManagedCloudflareSetting>;
 }): DeployManifest {
   const {
     bindings,
@@ -584,8 +552,7 @@ export function buildVoidManifest(opts: {
     options?.bindingNames,
     opts.database,
   );
-  applyBrowserBinding(manifest, opts.browser);
-  applyImagesBinding(manifest, opts.images);
+  applyManagedCloudflareSettings(manifest, opts.cloudflareSettings);
   if (bindings.needsSandbox) {
     if (!options?.sandbox) {
       throw new Error('deploy: Sandbox bindings require sandbox package options.');
@@ -836,10 +803,8 @@ export function buildFrameworkManifest(opts: {
   redirectRules?: Array<DevRedirectRule>;
   fallbackRules?: Array<DevRedirectRule>;
   dialect?: 'sqlite' | 'postgresql' | 'mysql';
-  /** Browser Run binding name from `cloudflare.browser`. */
-  browser?: string;
-  /** Cloudflare Images binding name from `cloudflare.images`. */
-  images?: string;
+  /** The platform-applied `cloudflare` keys, from `resolveManagedCloudflareSettings`. */
+  cloudflareSettings?: ReadonlyArray<ResolvedManagedCloudflareSetting>;
 }): DeployManifest {
   const po = opts.packageOptions;
   const dialect = opts.dialect ?? 'sqlite';
@@ -860,8 +825,7 @@ export function buildFrameworkManifest(opts: {
     po?.bindingNames,
     opts.database,
   );
-  applyBrowserBinding(manifest, opts.browser);
-  applyImagesBinding(manifest, opts.images);
+  applyManagedCloudflareSettings(manifest, opts.cloudflareSettings);
 
   if (opts.migrations && opts.migrations.length > 0) {
     manifest.migrations = toMigrationsManifest(opts.migrations, dialect);

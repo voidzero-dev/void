@@ -7,11 +7,7 @@
  */
 import { drizzle as _drizzle } from 'drizzle-orm/d1';
 import type { DrizzleD1Database } from 'drizzle-orm/d1';
-import {
-  getRuntimeBinding,
-  getRuntimeRequestResource,
-  requireRuntimeBinding,
-} from '../env/runtime.ts';
+import { getRuntimeBinding, requireRuntimeBinding } from '../env/runtime.ts';
 import { createD1SessionAccess, resolveD1SessionStart } from './session.ts';
 import type { DbSessionStart } from './session.ts';
 
@@ -88,8 +84,6 @@ export function getBookmark<TSchema extends Record<string, unknown>>(
   return sessions.getBookmark((client as object | undefined) === db ? undefined : client);
 }
 
-const requestDbKey = {};
-
 function requireD1(): D1Database {
   // Bundlers that skip Void's plugins load this D1 client for every app. Nitro needs the
   // `void/nitro` module to serve a PostgreSQL or MySQL app's own `void/db`. Vite serves it to
@@ -128,12 +122,7 @@ export const db: DrizzleD1Database = new Proxy({} as DrizzleD1Database, {
     ) {
       return undefined;
     }
-    const instance = getRuntimeRequestResource(
-      requestDbKey,
-      d1Init,
-      // Outside Void's request scope, create an uncached client.
-      d1Init,
-    );
+    const instance = sessions.getClient(d1Init);
     // oxlint-disable-next-line quality/no-reflect-get -- Forward arbitrary proxy keys to the request's Drizzle client.
     return Reflect.get(instance, prop);
   },
