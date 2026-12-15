@@ -5,7 +5,6 @@ import {
   encodeCloudflareOperation,
   decodeCloudflareOperationResult,
   isCleanCloudflareExit,
-  withCloudflareSessionProfile,
 } from './cloudflare-process.ts';
 import { resolveCloudflareOperationArgv } from './preset.ts';
 
@@ -195,20 +194,19 @@ export function createBundledCloudflareAuthRunner(root: string): CloudflareAuthR
 }
 
 /** Run a captured auth command without blocking terminal input or exposing credentials. */
-export async function runCloudflareAuthCommand(
+export function runCloudflareAuthCommand(
   root: string,
   operation: CloudflareOperation,
   signal?: AbortSignal,
 ): Promise<CloudflareAuthRunResult> {
   const [command, ...prefix] = resolveCloudflareOperationArgv();
-  const env = await withCloudflareSessionProfile(root, cloudflareAuthEnvironment());
   const args = encodeCloudflareOperation(operation);
   if (cloudflareAuthNeedsTerminal(operation)) {
     // cf can prompt or print a device code while the browser login is active.
     return new Promise((resolve) => {
       const child = spawn(command, [...prefix, ...args], {
         cwd: root,
-        env,
+        env: cloudflareAuthEnvironment(),
         shell: false,
         signal,
         stdio: 'inherit',
@@ -230,7 +228,7 @@ export async function runCloudflareAuthCommand(
       {
         cwd: root,
         encoding: 'utf8',
-        env,
+        env: cloudflareAuthEnvironment(),
         maxBuffer: 10 * 1024 * 1024,
         shell: false,
         signal,

@@ -169,13 +169,12 @@ export async function chooseCloudflareDeployAccount(options: {
   return account.id;
 }
 
-/** Cloudflare refused the credential for this account: 403, "Authentication error" (10000), or 9109. */
+/**
+ * Cloudflare refused the credential for this account: HTTP 403, "Authentication error", or 9109.
+ * Code 10000 alone isn't enough; Cloudflare pairs it with that message when it means a refusal.
+ */
 export function isCloudflareAccessDenied(errorCode: number | undefined, text: string): boolean {
-  return (
-    errorCode === 10_000 ||
-    errorCode === 9109 ||
-    /\b403\b|authentication error|unauthorized to access/i.test(text)
-  );
+  return errorCode === 9109 || /\b403\b|authentication error|unauthorized to access/i.test(text);
 }
 
 /** Name the account, the identity Cloudflare refused when known, and how to switch. */
