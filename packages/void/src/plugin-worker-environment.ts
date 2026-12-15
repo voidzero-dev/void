@@ -397,9 +397,10 @@ const ROUTING_RUNTIME_DEPS = [
 const AUTH_CONTEXT_DEPS = ['void > hono/http-exception', 'void > jose'];
 
 // void/schema-* re-exports the dialect's Drizzle schema builders. App schemas and the generated
-// auth schema import it.
+// auth schema import it. void/schema-d1's sqliteTrigger also brands triggers with
+// drizzle-orm/entity.
 const DATABASE_SCHEMA_DEPS: Record<DatabaseDialect, Array<string>> = {
-  sqlite: ['void > drizzle-orm/sqlite-core'],
+  sqlite: ['void > drizzle-orm/sqlite-core', 'void > drizzle-orm/entity'],
   postgresql: ['void > drizzle-orm/pg-core'],
   mysql: ['void > drizzle-orm/mysql-core'],
 };
