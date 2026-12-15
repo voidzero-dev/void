@@ -1,13 +1,15 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import spawn from 'cross-spawn';
-import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vite-plus/test';
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vite-plus/test';
 import {
   createIsolatedPlayground,
   killChild,
   spawnFixtureServer,
   startServer,
 } from '../../../../test/integration-helpers.ts';
+import { connectLiveStream } from '../../src/runtime/live/client.ts';
+import type { LiveSubscriptionStatus } from '../../src/runtime/live/client.ts';
 
 const repository = join(import.meta.dirname, '../../../..');
 const SUBSCRIBERS = 300;
@@ -40,6 +42,12 @@ export const spike = defineLiveStream({
   allowAnonymousControl: true,
   limits: { maxEncodedEventSize: 1024 },
 });
+// One subscription per topic, so replacements can wait on each other.
+export const swap = defineLiveStream({
+  id: 'swap',
+  allowAnonymousControl: true,
+  limits: { maxSubscriptionsPerTopic: 1 },
+});
 `,
     );
     write(
@@ -50,6 +58,18 @@ export const GET = defineHandler((c) => spike.connect(c));
 export const POST = defineHandler((c) => spike.control(c));
 export const PUT = defineHandler(async (c) => {
   await spike.publish('spike', { n: Number(c.req.query('n')) });
+  return c.text('published');
+});
+`,
+    );
+    write(
+      'routes/api/swap.ts',
+      `import { defineHandler } from 'void';
+import { swap } from '../../src/live.ts';
+export const GET = defineHandler((c) => swap.connect(c));
+export const POST = defineHandler((c) => swap.control(c));
+export const PUT = defineHandler(async (c) => {
+  await swap.publish(c.req.query('topic') ?? '', { n: Number(c.req.query('n')) });
   return c.text('published');
 });
 `,
@@ -232,7 +252,112 @@ export const DELETE = defineHandler(async (c) => {
     await publish(4);
     expect(responses).toHaveLength(257);
   }, 180_000);
+
+  // The live client against the built Worker, with topics that hold one subscription each.
+  it('swaps two subscriptions between full topics, and an old handle removes a waiting replacement', async () => {
+    const url = new URL(`${base}/api/swap`);
+    const sent = new Map<string, Array<{ kind: string; id: string; topic?: string }>>();
+    const open = (name: string) => {
+      sent.set(name, []);
+      const client = connectLiveStream(url, {
+        eventSource: FetchEventSource,
+        retryDelay: 50,
+        releaseHiddenAfter: false,
+        fetch: async (input, init) => {
+          sent.get(name)!.push(...JSON.parse(String(init?.body)).operations);
+          return await fetch(input, init);
+        },
+      });
+      onTestFinished(() => client.close());
+      return client;
+    };
+    const received: Array<string> = [];
+    const onEvent = (event: { subscriptionId: string; data: unknown }) =>
+      received.push(`${event.subscriptionId}:${(event.data as { n: number }).n}`);
+
+    const first = open('first');
+    await first.subscribe({ id: 'one', topic: 'x' });
+    await first.subscribe({ id: 'two', topic: 'y' });
+    const [, unsubscribeTwo] = await within(
+      Promise.all([
+        first.subscribe({ id: 'one', topic: 'y', onEvent }),
+        first.subscribe({ id: 'two', topic: 'x', onEvent }),
+      ]),
+      'the swap',
+    );
+    await fetch(`${url}?topic=x&n=1`, { method: 'PUT' });
+    await fetch(`${url}?topic=y&n=2`, { method: 'PUT' });
+    await vi.waitFor(() => expect([...received].sort()).toEqual(['one:2', 'two:1']));
+
+    // x is full, so the replacement waits to retry, and the handle it replaces removes it.
+    const second = open('second');
+    const unsubscribeOld = await second.subscribe({ id: 'b', topic: 'z' });
+    let status: LiveSubscriptionStatus | undefined;
+    const replacement = second.subscribe({
+      id: 'b',
+      topic: 'x',
+      onStatus: (next) => (status = next),
+    });
+    await vi.waitFor(() => expect(status).toMatchObject({ state: 'retrying' }));
+    await within(unsubscribeOld(), 'unsubscribing the old handle');
+    await expect(replacement).rejects.toThrow('unsubscribed before it was placed');
+    const before = sent.get('second')!.length;
+    await unsubscribeTwo();
+    await new Promise((resolve) => {
+      setTimeout(resolve, 500);
+    });
+    expect(sent.get('second')!.slice(before)).toEqual([]);
+    await within(first.subscribe({ id: 'three', topic: 'z' }), 'subscribing to the freed topic');
+  }, 30_000);
 });
+
+/** Rejects with `label` if the promise takes more than five seconds. */
+async function within<Value>(promise: Promise<Value>, label: string): Promise<Value> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label} took over 5 s`)), 5000);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** The browser's EventSource, over Node's fetch, which has none. */
+class FetchEventSource extends EventTarget {
+  private readonly controller = new AbortController();
+
+  constructor(url: string) {
+    super();
+    void this.read(url);
+  }
+
+  close(): void {
+    this.controller.abort();
+  }
+
+  private async read(url: string): Promise<void> {
+    try {
+      const response = await fetch(url, { signal: this.controller.signal });
+      if (response.ok && response.body) {
+        this.dispatchEvent(new Event('open'));
+        for await (const frame of readEvents(response.body)) {
+          const type = /^event: (.*)$/m.exec(frame)?.[1] ?? 'message';
+          const data = [...frame.matchAll(/^data: ?(.*)$/gm)].map((match) => match[1]).join('\n');
+          this.dispatchEvent(new MessageEvent(type, { data }));
+        }
+      }
+    } catch {
+      // Closed, or the server went away: both end the stream below.
+    }
+    if (!this.controller.signal.aborted) {
+      this.dispatchEvent(new Event('error'));
+    }
+  }
+}
 
 /** Reads frames until one contains `text`, or gives up after a few seconds. */
 async function nextMatching(frames: AsyncGenerator<string, void>, text: string): Promise<boolean> {

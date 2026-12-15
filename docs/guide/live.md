@@ -72,7 +72,7 @@ stream.close();
 
 If `unsubscribePost()` rejects, for example because the network dropped, the helper keeps the subscription and restores it on reconnect. Call it again to retry.
 
-Subscription IDs are scoped to a connection. Reusing an ID replaces its subscription. If the server refuses the replacement, the old subscription is gone too, and the new one reports `refused`. After reconnecting, the helper restores active subscriptions, sends their latest `eventId` as `lastEventId`, and reports whether they [missed events](#subscription-status).
+Subscription IDs are scoped to a connection. Reusing an ID replaces its subscription. On the same topic, the old subscription keeps receiving events until the server accepts the new one. On another topic, a replacement that has to retry, such as for a full topic, releases the old one first, so two subscriptions can swap full topics. If the server refuses the replacement, the old subscription is gone too, and the new one reports `refused`. Until the replacement is accepted, the old subscription's `unsubscribe` removes it, and its `subscribe()` rejects. After reconnecting, the helper restores active subscriptions, sends their latest `eventId` as `lastEventId`, and reports whether they [missed events](#subscription-status).
 
 With [`routing.typedRoutes`](../reference/config.md#routing-typedroutes), TypeScript checks the URL against your routes. External `http://` and `https://` URLs also work. For a URL you validate at runtime, use `as RouteUrl` from `void/routes` to skip the type check.
 
