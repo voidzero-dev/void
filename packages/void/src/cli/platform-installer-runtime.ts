@@ -31,6 +31,11 @@ export function assertPlatformFlagsSupported(
       'platform: Cloudflare Artifacts is enabled. Choose a runtime that supports it.',
     );
   }
+  if (deployment.capabilities.workloadIdentity && runtime.workloadIdentity !== 1) {
+    throw new Error(
+      'platform: Project workload identity is enabled. Choose a runtime that supports it.',
+    );
+  }
   if (deployment.network && runtime.outboundPolicy !== 1) {
     throw new Error(
       'platform: The outbound network policy is on. Choose a runtime that supports it.',

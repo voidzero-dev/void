@@ -87,6 +87,8 @@ type PlatformInstallPlanInput = Readonly<{
   images?: boolean;
   /** Turns Cloudflare Artifacts on; omitted keeps the recorded value. */
   artifacts?: boolean;
+  /** Turns project workload identity on; omitted keeps the recorded value. */
+  workloadIdentity?: boolean;
   dedicatedZone: boolean;
   displayName: string;
   externalHyperdrive?: PlatformExternalHyperdrive;
@@ -263,6 +265,7 @@ export async function createPlatformInstallPlan(
     ...(input.securityAudits ? { securityAudits: true } : {}),
     ...(input.images ? { images: true } : {}),
     ...(input.artifacts ? { artifacts: true } : {}),
+    ...(input.workloadIdentity ? { workloadIdentity: true } : {}),
   };
   // Custom hostnames reach dispatch through the dedicated zone's catch-all routes.
   if (capabilities.customDomains && (testing || !input.dedicatedZone)) {
@@ -418,6 +421,17 @@ export async function createPlatformInstallPlan(
           schemaVersion: deployment.schemaVersion,
         }
       : existingWithImages;
+  // Workload identity moves the schema version to 12 the same way.
+  const existingWithWorkloadIdentity =
+    existing &&
+    deployment.capabilities.workloadIdentity &&
+    !existing.deployment.capabilities.workloadIdentity
+      ? {
+          ...existingWithArtifacts,
+          capabilities: { ...existingWithArtifacts.capabilities, workloadIdentity: true },
+          schemaVersion: deployment.schemaVersion,
+        }
+      : existingWithArtifacts;
   // Upgrade may change runtime logs. The setting also moves the schema version,
   // so leave both out of the comparison.
   const comparable = (
@@ -445,7 +459,7 @@ export async function createPlatformInstallPlan(
   };
   if (
     existing &&
-    (comparable(existingWithArtifacts) !== comparable(deploymentWithoutEmailZone) ||
+    (comparable(existingWithWorkloadIdentity) !== comparable(deploymentWithoutEmailZone) ||
       (recordedEmailZone !== undefined && recordedEmailZone !== configuredEmailZone) ||
       (recordedSenderDomain !== undefined && recordedSenderDomain !== configuredSenderDomain))
   ) {

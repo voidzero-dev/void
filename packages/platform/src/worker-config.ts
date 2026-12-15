@@ -103,6 +103,10 @@ export function createPlatformWorkerConfigs(input: {
     ),
   });
   const capabilitiesVar = serializePlatformCapabilities(deployment.capabilities);
+  // Both Workers must agree on the issuer: the proxy signs with it and the API serves it.
+  const workloadIdentity = deployment.capabilities.workloadIdentity
+    ? { WORKLOAD_IDENTITY_ISSUER: new URL(apiUrl).origin + '/oidc' }
+    : {};
   // Sent only in minimal mode, so default Worker configs stay unchanged.
   const runtimeLogs = deployment.runtimeLogs
     ? { PLATFORM_RUNTIME_LOGS: deployment.runtimeLogs }
@@ -263,6 +267,7 @@ export function createPlatformWorkerConfigs(input: {
       DISPATCH_WORKER_NAME: names.dispatchWorker,
       LOGS_DATASET: names.logsDataset,
       PLATFORM_CAPABILITIES: capabilitiesVar,
+      ...workloadIdentity,
       ...(input.authenticationDatabaseUncached ? { PLATFORM_AUTH_DATABASE_UNCACHED: 'true' } : {}),
       PLATFORM_DISPLAY_NAME: deployment.displayName,
       PLATFORM_ENV: 'production',
@@ -347,6 +352,7 @@ export function createPlatformWorkerConfigs(input: {
       PLATFORM_INSTALLATION_ID: installationId,
       PLATFORM_TRAFFIC_STATE: trafficState,
       ...senderDomain,
+      ...workloadIdentity,
       ...ownershipVars('proxy-worker', names.proxyWorker),
     },
   };

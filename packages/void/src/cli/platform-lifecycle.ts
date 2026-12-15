@@ -259,6 +259,7 @@ export async function runPlatformLifecycleCommand(commandArgs: PlatformArgs): Pr
           !args.securityAudits &&
           !args.images &&
           !args.artifacts &&
+          !args.workloadIdentity &&
           args.runtimeLogs === undefined &&
           args.storageLocation === undefined
             ? listSavedPlatformInstallPlans().filter(
@@ -811,6 +812,7 @@ export async function runPlatformLifecycleCommand(commandArgs: PlatformArgs): Pr
       ...(args.securityAudits ? { securityAudits: true } : {}),
       ...(args.images ? { images: true } : {}),
       ...(args.artifacts ? { artifacts: true } : {}),
+      ...(args.workloadIdentity ? { workloadIdentity: true } : {}),
       dedicatedZone,
       displayName,
       ...(externalHyperdrive ? { externalHyperdrive } : {}),
@@ -853,6 +855,7 @@ export async function runPlatformLifecycleCommand(commandArgs: PlatformArgs): Pr
       ...(args.securityAudits ? { securityAudits: true } : {}),
       ...(args.images ? { images: true } : {}),
       ...(args.artifacts ? { artifacts: true } : {}),
+      ...(args.workloadIdentity ? { workloadIdentity: true } : {}),
       dedicatedZone,
       workersDev,
       authConfig: args.authConfig,

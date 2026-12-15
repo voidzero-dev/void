@@ -324,6 +324,7 @@ export type PlatformInstallCommandOptions = {
   securityAudits?: boolean;
   images?: boolean;
   artifacts?: boolean;
+  workloadIdentity?: boolean;
   dedicatedZone: boolean;
   workersDev: boolean;
   authConfig?: string;
@@ -392,6 +393,9 @@ export function platformInstallCommandArguments(
   }
   if (options.artifacts) {
     parts.push('--artifacts');
+  }
+  if (options.workloadIdentity) {
+    parts.push('--workload-identity');
   }
   flag('--runtime', options.runtime);
   flag('--runtime-logs', options.runtimeLogs ?? '');

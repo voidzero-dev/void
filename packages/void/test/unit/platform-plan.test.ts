@@ -648,6 +648,29 @@ describe('platform installation planning', () => {
     expect(later.deployment.capabilities.artifacts).toBe(true);
     expect(later.deployment.schemaVersion).toBe(11);
   });
+  it('turns workload identity on for an existing installation and keeps it on', async () => {
+    const existing = manifestFor(
+      await createPlatformInstallPlan(client(), input, null),
+      '2026-09-17T00:00:00.000Z',
+    );
+    expect(existing.deployment.capabilities.workloadIdentity).toBe(false);
+
+    const enabled = await createPlatformInstallPlan(
+      client(),
+      { ...input, workloadIdentity: true },
+      existing,
+    );
+    expect(enabled.deployment.capabilities.workloadIdentity).toBe(true);
+    expect(enabled.deployment.schemaVersion).toBe(12);
+
+    const later = await createPlatformInstallPlan(
+      client(),
+      input,
+      manifestFor(enabled, '2026-09-18T00:00:00.000Z'),
+    );
+    expect(later.deployment.capabilities.workloadIdentity).toBe(true);
+    expect(later.deployment.schemaVersion).toBe(12);
+  });
 
   it('canonicalizes a trailing-dot sender domain before fresh-install resume checks', async () => {
     const configuredInput = {

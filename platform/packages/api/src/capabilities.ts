@@ -17,6 +17,7 @@ const HOSTED_CAPABILITIES: PlatformCapabilities = {
   flagship: false,
   images: false,
   artifacts: false,
+  workloadIdentity: false,
 };
 
 const CAPABILITY_NAMES = Object.keys(HOSTED_CAPABILITIES) as Array<keyof PlatformCapabilities>;
@@ -64,6 +65,7 @@ const CAPABILITY_LABELS: Partial<Record<keyof PlatformCapabilities, string>> = {
   flagship: 'feature flags',
   images: 'Cloudflare Images',
   artifacts: 'Cloudflare Artifacts',
+  workloadIdentity: 'project workload identity',
 };
 
 export function capabilityUnavailable(

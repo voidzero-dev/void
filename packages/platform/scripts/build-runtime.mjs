@@ -172,6 +172,7 @@ try {
     runtimeLogs: 1,
     securityAudits: 1,
     images: 1,
+    workloadIdentity: 1,
     outboundPolicy: 1,
     cloudflareArtifacts: 1,
     storageLocationHint: 1,

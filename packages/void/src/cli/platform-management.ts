@@ -297,6 +297,9 @@ export function platformLifecycleResumeCommand(
   if ('artifacts' in args && args.artifacts) {
     command.push('--artifacts');
   }
+  if ('workloadIdentity' in args && args.workloadIdentity) {
+    command.push('--workload-identity');
+  }
   if ('runtimeLogs' in args && args.runtimeLogs) {
     command.push('--runtime-logs', args.runtimeLogs);
   }
@@ -522,6 +525,9 @@ export async function runInstalledPlatformCommand(
       ...(args.subcommand !== 'rollback' && args.securityAudits ? { securityAudits: true } : {}),
       ...(args.subcommand !== 'rollback' && args.images ? { images: true } : {}),
       ...(args.subcommand !== 'rollback' && args.artifacts ? { artifacts: true } : {}),
+      ...(args.subcommand !== 'rollback' && args.workloadIdentity
+        ? { workloadIdentity: true }
+        : {}),
       ...(args.subcommand === 'upgrade' && args.storageLocation !== undefined
         ? { storageLocation: args.storageLocation }
         : {}),

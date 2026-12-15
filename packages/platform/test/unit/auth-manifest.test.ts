@@ -136,4 +136,28 @@ describe('optional capabilities in deployment manifests', () => {
     );
     expect(() => roundTrip({ ...off, schemaVersion: 11 })).toThrow('schema version 11');
   });
+  it.each([false, true])('version-gates workload identity with Images %s', (images) => {
+    const off = createPlatformDeploymentManifest({ ...input, capabilities: { images } });
+    expect(off.schemaVersion).toBe(images ? 9 : 1);
+    const { workloadIdentity: _workloadIdentity, ...olderCapabilities } = off.capabilities;
+    expect(roundTrip({ ...off, capabilities: olderCapabilities })).toEqual(off);
+
+    const on = createPlatformDeploymentManifest({
+      ...input,
+      capabilities: { workloadIdentity: true, images },
+    });
+    expect(on.schemaVersion).toBe(12);
+    expect(roundTrip(on)).toEqual(on);
+    expect(() => roundTrip({ ...on, schemaVersion: off.schemaVersion })).toThrow(
+      'schema version 12',
+    );
+    expect(() => roundTrip({ ...off, schemaVersion: 12 })).toThrow('schema version 12');
+
+    const both = createPlatformDeploymentManifest({
+      ...input,
+      capabilities: { artifacts: true, workloadIdentity: true, images },
+    });
+    expect(both.schemaVersion).toBe(12);
+    expect(roundTrip(both)).toEqual(both);
+  });
 });

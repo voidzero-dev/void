@@ -93,6 +93,7 @@ export type PlatformArgs =
       securityAudits?: true;
       images?: true;
       artifacts?: true;
+      workloadIdentity?: true;
       account: string;
       applicationDomain: string;
       controlPlaneDomain: string;
@@ -120,6 +121,7 @@ export type PlatformArgs =
       securityAudits?: true;
       images?: true;
       artifacts?: true;
+      workloadIdentity?: true;
       /** upgrade only: omitted keeps the recorded value; `full` clears it. */
       runtimeLogs?: PlatformRuntimeLogsChoice;
       /** upgrade only: omitted keeps the recorded outbound network policy. */
@@ -220,6 +222,7 @@ function parseLifecycleSelector(
   let securityAudits = false;
   let images = false;
   let artifacts = false;
+  let workloadIdentity = false;
   let outbound: 'on' | 'off' | undefined;
   let outboundDeny: ReadonlyArray<string> | undefined;
   for (let index = 0; index < rest.length; index++) {
@@ -249,6 +252,11 @@ function parseLifecycleSelector(
       images = true;
     } else if (arg === '--artifacts' && (subcommand === 'upgrade' || subcommand === 'repair')) {
       artifacts = true;
+    } else if (
+      arg === '--workload-identity' &&
+      (subcommand === 'upgrade' || subcommand === 'repair')
+    ) {
+      workloadIdentity = true;
     } else if (arg === '--storage-location' && subcommand === 'upgrade') {
       const [value, next] = readValue(rest, index, arg);
       storageLocation = parsePlatformStorageLocation(value);
@@ -303,6 +311,7 @@ function parseLifecycleSelector(
     ...(securityAudits ? { securityAudits: true as const } : {}),
     ...(images ? { images: true as const } : {}),
     ...(artifacts ? { artifacts: true as const } : {}),
+    ...(workloadIdentity ? { workloadIdentity: true as const } : {}),
     ...(runtimeLogs !== undefined ? { runtimeLogs } : {}),
     ...(outbound !== undefined ? { outbound } : {}),
     ...(outboundDeny !== undefined ? { outboundDeny } : {}),
@@ -430,6 +439,7 @@ export function parsePlatformArgs(args: Array<string>): PlatformArgs {
       securityAudits,
       images,
       artifacts,
+      workloadIdentity,
       runtimeLogs,
       outbound,
       outboundDeny,
@@ -450,6 +460,7 @@ export function parsePlatformArgs(args: Array<string>): PlatformArgs {
           ...(securityAudits ? { securityAudits } : {}),
           ...(images ? { images } : {}),
           ...(artifacts ? { artifacts } : {}),
+          ...(workloadIdentity ? { workloadIdentity } : {}),
           ...(runtimeLogs !== undefined ? { runtimeLogs } : {}),
           ...(outbound !== undefined ? { outbound } : {}),
           ...(outboundDeny !== undefined ? { outboundDeny } : {}),
@@ -502,6 +513,7 @@ export function parsePlatformArgs(args: Array<string>): PlatformArgs {
     let securityAudits = false;
     let images = false;
     let artifacts = false;
+    let workloadIdentity = false;
     for (let i = 0; i < rest.length; i++) {
       const arg = rest[i];
       if (valueFlags.has(arg)) {
@@ -536,6 +548,8 @@ export function parsePlatformArgs(args: Array<string>): PlatformArgs {
         images = true;
       } else if (arg === '--artifacts') {
         artifacts = true;
+      } else if (arg === '--workload-identity') {
+        workloadIdentity = true;
       } else {
         throw new Error(`platform: Unexpected argument '${arg}'.`);
       }
@@ -601,6 +615,7 @@ export function parsePlatformArgs(args: Array<string>): PlatformArgs {
       ...(securityAudits ? { securityAudits: true as const } : {}),
       ...(images ? { images: true as const } : {}),
       ...(artifacts ? { artifacts: true as const } : {}),
+      ...(workloadIdentity ? { workloadIdentity: true as const } : {}),
       ...(hyperdrive !== undefined ? { hyperdrive } : {}),
       ...(loginMethods
         ? { loginMethods: [...new Set(loginMethods)] as Array<PlatformLoginKind> }

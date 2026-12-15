@@ -606,6 +606,10 @@ const HELP_TREE = {
             description:
               'Give each project its own Cloudflare Artifacts namespace. Needs Account → Artifacts → Write on the runtime token',
           },
+          {
+            command: '--workload-identity',
+            description: 'Issue projects short-lived OIDC tokens for cloud federation',
+          },
           { command: '--control-plane-domain <domain>', description: 'Optional API hostname' },
           {
             command: '--no-control-plane-domain',
@@ -1754,7 +1758,7 @@ function lifecycleHelp(
   return {
     summary,
     usage: [
-      `void platform ${command} [id] [--plan]${command === 'disable' ? '' : ' [--runtime <path>]'}${command === 'upgrade' || command === 'repair' ? ' [--dashboard-url <origin>] [--custom-domains] [--security-audits] [--images] [--artifacts]' : ''}${command === 'upgrade' ? ' [--control-plane-domain <hostname>] [--runtime-logs <full|minimal>] [--outbound <on|off>] [--outbound-deny <list>] [--storage-location <hint|automatic>]' : ''}${command === 'repair' ? ' [--auth-config <path>]' : ''} [--yes]`,
+      `void platform ${command} [id] [--plan]${command === 'disable' ? '' : ' [--runtime <path>]'}${command === 'upgrade' || command === 'repair' ? ' [--dashboard-url <origin>] [--custom-domains] [--security-audits] [--images] [--artifacts] [--workload-identity]' : ''}${command === 'upgrade' ? ' [--control-plane-domain <hostname>] [--runtime-logs <full|minimal>] [--outbound <on|off>] [--outbound-deny <list>] [--storage-location <hint|automatic>]' : ''}${command === 'repair' ? ' [--auth-config <path>]' : ''} [--yes]`,
     ],
     options: [
       { command: '--plan', description: 'Print the exact plan without making changes' },
@@ -1790,6 +1794,11 @@ function lifecycleHelp(
               command: '--artifacts',
               description:
                 'Give each project its own Cloudflare Artifacts namespace; omission keeps the saved setting',
+            },
+            {
+              command: '--workload-identity',
+              description:
+                'Issue projects short-lived OIDC tokens; omission keeps the saved setting',
             },
           ]
         : []),

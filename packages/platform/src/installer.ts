@@ -57,6 +57,8 @@ export type PlatformRuntimeManifest = Readonly<{
   securityAudits?: 1;
   /** The proxy meters the `Images` entrypoint and the API counts its usage. */
   images?: 1;
+  /** The proxy ships the `WorkloadIdentity` entrypoint and the API serves its issuer. */
+  workloadIdentity?: 1;
   /** The tail Worker serves the outbound network policy (`network.outbound`). */
   outboundPolicy?: 1;
   /** The API provisions, cleans up and revokes tokens in per-project Artifacts namespaces. */
@@ -154,6 +156,9 @@ export function parsePlatformRuntimeManifest(value: unknown): PlatformRuntimeMan
   }
   if (root.cloudflareArtifacts !== undefined && root.cloudflareArtifacts !== 1) {
     throw new Error('Unsupported Cloudflare Artifacts protocol.');
+  }
+  if (root.workloadIdentity !== undefined && root.workloadIdentity !== 1) {
+    throw new Error('Unsupported workload identity protocol.');
   }
   if (root.outboundPolicy !== undefined && root.outboundPolicy !== 1) {
     throw new Error('Unsupported outbound network policy protocol.');
@@ -285,6 +290,7 @@ export function parsePlatformRuntimeManifest(value: unknown): PlatformRuntimeMan
     ...(root.runtimeLogs === 1 ? { runtimeLogs: 1 as const } : {}),
     ...(root.securityAudits === 1 ? { securityAudits: 1 as const } : {}),
     ...(root.images === 1 ? { images: 1 as const } : {}),
+    ...(root.workloadIdentity === 1 ? { workloadIdentity: 1 as const } : {}),
     ...(root.outboundPolicy === 1 ? { outboundPolicy: 1 as const } : {}),
     ...(root.cloudflareArtifacts === 1 ? { cloudflareArtifacts: 1 as const } : {}),
     ...(root.deploymentExecution === 1 ? { deploymentExecution: 1 as const } : {}),

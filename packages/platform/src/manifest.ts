@@ -32,6 +32,8 @@ export type PlatformCapabilities = Readonly<{
    * schema version 11.
    */
   artifacts?: boolean;
+  /** Missing means off. Enabling project workload identity requires deployment schema version 12. */
+  workloadIdentity?: boolean;
 }>;
 
 export type PlatformControlPlane = Readonly<{
@@ -101,8 +103,8 @@ export type PlatformDeploymentManifest = Readonly<{
   storageLocationHint?: R2LocationHint;
   /**
    * Enabling security audits requires version 7 or later. Feature flags require version 8,
-   * Cloudflare Images version 9, the outbound network policy version 10, and Cloudflare Artifacts
-   * version 11.
+   * Cloudflare Images version 9, the outbound network policy version 10, Cloudflare Artifacts
+   * version 11, and project workload identity version 12.
    */
   schemaVersion:
     | typeof PLATFORM_DEPLOYMENT_SCHEMA_VERSION
@@ -115,7 +117,8 @@ export type PlatformDeploymentManifest = Readonly<{
     | 8
     | 9
     | 10
-    | 11;
+    | 11
+    | 12;
 }>;
 
 export type PlatformNetworkSettings = Readonly<{ outbound: PlatformOutboundPolicy }>;
@@ -164,6 +167,7 @@ const CORE_CAPABILITIES: PlatformCapabilities = {
   flagship: false,
   images: false,
   artifacts: false,
+  workloadIdentity: false,
 };
 
 /** Capabilities that older documents may omit; a missing value means `false`. */
@@ -172,6 +176,7 @@ const OPTIONAL_CAPABILITIES = new Set<string>([
   'flagship',
   'images',
   'artifacts',
+  'workloadIdentity',
 ] satisfies ReadonlyArray<keyof PlatformCapabilities>);
 
 /**
@@ -466,27 +471,29 @@ export function createPlatformDeploymentManifest(
       : {}),
     ...(input.runtimeLogs ? { runtimeLogs: input.runtimeLogs } : {}),
     ...(input.storageLocationHint ? { storageLocationHint: input.storageLocationHint } : {}),
-    schemaVersion: capabilities.artifacts
-      ? 11
-      : input.network
-        ? 10
-        : capabilities.images
-          ? 9
-          : capabilities.flagship
-            ? 8
-            : capabilities.securityAudits
-              ? 7
-              : input.storageLocationHint
-                ? 6
-                : input.runtimeLogs
-                  ? 5
-                  : input.appAccess !== undefined
-                    ? 4
-                    : configurable
-                      ? 3
-                      : workersDev
-                        ? 2
-                        : PLATFORM_DEPLOYMENT_SCHEMA_VERSION,
+    schemaVersion: capabilities.workloadIdentity
+      ? 12
+      : capabilities.artifacts
+        ? 11
+        : input.network
+          ? 10
+          : capabilities.images
+            ? 9
+            : capabilities.flagship
+              ? 8
+              : capabilities.securityAudits
+                ? 7
+                : input.storageLocationHint
+                  ? 6
+                  : input.runtimeLogs
+                    ? 5
+                    : input.appAccess !== undefined
+                      ? 4
+                      : configurable
+                        ? 3
+                        : workersDev
+                          ? 2
+                          : PLATFORM_DEPLOYMENT_SCHEMA_VERSION,
   };
   createApplicationRoutes(manifest.application);
   for (const [key, value] of Object.entries(manifest.controlPlane)) {
@@ -522,7 +529,8 @@ export function parsePlatformDeploymentManifest(value: unknown): PlatformDeploym
     value.schemaVersion !== 8 &&
     value.schemaVersion !== 9 &&
     value.schemaVersion !== 10 &&
-    value.schemaVersion !== 11
+    value.schemaVersion !== 11 &&
+    value.schemaVersion !== 12
   ) {
     throw new Error(
       `Unsupported platform deployment schema version: ${String(value.schemaVersion)}.`,
@@ -592,6 +600,12 @@ export function parsePlatformDeploymentManifest(value: unknown): PlatformDeploym
   }
   if (value.schemaVersion === 10 && value.network === undefined) {
     throw new Error('Deployment schema version 10 requires network.');
+  }
+  if (capabilities.workloadIdentity && Number(value.schemaVersion) < 12) {
+    throw new Error('Project workload identity requires deployment schema version 12.');
+  }
+  if (value.schemaVersion === 12 && !capabilities.workloadIdentity) {
+    throw new Error('Deployment schema version 12 requires capabilities.workloadIdentity.');
   }
   let network: PlatformNetworkSettings | undefined;
   if (value.network !== undefined) {
