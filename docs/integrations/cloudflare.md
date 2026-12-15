@@ -96,6 +96,8 @@ Void opens your browser to sign in and asks which account to use when you have s
 
 The account list shows only the accounts the signed-in Cloudflare user can access. To use an account that isn't listed, run `void cloudflare login` and sign in as a user who can access it. When `CLOUDFLARE_API_TOKEN` is set, the list is the accounts that token can access instead, so use a token for the account you want. In CI, set `CLOUDFLARE_ACCOUNT_ID` with a `CLOUDFLARE_API_TOKEN` for that account.
 
+Void saves the account you pick and later deploys reuse it, even after you sign in as another user. To switch accounts, set `cloudflare.account_id` in `void.config.ts` (or `account_id` in `wrangler.jsonc`) to the new account's ID, then deploy again. `void cloudflare status` lists the accounts you can access with their IDs.
+
 To set up deployment later, run `void connect --platform cloudflare`. To select Cloudflare for one deploy, run:
 
 ```sh
