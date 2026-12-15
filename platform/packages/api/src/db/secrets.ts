@@ -1,5 +1,7 @@
 import { and, asc, eq, sql } from 'drizzle-orm';
 import { generateId } from '../id.ts';
+import { recordProjectAuditEvent } from '../project-audit.ts';
+import type { ProjectAuditActor } from '../project-audit.ts';
 import { projectSecrets, projectDatabaseCredentials } from '../schema.ts';
 import type { ProjectDatabaseCredentials, ProjectSecret } from '../types.ts';
 import type { Db } from './client.ts';
@@ -28,15 +30,27 @@ export async function getProjectSecrets(
     .orderBy(asc(projectSecrets.name));
 }
 
+/** Write a project secret and record who wrote it, by name only, in the project's history. */
 export async function upsertProjectSecret(
   db: Db,
-  projectId: string,
-  name: string,
-  ciphertext: string,
-  iv: string,
-  keyVersion: string,
-  managedReason: string | null = null,
+  args: Readonly<{
+    projectId: string;
+    name: string;
+    ciphertext: string;
+    iv: string;
+    keyVersion: string;
+    managedReason?: string;
+    actor: ProjectAuditActor;
+  }>,
 ): Promise<ProjectSecret> {
+  const { projectId, name, ciphertext, iv, keyVersion } = args;
+  const managedReason = args.managedReason ?? null;
+  await recordProjectAuditEvent(db, {
+    projectId,
+    actor: args.actor,
+    action: 'secret_set',
+    details: { secret: name },
+  });
   const [row] = await db
     .insert(projectSecrets)
     .values({
@@ -62,7 +76,18 @@ export async function upsertProjectSecret(
   return row;
 }
 
-export async function deleteProjectSecret(db: Db, projectId: string, name: string): Promise<void> {
+/** Delete a project secret and record who deleted it in the project's history. */
+export async function deleteProjectSecret(
+  db: Db,
+  args: Readonly<{ projectId: string; name: string; actor: ProjectAuditActor }>,
+): Promise<void> {
+  const { projectId, name } = args;
+  await recordProjectAuditEvent(db, {
+    projectId,
+    actor: args.actor,
+    action: 'secret_deleted',
+    details: { secret: name },
+  });
   await db
     .delete(projectSecrets)
     .where(and(eq(projectSecrets.project_id, projectId), eq(projectSecrets.name, name)));
@@ -70,13 +95,16 @@ export async function deleteProjectSecret(db: Db, projectId: string, name: strin
 
 // --- Database credentials ---
 
+/** Write the project's database URL and record who set it, never the URL itself. */
 export async function upsertProjectDatabaseUrl(
   db: Db,
   projectId: string,
   ciphertext: string,
   iv: string,
   keyVersion: string,
+  actor: ProjectAuditActor,
 ): Promise<ProjectDatabaseCredentials> {
+  await recordProjectAuditEvent(db, { projectId, actor, action: 'database_url_set' });
   const [row] = await db
     .insert(projectDatabaseCredentials)
     .values({ project_id: projectId, ciphertext, iv, key_version: keyVersion })
