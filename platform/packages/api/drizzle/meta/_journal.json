@@ -474,8 +474,22 @@
     {
       "idx": 74,
       "version": "7",
-      "when": 1797280520166,
-      "tag": "0074_login_identity_username",
+      "when": 1797255601581,
+      "tag": "0074_public_request_approval",
+      "breakpoints": true
+    },
+    {
+      "idx": 75,
+      "version": "7",
+      "when": 1797316390242,
+      "tag": "0075_keep_custom_initial_plan",
+      "breakpoints": true
+    },
+    {
+      "idx": 76,
+      "version": "7",
+      "when": 1797318376188,
+      "tag": "0076_login_identity_username",
       "breakpoints": true
     }
   ]

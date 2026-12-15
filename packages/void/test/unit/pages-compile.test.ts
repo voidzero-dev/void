@@ -62,12 +62,9 @@ describe('Pages metadata wiring', () => {
     expect(code).toContain('namedActions: true');
     expect(code).not.toContain('handlePageMutation(handler');
   });
-  it.each([
-    [['loader', 'actions'], true],
-    [['loader', 'action'], false],
-  ] as const)(
-    'marks named action requests between routing rules and user middleware for %j',
-    (methods, marked) => {
+  it.each([[['loader', 'actions']], [['loader', 'action']], [['loader']]] as const)(
+    'looks ahead to the answering page between routing rules and user middleware for %j',
+    (methods) => {
       const code = compileRouteTable(
         {
           ...makeScan({
@@ -85,18 +82,53 @@ describe('Pages metadata wiring', () => {
         { ...testOptions, redirectRules: [{ source: '/old', destination: '/', status: 301 }] },
         pagesOptions,
       );
-      const marker = code.indexOf('app.use(__createNamedActionMarker(__matchedRoutes));');
-      expect(marker !== -1).toBe(marked);
+      // Every Pages app: user middleware asks c.isPageRequest(), whether or not a page has actions.
+      const marker = code.indexOf(
+        'app.use(__createPageRouteMarker(__matchedRoutes, { notFoundPage: false }));',
+      );
+      expect(marker).not.toBe(-1);
       const routingRuntimePath = fileURLToPath(import.meta.resolve('#self/runtime/routing'));
       expect(code).toContain(
         `import { matchedRoutes as __matchedRoutes } from ${JSON.stringify(routingRuntimePath)};`,
       );
-      if (marked) {
-        expect(marker).toBeGreaterThan(code.indexOf('__routingRuntime.routingMiddleware('));
-        expect(marker).toBeLessThan(code.indexOf('app.use(middleware0);'));
-      }
+      expect(marker).toBeGreaterThan(code.indexOf('__routingRuntime.routingMiddleware('));
+      expect(marker).toBeLessThan(code.indexOf('app.use(middleware0);'));
     },
   );
+  it("gives the marker the fallback's routing when the app has a root not-found page", () => {
+    const code = compileRouteTable(
+      makeScan({
+        pages: [page],
+        layouts: [],
+        namedLayouts: [],
+        boundaries: [
+          {
+            kind: 'not-found',
+            directory: '',
+            componentId: '_not-found',
+            filePath: '_not-found.tsx',
+          },
+        ],
+      }),
+      '/routes',
+      '/middleware',
+      '/crons',
+      '/queues',
+      null,
+      { ...testOptions, trailingSlash: true },
+      pagesOptions,
+    );
+    expect(code).toContain(
+      'app.use(__createPageRouteMarker(__matchedRoutes, { notFoundPage: __pagesFallbackRouting }));',
+    );
+    // The fallback that renders the not-found page decides from the same routing.
+    expect(code).toContain(
+      '__createPagesFallback({ ...__pagesFallbackRouting, pageNotFound: __voidRootNotFound, ',
+    );
+    expect(code).toMatch(
+      /const __pagesFallbackRouting = \{ routing: __routingRuntime, fallbackRules: [^,]+, trailingSlash: true, pagePatterns: \[/,
+    );
+  });
   it('marks page render options as dev only in dev builds', () => {
     expect(compile()).toContain('renderOptions: {"renderMode":"server","dev":true} }');
     const prod = compile({ ...testOptions, dev: false });
@@ -120,7 +152,6 @@ describe('Pages metadata wiring', () => {
       ),
     ).toBe(true);
     expect(code).toContain('import { matchedRoutes as __matchedRoutes }');
-    expect(code).not.toContain('app.use(__createNamedActionMarker(__matchedRoutes))');
     expect(parseSync('generated.js', code).errors).toEqual([]);
   });
   it('passes dev CSS metadata and a shared manifest loader to the runtime', () => {

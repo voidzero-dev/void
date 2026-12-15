@@ -1,7 +1,7 @@
 import { and, eq } from 'drizzle-orm';
 import { writeProjectBrowserRateOverride } from '../browser-rate.ts';
 import { generateId } from '../id.ts';
-import { getProjectQueueName } from '../naming.ts';
+import { queueRouteKey } from '../routing-records.ts';
 import {
   projects,
   deployments,
@@ -86,7 +86,7 @@ export function cleanupJobsForResource(
     },
   ];
   if (resource.type === 'queue') {
-    const key = `queue:${getProjectQueueName(projectId, resource.binding_name)}`;
+    const key = queueRouteKey(projectId, resource.binding_name);
     jobs.push({
       target: `routing-key:${projectId}:${key}`,
       project_id: projectId,

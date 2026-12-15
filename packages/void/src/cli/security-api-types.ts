@@ -35,6 +35,7 @@ export const OPEN_PUBLIC_REQUEST_STATES: ReadonlySet<string> = new Set([
   'held_findings',
   'held_no_result',
   'needs_deploy',
+  'waiting_approval',
 ]);
 
 export type SecurityPublicRequest = {

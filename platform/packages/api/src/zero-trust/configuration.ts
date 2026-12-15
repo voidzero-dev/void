@@ -49,6 +49,8 @@ export type ZeroTrustConfiguration = Readonly<{
   revision: number;
   enabled: boolean;
   protectNewProjects: boolean;
+  /** Who turns a protected project public; saved before this setting existed reads as `project`. */
+  publicApproval: ZeroTrustPublicApproval;
   accountId: string;
   teamDomain: string;
   identityProviderIds: ReadonlyArray<string>;
@@ -68,6 +70,9 @@ export type ZeroTrustConfiguration = Readonly<{
   lastError: string | null;
   updatedAt: string;
 }>;
+
+/** `admin`: only a platform administrator turns a project public; others open a public request. */
+export type ZeroTrustPublicApproval = 'project' | 'admin';
 
 export type ZeroTrustStatus = 'configuring' | 'ready' | 'disabling' | 'error';
 
@@ -92,6 +97,8 @@ export type ZeroTrustConfigureInput = Readonly<{
   identityProviderIds: ReadonlyArray<string>;
   policyIds: ReadonlyArray<string>;
   protectNewProjects: boolean;
+  /** Omitted: the saved value, or `admin` for a first protected configuration. */
+  publicApproval?: ZeroTrustPublicApproval;
   /** Required when enabling from disabled; rejected otherwise. */
   existingProjects?: 'protected' | 'public';
 }>;
@@ -275,6 +282,13 @@ export function parseZeroTrustApplicationTarget(value: unknown): PlatformApplica
   }
 }
 
+function parsePublicApproval(value: unknown): ZeroTrustPublicApproval {
+  if (value !== 'project' && value !== 'admin') {
+    throw new ZeroTrustConfigurationError('publicApproval must be project or admin');
+  }
+  return value;
+}
+
 function parseZeroTrustConfiguration(value: unknown): ZeroTrustConfiguration | null {
   if (value === null || value === undefined) {
     return null;
@@ -293,7 +307,7 @@ function parseZeroTrustConfiguration(value: unknown): ZeroTrustConfiguration | n
   if (
     (input.publicAccess !== undefined && input.publicAccess !== true) ||
     (input.managePublicCustomDomains !== undefined && input.managePublicCustomDomains !== true) ||
-    (input.publicAccess && input.protectNewProjects)
+    (input.publicAccess && (input.protectNewProjects || input.publicApproval === 'admin'))
   ) {
     throw new ZeroTrustConfigurationError('invalid public app access configuration');
   }
@@ -360,6 +374,7 @@ function parseZeroTrustConfiguration(value: unknown): ZeroTrustConfiguration | n
     revision,
     enabled: input.enabled,
     protectNewProjects: input.protectNewProjects,
+    publicApproval: parsePublicApproval(input.publicApproval ?? 'project'),
     accountId: requiredText(input.accountId, 'Cloudflare account id', 128),
     teamDomain,
     ...(input.publicAccess === true
@@ -418,6 +433,9 @@ export function normalizeZeroTrustConfigureInput(input: unknown): ZeroTrustConfi
     ),
     policyIds: ids(value.policyIds, 'policies', value.publicAccess === true ? 0 : 1),
     protectNewProjects: value.protectNewProjects,
+    ...(value.publicApproval === undefined
+      ? {}
+      : { publicApproval: parsePublicApproval(value.publicApproval) }),
     ...(existingProjects ? { existingProjects } : {}),
   };
 }

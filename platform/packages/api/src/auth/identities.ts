@@ -13,7 +13,7 @@ import { and, eq, isNull, ne } from 'drizzle-orm';
 import { createOAuthAccount, createUser, getUserByEmail } from '../db.ts';
 import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
-import { getDefaultPlan, lockPlanCatalog } from '../plans.ts';
+import { getDefaultPlan, initialPlanDefaultFor, lockPlanCatalog } from '../plans.ts';
 import {
   platformCompanyIdentities,
   platformLoginIdentities,
@@ -436,7 +436,7 @@ export async function resolvePlatformLogin(
         identity.login,
         identity.emailVerified ? identity.email : null,
         'user',
-        (await getDefaultPlan(transaction, env.PLATFORM_INSTALLATION_ID ? 'custom' : 'free')).id,
+        (await getDefaultPlan(transaction, initialPlanDefaultFor(env))).id,
       );
       await transaction.insert(platformLoginIdentities).values({
         id: crypto.randomUUID(),
