@@ -1,7 +1,7 @@
 import { parseRouteSegment, publicRoutePattern } from '../shared/route-segment.ts';
 import { createBoundaryManifest } from './boundary-plans.ts';
 import { resolveLayoutIds, toLayoutId } from './layout-resolution.ts';
-import type { PageScanResult } from './types.ts';
+import type { LayoutDefinition, PageScanResult } from './types.ts';
 
 /**
  * Generates the component import map and layout tree as code strings.
@@ -14,9 +14,17 @@ import type { PageScanResult } from './types.ts';
  * `matchRoute` takes a decoded pathname (see `decodePagePath`). `__voidMatchRoute`
  * returns the whole match (see `RouteMatch`), and `matchRoute` is its id, so
  * the router and `matchPage()` cannot disagree.
+ *
+ * `client` marks a browser client entry, which imports the root layout
+ * statically when every page it renders uses it (see `staticRootLayout`).
  */
-export function generateComponentManifest(scan: PageScanResult, pagesDir: string): string {
+export function generateComponentManifest(
+  scan: PageScanResult,
+  pagesDir: string,
+  options: { client?: boolean } = {},
+): string {
   const load = (filePath: string) => `() => import(${JSON.stringify(`${pagesDir}/${filePath}`)})`;
+  const rootLayout = options.client ? staticRootLayout(scan) : undefined;
 
   // A page in a folder named "layout" (layout/index.tsx) has the id of the
   // layout file beside it (layout.tsx). No page path has a segment starting
@@ -86,6 +94,14 @@ for (const [regex, id, load, chain, pattern] of __voidDynamicRoutes) {
 }`,
   );
   for (const layout of [...scan.layouts, ...scan.namedLayouts]) {
+    if (layout === rootLayout) {
+      const path = JSON.stringify(`${pagesDir}/${layout.filePath}`);
+      lines.push(
+        `import * as __voidRootLayout from ${path};`,
+        `components[${JSON.stringify(layoutKey(toLayoutId(layout)))}] = () => Promise.resolve(__voidRootLayout);`,
+      );
+      continue;
+    }
     lines.push(
       `components[${JSON.stringify(layoutKey(toLayoutId(layout)))}] = ${load(layout.filePath)};`,
     );
@@ -139,6 +155,25 @@ function matchRoute(path) {
 }`);
 
   return lines.join('\n');
+}
+
+/**
+ * The root layout, when every page the client renders is inside it. The client entry imports it
+ * statically: the first page needs it anyway, and Rolldown then counts what it imports as part of
+ * the entry (`$initial`) rather than splitting it by which pages share each module. A page with
+ * `layout = false` or an exclusive named layout keeps it dynamic, so its stylesheets stay off
+ * that page.
+ */
+function staticRootLayout(scan: PageScanResult): LayoutDefinition | undefined {
+  const root = scan.layouts.find((layout) => layout.directory === '');
+  if (!root) {
+    return undefined;
+  }
+  const rootId = toLayoutId(root);
+  const everyPage = scan.pages.every(
+    (page) => page.island || resolveLayoutIds(page, scan.layouts, scan.namedLayouts)[0] === rootId,
+  );
+  return everyPage ? root : undefined;
 }
 
 const REGEX_SYNTAX = '.*+?^${}()|[]\\';

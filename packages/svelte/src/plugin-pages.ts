@@ -166,7 +166,7 @@ import { setActionRouter } from "@void/svelte";
 import { showTerminalPageError, createRouterFacade, createVoidRouter, idleNavigationState, latestHotPageModule } from "void/pages-client";
 import { parseCacheFor } from "void/pages-prefetch";
 
-${generateComponentManifest(scan, pagesDir)}
+${generateComponentManifest(scan, pagesDir, { client: true })}
 
 const pageStore = writable(null);
 const boundaryGenerationStore = writable(0);

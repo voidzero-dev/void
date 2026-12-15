@@ -269,7 +269,7 @@ function generateClientEntry(
 	import { latestHotPageModule } from "void/pages-client";
 	import { parseCacheFor } from "void/pages-prefetch";
 	
-	${generateComponentManifest(scan, pagesDir)}
+	${generateComponentManifest(scan, pagesDir, { client: true })}
 
 	const { router } = await startReactPages({
 	  components,

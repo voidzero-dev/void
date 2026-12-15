@@ -1,0 +1,22 @@
+import { join } from 'node:path';
+import { definePagesStaticRootLayoutTest } from '../../../../test/pages-static-root-layout.ts';
+
+definePagesStaticRootLayoutTest({
+  packageDir: join(import.meta.dirname, '../..'),
+  pluginName: 'voidSvelte',
+  files: {
+    'pages/layout.svelte': `<script>
+  import './layout.css';
+  let { children } = $props();
+</script>
+<main class="root-layout">{@render children()}</main>`,
+    'pages/index.svelte': '<h1>Home</h1>',
+    'pages/about.svelte': '<h1>About</h1>',
+  },
+  aboutWithoutLayout: {
+    'pages/about.svelte': `<script module>
+  export const layout = false;
+</script>
+<h1>About</h1>`,
+  },
+});

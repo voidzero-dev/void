@@ -1837,3 +1837,59 @@ describe('pageFileEnvironment', () => {
     });
   });
 });
+
+describe('generateComponentManifest root layout import', () => {
+  const STATIC = 'import * as __voidRootLayout from "/p/layout.tsx";';
+
+  beforeEach(() => {
+    rmSync(TMP, { recursive: true, force: true });
+    mkdirSync(join(TMP, 'pages'), { recursive: true });
+  });
+
+  afterEach(() => {
+    rmSync(TMP, { recursive: true, force: true });
+  });
+
+  it.each([
+    { name: 'every page renders it', files: {}, staticImport: true },
+    {
+      name: 'a nested layout sits inside it',
+      files: { 'docs/layout.tsx': '', 'docs/intro.tsx': '' },
+      staticImport: true,
+    },
+    {
+      name: 'only an island page skips it',
+      files: { 'plain.island.tsx': 'export const layout = false;' },
+      staticImport: true,
+    },
+    {
+      name: 'a page sets layout = false',
+      files: { 'bare.tsx': 'export const layout = false;' },
+      staticImport: false,
+    },
+    {
+      name: 'a root page swaps it for a named layout',
+      files: { '_layouts/home.tsx': '', 'home.tsx': "export const layout = 'home';" },
+      staticImport: false,
+    },
+    {
+      name: 'a nested page uses an exclusive named layout',
+      files: { '_layouts/home.tsx': '', 'docs/home.tsx': "export const layout = '!home';" },
+      staticImport: false,
+    },
+  ])('client entry: $name', async ({ files, staticImport }) => {
+    writeFile('layout.tsx', 'export default () => null;');
+    writeFile('index.tsx', 'export default () => null;');
+    for (const [file, content] of Object.entries(files)) {
+      writeFile(file, content);
+    }
+    const scan = await scanPages(TMP);
+    const client = generateComponentManifest(scan, '/p', { client: true });
+    expect(client.includes(STATIC)).toBe(staticImport);
+    expect(client.includes('components["layout"] = () => import("/p/layout.tsx");')).toBe(
+      !staticImport,
+    );
+    // The server renderer keeps every layout lazy.
+    expect(generateComponentManifest(scan, '/p')).not.toContain(STATIC);
+  });
+});

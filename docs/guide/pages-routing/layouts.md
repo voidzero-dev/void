@@ -219,6 +219,12 @@ Void uses the closest matching `_layouts/` file in the page's directory or an an
 
 Export `layout` directly from the page as a string literal or `false`. Computed values and re-exports are ignored with a warning.
 
+### How the root layout loads
+
+When every page renders the root `pages/layout`, the build ships it with the client entry. The first page then preloads the layout's code and styles with its own instead of fetching them after the entry runs. Island pages don't count, since they render without the client router.
+
+A page that leaves the root layout out, with `layout = false`, a `!name` layout, or a named layout that replaces the root, keeps it a lazy import. That page doesn't load the layout's styles.
+
 ## Shared Data
 
 Middleware can inject data available on every page via `c.set("shared", {...})`. Augment `CloudContextVariables` to type the shared data, and `useShared()` will infer the type automatically:
