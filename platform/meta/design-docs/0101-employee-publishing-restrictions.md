@@ -273,13 +273,16 @@ Docs: `installation/domains.md`.
   [#1194](https://github.com/voidzero-dev/void/pull/1194), client-sent `Void-Access-*` identity
   headers (`platform/packages/dispatch/src/index.ts:961-976`); the preview path strips `x-void-*`
   and `cf-access-*`. Phase 16 strips every other client `x-void-*` too, a prefix
-  `Void-Access-*` does not match. `cf-access-*`
-  stays with the token replay record. No exploit is known.
+  `Void-Access-*` does not match. `cf-access-*` stays with the token replay record. No exploit is
+  known. Status: draft [#1300](https://github.com/voidzero-dev/void/pull/1300) strips every
+  `Void-*`, asserted and `X-Void-Auth-*` request header at dispatch, but protocol `X-Void-*`
+  headers such as `X-Void-Pages` still pass, so this part is only partly covered.
 - **Code fix**: deleting a project loses its history. Deployments are deleted
   (`api/src/db/resources.ts:176`), `project_access_events` cascade (`api/src/schema.ts:579-581`),
   and secret writes (`api/src/db/secrets.ts`) record no actor. Add `project_audit_events`, with no
   foreign key to `projects`, recording deletion, secret writes (names only), member and protection
-  changes, each with its actor.
+  changes, each with its actor. Status: landed in
+  [#1296](https://github.com/voidzero-dev/void/pull/1296) as one project audit log.
 - **Operator setting today**: keep the email recipient policy at `verified`
   (`administration/email.md:41-47`). The proxy checks the `From:` address but not its display name
   (`platform/packages/proxy/src/email.ts:233-236`). Document that an app can show any name.
@@ -287,28 +290,28 @@ Docs: `installation/domains.md`.
 ## Phases
 
 One PR each, in this order, aiming for about 100 production lines. Every setting phase tests the
-upgrade of an existing installation. No phase changes native Cloudflare deploys. Landed phases
-name their PR.
+upgrade of an existing installation. No phase changes native Cloudflare deploys. Each phase that
+has a PR names it.
 
-| #   | Phase                                                               | Kind                  |
-| --- | ------------------------------------------------------------------- | --------------------- |
-| 1   | Employee installation guide (landed, #1282)                         | Docs                  |
-| 2   | Limits on the queue relay, deploy probes and prewarm (see item 3)   | Code fix              |
-| 3a  | `zeroTrust.publicApproval` with its CLI flag and admin control      | New operator setting  |
-| 3b  | `publicApproval: admin` also covers gate bypass and urgent findings | New operator setting  |
-| 4   | Protect new projects by default                                     | Code fix              |
-| 5   | `standard` initial plan with the catalog migration                  | Code fix              |
-| 6   | `maxProjects`                                                       | New operator setting  |
-| 7   | `resourcesPerProject`; remove storage limits                        | New setting, code fix |
-| 8   | Name quarantine (landed, #1271)                                     | Code fix              |
-| 9   | Derived hostname labels and role names (landed, #1274)              | Code fix              |
-| 10  | `domains.verifiedZones` (landed, #1276)                             | New operator setting  |
-| 11  | Admission re-check at login, except group-less OIDC logins (#1272)  | Code fix              |
-| 12  | Session lifetime and sign out everywhere                            | New setting, code fix |
-| 13  | ~~Recent login for operator sessions~~ (dropped; see item 6)        | Dropped               |
-| 14  | Outbound Worker and deny list (landed, #1275; Sandbox open)         | New operator setting  |
-| 15  | `__Host-` cookies and installer warning                             | Code fix              |
-| 16  | Header stripping; `project_audit_events`                            | Code fix              |
+| #   | Phase                                                                    | Kind                  |
+| --- | ------------------------------------------------------------------------ | --------------------- |
+| 1   | Employee installation guide (landed, #1282)                              | Docs                  |
+| 2   | Limits on the queue relay, deploy probes and prewarm (landed, #1293)     | Code fix              |
+| 3a  | `zeroTrust.publicApproval`, CLI flag and admin control (landed, #1279)   | New operator setting  |
+| 3b  | `admin` covers gate bypass and urgent findings (being built, #1285)      | New operator setting  |
+| 4   | Protect new projects by default (landed, #1289; fix in #1285)            | Code fix              |
+| 5   | `standard` initial plan with the catalog migration (landed, #1273)       | Code fix              |
+| 6   | `maxProjects` (landed, #1280; dry-run fix in #1324)                      | New operator setting  |
+| 7   | `resourcesPerProject`; remove storage limits (being built, #1288)        | New setting, code fix |
+| 8   | Name quarantine (landed, #1271)                                          | Code fix              |
+| 9   | Derived hostname labels and role names (landed, #1274)                   | Code fix              |
+| 10  | `domains.verifiedZones` (landed, #1276)                                  | New operator setting  |
+| 11  | Admission re-check at login, except group-less OIDC (being built, #1272) | Code fix              |
+| 12  | Session lifetime and sign out everywhere (being built, #1277)            | New setting, code fix |
+| 13  | ~~Recent login for operator sessions~~ (dropped; see item 6)             | Dropped               |
+| 14  | Outbound Worker and deny list (landed, #1275; Sandbox open)              | New operator setting  |
+| 15  | `__Host-` cookies and installer warning (being built, #1286)             | Code fix              |
+| 16  | Audit log (landed, #1296); header stripping (partly, #1300)              | Code fix              |
 
 ## Already restricted
 
