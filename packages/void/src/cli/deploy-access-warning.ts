@@ -1,4 +1,3 @@
-import type { BetterAuthPlugin } from 'better-auth';
 import { loadVoidAuthConfig, projectAuthConfigImporter } from '../auth/config.ts';
 import type { VoidAuthBuildOptions } from '../auth/drizzle.ts';
 import { VOID_EMAIL_AUTH_PROVIDER } from '../auth/providers.ts';
@@ -20,26 +19,19 @@ function methodName(provider: string): string {
   return provider === VOID_EMAIL_AUTH_PROVIDER ? 'email and password' : provider;
 }
 
-/** Plugin IDs whose factory isn't the camel-cased ID. */
-const PLUGIN_CALL_NAMES = new Map([
+/** Better Auth's sign-in plugins, by plugin ID, with the call an app writes in `auth.ts`. */
+const SIGN_IN_PLUGINS = new Map([
+  ['anonymous', 'anonymous'],
   ['email-otp', 'emailOTP'],
   ['generic-oauth', 'genericOAuth'],
+  ['magic-link', 'magicLink'],
+  ['one-tap', 'oneTap'],
+  ['passkey', 'passkey'],
+  ['phone-number', 'phoneNumber'],
+  ['siwe', 'siwe'],
+  ['sso', 'sso'],
+  ['username', 'username'],
 ]);
-
-/** The name an app calls in `auth.ts`: `magicLink` for `magic-link`. */
-function pluginCallName(id: string): string {
-  return (
-    PLUGIN_CALL_NAMES.get(id) ??
-    id.replaceAll(/-([a-z0-9])/g, (_, letter: string) => letter.toUpperCase())
-  );
-}
-
-/** A plugin signs people in when it adds a `/sign-in/…` or `/sign-up/…` endpoint. */
-function isSignInPlugin(plugin: BetterAuthPlugin): boolean {
-  return Object.values(plugin.endpoints ?? {}).some((endpoint) =>
-    /^\/sign-(in|up)\//.test(endpoint.path ?? ''),
-  );
-}
 
 /**
  * The sign-in methods the app chose itself: `auth.providers` in `void.config.ts`, and in
@@ -110,7 +102,7 @@ export async function findOwnSignIn(
       found.push({ methods: social, source: 'auth.ts socialProviders' });
     }
   }
-  const signInPlugins = plugins.filter(isSignInPlugin).map((plugin) => pluginCallName(plugin.id));
+  const signInPlugins = plugins.flatMap((plugin) => SIGN_IN_PLUGINS.get(plugin.id) ?? []);
   if (signInPlugins.length > 0) {
     found.push({ methods: signInPlugins, source: 'auth.ts plugins' });
   }

@@ -145,6 +145,20 @@ describe('void deploy on a protected Void platform project', () => {
     );
   });
 
+  it('lists Better Auth sign-in plugins by the call an app writes', async () => {
+    // One Tap and Sign-In with Ethereum add no /sign-in/ endpoint; Generic OAuth adds none at all.
+    await deploy(
+      {},
+      pluginsAuth(
+        "{ id: 'one-tap', endpoints: { oneTapCallback: { path: '/one-tap/callback' } } }",
+        "{ id: 'siwe', endpoints: { verifySiweMessage: { path: '/siwe/verify' } } }",
+        "{ id: 'generic-oauth' }",
+        organization,
+      ),
+    );
+    expect(warnings().join('\n')).toContain('  • oneTap, siwe, genericOAuth   auth.ts plugins');
+  });
+
   it('lists email and social providers that auth.ts sets itself', async () => {
     await deploy(
       {},
