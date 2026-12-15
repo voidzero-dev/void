@@ -842,7 +842,8 @@ function createHarness(options?: {
           }
           let instance = instances.get(name);
           if (!instance) {
-            const state = createState();
+            // A restarted object gets its storage back, not its memory.
+            const state = states.get(name) ?? createState();
             states.set(name, state);
             instance = new LiveDurableObject(state, env);
             instances.set(name, instance);
@@ -858,6 +859,10 @@ function createHarness(options?: {
     env,
     async alarm(name: string): Promise<void> {
       await instances.get(name)?.alarm?.();
+    },
+    /** Drops the object's memory, as when Cloudflare evicts it. Its storage stays. */
+    restart(name: string): void {
+      instances.delete(name);
     },
     storage(name: string): DurableObjectStorage {
       return states.get(name)!.storage;
@@ -1347,6 +1352,21 @@ describe('live topic parts, revoke and resume', () => {
 
     await connections[300].control([{ kind: 'unsubscribe', id: 'card' }]);
     const late = await openConnection(harness, 'connection-late-part');
+    expect((await late.control([subscribe('post:12')]))[0].ok).toBe(true);
+
+    expect(await harness.subscriberCount(`live:app:topic:${topicKey}:part:1`)).toBe(256);
+    expect(await harness.subscriberCount(`live:app:topic:${topicKey}:part:2`)).toBe(0);
+  });
+
+  it('reports a freed slot from a part that restarted since it filled up', async () => {
+    const harness = createHarness();
+    const connections = await openConnections(harness, 512);
+    await harness.publish('app', 'post:12', { n: 1 }, PARTS_LIMITS);
+    const topicKey = await topicDigest('app', 'post:12');
+    harness.restart(`live:app:topic:${topicKey}:part:1`);
+
+    await connections[300].control([{ kind: 'unsubscribe', id: 'card' }]);
+    const late = await openConnection(harness, 'connection-after-restart');
     expect((await late.control([subscribe('post:12')]))[0].ok).toBe(true);
 
     expect(await harness.subscriberCount(`live:app:topic:${topicKey}:part:1`)).toBe(256);
