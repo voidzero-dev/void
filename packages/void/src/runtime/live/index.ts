@@ -183,6 +183,8 @@ const DEFAULT_LIMITS: LiveLimits = {
   deliveryAttemptTimeoutMs: 1500,
 };
 const MAX_SUBSCRIPTIONS_PER_TOPIC = LIVE_TOPIC_PART_SIZE * LIVE_TOPIC_MAX_PARTS;
+/** `void/live/client` restores subscriptions in batches of this many operations. */
+const MIN_OPERATIONS_PER_CONTROL_REQUEST = 100;
 
 export function __setLiveBindingName(name: string): void {
   liveBindingName = assertBindingName(name);
@@ -634,6 +636,11 @@ function resolveLiveLimits(input: Partial<LiveLimits> | undefined): LiveLimits {
   if (limits.maxSubscriptionsPerTopic > MAX_SUBSCRIPTIONS_PER_TOPIC) {
     throw new Error(
       `live: limits.maxSubscriptionsPerTopic must be at most ${MAX_SUBSCRIPTIONS_PER_TOPIC}.`,
+    );
+  }
+  if (limits.maxOperationsPerControlRequest < MIN_OPERATIONS_PER_CONTROL_REQUEST) {
+    throw new Error(
+      `live: limits.maxOperationsPerControlRequest must be at least ${MIN_OPERATIONS_PER_CONTROL_REQUEST}, because the browser client sends resubscribes in batches of ${MIN_OPERATIONS_PER_CONTROL_REQUEST}.`,
     );
   }
   return limits;

@@ -165,7 +165,7 @@ By default, a stream allows:
 
 - `256` active subscriptions per browser connection
 - `16,384` active subscriptions per topic
-- `100` subscribe or unsubscribe operations per control request
+- `100` subscribe or unsubscribe operations per control request, which is also the minimum
 - `100` queued events per connection
 - `64 KiB` per encoded event envelope
 
@@ -189,6 +189,8 @@ export const live = defineLiveStream({
 ```
 
 `maxSubscriptionsPerTopic` can be at most `16,384`. Past the limit, a subscribe fails with `TOPIC_FULL`. For larger broadcasts, use a dedicated realtime system.
+
+`maxOperationsPerControlRequest` can be raised but not lowered below `100`, because the browser client sends resubscribes in batches of 100. Earlier versions accepted a lower value. `defineLiveStream()` now throws for one, so raise it to at least `100` or remove it.
 
 A tab that closes without unsubscribing keeps its place until Void notices it's gone. A publish notices, and so does a check each topic runs every minute. When a full topic refuses a subscriber, it also looks for places like that, at most once a minute. Earlier versions looked on every subscribe at the limit, so after upgrading, a tab that reconnects to a full topic may wait up to a minute for its place.
 

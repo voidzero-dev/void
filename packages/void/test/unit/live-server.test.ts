@@ -55,6 +55,15 @@ describe('live Durable Object runtime', () => {
         limits: { maxSubscriptionsPerTopic: 16_385 },
       }),
     ).toThrow('limits.maxSubscriptionsPerTopic must be at most 16384');
+    expect(() =>
+      defineLiveStream({
+        id,
+        allowAnonymousControl: true,
+        limits: { maxOperationsPerControlRequest: 99 },
+      }),
+    ).toThrow(
+      'limits.maxOperationsPerControlRequest must be at least 100, because the browser client sends resubscribes in batches of 100.',
+    );
     expect(() => defineLiveStream({ id, allowAnonymousControl: true })).not.toThrow();
   });
 
