@@ -392,8 +392,14 @@ describe('void db push with a trigger SQLite rejects', { timeout: 120_000 }, () 
 
 describe('native D1 migrations with SQLite triggers', { timeout: 120_000 }, () => {
   it('applies generated trigger migrations with cf d1 migrations apply', () => {
-    writeSchema();
+    writeSchema({ trigger: false });
     generate();
+    // A trigger-only migration holds one statement, the shape that needs the trailing breakpoint.
+    writeSchema();
+    expect(generate()?.split('--> statement-breakpoint')).toEqual([
+      expect.stringMatching(/^CREATE TRIGGER `posts_audit`[\s\S]*END;\n$/),
+      '\n',
+    ]);
     handWritten('stamp_posts', HAND_WRITTEN_STAMP);
     writeSchema({ action: 'inserted' });
     generate();
