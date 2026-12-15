@@ -1,0 +1,619 @@
+import { backoff } from './client-connection.ts';
+import type { LiveClientConnection } from './client-connection.ts';
+import type {
+  LiveClientEvent,
+  LiveControlErrorCode,
+  LiveControlOperation,
+  LiveControlOperationResult,
+} from './index.ts';
+
+/**
+ * Where a subscription stands. `live` carries `missed`: whether the topic published while this
+ * subscription wasn't live, after a reconnect or a hidden tab. It's always false the first time.
+ */
+export type LiveSubscriptionStatus =
+  | { state: 'connecting' }
+  | { state: 'live'; missed: boolean }
+  | { state: 'paused' }
+  | { state: 'retrying'; error: LiveSubscriptionError; retryAt: number }
+  | { state: 'refused'; error: LiveSubscriptionError };
+
+const RETRYABLE_CODES: ReadonlySet<LiveControlErrorCode> = new Set([
+  'TOPIC_FULL',
+  'INTERNAL_ERROR',
+  'CONNECTION_NOT_FOUND',
+  'CONNECTION_CLOSED',
+]);
+
+/** Why the server refused a subscription. `retryable` refusals are retried with backoff. */
+export class LiveSubscriptionError extends Error {
+  readonly code: LiveControlErrorCode;
+  readonly retryable: boolean;
+
+  constructor(code: LiveControlErrorCode, message: string) {
+    super(message);
+    this.name = 'LiveSubscriptionError';
+    this.code = code;
+    this.retryable = RETRYABLE_CODES.has(code);
+  }
+}
+
+export type LiveSubscribeOptions<Data = unknown> = {
+  id: string;
+  topic: string;
+  lastEventId?: string;
+  onEvent?: (event: LiveClientEvent<Data>) => void;
+  /** Called on every status change, starting with `connecting`. */
+  onStatus?: (status: LiveSubscriptionStatus) => void;
+  /** Aborting removes the subscription, even while it retries. */
+  signal?: AbortSignal;
+};
+
+/** Sends one control request and returns its results, or throws if it failed as a whole. */
+export type SendLiveControl = (
+  operations: Array<LiveControlOperation>,
+) => Promise<Array<LiveControlOperationResult>>;
+
+type Settle = { resolve: () => void; reject: (error: unknown) => void };
+
+/** One `subscribe()` call. */
+type LiveSubscription = {
+  readonly id: string;
+  readonly topic: string;
+  lastEventId?: string;
+  readonly onEvent?: (event: LiveClientEvent) => void;
+  readonly onStatus?: (status: LiveSubscriptionStatus) => void;
+  /** The last topic cursor it saw, sent as `resume` once it has been live. */
+  cursor?: string;
+  wasLive: boolean;
+  missed: boolean;
+  /** A retryable refusal it hasn't recovered from. */
+  error?: LiveSubscriptionError;
+  /** The status `onStatus` last received. */
+  reported: LiveSubscriptionStatus | null;
+  /** The `subscribe()` promise, until it settles. */
+  settle: Settle | null;
+  /** Only the handle we directly replaced can cancel a retry before our first placement. */
+  readonly handle: symbol;
+  previousHandle?: symbol;
+  detachAbort?: () => void;
+  /** The `unsubscribe()` promise, while the server still holds it. */
+  removal: (Settle & { promise: Promise<void> }) | null;
+};
+
+type ControlEntry = { operation: LiveControlOperation; subscription: LiveSubscription };
+
+type LiveRevokedEvent = { subscriptionId: string; topic: string };
+
+const CONNECTING: LiveSubscriptionStatus = { state: 'connecting' };
+const PAUSED: LiveSubscriptionStatus = { state: 'paused' };
+
+/**
+ * The subscriptions the app wants, and the ones the server holds on the current connection.
+ * Whenever the connection is open, it sends the difference, batched at the stream's limit, one
+ * request at a time. Answers from an older generation don't change what the server holds.
+ */
+export class LiveClientSubscriptions {
+  /** What the app wants, by id. */
+  private readonly wanted = new Map<string, LiveSubscription>();
+  /** What the server holds on generation `heldOn`, by id. */
+  private readonly held = new Map<string, LiveSubscription>();
+  private heldOn = 0;
+  /** Refused with a retryable code: they wait for the retry timer. */
+  private readonly waiting = new Set<LiveSubscription>();
+  /** Subscriptions with an `unsubscribe()` waiting for the server. */
+  private readonly removing = new Set<LiveSubscription>();
+  /** The subscribes in the request that's out. */
+  private readonly sending = new Set<LiveSubscription>();
+  /** One timer for every subscription in `waiting`. */
+  private retry: { at: number; timer: ReturnType<typeof setTimeout> | null } | null = null;
+  private retryAttempt = 0;
+  private syncing = false;
+  private updating = false;
+  private dirty = false;
+  private started = false;
+  private closed = false;
+
+  constructor(
+    private readonly connection: LiveClientConnection,
+    private readonly send: SendLiveControl,
+    private readonly options: {
+      retryDelay: number;
+      keepOpen: boolean;
+      onError: (error: unknown) => void;
+    },
+  ) {}
+
+  subscribe(options: LiveSubscribeOptions): Promise<() => Promise<void>> {
+    if (this.closed) {
+      return Promise.reject(closedError());
+    }
+    const { signal } = options;
+    if (signal?.aborted) {
+      return Promise.reject(signal.reason);
+    }
+    const previous = this.wanted.get(options.id);
+    const subscription: LiveSubscription = {
+      id: options.id,
+      topic: options.topic,
+      lastEventId: options.lastEventId,
+      onEvent: options.onEvent,
+      onStatus: options.onStatus,
+      wasLive: false,
+      missed: false,
+      reported: null,
+      settle: null,
+      handle: Symbol(),
+      previousHandle: previous?.removal ? undefined : previous?.handle,
+      removal: null,
+    };
+    const unsubscribe = () => this.remove(subscription);
+    const promise = new Promise<() => Promise<void>>((resolve, reject) => {
+      subscription.settle = { resolve: () => resolve(unsubscribe), reject };
+    });
+    if (signal) {
+      const onAbort = () => this.abort(subscription, signal.reason);
+      signal.addEventListener('abort', onAbort, { once: true });
+      subscription.detachAbort = () => signal.removeEventListener('abort', onAbort);
+    }
+
+    this.wanted.set(subscription.id, subscription);
+    if (previous) {
+      this.waiting.delete(previous);
+      if (!this.sending.has(previous)) {
+        // Nothing will answer it now. The server replaces it in place when the new one arrives.
+        this.takePending(previous)?.reject(new Error('live: subscription was replaced.'));
+      }
+    }
+    this.started = true;
+    this.update();
+    return promise;
+  }
+
+  receive(data: string): void {
+    const event = this.parse<LiveClientEvent>(data);
+    const subscription = event && this.wanted.get(event.subscriptionId);
+    if (!subscription || subscription.topic !== event.topic) {
+      return;
+    }
+    if (event.eventId) {
+      subscription.lastEventId = event.eventId;
+    }
+    if (event.cursor) {
+      subscription.cursor = event.cursor;
+    }
+    subscription.onEvent?.(event);
+  }
+
+  revoked(data: string): void {
+    const event = this.parse<LiveRevokedEvent>(data);
+    const subscription = event && this.wanted.get(event.subscriptionId);
+    if (subscription && subscription.topic === event.topic) {
+      if (this.held.get(subscription.id) === subscription) {
+        this.held.delete(subscription.id);
+      }
+      this.refuse(
+        subscription,
+        new LiveSubscriptionError('REVOKED', 'live: access to this topic was revoked.'),
+      );
+      this.update();
+    }
+  }
+
+  close(): void {
+    const error = closedError();
+    this.closed = true;
+    for (const subscription of [...this.wanted.values(), ...this.sending]) {
+      this.takePending(subscription)?.reject(error);
+    }
+    for (const subscription of this.removing) {
+      subscription.removal?.reject(error);
+      subscription.removal = null;
+    }
+    this.wanted.clear();
+    this.held.clear();
+    this.waiting.clear();
+    this.removing.clear();
+    this.clearRetry();
+    this.connection.close();
+  }
+
+  /** Brings everything up to date after any change: what's held, timers, the stream, statuses. */
+  update(): void {
+    if (this.updating) {
+      this.dirty = true;
+      return;
+    }
+    this.updating = true;
+    try {
+      do {
+        this.dirty = false;
+        this.step();
+      } while (this.dirty);
+    } finally {
+      this.updating = false;
+    }
+    void this.sync();
+  }
+
+  private step(): void {
+    const { connection } = this;
+    if (connection.generation !== this.heldOn) {
+      // The server forgot this connection's subscriptions with its stream.
+      this.heldOn = connection.generation;
+      this.held.clear();
+    }
+    for (const subscription of this.removing) {
+      const holder = this.held.get(subscription.id);
+      // Removing a replacement also waits for the server to drop the one it replaced.
+      const held =
+        holder === subscription ||
+        (holder !== undefined && this.wanted.get(subscription.id) === subscription);
+      if (!held && !this.sending.has(subscription)) {
+        this.removing.delete(subscription);
+        if (this.wanted.get(subscription.id) === subscription) {
+          this.wanted.delete(subscription.id);
+          subscription.detachAbort?.();
+        }
+        subscription.removal?.resolve();
+        subscription.removal = null;
+      }
+    }
+    this.updateRetry();
+    connection.want(
+      !this.closed &&
+        (this.wanted.size > 0 ||
+          this.held.size > 0 ||
+          this.sending.size > 0 ||
+          (this.options.keepOpen && this.started)),
+    );
+    for (const subscription of this.wanted.values()) {
+      this.report(subscription, this.statusOf(subscription));
+    }
+  }
+
+  private statusOf(subscription: LiveSubscription): LiveSubscriptionStatus {
+    const { connection } = this;
+    if (connection.state === 'paused') {
+      return PAUSED;
+    }
+    if (this.held.get(subscription.id) === subscription) {
+      return { state: 'live', missed: subscription.missed };
+    }
+    if (this.waiting.has(subscription) && subscription.error && this.retry) {
+      return connection.hidden
+        ? PAUSED
+        : { state: 'retrying', error: subscription.error, retryAt: this.retry.at };
+    }
+    if (connection.retry) {
+      const error = toSubscriptionError(connection.retry.error);
+      return { state: 'retrying', error, retryAt: connection.retry.at };
+    }
+    return CONNECTING;
+  }
+
+  /**
+   * What the server should change: unsubscribes first, so they free room for subscribes. A
+   * replacement on the same topic keeps the old subscription until the server places the new one.
+   * One on another topic that's waiting to retry releases the old one, since holding it could keep
+   * the room another replacement waits for, such as two subscriptions swapping full topics.
+   */
+  private pendingOperations(): Array<ControlEntry> {
+    const entries: Array<ControlEntry> = [];
+    for (const [id, subscription] of this.held) {
+      const wanted = this.wanted.get(id);
+      if (
+        !wanted ||
+        this.removing.has(wanted) ||
+        (wanted.error !== undefined && wanted.topic !== subscription.topic)
+      ) {
+        entries.push({ operation: { kind: 'unsubscribe', id }, subscription });
+      }
+    }
+    for (const subscription of this.wanted.values()) {
+      if (
+        this.held.get(subscription.id) !== subscription &&
+        !this.waiting.has(subscription) &&
+        !this.removing.has(subscription)
+      ) {
+        entries.push({ operation: subscribeOperation(subscription), subscription });
+      }
+    }
+    return entries;
+  }
+
+  private async sync(): Promise<void> {
+    if (this.syncing) {
+      return;
+    }
+    this.syncing = true;
+    try {
+      while (this.connection.state === 'open' && !this.closed) {
+        const generation = this.connection.generation;
+        const batch = this.pendingOperations().slice(0, this.connection.maxOperations);
+        if (batch.length === 0) {
+          this.connection.healthy();
+          return;
+        }
+        for (const entry of batch) {
+          if (entry.operation.kind === 'subscribe') {
+            this.sending.add(entry.subscription);
+          }
+        }
+        const outcome = await this.send(batch.map((entry) => entry.operation)).then(
+          (results) => ({ results }),
+          (error: unknown) => ({ error: toSubscriptionError(error) }),
+        );
+        this.sending.clear();
+        const current = generation === this.connection.generation;
+        if ('results' in outcome) {
+          this.answered(batch, outcome.results, current);
+        } else {
+          this.failed(batch, outcome.error, current);
+        }
+        this.update();
+      }
+    } finally {
+      this.syncing = false;
+    }
+  }
+
+  private answered(
+    batch: Array<ControlEntry>,
+    results: Array<LiveControlOperationResult>,
+    current: boolean,
+  ): void {
+    const remaining = [...results];
+    for (const { operation, subscription } of batch) {
+      const index = remaining.findIndex(
+        (item) => item.id === operation.id && item.kind === operation.kind,
+      );
+      const result = index === -1 ? undefined : remaining.splice(index, 1)[0];
+      if (operation.kind === 'unsubscribe') {
+        if (current && result?.ok && this.held.get(operation.id) === subscription) {
+          this.held.delete(operation.id);
+        }
+        continue;
+      }
+      const isWanted = this.wanted.get(subscription.id) === subscription;
+      if (result?.ok) {
+        if (current) {
+          this.held.set(subscription.id, subscription);
+          subscription.missed = subscription.wasLive && result.missed !== false;
+          subscription.wasLive = true;
+          subscription.error = undefined;
+          if (result.cursor !== undefined) {
+            subscription.cursor = laterCursor(subscription.cursor, result.cursor);
+          }
+        }
+        // A subscription still wanted but answered over a dropped stream is sent again.
+        if (current || !isWanted) {
+          subscription.previousHandle = undefined;
+          this.takePending(subscription)?.resolve();
+        }
+        continue;
+      }
+      const error = result
+        ? new LiveSubscriptionError(result.error.code, result.error.message)
+        : new LiveSubscriptionError(
+            'INTERNAL_ERROR',
+            `live: missing control result for ${operation.id}.`,
+          );
+      if (!isWanted) {
+        this.takePending(subscription)?.reject(error);
+      } else if (!current) {
+        // Sent again over the new stream.
+      } else if (error.retryable) {
+        subscription.error = error;
+        this.waiting.add(subscription);
+      } else {
+        this.refuse(subscription, error);
+      }
+    }
+  }
+
+  /** The request failed as a whole, so the server's view is unknown. A new stream resets it. */
+  private failed(batch: Array<ControlEntry>, error: LiveSubscriptionError, current: boolean): void {
+    // The stream's limit dropped below this request while it was out (a `ready` after the
+    // fallback). The server applied none of it, so the next pass sends it again within the limit.
+    const resend = current && batch.length > this.connection.maxOperations;
+    for (const { operation, subscription } of batch) {
+      if (operation.kind === 'unsubscribe') {
+        if (!resend && subscription.removal && this.wanted.get(subscription.id) === subscription) {
+          // It stays wanted, so the new stream restores it.
+          this.removing.delete(subscription);
+          subscription.removal.reject(error);
+          subscription.removal = null;
+        }
+      } else if (this.wanted.get(subscription.id) !== subscription) {
+        this.takePending(subscription)?.reject(error);
+      } else if (current && !resend && !error.retryable) {
+        this.refuse(subscription, error);
+      }
+    }
+    if (current && !resend) {
+      this.connection.drop(error);
+    }
+  }
+
+  /**
+   * Removes the subscription the handle belongs to. A replacement that's waiting to retry has no
+   * handle of its own yet, so the old handle removes it and whatever the server holds for the id.
+   * One still on its first request is left alone: switching without a gap subscribes the
+   * replacement first and then unsubscribes the old handle. Once placed, the old handle does
+   * nothing.
+   */
+  private remove(owner: LiveSubscription): Promise<void> {
+    // Share an actual removal, even if a replacement arrived while it was in flight.
+    if (owner.removal) {
+      return owner.removal.promise;
+    }
+    const subscription = this.wanted.get(owner.id);
+    if (
+      !subscription ||
+      (subscription !== owner &&
+        (subscription.previousHandle !== owner.handle || subscription.error === undefined))
+    ) {
+      return Promise.resolve();
+    }
+    if (subscription.removal) {
+      return subscription.removal.promise;
+    }
+    this.takePending(subscription)?.reject(
+      new Error('live: subscription was unsubscribed before it was placed.'),
+    );
+    let removal!: Settle;
+    const promise = new Promise<void>((resolve, reject) => {
+      removal = { resolve, reject };
+    });
+    subscription.removal = { ...removal, promise };
+    this.removing.add(subscription);
+    this.waiting.delete(subscription);
+    this.update();
+    return promise;
+  }
+
+  /** Removes it at once. If the server holds it, the next request unsubscribes it. */
+  private abort(subscription: LiveSubscription, reason: unknown): void {
+    if (this.wanted.get(subscription.id) === subscription) {
+      this.wanted.delete(subscription.id);
+      this.waiting.delete(subscription);
+    }
+    this.takePending(subscription)?.reject(reason);
+    this.update();
+  }
+
+  /** A permanent refusal. If it replaced a subscription the server kept, that one is unsubscribed. */
+  private refuse(subscription: LiveSubscription, error: LiveSubscriptionError): void {
+    this.wanted.delete(subscription.id);
+    this.waiting.delete(subscription);
+    this.report(subscription, { state: 'refused', error });
+    this.takePending(subscription)?.reject(error);
+  }
+
+  /** Arms the one retry timer while subscriptions wait for it, or waits for the tab. */
+  private updateRetry(): void {
+    if (![...this.wanted.values()].some((subscription) => subscription.error)) {
+      this.retryAttempt = 0;
+    }
+    if (this.waiting.size === 0) {
+      this.clearRetry();
+    } else if (this.connection.hidden) {
+      if (this.retry?.timer) {
+        clearTimeout(this.retry.timer);
+        this.retry.timer = null;
+      }
+      this.retry ??= { at: 0, timer: null };
+    } else if (!this.retry?.timer) {
+      if (this.retry) {
+        // The timer fired, or was paused, while the tab was hidden.
+        this.retryNow();
+        return;
+      }
+      const delay = backoff(this.options.retryDelay, this.retryAttempt);
+      this.retryAttempt += 1;
+      this.retry = { at: Date.now() + delay, timer: setTimeout(() => this.retryNow(), delay) };
+    }
+  }
+
+  private retryNow(): void {
+    this.clearRetry();
+    this.waiting.clear();
+    this.update();
+  }
+
+  private clearRetry(): void {
+    if (this.retry?.timer) {
+      clearTimeout(this.retry.timer);
+    }
+    this.retry = null;
+  }
+
+  private report(subscription: LiveSubscription, status: LiveSubscriptionStatus): void {
+    if (subscription.reported && sameStatus(subscription.reported, status)) {
+      return;
+    }
+    subscription.reported = status;
+    try {
+      subscription.onStatus?.(status);
+    } catch (error) {
+      this.options.onError(error);
+    }
+  }
+
+  /** A superseded request still needs its signal until its answer settles the promise. */
+  private takePending(subscription: LiveSubscription): Settle | null {
+    if (this.closed || this.wanted.get(subscription.id) !== subscription) {
+      subscription.detachAbort?.();
+    }
+    const pending = subscription.settle;
+    subscription.settle = null;
+    return pending;
+  }
+
+  private parse<Parsed>(data: string): Parsed | undefined {
+    try {
+      return JSON.parse(data) as Parsed;
+    } catch (error) {
+      this.options.onError(error);
+      return undefined;
+    }
+  }
+}
+
+function sameStatus(current: LiveSubscriptionStatus, next: LiveSubscriptionStatus): boolean {
+  switch (next.state) {
+    case 'connecting':
+    case 'paused':
+      return current.state === next.state;
+    case 'live':
+      return current.state === 'live' && current.missed === next.missed;
+    case 'retrying':
+      return (
+        current.state === 'retrying' &&
+        current.retryAt === next.retryAt &&
+        current.error.code === next.error.code
+      );
+    case 'refused':
+      return false;
+  }
+}
+
+function closedError(): Error {
+  return new Error('live: stream is closed.');
+}
+
+function toSubscriptionError(error: unknown): LiveSubscriptionError {
+  if (error instanceof LiveSubscriptionError) {
+    return error;
+  }
+  // A dropped stream, a network failure or a response the client couldn't read.
+  return new LiveSubscriptionError(
+    'CONNECTION_CLOSED',
+    error instanceof Error ? error.message : String(error),
+  );
+}
+
+/**
+ * An event published right after the server placed the subscription can arrive before the answer,
+ * with a newer cursor than the answer's. Keep the newer one; a new epoch always wins.
+ */
+function laterCursor(seen: string | undefined, answered: string): string {
+  if (seen === undefined) {
+    return answered;
+  }
+  const [seenEpoch, seenSeq] = seen.split(':');
+  const [epoch, seq] = answered.split(':');
+  return seenEpoch === epoch && Number(seenSeq) > Number(seq) ? seen : answered;
+}
+
+function subscribeOperation(subscription: LiveSubscription): LiveControlOperation {
+  return {
+    kind: 'subscribe',
+    id: subscription.id,
+    topic: subscription.topic,
+    ...(subscription.lastEventId !== undefined && { lastEventId: subscription.lastEventId }),
+    ...(subscription.wasLive &&
+      subscription.cursor !== undefined && { resume: subscription.cursor }),
+  };
+}

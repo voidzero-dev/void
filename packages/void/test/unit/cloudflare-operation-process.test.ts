@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { createServer, request as httpRequest } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { connect } from 'node:net';
@@ -123,6 +123,7 @@ it.each([
   { logpush: true },
   { logpush: false },
   { observability: { enabled: false }, logpush: false },
+  { tail_consumers: [{ service: 'tail-worker' }] },
 ])(
   'publishes explicit Worker settings from the trigger operation: %j',
   async (settings) => {
@@ -582,6 +583,109 @@ it('reports an absent cf session as authentication failure', async () => {
   expect(JSON.parse(output.stdout).data, output.stderr).toEqual({ loggedIn: false });
   expect(output.stderr).toContain('authentication is required');
 }, 30_000);
+
+/** A cf config home whose directory bindings bind `project` to `profile`, when given. */
+function cfProfileHome(profile: string | undefined) {
+  const home = temporaryDirectory('void-cf-profile-home-');
+  const project = realpathSync(temporaryDirectory('void-cf-profile-project-'));
+  mkdirSync(join(home, 'cloudflare', 'profiles'), { recursive: true });
+  mkdirSync(join(home, 'cloudflare', 'config'), { recursive: true });
+  writeFileSync(
+    join(home, 'cloudflare', 'profiles', 'directory-bindings.json'),
+    JSON.stringify(profile ? { [project]: profile } : {}),
+  );
+  const env: NodeJS.ProcessEnv = {
+    ...systemEnv,
+    HOME: home,
+    USERPROFILE: home,
+    XDG_CONFIG_HOME: home,
+    APPDATA: home,
+    CLOUDFLARE_AUTH_USE_KEYRING: 'false',
+    // Void's runner always pins the profile it resolved for the project.
+    CLOUDFLARE_AUTH_PROFILE: profile ?? 'default',
+  };
+  return { home, project, env };
+}
+
+it.each([
+  ['the profile bound to the project', 'personal'],
+  ['the default profile', undefined],
+] as const)(
+  'signs in to %s, the one every other command uses',
+  async (_, profile) => {
+    // `cf auth login` writes only the default profile. A project bound to another one stayed on
+    // the old user after `void cloudflare login`. The OAuth host is unreachable, so cf stops
+    // right after choosing which profile to sign in, before any browser or network step.
+    const { project, env } = cfProfileHome(profile);
+    const output = await runOperation(
+      project,
+      { type: 'auth.login' },
+      { ...env, WRANGLER_AUTH_DOMAIN: '127.0.0.1:9' },
+    );
+    const { stderr } = decodeCloudflareOperationResult(output);
+    expect(output.status, stderr).not.toBe(0);
+    expect(stderr).toContain('fetch failed');
+    expect(stderr).not.toContain('updates the default profile');
+    expect(stderr).not.toContain('reserved profile name');
+  },
+  30_000,
+);
+
+it.each([
+  ['the profile bound to the project', 'personal'],
+  ['the default profile', undefined],
+] as const)(
+  'signs out of %s and keeps the other profiles',
+  async (_, profile) => {
+    // `cf auth logout` clears only the default profile, so a project bound to another one kept
+    // deploying as that user after `void cloudflare logout` said it had signed out.
+    const { home, project, env } = cfProfileHome(profile);
+    const revoked: Array<string> = [];
+    const revoke = await listen(
+      createServer((request, response) => {
+        let body = '';
+        request.on('data', (chunk: Buffer) => (body += chunk.toString()));
+        request.on('end', () => {
+          revoked.push(new URLSearchParams(body).get('token') ?? '');
+          response.end();
+        });
+      }),
+    );
+    const token = (path: string) => join(home, 'cloudflare', 'config', path);
+    const expiration = new Date(Date.now() + 3_600_000).toISOString();
+    for (const name of ['default', 'personal']) {
+      writeFileSync(
+        token(`${name}.json`),
+        JSON.stringify({
+          oauth_token: `synthetic-${name}-token`,
+          refresh_token: `synthetic-${name}-refresh`,
+          expiration_time: expiration,
+        }),
+      );
+    }
+    const bindings = readFileSync(
+      join(home, 'cloudflare', 'profiles', 'directory-bindings.json'),
+      'utf8',
+    );
+
+    const output = await runOperation(
+      project,
+      { type: 'auth.logout' },
+      { ...env, WRANGLER_REVOKE_URL: `${revoke}/oauth2/revoke` },
+    );
+
+    const signedOut = profile ?? 'default';
+    const kept = signedOut === 'default' ? 'personal' : 'default';
+    expect(output.status, output.stderr).toBe(0);
+    expect(existsSync(token(`${signedOut}.json`)), output.stderr).toBe(false);
+    expect(existsSync(token(`${kept}.json`))).toBe(true);
+    expect(revoked).toEqual([`synthetic-${signedOut}-refresh`]);
+    expect(
+      readFileSync(join(home, 'cloudflare', 'profiles', 'directory-bindings.json'), 'utf8'),
+    ).toBe(bindings);
+  },
+  30_000,
+);
 
 it.each([false, true])(
   'forwards the cf auth whoami failure from auth.token (Global API Key=%s)',

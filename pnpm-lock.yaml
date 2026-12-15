@@ -250,6 +250,9 @@ catalogs:
     '@cloudflare/sandbox':
       specifier: ^1.0.3
       version: 1.0.3
+    '@cloudflare/test-server':
+      specifier: 0.1.8
+      version: 0.1.8
     '@cloudflare/vite-plugin':
       specifier: 2.0.3
       version: 2.0.3
@@ -843,6 +846,9 @@ importers:
       '@cloudflare/sandbox':
         specifier: 'catalog:'
         version: 1.0.3
+      '@cloudflare/test-server':
+        specifier: 'catalog:'
+        version: 0.1.8(@cloudflare/workers-types@5.20261210.1)(@types/node@26.6.12)
       '@cloudflare/vite-plugin':
         specifier: 'catalog:'
         version: 2.0.3(@types/node@26.6.12)(@voidzero-dev/vite-plus-core@8.4.2000(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.4)(tsx@4.23.15)(typescript@7.0.2)(yaml@2.9.1))(workerd@1.20261208.1)
@@ -1030,6 +1036,9 @@ importers:
       vite-plus:
         specifier: 'catalog:'
         version: 1.10.0(@astrojs/compiler-rs@0.5.3)(@types/node@26.6.12)(@vitest/browser-preview@5.1.2)(@vitest/ui@5.1.2)(@voidzero-dev/vite-plus-core@8.4.2000(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.4)(tsx@4.23.15)(typescript@7.0.2)(yaml@2.9.1))(esbuild@0.28.2)(happy-dom@21.0.4)(jiti@2.7.0)(playwright@1.65.2)(sass-embedded@1.108.2)(sass@1.108.2)(svelte@5.60.2)(terser@5.51.4)(tsx@4.23.15)(typescript@7.0.2)(vitest@5.1.2)(yaml@2.9.1)
+      wrangler:
+        specifier: 'catalog:'
+        version: 4.173.1(@types/node@26.6.12)(@vitest/browser-preview@5.1.2)(@vitest/ui@5.1.2)(@voidzero-dev/vite-plus-core@8.4.2000(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.4)(tsx@4.23.15)(typescript@7.0.2)(yaml@2.9.1))(vitest@5.1.2)
       zod:
         specifier: ^4.6.7
         version: 4.6.7
@@ -1285,6 +1294,9 @@ importers:
       '@voidcloud/api':
         specifier: workspace:*
         version: link:../api
+      hono:
+        specifier: 'catalog:'
+        version: 4.13.26
       jose:
         specifier: 'catalog:'
         version: 6.3.1
@@ -2398,6 +2410,24 @@ importers:
         specifier: workspace:*
         version: link:../../packages/void
 
+  test/fixtures/react-19-0:
+    devDependencies:
+      '@vitejs/plugin-react':
+        specifier: 'catalog:'
+        version: 6.3.1(@voidzero-dev/vite-plus-core@8.4.2000(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.4)(tsx@4.23.15)(typescript@7.0.2)(yaml@2.9.1))
+      '@void/react':
+        specifier: workspace:*
+        version: link:../../../packages/react
+      react:
+        specifier: 19.0.0
+        version: 19.0.0
+      react-dom:
+        specifier: 19.0.0
+        version: 19.0.0(react@19.0.0)
+      void:
+        specifier: workspace:*
+        version: link:../../../packages/void
+
   test/fixtures/sveltekit-v2:
     devDependencies:
       '@sveltejs/adapter-cloudflare':
@@ -3177,6 +3207,14 @@ packages:
 
   '@cloudflare/sandbox@1.0.3':
     resolution: {integrity: sha512-QbpiKDVztiRSG3CETxsocYc16CviM0tV2DzPU9MIcAX09Ee+j7MDS5ec6gJfMCv+rDd1hOGvOJOQ4ztCTuZj2Q==}
+
+  '@cloudflare/test-server@0.1.8':
+    resolution: {integrity: sha512-213D0ZM/FpeewJQedbR+aRJE5jc+aZ1M2znROC2qyIGZOI/wjfFEyLOxtd9uE68pFPcmBke9XOc4CnOHqmeXpg==}
+    peerDependencies:
+      '@cloudflare/workers-types': ^5.20261201.1
+    peerDependenciesMeta:
+      '@cloudflare/workers-types':
+        optional: true
 
   '@cloudflare/unenv-preset@2.16.2':
     resolution: {integrity: sha512-JBP1+Z7ZSNG/d4mRP+y8VC5dka3tZVMLEZRvS+rzQ4DGV1EoxRFQckcJTTkXbHSQiTj0DtNI01Zwb/V2fX0mvQ==}
@@ -9820,6 +9858,11 @@ packages:
   rc9@3.1.0:
     resolution: {integrity: sha512-ufjkNVzbRHKcCOmTahZkmVsyc3W+MSk3jY03m+a7tGHkIsdVMG9l10/3HvFbWkkKzY5VFp3pkRsIo/UYgmFL7Q==}
 
+  react-dom@19.0.0:
+    resolution: {integrity: sha512-4GV5sHFG0e/0AD4X+ySy6UJd3jVl1iNsNHdpad0qhABJ11twS3TTBnseqsKurKcsNqCEFeGL3uLpVChpIO3QfQ==}
+    peerDependencies:
+      react: ^19.0.0
+
   react-dom@19.3.1:
     resolution: {integrity: sha512-Y0bARz53lhEC1NMCASs0/j+faB/zqt3R8hpvg1e8+61ZVJ4UL0UdC4cBbXfZMcIuhrfgeILTLe+ZeBCavQPtKQ==}
     peerDependencies:
@@ -9862,6 +9905,10 @@ packages:
       react: ^19.3.1
       react-dom: ^19.3.1
       webpack: ^5.59.0
+
+  react@19.0.0:
+    resolution: {integrity: sha512-V8AVnmPIICiWpGfm6GLzCR/W5FXLchHop40W4nXBmdlEceh16rCN8O8LNWm5bh5XUX91fh7KpA+W0TgMKmgTpQ==}
+    engines: {node: '>=0.10.0'}
 
   react@19.3.1:
     resolution: {integrity: sha512-QNhWdt7nrgVWWQG58QuGsAR3jv3Hbe4mb4vz7w2csnHavciZJgda1CPNaldF6eVxv90ud3jUXpKlHL69gO38yw==}
@@ -10176,6 +10223,9 @@ packages:
   sax@1.6.1:
     resolution: {integrity: sha512-42tBVwLWnaQvW5zc4HbZrTuWccECCZfBi92FDuwtqxasH+JbPB3/FOKb1m222K42R4WxuxzzMsTswfzgtSu64Q==}
     engines: {node: '>=11.0.0'}
+
+  scheduler@0.25.0:
+    resolution: {integrity: sha512-xFVuu11jh+xcO7JOAGJNOXld8/TcEHK/4CituBUeUb5hqxJLj9YuemAEuvm9gQ/+pgXYfbQuqAkiYu+u7YEsNA==}
 
   scheduler@0.28.0:
     resolution: {integrity: sha512-juorfCmIkIw8tT+p5BXSm6PJjQF/ycEYmKyzURCIt/RaZIhL+PulbQ9Yu2z1HdOJDdqDTlxA1+xKBmHXJsczAw==}
@@ -12234,6 +12284,19 @@ snapshots:
     dependencies:
       aws4fetch: 1.0.20
       zod: 4.6.7
+
+  '@cloudflare/test-server@0.1.8(@cloudflare/workers-types@5.20261210.1)(@types/node@26.6.12)':
+    dependencies:
+      '@cloudflare/build-output-utils': 1.0.2
+      '@cloudflare/config': 1.1.1
+      miniflare: 5.20261208.1(@types/node@26.6.12)
+    optionalDependencies:
+      '@cloudflare/workers-types': 5.20261210.1
+    transitivePeerDependencies:
+      - '@types/node'
+      - bufferutil
+      - kerberos
+      - utf-8-validate
 
   '@cloudflare/unenv-preset@2.16.2(unenv@2.0.0-rc.24)(workerd@1.20261208.1)':
     dependencies:
@@ -18996,6 +19059,11 @@ snapshots:
       defu: 6.1.7
       destr: 2.0.5
 
+  react-dom@19.0.0(react@19.0.0):
+    dependencies:
+      react: 19.0.0
+      scheduler: 0.25.0
+
   react-dom@19.3.1(react@19.3.1):
     dependencies:
       react: 19.3.1
@@ -19046,6 +19114,8 @@ snapshots:
       webpack: 5.113.0(cssnano@9.9.0(postcss@8.5.34))(csso@5.0.5)(esbuild@0.28.2)(lightningcss@1.33.0)(postcss@8.5.34)(sharp@0.35.6(@types/node@26.6.12))(svgo@4.1.0)
       webpack-sources: 3.7.1
     optional: true
+
+  react@19.0.0: {}
 
   react@19.3.1: {}
 
@@ -19457,6 +19527,8 @@ snapshots:
       '@bruits/satteri-win32-x64-msvc': 0.11.7
 
   sax@1.6.1: {}
+
+  scheduler@0.25.0: {}
 
   scheduler@0.28.0: {}
 

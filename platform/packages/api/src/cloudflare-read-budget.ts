@@ -54,8 +54,6 @@ import { isDevBypass } from './env.ts';
 import type { ApiEnv } from './env.ts';
 import { parseRetryAfter } from './retry-after.ts';
 
-export type { ReadKind } from './cloudflare-read-budget-store.ts';
-
 /** The fixed counter instance. `platform:` never collides with `account:<userId>`. */
 export const READ_BUDGET_COUNTER_NAME = 'platform:cloudflare-read-budget';
 const RPC_TIMEOUT_MS = 2000;

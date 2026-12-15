@@ -1,7 +1,7 @@
 import { parseSync } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { getRawRuntimeEnv } from '../../src/runtime/env/raw.ts';
-import { getRuntimeRequestResource, withRuntimeEnv } from '../../src/runtime/env/runtime.ts';
+import { getRuntimeRequestResource, withFrameworkRequest } from '../../src/runtime/env/runtime.ts';
 import {
   injectSvelteKitBuildHooks,
   injectSvelteKitHooks,
@@ -42,7 +42,7 @@ export async function get_hooks ( ) {
     });
     const load = vi.fn(async (id: string) => {
       if (id === 'void/_env') {
-        return { withRuntimeEnv };
+        return { withFrameworkRequest };
       }
       if (id === '/trigger.js') {
         return { handleDevTrigger: dispatch };
@@ -87,8 +87,9 @@ export async function get_hooks ( ) {
     it.each([
       ['Kit 2 in workerd', { platform: true, workerd: true, scoped: true }],
       ['Kit 3 in workerd', { platform: false, workerd: true, scoped: true }],
-      // Kit prerenders in Node, which cannot load cloudflare:workers.
-      ['Kit 3 prerendering in Node', { platform: false, workerd: false, scoped: false }],
+      // Kit prerenders in Node, which cannot load cloudflare:workers. There is no env,
+      // but each prerendered request is still a request of its own.
+      ['Kit 3 prerendering in Node', { platform: false, workerd: false, scoped: true }],
     ])('runs requests of %s in the request scope it can reach', async (_name, kit) => {
       if (kit.workerd) {
         vi.stubGlobal('navigator', { userAgent: 'Cloudflare-Workers' });
@@ -108,7 +109,7 @@ export async function get_hooks ( ) {
       });
       const load = vi.fn(async (id: string) => {
         if (id === '/void/env.mjs') {
-          return { withRuntimeEnv };
+          return { withFrameworkRequest };
         }
         if (id === 'cloudflare:workers') {
           return { env };

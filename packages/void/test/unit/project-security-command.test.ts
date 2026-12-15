@@ -96,7 +96,7 @@ it('calls the rescan cost an estimate, also from a platform that sends only wors
   const preview = {
     deploymentId: 'dep_1',
     alreadyScanned: false,
-    model: '@cf/deepseek-ai/deepseek-v4.1-flash-1017',
+    model: '@cf/deepseek-ai/deepseek-v4.1-flash-1214',
     budget: null,
   };
   for (const amounts of [{ estimatedUsd: 0.504, worstCaseUsd: 0.504 }, { worstCaseUsd: 0.504 }]) {
@@ -246,7 +246,7 @@ describe('void project security', () => {
     const root = linked();
     const choices = {
       choices: [
-        { id: '@cf/deepseek-ai/deepseek-v4.1-flash-1017', thirdParty: false },
+        { id: '@cf/deepseek-ai/deepseek-v4.1-flash-1214', thirdParty: false },
         { id: '@cf/zai-org/glm-5.3', thirdParty: false },
       ],
     };
@@ -261,7 +261,7 @@ describe('void project security', () => {
     const out = captureOutput();
     await run(root, ['security', 'model']);
     const lines = out.output().split('\n');
-    expect(lines).toContain('  Choices    @cf/deepseek-ai/deepseek-v4.1-flash-1017');
+    expect(lines).toContain('  Choices    @cf/deepseek-ai/deepseek-v4.1-flash-1214');
     expect(lines).toContain('             @cf/zai-org/glm-5.3');
     expect(lines).toContain(
       '  Change     void project security model <id>   or   void project security model --default',
@@ -269,7 +269,7 @@ describe('void project security', () => {
     // The model asked for is the one in use: no second line repeats it.
     expect(out.output()).not.toContain('Asked for');
     await expect(run(root, ['security', 'model', 'x/y'])).rejects.toThrow(
-      'x/y is not a security audit model. Models you can pick: @cf/deepseek-ai/deepseek-v4.1-flash-1017, @cf/zai-org/glm-5.3.',
+      'x/y is not a security audit model. Models you can pick: @cf/deepseek-ai/deepseek-v4.1-flash-1214, @cf/zai-org/glm-5.3.',
     );
   });
 });

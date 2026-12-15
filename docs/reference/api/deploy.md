@@ -21,7 +21,7 @@ const { artifact, assets, warnings } = await prepareDeployArtifact('/path/to/app
 for (const warning of warnings) console.warn(warning);
 ```
 
-`artifact` contains the deployment manifest, asset metadata, and any Worker modules. `assets` maps asset URL paths to base64 bytes. `warnings` lists notices to show the app's developer, such as [`cloudflare` settings](/reference/config#cloudflare) that a Void platform ignores. It is empty when there is nothing to report. SPAs and static sites use the same output directory and routing configuration as `void deploy`. Keep the prepared result unchanged while requesting [publish approval](/guide/platform/administration/connected-apps).
+`artifact` contains the deployment manifest, asset metadata, and any Worker modules. `assets` maps asset URL paths to base64 bytes. `warnings` lists notices to show the app's developer, such as `cloudflare` keys a Void platform skips. It is empty when there is nothing to report. When the app sets [`cloudflare` keys](/reference/cloudflare-platform-support) a Void platform can't honor, `prepareDeployArtifact` throws an error naming them. SPAs and static sites use the same output directory and routing configuration as `void deploy`. Keep the prepared result unchanged while requesting [publish approval](/guide/platform/administration/connected-apps).
 
 Use this API for built Cloudflare Worker apps, SPAs, and static sites. For Node targets, Pages `output: 'static'`, remote data, deploy-time prerendering, Sandbox, or Live resources, use `void deploy`.
 

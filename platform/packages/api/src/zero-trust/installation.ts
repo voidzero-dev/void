@@ -159,11 +159,12 @@ export function assertExistingProjectsChoice(
     input.publicAccess &&
     (input.existingProjects === 'protected' ||
       input.protectNewProjects ||
+      input.publicApproval === 'admin' ||
       input.identityProviderIds.length ||
       input.policyIds.length)
   ) {
     throw new ZeroTrustUnavailableError(
-      'Public app access cannot require identities or protect new projects.',
+      'Public app access cannot require identities, protect new projects or require approval to go public.',
     );
   }
   if (input.publicAccess && current?.enabled && !current.publicAccess) {
@@ -195,6 +196,25 @@ export function assertExistingProjectsChoice(
       'Zero Trust is already enabled, so existing projects keep their protection. Omit the existing-projects choice, and change individual projects with `void platform zero-trust project-protect` or `project-public`.',
     );
   }
+}
+
+/**
+ * The defaults a configure saves. An omitted choice keeps the saved value, so a rerun never
+ * weakens it; a first protected configuration protects new projects and needs `admin` approval.
+ */
+export function configuredZeroTrustDefaults(
+  current: ZeroTrustConfiguration | null,
+  input: ZeroTrustConfigureInput,
+): Pick<ZeroTrustConfiguration, 'protectNewProjects' | 'publicApproval'> {
+  if (input.publicAccess) {
+    return { protectNewProjects: false, publicApproval: 'project' };
+  }
+  // Public-only rules saved nothing a protected configuration should inherit.
+  const saved = current?.publicAccess ? null : current;
+  return {
+    protectNewProjects: input.protectNewProjects ?? saved?.protectNewProjects ?? true,
+    publicApproval: input.publicApproval ?? saved?.publicApproval ?? 'admin',
+  };
 }
 
 const sameIds = (left: ReadonlyArray<string>, right: ReadonlyArray<string>) =>
@@ -269,7 +289,8 @@ export async function configurePlatformZeroTrust(
         if (
           current.accountId !== accountId ||
           !!current.publicAccess !== !!input.publicAccess ||
-          current.protectNewProjects !== input.protectNewProjects ||
+          current.protectNewProjects !==
+            configuredZeroTrustDefaults(current, input).protectNewProjects ||
           !sameIds(current.identityProviderIds, input.identityProviderIds) ||
           !sameIds(current.policyIds, input.policyIds)
         ) {
@@ -279,6 +300,7 @@ export async function configurePlatformZeroTrust(
         }
         return {
           ...current,
+          publicApproval: input.publicApproval ?? current.publicApproval,
           revision: current.revision + 1,
           credential,
           teamDomain: selection.teamDomain,
@@ -298,7 +320,7 @@ export async function configurePlatformZeroTrust(
           : {}),
         revision: (current?.revision ?? 0) + 1,
         enabled: current?.enabled ?? false,
-        protectNewProjects: input.protectNewProjects,
+        ...configuredZeroTrustDefaults(current, input),
         accountId,
         teamDomain: selection.teamDomain,
         identityProviderIds: [...input.identityProviderIds],

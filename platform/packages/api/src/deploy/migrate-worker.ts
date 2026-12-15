@@ -8,6 +8,8 @@ import type { ApiEnv } from '../env.ts';
 import { generateId } from '../id.ts';
 import type { DeployLogger } from '../observability/logger.ts';
 import type { provisionBindings } from '../provisioning/provision.ts';
+import { DispatchLimitError, getDeployTimeWorker } from '../routing-limits.ts';
+import type { PlanLimits } from '../tiers.ts';
 import type { DeployManifest, DeployEvent, Deployment, DeploymentStatus } from '../types.ts';
 import { assertDeploymentCanProceed } from './guards.ts';
 import {
@@ -60,6 +62,8 @@ export async function migrateDeploymentWorker(input: {
   readonly workerBindings: Awaited<ReturnType<typeof provisionBindings>>;
   readonly workerName: string;
   readonly actor: ApiEnv['Variables']['user'];
+  /** The owner's plan limits; the probes run under them, as requests do, and migrations without. */
+  readonly planLimits: Readonly<PlanLimits>;
   /** When the uploads of a queued deployment run must end (epoch ms); undefined outside one. */
   readonly deadline: number | undefined;
 }) {
@@ -75,8 +79,14 @@ export async function migrateDeploymentWorker(input: {
     workerBindings,
     workerName,
     actor,
+    planLimits,
     deadline,
   } = input;
+  const limitSource = { planLimits, manifestLimits: manifest.limits };
+  const probeWorker = () =>
+    getDeployTimeWorker(context.env.DISPATCH, workerName, limitSource, 'probe');
+  const migrationWorker = () =>
+    getDeployTimeWorker(context.env.DISPATCH, workerName, limitSource, 'migration');
 
   let migrationsApplied = 0;
   const pending = (manifest.migrations?.pending ?? 0) > 0;
@@ -102,13 +112,17 @@ export async function migrateDeploymentWorker(input: {
     };
     const readinessError = 'worker readiness probe failed: new worker not reachable after retries';
     let readinessFailure = 'no readiness attempts completed';
+    // A cold isolate's first request also pays its lazy start-up work, so a
+    // probe over a limit gets one more try on the warm isolate; a second
+    // failure is the app's steady state and fails the deploy at once.
+    let readinessLimitRetried = false;
     try {
       await retryWithBackoff<true>(
         async (attempt) => {
           const attemptStart = Date.now();
           const maxAttempts = CF_READINESS_RETRY.maxRetries + 1;
           try {
-            const userWorker = context.env.DISPATCH.get(workerName);
+            const userWorker = probeWorker();
             const readyResponse = await userWorker.fetch(
               new Request('https://internal/__void/ready', {
                 signal: AbortSignal.timeout(10_000),
@@ -144,6 +158,12 @@ export async function migrateDeploymentWorker(input: {
             });
             return undefined;
           } catch (err) {
+            if (err instanceof DispatchLimitError) {
+              if (readinessLimitRetried) {
+                throw err;
+              }
+              readinessLimitRetried = true;
+            }
             readinessFailure = `last readiness request threw: ${err instanceof Error ? err.message : String(err)}`;
             logger.warn('migrate', 'readiness_probe_attempt_failed', {
               attempt,
@@ -160,8 +180,11 @@ export async function migrateDeploymentWorker(input: {
           errorMessage: readinessError,
         },
       );
-    } catch {
-      throw new Error(`${readinessError} (${readinessFailure})`);
+    } catch (err) {
+      if (err instanceof DispatchLimitError) {
+        throw new Error(`The readiness probe ${err.message}`, { cause: err });
+      }
+      throw new Error(`${readinessError} (${readinessFailure})`, { cause: err });
     }
     if (!manifest.migrations || !pending) {
       markPhase('worker_ready');
@@ -177,11 +200,7 @@ export async function migrateDeploymentWorker(input: {
     const manifestProtocol = manifest.migrations.protocolVersion;
     const probe =
       manifestProtocol === 2
-        ? await probeWorkerMigrationCapabilities(
-            context.env.DISPATCH.get(workerName),
-            proxyToken,
-            logger,
-          )
+        ? await probeWorkerMigrationCapabilities(probeWorker(), proxyToken, logger)
         : null;
     const stableCapabilities = probe && probe.ok ? probe.caps : null;
     const canUseStable =
@@ -226,7 +245,7 @@ export async function migrateDeploymentWorker(input: {
         const stableOutcome = await context.get('db').transaction(async (tx) => {
           await lockProjectForDeploy(tx);
           const appResult = await dispatchStableAppMigration(
-            context.env.DISPATCH.get(workerName),
+            migrationWorker(),
             proxyToken,
             attemptId,
             deployment.id,
@@ -266,11 +285,7 @@ export async function migrateDeploymentWorker(input: {
           // Persist the remotely committed app result before auth runs, and
           // release the project lock before this request's 300-second timeout.
           await context.get('db').transaction(lockProjectForDeploy);
-          await dispatchStableAuthMigration(
-            context.env.DISPATCH.get(workerName),
-            proxyToken,
-            deadline,
-          );
+          await dispatchStableAuthMigration(migrationWorker(), proxyToken, deadline);
         }
       } else {
         const result = await context.get('db').transaction(async (tx) => {
@@ -279,7 +294,7 @@ export async function migrateDeploymentWorker(input: {
             async (attempt) => {
               const attemptStart = Date.now();
               const maxAttempts = CF_MIGRATION_RETRY.maxRetries + 1;
-              const userWorker = context.env.DISPATCH.get(workerName);
+              const userWorker = migrationWorker();
               const migrateResponse = await userWorker.fetch(
                 new Request('https://internal/__void/migrate', {
                   method: 'POST',

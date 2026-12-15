@@ -22,7 +22,7 @@ import {
   storedLiveProject,
 } from './security-fixtures.ts';
 
-const CF = '@cf/deepseek-ai/deepseek-v4.1-flash-1017';
+const CF = '@cf/deepseek-ai/deepseek-v4.1-flash-1214';
 const CF_2 = '@cf/zai-org/glm-5.3';
 const OPUS = 'anthropic/claude-opus-5.5';
 const NOTICE = {

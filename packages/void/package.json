@@ -1,6 +1,6 @@
 {
   "name": "void",
-  "version": "1.15.0",
+  "version": "1.16.0",
   "description": "Full-stack framework and deployment CLI for Cloudflare Workers, powered by Vite.",
   "homepage": "https://void.cloud",
   "bugs": {
@@ -48,7 +48,8 @@
     "#self/runtime/migration-handler-mysql": "./dist/runtime/db/migrations/mysql-handler.mjs",
     "#self/runtime/ws-server": "./dist/runtime/ws/server.mjs",
     "#self/runtime/workflow-entry": "./dist/runtime/workflows/entry.mjs",
-    "#self/runtime/routing": "./dist/runtime/routing/index.mjs"
+    "#self/runtime/routing": "./dist/runtime/routing/index.mjs",
+    "#self/runtime/csp": "./dist/runtime/csp/middleware.mjs"
   },
   "exports": {
     ".": {
@@ -116,11 +117,6 @@
       "types": "./dist/runtime/auth/index.d.mts",
       "import": "./dist/runtime/auth/index.mjs",
       "require": "./dist/runtime/auth/index.mjs"
-    },
-    "./auth/access-identity": {
-      "types": "./dist/runtime/auth/access-identity.d.mts",
-      "import": "./dist/runtime/auth/access-identity.mjs",
-      "require": "./dist/runtime/auth/access-identity.mjs"
     },
     "./auth/cloudflare-access": {
       "types": "./dist/runtime/auth/cloudflare-access.d.mts",
@@ -409,6 +405,7 @@
     "@cloudflare/config": "catalog:",
     "@cloudflare/runtime-types": "catalog:",
     "@cloudflare/sandbox": "catalog:",
+    "@cloudflare/test-server": "catalog:",
     "@cloudflare/vite-plugin": "catalog:",
     "@cloudflare/workers-auth": "catalog:",
     "@cloudflare/workers-types": "catalog:",
@@ -473,6 +470,7 @@
     "valibot": "^1.5.0",
     "vite": "catalog:",
     "vite-plus": "catalog:",
+    "wrangler": "catalog:",
     "zod": "^4.6.7"
   },
   "peerDependencies": {

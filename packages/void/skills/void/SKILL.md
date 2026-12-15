@@ -15,7 +15,18 @@ Choose the relevant page under that docs root.
   Use `guide/pages-routing/` for Void Pages or `integrations/frameworks/` for framework integrations.
 - Use `reference/api.md` for public `void` and `@void/*` imports and `reference/config.md`
   for authored settings. Feature guides live under `guide/`.
-- For tests, read `guide/testing.md`. Use `void/testing` for local bindings, not `void/_env`.
+- For static files and Worker routing on Cloudflare, see `guide/edge/static-assets.md`.
+  Void can serve copied public files directly. Use middleware or a route when server code must run.
+- For tests, read `guide/testing.md`. Import `createTestEnv()` from `void/testing` for functions
+  that need local bindings or a test user. For HTTP requests through middleware, routes,
+  pages or Better Auth, run `vp build` first and use `createTestApp()` from `void/testing`.
+  Use a Cloudflare Worker build, including Pages with prerendering. Supply required values
+  in `vars`, including a test `DATABASE_URL` for PostgreSQL or MySQL. Read `app.url` and
+  `app.env` again after each reset. Void doesn't migrate or reset external databases.
+- For per-request state, read `guide/request-state.md`. Use `requestLocal()` from `void`, not
+  `authContext` or a new `AsyncLocalStorage`.
+- For a Content Security Policy, set `csp` in `void.config.ts` and pass `useNonce()` to inline
+  `<style>` or `<script>` tags in components. See `guide/pages-routing/content-security-policy.md`.
 - Find the command group in `reference/cli.md` and read its page for syntax and target.
   Use the Void CLI for Cloudflare operations. See `guide/deployment.md` for app deploys and
   `guide/self-hosted-platform.md` for platform installation and recovery.

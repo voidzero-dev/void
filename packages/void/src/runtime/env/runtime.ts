@@ -1,3 +1,5 @@
+import { readRequestResource } from '../request-local.ts';
+import { getRequestScope, openRequest } from '../request-scope.ts';
 /**
  * Public runtime env API — exposed via "void/_env".
  *
@@ -5,7 +7,6 @@
  * Internal platform bindings (__VOID_*, __PROJECT_*) are filtered
  * from getRuntimeEnv() and blocked in getRuntimeBinding().
  */
-import { AsyncLocalStorage } from 'node:async_hooks';
 import {
   envContext,
   asEnv,
@@ -18,16 +19,6 @@ import type { RuntimeEnv } from './raw.ts';
 
 export type { RuntimeEnv };
 
-type RuntimeRequestScope = {
-  resources: Map<object, unknown>;
-};
-
-// Shared across copies of this module for the reason given at `envContext`.
-const REQUEST_SCOPE_SYMBOL: unique symbol = Symbol.for('void.runtimeRequestScope.v1');
-const shared = globalThis as { [REQUEST_SCOPE_SYMBOL]?: AsyncLocalStorage<RuntimeRequestScope> };
-shared[REQUEST_SCOPE_SYMBOL] ??= new AsyncLocalStorage<RuntimeRequestScope>();
-const runtimeRequestContext = shared[REQUEST_SCOPE_SYMBOL];
-
 /** @internal Reuse a resource only within the current runtime request. */
 export function getRuntimeRequestResource<T>(
   // oxlint-disable-next-line quality/no-object-parameters -- The request cache keys entries by object identity.
@@ -35,46 +26,46 @@ export function getRuntimeRequestResource<T>(
   initialize: () => T,
   outsideScope?: () => T,
 ): T {
-  const scope = runtimeRequestContext.getStore();
+  const scope = getRequestScope();
   if (!scope) {
     if (outsideScope) {
       return outsideScope();
     }
     throw new Error('env: Request-scoped resource is unavailable outside a runtime handler.');
   }
-  if (scope.resources.has(key)) {
-    return scope.resources.get(key) as T;
-  }
-  const resource = initialize();
-  scope.resources.set(key, resource);
-  return resource;
+  return readRequestResource(scope.resources, key, initialize);
 }
 
+/**
+ * Run one of Void's entry points (fetch, cron, queue, email, Durable Object call) as one
+ * request. Inside an existing request, such as a rewrite, only the env changes.
+ */
 export function withRuntimeEnv<T>(env: unknown, fn: () => T): T {
-  const resolved = asEnv(env);
-  if (!resolved) {
-    return fn();
-  }
-  if (runtimeRequestContext.getStore()) {
-    return envContext.run(resolved, fn);
-  }
+  return enterRequest(env, fn, true);
+}
 
-  const scope: RuntimeRequestScope = { resources: new Map() };
-  return envContext.run(resolved, () => runtimeRequestContext.run(scope, fn));
+/**
+ * @internal Run a framework's request (Astro, SvelteKit, Nuxt, React Router, TanStack
+ * Start, vinext) or a framework app's cron or queue batch as one request. Void doesn't
+ * carry D1 bookmarks for these, so `void/db` reads D1 from the primary.
+ */
+export function withFrameworkRequest<T>(env: unknown, fn: () => T): T {
+  return enterRequest(env, fn, false);
+}
+
+function enterRequest<T>(env: unknown, fn: () => T, sharesD1Session: boolean): T {
+  const resolved = asEnv(env);
+  const run = resolved ? () => envContext.run(resolved, fn) : fn;
+  return getRequestScope() ? run() : openRequest(run, sharesD1Session);
 }
 
 /**
  * @internal Run `fn` as a new request with `env`, even inside another request. `void/testing`
  * uses it so a nested `run()` never reuses the outer request's database client or session.
  */
-export function withRuntimeRequest<T>(env: RuntimeEnv, fn: () => T): T {
-  const scope: RuntimeRequestScope = { resources: new Map() };
-  return envContext.run(env, () => runtimeRequestContext.run(scope, fn));
-}
-
-export function withRuntimeBindings<T>(env: unknown, fn: () => T): T {
-  const bindings = asEnv(env);
-  return bindings ? envContext.run(bindings, fn) : fn();
+export function withRuntimeRequest<T>(env: RuntimeEnv, fn: () => T | Promise<T>): Promise<T> {
+  // Await inside the env: `fn` can return a lazy thenable, such as a Drizzle query.
+  return openRequest(() => envContext.run(env, async () => fn()), true);
 }
 
 /** Whether `name` is a framework binding hidden from user code; `rawEnv` is the unfiltered env. */

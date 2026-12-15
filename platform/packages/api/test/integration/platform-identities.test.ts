@@ -53,7 +53,7 @@ describe('platform company enrollment', () => {
       provider_id: 'new-user',
       email: 'personal@example.net',
       role: 'user',
-      plan: 'custom',
+      plan: 'standard',
     });
     expect(await env.db.select().from(platformCompanyIdentities)).toMatchObject([
       { user_id: result.user.id, subject: 'employee-123' },

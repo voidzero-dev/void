@@ -18,16 +18,16 @@ import {
 import { mergeAndLintRoutingRules } from './cli/deploy-managed-events.ts';
 import { assembleVoidManifest } from './cli/deploy-managed-static.ts';
 import {
-  findIgnoredManagedCloudflareSettings,
-  formatIgnoredManagedCloudflareWarning,
+  findRefusedManagedCloudflareKeys,
+  checkManagedCloudflareBindings,
+  managedCloudflareLeftoverNote,
+  managedCloudflareRefusal,
+  managedCloudflareSkipNotes,
+  managedRunWorkerFirstRefusal,
+  managedVoidConfig,
 } from './cli/managed-cloudflare-config.ts';
-import {
-  buildStaticManifest,
-  collectAndHashAssets,
-  collectWorkerFiles,
-  resolveBrowserBinding,
-  resolveImagesBinding,
-} from './cli/package.ts';
+import { resolveManagedCloudflareSettings } from './cli/managed-cloudflare-support.ts';
+import { buildStaticManifest, collectAndHashAssets, collectWorkerFiles } from './cli/package.ts';
 import { detectPreset } from './cli/preset.ts';
 import { readConfig, isNodeTarget } from './config.ts';
 import { collectRevalidate } from './isr-config.ts';
@@ -85,7 +85,10 @@ export type PreparedDeployArtifact = {
   artifact: DeployArtifact;
   /** Static asset bytes keyed by URL path, encoded as base64. */
   assets: Record<string, string>;
-  /** Human-readable notices about the app's configuration, such as settings the deployment ignores. */
+  /**
+   * Human-readable notices about the app's configuration, such as `cloudflare` settings a Void
+   * platform skips. Settings it cannot honor throw instead.
+   */
   warnings: Array<string>;
 };
 
@@ -94,15 +97,25 @@ export async function prepareDeployArtifact(
   root: string = process.cwd(),
 ): Promise<PreparedDeployArtifact> {
   root = resolve(root);
-  const config = readConfig(root);
-  if (isNodeTarget(config.target) || config.output === 'static') {
+  const authoredConfig = readConfig(root);
+  if (isNodeTarget(authoredConfig.target) || authoredConfig.output === 'static') {
     throw new Error('Artifact preparation requires a Void Cloudflare Worker build.');
   }
+  const refusal =
+    managedCloudflareRefusal(findRefusedManagedCloudflareKeys(authoredConfig)) ??
+    managedRunWorkerFirstRefusal(authoredConfig);
+  if (refusal) {
+    throw refusal;
+  }
+  const config = managedVoidConfig(authoredConfig);
   function warningsFor(manifest: DeployManifest): Array<string> {
-    const warning = formatIgnoredManagedCloudflareWarning(
-      findIgnoredManagedCloudflareSettings(config, manifest),
-    );
-    return warning ? [warning] : [];
+    const { unprovided, leftovers } = checkManagedCloudflareBindings(config, manifest);
+    const error = managedCloudflareRefusal(unprovided);
+    if (error) {
+      throw error;
+    }
+    const leftoverNote = managedCloudflareLeftoverNote(leftovers);
+    return [...managedCloudflareSkipNotes(config), ...(leftoverNote ? [leftoverNote] : [])];
   }
   let preset = resolveStaticDeployPreset(root, config);
   let analysis: Awaited<ReturnType<typeof analyzeApplication>> | undefined;
@@ -165,6 +178,7 @@ export async function prepareDeployArtifact(
   const migrations = validateDeployMigrations(
     paths.migrationsDir,
     analysis.migrations,
+    dialect,
     paths.sourceRelative,
   );
   const { schedules, queues } = toManifestSchedulesAndQueues(analysis.jobs, analysis.queues);
@@ -183,8 +197,7 @@ export async function prepareDeployArtifact(
     false,
     {
       bindings,
-      browser: resolveBrowserBinding(config, bindings),
-      images: resolveImagesBinding(config),
+      cloudflareSettings: resolveManagedCloudflareSettings(config, bindings),
       alwaysUseHttps: config.routing?.alwaysUseHttps,
       storage: config.storage,
       database: typeof config.database === 'object' ? config.database : undefined,

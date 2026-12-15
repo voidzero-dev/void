@@ -14,6 +14,7 @@ export {
   FLAGS_MANIFEST_VERSION,
   IMAGES_MANIFEST_VERSION,
   STORAGE_MANIFEST_VERSION,
+  WORKER_SETTINGS_MANIFEST_VERSION,
   WORKFLOWS_MANIFEST_VERSION,
   SUPPORTED_MANIFEST_VERSIONS,
 } from './manifest-version.ts';
@@ -271,6 +272,9 @@ export type LiveManifestMeta = {
   migrations?: ReadonlyArray<LiveMigrationMeta>;
 };
 
+/** Smart Placement for the app Worker, as in Wrangler's `placement`. */
+export type WorkerPlacement = { mode: 'smart' | 'off'; hint?: string };
+
 export type DurableObjectManifestMeta = {
   bindings: ReadonlyArray<{ bindingName: string; className: string; storage: 'sqlite' }>;
   /** Verified by the platform; never accepted from a deployment client. */
@@ -299,6 +303,10 @@ export type DeployManifest = {
     browser?: string;
     /** Cloudflare Images binding name. Requires manifest version 9 or later. */
     images?: string;
+    /** Workers AI binding name, bound to the platform proxy. Requires manifest version 10 or later. */
+    workersAi?: string;
+    /** Worker version metadata binding name. Requires manifest version 10 or later. */
+    versionMetadata?: string;
     /** Provisions the FLAGS binding on a manifest v8 Worker. */
     flagship?: true;
   };
@@ -329,7 +337,10 @@ export type DeployManifest = {
   workerMain?: string;
   compatibilityDate?: string;
   compatibilityFlags?: Array<string>;
-  limits?: { cpuMs?: number };
+  /** `subRequests` requires manifest version 10 or later. */
+  limits?: { cpuMs?: number; subRequests?: number };
+  /** Smart Placement. Requires manifest version 10 or later. */
+  placement?: WorkerPlacement;
   hashedAssetsPrefix?: string;
   headerRules?: Array<HeaderRule>;
   redirectRules?: Array<RedirectRule>;
@@ -439,6 +450,8 @@ export type {
 export { canonicalJson } from './canonical-json.ts';
 export { deployArtifactDigest } from './artifact-digest.ts';
 export { isRecord } from './is-record.ts';
+export { isDestructiveSql } from './destructive-sql.ts';
+export type { DestructiveSqlDialect } from './destructive-sql.ts';
 export { tokenizeSql, type SqlSegment } from './sql-tokenize.ts';
 export {
   canonicalSql,

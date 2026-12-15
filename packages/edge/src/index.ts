@@ -23,6 +23,7 @@ export {
   PAGE_ACTION_VALIDATION_HEADER,
   pagesPayloadFitsBuild,
   PAGES_BUILD_HEADER,
+  PAGES_BUILD_META,
   PAGES_PROTOCOL_VERSION,
   protectPageActionResultCache,
 } from './pages-protocol.ts';
