@@ -740,11 +740,12 @@ export function createVoidAuthRuntime(
     };
 
     const bound = { request, dev: runtime.dev === true };
+    const options = resolveUserConfig(runtime.userConfig, defaults, request, env, dialect);
+    // An app with auth of its own (an `auth.ts`, or `auth.providers` in `void.config.ts`) keeps it
+    // whatever the project's protection; it opts in to Access with `cloudflareAccess()`.
+    const ownAuth = runtime.userConfig !== undefined || (runtime.providers?.length ?? 0) > 0;
     const resolved = bindVoidAuthRequest(
-      withPlatformAccess(
-        resolveUserConfig(runtime.userConfig, defaults, request, env, dialect),
-        bound,
-      ),
+      ownAuth ? options : withPlatformAccess(options, bound),
       bound,
     );
     assertSocialProviderSettings(resolved, runtime.providers);
