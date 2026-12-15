@@ -1,3 +1,4 @@
+import { readRequestResource } from '../request-local.ts';
 import { getRequestScope, openRequest } from '../request-scope.ts';
 /**
  * Public runtime env API — exposed via "void/_env".
@@ -32,12 +33,7 @@ export function getRuntimeRequestResource<T>(
     }
     throw new Error('env: Request-scoped resource is unavailable outside a runtime handler.');
   }
-  if (scope.resources.has(key)) {
-    return scope.resources.get(key) as T;
-  }
-  const resource = initialize();
-  scope.resources.set(key, resource);
-  return resource;
+  return readRequestResource(scope.resources, key, initialize);
 }
 
 /**
