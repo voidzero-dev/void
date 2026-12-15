@@ -91,6 +91,30 @@ function defineCodeCopyTests(getBase: () => string) {
       await context.close();
     }
   });
+
+  it('code group tabs switch the visible code block without JavaScript', async () => {
+    const page = await browser.newPage({ javaScriptEnabled: false });
+    try {
+      await page.goto(`${BASE}/posts/code-examples`);
+
+      const group = page.locator('.code-group');
+      const npm = group.locator('div.language-sh', { hasText: 'npm install' });
+      const pnpm = group.locator('div.language-sh', { hasText: 'pnpm add' });
+      expect(await npm.isVisible()).toBe(true);
+      expect(await pnpm.isVisible()).toBe(false);
+
+      await group.locator('label', { hasText: 'pnpm' }).click();
+      await pnpm.waitFor({ state: 'visible' });
+      expect(await npm.isVisible()).toBe(false);
+      expect(await group.locator('input#vmd-code-group-1-2').isChecked()).toBe(true);
+
+      await page.keyboard.press('ArrowLeft');
+      await npm.waitFor({ state: 'visible' });
+      expect(await pnpm.isVisible()).toBe(false);
+    } finally {
+      await page.context().close();
+    }
+  });
 }
 
 function defineClientScriptTests(getBase: () => string) {

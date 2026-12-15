@@ -11,10 +11,12 @@ export class SqliteMigrationError extends Error {
 }
 
 /** Replay migration history without touching an application's database. Caller owns the result. */
-export async function openMigrationValidationDatabase(
+export function openMigrationValidationDatabase(
   migrations: Array<{ name: string; sql: string }>,
-): Promise<DatabaseSync> {
-  const { DatabaseSync } = await import('node:sqlite');
+  afterEach?: (migration: { name: string }, db: DatabaseSync) => void,
+): DatabaseSync {
+  // Loaded on use, so commands that never replay migrations don't load SQLite.
+  const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
   // Reject double-quoted missing columns rather than silently copying string literals.
   const db = new DatabaseSync(':memory:', { enableDoubleQuotedStringLiterals: false });
   try {
@@ -24,6 +26,7 @@ export async function openMigrationValidationDatabase(
       } catch (cause) {
         throw new SqliteMigrationError(migration.name, cause);
       }
+      afterEach?.(migration, db);
     }
     return db;
   } catch (error) {

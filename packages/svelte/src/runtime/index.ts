@@ -10,6 +10,7 @@ export type { LinkStatus, LinkStatusOptions } from 'void/pages-client';
 export { useNavigation } from './use-navigation.ts';
 export { useIslandForm } from './use-island-form.svelte.ts';
 export { useHead } from './use-head.svelte.ts';
+export { useNonce } from './use-nonce.ts';
 export { action, setActionRouter } from './action.ts';
 export {
   getValidationErrors,

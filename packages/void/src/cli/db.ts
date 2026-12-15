@@ -22,6 +22,8 @@ import {
 } from '../config.ts';
 import type { DatabaseCasing, DatabaseDialect } from '../config.ts';
 import type { DatabaseProviderAdapter } from '../database-provider.ts';
+import type { SqliteGenerationReport, SqliteTableChange } from '../drizzle/generate.ts';
+import type { SqliteTriggerDefinition } from '../drizzle/sqlite-triggers.ts';
 import { resolveLocalD1Target } from '../local-d1.ts';
 import type { LocalD1Target } from '../local-d1.ts';
 import {
@@ -74,7 +76,15 @@ import { formatTimestamp } from './gen.ts';
 import { confirm, isCancel, outro, log, text } from './interactive-prompts.ts';
 import { KeychainUnavailableError } from './keyring.ts';
 import { Buffer } from './node-buffer.ts';
-import { printSuccess, dim, formatCount, formatUrl, getErrorMessage, pc } from './output.ts';
+import {
+  dim,
+  formatCount,
+  formatUrl,
+  getErrorMessage,
+  pc,
+  printSuccess,
+  unwrappedOutput,
+} from './output.ts';
 import { readDeploymentPlatform, readProjectConfig } from './project.ts';
 import { drizzleKitBin } from './yarn-pnp.ts';
 
@@ -158,8 +168,8 @@ function runDrizzleKit(root: string, args: Array<string>): void {
 /**
  * Run a drizzle-kit command against a real database URL. The config holding
  * the URL lives in a private temp directory outside the project and is
- * removed afterwards. Exits with code 1 when drizzle-kit fails; it has
- * already printed its own error.
+ * removed afterwards. Returns false when drizzle-kit fails; it has already
+ * printed its own error.
  */
 async function runDrizzleKitWithDatabaseUrl(
   root: string,
@@ -167,9 +177,9 @@ async function runDrizzleKitWithDatabaseUrl(
   dialect: DatabaseDialect,
   command: 'push' | 'studio',
   options?: { additionalSchemas?: Array<string>; tablesFilter?: Array<string> },
-): Promise<void> {
+): Promise<boolean> {
   const { withPrivateDrizzleConfig } = await import('../drizzle/config.ts');
-  const succeeded = withPrivateDrizzleConfig(
+  return withPrivateDrizzleConfig(
     root,
     url,
     dialect,
@@ -183,9 +193,6 @@ async function runDrizzleKitWithDatabaseUrl(
     },
     options,
   );
-  if (!succeeded) {
-    process.exit(1);
-  }
 }
 
 type SeedTarget = {
@@ -249,12 +256,13 @@ async function withMySqlClient<T>(
 function validatePendingMigrations(
   migrations: Array<{ name: string; sql: string }>,
   appliedNames: Set<string>,
+  dialect: DatabaseDialect,
 ): void {
   const pending = migrations.filter((migration) => !appliedNames.has(migration.name));
   if (pending.length === 0) {
     return;
   }
-  validateMigrations(pending);
+  validateMigrations(pending, dialect);
 }
 
 export async function runDbCommand(
@@ -479,18 +487,152 @@ async function runPush(root: string, dialect: DatabaseDialect): Promise<void> {
   // Drizzle Kit prints the result itself. It exits 0 after a write, no changes, an abort and some errors, so Void adds no success line.
   if (dialect !== 'sqlite') {
     const url = getLocalDatabaseUrl(root, dialect);
-    await runDrizzleKitWithDatabaseUrl(root, url, dialect, 'push', { additionalSchemas });
+    if (!(await runDrizzleKitWithDatabaseUrl(root, url, dialect, 'push', { additionalSchemas }))) {
+      process.exit(1);
+    }
     return;
   }
 
   const { databasePath, migrationsTable } = getLocalD1Target(root);
   mkdirSync(dirname(databasePath), { recursive: true });
-  await runDrizzleKitWithDatabaseUrl(root, databasePath, dialect, 'push', {
-    additionalSchemas,
-    tablesFilter: [...INTERNAL_TABLES, '_migrations', '_cf_KV', migrationsTable].map(
-      (table) => `!${escape(table, { magicalBraces: true })}`,
-    ),
-  });
+  const { readSchemaSqliteTriggers } = await import('../drizzle/schema-triggers.ts');
+  const {
+    applySqliteTriggers,
+    dropSqliteTrigger,
+    isManagedTrigger,
+    readSqliteTriggers,
+    restoreSqliteTriggers,
+  } = await import('../drizzle/sqlite-triggers.ts');
+  const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
+  const declared = readSchemaSqliteTriggers(root);
+  // drizzle-kit doesn't know triggers. Drop the ones generate owns, so a table change that
+  // refers to them can't fail, and recreate them from the schema after the push.
+  let before: Array<SqliteTriggerDefinition> = [];
+  if (existsSync(databasePath)) {
+    using db = new DatabaseSync(databasePath);
+    before = readSqliteTriggers(db);
+    for (const trigger of before.filter((stored) => isManagedTrigger(stored.sql))) {
+      dropSqliteTrigger(db, trigger.name);
+    }
+  }
+  let failure: unknown;
+  try {
+    const pushed = await runDrizzleKitWithDatabaseUrl(root, databasePath, dialect, 'push', {
+      additionalSchemas,
+      tablesFilter: [...INTERNAL_TABLES, '_migrations', '_cf_KV', migrationsTable].map(
+        (table) => `!${escape(table, { magicalBraces: true })}`,
+      ),
+    });
+    if (pushed) {
+      using db = new DatabaseSync(databasePath);
+      applySqliteTriggers(db, { before, declared });
+      return;
+    }
+  } catch (error) {
+    failure = error;
+  }
+  // drizzle-kit failed, was aborted or couldn't start, or SQLite rejected a declared trigger. The
+  // tables are as they were, or partly pushed, so put back the triggers dropped above as they
+  // were, not as declared.
+  using db = new DatabaseSync(databasePath);
+  const lost = restoreSqliteTriggers(db, before);
+  if (failure !== undefined) {
+    log.error(failure instanceof Error ? failure.message : String(failure));
+  }
+  if (lost.length > 0) {
+    log.warn(
+      `Could not restore these triggers after the failed push: ${lost.join(', ')}. Fix the schema and run \`void db push\` again to recreate them.`,
+    );
+  }
+  process.exit(1);
+}
+
+const TABLE_CHANGE_SYMBOLS: Record<SqliteTableChange['kind'], string> = {
+  new: pc.green('+'),
+  changed: pc.yellow('~'),
+  dropped: pc.red('−'),
+};
+
+/** The symbol, reason and statements `void db generate` prints for a trigger. */
+type SqliteTriggerChangeLine = { symbol: string; label: string; action?: string };
+
+function describeTriggerChange(
+  change: SqliteGenerationReport['triggers'][number],
+): SqliteTriggerChangeLine {
+  const table = change.table
+    ? `${change.table.name} ${change.table.rebuilt ? 'is rebuilt' : 'changes'}`
+    : 'its table changes';
+  switch (change.kind) {
+    case 'new':
+      return { symbol: pc.green('+'), label: 'new' };
+    case 'changed':
+      return { symbol: pc.yellow('~'), label: 'changed', action: 'drop + create' };
+    case 'recreated':
+      return { symbol: pc.magenta('↻'), label: table, action: 'drop + create' };
+    case 'kept':
+      return { symbol: pc.magenta('↻'), label: table, action: 'drop + create as written' };
+    case 'adopted':
+      return {
+        symbol: pc.blue('≡'),
+        label: `adopted from ${change.origin ?? 'an earlier migration'}`,
+        action: 'replace once to mark',
+      };
+    case 'removed':
+      return { symbol: pc.red('−'), label: 'removed', action: 'drop' };
+    case 'untouched':
+      return { symbol: pc.dim('·'), label: 'not in your schema; left as is' };
+  }
+}
+
+/** Rows are aligned columns: let the terminal wrap them rather than inserting line breaks. */
+function stepTable(message: string): void {
+  log.step(message, { output: unwrappedOutput(message) });
+}
+
+/** Print what `void db generate` wrote for a D1 app: tables, triggers, the file and the replay. */
+function printSqliteGenerationReport(root: string, report: SqliteGenerationReport): void {
+  if (!report.migration) {
+    return;
+  }
+  const paths = readProjectPaths(root);
+  const tableWidth = Math.max(0, ...report.tables.map((change) => change.name.length)) + 2;
+  stepTable(
+    report.tables.length > 0
+      ? [
+          'Tables (drizzle-kit)',
+          ...report.tables.map(
+            (change) =>
+              `  ${TABLE_CHANGE_SYMBOLS[change.kind]} ${change.name.padEnd(tableWidth)}${change.detail}`,
+          ),
+        ].join('\n')
+      : `Tables (drizzle-kit)  ${pc.dim('no changes')}`,
+  );
+  if (report.triggers.length > 0) {
+    const nameWidth = Math.max(20, ...report.triggers.map((change) => change.name.length + 2));
+    stepTable(
+      [
+        'Triggers',
+        ...report.triggers.map((change) => {
+          const { symbol, label, action } = describeTriggerChange(change);
+          const row = `${change.name.padEnd(nameWidth)}${action ? `${label.padEnd(16)} ${pc.dim(action)}` : label}`;
+          return `  ${symbol} ${row}`;
+        }),
+      ].join('\n'),
+    );
+  }
+  printSuccess(
+    `${paths.sourceRelative('db/migrations')}/${report.migration.name}${report.migration.custom ? ' (custom)' : ''}`,
+  );
+  const { declared, handWritten } = report.replayed;
+  if (handWritten > 0) {
+    printSuccess(
+      `Replayed history: ${declared} declared + ${formatCount(handWritten, 'hand-written trigger')}`,
+    );
+  } else if (declared > 0) {
+    printSuccess(
+      `Replayed history: ${declared === 1 ? '1 trigger matches' : `${declared} triggers match`} ${paths.sourceRelative('db/schema.ts')}`,
+    );
+  }
 }
 
 async function runGenerate(root: string, dialect: DatabaseDialect): Promise<void> {
@@ -511,9 +653,29 @@ async function runGenerate(root: string, dialect: DatabaseDialect): Promise<void
   try {
     if (dialect === 'sqlite') {
       const { generateValidatedSqliteMigrations } = await import('../drizzle/generate.ts');
-      await generateValidatedSqliteMigrations(readProjectPaths(root).migrationsDir, () => {
-        runDrizzleKit(root, ['generate', '--config', configPath]);
-      });
+      const { readSchemaSqliteTriggers } = await import('../drizzle/schema-triggers.ts');
+      const report = await generateValidatedSqliteMigrations(
+        readProjectPaths(root).migrationsDir,
+        () => runDrizzleKit(root, ['generate', '--config', configPath]),
+        {
+          declared: () => readSchemaSqliteTriggers(root),
+          generateCustom: () =>
+            runDrizzleKit(root, [
+              'generate',
+              '--config',
+              configPath,
+              '--custom',
+              '--name',
+              'triggers',
+            ]),
+        },
+      );
+      printSqliteGenerationReport(root, report);
+      if (report.triggers.some((change) => change.kind === 'removed')) {
+        log.warn(
+          'Removing a trigger is destructive. Review the migration, then add `-- void:allow-destructive` on its own line.',
+        );
+      }
     } else {
       runDrizzleKit(root, ['generate', '--config', configPath]);
     }
@@ -1500,7 +1662,7 @@ async function runMigrate(root: string, dialect: DatabaseDialect, remote?: boole
 
           return;
         }
-        validateMigrations(pending);
+        validateMigrations(pending, dialect);
         const applied = await applyMigrations();
         for (const migration of applied) {
           log.step(migration);
@@ -1535,7 +1697,7 @@ async function runMigrate(root: string, dialect: DatabaseDialect, remote?: boole
         return;
       }
       try {
-        validateMigrations(pending);
+        validateMigrations(pending, dialect);
       } catch (error) {
         log.error(getErrorMessage(error));
         process.exit(1);
@@ -1624,7 +1786,7 @@ async function runMigrate(root: string, dialect: DatabaseDialect, remote?: boole
     }
 
     try {
-      validateMigrations(pendingMigrations);
+      validateMigrations(pendingMigrations, dialect);
     } catch (err: unknown) {
       log.error(getErrorMessage(err));
       process.exit(1);
@@ -1663,7 +1825,7 @@ async function runMigrate(root: string, dialect: DatabaseDialect, remote?: boole
     const applied = await withPgClient(root, async (client) => {
       const appliedNames = await readPgAppliedMigrations(client).catch(() => []);
       try {
-        validatePendingMigrations(rawMigrations, new Set(appliedNames));
+        validatePendingMigrations(rawMigrations, new Set(appliedNames), dialect);
       } catch (err: unknown) {
         log.error(getErrorMessage(err));
         process.exit(1);
@@ -1690,7 +1852,7 @@ async function runMigrate(root: string, dialect: DatabaseDialect, remote?: boole
     const applied = await withMySqlClient(root, async (client) => {
       const appliedNames = await readMySqlAppliedMigrations(client).catch(() => []);
       try {
-        validatePendingMigrations(rawMigrations, new Set(appliedNames));
+        validatePendingMigrations(rawMigrations, new Set(appliedNames), dialect);
       } catch (err: unknown) {
         log.error(getErrorMessage(err));
         process.exit(1);
@@ -1716,7 +1878,7 @@ async function runMigrate(root: string, dialect: DatabaseDialect, remote?: boole
 
   try {
     const existingRows = await getAppliedMigrations(dbPath);
-    validatePendingMigrations(rawMigrations, new Set(existingRows.map((row) => row.name)));
+    validatePendingMigrations(rawMigrations, new Set(existingRows.map((row) => row.name)), dialect);
   } catch (err: unknown) {
     log.error(getErrorMessage(err));
     process.exit(1);
@@ -1855,7 +2017,9 @@ async function runStudio(root: string, dialect: DatabaseDialect, remote?: boolea
     }
 
     log.info('Opening Drizzle Studio (remote)...');
-    await runDrizzleKitWithDatabaseUrl(root, dbUrl, dialect, 'studio');
+    if (!(await runDrizzleKitWithDatabaseUrl(root, dbUrl, dialect, 'studio'))) {
+      process.exit(1);
+    }
     return;
   }
 
@@ -1863,7 +2027,9 @@ async function runStudio(root: string, dialect: DatabaseDialect, remote?: boolea
     const url = getLocalDatabaseUrl(root, dialect);
 
     log.info('Opening Drizzle Studio...');
-    await runDrizzleKitWithDatabaseUrl(root, url, dialect, 'studio');
+    if (!(await runDrizzleKitWithDatabaseUrl(root, url, dialect, 'studio'))) {
+      process.exit(1);
+    }
     return;
   }
 
