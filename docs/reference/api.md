@@ -16,22 +16,22 @@ Use this reference to find public imports, signatures, and return types. For set
 
 ## API Topics
 
-| Topic                                              | Use it for                                                                     |
-| -------------------------------------------------- | ------------------------------------------------------------------------------ |
-| [Plugin and configuration](./api/plugin.md)        | Add Void to Vite and configure your app.                                       |
-| [Handlers and middleware](./api/handlers.md)       | HTTP routes, validation, scheduled jobs, queues, rendering, and request state. |
-| [HTML templates](./api/html.md)                    | Escape dynamic text in HTML responses and generated images.                    |
-| [Rewrites](./api/rewrites.md)                      | Serve another route while keeping the requested URL.                           |
-| [Authentication](./api/auth.md)                    | Sessions, users, the auth client, and Cloudflare Access.                       |
-| [Fetch client](./api/client.md)                    | Typed requests and errors.                                                     |
-| [Durable State and WebSockets](./api/durable.md)   | Persistent objects and typed connections.                                      |
-| [Workflows](./api/workflows.md)                    | Define jobs that can sleep and resume.                                         |
-| [Database and seeding](./api/database.md)          | Queries, operators, and seed scripts.                                          |
-| [KV, storage, AI, and logging](./api/resources.md) | Resource clients, cache revalidation, and logs.                                |
-| [Deployment artifacts](./api/deploy.md)            | Package built apps for managed deployment.                                     |
-| [Types](./api/types.md)                            | Typed URLs, route types, handler context, and head metadata.                   |
-| [Environment variables](./api/env.md)              | Validated environment values and binding types.                                |
-| [Pages adapters](./api/pages.md)                   | React, Vue, Svelte, Solid, and Markdown.                                       |
+| Topic                                              | Use it for                                                      |
+| -------------------------------------------------- | --------------------------------------------------------------- |
+| [Plugin and configuration](./api/plugin.md)        | Add Void to Vite and configure your app.                        |
+| [Handlers and middleware](./api/handlers.md)       | HTTP routes, validation, scheduled jobs, queues, and rendering. |
+| [HTML templates](./api/html.md)                    | Escape dynamic text in HTML responses and generated images.     |
+| [Rewrites](./api/rewrites.md)                      | Serve another route while keeping the requested URL.            |
+| [Authentication](./api/auth.md)                    | Sessions, users, the auth client, and Cloudflare Access.        |
+| [Fetch client](./api/client.md)                    | Typed requests and errors.                                      |
+| [Durable State and WebSockets](./api/durable.md)   | Persistent objects and typed connections.                       |
+| [Workflows](./api/workflows.md)                    | Define jobs that can sleep and resume.                          |
+| [Database and seeding](./api/database.md)          | Queries, operators, and seed scripts.                           |
+| [KV, storage, AI, and logging](./api/resources.md) | Resource clients, cache revalidation, and logs.                 |
+| [Deployment artifacts](./api/deploy.md)            | Package built apps for managed deployment.                      |
+| [Types](./api/types.md)                            | Typed URLs, route types, handler context, and head metadata.    |
+| [Environment variables](./api/env.md)              | Validated environment values and binding types.                 |
+| [Pages adapters](./api/pages.md)                   | React, Vue, Svelte, Solid, and Markdown.                        |
 
 ## User-Facing Imports {#user-facing-imports}
 
@@ -39,7 +39,7 @@ Import Void's app-facing APIs from these paths:
 
 | Import path               | Contents                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `void`                    | `voidPlugin`, handler/type re-exports, `defer`, `requestLocal`, `RequestLocal`, `Deferred`, `DeferredState`, `InferProps`, `HeadConfig`, `HeadDescriptor`                                                                                                                                                                                                                                                                                                                      |
+| `void`                    | `voidPlugin`, handler/type re-exports, `defer`, `Deferred`, `DeferredState`, `InferProps`, `HeadConfig`, `HeadDescriptor`                                                                                                                                                                                                                                                                                                                                                      |
 | `void/handler`            | `defineHandler`, `definePageAction`, `defineMiddleware`, `basicAuth`, `getAccessIdentity`, `defineScheduled`, `defineQueue`, `defineRender`, `defineHead`, types                                                                                                                                                                                                                                                                                                               |
 | `void/auth`               | `defineAuth`, `getUser`, `getSession`, `requireAuth`, `AuthUser`, `AuthSession`, `AuthState`                                                                                                                                                                                                                                                                                                                                                                                   |
 | `void/client`             | `fetch`, `fetchStream`, `FetchError`, `auth`, `createAuthClient`, `AuthUser`, `AuthSession`, `AuthState`                                                                                                                                                                                                                                                                                                                                                                       |
