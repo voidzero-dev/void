@@ -1160,6 +1160,54 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
     expect(onEvent).toHaveBeenCalledTimes(1);
   });
 
+  it('restores a subscription whose answer arrives after its connection dropped', async () => {
+    vi.useFakeTimers();
+    let answer: (() => void) | undefined;
+    let first = true;
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      if (first) {
+        first = false;
+        await new Promise<void>((resolve) => {
+          answer = resolve;
+        });
+      }
+      return ackAll(init);
+    });
+    const statuses: Array<LiveSubscriptionStatus> = [];
+    const onEvent = vi.fn();
+    const live = openLive(fetchMock, { retryDelay: 25 });
+    const pending = live.subscribe({
+      id: 'card',
+      topic: 'post:12',
+      onEvent,
+      onStatus: (status) => statuses.push(status),
+    });
+    const dropped = await emitOpen();
+    await flushMicrotasks();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // The connection drops and reopens while the subscribe is out, then the old answer lands.
+    dropped.emit('error', new Event('error'));
+    await vi.advanceTimersByTimeAsync(30);
+    const replacement = MockEventSource.instances[1];
+    replacement.emit('open', new Event('open'));
+    answer?.();
+    await pending;
+    await flushMicrotasks(20);
+
+    // The replacement connection subscribes again.
+    const subscribes = fetchMock.mock.calls.flatMap(([, init]) =>
+      controlBody(init).operations.filter((op) => op.kind === 'subscribe'),
+    );
+    expect(subscribes).toHaveLength(2);
+    expect(statuses.at(-1)).toMatchObject({ state: 'live' });
+    replacement.emit(
+      'message',
+      JSON.stringify({ subscriptionId: 'card', topic: 'post:12', data: { n: 1 } }),
+    );
+    expect(onEvent).toHaveBeenCalledTimes(1);
+  });
+
   describe('hidden tabs', () => {
     let page: FakeDocument;
 

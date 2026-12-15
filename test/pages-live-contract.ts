@@ -322,6 +322,72 @@ export function registerSharedLiveStatusDevTest({
       });
       await expect.poll(() => open.locator('.title').textContent(), POLL).toBe('After reconnect');
 
+      // A subscribe the old connection answers after it dropped doesn't count: the replacement
+      // connection subscribes again. Hold one subscribe's answer while the connection drops.
+      let releaseAnswer!: () => void;
+      const answerReleased = new Promise<void>((resolve) => {
+        releaseAnswer = resolve;
+      });
+      let answerHeld!: () => void;
+      const held = new Promise<void>((resolve) => {
+        answerHeld = resolve;
+      });
+      let holding = true;
+      await page.route(`${base}/api/live-status`, async (route) => {
+        if (!holding || route.request().method() !== 'POST') {
+          await route.continue();
+          return;
+        }
+        holding = false;
+        const answer = await route.fetch();
+        answerHeld();
+        await answerReleased;
+        await route.fulfill({ response: answer });
+      });
+      await page.evaluate((topic) => {
+        const scope = globalThis as {
+          __liveClient?: {
+            subscribe(options: {
+              id: string;
+              topic: string;
+              onEvent: (event: { data: { title: string } }) => void;
+            }): Promise<unknown>;
+          };
+          __lateTitles?: Array<string>;
+        };
+        const titles: Array<string> = [];
+        scope.__lateTitles = titles;
+        void scope.__liveClient?.subscribe({
+          id: 'late-answer',
+          topic,
+          onEvent: (event) => titles.push(event.data.title),
+        });
+      }, OPEN_TOPIC);
+      await held;
+      const secondTakeover = new AbortController();
+      const takenAgain = await fetch(`${base}/api/live-status?connectionId=${connectionId}`, {
+        signal: secondTakeover.signal,
+      });
+      expect(takenAgain.status).toBe(200);
+      await expect.poll(() => open.locator('.status').textContent(), POLL).toBe('retrying');
+      releaseAnswer();
+      secondTakeover.abort();
+      await expect.poll(() => open.locator('.status').textContent(), POLL).toBe('live');
+      await fetch(`${base}/api/live-status/publish`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ title: 'After late answer' }),
+      });
+      await expect
+        .poll(
+          () =>
+            page.evaluate(
+              () => (globalThis as { __lateTitles?: Array<string> }).__lateTitles ?? [],
+            ),
+          POLL,
+        )
+        .toContain('After late answer');
+
       // A dependency optimized on first use of void/live/client would reload the page.
       expect(documents).toEqual([`${base}/live-status`]);
       expect(errors).toEqual([]);

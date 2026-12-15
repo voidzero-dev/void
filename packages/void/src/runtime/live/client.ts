@@ -128,7 +128,8 @@ type Subscription = {
 
 type PendingOperation = {
   operation: LiveControlOperation;
-  resolve: (result: AcceptedResult) => void;
+  /** `sentOn` is the stream's generation when the request went out. */
+  resolve: (result: AcceptedResult, sentOn: number) => void;
   /** `wholeRequest` is true when the request failed as a whole, not this one operation. */
   reject: (error: unknown, wholeRequest?: boolean) => void;
 };
@@ -195,6 +196,11 @@ export function connectLiveStream(
     waitingForVisible: false,
     /** The server lost this connection's subscriptions: the next request restores them. */
     resubscribe: false,
+    /**
+     * Goes up each time the stream drops. The server forgets a connection's subscriptions with its
+     * stream, so an answer to a request sent before then doesn't mean the server holds it now.
+     */
+    generation: 0,
   };
 
   const page = releaseHiddenAfter === false ? undefined : globalThis.document;
@@ -266,7 +272,7 @@ export function connectLiveStream(
     subscription.sending = true;
     return {
       operation: subscribeOperation(subscription),
-      resolve: (result) => accepted(subscription, result),
+      resolve: (result, sentOn) => accepted(subscription, result, sentOn),
       reject: (error, wholeRequest) => failed(subscription, error, wholeRequest === true),
     };
   }
@@ -275,11 +281,21 @@ export function connectLiveStream(
     queue(subscribeEntry(subscription));
   }
 
-  function accepted(subscription: Subscription, result: AcceptedResult): void {
+  function accepted(subscription: Subscription, result: AcceptedResult, sentOn: number): void {
     subscription.sending = false;
     if (subscription.ended) {
       // Aborted or closed while the request was out. Whatever ended it takes over from here.
       settle(subscription, closed ? closedError() : null);
+      return;
+    }
+    if (sentOn !== stream.generation) {
+      // Accepted by the connection that just dropped. The restore over the new one sends it again,
+      // and settles it then. A replaced subscription isn't restored, so it settles now.
+      if (isCurrent(subscription)) {
+        stream.resubscribe = true;
+      } else {
+        settle(subscription, null);
+      }
       return;
     }
     const resumed = subscription.wasLive;
@@ -504,6 +520,7 @@ export function connectLiveStream(
       }
       // The client reopens the stream itself, so the browser doesn't reconnect behind it.
       detach();
+      stream.generation += 1;
       stream.source = null;
       stream.opening = null;
       stream.rejectOpening = null;
@@ -597,6 +614,7 @@ export function connectLiveStream(
   }
 
   function closeStream(): void {
+    stream.generation += 1;
     clearReconnect();
     stream.resubscribe = false;
     stream.attempt = 0;
@@ -685,6 +703,7 @@ export function connectLiveStream(
         typeof options.headers === 'function' ? await options.headers() : options.headers,
       );
       headers.set('content-type', 'application/json');
+      const sentOn = stream.generation;
       const response = await fetchImpl(String(url), {
         method: 'POST',
         headers,
@@ -714,7 +733,7 @@ export function connectLiveStream(
             ),
           );
         } else if (item.ok) {
-          entry.resolve(item);
+          entry.resolve(item, sentOn);
         } else {
           entry.reject(new LiveSubscriptionError(item.error.code, item.error.message));
         }
