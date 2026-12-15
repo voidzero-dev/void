@@ -77,7 +77,7 @@ export async function readPlanCatalog(
 /**
  * The plan the catalog defaults to before an operator saves one. Installations that
  * already had accounts under the earlier `custom` default had that catalog saved by
- * migration 0074, so this only applies to new installations.
+ * migration 0075, so this only applies to new installations.
  */
 export function initialPlanDefaultFor(env: {
   PLATFORM_INSTALLATION_ID?: string | undefined;

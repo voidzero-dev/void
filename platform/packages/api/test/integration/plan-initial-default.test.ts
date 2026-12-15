@@ -11,7 +11,7 @@ import { clearTables, setupEnv, teardownEnv } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
 
 const MIGRATION = readFileSync(
-  resolve(import.meta.dirname, '../../drizzle/0074_keep_custom_initial_plan.sql'),
+  resolve(import.meta.dirname, '../../drizzle/0075_keep_custom_initial_plan.sql'),
   'utf8',
 );
 const INSTALLATION = 'installation-a1b2c3d4';

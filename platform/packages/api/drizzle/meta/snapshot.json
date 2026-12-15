@@ -1,6 +1,6 @@
 {
-  "id": "a1fd8996-ec3a-4a7a-833d-f661e2e1d15d",
-  "prevId": "888ef0c3-58c1-4bde-8ceb-d9bd3a515668",
+  "id": "10c8e7e6-f4e1-48b0-bd85-0fc90f60f46c",
+  "prevId": "a9610c34-3837-435a-98bc-84b5b70c6d5a",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -8491,7 +8491,7 @@
         },
         "security_project_events_request_state": {
           "name": "security_project_events_request_state",
-          "value": "(\"security_project_events\".\"request_state\" IS NULL OR (\"security_project_events\".\"request_state\" IN ('waiting_scan', 'held_findings', 'held_no_result', 'needs_deploy', 'passed', 'bypassed', 'canceled')))"
+          "value": "(\"security_project_events\".\"request_state\" IS NULL OR (\"security_project_events\".\"request_state\" IN ('waiting_scan', 'held_findings', 'held_no_result', 'needs_deploy', 'waiting_approval', 'passed', 'bypassed', 'canceled')))"
         }
       },
       "isRLSEnabled": false
@@ -8657,6 +8657,18 @@
           "primaryKey": false,
           "notNull": false
         },
+        "approved_by_user_id": {
+          "name": "approved_by_user_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "approved_at": {
+          "name": "approved_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
         "closed_by_user_id": {
           "name": "closed_by_user_id",
           "type": "text",
@@ -8703,7 +8715,7 @@
             }
           ],
           "isUnique": true,
-          "where": "(\"security_public_requests\".\"state\" IN ('waiting_scan', 'held_findings', 'held_no_result', 'needs_deploy'))",
+          "where": "(\"security_public_requests\".\"state\" IN ('waiting_scan', 'held_findings', 'held_no_result', 'needs_deploy', 'waiting_approval'))",
           "concurrently": false,
           "method": "btree",
           "with": {}
@@ -8768,7 +8780,7 @@
       "checkConstraints": {
         "security_public_requests_state": {
           "name": "security_public_requests_state",
-          "value": "(\"security_public_requests\".\"state\" IN ('waiting_scan', 'held_findings', 'held_no_result', 'needs_deploy', 'passed', 'bypassed', 'canceled'))"
+          "value": "(\"security_public_requests\".\"state\" IN ('waiting_scan', 'held_findings', 'held_no_result', 'needs_deploy', 'waiting_approval', 'passed', 'bypassed', 'canceled'))"
         },
         "security_public_requests_requested_via": {
           "name": "security_public_requests_requested_via",
@@ -8780,7 +8792,7 @@
         },
         "security_public_requests_closed": {
           "name": "security_public_requests_closed",
-          "value": "(\"security_public_requests\".\"closed_at\" IS NULL) = (\"security_public_requests\".\"state\" IN ('waiting_scan', 'held_findings', 'held_no_result', 'needs_deploy'))"
+          "value": "(\"security_public_requests\".\"closed_at\" IS NULL) = (\"security_public_requests\".\"state\" IN ('waiting_scan', 'held_findings', 'held_no_result', 'needs_deploy', 'waiting_approval'))"
         },
         "security_public_requests_blockers": {
           "name": "security_public_requests_blockers",

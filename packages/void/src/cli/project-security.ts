@@ -398,6 +398,11 @@ export function publicRequestLines(
       }
       break;
     }
+    case 'waiting_approval':
+      lines.push(
+        `Stays protected: a platform administrator must approve making ${slug} public. Ask one to approve it in Admin → Zero Trust.`,
+      );
+      break;
     case 'passed':
       lines.push(
         `Security scan passed (nothing urgent found). Zero Trust is being turned off for ${slug}.`,

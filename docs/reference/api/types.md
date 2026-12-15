@@ -15,14 +15,19 @@ import type { CloudContext } from 'void';
 
 After [validator middleware](../../integrations/hono.md#third-party-middleware), the handler's `c` is a `CloudContext<{ out: { json: ... } }>`. The type argument is Hono's input type, which types `c.req.valid()`.
 
-### `c.isClientNavigation()` / `c.isPrefetch()` {#c-isclientnavigation-c-isprefetch}
+### `c.isPageRequest()` / `c.isClientNavigation()` / `c.isPrefetch()` {#c-ispagerequest}
 
-Tell how a page was requested. `c.isClientNavigation()` returns `true` for a client-side navigation or a prefetch, and `false` for a full page load. `c.isPrefetch()` returns `true` only for a prefetch. Both answer only in a page's loader and the middleware passed to its `defineHandler()`. Elsewhere, such as in global middleware or a [server route](../../guide/server-routing.md), they return `false`.
+Tell whether and how a request renders a page. `c.isPageRequest()` returns `true` when Void answers with a page: a page's loader or action, or the [not-found page](../../guide/pages-routing/errors.md#missing-pages). `c.isClientNavigation()` returns `true` for a client-side navigation or a prefetch, and `false` for a full page load. `c.isPrefetch()` returns `true` only for a prefetch.
 
-Calling `c.isPrefetch()` adds `Vary: Purpose` to client navigation responses, and the navigation that follows a prefetch runs the loader again instead of reusing it. Call either method before the loader returns, not in a deferred prop. See [client navigations and prefetches](../../guide/pages-routing/loaders.md#client-navigations-and-prefetches).
+All three answer in global middleware, in a page's loader and action, and in the middleware passed to its `defineHandler()`. On a request to a [server route](../../guide/server-routing.md) they return `false`. They apply to [Void Pages](../../guide/pages-routing/overview.md): in an app without Pages, such as an SSR app or a framework like Astro or TanStack Start, they always return `false`.
+
+`c.isPageRequest()` decides from the route that matches the URL, before middleware runs. A `c.rewrite()` answers again for its destination. For a URL that matches no route, it returns `true` when the not-found page would answer, even if a static file at that URL is served instead.
+
+Calling `c.isPrefetch()` adds `Vary: Purpose` to client navigation responses, and the navigation that follows a prefetch runs the loader again instead of reusing it. Calling either kind method while a full page load renders keeps that page's data out of client navigations. Call them before the loader returns, not in a deferred prop. See [client navigations and prefetches](../../guide/pages-routing/loaders.md#client-navigations-and-prefetches) and [shared data](../../guide/pages-routing/layouts.md#load-shared-data-only-for-pages).
 
 ```ts
 interface CloudContext {
+  isPageRequest(): boolean;
   isClientNavigation(): boolean;
   isPrefetch(): boolean;
 }
