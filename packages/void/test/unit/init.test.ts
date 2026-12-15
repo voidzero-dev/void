@@ -172,7 +172,6 @@ describe('init Git arguments', () => {
     const root = mkdtempSync(join(tmpdir(), 'void-init-git-flow-'));
     try {
       mockSelect
-        .mockResolvedValueOnce('vite')
         .mockResolvedValueOnce('react')
         .mockResolvedValueOnce('static')
         .mockResolvedValueOnce('none');
@@ -212,22 +211,17 @@ describe('init Git arguments', () => {
 describe('init scaffold arguments', () => {
   it('parses scaffold choices and rejects unknown values', () => {
     expect(
-      parseInitArgs([
-        '--toolchain',
-        'vite',
-        '--framework=vue',
-        '--starter',
-        'static',
-        '--deploy',
-        'none',
-      ]),
-    ).toMatchObject({ toolchain: 'vite', framework: 'vue', starter: 'static', deploy: 'none' });
+      parseInitArgs(['--framework=vue', '--starter', 'static', '--deploy', 'none']),
+    ).toMatchObject({ framework: 'vue', starter: 'static', deploy: 'none' });
     expect(parseInitArgs([])).toMatchObject({
-      toolchain: undefined,
       framework: undefined,
       starter: undefined,
       deploy: undefined,
     });
+    expect(parseInitArgs(['--toolchain', 'vite-plus'])).not.toHaveProperty('toolchain');
+    expect(() => parseInitArgs(['--toolchain', 'vite'])).toThrow(
+      'init: --toolchain is no longer supported. New apps use Vite+.',
+    );
     expect(() => parseInitArgs(['--framework', 'angular'])).toThrow(
       'init: --framework must be one of react, vue, svelte, solid.',
     );
@@ -247,8 +241,6 @@ describe('init scaffold arguments', () => {
       await runInitCommand(
         root,
         parseInitArgs([
-          '--toolchain',
-          'vite',
           '--framework',
           'react',
           '--starter',
@@ -263,7 +255,7 @@ describe('init scaffold arguments', () => {
       expect(
         mockSpawnSync.mock.calls.filter(([, args]) => Array.isArray(args) && args[0] === 'install'),
       ).toEqual([]);
-      expect(summaryMessages('→').join('\n')).toContain('npm install');
+      expect(summaryMessages('→').join('\n')).toContain('vp install --no-frozen-lockfile');
       expect(
         summaryMessages('✓').some(
           (message) => typeof message === 'string' && message.startsWith('Installed dependencies'),
@@ -274,15 +266,13 @@ describe('init scaffold arguments', () => {
     }
   });
 
-  it('uses the delegated package manager for a plain Vite starter', async () => {
-    vi.stubEnv('VOID_PACKAGE_MANAGER', 'pnpm');
+  it('uses the delegated package manager for a starter', async () => {
+    vi.stubEnv('VOID_PACKAGE_MANAGER', 'npm');
     const root = mkdtempSync(join(tmpdir(), 'void-init-delegated-pm-'));
     try {
       await runInitCommand(
         root,
         parseInitArgs([
-          '--toolchain',
-          'vite',
           '--framework',
           'react',
           '--starter',
@@ -293,7 +283,9 @@ describe('init scaffold arguments', () => {
         ]),
       );
 
-      expect(summaryMessages('→').join('\n')).toContain('pnpm install --no-frozen-lockfile');
+      const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+      expect(pkg.devEngines.packageManager).toEqual({ name: 'npm', onFail: 'download' });
+      expect(existsSync(join(root, 'pnpm-workspace.yaml'))).toBe(false);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -305,16 +297,7 @@ describe('init scaffold arguments', () => {
       Object.defineProperty(process.stdin, 'isTTY', { configurable: true, get: () => false });
       await runInitCommand(
         root,
-        parseInitArgs([
-          '--toolchain',
-          'vite',
-          '--framework',
-          'react',
-          '--starter',
-          'static',
-          '--deploy',
-          'none',
-        ]),
+        parseInitArgs(['--framework', 'react', '--starter', 'static', '--deploy', 'none']),
       );
       expect(mockSelect).not.toHaveBeenCalled();
       expect(existsSync(join(root, 'pages', 'index.tsx'))).toBe(true);
@@ -324,37 +307,29 @@ describe('init scaffold arguments', () => {
     }
   });
 
-  it.each(['vite', 'vite-plus'] as const)(
-    'writes an ESM Vite config for a CommonJS starter using %s',
-    async (toolchain) => {
-      await withTempDirAsync(async (root) => {
-        writeFileSync(join(root, 'package.json'), JSON.stringify({ type: 'commonjs' }));
+  it('writes an ESM Vite config for a CommonJS starter', async () => {
+    await withTempDirAsync(async (root) => {
+      writeFileSync(join(root, 'package.json'), JSON.stringify({ type: 'commonjs' }));
 
-        await runInitCommand(
-          root,
-          parseInitArgs([
-            `--toolchain=${toolchain}`,
-            '--framework=svelte',
-            '--starter=static',
-            '--deploy=none',
-          ]),
-        );
+      await runInitCommand(
+        root,
+        parseInitArgs(['--framework=svelte', '--starter=static', '--deploy=none']),
+      );
 
-        const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
-        expect(pkg.type).toBe('commonjs');
-        const viteConfig = readFileSync(join(root, 'vite.config.mts'), 'utf8');
-        expect(viteConfig).toContain(`from "${toolchain}"`);
-        expect(viteConfig).toContain('from "@void/svelte/plugin"');
-        expect(existsSync(join(root, 'vite.config.ts'))).toBe(false);
-      });
-    },
-  );
+      const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+      expect(pkg.type).toBe('commonjs');
+      const viteConfig = readFileSync(join(root, 'vite.config.mts'), 'utf8');
+      expect(viteConfig).toContain('from "vite-plus"');
+      expect(viteConfig).toContain('from "@void/svelte/plugin"');
+      expect(existsSync(join(root, 'vite.config.ts'))).toBe(false);
+    });
+  });
 
   it('fails with the missing flag instead of prompting when stdin is not a terminal', async () => {
     const root = mkdtempSync(join(tmpdir(), 'void-init-flags-missing-'));
     try {
       Object.defineProperty(process.stdin, 'isTTY', { configurable: true, get: () => false });
-      await expect(runInitCommand(root, parseInitArgs(['--toolchain', 'vite']))).rejects.toThrow(
+      await expect(runInitCommand(root, parseInitArgs(['--starter', 'static']))).rejects.toThrow(
         'init: Pass --framework (react, vue, svelte, solid) when running without an interactive terminal.',
       );
       expect(mockSelect).not.toHaveBeenCalled();
@@ -366,7 +341,7 @@ describe('init scaffold arguments', () => {
 
   it('keeps a missing deployment choice retryable without a terminal', async () => {
     const root = mkdtempSync(join(tmpdir(), 'void-init-flags-retry-'));
-    const flags = ['--toolchain', 'vite', '--framework', 'react', '--starter', 'static'];
+    const flags = ['--framework', 'react', '--starter', 'static'];
     try {
       Object.defineProperty(process.stdin, 'isTTY', { configurable: true, get: () => false });
       await expect(runInitCommand(root, parseInitArgs(flags))).rejects.toThrow(
@@ -389,7 +364,6 @@ describe('init scaffold arguments', () => {
 describe('init question order', () => {
   const DEPLOY_PROMPT = 'Where should this project deploy?';
   const answers: Record<string, string | undefined> = {
-    'Choose a Pages scaffold toolchain:': 'vite',
     'Choose a Pages framework to scaffold:': 'react',
     'Choose a Pages starter:': 'static',
     'Choose a database setup for this project:': 'none',
@@ -469,16 +443,7 @@ describe('init question order', () => {
 });
 
 describe('init summary', () => {
-  const STARTER_FLAGS = [
-    '--toolchain',
-    'vite',
-    '--framework',
-    'react',
-    '--starter',
-    'sqlite',
-    '--deploy',
-    'none',
-  ];
+  const STARTER_FLAGS = ['--framework', 'react', '--starter', 'sqlite', '--deploy', 'none'];
 
   it('describes a new starter in one line instead of listing its files', async () => {
     const root = mkdtempSync(join(tmpdir(), 'void-init-summary-starter-'));
@@ -529,7 +494,7 @@ describe('init summary', () => {
 
       // Without a terminal there is no spinner. Each step logs one line when it starts.
       expect(mockLogStep.mock.calls).toEqual([
-        ['Installing dependencies with npm'],
+        ['Installing dependencies with vp'],
         ['Generating the initial database migration'],
       ]);
       expect(write).not.toHaveBeenCalled();
@@ -549,9 +514,13 @@ describe('init summary', () => {
     [
       'sqlite',
       'Created a React Pages starter with D1 (SQLite)',
-      'Run `npm install`, then `npx void db generate` to finish setup',
+      `Run \`vp install --no-frozen-lockfile\`, then \`${PROJECT_VOID_BIN} db generate\` to finish setup`,
     ],
-    ['static', 'Created a static React Pages starter', 'Run `npm install` to finish setup'],
+    [
+      'static',
+      'Created a static React Pages starter',
+      'Run `vp install --no-frozen-lockfile` to finish setup',
+    ],
   ])(
     'prints the output of a failed install and what is left to run for the %s starter',
     async (starter, created, nextStep) => {
@@ -569,20 +538,11 @@ describe('init summary', () => {
         await expect(
           runInitCommand(
             root,
-            parseInitArgs([
-              '--toolchain',
-              'vite',
-              '--framework',
-              'react',
-              '--starter',
-              starter,
-              '--deploy',
-              'none',
-            ]),
+            parseInitArgs(['--framework', 'react', '--starter', starter, '--deploy', 'none']),
           ),
-        ).rejects.toThrow('npm install failed with exit code 1');
+        ).rejects.toThrow('vp install failed with exit code 1');
 
-        expect(mockLogError.mock.calls).toEqual([['Failed to install dependencies with npm']]);
+        expect(mockLogError.mock.calls).toEqual([['Failed to install dependencies with vp']]);
         expect(write.mock.calls.map(([chunk]) => String(chunk)).join('')).toBe(
           'resolving packages\nERR registry unreachable\n',
         );
@@ -628,7 +588,9 @@ describe('init summary', () => {
         'Created a React Pages starter with D1 (SQLite)',
         INSTALLED,
       ]);
-      expect(summaryMessages('→')).toEqual(['Run `npx void db generate` to finish setup']);
+      expect(summaryMessages('→')).toEqual([
+        `Run \`${PROJECT_VOID_BIN} db generate\` to finish setup`,
+      ]);
     } finally {
       write.mockRestore();
       cwd.mockRestore();
@@ -666,7 +628,7 @@ describe('init summary', () => {
 
       // The stopped step comes first. Without a terminal it is a red ■ line,
       // as a cancelled spinner is in a terminal.
-      expect(mockLogError.mock.calls).toEqual([['Installing dependencies with npm']]);
+      expect(mockLogError.mock.calls).toEqual([['Installing dependencies with vp']]);
       expect(mockLogWarn.mock.calls).toEqual([['Setup did not finish. Done so far:']]);
       expect(mockLogError.mock.invocationCallOrder[0]).toBeLessThan(
         mockLogWarn.mock.invocationCallOrder[0],
@@ -680,8 +642,8 @@ describe('init summary', () => {
         );
       } else {
         expect(mockSpawnSync).toHaveBeenCalledWith(
-          'npm',
-          ['install'],
+          'vp',
+          ['install', '--no-frozen-lockfile'],
           expect.objectContaining({ detached: true }),
         );
         expect(kill.mock.calls).toEqual([[-HANGING_COMMAND_PID, 'SIGTERM']]);
@@ -691,7 +653,7 @@ describe('init summary', () => {
       expect(process.listeners('SIGINT')).toHaveLength(interruptListeners.length + 1);
       expect(summaryMessages('✓')).toEqual(['Created a React Pages starter with D1 (SQLite)']);
       expect(summaryMessages('→')).toEqual([
-        'Run `npm install`, then `npx void db generate` to finish setup',
+        `Run \`vp install --no-frozen-lockfile\`, then \`${PROJECT_VOID_BIN} db generate\` to finish setup`,
       ]);
 
       // The run removes its listeners when the command ends.
@@ -754,7 +716,9 @@ describe('init summary', () => {
         'Created a React Pages starter with D1 (SQLite)',
         INSTALLED,
       ]);
-      expect(summaryMessages('→')).toEqual(['Run `npx void db generate` to finish setup']);
+      expect(summaryMessages('→')).toEqual([
+        `Run \`${PROJECT_VOID_BIN} db generate\` to finish setup`,
+      ]);
 
       // The stopped drizzle-kit ends without an exit code.
       hangingCommands.pop()!();
@@ -798,16 +762,7 @@ describe('init summary', () => {
         await expect(
           runInitCommand(
             root,
-            parseInitArgs([
-              '--toolchain',
-              'vite-plus',
-              '--framework',
-              'react',
-              '--starter',
-              'sqlite',
-              '--deploy',
-              'none',
-            ]),
+            parseInitArgs(['--framework', 'react', '--starter', 'sqlite', '--deploy', 'none']),
           ),
         ).rejects.toThrow('vp install failed with exit code 1');
 
@@ -840,7 +795,7 @@ describe('init summary', () => {
         'Git (optional): git -C my-new-app add -A && git -C my-new-app commit -m "chore: initial commit"',
       ]);
       expect(String(mockOutro.mock.calls.at(-1)?.[0])).toContain(
-        'Run `cd my-new-app && vite dev` to start developing.',
+        'Run `cd my-new-app && vp dev` to start developing.',
       );
     } finally {
       cwd.mockRestore();
@@ -1578,6 +1533,10 @@ function summaryMessages(symbol: '✓' | '→'): Array<string | Array<string>> {
 
 /** The summary line for an install. The mocked installer finishes at once. */
 const INSTALLED = expect.stringMatching(/^Installed dependencies in (\d+ms|\d\.\ds|\d+s)$/);
+const PROJECT_VOID_BIN =
+  process.platform === 'win32'
+    ? String.raw`.\node_modules\.bin\void.cmd`
+    : './node_modules/.bin/void';
 
 function writeInstalledVoid(dir: string): void {
   mkdirSync(join(dir, 'node_modules', 'void'), { recursive: true });
@@ -2426,52 +2385,46 @@ describe('isScaffoldableEmptyProject', () => {
     });
   });
 
-  it('replaces Vite+ starter scripts when plain Vite is selected', async () => {
+  it('replaces plain Vite starter scripts with Vite+ commands', async () => {
     const root = mkdtempSync(join(tmpdir(), 'void-init-'));
     try {
       writeFileSync(
         join(root, 'package.json'),
         JSON.stringify(
           {
-            name: 'stale-vp-starter',
+            name: 'stale-vite-starter',
             scripts: {
-              dev: 'vp dev',
-              build: 'vp build',
-              preview: 'vp preview',
-              check: 'vp check',
-              lint: 'vp lint',
-              format: 'vp fmt',
+              dev: 'vite',
+              build: 'vite build',
+              preview: 'vite preview',
             },
           },
           null,
           2,
         ) + '\n',
       );
-      mockSelect
-        .mockResolvedValueOnce('vite')
-        .mockResolvedValueOnce('svelte')
-        .mockResolvedValueOnce('static');
+      mockSelect.mockResolvedValueOnce('svelte').mockResolvedValueOnce('static');
       mockConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
 
       await runInitCommand(root);
 
       const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
       expect(pkg.scripts).toMatchObject({
-        dev: 'vite',
-        build: 'vite build',
-        preview: 'vite preview',
+        dev: 'vp dev',
+        build: 'vp build',
+        preview: 'vp preview',
+        check: 'vp check',
+        lint: 'vp lint',
+        format: 'vp fmt',
       });
-      expect(pkg.scripts.check).toBeUndefined();
-      expect(pkg.scripts.lint).toBeUndefined();
-      expect(pkg.scripts.format).toBeUndefined();
-      expect(pkg.devDependencies.vite).toBe('^8.0.10');
-      expect(pkg.devDependencies['vite-plus']).toBeUndefined();
-      expect(pkg.devDependencies['@cloudflare/oxlint-config']).toBeUndefined();
+      expect(pkg.devDependencies['vite-plus']).toBe(
+        SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES['vite-plus'],
+      );
+      expect(pkg.devDependencies['@cloudflare/oxlint-config']).toBe('^0.2.0');
       expect(readFileSync(join(root, 'svelte.config.mjs'), 'utf8')).toBe('export default {};\n');
       const viteConfig = readFileSync(join(root, 'vite.config.ts'), 'utf8');
-      expect(viteConfig).toContain('from "vite"');
-      expect(viteConfig).not.toContain('lint:');
-      expect(viteConfig).not.toContain('@cloudflare/oxlint-config');
+      expect(viteConfig).toContain('from "vite-plus"');
+      expect(viteConfig).toContain('from "@cloudflare/oxlint-config/vite-plus"');
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -2484,8 +2437,6 @@ describe('isScaffoldableEmptyProject', () => {
       mkdirSync(root, { recursive: true });
       writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'site', type: 'commonjs' }));
       const args = parseInitArgs([
-        '--toolchain',
-        'vite-plus',
         '--framework',
         'svelte',
         '--starter',
@@ -2555,10 +2506,7 @@ describe('isScaffoldableEmptyProject', () => {
   it('scaffolds a React Pages starter with D1 in an empty directory', async () => {
     const root = mkdtempSync(join(tmpdir(), 'void-init-'));
     try {
-      mockSelect
-        .mockResolvedValueOnce('vite-plus')
-        .mockResolvedValueOnce('react')
-        .mockResolvedValueOnce('sqlite');
+      mockSelect.mockResolvedValueOnce('react').mockResolvedValueOnce('sqlite');
       mockConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
 
       await runInitCommand(root);
@@ -2671,10 +2619,7 @@ describe('isScaffoldableEmptyProject', () => {
   it('scaffolds a Vue Pages starter with PostgreSQL config', async () => {
     const root = mkdtempSync(join(tmpdir(), 'void-init-'));
     try {
-      mockSelect
-        .mockResolvedValueOnce('vite-plus')
-        .mockResolvedValueOnce('vue')
-        .mockResolvedValueOnce('postgresql');
+      mockSelect.mockResolvedValueOnce('vue').mockResolvedValueOnce('postgresql');
       mockConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
 
       await runInitCommand(root);
@@ -2719,23 +2664,7 @@ describe('isScaffoldableEmptyProject', () => {
         'Add DATABASE_URL to .env before running `vp dev` (Void uses it for local PostgreSQL development)',
       ]);
 
-      const toolchainPrompt = mockSelect.mock.calls[0]?.[0];
-      expect(toolchainPrompt.message).toBe('Choose a Pages scaffold toolchain:');
-      expect(toolchainPrompt.initialValue).toBe('vite-plus');
-      expect(toolchainPrompt.options).toEqual([
-        {
-          value: 'vite-plus',
-          label: expect.stringContaining('Vite+ (recommended)'),
-          hint: 'Uses the Vite+ toolchain and vp commands.',
-        },
-        {
-          value: 'vite',
-          label: 'Vite',
-          hint: 'Uses plain Vite commands without Vite+.',
-        },
-      ]);
-
-      const frameworkPrompt = mockSelect.mock.calls[1]?.[0];
+      const frameworkPrompt = mockSelect.mock.calls[0]?.[0];
       expect(frameworkPrompt.message).toBe('Choose a Pages framework to scaffold:');
       expect(frameworkPrompt.options).toEqual([
         {
@@ -2760,7 +2689,7 @@ describe('isScaffoldableEmptyProject', () => {
         },
       ]);
 
-      const starterPrompt = mockSelect.mock.calls[2]?.[0];
+      const starterPrompt = mockSelect.mock.calls[1]?.[0];
       expect(starterPrompt.message).toBe('Choose a Pages starter:');
       expect(starterPrompt.options).toEqual([
         {
@@ -2796,8 +2725,6 @@ describe('isScaffoldableEmptyProject', () => {
         parseInitArgs([
           '--framework',
           'react',
-          '--toolchain',
-          'vite',
           '--starter',
           'mysql',
           '--deploy',
@@ -2815,10 +2742,7 @@ describe('isScaffoldableEmptyProject', () => {
   it('scaffolds a static Pages starter without database files', async () => {
     const root = mkdtempSync(join(tmpdir(), 'void-init-'));
     try {
-      mockSelect
-        .mockResolvedValueOnce('vite-plus')
-        .mockResolvedValueOnce('react')
-        .mockResolvedValueOnce('static');
+      mockSelect.mockResolvedValueOnce('react').mockResolvedValueOnce('static');
       mockConfirm.mockResolvedValueOnce(false);
 
       await runInitCommand(root);
@@ -2887,39 +2811,12 @@ describe('isScaffoldableEmptyProject', () => {
       );
       await runInitCommand(
         root,
-        parseInitArgs([
-          '--toolchain',
-          'vite',
-          '--framework',
-          'react',
-          '--starter',
-          'static',
-          '--deploy',
-          'none',
-        ]),
+        parseInitArgs(['--framework', 'react', '--starter', 'static', '--deploy', 'none']),
       );
 
       const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
       expect(pkg.devEngines.packageManager).toEqual(packageManager);
-      expect(installCalls()[0][0]).toBe('npm');
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
-
-  it('writes devEngines package manager for a Vite starter', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-vite-toolchain-'));
-    try {
-      mockSelect
-        .mockResolvedValueOnce('vite')
-        .mockResolvedValueOnce('react')
-        .mockResolvedValueOnce('static');
-      mockConfirm.mockResolvedValueOnce(false);
-
-      await runInitCommand(root);
-
-      const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
-      expect(pkg.devEngines.packageManager).toEqual({ name: 'npm', onFail: 'download' });
+      expect(installCalls()[0][0]).toBe('vp');
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -2934,10 +2831,7 @@ describe('isScaffoldableEmptyProject', () => {
           join(root, 'package.json'),
           JSON.stringify({ private: true, packageManager }),
         );
-        mockSelect
-          .mockResolvedValueOnce('vite-plus')
-          .mockResolvedValueOnce('react')
-          .mockResolvedValueOnce('static');
+        mockSelect.mockResolvedValueOnce('react').mockResolvedValueOnce('static');
         mockConfirm.mockResolvedValueOnce(false);
 
         await runInitCommand(root);
@@ -2990,7 +2884,7 @@ describe('isScaffoldableEmptyProject', () => {
             '# User toolchain\noverrides: { "vite@*": "' + core + '", "vitest@*": "5.2.0" }\n',
           );
         }
-        mockSelect.mockResolvedValueOnce('vite-plus').mockResolvedValueOnce('static');
+        mockSelect.mockResolvedValueOnce('static');
         mockConfirm.mockResolvedValueOnce(false);
         await runInitCommand(root);
         expect(existsSync(join(root, 'pages/index.tsx'))).toBe(true);
@@ -3027,7 +2921,7 @@ describe('isScaffoldableEmptyProject', () => {
         '# Selected toolchain\ncatalog: { vite: "npm:@voidzero-dev/vite-plus-core@1.6.0" }\n' +
           'catalogs: { tools: { vite-plus: "1.6.0" } }\noverrides: { "vite@*": "catalog:" }\n',
       );
-      mockSelect.mockResolvedValueOnce('vite-plus').mockResolvedValueOnce('static');
+      mockSelect.mockResolvedValueOnce('static');
       mockConfirm.mockResolvedValueOnce(false);
       await runInitCommand(root);
       expect(existsSync(join(root, 'pages/index.tsx'))).toBe(true);
@@ -3050,10 +2944,7 @@ describe('isScaffoldableEmptyProject', () => {
       const root = mkdtempSync(join(tmpdir(), 'void-init-'));
       try {
         writeFileSync(join(root, lockfile), '');
-        mockSelect
-          .mockResolvedValueOnce('vite-plus')
-          .mockResolvedValueOnce('react')
-          .mockResolvedValueOnce('static');
+        mockSelect.mockResolvedValueOnce('react').mockResolvedValueOnce('static');
         mockConfirm.mockResolvedValueOnce(false);
 
         await runInitCommand(root);
@@ -3069,7 +2960,7 @@ describe('isScaffoldableEmptyProject', () => {
     },
   );
 
-  it('prompts for the scaffold toolchain after pnpm add -D void creates pnpm-workspace.yaml', async () => {
+  it('scaffolds with Vite+ after pnpm add -D void creates pnpm-workspace.yaml', async () => {
     const root = mkdtempSync(join(tmpdir(), 'void-init-'));
     try {
       writeFileSync(
@@ -3101,10 +2992,7 @@ describe('isScaffoldableEmptyProject', () => {
       mkdirSync(join(root, 'node_modules', 'void'), { recursive: true });
       writeFileSync(join(root, 'node_modules', 'void', 'package.json'), '{"name":"void"}\n');
 
-      mockSelect
-        .mockResolvedValueOnce('vite-plus')
-        .mockResolvedValueOnce('react')
-        .mockResolvedValueOnce('static');
+      mockSelect.mockResolvedValueOnce('react').mockResolvedValueOnce('static');
       mockConfirm.mockResolvedValueOnce(false);
 
       await runInitCommand(root);
@@ -3120,10 +3008,8 @@ describe('isScaffoldableEmptyProject', () => {
       );
       expectPnpmAllowBuilds(root);
 
-      expect(mockSelect.mock.calls[0]?.[0].message).toBe('Choose a Pages scaffold toolchain:');
-      expect(mockSelect.mock.calls[0]?.[0].initialValue).toBe('vite-plus');
-      expect(mockSelect.mock.calls[1]?.[0].message).toBe('Choose a Pages framework to scaffold:');
-      expect(mockSelect.mock.calls[2]?.[0].message).toBe('Choose a Pages starter:');
+      expect(mockSelect.mock.calls[0]?.[0].message).toBe('Choose a Pages framework to scaffold:');
+      expect(mockSelect.mock.calls[1]?.[0].message).toBe('Choose a Pages starter:');
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -3137,7 +3023,6 @@ describe('isScaffoldableEmptyProject', () => {
       mkdirSync(join(root, 'existing-project'));
       mockSelect
         .mockResolvedValueOnce('subfolder')
-        .mockResolvedValueOnce('vite-plus')
         .mockResolvedValueOnce('react')
         .mockResolvedValueOnce('static');
       mockText.mockResolvedValueOnce('my-new-app');
@@ -3218,7 +3103,7 @@ describe('isScaffoldableEmptyProject', () => {
       const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
       expect(pkg.type).toBe('module');
       expect(pkg.devDependencies.void).toBeDefined();
-      expect(pkg.scripts.dev).toBe('vite');
+      expect(pkg.scripts.dev).toBe('vp dev');
       expect(existsSync(join(root, 'vite.config.ts'))).toBe(true);
       expect(mockText).not.toHaveBeenCalled();
     } finally {
@@ -3241,21 +3126,27 @@ describe('isScaffoldableEmptyProject', () => {
 
       const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
       expect(pkg.type).toBeUndefined();
-      expect(pkg.scripts.dev).toBe('vite');
-      expect(pkg.scripts.build).toBe('vite build');
+      expect(pkg.scripts.dev).toBe('vp dev');
+      expect(pkg.scripts.build).toBe('vp build');
       expect(pkg.devDependencies.void).toBeDefined();
-      expect(pkg.devDependencies.vite).toBe('^8.0.10');
+      expect(pkg.devDependencies).toMatchObject({
+        'vite-plus': SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES['vite-plus'],
+        vite: SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES.vite,
+      });
+      expect(pkg.overrides).toEqual({ vite: '$vite' });
+      expect(pkg.devEngines).toEqual({ packageManager: { name: 'npm', onFail: 'download' } });
 
       expect(existsSync(join(root, 'vite.config.ts'))).toBe(false);
       const viteConfig = readFileSync(join(root, 'vite.config.mts'), 'utf8');
+      expect(viteConfig).toContain('import { defineConfig } from "vite-plus";');
       expect(viteConfig).toContain('import { voidPlugin } from "void";');
       expect(viteConfig).toContain('plugins: [voidPlugin()]');
       expect(mockConfirm).toHaveBeenCalledWith({
         message: 'Create .github/workflows/void-deploy.yml to deploy on pushes to main?',
       });
       expect(mockSpawnSync).toHaveBeenCalledWith(
-        'npm',
-        ['install'],
+        'vp',
+        ['install', '--no-frozen-lockfile'],
         expect.objectContaining({
           cwd: root,
           stdio: ['ignore', expect.any(Number), expect.any(Number)],
@@ -4414,7 +4305,7 @@ export default config;
       );
       writeFileSync(join(root, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n");
 
-      mockSelect.mockResolvedValueOnce('vite-plus').mockResolvedValueOnce('sqlite');
+      mockSelect.mockResolvedValueOnce('sqlite');
       mockConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
 
       await runInitCommand(root);
@@ -4434,9 +4325,7 @@ export default config;
       expect(reactViteConfig).toContain('from "@void/react/plugin"');
       expect(reactViteConfig).toContain('voidReact({ react: { compiler: true } })');
 
-      expect(mockSelect.mock.calls[0]?.[0].message).toBe('Choose a Pages scaffold toolchain:');
-      expect(mockSelect.mock.calls[0]?.[0].initialValue).toBe('vite-plus');
-      expect(mockSelect.mock.calls[1]?.[0].message).toBe('Choose a Pages starter:');
+      expect(mockSelect.mock.calls[0]?.[0].message).toBe('Choose a Pages starter:');
       expect(mockSelect).not.toHaveBeenCalledWith(
         expect.objectContaining({ message: 'Choose a Pages framework to scaffold:' }),
       );
@@ -4583,7 +4472,6 @@ export default config;
     const root = mkdtempSync(join(tmpdir(), 'void-init-'));
     try {
       mockSelect
-        .mockResolvedValueOnce('vite-plus')
         .mockResolvedValueOnce('react')
         .mockResolvedValueOnce('sqlite')
         .mockResolvedValueOnce('void')
@@ -4622,7 +4510,6 @@ export default config;
     const root = mkdtempSync(join(tmpdir(), 'void-init-'));
     try {
       mockSelect
-        .mockResolvedValueOnce('vite-plus')
         .mockResolvedValueOnce('react')
         .mockResolvedValueOnce('sqlite')
         .mockResolvedValueOnce('void')
@@ -4657,7 +4544,6 @@ export default config;
         );
       });
       mockSelect
-        .mockResolvedValueOnce('vite-plus')
         .mockResolvedValueOnce('react')
         .mockResolvedValueOnce('sqlite')
         .mockResolvedValueOnce('void');
@@ -4691,7 +4577,6 @@ export default config;
         },
       ]);
       mockSelect
-        .mockResolvedValueOnce('vite-plus')
         .mockResolvedValueOnce('react')
         .mockResolvedValueOnce('sqlite')
         .mockResolvedValueOnce('void')
@@ -4795,8 +4680,6 @@ export default config;
     try {
       mockSelect.mockImplementation((options: { message?: string }) => {
         switch (options.message) {
-          case 'Choose a Pages scaffold toolchain:':
-            return 'vite-plus';
           case 'Choose a Pages framework to scaffold:':
             return 'react';
           case 'Choose a Pages starter:':
@@ -5453,10 +5336,7 @@ export default config;
         );
         const member = join(wsroot, 'packages/app');
         mkdirSync(member, { recursive: true });
-        mockSelect
-          .mockResolvedValueOnce('vite-plus')
-          .mockResolvedValueOnce('react')
-          .mockResolvedValueOnce('static');
+        mockSelect.mockResolvedValueOnce('react').mockResolvedValueOnce('static');
         mockConfirm.mockResolvedValueOnce(false);
         await runInitCommand(member);
         expect(existsSync(join(member, 'pages/index.tsx'))).toBe(true);
@@ -5483,10 +5363,7 @@ export default config;
       const subpkgRoot = join(wsroot, 'packages', 'my-new-app');
       mkdirSync(subpkgRoot, { recursive: true });
 
-      mockSelect
-        .mockResolvedValueOnce('vite-plus')
-        .mockResolvedValueOnce('vue')
-        .mockResolvedValueOnce('sqlite');
+      mockSelect.mockResolvedValueOnce('vue').mockResolvedValueOnce('sqlite');
       mockConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
 
       await runInitCommand(subpkgRoot);
@@ -5494,6 +5371,11 @@ export default config;
       const pkg = JSON.parse(readFileSync(join(subpkgRoot, 'package.json'), 'utf8'));
       expect(pkg.devDependencies.void).toBeDefined();
       expect(pkg.devDependencies['@void/vue']).toBeDefined();
+      expect(pkg.overrides).toBeUndefined();
+      expect(parseYaml(readFileSync(join(wsroot, 'pnpm-workspace.yaml'), 'utf8'))).toMatchObject({
+        overrides: { 'vite@*': SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES.vite },
+        peerDependencyRules: { allowedVersions: { vite: '*' } },
+      });
       expect(installCalls()).toHaveLength(0);
       expect(drizzleGenerateCalls()).toHaveLength(0);
       const notes = workspaceNotes();
@@ -5505,10 +5387,95 @@ export default config;
       // The starter's own files stay hidden, but not the edit to the workspace root.
       expect(summaryMessages('✓')[0]).toEqual([
         'Created a Vue Pages starter with D1 (SQLite)',
-        '~ ../../pnpm-workspace.yaml  approved builds',
+        '~ ../../pnpm-workspace.yaml  approved builds, configured Vite+',
       ]);
     } finally {
       rmSync(wsroot, { recursive: true, force: true });
+    }
+  });
+
+  it('leaves workspace Vite settings alone when another member uses plain Vite', async () => {
+    const wsroot = mkdtempSync(join(tmpdir(), 'void-init-'));
+    try {
+      const workspaceConfig = "packages:\n  - 'packages/*'\n";
+      writeFileSync(join(wsroot, 'pnpm-workspace.yaml'), workspaceConfig);
+      mkdirSync(join(wsroot, 'packages', 'site'), { recursive: true });
+      writeFileSync(
+        join(wsroot, 'packages', 'site', 'package.json'),
+        JSON.stringify({ name: 'site', devDependencies: { vite: '^8.0.0' } }),
+      );
+      const subpkgRoot = join(wsroot, 'packages', 'my-new-app');
+      mkdirSync(subpkgRoot, { recursive: true });
+
+      mockSelect.mockResolvedValueOnce('react').mockResolvedValueOnce('static');
+      mockConfirm.mockResolvedValueOnce(false);
+
+      await runInitCommand(subpkgRoot);
+
+      const pkg = JSON.parse(readFileSync(join(subpkgRoot, 'package.json'), 'utf8'));
+      expect(pkg.devDependencies.vite).toBe(SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES.vite);
+      expect(pkg.overrides).toBeUndefined();
+      const updated = parseYaml(readFileSync(join(wsroot, 'pnpm-workspace.yaml'), 'utf8'));
+      expect(updated).not.toHaveProperty('overrides');
+      expect(updated).not.toHaveProperty('peerDependencyRules');
+      expect(mockLogInfo).toHaveBeenCalledWith(
+        'Other workspace packages use their own Vite version, so Void left the workspace Vite settings unchanged.',
+      );
+    } finally {
+      rmSync(wsroot, { recursive: true, force: true });
+    }
+  });
+
+  it('writes Vite+ overrides to the root of an npm workspace', async () => {
+    const wsroot = mkdtempSync(join(tmpdir(), 'void-init-'));
+    try {
+      writeFileSync(
+        join(wsroot, 'package.json'),
+        JSON.stringify({ name: 'root', private: true, workspaces: ['packages/*'] }),
+      );
+      writeFileSync(join(wsroot, 'package-lock.json'), '{"lockfileVersion":3}\n');
+      const subpkgRoot = join(wsroot, 'packages', 'my-new-app');
+      mkdirSync(subpkgRoot, { recursive: true });
+
+      mockSelect.mockResolvedValueOnce('react').mockResolvedValueOnce('static');
+      mockConfirm.mockResolvedValueOnce(false);
+
+      await runInitCommand(subpkgRoot);
+
+      const pkg = JSON.parse(readFileSync(join(subpkgRoot, 'package.json'), 'utf8'));
+      expect(pkg.overrides).toBeUndefined();
+      expect(JSON.parse(readFileSync(join(wsroot, 'package.json'), 'utf8')).overrides).toEqual({
+        vite: SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES.vite,
+      });
+      expect(existsSync(join(subpkgRoot, 'pnpm-workspace.yaml'))).toBe(false);
+    } finally {
+      rmSync(wsroot, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps plain Vite in an existing project that already uses it', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+    try {
+      mkdirSync(join(root, 'src'));
+      writeFileSync(
+        join(root, 'package.json'),
+        JSON.stringify({ name: 'existing-app', devDependencies: { vite: '^8.0.0' } }),
+      );
+      mockSelect.mockResolvedValueOnce('none');
+      mockConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
+
+      await runInitCommand(root);
+
+      const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+      expect(pkg.scripts).toEqual({ dev: 'vite', build: 'vite build' });
+      expect(pkg.devDependencies.vite).toBe('^8.0.0');
+      expect(pkg.devDependencies).not.toHaveProperty('vite-plus');
+      expect(pkg).not.toHaveProperty('overrides');
+      expect(readFileSync(join(root, 'vite.config.mts'), 'utf8')).toContain(
+        'import { defineConfig } from "vite";',
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
     }
   });
 
@@ -5520,10 +5487,7 @@ export default config;
       const subpkgRoot = join(wsroot, 'packages', 'static-starter');
       mkdirSync(subpkgRoot, { recursive: true });
 
-      mockSelect
-        .mockResolvedValueOnce('vite-plus')
-        .mockResolvedValueOnce('react')
-        .mockResolvedValueOnce('static');
+      mockSelect.mockResolvedValueOnce('react').mockResolvedValueOnce('static');
       mockConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
 
       await runInitCommand(subpkgRoot);
@@ -5601,10 +5565,7 @@ export default config;
         ) + '\n',
       );
 
-      mockSelect
-        .mockResolvedValueOnce('vite-plus')
-        .mockResolvedValueOnce('react')
-        .mockResolvedValueOnce('sqlite');
+      mockSelect.mockResolvedValueOnce('react').mockResolvedValueOnce('sqlite');
       mockConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
 
       await runInitCommand(subpkgRoot);
@@ -5630,10 +5591,7 @@ export default config;
       mkdirSync(subpkgRoot, { recursive: true });
       writeFileSync(join(subpkgRoot, 'package-lock.json'), '{}\n');
 
-      mockSelect
-        .mockResolvedValueOnce('vite-plus')
-        .mockResolvedValueOnce('vue')
-        .mockResolvedValueOnce('sqlite');
+      mockSelect.mockResolvedValueOnce('vue').mockResolvedValueOnce('sqlite');
       mockConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
 
       await runInitCommand(subpkgRoot);
@@ -5653,10 +5611,7 @@ export default config;
       const subpkgRoot = join(wsroot, 'packages', 'gha-skip');
       mkdirSync(subpkgRoot, { recursive: true });
 
-      mockSelect
-        .mockResolvedValueOnce('vite-plus')
-        .mockResolvedValueOnce('vue')
-        .mockResolvedValueOnce('sqlite');
+      mockSelect.mockResolvedValueOnce('vue').mockResolvedValueOnce('sqlite');
       mockConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
 
       await runInitCommand(subpkgRoot);
@@ -5675,10 +5630,7 @@ export default config;
       const appRoot = join(parent, 'my-app');
       mkdirSync(appRoot, { recursive: true });
 
-      mockSelect
-        .mockResolvedValueOnce('vite-plus')
-        .mockResolvedValueOnce('react')
-        .mockResolvedValueOnce('sqlite');
+      mockSelect.mockResolvedValueOnce('react').mockResolvedValueOnce('sqlite');
       mockConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
 
       await runInitCommand(appRoot);
@@ -5710,10 +5662,7 @@ export default config;
       const subpkgRoot = join(wsroot, 'packages', 'my-new-app');
       mkdirSync(subpkgRoot, { recursive: true });
 
-      mockSelect
-        .mockResolvedValueOnce('vite-plus')
-        .mockResolvedValueOnce('vue')
-        .mockResolvedValueOnce('sqlite');
+      mockSelect.mockResolvedValueOnce('vue').mockResolvedValueOnce('sqlite');
       mockConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
 
       await runInitCommand(subpkgRoot);
@@ -5732,10 +5681,7 @@ export default config;
     try {
       writeFileSync(join(root, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n");
 
-      mockSelect
-        .mockResolvedValueOnce('vite-plus')
-        .mockResolvedValueOnce('vue')
-        .mockResolvedValueOnce('sqlite');
+      mockSelect.mockResolvedValueOnce('vue').mockResolvedValueOnce('sqlite');
       mockConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
 
       await runInitCommand(root);

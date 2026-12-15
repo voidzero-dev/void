@@ -5,8 +5,11 @@ import { getPackageDependencies, readPackageJson } from '../shared/package-json.
 import { PACKAGE_MANAGERS, VITE_PLUS_CORE } from '../shared/package-managers.ts';
 import type { ConfigEdit, PackageManager } from '../shared/package-managers.ts';
 import { SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES } from './template.ts';
+import { listWorkspaceMembers } from './workspace.ts';
 
 type JsonObject = Record<string, unknown>;
+
+const VITE_PLUS_CORE_SPEC_PREFIX = 'npm:@voidzero-dev/vite-plus-core@';
 
 /**
  * Resolve a project's catalog reference before invoking npx outside its
@@ -64,16 +67,61 @@ function readYaml(path: string): JsonObject | null {
   return parseDocument(readFileSync(path, 'utf8')).toJS() as JsonObject | null;
 }
 
-/** Keep every Vite consumer on the core used by the selected Vite+ toolchain. */
+/**
+ * Whether a workspace package other than `appRoot` uses a Vite that is not
+ * Vite+ core. A workspace-wide Vite+ override would silently switch it.
+ */
+export function workspaceUsesOtherVite(workspaceRoot: string, appRoot: string): boolean {
+  const workspaceFile = join(workspaceRoot, 'pnpm-workspace.yaml');
+  const yarnrc = join(workspaceRoot, '.yarnrc.yml');
+  const configs = [
+    existsSync(workspaceFile) ? readYaml(workspaceFile) : null,
+    readPackageJson(workspaceRoot),
+    existsSync(yarnrc) ? readYaml(yarnrc) : null,
+  ];
+  const isVitePlusCore = (spec: unknown): boolean => {
+    if (typeof spec !== 'string') {
+      return false;
+    }
+    if (!spec.startsWith('catalog:')) {
+      return spec.startsWith(VITE_PLUS_CORE_SPEC_PREFIX);
+    }
+    const catalog = spec.slice('catalog:'.length) || 'default';
+    return configs.some((config) => isVitePlusCore(catalogEntries(config, catalog)?.vite));
+  };
+  const pnpmOverrides = configs[0]?.overrides as JsonObject | undefined;
+  for (const [key, spec] of Object.entries(pnpmOverrides ?? {})) {
+    if ((key === 'vite' || key.startsWith('vite@')) && !isVitePlusCore(spec)) {
+      return true;
+    }
+  }
+  for (const directory of [workspaceRoot, ...listWorkspaceMembers(workspaceRoot)]) {
+    if (directory === appRoot) {
+      continue;
+    }
+    const vite = getPackageDependencies(readPackageJson(directory) ?? {}).vite;
+    if (vite !== undefined && !isVitePlusCore(vite)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Keep every Vite consumer on the core used by the scaffolded Vite+ release. */
 export function configureVitePlusScaffold(
   root: string,
   packageManager: PackageManager,
   pkg: JsonObject,
 ): void {
   const core = SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES.vite;
+  // npm's `$vite` needs a direct `vite` dependency, which a workspace root may not have.
+  const hasDirectVite = getPackageDependencies(pkg).vite !== undefined;
   const edits = PACKAGE_MANAGERS[packageManager].viteOverride.map((edit) => ({
     ...edit,
-    value: edit.value === VITE_PLUS_CORE ? core : edit.value,
+    value:
+      edit.value === VITE_PLUS_CORE || (edit.value === '$vite' && !hasDirectVite)
+        ? core
+        : edit.value,
   }));
   const seen = new Set<string>();
   for (const { file } of edits) {

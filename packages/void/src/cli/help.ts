@@ -133,7 +133,6 @@ const HELP_TREE = {
       { command: '--no-install', description: 'Skip installing dependencies after setup' },
       { command: '--git', description: 'Initialize a Git repository without prompting' },
       { command: '--no-git', description: 'Skip Git repository initialization' },
-      { command: '--toolchain <name>', description: 'Scaffold with vite-plus or vite' },
       { command: '--framework <name>', description: 'Scaffold with react, vue, svelte, or solid' },
       {
         command: '--starter <name>',
@@ -148,7 +147,7 @@ const HELP_TREE = {
     examples: [
       { command: 'void init', description: 'Scaffold or configure the current project' },
       {
-        command: 'void init --toolchain vite-plus --framework react --starter sqlite --deploy none',
+        command: 'void init --framework react --starter sqlite --deploy none',
         description: 'Scaffold without prompts',
       },
       { command: 'void init --github', description: 'Scaffold the GitHub Actions deploy workflow' },

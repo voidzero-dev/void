@@ -5,13 +5,13 @@ outline: deep
 
 # Testing
 
-Void apps use [Vitest](https://vitest.dev/). With Vite+, run your tests with:
+Void apps use [Vitest](https://vitest.dev/) through Vite+. Run your tests with:
 
 ```sh
 vp test
 ```
 
-Import `it`, `expect`, and other test APIs from `vite-plus/test`. If you chose Vite instead of Vite+, install `vitest` as a dev dependency and use `vitest` for both the imports and command.
+Import `it`, `expect`, and other test APIs from `vite-plus/test`. If you added Void to an existing project that uses plain Vite, install `vitest` as a dev dependency and use `vitest` for both the imports and command.
 
 Vitest uses your `vite.config.ts`. Imports such as `void/*` and `@schema` work without extra test configuration.
 
@@ -28,7 +28,7 @@ vp build
 vp test run
 ```
 
-With Vite, run `vite build` and then `vitest run`. This works with Void Pages (React, Vue, Svelte and Solid), TanStack Start, React Router and vinext. You can test [prerendered Pages](./ssg.md) with `output: 'static'` alongside dynamic routes. Static sites without a Worker, Node.js, Bun and Deno targets, SvelteKit, Nuxt, Analog and Astro are unsupported.
+With plain Vite, run `vite build` and then `vitest run`. This works with Void Pages (React, Vue, Svelte and Solid), TanStack Start, React Router and vinext. You can test [prerendered Pages](./ssg.md) with `output: 'static'` alongside dynamic routes. Static sites without a Worker, Node.js, Bun and Deno targets, SvelteKit, Nuxt, Analog and Astro are unsupported.
 
 For example, in an app with email and password sign-up enabled, protect a profile route with [`requireAuth()`](./auth.md).
 

@@ -59,7 +59,11 @@ import { migrateFrameworkAdapterPaths } from './framework-config-migrate.ts';
 import { initialCommitCommand, setupGit } from './init-git.ts';
 import { InitReport } from './init-report.ts';
 import { commandInProject, quoteShellArgument } from './init-shell.ts';
-import { configureVitePlusScaffold, resolveVitePlusBootstrapSpec } from './init-vite-plus.ts';
+import {
+  configureVitePlusScaffold,
+  resolveVitePlusBootstrapSpec,
+  workspaceUsesOtherVite,
+} from './init-vite-plus.ts';
 import { log, confirm, isCancel, cancel, select, text } from './interactive-prompts.ts';
 import { migrateLegacyVoidConfig } from './migrate.ts';
 import { formatDuration, formatUrl, note, printSuccess } from './output.ts';
@@ -74,15 +78,14 @@ import {
   detectScaffoldFrameworkFromDependencies,
   getGeneratedViteConfigPath,
   getScaffoldTsconfigCompilerOptions,
-  SCAFFOLD_BASE_DEV_DEPENDENCIES,
   SCAFFOLD_FRAMEWORKS,
   SCAFFOLD_FRAMEWORK_OPTIONS,
   SCAFFOLD_GITIGNORE_LINES,
   SCAFFOLD_SVELTE_CONFIG,
-  SCAFFOLD_TOOLCHAIN_OPTIONS,
+  SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES,
   SCAFFOLD_VITE_PLUS_SCRIPTS,
 } from './template.ts';
-import type { ScaffoldFramework, ScaffoldStarterMode, ScaffoldToolchain } from './template.ts';
+import type { ScaffoldFramework, ScaffoldStarterMode } from './template.ts';
 import { patchViteConfigWithVoidPlugin } from './vite-config-patch.ts';
 import { findWorkspaceMemberRoot, findWorkspaceRoot, stripYamlLineComment } from './workspace.ts';
 import { LATEST_KNOWN_COMPAT_DATE, writeProvisionedWranglerConfig } from './wrangler.ts';
@@ -93,7 +96,6 @@ export type InitArgs = {
   github: boolean;
   install?: boolean;
   git?: boolean;
-  toolchain?: ScaffoldToolchain;
   framework?: ScaffoldFramework;
   starter?: ScaffoldStarterMode;
   deploy?: DeploymentPlatform;
@@ -156,17 +158,16 @@ export function parseInitArgs(args: Array<string>): InitArgs {
     const message = error instanceof Error ? error.message : String(error);
     throw new Error(`init: ${message}.`, { cause: error });
   }
+  // `--toolchain vite-plus` is accepted without effect so existing scripts keep working.
+  if (parsed.values.toolchain !== undefined && parsed.values.toolchain !== 'vite-plus') {
+    throw new Error('init: --toolchain is no longer supported. New apps use Vite+.');
+  }
 
   return {
     tsconfig: parsed.values.tsconfig === true,
     github: parsed.values.github === true,
     install: parsed.values.install as boolean | undefined,
     git: parsed.values.git as boolean | undefined,
-    toolchain: parseChoice(
-      'toolchain',
-      parsed.values.toolchain,
-      SCAFFOLD_TOOLCHAIN_OPTIONS.map((option) => option.value),
-    ),
     framework: parseChoice(
       'framework',
       parsed.values.framework,
@@ -882,6 +883,19 @@ export function detectProjectState(
   };
 }
 
+/** The package manager that installs `root`: a workspace member's comes from its workspace. */
+function detectInstallingPackageManager(
+  root: string,
+  fallbackPackageManager?: PackageManager,
+): PackageManager {
+  const local = detectProjectState(root, fallbackPackageManager).packageManager;
+  const workspace = resolveWorkspaceDeferral(root, readPackageJson(root));
+  if (!workspace || local !== (fallbackPackageManager ?? DEFAULT_PACKAGE_MANAGER)) {
+    return local;
+  }
+  return detectProjectState(workspace.workspaceRoot, fallbackPackageManager).packageManager;
+}
+
 function hasDrizzleSchema(root: string): boolean {
   const paths = readProjectPaths(root);
   return existsSync(paths.schemaFile) || existsSync(paths.schemaDir);
@@ -1280,28 +1294,6 @@ async function promptStarterMode(starter?: ScaffoldStarterMode): Promise<Scaffol
   }
 
   return choice;
-}
-
-async function promptScaffoldToolchain(toolchain?: ScaffoldToolchain): Promise<ScaffoldToolchain> {
-  if (toolchain) {
-    return toolchain;
-  }
-  assertInteractive(
-    'toolchain',
-    SCAFFOLD_TOOLCHAIN_OPTIONS.map((option) => option.value),
-  );
-  const choice = await select({
-    message: 'Choose a Pages scaffold toolchain:',
-    initialValue: 'vite-plus',
-    options: [...SCAFFOLD_TOOLCHAIN_OPTIONS],
-  });
-
-  if (isCancel(choice)) {
-    cancel('Setup cancelled.');
-    process.exit(0);
-  }
-
-  return choice as ScaffoldToolchain;
 }
 
 async function promptScaffoldFramework(framework?: ScaffoldFramework): Promise<ScaffoldFramework> {
@@ -1864,6 +1856,45 @@ function resolvePnpmConfigRoot(root: string, pkg: JsonObject): string {
   return root;
 }
 
+/**
+ * Point the app's Vite consumers at Vite+ core. A workspace member's settings
+ * belong to the workspace root, which other packages share: when one of them
+ * uses another Vite, the member's own `vite` dependency has to suffice.
+ */
+function configureVitePlusToolchain(
+  root: string,
+  pkg: JsonObject,
+  packageManager: PackageManager,
+  report: InitReport,
+): void {
+  const workspace = resolveWorkspaceDeferral(root, pkg);
+  if (workspace && workspaceUsesOtherVite(workspace.workspaceRoot, root)) {
+    log.info(
+      'Other workspace packages use their own Vite version, so Void left the workspace Vite settings unchanged.',
+    );
+    return;
+  }
+  const configRoot =
+    packageManager === 'pnpm'
+      ? resolvePnpmConfigRoot(root, pkg)
+      : (workspace?.workspaceRoot ?? root);
+  // The caller writes and reports the app's own package.json.
+  const files = new Set(
+    PACKAGE_MANAGERS[packageManager].viteOverride
+      .map((edit) => edit.file)
+      .filter((file) => configRoot !== root || file !== 'package.json'),
+  );
+  const existing = new Set(Array.from(files).filter((file) => existsSync(join(configRoot, file))));
+  const configPackage = configRoot === root ? pkg : (readPackageJson(configRoot) ?? {});
+  configureVitePlusScaffold(configRoot, packageManager, configPackage);
+  if (files.has('package.json')) {
+    writeFileSync(join(configRoot, 'package.json'), JSON.stringify(configPackage, null, 2) + '\n');
+  }
+  for (const file of files) {
+    report.wrote(relative(root, join(configRoot, file)), existing.has(file), 'configured Vite+');
+  }
+}
+
 function ensurePnpmAllowBuilds(root: string, pkg: JsonObject, report: InitReport): void {
   const configRoot = resolvePnpmConfigRoot(root, pkg);
   const workspacePath = join(configRoot, 'pnpm-workspace.yaml');
@@ -2122,7 +2153,6 @@ function scaffoldPagesApp(
   packageManager: PackageManager,
   framework: ScaffoldFramework,
   starterMode: ScaffoldStarterMode,
-  toolchain: ScaffoldToolchain,
   report: InitReport,
   writeDevEnginesPackageManager: boolean,
 ): boolean {
@@ -2152,7 +2182,6 @@ function scaffoldPagesApp(
   const template = createPagesStarterTemplate({
     framework,
     starterMode,
-    toolchain,
     packageType: pkg.type,
     voidPackageSpec: resolveScaffoldDependencySpec(root, 'void', getOwnVersion()),
     adapterPackageSpec: resolveScaffoldDependencySpec(
@@ -2168,12 +2197,6 @@ function scaffoldPagesApp(
     const existing = scripts[name];
     if (typeof existing !== 'string' || isStarterScriptCommand(existing)) {
       scripts[name] = command;
-    }
-  }
-  // A starter left from the other toolchain: plain Vite has no `vp` to run.
-  for (const [name, command] of Object.entries(SCAFFOLD_VITE_PLUS_SCRIPTS)) {
-    if (!(name in template.scripts) && scripts[name] === command) {
-      delete scripts[name];
     }
   }
 
@@ -2204,8 +2227,7 @@ function scaffoldPagesApp(
     const otherGroup = group === 'dependencies' ? 'devDependencies' : 'dependencies';
     const targetGroup = group === 'dependencies' ? dependencies : devDependencies;
     const sourceGroup = otherGroup === 'dependencies' ? dependencies : devDependencies;
-    const isVitePlusDependency =
-      toolchain === 'vite-plus' && (name === 'vite' || name === 'vite-plus');
+    const isVitePlusDependency = name === 'vite' || name === 'vite-plus';
     const existing =
       isVitePlusDependency && preserveVitePlus
         ? existingDependencies[name]
@@ -2235,12 +2257,8 @@ function scaffoldPagesApp(
     ensurePnpmAllowBuilds(root, pkg, report);
   }
 
-  if (toolchain === 'vite-plus' && !preserveVitePlus) {
-    configureVitePlusScaffold(
-      packageManager === 'pnpm' ? resolvePnpmConfigRoot(root, pkg) : root,
-      packageManager,
-      pkg,
-    );
+  if (!preserveVitePlus) {
+    configureVitePlusToolchain(root, pkg, packageManager, report);
   }
 
   if (writeDevEnginesPackageManager) {
@@ -2275,11 +2293,12 @@ function scaffoldPagesApp(
 function ensureExistingProjectPackage(
   root: string,
   report: InitReport,
-  options: { plainViteSetup?: boolean; devDependencies?: Record<string, string> } = {},
+  packageManager: PackageManager,
+  options: { viteSetup?: boolean; devDependencies?: Record<string, string> } = {},
 ): boolean {
   const packageJsonPath = join(root, 'package.json');
   const voidSpec = resolveScaffoldDependencySpec(root, 'void', getOwnVersion());
-  const plainViteSetup = options.plainViteSetup ?? true;
+  const viteSetup = options.viteSetup ?? true;
   let pkg: JsonObject = {};
   let existedBefore = false;
 
@@ -2314,16 +2333,23 @@ function ensureExistingProjectPackage(
     changed = true;
   }
 
-  if (plainViteSetup) {
+  // A project that already has Vite or Vite+ keeps its toolchain.
+  const addVitePlus =
+    viteSetup &&
+    !hasPackageDependency(pkg, 'vite', DEPENDENCY_FIELDS) &&
+    !hasPackageDependency(pkg, 'vite-plus', DEPENDENCY_FIELDS);
+  const viteBin =
+    addVitePlus || hasPackageDependency(pkg, 'vite-plus', DEPENDENCY_FIELDS) ? 'vp' : 'vite';
+  if (viteSetup) {
     const scripts = asRecord(pkg.scripts) ?? {};
     pkg.scripts = scripts;
     if (typeof scripts.dev !== 'string') {
-      scripts.dev = 'vite';
+      scripts.dev = viteBin === 'vp' ? 'vp dev' : 'vite';
       changed = true;
       addedScripts.push('dev');
     }
     if (typeof scripts.build !== 'string') {
-      scripts.build = 'vite build';
+      scripts.build = `${viteBin} build`;
       changed = true;
       addedScripts.push('build');
     }
@@ -2337,11 +2363,12 @@ function ensureExistingProjectPackage(
     dependencyAdded = true;
     addedPackages.push('void');
   }
-  if (plainViteSetup && !hasPackageDependency(pkg, 'vite', DEPENDENCY_FIELDS)) {
-    devDependencies.vite = SCAFFOLD_BASE_DEV_DEPENDENCIES.vite;
+  if (addVitePlus) {
+    devDependencies['vite-plus'] = SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES['vite-plus'];
+    devDependencies.vite = SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES.vite;
     changed = true;
     dependencyAdded = true;
-    addedPackages.push('vite');
+    addedPackages.push('vite-plus');
   }
   for (const [name, spec] of Object.entries(options.devDependencies ?? {})) {
     if (!hasPackageDependency(pkg, name, DEPENDENCY_FIELDS)) {
@@ -2354,6 +2381,20 @@ function ensureExistingProjectPackage(
 
   if (isPnpmProject(root, pkg)) {
     ensurePnpmAllowBuilds(root, pkg, report);
+  }
+
+  if (addVitePlus) {
+    configureVitePlusToolchain(root, pkg, packageManager, report);
+    // Without a package-manager marker, `vp install` would choose its own manager.
+    if (
+      !resolveWorkspaceDeferral(root, pkg) &&
+      !hasLocalLockfile(root) &&
+      parsePackageManagerField(pkg) === undefined
+    ) {
+      const devEngines = asRecord(pkg.devEngines) ?? {};
+      devEngines.packageManager ??= { name: packageManager, onFail: 'download' };
+      pkg.devEngines = devEngines;
+    }
   }
 
   if (changed) {
@@ -2371,8 +2412,8 @@ function ensureExistingProjectPackage(
   return dependencyAdded;
 }
 
-function getBasicVoidViteConfig(): string {
-  return `import { defineConfig } from "vite";
+function getBasicVoidViteConfig(vitePlus: boolean): string {
+  return `import { defineConfig } from "${vitePlus ? 'vite-plus' : 'vite'}";
 import { voidPlugin } from "void";
 
 export default defineConfig({
@@ -2468,11 +2509,11 @@ function ensureExistingProjectViteConfig(
 
   const fullPath = findViteConfig(root);
   if (!fullPath) {
-    const packageType = readPackageJson(root)?.type;
+    const pkg = readPackageJson(root);
     writeFileIfMissing(
       root,
-      getGeneratedViteConfigPath(packageType),
-      getBasicVoidViteConfig(),
+      getGeneratedViteConfigPath(pkg?.type),
+      getBasicVoidViteConfig(pkg !== null && hasPackageDependency(pkg, 'vite-plus')),
       report,
     );
     return;
@@ -2550,14 +2591,15 @@ function canSetUpAstroAdapter(root: string): boolean {
 function setupExistingAstroProject(
   root: string,
   report: InitReport,
+  packageManager: PackageManager,
   framework: DetectedFramework,
 ): boolean {
   const file = ASTRO_CONFIG_FILES.find((candidate) => existsSync(join(root, candidate)));
   const original = file ? readFileSync(join(root, file), 'utf8') : '';
   const patched = file ? patchAstroConfig(file, original) : undefined;
   const updated = canSetUpAstroAdapter(root) ? patched : undefined;
-  const dependencyAdded = ensureExistingProjectPackage(root, report, {
-    plainViteSetup: false,
+  const dependencyAdded = ensureExistingProjectPackage(root, report, packageManager, {
+    viteSetup: false,
     devDependencies: updated === undefined ? {} : ASTRO_ADAPTER_DEPENDENCIES,
   });
   if (!file || updated === undefined) {
@@ -2574,13 +2616,14 @@ function setupExistingAstroProject(
 function setupExistingProject(
   root: string,
   report: InitReport,
+  packageManager: PackageManager,
   framework?: DetectedFramework,
 ): boolean {
   if (framework?.name === 'astro') {
-    return setupExistingAstroProject(root, report, framework);
+    return setupExistingAstroProject(root, report, packageManager, framework);
   }
-  const dependencyAdded = ensureExistingProjectPackage(root, report, {
-    plainViteSetup: framework?.class !== 'c',
+  const dependencyAdded = ensureExistingProjectPackage(root, report, packageManager, {
+    viteSetup: framework?.class !== 'c',
   });
   ensureExistingProjectViteConfig(root, report, framework);
   return dependencyAdded;
@@ -2796,7 +2839,6 @@ async function runInitSteps(root: string, report: InitReport, initArgs?: InitArg
   let voidPlatformDiscovery: PlatformDiscoveryDocument | null = null;
   if (!targeted && !interactive) {
     if (!detectFramework(root) && isScaffoldableEmptyProject(root)) {
-      await promptScaffoldToolchain(initArgs?.toolchain);
       await promptScaffoldFramework(detectPagesFramework(root) ?? initArgs?.framework);
       await promptStarterMode(initArgs?.starter);
     }
@@ -2850,7 +2892,6 @@ async function runInitSteps(root: string, report: InitReport, initArgs?: InitArg
     !workspaceSubpackage && (!targeted || initArgs?.git !== undefined)
       ? await setupGit(root, initArgs?.git)
       : false;
-  const preScaffoldState = detectProjectState(root, delegatedPackageManager);
   const detectedPagesFramework = detectPagesFramework(root);
   let scaffoldedPagesFramework: ScaffoldFramework | undefined;
   let scaffoldedStarterMode: Exclude<ScaffoldStarterMode, 'static'> | undefined;
@@ -2859,7 +2900,6 @@ async function runInitSteps(root: string, report: InitReport, initArgs?: InitArg
   let workspaceSubpackageSkip = false;
 
   if (scaffoldStarter) {
-    const scaffoldToolchain = await promptScaffoldToolchain(initArgs?.toolchain);
     if (detectedPagesFramework) {
       scaffoldedPagesFramework = detectedPagesFramework;
       log.info(
@@ -2879,15 +2919,14 @@ async function runInitSteps(root: string, report: InitReport, initArgs?: InitArg
       parsePackageManagerField(existingPackageJson) !== undefined ||
       resolveWorkspaceDeferral(root, existingPackageJson) !== undefined;
     const scaffoldPackageManager =
-      scaffoldToolchain === 'vite-plus' && !hasPackageManager && !delegatedPackageManager
+      !hasPackageManager && !delegatedPackageManager
         ? 'pnpm'
-        : preScaffoldState.packageManager;
+        : detectInstallingPackageManager(root, delegatedPackageManager);
     const scaffoldWroteDeps = scaffoldPagesApp(
       root,
       scaffoldPackageManager,
       scaffoldedPagesFramework,
       starterMode,
-      scaffoldToolchain,
       report,
       !workspaceSubpackage,
     );
@@ -2924,7 +2963,12 @@ async function runInitSteps(root: string, report: InitReport, initArgs?: InitArg
   const pagesFramework = scaffoldedPagesFramework ?? detectPagesFramework(root);
 
   if (!targeted && !didScaffoldStarter) {
-    const dependencyAdded = setupExistingProject(root, report, framework);
+    const dependencyAdded = setupExistingProject(
+      root,
+      report,
+      detectInstallingPackageManager(root, delegatedPackageManager),
+      framework,
+    );
     const voidResolvable = isVoidResolvableFrom(root);
     if (dependencyAdded || !voidResolvable) {
       const deferral = resolveWorkspaceDeferral(root, readPackageJson(root));
