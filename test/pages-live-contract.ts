@@ -397,5 +397,6 @@ export function registerSharedLiveStatusDevTest({
     } finally {
       await context.close();
     }
-  });
+    // Two reconnects with backoff, each polled for up to 15 seconds.
+  }, 60_000);
 }
