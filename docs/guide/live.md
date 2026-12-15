@@ -173,7 +173,7 @@ By default, a stream allows:
 
 Each topic name has its own limit. For example, `post:${postId}` gives each post up to 16,384 subscribers. A user with two open tabs counts twice.
 
-The event envelope includes the topic's `cursor`, about 25 bytes. Past 256 subscribers, Void checks an event against the longest subscription ID it could carry, 1,536 bytes once encoded, so events to a large topic must leave that much room under the limit.
+The event envelope includes the topic's `cursor`, about 25 bytes. Void checks an event against the longest subscription ID among the topic's current subscribers, in every part, and refuses it before delivering to anyone if it doesn't fit.
 
 ### Large Topics
 

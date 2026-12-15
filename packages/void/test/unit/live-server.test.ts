@@ -1270,6 +1270,31 @@ describe('live topic parts, revoke and resume', () => {
     expect(await harness.subscriberCount(`live:app:topic:${topicKey}:part:1`)).toBe(44);
   });
 
+  it('sizes events by the ids the topic holds after a spike past 256', async () => {
+    const harness = createHarness();
+    const small = { ...PARTS_LIMITS, maxEncodedEventSize: 1024 };
+    const connections = await openConnections(harness, 257, small);
+    expect((await harness.publish('app', 'post:12', { n: 1 }, small)).status).toBe(200);
+
+    await connections[256].control([{ kind: 'unsubscribe', id: 'card' }]);
+    expect((await harness.publish('app', 'post:12', { n: 2 }, small)).status).toBe(200);
+    for (const connection of connections.slice(0, 256)) {
+      await connection.control([{ kind: 'unsubscribe', id: 'card' }]);
+    }
+    expect((await harness.publish('app', 'post:12', { n: 3 }, small)).status).toBe(200);
+  });
+
+  it('asks its parts for their longest id after a restart instead of assuming the worst', async () => {
+    const harness = createHarness();
+    const small = { ...PARTS_LIMITS, maxEncodedEventSize: 1024 };
+    const connections = await openConnections(harness, 257, small);
+    const topicKey = await topicDigest('app', 'post:12');
+    harness.restart(`live:app:topic:${topicKey}`);
+
+    expect((await harness.publish('app', 'post:12', { n: 1 }, small)).status).toBe(200);
+    expect(parseData(await readFrame(connections[256].reader))).toMatchObject({ data: { n: 1 } });
+  });
+
   it('accepts any publish to a topic with no subscribers, as before parts', async () => {
     const harness = createHarness();
     const response = await harness.publish('app', 'post:empty', 'y'.repeat(200), {

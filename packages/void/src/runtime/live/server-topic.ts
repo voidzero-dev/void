@@ -22,9 +22,11 @@ import type {
 } from './server-protocol.ts';
 import { RevokeMemory } from './server-revokes.ts';
 
-type PartPublishResponse = {
-  ok: true;
+/** A part's subscribers, as it reports them after a publish or when asked. */
+type PartSummary = {
   count: number;
+  /** The bytes its longest subscription id adds to an encoded event. */
+  idBytes: number;
 };
 
 /** What the root knows about one of its parts. Only in memory: a restarted root asks again. */
@@ -35,12 +37,16 @@ type PartState = {
   empty: boolean;
   /** When the part last accepted a subscription, as a root tick. */
   lastAdded: number;
+  /** The part's longest id, as it last reported, or `null` when the root doesn't know. */
+  idBytes: number | null;
+  /** The ids of subscriptions on their way to the part. */
+  adding: Array<number>;
 };
 
 const TOPIC_PRUNE_ALARM_DELAY_MS = 60_000;
 /**
  * The most bytes a subscription id can add to an encoded event: 256 characters that JSON escapes
- * as `\u0000`. The root doesn't see the ids in its parts, so a topic with parts assumes this.
+ * as `\u0000`. The root assumes this for a part it hasn't heard from, until it asks.
  */
 const LONGEST_ENCODED_ID_BYTES = 256 * 6;
 
@@ -103,7 +109,11 @@ export class LiveTopic {
     }
     // A topic without parts looks for stale rows as soon as the root is full, as it always has,
     // so a part opens only past 256 live subscribers.
-    let result = await this.store(request, partCapacity(max, 0), parts.count === 1);
+    let result = await this.store(
+      request,
+      partCapacity(max, 0),
+      this.subscribedParts(parts).length === 0,
+    );
     if (typeof result === 'number') {
       return this.accepted(request, 0, result);
     }
@@ -124,6 +134,7 @@ export class LiveTopic {
     if (parts.count < partLimit) {
       const part = parts.count++;
       await this.state.storage.put(partsKey(request.streamId, request.topicKey), parts.count);
+      this.partState(part).idBytes = 0;
       const response = await this.tryPart(request, part);
       if (response) {
         return response;
@@ -139,6 +150,11 @@ export class LiveTopic {
     }
     result = await this.store(request, partCapacity(max, 0), true);
     return typeof result === 'number' ? this.accepted(request, 0, result) : registerRefusal(result);
+  }
+
+  /** A part's answer to the root asking about its subscribers. */
+  async summary(topic: { streamId: string; topicKey: string }): Promise<Response> {
+    return Response.json(summarize(await this.rows(topic)) satisfies PartSummary);
   }
 
   async unregister(row: Partial<SubscriberRow>): Promise<Response> {
@@ -161,34 +177,30 @@ export class LiveTopic {
    */
   async publish(message: PublishRequest): Promise<Response> {
     if (message.part !== undefined) {
-      const { response, count } = await this.deliver(await this.rows(message), message);
+      const rows = await this.rows(message);
+      const { response, removed } = await this.deliver(rows, message);
       return response.status === 413
         ? response
-        : Response.json({ ok: true, count } satisfies PartPublishResponse);
+        : Response.json(summarize(rows, removed) satisfies PartSummary);
     }
     // Numbered before the rows are read, so a subscriber stored after that starts after this
     // event. A refused publish leaves a gap, which a resume reports as missed.
     const event = { ...message, cursor: `${this.cursor.epoch}:${++this.cursor.seq}` };
     const rows = await this.rows(message);
     const parts = await this.loadParts(message.streamId, message.topicKey);
-    if (parts.count > 1 || rows.size > 0) {
-      // Every subscriber gets the event or none does: check it against the longest subscription
-      // id it could carry before delivering anywhere.
-      let idBytes = parts.count > 1 ? LONGEST_ENCODED_ID_BYTES : 0;
-      for (const row of rows.values()) {
-        idBytes = Math.max(idBytes, encodedIdBytes(row.subscriptionId));
-      }
-      const max = message.limits.maxEncodedEventSize;
-      if (encodedLiveEventSize(liveEvent('', event)) + idBytes > max) {
-        return payloadTooLargeResponse(max);
-      }
+    // Every subscriber gets the event or none does: check it against the longest subscription id
+    // it will carry before delivering anywhere. A part the root isn't sure of is asked first.
+    const room = message.limits.maxEncodedEventSize - encodedLiveEventSize(liveEvent('', event));
+    const own = summarize(rows);
+    if (own.count > 0 && own.idBytes > room) {
+      return payloadTooLargeResponse(message.limits.maxEncodedEventSize);
     }
-    const targets: Array<number> = [];
-    for (let part = 1; part < parts.count; part++) {
-      if (!this.partState(part).empty) {
-        targets.push(part);
-      }
+    const unsure = this.subscribedParts(parts).filter((part) => this.partIdBytes(part) > room);
+    await Promise.all(unsure.map((part) => this.askPart(message, part)));
+    if (this.subscribedParts(parts).some((part) => this.partIdBytes(part) > room)) {
+      return payloadTooLargeResponse(message.limits.maxEncodedEventSize);
     }
+    const targets = this.subscribedParts(parts);
     const [local, ...forwarded] = await Promise.all([
       this.deliver(rows, event),
       ...targets.map((part) => this.forwardPublish(event, part)),
@@ -284,8 +296,12 @@ export class LiveTopic {
     }
     const state = this.partState(part);
     state.empty = false;
+    const idBytes = encodedIdBytes(request.subscriptionId);
+    state.adding.push(idBytes);
     const { resume: _resume, replacingPart: _replacing, ...forwarded } = request;
-    const response = await this.toPart('/register', forwarded, part);
+    const response = await this.toPart('/register', forwarded, part).finally(() => {
+      state.adding.splice(state.adding.indexOf(idBytes), 1);
+    });
     if (response.status === 409) {
       state.full = true;
       return null;
@@ -296,6 +312,9 @@ export class LiveTopic {
     const registered = await response.json<RegisterResponse>();
     state.empty = false;
     state.lastAdded = ++this.tick;
+    if (state.idBytes !== null) {
+      state.idBytes = Math.max(state.idBytes, idBytes);
+    }
     // A part this fills is skipped by the next subscriber without asking.
     state.full = registered.count >= partCapacity(request.limits.maxSubscriptionsPerTopic, part);
     return this.accepted(request, part, registered.count);
@@ -348,28 +367,66 @@ export class LiveTopic {
   }
 
   private async forwardPublish(message: PublishRequest, part: number): Promise<Response | null> {
-    const state = this.partState(part);
     const sentAt = ++this.tick;
     const response = await this.toPart('/publish', message, part).catch(() => null);
-    if (!response) {
-      return null;
-    }
-    if (response.ok) {
-      const result = (await response.json().catch(() => null)) as PartPublishResponse | null;
-      if (result) {
-        state.full = result.count >= partCapacity(message.limits.maxSubscriptionsPerTopic, part);
-        // A subscriber placed after this publish was sent may not have been counted.
-        state.empty = result.count === 0 && sentAt > state.lastAdded;
-      }
+    if (response?.ok) {
+      const summary = (await response.json().catch(() => null)) as PartSummary | null;
+      this.learn(message, part, sentAt, summary);
     }
     return response;
+  }
+
+  /** Asks a part for its subscribers, without delivering anything. */
+  private async askPart(message: PublishRequest, part: number): Promise<void> {
+    const sentAt = ++this.tick;
+    const response = await this.toPart('/summary', message, part).catch(() => null);
+    const summary = response?.ok ? await response.json<PartSummary>().catch(() => null) : null;
+    this.learn(message, part, sentAt, summary);
+  }
+
+  private learn(
+    message: PublishRequest,
+    part: number,
+    sentAt: number,
+    summary: PartSummary | null,
+  ): void {
+    if (!summary) {
+      return;
+    }
+    const state = this.partState(part);
+    state.full = summary.count >= partCapacity(message.limits.maxSubscriptionsPerTopic, part);
+    // A subscriber placed after the request was sent may not have been counted.
+    const settled = sentAt > state.lastAdded;
+    state.empty = summary.count === 0 && settled;
+    state.idBytes = settled
+      ? summary.idBytes
+      : state.idBytes === null
+        ? null
+        : Math.max(state.idBytes, summary.idBytes);
+  }
+
+  /** The longest id an event to this part may carry, as far as the root knows. */
+  private partIdBytes(part: number): number {
+    const state = this.partState(part);
+    return Math.max(state.idBytes ?? LONGEST_ENCODED_ID_BYTES, ...state.adding);
+  }
+
+  /** The parts that may hold subscribers. A part that reported none doesn't count. */
+  private subscribedParts(parts: { count: number }): Array<number> {
+    const subscribed: Array<number> = [];
+    for (let part = 1; part < parts.count; part++) {
+      if (!this.partState(part).empty) {
+        subscribed.push(part);
+      }
+    }
+    return subscribed;
   }
 
   /** Sends the event to each connection holding `rows` and drops the rows that are gone. */
   private async deliver(
     rows: Map<string, SubscriberRow>,
     message: PublishRequest,
-  ): Promise<{ response: Response; count: number }> {
+  ): Promise<{ response: Response; removed: Set<string> }> {
     let refused: Response | null = null;
     const removed: Array<string> = [];
     await fanOutToConnections(
@@ -399,7 +456,7 @@ export class LiveTopic {
     if (removed.length > 0) {
       await this.state.storage.delete(removed);
     }
-    return { response: refused ?? Response.json({ ok: true }), count: rows.size - removed.length };
+    return { response: refused ?? Response.json({ ok: true }), removed: new Set(removed) };
   }
 
   private async findStaleSubscriberKeys(
@@ -449,7 +506,7 @@ export class LiveTopic {
   private partState(part: number): PartState {
     let state = this.partStates.get(part);
     if (!state) {
-      state = { full: false, empty: false, lastAdded: 0 };
+      state = { full: false, empty: false, lastAdded: 0, idBytes: null, adding: [] };
       this.partStates.set(part, state);
     }
     return state;
@@ -476,6 +533,22 @@ function partCapacity(maxSubscriptionsPerTopic: number, part: number): number {
 
 function partsKey(streamId: string, topicKey: string): string {
   return `parts:${streamId}:${topicKey}`;
+}
+
+/** How many rows remain once `removed` are gone, and the longest id among them. */
+function summarize(
+  rows: Map<string, SubscriberRow>,
+  removed: ReadonlySet<string> = new Set(),
+): PartSummary {
+  let count = 0;
+  let idBytes = 0;
+  for (const [key, row] of rows) {
+    if (!removed.has(key)) {
+      count++;
+      idBytes = Math.max(idBytes, encodedIdBytes(row.subscriptionId));
+    }
+  }
+  return { count, idBytes };
 }
 
 /**

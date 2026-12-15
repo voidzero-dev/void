@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import spawn from 'cross-spawn';
-import { expect, it, onTestFinished } from 'vite-plus/test';
+import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vite-plus/test';
 import {
   createIsolatedPlayground,
   killChild,
@@ -12,30 +12,51 @@ import {
 const repository = join(import.meta.dirname, '../../../..');
 const SUBSCRIBERS = 300;
 
-// Real Durable Objects in workerd, through a built Worker: a topic past 256 subscribers splits
-// into parts, every subscriber gets each publish, a subscriber replaces itself in a full topic,
-// and a revoke reaches a subscriber in a part.
-it('serves 300 subscribers on one full topic, replaces two in place and revokes one', async () => {
-  const fixture = createIsolatedPlayground(repository, 'playground/ssr');
-  onTestFinished(fixture.cleanup);
-  const write = (path: string, source: string) => {
-    const file = join(fixture.root, path);
-    mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file, source);
-  };
-  write(
-    'src/live.ts',
-    `import { defineLiveStream } from 'void/live';
+// Real Durable Objects in workerd, through one built Worker.
+describe('live topic parts in a built Worker', () => {
+  let base = '';
+  let output: () => string = () => '';
+  const cleanups: Array<() => unknown> = [];
+
+  beforeAll(async () => {
+    const fixture = createIsolatedPlayground(repository, 'playground/ssr');
+    cleanups.push(fixture.cleanup);
+    const write = (path: string, source: string) => {
+      const file = join(fixture.root, path);
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, source);
+    };
+    write(
+      'src/live.ts',
+      `import { defineLiveStream } from 'void/live';
 export const live = defineLiveStream({
   id: 'parts',
   allowAnonymousControl: true,
   limits: { maxSubscriptionsPerTopic: ${SUBSCRIBERS} },
 });
+// Small events, to show a spike past 256 subscribers leaves no lasting cost.
+export const spike = defineLiveStream({
+  id: 'spike',
+  allowAnonymousControl: true,
+  limits: { maxEncodedEventSize: 1024 },
+});
 `,
-  );
-  write(
-    'routes/api/news.ts',
-    `import { defineHandler } from 'void';
+    );
+    write(
+      'routes/api/spike.ts',
+      `import { defineHandler } from 'void';
+import { spike } from '../../src/live.ts';
+export const GET = defineHandler((c) => spike.connect(c));
+export const POST = defineHandler((c) => spike.control(c));
+export const PUT = defineHandler(async (c) => {
+  await spike.publish('spike', { n: Number(c.req.query('n')) });
+  return c.text('published');
+});
+`,
+    );
+    write(
+      'routes/api/news.ts',
+      `import { defineHandler } from 'void';
 import { live } from '../../src/live.ts';
 export const GET = defineHandler((c) => live.connect(c, { owner: c.req.query('owner') ?? null }));
 export const POST = defineHandler((c) => live.control(c, { owner: c.req.query('owner') ?? null }));
@@ -48,105 +69,170 @@ export const DELETE = defineHandler(async (c) => {
   return c.text('revoked');
 });
 `,
-  );
-  const build = spawn.sync('vp', ['run', 'build'], {
-    cwd: fixture.root,
-    encoding: 'utf8',
-    env: { ...process.env, VOID_INSPECTOR_PORT: 'false' },
-  });
-  expect(build.status, build.stderr || build.stdout).toBe(0);
-
-  const server = await startServer(
-    (port) => spawnFixtureServer(fixture.root, 'preview', port),
-    20_000,
-  );
-  onTestFinished(() => killChild(server.child));
-  const url = `${server.base}/api/news`;
-
-  const subscribers: Array<AsyncGenerator<string, void>> = [];
-  // Node's fetch cancels a body once its Response is garbage-collected, so keep them.
-  const responses: Array<Response> = [];
-  onTestFinished(async () => {
-    await Promise.all(subscribers.map((frames) => frames.return(undefined)));
-  });
-  for (let index = 0; index < SUBSCRIBERS; index++) {
-    const connectionId = `connection-${String(index).padStart(8, '0')}`;
-    const owner = `user:${index}`;
-    const connection = await fetch(`${url}?connectionId=${connectionId}&owner=${owner}`);
-    expect(connection.status, server.output()).toBe(200);
-    responses.push(connection);
-    const frames = readEvents(connection.body!);
-    expect((await frames.next()).value).toContain('event: ready');
-    subscribers.push(frames);
-    const control = await fetch(`${url}?owner=${owner}`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        connectionId,
-        operations: [{ kind: 'subscribe', id: 'news', topic: 'news' }],
-      }),
+    );
+    const build = spawn.sync('vp', ['run', 'build'], {
+      cwd: fixture.root,
+      encoding: 'utf8',
+      env: { ...process.env, VOID_INSPECTOR_PORT: 'false' },
     });
-    const { results } = await control.json<{ results: Array<{ ok: boolean }> }>();
-    expect(results[0].ok, `subscriber ${index}: ${JSON.stringify(results)}`).toBe(true);
-  }
+    expect(build.status, build.stderr || build.stdout).toBe(0);
 
-  expect(await (await fetch(`${url}?n=1`, { method: 'PUT' })).text()).toBe('published');
-  const first = await Promise.all(subscribers.map(async (frames) => (await frames.next()).value));
-  const missed = first.flatMap((frame, index) => (frame?.includes('"n":1') ? [] : [index]));
-  expect(missed).toEqual([]);
-  expect(responses).toHaveLength(SUBSCRIBERS);
+    const server = await startServer(
+      (port) => spawnFixtureServer(fixture.root, 'preview', port),
+      20_000,
+    );
+    cleanups.push(() => killChild(server.child));
+    base = server.base;
+    output = server.output;
+  }, 120_000);
 
-  // The topic is full. Subscribing again with the same id replaces the row in place, in the root
-  // (the first subscriber) and in part 1 (the last).
-  for (const index of [0, SUBSCRIBERS - 1]) {
-    const control = await fetch(`${url}?owner=user:${index}`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        connectionId: `connection-${String(index).padStart(8, '0')}`,
-        operations: [{ kind: 'subscribe', id: 'news', topic: 'news' }],
-      }),
+  afterAll(async () => {
+    for (const cleanup of cleanups.reverse()) {
+      await cleanup();
+    }
+  });
+
+  // A topic past 256 subscribers splits into parts, every subscriber gets each publish, a
+  // subscriber replaces itself in a full topic, and a revoke reaches a subscriber in a part.
+  it('serves 300 subscribers on one full topic, replaces two in place and revokes one', async () => {
+    const url = `${base}/api/news`;
+
+    const subscribers: Array<AsyncGenerator<string, void>> = [];
+    // Node's fetch cancels a body once its Response is garbage-collected, so keep them.
+    const responses: Array<Response> = [];
+    onTestFinished(async () => {
+      await Promise.all(subscribers.map((frames) => frames.return(undefined)));
     });
-    const { results } = await control.json<{ results: Array<{ ok: boolean }> }>();
-    expect(results[0], `replacing subscriber ${index}`).toMatchObject({ ok: true });
-  }
+    for (let index = 0; index < SUBSCRIBERS; index++) {
+      const connectionId = `connection-${String(index).padStart(8, '0')}`;
+      const owner = `user:${index}`;
+      const connection = await fetch(`${url}?connectionId=${connectionId}&owner=${owner}`);
+      expect(connection.status, output()).toBe(200);
+      responses.push(connection);
+      const frames = readEvents(connection.body!);
+      expect((await frames.next()).value).toContain('event: ready');
+      subscribers.push(frames);
+      const control = await fetch(`${url}?owner=${owner}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          connectionId,
+          operations: [{ kind: 'subscribe', id: 'news', topic: 'news' }],
+        }),
+      });
+      const { results } = await control.json<{ results: Array<{ ok: boolean }> }>();
+      expect(results[0].ok, `subscriber ${index}: ${JSON.stringify(results)}`).toBe(true);
+    }
 
-  // The last subscriber is in part 1.
-  const last = subscribers[SUBSCRIBERS - 1];
-  expect(
-    await (await fetch(`${url}?owner=user:${SUBSCRIBERS - 1}`, { method: 'DELETE' })).text(),
-  ).toBe('revoked');
-  expect((await last.next()).value).toContain('event: revoked');
+    expect(await (await fetch(`${url}?n=1`, { method: 'PUT' })).text()).toBe('published');
+    const first = await Promise.all(subscribers.map(async (frames) => (await frames.next()).value));
+    const missed = first.flatMap((frame, index) => (frame?.includes('"n":1') ? [] : [index]));
+    expect(missed).toEqual([]);
+    expect(responses).toHaveLength(SUBSCRIBERS);
 
-  expect(await (await fetch(`${url}?n=2`, { method: 'PUT' })).text()).toBe('published');
-  expect((await subscribers[0].next()).value).toContain('"n":2');
-  expect((await subscribers[SUBSCRIBERS - 2].next()).value).toContain('"n":2');
+    // The topic is full. Subscribing again with the same id replaces the row in place, in the root
+    // (the first subscriber) and in part 1 (the last).
+    for (const index of [0, SUBSCRIBERS - 1]) {
+      const control = await fetch(`${url}?owner=user:${index}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          connectionId: `connection-${String(index).padStart(8, '0')}`,
+          operations: [{ kind: 'subscribe', id: 'news', topic: 'news' }],
+        }),
+      });
+      const { results } = await control.json<{ results: Array<{ ok: boolean }> }>();
+      expect(results[0], `replacing subscriber ${index}`).toMatchObject({ ok: true });
+    }
 
-  // Resubscribing the same id while publishes to its topic are in flight must leave it live.
-  // A topic with one subscriber publishes quickly enough to land inside the replacement.
-  const resubscribe = () =>
-    fetch(`${url}?owner=user:0`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        connectionId: 'connection-00000000',
-        operations: [{ kind: 'subscribe', id: 'solo', topic: 'solo' }],
-      }),
-    }).then((response) => response.json<{ results: Array<{ ok: boolean }> }>());
-  expect((await resubscribe()).results[0].ok).toBe(true);
-  for (let round = 0; round < 5; round++) {
-    const [{ results }] = await Promise.all([
-      resubscribe(),
-      ...Array.from({ length: 5 }, (_, index) =>
-        fetch(`${url}?topic=solo&n=${round * 10 + index}`, { method: 'PUT' }),
-      ),
-    ]);
-    expect(results[0].ok).toBe(true);
-    const marker = 1000 + round;
-    await fetch(`${url}?topic=solo&n=${marker}`, { method: 'PUT' });
-    expect(await nextMatching(subscribers[0], `"n":${marker}`), `round ${round}`).toBe(true);
-  }
-}, 180_000);
+    // The last subscriber is in part 1.
+    const last = subscribers[SUBSCRIBERS - 1];
+    expect(
+      await (await fetch(`${url}?owner=user:${SUBSCRIBERS - 1}`, { method: 'DELETE' })).text(),
+    ).toBe('revoked');
+    expect((await last.next()).value).toContain('event: revoked');
+
+    expect(await (await fetch(`${url}?n=2`, { method: 'PUT' })).text()).toBe('published');
+    expect((await subscribers[0].next()).value).toContain('"n":2');
+    expect((await subscribers[SUBSCRIBERS - 2].next()).value).toContain('"n":2');
+
+    // Resubscribing the same id while publishes to its topic are in flight must leave it live.
+    // A topic with one subscriber publishes quickly enough to land inside the replacement.
+    const resubscribe = () =>
+      fetch(`${url}?owner=user:0`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          connectionId: 'connection-00000000',
+          operations: [{ kind: 'subscribe', id: 'solo', topic: 'solo' }],
+        }),
+      }).then((response) => response.json<{ results: Array<{ ok: boolean }> }>());
+    expect((await resubscribe()).results[0].ok).toBe(true);
+    for (let round = 0; round < 5; round++) {
+      const [{ results }] = await Promise.all([
+        resubscribe(),
+        ...Array.from({ length: 5 }, (_, index) =>
+          fetch(`${url}?topic=solo&n=${round * 10 + index}`, { method: 'PUT' }),
+        ),
+      ]);
+      expect(results[0].ok).toBe(true);
+      const marker = 1000 + round;
+      await fetch(`${url}?topic=solo&n=${marker}`, { method: 'PUT' });
+      expect(await nextMatching(subscribers[0], `"n":${marker}`), `round ${round}`).toBe(true);
+    }
+  }, 180_000);
+
+  // One subscriber past 256 opens a part. Once it and everyone else leave, events are sized by
+  // the ids the topic still holds, so a small event publishes again.
+  it('publishes small events again after a spike to 257 subscribers ends', async () => {
+    const url = `${base}/api/spike`;
+    const subscribers: Array<AsyncGenerator<string, void>> = [];
+    const responses: Array<Response> = [];
+    onTestFinished(async () => {
+      await Promise.all(subscribers.map((frames) => frames.return(undefined)));
+    });
+    const control = async (index: number, kind: 'subscribe' | 'unsubscribe') => {
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          connectionId: `spike-connection-${String(index).padStart(8, '0')}`,
+          operations: [{ kind, id: 's', topic: 'spike' }],
+        }),
+      });
+      const { results } = await response.json<{ results: Array<{ ok: boolean }> }>();
+      expect(results[0].ok, `${kind} ${index}: ${JSON.stringify(results)}`).toBe(true);
+    };
+    const publish = async (n: number) => {
+      const response = await fetch(`${url}?n=${n}`, { method: 'PUT' });
+      expect(response.status, `publish ${n}: ${output()}`).toBe(200);
+    };
+    for (let index = 0; index < 257; index++) {
+      const connection = await fetch(
+        `${url}?connectionId=spike-connection-${String(index).padStart(8, '0')}`,
+      );
+      expect(connection.status, output()).toBe(200);
+      responses.push(connection);
+      const frames = readEvents(connection.body!);
+      expect((await frames.next()).value).toContain('event: ready');
+      subscribers.push(frames);
+    }
+    for (let index = 0; index < 256; index++) {
+      await control(index, 'subscribe');
+    }
+    await publish(1);
+    await control(256, 'subscribe');
+    await publish(2);
+    expect(await nextMatching(subscribers[256], '"n":2')).toBe(true);
+    await control(256, 'unsubscribe');
+    await publish(3);
+    for (let index = 0; index < 256; index++) {
+      await control(index, 'unsubscribe');
+    }
+    await publish(4);
+    expect(responses).toHaveLength(257);
+  }, 180_000);
+});
 
 /** Reads frames until one contains `text`, or gives up after a few seconds. */
 async function nextMatching(frames: AsyncGenerator<string, void>, text: string): Promise<boolean> {
