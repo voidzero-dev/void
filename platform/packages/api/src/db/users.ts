@@ -1,7 +1,12 @@
 import { and, count, eq, inArray, isNotNull, sql } from 'drizzle-orm';
 import { lockAuthSettings } from '../auth/configuration.ts';
 import { generateId } from '../id.ts';
-import { getDefaultPlan, lockPlanCatalog, requireAssignablePlan } from '../plans.ts';
+import {
+  getDefaultPlan,
+  initialPlanDefaultFor,
+  lockPlanCatalog,
+  requireAssignablePlan,
+} from '../plans.ts';
 import { users, oauthAccounts, projects, deployments } from '../schema.ts';
 import type { PlanId } from '../tiers.ts';
 import type { OAuthAccount, User } from '../types.ts';
@@ -70,7 +75,10 @@ export async function createUserForPlatform(
   } else if (!options?.additionalSignupAllowed) {
     throw new SelfHostedSignupRestrictedError();
   }
-  const defaultPlan = await getDefaultPlan(db, 'custom');
+  const defaultPlan = await getDefaultPlan(
+    db,
+    initialPlanDefaultFor({ PLATFORM_INSTALLATION_ID: installationId }),
+  );
   return createUser(
     db,
     provider,
