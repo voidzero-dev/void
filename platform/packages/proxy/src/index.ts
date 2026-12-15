@@ -331,6 +331,7 @@ export default { fetch: app.fetch };
 export { BrowserRun } from './browser.ts';
 export { Images } from './images.ts';
 export { WorkersAi } from './workers-ai.ts';
+export { WorkloadIdentity } from './workload-identity.ts';
 
 // --- JWT verification ---
 
