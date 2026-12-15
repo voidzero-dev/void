@@ -21,6 +21,8 @@ Choose the relevant page under that docs root.
   Use a Cloudflare Worker build, including Pages with prerendering. Supply required values
   in `vars`, including a test `DATABASE_URL` for PostgreSQL or MySQL. Read `app.url` and
   `app.env` again after each reset. Void doesn't migrate or reset external databases.
+- For per-request state, read `guide/request-state.md`. Use `requestLocal()` from `void`, not
+  `authContext` or a new `AsyncLocalStorage`.
 - Find the command group in `reference/cli.md` and read its page for syntax and target.
   Use the Void CLI for Cloudflare operations. See `guide/deployment.md` for app deploys and
   `guide/self-hosted-platform.md` for platform installation and recovery.

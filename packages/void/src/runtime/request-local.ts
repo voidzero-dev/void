@@ -44,7 +44,7 @@ function runtime(caller: string): RequestLocalRuntime {
   return installed;
 }
 
-/** @internal Create a value that lives for one request. Declare it once, at module scope. */
+/** Create a value that lives for one request. Declare it once, at module scope. */
 export function requestLocal<T>(init: () => T): RequestLocal<T> {
   const local: RequestLocal<T> = {
     get() {
