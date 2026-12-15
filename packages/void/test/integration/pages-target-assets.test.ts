@@ -74,7 +74,6 @@ export default function Home() {
 `,
       );
       writeFileSync(join(root, 'pages/index.css'), '.counter { color: rgb(12, 34, 56); }');
-      // The client entry imports the root layout statically, so its styles come with the entry.
       const layout = join(root, 'pages/layout.tsx');
       writeFileSync(layout, `import './layout.css';\n${readFileSync(layout, 'utf8')}`);
       writeFileSync(join(root, 'pages/layout.css'), 'nav { outline-offset: 13px; }');
@@ -114,13 +113,15 @@ export default function Home() {
       );
       expect(scripts.length).toBeGreaterThan(0);
       expect(styles.length).toBeGreaterThan(0);
-      // The entry imports the page by dynamic import: its chunks must still load with the HTML.
-      // The root layout ships with the entry, so it has no chunk of its own.
+      // The entry imports the route by dynamic import: its chunks must still load with the HTML.
       const manifest = JSON.parse(
         readFileSync(join(root, 'dist/client/.vite/manifest.json'), 'utf8'),
-      ) as Record<string, { file: string }>;
-      expect(manifest['pages/layout.tsx']).toBeUndefined();
-      expect(preloads).toContain('/' + manifest['pages/index.tsx'].file);
+      ) as Record<string, { file: string; isEntry?: boolean }>;
+      for (const key of ['pages/layout.tsx', 'pages/index.tsx']) {
+        expect(preloads, key).toContain('/' + manifest[key].file);
+      }
+      // Every page renders the root layout, so the client build has it as an entry of its own.
+      expect(manifest['pages/layout.tsx'].isEntry).toBe(true);
       expect(preloads).not.toContain('/' + manifest['pages/about.tsx'].file);
       const servedCss = await Promise.all(
         styles.map(async (url) => (await fetch(new URL(url, base))).text()),

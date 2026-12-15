@@ -175,7 +175,7 @@ import { SharedContext, ErrorsContext, ParamsContext, RouterContext, NavigationC
 import { pageBoundarySlots, showTerminalPageError, createLivePageQuery, createRouterFacade, createVoidRouter, idleNavigationState, latestHotPageModule } from "void/pages-client";
 import { parseCacheFor } from "void/pages-prefetch";
 
-${generateComponentManifest(scan, pagesDir, { client: true })}
+${generateComponentManifest(scan, pagesDir)}
 
 // A new page object re-creates the page; props alone update it in place.
 const [page, setPage] = createSignal({ component: null });

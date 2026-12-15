@@ -5,7 +5,7 @@ import { describe, expect, it, beforeEach, afterEach, vi } from 'vite-plus/test'
 import type { MockInstance } from 'vite-plus/test';
 import { packageFixturePath } from '../../../../test/fixture-dir.ts';
 import { generateRouteTypes } from '../../src/codegen/route-types.ts';
-import { resolveLayoutIds } from '../../src/pages/layout-resolution.ts';
+import { clientEntryRootLayout, resolveLayoutIds } from '../../src/pages/layout-resolution.ts';
 import { generateComponentManifest } from '../../src/pages/manifest.ts';
 import {
   componentExports,
@@ -1838,9 +1838,7 @@ describe('pageFileEnvironment', () => {
   });
 });
 
-describe('generateComponentManifest root layout import', () => {
-  const STATIC = 'import * as __voidRootLayout from';
-
+describe('clientEntryRootLayout', () => {
   beforeEach(() => {
     rmSync(TMP, { recursive: true, force: true });
     mkdirSync(join(TMP, 'pages'), { recursive: true });
@@ -1851,68 +1849,60 @@ describe('generateComponentManifest root layout import', () => {
   });
 
   it.each([
-    { name: 'every page renders it', files: {}, staticImport: true },
+    { name: 'every page renders it', files: {}, entry: true },
     {
       name: 'a nested layout sits inside it',
       files: { 'docs/layout.tsx': '', 'docs/intro.tsx': '' },
-      staticImport: true,
+      entry: true,
     },
     {
       name: 'only an island page skips it',
       files: { 'plain.island.tsx': 'export const layout = false;' },
-      staticImport: true,
+      entry: true,
     },
     {
       name: 'a page sets layout = false',
       files: { 'bare.tsx': 'export const layout = false;' },
-      staticImport: false,
+      entry: false,
     },
     {
       name: 'a root page swaps it for a named layout',
       files: { '_layouts/home.tsx': '', 'home.tsx': "export const layout = 'home';" },
-      staticImport: false,
+      entry: false,
     },
     {
       name: 'a nested page uses an exclusive named layout',
       files: { '_layouts/home.tsx': '', 'docs/home.tsx': "export const layout = '!home';" },
-      staticImport: false,
+      entry: false,
     },
     {
       name: 'the root layout is an island layout',
       layout: 'layout.island.tsx',
       index: 'index.island.tsx',
       files: {},
-      staticImport: false,
+      entry: false,
     },
     {
       name: 'there is no root layout, only a nested one',
       layout: null,
       files: { 'docs/layout.tsx': 'export default () => null;', 'docs/intro.tsx': '' },
-      staticImport: false,
+      entry: false,
     },
-  ])(
-    'client entry: $name',
-    async ({ layout = 'layout.tsx', index = 'index.tsx', files, staticImport }) => {
-      if (layout) {
-        writeFile(layout, 'export default () => null;');
-      }
-      writeFile(index, 'export default () => null;');
-      for (const [file, content] of Object.entries(files)) {
-        writeFile(file, content);
-      }
-      const scan = await scanPages(TMP);
-      const client = generateComponentManifest(scan, '/p', { client: true });
-      expect(client.includes(STATIC)).toBe(staticImport);
-      if (layout) {
-        expect(client.includes(`components["layout"] = () => import("/p/${layout}");`)).toBe(
-          !staticImport,
-        );
-      } else {
-        expect(client).not.toContain('components["layout"]');
-        expect(client).toContain('components["docs/layout"] = () => import("/p/docs/layout.tsx");');
-      }
-      // The server renderer keeps every layout lazy.
-      expect(generateComponentManifest(scan, '/p')).not.toContain(STATIC);
-    },
-  );
+  ])('$name', async ({ layout = 'layout.tsx', index = 'index.tsx', files, entry }) => {
+    if (layout) {
+      writeFile(layout, 'export default () => null;');
+    }
+    writeFile(index, 'export default () => null;');
+    for (const [file, content] of Object.entries(files)) {
+      writeFile(file, content);
+    }
+    const scan = await scanPages(TMP);
+    expect(clientEntryRootLayout(scan)?.filePath).toBe(entry ? layout : undefined);
+    // The client entry always imports layouts lazily, so a failing one reaches error recovery.
+    if (layout) {
+      expect(generateComponentManifest(scan, '/p')).toContain(
+        `components["layout"] = () => import("/p/${layout}");`,
+      );
+    }
+  });
 });

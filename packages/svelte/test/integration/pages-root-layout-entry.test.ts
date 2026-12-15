@@ -1,7 +1,7 @@
 import { join } from 'node:path';
-import { definePagesStaticRootLayoutTest } from '../../../../test/pages-static-root-layout.ts';
+import { definePagesRootLayoutEntryTest } from '../../../../test/pages-root-layout-entry.ts';
 
-definePagesStaticRootLayoutTest({
+definePagesRootLayoutEntryTest({
   packageDir: join(import.meta.dirname, '../..'),
   pluginName: 'voidSvelte',
   files: {
@@ -18,5 +18,11 @@ definePagesStaticRootLayoutTest({
   export const layout = false;
 </script>
 <h1>About</h1>`,
+  },
+  errorPage: {
+    'pages/_error.svelte': `<script>
+  let { error } = $props();
+</script>
+<h1>{error.message}</h1>`,
   },
 });

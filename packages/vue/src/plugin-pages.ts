@@ -406,7 +406,7 @@ import { PageErrorBoundary } from "@void/vue/pages-boundary";
 import { pageBoundarySlots, showTerminalPageError, createLivePageQuery, createRouterFacade, createVoidRouter, idleNavigationState, latestHotPageModule } from "void/pages-client";
 import { parseCacheFor } from "void/pages-prefetch";${appSetup ? `\nimport { hydrateAppState } from "void/pages-server";\nimport setupApp from ${JSON.stringify(appSetup.id)};` : ''}
 
-${generateComponentManifest(scan, pagesDir, { client: true })}
+${generateComponentManifest(scan, pagesDir)}
 
 const shared = reactive({});
 const params = reactive({});

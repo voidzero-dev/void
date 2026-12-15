@@ -1,7 +1,7 @@
 import { join } from 'node:path';
-import { definePagesStaticRootLayoutTest } from '../../../../test/pages-static-root-layout.ts';
+import { definePagesRootLayoutEntryTest } from '../../../../test/pages-root-layout-entry.ts';
 
-definePagesStaticRootLayoutTest({
+definePagesRootLayoutEntryTest({
   packageDir: join(import.meta.dirname, '../..'),
   pluginName: 'voidVue',
   files: {
@@ -17,5 +17,11 @@ import './layout.css';
 export const layout = false;
 </script>
 <template><h1>About</h1></template>`,
+  },
+  errorPage: {
+    'pages/_error.vue': `<script setup>
+defineProps(['error']);
+</script>
+<template><h1>{{ error.message }}</h1></template>`,
   },
 });

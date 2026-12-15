@@ -1,7 +1,7 @@
 import { join } from 'node:path';
-import { definePagesStaticRootLayoutTest } from '../../../../test/pages-static-root-layout.ts';
+import { definePagesRootLayoutEntryTest } from '../../../../test/pages-root-layout-entry.ts';
 
-definePagesStaticRootLayoutTest({
+definePagesRootLayoutEntryTest({
   packageDir: join(import.meta.dirname, '../..'),
   pluginName: 'voidSolid',
   files: {
@@ -16,5 +16,9 @@ export default function Layout(props) { return <main class="root-layout">{props.
   aboutWithoutLayout: {
     'pages/about.tsx': `export const layout = false;
 export default function About() { return <h1>About</h1>; }`,
+  },
+  errorPage: {
+    'pages/_error.tsx':
+      'export default function RootError(props) { return <h1>{props.error.message}</h1>; }',
   },
 });

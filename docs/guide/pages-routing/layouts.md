@@ -221,9 +221,11 @@ Export `layout` directly from the page as a string literal or `false`. Computed 
 
 ### How the root layout loads
 
-When every page renders the root `pages/layout`, the build ships it with the client entry. The first page then preloads the layout's code and styles with its own instead of fetching them after the entry runs. Island pages don't count, since they render without the client router.
+When every page renders the root `pages/layout`, the client build adds it as an entry of its own. Rolldown then counts what the layout imports as loaded up front rather than splitting it by page, and each page preloads the layout's code and styles with its own. Island pages don't count, since they render without the client router.
 
-A page that leaves the root layout out, with `layout = false`, a `!name` layout, or a named layout that replaces the root, keeps it a lazy import. That page doesn't load the layout's styles.
+The client still loads the layout like a page, so if the layout or something it imports throws as it loads in the browser, the page shows your [error page](./errors.md) and its recovery links.
+
+A page that leaves the root layout out, with `layout = false`, a `!name` layout, or a named layout that replaces the root, makes it an ordinary lazy import again. That page doesn't load the layout's styles.
 
 ## Shared Data
 
