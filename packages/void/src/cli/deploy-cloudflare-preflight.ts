@@ -303,7 +303,7 @@ export async function preflightCloudflareWorker(input: {
   const authenticateEarly = checkWorkflowPlan || flagshipAppId !== undefined;
   if (authenticateEarly) {
     if (
-      !(await confirmCloudflareDeployAuthentication(connection, configPath)) ||
+      !(await confirmCloudflareDeployAuthentication(connection, configPath, workerName)) ||
       !assertUploaderStillPinned()
     ) {
       return exit(1);
@@ -445,7 +445,7 @@ export async function preflightCloudflareWorker(input: {
   if (
     authenticateEarly
       ? !assertUploaderStillPinned()
-      : !(await confirmCloudflareDeployAuthentication(connection, configPath))
+      : !(await confirmCloudflareDeployAuthentication(connection, configPath, workerName))
   ) {
     return exit(1);
   }

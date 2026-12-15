@@ -437,7 +437,14 @@ export async function runCloudflareStaticDeploy(
     readinessAccessOrigin: options.readinessAccessOrigin,
     reporter,
   });
-  if (!connection || !(await confirmCloudflareDeployAuthentication(connection, configPath))) {
+  if (
+    !connection ||
+    !(await confirmCloudflareDeployAuthentication(
+      connection,
+      configPath,
+      readWranglerTopLevelString(connection.rootConfig, 'name') ?? deriveWorkerName(root),
+    ))
+  ) {
     return exit(1);
   }
   const {
@@ -733,7 +740,7 @@ export async function runCloudflareStaticDeploy(
     }
     await reportCloudflareActivationFailure(
       reporter,
-      formatCloudflareActivationError(execution),
+      formatCloudflareActivationError(execution, accountId),
       execution,
     );
     return exit(1);

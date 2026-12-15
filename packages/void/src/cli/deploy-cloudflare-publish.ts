@@ -164,7 +164,7 @@ export async function publishCloudflareWorker(input: {
       reporter,
       needsSandbox && execution.containersUnavailable
         ? formatCloudflareSandboxUnavailable()
-        : formatCloudflareActivationError(execution),
+        : formatCloudflareActivationError(execution, accountId),
       execution,
     );
     return exit(1);

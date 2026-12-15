@@ -20,6 +20,7 @@ export {
 } from './config.ts';
 export {
   executeCloudflareDeploy,
+  isWorkerNotFound,
   type CloudflareCommandResult,
   type CloudflareCommandRunner,
   type CloudflareDeployExecution,

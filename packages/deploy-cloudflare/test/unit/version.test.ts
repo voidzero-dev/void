@@ -1283,6 +1283,32 @@ describe('Cloudflare version activation', () => {
       diagnostic: expect.stringContaining('Durable Object migration fate-live-v1'),
     });
   });
+  it("keeps Cloudflare's reason when the current deployment cannot be read", async () => {
+    const runWrangler = runner({
+      status: {
+        status: 1,
+        stdout: '',
+        stderr: 'A request to the Cloudflare API failed.\nAuthentication error [code: 10000]',
+        errorCode: 10_000,
+      },
+    });
+    const result = await activateCloudflareVersion({
+      runWrangler,
+      workerName: 'my-worker',
+      verifyUploader: () => true,
+      message: encodeCloudflareVersionMessage([], triggersWith()),
+      fetch: async () => Response.json({ ready: true }),
+    });
+    expect(result).toMatchObject({
+      ok: false,
+      reason: 'status-failed',
+      status: 1,
+      cloudflareErrorCode: 10_000,
+      diagnostic: expect.stringContaining('Authentication error [code: 10000]'),
+    });
+    expect(result).not.toHaveProperty('versionId');
+  });
+
   it('shares the initial version snapshot while rechecking inheritance after upload', async () => {
     const runWrangler = runner();
     const result = await activateCloudflareVersion({

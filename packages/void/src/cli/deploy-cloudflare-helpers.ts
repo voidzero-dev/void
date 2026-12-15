@@ -60,7 +60,10 @@ import {
 } from './deploy-binding-snapshot.ts';
 import {
   chooseCloudflareDeployAccount,
+  confirmCloudflareWorkerAccess,
   createDeployWranglerRunner,
+  formatCloudflareAccountAccessDenied,
+  isCloudflareAccessDenied,
   readWranglerAuthToken,
 } from './deploy-cloudflare-auth.ts';
 import { log } from './deploy-helpers.ts';
@@ -236,10 +239,17 @@ export async function connectCloudflareDeployAccount(options: {
   };
 }
 
-/** Confirm the Cloudflare session through the pinned uploader. Logs and returns false on failure. */
+/**
+ * Confirm the Cloudflare session through the pinned uploader, and that it can reach the
+ * deployment account's Workers. Logs and returns false on failure.
+ */
 export async function confirmCloudflareDeployAuthentication(
-  connection: Pick<CloudflareDeployConnection, 'runWrangler' | 'assertUploaderStillPinned'>,
+  connection: Pick<
+    CloudflareDeployConnection,
+    'runWrangler' | 'assertUploaderStillPinned' | 'accountId'
+  >,
   configPath: string,
+  workerName: string,
 ): Promise<boolean> {
   if (!connection.assertUploaderStillPinned()) {
     return false;
@@ -251,11 +261,19 @@ export async function confirmCloudflareDeployAuthentication(
       runWrangler: (operation, capture) => connection.runWrangler(operation, { capture }),
       configPath: existsSync(configPath) ? configPath : undefined,
     });
-    return true;
   } catch (error) {
     logCloudflareAuthFailure(error);
     return false;
   }
+  return (
+    connection.assertUploaderStillPinned() &&
+    (await confirmCloudflareWorkerAccess({
+      accountId: connection.accountId,
+      configPath,
+      workerName,
+      runWrangler: connection.runWrangler,
+    }))
+  );
 }
 
 /** Fail before upload when the handoff link or saved candidate no longer matches this deploy. */
@@ -593,8 +611,9 @@ export async function activateCloudflareVersionWithProgress(
 
 export function formatCloudflareActivationError(
   result: Exclude<CloudflareActivationResult, { ok: true }>,
+  accountId: string,
 ): string {
-  const message = formatCloudflareActivationFailure(result);
+  const message = formatCloudflareActivationFailure(result, accountId);
   return result.restoredOlderSecrets
     ? `${message}\nCloudflare refused to restore the previous version because this deploy changed a secret, so Void forced the restore. The previous version runs with its old secret values; deploy again to apply the new ones.`
     : message;
@@ -615,6 +634,7 @@ function formatStagingCleanup(result: Exclude<CloudflareActivationResult, { ok: 
 
 function formatCloudflareActivationFailure(
   result: Exclude<CloudflareActivationResult, { ok: true }>,
+  accountId: string,
 ): string {
   const status = result.status === undefined ? '' : ` (exit ${String(result.status)})`;
   const cloudflareCode =
@@ -623,6 +643,11 @@ function formatCloudflareActivationFailure(
       : ` Cloudflare error code: ${String(result.cloudflareErrorCode)}.`;
   const diagnostic = result.diagnostic ? `\n\n${result.diagnostic}` : '';
   const stagingCleanup = result.beforeActivation ? formatStagingCleanup(result) : '';
+  const accessDenied =
+    result.reason === 'status-failed' &&
+    isCloudflareAccessDenied(result.cloudflareErrorCode, result.diagnostic ?? '')
+      ? ` ${formatCloudflareAccountAccessDenied(accountId)}`
+      : '';
   switch (result.reason) {
     case 'uploader-changed':
       if (result.rollback === 'succeeded') {
@@ -643,11 +668,11 @@ function formatCloudflareActivationFailure(
     case 'status-failed':
       if (result.versionId) {
         if (result.beforeActivation || result.rollback === 'not-needed') {
-          return `deploy: Worker version ${result.versionId} was uploaded, but Cloudflare deployment status could not be verified before activation${status}.${stagingCleanup} Inspect \`void project status\` before retrying.${diagnostic}`;
+          return `deploy: Worker version ${result.versionId} was uploaded, but Cloudflare deployment status could not be verified before activation${status}.${stagingCleanup} Inspect \`void project status\` before retrying.${cloudflareCode}${accessDenied}${diagnostic}`;
         }
-        return `deploy: Worker version ${result.versionId} was published, but current deployment status could not be verified${status}. Inspect \`void project status\` before retrying.${diagnostic}`;
+        return `deploy: Worker version ${result.versionId} was published, but current deployment status could not be verified${status}. Inspect \`void project status\` before retrying.${cloudflareCode}${accessDenied}${diagnostic}`;
       }
-      return `deploy: could not snapshot the current Cloudflare deployment${status}; no version was uploaded.`;
+      return `deploy: could not snapshot the current Cloudflare deployment${status}; no version was uploaded.${cloudflareCode}${accessDenied}${diagnostic}`;
     case 'deployment-changed':
       if (result.beforeActivation) {
         const active =

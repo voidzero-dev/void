@@ -1,6 +1,10 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { CloudflareWorkerInspectionError } from '@void/deploy-cloudflare';
+import {
+  CloudflareWorkerInspectionError,
+  cloudflareCommandDiagnostic,
+  isWorkerNotFound,
+} from '@void/deploy-cloudflare';
 import type { CloudflareCommandResult, ExistingCloudflareWorker } from '@void/deploy-cloudflare';
 import { isCI as ciInfoIsCI } from 'ci-info';
 import { chooseCloudflareAccount } from './cloudflare-account-picker.ts';
@@ -10,6 +14,7 @@ import {
   ensureCloudflareAuthentication,
   parseCloudflareAuthSession,
 } from './cloudflare-auth.ts';
+import type { CloudflareAuthSession } from './cloudflare-auth.ts';
 import {
   describeCloudflareChildFailure,
   formatCloudflareChildFailure,
@@ -162,6 +167,79 @@ export async function chooseCloudflareDeployAccount(options: {
     },
   });
   return account.id;
+}
+
+/** Cloudflare refused the credential for this account: 403, "Authentication error" (10000), or 9109. */
+export function isCloudflareAccessDenied(errorCode: number | undefined, text: string): boolean {
+  return (
+    errorCode === 10_000 ||
+    errorCode === 9109 ||
+    /\b403\b|authentication error|unauthorized to access/i.test(text)
+  );
+}
+
+/** Name the account, the identity Cloudflare refused when known, and how to switch. */
+export function formatCloudflareAccountAccessDenied(
+  accountId: string,
+  session?: CloudflareAuthSession | null,
+): string {
+  const account = session?.accounts.find((entry) => entry.id === accountId);
+  const target = account ? `${account.name} (${accountId})` : accountId;
+  const [credential] = cloudflareCredentialOverrides();
+  const identity = credential
+    ? `Void is using the credentials in ${credential}.`
+    : session?.email
+      ? `Void is signed in to Cloudflare as ${session.email}.`
+      : undefined;
+  const fix = credential
+    ? `Set ${credential} to a token that can access Workers in account ${accountId}, then retry.`
+    : `Run \`void cloudflare login\` and sign in as a user who can access Workers in account ${accountId}, or set a CLOUDFLARE_API_TOKEN for that account, then retry.`;
+  return [
+    `Cloudflare refused access to Workers in account ${target}.`,
+    ...(identity ? [identity] : []),
+    fix,
+  ].join(' ');
+}
+
+/**
+ * Read the Worker's deployments in the deployment account before anything is built or created.
+ * A session can list an account and still be refused its Workers, which would otherwise only
+ * surface after provisioning, at the activation snapshot. Returns false after logging a refusal;
+ * any other failure is left to the later steps that report it.
+ */
+export async function confirmCloudflareWorkerAccess(options: {
+  accountId: string;
+  configPath: string;
+  workerName: string;
+  runWrangler: DeployWranglerRun;
+}): Promise<boolean> {
+  const configPath = existsSync(options.configPath) ? options.configPath : undefined;
+  const read = await options.runWrangler(
+    { type: 'deployments.status', configPath, workerName: options.workerName },
+    { capture: true },
+  );
+  if (isCleanCloudflareExit(read) || isWorkerNotFound(read) || read.signal || read.error) {
+    return true;
+  }
+  const diagnostic =
+    cloudflareCommandDiagnostic({ status: read.status, stdout: '', stderr: read.stderr }) ?? '';
+  if (!isCloudflareAccessDenied(read.errorCode, diagnostic)) {
+    return true;
+  }
+  const identity = await options.runWrangler(
+    { type: 'auth.whoami', configPath },
+    { capture: true },
+  );
+  const session = isCleanCloudflareExit(identity)
+    ? parseCloudflareAuthSession(identity.data)
+    : null;
+  log.error(
+    [
+      `deploy: ${formatCloudflareAccountAccessDenied(options.accountId, session)} Nothing was built or created.`,
+      ...(diagnostic ? ['', diagnostic] : []),
+    ].join('\n'),
+  );
+  return false;
 }
 
 /** Non-interactive when CI is detected or stdin/stdout is not a TTY. */

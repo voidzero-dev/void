@@ -3486,7 +3486,10 @@ describe('settings credential before activation', () => {
     expect(commands).not.toContain('workers triggers deploy');
     expect(commands).not.toContain('readiness');
     expect(getToken).toHaveBeenCalledTimes(1);
-    const message = formatCloudflareActivationError(result as Exclude<typeof result, { ok: true }>);
+    const message = formatCloudflareActivationError(
+      result as Exclude<typeof result, { ok: true }>,
+      'account-1',
+    );
     expect(message).toContain('production traffic is unchanged');
     expect(message).toContain(
       'Could not get the Cloudflare session credential for publishing Worker settings (observability, logpush), so no version was uploaded: the session uses a Global API Key (CLOUDFLARE_API_KEY), which this step cannot use.',

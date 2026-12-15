@@ -202,8 +202,19 @@ type CurrentProductionVersion =
       versions: ReadonlyArray<ProductionVersionPercentage>;
       deploymentId?: string;
     }
-  | { kind: 'failed'; status?: number; diagnostic?: string }
+  | { kind: 'failed'; status?: number; diagnostic?: string; cloudflareErrorCode?: number }
   | { kind: 'split' };
+
+/** The exit status and Cloudflare's own reason for a deployment status read that failed. */
+function statusFailure(read: Extract<CurrentProductionVersion, { kind: 'failed' }>) {
+  return {
+    status: read.status,
+    ...(read.diagnostic ? { diagnostic: read.diagnostic } : {}),
+    ...(read.cloudflareErrorCode === undefined
+      ? {}
+      : { cloudflareErrorCode: read.cloudflareErrorCode }),
+  };
+}
 
 type RecentCloudflareVersion = Readonly<{
   id: string;
@@ -615,8 +626,7 @@ export async function stabilizeCloudflareVersionTriggers(
       return {
         ok: false,
         reason: 'status-failed',
-        status: owner.status,
-        diagnostic: owner.diagnostic,
+        ...statusFailure(owner),
       };
     }
     if (owner.kind === 'split') {
@@ -665,8 +675,7 @@ export async function stabilizeCloudflareVersionTriggers(
       return {
         ok: false,
         reason: 'status-failed',
-        status: after.status,
-        diagnostic: after.diagnostic,
+        ...statusFailure(after),
       };
     }
     if (after.kind === 'split') {
@@ -1232,7 +1241,7 @@ async function activateCloudflareVersionWithSecretsFile(
   options.onProgress?.('Checking the current Worker deployment...');
   const previous = await readCurrentProductionVersion(options);
   if (previous.kind === 'failed') {
-    return { ok: false, reason: 'status-failed', status: previous.status };
+    return { ok: false, reason: 'status-failed', ...statusFailure(previous) };
   }
   if (previous.kind === 'split') {
     return { ok: false, reason: 'traffic-split-unsupported' };
@@ -1320,7 +1329,7 @@ async function activateCloudflareVersionWithSecretsFile(
       // parent of a candidate that would then break the next deploy.
       const owner = await readCurrentProductionVersion(options);
       if (owner.kind === 'failed') {
-        return { ok: false, reason: 'status-failed', status: owner.status };
+        return { ok: false, reason: 'status-failed', ...statusFailure(owner) };
       }
       if (
         owner.kind !== 'ok' ||
@@ -1828,7 +1837,7 @@ async function activateCloudflareVersionWithSecretsFile(
     return {
       ok: false,
       reason: 'status-failed',
-      status: ownerAfterWait.status,
+      ...statusFailure(ownerAfterWait),
       versionId,
       previousVersionId: previous.versionId,
       rollback: 'not-needed',
@@ -2094,7 +2103,7 @@ async function activateCloudflareVersionWithSecretsFile(
   ) {
     const failure =
       ownerBeforeActivation.kind === 'failed'
-        ? { reason: 'status-failed' as const, status: ownerBeforeActivation.status }
+        ? { reason: 'status-failed' as const, ...statusFailure(ownerBeforeActivation) }
         : { reason: 'deployment-changed' as const };
     // Status that never caught up may hide Void's staging deployment, so remove it if a fresh
     // read shows it. Any other deployment is newer than Void's and is left alone.
@@ -2199,8 +2208,7 @@ async function activateCloudflareVersionWithSecretsFile(
       return {
         ok: false,
         reason: 'status-failed',
-        status: owner.status,
-        diagnostic: owner.diagnostic,
+        ...statusFailure(owner),
         versionId,
         previousVersionId,
         activeVersionId: null,
@@ -2746,7 +2754,7 @@ async function checkUploadOwnership(
   }
   const current = await readCurrentProductionVersion(options);
   if (current.kind === 'failed') {
-    return { ok: false, reason: 'status-failed', status: current.status };
+    return { ok: false, reason: 'status-failed', ...statusFailure(current) };
   }
   if (
     current.kind !== 'ok' ||
@@ -2899,7 +2907,7 @@ async function bootstrapFirstDeployment(
       return {
         ok: false,
         reason: 'status-failed',
-        status: owner.status,
+        ...statusFailure(owner),
         versionId,
         previousVersionId,
         rollback: 'unsafe',
@@ -3112,7 +3120,7 @@ async function bootstrapFirstDeployment(
     return {
       ok: false,
       reason: 'status-failed',
-      status: ownerAfterReadiness.status,
+      ...statusFailure(ownerAfterReadiness),
       versionId,
       previousVersionId,
       rollback: 'unsafe',
@@ -3204,7 +3212,12 @@ async function readCurrentProductionVersion(
     if (isWorkerNotFound(result)) {
       return { kind: 'ok', versionId: null, versions: [] };
     }
-    return { kind: 'failed', status: result.status };
+    return {
+      kind: 'failed',
+      status: result.status,
+      ...commandDiagnosticFields(result),
+      ...(result.errorCode === undefined ? {} : { cloudflareErrorCode: result.errorCode }),
+    };
   }
   try {
     const deployment = result.data;
@@ -3378,7 +3391,7 @@ async function verifyReadinessStagingOwner(
     return {
       ok: false,
       reason: 'status-failed',
-      status: owner.status,
+      ...statusFailure(owner),
       versionId,
       previousVersionId,
       rollback: 'not-needed',
