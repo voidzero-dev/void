@@ -63,6 +63,7 @@ function configurationInput() {
     identityProviderIds: ['idp-1'],
     policyIds: ['policy-1'],
     protectNewProjects: true,
+    publicApproval: 'project' as const,
     existingProjects: 'protected' as const,
   };
 }
@@ -291,6 +292,7 @@ describe('authoritative Zero Trust routing publication', () => {
     await configurePlatformZeroTrust(platform, env.db, {
       ...configurationInput(),
       protectNewProjects: false,
+      publicApproval: 'project' as const,
       existingProjects: 'public',
     });
     await env.db.insert(domains).values({

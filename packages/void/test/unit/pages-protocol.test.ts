@@ -670,7 +670,7 @@ describe('handlePageGet', () => {
   });
 
   it.each([
-    [{ defaultHead: true }, { title: 'Site | Site', titleTemplate: '%s | Site' }],
+    [{ defaultHead: true }, { title: 'Site', titleTemplate: '%s | Site' }],
     [{}, undefined],
   ])('sends the head without the page head() when asked (%o)', async (options, defaultHead) => {
     const request = async (head?: () => { title: string }) =>
@@ -2154,6 +2154,7 @@ describe('handlePageGet with deferred props', () => {
 describe('Pages build recovery', () => {
   afterEach(() => {
     vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
   });
 
   function pagesContext(method: 'GET' | 'POST', build: string | null) {
@@ -2167,7 +2168,7 @@ describe('Pages build recovery', () => {
   }
 
   it('answers a tab from another build with a reload instead of page props', async () => {
-    vi.stubEnv('__VOID_PAGES_BUILD_ID', 'build-2');
+    vi.stubGlobal('__VOID_PAGES_BUILD_ID__', 'build-2');
     const handler = vi.fn(() => ({ title: 'post' }));
     const render = vi.fn(async () => 'rendered');
 
@@ -2190,7 +2191,7 @@ describe('Pages build recovery', () => {
   });
 
   it('serves the payload to the build that rendered it', async () => {
-    vi.stubEnv('__VOID_PAGES_BUILD_ID', 'build-2');
+    vi.stubGlobal('__VOID_PAGES_BUILD_ID__', 'build-2');
 
     const response = await handlePageGet(
       () => ({ title: 'post' }),
@@ -2206,7 +2207,7 @@ describe('Pages build recovery', () => {
   });
 
   it('names its build on the HTML document, which ISR copies into its JSON cache', async () => {
-    vi.stubEnv('__VOID_PAGES_BUILD_ID', 'build-2');
+    vi.stubGlobal('__VOID_PAGES_BUILD_ID__', 'build-2');
 
     const response = await handlePageGet(
       () => ({ title: 'post' }),
@@ -2222,7 +2223,7 @@ describe('Pages build recovery', () => {
   });
 
   it('keeps its response for a stale mutation, so the action never replays', async () => {
-    vi.stubEnv('__VOID_PAGES_BUILD_ID', 'build-2');
+    vi.stubGlobal('__VOID_PAGES_BUILD_ID__', 'build-2');
     const action = vi.fn();
 
     const response = await handlePageMutation(

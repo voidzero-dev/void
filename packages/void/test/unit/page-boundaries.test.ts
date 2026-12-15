@@ -593,8 +593,9 @@ describe.each([false, true])('boundary titles (Pages: %s)', (pages) => {
     { status: 404, expected: 'Not Found | Site' },
     { status: 500, expected: 'Internal Server Error | Site' },
     ...(pages ? [] : [{ status: 404, escalate: true, expected: 'Internal Server Error | Site' }]),
-    { status: 404, configTitle: 'Configured', expected: 'Configured | Site' },
-    { status: 500, middlewareTitle: 'Custom error', expected: 'Custom error | Admin' },
+    // A default title is used as written: the template only wraps a page's own title.
+    { status: 404, configTitle: 'Configured', expected: 'Configured' },
+    { status: 500, middlewareTitle: 'Custom error', expected: 'Custom error' },
     { status: 404, middlewareTemplate: true, expected: 'Not Found | Admin' },
   ])(
     'resolves $expected for status $status',

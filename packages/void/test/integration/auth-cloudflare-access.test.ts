@@ -127,8 +127,7 @@ export const POST = GET;
   write('routes/me.ts', route);
   write(
     'routes/identity.ts',
-    `import { defineHandler } from 'void';
-import { getAccessIdentity } from 'void/auth/access-identity';
+    `import { defineHandler, getAccessIdentity } from 'void';
 export const GET = defineHandler((c) => Response.json(getAccessIdentity(c.req.raw)));
 `,
   );

@@ -1,12 +1,15 @@
 import type { ProjectZeroTrustRouting } from '@void/edge';
 import type { BrowserRequestRate } from '@void/platform/plans';
-import { sql as drizzleSql } from 'drizzle-orm';
+import { eq, sql as drizzleSql } from 'drizzle-orm';
 import { readProjectBrowserRateOverride, writeProjectBrowserRateOverride } from './browser-rate.ts';
 import { getDomainsByProjectIds, getProject } from './db.ts';
 import type { Db, DbOrTx } from './db.ts';
 import type { ApiEnv } from './env.ts';
+import { resolvePlanLimits } from './plans.ts';
+import { computeDispatchLimits } from './routing-limits.ts';
 import { domainRouteKey, previewRouteKey } from './routing-records.ts';
 import type { RoutingEntry } from './routing-records.ts';
+import { deployments, projects, users } from './schema.ts';
 import { getCurrentBillingPeriodStart } from './tiers.ts';
 import type { AssetConfig, DeployManifest, Project, User } from './types.ts';
 import type { MeteredUsageKind } from './usage-metered.ts';
@@ -37,6 +40,37 @@ export function projectRouteKeys(
   domains: ReadonlyArray<{ hostname: string }>,
 ): Array<string> {
   return [projectRouteKey(project), ...domains.map((domain) => domainRouteKey(domain.hostname))];
+}
+
+/**
+ * The CPU and subrequest limits a project's tenant code runs under: the owner's
+ * plan with the active deployment's manifest override, as the routing switch
+ * computes them. `undefined` when the project or its owner no longer exists.
+ */
+export async function resolveProjectDispatchLimits(
+  db: DbOrTx,
+  projectId: string,
+): Promise<ReturnType<typeof computeDispatchLimits> | undefined> {
+  const [row] = await db
+    .select({ plan: users.plan, activeDeploymentId: projects.active_deployment_id })
+    .from(projects)
+    .innerJoin(users, eq(users.id, projects.user_id))
+    .where(eq(projects.id, projectId))
+    .limit(1);
+  if (!row) {
+    return undefined;
+  }
+  const [deployment] = row.activeDeploymentId
+    ? await db
+        .select({ manifest: deployments.manifest })
+        .from(deployments)
+        .where(eq(deployments.id, row.activeDeploymentId))
+        .limit(1)
+    : [];
+  const manifest = deployment?.manifest
+    ? (JSON.parse(deployment.manifest) as DeployManifest)
+    : null;
+  return computeDispatchLimits(await resolvePlanLimits(db, row.plan), manifest?.limits);
 }
 
 export function sandboxBlockKey(userId: string): string {
