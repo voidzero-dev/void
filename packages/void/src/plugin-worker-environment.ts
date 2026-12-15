@@ -174,15 +174,20 @@ function findPackageJson(id: string, importer: string, root: string): string | n
  * environment's plugins are told it was created, as the watcher would have done.
  */
 export function createUnresolvedImportRecoveryPlugin(): Plugin {
-  // Unresolved imports by importer, then specifier.
-  const unresolved = new Map<string, Set<string>>();
+  // Unresolved imports by environment, importer, then specifier. Each environment has its own
+  // module graph, such as a framework's RSC and SSR environments, so each checks only its own.
+  const unresolved = new Map<string, Map<string, Set<string>>>();
   let recovering: Promise<void> | undefined;
 
   async function recover(environment: DevEnvironment): Promise<void> {
-    for (const [importer, ids] of unresolved) {
+    const imports = unresolved.get(environment.name);
+    if (!imports) {
+      return;
+    }
+    for (const [importer, ids] of imports) {
       const importerModule = environment.moduleGraph.getModuleById(importer);
       if (!importerModule) {
-        unresolved.delete(importer);
+        imports.delete(importer);
         continue;
       }
       for (const id of ids) {
@@ -200,8 +205,11 @@ export function createUnresolvedImportRecoveryPlugin(): Plugin {
         }
       }
       if (ids.size === 0) {
-        unresolved.delete(importer);
+        imports.delete(importer);
       }
+    }
+    if (imports.size === 0) {
+      unresolved.delete(environment.name);
     }
   }
 
@@ -217,7 +225,7 @@ export function createUnresolvedImportRecoveryPlugin(): Plugin {
       // or deleted since is forgotten.
       order: 'pre',
       handler(_code, id) {
-        unresolved.delete(id);
+        unresolved.get(this.environment.name)?.delete(id);
       },
     },
     resolveId: {
@@ -235,8 +243,12 @@ export function createUnresolvedImportRecoveryPlugin(): Plugin {
         ) {
           return;
         }
-        const ids = unresolved.get(importer) ?? new Set();
-        unresolved.set(importer, ids.add(id));
+        let imports = unresolved.get(this.environment.name);
+        if (!imports) {
+          imports = new Map();
+          unresolved.set(this.environment.name, imports);
+        }
+        imports.set(importer, (imports.get(importer) ?? new Set()).add(id));
       },
     },
     configureServer: {
