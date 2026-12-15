@@ -117,6 +117,15 @@ export async function ensureCloudflareAuthentication(
     return existing;
   }
 
+  // cf refuses to sign in while these are set, so a browser login can't fix them.
+  const overrides = cloudflareCredentialOverrides();
+  if (overrides.length > 0) {
+    throw new CloudflareAuthenticationError(
+      `The Cloudflare credentials in ${overrides.join(', ')} were rejected or can't access any account, and browser sign-in can't replace them. Correct or unset them, then retry.`,
+      'environment-credentials',
+    );
+  }
+
   const interactive = options.interactive ?? (process.stdin.isTTY && process.stdout.isTTY);
   if (!interactive) {
     throw new CloudflareAuthenticationError(

@@ -140,6 +140,24 @@ describe.each([
     ]);
   });
 
+  it('names the cf profile that login signs in to', async () => {
+    mocks.whoami.mockReturnValue({
+      ...signedIn(TWO_ACCOUNTS),
+      data: {
+        loggedIn: true,
+        accounts: TWO_ACCOUNTS,
+        authType: 'OAuth Token',
+        profile: 'personal',
+      },
+    });
+
+    await choose();
+
+    expect(output.at(-1)).toBe(
+      `info: ${shown('Only accounts the Cloudflare user signed in to the cf profile "personal" can access are available. For another, run `void cloudflare login` in this project as a user who can access it, or in CI set `CLOUDFLARE_ACCOUNT_ID` with a `CLOUDFLARE_API_TOKEN` for it.')}`,
+    );
+  });
+
   it('names the API token as what limits the list', async () => {
     vi.stubEnv('CLOUDFLARE_API_TOKEN', 'synthetic-token');
     mocks.whoami.mockReturnValue(signedIn(TWO_ACCOUNTS, 'API Token'));

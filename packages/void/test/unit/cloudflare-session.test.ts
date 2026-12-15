@@ -179,6 +179,12 @@ describe('Cloudflare session switching through the bundled CLI runner', () => {
     expect(output.join('\n')).not.toContain('Signed in to Cloudflare');
   });
 
+  it('status names the cf profile holding the session', async () => {
+    write({ ...read(), session: { ...oldSession, profile: 'personal' } as typeof oldSession });
+    await runCloudflareCommand(root, { subcommand: 'status' });
+    expect(output.join('\n')).toContain('cf profile: personal');
+  });
+
   it('status distinguishes token authentication and the pinned account', async () => {
     vi.stubEnv('CLOUDFLARE_API_TOKEN', 'synthetic-secret-never-print');
     await runCloudflareCommand(root, { subcommand: 'status' });

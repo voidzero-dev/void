@@ -70,9 +70,14 @@ export function cloudflareAccountListNote(session: CloudflareAuthSession): strin
       `Only accounts ${source} can access are available. For another, use a token that can access it.`,
     );
   }
+  // Login signs in to the cf profile bound to the project, so name it when it isn't the default.
+  const profile = session.profile && session.profile !== 'default' ? session.profile : undefined;
+  const user = profile
+    ? `the Cloudflare user signed in to the cf profile "${profile}"`
+    : 'the signed-in Cloudflare user';
   return highlightCommands(
-    'Only accounts the signed-in Cloudflare user can access are available. For another, run ' +
-      '`void cloudflare login` as a user who can access it, or in CI set `CLOUDFLARE_ACCOUNT_ID` ' +
-      'with a `CLOUDFLARE_API_TOKEN` for it.',
+    `Only accounts ${user} can access are available. For another, run ` +
+      `\`void cloudflare login\`${profile ? ' in this project' : ''} as a user who can access it, ` +
+      'or in CI set `CLOUDFLARE_ACCOUNT_ID` with a `CLOUDFLARE_API_TOKEN` for it.',
   );
 }
