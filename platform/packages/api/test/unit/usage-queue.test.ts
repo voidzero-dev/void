@@ -8,7 +8,10 @@ type TestProject = Pick<
   'id' | 'user_id' | 'slug'
 > &
   Partial<
-    Pick<Awaited<ReturnType<UsageQueries['getProjectsByIds']>>[number], 'created_at' | 'status'>
+    Pick<
+      Awaited<ReturnType<UsageQueries['getProjectsByIds']>>[number],
+      'created_at' | 'status' | 'people_enabled' | 'people_generation'
+    >
   >;
 
 const getUserMock =
@@ -36,6 +39,21 @@ vi.mock('../../src/db.ts', () => ({
   unsuspendUserIfReason: vi.fn(),
 }));
 
+// The People write itself is covered against Postgres in people-usage.test.ts.
+const recordPeopleMock =
+  vi.fn<
+    (
+      ...args: Parameters<(typeof import('../../src/analytics/people/record.ts'))['recordPeople']>
+    ) => Promise<void>
+  >();
+vi.mock('../../src/analytics/people/record.ts', () => ({
+  recordPeople: (...args: Parameters<typeof recordPeopleMock>) => recordPeopleMock(...args),
+}));
+
+import { sendUsageEvent } from '../../../dispatch/src/metering.ts';
+import { clearPeopleCache, peopleFields } from '../../../dispatch/src/people.ts';
+import { PEOPLE_ROOT_KV_KEY, peopleActor, peopleProjectKey } from '../../src/people-actor.ts';
+import { projectPeopleKey } from '../../src/routing-records.ts';
 import {
   signUsageEvent,
   SANDBOX_USAGE_RETENTION_MS,
@@ -749,5 +767,122 @@ describe('processUsageEventBatch — 5xx alert window', () => {
     }>();
     expect(alertBody).toMatchObject({ projectId: 'repl', count: 1 });
     expectAllAcked(batch);
+  });
+});
+
+describe('processUsageEventBatch — People contract with dispatch', () => {
+  const ROOT = 'people-root-for-contract';
+  const AT = Date.UTC(2026, 11, 15, 23, 59, 59);
+
+  beforeEach(() => {
+    clearPeopleCache();
+    getUserMock.mockReset();
+    getProjectsByIdsMock.mockReset();
+    getProjectOwnershipPeriodsByProjectIdsMock.mockReset();
+    recordPeopleMock.mockReset();
+    getUserMock.mockResolvedValue({ id: 'u1', plan: 'free' });
+    getProjectsByIdsMock.mockImplementation(async (_db, ids: ReadonlyArray<string>) =>
+      ids.map((id) => ({
+        id,
+        user_id: 'u1',
+        slug: `slug-${id}`,
+        created_at: '2020-01-01T00:00:00.000Z',
+        status: 'active' as const,
+        people_enabled: true,
+        people_generation: 3,
+      })),
+    );
+    getProjectOwnershipPeriodsByProjectIdsMock.mockResolvedValue([]);
+  });
+
+  /** The envelope dispatch's own `sendUsageEvent` and `peopleFields` build. */
+  async function dispatchEnvelope(area?: string): Promise<unknown> {
+    const sent: Array<unknown> = [];
+    const routing = {
+      get: async (key: string) =>
+        key === USAGE_SIGNING_KEY_KV_KEY
+          ? SIGNING_KEY
+          : key === PEOPLE_ROOT_KV_KEY
+            ? ROOT
+            : key === projectPeopleKey('p1')
+              ? '3'
+              : null,
+    };
+    const env = {
+      ROUTING: routing,
+      USAGE_QUEUE: { send: async (message: unknown) => sent.push(message) },
+    } as never;
+    await sendUsageEvent(
+      env,
+      { projectId: 'p1', userId: 'u1', slug: 's1', requests: 1, responseBytes: 10 },
+      peopleFields(env, 'p1', { sub: 'alice-id', ...(area !== undefined && { area }) }),
+    );
+    expect(sent).toHaveLength(1);
+    return sent[0];
+  }
+
+  it('bills the dispatch envelope unchanged and records its person apart', async () => {
+    const stubFetch = vi.fn(async () => new Response(null, { status: 200 }));
+    const batch = makeBatch([await dispatchEnvelope('/docs')], [AT]);
+
+    await processUsageEventBatch(batch as never, makeEnv(stubFetch) as never);
+
+    expectAllAcked(batch);
+    const body = await fetchCalls(stubFetch)[0][0].json<{
+      events: Array<Record<string, unknown>>;
+    }>();
+    expect(body.events).toHaveLength(1);
+    expect(body.events[0]).toMatchObject({ projectId: 'p1', requests: 1, responseBytes: 10 });
+    for (const key of ['actor', 'peopleGeneration', 'area']) {
+      expect(Object.hasOwn(body.events[0], key)).toBe(false);
+    }
+    expect(recordPeopleMock).toHaveBeenCalledTimes(1);
+    expect(recordPeopleMock.mock.calls[0][1]).toEqual([
+      {
+        projectId: 'p1',
+        generation: 3,
+        actor: await peopleActor(await peopleProjectKey(ROOT, 'p1', 3), 'alice-id'),
+        day: '2026-12-15',
+        area: '/docs',
+      },
+    ]);
+  });
+
+  it('records no person for a project whose saved generation differs', async () => {
+    getProjectsByIdsMock.mockImplementation(async (_db, ids: ReadonlyArray<string>) =>
+      ids.map((id) => ({
+        id,
+        user_id: 'u1',
+        slug: id,
+        status: 'active' as const,
+        people_enabled: true,
+        people_generation: 4,
+      })),
+    );
+    const stubFetch = vi.fn(async () => new Response(null, { status: 200 }));
+    const batch = makeBatch([await dispatchEnvelope()], [AT]);
+
+    await processUsageEventBatch(batch as never, makeEnv(stubFetch) as never);
+
+    expectAllAcked(batch);
+    expect(stubFetch).toHaveBeenCalledTimes(1);
+    expect(recordPeopleMock).toHaveBeenCalledWith(expect.anything(), []);
+  });
+
+  it('writes no People rows with minimal runtime logs', async () => {
+    const stubFetch = vi.fn(async () => new Response(null, { status: 200 }));
+    const batch = makeBatch([await dispatchEnvelope('/docs')], [AT]);
+
+    await processUsageEventBatch(
+      batch as never,
+      {
+        ...makeEnv(stubFetch),
+        PLATFORM_RUNTIME_LOGS: 'minimal',
+      } as never,
+    );
+
+    expectAllAcked(batch);
+    expect(stubFetch).toHaveBeenCalledTimes(1);
+    expect(recordPeopleMock).not.toHaveBeenCalled();
   });
 });

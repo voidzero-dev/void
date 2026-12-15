@@ -3,9 +3,9 @@ import type { VisitRangeId } from '@void/edge/visit-analytics';
 /**
  * Replies of the project visit analytics routes, as the CLI reads them. They mirror
  * `ProjectAnalyticsBody`, `ProjectAnalyticsBreakdownBody` and `ProjectAnalyticsSettingsBody` in
- * `platform/packages/api/src/analytics/visit-queries.ts`; SDK packages cannot import
- * from `platform/`. The Insights report bodies keep only the fields the CLI reads; the full
- * shapes are in `platform/packages/api/src/analytics/insights/report-types.ts`.
+ * `platform/packages/api/src/analytics/visit-queries.ts`, and the People switch reply; SDK
+ * packages cannot import from `platform/`. The Insights report bodies keep only the fields the
+ * CLI reads; the full shapes are in `platform/packages/api/src/analytics/insights/report-types.ts`.
  */
 
 export type VisitTraffic = 'human' | 'bots' | 'all';
@@ -83,6 +83,17 @@ export type ProjectAnalyticsBody = Partial<InsightsMeta> & {
   devices: Array<{ device: string; views: number }>;
   browsers: Array<{ browser: string; views: number }>;
   /**
+   * People analytics: the switch and the newest day's counts. Older platforms leave it out;
+   * the counts are left out while it is off or before the first hourly update.
+   */
+  people?: {
+    enabled: boolean;
+    startedAt?: string;
+    daily?: number;
+    weekly?: number;
+    monthly?: number;
+  };
+  /**
    * Set when the platform is busy and these are the last numbers it saved. Older
    * platforms leave it out.
    */
@@ -93,6 +104,13 @@ export type ProjectAnalyticsBody = Partial<InsightsMeta> & {
 export type ProjectAnalyticsSettingsBody = {
   projectId: string;
   enabled: boolean;
+};
+
+/** `PUT /projects/:id/analytics/people`. `since` is when People was turned on, `null` while off. */
+export type ProjectPeopleSettingsBody = {
+  projectId: string;
+  enabled: boolean;
+  since: string | null;
 };
 
 export type ProjectAnalyticsQuery = {
@@ -114,6 +132,7 @@ export const INSIGHT_REPORTS = [
   'errors',
   'performance',
   'deploys',
+  'people',
 ] as const;
 export type InsightReportName = (typeof INSIGHT_REPORTS)[number];
 
@@ -262,6 +281,22 @@ type DeploysReportBody = InsightsReportBase & {
   rollbacks: Array<{ t: string; from: string; to: string }>;
 };
 
+type PeopleActive = { day: string; daily: number; weekly: number; monthly: number };
+
+/** People signed in through Cloudflare Access, per UTC day. Counts are exact. */
+export type PeopleReportBody = InsightsReportBase & {
+  report: 'people';
+  /** `startedAt` is when People was last turned on, `null` while off. */
+  people: { enabled: boolean; startedAt: string | null };
+  active: PeopleActive | null;
+  series: Array<PeopleActive & { new: number; partial?: boolean }>;
+  newByWeek: Array<{ week: string; people: number }>;
+  /** `null` is a group under 5. */
+  cohorts: Array<{ week: string; people: number; weeks: Array<number | null> }>;
+  areas: Array<{ area: string; people: number }> | null;
+  areasHidden: number;
+};
+
 export type InsightsReportBody =
   | TrafficReportBody
   | PagesReportBody
@@ -270,7 +305,8 @@ export type InsightsReportBody =
   | BotsReportBody
   | ErrorsReportBody
   | PerformanceReportBody
-  | DeploysReportBody;
+  | DeploysReportBody
+  | PeopleReportBody;
 
 /** A column `--by` groups views on. The CLI's `ua` is `userAgent`. */
 export type AnalyticsBreakdownColumn = 'path' | 'userAgent';

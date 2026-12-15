@@ -653,7 +653,7 @@ describe('parseProjectArgs analytics', () => {
   it.each([
     [
       'analytics --report visitors',
-      'project: --report must be traffic, pages, sources, audience, bots, errors, performance, or deploys.',
+      'project: --report must be traffic, pages, sources, audience, bots, errors, performance, deploys, or people.',
     ],
     ['analytics --report pages --by path', '--report and --by cannot be used together.'],
     ['analytics --report pages --path /blog/hello', '--path is not used with --report.'],
@@ -744,7 +744,7 @@ describe('parseProjectArgs analytics', () => {
       "project: Unexpected argument 'off'.",
     );
     expect(() => parseProjectArgs(['analytics', 'show'])).toThrow(
-      'project: Usage: void project analytics <on|off>.',
+      'project: Usage: void project analytics <on|off|people>.',
     );
     expect(() => parseProjectArgs(['analytics', '--range', '7d', '--range', '30d'])).toThrow(
       'project: --range can only be specified once.',
@@ -762,9 +762,56 @@ describe('parseProjectArgs analytics', () => {
     );
   });
 
+  it.each([
+    ['on', 'people-on'],
+    ['off', 'people-off'],
+  ] as const)('parses analytics people %s', (word, action) => {
+    expect(parseProjectArgs(['analytics', 'people', word])).toEqual({
+      subcommand: 'analytics',
+      action,
+      projectSlug: '',
+      json: false,
+    });
+    expect(parseProjectArgs(['analytics', '--json', 'people', '--project', 'shop', word])).toEqual({
+      subcommand: 'analytics',
+      action,
+      projectSlug: 'shop',
+      json: true,
+    });
+  });
+
+  it.each([
+    ['analytics people on --report people', "project: Unknown option '--report'."],
+    ['analytics people off --range 30d', "project: Unknown option '--range'."],
+    ['analytics people on --host shop.example.com', "project: Unknown option '--host'."],
+    ['analytics people off --by path', "project: Unknown option '--by'."],
+    ['analytics people', 'project: Usage: void project analytics people <on|off>.'],
+    ['analytics people --json', 'project: Usage: void project analytics people <on|off>.'],
+  ])('rejects %s', (line, message) => {
+    expect(() => parseProjectArgs(line.split(' '))).toThrow(message);
+  });
+
+  it('takes people only before its on|off, once', () => {
+    expect(parseProjectArgs(['analytics', 'people', 'on'])).toMatchObject({ action: 'people-on' });
+    for (const [line, message] of [
+      ['analytics on people', "project: Unexpected argument 'people'."],
+      ['analytics people people on', 'project: Usage: void project analytics people <on|off>.'],
+      ['analytics people on off', "project: Unexpected argument 'off'."],
+      ['analytics people show', 'project: Usage: void project analytics people <on|off>.'],
+    ]) {
+      expect(() => parseProjectArgs(line.split(' '))).toThrow(message);
+    }
+  });
+
+  it('names people in the analytics usage line', () => {
+    expect(() => parseProjectArgs(['analytics', 'show'])).toThrow(
+      'project: Usage: void project analytics <on|off|people>.',
+    );
+  });
+
   it('is offered in the interactive project list with its on/off hint', () => {
     const entry = projectMenu.find((item) => item.name === 'analytics');
-    expect(entry).toMatchObject({ hint: 'on | off' });
+    expect(entry).toMatchObject({ hint: 'on | off | people on|off' });
     expect(() => parseProjectArgs(['nope'])).toThrow('logs|analytics|reports|requests');
   });
 

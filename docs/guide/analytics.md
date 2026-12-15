@@ -1,5 +1,5 @@
 ---
-description: 'See which pages people visit, where they come from, how much traffic comes from bots, and how your app answers.'
+description: 'See which pages people visit, where they come from, how much traffic comes from bots, how your app answers, and how many signed-in people use it.'
 outline: deep
 ---
 
@@ -59,11 +59,13 @@ void project analytics --report errors --range 24h
 | `performance` | Server response time by request type, and the slowest of the busiest paths            | every 5 min |
 | `deploys`     | Requests and errors per production deploy, before and after each cutover              | every 5 min |
 
+A ninth report, [`people`](#people), counts the people who sign in to your app through Cloudflare Access. It is off until you turn it on.
+
 In the dashboard, each report is a tab on the **Insights** page. Time charts mark each production deploy with a dashed line, and a new project shows when its first update is due. The **Errors** tab keeps 404s apart from the 4xx rate, because most 404s come from bots and scanners.
 
 The platform builds the reports on a schedule, so reading one never waits on Cloudflare. A self-hosted platform refreshes every 15 minutes by default. When the platform holds the schedule back, the report says so and shows the last update. Use `--json` to read a report from a script and check `generatedAt`, `dataThrough` and `nextUpdateAt`.
 
-Every report takes `--range`. A report covers the whole project, so it does not take `--path`. `--host` and `--traffic` work only where the report has the data to split them. Leave out `--traffic` to get the report's own default.
+Every report takes `--range`; `people` takes only `7d`, `30d` or `90d`. A report covers the whole project, so it does not take `--path`. `--host` and `--traffic` work only where the report has the data to split them. Leave out `--traffic` to get the report's own default.
 
 | Report        | `--host`                                        | `--traffic`                                       |
 | ------------- | ----------------------------------------------- | ------------------------------------------------- |
@@ -75,6 +77,7 @@ Every report takes `--range`. A report covers the whole project, so it does not 
 | `errors`      | No: covers all hosts                            | Failing paths only; the rates count every request |
 | `performance` | No: covers all hosts                            | Not taken: counts humans and bots                 |
 | `deploys`     | No: covers all hosts                            | Not taken: counts humans and bots                 |
+| `people`      | No: covers all hosts                            | `human` only: counts signed-in people             |
 
 The platform refuses a filter the report cannot apply and says why, so a report never shows numbers that ignore a filter. On the **Insights** page, the **Host** and **Count** choices show only on the tabs that take them.
 
@@ -84,7 +87,7 @@ Read the labels as follows:
 - **Server response time.** Performance measures the time until your app sent the response headers, not the time a visitor waited for the page.
 - **Slowest of the busiest paths.** Performance keeps the SSR, ISR and API paths with the most requests and ranks them by p95. A slow path with little traffic may be missing, and paths with fewer than 20 requests are left out.
 - **Direct counts arrivals.** In `sources`, direct or unknown counts one view per visit that came with no referrer. The pages a visitor opens after arriving are not counted there, because the browser sends your own site as their referrer.
-- **Visits, not visitors.** A visit is a human view whose referrer is missing or names another site. Views by bots and AI never start a visit. Moving between two of a project's own hosts starts a new visit. Void does not count unique visitors.
+- **Visits, not visitors.** A visit is a human view whose referrer is missing or names another site. Views by bots and AI never start a visit. Moving between two of a project's own hosts starts a new visit. Void does not count anonymous visitors. [People analytics](#people), off by default, counts signed-in people on projects behind Cloudflare Access.
 - **Estimates.** `≈` marks a report that holds estimates: percentiles merged from a histogram, a day of list data spread over the 6-hour buckets of `7d`, or a list that keeps only its top entries and counts the rest as one row. Cloudflare can also sample a very busy project. Its counts are then scaled up from the sample, and they are not marked.
 - **Whole UTC days.** On a Void platform without `--path`, `7d`, `30d` and `90d` cover the earlier whole UTC days and today, so `7d` is 6 days and today. `24h` covers the last 24 hours. The totals, a host's numbers and the lists all count the same days. Within the current hour, totals can run ahead, because they refresh every 5 minutes and host numbers and lists every hour.
 - **Previews excluded.** Requests to preview deployments are not counted in any report.
@@ -123,7 +126,7 @@ To see single requests with their path and user agent, including assets and API 
 
 ## Custom reports
 
-When the eight reports don't answer your question, save your own SQL and let the platform run it on a schedule. Say you want to know which crawlers read your docs pages, without counting images and scripts. Write the query in a file.
+When the reports don't answer your question, save your own SQL and let the platform run it on a schedule. Say you want to know which crawlers read your docs pages, without counting images and scripts. Write the query in a file.
 
 ```sql [agent-files.sql]
 SELECT path, user_agent, count() AS hits
@@ -194,11 +197,88 @@ Void sets no limits on custom reports. A platform administrator can limit, for e
 
 Members with the reader role can see and export reports. Creating, editing, previewing, submitting, pausing and deleting need the settings permission, which the owner and [project administrators](/guide/project-collaboration#roles) have. On a platform with [minimal runtime logs](#platforms-that-record-no-paths), queries can't read `path`, `page_path`, `referrer_host` or `user_agent`, and earlier results that used them are hidden.
 
+## People
+
+Say your team's internal tool sits behind [Project Zero Trust](/guide/platform/administration/zero-trust), and you want to know how many colleagues use it each week and whether new ones come back. Page views can't tell you: one person loads many pages. As the owner or a project administrator, turn on People analytics:
+
+```sh
+void project analytics people on
+```
+
+From then on, the platform counts each person who signs in to the project through Cloudflare Access. The counts appear after the next hourly update. New people per week, weekly return and areas appear after the next daily update at 01:00 UTC. Read the report:
+
+```sh
+void project analytics --report people
+```
+
+```text
+People (7d)
+Updated 6 min ago · refreshes every hour · lists every day
+On since 2026-11-23. Only people who sign in through Cloudflare Access are counted.
+People active on 2026-12-15: 9 that day, 19 in 7 days, 31 in 30 days
+▅▇█▆▂▁▄
+New people per week: 2026-11-23 12 · 2026-11-30 7 · 2026-12-07 9
+
+First week  People  W1  W2  W3  W4  W5  W6  W7  W8
+2026-11-23      12   9  <5
+2026-11-30       7   5
+2026-12-07       9
+W1 is the week after the first week. <5 is a group under 5.
+
+Area         People
+/docs            14
+/blog/:slug       6
+2 areas with fewer than 5 people are hidden.
+Counts are exact. Times are UTC.
+```
+
+Of the 12 people who first came in the week of November 23, 9 came back the next week. On the **Insights** page, the **People** tab shows the same report, and the owner and project administrators get a checkbox to turn it on or off. While it is on, `void project analytics` adds a line such as `People (signed in)  daily 9   weekly 19   monthly 31`. Any project member can read People counts.
+
+- **Active.** A person is active on a UTC day when any request they make to the project carries their Access sign-in: a page, an API call or a file. Weekly counts the 7 days and monthly the 30 days that end on that day. Today's counts grow until midnight UTC.
+- **New.** A person is new on the first day the platform sees them after People was turned on. Right after you turn it on, everyone is new. Weeks start on Monday, UTC. The weekly return table groups people by their first week and shows how many were active in each of the next 8 weeks. Weeks that are not over yet are left out.
+- **Areas.** A successful `GET` for a page also records its area. In a [Pages app](/guide/pages-routing/overview), that is the route that matched, such as `/blog/:slug`. For a catch-all route, and in framework apps such as Astro or TanStack Start, it is the first part of the path, such as `/docs` for `/docs/intro`. A person keeps up to 20 areas a day. The report keeps the 50 areas with the most people; the terminal prints the first 10, and `--json` and the dashboard show all 50.
+- **Small groups.** Areas and weekly return cells with fewer than 5 people are hidden. The active counts and new people per week are shown as they are, so a project with 3 users shows 3.
+- **Ranges.** `--range` takes `7d` (the default), `30d` or `90d`. People are counted per UTC day, so `24h` is refused.
+
+Some people are not counted: visitors of a public project, of a custom domain with an Access application you manage yourself, and of preview deployments; service tokens; and requests made in the first minute or two after you turn People on. If the platform could not save some visits, for example while its database was slow, the report says how many days in the range may miss some people. In JSON output these days are in `gaps`. A person removed from and added back to your Zero Trust organization gets a new Access user ID and counts as a new person.
+
+### What is stored
+
+The platform turns each person's Access user ID (the `sub` claim) into a one-way code that is different in every project. It does not store their email, name, user ID or IP address.
+
+| Data                 | What it holds                                                          | Kept                         |
+| -------------------- | ---------------------------------------------------------------------- | ---------------------------- |
+| One row per day      | The code, the UTC day and up to 20 areas                               | 120 days                     |
+| First and last day   | The code and the first and last day the person used the app            | 13 months after the last day |
+| Totals and the lists | Counts per day, new people per week, weekly return and areas; no codes | 13 months                    |
+
+The code is not anonymous. A platform administrator can make it again from a user ID, which is how they [erase one person](#erase-one-person). The codes never go into the request rows that the other reports and custom reports read, nor into logs. Custom reports cannot read People data.
+
+### Turn People off
+
+```sh
+void project analytics people off
+```
+
+The platform stops storing new activity at once and deletes the totals. Each person's rows are deleted in the background by the platform's hourly maintenance. Turning People on again starts new codes, so everyone counts as new. People has its own switch: `void project analytics off` does not change it, and People keeps counting while page views are off.
+
+### Erase one person
+
+When someone asks you to erase their records, pass the request to your platform administrator with their Access user ID. They run [`void platform people erase`](/guide/platform/administration/projects#erase-people-data), which deletes that person's rows in every project. Totals hold no person, so they stay. Later use of the app is recorded again.
+
+### Tell your users
+
+Paste this notice into your app's privacy page, and replace `<contact>`:
+
+> This app counts how many signed-in people use it each day, week and month. Your Cloudflare Access user ID is turned into a one-way code that is different in every app. Your email and name are not stored. For each day you use the app, the code and the app sections you opened are kept about 120 days. The code with the first and last day you used the app is kept until 13 months after your last visit. Totals with no person in them are kept 13 months. Groups smaller than 5 are hidden. To have your records erased, ask `<contact>`. They pass the request to the platform administrator. Use after the erase is recorded again.
+
+People analytics needs a project hosted on a Void platform with [Project Zero Trust](/guide/platform/administration/zero-trust). A platform with [minimal runtime logs](#platforms-that-record-no-paths) does not offer it. In a framework app, or under a catch-all route, if the first part of your paths can hold a name or an ID, such as `/alice/settings`, that value is stored as an area with the person's code. The report hides it while fewer than 5 people open it.
+
 ## What counts as a page view
 
 Opening `/blog/hello` and reloading it counts as two views. Void counts successful HTML requests, including a browser revalidation that returns `304`. In a [Pages app](/guide/pages-routing/overview), following a link also counts when the browser requests the next page's data.
 
-Void counts views on the server without a tracking script or cookie. It records the path without its query string, host, referring site, country, device, browser, recognized bot name, and the raw user agent up to 512 bytes. It does not store IP addresses or count unique visitors. The `≈` symbol marks estimates from sampled traffic. One reader can account for several views.
+Void counts views on the server without a tracking script or cookie. It records the path without its query string, host, referring site, country, device, browser, recognized bot name, and the raw user agent up to 512 bytes. It does not store IP addresses or count unique visitors; only [People analytics](#people), off by default, counts signed-in people. The `≈` symbol marks estimates from sampled traffic. One reader can account for several views.
 
 The platform also keeps a row for each request your app serves, whether or not analytics is on. Each row holds the host, the path without its query string, and the raw user agent up to 512 bytes for about 90 days. `void project requests` shows them.
 
@@ -214,11 +294,11 @@ Even a project member with the [reader role](/guide/project-collaboration#roles)
 
 ## Turn analytics off
 
-As the owner or a project administrator, run `void project analytics off` to stop collecting views. Run `void project analytics on` to resume. Allow a couple of minutes for the change to take effect. Previously collected views expire after about 90 days. With analytics off, the `pages` and `sources` reports are empty and `traffic` shows no views. The other reports still count requests.
+As the owner or a project administrator, run `void project analytics off` to stop collecting views. Run `void project analytics on` to resume. Allow a couple of minutes for the change to take effect. Previously collected views expire after about 90 days. With analytics off, the `pages` and `sources` reports are empty and `traffic` shows no views. The other reports still count requests. People analytics has [its own switch](#turn-people-off).
 
 ## Platforms that record no paths
 
-If your platform uses [minimal runtime logs](/guide/platform/installation/cli#runtime-logs), you can still see traffic totals, countries, devices, browsers, and bots. The platform omits paths, referrers, and user agents, so there is no **Top pages** list, `--path` filter, or `--by` list. Reports leave out every path, referrer and file list. Request rows keep no path or user agent either.
+If your platform uses [minimal runtime logs](/guide/platform/installation/cli#runtime-logs), you can still see traffic totals, countries, devices, browsers, and bots. The platform omits paths, referrers, and user agents, so there is no **Top pages** list, `--path` filter, or `--by` list. Reports leave out every path, referrer and file list. Request rows keep no path or user agent either. People analytics is not offered.
 
 ## Direct Cloudflare deploys
 
@@ -228,7 +308,7 @@ If you deploy to your own Cloudflare account, the same command reads Cloudflare'
 void project analytics --host blog.example.com --range 24h
 ```
 
-Look for **Cloudflare zone data, page loads only**. The totals include HTML loads from every Worker on the host and can include browser prefetches. Client-side route changes and referrers are unavailable. Zone analytics are always on, including on Workers Free. Choose `24h`, `7d` or `30d` and use `--by` to group loads by path or user agent. `--report` needs a Void platform; open your zone in the Cloudflare dashboard for more.
+Look for **Cloudflare zone data, page loads only**. The totals include HTML loads from every Worker on the host and can include browser prefetches. Client-side route changes and referrers are unavailable. Zone analytics are always on, including on Workers Free. Choose `24h`, `7d` or `30d` and use `--by` to group loads by path or user agent. `--report` and People analytics need a Void platform; open your zone in the Cloudflare dashboard for more.
 
 - **Which deploy target?** The CLI uses the project's saved target. Choose Cloudflare during `void init` or save it with `void connect --platform cloudflare`. A one-off `void deploy --platform cloudflare` keeps your previously saved target.
 - **Which hosts?** Use a custom domain or a whole-host route in your Wrangler config, such as `example.com/*` or `https://example.com/*`. A path-specific route, a bare route pattern such as `example.com`, or an HTTP-only route does not qualify. An app served only on `workers.dev` needs a [custom domain](/reference/cli/domains#void-domain-add) to see zone analytics. If a [rollback](/reference/cli/project#void-project-rollback-deployid) restores different routes, run `void deploy` to bring the configured hosts back into sync.

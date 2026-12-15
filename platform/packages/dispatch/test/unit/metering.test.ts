@@ -421,6 +421,39 @@ describe('sendUsageEvent', () => {
     expect(envelope?.event).toEqual(event);
   });
 
+  it('signs the People fields into the same envelope', async () => {
+    const key = 'dispatch-usage-test-key';
+    const sent: Array<{ event: Record<string, unknown> }> = [];
+    const env = {
+      ROUTING: { get: async () => key },
+      USAGE_QUEUE: {
+        send: async (message: { event: Record<string, unknown> }) => sent.push(message),
+      },
+    } as unknown as Env;
+    const people = { actor: 'nHjCfbSRIFogoS3v9Gv-zw', peopleGeneration: 2, area: '/docs' };
+
+    await sendUsageEvent(env, event, Promise.resolve(people));
+
+    const envelope = await verifyUsageEnvelope<Record<string, unknown>>(sent[0], key);
+    expect(envelope?.event).toEqual({ ...event, ...people });
+    // The signature covers the People fields: a changed actor fails.
+    const forged = { ...sent[0], event: { ...sent[0].event, actor: 'AAAAAAAAAAAAAAAAAAAAAA' } };
+    expect(await verifyUsageEnvelope(forged, key)).toBeNull();
+  });
+
+  it('sends the plain billing event when the People fields are empty', async () => {
+    const key = 'dispatch-usage-test-key';
+    const sent: Array<unknown> = [];
+    const env = {
+      ROUTING: { get: async () => key },
+      USAGE_QUEUE: { send: async (message: unknown) => sent.push(message) },
+    } as unknown as Env;
+
+    await sendUsageEvent(env, event, Promise.resolve({}));
+
+    expect((await verifyUsageEnvelope<typeof event>(sent[0], key))?.event).toEqual(event);
+  });
+
   it('does not emit an unsigned compatibility frame while the key is unavailable', async () => {
     const sent: Array<unknown> = [];
     const env = {

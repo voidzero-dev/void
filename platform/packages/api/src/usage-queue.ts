@@ -1,5 +1,8 @@
+import { recordPeople } from './analytics/people/record.ts';
+import type { PeopleVisit } from './analytics/people/record.ts';
 import { createDb, getProjectUsageOwnershipSnapshot, getUser } from './db.ts';
 import type { ApiEnv } from './env.ts';
+import { isPeopleActor } from './people-actor.ts';
 import { getCurrentBillingPeriodStart } from './tiers.ts';
 import type { UsageEventSource } from './usage-auth.ts';
 import {
@@ -88,6 +91,81 @@ function validSignedEvent(source: UsageEventSource, value: unknown): UsageEvent 
   return event as UsageEvent;
 }
 
+/** Bytes an area may have; dispatch cuts it to this. */
+const MAX_PEOPLE_AREA_BYTES = 128;
+
+/** The People part of a dispatch message: the actor, its generation and maybe an area. */
+type PeoplePart = Readonly<{ actor: string; generation: number; area?: string }>;
+
+/** Non-empty, at most 128 UTF-8 bytes, no NUL and no lone surrogate, so Postgres takes it. */
+function isPeopleArea(value: string): boolean {
+  if (value.length === 0 || value.length > MAX_PEOPLE_AREA_BYTES) {
+    return false;
+  }
+  let bytes = 0;
+  for (let index = 0; index < value.length; index++) {
+    const code = value.charCodeAt(index);
+    if (code === 0) {
+      return false;
+    }
+    if (code >= 0xd8_00 && code <= 0xdb_ff) {
+      const next = value.charCodeAt(index + 1);
+      if (!(next >= 0xdc_00 && next <= 0xdf_ff)) {
+        return false;
+      }
+      bytes += 4;
+      index++;
+    } else if (code >= 0xdc_00 && code <= 0xdf_ff) {
+      return false;
+    } else {
+      bytes += code < 0x80 ? 1 : code < 0x8_00 ? 2 : 3;
+    }
+  }
+  return bytes <= MAX_PEOPLE_AREA_BYTES;
+}
+
+/**
+ * The People part of a signed dispatch message, parsed apart from billing.
+ * `null` when there is none or any of it is bad: a bad part drops only itself,
+ * never the billing event (`validSignedEvent` does not look at these keys).
+ */
+function parsePeopleFields(source: UsageEventSource, event: unknown): PeoplePart | null {
+  if (source !== 'dispatch' || typeof event !== 'object' || event === null) {
+    return null;
+  }
+  const { actor, peopleGeneration, area } = event as Record<string, unknown>;
+  if (
+    !isPeopleActor(actor) ||
+    typeof peopleGeneration !== 'number' ||
+    !Number.isSafeInteger(peopleGeneration) ||
+    peopleGeneration < 1
+  ) {
+    return null;
+  }
+  if (area === undefined) {
+    return { actor, generation: peopleGeneration };
+  }
+  return typeof area === 'string' && isPeopleArea(area)
+    ? { actor, generation: peopleGeneration, area }
+    : null;
+}
+
+/** The event without its People keys, so the usage counter never receives an actor. */
+function withoutPeopleFields(event: UsageEvent): UsageEvent {
+  const {
+    actor: _actor,
+    peopleGeneration: _generation,
+    area: _area,
+    ...billing
+  } = event as UsageEvent & Partial<Record<'actor' | 'peopleGeneration' | 'area', unknown>>;
+  return billing;
+}
+
+/** UTC day of an epoch millisecond time, `YYYY-MM-DD`. */
+function utcDay(at: number): string {
+  return new Date(at).toISOString().slice(0, 10);
+}
+
 export function groupEventsByUser(
   events: ReadonlyArray<UsageEvent>,
 ): Map<string, ReadonlyArray<UsageEvent>> {
@@ -130,7 +208,8 @@ export async function processUsageEventBatch(
       // Defensive fallback because this is also the billing path.
       return event
         ? {
-            event,
+            event: withoutPeopleFields(event),
+            people: parsePeopleFields(envelope.source, envelope.event),
             at: message.timestamp instanceof Date ? message.timestamp.getTime() : Date.now(),
             message,
           }
@@ -167,7 +246,7 @@ export async function processUsageEventBatch(
   for (const period of ownershipSnapshot.ownershipPeriods) {
     ownershipPeriodsByProject.get(period.project_id)?.push(period);
   }
-  const records = authenticatedRecords.flatMap(({ event, at, message }) => {
+  const records = authenticatedRecords.flatMap(({ event, people, at, message }) => {
     const project = projectsById.get(event.projectId);
     if (!project) {
       return [];
@@ -199,6 +278,7 @@ export async function processUsageEventBatch(
             (ownershipPeriod ? ownershipPeriod.ends_at === null : true),
           ownershipStartedAt: ownershipPeriod?.starts_at ?? project.created_at,
         },
+        people,
         at,
         message,
       },
@@ -312,5 +392,29 @@ export async function processUsageEventBatch(
     } else {
       message.ack();
     }
+  }
+
+  // People rows go last, after billing has settled every message. A message
+  // that is retried writes again on redelivery, which the upsert absorbs.
+  if (env.PLATFORM_RUNTIME_LOGS !== 'minimal') {
+    const visits: Array<PeopleVisit> = [];
+    for (const { event, people, at } of records) {
+      const project = projectsById.get(event.projectId);
+      if (
+        people &&
+        project?.status === 'active' &&
+        project.people_enabled &&
+        project.people_generation === people.generation
+      ) {
+        visits.push({
+          projectId: event.projectId,
+          generation: people.generation,
+          actor: people.actor,
+          day: utcDay(at),
+          ...(people.area !== undefined && { area: people.area }),
+        });
+      }
+    }
+    await recordPeople(db, visits);
   }
 }

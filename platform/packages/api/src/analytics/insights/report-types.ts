@@ -16,6 +16,7 @@ export const INSIGHT_REPORTS = [
   'errors',
   'performance',
   'deploys',
+  'people',
 ] as const;
 export type InsightReportName = (typeof INSIGHT_REPORTS)[number];
 
@@ -42,6 +43,7 @@ export const INSIGHT_REPORT_FILTERS: Readonly<
   errors: { host: false, traffic: ['human', 'bots', 'all'] },
   performance: { host: false, traffic: ['all'] },
   deploys: { host: false, traffic: ['all'] },
+  people: { host: false, traffic: ['human'] },
 };
 
 const TRAFFIC_TEXT: Readonly<Record<VisitTraffic, string>> = {
@@ -120,7 +122,7 @@ export type InsightsStale = {
   retryAfterSeconds: number;
 };
 
-/** Common fields of the eight report bodies. */
+/** Common fields of the nine report bodies. */
 export type InsightsReportBase = InsightsMeta & {
   projectId: string;
   range: VisitRangeId;
@@ -360,6 +362,38 @@ export type DeploysReportBody = InsightsReportBase & {
   rollbacks: Array<{ t: string; from: string; to: string }>;
 };
 
+/** Distinct people active on `day`, in the 7 days and in the 30 days that end on it. */
+export type PeopleActive = { day: string; daily: number; weekly: number; monthly: number };
+
+/**
+ * People signed in through Cloudflare Access, counted per project and UTC day from
+ * `people_stats` (design doc 0103). The base fields keep their visit analytics meaning:
+ * `enabled` is the saved visit analytics setting, `settingPending` is `false`, `hosts` and
+ * `markers` are empty, `bucketSeconds` is one day and `filter` is all hosts, humans.
+ * Counts are exact, so `estimated` is `false`. Groups under 5 are hidden when the body is
+ * built. Days are `YYYY-MM-DD`; a week is the Monday that starts its UTC ISO week.
+ */
+export type PeopleReportBody = InsightsReportBase & {
+  report: 'people';
+  /** The People switch. `startedAt` is when it was last turned on, `null` while off. */
+  people: { enabled: boolean; startedAt: string | null };
+  /** The newest day with counts, or `null` before the first hourly update. */
+  active: PeopleActive | null;
+  /** One entry per UTC day of the range; `new` counts first visits. Today is `partial`. */
+  series: Array<PeopleActive & { new: number; partial?: boolean }>;
+  /** New people per week, oldest first (12 weeks). */
+  newByWeek: Array<{ week: string; people: number }>;
+  /**
+   * People whose first week was `week` (12 weeks), and how many of them were active in
+   * each of the 8 weeks after it. `null` is a group under 5. Weeks not over yet are left out.
+   */
+  cohorts: Array<{ week: string; people: number; weeks: Array<number | null> }>;
+  /** App sections by people who opened them (top 50), or `null` before the first daily update. */
+  areas: Array<{ area: string; people: number }> | null;
+  /** Sections left out of `areas` because fewer than 5 people opened them. */
+  areasHidden: number;
+};
+
 export type InsightsReportBody =
   | TrafficReportBody
   | PagesReportBody
@@ -368,4 +402,5 @@ export type InsightsReportBody =
   | BotsReportBody
   | ErrorsReportBody
   | PerformanceReportBody
-  | DeploysReportBody;
+  | DeploysReportBody
+  | PeopleReportBody;

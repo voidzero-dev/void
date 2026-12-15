@@ -121,6 +121,25 @@ After the transfer, the former owner becomes a project administrator. Existing p
 
 Earlier usage stays with the former owner; later usage counts toward the new owner's limits. If the command reports an incomplete transfer, inspect the project and operator event log before retrying it.
 
+### Erase One Person's People Data {#erase-people-data}
+
+When a project turns on [People analytics](/guide/analytics#people), the platform stores a one-way code for each person who signs in to it through Cloudflare Access. If someone asks to have these records erased, their project owner passes the request to you. You need the person's Access user ID, the `sub` claim of their Access token:
+
+- In the Cloudflare dashboard, go to **Zero Trust** > **Team & Resources** > **Users** and open the person. The user ID is in their details.
+- Or have the app show it to the person: [`getAccessIdentity()`](./zero-trust.md#what-your-app-receives) returns it as `sub`.
+
+Preview the erase, then apply it:
+
+```sh
+void platform people erase <access-user-id> --plan
+void platform people erase <access-user-id> --yes
+```
+
+The preview counts the rows. The erase deletes the person's day rows and first and last day rows in every project that ever had People on, and prints how many projects held rows and how many rows it deleted. Add `--project <project-id>` to erase in one project only. Totals stay, because they hold no person. The user ID travels in the request body, and the [event log](../../../reference/cli/platform-operations.md#operator-system) records only the project or `all`, never the ID.
+
+- Usage messages still in the queue, and any later use of the app, add rows for the person again.
+- Cloudflare gives a person a new user ID when they are removed from and added back to your Zero Trust organization. Erase each ID they had.
+
 ## Account Limits and Administrator Access
 
 By default, new users on a self-hosted installation start with the `custom` profile, which

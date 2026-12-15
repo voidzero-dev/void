@@ -17,6 +17,7 @@ import type {
   ProjectAnalyticsBreakdownQuery,
   ProjectAnalyticsQuery,
   ProjectAnalyticsSettingsBody,
+  ProjectPeopleSettingsBody,
   InsightReportName,
   InsightsReportBody,
 } from './analytics-api-types.ts';
@@ -350,6 +351,25 @@ function analyticsApiError(error: PlatformApiError): Error {
   }
   const message = platformErrorMessage(parsed);
   if (message && [400, 503].includes(error.status)) {
+    error.message = message;
+  }
+  return error;
+}
+
+const PEOPLE_UPGRADE =
+  'project: This Void platform does not support People analytics yet. Ask its administrator to upgrade with `void platform upgrade`.';
+
+/**
+ * Turns a refused People switch into the sentence the user should read. A 404 with no JSON body
+ * is a platform without the route; the platform message is the copy for the other refusals.
+ */
+function peopleApiError(error: PlatformApiError): Error {
+  const parsed = parsePlatformErrorBody(error.body);
+  if (error.status === 404 && parsed === null) {
+    return new Error(PEOPLE_UPGRADE, { cause: error });
+  }
+  const message = platformErrorMessage(parsed);
+  if (message && [400, 409, 503].includes(error.status)) {
     error.message = message;
   }
   return error;
@@ -2527,7 +2547,21 @@ export class PlatformClient {
     projectId: string,
     query: ProjectAnalyticsQuery & { report: InsightReportName },
   ): Promise<InsightsReportBody> {
-    const body = (await this.getProjectAnalytics(projectId, query)) as Partial<InsightsReportBody>;
+    let body: Partial<InsightsReportBody>;
+    try {
+      body = (await this.getProjectAnalytics(projectId, query)) as Partial<InsightsReportBody>;
+    } catch (error) {
+      // A platform with Insights but without People lists its reports in a 400.
+      if (
+        query.report === 'people' &&
+        error instanceof PlatformApiError &&
+        error.status === 400 &&
+        parsePlatformErrorBody(error.body)?.error === 'invalid report parameter'
+      ) {
+        throw new Error(PEOPLE_UPGRADE, { cause: error });
+      }
+      throw error;
+    }
     if (body.report !== query.report) {
       throw new Error(
         'project: This Void platform does not serve Insights reports yet. Ask its administrator to upgrade with `void platform upgrade`.',
@@ -2587,6 +2621,19 @@ export class PlatformClient {
       body: { enabled },
       permission: 'settings',
     });
+  }
+
+  /** Turn People analytics on or off; owners and project administrators may call it. */
+  async setProjectPeople(projectId: string, enabled: boolean): Promise<ProjectPeopleSettingsBody> {
+    try {
+      return await this.json<ProjectPeopleSettingsBody>(
+        `${this.baseUrl}/projects/${projectId}/analytics/people`,
+        'Failed to change People analytics',
+        { method: 'PUT', body: { enabled }, permission: 'settings' },
+      );
+    } catch (error) {
+      throw error instanceof PlatformApiError ? peopleApiError(error) : error;
+    }
   }
 
   private async analytics<T>(

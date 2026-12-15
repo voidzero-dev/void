@@ -1,11 +1,16 @@
 import { ACCESS_ASSERTION_PLACEHOLDER } from '@void/edge';
 import { shouldBypassIsr } from '@void/isr/core';
+import { PEOPLE_ROOT_KV_KEY, peopleActor, peopleProjectKey } from '@voidcloud/api/people-actor';
+import { previewRouteKey, projectPeopleKey } from '@voidcloud/api/routing-records';
+import { USAGE_SIGNING_KEY_KV_KEY, verifyUsageEnvelope } from '@voidcloud/api/usage-auth';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import type { JWTPayload } from 'jose';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vite-plus/test';
 import { ProjectAccessVerifier, projectAccessVerifier } from '../../src/access.ts';
+import { clearAnalyticsSettingCache } from '../../src/analytics-setting.ts';
 import type { Env } from '../../src/env.ts';
 import app from '../../src/index.ts';
+import { clearPeopleCache, PEOPLE_DEADLINE_MS } from '../../src/people.ts';
 
 const teamDomain = 'https://company.cloudflareaccess.com';
 // Every protected project's slug host shares the installation's wildcard Access application.
@@ -14,15 +19,15 @@ const protection = {
   audiences: [{ hostname: '*.void.app', audience: 'wildcard-audience' }],
 };
 let jwk: Record<string, unknown>;
-let sign: (claims?: JWTPayload) => Promise<string>;
+let sign: (claims?: JWTPayload, subject?: string) => Promise<string>;
 let token: string;
 
 beforeAll(async () => {
   const { privateKey, publicKey } = await generateKeyPair('RS256', { extractable: true });
   jwk = { ...(await exportJWK(publicKey)), alg: 'RS256', kid: 'access-forwarding', use: 'sig' };
-  sign = (claims = {}) =>
+  sign = (claims = {}, subject = 'alice-id') =>
     new SignJWT({ type: 'app', email: 'alice@company.com', name: 'Alice Émile', ...claims })
-      .setSubject('alice-id')
+      .setSubject(subject)
       .setIssuer(teamDomain)
       .setAudience('wildcard-audience')
       .setIssuedAt()
@@ -33,8 +38,11 @@ beforeAll(async () => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  clearPeopleCache();
+  clearAnalyticsSettingCache();
 });
 
 /** Two projects on one installation. Each tenant Worker records the requests dispatch sends it. */
@@ -175,6 +183,305 @@ describe('dispatch passes the verified Access identity to the project', () => {
 
     expect(response.status).toBe(403);
     expect(received.a).toHaveLength(0);
+  });
+});
+
+const USAGE_KEY = 'dispatch-usage-test-key';
+const ROOT = 'people-root-for-forwarding';
+type Project = 'a' | 'b';
+const PROJECT_IDS = { a: 'project-a', b: 'project-b' } as const;
+
+/**
+ * Two metered projects of one owner. Each answers HTML, so a page gets an area.
+ * `markers` holds each project's People marker value; `readMarker` replaces
+ * the marker read. Every `waitUntil` promise is kept for `settle`.
+ */
+function meteredInstallation(
+  options: {
+    markers?: Partial<Record<Project, string>>;
+    protectedProjects?: boolean;
+    minimal?: boolean;
+    readMarker?: (projectId: string) => Promise<string | null>;
+  } = {},
+) {
+  vi.stubGlobal('caches', { default: { match: async () => undefined, put: async () => {} } });
+  const state = { markers: { ...options.markers }, root: ROOT as string | null };
+  const protectedProjects = options.protectedProjects ?? true;
+  const route = (project: Project, extra: Readonly<{ privatePreview?: boolean }> = {}) =>
+    JSON.stringify({
+      workerName: `worker-${project}`,
+      projectId: PROJECT_IDS[project],
+      version: `deployment-${project}`,
+      userId: 'owner-1',
+      ...(protectedProjects ? { zeroTrust: protection } : {}),
+      ...extra,
+    });
+  const sent: Array<unknown> = [];
+  const writes: Array<unknown> = [];
+  const pending: Array<Promise<unknown>> = [];
+  const env = {
+    ...(options.minimal ? { PLATFORM_RUNTIME_LOGS: 'minimal' } : {}),
+    ROUTING: {
+      get: async (key: string) => {
+        if (key === 'a' || key === 'b') {
+          return route(key);
+        }
+        if (key === previewRouteKey('a')) {
+          return route('a', { privatePreview: true });
+        }
+        if (key === USAGE_SIGNING_KEY_KV_KEY) {
+          return USAGE_KEY;
+        }
+        if (key === PEOPLE_ROOT_KV_KEY) {
+          return state.root;
+        }
+        for (const project of ['a', 'b'] as const) {
+          if (key === projectPeopleKey(PROJECT_IDS[project])) {
+            return options.readMarker
+              ? options.readMarker(PROJECT_IDS[project])
+              : (state.markers[project] ?? null);
+          }
+        }
+        return null;
+      },
+    },
+    DISPATCH: {
+      get: () => ({
+        fetch: async () =>
+          new Response('<p>ok</p>', { headers: { 'Content-Type': 'text/html; charset=utf-8' } }),
+      }),
+    },
+    ANALYTICS: { writeDataPoint: (data: unknown) => writes.push(data) },
+    USAGE_QUEUE: { send: async (message: unknown) => sent.push(message) },
+  } as unknown as Env;
+  const verifier = new ProjectAccessVerifier(async () => Response.json({ keys: [jwk] }));
+  vi.spyOn(projectAccessVerifier, 'verify').mockImplementation(verifier.verify.bind(verifier));
+  const ctx = {
+    waitUntil: (promise: Promise<unknown>) => pending.push(promise),
+  } as unknown as ExecutionContext;
+  const send = (
+    project: Project,
+    headers: HeadersInit,
+    options: { path?: string; privatePreview?: boolean } = {},
+  ) =>
+    app.fetch(
+      new Request(`https://${project}.void.app${options.path ?? '/dashboard/settings'}`, {
+        headers,
+      }),
+      env,
+      ctx,
+      options.privatePreview ?? false,
+    );
+  const settle = async () => {
+    await Promise.all(pending.splice(0));
+  };
+  /** The verified usage events sent so far, in order. */
+  const events = async () =>
+    Promise.all(
+      sent.map(async (message) => {
+        const envelope = await verifyUsageEnvelope<Record<string, unknown>>(message, USAGE_KEY);
+        expect(envelope).not.toBeNull();
+        return envelope!.event;
+      }),
+    );
+  return { state, send, settle, events, sent, writes };
+}
+
+async function actorFor(project: Project, generation: number, root = ROOT): Promise<string> {
+  return peopleActor(await peopleProjectKey(root, PROJECT_IDS[project], generation), 'alice-id');
+}
+
+const PEOPLE_KEYS = ['actor', 'peopleGeneration', 'area'];
+
+function expectNoPeople(event: Record<string, unknown>) {
+  expect(event).toMatchObject({ requests: 1, userId: 'owner-1' });
+  for (const key of PEOPLE_KEYS) {
+    expect(Object.hasOwn(event, key)).toBe(false);
+  }
+}
+
+describe('dispatch adds People fields to the usage message', () => {
+  it('gives the same person a different actor in each project', async () => {
+    const { send, settle, events } = meteredInstallation({ markers: { a: '1', b: '1' } });
+
+    expect((await send('a', { 'Cf-Access-Jwt-Assertion': token })).status).toBe(200);
+    expect((await send('b', { 'Cf-Access-Jwt-Assertion': token })).status).toBe(200);
+    await settle();
+
+    const [a, b] = await events();
+    expect(a).toMatchObject({
+      projectId: 'project-a',
+      requests: 1,
+      actor: await actorFor('a', 1),
+      peopleGeneration: 1,
+      area: '/dashboard',
+    });
+    expect(b).toMatchObject({ projectId: 'project-b', actor: await actorFor('b', 1) });
+    expect(a.actor).not.toBe(b.actor);
+    expect(a.actor).toHaveLength(22);
+  });
+
+  it('sends an actor without an area for a request that is not a page', async () => {
+    const { send, settle, events } = meteredInstallation({ markers: { a: '1' } });
+
+    await send('a', { 'Cf-Access-Jwt-Assertion': token }, { path: '/assets/app.js' });
+    await settle();
+
+    const [event] = await events();
+    expect(event.actor).toBe(await actorFor('a', 1));
+    expect(Object.hasOwn(event, 'area')).toBe(false);
+  });
+
+  it('sends no People fields for a project without a marker', async () => {
+    const { send, settle, events } = meteredInstallation({ markers: { a: '1' } });
+
+    await send('b', { 'Cf-Access-Jwt-Assertion': token });
+    await settle();
+
+    expectNoPeople((await events())[0]);
+  });
+
+  it('sends no People fields for a service token, whose sub is empty', async () => {
+    const { send, settle, events } = meteredInstallation({ markers: { a: '1' } });
+
+    const response = await send('a', { 'Cf-Access-Jwt-Assertion': await sign({}, '') });
+    await settle();
+
+    expect(response.status).toBe(200);
+    expectNoPeople((await events())[0]);
+  });
+
+  it('sends no People fields for a private preview', async () => {
+    const { send, settle, events } = meteredInstallation({ markers: { a: '1' } });
+
+    const response = await send(
+      'a',
+      { 'Cf-Access-Jwt-Assertion': token },
+      { privatePreview: true },
+    );
+    await settle();
+
+    expect(response.status).toBe(200);
+    expectNoPeople((await events())[0]);
+  });
+
+  it('sends no People fields with minimal runtime logs', async () => {
+    const { send, settle, events } = meteredInstallation({ markers: { a: '1' }, minimal: true });
+
+    await send('a', { 'Cf-Access-Jwt-Assertion': token });
+    await settle();
+
+    expectNoPeople((await events())[0]);
+  });
+
+  it('sends no People fields for a project that is not behind Access', async () => {
+    const { send, settle, events } = meteredInstallation({
+      markers: { a: '1' },
+      protectedProjects: false,
+    });
+
+    await send('a', { 'Cf-Access-Jwt-Assertion': token });
+    await settle();
+
+    expectNoPeople((await events())[0]);
+  });
+
+  it('changes the actor after a generation bump and at once after a new root', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(Date.now());
+    const { state, send, settle, events } = meteredInstallation({ markers: { a: '1' } });
+    const headers = { 'Cf-Access-Jwt-Assertion': token };
+
+    await send('a', headers);
+    await settle();
+    state.markers.a = '2';
+    // The marker is cached for 60 seconds per isolate.
+    vi.setSystemTime(Date.now() + 61_000);
+    await send('a', headers);
+    await settle();
+    state.root = 'people-root-repaired';
+    await send('a', headers);
+    await settle();
+
+    const [first, bumped, rerooted] = await events();
+    expect(first).toMatchObject({ actor: await actorFor('a', 1), peopleGeneration: 1 });
+    expect(bumped).toMatchObject({ actor: await actorFor('a', 2), peopleGeneration: 2 });
+    expect(rerooted).toMatchObject({
+      actor: await actorFor('a', 2, 'people-root-repaired'),
+      peopleGeneration: 2,
+    });
+    expect(new Set([first.actor, bumped.actor, rerooted.actor]).size).toBe(3);
+  });
+
+  it('still sends billing when the marker read fails', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { send, settle, events } = meteredInstallation({
+      readMarker: async () => {
+        throw new Error('KV unavailable');
+      },
+    });
+
+    expect((await send('a', { 'Cf-Access-Jwt-Assertion': token })).status).toBe(200);
+    await settle();
+
+    expectNoPeople((await events())[0]);
+    expect(error).toHaveBeenCalledWith(expect.stringContaining('project="project-a"'));
+  });
+
+  it('still sends billing, one second later, when the marker read hangs', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { send, settle, events, sent } = meteredInstallation({
+      readMarker: () => new Promise<string | null>(() => {}),
+    });
+
+    expect((await send('a', { 'Cf-Access-Jwt-Assertion': token })).status).toBe(200);
+    const done = settle();
+    await vi.advanceTimersByTimeAsync(PEOPLE_DEADLINE_MS - 1);
+    expect(sent).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(1);
+    await done;
+
+    expect(sent).toHaveLength(1);
+    expectNoPeople((await events())[0]);
+  });
+
+  it('puts no actor or sub in the Analytics Engine row or a log line', async () => {
+    const lines: Array<unknown> = [];
+    for (const method of ['log', 'info', 'warn', 'error', 'debug'] as const) {
+      vi.spyOn(console, method).mockImplementation((...args: Array<unknown>) => {
+        lines.push(args);
+      });
+    }
+    const { send, settle, events, writes } = meteredInstallation({
+      readMarker: async (projectId) => {
+        if (projectId === 'project-b') {
+          throw new Error('KV unavailable');
+        }
+        return '1';
+      },
+    });
+
+    await send('a', { 'Cf-Access-Jwt-Assertion': token });
+    await send('b', { 'Cf-Access-Jwt-Assertion': token });
+    await settle();
+
+    const sentEvents = await events();
+    const actor = sentEvents.find((event) => event.projectId === 'project-a')?.actor as string;
+    expect(sentEvents).toHaveLength(2);
+    expect(actor).toHaveLength(22);
+    expect(writes).toHaveLength(2);
+    const stored = JSON.stringify(writes);
+    const logged = JSON.stringify(lines);
+    for (const secret of [actor, 'alice-id', ROOT]) {
+      expect(stored).not.toContain(secret);
+      expect(logged).not.toContain(secret);
+    }
+    // The row keeps its fixed shape: no slot was added for People.
+    for (const write of writes as Array<{ blobs: Array<string>; doubles: Array<number> }>) {
+      expect(write.blobs).toHaveLength(19);
+      expect(write.doubles).toHaveLength(10);
+    }
   });
 });
 

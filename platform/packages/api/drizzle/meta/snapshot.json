@@ -1,6 +1,6 @@
 {
-  "id": "9be12d63-a967-46d5-8cfa-cc323cc5f9bf",
-  "prevId": "af598a43-9223-4ad9-b8ba-656e60a35f68",
+  "id": "0baee0c0-e52c-4a13-a97e-d326fbbd649b",
+  "prevId": "9be12d63-a967-46d5-8cfa-cc323cc5f9bf",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -5586,6 +5586,26 @@
           "primaryKey": false,
           "notNull": true,
           "default": true
+        },
+        "people_enabled": {
+          "name": "people_enabled",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "people_generation": {
+          "name": "people_generation",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "people_since": {
+          "name": "people_since",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
         },
         "created_at": {
           "name": "created_at",
@@ -11206,6 +11226,248 @@
           "value": "\"insight_lists\".\"range\" IN ('30d', '90d')"
         }
       },
+      "isRLSEnabled": false
+    },
+    "public.people_days": {
+      "name": "people_days",
+      "schema": "",
+      "columns": {
+        "project_id": {
+          "name": "project_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "generation": {
+          "name": "generation",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "actor": {
+          "name": "actor",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "day": {
+          "name": "day",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "areas": {
+          "name": "areas",
+          "type": "text[]",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{}'::text[]"
+        }
+      },
+      "indexes": {
+        "idx_people_days_project_day": {
+          "name": "idx_people_days_project_day",
+          "columns": [
+            {
+              "expression": "project_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "day",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "people_days_project_id_projects_id_fk": {
+          "name": "people_days_project_id_projects_id_fk",
+          "tableFrom": "people_days",
+          "tableTo": "projects",
+          "columnsFrom": ["project_id"],
+          "columnsTo": ["id"],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "people_days_project_id_generation_actor_day_pk": {
+          "name": "people_days_project_id_generation_actor_day_pk",
+          "columns": ["project_id", "generation", "actor", "day"]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "people_days_actor_length": {
+          "name": "people_days_actor_length",
+          "value": "char_length(\"people_days\".\"actor\") = 22"
+        },
+        "people_days_areas_max": {
+          "name": "people_days_areas_max",
+          "value": "cardinality(\"people_days\".\"areas\") <= 20"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.people_first_seen": {
+      "name": "people_first_seen",
+      "schema": "",
+      "columns": {
+        "project_id": {
+          "name": "project_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "generation": {
+          "name": "generation",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "actor": {
+          "name": "actor",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "first_day": {
+          "name": "first_day",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "last_day": {
+          "name": "last_day",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "idx_people_first_seen_last_day": {
+          "name": "idx_people_first_seen_last_day",
+          "columns": [
+            {
+              "expression": "last_day",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "people_first_seen_project_id_projects_id_fk": {
+          "name": "people_first_seen_project_id_projects_id_fk",
+          "tableFrom": "people_first_seen",
+          "tableTo": "projects",
+          "columnsFrom": ["project_id"],
+          "columnsTo": ["id"],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "people_first_seen_project_id_generation_actor_pk": {
+          "name": "people_first_seen_project_id_generation_actor_pk",
+          "columns": ["project_id", "generation", "actor"]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "people_first_seen_actor_length": {
+          "name": "people_first_seen_actor_length",
+          "value": "char_length(\"people_first_seen\".\"actor\") = 22"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.people_stats": {
+      "name": "people_stats",
+      "schema": "",
+      "columns": {
+        "project_id": {
+          "name": "project_id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "generation": {
+          "name": "generation",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "body": {
+          "name": "body",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{}'::jsonb"
+        },
+        "body_hash": {
+          "name": "body_hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "generated_at": {
+          "name": "generated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "daily_through": {
+          "name": "daily_through",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "first_seen_through": {
+          "name": "first_seen_through",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "incomplete_days": {
+          "name": "incomplete_days",
+          "type": "date[]",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{}'::date[]"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "people_stats_project_id_projects_id_fk": {
+          "name": "people_stats_project_id_projects_id_fk",
+          "tableFrom": "people_stats",
+          "tableTo": "projects",
+          "columnsFrom": ["project_id"],
+          "columnsTo": ["id"],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
       "isRLSEnabled": false
     }
   },

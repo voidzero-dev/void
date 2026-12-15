@@ -303,6 +303,19 @@ export interface ProjectAnalyticsBody extends Partial<InsightsMeta> {
   devices: Array<{ device: string; views: number }>;
   browsers: Array<{ browser: string; views: number }>;
   /**
+   * People analytics (design doc 0103), from Postgres. Set when the platform offers it;
+   * the counts are the newest day's and are left out while it is off or before the first
+   * hourly update.
+   */
+  people?: {
+    enabled: boolean;
+    /** When People was last turned on. */
+    startedAt?: string;
+    daily?: number;
+    weekly?: number;
+    monthly?: number;
+  };
+  /**
    * Set when the platform is busy (its Cloudflare read budget is used up, or
    * Cloudflare rate limited it) and this is the last copy, from `cachedAt`.
    * `enabled` and `settingPending` are always current.

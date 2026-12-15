@@ -38,9 +38,63 @@ const REPORT_TITLES: Readonly<Record<InsightReportName, string>> = {
   errors: 'Errors',
   performance: 'Performance (server response time until headers)',
   deploys: 'Deploys',
+  people: 'People',
 };
 
 export const number = (value: number): string => Math.round(value).toLocaleString('en-US');
+
+const SPARK_BARS = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+
+/** One bar per bucket; neighbouring buckets are summed when the line would not fit. */
+export function sparkline(values: ReadonlyArray<number>, width: number): string {
+  const size = Math.max(1, Math.ceil(values.length / Math.max(1, width)));
+  const folded: Array<number> = [];
+  for (let start = 0; start < values.length; start += size) {
+    let sum = 0;
+    for (let index = start; index < Math.min(start + size, values.length); index++) {
+      sum += values[index];
+    }
+    folded.push(sum);
+  }
+  const max = Math.max(0, ...folded);
+  return folded
+    .map((value) => {
+      if (max <= 0 || value <= 0) {
+        return SPARK_BARS[0];
+      }
+      // Any view at all lifts the bar above the zero line.
+      const step = 1 + Math.floor((value / max) * (SPARK_BARS.length - 1));
+      return SPARK_BARS[Math.min(step, SPARK_BARS.length - 1)];
+    })
+    .join('');
+}
+
+/** `Title: a 1 · b 2`, wrapped before an item that would pass `columns`. */
+export function inlineList(
+  title: string,
+  items: ReadonlyArray<readonly [string, number]>,
+  columns: number,
+): Array<string> {
+  const head = `${title}: `;
+  if (items.length === 0) {
+    return [`${head}none`];
+  }
+  const indent = ' '.repeat(head.length);
+  const lines: Array<string> = [];
+  let line = head;
+  for (const [index, [name, views]] of items.entries()) {
+    const item = `${cleanLine(name)} ${number(views)}`;
+    const joined = index === 0 ? line + item : `${line} · ${item}`;
+    if (index > 0 && displayWidth(joined) > columns) {
+      lines.push(line);
+      line = indent + item;
+    } else {
+      line = joined;
+    }
+  }
+  lines.push(line);
+  return lines;
+}
 
 function percent(value: number | null | undefined): string {
   if (value === null || value === undefined || !Number.isFinite(value)) {
@@ -173,6 +227,10 @@ function grid(
 }
 
 function heading(body: InsightsReportBody): string {
+  // People are counted per project, never per host.
+  if (body.report === 'people') {
+    return `${REPORT_TITLES.people} (${cleanLine(body.range)})`;
+  }
   const scope = [
     cleanLine(body.range),
     body.filter.host === null ? 'all hosts' : cleanLine(body.filter.host),
@@ -478,6 +536,102 @@ function deploysLines(body: Report<'deploys'>, columns: number): Array<string> {
   return lines;
 }
 
+/** `YYYY-MM-DD` of a day or an ISO time. */
+function day(value: string): string {
+  return cleanLine(value).slice(0, 10);
+}
+
+/** A weekly return cell: a count, `<5` for a hidden group, blank for a week not over yet. */
+function returnCell(value: number | null | undefined): string {
+  if (value === undefined) {
+    return '';
+  }
+  return value === null ? '<5' : number(value);
+}
+
+const RETURN_WEEKS = 8;
+
+function peopleLines(body: Report<'people'>, columns: number): Array<string> {
+  if (!body.people.enabled) {
+    return [
+      dim(
+        body.pathsHidden
+          ? 'People analytics is not offered on this platform (minimal runtime logs).'
+          : 'People analytics is off for this project. Run `void project analytics people on` to count people who sign in through Cloudflare Access.',
+      ),
+    ];
+  }
+  const since = body.people.startedAt ? `On since ${day(body.people.startedAt)}. ` : '';
+  const lines = [dim(`${since}Only people who sign in through Cloudflare Access are counted.`)];
+  // Each People gap is a day the platform could not save in full, not a day without data.
+  const gaps = body.gaps.length;
+  if (gaps > 0) {
+    lines.push(dim(`${gaps === 1 ? '1 day' : `${gaps} days`} in this range may miss some people.`));
+  }
+  const { active } = body;
+  if (active === null) {
+    lines.push('No counts yet. They appear after the next hourly update.');
+    return lines;
+  }
+  lines.push(
+    `People active on ${day(active.day)}: ${number(active.daily)} that day, ${number(active.weekly)} in 7 days, ${number(active.monthly)} in 30 days`,
+  );
+  if (body.series.length > 0) {
+    lines.push(
+      sparkline(
+        body.series.map((point) => point.daily),
+        columns - 1,
+      ),
+    );
+  }
+  if (body.areas === null) {
+    lines.push(
+      dim(
+        'New people per week, weekly return and areas appear after the daily update at 01:00 UTC.',
+      ),
+    );
+    return lines;
+  }
+  lines.push(
+    ...inlineList(
+      'New people per week',
+      body.newByWeek.map((entry) => [day(entry.week), entry.people]),
+      columns,
+    ),
+    '',
+    ...grid(
+      [
+        { title: 'First week' },
+        right('People'),
+        ...Array.from({ length: RETURN_WEEKS }, (_, index) => right(`W${index + 1}`)),
+      ],
+      body.cohorts.map((cohort) => [
+        day(cohort.week),
+        number(cohort.people),
+        ...Array.from({ length: RETURN_WEEKS }, (_, index) => returnCell(cohort.weeks[index])),
+      ]),
+      columns,
+    ),
+    dim('W1 is the week after the first week. <5 is a group under 5.'),
+    '',
+    ...grid(
+      [flex('Area'), right('People')],
+      body.areas.slice(0, SHOWN).map((entry) => [entry.area || '/', number(entry.people)]),
+      columns,
+    ),
+  );
+  if (body.areasHidden > 0) {
+    lines.push(
+      dim(
+        body.areasHidden === 1
+          ? '1 area with fewer than 5 people is hidden.'
+          : `${number(body.areasHidden)} areas with fewer than 5 people are hidden.`,
+      ),
+    );
+  }
+  return lines;
+}
+
 type Render<K extends InsightReportName> = (
   body: Report<K>,
   columns: number,
@@ -493,6 +647,7 @@ const RENDER = {
   errors: errorsLines,
   performance: performanceLines,
   deploys: deploysLines,
+  people: peopleLines,
 } satisfies { [K in InsightReportName]: Render<K> };
 
 /**
@@ -514,13 +669,25 @@ export function reportLines(
     );
   }
   lines.push(heading(body));
-  const freshness = freshnessLine(body, now);
+  // The People view says what its gaps mean itself, and has no updates while it is off.
+  const freshness =
+    body.report !== 'people'
+      ? freshnessLine(body, now)
+      : body.people.enabled
+        ? freshnessLine({ ...body, gaps: [] }, now)
+        : null;
   if (freshness) {
     lines.push(freshness);
   }
   const render = RENDER[body.report] as Render<InsightReportName>;
   lines.push(...render(body, columns, now.getTime()));
   if (body.pathsHidden && (body.report === 'pages' || body.report === 'sources')) {
+    return lines;
+  }
+  if (body.report === 'people') {
+    if (body.people.enabled) {
+      lines.push(dim('Counts are exact. Times are UTC.'));
+    }
     return lines;
   }
   if (body.report !== 'deploys' && body.report !== 'performance' && body.report !== 'errors') {

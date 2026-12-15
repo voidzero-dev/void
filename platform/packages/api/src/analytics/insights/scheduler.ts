@@ -15,10 +15,13 @@ import { CloudflareApiError } from '@void/deploy-cloudflare/api';
  *   then Postgres only: 30d/90d list rebuilds (a failing one goes to the back)
  *   every alarm, paused or not: minimal mode until done (strip stored path data
  *   and Tier 2 sensitive results); the daily prune once a UTC day until done
+ *   after the tick, paused or not: the People lane (Postgres only, hourly,
+ *   `people/stats.ts`)
  *
  * A shard with no rows opens no Postgres connection, and the capacity comes
  * with the hourly poke, so a quiet tick touches only Durable Object storage,
- * the platform-disabled KV flag and Analytics Engine.
+ * the platform-disabled KV flag and Analytics Engine. The People lane opens
+ * Postgres on the first alarm of each hour, and again only while it has work left.
  */
 import { BodyTooLarge, deadline, readText } from '@void/deploy-core/async';
 import { DurableObject } from 'cloudflare:workers';
@@ -38,6 +41,7 @@ import {
   runTier2Lane,
 } from '../custom-reports/runner.ts';
 import type { Tier2LaneCounts, Tier2State } from '../custom-reports/runner.ts';
+import { peopleErrorCode, runPeopleLane } from '../people/stats.ts';
 import {
   defaultInsightsCapacity,
   isSelfHostedPlatform,
@@ -150,6 +154,8 @@ const LIST_PROJECTS_PER_TICK = 100;
 const LIST_PROJECTS_PER_ROUND = 25;
 /** Prune rounds per alarm (each deletes up to 5,000 rows per grain). */
 const PRUNE_ROUNDS_PER_ALARM = 4;
+/** The People lane's budget per alarm. */
+const PEOPLE_LANE_BUDGET_MS = 20_000;
 /** A shard that cannot split raises a family's HAVING floor by this factor, from 2. */
 const FLOOR_STEP = 4;
 
@@ -1855,6 +1861,35 @@ export class InsightsScheduler extends DurableObject<ApiEnv['Bindings']> {
       return;
     }
     await this.cleanUpMinimal();
+    try {
+      await this.tick(now);
+    } finally {
+      // After the tick has set its next alarm, on every exit path.
+      await this.peopleLane();
+    }
+  }
+
+  /**
+   * People analytics (design doc 0103): Postgres only, so it runs paused, held back by a
+   * 429 or without credentials. Its own budget and error handling keep it from holding up
+   * or breaking the tick.
+   */
+  private async peopleLane(): Promise<void> {
+    try {
+      await runPeopleLane({
+        storage: this.ctx.storage,
+        now: Date.now(),
+        minimal: this.env.PLATFORM_RUNTIME_LOGS === 'minimal',
+        budgetMs: PEOPLE_LANE_BUDGET_MS,
+        db: () => createDb(this.env.HYPERDRIVE.connectionString),
+      });
+    } catch (error) {
+      console.error('[people] lane failed', { code: peopleErrorCode(error) });
+    }
+  }
+
+  /** The Insights tick. Every exit sets the next alarm. */
+  private async tick(now: number): Promise<void> {
     let capacity: InsightsCapacity;
     try {
       capacity = await this.tickCapacity();

@@ -6,12 +6,13 @@ import type {
   BotsReportBody,
   ErrorsReportBody,
   InsightsMeta,
+  PeopleReportBody,
   ProjectAnalyticsBody,
   InsightsReportBody,
   ProjectAnalyticsBreakdownBody,
 } from '../../src/cli/analytics-api-types.ts';
-import { reportLines } from '../../src/cli/analytics-reports.ts';
-import { analyticsLines, breakdownLines, formatAge, sparkline } from '../../src/cli/analytics.ts';
+import { reportLines, sparkline } from '../../src/cli/analytics-reports.ts';
+import { analyticsLines, breakdownLines, formatAge } from '../../src/cli/analytics.ts';
 import type { ProjectAnalyticsArgs } from '../../src/cli/project-args.ts';
 import { runProjectCommand } from '../../src/cli/project-cmd.ts';
 import { captureOutput, linkedProject } from '../helpers/cli-command.ts';
@@ -1036,6 +1037,373 @@ describe('void project analytics --report', () => {
     await expect(runProjectCommand(root, args)).rejects.toThrow(
       'Insights reports need a Void platform.',
     );
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+const PEOPLE_META: InsightsMeta = {
+  generatedAt: '2026-12-14T10:01:00Z',
+  dataThrough: '2026-12-14T10:00:00Z',
+  tier: '1h',
+  estimated: false,
+  gaps: [],
+  nextUpdateAt: '2026-12-14T11:01:00Z',
+  lists: {
+    tier: '1d',
+    dataThrough: '2026-12-14',
+    nextUpdateAt: '2026-12-15T01:05:00Z',
+    complete: true,
+    provisional: false,
+  },
+};
+
+function peopleReport(overrides: Partial<PeopleReportBody> = {}): PeopleReportBody {
+  const point = (day: string, daily: number, partial?: boolean) => ({
+    day,
+    daily,
+    weekly: daily * 3,
+    monthly: daily * 6,
+    new: 1,
+    ...(partial ? { partial } : {}),
+  });
+  return {
+    ...reportBase('people'),
+    ...PEOPLE_META,
+    report: 'people',
+    range: '30d',
+    people: { enabled: true, startedAt: '2026-11-20T09:30:00Z' },
+    active: { day: '2026-12-13', daily: 12, weekly: 48, monthly: 1234 },
+    series: [
+      point('2026-12-11', 3),
+      point('2026-12-12', 8),
+      point('2026-12-13', 12),
+      point('2026-12-14', 0, true),
+    ],
+    newByWeek: [
+      { week: '2026-11-23', people: 12 },
+      { week: '2026-11-30', people: 7 },
+      { week: '2026-12-07', people: 9 },
+    ],
+    cohorts: [
+      { week: '2026-11-23', people: 12, weeks: [9, null] },
+      { week: '2026-11-30', people: 7, weeks: [5] },
+      { week: '2026-12-07', people: 9, weeks: [] },
+    ],
+    areas: [
+      { area: '/docs', people: 40 },
+      { area: '/settings/[id]', people: 6 },
+    ],
+    areasHidden: 3,
+    ...overrides,
+  };
+}
+
+describe('People report output', () => {
+  const people = (body: PeopleReportBody) => plain(reportLines(body, { columns: 100, now: NOW }));
+
+  it('prints actives, the trend, new people per week, weekly return and areas', () => {
+    const lines = people(peopleReport());
+    expect(lines).toEqual([
+      'People (30d)',
+      'Updated 6 min ago · refreshes every hour · lists every day',
+      'On since 2026-11-20. Only people who sign in through Cloudflare Access are counted.',
+      'People active on 2026-12-13: 12 that day, 48 in 7 days, 1,234 in 30 days',
+      '▃▆█▁',
+      'New people per week: 2026-11-23 12 · 2026-11-30 7 · 2026-12-07 9',
+      '',
+      'First week  People  W1  W2  W3  W4  W5  W6  W7  W8',
+      '2026-11-23      12   9  <5',
+      '2026-11-30       7   5',
+      '2026-12-07       9',
+      'W1 is the week after the first week. <5 is a group under 5.',
+      '',
+      'Area            People',
+      '/docs               40',
+      '/settings/[id]       6',
+      '3 areas with fewer than 5 people are hidden.',
+      'Counts are exact. Times are UTC.',
+    ]);
+  });
+
+  it('has no host in the heading and no ≈ estimate footer', () => {
+    const text = people(peopleReport()).join('\n');
+    expect(text).not.toContain('all hosts');
+    expect(text).not.toContain('≈');
+    expect(text).not.toContain('Preview deployments are not counted.');
+  });
+
+  it('says when People is off, not offered, or has no counts yet', () => {
+    const off = peopleReport({
+      people: { enabled: false, startedAt: null },
+      active: null,
+      series: [],
+      areas: null,
+    });
+    expect(people(off).slice(1)).toEqual([
+      'People analytics is off for this project. Run `void project analytics people on` to count people who sign in through Cloudflare Access.',
+    ]);
+    expect(people({ ...off, pathsHidden: true }).slice(1)).toEqual([
+      'People analytics is not offered on this platform (minimal runtime logs).',
+    ]);
+    const empty = peopleReport({ generatedAt: null, active: null, series: [], areas: null });
+    expect(people(empty).slice(1)).toEqual([
+      'Not updated yet; first update by 11:01 UTC · refreshes every hour · lists every day',
+      'On since 2026-11-20. Only people who sign in through Cloudflare Access are counted.',
+      'No counts yet. They appear after the next hourly update.',
+      'Counts are exact. Times are UTC.',
+    ]);
+  });
+
+  it('waits for the daily update before new people per week, weekly return and areas', () => {
+    const lines = people(peopleReport({ areas: null, cohorts: [], newByWeek: [] }));
+    expect(lines.slice(4)).toEqual([
+      '▃▆█▁',
+      'New people per week, weekly return and areas appear after the daily update at 01:00 UTC.',
+      'Counts are exact. Times are UTC.',
+    ]);
+  });
+
+  it('says days the platform could not save in full may miss people, not that they have no data', () => {
+    const lines = people(
+      peopleReport({ gaps: [{ from: '2026-12-10T00:00:00Z', to: '2026-12-11T00:00:00Z' }] }),
+    );
+    expect(lines[1]).toBe('Updated 6 min ago · refreshes every hour · lists every day');
+    expect(lines).toContain('1 day in this range may miss some people.');
+    expect(lines.join('\n')).not.toContain('no data');
+  });
+
+  it('strips terminal escape codes from areas', () => {
+    const text = reportLines(
+      peopleReport({ areas: [{ area: '/\u001b[2Jdocs\u0007', people: 9 }], areasHidden: 1 }),
+      { columns: 100, now: NOW },
+    ).join('\n');
+    expect(text).not.toContain('\u001b[2J');
+    expect(text).not.toContain('\u0007');
+    const visible = stripVTControlCharacters(text);
+    expect(visible).toContain('/docs');
+    expect(visible).toContain('1 area with fewer than 5 people is hidden.');
+  });
+});
+
+describe('overview People line', () => {
+  const counts = {
+    enabled: true,
+    startedAt: '2026-11-20T09:30:00Z',
+    daily: 12,
+    weekly: 48,
+    monthly: 1234,
+  };
+
+  it('adds the People line after the trend only while People is on', () => {
+    const lines = render(fixture({ people: counts }));
+    expect(lines.slice(0, 3)).toEqual([
+      'Views (7d, all hosts)  ≈12,340   human 10,120   AI & bots 2,220',
+      '▁▂▃▅█▇',
+      'People (signed in)  daily 12   weekly 48   monthly 1,234',
+    ]);
+    // Off, or a platform without People: no line.
+    for (const body of [fixture({ people: { enabled: false } }), fixture()]) {
+      expect(render(body).join('\n')).not.toContain('People');
+    }
+  });
+
+  it('keeps the People line when there are no page views', () => {
+    const lines = render(
+      fixture({
+        totals: { views: 0, humanViews: 0, botViews: 0, documentViews: 0, navViews: 0 },
+        people: counts,
+      }),
+    );
+    expect(lines.slice(-2)).toEqual([
+      'No page views in the last 7 days.',
+      'People (signed in)  daily 12   weekly 48   monthly 1,234',
+    ]);
+    const first = render(
+      fixture({
+        totals: { views: 0, humanViews: 0, botViews: 0, documentViews: 0, navViews: 0 },
+        people: { enabled: true },
+      }),
+    );
+    expect(first.at(-1)).toBe(
+      'People (signed in)  no counts yet; they appear after the next hourly update',
+    );
+  });
+});
+
+describe('void project analytics --report people', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  const args: ProjectAnalyticsArgs = {
+    subcommand: 'analytics',
+    action: 'show',
+    projectSlug: '',
+    range: '30d',
+    host: '',
+    path: '',
+    traffic: null,
+    by: [],
+    limit: 100,
+    report: 'people',
+    json: false,
+  };
+
+  it('reads the People report with the range only, prints it, and prints the raw body with --json', async () => {
+    const root = linkedProject({ slug: 'shop' });
+    const body = peopleReport();
+    const fetchMock = vi.fn(async (_input: unknown) => Response.json(body));
+    vi.stubGlobal('fetch', withPlatformDiscovery(fetchMock));
+    const captured = captureOutput();
+    await runProjectCommand(root, args);
+    captured.restore();
+    const url = new URL(String(fetchMock.mock.calls[0]?.[0]));
+    expect(url.pathname).toBe('/projects/project_1/analytics');
+    expect(Object.fromEntries(url.searchParams)).toEqual({ range: '30d', report: 'people' });
+    const text = stripVTControlCharacters(captured.output());
+    expect(text).toContain('People (30d)\n');
+    expect(text).toContain('People active on 2026-12-13: 12 that day');
+    expect(text).not.toContain('≈');
+
+    const json = captureOutput();
+    await runProjectCommand(root, { ...args, json: true });
+    json.restore();
+    expect(JSON.parse(json.output())).toEqual(body);
+  });
+
+  it('asks for a platform upgrade only when the platform does not know the People report', async () => {
+    const root = linkedProject({ slug: 'shop' });
+    const refuse = (name: string, message: string) =>
+      vi.stubGlobal(
+        'fetch',
+        withPlatformDiscovery(
+          vi.fn(async () =>
+            Response.json({ error: `invalid ${name} parameter`, message }, { status: 400 }),
+          ),
+        ),
+      );
+    refuse(
+      'report',
+      'Use one of traffic, pages, sources, audience, bots, errors, performance, deploys.',
+    );
+    await expect(runProjectCommand(root, args)).rejects.toThrow(
+      'project: This Void platform does not support People analytics yet. Ask its administrator to upgrade with `void platform upgrade`.',
+    );
+    // The platform's other refusals keep their own line.
+    refuse('range', 'People are counted per UTC day; use 7d, 30d or 90d.');
+    await expect(runProjectCommand(root, { ...args, range: '24h' })).rejects.toThrow(
+      'People are counted per UTC day; use 7d, 30d or 90d.',
+    );
+    refuse('host', 'The people report covers all hosts; leave out host.');
+    await expect(runProjectCommand(root, { ...args, host: 'shop.void.app' })).rejects.toThrow(
+      'The people report covers all hosts; leave out host.',
+    );
+  });
+});
+
+describe('void project analytics people', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  const switchArgs = (action: 'people-on' | 'people-off', json = false): ProjectAnalyticsArgs => ({
+    subcommand: 'analytics',
+    action,
+    projectSlug: '',
+    json,
+  });
+
+  it.each([
+    [
+      'people-on',
+      true,
+      'People analytics is on for shop. Only people who sign in through Cloudflare Access are counted, as a one-way code per project. Actives appear after the next hourly update; areas and retention after the next daily update (01:00 UTC).',
+    ],
+    [
+      'people-off',
+      false,
+      'People analytics is off for shop. New activity is no longer stored. Stored people rows are deleted in the background; turning it on again starts new codes.',
+    ],
+  ] as const)('turns People %s through its own route', async (action, enabled, message) => {
+    const root = linkedProject({ slug: 'shop' });
+    const fetchMock = vi.fn(async (_input: unknown, _init?: RequestInit) =>
+      Response.json({
+        projectId: 'project_1',
+        enabled,
+        since: enabled ? '2026-12-14T10:00:00Z' : null,
+      }),
+    );
+    vi.stubGlobal('fetch', withPlatformDiscovery(fetchMock));
+    const captured = captureOutput();
+    await runProjectCommand(root, switchArgs(action));
+    captured.restore();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [input, init] = fetchMock.mock.calls[0] ?? [];
+    expect(new URL(String(input)).pathname).toBe('/projects/project_1/analytics/people');
+    expect(init?.method).toBe('PUT');
+    expect(JSON.parse(String(init?.body))).toEqual({ enabled });
+    expect(stripVTControlCharacters(captured.output())).toContain(message);
+  });
+
+  it('prints the raw reply with --json', async () => {
+    const root = linkedProject({ slug: 'shop' });
+    const reply = { projectId: 'project_1', enabled: true, since: '2026-12-14T10:00:00Z' };
+    const fetchMock = vi.fn(async (_input: unknown) => Response.json(reply));
+    vi.stubGlobal('fetch', withPlatformDiscovery(fetchMock));
+    const captured = captureOutput();
+    await runProjectCommand(root, switchArgs('people-on', true));
+    captured.restore();
+    expect(new URL(String(fetchMock.mock.calls[0]?.[0])).pathname).toBe(
+      '/projects/project_1/analytics/people',
+    );
+    expect(JSON.parse(captured.output())).toEqual(reply);
+  });
+
+  it('asks for a platform upgrade when the platform has no People route', async () => {
+    const root = linkedProject({ slug: 'shop' });
+    vi.stubGlobal(
+      'fetch',
+      withPlatformDiscovery(vi.fn(async () => new Response('404 Not Found', { status: 404 }))),
+    );
+    await expect(runProjectCommand(root, switchArgs('people-on'))).rejects.toThrow(
+      'project: This Void platform does not support People analytics yet. Ask its administrator to upgrade with `void platform upgrade`.',
+    );
+  });
+
+  it.each([
+    [
+      409,
+      'people analytics unavailable',
+      'This platform keeps minimal runtime logs, so it does not offer People analytics.',
+    ],
+    [503, 'people setting unavailable', 'The People setting could not be saved. Try again.'],
+  ])('uses the platform message for a %i refusal', async (status, error, message) => {
+    const root = linkedProject({ slug: 'shop' });
+    const fetchMock = vi.fn(async (_input: unknown) =>
+      Response.json({ error, message }, { status }),
+    );
+    vi.stubGlobal('fetch', withPlatformDiscovery(fetchMock));
+    // Exactly the platform line, not the generic "Failed to change …" one.
+    await expect(runProjectCommand(root, switchArgs('people-on'))).rejects.toMatchObject({
+      message,
+    });
+    expect(new URL(String(fetchMock.mock.calls[0]?.[0])).pathname).toBe(
+      '/projects/project_1/analytics/people',
+    );
+  });
+
+  it('tells a direct Cloudflare deploy that People needs a Void platform, without a request', async () => {
+    const root = linkedProject({ slug: 'shop' });
+    writeFileSync(join(root, '.void', 'project.json'), JSON.stringify({ platform: 'cloudflare' }));
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    for (const action of ['people-on', 'people-off'] as const) {
+      await expect(runProjectCommand(root, switchArgs(action))).rejects.toThrow(
+        'project: People analytics needs a Void platform. A direct Cloudflare deploy has nowhere to store it.',
+      );
+    }
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });

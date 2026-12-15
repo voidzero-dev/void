@@ -1,11 +1,11 @@
 import { VISIT_RANGES } from '@void/edge/visit-analytics';
 import {
   HOST_REPORTS,
-  RANGE_IDS,
   REPORT_TABS,
   TRAFFIC_CHOICES,
   TRAFFIC_REPORTS,
   analyticsHref,
+  rangeIds,
 } from '../../../lib/analytics.ts';
 import { canChangeSettings } from '../../../lib/projects.ts';
 import { InsightsReport } from '../../../ui/components/insights/InsightsReports.tsx';
@@ -65,7 +65,7 @@ function Filters({
   return (
     <div className="analytics-filters">
       <nav className="analytics-ranges" aria-label="Time range">
-        {RANGE_IDS.map((range) => (
+        {rangeIds(filters.report).map((range) => (
           <a
             key={range}
             href={analyticsHref(slug, { ...filters, range })}
@@ -151,6 +151,28 @@ function SettingsForm({
   );
 }
 
+/** `on` is the saved People switch. */
+function PeopleForm({ on, projectId }: { on: boolean; projectId: string }) {
+  return (
+    <section className="security-section">
+      <h2>Settings</h2>
+      <form className="security-form" method="post" action="?people">
+        <input type="hidden" name="projectId" value={projectId} />
+        <label className="security-check">
+          <input type="checkbox" name="enabled" value="1" defaultChecked={on} />
+          Count people who sign in through Cloudflare Access
+        </label>
+        <p className="dashboard-description">
+          Each person is stored as a one-way code per project, with the days they used the app and
+          the app sections they opened. Turning it off deletes these rows in the background. Turning
+          it on again starts new codes.
+        </p>
+        <button type="submit">Save</button>
+      </form>
+    </section>
+  );
+}
+
 function Body({
   report,
   freshness,
@@ -160,6 +182,8 @@ function Body({
   freshness: string | null;
   project: NonNullable<Props['project']>;
 }) {
+  // People has its own switch; the page view notices and form do not apply to it.
+  const people = report.report === 'people' ? report : null;
   return (
     <>
       {freshness && (
@@ -167,7 +191,7 @@ function Body({
           {freshness}
         </p>
       )}
-      {report.settingPending ? (
+      {people ? null : report.settingPending ? (
         <p className="security-notice" role="status">
           The last change to the analytics setting did not finish, so new page views are not
           recorded. Saving the setting again fixes it.
@@ -184,14 +208,17 @@ function Body({
         {report.estimated ? '≈ Counts are estimates: busy projects are sampled. ' : ''}
         Preview deploys are left out. Times are in UTC.
       </p>
-      {canChangeSettings(project.role) && (
-        <SettingsForm
-          // A change that failed part way still has "on" saved.
-          on={report.enabled || report.settingPending}
-          projectId={project.id}
-          report={report.report}
-        />
-      )}
+      {canChangeSettings(project.role) &&
+        (people ? (
+          <PeopleForm on={people.people.enabled} projectId={project.id} />
+        ) : (
+          <SettingsForm
+            // A change that failed part way still has "on" saved.
+            on={report.enabled || report.settingPending}
+            projectId={project.id}
+            report={report.report}
+          />
+        ))}
     </>
   );
 }
@@ -223,7 +250,9 @@ export default function ProjectAnalyticsPage({
               <Body report={report} freshness={freshness} project={project} />
             ) : (
               // The switch does not need the report read, so an owner can
-              // still turn collection off while that read fails.
+              // still turn collection off while that read fails. The People
+              // switch needs the read to know its state, so that tab shows none.
+              filters.report !== 'people' &&
               canChangeSettings(project.role) && (
                 <SettingsForm
                   on={project.analyticsEnabled}

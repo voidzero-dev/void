@@ -276,6 +276,7 @@ void project analytics [--range <range>] [--host <host>] [--path <path>] [--traf
 void project analytics --by <path|ua|path,ua> [--limit <n>] [--range <range>] [--host <host>] [--path <path>] [--traffic <kind>] [--project <name>] [--json]
 void project analytics --report <name> [--range <range>] [--host <host>] [--traffic <kind>] [--project <name>] [--json]
 void project analytics <on|off> [--project <name>] [--json]
+void project analytics people <on|off> [--project <name>] [--json]
 ```
 
 To see where visitors to your pricing page came from this month, run the command from your linked project.
@@ -284,12 +285,12 @@ To see where visitors to your pricing page came from this month, run the command
 void project analytics --path /pricing --range 30d
 ```
 
-On a Void platform, the overview shows views over time, referrers, countries, devices, browsers, and bot traffic. `--report` prints one of eight reports: `traffic`, `pages`, `sources`, `audience`, `bots`, `errors`, `performance` or `deploys`. [Reports](/guide/analytics#reports) A direct Cloudflare project reads page loads from its zone. [What counts as a page view](/guide/analytics#what-counts-as-a-page-view)
+On a Void platform, the overview shows views over time, referrers, countries, devices, browsers, and bot traffic. `--report` prints one of nine reports: `traffic`, `pages`, `sources`, `audience`, `bots`, `errors`, `performance`, `deploys` or `people`. [Reports](/guide/analytics#reports) A direct Cloudflare project reads page loads from its zone. [What counts as a page view](/guide/analytics#what-counts-as-a-page-view)
 
 | Flag               | Purpose                                                                                                     | Default                                    |
 | ------------------ | ----------------------------------------------------------------------------------------------------------- | ------------------------------------------ |
-| `--range <range>`  | Time range: `24h`, `7d`, `30d`, or `90d`.                                                                   | `7d`                                       |
-| `--host <host>`    | Count only views of one host. Not used with `--report errors`, `performance` or `deploys`.                  | all hosts                                  |
+| `--range <range>`  | Time range: `24h`, `7d`, `30d`, or `90d`. `--report people` takes `7d`, `30d` or `90d`.                     | `7d`                                       |
+| `--host <host>`    | Count only views of one host. Not used with `--report errors`, `performance`, `deploys` or `people`.        | all hosts                                  |
 | `--path <path>`    | Count only views of one page, such as `/pricing`. Not used with `--report`.                                 | all pages                                  |
 | `--traffic <kind>` | What the top lists count: `human`, `bots`, or `all`. The totals and trend line always show humans and bots. | `human`; with `--report`, the report's own |
 | `--by <columns>`   | List views per `path`, per user agent (`ua`), or per pair (`path,ua`) instead of the report.                | report                                     |
@@ -300,7 +301,7 @@ On a Void platform, the overview shows views over time, referrers, countries, de
 
 A report takes `--host` and `--traffic` only where it has the data to split them, and refuses them otherwise. [Report filters](/guide/analytics#reports)
 
-Counts are estimates and are marked with `≈`. The overview and the reports come from stored rollups; the first line says when they were updated. Request totals, `traffic`, `errors`, `performance` and `deploys` refresh every 5 minutes. Top lists, `pages`, `sources`, `audience` and `bots` refresh every hour. A self-hosted platform refreshes every 15 minutes by default. In JSON output, read `generatedAt`, `dataThrough`, `nextUpdateAt` and `gaps`.
+Counts are estimates and are marked with `≈`, except in `people`, whose counts are exact. The overview and the reports come from stored rollups; the first line says when they were updated. Request totals, `traffic`, `errors`, `performance` and `deploys` refresh every 5 minutes. Top lists, `pages`, `sources`, `audience` and `bots` refresh every hour. A self-hosted platform refreshes every 15 minutes by default. `people` refreshes every hour and its lists every day after 01:00 UTC. In JSON output, read `generatedAt`, `dataThrough`, `nextUpdateAt` and `gaps`.
 
 `--path` and `--by` stay live: they read the raw requests each time and refresh at most once a minute.
 
@@ -318,6 +319,8 @@ On a busy platform a live read (`--path` or `--by`) includes the age of the cach
 
 `void project analytics off` stops collecting page views for the project, and `on` starts again. Page views already collected stay until they age out after about 90 days. Any project member can read analytics; the owner and project administrators can turn it on or off.
 
+`void project analytics people on` starts counting the people who sign in to the project through Cloudflare Access, and `people off` stops it. It is off by default, and `on` and `off` do not change it. Off deletes the stored people rows in the background, and turning it on again starts new codes. Only the owner and project administrators can switch it. Platforms with minimal runtime logs do not offer it. [People](/guide/analytics#people)
+
 When the project's saved deploy target is Cloudflare, the command reads your Cloudflare zone analytics for the app's custom domains and zone routes:
 
 | What         | Void platform                    | Direct Cloudflare deploy                                                |
@@ -327,8 +330,9 @@ When the project's saved deploy target is Cloudflare, the command reads your Clo
 | `--range`    | `24h`, `7d`, `30d`, `90d`        | `24h`, `7d`, `30d`                                                      |
 | `--traffic`  | Filters the top lists            | `human` drops only bots Cloudflare verifies; `bots` shows only those    |
 | `--by`       | Views per path and user agent    | Page loads per path and user agent                                      |
-| `--report`   | Eight reports                    | Not available: use the Cloudflare dashboard                             |
+| `--report`   | Nine reports                     | Not available: use the Cloudflare dashboard                             |
 | `on` / `off` | Start or stop collecting         | Not available: zone analytics are always on                             |
+| `people`     | Count signed-in people           | Not available: needs a Void platform                                    |
 | `--project`  | Read another project             | Not available                                                           |
 | Needs        | A hosted project                 | A custom domain or zone route; a login or token that can read analytics |
 

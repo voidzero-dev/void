@@ -26,6 +26,7 @@ import type {
   ErrorsReportBody,
   InsightReportName,
   PagesReportBody,
+  PeopleReportBody,
   PerformanceReportBody,
   SourcesReportBody,
   TrafficReportBody,
@@ -189,6 +190,7 @@ type Bodies = {
   errors: ErrorsReportBody;
   performance: PerformanceReportBody;
   deploys: DeploysReportBody;
+  people: PeopleReportBody;
 };
 
 async function json<T>(response: Response): Promise<T> {

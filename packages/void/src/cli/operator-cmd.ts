@@ -198,6 +198,10 @@ function output(value: unknown, json: boolean): void {
   console.log(json ? JSON.stringify(value) : humanLines(value).join('\n'));
 }
 
+/** Erase cannot reach usage messages still in the queue, nor later visits. */
+const PEOPLE_ERASE_NOTE =
+  'Messages already in the queue and later use of the app can add rows for this person again.';
+
 const ZERO_TRUST_STATUS_COMMAND = '`void platform zero-trust status`';
 
 function outputMutation(result: Record<string, unknown>, args: OperatorArgs): void {
@@ -871,6 +875,9 @@ export async function runOperatorCommand(args: OperatorArgs): Promise<void> {
       return;
     }
     outputMutation(result, args);
+    if (args.group === 'people' && args.action === 'erase' && !args.json) {
+      console.log(PEOPLE_ERASE_NOTE);
+    }
   } else if (args.follow) {
     await followOperatorLogs(client, args);
   } else {

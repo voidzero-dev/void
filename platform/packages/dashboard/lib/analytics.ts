@@ -16,6 +16,7 @@ export const REPORT_TABS: ReadonlyArray<Readonly<{ id: InsightReportName; label:
   { id: 'errors', label: 'Errors' },
   { id: 'performance', label: 'Performance' },
   { id: 'deploys', label: 'Deploys' },
+  { id: 'people', label: 'People' },
 ];
 
 /** Tabs whose lists can be cut to one host. Matches the API's `INSIGHT_REPORT_FILTERS`. */
@@ -61,6 +62,11 @@ export const DEFAULT_FILTERS: AnalyticsFilters = {
 /** The ranges the page links to, shortest first. */
 export const RANGE_IDS = Object.keys(VISIT_RANGES) as Array<VisitRangeId>;
 
+/** The ranges a tab offers. People are counted per UTC day, so that tab has no 24h. */
+export function rangeIds(report: InsightReportName): ReadonlyArray<VisitRangeId> {
+  return report === 'people' ? RANGE_IDS.filter((range) => range !== '24h') : RANGE_IDS;
+}
+
 export const TRAFFIC_CHOICES: ReadonlyArray<Readonly<{ id: VisitTraffic; label: string }>> = [
   { id: 'human', label: 'Humans' },
   { id: 'bots', label: 'AI & bots' },
@@ -94,16 +100,19 @@ function isHostname(value: string): boolean {
 /**
  * The page's filters from its query string. A value the API would refuse is
  * dropped here, so the API is only asked for a range and traffic it knows and
- * a host that is at least a hostname.
+ * a host that is at least a hostname. A 24h range carried to the People tab
+ * becomes the default 7d.
  */
 export function readFilters(query: Readonly<Record<string, string | undefined>>): AnalyticsFilters {
-  const report = query.report ?? '';
+  const tab = query.report ?? '';
+  const report = isReportTab(tab) ? tab : DEFAULT_FILTERS.report;
   const range = query.range ?? '';
   const traffic = query.traffic ?? '';
   const host = (query.host ?? '').toLowerCase();
   return {
-    report: isReportTab(report) ? report : DEFAULT_FILTERS.report,
-    range: isVisitRangeId(range) ? range : DEFAULT_FILTERS.range,
+    report,
+    range:
+      isVisitRangeId(range) && rangeIds(report).includes(range) ? range : DEFAULT_FILTERS.range,
     host: isHostname(host) ? host : null,
     traffic: isVisitTraffic(traffic) ? traffic : DEFAULT_FILTERS.traffic,
   };

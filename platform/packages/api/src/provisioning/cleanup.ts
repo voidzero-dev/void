@@ -51,7 +51,7 @@ import {
   projectIngressCleanupJob,
 } from '../project-ingress.ts';
 import { CLOSED_PROXY_TOKEN_STATE, proxyTokenStateKey } from '../proxy-token.ts';
-import { projectAnalyticsOffKey } from '../routing-records.ts';
+import { projectAnalyticsOffKey, projectPeopleKey } from '../routing-records.ts';
 import { projectRouteKeys, projectUsageBlockKey } from '../routing.ts';
 import { deleteProjectSandboxSnapshots } from '../sandbox-snapshots.ts';
 import {
@@ -1180,13 +1180,18 @@ export async function teardownProject(
   // sweep removes it.
   // The visit-analytics off marker goes at the same point, so a project that
   // turned analytics off records no page views while teardown runs. An orphan
-  // left by a failed delete is inert: project IDs are never reused.
+  // left by a failed delete is inert: project IDs are never reused. The People
+  // marker goes too. While the row is 'deleting' the usage consumer writes no
+  // People rows, and an orphan marker is inert the same way.
   // A deploy that checked the project before teardown began can still create
   // the workers.dev ingress during it, so delete it once more (idempotent).
   const lateKeys = await runCleanupBatch(context.env, [
     cleanupJob(projectId, 'routing-key', aiLoggingKey(projectId), { key: aiLoggingKey(projectId) }),
     cleanupJob(projectId, 'routing-key', projectAnalyticsOffKey(projectId), {
       key: projectAnalyticsOffKey(projectId),
+    }),
+    cleanupJob(projectId, 'routing-key', projectPeopleKey(projectId), {
+      key: projectPeopleKey(projectId),
     }),
     ...projectIngressJobs(context.env, projectId, project),
   ]);

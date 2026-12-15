@@ -1,0 +1,109 @@
+/**
+ * The People switch (design doc 0103): `PUT /projects/:id/analytics/people {enabled}`.
+ *
+ *   on : ensurePeopleRoot (KV; a failure changes nothing) ─▶ UPDATE projects
+ *        (enabled, generation + 1 when it was off, since)
+ *   off: UPDATE projects (enabled = false, since = NULL) + DELETE people_stats
+ *   then, best effort: put project-people:<id> = generation, or delete it
+ *
+ * Postgres decides: the usage consumer and the lane write only while the saved switch is on
+ * with the same generation, so a late or failed marker write never stores a person for an
+ * "off" project. The hourly prune puts a drifted marker right. Person rows of an "off"
+ * project are deleted in the background by that prune.
+ */
+import { sql } from 'drizzle-orm';
+import type { Db } from '../../db.ts';
+import type { ApiEnv } from '../../env.ts';
+import { ensurePeopleRoot } from '../../people-actor.ts';
+import { projectPeopleKey } from '../../routing-records.ts';
+import { visitTime } from '../visit-queries.ts';
+import { peopleErrorCode } from './stats.ts';
+
+/** `PUT /projects/:id/analytics/people`. `since` is when People was turned on, `null` while off. */
+export type ProjectPeopleSettingsBody = {
+  projectId: string;
+  enabled: boolean;
+  since: string | null;
+};
+
+/** The people root could not be read or written, so "on" changed nothing. */
+export class PeopleRootUnavailableError extends Error {}
+
+const MARKER_RETRY_MS = 100;
+
+/** Puts or deletes the dispatch marker, with one retry. Logs a failure and never throws. */
+async function writePeopleMarker(
+  routing: KVNamespace,
+  projectId: string,
+  generation: number | null,
+): Promise<void> {
+  const key = projectPeopleKey(projectId);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      await (generation === null ? routing.delete(key) : routing.put(key, String(generation)));
+      return;
+    } catch (error) {
+      if (attempt === 1) {
+        console.error('[people] marker write failed; the hourly prune repairs it', {
+          project: projectId,
+          code: peopleErrorCode(error),
+        });
+        return;
+      }
+      await new Promise((resolve) => {
+        setTimeout(resolve, MARKER_RETRY_MS);
+      });
+    }
+  }
+}
+
+/**
+ * Saves the switch. "On" twice keeps the generation and start time; "on" after "off" adds 1
+ * to the generation, so codes start fresh. Returns `null` when the project is gone.
+ */
+export async function savePeopleSetting(
+  db: Db,
+  env: Pick<ApiEnv['Bindings'], 'ROUTING' | 'JWT_SECRET'>,
+  projectId: string,
+  enabled: boolean,
+): Promise<ProjectPeopleSettingsBody | null> {
+  if (enabled) {
+    try {
+      await ensurePeopleRoot(env.ROUTING, env.JWT_SECRET);
+    } catch (error) {
+      throw new PeopleRootUnavailableError('people root unavailable', { cause: error });
+    }
+  }
+  // The Worker clock, as for the lane's `generated_at`, so the two compare.
+  const now = new Date().toISOString();
+  const on = sql`${enabled}::boolean`;
+  const row = await db.transaction(async (tx) => {
+    const [updated] = (
+      await tx.execute<{ generation: number; since_ms: number | null }>(sql`
+        UPDATE projects SET
+          people_enabled = ${on},
+          people_generation = people_generation
+            + CASE WHEN ${on} AND NOT people_enabled THEN 1 ELSE 0 END,
+          people_since = CASE
+            WHEN ${on} AND NOT people_enabled THEN ${now}::timestamptz
+            WHEN ${on} THEN COALESCE(people_since, ${now}::timestamptz)
+          END
+        WHERE id = ${projectId}
+        RETURNING people_generation AS generation,
+          (extract(epoch from people_since) * 1000)::float8 AS since_ms`)
+    ).rows;
+    if (updated && !enabled) {
+      await tx.execute(sql`DELETE FROM people_stats WHERE project_id = ${projectId}`);
+    }
+    return updated;
+  });
+  if (!row) {
+    return null;
+  }
+  await writePeopleMarker(env.ROUTING, projectId, enabled ? Number(row.generation) : null);
+  return {
+    projectId,
+    enabled,
+    since: row.since_ms === null ? null : visitTime(new Date(Number(row.since_ms))),
+  };
+}

@@ -1,0 +1,135 @@
+/**
+ * Erase one person (design doc 0103): `POST /operator/v1/people/erase {sub, project?,
+ * dryRun?}`. The actor is a one-way code per project and generation, so the service makes
+ * it again for every generation a project has had (no scan for it) and deletes the rows by
+ * primary key prefix. Totals in `people_stats` hold no person and stay. The `sub` is never
+ * stored or logged; the audit target names only the project or `all`. A failed query is
+ * logged as its code only, because Drizzle puts the actors in its error message.
+ */
+import { sql } from 'drizzle-orm';
+import { peopleErrorCode } from '../analytics/people/stats.ts';
+import type { Db } from '../db.ts';
+import type { ApiEnv } from '../env.ts';
+import { isProjectId } from '../id.ts';
+import { ensurePeopleRoot, peopleActor, peopleProjectKey } from '../people-actor.ts';
+import { OperatorError, preview } from './common.ts';
+
+/** Same rule as dispatch's Access identity: printable ASCII without spaces, 1-320 characters. */
+const SUB_MAX_LENGTH = 320;
+/** Actors per statement. */
+const ACTORS_PER_STATEMENT = 500;
+
+export type PeopleEraseInput = Readonly<{ sub: unknown; project: unknown; dryRun: boolean }>;
+
+export type PeopleEraseResult = { projects: number; rows: number };
+
+function validSub(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length === 0 || value.length > SUB_MAX_LENGTH) {
+    return false;
+  }
+  for (let index = 0; index < value.length; index++) {
+    const code = value.charCodeAt(index);
+    if (code < 0x21 || code > 0x7e) {
+      return false;
+    }
+  }
+  return true;
+}
+
+type Match = { project_id: string; generation: number; actor: string };
+
+/** Rows of one table that hold one of `matches`, deleted unless `dryRun`; one row per hit. */
+async function eraseFrom(
+  db: Db,
+  table: 'people_days' | 'people_first_seen',
+  matches: ReadonlyArray<Match>,
+  dryRun: boolean,
+): Promise<Array<string>> {
+  const hits: Array<string> = [];
+  const target = sql.raw(table);
+  for (let start = 0; start < matches.length; start += ACTORS_PER_STATEMENT) {
+    const chunk = JSON.stringify(matches.slice(start, start + ACTORS_PER_STATEMENT));
+    const matched = sql`jsonb_to_recordset(${chunk}::jsonb)
+      AS v(project_id text, generation int, actor text)`;
+    const result = dryRun
+      ? await db.execute<{ project_id: string }>(sql`
+          SELECT t.project_id FROM ${target} t JOIN ${matched}
+          ON t.project_id = v.project_id AND t.generation = v.generation AND t.actor = v.actor`)
+      : await db.execute<{ project_id: string }>(sql`
+          DELETE FROM ${target} t USING ${matched}
+          WHERE t.project_id = v.project_id AND t.generation = v.generation
+            AND t.actor = v.actor
+          RETURNING t.project_id`);
+    hits.push(...result.rows.map((row) => row.project_id));
+  }
+  return hits;
+}
+
+/**
+ * Erases (or, with `dryRun`, counts) every per-person row of `sub`, in one project or in
+ * every project that ever had People on. `projects` counts the projects that held rows.
+ */
+export async function erasePerson(
+  db: Db,
+  env: Pick<ApiEnv['Bindings'], 'ROUTING' | 'JWT_SECRET'>,
+  input: PeopleEraseInput,
+) {
+  if (!validSub(input.sub)) {
+    throw new OperatorError(
+      400,
+      'sub must be the Cloudflare Access user ID: 1 to 320 printable characters without spaces.',
+      'invalid_argument',
+    );
+  }
+  if (input.project !== undefined && !isProjectId(input.project)) {
+    throw new OperatorError(400, 'project must be a project ID.', 'invalid_argument');
+  }
+  const sub = input.sub;
+  const projectId = input.project;
+  const projects = (
+    await db.execute<{ id: string; generation: number }>(
+      projectId === undefined
+        ? sql`SELECT id, people_generation AS generation FROM projects
+            WHERE people_generation > 0 ORDER BY id`
+        : sql`SELECT id, people_generation AS generation FROM projects WHERE id = ${projectId}`,
+    )
+  ).rows;
+  if (projectId !== undefined && projects.length === 0) {
+    throw new OperatorError(404, 'Project not found.', 'not_found');
+  }
+  let root: string;
+  try {
+    root = await ensurePeopleRoot(env.ROUTING, env.JWT_SECRET);
+  } catch {
+    throw new OperatorError(
+      503,
+      'The people root could not be read from KV. Try again.',
+      'people_root_unavailable',
+    );
+  }
+  const matches: Array<Match> = [];
+  for (const project of projects) {
+    for (let generation = 1; generation <= Number(project.generation); generation++) {
+      const key = await peopleProjectKey(root, project.id, generation);
+      matches.push({ project_id: project.id, generation, actor: await peopleActor(key, sub) });
+    }
+  }
+  let hits: Array<string>;
+  try {
+    hits = [
+      ...(await eraseFrom(db, 'people_days', matches, input.dryRun)),
+      ...(await eraseFrom(db, 'people_first_seen', matches, input.dryRun)),
+    ];
+  } catch (error) {
+    // Never the error itself: its message lists every actor, which links the person across
+    // projects. The erase deletes by key, so running it again finishes the rest.
+    console.error('[operator] people erase failed', { code: peopleErrorCode(error) });
+    throw new OperatorError(
+      503,
+      'The erase could not finish. Run it again.',
+      'people_erase_failed',
+    );
+  }
+  const result: PeopleEraseResult = { projects: new Set(hits).size, rows: hits.length };
+  return input.dryRun ? preview('people.erase', { project: projectId ?? 'all' }, result) : result;
+}

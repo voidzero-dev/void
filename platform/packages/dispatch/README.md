@@ -191,6 +191,42 @@ error instead of emitting an unsigned compatibility frame. The API consumer
 resolves account ownership and the canonical project slug from Postgres before
 applying a valid event.
 
+### People fields on the usage message
+
+People analytics counts signed-in people per project, off by default
+(`people.ts`). When a project has it on, the usage message of a request with a
+verified Cloudflare Access `sub` carries up to three more signed fields. They
+never go on the `void_requests` row or into a log line.
+
+| Field              | Value                                                                           |
+| ------------------ | ------------------------------------------------------------------------------- |
+| `actor`            | 22 base64url characters: a one-way code of the `sub` per project and generation |
+| `peopleGeneration` | the project's People generation, from the marker                                |
+| `area`             | pages only: the app area, max 128 bytes                                         |
+
+- **When.** Only for a request whose `sub` is not empty (a service token has an
+  empty one), outside previews, and not with `PLATFORM_RUNTIME_LOGS=minimal`.
+  The message itself is still sent only when the routing entry has a `userId`.
+- **Switch.** The `project-people:<projectId>` ROUTING marker
+  (`projectPeopleKey`) holds the generation while People is on. Dispatch caches
+  it for 60 seconds per isolate. The code uses the root `__void:people-root:v1`,
+  which the API writes; without it no field is sent. The raw `sub`, the root and
+  the project keys stay in dispatch.
+- **Billing first.** The marker and root reads and the hash run next to the
+  signing key read with a one-second deadline. A failed or slow read sends the
+  message without People fields; it never fails or holds billing longer.
+- **Area.** A GET with a page-view status (`isCountedStatus`) whose answer is
+  HTML, Void Pages page data, or a static `/_void/pages/*.json` file (read as its
+  page path). The area is the first `routing.pages` pattern that matches, unless
+  it is a broad catch-all; else the first path segment (`/docs/intro` is
+  `/docs`).
+
+The API consumer parses these fields apart from billing: a bad People part
+drops only itself. It removes them before the usage counter and writes the
+person to Postgres after billing. The usage protocol version is unchanged: an
+older consumer passes the extra keys to the usage counter, which ignores them,
+and no People rows are written while it runs.
+
 ### Explaining a dispatch-generated 503
 
 `DISPATCH_TIMEOUT_MS` optionally imposes a foreground worker response deadline. Without it, requests follow Cloudflare's client-connected lifetime; platform storage and background ISR revalidation retain their 10-second budgets. An explicitly configured deadline can cancel a worker after an external side effect has completed, so a timeout does not establish that a mutation failed.
@@ -239,6 +275,7 @@ Not cached:
 - `test/unit/headers.test.ts` — header rule application
 - `test/unit/hostname.test.ts` — slug extraction
 - `test/unit/metering.test.ts` — Analytics Engine payload shape and signed usage envelopes
+- `test/unit/people.test.ts` — People marker and root reads, deadline, and the area rule
 - `test/unit/page-view.test.ts` — which requests count as page views, path mapping, referrer hosts and the visit flag
 - `test/unit/content-class.test.ts` — content class from the path and `Content-Type`
 - `test/unit/platform-log.test.ts` — `void_logs` row shape, and lockstep with `packages/tail`'s script-name split

@@ -14,6 +14,7 @@ import {
   bots,
   errors,
   pages,
+  people,
   performance,
   sources,
   traffic,
@@ -65,21 +66,25 @@ async function load(search = ''): Promise<Props> {
   return response.json<Props>();
 }
 
-function submit(fields: Record<string, string>, origin = DASHBOARD) {
+function submit(
+  fields: Record<string, string>,
+  origin = DASHBOARD,
+  action: keyof typeof actions = 'settings',
+) {
   const app = new Hono()
     .use(async (context, next) => {
       context.set('token' as never, 'session-token' as never);
       await next();
     })
     .post('/projects/:slug/analytics', async (context) => {
-      const result = await actions.settings(context as never);
+      const result = await actions[action](context as never);
       if (result instanceof Response) {
         return result;
       }
       return context.json({ notice: context.get('analyticsNotice' as never) });
     });
   return app.request(
-    `${DASHBOARD}/projects/acme-web/analytics?settings`,
+    `${DASHBOARD}/projects/acme-web/analytics?${action}`,
     {
       method: 'POST',
       headers: { Origin: origin, 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -604,3 +609,198 @@ describe('analytics switch while the report read fails', () => {
     expect(html).not.toContain('action="?settings"');
   });
 });
+
+describe('people tab', () => {
+  type Role = NonNullable<Props['project']>['role'];
+  const ownerProps = (report: InsightsReportBody, role: Role = 'owner'): Props => ({
+    slug: 'acme-web',
+    project: { id: 'proj_1', role, analyticsEnabled: true },
+    filters: { report: 'people', range: '30d', host: 'docs.example.com', traffic: 'all' },
+    report,
+    freshness: null,
+    notices: [],
+  });
+
+  it('sends neither a carried host nor traffic, and turns a carried 24h into 7d', async () => {
+    const calls = stubApi({
+      'GET /projects': projectList(),
+      [`GET ${PROJECT_PATH}`]: reports({ people: people({ range: '7d' }) }),
+    });
+    const props = await load('?report=people&range=24h&host=docs.example.com&traffic=all');
+    const read = calls.find((call) => call.path === PROJECT_PATH);
+    expect(Object.fromEntries(new URLSearchParams(read?.search))).toEqual({
+      report: 'people',
+      range: '7d',
+    });
+    // The links keep the host and traffic for the next tab.
+    expect(props.filters).toEqual({
+      report: 'people',
+      range: '7d',
+      host: 'docs.example.com',
+      traffic: 'all',
+    });
+    expect(props.report?.report).toBe('people');
+  });
+
+  it('keeps 24h on the other tabs and offers no 24h link on the People tab', () => {
+    expect(readFilters({ report: 'people', range: '24h' }).range).toBe('7d');
+    expect(readFilters({ report: 'people', range: '90d' }).range).toBe('90d');
+    expect(readFilters({ report: 'errors', range: '24h' }).range).toBe('24h');
+    const html = render(ownerProps(people()));
+    expect(html).not.toContain('range=24h');
+    expect(html).toContain('range=90d');
+    // People takes no host or traffic, so no filter form.
+    expect(html).not.toContain('analytics-filter-form');
+    expect(text(render(withTab(errors())))).toContain('>24h<');
+  });
+
+  it('shows the People switch to owners and admins only, checked from the report', () => {
+    for (const role of ['owner', 'admin'] as const) {
+      const html = render(ownerProps(people(), role));
+      expect(html).toContain('action="?people"');
+      expect(switchTag(html)).toContain('checked');
+    }
+    for (const role of ['collaborator', 'reader'] as const) {
+      expect(render(ownerProps(people(), role))).not.toContain('action="?people"');
+    }
+    const off = people({ people: { enabled: false, startedAt: null }, active: null, series: [] });
+    expect(switchTag(render(ownerProps(off)))).not.toContain('checked');
+  });
+
+  it('shows neither the page view notices nor their form on the People tab', () => {
+    const html = text(render(ownerProps(people({ enabled: false, settingPending: true }))));
+    expect(html).not.toContain('action="?settings"');
+    expect(html).not.toContain('Record page views');
+    expect(html).not.toContain('The last change to the analytics setting did not finish');
+    expect(html).not.toContain('Page views are off for this project.');
+    const off = text(render(ownerProps(people({ enabled: false }))));
+    expect(off).not.toContain('Page views are off for this project.');
+  });
+
+  it('shows no switch when the People read fails', async () => {
+    stubApi({
+      'GET /projects': projectList('owner'),
+      [`GET ${PROJECT_PATH}`]: () =>
+        Response.json({ error: 'analytics unavailable' }, { status: 503 }),
+    });
+    const html = render(await load('?report=people'));
+    expect(html).toContain('Analytics is unavailable right now.');
+    expect(html).not.toContain('action="?settings"');
+    expect(html).not.toContain('action="?people"');
+  });
+
+  it('draws actives, the trend, new people per week, weekly return and areas', () => {
+    const html = text(render(ownerProps(people())));
+    expect(html).toContain('On since Nov 20. Only people who sign in through Cloudflare Access');
+    expect(html).toContain('Daily active');
+    expect(html).toContain('1.2k');
+    expect(html).toContain('Active people');
+    expect(html).toContain('New people per week');
+    expect(html).toContain('<caption>Weekly return</caption>');
+    expect(html).toContain('&lt;5');
+    expect(html).toContain('/settings/[id]');
+    expect(html).toContain('3 areas with fewer than 5 people are hidden.');
+    expect(html).toContain('Counts are exact.');
+    expect(html).not.toContain('≈');
+  });
+
+  it('says People is off, not offered, has no counts, or waits for the daily update', () => {
+    const off = people({ people: { enabled: false, startedAt: null }, active: null, series: [] });
+    expect(text(render(ownerProps(off)))).toContain('People analytics is off for this project.');
+    expect(text(render(ownerProps({ ...off, pathsHidden: true })))).toContain(
+      'People analytics is not offered on this platform (minimal runtime logs).',
+    );
+    const empty = people({ active: null, series: [], areas: null, cohorts: [], newByWeek: [] });
+    expect(text(render(ownerProps(empty)))).toContain(
+      'No counts yet. They appear after the next hourly update.',
+    );
+    const hourly = people({ areas: null, cohorts: [], newByWeek: [] });
+    const hourlyHtml = text(render(ownerProps(hourly)));
+    expect(hourlyHtml).toContain('appear after the daily update at 01:00 UTC.');
+    expect(hourlyHtml).not.toContain('Weekly return');
+  });
+
+  it('says days saved in part may miss people, not that they have no data', async () => {
+    stubApi({
+      'GET /projects': projectList(),
+      [`GET ${PROJECT_PATH}`]: reports({
+        people: people({ gaps: [{ from: '2026-12-01T00:00:00Z', to: '2026-12-02T00:00:00Z' }] }),
+      }),
+    });
+    const props = await load('?report=people&range=30d');
+    expect(props.freshness).not.toContain('no data');
+    expect(props.freshness).toContain('hourly · lists daily');
+    expect(text(render(props))).toContain('1 day in this range may miss some people.');
+
+    stubApi({
+      'GET /projects': projectList(),
+      [`GET ${PROJECT_PATH}`]: reports({
+        people: people({ people: { enabled: false, startedAt: null }, generatedAt: null }),
+      }),
+    });
+    expect((await load('?report=people')).freshness).toBeNull();
+  });
+
+  it('turns People on through its own route and comes back to the People tab', async () => {
+    const path = `${PROJECT_PATH}/people`;
+    const calls = stubApi({
+      [`PUT ${path}`]: () =>
+        Response.json({ projectId: 'proj_1', enabled: true, since: '2026-12-08T12:00:00Z' }),
+    });
+    const response = await submit({ enabled: '1' }, DASHBOARD, 'people');
+    expect(response.status).toBe(303);
+    expect(response.headers.get('location')).toBe(
+      '/projects/acme-web/analytics?report=people&done=people-on',
+    );
+    expect(calls).toEqual([{ method: 'PUT', path, search: '', body: { enabled: true } }]);
+  });
+
+  it('turns People off, keeps the API reason, and refuses a cross-origin post', async () => {
+    const path = `${PROJECT_PATH}/people`;
+    stubApi({
+      [`PUT ${path}`]: () => Response.json({ projectId: 'proj_1', enabled: false, since: null }),
+    });
+    const off = await submit({}, DASHBOARD, 'people');
+    expect(off.headers.get('location')).toBe(
+      '/projects/acme-web/analytics?report=people&done=people-off',
+    );
+
+    const message =
+      'This platform keeps minimal runtime logs, so it does not offer People analytics.';
+    stubApi({
+      [`PUT ${path}`]: () =>
+        Response.json({ error: 'people analytics unavailable', message }, { status: 409 }),
+    });
+    const refused = await submit({ enabled: '1' }, DASHBOARD, 'people');
+    expect(await refused.json()).toEqual({ notice: { kind: 'error', text: message } });
+
+    const calls = stubApi({});
+    expect((await submit({ enabled: '1' }, 'https://evil.example', 'people')).status).toBe(403);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('shows the People done lines', async () => {
+    stubApi({
+      'GET /projects': projectList(),
+      [`GET ${PROJECT_PATH}`]: reports({ people: people() }),
+    });
+    expect((await load('?report=people&done=people-on')).notices).toEqual([
+      { kind: 'ok', text: expect.stringContaining('People analytics is on.') },
+    ]);
+    expect((await load('?report=people&done=people-off')).notices).toEqual([
+      { kind: 'ok', text: expect.stringContaining('deleted in the background') },
+    ]);
+  });
+});
+
+/** A non-People tab with the base props, for comparisons. */
+function withTab(report: InsightsReportBody): Props {
+  return {
+    slug: 'acme-web',
+    project: { id: 'proj_1', role: 'owner', analyticsEnabled: true },
+    filters: { report: report.report, range: '7d', host: null, traffic: 'human' },
+    report,
+    freshness: null,
+    notices: [],
+  };
+}

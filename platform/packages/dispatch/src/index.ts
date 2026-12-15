@@ -76,10 +76,12 @@ import type { CacheStatus, FailureKind, RequestType } from './metering.ts';
 import {
   classifyPageView,
   isHtmlResponse,
+  isPageDataAnswer,
   parseRequestUserAgent,
   requestLabels,
 } from './page-view.ts';
 import type { PageView } from './page-view.ts';
+import { peopleArea, peopleFields } from './people.ts';
 import { applicationEdgeCache, resolveProjectHostname } from './project-hostname.ts';
 import { classifyDynamicRequestType, hasExtension, isApiPath } from './request-type.ts';
 import { applyRoutingRules, mergeQueryIntoLocation } from './routing-rules.ts';
@@ -1103,16 +1105,36 @@ const dispatcher = {
         );
       }
       if (routing.userId) {
+        // People analytics: a verified Access `sub` outside previews and minimal
+        // mode. The fields go only on the usage message, never on the AE row.
+        const people =
+          accessIdentity?.sub && !preview && env.PLATFORM_RUNTIME_LOGS !== 'minimal'
+            ? peopleFields(env, routing.projectId, {
+                sub: accessIdentity.sub,
+                area: peopleArea({
+                  pages: routing.pages,
+                  method: viewRequest.method,
+                  status: response.status,
+                  pathname: viewPathname,
+                  contentClass: usage.contentClass,
+                  pageData: isPageDataAnswer(viewRequest, response),
+                }),
+              })
+            : undefined;
         ctx.waitUntil(
-          sendUsageEvent(env, {
-            projectId: routing.projectId,
-            userId: routing.userId,
-            slug: slug ?? url.hostname,
-            requests: 1,
-            responseBytes,
-            ...(response.status >= 500 && { status: response.status }),
-            ...(failureKind && { failureKind }),
-          }),
+          sendUsageEvent(
+            env,
+            {
+              projectId: routing.projectId,
+              userId: routing.userId,
+              slug: slug ?? url.hostname,
+              requests: 1,
+              responseBytes,
+              ...(response.status >= 500 && { status: response.status }),
+              ...(failureKind && { failureKind }),
+            },
+            people,
+          ),
         );
       }
       // Cache API and upstream responses have immutable headers. Strip what the runtime asserts

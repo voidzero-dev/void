@@ -2,6 +2,7 @@ import { readUsageSigningKey, signUsageEvent } from '@voidcloud/api/usage-auth';
 import type { ContentClass } from './content-class.ts';
 import type { Env } from './env.ts';
 import type { PageView, RequestLabels } from './page-view.ts';
+import type { PeopleFields } from './people.ts';
 
 export type RequestType = 'api' | 'static' | 'ssr' | 'isr' | 'websocket';
 export type FailureKind =
@@ -298,6 +299,12 @@ export function recordPlatformLog(
   }
 }
 
+/**
+ * Send the signed usage message for one request. `people` is the result of
+ * `peopleFields`, started with the key read: it never rejects and settles
+ * within one second, so billing waits at most that long and never fails
+ * because of it. The signature covers the people fields too.
+ */
 export async function sendUsageEvent(
   env: Env,
   data: {
@@ -309,8 +316,9 @@ export async function sendUsageEvent(
     status?: number;
     failureKind?: FailureKind;
   },
+  people?: Promise<PeopleFields>,
 ): Promise<void> {
-  const key = await readUsageSigningKey(env.ROUTING);
+  const [key, fields] = await Promise.all([readUsageSigningKey(env.ROUTING), people]);
   if (!key) {
     // The API health check creates the key before installation traffic is
     // enabled. During a staged upgrade, fail closed rather than emitting an
@@ -318,5 +326,7 @@ export async function sendUsageEvent(
     throw new Error('Usage metering is not initialized. Check the platform API /health endpoint.');
   }
   const eventId = crypto.randomUUID();
-  await env.USAGE_QUEUE.send(await signUsageEvent(key, 'dispatch', eventId, data));
+  await env.USAGE_QUEUE.send(
+    await signUsageEvent(key, 'dispatch', eventId, fields ? { ...data, ...fields } : data),
+  );
 }

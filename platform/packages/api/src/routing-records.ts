@@ -284,6 +284,14 @@ export function projectAnalyticsOffKey(projectId: string): string {
   return `project-analytics-off:${projectId}`;
 }
 
+/**
+ * ROUTING key present while a project has People analytics on. Its value is the project's
+ * `people_generation` as a decimal string. Absent means off.
+ */
+export function projectPeopleKey(projectId: string): string {
+  return `project-people:${projectId}`;
+}
+
 /** Deployments dispatch may serve a hashed asset from besides the routed one. */
 export const RECENT_ASSET_DEPLOYMENT_LIMIT = 5;
 

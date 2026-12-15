@@ -1,0 +1,537 @@
+// The People lane (design doc 0103): the InsightsScheduler alarm builds people_stats from
+// people_days after the Insights tick, on the 1h tier plus a daily part, from Postgres only.
+import { eq, sql } from 'drizzle-orm';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vite-plus/test';
+import { HOUR_MS, MINUTE_MS } from '../../src/analytics/insights/plan.ts';
+import { PEOPLE_PROJECTS_PER_PASS } from '../../src/analytics/people/stats.ts';
+import type { StoredPeopleBody } from '../../src/analytics/people/stats.ts';
+import type { Db } from '../../src/db.ts';
+import app from '../../src/index.ts';
+import { peopleDays, peopleFirstSeen, peopleStats, projects } from '../../src/schema.ts';
+import {
+  captureQueries,
+  clearTables,
+  createTestProject,
+  createTestUser,
+  setupEnv,
+  teardownEnv,
+} from './helpers.ts';
+import type { TestEnv } from './helpers.ts';
+import { HOUR, backfilledState, fakeAnalytics, schedulerHarness } from './insights-harness.ts';
+import { setTestDb } from './setup.ts';
+
+let env: TestEnv;
+
+beforeAll(async () => {
+  env = await setupEnv();
+});
+afterAll(teardownEnv);
+beforeEach(async () => {
+  await clearTables(env.db);
+});
+afterEach(() => {
+  setTestDb(env.db);
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+/** HOUR is Monday 2026-12-14 10:00 UTC. */
+const TODAY = '2026-12-14';
+const PAUSED = { capacity: { paused: true } };
+
+/** A 22-character actor, the length dispatch makes. */
+function actor(name: string): string {
+  return name.padEnd(22, '_');
+}
+
+async function owner() {
+  return createTestUser(env.db, `people-owner-${crypto.randomUUID()}`);
+}
+
+/** A project with People on since `since`. */
+async function peopleProject(
+  userId: string,
+  since = '2026-12-01T09:00:00Z',
+  generation = 1,
+): Promise<string> {
+  const project = await createTestProject(env.db, userId);
+  await env.db
+    .update(projects)
+    .set({ people_enabled: true, people_generation: generation, people_since: since })
+    .where(eq(projects.id, project.id));
+  return project.id;
+}
+
+async function seedDays(
+  projectId: string,
+  rows: ReadonlyArray<[name: string, day: string, areas?: Array<string>]>,
+  generation = 1,
+) {
+  await env.db.insert(peopleDays).values(
+    rows.map(([name, day, areas]) => ({
+      project_id: projectId,
+      generation,
+      actor: actor(name),
+      day,
+      areas: areas ?? [],
+    })),
+  );
+}
+
+async function statsOf(projectId: string) {
+  const [row] = await env.db
+    .select()
+    .from(peopleStats)
+    .where(eq(peopleStats.project_id, projectId));
+  return row ? { ...row, body: row.body as StoredPeopleBody } : undefined;
+}
+
+async function statsCount(): Promise<number> {
+  const result = await env.db.execute<{ count: number }>(
+    sql`SELECT count(*)::int AS count FROM people_stats`,
+  );
+  return Number(result.rows[0].count);
+}
+
+/**
+ * The test database, with `before` run just before the lane's first people_stats write
+ * (or each one, with `every`); every other call passes through.
+ */
+function beforeStatsWrite(before: () => Promise<void>, every = false): Db {
+  const dialect = new PgDialect();
+  let done = false;
+  return new Proxy(env.db, {
+    get(target, property, receiver): unknown {
+      if (property === 'execute') {
+        return async (query: SQL) => {
+          if (
+            (every || !done) &&
+            dialect.sqlToQuery(query).sql.includes('INSERT INTO people_stats')
+          ) {
+            done = true;
+            await before();
+          }
+          return target.execute(query);
+        };
+      }
+      // oxlint-disable-next-line quality/no-reflect-get -- Keep the receiver for every other database property.
+      return Reflect.get(target, property, receiver);
+    },
+  });
+}
+
+/** The test database, failing every people query (the lane) and passing the rest. */
+function failingPeopleDb(onFail: () => void): Db {
+  const dialect = new PgDialect();
+  return new Proxy(env.db, {
+    get(target, property, receiver): unknown {
+      if (property === 'execute') {
+        return async (query: SQL) => {
+          if (dialect.sqlToQuery(query).sql.includes('people_')) {
+            onFail();
+            throw Object.assign(new Error('people lane down'), { code: '57P01' });
+          }
+          return target.execute(query);
+        };
+      }
+      // oxlint-disable-next-line quality/no-reflect-get -- Keep the receiver for every other database property.
+      return Reflect.get(target, property, receiver);
+    },
+  });
+}
+
+/**
+ * The test database, where each query about `projectId` takes 25 s of the faked clock (past
+ * the lane's 20 s budget) and then fails; every other call passes through.
+ */
+function slowFailingProjectDb(projectId: string, onFail: () => void): Db {
+  const dialect = new PgDialect();
+  return new Proxy(env.db, {
+    get(target, property, receiver): unknown {
+      if (property === 'execute') {
+        return async (query: SQL) => {
+          if (dialect.sqlToQuery(query).params.includes(projectId)) {
+            onFail();
+            vi.setSystemTime(Date.now() + 25_000);
+            throw Object.assign(new Error('statement timeout'), { code: '57014' });
+          }
+          return target.execute(query);
+        };
+      }
+      // oxlint-disable-next-line quality/no-reflect-get -- Keep the receiver for every other database property.
+      return Reflect.get(target, property, receiver);
+    },
+  });
+}
+
+describe('People lane in the InsightsScheduler alarm', () => {
+  it('opens no Postgres on a later alarm in the same hour', async () => {
+    const user = await owner();
+    await peopleProject(user.id);
+    const h = schedulerHarness(env, PAUSED);
+
+    await h.tick(HOUR + 2 * MINUTE_MS);
+    expect(h.storage.get('insights:people')).toEqual({ hour: HOUR, more: false });
+    expect(await statsCount()).toBe(1);
+
+    const quiet = await captureQueries(env.db, () => h.tick(HOUR + 7 * MINUTE_MS));
+    expect(quiet.queries).toEqual([]);
+
+    // The next hour opens Postgres again.
+    const next = await captureQueries(env.db, () => h.tick(HOUR + HOUR_MS + 2 * MINUTE_MS));
+    expect(next.queries.some((query) => query.includes('people_stats'))).toBe(true);
+    expect(h.storage.get('insights:people')).toEqual({ hour: HOUR + HOUR_MS, more: false });
+  });
+
+  it('builds 50 projects a pass, finishes the rest with more, then merges new days', async () => {
+    const user = await owner();
+    const ids: Array<string> = [];
+    for (let index = 0; index <= PEOPLE_PROJECTS_PER_PASS; index++) {
+      ids.push(await peopleProject(user.id));
+    }
+    const [first] = ids;
+    await seedDays(first, [
+      ['a1', '2026-12-01'],
+      ['a1', '2026-12-10'],
+      ['a1', TODAY],
+      ['a2', '2026-12-13'],
+      ['a2', TODAY],
+      ['a3', '2026-12-08'],
+    ]);
+    const h = schedulerHarness(env, PAUSED);
+
+    await h.tick(HOUR + 2 * MINUTE_MS);
+    expect(await statsCount()).toBe(PEOPLE_PROJECTS_PER_PASS);
+    expect(h.storage.get('insights:people')).toEqual({ hour: HOUR, more: true });
+
+    await h.tick(HOUR + 7 * MINUTE_MS);
+    expect(await statsCount()).toBe(PEOPLE_PROJECTS_PER_PASS + 1);
+    expect(h.storage.get('insights:people')).toEqual({ hour: HOUR, more: false });
+    const quiet = await captureQueries(env.db, () => h.tick(HOUR + 12 * MINUTE_MS));
+    expect(quiet.queries).toEqual([]);
+
+    const stats = await statsOf(first);
+    // 10:02 UTC is after 01:00, so the first pass also ran the daily part through yesterday.
+    expect(stats).toMatchObject({
+      generation: 1,
+      daily_through: '2026-12-13',
+      first_seen_through: TODAY,
+    });
+    expect(stats?.generated_at).not.toBeNull();
+    // One entry per day since People started on 12-01.
+    expect(stats?.body.series).toHaveLength(14);
+    expect(stats?.body.series[0]).toEqual({
+      day: '2026-12-01',
+      daily: 1,
+      weekly: 1,
+      monthly: 1,
+      new: 1,
+    });
+    expect(stats?.body.series.at(-2)).toEqual({
+      day: '2026-12-13',
+      daily: 1,
+      weekly: 3,
+      monthly: 3,
+      new: 1,
+    });
+    expect(stats?.body.series.at(-1)).toEqual({
+      day: TODAY,
+      daily: 2,
+      weekly: 3,
+      monthly: 3,
+      new: 0,
+    });
+    expect(stats?.body.areas).toEqual({ '7d': [], '30d': [], '90d': [] });
+    const firstSeen = await env.db
+      .select()
+      .from(peopleFirstSeen)
+      .where(eq(peopleFirstSeen.project_id, first))
+      .orderBy(peopleFirstSeen.actor);
+    expect(firstSeen.map((row) => [row.actor, row.first_day, row.last_day])).toEqual([
+      [actor('a1'), '2026-12-01', TODAY],
+      [actor('a2'), '2026-12-13', TODAY],
+      [actor('a3'), '2026-12-08', '2026-12-08'],
+    ]);
+
+    // An hour later: a new person today, and the older days keep their counts.
+    await seedDays(first, [['a4', TODAY]]);
+    await h.tick(HOUR + HOUR_MS + 2 * MINUTE_MS);
+    const later = await statsOf(first);
+    expect(later?.body.series).toHaveLength(14);
+    expect(later?.body.series[0]).toEqual(stats?.body.series[0]);
+    expect(later?.body.series.at(-1)).toEqual({
+      day: TODAY,
+      daily: 3,
+      weekly: 4,
+      monthly: 4,
+      new: 1,
+    });
+  });
+
+  it('adds areas, new people per week and cohorts on the first pass at or after 01:00 UTC', async () => {
+    const user = await owner();
+    const projectId = await peopleProject(user.id, '2026-11-02T08:00:00Z');
+    const six = ['p1', 'p2', 'p3', 'p4', 'p5', 'p6'];
+    await seedDays(projectId, [
+      ...six.map((name): [string, string, Array<string>] => [name, '2026-11-02', ['docs']]),
+      ...six.slice(0, 5).map((name): [string, string] => [name, '2026-11-10']),
+      ...six.slice(0, 3).map((name): [string, string] => [name, '2026-11-17']),
+      ...six
+        .slice(0, 5)
+        .map((name): [string, string, Array<string>] => [name, '2026-12-08', ['app']]),
+      ['q1', '2026-12-01', ['app']],
+      ['q2', '2026-12-01', ['app']],
+      ['q1', '2026-12-09', ['admin']],
+      ['p1', TODAY],
+    ]);
+    const midnight = Date.UTC(2026, 11, 14);
+    const h = schedulerHarness(env, PAUSED);
+
+    // 00:30 UTC: the hourly part only.
+    await h.tick(midnight + 30 * MINUTE_MS);
+    const before = await statsOf(projectId);
+    expect(before).toMatchObject({ daily_through: null });
+    expect(before?.body).toMatchObject({ areas: null, newByWeek: [], cohorts: [] });
+
+    // 01:02 UTC: the daily part covers the days through yesterday (Sunday 12-13).
+    await h.tick(midnight + HOUR_MS + 2 * MINUTE_MS);
+    const after = await statsOf(projectId);
+    expect(after?.daily_through).toBe('2026-12-13');
+    expect(after?.body.areas).toEqual({
+      '7d': [{ area: 'app', people: 5 }],
+      '30d': [{ area: 'app', people: 7 }],
+      '90d': [
+        { area: 'app', people: 7 },
+        { area: 'docs', people: 6 },
+      ],
+    });
+    // `admin` has one person: left out and counted.
+    expect(after?.body.areasHidden).toEqual({ '7d': 1, '30d': 1, '90d': 1 });
+    // Finished ISO weeks since People started; the week of 12-14 is not over.
+    expect(after?.body.newByWeek).toEqual([
+      { week: '2026-11-02', people: 6 },
+      { week: '2026-11-09', people: 0 },
+      { week: '2026-11-16', people: 0 },
+      { week: '2026-11-23', people: 0 },
+      { week: '2026-11-30', people: 2 },
+      { week: '2026-12-07', people: 0 },
+    ]);
+    // Cells under 5 are null; weeks not over yet are left out.
+    expect(after?.body.cohorts).toEqual([
+      { week: '2026-11-02', people: 6, weeks: [5, null, null, null, 5] },
+      { week: '2026-11-30', people: 2, weeks: [null] },
+    ]);
+
+    // Later the same day the daily part does not run again.
+    const queries = await captureQueries(env.db, () =>
+      h.tick(midnight + 2 * HOUR_MS + 2 * MINUTE_MS),
+    );
+    expect(queries.queries.some((query) => query.includes('unnest(pd.areas)'))).toBe(false);
+    expect((await statsOf(projectId))?.body.areas).toEqual(after?.body.areas);
+  });
+
+  it('runs while paused, without Cloudflare credentials and under a 429, with no Analytics Engine call', async () => {
+    const user = await owner();
+    const projectId = await peopleProject(user.id);
+    await seedDays(projectId, [['a1', TODAY]]);
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      throw new Error('the People lane must not call Cloudflare');
+    });
+    const now = HOUR + 2 * MINUTE_MS;
+    const harnesses = {
+      paused: schedulerHarness(env, PAUSED),
+      'no credentials': schedulerHarness(env, { bindings: { CF_API_TOKEN: '' } }),
+      'rate limited': schedulerHarness(env, {
+        state: { ...backfilledState(), pausedUntil: now + 10 * MINUTE_MS },
+      }),
+    };
+    for (const [name, h] of Object.entries(harnesses)) {
+      await env.db.delete(peopleStats);
+      await h.tick(now);
+      expect((await statsOf(projectId))?.body.series.at(-1), name).toMatchObject({
+        day: TODAY,
+        daily: 1,
+      });
+      expect(h.alarm.at, name).not.toBeNull();
+    }
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('a failing lane leaves the tick that already ran and set its alarm', async () => {
+    const user = await owner();
+    await peopleProject(user.id);
+    const fake = fakeAnalytics();
+    const h = schedulerHarness(env);
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    let alarmWhenLaneRan: number | null | undefined;
+    setTestDb(
+      failingPeopleDb(() => {
+        alarmWhenLaneRan ??= h.alarm.at;
+      }),
+    );
+
+    await expect(h.tick(HOUR + 2 * MINUTE_MS)).resolves.toBeUndefined();
+
+    // The tick read Analytics Engine and armed its next alarm before the lane started.
+    expect(fake.queries).toHaveLength(7);
+    expect(h.alarm.at).toBe(HOUR + 7 * MINUTE_MS);
+    expect(alarmWhenLaneRan).toBe(HOUR + 7 * MINUTE_MS);
+    expect(errors).toHaveBeenCalledWith('[people] lane failed', { code: '57P01' });
+    // The pass did not finish, so the next alarm tries again.
+    expect(h.storage.has('insights:people')).toBe(false);
+  });
+
+  it('a failing tick still runs the lane', async () => {
+    const user = await owner();
+    const projectId = await peopleProject(user.id);
+    const h = schedulerHarness(env);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    // A failed capacity read is caught (the tick retries in 30 s), so fail the state read.
+    const scheduler = h.scheduler as unknown as { state(): Promise<unknown> };
+    vi.spyOn(scheduler, 'state').mockRejectedValue(new Error('storage down'));
+
+    await expect(h.tick(HOUR + 2 * MINUTE_MS)).rejects.toThrow('storage down');
+    expect(await statsOf(projectId)).toBeDefined();
+  });
+
+  it('stops at its 20 s budget and goes on at the next alarm', async () => {
+    const user = await owner();
+    for (let index = 0; index < 3; index++) {
+      await peopleProject(user.id);
+    }
+    const h = schedulerHarness(env, PAUSED);
+    // Each stats write takes 15 s of the faked clock, so a pass starts only 2 projects.
+    setTestDb(
+      beforeStatsWrite(async () => {
+        vi.setSystemTime(Date.now() + 15_000);
+      }, true),
+    );
+
+    await h.tick(HOUR + 2 * MINUTE_MS);
+    expect(await statsCount()).toBe(2);
+    expect(h.storage.get('insights:people')).toEqual({ hour: HOUR, more: true });
+
+    await h.tick(HOUR + 7 * MINUTE_MS);
+    expect(await statsCount()).toBe(3);
+    expect(h.storage.get('insights:people')).toEqual({ hour: HOUR, more: false });
+  });
+
+  it('takes the oldest stats first, so a backlog that outlasts the hour reaches every project', async () => {
+    const user = await owner();
+    const ids: Array<string> = [];
+    for (let index = 0; index <= PEOPLE_PROJECTS_PER_PASS; index++) {
+      ids.push(await peopleProject(user.id));
+    }
+    const h = schedulerHarness(env, PAUSED);
+    await h.tick(HOUR + 2 * MINUTE_MS);
+    const left: Array<string> = [];
+    for (const id of ids) {
+      if (!(await statsOf(id))) {
+        left.push(id);
+      }
+    }
+    expect(left).toHaveLength(1);
+
+    // The hour ends before the next pass, so every project is due again.
+    await h.tick(HOUR + HOUR_MS + 2 * MINUTE_MS);
+    expect(await statsOf(left[0])).toBeDefined();
+  });
+
+  it('a project that fails slowly waits for the next hour and does not hold up the rest', async () => {
+    const user = await owner();
+    const ids: Array<string> = [];
+    for (let index = 0; index < 4; index++) {
+      ids.push(await peopleProject(user.id));
+    }
+    // With no stats yet, the lowest ID comes first.
+    const [failing, ...rest] = [...ids].sort();
+    const h = schedulerHarness(env, PAUSED);
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    let attempts = 0;
+    setTestDb(
+      slowFailingProjectDb(failing, () => {
+        attempts++;
+      }),
+    );
+
+    // Its build fails after the budget is used up, so the first pass builds nothing else.
+    await h.tick(HOUR + 2 * MINUTE_MS);
+    expect(attempts).toBe(1);
+    expect(await statsCount()).toBe(0);
+    expect(h.storage.get('insights:people')).toEqual({ hour: HOUR, more: true, failed: [failing] });
+    expect(errors).toHaveBeenCalledWith('[people] stats build failed', {
+      project: failing,
+      code: '57014',
+    });
+
+    // The next alarm skips it and builds the rest.
+    await h.tick(HOUR + 7 * MINUTE_MS);
+    expect(attempts).toBe(1);
+    expect(await statsCount()).toBe(3);
+    expect(h.storage.get('insights:people')).toEqual({
+      hour: HOUR,
+      more: false,
+      failed: [failing],
+    });
+
+    // The next hour tries it once more, and the rest are still built.
+    await h.tick(HOUR + HOUR_MS + 2 * MINUTE_MS);
+    await h.tick(HOUR + HOUR_MS + 7 * MINUTE_MS);
+    expect(attempts).toBe(2);
+    for (const id of rest) {
+      const stats = await statsOf(id);
+      expect(Date.parse(stats?.generated_at ?? '')).toBeGreaterThanOrEqual(HOUR + HOUR_MS);
+    }
+  });
+
+  it('leaves no stats row when People is turned off during a pass', async () => {
+    const user = await owner();
+    const projectId = await peopleProject(user.id);
+    await seedDays(projectId, [['a1', TODAY]]);
+    const h = schedulerHarness(env, PAUSED);
+    setTestDb(
+      beforeStatsWrite(async () => {
+        const response = await app.fetch(
+          new Request(`http://localhost/projects/${projectId}/analytics/people`, {
+            method: 'PUT',
+            headers: { Authorization: `Bearer ${user.jwt}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ enabled: false }),
+          }),
+          env,
+        );
+        expect(response.status).toBe(200);
+      }),
+    );
+
+    await h.tick(HOUR + 2 * MINUTE_MS);
+
+    expect(await statsCount()).toBe(0);
+    const [project] = await env.db.select().from(projects).where(eq(projects.id, projectId));
+    expect(project.people_enabled).toBe(false);
+  });
+
+  it('does nothing under minimal runtime logs', async () => {
+    const user = await owner();
+    await peopleProject(user.id);
+    const h = schedulerHarness(env, {
+      capacity: { paused: true },
+      bindings: { PLATFORM_RUNTIME_LOGS: 'minimal' },
+    });
+    // Minimal mode's own cleanup runs first; the lane adds no people query.
+    const { queries } = await captureQueries(env.db, () => h.tick(HOUR + 2 * MINUTE_MS));
+    expect(queries.some((query) => query.includes('people_'))).toBe(false);
+    expect(await statsCount()).toBe(0);
+    expect(h.storage.has('insights:people')).toBe(false);
+  });
+});

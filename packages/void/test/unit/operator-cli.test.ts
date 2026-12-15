@@ -421,7 +421,7 @@ describe('operator argument and help coverage', () => {
         command,
       })),
     );
-    expect(operations).toHaveLength(103);
+    expect(operations).toHaveLength(104);
     for (const { group, action, command } of operations) {
       // Security commands check their own words and flags; each has a sample.
       const security = group === 'security' ? SECURITY_SAMPLES[action] : [];
@@ -2634,5 +2634,77 @@ describe('platform security commands', () => {
     await expect(run('probe')).rejects.toThrow(
       'Security audits are not installed. Run: void platform upgrade --security-audits',
     );
+  });
+});
+
+describe('platform people erase', () => {
+  const sub = '7f3c1e2a-9b4d-4c11-a8e2-5d6f7a8b9c0d';
+
+  it('puts the Access user ID in the body, never in the path', () => {
+    expect(
+      parseOperatorArgs(['people', 'erase', sub, '--project', 'proj_000000000001', '--yes']),
+    ).toMatchObject({
+      group: 'people',
+      action: 'erase',
+      method: 'POST',
+      path: '/people/erase',
+      body: { sub, project: 'proj_000000000001' },
+      query: {},
+      yes: true,
+    });
+    expect(parseOperatorArgs(['people', 'erase', sub, '--plan']).body).toEqual({ sub });
+    expect(() => parseOperatorArgs(['people', 'erase'])).toThrow(
+      'platform: Usage: void platform people erase <access-user-id> [options].',
+    );
+    expect(() => parseOperatorArgs(['people', 'erase', sub, '--all'])).toThrow(
+      "platform: Unknown option '--all'.",
+    );
+    expect(platformOperatorCommands.people.subcommands?.erase).toBeDefined();
+  });
+
+  async function runErase(flags: Array<string>) {
+    connect('https://one.example');
+    vi.stubEnv('VOID_API_URL', 'https://one.example');
+    vi.stubEnv('VOID_OPERATOR_TOKEN', 'operator');
+    vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const target = { project: 'all' };
+    const fetchMock = vi
+      .fn<(input: unknown, init?: RequestInit) => Promise<Response>>()
+      .mockResolvedValueOnce(
+        Response.json({ dryRun: true, action: 'people.erase', target, projects: 2, rows: 31 }),
+      )
+      .mockResolvedValueOnce(Response.json({ projects: 2, rows: 31 }));
+    vi.stubGlobal('fetch', fetchMock);
+    await runOperatorCommand(parseOperatorArgs(['people', 'erase', sub, '--yes', ...flags]));
+    const calls = fetchMock.mock.calls.map(([input, init]) => ({
+      url: String(input instanceof Request ? input.url : input),
+      body: JSON.parse(String(init?.body)) as Record<string, unknown>,
+    }));
+    return {
+      calls,
+      logged: log.mock.calls.map(([line]) => stripVTControlCharacters(String(line))),
+    };
+  }
+
+  it('previews, then erases with the ID in the body, and says new rows can come back', async () => {
+    const { calls, logged } = await runErase([]);
+    expect(calls).toHaveLength(2);
+    for (const call of calls) {
+      expect(call.url).toBe('https://one.example/operator/v1/people/erase');
+      expect(call.body.sub).toBe(sub);
+    }
+    expect(calls[0]?.body.dryRun).toBe(true);
+    expect(calls[1]?.body).toEqual({ sub });
+    expect(logged.at(-1)).toBe(
+      'Messages already in the queue and later use of the app can add rows for this person again.',
+    );
+  });
+
+  it('prints only the JSON result with --json', async () => {
+    const { logged } = await runErase(['--json']);
+    expect(logged).toHaveLength(1);
+    expect(JSON.parse(logged[0] ?? '')).toEqual({ projects: 2, rows: 31 });
   });
 });

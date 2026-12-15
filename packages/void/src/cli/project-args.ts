@@ -50,7 +50,15 @@ export type ProjectAnalyticsArgs =
       report: InsightReportName | null;
       json: boolean;
     }
-  | { subcommand: 'analytics'; action: 'on' | 'off'; projectSlug: string; json: boolean };
+  | {
+      subcommand: 'analytics';
+      /** `on` and `off` switch page views; `people-*` is `analytics people on|off`. */
+      action: AnalyticsSwitch;
+      projectSlug: string;
+      json: boolean;
+    };
+
+type AnalyticsSwitch = 'on' | 'off' | 'people-on' | 'people-off';
 
 export type ProjectArgs =
   | { subcommand: 'status'; name: string }
@@ -186,8 +194,17 @@ function toZeroTrustArgs(
   };
 }
 
+/** The switch an `analytics` command path names, if any: `analytics people on` is `people-on`. */
+function analyticsSwitch(path: ReadonlyArray<string>): AnalyticsSwitch | undefined {
+  const [, , action, word] = path;
+  if (action === 'people') {
+    return word === 'on' ? 'people-on' : 'people-off';
+  }
+  return action as 'on' | 'off' | undefined;
+}
+
 function toAnalyticsArgs(
-  action: 'on' | 'off' | undefined,
+  action: AnalyticsSwitch | undefined,
   input: CliInput,
   base: { projectSlug: string; json: boolean },
 ): ProjectAnalyticsArgs {
@@ -335,7 +352,7 @@ export function toProjectArgs(input: CliInput): ProjectArgs {
         level: string('level') ?? '',
       };
     case 'analytics':
-      return toAnalyticsArgs(action as 'on' | 'off' | undefined, input, base);
+      return toAnalyticsArgs(analyticsSwitch(input.path), input, base);
     case 'reports':
       return toReportsArgs(input);
     case 'requests': {

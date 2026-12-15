@@ -57,7 +57,10 @@ export type {
   ProjectAnalyticsSettingsBody,
 } from './analytics/visit-queries.ts';
 
-/** `GET /projects/:id/analytics?report=<name>`: the eight Insights reports. */
+/** `PUT /projects/:id/analytics/people`. */
+export type { ProjectPeopleSettingsBody } from './analytics/people/settings.ts';
+
+/** `GET /projects/:id/analytics?report=<name>`: the nine Insights reports. */
 export type {
   AudienceReportBody,
   BotsReportBody,
@@ -69,6 +72,8 @@ export type {
   InsightsMeta,
   InsightsReportBody,
   PagesReportBody,
+  PeopleActive,
+  PeopleReportBody,
   PerformanceReportBody,
   SourcesReportBody,
   TrafficReportBody,

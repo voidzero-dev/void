@@ -1,6 +1,6 @@
-// The eight Insights tabs. Each takes its report body from
+// The nine Insights tabs. Each takes its report body from
 // `GET /projects/:id/analytics?report=<name>` and draws tiles, charts and lists.
-// Every time chart carries the production deploys of the range as markers.
+// Every time chart of request data carries the production deploys of the range as markers.
 import { VISIT_RANGES, botGroupName } from '@void/edge/visit-analytics';
 import type {
   AudienceReportBody,
@@ -9,6 +9,7 @@ import type {
   ErrorsReportBody,
   InsightsReportBody,
   PagesReportBody,
+  PeopleReportBody,
   PerformanceReportBody,
   SourcesReportBody,
   TrafficReportBody,
@@ -718,6 +719,153 @@ function DeploysReport({ body }: { body: DeploysReportBody }) {
   );
 }
 
+/** Weekly return columns: W1 is the week after the first week. */
+const RETURN_WEEKS = 8;
+
+/** A weekly return cell: a count, `<5` for a hidden group, blank for a week not over yet. */
+function returnCell(value: number | null | undefined): string {
+  if (value === undefined) {
+    return '';
+  }
+  return value === null ? '<5' : formatFull(value);
+}
+
+function PeopleReport({ body }: { body: PeopleReportBody }) {
+  if (!body.people.enabled) {
+    return (
+      <p>
+        {body.pathsHidden
+          ? 'People analytics is not offered on this platform (minimal runtime logs).'
+          : 'People analytics is off for this project. When it is on, it counts people who sign in through Cloudflare Access.'}
+      </p>
+    );
+  }
+  const { active, areas } = body;
+  const since = body.people.startedAt ? `On since ${shortDate(body.people.startedAt)}. ` : '';
+  return (
+    <>
+      <Note text={`${since}Only people who sign in through Cloudflare Access are counted.`} />
+      <Note
+        text={
+          body.gaps.length === 1
+            ? '1 day in this range may miss some people.'
+            : body.gaps.length > 1
+              ? `${body.gaps.length} days in this range may miss some people.`
+              : null
+        }
+      />
+      {active === null ? (
+        <p>No counts yet. They appear after the next hourly update.</p>
+      ) : (
+        <>
+          <Tiles>
+            <Tile
+              label="Daily active"
+              value={formatCount(active.daily)}
+              full={formatFull(active.daily)}
+              detail={shortDate(active.day)}
+            />
+            <Tile
+              label="Weekly active"
+              value={formatCount(active.weekly)}
+              full={formatFull(active.weekly)}
+              detail="7 days"
+            />
+            <Tile
+              label="Monthly active"
+              value={formatCount(active.monthly)}
+              full={formatFull(active.monthly)}
+              detail="30 days"
+            />
+          </Tiles>
+          <Section title="Active people">
+            <LineChart
+              label={`Active people, ${rangeLabel(body)}`}
+              series={[
+                { key: 'daily', name: 'Daily' },
+                { key: 'weekly', name: '7 days' },
+                { key: 'monthly', name: '30 days' },
+              ]}
+              rows={body.series.map((point) => ({
+                label: shortDate(point.day),
+                values: [point.daily, point.weekly, point.monthly],
+              }))}
+              format={formatCount}
+              emptyText="No active people in this range."
+            />
+          </Section>
+          {areas === null ? (
+            <Note text="New people per week, weekly return and areas appear after the daily update at 01:00 UTC." />
+          ) : (
+            <>
+              <Section title="New people per week">
+                <LineChart
+                  label="New people per week"
+                  series={[{ key: 'new', name: 'New people' }]}
+                  rows={body.newByWeek.map((entry) => ({
+                    label: shortDate(entry.week),
+                    values: [entry.people],
+                  }))}
+                  format={formatCount}
+                  emptyText="No new people in these weeks."
+                />
+              </Section>
+              <Section
+                title="Weekly return"
+                note="People from each first week who were active in each later week. W1 is the week after the first week; a blank cell is a week not over yet."
+              >
+                <DataTable
+                  caption="Weekly return"
+                  emptyText="No full week yet."
+                  columns={[
+                    { title: 'First week' },
+                    { title: 'People', numeric: true },
+                    ...Array.from({ length: RETURN_WEEKS }, (_, index) => ({
+                      title: `W${index + 1}`,
+                      numeric: true,
+                    })),
+                  ]}
+                  rows={body.cohorts.map((cohort) => ({
+                    key: cohort.week,
+                    cells: [
+                      shortDate(cohort.week),
+                      formatFull(cohort.people),
+                      ...Array.from({ length: RETURN_WEEKS }, (_, index) =>
+                        returnCell(cohort.weeks[index]),
+                      ),
+                    ],
+                  }))}
+                />
+              </Section>
+              <Section title="Areas" note="App sections, by the people who opened them.">
+                <DataTable
+                  caption="Areas"
+                  emptyText="No area with 5 or more people in this range."
+                  columns={[{ title: 'Area' }, { title: 'People', numeric: true }]}
+                  rows={areas.map((entry) => ({
+                    key: entry.area,
+                    cells: [entry.area || '/', formatFull(entry.people)],
+                  }))}
+                />
+                <Note
+                  text={
+                    body.areasHidden === 1
+                      ? '1 area with fewer than 5 people is hidden.'
+                      : body.areasHidden > 1
+                        ? `${formatFull(body.areasHidden)} areas with fewer than 5 people are hidden.`
+                        : null
+                  }
+                />
+              </Section>
+            </>
+          )}
+        </>
+      )}
+      <Note text="Counts are exact. Groups under 5 are hidden and show as <5." />
+    </>
+  );
+}
+
 /** The tab for a body. */
 export function InsightsReport({ body }: { body: InsightsReportBody }) {
   switch (body.report) {
@@ -737,5 +885,7 @@ export function InsightsReport({ body }: { body: InsightsReportBody }) {
       return <PerformanceReport body={body} />;
     case 'deploys':
       return <DeploysReport body={body} />;
+    case 'people':
+      return <PeopleReport body={body} />;
   }
 }

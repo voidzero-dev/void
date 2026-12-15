@@ -5,7 +5,7 @@ import type {
   VisitTraffic,
 } from './analytics-api-types.ts';
 import type { CloudflareAnalyticsBody, CloudflareBreakdownBody } from './analytics-cloudflare.ts';
-import { freshnessLine, number, reportLines } from './analytics-reports.ts';
+import { freshnessLine, inlineList, number, reportLines, sparkline } from './analytics-reports.ts';
 import { aboutMinutes } from './client.ts';
 import type { CloudflareOperationRunner } from './cloudflare-operations.ts';
 import { cleanLine, dim, printSuccess } from './output.ts';
@@ -20,7 +20,6 @@ const TABLE_GAP = 3;
 const SIDE_LABEL_MAX = 32;
 /** Narrowest label a stacked table cuts to, whatever the terminal width. */
 const STACKED_LABEL_MIN = 12;
-const SPARK_BARS = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
 
 export async function runAnalyticsCommand(
   root: string,
@@ -51,6 +50,11 @@ async function runCloudflareAnalytics(
   args: ProjectAnalyticsArgs,
   deps: CloudflareAnalyticsDeps,
 ): Promise<void> {
+  if (args.action === 'people-on' || args.action === 'people-off') {
+    throw new Error(
+      'project: People analytics needs a Void platform. A direct Cloudflare deploy has nowhere to store it.',
+    );
+  }
   if (args.action !== 'show') {
     throw new Error(
       'project: No switch for direct Cloudflare deploys: Cloudflare zone analytics are always on.',
@@ -201,6 +205,15 @@ function toRenderBody(body: CloudflareAnalyticsBody): ProjectAnalyticsBody {
 
 async function runHostedAnalytics(root: string, args: ProjectAnalyticsArgs): Promise<void> {
   const { client, projectId, slug } = await resolveTarget(root, args);
+  if (args.action === 'people-on' || args.action === 'people-off') {
+    const result = await client.setProjectPeople(projectId, args.action === 'people-on');
+    if (args.json) {
+      console.log(JSON.stringify(result));
+      return;
+    }
+    printSuccess(peopleMessage(cleanLine(slug), result.enabled));
+    return;
+  }
   if (args.action !== 'show') {
     const result = await client.setProjectAnalytics(projectId, args.action === 'on');
     if (args.json) {
@@ -254,6 +267,26 @@ function settingMessage(slug: string, enabled: boolean): string {
     : `Analytics is off for ${slug}. Old data stays about 90 days.`;
 }
 
+export function peopleMessage(slug: string, enabled: boolean): string {
+  return enabled
+    ? `People analytics is on for ${slug}. Only people who sign in through Cloudflare Access are counted, as a one-way code per project. Actives appear after the next hourly update; areas and retention after the next daily update (01:00 UTC).`
+    : `People analytics is off for ${slug}. New activity is no longer stored. Stored people rows are deleted in the background; turning it on again starts new codes.`;
+}
+
+/** The overview's People line, only while People is on. */
+function peopleLine(body: ProjectAnalyticsBody): Array<string> {
+  const people = body.people;
+  if (!people?.enabled) {
+    return [];
+  }
+  if (people.daily === undefined || people.weekly === undefined || people.monthly === undefined) {
+    return ['People (signed in)  no counts yet; they appear after the next hourly update'];
+  }
+  return [
+    `People (signed in)  daily ${number(people.daily)}   weekly ${number(people.weekly)}   monthly ${number(people.monthly)}`,
+  ];
+}
+
 /**
  * The terminal view of one analytics reply. Every string a visitor can set goes through
  * `cleanLine`. `source: 'cloudflare'` marks zone data: every count is an estimate, and
@@ -283,7 +316,10 @@ export function analyticsLines(
     : `human ${number(totals.humanViews)}   AI & bots ${number(totals.botViews)}`;
   lines.push(`Views (${scope})  ${approx}${number(totals.views)}   ${split}`);
   if (totals.views === 0) {
-    lines.push(`No page views in the ${VISIT_RANGES[body.range].label.toLowerCase()}.`);
+    lines.push(
+      `No page views in the ${VISIT_RANGES[body.range].label.toLowerCase()}.`,
+      ...peopleLine(body),
+    );
     return lines;
   }
   lines.push(
@@ -291,6 +327,7 @@ export function analyticsLines(
       body.series.map((point) => point.views),
       columns - 1,
     ),
+    ...peopleLine(body),
   );
 
   const traffic = trafficNote(body.filter.traffic, zone, 'lists');
@@ -508,30 +545,6 @@ export function formatAge(cachedAt: string, now: number): string {
   return hours === 1 ? '1 hour ago' : `${hours} hours ago`;
 }
 
-/** One bar per bucket; neighbouring buckets are summed when the line would not fit. */
-export function sparkline(values: ReadonlyArray<number>, width: number): string {
-  const size = Math.max(1, Math.ceil(values.length / Math.max(1, width)));
-  const folded: Array<number> = [];
-  for (let start = 0; start < values.length; start += size) {
-    let sum = 0;
-    for (let index = start; index < Math.min(start + size, values.length); index++) {
-      sum += values[index];
-    }
-    folded.push(sum);
-  }
-  const max = Math.max(0, ...folded);
-  return folded
-    .map((value) => {
-      if (max <= 0 || value <= 0) {
-        return SPARK_BARS[0];
-      }
-      // Any view at all lifts the bar above the zero line.
-      const step = 1 + Math.floor((value / max) * (SPARK_BARS.length - 1));
-      return SPARK_BARS[Math.min(step, SPARK_BARS.length - 1)];
-    })
-    .join('');
-}
-
 type Table = { title: string; rows: Array<{ label: string; views: string }> };
 
 function table<T extends { views: number }>(
@@ -600,31 +613,4 @@ function rowCell(entry: Table, row: number, labelWidth: number, viewsWidth: numb
     return padEnd(row === 0 ? '(none)' : '', labelWidth + 2 + viewsWidth);
   }
   return `${padEnd(fit(value.label, labelWidth), labelWidth)}  ${value.views.padStart(viewsWidth)}`;
-}
-
-/** `Title: a 1 · b 2`, wrapped before an item that would pass `columns`. */
-function inlineList(
-  title: string,
-  items: ReadonlyArray<readonly [string, number]>,
-  columns: number,
-): Array<string> {
-  const head = `${title}: `;
-  if (items.length === 0) {
-    return [`${head}none`];
-  }
-  const indent = ' '.repeat(head.length);
-  const lines: Array<string> = [];
-  let line = head;
-  for (const [index, [name, views]] of items.entries()) {
-    const item = `${cleanLine(name)} ${number(views)}`;
-    const joined = index === 0 ? line + item : `${line} · ${item}`;
-    if (index > 0 && displayWidth(joined) > columns) {
-      lines.push(line);
-      line = indent + item;
-    } else {
-      line = joined;
-    }
-  }
-  lines.push(line);
-  return lines;
 }

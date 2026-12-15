@@ -257,6 +257,7 @@ export type {
   InsightTier,
   InsightsReportBody,
   PagesReportBody,
+  PeopleReportBody,
   PerformanceReportBody,
   ProjectAnalyticsBody,
   ProjectSecurityBody,

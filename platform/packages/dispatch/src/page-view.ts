@@ -83,8 +83,14 @@ function isPrefetch(request: Request): boolean {
 const PAGE_DATA_FOLLOWUP_HEADER = 'X-VoidPages-Followup';
 const PAGES_REDIRECT_HEADER = 'X-VoidPages-Redirect';
 
-function isCountedStatus(status: number): boolean {
+/** The statuses a page view can have: 2xx except 204 and 206, and 304. People areas use it too. */
+export function isCountedStatus(status: number): boolean {
   return status === 304 || (status >= 200 && status < 300 && status !== 204 && status !== 206);
+}
+
+/** A Void Pages client navigation answered with page data instead of HTML. */
+export function isPageDataAnswer(request: Request, response: Response): boolean {
+  return headerIs(request, 'X-VoidPages', 'true') && response.headers.has('X-VoidPages');
 }
 
 /**

@@ -507,6 +507,10 @@ function auditTarget(
   if (segments[0] === 'system' && segments[1] === 'rotate-proxy-tokens') {
     return JSON.stringify({ projects: isProjectId(body.project) ? body.project : 'all' });
   }
+  if (segments[0] === 'people' && segments[1] === 'erase' && segments.length === 2) {
+    // The project or `all`; never the `sub`, which names a person.
+    return JSON.stringify({ project: isProjectId(body.project) ? body.project : 'all' });
+  }
   if (segments[0] === 'workers') {
     const environment = boundedString(body.environment ?? platformEnvironment, 512) ?? 'production';
     if (segments[1] === 'rollback-all') {

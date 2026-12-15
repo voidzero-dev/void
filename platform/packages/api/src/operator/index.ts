@@ -12,6 +12,7 @@ import { OperatorError } from './common.ts';
 import { customDomainOperatorRoutes } from './custom-domain-routes.ts';
 import { emailOperatorRoutes } from './email-routes.ts';
 import { operationsRoutes } from './operations-routes.ts';
+import { peopleOperatorRoutes } from './people-routes.ts';
 import { planOperatorRoutes } from './plans-routes.ts';
 import { securityOperatorRoutes } from './security-routes.ts';
 import { tenantRoutes } from './tenant-routes.ts';
@@ -74,6 +75,7 @@ operatorApi.route('/', emailOperatorRoutes);
 operatorApi.route('/', customDomainOperatorRoutes);
 operatorApi.route('/', zeroTrustOperatorRoutes);
 operatorApi.route('/', securityOperatorRoutes);
+operatorApi.route('/', peopleOperatorRoutes);
 operatorApi.notFound((context) =>
   apiError(context, 404, 'not_found', 'Unknown operator API endpoint.'),
 );
