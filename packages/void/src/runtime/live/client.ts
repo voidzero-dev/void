@@ -137,7 +137,7 @@ type LiveRevokedEvent = { subscriptionId: string; topic: string; code: LiveContr
 
 const MAX_RETRY_DELAY_MS = 30_000;
 const DEFAULT_RELEASE_HIDDEN_AFTER_MS = 60_000;
-/** The server's default `maxOperationsPerControlRequest`. Larger batches are split. */
+/** The lowest `maxOperationsPerControlRequest` a stream accepts. Larger batches are split. */
 const MAX_OPERATIONS_PER_REQUEST = 100;
 
 /**
