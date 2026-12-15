@@ -38,7 +38,6 @@ import type {
   WebSocketManifestMeta,
 } from './types.ts';
 export type { DeployAssetManifestEntry as AssetManifestEntry } from './types.ts';
-import { combineWorkerFirstRules } from './worker-first-rules.ts';
 import { DEFAULT_LIVE_BINDING, DEFAULT_LIVE_CLASS, LIVE_MIGRATION_TAG } from './wrangler.ts';
 import type { LiveBindingConfig } from './wrangler.ts';
 
@@ -468,9 +467,8 @@ function applyImagesBinding(manifest: DeployManifest, images: string | undefined
 
 /**
  * The `cloudflare` Worker settings a Void platform passes through: Smart Placement, the
- * subrequest limit, the version metadata binding, the Workers AI binding name, and
- * `run_worker_first` rules, which add to the ones Void infers so its own routes keep
- * reaching the Worker. Refused keys and fields never get here.
+ * subrequest limit, the version metadata binding and the Workers AI binding name. Refused
+ * keys and fields never get here.
  */
 function applyCloudflareWorkerSettings(
   manifest: DeployManifest,
@@ -479,7 +477,7 @@ function applyCloudflareWorkerSettings(
   if (!cloudflare) {
     return;
   }
-  const { placement, version_metadata: versionMetadata, ai, assets, limits } = cloudflare;
+  const { placement, version_metadata: versionMetadata, ai, limits } = cloudflare;
   if (isRecord(placement) && (placement.mode === 'smart' || placement.mode === 'off')) {
     manifest.placement = {
       mode: placement.mode,
@@ -494,16 +492,6 @@ function applyCloudflareWorkerSettings(
   if (isRecord(ai) && typeof ai.binding === 'string') {
     manifest.bindings.workersAi = ai.binding;
     requireManifestVersion(manifest, WORKER_SETTINGS_MANIFEST_VERSION);
-  }
-  if (isRecord(assets)) {
-    const authored = assets.run_worker_first;
-    const inferred = manifest.assetConfig?.run_worker_first;
-    if (authored !== undefined && manifest.assetConfig) {
-      manifest.assetConfig = {
-        ...manifest.assetConfig,
-        run_worker_first: combineWorkerFirstRules(inferred, authored),
-      };
-    }
   }
   if (isRecord(limits) && typeof limits.subrequests === 'number') {
     manifest.limits = { ...manifest.limits, subRequests: limits.subrequests };

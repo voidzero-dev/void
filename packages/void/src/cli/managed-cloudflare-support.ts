@@ -29,16 +29,11 @@ export type ManagedCloudflareKeySupport = {
   readonly note?: string;
   /**
    * The fields the platform honors, when it honors only some. Any other field is refused
-   * as `cloudflare.<key>.<field>`, unless `otherFieldsSkipped` is set.
+   * as `cloudflare.<key>.<field>`.
    */
   readonly fields?: ReadonlyArray<string>;
   /** Values the platform accepts for a field. Any other value is refused. */
   readonly fieldValues?: Readonly<Record<string, ReadonlyArray<string>>>;
-  /**
-   * When set, fields outside `fields` are skipped rather than refused, and `void deploy` prints
-   * this note for them. Plain text.
-   */
-  readonly otherFieldsSkipped?: string;
   /**
    * Void's build sets or drops the key on every target, so a direct deploy ignores it too, and
    * the refusal must not send the user to `--platform cloudflare`.
@@ -72,11 +67,8 @@ const SUPPORT = {
   analytics_engine_datasets: { status: 'refused' },
   artifacts: { status: 'refused' },
   assets: {
-    status: 'supported',
-    note: "Adds `run_worker_first` rules to the ones Void infers, dropping exclusions that could match a path Void sends to the Worker. The platform serves assets itself under the `ASSETS` binding, which Void's runtime reads, and skips other fields. Configure serving with [`routing`](./config.md#routing).",
-    fields: ['run_worker_first'],
-    otherFieldsSkipped:
-      'The platform serves assets itself. Configure serving with `routing` in void.config.ts.',
+    status: 'native-only',
+    note: 'The platform serves assets itself. Configure serving with `routing` in void.config.ts.',
   },
   base_dir: VOID_BUILD_OWNS,
   browser: {

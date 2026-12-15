@@ -2,7 +2,6 @@ import { isRecord } from '@void/deploy-core';
 import type { DeployManifest } from '@void/deploy-core';
 import type { VoidConfig } from '../config.ts';
 import { managedCloudflareKeySupport } from './managed-cloudflare-support.ts';
-import { workerFirstExclusionNote } from './worker-first-rules.ts';
 
 export const MANAGED_CLOUDFLARE_SUPPORT_DOCS =
   'https://void.cloud/reference/cloudflare-platform-support';
@@ -23,7 +22,7 @@ export function findRefusedManagedCloudflareKeys(config: VoidConfig): Array<stri
     if (value === undefined) {
       continue;
     }
-    const { status, fields, fieldValues, otherFieldsSkipped } = managedCloudflareKeySupport(key);
+    const { status, fields, fieldValues } = managedCloudflareKeySupport(key);
     if (status === 'refused') {
       refused.push(`cloudflare.${key}`);
       continue;
@@ -31,7 +30,7 @@ export function findRefusedManagedCloudflareKeys(config: VoidConfig): Array<stri
     if (!isRecord(value)) {
       continue;
     }
-    if (fields && !otherFieldsSkipped) {
+    if (fields) {
       refused.push(...otherFields(value, fields).map((field) => `cloudflare.${key}.${field}`));
     }
     for (const [field, accepted] of Object.entries(fieldValues ?? {})) {
@@ -149,16 +148,7 @@ export function managedCloudflareSkipNotes(config: VoidConfig): Array<string> {
         ? [`Skipping ${names.join(', ')}, which Void writes for local development.`]
         : [];
     }
-    const { status, note, fields, otherFieldsSkipped } = managedCloudflareKeySupport(key);
-    if (fields && otherFieldsSkipped && isRecord(value)) {
-      // Void's runtime reads ASSETS, so naming that binding changes nothing.
-      const skipped = otherFields(value, fields).filter(
-        (field) => !(key === 'assets' && field === 'binding' && value.binding === 'ASSETS'),
-      );
-      return skipped.map(
-        (field) => `Skipping cloudflare.${key}.${field}, ${native} ${otherFieldsSkipped}`,
-      );
-    }
+    const { status, note } = managedCloudflareKeySupport(key);
     return status === 'native-only' && note
       ? [`Skipping cloudflare.${key}, ${native} ${note}`]
       : [];
@@ -323,18 +313,4 @@ export function managedCloudflareRefusal(settings: ReadonlyArray<string>): Error
   }
   lines.push(`See ${MANAGED_CLOUDFLARE_SUPPORT_DOCS} for each key.`);
   return new Error(lines.join('\n'));
-}
-
-/**
- * The note for authored `run_worker_first` exclusions the packaged Worker dropped because
- * they could match a path Void sends to the Worker, or `undefined` for none.
- */
-export function managedWorkerFirstNote(
-  config: VoidConfig,
-  manifest: DeployManifest,
-): string | undefined {
-  return workerFirstExclusionNote(
-    config.cloudflare?.assets?.run_worker_first,
-    manifest.assetConfig?.run_worker_first,
-  );
 }

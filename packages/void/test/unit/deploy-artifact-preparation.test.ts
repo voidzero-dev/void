@@ -2,8 +2,6 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { deployArtifactDigest } from '@void/deploy-core';
-import type { DeployArtifact } from '@void/deploy-core';
-import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { beforeEach, afterEach, it, expect, vi } from 'vite-plus/test';
 import { Buffer } from '../../src/cli/node-buffer.ts';
 import { prepareDeployArtifact } from '../../src/deploy.ts';
@@ -361,16 +359,12 @@ it('passes cloudflare Worker settings to a Void platform', async () => {
       placement: { mode: 'smart' },
       version_metadata: { binding: 'VERSION' },
       ai: { binding: 'MODELS', remote: true },
-      assets: { binding: 'STATIC', directory: './dist/client', run_worker_first: ['/admin/*'] },
     },
   });
   const { artifact, warnings } = await prepareDeployArtifact(root);
   const { manifest } = artifact;
-  // Void's runtime reads ASSETS by name, so the platform skips another name with a note.
   expect(warnings).toEqual([
     'Skipping cloudflare.vars.__VOID_AI_BINDING, which Void writes for local development.',
-    'Skipping cloudflare.assets.binding, which applies only to `void deploy --platform cloudflare`. The platform serves assets itself. Configure serving with `routing` in void.config.ts.',
-    'Skipping cloudflare.assets.directory, which applies only to `void deploy --platform cloudflare`. The platform serves assets itself. Configure serving with `routing` in void.config.ts.',
   ]);
   expect(manifest.version).toBe(10);
   expect(manifest.vars).toEqual({ PUBLIC_API_BASE: 'https://api.example.com', REGION: 'eu' });
@@ -380,10 +374,6 @@ it('passes cloudflare Worker settings to a Void platform', async () => {
     versionMetadata: 'VERSION',
     workersAi: 'MODELS',
   });
-  // Void's own worker-first rules stay, so its routes still reach the Worker.
-  expect(manifest.assetConfig?.run_worker_first).toEqual(
-    expect.arrayContaining(['/__void', '/__void/*', '/admin/*']),
-  );
 });
 
 it('keeps the manifest version for an app without Worker settings', async () => {
@@ -409,108 +399,3 @@ it.each([
   writeConfig(config);
   await expect(prepareDeployArtifact(root)).rejects.toThrow(message);
 });
-
-/** Serve a prepared artifact the way the platform does: its Worker, assets and asset config. */
-async function serveArtifact(artifact: DeployArtifact): Promise<Miniflare> {
-  const modulesRoot = join(root, 'artifact-worker');
-  mkdirSync(modulesRoot, { recursive: true });
-  for (const [name, contents] of Object.entries(artifact.workerFiles ?? {})) {
-    writeFileSync(join(modulesRoot, name), Buffer.from(contents, 'base64'));
-  }
-  const { assetConfig } = artifact.manifest;
-  return new Miniflare(
-    convertV4MiniflareOptions({
-      compatibilityDate: '2026-10-08',
-      compatibilityFlags: ['nodejs_compat'],
-      modules: true,
-      modulesRoot,
-      scriptPath: join(modulesRoot, 'index.js'),
-      assets: {
-        directory: join(root, 'dist/client'),
-        binding: 'ASSETS',
-        run_worker_first: assetConfig?.run_worker_first,
-        routerConfig: { has_user_worker: true },
-        assetConfig: { not_found_handling: assetConfig?.not_found_handling },
-      },
-    }),
-  );
-}
-
-// A stand-in for a built Void Worker: it answers its routes and serves everything else from
-// ASSETS, marking those responses so a test can tell whether the Worker ran.
-const ROUTING_WORKER = `export default {
-  async fetch(request, env) {
-    const { pathname } = new URL(request.url);
-    if (pathname === '/hello' || pathname.startsWith('/api/')) return new Response('hello');
-    const asset = await env.ASSETS.fetch(request);
-    return new Response(asset.body, { status: asset.status, headers: { 'x-served-by': 'worker' } });
-  },
-};`;
-
-it.each([
-  // Void sends every path to the Worker (`/**`). It keeps `/**` over the app's `/*`, which
-  // matches the same paths, and drops exclusions, which could take a path from its routes.
-  ['routes/hello.ts', ['/*'], ['/**'], [], '/hello', 'worker'],
-  ['routes/hello.ts', ['/hello*', '!/hello'], ['/**', '/hello*'], ['!/hello'], '/hello', 'worker'],
-  // Beside API-only rules, an exclusion that can't match an API path still skips the Worker.
-  // `!/*.svg` could match `/api/x.svg`, so it is dropped.
-  [
-    'routes/api/hello.ts',
-    ['/*.svg', '!/logo.svg'],
-    ['/api', '/api/*', '/__void', '/__void/*', '/*.svg', '!/logo.svg'],
-    [],
-    '/api/hello',
-    null,
-  ],
-  ['routes/api/hello.ts', ['/*', '!/*.svg'], ['/*'], ['!/*.svg'], '/api/hello', 'worker'],
-])(
-  'serves %s in Miniflare with authored run_worker_first %j',
-  async (route, authored, combined, dropped, path, logoServedBy) => {
-    writeFileSync(join(root, 'package.json'), JSON.stringify({ devDependencies: { vite: '*' } }));
-    writeFileSync(join(root, 'dist/server/index.js'), ROUTING_WORKER);
-    writeFileSync(join(root, 'dist/client/logo.svg'), '<svg></svg>');
-    mkdirSync(join(root, route, '..'), { recursive: true });
-    writeFileSync(join(root, route), "export const GET = () => 'hello';");
-    writeConfig({ cloudflare: { assets: { run_worker_first: authored } } });
-    const { artifact, warnings } = await prepareDeployArtifact(root);
-    expect(artifact.manifest.assetConfig?.run_worker_first).toEqual(combined);
-    expect(warnings).toEqual(
-      dropped.length
-        ? [
-            `Skipping cloudflare.assets.run_worker_first ${dropped.join(', ')}, which could match a path Void sends to the Worker. Those requests run the Worker first.`,
-          ]
-        : [],
-    );
-    const runtime = await serveArtifact(artifact);
-    try {
-      const response = await runtime.dispatchFetch(`https://app.test${path}`);
-      expect(response.status).toBe(200);
-      expect(await response.text()).toBe('hello');
-      const logo = await runtime.dispatchFetch('https://app.test/logo.svg');
-      expect(await logo.text()).toBe('<svg></svg>');
-      expect(logo.headers.get('x-served-by')).toBe(logoServedBy);
-    } finally {
-      await runtime.dispose();
-    }
-  },
-);
-
-// Beside API-only routes, Void adds four rules: `/api`, `/api/*`, `/__void` and `/__void/*`.
-it.each([96, 97])(
-  'checks the 100-rule limit after adding Void rules to %i authored paths',
-  async (count) => {
-    writeFileSync(join(root, 'package.json'), JSON.stringify({ devDependencies: { vite: '*' } }));
-    mkdirSync(join(root, 'routes/api'), { recursive: true });
-    writeFileSync(join(root, 'routes/api/hello.ts'), "export const GET = () => 'hello';");
-    const paths = Array.from({ length: count }, (_, index) => `/catalog-${index}`);
-    writeConfig({ cloudflare: { assets: { run_worker_first: paths } } });
-    if (count === 96) {
-      const { artifact } = await prepareDeployArtifact(root);
-      expect(artifact.manifest.assetConfig?.run_worker_first).toHaveLength(100);
-    } else {
-      await expect(prepareDeployArtifact(root)).rejects.toThrow(
-        'cloudflare.assets.run_worker_first in void.config.ts lists 97 rules, and Void adds 4 for its own routes, 101 in total. Cloudflare allows at most 100. Remove 1 of your rules',
-      );
-    }
-  },
-);

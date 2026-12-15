@@ -45,7 +45,6 @@ import {
   managedCloudflareLeftoverNote,
   managedCloudflareRefusal,
   managedCloudflareSkipNotes,
-  managedWorkerFirstNote,
   managedVoidConfig,
 } from './managed-cloudflare-config.ts';
 import { migrateLegacyVoidConfig } from './migrate.ts';
@@ -352,13 +351,9 @@ async function runManagedDeploy(
           cliLog.info('managed_cloudflare_settings_refused', { settings: unprovided.join(', ') });
           throw error;
         }
-        for (const note of [
-          managedCloudflareLeftoverNote(leftovers),
-          managedWorkerFirstNote(voidConfig, manifest),
-        ]) {
-          if (note) {
-            log.info(note);
-          }
+        const note = managedCloudflareLeftoverNote(leftovers);
+        if (note) {
+          log.info(note);
         }
       }
 

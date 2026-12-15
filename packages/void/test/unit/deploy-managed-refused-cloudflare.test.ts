@@ -211,7 +211,7 @@ describe('managed `void deploy` with cloudflare settings it cannot honor', () =>
         preview_urls: false,
         observability: { enabled: true },
         upload_source_maps: true,
-        assets: { run_worker_first: ['/api/*'], not_found_handling: 'single-page-application' },
+        assets: { run_worker_first: ['/api/*'] },
       },
     });
     expect(refusal).toBe('');
@@ -222,7 +222,7 @@ describe('managed `void deploy` with cloudflare settings it cannot honor', () =>
       'Skipping cloudflare.preview_urls, which applies only to `void deploy --platform cloudflare`. The platform gives every project its own URL.',
       "Skipping cloudflare.observability, which applies only to `void deploy --platform cloudflare`. The platform keeps every project's logs. Read them with `void project logs`.",
       "Skipping cloudflare.upload_source_maps, which applies only to `void deploy --platform cloudflare`. Void platforms don't upload source maps.",
-      'Skipping cloudflare.assets.not_found_handling, which applies only to `void deploy --platform cloudflare`. The platform serves assets itself. Configure serving with `routing` in void.config.ts.',
+      'Skipping cloudflare.assets, which applies only to `void deploy --platform cloudflare`. The platform serves assets itself. Configure serving with `routing` in void.config.ts.',
     ]);
   });
 

@@ -1,11 +1,6 @@
 import { appendSqliteClassMigration } from '@void/deploy-core';
 import type { ApplicationAnalysis } from './application-analysis.ts';
 import { SEND_EMAIL_BINDING } from './cli/email-cloudflare.ts';
-import {
-  combineWorkerFirstRules,
-  hasWorkerFirstInclude,
-  workerFirstExclusionNote,
-} from './cli/worker-first-rules.ts';
 import type { resolveLiveBindingConfig } from './cli/wrangler.ts';
 import {
   findBindingNameOwner,
@@ -75,10 +70,6 @@ function currentMigrations(
 type WorkerBindingPatch = {
   patch: Partial<WorkerConfig>;
   versionMetadataBinding: string | undefined;
-  /** Whether `cloudflare.assets.run_worker_first` in void.config.ts sends extra paths to the Worker. */
-  workerFirstAddsRules: boolean;
-  /** The note naming authored exclusions dropped from `run_worker_first`. */
-  workerFirstNote: string | undefined;
 };
 
 export function mergeWorkerBindings(
@@ -180,24 +171,20 @@ export function mergeWorkerBindings(
   // wrangler settings instead of letting the Cloudflare plugin concatenate
   // them with generated rules. This preserves static-first behavior for
   // API-only apps while avoiding asset-served HTML bypassing middleware.
-  // `run_worker_first` in void.config.ts adds to Void's rules, combined so
-  // Cloudflare accepts them and Void's routes keep reaching the Worker.
-  const authoredWorkerFirst = config.cloudflare?.assets?.run_worker_first;
-  let workerFirstAddsRules = false;
-  let workerFirstNote: string | undefined;
+  // An app's own `run_worker_first` would change which layer answers Void's routes, so a
+  // Void-routed app can't set it. Framework apps and `--dir` static deploys still pass it on.
+  if (
+    workerConfig.assets &&
+    !application.framework &&
+    config.cloudflare?.assets?.run_worker_first !== undefined
+  ) {
+    throw new Error(
+      'Void sets cloudflare.assets.run_worker_first from your routes, so void.config.ts cannot set it. Remove it. For paths that need the Worker first, add a route or middleware.',
+    );
+  }
   if (workerConfig.assets && resolved.assets) {
     delete (resolved.assets as Record<string, unknown>).not_found_handling;
     delete (resolved.assets as Record<string, unknown>).run_worker_first;
-    if (authoredWorkerFirst !== undefined) {
-      const combined = combineWorkerFirstRules(
-        (workerConfig.assets as { run_worker_first?: unknown }).run_worker_first,
-        authoredWorkerFirst,
-      );
-      result.assets = { ...workerConfig.assets, run_worker_first: combined };
-      // `false` and exclusions alone send no extra path to the Worker.
-      workerFirstAddsRules = hasWorkerFirstInclude(authoredWorkerFirst);
-      workerFirstNote = workerFirstExclusionNote(authoredWorkerFirst, combined);
-    }
   }
 
   // D1 — auth requires the app DB only for sqlite apps
@@ -585,10 +572,5 @@ export function mergeWorkerBindings(
       ? [{ name: liveConfig.bindingName, class_name: liveConfig.className }]
       : []),
   ]);
-  return {
-    patch: result,
-    versionMetadataBinding,
-    workerFirstAddsRules,
-    workerFirstNote,
-  };
+  return { patch: result, versionMetadataBinding };
 }
