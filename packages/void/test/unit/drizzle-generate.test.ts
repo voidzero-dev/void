@@ -16,6 +16,14 @@ import { generateValidatedSqliteMigrations } from '../../src/drizzle/generate.ts
 import { collectMigrations } from '../../src/migrations/collect.ts';
 import { openMigrationValidationDatabase } from '../../src/migrations/sqlite-validation.ts';
 
+// These cases have no triggers; the trigger cases run `void db generate` in db-triggers-d1.test.ts.
+const noTriggers = {
+  declared: () => [],
+  generateCustom: () => {
+    throw new Error('unexpected custom migration');
+  },
+};
+
 const roots: Array<string> = [];
 function fixture(): string {
   const root = mkdtempSync(packageFixturePath(import.meta.dirname, 'tmp-drizzle-generate-'));
@@ -70,7 +78,7 @@ describe('SQLite migration generation', () => {
       });
     `;
     writeFileSync(schema, schemaSource("token: text('token').default('legacy'),"));
-    await generateValidatedSqliteMigrations(migrations, generate);
+    await generateValidatedSqliteMigrations(migrations, generate, noTriggers);
     expect(collectMigrations(migrations)[0]?.sql).toContain('CREATE TABLE `session`');
     const before = files(migrations);
 
@@ -79,9 +87,9 @@ describe('SQLite migration generation', () => {
       schema,
       schemaSource("token: text('token'), impersonatedBy: text('impersonatedBy'),"),
     );
-    await expect(generateValidatedSqliteMigrations(migrations, generate)).rejects.toThrow(
-      /impersonatedBy/,
-    );
+    await expect(
+      generateValidatedSqliteMigrations(migrations, generate, noTriggers),
+    ).rejects.toThrow(/impersonatedBy/);
     expect(files(migrations)).toEqual(before);
 
     // A subsequent additive change must still generate from the ORIGINAL snapshot.
@@ -91,8 +99,8 @@ describe('SQLite migration generation', () => {
         "token: text('token').default('legacy'), impersonatedBy: text('impersonatedBy'),",
       ),
     );
-    await generateValidatedSqliteMigrations(migrations, generate);
-    const db = await openMigrationValidationDatabase(collectMigrations(migrations));
+    await generateValidatedSqliteMigrations(migrations, generate, noTriggers);
+    const db = openMigrationValidationDatabase(collectMigrations(migrations));
     try {
       expect(db.prepare('PRAGMA table_info(session)').all()).toEqual(
         expect.arrayContaining([
@@ -111,7 +119,7 @@ describe('SQLite migration generation', () => {
     writeFileSync(join(root, '0001.sql'), 'SELECT "impersonatedBy" FROM session;');
     const before = files(root);
     const generate = vi.fn();
-    await expect(generateValidatedSqliteMigrations(root, generate)).rejects.toThrow(
+    await expect(generateValidatedSqliteMigrations(root, generate, noTriggers)).rejects.toThrow(
       /Repair the unapplied migration/,
     );
     expect(generate).not.toHaveBeenCalled();
@@ -127,11 +135,15 @@ describe('SQLite migration generation', () => {
     writeFileSync(join(root, 'README.md'), 'Keep custom files.\n');
     const before = files(root);
     await expect(
-      generateValidatedSqliteMigrations(root, () => {
-        writeFileSync(journal, '{}');
-        writeFileSync(join(meta, '0000_snapshot.json'), '{}');
-        throw new Error('generator failed');
-      }),
+      generateValidatedSqliteMigrations(
+        root,
+        () => {
+          writeFileSync(journal, '{}');
+          writeFileSync(join(meta, '0000_snapshot.json'), '{}');
+          throw new Error('generator failed');
+        },
+        noTriggers,
+      ),
     ).rejects.toThrow(/previous SQL, snapshots and journal were restored/);
     expect(files(root)).toEqual(before);
   });
@@ -139,10 +151,14 @@ describe('SQLite migration generation', () => {
   it('removes newly created migration artifacts after a failed initial generation', async () => {
     const root = join(fixture(), 'migrations');
     await expect(
-      generateValidatedSqliteMigrations(root, () => {
-        mkdirSync(root);
-        writeFileSync(join(root, '0000.sql'), 'INVALID SQL;');
-      }),
+      generateValidatedSqliteMigrations(
+        root,
+        () => {
+          mkdirSync(root);
+          writeFileSync(join(root, '0000.sql'), 'INVALID SQL;');
+        },
+        noTriggers,
+      ),
     ).rejects.toThrow(/0000.sql/);
     expect(existsSync(root)).toBe(false);
   });

@@ -92,7 +92,7 @@ describe('minimum platform version', () => {
   );
 
   it.each([true, false, undefined, 404] as const)(
-    'requires explicit platform support before deploying a Browser Run binding (advertised: %s)',
+    'requires a platform to advertise a capability (advertised: %s)',
     async (browserRun) => {
       fetchMock.mockImplementation(async (input: string) => {
         if (isPlatformDiscoveryRequest(input)) {
@@ -102,13 +102,11 @@ describe('minimum platform version', () => {
           ? Response.json({ error: 'not found' }, { status: 404 })
           : Response.json({ d1ReadReplication: true, browserRun });
       });
-      const result = client().requireBrowserRunSupport();
+      const result = client().requireCapability('browserRun', 'does not support Browser Run');
       if (browserRun === true) {
         await expect(result).resolves.toBeUndefined();
       } else {
-        await expect(result).rejects.toThrow(
-          'does not support Browser Run, which void/image renders with',
-        );
+        await expect(result).rejects.toThrow('does not support Browser Run');
       }
     },
   );
