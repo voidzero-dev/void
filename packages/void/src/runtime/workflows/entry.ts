@@ -7,16 +7,18 @@ import type {
 } from 'cloudflare:workers';
 import { withRuntimeEnv } from '../env/runtime.ts';
 import type { RuntimeEnv } from '../env/runtime.ts';
+import type { WaitUntilHost } from '../request-scope.ts';
 import type { WorkflowClass } from './index.ts';
 
 type StepCallback<T> = (context: WorkflowStepContext) => Promise<T>;
 
 // Workflows invokes these callbacks over RPC. Each invocation needs its own
-// request scope: a D1 session belongs to the step attempt that opened it.
-function scopedStep(step: WorkflowStep, env: RuntimeEnv): WorkflowStep {
+// request scope: a D1 session belongs to the step attempt that opened it. The Workflow's own
+// `ctx` keeps their `waitUntil()` work alive.
+function scopedStep(step: WorkflowStep, env: RuntimeEnv, host: WaitUntilHost): WorkflowStep {
   function scoped<Input, Output>(callback: (input: Input) => Output) {
     return typeof callback === 'function'
-      ? (input: Input) => withRuntimeEnv(env, () => callback(input))
+      ? (input: Input) => withRuntimeEnv(env, () => callback(input), host)
       : callback;
   }
 
@@ -90,7 +92,7 @@ export function createWorkflowEntrypoint(
       if (options.validateEnv) {
         await options.validateEnv(env);
       }
-      return withRuntimeEnv(env, () => super.run(event, scopedStep(step, env)), this.ctx);
+      return withRuntimeEnv(env, () => super.run(event, scopedStep(step, env, this.ctx)), this.ctx);
     }
   };
 }

@@ -27,6 +27,7 @@ function later<T>(value: T, ms = 5): Promise<T> {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe('waitUntil', () => {
@@ -79,6 +80,14 @@ describe('waitUntil', () => {
     const events: Array<string> = [];
     withRuntimeEnv({}, () => waitUntil(later('done').then((value) => void events.push(value))));
     await vi.waitFor(() => expect(events).toEqual(['done']));
+  });
+
+  it('throws on workerd when the entry point passed no waitUntil', () => {
+    // workerd would cancel the work once the response ends, so a missing hand-off fails loudly.
+    vi.stubGlobal('navigator', { userAgent: 'Cloudflare-Workers' });
+    expect(() => withRuntimeEnv({}, () => waitUntil(Promise.resolve()))).toThrow(
+      "waitUntil() can't keep this invocation alive",
+    );
   });
 
   it('throws outside a request', () => {

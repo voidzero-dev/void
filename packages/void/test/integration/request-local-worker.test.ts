@@ -77,13 +77,21 @@ export default async function (batch, env) {
 `,
   // Background work that outlives the response, from a route and from a queue consumer,
   // whose handler gets no ctx of its own.
+  // The route's write waits for the test to set `release:<id>`, so the test can see the
+  // response before the write, then the write after it, without racing a timer.
   'routes/background.ts': `import { waitUntil } from 'void';
 export function GET(c) {
   const id = c.req.query('id');
   waitUntil(
-    new Promise((resolve) => setTimeout(resolve, 50)).then(() =>
-      c.env.EVENTS.put('background:' + id, '"written"'),
-    ),
+    (async () => {
+      for (let attempt = 0; attempt < 500; attempt++) {
+        if ((await c.env.EVENTS.get('release:' + id)) !== null) {
+          await c.env.EVENTS.put('background:' + id, '"written"');
+          return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+    })(),
   );
   return c.text('sent');
 }
@@ -298,10 +306,11 @@ describe('the request scope in a generated Worker', () => {
   });
 
   it('sends the response first and finishes waitUntil() work after it', async () => {
+    const kv = await runtime.getKVNamespace('EVENTS');
     const response = await runtime.dispatchFetch(new URL('/background?id=a', url));
     expect(await response.text()).toBe('sent');
-    const kv = await runtime.getKVNamespace('EVENTS');
     expect(await kv.get('background:a')).toBeNull();
+    await kv.put('release:a', '1');
     expect(await event('background:a')).toBe('written');
   });
 

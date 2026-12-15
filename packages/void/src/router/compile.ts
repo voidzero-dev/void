@@ -1149,7 +1149,7 @@ function compilePrerenderCollector(
       ? `      return [...new Set(paths.map((path) => path.endsWith("/") ? path : path + "/"))];`
       : `      return [...new Set(paths)];`,
     `    });`,
-    `  });`,
+    `  }, ctx);`,
     `}`,
     '',
   );

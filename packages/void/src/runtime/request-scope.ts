@@ -41,21 +41,20 @@ const shared = globalThis as { [REQUEST_SCOPE_SYMBOL]?: AsyncLocalStorage<Runtim
 shared[REQUEST_SCOPE_SYMBOL] ??= new AsyncLocalStorage<RuntimeRequestScope>();
 const requestScopeStorage: AsyncLocalStorage<RuntimeRequestScope> = shared[REQUEST_SCOPE_SYMBOL];
 
-/**
- * Nuxt's handler has no `ctx` to pass, so workerd's request-bound `waitUntil` serves it.
- * Node targets have neither: the server process keeps the work running.
- */
-let platformWaitUntil: ((promise: Promise<unknown>) => void) | undefined;
-if (typeof navigator !== 'undefined' && navigator.userAgent === 'Cloudflare-Workers') {
-  // oxlint-disable-next-line unicorn/prefer-top-level-await -- Keep this runtime module synchronous for other targets.
-  (import('cloudflare:workers') as Promise<{ waitUntil?: (promise: Promise<unknown>) => void }>)
-    .then((mod) => {
-      platformWaitUntil = mod.waitUntil;
-    })
-    .catch(() => {});
+function onWorkerd(): boolean {
+  return typeof navigator !== 'undefined' && navigator.userAgent === 'Cloudflare-Workers';
 }
 
 function trackBackgroundWork(scope: RuntimeRequestScope, promise: Promise<unknown>): void {
+  // workerd cancels a request's work once the response ends unless its own `waitUntil` holds
+  // it, so every entry point there passes one. Node targets have none: the server process
+  // keeps the work running.
+  if (!scope.host && onWorkerd()) {
+    throw new Error(
+      "waitUntil() can't keep this invocation alive: the entry point that opened the request " +
+        "passed Void no execution context. This is a bug in Void's integration; please report it.",
+    );
+  }
   const work: Promise<void> = Promise.resolve(promise).then(
     () => {},
     (error: unknown) => {
@@ -68,11 +67,7 @@ function trackBackgroundWork(scope: RuntimeRequestScope, promise: Promise<unknow
   );
   scope.background.add(work);
   void work.then(() => scope.background.delete(work));
-  if (scope.host) {
-    scope.host.waitUntil(work);
-  } else {
-    platformWaitUntil?.(work);
-  }
+  scope.host?.waitUntil(work);
 }
 
 /** @internal Read a local without throwing outside a request. */
@@ -111,7 +106,8 @@ export function openRequest<T>(fn: () => T, sharesD1Session: boolean, host?: Wai
   const scope = createScope(sharesD1Session, host);
   const result = requestScopeStorage.run(scope, fn);
   // The build moves on once a prerendered page returns, so the page's background work
-  // finishes first.
+  // finishes first. This covers Void's own pages, whose requests open here; work started while
+  // the body streams, or in a framework's prerender, isn't waited for.
   if (result instanceof Promise && isPrerender()) {
     const pending: Promise<unknown> = result;
     return pending.then(async (value) => {
