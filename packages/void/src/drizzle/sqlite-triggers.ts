@@ -347,7 +347,8 @@ export function restoreSqliteTriggers(
 /**
  * Bring a live database's triggers in line with the schema, for `void db push`. `before` holds
  * the triggers read before drizzle-kit pushed: a trigger the schema doesn't declare that the
- * push's table rebuild deleted is put back from its original SQL.
+ * push's table rebuild deleted is put back from its original SQL. Changes nothing if any trigger
+ * can't be created.
  */
 export function applySqliteTriggers(
   db: DatabaseSync,
@@ -355,6 +356,21 @@ export function applySqliteTriggers(
     before,
     declared,
   }: { before: Array<SqliteTriggerDefinition>; declared: Array<SqliteTriggerDefinition> },
+): void {
+  db.exec('BEGIN');
+  try {
+    syncSqliteTriggers(db, before, declared);
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+}
+
+function syncSqliteTriggers(
+  db: DatabaseSync,
+  before: Array<SqliteTriggerDefinition>,
+  declared: Array<SqliteTriggerDefinition>,
 ): void {
   const current = new Map(
     readSqliteTriggers(db).map((trigger) => [trigger.name.toLowerCase(), trigger]),

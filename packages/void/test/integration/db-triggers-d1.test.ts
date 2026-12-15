@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import {
+  appendFileSync,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -362,6 +363,30 @@ describe('void db push with SQLite triggers', { timeout: 120_000 }, () => {
       { postId: 1, action: 'created' },
       { postId: 2, action: 'created' },
     ]);
+  });
+});
+
+describe('void db push with a trigger SQLite rejects', { timeout: 120_000 }, () => {
+  it('puts the triggers back as they were', () => {
+    writeSchema();
+    voidCli('db', 'push');
+    const databasePath = resolveLocalD1Target(root).databasePath;
+
+    // drizzle-kit exits 0 after an abort at its prompt, leaving tables the declared triggers may
+    // not fit. A trigger SQLite rejects reaches the same point without a terminal.
+    writeSchema({ action: 'inserted' });
+    appendFileSync(
+      join(root, 'db/schema.ts'),
+      "\nexport const aBroken = sqliteTrigger('a_broken', { on: posts, timing: 'after', event: 'delete', run: () => sql`NOT VALID SQL` });\n",
+    );
+    const { status, output } = runVoid('db', 'push');
+    expect(status).not.toBe(0);
+    expect(output).toContain('syntax error');
+
+    using db = new DatabaseSync(databasePath);
+    expect(triggers(db).map((trigger) => trigger.name)).toEqual(['posts_audit']);
+    db.exec("INSERT INTO posts (id, title) VALUES (1, 'a')");
+    expect(auditRows(db)).toEqual([{ postId: 1, action: 'created' }]);
   });
 });
 

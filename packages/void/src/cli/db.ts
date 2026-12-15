@@ -515,20 +515,30 @@ async function runPush(root: string, dialect: DatabaseDialect): Promise<void> {
       dropSqliteTrigger(db, trigger.name);
     }
   }
-  const pushed = await runDrizzleKitWithDatabaseUrl(root, databasePath, dialect, 'push', {
-    additionalSchemas,
-    tablesFilter: [...INTERNAL_TABLES, '_migrations', '_cf_KV', migrationsTable].map(
-      (table) => `!${escape(table, { magicalBraces: true })}`,
-    ),
-  });
-  using db = new DatabaseSync(databasePath);
-  if (pushed) {
-    applySqliteTriggers(db, { before, declared });
-    return;
+  let failure: unknown;
+  try {
+    const pushed = await runDrizzleKitWithDatabaseUrl(root, databasePath, dialect, 'push', {
+      additionalSchemas,
+      tablesFilter: [...INTERNAL_TABLES, '_migrations', '_cf_KV', migrationsTable].map(
+        (table) => `!${escape(table, { magicalBraces: true })}`,
+      ),
+    });
+    if (pushed) {
+      using db = new DatabaseSync(databasePath);
+      applySqliteTriggers(db, { before, declared });
+      return;
+    }
+  } catch (error) {
+    failure = error;
   }
-  // The tables are as they were, or partly pushed: put back the triggers dropped above as they
-  // were, not as declared, since a declaration may refer to a column the push didn't add.
+  // drizzle-kit failed or couldn't start, or the declared triggers don't fit the tables it left:
+  // it exits 0 after an abort at its prompt. The tables are as they were, or partly pushed, so put
+  // back the triggers dropped above as they were, not as declared.
+  using db = new DatabaseSync(databasePath);
   const lost = restoreSqliteTriggers(db, before);
+  if (failure !== undefined) {
+    log.error(failure instanceof Error ? failure.message : String(failure));
+  }
   if (lost.length > 0) {
     log.warn(
       `Could not restore these triggers after the failed push: ${lost.join(', ')}. Fix the schema and run \`void db push\` again to recreate them.`,
