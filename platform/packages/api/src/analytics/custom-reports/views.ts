@@ -111,6 +111,8 @@ export type CustomReportRunBody = {
   columns: Array<ReportResultColumn>;
   rows: Array<Array<ReportResultCell>>;
   message?: string;
+  /** A preview only: the same preview from the last 5 minutes, served again without a read. */
+  reused?: true;
 };
 
 export type CustomReportCheckBody =

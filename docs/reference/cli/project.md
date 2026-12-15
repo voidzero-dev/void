@@ -381,6 +381,8 @@ void project reports submit agent-files
 | `--project <name>`  | Use a project other than the linked one.                                         | linked project     |
 | `--json`            | Print the platform's answer as JSON.                                             | off                |
 
+Running the preview again within 5 minutes, without editing the report and with the same `--window`, prints the stored answer and its age. It makes no new read and doesn't count toward the preview limit. In JSON output, it has `reused: true`.
+
 Report names use letters, digits, `-`, `_` and `.`. A CSV export marks text cells that start with `=`, `+`, `-`, `@`, a tab or a carriage return with a leading `'`, so a spreadsheet does not run them. For the query language, the columns and the limits, see [Custom reports](/guide/analytics#custom-reports). Custom reports need a project hosted on a Void platform.
 
 ## `void project rollback [deployId]` {#void-project-rollback-deployid}

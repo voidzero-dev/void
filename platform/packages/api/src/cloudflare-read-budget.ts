@@ -5,8 +5,8 @@
  * Cloudflare allows that token 1,200 calls per 5 minutes. Going over blocks
  * the token for about 5 minutes, deploys included. So reads that a person
  * triggers (dashboard pages, CLI commands, operator reads) share a sliding
- * window of 300 units per 300 s (GraphQL at most 30 of them). The other 900
- * stay for deploys and background work.
+ * window of 300 units per 300 s (GraphQL at most 30 of them, custom report
+ * previews at most 100). The other 900 stay for deploys and background work.
  *
  * Maintainer rules:
  * - A new user-triggered Cloudflare read must take the budget: call

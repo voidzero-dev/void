@@ -67,6 +67,7 @@ const DONE: DoneCopy = {
   saved:
     'New revision saved as a draft. The approved revision keeps running until this one is approved.',
   preview: 'Preview finished.',
+  reused: 'Showing the preview from the last 5 minutes. No new read ran and no preview was used.',
   submitted:
     'Submitted. The platform estimates its cost, then approves it or queues it for an administrator.',
   paused: 'Report paused.',
@@ -349,7 +350,7 @@ export const actions = {
       redirect: reportsHref(slug, {
         report: reportId,
         run: isResourceId(runId) ? runId : undefined,
-        done: 'preview',
+        done: run?.reused ? 'reused' : 'preview',
       }),
     };
   }),

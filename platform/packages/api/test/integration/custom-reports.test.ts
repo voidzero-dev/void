@@ -13,6 +13,7 @@ import {
   vi,
 } from 'vite-plus/test';
 import { INSIGHTS_CAPS_SETTING } from '../../src/analytics/custom-reports/caps.ts';
+import { nextRunAt } from '../../src/analytics/custom-reports/result.ts';
 import { pruneCustomReports } from '../../src/analytics/custom-reports/runner.ts';
 import { pauseReport, resumeReport } from '../../src/analytics/custom-reports/store.ts';
 import { defaultInsightsCapacity } from '../../src/analytics/insights/capacity.ts';
@@ -26,6 +27,7 @@ import {
 } from '../../src/analytics/insights/plan.ts';
 import { emptyInsightsState } from '../../src/analytics/insights/scheduler.ts';
 import type { InsightsScheduler, InsightsState } from '../../src/analytics/insights/scheduler.ts';
+import { BUDGET_STATE_KEY } from '../../src/cloudflare-read-budget-store.ts';
 import { app } from '../../src/index.ts';
 import { setPlatformSetting } from '../../src/platform-settings.ts';
 import {
@@ -353,7 +355,8 @@ describe('custom reports: save → check → preview → submit → estimate →
     });
     expect(h.state().lastTick?.tier2).toMatchObject({ estimates: 1, calls: 1 });
 
-    // The scheduled run at its slot, with formula-like text in a string cell.
+    // The first run is due at the next 5-minute boundary, with formula-like text in a string cell.
+    expect(active.next_run_at).toBe('2026-12-14 10:05:00+00');
     fake.answer = () =>
       Response.json({
         data: [
@@ -361,11 +364,6 @@ describe('custom reports: save → check → preview → submit → estimate →
           { c1: '/docs/a', c2: '@agent', c3: '7' },
         ],
       });
-    await env.db
-      .update(customReports)
-      .set({ next_run_at: new Date(HOUR + 5 * MINUTE_MS).toISOString() })
-      .where(eq(customReports.id, report.id));
-    await h.poke();
     await h.tick(HOUR + 7 * MINUTE_MS);
     expect(fake.tier2).toHaveLength(3);
     expect(fake.tier2[2]).toContain("timestamp < toDateTime ( '2026-12-14 10:05:00' )");
@@ -373,8 +371,9 @@ describe('custom reports: save → check → preview → submit → estimate →
     const scheduled = (await runsOf(report.id)).filter((run) => run.kind === 'scheduled');
     expect(scheduled).toHaveLength(1);
     expect(scheduled[0]).toMatchObject({ status: 'ok', rows: 2, sensitive: true, estimated: true });
-    expect(Date.parse((await reportRow(report.id)).next_run_at ?? '')).toBeGreaterThan(
-      HOUR + 5 * MINUTE_MS,
+    // Then the report runs on its hashed slot.
+    expect(Date.parse((await reportRow(report.id)).next_run_at ?? '')).toBe(
+      nextRunAt(report.id, '1h', HOUR + 5 * MINUTE_MS),
     );
 
     const csv = await act(h, user.jwt, report, 'runs/latest?format=csv', 'GET');
@@ -493,7 +492,7 @@ describe('per-owner caps', () => {
 
     // Deleting a report or a project does not give the quota back.
     await act(h, user.jwt, reports[0], '', 'DELETE');
-    expect((await act(h, user.jwt, reports[1], 'preview')).status).toBe(429);
+    expect((await act(h, user.jwt, reports[11], 'preview')).status).toBe(429);
 
     expect(await statuses(reports.slice(1, 7), 'submit')).toEqual([200, 200, 200, 200, 200, 429]);
 
@@ -685,6 +684,72 @@ describe('per-owner caps', () => {
   });
 });
 
+describe('preview reuse and share', () => {
+  it('serves the same preview again for 5 minutes with no read, quota or unit', async () => {
+    const fake = fakeAnalytics();
+    const h = harness();
+    const { user, project } = await owner('pro');
+    const report = await createReport(h, user.jwt, project.id);
+    const preview = async (window: string) => {
+      const response = await act(h, user.jwt, report, 'preview', 'POST', { window });
+      expect(response.status).toBe(200);
+      return response.json<{ run: { status: string }; rows: Array<unknown>; reused?: true }>();
+    };
+    const quotaUsed = async () =>
+      (
+        await env.db
+          .select()
+          .from(customReportOwnerEvents)
+          .where(eq(customReportOwnerEvents.owner_id, user.id))
+      ).length;
+
+    const first = await preview('1h');
+    expect(first.reused).toBeUndefined();
+    vi.setSystemTime(NOW + 4 * MINUTE_MS);
+    expect(await preview('1h')).toEqual({ ...first, reused: true });
+    expect(fake.tier2).toHaveLength(1);
+    expect(h.budget.calls.begin).toBe(1);
+    expect(await quotaUsed()).toBe(1);
+
+    // Another window length is a new read.
+    expect((await preview('2h')).reused).toBeUndefined();
+    expect(fake.tier2).toHaveLength(2);
+    // A failed preview is never served again.
+    const answer = fake.answer;
+    fake.answer = () => new Response('down', { status: 500 });
+    expect((await preview('3h')).run.status).toBe('failed');
+    fake.answer = answer;
+    expect(await preview('3h')).toMatchObject({ run: { status: 'ok' } });
+    expect(fake.tier2).toHaveLength(4);
+    // At 5 minutes the first preview is too old.
+    vi.setSystemTime(NOW + 5 * MINUTE_MS);
+    expect((await preview('1h')).reused).toBeUndefined();
+    expect(fake.tier2).toHaveLength(5);
+    expect(h.budget.calls.begin).toBe(5);
+    expect(await quotaUsed()).toBe(5);
+  });
+
+  it('answers busy when previews used their 100 units of the window', async () => {
+    const fake = fakeAnalytics();
+    const h = harness();
+    const { user, project } = await owner('pro');
+    const report = await createReport(h, user.jwt, project.id);
+    h.budget.storage.set(BUDGET_STATE_KEY, {
+      slots: [[NOW - MINUTE_MS, 100, 0, 0, 100]],
+      blockedUntil: 0,
+      graphqlBlockedUntil: 0,
+    });
+    const response = await act(h, user.jwt, report, 'preview');
+    expect(response.status).toBe(503);
+    // The preview units end at NOW - 60 s + 310 s.
+    expect(response.headers.get('retry-after')).toBe('250');
+    expect(await response.json()).toMatchObject({ error: 'platform busy', retryAfterSeconds: 250 });
+    expect(fake.tier2).toEqual([]);
+    // Nothing ran, so the owner keeps the hourly preview.
+    expect(await env.db.select().from(customReportOwnerEvents)).toEqual([]);
+  });
+});
+
 describe('admin queue', () => {
   it('self-hosted: queues for review; approving a stale revision answers 409', async () => {
     fakeAnalytics();
@@ -742,6 +807,17 @@ describe('admin queue', () => {
       .from(customReportRevisions)
       .where(eq(customReportRevisions.id, secondRevision));
     expect(revision).toMatchObject({ decision: 'approved', decided_by: admin.id });
+
+    // Approved at 10:07: the first run is due at 10:10, not at the daily slot. It reads
+    // the whole 30-day window up to 10:10, then the report moves onto its daily slot.
+    expect((await reportRow(report.id)).next_run_at).toBe('2026-12-14 10:10:00+00');
+    await h.tick(HOUR + 12 * MINUTE_MS);
+    expect((await runsOf(report.id)).filter((run) => run.kind === 'scheduled')).toMatchObject([
+      { status: 'ok', window_from: '2026-11-14 10:10:00+00', window_to: '2026-12-14 10:10:00+00' },
+    ]);
+    expect(Date.parse((await reportRow(report.id)).next_run_at ?? '')).toBe(
+      nextRunAt(report.id, '1d', HOUR + 10 * MINUTE_MS),
+    );
 
     // A second approval of the same revision is stale too (it is no longer pending).
     const late = await adminPost(`revisions/${secondRevision}/reject`, { note: 'too late' });

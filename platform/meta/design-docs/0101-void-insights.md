@@ -38,7 +38,7 @@ Tier 2 lets owners save their own SQL ("custom reports").
                                  ▼                      │
  ┌───────── InsightsScheduler (single SQLite DO, alarm at :02 :07 …) ────────────┐
  │ gate (disabled / staging / sandbox-drain) → due jobs by lane → peak check     │
- │ → AE queries (2-3 at once, 25 s) → one Postgres txn per shard → watermark     │
+ │ → AE queries (up to 3 at once, 25 s) → one Postgres txn per shard → watermark │
  └──────────────────────────────┬─────────────────────────────────────────────────┘
                                 ▼ Hyperdrive
  Postgres  insight_core  5m (26 h) → 1h (8 d) → 1d (91 d)
@@ -66,7 +66,7 @@ Query families, each one cross-project query per shard:
 | --- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | D1  | Incremental rollup pyramid: read only the newest window from AE, one query for all projects, build every range in Postgres.                                                                               |
 | D2  | Families CORE, SETTLE, D1-D5, plus a daily AE pass of D1-D5 over the closed UTC day. Deploys come from CORE through blob19.                                                                               |
-| D3  | Tiers: CORE 5m hosted / 15m self-hosted; D5 30m / 1h; SETTLE + D1-D4 hourly as one per-shard bundle in 10 slots (hh+1:04 … :49); new projects D1-D4 every 15 min for 2 h; deploy boost D5 at 15m for 2 h. |
+| D3  | Tiers: CORE 5m hosted / 15m self-hosted; D5 30m / 1h; SETTLE + D1-D5 hourly as one per-shard bundle in 10 slots (hh+1:02 … :47); new projects D1-D4 every 15 min for 2 h; deploy boost D5 at 15m for 2 h. |
 | D4  | SETTLE re-reads each closed hour at hour grain. 5m rows self-correct through the CORE overlap.                                                                                                            |
 | D5  | p50/p95 from `quantileExactWeighted` per bucket; a geometric histogram for merged points, marked ≈. Bins: see Phase 0 check 3.                                                                            |
 | D6  | Read channel: REST with a new ReadKind `scheduled`, 150 per 5 min, in the same counter DO. The Analytics SQL binding is out of scope.                                                                     |
@@ -77,12 +77,12 @@ Query families, each one cross-project query per shard:
 | D11 | Row v2 reuses blobs 11-15 on every row; blob19 = deploy ID; double6 = 2; double7 content class; double8 cache status; double9 visit flag; double10 preview flag; blob20 stays free.                       |
 | D12 | Core and dims rows upsert per bucket with an `IS DISTINCT FROM` guard. 24h/7d lists merge at read time (60 s cache). `insight_lists` holds only 30d/90d.                                                  |
 | D13 | Extend `GET /projects/:id/analytics` with `?report=`. `host` is served from rollups; `path` keeps today's live code path. Only Tier 2 routes are new.                                                     |
-| D14 | Retention: 1d rows 91 days; Tier 2 snapshots 91 days by window age.                                                                                                                                       |
+| D14 | Retention: 1d core rows 91 days by default (`coreDailyRetentionDays`, 91-181); 1d dims 91 days; Tier 2 snapshots 91 days by window age.                                                                   |
 | D15 | Tier 2: the compiler is the security boundary; approval is only a cost gate. Hosted auto-approves within caps; self-hosted needs an admin unless auto-approve is on (default off).                        |
 | D16 | No built-in per-owner limits: platform admins set Tier 2 caps per plan, counted per owner across all projects. Unset or 0 = no limit, hosted and self-hosted. Platform capacity still applies.            |
 | D17 | Phase 0 spike before production code (this document).                                                                                                                                                     |
 | D18 | Capacity is planned on the peak of any 310 s window from the job plan. Catch-up and backfill use their own lane, ≤20 per 5 min.                                                                           |
-| D19 | Preview requests carry double10 = 1 and are left out of CORE, D4 and D5. Deploys lists only production deployment IDs.                                                                                    |
+| D19 | Preview requests carry double10 = 1 and are left out of CORE, SETTLE, D1-D5 and Tier 2 (unless the SQL reads `is_preview`); pre-v2 rows read 0 and stay in. Deploys lists only production deployment IDs. |
 | D20 | Tier 2 jobs run round-robin by owner; a run that misses its slot by more than one period is skipped. The submit estimate is a scheduled Tier 2 job.                                                       |
 | D21 | Minimal mode applies at read time to stored dims, lists and Tier 2 snapshots, and stored path data is pruned once minimal mode is seen.                                                                   |
 | D22 | Legacy `stale` is set only when the scheduler is held back. Freshness goes in `generatedAt`, tier and gaps.                                                                                               |
@@ -164,7 +164,7 @@ Functions on REST (one probe each):
 | `HAVING`, `OFFSET`, `FROM (SELECT …)` subquery, `--` and `/* */` comments                                                                                             |                                                                                |
 
 For Tier 2: `quantile(q, x)` maps to `quantileExactWeighted(q)(x, _sample_interval)`;
-`min`/`max` take numbers only; `position` is emitted in the `IN` form. The compiler must
+`min`/`max` take numbers and times, never strings (AE refuses them; `MAX(timestamp)` already runs in `routes/usage.ts`); `position` is emitted in the `IN` form. The compiler must
 reject subqueries itself (AE accepts them) and assert no comment token in its output (AE
 honours both comment forms).
 
@@ -247,7 +247,7 @@ own-host referrers on the API side as today.
 Code lives in [analytics/schema.ts](../../packages/api/src/analytics/schema.ts) and
 [analytics/insights/](../../packages/api/src/analytics/insights/).
 
-- Tables: `insight_core`, `insight_dims`, `insight_lists` (migration 0072), all cascading on
+- Tables: `insight_core`, `insight_dims`, `insight_lists` (migration 0082), all cascading on
   `projects.id`. `latency_bins` holds 49 bins (48 bounds plus the tail). `body_hash` is hex text.
 - Writes go through one `INSERT ... SELECT FROM jsonb_to_recordset ... JOIN projects` per 500
   rows, so deleted or unknown projects are dropped. Only `status = active` projects are
@@ -256,9 +256,10 @@ Code lives in [analytics/schema.ts](../../packages/api/src/analytics/schema.ts) 
   (default 150, admin range 50-300). It never reduces the 300 user reads. A token 429 sets the
   shared block, which stops both; a GraphQL block does not stop scheduled reads.
 - `insights:capacity` in `platform_settings` is read leniently field by field. It reaches the
-  DO through the hourly cron poke and is cached in DO storage, so a quiet tick opens no
-  Postgres connection. Phase 6 must poke on admin save.
-- Per-tick cap is fixed at scheduled window / 2. A Ratelimit `r=` under 200 skips catch-up.
+  DO through the hourly cron poke and the poke an admin save sends, and is cached in DO
+  storage, so a quiet tick opens no Postgres connection.
+- Per-tick cap is fixed at scheduled window / 2. A Ratelimit `r=` under 200 skips every low
+  lane: new projects, boost, Tier 2, catch-up and backfill.
 - `InsightsScheduler` alarms at boundary + 2 min (+5 min after three SETTLE drifts over 1%).
   Lanes run CORE, then SETTLE, then catch-up (newest first, 6 h chunks, 24 h horizon, then a gap
   record). Watermarks move only after the Postgres commit. A too-large answer splits the shard
@@ -269,7 +270,8 @@ Code lives in [analytics/schema.ts](../../packages/api/src/analytics/schema.ts) 
   security scheduler uses; the runtime manifest carries `insights: 1`, and rollback below
   that runtime is refused.
 - Built in Phase 4 (below): DIMS, the daily job, new-project and boost lanes, launch backfill,
-  pruning and the degrade ladder. Not yet built: the Tier 2 lane and the admin meter.
+  pruning and the degrade ladder. The Tier 2 lane and the admin meter came later (Phases 8
+  and 6).
 
 ## Phase 4 as built
 
@@ -398,7 +400,7 @@ create/edit ─▶ draft ─submit─▶ estimating ─(Tier 2 lane: 1 count+SUM
 active ─5 failures─▶ paused(failing) · plan downgrade ─▶ newest paused(over_cap)
 ```
 
-- Tables (migration 0073): `custom_reports` (state, approved tier/window/row cap,
+- Tables (migration 0082): `custom_reports` (state, approved tier/window/row cap,
   `approved_revision_id` and `current_revision_id` SET NULL, `next_run_at`),
   `custom_report_revisions` (Void SQL, compiled SQL, columns, sensitive columns, requested
   tier/window, estimate, decision), `custom_report_runs` (kind scheduled/manual/preview/
@@ -411,8 +413,11 @@ active ─5 failures─▶ paused(failing) · plan downgrade ─▶ newest pause
   (`?format=csv|json` → attachment, `nosniff`, `no-store`). Every lookup is scoped by
   project, report and run. Read = `read` capability; every write = `settings`.
   Create/PATCH refuse SQL that does not compile (422 with line and column per error).
-- Preview: compile, then the owner's hourly quota, then one unit of the 300 user window,
-  at most 24h and 100 rows. Kept 24 h for counting; only the newest 3 per report keep
+- Preview: compile; then the newest `ok` or `truncated` preview of the same revision and
+  window length started under 5 min ago is served again with `reused: true` (no AE call,
+  quota or unit). Otherwise the owner's hourly quota, then one `preview` unit: it counts in
+  the 300 user window and in a preview share of 100 per window (503 busy when full). At
+  most 24h and 100 rows. Kept 24 h for counting; only the newest 3 per report keep
   their rows.
 - Caps: `plans:insights-caps` per plan id, field by field over the defaults. Void sets no
   per-owner limits (D16): every plan, hosted or self-hosted, defaults to any number of
@@ -429,6 +434,8 @@ active ─5 failures─▶ paused(failing) · plan downgrade ─▶ newest pause
   their own record, not in the Insights call record, so they never count against the
   Insights soft cap.
 - Schedule: `next_run_at = k × period + hash(report id) mod (period / 5 min) × 5 min`.
+  Approval sets the first `next_run_at` to the next 5-minute boundary, so the first result
+  comes 2-7 min after approval; that run moves the report onto its slot.
 - Retention (hourly cron, 500-row batches): runs whose window ended over 91 days ago;
   failed/skipped/estimate runs after 7 days; scheduled runs past the newest 30 or 5 MiB per
   report; owner events after 2 h. Minimal mode clears `result` of every sensitive run, and

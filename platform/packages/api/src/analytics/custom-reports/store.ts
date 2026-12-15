@@ -23,7 +23,7 @@ import {
 } from '../../schema.ts';
 import type { CustomReportState } from '../../schema.ts';
 import type { InsightTier, InsightsCapacity } from '../insights/capacity.ts';
-import { HOUR_MS } from '../insights/plan.ts';
+import { HOUR_MS, TICK_MS, floorTo } from '../insights/plan.ts';
 import { compileReport } from '../report-sql/index.ts';
 import type { CompileReportResult, ReportColumnInfo } from '../report-sql/index.ts';
 import {
@@ -388,13 +388,13 @@ export async function deleteReport(db: DbOrTx, report: CustomReportRow): Promise
 
 /**
  * Takes one preview or submit from the owner's hourly quota, counted across
- * all of their projects. False when the quota is used up; a limit of 0 means
- * no limit, and the use is still recorded.
+ * all of their projects. Returns the use's ID, or null when the quota is used
+ * up; a limit of 0 means no limit, and the use is still recorded.
  */
 export async function takeOwnerQuota(
   db: DbOrTx,
   input: Readonly<{ ownerId: string; kind: 'preview' | 'submit'; limit: number; now: number }>,
-): Promise<boolean> {
+): Promise<string | null> {
   return db.transaction(async (tx) => {
     await tx.execute(
       sql`SELECT pg_advisory_xact_lock(hashtextextended(${`void:tier2-quota:${input.ownerId}`}, 0))`,
@@ -403,16 +403,22 @@ export async function takeOwnerQuota(
       input.limit > 0 &&
       (await ownerQuotaUsed(tx, input.ownerId, input.kind, input.now)) >= input.limit
     ) {
-      return false;
+      return null;
     }
+    const id = generateId('cre');
     await tx.insert(customReportOwnerEvents).values({
-      id: generateId('cre'),
+      id,
       owner_id: input.ownerId,
       kind: input.kind,
       at: new Date(input.now).toISOString(),
     });
-    return true;
+    return id;
   });
+}
+
+/** Gives back a use taken by takeOwnerQuota, when nothing ran. */
+export async function releaseOwnerQuota(db: DbOrTx, id: string): Promise<void> {
+  await db.delete(customReportOwnerEvents).where(eq(customReportOwnerEvents.id, id));
 }
 
 /** Uses of an owner's quota in the last hour (shown as "previews left"). */
@@ -463,13 +469,13 @@ export async function submitReport(
       `Your plan allows custom reports every ${input.caps.tiers.join(', ')}. Save the report with one of these tiers.`,
     );
   }
-  const allowed = await takeOwnerQuota(db, {
+  const used = await takeOwnerQuota(db, {
     ownerId: input.ownerId,
     kind: 'submit',
     limit: input.caps.submitsPerHour,
     now: input.now,
   });
-  if (!allowed) {
+  if (used === null) {
     throw new CustomReportError(
       429,
       'submit limit',
@@ -727,7 +733,12 @@ type ApprovalSettings = Readonly<{
   rowCap: number;
 }>;
 
-/** Marks `revisionId` approved and starts its schedule. Runs inside the caller's lock. */
+/**
+ * Marks `revisionId` approved and starts its schedule. Runs inside the caller's lock.
+ * The first run is due at the next 5-minute boundary, not the hashed slot, so the
+ * first result does not wait up to a whole tier period; that run moves the report
+ * onto its slot.
+ */
 async function activate(
   tx: DbOrTx,
   report: CustomReportRow,
@@ -752,7 +763,7 @@ async function activate(
       row_cap: settings.rowCap,
       approved_at: new Date(now).toISOString(),
       consecutive_failures: 0,
-      next_run_at: new Date(nextRunAt(report.id, settings.tier, now)).toISOString(),
+      next_run_at: new Date(floorTo(now, TICK_MS) + TICK_MS).toISOString(),
       updated_at: sql`now()`,
     })
     .where(eq(customReports.id, report.id))

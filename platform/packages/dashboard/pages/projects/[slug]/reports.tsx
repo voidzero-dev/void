@@ -394,7 +394,8 @@ function ReportDetail({
               </select>
             </label>
             <p className="dashboard-description">
-              A preview runs the saved revision now and returns at most 100 rows.
+              A preview runs the saved revision now and returns at most 100 rows. The same preview
+              within 5 minutes shows the stored answer.
               {usage.previewsPerHour === 0
                 ? ' The owner’s plan has no preview limit.'
                 : ` It uses one of the owner’s ${usage.previewsPerHour} previews per hour (${usage.previewsLeft ?? 0} left).`}

@@ -83,6 +83,8 @@ export type ReportRunBody = {
   columns: Array<{ name: string; type: string }>;
   rows: Array<Array<ReportCell>>;
   message?: string;
+  /** A preview only: the same preview from the last 5 minutes, served again without a read. */
+  reused?: true;
 };
 
 export type ReportSqlError = { message: string; line: number; column: number };

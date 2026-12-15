@@ -185,6 +185,12 @@ describe('rendered help advertises the flags the parser honours', () => {
     }
   });
 
+  it('points `project reports` to the built-in reports', () => {
+    expect(render(['project', 'reports'])).toContain(
+      'Built-in reports: void project analytics --report <name>.',
+    );
+  });
+
   it('lists the `project requests` flags', () => {
     const page = render(['project', 'requests']);
     for (const flag of ['--status <filter>', '--range <range>', '--limit <n>', '--json']) {

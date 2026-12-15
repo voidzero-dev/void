@@ -1,9 +1,10 @@
 /**
  * Deploy boost (design doc 0101 "scheduler"): when a production deploy goes
  * live, the Errors and Performance path lists of that project refresh every
- * 15 minutes for 2 hours. Paid hosted plans and self-hosted installs get it;
- * the scheduler admits at most 2 boosts per owner per hour and spends at most
- * `boostCap` calls per window on them.
+ * 15 minutes for 2 hours. Every plan gets it unless an administrator turns it
+ * off for that plan (`boost`) or for the platform (`deployBoost`); the scheduler
+ * admits at most 2 boosts per owner per hour and spends at most `boostCap`
+ * calls per window on them.
  */
 import { sql } from 'drizzle-orm';
 import type { DbOrTx } from '../../db.ts';

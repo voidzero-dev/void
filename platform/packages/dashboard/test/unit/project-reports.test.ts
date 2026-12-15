@@ -433,6 +433,22 @@ describe('reports actions', () => {
     expect(calls.at(-1)?.body).toEqual({ window: '24h' });
   });
 
+  it('says when the API served a recent preview again', async () => {
+    stubApi(
+      apiRoutes({
+        [`POST ${REPORTS}/cr_1/preview`]: () =>
+          Response.json({
+            ...runBody({ run: { ...run, id: 'crr_5', kind: 'preview' } }),
+            reused: true,
+          }),
+      }),
+    );
+    const response = await submit('preview', { reportId: 'cr_1' });
+    expect(response.headers.get('location')).toBe(
+      '/projects/acme-web/reports?report=cr_1&run=crr_5&done=reused',
+    );
+  });
+
   it('shows the API reason when the owner is out of previews', async () => {
     stubApi(
       apiRoutes({

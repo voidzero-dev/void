@@ -7,7 +7,7 @@
  *   GET    /projects/:id/reports/:rid                    report + revisions         (read)
  *   PATCH  /projects/:id/reports/:rid                    rename and/or new revision (settings)
  *   DELETE /projects/:id/reports/:rid                                               (settings)
- *   POST   /projects/:id/reports/:rid/preview            1 user read, ≤ 100 rows    (settings)
+ *   POST   /projects/:id/reports/:rid/preview            1 preview read, ≤ 100 rows (settings)
  *   POST   /projects/:id/reports/:rid/submit|pause|resume                           (settings)
  *   GET    /projects/:id/reports/:rid/runs                                          (read)
  *   GET    /projects/:id/reports/:rid/runs/latest[?format=json|csv]                 (read)
@@ -17,6 +17,7 @@
  * served while the platform records minimal runtime logs. Deploy tokens
  * cannot reach these routes (they are not in the deploy-token allowlist).
  */
+import { and, desc, eq, gt, inArray, isNotNull, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { admitReport, requireOwnerCaps } from '../analytics/custom-reports/admission.ts';
@@ -50,6 +51,7 @@ import {
   listRuns,
   ownerQuotaUsed,
   pauseReport,
+  releaseOwnerQuota,
   requireReport,
   resumeReport,
   reviseReport,
@@ -75,6 +77,7 @@ import type {
   CustomReportCheckBody,
   CustomReportDetailBody,
   CustomReportListBody,
+  CustomReportRunBody,
   CustomReportSqlError,
 } from '../analytics/custom-reports/views.ts';
 import type { InsightTier } from '../analytics/insights/capacity.ts';
@@ -95,6 +98,8 @@ import { requireProjectRouteCapability } from './project-access.ts';
 import { getRequestsDataset, queryAnalyticsEngine } from './usage.ts';
 
 const PREVIEW_TIMEOUT_MS = 25_000;
+/** A preview of the same revision and window this recent is served again. */
+const PREVIEW_REUSE_MS = 5 * 60_000;
 /** A preview answer holds at most 100 rows; anything this large is refused. */
 const PREVIEW_MAX_ANSWER_BYTES = 4 * 1024 * 1024;
 /** The SQL text a request may carry: the compiler's 8 KiB, with room for JSON escapes. */
@@ -461,23 +466,55 @@ app.post(
         sqlErrors(revision.void_sql, compiled),
       );
     }
+    // The same revision and window previewed in the last 5 minutes: serve that run
+    // again, with no Analytics Engine call, quota use or read unit.
+    const [recent] = await db
+      .select()
+      .from(customReportRuns)
+      .where(
+        and(
+          eq(customReportRuns.report_id, report.id),
+          eq(customReportRuns.project_id, report.project_id),
+          eq(customReportRuns.revision_id, revision.id),
+          eq(customReportRuns.kind, 'preview'),
+          inArray(customReportRuns.status, ['ok', 'truncated']),
+          isNotNull(customReportRuns.result),
+          gt(customReportRuns.started_at, new Date(now - PREVIEW_REUSE_MS).toISOString()),
+          sql`${customReportRuns.window_to} - ${customReportRuns.window_from} = make_interval(secs => ${windowSeconds})`,
+        ),
+      )
+      .orderBy(desc(customReportRuns.started_at))
+      .limit(1);
+    if (recent) {
+      const body: CustomReportRunBody = {
+        ...runBody(report, recent, minimalMode(context)),
+        reused: true,
+      };
+      return context.json(body, 200, NO_STORE);
+    }
     const owner = await requireOwnerCaps(db, granted.owner.id);
-    const allowed = await takeOwnerQuota(db, {
+    const used = await takeOwnerQuota(db, {
       ownerId: granted.owner.id,
       kind: 'preview',
       limit: owner.caps.previewsPerHour,
       now,
     });
-    if (!allowed) {
+    if (used === null) {
       throw new CustomReportError(
         429,
         'preview limit',
         `The project owner can run ${owner.caps.previewsPerHour} previews per hour across all projects. Try again later.`,
       );
     }
-    // One unit of the 300 user reads, like /requests.
+    // One unit of the 300 user reads, like /requests, and of the 100 previews may use.
     const budget = readBudgetFor(context);
-    await budget.spend(1);
+    try {
+      await budget.spend(1, 'preview');
+    } catch (failure) {
+      // Busy: nothing ran, so the owner keeps this preview.
+      await releaseOwnerQuota(db, used);
+      throw failure;
+    }
     const started = Date.now();
     let error: string | null = null;
     let built: ReturnType<typeof buildSnapshot> | null = null;

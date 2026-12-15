@@ -70,8 +70,9 @@ Read the labels as follows:
 - **Visits, not visitors.** A visit is a view whose referrer is missing or names another site. Moving between two of a project's own hosts starts a new visit. Void does not count unique visitors.
 - **Estimates.** Counts marked with `≈` come from sampled traffic. Lists keep the top entries and count the rest as one row.
 - **Previews excluded.** Requests to preview deployments are not counted in any report.
+- **Bandwidth from `Content-Length`.** Bytes come from the response's `Content-Length` header, so a streamed response without one counts as 0 bytes.
 
-Data starts when your platform began building reports. A report says how many spans have no data, for example after an outage.
+When your platform starts building reports, it fills in the last 90 days. Days from before your platform's upgrade to Insights have no visit, cache, content or deploy data, and they include requests to preview deployments. A report says how many spans have no data, for example after an outage.
 
 ## Views per page and user agent
 
@@ -103,7 +104,7 @@ FROM requests
 WHERE host = 'docs.example.com' AND status = 200 AND content != 'asset'
 GROUP BY path, user_agent
 ORDER BY hits DESC
-LIMIT 1000
+LIMIT 10000
 ```
 
 Save it as a draft, try it on the last hour, then submit it.
@@ -114,7 +115,9 @@ void project reports preview agent-files
 void project reports submit agent-files
 ```
 
-The preview prints at most 100 rows. After you submit, the platform estimates how much data the query reads, then starts it, by default every hour over the last 7 days. Add `--tier` (`5m`, `15m`, `30m`, `1h` or `1d`) and `--window` (up to `90d`) to `create` or `edit` to change that. On a self-hosted platform an administrator approves each report first, unless they turned on auto-approval.
+The preview prints at most 100 rows. Run the same preview again within 5 minutes, without editing the report or changing `--window`, and you get the stored answer and its age. It makes no new read and doesn't count toward a preview limit. The whole platform runs at most 100 previews every 5 minutes. When they are used up, the preview tells you when to try again.
+
+After you submit, the platform estimates how much data the query reads, then starts it, by default every hour over the last 7 days. Add `--tier` (`5m`, `15m`, `30m`, `1h` or `1d`) and `--window` (up to `90d`) to `create` or `edit` to change that. On a self-hosted platform an administrator approves each report first, unless they turned on auto-approval. When the platform starts a report on its own, the first result arrives within about 10 minutes of submitting. After an administrator approves it, the first result arrives within about 7 minutes. Later runs follow the tier.
 
 Read the newest result, or save it for a spreadsheet:
 
@@ -136,13 +139,29 @@ A report is one `SELECT` from the `requests` table, with `WHERE`, `GROUP BY`, `H
 | `is_view`, `view_kind`, `page_path`, `referrer_host` | Page views and where they came from                                                                |
 | `is_visit`, `deploy`, `is_preview`                   | The visit flag, the deploy that answered, preview requests (left out unless you read `is_preview`) |
 
-Use `count()`, `countIf`, `sum`, `sumIf`, `avg`, `avgIf`, `min`, `max` and `quantile(0.95, duration_ms)`, and string and time functions such as `lower`, `startsWith` and `toStartOfHour`. Grouped numbers are estimates from sampled traffic. String values can't contain a quote or a backslash.
+Use `count()`, `countIf`, `sum`, `sumIf`, `avg`, `avgIf`, `min` and `max` of a number or time, and `quantile(0.95, duration_ms)`, and string and time functions such as `lower`, `startsWith` and `toStartOfHour`. Grouped numbers are estimates from sampled traffic. String values can't contain a quote or a backslash.
+
+A query copied from Cloudflare's analytics uses other column names. The check names the column to use instead:
+
+| Cloudflare name                       | Void column                                                |
+| ------------------------------------- | ---------------------------------------------------------- |
+| `datetime`                            | `time`                                                     |
+| `clientRequestHTTPHost`               | `host`                                                     |
+| `clientRequestPath`                   | `path`                                                     |
+| `clientRequestMethod`                 | `method`                                                   |
+| `edgeResponseStatus`                  | `status`                                                   |
+| `edgeResponseBytes`                   | `bytes`                                                    |
+| `edgeResponseContentTypeName`         | `content`                                                  |
+| `userAgent`, `clientRequestUserAgent` | `user_agent`                                               |
+| `clientCountryName`                   | `country`                                                  |
+| `clientDeviceType`                    | `device`                                                   |
+| `sampleInterval`                      | Leave it out: counts and sums already account for sampling |
 
 The dashboard's **Reports** tab does the same: write the query, check and preview it, submit it, then read the latest result and download it as CSV or JSON.
 
 Void sets no limits on custom reports. A platform administrator can limit, for each plan, how many reports may run across all your projects, how often, and how many previews and submits you get each hour. `void project reports` lists your reports with these limits, or "no limit" when none is set. A report that fails 5 runs in a row pauses; run `void project reports resume <name>` after fixing it. Results are kept for 91 days. Editing a report saves a new draft. The approved version keeps running until you submit the new one. [CLI options](/reference/cli/project#void-project-reports)
 
-Members with the reader role can see and export reports. Creating, previewing, submitting, pausing and deleting need the settings permission. On a platform with [minimal runtime logs](#platforms-that-record-no-paths), queries can't read `path`, `page_path`, `referrer_host` or `user_agent`, and earlier results that used them are hidden.
+Members with the reader role can see and export reports. Creating, editing, previewing, submitting, pausing and deleting need the settings permission, which the owner and [project administrators](/guide/project-collaboration#roles) have. On a platform with [minimal runtime logs](#platforms-that-record-no-paths), queries can't read `path`, `page_path`, `referrer_host` or `user_agent`, and earlier results that used them are hidden.
 
 ## What counts as a page view
 

@@ -479,7 +479,7 @@ const reportsCommand = refuseRepeatedOptions(
   defineCommand({
     description: 'Save SQL reports over request data and run them on a schedule',
     summary:
-      'Save SQL reports over the request data of a project hosted on a Void platform, and run them on a schedule. A report is one SELECT over the requests table, written in Void SQL; the platform adds the project and time window. Save it as a draft, preview it (at most 100 rows, counted toward an hourly limit if an administrator set one), then submit it. The platform estimates its cost, then starts it or asks an administrator to approve it. Results are kept 91 days.',
+      'Save SQL reports over the request data of a project hosted on a Void platform, and run them on a schedule. A report is one SELECT over the requests table, written in Void SQL; the platform adds the project and time window. Save it as a draft, preview it (at most 100 rows, counted toward an hourly limit if an administrator set one), then submit it. The platform estimates its cost, then starts it or asks an administrator to approve it. Results are kept 91 days. Built-in reports: void project analytics --report <name>.',
     usage: ['void project reports <command> [<name>] [options]'],
     options: projectJsonOptions,
     examples: [

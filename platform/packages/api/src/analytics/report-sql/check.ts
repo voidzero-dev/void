@@ -8,6 +8,7 @@ import {
   INTERVAL_UNITS,
   SCALAR_SIGNATURES,
   canonicalFunction,
+  cloudflareColumnHint,
   codedLabels,
   isRawSlotName,
   reportColumn,
@@ -443,6 +444,10 @@ class Checker {
     }
     const column = reportColumn(lower);
     if (!column) {
+      const hint = cloudflareColumnHint(name);
+      if (hint) {
+        fail(`Unknown column "${name}". ${hint}`, offset);
+      }
       if (isRawSlotName(lower)) {
         fail(
           `${name} is not a column of requests; raw Analytics Engine names are not available.`,
@@ -617,14 +622,11 @@ class Checker {
             'number',
           );
         }
+        // Analytics Engine refuses min and max of a string. MAX(timestamp) already runs in routes/usage.ts.
         case 'min':
         case 'max': {
           arity(1);
-          const value = arg(
-            0,
-            ['number', 'time', 'string'],
-            `${fn.name} needs a number, time or text`,
-          );
+          const value = arg(0, ['number', 'time'], `${fn.name} needs a number or time`);
           return agg({ k: 'call', name: fn.name, args: [value.ir] }, value.type);
         }
         case 'quantile': {

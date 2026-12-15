@@ -184,6 +184,21 @@ describe('void project reports', () => {
     );
   });
 
+  it('points an empty list to creating one and to the built-in reports', async () => {
+    const root = linkedProject({ slug: 'shop' });
+    platform((url) =>
+      url.pathname === '/projects/project_1/reports' ? Response.json(list([])) : undefined,
+    );
+    const lines = (await run(root, [])).split('\n').map((line) => line.trimEnd());
+    expect(lines).toEqual(
+      expect.arrayContaining([
+        'No custom reports in shop.',
+        'Create one: void project reports create <name> --file query.sql',
+        'Built-in reports: void project analytics --report <name>',
+      ]),
+    );
+  });
+
   it('shows no limit when the platform administrator set none', async () => {
     const root = linkedProject({ slug: 'shop' });
     platform((url) =>
@@ -265,6 +280,26 @@ describe('void project reports', () => {
     expect(output).toContain('Numbers are estimates');
     const previewCall = fetchMock.mock.calls.find(([input]) => String(input).endsWith('/preview'));
     expect(JSON.parse(String(previewCall?.[1]?.body))).toEqual({ window: '6h' });
+  });
+
+  it('says when the platform served a recent preview again', async () => {
+    const root = linkedProject({ slug: 'shop' });
+    platform((url) =>
+      url.pathname === '/projects/project_1/reports'
+        ? Response.json(list())
+        : Response.json(runBody({ reused: true })),
+    );
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(Date.parse('2026-12-14T10:03:30.000Z'));
+    try {
+      const output = await run(root, ['preview', 'agent-files']);
+      expect(output).toContain(
+        'Reused the preview made 3m ago: no new read, not counted toward the hourly limit.',
+      );
+      expect(output).not.toContain('counts toward the hourly limit');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('names a missing report and an older platform', async () => {

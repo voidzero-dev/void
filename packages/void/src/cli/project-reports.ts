@@ -226,6 +226,7 @@ export async function runProjectReportsCommand(
         ? [
             `No custom reports in ${cleanLine(slug)}.`,
             'Create one: void project reports create <name> --file query.sql',
+            'Built-in reports: void project analytics --report <name>',
           ]
         : resultTable(
             ['Report', 'State', 'Every / window', 'Last result', 'Next run'].map((name) => ({
@@ -354,7 +355,9 @@ export async function runProjectReportsCommand(
       print(args, body, [
         ...runLines(body),
         '',
-        'A preview reads at most 100 rows and counts toward the hourly limit.',
+        body.reused
+          ? `Reused the preview made ${formatRelativeTime(body.run.startedAt)}: no new read, not counted toward the hourly limit.`
+          : 'A preview reads at most 100 rows and counts toward the hourly limit.',
       ]);
       return;
     }

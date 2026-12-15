@@ -11,7 +11,7 @@ import {
   storeCache,
   storedSize,
 } from '../../src/cloudflare-read-budget-store.ts';
-import type { ReadBudgetStorage } from '../../src/cloudflare-read-budget-store.ts';
+import type { ReadBudgetStorage, ReadKind } from '../../src/cloudflare-read-budget-store.ts';
 
 // A multiple of 10 s, so slot edges are easy to reason about.
 const T0 = 1_800_000_000_000;
@@ -451,5 +451,84 @@ describe('scheduled window', () => {
     expect(await read(storage, 150, T0 + 1000)).toEqual(granted);
     expect(await read(storage, 1, T0 + 1000, 'rest')).toEqual(granted);
     expect(storage.data.get(BUDGET_STATE_KEY)).toMatchObject({ slots: [[T0, 300, 0, 150]] });
+  });
+});
+
+describe('preview share', () => {
+  const granted = { status: 'granted' };
+  const read = (storage: ReadBudgetStorage, units: number, at: number, kind: ReadKind) =>
+    beginRead(storage, { units, kind }, at);
+
+  it('holds previews to 100 units, with a wait from preview units only', async () => {
+    const storage = memoryStorage();
+    expect(await read(storage, 100, T0, 'rest')).toEqual(granted);
+    expect(await read(storage, 100, T0 + 60_000, 'preview')).toEqual(granted);
+    // The user window has 100 left, but previews wait for their own units: T0 + 370 s.
+    expect(await read(storage, 1, T0 + 100_000, 'preview')).toEqual({
+      status: 'refused',
+      blocked: false,
+      retryAfterSeconds: 270,
+    });
+    expect(await read(storage, 100, T0 + 100_000, 'rest')).toEqual(granted);
+    expect(await read(storage, 100, T0 + 371_000, 'preview')).toEqual(granted);
+  });
+
+  it('counts previews in the 300 user units', async () => {
+    const storage = memoryStorage();
+    expect(await read(storage, 250, T0, 'rest')).toEqual(granted);
+    expect(await read(storage, 51, T0, 'preview')).toMatchObject({
+      status: 'refused',
+      retryAfterSeconds: 310,
+    });
+    expect(await read(storage, 50, T0, 'preview')).toEqual(granted);
+    expect(await read(storage, 1, T0, 'rest')).toMatchObject({ status: 'refused' });
+  });
+
+  it('is stopped by a full block, not by a GraphQL-only block', async () => {
+    const full = memoryStorage();
+    await recordRateLimit(full, 120, undefined, T0);
+    expect(await read(full, 1, T0, 'preview')).toMatchObject({ status: 'refused', blocked: true });
+    const graphqlOnly = memoryStorage();
+    await recordRateLimit(graphqlOnly, 120, undefined, T0, 'graphql');
+    expect(await read(graphqlOnly, 1, T0, 'preview')).toEqual(granted);
+  });
+
+  it('reads 3-, 4- and 5-entry slots and writes the 5th entry only when needed', async () => {
+    const storage = memoryStorage();
+    storage.data.set(BUDGET_STATE_KEY, {
+      slots: [
+        [T0, 10, 2],
+        [T0 + 10_000, 20, 0, 5],
+        [T0 + 20_000, 30, 0, 0, 30],
+      ],
+      blockedUntil: 0,
+      graphqlBlockedUntil: 0,
+    });
+    const at = T0 + 21_000;
+    expect(await read(storage, 70, at, 'preview')).toEqual(granted);
+    expect(await read(storage, 1, at, 'preview')).toMatchObject({ status: 'refused' });
+    expect(await read(storage, 28, at, 'graphql')).toEqual(granted);
+    expect(await read(storage, 1, at, 'graphql')).toMatchObject({ status: 'refused' });
+    expect(await read(storage, 145, at, 'scheduled')).toEqual(granted);
+    expect(await read(storage, 1, at, 'scheduled')).toMatchObject({ status: 'refused' });
+    expect(await read(storage, 1, T0 + 30_000, 'rest')).toEqual(granted);
+    expect(storage.data.get(BUDGET_STATE_KEY)).toMatchObject({
+      slots: [
+        [T0, 10, 2],
+        [T0 + 10_000, 20, 0, 5],
+        [T0 + 20_000, 128, 28, 145, 100],
+        [T0 + 30_000, 1, 0],
+      ],
+    });
+  });
+
+  it('keeps the user count right after an older build dropped the 5th entry', async () => {
+    // An older build rewrote [T0, 100, 0, 0, 100] as [T0, 100, 0]: previews are
+    // undercounted for this window, the 300 user units are not.
+    const storage = memoryStorage();
+    storage.data.set(BUDGET_STATE_KEY, { slots: [[T0, 100, 0]], blockedUntil: 0 });
+    expect(await read(storage, 100, T0 + 1000, 'preview')).toEqual(granted);
+    expect(await read(storage, 101, T0 + 1000, 'rest')).toMatchObject({ status: 'refused' });
+    expect(await read(storage, 100, T0 + 1000, 'rest')).toEqual(granted);
   });
 });

@@ -72,6 +72,32 @@ export function codedLabels(type: 'content' | 'cache'): ReadonlyArray<string> {
   return type === 'content' ? CONTENT_CLASS_NAMES : CACHE_STATUS_NAMES;
 }
 
+/** Cloudflare analytics names users bring along, in lower case, and the column to use instead. */
+const CLOUDFLARE_COLUMNS = {
+  clientrequestpath: 'path',
+  clientrequesthttphost: 'host',
+  useragent: 'user_agent',
+  clientrequestuseragent: 'user_agent',
+  edgeresponsestatus: 'status',
+  clientrequestmethod: 'method',
+  edgeresponsebytes: 'bytes',
+  edgeresponsecontenttypename: 'content',
+  clientcountryname: 'country',
+  clientdevicetype: 'device',
+  datetime: 'time',
+} satisfies Readonly<Record<string, keyof typeof REPORT_COLUMNS>>;
+
+/** A hint for a Cloudflare column name, in the user's spelling; null for any other name. */
+export function cloudflareColumnHint(name: string): string | null {
+  const lower = name.toLowerCase();
+  if (lower === 'sampleinterval' || lower === '_sample_interval') {
+    return 'count() and sum() already weight rows by sampling, so leave it out.';
+  }
+  return Object.hasOwn(CLOUDFLARE_COLUMNS, lower)
+    ? `Use "${CLOUDFLARE_COLUMNS[lower as keyof typeof CLOUDFLARE_COLUMNS]}" here (Cloudflare calls it ${name}).`
+    : null;
+}
+
 /**
  * Raw AE names a user may try. They are never columns of `requests`; the
  * checker names them in its error so the message is clear.
