@@ -9,12 +9,18 @@ const journal = JSON.parse(readFileSync(resolve(root, 'meta/_journal.json'), 'ut
 };
 const migration = journal.entries.find((entry) => entry.tag.endsWith('_project_audit_events'))!;
 
+async function applyMigrations(db: PGlite, through: 'before' | 'including'): Promise<void> {
+  for (const entry of journal.entries) {
+    if (entry.idx < migration.idx || (through === 'including' && entry.idx === migration.idx)) {
+      await db.exec(readFileSync(resolve(root, `${entry.tag}.sql`), 'utf8'));
+    }
+  }
+}
+
 it('carries an existing installation’s team and security history into the project audit log', async () => {
   const db = new PGlite();
   try {
-    for (const entry of journal.entries.filter((entry) => entry.idx < migration.idx)) {
-      await db.exec(readFileSync(resolve(root, `${entry.tag}.sql`), 'utf8'));
-    }
+    await applyMigrations(db, 'before');
     await db.exec(`
       INSERT INTO users (id, provider_id, login) VALUES ('owner', '1', 'owner'), ('member', '2', 'member');
       INSERT INTO projects (id, user_id, slug) VALUES ('project', 'owner', 'shop');
@@ -108,6 +114,64 @@ it('carries an existing installation’s team and security history into the proj
         )
       ).rows,
     ).toEqual([{ team: 2, security: 3 }]);
+  } finally {
+    await db.close();
+  }
+});
+
+it('keeps writes from the previous runtime after the migration, through project deletion', async () => {
+  const db = new PGlite();
+  try {
+    await applyMigrations(db, 'including');
+    await db.exec(`
+      INSERT INTO users (id, provider_id, login) VALUES ('owner', '1', 'owner'), ('member', '2', 'member');
+      INSERT INTO projects (id, user_id, slug) VALUES ('project', 'owner', 'shop');
+    `);
+
+    // The previous Worker still serves traffic while the upgrade rolls out, and writes the old
+    // tables the way it always has.
+    await db.exec(`
+      INSERT INTO project_access_events
+        (id, project_id, actor_user_id, subject_user_id, invitation_email_snapshot, previous_role, new_role, action)
+      VALUES ('pae_late', 'project', 'owner', 'member', 'member@example.com', 'reader', 'admin', 'role_changed');
+      INSERT INTO security_project_events
+        (id, project_id, actor_kind, actor_user_id, actor_role, action, cap_kind, old_cents, new_cents)
+      VALUES ('spe_late', 'project', 'user', 'owner', 'owner', 'cap_changed', 'own', 500, 1000);
+    `);
+    // Deleting the project cascades through the old tables.
+    await db.exec(`DELETE FROM projects WHERE id = 'project'`);
+
+    const { rows } = await db.query(
+      `SELECT id, project_id, project_slug, actor_kind, actor_user_id, actor_role, action, subject_user_id, details,
+         abs(extract(epoch FROM now() - created_at)) < 60 AS recent
+       FROM project_audit_events ORDER BY id`,
+    );
+    expect(rows).toEqual([
+      {
+        id: 'pae_late',
+        project_id: 'project',
+        project_slug: 'shop',
+        actor_kind: 'user',
+        actor_user_id: 'owner',
+        actor_role: null,
+        action: 'role_changed',
+        subject_user_id: 'member',
+        details: { previousRole: 'reader', newRole: 'admin' },
+        recent: true,
+      },
+      {
+        id: 'spe_late',
+        project_id: 'project',
+        project_slug: 'shop',
+        actor_kind: 'user',
+        actor_user_id: 'owner',
+        actor_role: 'owner',
+        action: 'cap_changed',
+        subject_user_id: null,
+        details: { capKind: 'own', oldCents: 500, newCents: 1000 },
+        recent: true,
+      },
+    ]);
   } finally {
     await db.close();
   }
