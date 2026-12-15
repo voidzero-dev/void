@@ -61,15 +61,15 @@ const NODE_MODULES = /[\\/]node_modules[\\/]/;
  * the page would never hydrate.
  */
 export function firstLoadChunkGroups(graph: ClientEntryGraph): Rolldown.CodeSplittingOptions {
-  const sharedWithOtherEntries = (id: string) => graph.otherEntriesLoad.has(id);
   return {
     groups: [
       // What the islands runtime also loads. Rolldown pulls a grouped module's dependencies into
-      // its group, so without this the shell would take them and island pages would load it.
+      // its group, so without this the shell would take them and island pages would load it. The
+      // highest priority claims these modules before vendor and shell can.
       {
         name: 'common',
         tags: ['$initial'],
-        test: (id) => sharedWithOtherEntries(id) && !graph.entries.has(id),
+        test: (id) => graph.otherEntriesLoad.has(id) && !graph.entries.has(id),
         priority: 3,
       },
       // Packages change when dependencies do, not on every deploy, so returning visitors keep
@@ -77,14 +77,14 @@ export function firstLoadChunkGroups(graph: ClientEntryGraph): Rolldown.CodeSpli
       {
         name: 'vendor',
         tags: ['$initial'],
-        test: (id) => NODE_MODULES.test(id) && !sharedWithOtherEntries(id),
+        test: (id) => NODE_MODULES.test(id),
         priority: 2,
       },
       // The app's own modules that the entry and the root layout import.
       {
         name: 'shell',
         tags: ['$initial'],
-        test: (id) => !graph.entries.has(id) && !sharedWithOtherEntries(id),
+        test: (id) => !graph.entries.has(id),
         priority: 1,
       },
     ],

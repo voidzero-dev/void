@@ -5,6 +5,9 @@ import { pathToFileURL } from 'node:url';
 import { expect, it } from 'vite-plus/test';
 import { createPackageFixtureDir } from './fixture-dir.ts';
 
+/** A group file, or Rolldown's runtime helpers, which stay their own chunk. */
+const GROUP_FILE = /^(vendor|shell|common|rolldown-runtime)-/;
+
 type PagesFirstLoadApp = {
   /** The adapter package directory, e.g. `packages/react`. */
   packageDir: string;
@@ -36,19 +39,19 @@ export function definePagesFirstLoadChunksTest(app: PagesFirstLoadApp): void {
       expect(groupScripts('shell')).toHaveLength(1);
       expect(groupScripts('common')).toHaveLength(1);
 
-      // The homepage loads the entry, the three groups, Rolldown's runtime helpers and its own
-      // page chunks, no more.
+      // Everything the entry loads up front is in one of the three groups or Rolldown's runtime.
+      // Today's output splits it across a chunk per combination of pages instead.
       const home = out.page('index');
       const entry = out.entryFile;
-      expect(home.scripts).toContain(entry);
-      for (const file of home.scripts) {
-        expect(
-          file === entry ||
-            /^(vendor|shell|common|rolldown-runtime)-/.test(file) ||
-            out.pageChunks('index').has(file),
-          file,
-        ).toBe(true);
+      const upFront = out.staticClosure(entry);
+      expect(upFront.size).toBeGreaterThan(0);
+      for (const file of upFront) {
+        expect(file, 'loaded with the entry').toMatch(GROUP_FILE);
       }
+      // Beyond those, the homepage loads only the entry and its own page's chunks.
+      const pageChunks = out.pageChunks('index');
+      expect(pageChunks.size).toBeGreaterThan(0);
+      expect([...home.scripts].sort()).toEqual([entry, ...upFront, ...pageChunks].sort());
 
       // The entry awaits its first page, and the page's chunk imports the shell. An entry
       // inside the shell would wait on itself, so it stays its own file and nothing imports it.
@@ -150,7 +153,19 @@ function build(root: string) {
     staticImports,
     files: readdirSync(assets).sort(),
     text: (file: string) => readFileSync(join(assets, file), 'utf8'),
-    /** A page's own chunk and the chunks only it imports, by manifest key prefix. */
+    /** The files a file imports statically, directly or not. */
+    staticClosure(file: string): Set<string> {
+      const closure = new Set<string>();
+      const queue = [...(staticImports.get(file) ?? [])];
+      for (let next = queue.pop(); next !== undefined; next = queue.pop()) {
+        if (!closure.has(next)) {
+          closure.add(next);
+          queue.push(...(staticImports.get(next) ?? []));
+        }
+      }
+      return closure;
+    },
+    /** A page's own chunk and what it imports outside the groups. */
     pageChunks(page: string): Set<string> {
       const key = Object.keys(manifest).find((candidate) =>
         new RegExp(`^pages/${page}\\.\\w+$`).test(candidate),
@@ -159,7 +174,7 @@ function build(root: string) {
       const queue = key ? [key] : [];
       for (let next = queue.pop(); next !== undefined; next = queue.pop()) {
         const file = name(manifest[next].file);
-        if (!chunks.has(file)) {
+        if (!chunks.has(file) && !GROUP_FILE.test(file)) {
           chunks.add(file);
           queue.push(...(manifest[next].imports ?? []));
         }
