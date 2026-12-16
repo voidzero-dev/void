@@ -130,6 +130,8 @@ type AdmissionTakeover = Readonly<{
   promote: boolean;
   target: Deployment | null;
   deadline: number;
+  /** The intent marker the claiming admission wrote, which later ones reuse. */
+  marker: CutoverMarker;
 }>;
 
 /**
@@ -1118,15 +1120,20 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
           // Take ownership from a request that has exceeded the platform's
           // maximum build lifetime. The old owner validates this marker before
           // every later external/final/compensation step and must stand down.
-          const recoveryMarker: CutoverMarker = {
+          // An admission finishing its own takeover wrote the marker when it
+          // claimed it: Workers KV takes one write per key each second, so it
+          // writes nothing again.
+          const recoveryMarker: CutoverMarker = ownTakeover?.marker ?? {
             projectId,
             ownerId: cutoverOwnerId,
             buildId: intent?.buildId ?? null,
           };
-          await context.env.ROUTING.put(
-            cutoverIntentKey(protectedDeployment.id),
-            JSON.stringify(recoveryMarker),
-          );
+          if (!ownTakeover) {
+            await context.env.ROUTING.put(
+              cutoverIntentKey(protectedDeployment.id),
+              JSON.stringify(recoveryMarker),
+            );
+          }
 
           const committedActive = committedActiveDeploymentId
             ? await getDeployment(tx, committedActiveDeploymentId)
@@ -1233,6 +1240,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
                 promote: replayProtectedDeployment,
                 target: replayProtectedDeployment ? protectedDeployment : committedActive,
                 deadline: ownTakeover?.deadline ?? hostRestoreDeadline(Date.now(), undefined),
+                marker: recoveryMarker,
               },
             } as const;
           }
