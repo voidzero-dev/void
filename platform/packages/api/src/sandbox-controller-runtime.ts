@@ -95,6 +95,7 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
   #finishing: Promise<void> | undefined;
   #activity: Activity | undefined;
   #activityReady: Promise<void> | undefined;
+  #activityDirty = false;
   #busy = 0;
   #generation: LaunchFailure = {};
   protected override processContext(exitCode: Promise<number>): LaunchFailure {
@@ -111,7 +112,8 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
     // Concurrent callers share one read; a failed read is retried by the next.
     this.#activityReady ??= this.ctx.storage.get<Activity>(ACTIVITY_KEY).then(
       (activity) => {
-        this.#activity = activity;
+        // Activity recorded while the read was pending is newer.
+        this.#activity ??= activity;
       },
       (error: unknown) => {
         this.#activityReady = undefined;
@@ -120,20 +122,36 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
     );
     await this.#activityReady;
   }
-  async #touch(): Promise<void> {
-    await this.#loadActivity();
+  /**
+   * Records activity in memory, so streams never wait on storage. The alarm,
+   * startup and the end of each operation persist it. If the Durable Object is
+   * evicted, the stored time can trail the lost one by up to one heartbeat, so
+   * the idle stop can come that much early. Eviction has already ended every
+   * operation and socket, so no live work is cut short.
+   */
+  #mark(): void {
+    if (!this.container.running) {
+      return;
+    }
     const lastActivity = Date.now();
     this.#activity = { lastActivity, idleDeadline: lastActivity + this.inactivityTimeoutMs };
-    await this.ctx.storage.put(ACTIVITY_KEY, this.#activity);
+    this.#activityDirty = true;
   }
-  async #active(): Promise<() => Promise<void>> {
-    this.#busy++;
+  async #flush(): Promise<void> {
+    if (!this.#activityDirty || !this.#activity) {
+      return;
+    }
+    this.#activityDirty = false;
     try {
-      await this.#touch();
+      await this.ctx.storage.put(ACTIVITY_KEY, this.#activity);
     } catch (error) {
-      this.#busy--;
+      this.#activityDirty = true;
       throw error;
     }
+  }
+  #active(): () => Promise<void> {
+    this.#busy++;
+    this.#mark();
     let finished = false;
     return async () => {
       if (finished) {
@@ -141,9 +159,8 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
       }
       finished = true;
       try {
-        if (this.container.running) {
-          await this.#touch();
-        }
+        this.#mark();
+        await this.#flush();
       } finally {
         this.#busy--;
       }
@@ -157,14 +174,15 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
         ...this.#activity,
         idleDeadline: this.#activity.lastActivity + this.inactivityTimeoutMs,
       };
-      await this.ctx.storage.put(ACTIVITY_KEY, this.#activity);
+      this.#activityDirty = true;
+      await this.#flush();
     }
   }
   protected override async waitForProcessExit(
     exitCode: Promise<number>,
     context?: unknown,
   ): Promise<number> {
-    const finish = await this.#active();
+    const finish = this.#active();
     try {
       try {
         const code = await exitCode;
@@ -194,7 +212,7 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
               // application never reads them. A pending transport read must
               // not keep an unattended background process alive forever.
               if (!finish) {
-                await this.#touch();
+                this.#mark();
               }
               controller.enqueue(chunk.value);
             }
@@ -219,7 +237,7 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
   #writable(stream: WritableStream): WritableStream {
     const writer = stream.getWriter();
     const run = async (operation: () => Promise<void>) => {
-      const finish = await this.#active();
+      const finish = this.#active();
       try {
         await operation();
       } finally {
@@ -227,7 +245,17 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
       }
     };
     return new WritableStream({
-      write: (chunk) => run(() => writer.write(chunk)),
+      // A pending write keeps the sandbox busy; only the end is persisted.
+      write: async (chunk) => {
+        this.#busy++;
+        this.#mark();
+        try {
+          await writer.write(chunk);
+        } finally {
+          this.#mark();
+          this.#busy--;
+        }
+      },
       close: () => run(() => writer.close()),
       abort: (reason) => run(() => writer.abort(reason)),
     });
@@ -269,7 +297,7 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
     return client;
   }
   override async fetch(request: Request): Promise<Response> {
-    const finish = await this.#active();
+    const finish = this.#active();
     let response: Response;
     try {
       response = await super.fetch(request);
@@ -295,7 +323,7 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
     if (!['exec', 'files', 'fetch'].includes(operation)) {
       return super.invoke(operation, args);
     }
-    const finish = await this.#active();
+    const finish = this.#active();
     let streaming = false;
     try {
       const result = await super.invoke(operation, args);
@@ -397,7 +425,8 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
     if (lease.phase === 'pending') {
       await this.#control('started', lease);
       await this.ctx.storage.put(LEASE_KEY, { ...lease, phase: 'running' } satisfies Lease);
-      await this.#touch();
+      this.#mark();
+      await this.#flush();
     }
     await this.#arm();
   }
@@ -434,6 +463,7 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
       await this.ctx.storage.delete(LEASE_KEY);
       await this.ctx.storage.delete(ACTIVITY_KEY);
       this.#activity = undefined;
+      this.#activityDirty = false;
       await this.ctx.storage.deleteAlarm();
     })();
     this.#finishing = pending;
@@ -454,12 +484,13 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
       if (lease.phase === 'running' && this.container.running) {
         await this.#loadActivity();
         if (!this.#activity) {
-          await this.#touch();
+          this.#mark();
         }
         if (this.#busy === 0 && this.#activity && Date.now() >= this.#activity.idleDeadline) {
           await this.destroy();
           return;
         }
+        await this.#flush();
         await this.#control('heartbeat', lease);
       } else if (lease.phase !== 'pending' || !this.starting) {
         await this.destroy();
