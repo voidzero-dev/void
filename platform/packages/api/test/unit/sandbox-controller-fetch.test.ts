@@ -70,6 +70,7 @@ export { default } from ${JSON.stringify(join(root, 'platform/packages/api/src/s
 export class Native extends SandboxController {
   #sockets = new Set();
   #denied = false;
+  #closes = [];
   #native = {
     running: false, images: { default: 'custom' },
     start: () => { this.#native.running = true; },
@@ -95,6 +96,18 @@ export class Native extends SandboxController {
         }
         const [client, server] = Object.values(new WebSocketPair());
         server.accept();
+        if (port === 9000) {
+          // Sends faster than anyone reads.
+          server.addEventListener('close', event => this.#closes.push(event.code));
+          const chunk = new Uint8Array(1024 * 1024);
+          void (async () => {
+            for (let index = 0; index < 64 && server.readyState === 1; index++) {
+              server.send(chunk);
+              await new Promise(resolve => setTimeout(resolve, 1));
+            }
+          })();
+          return new Response(null, { status: 101, webSocket: client });
+        }
         server.send('ready ' + where);
         this.#sockets.add(server);
         server.addEventListener('message', event => {
@@ -116,10 +129,12 @@ export class Native extends SandboxController {
   get container() { return this.#native; }
   async check() { await this.alarm(); return this.invoke('running', []); }
   deny() { this.#denied = true; }
+  closes() { return this.#closes; }
 }
 export class SandboxService extends Service {
   async check(id) { return this.env.SANDBOX.getByName(id).check(); }
   async deny(id) { await this.env.SANDBOX.getByName(id).deny(); }
+  async closes(id) { return this.env.SANDBOX.getByName(id).closes(); }
 }
 `,
     );
@@ -139,6 +154,17 @@ export default { async fetch(request, env) {
   if (route === 'check') return Response.json(await env.__VOID_SANDBOX.check(id));
   if (route === 'deny') return Response.json(await env.__VOID_SANDBOX.deny(id));
   const sandbox = await getSandbox(id, { inactivityTimeoutMs: 50 });
+  if (route === 'stall') {
+    // Takes the socket but never reads it.
+    const upgrade = new Request('http://sandbox/stall', { headers: { upgrade: 'websocket' } });
+    const response = await sandbox.fetch(9000, upgrade);
+    await new Promise(resolve => setTimeout(resolve, 300));
+    return Response.json({
+      status: response.status,
+      closes: await env.__VOID_SANDBOX.closes(id),
+      running: await env.__VOID_SANDBOX.check(id),
+    });
+  }
   if (route === 'discard') {
     const upgrade = new Request('http://sandbox/discard', { headers: { upgrade: 'websocket' } });
     const response = await sandbox.fetch(Number(port), upgrade);
@@ -294,6 +320,12 @@ export default { async fetch(request, env) {
     await fetchApp('a', '/deny/denied');
     expect(await (await fetchApp('a', '/check/denied')).json()).toBe(false);
     expect(await closed).toBe(1011);
+  });
+
+  it('disconnects a reader that falls too far behind instead of buffering without limit', async () => {
+    const response = await fetchApp('a', '/stall/stalled');
+    // 1013: try again later. The sandbox is free to idle afterwards.
+    expect(await response.json()).toEqual({ status: 101, closes: [1013], running: false });
   });
 
   it("keeps the controller's public fetch from forwarding", async () => {

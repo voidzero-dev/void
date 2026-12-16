@@ -43,6 +43,8 @@ const ADMISSION_REUSE_MS = HEARTBEAT_MS / 2;
 // tolerated until this long after the last admission, about two heartbeats.
 // An explicit denial always stops the sandbox at once.
 const ADMISSION_GRACE_MS = HEARTBEAT_MS * 2;
+// Bytes a relayed WebSocket peer may fall behind, beyond the message just sent.
+const RELAY_BACKLOG_BYTES = 16 * 1024 * 1024;
 // Decoded once per isolate from the embedded helper.
 let helperBytes: Uint8Array<ArrayBuffer> | undefined;
 
@@ -285,7 +287,12 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
       abort: (reason) => held(() => writer.abort(reason)),
     });
   }
-  /** Relays an accepted socket, holding the sandbox until either side ends. */
+  /**
+   * Relays an accepted socket, holding the sandbox until either side ends.
+   * Workers can't pause an accepted socket, so a peer that reads more slowly
+   * than the other side sends is disconnected once it falls
+   * `RELAY_BACKLOG_BYTES` behind, instead of buffering in this isolate.
+   */
   #relay(upstream: WebSocket, release: () => void): WebSocket {
     const [client, server] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket];
     let open = true;
@@ -306,10 +313,18 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
       [server, upstream],
       [upstream, server],
     ] as const) {
+      from.binaryType = 'arraybuffer';
       from.accept();
       from.addEventListener('message', (event) => {
-        if (open) {
-          to.send(event.data as string | ArrayBuffer);
+        if (!open) {
+          return;
+        }
+        const data = event.data as string | ArrayBuffer;
+        to.send(data);
+        const size = typeof data === 'string' ? data.length * 3 : data.byteLength;
+        if (to.bufferedAmount - size > RELAY_BACKLOG_BYTES) {
+          from.close(1013, 'Sandbox WebSocket peer is too slow.');
+          end(to, 1013, 'Sandbox WebSocket peer is too slow.');
         }
       });
       from.addEventListener('close', (event) => end(to, event.code, event.reason));
