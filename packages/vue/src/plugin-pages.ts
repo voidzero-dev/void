@@ -324,7 +324,8 @@ import { createSSRApp, h, reactive, provide } from "vue";
 import { renderToString } from "vue/server-renderer";
 import { createSsrRouter, idleNavigationState } from "void/pages-client";
 import { renderHeadToString, renderHtmlAttrs, renderBodyAttrs } from "void/pages-head";
-import { serializePageData${appSetup ? ', appStateScript, requestAppSetup' : ''} } from "void/pages-server";${appSetup ? generateSsrAppSetup(appSetup) : ''}
+import { serializePageData${appSetup ? ', appStateScript, requestAppSetup' : ''} } from "void/pages-server";
+import { recordRenderModule } from "void/pages-protocol";${appSetup ? generateSsrAppSetup(appSetup) : ''}
 
 ${generateComponentManifest(scan, pagesDir)}
 
@@ -356,6 +357,9 @@ export async function renderPage(pageObj, assetTags, requestUrl${appSetup ? ', r
   }${appSetup ? ', request' : ''});
 
   ${generateSsrRender(appSetup)}
+  // Vue keeps a lazy component once it loads, so its \`import()\` runs only on the first render.
+  for (const module of ssrContext.modules ?? []) recordRenderModule(module);
+  const renderedCss = (await assetTags.renderedCss?.()) ?? "";
   const pageData = serializePageData(pageObj);${appSetup ? '\n  const appState = pageObj.documentOnly || request.method === "HEAD" ? "" : appStateScript(appHooks);' : ''}
   const headHtml = pageObj.head ? renderHeadToString(pageObj.head, assetTags.nonce) : "";
   const htmlAttrs = pageObj.head ? renderHtmlAttrs(pageObj.head) : "";
@@ -363,7 +367,7 @@ export async function renderPage(pageObj, assetTags, requestUrl${appSetup ? ', r
 
   return \`<!doctype html>
 <html\${htmlAttrs}>
-<head>\${headHtml}\${assetTags.css}\${assetTags.preloads}</head>
+<head>\${headHtml}\${assetTags.css}\${renderedCss}\${assetTags.preloads}</head>
 <body\${bodyAttrs}>
   \${pageObj.documentOnly ? "" : '<script id="__VOID_PAGE_DATA__" type="application/json">' + pageData + '</script>'}
   <div id="app">\${html}</div>

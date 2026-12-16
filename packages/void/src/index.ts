@@ -35,6 +35,7 @@ import { inferBindingsFromSource } from './inference/walk.ts';
 import { resolveLocalD1Target, writeLocalD1PersistState } from './local-d1.ts';
 import { voidLog, voidWarn } from './log.ts';
 import { pagesDevCssAssetsPlugin } from './pages/dev-css-assets.ts';
+import { pagesRenderImportsPlugin } from './pages/render-imports-plugin.ts';
 import { readVoidDevCredentials, runAiSetupPrompt } from './plugin-ai-setup.ts';
 import { bindingRuntimePlugin } from './plugin-binding-runtime.ts';
 import { createClientStubsPlugin } from './plugin-client-stubs.ts';
@@ -1115,6 +1116,7 @@ export function voidPlugin(options?: {
       serverRuntimeOptimizerPlugin,
       envSchemaPlugin(root),
       ...pagesDevCssAssetsPlugin(root, devTriggerToken),
+      pagesRenderImportsPlugin(root, paths.pagesDir),
       pagesClientInput,
       routingPlugin(root, {
         getApplicationAnalysis,
@@ -1278,6 +1280,7 @@ export function voidPlugin(options?: {
     bindingRuntimePlugin(bindingNames),
     ...(bindings.needsSandbox ? [createSandboxSdkResolvePlugin()] : []),
     ...pagesDevCssAssetsPlugin(root, devTriggerToken),
+    pagesRenderImportsPlugin(root, paths.pagesDir),
     pagesClientInput,
     routes,
     drizzlePlugin(root, true, dialect, {

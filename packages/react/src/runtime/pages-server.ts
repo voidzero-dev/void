@@ -41,7 +41,13 @@ type ComponentModule = { default: ComponentType<any> };
 
 export type ReactPagesServerConfig = Readonly<{
   pageObj: PageObject;
-  assetTags: { css: string; preloads: string; body: string; nonce?: string };
+  assetTags: {
+    css: string;
+    preloads: string;
+    body: string;
+    nonce?: string;
+    renderedCss?: () => Promise<string>;
+  };
   components: Record<string, () => Promise<ComponentModule>>;
   layoutTree: Record<string, Array<string>>;
   requestUrl?: string;
@@ -152,6 +158,9 @@ export async function renderReactPage({
   // Void streams deferred values separately. Let React finish its fallback
   // boundaries with an identifiable digest instead of truncating its stream.
   deferredAbort?.abort(DEFERRED_SHELL_CANCEL_REASON);
+  // Lazy components the shell started loading finish loading, and React renders them, before
+  // the head is sent. Their markup then goes out with the shell and their CSS goes in the head.
+  const renderedCss = (await assetTags.renderedCss?.()) ?? '';
   const pageData = serializePageData(pageObj);
   const headHtml = pageObj.head ? renderHeadToString(pageObj.head, assetTags.nonce) : '';
   const htmlAttrs = pageObj.head ? renderHtmlAttrs(pageObj.head) : '';
@@ -160,7 +169,7 @@ export async function renderReactPage({
   return concatStreams([
     textStream(`<!doctype html>
 <html${htmlAttrs}>
-<head>${headHtml}${preambleScript}${assetTags.css}${assetTags.preloads}</head>
+<head>${headHtml}${preambleScript}${assetTags.css}${renderedCss}${assetTags.preloads}</head>
 <body${bodyAttrs}>
   ${pageObj.documentOnly ? '' : `<script id="__VOID_PAGE_DATA__" type="application/json">${pageData}</script>`}
   <div id="app">`),

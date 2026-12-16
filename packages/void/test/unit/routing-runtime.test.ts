@@ -2310,6 +2310,29 @@ describe('typed client asset tags', () => {
     expect(islands.preloads).toBe('<link rel="modulepreload" href="/shared.js">');
   });
 
+  it('links the CSS of the lazy chunks a render imported, once each', async () => {
+    const manifest = {
+      entry: { file: 'entry.js', dynamicImports: ['page'] },
+      page: { file: 'page.js', imports: ['shared'], dynamicImports: ['chart', 'map'] },
+      shared: { file: 'shared.js', css: ['shared.css'] },
+      chart: { file: 'chart.js', imports: ['shared', 'axis'], css: ['chart.css'] },
+      axis: { file: 'axis.js', css: ['axis.css'] },
+      map: { file: 'map.js', css: ['map.css'] },
+    };
+    const tags = await createClientAssetTags(
+      { entryId: 'entry', entryUrl: '/entry', kind: 'pages', pageCssKeys: { example: ['page'] } },
+      async () => manifest,
+    )(new Request('https://app.test/page'), {}, 'example');
+    expect(tags.css).toBe('<link rel="stylesheet" href="/shared.css">');
+    // The page can import `map` too, but the render only imported `chart`.
+    expect(await tags.importedCss?.(['chart'])).toEqual({
+      css: ['chart.css', 'axis.css']
+        .map((file) => `<link rel="stylesheet" href="/${file}">`)
+        .join('\n'),
+    });
+    expect(await tags.importedCss?.(['chart'])).toEqual({ css: '' });
+  });
+
   it('keeps a stalled manifest fetch from blocking later requests', async () => {
     const binding = vi
       .fn<() => Promise<Response>>()
