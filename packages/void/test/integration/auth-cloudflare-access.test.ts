@@ -608,8 +608,7 @@ function describeApp(mode: 'dev' | 'production') {
         expect(await sessionCount()).toBe(before - 1);
       });
 
-      // In dev, routing rebuilds a rewritten response to add its trace header, which fails for a 101.
-      it.skipIf(mode === 'dev')('gives an upgrade through c.rewrite() its user', async () => {
+      it('gives an upgrade through c.rewrite() its user', async () => {
         const token = await sign({ email: 'rewrite@example.test' });
         const before = await sessionCount();
         const cookieless = await upgrade('/rewritten-socket', token);

@@ -285,6 +285,8 @@ export function createRoutingRuntime(
       status: response.status,
       statusText: response.statusText,
       headers,
+      // workerd only builds a 101 that carries its socket.
+      webSocket: response.webSocket,
     });
   };
   const dispatch = async (request: Request, c: Context, trace: string): Promise<Response> => {
