@@ -52,7 +52,7 @@ void secret delete <name> [--project <name>]
 
 Secret commands use the platform saved in `.void/project.json`. Hosted project resolution follows the same order as deploy (`--project`, env var, linked project). Direct Cloudflare targets reject `--project` and use the pinned root Cloudflare config.
 
-In CI, run these commands with a [project token](./project.md#void-project-token-create-list-renew-revoke) created with `--allow secrets`. Tokens without it can only list names. See [Push secrets from CI](../../guide/env-vars.md#push-secrets-from-ci).
+In CI, run these commands with a secrets token: a [project token](./project.md#void-project-token-create-list-renew-revoke) created with `--allow secrets`. A deploy token can only list names. See [Push secrets from CI](../../guide/env-vars.md#push-secrets-from-ci).
 
 On hosted projects, secret writes and deletes return a retryable conflict while a deployment or rollback is in progress. Wait for that operation to finish and retry; the rejected operation leaves the stored secret unchanged.
 

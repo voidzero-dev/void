@@ -161,10 +161,15 @@ These commands require security audits on a Void platform. If your installation 
 
 ## `void project token <create|list|renew|revoke>` {#void-project-token-create-list-renew-revoke}
 
-Manage revocable `aud: deploy` credentials for one Void platform project. By
-default a credential can only call the endpoints used by `void deploy`; it
-cannot access operator, account, secret-writing, project-deletion, or other
-projects' routes.
+Manage revocable `aud: deploy` credentials for one Void platform project. A
+credential is one of two kinds, chosen when you create it:
+
+- A **deploy token**, the default, can only call the endpoints used by
+  `void deploy`. It cannot write secrets or reach operator, account,
+  project-deletion, or other projects' routes.
+- A **secrets token**, created with `--allow secrets`, can only run
+  `void secret list`, `put`, `sync` and `delete` for this project. It cannot
+  deploy.
 
 ```sh
 void project token create --name github-actions --expires-in 30
@@ -174,15 +179,16 @@ void project token renew <credential-id> --expires-in 30
 void project token revoke <credential-id>
 ```
 
-`--allow secrets` also lets the credential run `void secret put`, `sync` and
-`delete` for this project. It can't read a secret's value: like everyone,
-it sees only names in `void secret list`. Each write is recorded as the
+No credential can read a secret's value: a secrets token, like everyone, sees
+only names in `void secret list`. Each write it makes is recorded as the
 owner's change, with the credential's ID and name, in the project's
 [audit log](../../guide/platform/administration/projects.md#project-audit-log),
-which platform administrators can read.
-A renewed credential keeps its access, and `list` shows it as `deploy` or
-`deploy, secrets`. Give the job that pushes secrets its own credential, so deploy
-jobs don't carry secret access. See [Push secrets from CI](../../guide/env-vars.md#push-secrets-from-ci).
+which platform administrators can read. A renewed credential keeps its kind,
+and `list` shows it as `deploy` or `secrets`.
+
+Keeping the two apart means a leaked deploy token can't rewrite secrets, and a
+leaked secrets token can't ship code. A job that deploys and pushes secrets
+stores one of each. See [Push secrets from CI](../../guide/env-vars.md#push-secrets-from-ci).
 
 Pass `--project <name>` outside a linked project. Expiry is bounded to 1–90
 days. Create and renew display the bearer value once; replace the stored secret

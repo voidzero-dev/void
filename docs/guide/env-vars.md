@@ -84,18 +84,21 @@ The same secret commands work for direct Cloudflare deployments. Schema-declared
 
 ### Push secrets from CI
 
-If your production values live in another secret store, CI can copy them into a project on a Void platform. As the project owner, create a token that can write secrets:
+If your production values live in another secret store, CI can copy them into a project on a Void platform. As the project owner, create a secrets token:
 
 ```sh
 void project token create --name secrets-sync --allow secrets
 ```
 
-Store the printed `VOID_TOKEN` and `VOID_API_URL` in CI, along with the project's slug as `VOID_PROJECT`. A CI checkout has no project link, since new apps ignore `.void`, so each command passes `--project`. If Cloudflare Access protects the platform, the same `VOID_ACCESS_CREDENTIALS` you use for `void deploy` covers secret commands. Only the API origin is needed.
+A secrets token can list, set and delete the project's secrets and nothing else. It can't deploy, and the deploy token you use for `void deploy` can't write secrets, so a leak of either one is contained. A workflow that does both stores both.
+
+Store the printed token in CI as `VOID_SECRETS_TOKEN`, next to `VOID_API_URL` and the project's slug as `VOID_PROJECT`. The CLI reads `VOID_TOKEN`, so the secrets job sets it from `VOID_SECRETS_TOKEN`. A CI checkout has no project link, since new apps ignore `.void`, so each command passes `--project`. If Cloudflare Access protects the platform, the same `VOID_ACCESS_CREDENTIALS` you use for `void deploy` covers secret commands. Only the API origin is needed.
 
 Run the job in the app's checkout after installing dependencies, since secret commands validate values against `env.ts`. In this example, `store-cli` stands for your store's command-line tool:
 
 ```sh
 set -euo pipefail
+export VOID_TOKEN="$VOID_SECRETS_TOKEN"
 void connect "$VOID_API_URL" --no-login
 
 # One value. $(...) drops the trailing newline the store prints.
