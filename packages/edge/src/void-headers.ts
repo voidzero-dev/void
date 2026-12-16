@@ -8,8 +8,9 @@
  *   deletes the prefix and every name an asserted header has had, at dispatch and, where no dispatch
  *   stands in front, at the Void runtime's entry and exit.
  * - `credential` (`X-Void-Auth-*`): carries a secret, which each component in `readBy` checks.
- *   Later phases make each reader take it (compare in constant time, then delete) before anything
- *   strips it, so app code never sees it.
+ *   Each reader takes it (`takeVoidCredentials`: compare in constant time, then delete) before
+ *   `stripAtVoidEdge` deletes the prefix and every credential name on a hop to app code, so app code
+ *   never sees it.
  * - `protocol` (`X-Void-*`, and the existing `X-VoidPages*` and `X-ISR-Cache`): sent by anyone,
  *   including Void's own browser code and CLI. Passed through and never trusted on its own.
  * - `standard`: a header Void didn't name, recorded for the rule Void applies to it.
@@ -379,3 +380,12 @@ export const VoidHeader = {
   /** An app response header that sets the ISR lifetime. */
   Revalidate: { name: 'x-revalidate', level: 'standard', direction: 'response', public: true },
 } as const;
+
+/**
+ * The lowercase prefix each stripped level owns. Internal to `@void/edge`: `stripAtVoidEdge`
+ * deletes every header under these, registered or not.
+ */
+export const VOID_HEADER_PREFIX = { asserted: 'void-', credential: 'x-void-auth-' } as const;
+
+/** A credential's registry entry. */
+export type VoidCredentialSpec = Extract<VoidHeaderSpec, { level: 'credential' }>;
