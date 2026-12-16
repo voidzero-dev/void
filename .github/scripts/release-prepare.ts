@@ -217,6 +217,11 @@ function rehearse(sha: string, changes: Map<string, string>, server: boolean): v
       stdio: 'inherit',
       env: { ...env, GITHUB_ACTIONS: 'true' },
     });
+    execFileSync(process.execPath, ['--test', '.github/scripts/release-*.test.mjs'], {
+      cwd: dir,
+      stdio: 'inherit',
+      env,
+    });
     validateCandidate(server, (command, ...args) =>
       execFileSync(command, args, {
         cwd: dir,

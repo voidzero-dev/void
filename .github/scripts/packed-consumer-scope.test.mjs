@@ -33,6 +33,7 @@ void test('runs the full matrix for dependencies, adapters, scaffolding, and pac
     'packages/create-void/src/pm.ts',
     'packages/void/src/cli/init.ts',
     '.github/scripts/packed-init.mjs',
+    '.github/scripts/release-archives.mjs',
     '.github/workflows/packed-consumers.yml',
     '.github/workflows/prepublish-test.yml',
     '.github/workflows/publish.yml',
