@@ -155,6 +155,19 @@ describe.each(['native', 'managed'] as const)('%s Sandbox lifecycle', (target) =
   });
 });
 
+// One controller serves every deployment of a project, so apps built with an
+// older SDK call the current controller.
+it('serves the void 1.17 Sandbox client', async () => {
+  const response = await runtime.dispatchFetch('http://legacy.test/legacy/old-client');
+  expect(await response.json()).toEqual({
+    exitCode: 0,
+    streamed: 400,
+    written: 3,
+    running: true,
+    stopped: false,
+  });
+});
+
 beforeAll(async () => {
   writeFileSync(
     join(temporary, 'stub.ts'),
@@ -304,6 +317,9 @@ export async function handle(request, env) {
   if (route === 'stdout' || route === 'stdin') {
     const sandbox = await getSandbox(id, { inactivityTimeoutMs: 60000 });
     await sandbox.run(['true']);
+    // Workers clocks advance only across I/O: keep the stream's use from
+    // landing in the same millisecond as the start.
+    await wait(5);
     const before = await probe.totalWrites();
     let result;
     if (route === 'stdout') {
@@ -454,13 +470,36 @@ export class SandboxService extends Service {
 `,
   );
   writeFileSync(
+    join(temporary, 'legacy.ts'),
+    `
+import { getSandbox } from ${source('platform/packages/api/test/unit/sandbox-sdk-1.17.fixture.ts')};
+export default {
+  async fetch(request) {
+    const id = new URL(request.url).pathname.split('/')[2];
+    const sandbox = await getSandbox(id, { inactivityTimeoutMs: 60000 });
+    const { exitCode } = await sandbox.run(['true']);
+    const stream = await sandbox.exec(['stream']);
+    const streamed = (await new Response(stream.stdout).text()).length;
+    const cat = await sandbox.exec(['cat'], { stdin: 'pipe' });
+    const writer = cat.stdin.getWriter();
+    await writer.write(new Uint8Array([1, 2, 3]));
+    await writer.close();
+    const written = await cat.exitCode;
+    const running = await sandbox.running();
+    await sandbox.destroy();
+    return Response.json({ exitCode, streamed, written, running, stopped: await sandbox.running() });
+  },
+};
+`,
+  );
+  writeFileSync(
     join(temporary, 'managed.ts'),
     `
 import { handle } from './handler.ts';
 export default { fetch: handle };
 `,
   );
-  for (const name of ['native', 'controller', 'managed']) {
+  for (const name of ['native', 'controller', 'managed', 'legacy']) {
     await build({
       configFile: false,
       logLevel: 'silent',
@@ -511,6 +550,15 @@ export default { fetch: handle };
           name: 'managed',
           scriptPath: join(temporary, 'managed.mjs'),
           routes: ['managed.test/*'],
+          serviceBindings: {
+            __VOID_SANDBOX: { name: 'controller', entrypoint: 'SandboxService' },
+          },
+        },
+        {
+          ...worker,
+          name: 'legacy',
+          scriptPath: join(temporary, 'legacy.mjs'),
+          routes: ['legacy.test/*'],
           serviceBindings: {
             __VOID_SANDBOX: { name: 'controller', entrypoint: 'SandboxService' },
           },

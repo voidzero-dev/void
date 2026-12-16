@@ -28,6 +28,7 @@ vi.mock('../../src/db.ts', () => ({
       from: () => query,
       innerJoin: () => query,
       where: () => query,
+      orderBy: () => query,
       limit: mocks.authority,
     };
     return { select: () => query };

@@ -405,6 +405,9 @@ export const projects = pgTable(
     preview_expires_at: timestamp('preview_expires_at', { mode: 'string', withTimezone: true }),
     type: text('mode').notNull().default('void').$type<'void' | 'spa' | 'static' | 'framework'>(),
     active_deployment_id: text('active_deployment_id'),
+    // The deployment whose Sandbox controller Worker serves every deployment of
+    // this project. Set once, by the first Sandbox deploy, until project deletion.
+    sandbox_controller_deployment_id: text('sandbox_controller_deployment_id'),
     websocket_version: integer('websocket_version').notNull().default(0),
     // Highest proxy token generation issued for this project. 0 = legacy token.
     proxy_token_gen: integer('proxy_token_gen').notNull().default(0),

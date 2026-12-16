@@ -83,8 +83,11 @@ export class SandboxControl extends WorkerEntrypoint<
       return { ok: false, reason: 'unavailable' };
     }
     // One database snapshot resolves authority; routing KV is not an ownership
-    // or plan cache. Fresh prerender/cutover candidates may run under their
-    // deployment fence, but failed, abandoned and retained deployments cannot.
+    // or plan cache. The controller serves the project's live deployment, or a
+    // fresh prerender/cutover candidate under its deployment fence, when that
+    // deployment uses it. `identity.deploymentId` names the controller: the
+    // deployment that created it. Failed, abandoned and retained deployments
+    // never authorize.
     const [authority] = await db
       .select({
         project: projects,
@@ -100,7 +103,15 @@ export class SandboxControl extends WorkerEntrypoint<
       .from(projects)
       .innerJoin(deployments, eq(deployments.project_id, projects.id))
       .innerJoin(users, eq(users.id, projects.user_id))
-      .where(and(eq(projects.id, identity.projectId), eq(deployments.id, identity.deploymentId)))
+      .where(
+        and(
+          eq(projects.id, identity.projectId),
+          sql`((${deployments.status} = 'live' AND ${deployments.id} = ${projects.active_deployment_id})
+            OR ${deployments.status} IN ('prerendering', 'cutover'))`,
+          sql`COALESCE(${deployments.manifest}::jsonb #>> '{sandbox,runtime,controller}', ${deployments.id}) = ${identity.deploymentId}`,
+        ),
+      )
+      .orderBy(sql`${deployments.id} = ${projects.active_deployment_id} DESC`)
       .limit(1);
     if (!authority) {
       return { ok: false, reason: 'unavailable' };

@@ -254,7 +254,11 @@ export type SandboxManifestMeta = {
   maxInstances?: number;
   migrations?: ReadonlyArray<SandboxMigrationMeta>;
   /** Written by the managed platform, never accepted from deployment clients. */
-  runtime?: { protocol: 1 | 2 };
+  runtime?: {
+    protocol: 1 | 2;
+    /** The deployment whose controller Worker serves the project. Absent: its own. */
+    controller?: string;
+  };
   /** Managed transport implemented by the application's bundled Void runtime. */
   controllerProtocol?: 1 | 2;
 };
