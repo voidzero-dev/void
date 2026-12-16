@@ -31,6 +31,49 @@ import { writeInstallationManifest } from './platform-registry.ts';
 import type { platformManagedWorkerTraffic } from './platform-traffic.ts';
 import { recordPlatformWorkerTraffic } from './platform-traffic.ts';
 
+/** The other Workers a Worker binds. Cloudflare refuses its upload until they exist. */
+function platformWorkerBindingTargets(config: Record<string, unknown>): ReadonlyArray<string> {
+  const services = (config.services ?? []) as ReadonlyArray<{ service: string }>;
+  const tailConsumers = (config.tail_consumers ?? []) as ReadonlyArray<{ service: string }>;
+  const namespaces = (config.dispatch_namespaces ?? []) as ReadonlyArray<{
+    outbound?: { service: string };
+  }>;
+  return [
+    ...services.map((binding) => binding.service),
+    ...tailConsumers.map((binding) => binding.service),
+    ...namespaces.flatMap((binding) => (binding.outbound ? [binding.outbound.service] : [])),
+  ];
+}
+
+/**
+ * Order Workers so each comes after the Workers it binds, keeping the given
+ * order otherwise. New Workers deploy in this order, and activation follows it.
+ */
+export function orderPlatformWorkersByBindings(
+  keys: ReadonlyArray<PlatformWorkerKey>,
+  configs: ReturnType<typeof createPlatformWorkerConfigs>,
+): ReadonlyArray<PlatformWorkerKey> {
+  const keyByName = new Map(keys.map((key) => [String(configs[key].name), key]));
+  const bound = keys.map((key) =>
+    platformWorkerBindingTargets(configs[key]).flatMap((name) => {
+      const target = keyByName.get(name);
+      return target && target !== key ? [target] : [];
+    }),
+  );
+  const ordered: Array<PlatformWorkerKey> = [];
+  while (ordered.length < keys.length) {
+    const next = keys.find(
+      (key, index) =>
+        !ordered.includes(key) && bound[index].every((target) => ordered.includes(target)),
+    );
+    if (!next) {
+      throw new Error('platform: The platform Worker bindings form a cycle.');
+    }
+    ordered.push(next);
+  }
+  return ordered;
+}
+
 export function platformWorkerAction(
   workerActions: ReadonlyArray<PlatformInstallPlanAction>,
   key: PlatformWorkerKey,
@@ -157,7 +200,6 @@ export function platformWorkerDeployCallbacks(input: {
 export async function uploadInstallationWorkers(input: {
   readonly state: PlatformInstallRunState;
   readonly dependencies: PlatformInstallerDependencies;
-  readonly requiresStagedCommit: boolean;
   readonly provisionsDurableObject?: boolean;
   readonly recoveringUnsafeTraffic: boolean;
   readonly workerActions: ReadonlyArray<PlatformInstallPlanAction>;
@@ -179,7 +221,6 @@ export async function uploadInstallationWorkers(input: {
   const {
     state,
     dependencies,
-    requiresStagedCommit,
     recoveringUnsafeTraffic,
     workerActions,
     workerKeys,
@@ -199,13 +240,14 @@ export async function uploadInstallationWorkers(input: {
   } = input;
   const { plan, workerSecretUpdateIntent, workerCutoverGeneration, workerRollbacks } = state;
 
+  // Uploads overlap, two at a time. Updated Workers activate in order once every
+  // upload succeeded; a new Worker's create activates it, so it starts once the
+  // new Workers it binds exist.
   const parallelWorkerUploads =
     !dependencies.deployWorker &&
-    !requiresStagedCommit &&
     !workerSecretUpdateIntent &&
     !recoveringUnsafeTraffic &&
-    workerActions.length === workerKeys.length &&
-    workerActions.every((action) => action.action === 'update');
+    workerActions.length === workerKeys.length;
   let workerManifestQueue = Promise.resolve();
   let workerManifestFailed = false;
   let workerManifestFailure: unknown;
@@ -384,17 +426,31 @@ export async function uploadInstallationWorkers(input: {
   writePlatformTiming('workers revalidate', revalidationStarted);
   if (parallelWorkerUploads) {
     const tasks: Array<Promise<void>> = [];
+    // Workers created earlier in the order, by name, settled once each upload ends.
+    const createdWorkers = new Map<string, Promise<void>>();
     for (const [index, key] of workerKeys.entries()) {
       const priorWorker = tasks.at(-1);
       const ready = workerReady[index];
-      const task = deployOneWorker(key, priorWorker ? () => priorWorker : undefined, async () => {
-        ready.resolve();
-        const batch = await uploadBatch;
-        if (batch.error !== null) {
-          // oxlint-disable-next-line typescript/only-throw-error -- Forward the original rejection into the completion promise.
-          throw batch.error;
-        }
-      });
+      const creates = platformWorkerAction(workerActions, key).action === 'create';
+      const boundWorkersCreated = creates
+        ? platformWorkerBindingTargets(configs[key]).flatMap((name) => {
+            const created = createdWorkers.get(name);
+            return created ? [created] : [];
+          })
+        : [];
+      if (creates) {
+        createdWorkers.set(String(configs[key].name), ready.promise);
+      }
+      const task = Promise.all(boundWorkersCreated).then(() =>
+        deployOneWorker(key, priorWorker ? () => priorWorker : undefined, async () => {
+          ready.resolve();
+          const batch = await uploadBatch;
+          if (batch.error !== null) {
+            // oxlint-disable-next-line typescript/only-throw-error -- Forward the original rejection into the completion promise.
+            throw batch.error;
+          }
+        }),
+      );
       task.then(
         () => ready.resolve(),
         (error: unknown) => ready.reject(error),

@@ -978,7 +978,10 @@ function armRetentionWatchdog(lock: ProvisionLock, info: QuarantineInfo): void {
 export function createDefaultRunWrangler(
   root: string,
   options?: {
-    /** Only immutable platform Worker version uploads may share the process with another upload. */
+    /**
+     * Only immutable platform Worker version uploads, and guarded creates of new
+     * platform Workers, may share the process with another upload.
+     */
     parallelWorkerUpload?: boolean;
     /** Test seam — the argv launcher. Defaults to the typed operation entry. */
     launcher?: Array<string>;
@@ -1008,7 +1011,8 @@ export function createDefaultRunWrangler(
   const execute = (args: CloudflareOperation, opts: WranglerCallContext, argv: Array<string>) =>
     new Promise<RunWranglerResult>((resolvePromise, rejectPromise) => {
       const parallelWorkerUpload =
-        options?.parallelWorkerUpload === true && args.type === 'versions.upload';
+        options?.parallelWorkerUpload === true &&
+        (args.type === 'versions.upload' || args.type === 'worker.deploy');
       // The Cloudflare CLI asks only when both its input and output are a terminal.
       const interactive =
         (args.type === 'versions.upload' || args.type === 'worker.deploy') &&

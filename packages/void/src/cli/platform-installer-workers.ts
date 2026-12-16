@@ -781,6 +781,8 @@ export async function deployPlatformWorker(
             workerName,
             options.apiBaseUrl,
             options.operatorApiToken,
+            // An upload slot means the caller limits overlapping uploads.
+            releaseUploadSlot !== undefined,
           );
       assertCleanPlatformWrangler(
         uploaded,

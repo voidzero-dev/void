@@ -31,7 +31,10 @@ import {
   prepareInstallationAuthentication,
 } from './platform-install-preparation.ts';
 import { provisionInstallationServices } from './platform-install-provisioning.ts';
-import { uploadInstallationWorkers } from './platform-install-workers.ts';
+import {
+  orderPlatformWorkersByBindings,
+  uploadInstallationWorkers,
+} from './platform-install-workers.ts';
 import { workerCutoverRollsForward } from './platform-installer-cutover.ts';
 import {
   assertVoidCreatedHyperdriveTrustsDatabase,
@@ -283,14 +286,6 @@ export async function installPlatform(
       'platform: This runtime cannot replace an installed email gateway Worker. Use a runtime with email protocol version 1.',
     );
   }
-  const servingKeys: ReadonlyArray<PlatformWorkerKey> = hasEmailGatewayArtifact
-    ? ['api', 'proxy', 'emailGateway', 'dispatch']
-    : ['api', 'proxy', 'dispatch'];
-  // With the outbound network policy on, the others bind the tail Worker as their
-  // outbound Worker, so it goes first and serves the policy before they send it requests.
-  const workerKeys: ReadonlyArray<PlatformWorkerKey> = plan.deployment.network
-    ? ['tail', ...servingKeys]
-    : [...servingKeys.slice(0, -1), 'tail', 'dispatch'];
   if (plan.deployment.authentication.configurable && !runtime.authenticationProtocolVersion) {
     throw new Error(
       'platform: This runtime does not support configurable authentication. Upgrade Void or use a compatible runtime.',
@@ -747,6 +742,30 @@ export async function installPlatform(
           deferSecurityScanSchedulerBinding: true,
         })
       : null;
+    const requiresStagedCommit = !preserveDisabled && requiresTrafficGuard;
+    const configs = requiresStagedCommit
+      ? createPlatformWorkerConfigs({
+          ...configInput,
+          privatePreviews: runtime.privatePreviews === 1,
+          publicEndpoints: true,
+          trafficState: requiresSandboxDrain ? 'sandbox-drain' : 'staging',
+        })
+      : enabledConfigs;
+    // Each Worker deploys after the Workers it binds. With the outbound network
+    // policy on, that puts the tail Worker first, so it serves the policy before
+    // the others send it requests. The enabled API also binds the proxy and
+    // dispatch Workers, which bind it back; it gets those bindings only once
+    // they exist, so the order follows the staging bindings.
+    const workerKeys = orderPlatformWorkersByBindings(
+      hasEmailGatewayArtifact
+        ? ['api', 'proxy', 'emailGateway', 'tail', 'dispatch']
+        : ['api', 'proxy', 'tail', 'dispatch'],
+      createPlatformWorkerConfigs({
+        ...configInput,
+        privatePreviews: runtime.privatePreviews === 1,
+        trafficState: 'staging',
+      }),
+    );
     // The Cloudflare CLI asks the operator before it replaces changes made
     // outside Void. Let it ask now: the resources that these configs use
     // exist, and this run has not paused traffic or deployed a Worker.
@@ -787,15 +806,6 @@ export async function installPlatform(
       ...state.secrets,
       workerSecretUpdates: state.workerSecretUpdateIntent?.updates ?? {},
     };
-    const requiresStagedCommit = !preserveDisabled && requiresTrafficGuard;
-    const configs = requiresStagedCommit
-      ? createPlatformWorkerConfigs({
-          ...configInput,
-          privatePreviews: runtime.privatePreviews === 1,
-          publicEndpoints: true,
-          trafficState: requiresSandboxDrain ? 'sandbox-drain' : 'staging',
-        })
-      : enabledConfigs;
     const previousConfigs = createPlatformWorkerConfigs({
       ...configInput,
       privatePreviews: existing?.steps.some(
@@ -831,7 +841,6 @@ export async function installPlatform(
     const uploadOptions = {
       state,
       dependencies,
-      requiresStagedCommit,
       recoveringUnsafeTraffic,
       workerActions,
       workerDeploymentSecrets,
@@ -884,7 +893,6 @@ export async function installPlatform(
         ...uploadOptions,
         workerKeys: ['api'],
         configs: schedulerConfigs,
-        requiresStagedCommit: true,
         provisionsDurableObject: true,
       });
       state.manifest = recordWorkerCutoverResolution(

@@ -282,7 +282,7 @@ describe('createDefaultRunWrangler — ONE signal coordinator: repeated signals 
     expect(result.signal).toBeNull();
   }, 15_000);
 
-  it('permits two immutable Worker uploads while rejecting a third upload or traffic mutation', async () => {
+  it('permits two Worker uploads or guarded creates while rejecting a third upload or traffic mutation', async () => {
     const slowChild = join(COORDINATOR_TMP, 'parallel-upload.cjs');
     writeFileSync(
       slowChild,
@@ -296,7 +296,7 @@ describe('createDefaultRunWrangler — ONE signal coordinator: repeated signals 
       timeoutMs: 30_000,
     });
     const first = run({ type: 'versions.upload' }, { accountId: 'acct' });
-    const second = run({ type: 'versions.upload' }, { accountId: 'acct' });
+    const second = run({ type: 'worker.deploy' }, { accountId: 'acct' });
     expect(spawned).toHaveLength(2);
     await expect(run({ type: 'versions.upload' }, { accountId: 'acct' })).rejects.toThrow(
       /another one is already active in this process/,

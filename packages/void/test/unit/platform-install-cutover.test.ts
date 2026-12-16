@@ -487,6 +487,7 @@ function planInstallation(
   cloud: Awaited<ReturnType<typeof createFakeCloudflare>>,
   existing: PlatformInstallationManifest | null,
   sharedEmail = false,
+  options?: Parameters<typeof createPlatformInstallPlan>[3],
 ) {
   return createPlatformInstallPlan(
     cloud.planningClient,
@@ -504,6 +505,7 @@ function planInstallation(
       zoneName: '',
     },
     existing,
+    options,
   );
 }
 
@@ -540,6 +542,14 @@ async function runInstall(
         previousSchemaDigest: '',
         schemaDigest: '',
       }),
+      // What the CLI passes to recover Workers a failed run left behind.
+      replanWorkers: async (manifest) =>
+        (
+          await planInstallation(cloud, manifest, options.sharedEmail, {
+            authoritativeProvisionIntents: true,
+            repairMissing: true,
+          })
+        ).actions.filter((action) => action.kind === 'worker'),
       revalidateBeforeWorkerDeploy: (manifest, actions) =>
         revalidatePlatformInstallActions(cloud.planningClient, plan, manifest, actions),
       verifyHealth: options.verifyHealth ?? (async () => {}),
@@ -965,14 +975,19 @@ it('enables traffic when resuming after the first Worker create was refused', as
   await expect(runInstall(cloud, null)).rejects.toThrow('unexpected mutation');
   const failed = currentManifest();
   expect(failed.status).toBe('failed');
-  expect(workerStepKeys(failed)).toEqual([]);
+  // The tail Worker binds nothing, so its create ran beside the refused one.
+  expect(workerStepKeys(failed)).toEqual(['worker-cutover:1:staged:tail']);
 
   const resumed = await runInstall(cloud, failed);
 
   expect(resumed.manifest.status).toBe('installed');
-  expect(stagedKeys(resumed.manifest, 1)).toEqual([...WORKER_KEYS].sort());
-  expect(stagedKeys(resumed.manifest, 2)).toEqual([...WORKER_KEYS].sort());
-  expect(workerStepKeys(resumed.manifest)).toContain('worker-cutover:2:committed');
+  expect(workerStepKeys(resumed.manifest)).toContain('worker-cutover:1:restored');
+  // The resume stages the Workers the failed run never created and reuses the tail Worker.
+  expect(stagedKeys(resumed.manifest, 2)).toEqual(
+    WORKER_KEYS.filter((key) => key !== 'tail').sort(),
+  );
+  expect(stagedKeys(resumed.manifest, 3)).toEqual([...WORKER_KEYS].sort());
+  expect(workerStepKeys(resumed.manifest)).toContain('worker-cutover:3:committed');
 });
 
 it('sends a replaced runtime token to Workers an interrupted install already deployed', async () => {
@@ -1187,7 +1202,7 @@ it('counts the Cloudflare work of a fresh install and an upgrade', async () => {
     activations: 5,
     providerReads: 0,
     processLaunches: 50,
-    peakParallelUploads: 1,
+    peakParallelUploads: 2,
     apiCalls: 188,
     checkpointWrites: 42,
   });
@@ -1196,7 +1211,7 @@ it('counts the Cloudflare work of a fresh install and an upgrade', async () => {
     activations: 9,
     providerReads: 0,
     processLaunches: 56,
-    peakParallelUploads: 1,
+    peakParallelUploads: 2,
     apiCalls: 214,
     checkpointWrites: 23,
   });
