@@ -8,6 +8,8 @@ import { loadVoidConfig } from './config-loader.ts';
 import type { VoidConfigLoadOptions } from './config-loader.ts';
 import type { HeadConfig } from './pages/head.ts';
 import { validateSourceDir } from './project-paths.ts';
+import { cspConfigProblems } from './runtime/csp/policy.ts';
+import type { CspConfig } from './runtime/csp/policy.ts';
 import { MimeError, parseAddress } from './runtime/email/mime.ts';
 import type { SandboxConfig, SandboxInstanceType } from './sandbox/config.ts';
 
@@ -195,6 +197,11 @@ export type VoidConfig = {
   precompress?: boolean;
   auth?: AuthConfig;
   head?: HeadConfig;
+  /**
+   * A Content Security Policy for every page Void renders. `true` sends the baseline;
+   * an object adjusts it. Omitted or `false` sends no policy.
+   */
+  csp?: boolean | CspConfig;
   routing?: RoutingConfig;
   inference?: InferenceConfig;
   sandbox?: boolean | SandboxConfig;
@@ -232,7 +239,14 @@ const VALID_DATABASE_VALUES = new Set(['pg', 'mysql']);
 const VALID_DATABASE_DIALECTS = new Set(['sqlite', 'pg', 'mysql']);
 const VALID_DATABASE_CASINGS = new Set(['snake_case', 'camelCase']);
 /** Cloudflare's hard maximum for Workers CPU time per request (5 minutes). */
-const MAX_WORKER_CPU_MS = 300_000;
+export const MAX_WORKER_CPU_MS = 300_000;
+
+/** A Worker CPU limit Cloudflare accepts: whole milliseconds, from 1 up to five minutes. */
+export function isWorkerCpuMs(value: unknown): value is number {
+  return (
+    typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= MAX_WORKER_CPU_MS
+  );
+}
 const VALID_SANDBOX_INSTANCE_TYPES = new Set<SandboxInstanceType>([
   'lite',
   'basic',
@@ -550,6 +564,11 @@ function validateConfigObject(obj: unknown): VoidConfig {
         seen.add(provider);
       }
     }
+  }
+
+  const cspProblems = cspConfigProblems(obj.csp);
+  if (cspProblems.length > 0) {
+    throw new Error(`config: ${cspProblems.join(' ')} (${CONFIG_FILE})`);
   }
 
   if (obj.head !== undefined) {
@@ -923,12 +942,7 @@ function validateConfigObject(obj: unknown): VoidConfig {
         }
       }
       if (limits.cpu_ms !== undefined) {
-        if (
-          typeof limits.cpu_ms !== 'number' ||
-          !Number.isInteger(limits.cpu_ms) ||
-          limits.cpu_ms < 1 ||
-          limits.cpu_ms > MAX_WORKER_CPU_MS
-        ) {
+        if (!isWorkerCpuMs(limits.cpu_ms)) {
           throw new Error(
             `config: "worker.limits.cpu_ms" in ${CONFIG_FILE} must be an integer between 1 and ${MAX_WORKER_CPU_MS}.`,
           );

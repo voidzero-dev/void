@@ -309,7 +309,7 @@ export interface RoutingSettings {
   tag: string;
 }
 
-export interface RoutingRule {
+interface RoutingRule {
   id: string;
   name: string;
   enabled: boolean;

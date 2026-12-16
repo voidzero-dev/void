@@ -22,11 +22,7 @@ import {
   zeroTrustHealthHostname,
   zeroTrustWildcardDestinations,
 } from './configuration.ts';
-import type {
-  ZeroTrustConfiguration,
-  ZeroTrustConfigureInput,
-  ZeroTrustPublicApproval,
-} from './configuration.ts';
+import type { ZeroTrustConfiguration, ZeroTrustConfigureInput } from './configuration.ts';
 import { ZeroTrustUnavailableError } from './errors.ts';
 import { lockZeroTrustConfiguration } from './lock.ts';
 import {
@@ -202,14 +198,23 @@ export function assertExistingProjectsChoice(
   }
 }
 
-/** Kept across configures; only a first protected configuration starts at `admin`. */
-export function configuredPublicApproval(
+/**
+ * The defaults a configure saves. An omitted choice keeps the saved value, so a rerun never
+ * weakens it; a first protected configuration protects new projects and needs `admin` approval.
+ */
+export function configuredZeroTrustDefaults(
   current: ZeroTrustConfiguration | null,
   input: ZeroTrustConfigureInput,
-): ZeroTrustPublicApproval {
-  return input.publicAccess
-    ? 'project'
-    : (input.publicApproval ?? current?.publicApproval ?? 'admin');
+): Pick<ZeroTrustConfiguration, 'protectNewProjects' | 'publicApproval'> {
+  if (input.publicAccess) {
+    return { protectNewProjects: false, publicApproval: 'project' };
+  }
+  // Public-only rules saved nothing a protected configuration should inherit.
+  const saved = current?.publicAccess ? null : current;
+  return {
+    protectNewProjects: input.protectNewProjects ?? saved?.protectNewProjects ?? true,
+    publicApproval: input.publicApproval ?? saved?.publicApproval ?? 'admin',
+  };
 }
 
 const sameIds = (left: ReadonlyArray<string>, right: ReadonlyArray<string>) =>
@@ -284,7 +289,8 @@ export async function configurePlatformZeroTrust(
         if (
           current.accountId !== accountId ||
           !!current.publicAccess !== !!input.publicAccess ||
-          current.protectNewProjects !== input.protectNewProjects ||
+          current.protectNewProjects !==
+            configuredZeroTrustDefaults(current, input).protectNewProjects ||
           !sameIds(current.identityProviderIds, input.identityProviderIds) ||
           !sameIds(current.policyIds, input.policyIds)
         ) {
@@ -314,8 +320,7 @@ export async function configurePlatformZeroTrust(
           : {}),
         revision: (current?.revision ?? 0) + 1,
         enabled: current?.enabled ?? false,
-        protectNewProjects: input.protectNewProjects,
-        publicApproval: configuredPublicApproval(current, input),
+        ...configuredZeroTrustDefaults(current, input),
         accountId,
         teamDomain: selection.teamDomain,
         identityProviderIds: [...input.identityProviderIds],

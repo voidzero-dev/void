@@ -18,14 +18,17 @@ import {
   saveOperatorToken,
 } from './operator-auth.ts';
 import { OperatorClient, OperatorClientError } from './operator-client.ts';
-import { assertPreviewConfirmsFields } from './operator-platform-fields.ts';
+import {
+  assertPreviewConfirmsFields,
+  requestSupportedPreview,
+} from './operator-platform-fields.ts';
 import { dim, printSuccess, sanitizeTerminalText } from './output.ts';
 import { MINIMAL_RUNTIME_LOGS_NOTE } from './platform-runtime-logs.ts';
 import { OPEN_PUBLIC_REQUEST_STATES } from './security-api-types.ts';
 import { sanitizeTerminalLogText } from './terminal-log-text.ts';
 
 const MAX_RUNTIME_FOLLOW_ROWS = 10_000;
-export const BUILD_LOG_DRAIN_TIMEOUT_MS: number = 2 * 60_000;
+const BUILD_LOG_DRAIN_TIMEOUT_MS: number = 2 * 60_000;
 
 function printable(value: unknown): string {
   if (value === null || value === undefined) {
@@ -190,13 +193,13 @@ export function humanLines(value: unknown, indent = ''): Array<string> {
   });
 }
 
-export function output(value: unknown, json: boolean): void {
+function output(value: unknown, json: boolean): void {
   console.log(json ? JSON.stringify(value) : humanLines(value).join('\n'));
 }
 
 const ZERO_TRUST_STATUS_COMMAND = '`void platform zero-trust status`';
 
-export function outputMutation(result: Record<string, unknown>, args: OperatorArgs): void {
+function outputMutation(result: Record<string, unknown>, args: OperatorArgs): void {
   output(result, args.json);
   // Some successful HTTP responses checkpoint work rather than complete it.
   const configuration = result.configuration as { status?: string } | undefined;
@@ -376,7 +379,7 @@ function runtimeLogFingerprint(row: unknown): string {
   return createHash('sha256').update(JSON.stringify(row)).digest('base64url');
 }
 
-export async function confirmOperatorMutation(
+async function confirmOperatorMutation(
   origin: string,
   preview: Record<string, unknown>,
   args: Pick<OperatorArgs, 'yes' | 'plan' | 'json'>,
@@ -803,11 +806,13 @@ export async function runOperatorCommand(args: OperatorArgs): Promise<void> {
     ) {
       args = { ...args, body: { ...args.body, apiToken: await readOperatorApiTokenStdin() } };
     }
-    const preview = await client.request(args.path, {
-      method: 'POST',
-      body: { ...args.body, dryRun: true },
-      timeoutMs: args.timeoutMs,
-    });
+    const preview = await requestSupportedPreview(args, () =>
+      client.request(args.path, {
+        method: 'POST',
+        body: { ...args.body, dryRun: true },
+        timeoutMs: args.timeoutMs,
+      }),
+    );
     if (
       preview.dryRun !== true ||
       typeof preview.action !== 'string' ||

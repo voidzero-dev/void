@@ -151,7 +151,7 @@ export function applyDeployEvent(event: DeployEvent, s: SpinnerResult): ApplyDep
  * How long the platform's executor can go without reporting before the CLI
  * says so. Three missed heartbeats: the executor reports every 15 seconds.
  */
-export const EXECUTOR_QUIET_MS = 45_000;
+const EXECUTOR_QUIET_MS = 45_000;
 /**
  * Without `quietMs` (older platforms), how long without a new event before the
  * CLI says progress has stalled. A guess, kept from before `quietMs`.

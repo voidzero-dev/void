@@ -6,6 +6,8 @@ packages:
   - playground/*
   # Dependencies for the Kit 2 compatibility test; app source comes from the Kit 3 playground.
   - test/fixtures/sveltekit-v2
+  # React 19.0, the oldest React the adapter supports, for its streaming CSP test.
+  - test/fixtures/react-19-0
 
 catalogMode: strict
 

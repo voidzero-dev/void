@@ -1,4 +1,4 @@
-export const posts = {
+const posts = {
   hello: { title: 'Hello from Void', author: 'The Void team', category: 'Getting started' },
   long: {
     title: 'Build full-stack applications on Cloudflare Workers with Vite and Void',

@@ -26,7 +26,7 @@ function sum(values: ReadonlyArray<number>): number {
 }
 
 /** One sentence that says what the chart shows, for screen readers. */
-export function stackedBarSummary(
+function stackedBarSummary(
   label: string,
   series: ReadonlyArray<ChartSeries>,
   rows: ReadonlyArray<ChartRow>,

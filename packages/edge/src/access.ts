@@ -23,6 +23,14 @@ export const ACCESS_PROJECT_HEADER = 'Void-Access-Project';
 export const ACCESS_AUDIENCE_HEADER = 'Void-Access-Audience';
 
 /**
+ * Dispatch replaces the Access token with this value. The token is valid on every project behind
+ * the same Access application, so a project must never see it. Workers built with an SDK that
+ * predates the identity headers keep treating the request as credentialed, because they only
+ * check that the header is present.
+ */
+export const ACCESS_ASSERTION_PLACEHOLDER = 'void-stripped';
+
+/**
  * Platform binding on Workers deployed behind a dispatch that owns the headers above. Without it
  * a Worker can't tell those headers from ones a client sent through an older dispatch.
  */

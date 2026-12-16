@@ -15,12 +15,6 @@ export type PlanLimits = Readonly<{
   subRequestsPerInvocation: number;
   /** Max deploys per day (0 = unlimited) */
   deploysPerDay: number;
-  /** Max D1 storage in bytes (0 = unlimited) */
-  d1StorageBytes: number;
-  /** Max R2 storage in bytes (0 = unlimited) */
-  r2StorageBytes: number;
-  /** Max KV storage in bytes (0 = unlimited) */
-  kvStorageBytes: number;
   /** Max AI neurons per month (0 = unlimited) */
   aiNeuronsPerMonth: number;
   /** Max retained deployment scripts (0 = unlimited) */
@@ -50,9 +44,9 @@ export type PlanLimits = Readonly<{
   buildTimeoutMinutes: number;
   /** Max projects an account owns, not counting previews (0 = unlimited) */
   maxProjects: number;
+  /** Max D1, KV, R2 and Queue resources a project provisions (0 = unlimited) */
+  resourcesPerProject: number;
 }>;
-
-const GB = 1024 * 1024 * 1024;
 
 const PRO_LIMITS: PlanLimits = {
   requestsPerMonth: 100_000_000,
@@ -60,9 +54,6 @@ const PRO_LIMITS: PlanLimits = {
   maxCpuMsPerRequest: 30_000,
   subRequestsPerInvocation: 1000,
   deploysPerDay: 3000,
-  d1StorageBytes: 10 * GB,
-  r2StorageBytes: 100 * GB,
-  kvStorageBytes: 25 * GB,
   aiNeuronsPerMonth: 500_000,
   retainedDeployments: 25,
   sandboxRuntimeSecondsPerMonth: 200 * 3600,
@@ -76,6 +67,7 @@ const PRO_LIMITS: PlanLimits = {
   concurrentBuilds: 3,
   buildTimeoutMinutes: 15,
   maxProjects: 0,
+  resourcesPerProject: 0,
 };
 
 export const PLAN_LIMITS: Record<BuiltinPlanId, PlanLimits> = {
@@ -85,9 +77,6 @@ export const PLAN_LIMITS: Record<BuiltinPlanId, PlanLimits> = {
     maxCpuMsPerRequest: 10,
     subRequestsPerInvocation: 50,
     deploysPerDay: 100,
-    d1StorageBytes: 1 * GB,
-    r2StorageBytes: 5 * GB,
-    kvStorageBytes: 1 * GB,
     aiNeuronsPerMonth: 100_000,
     retainedDeployments: 1,
     // 0 = unlimited in PlanLimits convention, so 1 effectively disables sandbox for free users.
@@ -102,6 +91,7 @@ export const PLAN_LIMITS: Record<BuiltinPlanId, PlanLimits> = {
     concurrentBuilds: 1,
     buildTimeoutMinutes: 10,
     maxProjects: 0,
+    resourcesPerProject: 0,
   },
   solo: {
     requestsPerMonth: 10_000_000,
@@ -109,9 +99,6 @@ export const PLAN_LIMITS: Record<BuiltinPlanId, PlanLimits> = {
     maxCpuMsPerRequest: 30_000,
     subRequestsPerInvocation: 50,
     deploysPerDay: 500,
-    d1StorageBytes: 5 * GB,
-    r2StorageBytes: 25 * GB,
-    kvStorageBytes: 5 * GB,
     aiNeuronsPerMonth: 300_000,
     retainedDeployments: 5,
     sandboxRuntimeSecondsPerMonth: 30 * 3600,
@@ -125,19 +112,17 @@ export const PLAN_LIMITS: Record<BuiltinPlanId, PlanLimits> = {
     concurrentBuilds: 2,
     buildTimeoutMinutes: 15,
     maxProjects: 0,
+    resourcesPerProject: 0,
   },
   pro: PRO_LIMITS,
   /** The initial default for self-hosted installations: bounded like `pro`. */
-  standard: { ...PRO_LIMITS, maxProjects: 20 },
+  standard: { ...PRO_LIMITS, maxProjects: 20, resourcesPerProject: 20 },
   sponsored: {
     requestsPerMonth: 0,
     cpuMsPerRequest: 50,
     maxCpuMsPerRequest: 30_000,
     subRequestsPerInvocation: 1000,
     deploysPerDay: 0,
-    d1StorageBytes: 0,
-    r2StorageBytes: 0,
-    kvStorageBytes: 0,
     aiNeuronsPerMonth: 0,
     retainedDeployments: 0,
     sandboxRuntimeSecondsPerMonth: 0,
@@ -151,6 +136,7 @@ export const PLAN_LIMITS: Record<BuiltinPlanId, PlanLimits> = {
     concurrentBuilds: 6,
     buildTimeoutMinutes: 20,
     maxProjects: 0,
+    resourcesPerProject: 0,
   },
   custom: {
     requestsPerMonth: 0,
@@ -158,9 +144,6 @@ export const PLAN_LIMITS: Record<BuiltinPlanId, PlanLimits> = {
     maxCpuMsPerRequest: 0,
     subRequestsPerInvocation: 0,
     deploysPerDay: 0,
-    d1StorageBytes: 0,
-    r2StorageBytes: 0,
-    kvStorageBytes: 0,
     aiNeuronsPerMonth: 0,
     retainedDeployments: 0,
     sandboxRuntimeSecondsPerMonth: 0,
@@ -174,6 +157,7 @@ export const PLAN_LIMITS: Record<BuiltinPlanId, PlanLimits> = {
     concurrentBuilds: 0,
     buildTimeoutMinutes: 0,
     maxProjects: 0,
+    resourcesPerProject: 0,
   },
 };
 
@@ -204,6 +188,7 @@ export const PLAN_EDITABLE_LIMIT_KEYS = [
   'concurrentBuilds',
   'buildTimeoutMinutes',
   'maxProjects',
+  'resourcesPerProject',
 ] as const;
 export type EditablePlanLimit = (typeof PLAN_EDITABLE_LIMIT_KEYS)[number];
 export type PlanLimitsPatch = Partial<Pick<PlanLimits, EditablePlanLimit>>;
@@ -351,7 +336,14 @@ const ADDED_PLAN_LIMITS = [
   'browserRequestsPer10Seconds',
   'imageTransformationsPerMonth',
   'maxProjects',
+  'resourcesPerProject',
 ] as const satisfies ReadonlyArray<keyof PlanLimits>;
+
+/**
+ * Storage limits that were shown but never enforced. Catalogs saved before their
+ * removal still contain them, and runtimes from before it still require them.
+ */
+export const REMOVED_PLAN_LIMITS = ['d1StorageBytes', 'r2StorageBytes', 'kvStorageBytes'] as const;
 
 /**
  * The values a saved plan reads for limits it doesn't contain. A built-in plan
@@ -432,7 +424,15 @@ export function parsePlatformPlanCatalog(value: unknown): PlatformPlanCatalog {
       throw new Error('builtin must be true when present.');
     }
     const builtin = plan.builtin === true ? { builtin: true as const } : {};
-    const limits = completePlanLimits({ id, ...builtin }, record(plan.limits, 'Plan limits'));
+    const saved = record(plan.limits, 'Plan limits');
+    const limits = completePlanLimits(
+      { id, ...builtin },
+      Object.fromEntries(
+        Object.entries(saved).filter(
+          ([key]) => !(REMOVED_PLAN_LIMITS as ReadonlyArray<string>).includes(key),
+        ),
+      ),
+    );
     assertCompletePlanLimits(limits);
     validatePlanLimitBounds(limits);
     return {

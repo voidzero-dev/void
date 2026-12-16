@@ -336,6 +336,27 @@ export default defineEventHandler(async () => {
 export default defineEventHandler(() => ({ hash: createHash('sha256').update('void').digest('hex') }));
 `,
   );
+  // `waitUntil()` from `void` must reach the request's own waitUntil: on workerd, a request
+  // without one throws instead of losing the work.
+  write(
+    'routes/background.ts',
+    `${version === 3 ? 'import { defineHandler as defineEventHandler } from "nitro/h3";\n' : ''}import { waitUntil } from 'void/handler';
+
+export default defineEventHandler(() => {
+  waitUntil(
+    new Promise((resolve) => setTimeout(resolve, 20)).then(() => {
+      globalThis.__voidBackground = 'done';
+    }),
+  );
+  return { sent: true };
+});
+`,
+  );
+  write(
+    'routes/background-result.ts',
+    `${version === 3 ? 'import { defineHandler as defineEventHandler } from "nitro/h3";\n' : ''}export default defineEventHandler(() => ({ result: globalThis.__voidBackground ?? null }));
+`,
+  );
   // The schema imports Void's SQL helpers by package name, as an app does.
   mkdirSync(join(root, 'node_modules'));
   symlinkSync(
@@ -404,17 +425,13 @@ export default defineEventHandler(() => ({ hash: createHash('sha256').update('vo
   return join(root, '.output', 'server');
 }
 
-/** Request `paths` at once from the Worker in workerd, with the flags a deploy gives it. */
-async function fetchNitroWorker(
-  serverDir: string,
-  connectionString: string,
-  paths: Array<string>,
-): Promise<Array<{ status: number; body: unknown }>> {
+/** Start the Worker in workerd, with the flags a deploy gives it. */
+function startNitroWorker(serverDir: string, connectionString: string): Miniflare {
   const modules = readdirSync(serverDir, { recursive: true, encoding: 'utf8' })
     .filter((file) => file.endsWith('.mjs'))
     .sort((a, b) => Number(b === 'index.mjs') - Number(a === 'index.mjs'))
     .map((file) => ({ type: 'ESModule' as const, path: join(serverDir, file) }));
-  const miniflare = new Miniflare(
+  return new Miniflare(
     convertV4MiniflareOptions({
       modulesRoot: serverDir,
       modules,
@@ -423,6 +440,15 @@ async function fetchNitroWorker(
       bindings: { HYPERDRIVE: { connectionString } },
     }),
   );
+}
+
+/** Request `paths` at once from the Worker in workerd. */
+async function fetchNitroWorker(
+  serverDir: string,
+  connectionString: string,
+  paths: Array<string>,
+): Promise<Array<{ status: number; body: unknown }>> {
+  const miniflare = startNitroWorker(serverDir, connectionString);
   try {
     await withinStepTimeout('workerd startup', () => miniflare.ready);
     return await Promise.all(
@@ -528,6 +554,29 @@ describe('a Nitro Worker with void/nitro', () => {
       } finally {
         server.close();
         await pglite.close();
+      }
+    },
+  );
+
+  it.each([2, 3] as const)(
+    "hands waitUntil() work to Nitro %s's own waitUntil in workerd",
+    async (version) => {
+      const serverDir = await buildNitroWorker('pg', {}, version);
+      const miniflare = startNitroWorker(serverDir, 'postgresql://postgres@127.0.0.1:1/postgres');
+      try {
+        await withinStepTimeout('workerd startup', () => miniflare.ready);
+        const response = await miniflare.dispatchFetch('http://localhost/background');
+        expect({ status: response.status, body: await response.json() }).toEqual({
+          status: 200,
+          body: { sent: true },
+        });
+        await expect
+          .poll(async () =>
+            (await miniflare.dispatchFetch('http://localhost/background-result')).json(),
+          )
+          .toEqual({ result: 'done' });
+      } finally {
+        await miniflare.dispose();
       }
     },
   );

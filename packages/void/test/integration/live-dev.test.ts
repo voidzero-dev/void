@@ -66,7 +66,8 @@ export const PUT = defineHandler(async (c) => {
   const connection = await fetch(`${url}?connectionId=${connectionId}`);
   expect(connection.status, server.output()).toBe(200);
   const frames = readFrames(connection.body!);
-  await frames.next();
+  expect((await frames.next()).value).toBe(': connected');
+  expect((await frames.next()).value).toContain('event: ready');
 
   const control = await fetch(url, {
     method: 'POST',

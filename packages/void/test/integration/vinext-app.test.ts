@@ -65,6 +65,41 @@ describe('playground/vinext-app dev', () => {
     expect(html).toContain('Alice');
     expect(html).toContain('ok');
   });
+
+  it('renders a page once a missing package it imports is installed', async () => {
+    // The page loads in the RSC environment, which the SSR environment's module graph lacks.
+    const write = (path: string, content: string) => {
+      const file = join(playground.root, path);
+      mkdirSync(join(file, '..'), { recursive: true });
+      writeFileSync(file, content);
+    };
+    const status = async (path: string) => (await fetch(`${DEV_BASE}${path}`)).status;
+    write(
+      'app/late-package/page.tsx',
+      `import { lateText } from 'late-package';
+
+export default function LatePackage() {
+  return <p>{lateText}</p>;
+}
+`,
+    );
+    await expect.poll(() => status('/late-package'), { timeout: 20_000 }).toBe(500);
+    expect(await status('/late-package')).toBe(500);
+    expect(await status('/')).toBe(200);
+
+    write(
+      'node_modules/late-package/package.json',
+      JSON.stringify({ name: 'late-package', type: 'module', main: 'index.js' }),
+    );
+    write(
+      'node_modules/late-package/index.js',
+      "export const lateText = 'Late package installed';\n",
+    );
+    await expect
+      .poll(async () => (await fetch(`${DEV_BASE}/late-package`)).text(), { timeout: 20_000 })
+      .toContain('Late package installed');
+    expect(await status('/late-package')).toBe(200);
+  }, 60_000);
 });
 
 describe('playground/vinext-app build', () => {

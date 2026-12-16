@@ -425,7 +425,7 @@ const LOST_SERVICE_TOKEN =
   'platform: Access service-token creation has an uncertain outcome or its secret was lost. Supply an existing admitted service token; no creation was retried.';
 
 /** A definitive 4xx means the create did not happen, so a retry may not find a hidden duplicate. */
-export function platformAccessCreateRejected(error: unknown): boolean {
+function platformAccessCreateRejected(error: unknown): boolean {
   return (
     error instanceof PlatformCloudflareApiError &&
     error.status >= 400 &&

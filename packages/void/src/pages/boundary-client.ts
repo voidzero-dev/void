@@ -3,6 +3,7 @@ import type { BoundaryManifest } from './boundary-plans.ts';
 import { newPageErrorId } from './page-error.ts';
 import { pageFallbackDevDetail, pageFallbackMarkup } from './page-fallback/index.ts';
 import { PAGE_FALLBACK_STYLE } from './page-fallback/style.ts';
+import { pageNonce } from './page-nonce.ts';
 import type { PageError } from './types.ts';
 import { isSameOrigin } from './url.ts';
 
@@ -132,7 +133,7 @@ export function showTerminalPageError(
   }
   const style = document.createElement('style');
   // A strict CSP lets an inline style apply only with the page's nonce.
-  const nonce = document.querySelector<HTMLElement>('[nonce]')?.nonce;
+  const nonce = pageNonce();
   if (nonce) {
     style.nonce = nonce;
   }

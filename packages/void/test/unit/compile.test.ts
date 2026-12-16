@@ -83,7 +83,7 @@ describe('compileRouteTable', () => {
 
     expect(code).not.toContain('getRuntimeEnv');
     expect(code).not.toContain(`import { withRuntimeEnv }`);
-    expect(code).toContain('const withRuntimeEnv = (_env, fn) => fn();');
+    expect(code).toContain('const withRuntimeEnv = (_env, fn) => __withNodeRequest(fn);');
   });
 
   it.each([true, false])('adds a tracked SSR fallback (managed dispatch %s)', (managedDispatch) => {
@@ -1037,7 +1037,7 @@ describe('compileWorkerEntry', () => {
     expect(code).toContain('__processQueue');
     expect(code).toContain('batch.queue');
     expect(code).toContain('m.timestamp.toISOString()');
-    expect(code).toContain('withRuntimeEnv(env, () => __processQueue(payload, userEnv))');
+    expect(code).toContain('withRuntimeEnv(env, () => __processQueue(payload, userEnv), ctx)');
   });
 
   it('omits queue() export when hasQueues=false', () => {

@@ -15,6 +15,7 @@ import { retryWithBackoff } from '../cf-api.ts';
 import { getProjectSecrets, upsertProjectSecret } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import type { DeployLogger } from '../observability/logger.ts';
+import { SYSTEM_ACTOR } from '../project-audit.ts';
 import {
   BETTER_AUTH_SECRET_NAME,
   decryptProjectSecret,
@@ -354,15 +355,16 @@ export async function uploadDeploymentWorker(input: {
         BETTER_AUTH_SECRET_NAME,
         managedSecret,
       );
-      await upsertProjectSecret(
-        context.get('db'),
+      await upsertProjectSecret(context.get('db'), {
         projectId,
-        BETTER_AUTH_SECRET_NAME,
-        encrypted.ciphertext,
-        encrypted.iv,
-        encrypted.keyVersion,
-        'auth-default',
-      );
+        name: BETTER_AUTH_SECRET_NAME,
+        ciphertext: encrypted.ciphertext,
+        iv: encrypted.iv,
+        keyVersion: encrypted.keyVersion,
+        managedReason: 'auth-default',
+        // The platform generates this secret; no user chose its value.
+        actor: SYSTEM_ACTOR,
+      });
       projectSecretRows = await getProjectSecrets(context.get('db'), projectId);
     }
   }
@@ -569,6 +571,7 @@ export async function uploadDeploymentWorker(input: {
   const applicationBindings = [
     ...workerBindings.map((binding) => binding.name),
     ...(manifest.workflows ?? []).map((binding) => binding.bindingName),
+    ...(manifest.bindings.versionMetadata ? [manifest.bindings.versionMetadata] : []),
   ];
   const shadowedBindings = applicationBindings.filter((name) => secretNames.has(name));
   if (shadowedBindings.length > 0) {
@@ -650,6 +653,9 @@ export async function uploadDeploymentWorker(input: {
     ...sandboxBindings,
     ...liveBindings,
     ...(completionJwt ? [{ name: 'ASSETS', type: 'assets' }] : []),
+    ...(manifest.bindings.versionMetadata
+      ? [{ name: manifest.bindings.versionMetadata, type: 'version_metadata' }]
+      : []),
   ];
 
   if (!manifest.compatibilityDate) {
@@ -670,6 +676,7 @@ export async function uploadDeploymentWorker(input: {
     ...(completionJwt ? { assets: buildAssetMetadata(completionJwt, assetConfig) } : {}),
     observability: projectObservability(context.env),
     tail_consumers: [{ service: tailServiceName }],
+    ...(manifest.placement ? { placement: manifest.placement } : {}),
   };
   if (manifest.durableObjects?.bindings.length) {
     const customNames = new Set(customDurableBindings.map((binding) => binding.name));

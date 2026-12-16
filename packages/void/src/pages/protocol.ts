@@ -37,6 +37,7 @@ import { requestNonce } from './nonce.ts';
 import { withLoaderNotFoundDecision } from './not-found-context.ts';
 import { logPageError } from './page-error-log.ts';
 import { requestPageErrorId } from './page-error.ts';
+import { setPageNonce } from './page-nonce.ts';
 import {
   hasDocumentProps,
   isPageDataRequest,
@@ -380,6 +381,9 @@ async function renderPageHtml(
   getAssetTags: GetAssetTags,
 ): Promise<{ html: PageRenderResult; assetTags: AssetTags }> {
   const nonce = requestNonce(c);
+  if (nonce) {
+    setPageNonce(nonce);
+  }
   const assetTags = prepareAssetTags(
     await getAssetTags(c.req.raw, c.env, componentId, nonce),
     nonce,

@@ -1011,6 +1011,7 @@ export async function installPlatform(
           installationId: state.manifest.id,
           setupToken: state.secrets.authSetupToken,
           setupJson: state.secrets.authenticationSetupJson,
+          onProgress: dependencies.onProgress,
           checkpoint: (replacement) => {
             state.secrets = { ...state.secrets, ...replacement };
             authenticationStep =
@@ -1054,6 +1055,7 @@ export async function installPlatform(
         await (dependencies.initializeAppAccess ?? initializeInstalledAppAccess)({
           apiUrl: state.plan.apiUrl,
           installationId: state.manifest.id,
+          onProgress: dependencies.onProgress,
           probeToken: createPlatformHealthProbeToken(state.manifest.ownershipNonce),
           setupJson: appAccessSetupJson,
           setupToken: appAccessSetupToken,
@@ -1097,6 +1099,7 @@ export async function installPlatform(
     }
     const healthCheckContext: PlatformHealthCheckContext = {
       accountName: state.plan.account.name,
+      onProgress: dependencies.onProgress,
       ...(state.plan.deployment.authentication.accessProtection ? { accessProtected: true } : {}),
       workers: [
         state.plan.deployment.resources.apiWorker,

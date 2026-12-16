@@ -1,4 +1,4 @@
-export type StatusProps = {
+type StatusProps = {
   title: string;
   status: number;
   message: string;

@@ -52,6 +52,8 @@ void db migrate
 void deploy
 ```
 
+`void db generate` doesn't create triggers. Write them in a migration from [`void gen migration`](../../reference/cli/generate.md#void-gen-migration), with a `--> statement-breakpoint` line after each statement.
+
 ### Auth date columns
 
 If an auth field stores a birthday, you may need to save dates before 1970. Set `database.authDateType` to `"datetime"` to generate `DATETIME(3)` columns. New MySQL starters already use this setting. If you omit it, Void generates `TIMESTAMP(3)`.

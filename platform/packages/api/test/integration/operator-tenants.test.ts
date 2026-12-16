@@ -1,4 +1,4 @@
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import {
   afterAll,
   afterEach,
@@ -36,6 +36,7 @@ import {
   projectDeployCredentials,
   projectInvitations,
   projectMembers,
+  projectAuditEvents,
   projectOwnershipPeriods,
   projects,
   resources,
@@ -557,6 +558,25 @@ describe('operator tenant mutations', () => {
     expect(
       await env.db.select().from(projectMembers).where(eq(projectMembers.project_id, project.id)),
     ).toMatchObject([{ user_id: owner.id, role: 'admin', added_by_user_id: operatorAdminId }]);
+    const transferEntries = () =>
+      env.db
+        .select()
+        .from(projectAuditEvents)
+        .where(
+          and(
+            eq(projectAuditEvents.project_id, project.id),
+            eq(projectAuditEvents.action, 'owner_changed'),
+          ),
+        );
+    // The audit log names the administrator, the new owner and the previous one.
+    expect(await transferEntries()).toMatchObject([
+      {
+        actor_kind: 'installation_admin',
+        actor_user_id: operatorAdminId,
+        subject_user_id: target.id,
+        details: { previousOwnerUserId: owner.id },
+      },
+    ]);
     expect(
       await env.db
         .select()
@@ -633,6 +653,8 @@ describe('operator tenant mutations', () => {
         .where(eq(projectOwnershipPeriods.project_id, project.id)),
     ).toHaveLength(2);
     expect(counterCalls.map((call) => call.path)).toEqual(['/detach-project', '/attach-project']);
+    // A retry that changes nothing records nothing.
+    expect(await transferEntries()).toHaveLength(1);
   });
 
   test('converges plan, suspension, and restore changes interleaved with a transfer', async () => {
@@ -1897,9 +1919,12 @@ test("refuses an ownership transfer that would put the new owner over their plan
       "limit-target's plan allows 1 projects, and they already own that many. Move them to a plan with a higher limit first.",
   };
 
+  // The dry run lists the limit with the other blockers, so a preview still renders.
   const dryRun = await req(`/projects/${project.id}/owner`, { userId: target.id, dryRun: true });
-  expect(dryRun.status).toBe(409);
-  expect(await dryRun.json()).toMatchObject(refusal);
+  expect(dryRun.status).toBe(200);
+  expect((await dryRun.json<{ blockers: unknown }>()).blockers).toEqual([
+    { kind: 'project_limit', id: target.id, status: 'at_limit', message: refusal.message },
+  ]);
   const response = await req(`/projects/${project.id}/owner`, { userId: target.id });
   expect(response.status).toBe(409);
   expect(await response.json()).toMatchObject(refusal);
@@ -1914,9 +1939,33 @@ test("moves a preview at the new owner's project limit, since previews have thei
 
   const dryRun = await req(`/projects/${preview.id}/owner`, { userId: target.id, dryRun: true });
   expect(dryRun.status, await dryRun.clone().text()).toBe(200);
+  expect((await dryRun.json<{ blockers: unknown }>()).blockers).toEqual([]);
   const response = await req(`/projects/${preview.id}/owner`, { userId: target.id });
   expect(response.status, await response.clone().text()).toBe(200);
   expect(
     (await env.db.select().from(projects).where(eq(projects.id, preview.id)))[0],
   ).toMatchObject({ user_id: target.id });
+});
+
+test('refuses to move a preview to an owner who already has ten previews', async () => {
+  const owner = await createTestUser(env.db, 'preview-owner');
+  const target = await createTestUser(env.db, 'preview-target');
+  for (let index = 0; index < 10; index++) {
+    await createTestPreviewProject(env.db, target.id, `preview-full-${index}`);
+  }
+  const preview = await createTestPreviewProject(env.db, owner.id, 'preview-moving');
+  const message =
+    'preview-target already has 10 private previews, the most an account can have. Ask them to remove one first.';
+
+  const dryRun = await req(`/projects/${preview.id}/owner`, { userId: target.id, dryRun: true });
+  expect(dryRun.status).toBe(200);
+  expect((await dryRun.json<{ blockers: unknown }>()).blockers).toEqual([
+    { kind: 'project_limit', id: target.id, status: 'at_limit', message },
+  ]);
+  const response = await req(`/projects/${preview.id}/owner`, { userId: target.id });
+  expect(response.status).toBe(409);
+  expect(await response.json()).toMatchObject({ error: 'project_limit', message });
+  expect(
+    (await env.db.select().from(projects).where(eq(projects.id, preview.id)))[0],
+  ).toMatchObject({ user_id: owner.id });
 });

@@ -267,9 +267,85 @@ If an auth hook uses a helper that imports `@auth-schema`, load that helper insi
 
 For the full set of available options, see the official [Better Auth options reference](https://www.better-auth.com/docs/reference/options).
 
+## Sign-in on a Void platform {#void-platform}
+
+On a Void platform with [Project Zero Trust](./platform/administration/zero-trust.md), a protected project signs visitors in with Cloudflare Access when the app has no auth of its own. Use `getUser()` or `requireAuth()` as with any sign-in method. There is nothing to configure.
+
+```ts
+// pages/index.server.ts
+import { defineHandler } from 'void';
+import { requireAuth } from 'void/auth';
+
+export const loader = defineHandler((c) => {
+  const user = requireAuth(c);
+  return { email: user.email, name: user.name };
+});
+```
+
+An app has auth of its own when it has an `auth.ts` or sets `auth.providers` in `void.config.ts`. Such an app keeps its sign-in, users and sessions whatever the project's protection, so a platform administrator protecting or opening a project doesn't change who can sign in. To sign visitors in with Access, it adds [`cloudflareAccess()`](#cloudflare-access) to `auth.ts`.
+
+The first time someone visits, Void creates their user from the email and name that Access verified. While the project is protected, Void's default email and password sign-in is off. It turns on if the project becomes public.
+
+To try it on `void dev`, set `VOID_DEV_ACCESS_EMAIL=dev@example.com`.
+
+The platform verifies the Access token for your project before your app runs. Void signs that person in on each request and decides from the request alone, so a change of protection takes effect without a redeploy:
+
+| Request                                                        | Who signs in                                                                      | Email and password sign-in      |
+| -------------------------------------------------------------- | --------------------------------------------------------------------------------- | ------------------------------- |
+| Protected project                                              | The person Access verified. A session for anyone else ends.                       | Off: their endpoints return 404 |
+| Public project                                                 | Whoever signs in with email and password                                          | On                              |
+| A custom domain with an Access application you manage yourself | As on a public project, unless you add [`cloudflareAccess()`](#cloudflare-access) | On                              |
+| `void dev` with `VOID_DEV_ACCESS_EMAIL`                        | That email, as on a protected project. Their name is the part before the `@`.     | Off                             |
+| `void dev` without it                                          | As on a public project                                                            | On                              |
+
+- Void finds users by email. A user whose token has no name is named after the part of the email before the `@`, and takes the token's name once it has one. A name the person changed stays.
+- If an account with that email already exists, Access signs the person in to it. When the account's email isn't verified, Void first deletes its password and its sessions on the person's first protected visit, even one from a browser already signed in to it, because anyone could have signed up with that email while the project was public. Void's email and password sign-up doesn't verify emails, so this applies to every account created that way. For about a minute afterwards, only Access can sign in to the account: any other request for it, such as a password sign-in already under way, fails and leaves no password or session behind.
+- On a protected project the app serves only `/api/auth/get-session` and `/api/auth/sign-out`. Server code can still call Better Auth with [`getAuth(c).api`](#calling-better-auth-apis).
+- `auth.signOut()` ends the Void session, but the next request starts a new one while Access still signs the visitor in. To sign out of Access too, send visitors to `/cdn-cgi/access/logout`.
+- A request without an email, such as one with an Access service token, has no user.
+
+### When a project becomes public
+
+A platform administrator can make a protected project public. Void's email and password sign-in then applies, so anyone can sign up. To keep a public project closed, sign visitors in with [`cloudflareAccess()`](#cloudflare-access) instead. It turns other sign-in off on every request, so a public project signs nobody in.
+
+Sessions that Access started continue until they expire or the person signs out. Users that Access created, and users whose account Access took over, have no password, and Void's default sign-in has no way to set one. Before the project goes public, give them a way back in:
+
+- **Password reset.** Send the reset link from `sendResetPassword`. Keep `...defaults.emailAndPassword`, which holds Void's password hashing.
+
+  ```ts
+  // auth.ts
+  import { defineAuth } from 'void/auth';
+  import { sendEmail } from 'void/email';
+
+  export default defineAuth(({ defaults }) => ({
+    ...defaults,
+    emailAndPassword: {
+      ...defaults.emailAndPassword,
+      enabled: true,
+      sendResetPassword: async ({ user, url }) => {
+        await sendEmail({
+          to: user.email,
+          subject: 'Set your password',
+          text: `Set a password for your account: ${url}`,
+        });
+      },
+    },
+  }));
+  ```
+
+  The person requests the link with `auth.requestPasswordReset({ email, redirectTo: '/reset-password' })`, and the page at `redirectTo` sets the password with `auth.resetPassword({ newPassword, token })`. See Better Auth's [password reset](https://www.better-auth.com/docs/authentication/email-password#request-password-reset). A platform's shared sender only reaches [verified recipients](./email/sending.md#adding-recipients), so for more than a few people use a sender of your own or a social provider.
+
+- **A social provider**, such as `auth: { providers: ['email', 'github'] }` in `void.config.ts`. Signing in with it finds the existing user by email, under Better Auth's [account linking](https://www.better-auth.com/docs/concepts/users-accounts#account-linking) rules.
+
+Either one gives the app auth of its own, so Access sign-in stops when you deploy it, not when the project goes public. Until then, visitors still pass Access to reach the app, then sign in with its methods.
+
+If the project becomes protected again and the app still has no auth of its own, Access decides on the next request: a session for the same email continues, and a session for anyone else ends. An app that kept the reset sender or a social provider keeps its own sign-in. To sign visitors in with Access again, add [`cloudflareAccess()`](#cloudflare-access).
+
+Framework apps such as Astro can't use Void auth on a Void platform yet. Read the visitor with [`getAccessIdentity()`](./platform/administration/zero-trust.md#what-your-app-receives) instead.
+
 ## Cloudflare Access {#cloudflare-access}
 
-If [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/) protects your app's domain, `cloudflareAccess()` signs visitors in with their Access identity. They don't need a password or a separate social login.
+If [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/) protects your app's domain with an Access application you manage, `cloudflareAccess()` signs visitors in with their Access identity. They don't need a password or a separate social login. On a Void platform, an app with no auth of its own doesn't need it: see [Sign-in on a Void platform](#void-platform). An app with an `auth.ts` adds it to sign visitors in with Access.
 
 Add `cloudflareAccess()` to `plugins` in `auth.ts`. Access signs the visitor in before their request reaches Void, and the plugin verifies the token on that request.
 
@@ -298,11 +374,11 @@ An empty audience disables sign-in and logs an error. In the example, only an un
 
 Put the whole app behind the Access application. A request that reaches it without a token signs the visitor out and deletes their session. That includes a path the application doesn't cover, a Bypass policy, and a service token without an email. A link from another site to such a path can sign your visitors out.
 
-On each request, Void verifies the signed token that Access adds in the `Cf-Access-Jwt-Assertion` header. It checks the token against your team's signing keys, its issuer, its audience and its expiry. The first time someone visits, Void creates their user from the token's email and name. After that, `getUser()` and `requireAuth(c)` work as they do with any other sign-in method.
+On each request, Void verifies the signed token that Access adds in the `Cf-Access-Jwt-Assertion` header. It checks the token against your team's signing keys, its issuer, its audience and its expiry. The first time someone visits, Void creates their user from the token's email and name, or signs them in to the existing account with that email. After that, `getUser()` and `requireAuth(c)` work as they do with any other sign-in method.
 
 - A session lasts only while the requests carry a valid token for the same person. A request without one ends the session. A token for someone else replaces it.
 - If Access's signing keys can't be fetched, the request is signed out but the session is kept.
-- Void reads only the `Cf-Access-Jwt-Assertion` header. On a host whose Access a Void platform manages with [Project Zero Trust](./platform/administration/zero-trust.md#what-your-app-receives), the platform verifies the token before your app runs, and Void reads the identity it passes on instead. The AUD the platform verified must still be in `audience`. On a host with an Access application you manage yourself, Void verifies the token. Void ignores the unsigned `Cf-Access-Authenticated-User-Email` header and the `CF_Authorization` cookie.
+- Void reads only the `Cf-Access-Jwt-Assertion` header. It ignores the unsigned `Cf-Access-Authenticated-User-Email` header and the `CF_Authorization` cookie. If you keep the plugin on a Void platform, it uses the identity the platform verified, and the AUD the platform verified must still be in `audience`. Ask your platform operator for it. Each request also carries it as [`Void-Access-Audience`](./platform/administration/zero-trust.md#what-your-app-receives).
 - The app serves only `/api/auth/get-session` and `/api/auth/sign-out`. Other auth endpoints return `404`, so don't combine this plugin with email or social sign-in.
 - `auth.signOut()` ends the Void session, but the next request starts a new one while Access still signs the visitor in. To sign out of Access too, send visitors to `/cdn-cgi/access/logout`.
 - A `POST` or WebSocket connection from another origin doesn't sign the visitor in unless that origin is in `trustedOrigins`.
@@ -319,8 +395,6 @@ With [Project Zero Trust](./platform/administration/zero-trust.md#access-applica
 - For the platform-provided project URL or its `workers.dev` testing URL, use the shared project application's AUD.
 - For managed custom domains, use the project's custom-domain application AUD. One application covers all of that project's managed custom domains.
 - If visitors sign in on both, pass both AUD tags in the `audience` array.
-
-Only accept the shared AUD if you trust the owners of the other protected projects on the platform. An owner who receives a visitor's token for that AUD could use it to sign in to your app as that visitor.
 :::
 
 ## Database and Migrations

@@ -36,7 +36,7 @@ import {
   platformLoginConnections,
   platformLoginRevisions,
   operatorEvents,
-  projectAccessEvents,
+  projectAuditEvents,
   projectCleanupJobs,
   projectInvitations,
   projectMembers,
@@ -1785,8 +1785,8 @@ describe('GET /admin/users/:id', () => {
     expect(html).toContain('3,000,000');
     expect(html).toContain('CPU ms / request');
     expect(html).toContain('Deploys / day');
-    expect(html).toContain('D1 storage');
-    expect(html).toContain('1 GB');
+    expect(html).not.toContain('D1 storage');
+    expect(html).toContain('D1, KV, R2 and Queue resources / project');
   });
 
   test('shows deploy count today', async () => {
@@ -2595,11 +2595,14 @@ describe('GET /admin/projects/:id', () => {
     expect(
       (await env.db.select().from(projects).where(eq(projects.id, project.id)))[0]?.user_id,
     ).toBe(owner.id);
-    const adminAccessEvents = (await env.db.select().from(projectAccessEvents)).filter((event) =>
+    const adminAccessEvents = (await env.db.select().from(projectAuditEvents)).filter((event) =>
       ['member_added', 'role_changed', 'member_removed'].includes(event.action),
     );
     expect(adminAccessEvents).toHaveLength(3);
-    expect(adminAccessEvents.every((event) => event.actor_user_id === admin.id)).toBe(true);
+    // Recorded as the installation administrator, not as an ordinary user.
+    expect(
+      adminAccessEvents.map((event) => [event.actor_kind, event.actor_user_id, event.actor_role]),
+    ).toEqual(Array.from({ length: 3 }, () => ['installation_admin', admin.id, null]));
     expect((await env.db.select().from(operatorEvents)).map((event) => event.action)).toEqual(
       expect.arrayContaining([
         `projects/${project.id}/team/add`,
@@ -2643,9 +2646,16 @@ describe('GET /admin/projects/:id', () => {
       user_id: teammate.id,
       role: 'collaborator',
     });
-    expect((await env.db.select().from(projectAccessEvents)).map((event) => event.action)).toEqual(
-      expect.arrayContaining(['invited', 'invitation_revoked', 'member_added']),
-    );
+    // Every step was the administrator's, from the dashboard.
+    expect(
+      (await env.db.select().from(projectAuditEvents))
+        .map((event) => [event.action, event.actor_kind, event.actor_user_id])
+        .sort(([a], [b]) => String(a).localeCompare(String(b))),
+    ).toEqual([
+      ['invitation_revoked', 'installation_admin', admin.id],
+      ['invited', 'installation_admin', admin.id],
+      ['member_added', 'installation_admin', admin.id],
+    ]);
     await expect(
       respondToProjectInvitation(env.db, {
         invitationId: invitation.id,
@@ -3289,6 +3299,51 @@ describe('GET /admin/logout', () => {
 });
 
 describe('POST /admin/projects/:id/owner', () => {
+  test('previews a transfer to an account at its project limit as blocked', async () => {
+    const { createDefaultPlanCatalog } = await import('@void/platform/plans');
+    const { writePlanCatalog } = await import('../../src/plans.ts');
+    const catalog = createDefaultPlanCatalog('free');
+    const pro = catalog.plans.find((plan) => plan.id === 'pro')!;
+    await writePlanCatalog(
+      env.db,
+      {
+        ...catalog,
+        plans: [
+          ...catalog.plans,
+          { ...pro, id: 'team', name: 'Team', limits: { ...pro.limits, maxProjects: 1 } },
+        ],
+      },
+      { images: false },
+    );
+    const admin = await createTestUser(env.db, 'admin-limit', 'github', undefined, 'free', 'admin');
+    const owner = await createTestUser(env.db, 'limit-preview-owner');
+    const target = await createTestUser(
+      env.db,
+      'limit-preview-target',
+      'github',
+      undefined,
+      'team',
+    );
+    await createTestProject(env.db, target.id, 'limit-preview-existing');
+    const project = await createTestProject(env.db, owner.id, 'limit-preview-project');
+
+    const response = await req(`/admin/projects/${project.id}/owner/preview`, admin.adminJwt, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ userId: target.id }),
+    });
+
+    expect(response.status).toBe(200);
+    const markup = await response.text();
+    const html = visibleMarkup(markup);
+    expect(html).toContain(`Transfer Ownership: ${project.slug}`);
+    expect(html).toContain(
+      "limit-preview-target's plan allows 1 projects, and they already own that many. Move them to a plan with a higher limit first.",
+    );
+    expect(html).toContain('Resolve the blockers above');
+    expect(markup).not.toContain(`action="/admin/projects/${project.id}/owner"`);
+  });
+
   test('previews owners, plans, suspension, and active-work blockers without auditing', async () => {
     const admin = await createTestUser(
       env.db,
@@ -3329,7 +3384,7 @@ describe('POST /admin/projects/:id/owner', () => {
     expect(html).toContain('pro');
     expect(html).toContain('Suspended (operator_review)');
     expect(visibleMarkup(html)).toContain(`deployment: ${deployment.id} (pending)`);
-    expect(html).toContain('Resolve or cancel all active work');
+    expect(html).toContain('Resolve the blockers above');
     expect(html).not.toContain(`action="/admin/projects/${project.id}/owner"`);
     expect(await env.db.select().from(operatorEvents)).toEqual([]);
     expect(
@@ -3386,7 +3441,7 @@ describe('POST /admin/projects/:id/owner', () => {
     expect(html).toContain('Active work does not block convergence.');
     expect(html).toContain('Apply Convergence');
     expect(html).toContain(`action="/admin/projects/${project.id}/owner"`);
-    expect(html).not.toContain('Resolve or cancel all active work');
+    expect(html).not.toContain('Resolve the blockers above');
     expect(html).not.toContain('The former owner will become');
     expect(html).not.toContain('detach from <code></code>');
     expect(await env.db.select().from(operatorEvents)).toEqual([]);
