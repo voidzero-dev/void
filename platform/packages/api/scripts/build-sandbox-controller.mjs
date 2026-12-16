@@ -3,27 +3,13 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { gzipSync } from 'node:zlib';
-import { loadSandboxHelper } from './sandbox-helper.mjs';
 
 const packageRoot = fileURLToPath(new URL('..', import.meta.url));
 
-/**
- * Bundle independently so the API can upload identical trusted code for every app.
- * The verified Sandbox helper ships inside the bundle, so container starts never
- * download it and each controller version carries the helper it was built with.
- */
-export async function buildSandboxController(outputDirectory = join(packageRoot, 'dist')) {
-  const helper = await loadSandboxHelper(
-    join(packageRoot, 'node_modules/.cache/void-sandbox-helper'),
-  );
+/** Bundle independently so the API can upload identical trusted code for every app. */
+export function buildSandboxController(outputDirectory = join(packageRoot, 'dist')) {
   const temporary = mkdtempSync(join(tmpdir(), 'void-sandbox-controller-'));
   try {
-    const helperModule = join(temporary, 'sandbox-helper.ts');
-    writeFileSync(
-      helperModule,
-      `export default ${JSON.stringify(gzipSync(helper, { level: 9 }).toString('base64'))};\n`,
-    );
     const config = join(temporary, 'wrangler.json');
     writeFileSync(
       config,
@@ -37,7 +23,6 @@ export async function buildSandboxController(outputDirectory = join(packageRoot,
             packageRoot,
             '../../../packages/void/src/runtime/sandbox/container.ts',
           ),
-          'void:sandbox-helper': helperModule,
         },
       }),
     );
@@ -69,5 +54,5 @@ export async function buildSandboxController(outputDirectory = join(packageRoot,
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  await buildSandboxController();
+  buildSandboxController();
 }

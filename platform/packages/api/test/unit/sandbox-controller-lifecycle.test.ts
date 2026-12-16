@@ -31,6 +31,7 @@ export class Native extends SandboxController {
   writes = {};
   timeouts = 0;
   installed = null;
+  oldPlatform = false;
   #native = {
     running: false, images: { default: 'custom' },
     start: () => { this.#native.running = true; },
@@ -38,8 +39,8 @@ export class Native extends SandboxController {
     setInactivityTimeout: async () => { this.timeouts++; },
     exec: async (argv, options) => {
       if (argv[0] === 'node') {
-        // Stands in for the managed image's Node, which unpacks the helper.
-        this.installed = await new Response(options.stdin.pipeThrough(new DecompressionStream('gzip'))).text();
+        // Stands in for the managed image's Node, which installs the helper.
+        this.installed = await new Response(options.stdin).text();
       }
       if (argv[0] === 'sleep') {
         return { pid: 2, stdin: null, stdout: null, stderr: null, exitCode: new Promise(() => {}), kill() {}, resize() {} };
@@ -66,6 +67,11 @@ export class Native extends SandboxController {
     super(ctx, { ...env, __VOID_SANDBOX_CONTROL: {
       reserve: async () => ({ ok: true }), started: async () => ({ ok: true }),
       heartbeat: async () => ({ ok: true }), stopped: async () => {},
+      sandboxHelper: async () => {
+        // An older platform, after a rollback, has no such method.
+        if (this.oldPlatform) throw new TypeError('The RPC receiver does not implement the method "sandboxHelper".');
+        return new TextEncoder().encode('test sandbox helper');
+      },
     } });
     const put = ctx.storage.put.bind(ctx.storage);
     ctx.storage.put = (key, value) => {
@@ -74,7 +80,7 @@ export class Native extends SandboxController {
     };
   }
   get container() { return this.#native; }
-  useImage(image) { this.env.__VOID_SANDBOX_IMAGE = image; }
+  useImage(image, oldPlatform) { this.env.__VOID_SANDBOX_IMAGE = image; this.oldPlatform = oldPlatform; }
   helper() { return this.installed; }
   counts() { return { options: this.writes.__voidSandboxOptions ?? 0, timeouts: this.timeouts }; }
   async check() { await this.alarm(); return this.invoke('running', []); }
@@ -82,7 +88,7 @@ export class Native extends SandboxController {
 export class SandboxService extends Service {
   async check(id) { return this.env.SANDBOX.getByName(id).check(); }
   async counts(id) { return this.env.SANDBOX.getByName(id).counts(); }
-  async useImage(id, image) { return this.env.SANDBOX.getByName(id).useImage(image); }
+  async useImage(id, image, oldPlatform) { return this.env.SANDBOX.getByName(id).useImage(image, oldPlatform); }
   async helper(id) { return this.env.SANDBOX.getByName(id).helper(); }
 }
 `,
@@ -126,11 +132,15 @@ export default { async fetch(request, env) {
     await reader.cancel();
     return Response.json({ read: chunks > 5, running });
   }
-  if (route === 'helper') {
-    await service.useImage(id, 'cloudflare/debian-trixie');
+  if (route === 'helper' || route === 'old-platform') {
+    await service.useImage(id, 'cloudflare/debian-trixie', route === 'old-platform');
     const sandbox = await getSandbox(id);
-    const { exitCode } = await sandbox.run(['true']);
-    return Response.json({ exitCode, installed: await service.helper(id) });
+    try {
+      const { exitCode } = await sandbox.run(['true']);
+      return Response.json({ exitCode, installed: await service.helper(id) });
+    } catch (error) {
+      return Response.json({ error: error.name });
+    }
   }
   if (route === 'repeat') {
     const sandbox = await getSandbox(id, { inactivityTimeoutMs: 60000, labels: { a: '1' } });
@@ -156,10 +166,6 @@ export default { async fetch(request, env) {
         resolve: {
           alias: {
             'void/_sandbox-container': join(root, 'packages/void/src/runtime/sandbox/container.ts'),
-            'void:sandbox-helper': join(
-              root,
-              'platform/packages/api/test/__mocks__/sandbox-helper.ts',
-            ),
           },
         },
         ssr: { noExternal: true },
@@ -224,7 +230,15 @@ export default { async fetch(request, env) {
     expect(await call('/unread/chatty')).toBe(false);
   });
 
-  it('installs the helper built into the controller without downloading it', async () => {
+  // Runs first: the controller keeps the helper for the rest of its isolate.
+  it('downloads and verifies the helper itself on an older platform', async () => {
+    // The test network refuses Docker Hub, so the verified download fails.
+    expect(await call('/old-platform/old-platform')).toEqual({ error: 'Error' });
+    expect(outbound[0]).toMatch(/^https:\/\/auth\.docker\.io\//);
+    outbound.length = 0;
+  });
+
+  it("installs the platform's copy of the helper without downloading it", async () => {
     expect(await call('/helper/managed-image')).toEqual({
       exitCode: 0,
       installed: 'test sandbox helper',

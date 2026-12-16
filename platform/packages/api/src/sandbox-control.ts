@@ -8,6 +8,7 @@ import { resolvePlanLimits } from './plans.ts';
 import { sandboxBlockKey } from './routing.ts';
 import type { SandboxControlResult } from './sandbox-concurrency-counter.ts';
 import { readSandboxDrainCheckpoint } from './sandbox-drain.ts';
+import { downloadSandboxHelper, SANDBOX_HELPER_LAYER } from './sandbox-helper.ts';
 import { deployments, projects, users } from './schema.ts';
 import { REASON_SANDBOX_RUNTIME_EXCEEDED } from './suspension.ts';
 
@@ -188,6 +189,26 @@ export class SandboxControl extends WorkerEntrypoint<
 
   heartbeat(instance: string, generation: string): Promise<SandboxControlResult> {
     return this.admit('heartbeat', instance, generation);
+  }
+
+  /**
+   * The verified Sandbox helper binary for Node-image sandboxes. The platform
+   * downloads it once per layer digest and keeps it in routing KV, so
+   * container starts don't depend on Docker Hub.
+   */
+  async sandboxHelper(): Promise<Uint8Array<ArrayBuffer>> {
+    if (!this.identity()) {
+      throw new Error('Invalid Sandbox controller identity.');
+    }
+    const key = `sandbox-helper:${SANDBOX_HELPER_LAYER}`;
+    // The key names immutable bytes, so edge caches may keep them.
+    const stored = await this.env.ROUTING.get(key, { type: 'arrayBuffer', cacheTtl: 86_400 });
+    if (stored) {
+      return new Uint8Array(stored);
+    }
+    const helper = await downloadSandboxHelper();
+    await this.env.ROUTING.put(key, helper);
+    return helper;
   }
 
   async stopped(instance: string, generation: string): Promise<void> {

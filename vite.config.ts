@@ -70,9 +70,6 @@ const platformAlias = {
   'void/_sandbox-container': fileURLToPath(
     new URL('packages/void/src/runtime/sandbox/container.ts', import.meta.url),
   ),
-  'void:sandbox-helper': fileURLToPath(
-    new URL('platform/packages/api/test/__mocks__/sandbox-helper.ts', import.meta.url),
-  ),
   'void:sandbox-controller-source': fileURLToPath(
     new URL('platform/packages/api/test/__mocks__/sandbox-controller-source.ts', import.meta.url),
   ),

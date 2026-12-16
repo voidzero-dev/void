@@ -59,6 +59,7 @@ function fixture() {
     started: vi.fn().mockResolvedValue({ ok: true }),
     heartbeat: vi.fn().mockResolvedValue({ ok: true }),
     stopped: vi.fn(),
+    sandboxHelper: vi.fn().mockResolvedValue(new TextEncoder().encode('test sandbox helper')),
   };
   const ctx = {
     blockConcurrencyWhile: (fn: () => Promise<void>) => fn(),
@@ -138,13 +139,14 @@ describe('trusted Sandbox lifecycle', () => {
     f.container.exec.mockImplementation(async (argv, options) => {
       if (argv[0] === 'node') {
         const { stdin } = options as unknown as { stdin: ReadableStream<Uint8Array<ArrayBuffer>> };
-        installed = new Response(stdin.pipeThrough(new DecompressionStream('gzip'))).text();
+        installed = new Response(stdin).text();
       }
       return f.process;
     });
     await f.start();
-    // The embedded helper, with no download.
+    // The platform's copy, with no download.
     expect(await installed).toBe('test sandbox helper');
+    expect(f.control.sandboxHelper).toHaveBeenCalledOnce();
     expect(f.container.start).toHaveBeenCalledWith(
       expect.objectContaining({
         image: 'cloudflare/debian-trixie',

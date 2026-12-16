@@ -7,7 +7,7 @@ import {
   validateSandboxOptions,
 } from 'void/_sandbox-container';
 import type { SandboxOptions, SandboxInstance, SandboxProcessWire } from 'void/_sandbox-container';
-import sandboxHelper from 'void:sandbox-helper';
+import { downloadSandboxHelper } from './sandbox-helper.ts';
 
 type Admission = { ok: true } | { ok: false; reason: string };
 type Control = {
@@ -16,6 +16,7 @@ type Control = {
   started(instanceId: string, generation: string, reused?: boolean): Promise<Admission>;
   heartbeat(instanceId: string, generation: string): Promise<Admission>;
   stopped(instanceId: string, generation: string): Promise<void>;
+  sandboxHelper(): Promise<Uint8Array<ArrayBuffer>>;
 };
 type ControllerEnv = {
   SANDBOX: DurableObjectNamespace<SandboxController>;
@@ -45,7 +46,7 @@ const ADMISSION_REUSE_MS = HEARTBEAT_MS / 2;
 const ADMISSION_GRACE_MS = HEARTBEAT_MS * 2;
 // Bytes a relayed WebSocket peer may fall behind, beyond the message just sent.
 const RELAY_BACKLOG_BYTES = 16 * 1024 * 1024;
-// Decoded once per isolate from the embedded helper.
+// The helper binary, fetched once per isolate.
 let helperBytes: Uint8Array<ArrayBuffer> | undefined;
 
 function denied(reason: string): Error {
@@ -418,14 +419,12 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
   protected override async initialize(): Promise<void> {
     await super.initialize();
     if (this.env.__VOID_SANDBOX_IMAGE === 'cloudflare/debian-trixie') {
-      // The platform build verified this helper against its pinned layer digest.
-      // It arrives gzipped and the image's Node unpacks it.
-      helperBytes ??= Uint8Array.from(atob(sandboxHelper), (character) => character.charCodeAt(0));
+      helperBytes ??= await this.#helper();
       const result = await this.initializationOutput(
         [
           'node',
           '-e',
-          'const fs=require("node:fs");const chunks=[];process.stdin.on("data",c=>chunks.push(c));process.stdin.on("end",()=>{const path="/usr/local/bin/sandbox-shim-"+require("node:crypto").randomUUID();fs.writeFileSync(path,require("node:zlib").gunzipSync(Buffer.concat(chunks)),{mode:0o755});fs.renameSync(path,"/usr/local/bin/sandbox-shim");});',
+          'const fs=require("node:fs");const chunks=[];process.stdin.on("data",c=>chunks.push(c));process.stdin.on("end",()=>{const path="/usr/local/bin/sandbox-shim-"+require("node:crypto").randomUUID();fs.writeFileSync(path,Buffer.concat(chunks),{mode:0o755});fs.renameSync(path,"/usr/local/bin/sandbox-shim");});',
         ],
         { stdin: new Blob([helperBytes]).stream() },
         30_000,
@@ -433,6 +432,19 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
       if (result.exitCode !== 0) {
         throw denied('unavailable');
       }
+    }
+  }
+  /**
+   * The platform keeps one verified copy of the helper. An older platform
+   * after a rollback has no copy to give, so then the controller downloads
+   * and verifies the helper itself.
+   */
+  async #helper(): Promise<Uint8Array<ArrayBuffer>> {
+    try {
+      return await bounded(this.env.__VOID_SANDBOX_CONTROL.sandboxHelper());
+    } catch (error) {
+      console.warn('[void/sandbox] platform helper unavailable; downloading it', error);
+      return downloadSandboxHelper();
     }
   }
   protected override async afterStart(): Promise<void> {

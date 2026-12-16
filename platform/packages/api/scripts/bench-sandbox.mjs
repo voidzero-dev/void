@@ -128,7 +128,6 @@ for (const name of ['controller', 'application']) {
     resolve: {
       alias: {
         'void/_sandbox-container': join(checkout, 'packages/void/src/runtime/sandbox/container.ts'),
-        'void:sandbox-helper': join(here, 'platform/packages/api/test/__mocks__/sandbox-helper.ts'),
       },
     },
     ssr: { noExternal: true },
