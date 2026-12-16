@@ -6,6 +6,7 @@ import type {
 } from '@void/platform';
 import { sql } from 'drizzle-orm';
 import {
+  bigint,
   boolean,
   check,
   index,
@@ -1262,6 +1263,34 @@ export const sandboxDrainCheckpoints = pgTable('sandbox_drain_checkpoints', {
   updated_at: timestamp('updated_at', { mode: 'string' }).notNull().defaultNow(),
   completed_at: timestamp('completed_at', { mode: 'string' }),
 });
+
+// ---------------------------------------------------------------------------
+// sandbox_snapshots (container snapshots a managed project took)
+// ---------------------------------------------------------------------------
+/**
+ * One row per snapshot reservation. Snapshot ids are bearer handles to the
+ * platform's account, so a restore is allowed only for a `ready` row of the
+ * same project whose image matches the deployment's.
+ */
+export const sandboxSnapshots = pgTable(
+  'sandbox_snapshots',
+  {
+    id: text('id').primaryKey(),
+    /** Cloudflare's snapshot id, once the snapshot is taken. */
+    snapshot_id: text('snapshot_id').unique(),
+    project_id: text('project_id').notNull(),
+    deployment_id: text('deployment_id').notNull(),
+    user_id: text('user_id').notNull(),
+    image: text('image').notNull(),
+    name: text('name'),
+    size: bigint('size', { mode: 'number' }),
+    state: text('state').notNull().$type<'pending' | 'ready' | 'deleting'>(),
+    created_at: timestamp('created_at', { mode: 'string' }).notNull().defaultNow(),
+    /** Cloudflare expires a snapshot 30 days after it's taken or last restored. */
+    expires_at: timestamp('expires_at', { mode: 'string' }),
+  },
+  (table) => [index('sandbox_snapshots_project').on(table.project_id, table.state)],
+);
 
 // ---------------------------------------------------------------------------
 // platform_events (audit log for admin platform rollbacks)

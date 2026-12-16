@@ -5,6 +5,13 @@ const mocks = vi.hoisted(() => ({
   checkpoint: vi.fn(),
   capability: vi.fn(),
   download: vi.fn(),
+  reserveSnapshot: vi.fn(async () => ({ ok: true, reservation: 'r' })),
+  deleteSnapshot: vi.fn(async () => ({ ok: true })),
+}));
+vi.mock('../../src/sandbox-snapshots.ts', () => ({
+  reserveSandboxSnapshot: mocks.reserveSnapshot,
+  deleteSandboxSnapshot: mocks.deleteSnapshot,
+  isSandboxSnapshotHandle: () => true,
 }));
 vi.mock('../../src/sandbox-helper.ts', () => ({
   SANDBOX_HELPER_LAYER: 'layer',
@@ -293,6 +300,29 @@ describe('private SandboxControl authority', () => {
     const { control, routing } = setup({});
     await expect(control.sandboxHelper()).rejects.toThrow('Invalid Sandbox controller identity');
     expect(routing.get).not.toHaveBeenCalled();
+  });
+
+  it("reserves a snapshot only with run authority, within the plan's snapshot count", async () => {
+    const { control } = setup();
+    expect(await control.reserveSnapshot('image')).toEqual({ ok: true, reservation: 'r' });
+    expect(mocks.reserveSnapshot).toHaveBeenCalledWith(expect.anything(), identity, 'image', 10);
+    const row = authority();
+    row.owner.suspended_reason = 'abuse';
+    mocks.authority.mockResolvedValue([row]);
+    expect(await control.reserveSnapshot('image')).toEqual({ ok: false, reason: 'unavailable' });
+    expect(mocks.reserveSnapshot).toHaveBeenCalledOnce();
+  });
+
+  it('manages snapshots only for a controller', async () => {
+    const { control } = setup({});
+    expect(await control.reserveSnapshot('image')).toEqual({ ok: false, reason: 'unavailable' });
+    expect(await control.deleteSnapshot('snap-1')).toEqual({ ok: false, reason: 'unavailable' });
+    expect(await control.authorizeSnapshot('snap-1', 'image')).toEqual({
+      ok: false,
+      reason: 'unavailable',
+    });
+    expect(mocks.reserveSnapshot).not.toHaveBeenCalled();
+    expect(mocks.deleteSnapshot).not.toHaveBeenCalled();
   });
 
   it('allows confirmed stop after project deletion or platform/database shutdown', async () => {

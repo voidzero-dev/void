@@ -1,12 +1,20 @@
 import { RpcTarget, WorkerEntrypoint } from 'cloudflare:workers';
 import {
   INVALID_SANDBOX_ID_MESSAGE,
+  INVALID_SANDBOX_SNAPSHOT_MESSAGE,
   isSandboxId,
+  isSandboxSnapshotId,
   SANDBOX_ID_HEADER,
   SandboxContainer,
   validateSandboxOptions,
 } from 'void/_sandbox-container';
-import type { SandboxOptions, SandboxInstance, SandboxProcessWire } from 'void/_sandbox-container';
+import type {
+  SandboxOptions,
+  SandboxInstance,
+  SandboxProcessWire,
+  SandboxSnapshot,
+  SandboxSnapshotOptions,
+} from 'void/_sandbox-container';
 import { downloadSandboxHelper } from './sandbox-helper.ts';
 
 type Admission = { ok: true } | { ok: false; reason: string };
@@ -17,6 +25,15 @@ type Control = {
   heartbeat(instanceId: string, generation: string): Promise<Admission>;
   stopped(instanceId: string, generation: string): Promise<void>;
   sandboxHelper(): Promise<Uint8Array<ArrayBuffer>>;
+  /** Checks the project's snapshot quota and reserves a record. */
+  reserveSnapshot(
+    image: string,
+  ): Promise<{ ok: true; reservation: string } | { ok: false; reason: string }>;
+  /** Records a taken snapshot, or drops the reservation when `snapshot` is null. */
+  commitSnapshot(reservation: string, snapshot: SandboxSnapshot | null): Promise<Admission>;
+  /** Allows a restore only of this project's snapshot of the same image. */
+  authorizeSnapshot(id: string, image: string): Promise<Admission>;
+  deleteSnapshot(id: string): Promise<Admission>;
 };
 type ControllerEnv = {
   SANDBOX: DurableObjectNamespace<SandboxController>;
@@ -36,6 +53,8 @@ type Lease = {
   lastActivity?: number;
 };
 const LEASE_KEY = '__voidSandboxLease';
+// The snapshot `snapshotOnIdle` took before the last idle stop.
+const IDLE_SNAPSHOT_KEY = '__voidSandboxIdleSnapshot';
 const HEARTBEAT_MS = 30_000;
 const CONTROL_TIMEOUT_MS = 5000;
 // Operations reuse an admission this recent instead of checking again.
@@ -49,10 +68,9 @@ const RELAY_BACKLOG_BYTES = 16 * 1024 * 1024;
 // The helper binary, fetched once per isolate.
 let helperBytes: Uint8Array<ArrayBuffer> | undefined;
 
+const DENIALS = new Set(['concurrency', 'runtime_budget', 'snapshots', 'snapshot_unavailable']);
 function denied(reason: string): Error {
-  return new Error(
-    `VOID_SANDBOX_${reason === 'concurrency' || reason === 'runtime_budget' ? reason : 'unavailable'}`,
-  );
+  return new Error(`VOID_SANDBOX_${DENIALS.has(reason) ? reason : 'unavailable'}`);
 }
 async function bounded<T>(operation: Promise<T>): Promise<T> {
   let timeout: ReturnType<typeof setTimeout> | undefined;
@@ -77,7 +95,7 @@ class SandboxCapability extends RpcTarget {
   // oxlint-disable-next-line quality/no-unknown-returns -- This RPC forwards the operation-specific result to the SDK for decoding.
   async invoke(operation: string, args: Array<unknown>): Promise<unknown> {
     // No raw stub, control binding, configuration, alarm or startup authority.
-    if (!['exec', 'files', 'fetch', 'running', 'destroy'].includes(operation)) {
+    if (!['exec', 'files', 'fetch', 'running', 'destroy', 'snapshot'].includes(operation)) {
       throw new TypeError(`Unsupported Sandbox operation: ${operation}`);
     }
     return this.#sandbox.invoke(operation, args);
@@ -97,6 +115,15 @@ export class SandboxService extends WorkerEntrypoint<ControllerEnv> {
     const stub = this.env.SANDBOX.getByName(id);
     await stub.configure(options);
     return new SandboxCapability(stub);
+  }
+  async deleteSnapshot(id: string): Promise<void> {
+    if (!isSandboxSnapshotId(id)) {
+      throw new TypeError(INVALID_SANDBOX_SNAPSHOT_MESSAGE);
+    }
+    const result = await bounded(this.env.__VOID_SANDBOX_CONTROL.deleteSnapshot(id));
+    if (!result.ok) {
+      throw denied(result.reason);
+    }
   }
   // WebSocket upgrades cannot travel over RPC. The app names a sandbox, which
   // resolves within this deployment's namespace, and the Durable Object checks
@@ -357,7 +384,7 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
   }
   // oxlint-disable-next-line quality/no-unknown-returns -- Preserve the inherited RPC result contract while wrapping streams.
   override async invoke(operation: string, args: Array<unknown>): Promise<unknown> {
-    if (!['exec', 'files', 'fetch'].includes(operation)) {
+    if (!['exec', 'files', 'fetch', 'snapshot'].includes(operation)) {
       return super.invoke(operation, args);
     }
     const release = this.#hold();
@@ -432,6 +459,68 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
       if (result.exitCode !== 0) {
         throw denied('unavailable');
       }
+    }
+  }
+  get #snapshotImage(): string {
+    return this.env.__VOID_SANDBOX_IMAGE ?? this.image;
+  }
+  /** Snapshots belong to the project: the platform checks the quota and records each one. */
+  protected override async takeSnapshot(options: SandboxSnapshotOptions): Promise<SandboxSnapshot> {
+    const control = this.env.__VOID_SANDBOX_CONTROL;
+    const reserved = await bounded(control.reserveSnapshot(this.#snapshotImage));
+    if (!reserved.ok) {
+      throw denied(reserved.reason);
+    }
+    let snapshot: SandboxSnapshot;
+    try {
+      snapshot = await super.takeSnapshot(options);
+    } catch (error) {
+      await bounded(control.commitSnapshot(reserved.reservation, null)).catch(() => {});
+      throw error;
+    }
+    const committed = await bounded(control.commitSnapshot(reserved.reservation, snapshot));
+    if (!committed.ok) {
+      throw denied(committed.reason);
+    }
+    return snapshot;
+  }
+  /**
+   * Restores only a snapshot the platform allows. An explicit one that isn't
+   * allowed fails the start; an idle snapshot that isn't starts from the image.
+   */
+  protected override async startSnapshot(): Promise<string | undefined> {
+    const explicit = await super.startSnapshot();
+    const id =
+      explicit ??
+      (this.snapshotOnIdle ? await this.ctx.storage.get<string>(IDLE_SNAPSHOT_KEY) : undefined);
+    if (!id) {
+      return undefined;
+    }
+    const result = await bounded(
+      this.env.__VOID_SANDBOX_CONTROL.authorizeSnapshot(id, this.#snapshotImage),
+    );
+    if (result.ok) {
+      return id;
+    }
+    if (explicit) {
+      throw denied('snapshot_unavailable');
+    }
+    await this.ctx.storage.delete(IDLE_SNAPSHOT_KEY);
+    return undefined;
+  }
+  /** Keeps one idle snapshot per sandbox. A failed snapshot keeps the previous one. */
+  async #snapshotBeforeIdleStop(): Promise<void> {
+    try {
+      const snapshot = await this.takeSnapshot({ name: 'void-idle' });
+      const previous = await this.ctx.storage.get<string>(IDLE_SNAPSHOT_KEY);
+      await this.ctx.storage.put(IDLE_SNAPSHOT_KEY, snapshot.id);
+      if (previous && previous !== snapshot.id) {
+        await bounded(this.env.__VOID_SANDBOX_CONTROL.deleteSnapshot(previous)).catch(
+          (error: unknown) => console.warn('[void/sandbox] previous idle snapshot remains', error),
+        );
+      }
+    } catch (error) {
+      console.warn('[void/sandbox] idle snapshot failed; stopping without one', error);
     }
   }
   /**
@@ -516,6 +605,13 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
       }
       if (lease.phase === 'running' && this.container.running) {
         if (this.#idle()) {
+          if (this.snapshotOnIdle) {
+            await this.#snapshotBeforeIdleStop();
+            // Use during the snapshot cancels the stop; the snapshot stays.
+            if (!this.#idle()) {
+              return;
+            }
+          }
           await this.destroy();
           return;
         }

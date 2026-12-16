@@ -1,0 +1,239 @@
+import { and, asc, eq, inArray, lt, sql } from 'drizzle-orm';
+import type { Db } from './db/client.ts';
+import type { ApiEnv } from './env.ts';
+import { CF_API_BASE, cfFetch, CloudflareApiError } from './provisioning/cloudflare-api.ts';
+import { sandboxSnapshots } from './schema.ts';
+
+/** Who is asking: the identity a controller's binding props carry. */
+export type SandboxSnapshotOwner = Readonly<{
+  projectId: string;
+  deploymentId: string;
+  userId: string;
+}>;
+export type SandboxSnapshotHandle = Readonly<{ id: string; size: number; name?: string }>;
+export type SandboxSnapshotResult = { ok: true } | { ok: false; reason: string };
+type CloudflareCredentials = Pick<ApiEnv['Bindings'], 'CF_ACCOUNT_ID' | 'CF_API_TOKEN'>;
+
+/** Cloudflare expires a snapshot this long after it's taken or last restored. */
+const SNAPSHOT_TTL = sql`interval '30 days'`;
+/** A reservation whose snapshot never committed is dropped after this. */
+const PENDING_TTL = sql`interval '1 hour'`;
+const SWEEP_BATCH = 25;
+
+export function isSandboxSnapshotHandle(value: unknown): value is SandboxSnapshotHandle {
+  const handle = value as Partial<SandboxSnapshotHandle> | null;
+  return (
+    !!handle &&
+    typeof handle.id === 'string' &&
+    /^[\w.:-]{1,128}$/.test(handle.id) &&
+    typeof handle.size === 'number' &&
+    Number.isSafeInteger(handle.size) &&
+    handle.size >= 0 &&
+    (handle.name === undefined || (typeof handle.name === 'string' && handle.name.length <= 128))
+  );
+}
+
+/**
+ * Deletes a snapshot through the REST API. Resolves `false` while Cloudflare
+ * can't delete it yet (in use, or it has children), so a later sweep retries.
+ */
+async function deleteCloudflareSnapshot(env: CloudflareCredentials, id: string): Promise<boolean> {
+  try {
+    await cfFetch(
+      `${CF_API_BASE}/${env.CF_ACCOUNT_ID}/containers/snapshots/${encodeURIComponent(id)}`,
+      env.CF_API_TOKEN,
+      { method: 'DELETE' },
+    );
+    return true;
+  } catch (error) {
+    // A 202 may answer with an empty body, which isn't an envelope.
+    if (error instanceof CloudflareApiError && (error.status < 300 || error.status === 404)) {
+      return true;
+    }
+    if (error instanceof CloudflareApiError && error.status === 409) {
+      return false;
+    }
+    throw error;
+  }
+}
+
+/** Reserves a record within the project's quota (0 means unlimited). */
+export async function reserveSandboxSnapshot(
+  db: Db,
+  owner: SandboxSnapshotOwner,
+  image: string,
+  maxSnapshots: number,
+): Promise<{ ok: true; reservation: string } | { ok: false; reason: 'snapshots' }> {
+  return db.transaction(async (tx) => {
+    // Serializes reservations per project so the count can't be raced past.
+    await tx.execute(
+      sql`SELECT pg_advisory_xact_lock(hashtext(${'sandbox-snapshots:' + owner.projectId}))`,
+    );
+    const [{ count }] = await tx
+      .select({ count: sql<number>`count(*)::int` })
+      .from(sandboxSnapshots)
+      .where(
+        and(
+          eq(sandboxSnapshots.project_id, owner.projectId),
+          inArray(sandboxSnapshots.state, ['pending', 'ready']),
+        ),
+      );
+    if (maxSnapshots !== 0 && count >= maxSnapshots) {
+      return { ok: false, reason: 'snapshots' } as const;
+    }
+    const reservation = crypto.randomUUID();
+    await tx.insert(sandboxSnapshots).values({
+      id: reservation,
+      project_id: owner.projectId,
+      deployment_id: owner.deploymentId,
+      user_id: owner.userId,
+      image,
+      state: 'pending',
+    });
+    return { ok: true, reservation } as const;
+  });
+}
+
+/**
+ * Records a taken snapshot within the project's storage quota, or drops the
+ * reservation when `snapshot` is null. A snapshot over the quota is deleted.
+ */
+export async function commitSandboxSnapshot(
+  db: Db,
+  env: CloudflareCredentials,
+  owner: SandboxSnapshotOwner,
+  reservation: string,
+  snapshot: SandboxSnapshotHandle | null,
+  maxBytes: number,
+): Promise<SandboxSnapshotResult> {
+  const reserved = and(
+    eq(sandboxSnapshots.id, reservation),
+    eq(sandboxSnapshots.project_id, owner.projectId),
+    eq(sandboxSnapshots.deployment_id, owner.deploymentId),
+    eq(sandboxSnapshots.state, 'pending'),
+  );
+  if (snapshot === null) {
+    await db.delete(sandboxSnapshots).where(reserved);
+    return { ok: true };
+  }
+  const [{ total }] = await db
+    .select({ total: sql<number>`coalesce(sum(${sandboxSnapshots.size}), 0)::bigint` })
+    .from(sandboxSnapshots)
+    .where(
+      and(eq(sandboxSnapshots.project_id, owner.projectId), eq(sandboxSnapshots.state, 'ready')),
+    );
+  const overQuota = maxBytes !== 0 && Number(total) + snapshot.size > maxBytes;
+  const [row] = await db
+    .update(sandboxSnapshots)
+    .set({
+      snapshot_id: snapshot.id,
+      name: snapshot.name ?? null,
+      size: snapshot.size,
+      // Over the quota, the row stays to delete the snapshot on a later sweep.
+      state: overQuota ? 'deleting' : 'ready',
+      expires_at: sql`now() + ${SNAPSHOT_TTL}`,
+    })
+    .where(reserved)
+    .returning({ id: sandboxSnapshots.id });
+  if (!row) {
+    return { ok: false, reason: 'unavailable' };
+  }
+  if (!overQuota) {
+    return { ok: true };
+  }
+  if (await deleteCloudflareSnapshot(env, snapshot.id).catch(() => false)) {
+    await db.delete(sandboxSnapshots).where(eq(sandboxSnapshots.id, row.id));
+  }
+  return { ok: false, reason: 'snapshots' };
+}
+
+/** Allows restoring this project's ready snapshot of the same image, and renews its expiry. */
+export async function authorizeSandboxSnapshot(
+  db: Db,
+  owner: SandboxSnapshotOwner,
+  id: string,
+  image: string,
+): Promise<SandboxSnapshotResult> {
+  const [row] = await db
+    .update(sandboxSnapshots)
+    .set({ expires_at: sql`now() + ${SNAPSHOT_TTL}` })
+    .where(
+      and(
+        eq(sandboxSnapshots.snapshot_id, id),
+        eq(sandboxSnapshots.project_id, owner.projectId),
+        eq(sandboxSnapshots.state, 'ready'),
+        eq(sandboxSnapshots.image, image),
+        sql`${sandboxSnapshots.expires_at} > now()`,
+      ),
+    )
+    .returning({ id: sandboxSnapshots.id });
+  return row ? { ok: true } : { ok: false, reason: 'snapshot_unavailable' };
+}
+
+/** Deletes this project's snapshot. A delete Cloudflare can't finish yet is retried by the sweep. */
+export async function deleteSandboxSnapshot(
+  db: Db,
+  env: CloudflareCredentials,
+  owner: SandboxSnapshotOwner,
+  id: string,
+): Promise<SandboxSnapshotResult> {
+  const [row] = await db
+    .update(sandboxSnapshots)
+    .set({ state: 'deleting' })
+    .where(
+      and(
+        eq(sandboxSnapshots.snapshot_id, id),
+        eq(sandboxSnapshots.project_id, owner.projectId),
+        inArray(sandboxSnapshots.state, ['ready', 'deleting']),
+      ),
+    )
+    .returning({ id: sandboxSnapshots.id });
+  if (!row) {
+    return { ok: false, reason: 'snapshot_unavailable' };
+  }
+  if (await deleteCloudflareSnapshot(env, id)) {
+    await db.delete(sandboxSnapshots).where(eq(sandboxSnapshots.id, row.id));
+  }
+  return { ok: true };
+}
+
+/** Project deletion: the sweep deletes every snapshot the project still has. */
+export async function deleteProjectSandboxSnapshots(db: Db, projectId: string): Promise<void> {
+  await db
+    .update(sandboxSnapshots)
+    .set({ state: 'deleting' })
+    .where(eq(sandboxSnapshots.project_id, projectId));
+}
+
+/**
+ * Scheduled: drops reservations that never committed and records of expired
+ * snapshots, and retries deletes. Anything this misses expires within 30 days
+ * of its last restore.
+ */
+export async function sweepSandboxSnapshots(db: Db, env: CloudflareCredentials): Promise<void> {
+  await db.delete(sandboxSnapshots).where(
+    sql`(${sandboxSnapshots.state} = 'pending' AND ${sandboxSnapshots.created_at} < now() - ${PENDING_TTL})
+        OR (${sandboxSnapshots.state} = 'ready' AND ${sandboxSnapshots.expires_at} < now())`,
+  );
+  const deleting = await db
+    .select({ id: sandboxSnapshots.id, snapshotId: sandboxSnapshots.snapshot_id })
+    .from(sandboxSnapshots)
+    .where(eq(sandboxSnapshots.state, 'deleting'))
+    .orderBy(asc(sandboxSnapshots.created_at))
+    .limit(SWEEP_BATCH);
+  for (const row of deleting) {
+    try {
+      if (!row.snapshotId || (await deleteCloudflareSnapshot(env, row.snapshotId))) {
+        await db.delete(sandboxSnapshots).where(eq(sandboxSnapshots.id, row.id));
+      }
+    } catch (error) {
+      console.error('Sandbox snapshot delete failed', { id: row.id, error });
+    }
+  }
+  // Expired records whose delete never finished can go: Cloudflare has removed them.
+  await db
+    .delete(sandboxSnapshots)
+    .where(
+      and(eq(sandboxSnapshots.state, 'deleting'), lt(sandboxSnapshots.expires_at, sql`now()`)),
+    );
+}

@@ -10,6 +10,7 @@ vi.mock('cloudflare:workers', () => ({ DurableObject: class {}, RpcTarget: class
 import { envContext } from '../../src/runtime/env/raw.ts';
 import { UsageLimit } from '../../src/runtime/limits/index.ts';
 import {
+  deleteSandboxSnapshot,
   getSandbox,
   sandbox,
   __setSandboxBindingName,
@@ -210,6 +211,31 @@ describe('Sandbox runtime', () => {
       const client = await getSandbox();
       expect(await (await client.files.readFile('/file')).text()).toBe('file');
       await expect(client.files.readFile('/bad')).rejects.toBe(error);
+    });
+  });
+  it('snapshots a native container and restores one by id', async () => {
+    const snapshot = { id: 'snap-1', size: 1024, name: 'base' };
+    const invoke = vi.fn().mockResolvedValue(snapshot);
+    const configure = vi.fn();
+    await envContext.run({ SANDBOX: { getByName: () => ({ invoke, configure }) } }, async () => {
+      const client = await getSandbox('source');
+      expect(await client.snapshot({ name: 'base' })).toBe(snapshot);
+      expect(invoke).toHaveBeenCalledWith('snapshot', [{ name: 'base' }]);
+      await getSandbox('copy', { snapshot: 'snap-1', snapshotOnIdle: true });
+      expect(configure).toHaveBeenLastCalledWith({ snapshot: 'snap-1', snapshotOnIdle: true });
+      await expect(getSandbox('copy', { snapshot: 'not a snapshot id' })).rejects.toThrow(
+        'Invalid Sandbox snapshot id.',
+      );
+    });
+  });
+  it('names the cf command instead of deleting a snapshot on native Cloudflare', async () => {
+    await envContext.run({ SANDBOX: {} }, async () => {
+      const deleting = deleteSandboxSnapshot('snap-1');
+      await expect(deleting).rejects.toBeInstanceOf(SandboxUnavailableError);
+      await expect(deleting).rejects.toThrow('cf containers snapshots delete snap-1');
+      await expect(deleteSandboxSnapshot('../snap')).rejects.toThrow(
+        'Invalid Sandbox snapshot id.',
+      );
     });
   });
 });

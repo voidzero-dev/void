@@ -1,4 +1,5 @@
 import { PLATFORM_DISABLED_KEY, PLATFORM_DISABLED_VALUE } from '@void/platform';
+import type { PlanLimits } from '@void/platform/plans';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { and, eq, sql } from 'drizzle-orm';
 import { getPlatformCapabilities } from './capabilities.ts';
@@ -9,6 +10,14 @@ import { sandboxBlockKey } from './routing.ts';
 import type { SandboxControlResult } from './sandbox-concurrency-counter.ts';
 import { readSandboxDrainCheckpoint } from './sandbox-drain.ts';
 import { downloadSandboxHelper, SANDBOX_HELPER_LAYER } from './sandbox-helper.ts';
+import {
+  authorizeSandboxSnapshot,
+  commitSandboxSnapshot,
+  deleteSandboxSnapshot,
+  isSandboxSnapshotHandle,
+  reserveSandboxSnapshot,
+} from './sandbox-snapshots.ts';
+import type { SandboxSnapshotHandle, SandboxSnapshotResult } from './sandbox-snapshots.ts';
 import { deployments, projects, users } from './schema.ts';
 import { REASON_SANDBOX_RUNTIME_EXCEEDED } from './suspension.ts';
 
@@ -22,6 +31,8 @@ type SandboxControllerIdentity = Readonly<{
 const unavailable: SandboxControlResult = { ok: false, reason: 'unavailable' };
 const validIdentifier = (value: unknown): value is string =>
   typeof value === 'string' && value.length > 0 && value.length <= 128;
+const validImage = (value: unknown): value is string =>
+  typeof value === 'string' && value.length > 0 && value.length <= 512;
 
 /**
  * This entrypoint has no HTTP route. Only a platform-owned controller receives
@@ -55,7 +66,7 @@ export class SandboxControl extends WorkerEntrypoint<
   private async authorize(
     identity: SandboxControllerIdentity,
   ): Promise<
-    | { ok: true; limit: number; slug: string }
+    | { ok: true; limits: PlanLimits; slug: string }
     | { ok: false; reason: 'runtime_budget' | 'unavailable' }
   > {
     if (
@@ -130,7 +141,7 @@ export class SandboxControl extends WorkerEntrypoint<
     }
     return {
       ok: true,
-      limit: (await resolvePlanLimits(db, owner.plan)).sandboxMaxConcurrentInstances,
+      limits: await resolvePlanLimits(db, owner.plan),
       slug: project.slug,
     };
   }
@@ -151,13 +162,14 @@ export class SandboxControl extends WorkerEntrypoint<
     }
     const counter = this.counter(identity);
     const id = this.instanceId(identity, instance);
+    const limit = authority.limits.sandboxMaxConcurrentInstances;
     return action === 'reserve'
-      ? counter.reserve(id, generation, authority.limit, {
+      ? counter.reserve(id, generation, limit, {
           projectId: identity.projectId,
           userId: identity.userId,
           slug: authority.slug,
         })
-      : counter[action](id, generation, authority.limit);
+      : counter[action](id, generation, limit);
   }
 
   reserve(instance: string, generation: string): Promise<SandboxControlResult> {
@@ -209,6 +221,87 @@ export class SandboxControl extends WorkerEntrypoint<
     const helper = await downloadSandboxHelper();
     await this.env.ROUTING.put(key, helper);
     return helper;
+  }
+
+  /**
+   * Reserves a snapshot record within the project's snapshot count. Taking a
+   * snapshot needs the same authority as starting a run.
+   */
+  async reserveSnapshot(
+    image: string,
+  ): Promise<{ ok: true; reservation: string } | { ok: false; reason: string }> {
+    const identity = this.identity();
+    // oxlint-disable-next-line quality/no-known-value-widening -- Validate RPC arguments at runtime even when TypeScript callers see strings.
+    if (!identity || !validImage(image)) {
+      return { ok: false, reason: 'unavailable' };
+    }
+    const authority = await this.authorize(identity);
+    if (!authority.ok) {
+      return authority;
+    }
+    const db = createDb(this.env.HYPERDRIVE.connectionString);
+    return reserveSandboxSnapshot(db, identity, image, authority.limits.sandboxMaxSnapshots);
+  }
+
+  /**
+   * Records the snapshot taken for a reservation (or drops the reservation
+   * when it failed), within the project's snapshot storage.
+   */
+  async commitSnapshot(
+    reservation: string,
+    snapshot: SandboxSnapshotHandle | null,
+  ): Promise<SandboxSnapshotResult> {
+    const identity = this.identity();
+    if (
+      !identity ||
+      // oxlint-disable-next-line quality/no-known-value-widening -- Validate RPC arguments at runtime even when TypeScript callers see strings.
+      !validIdentifier(reservation) ||
+      (snapshot !== null && !isSandboxSnapshotHandle(snapshot))
+    ) {
+      return unavailable;
+    }
+    const db = createDb(this.env.HYPERDRIVE.connectionString);
+    // The reservation was authorized; a commit only needs the owner's plan.
+    const [owner] = await db
+      .select({ plan: users.plan })
+      .from(projects)
+      .innerJoin(users, eq(users.id, projects.user_id))
+      .where(eq(projects.id, identity.projectId))
+      .limit(1);
+    if (!owner) {
+      return unavailable;
+    }
+    const { sandboxMaxSnapshotBytes } = await resolvePlanLimits(db, owner.plan);
+    return commitSandboxSnapshot(
+      db,
+      this.env,
+      identity,
+      reservation,
+      snapshot,
+      sandboxMaxSnapshotBytes,
+    );
+  }
+
+  /** Whether this project may restore the snapshot into a sandbox of this image. */
+  async authorizeSnapshot(id: string, image: string): Promise<SandboxSnapshotResult> {
+    const identity = this.identity();
+    // oxlint-disable-next-line quality/no-known-value-widening -- Validate RPC arguments at runtime even when TypeScript callers see strings.
+    if (!identity || !validIdentifier(id) || !validImage(image)) {
+      return unavailable;
+    }
+    const db = createDb(this.env.HYPERDRIVE.connectionString);
+    return authorizeSandboxSnapshot(db, identity, id, image);
+  }
+
+  /** Deletes one of this project's snapshots. */
+  async deleteSnapshot(id: string): Promise<SandboxSnapshotResult> {
+    const identity = this.identity();
+    // oxlint-disable-next-line quality/no-known-value-widening -- Validate RPC arguments at runtime even when TypeScript callers see strings.
+    if (!identity || !validIdentifier(id)) {
+      return unavailable;
+    }
+    const db = createDb(this.env.HYPERDRIVE.connectionString);
+    return deleteSandboxSnapshot(db, this.env, identity, id);
   }
 
   async stopped(instance: string, generation: string): Promise<void> {

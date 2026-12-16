@@ -50,6 +50,7 @@ import {
 import { CLOSED_PROXY_TOKEN_STATE, proxyTokenStateKey } from '../proxy-token.ts';
 import { projectAnalyticsOffKey } from '../routing-records.ts';
 import { projectRouteKeys, projectUsageBlockKey } from '../routing.ts';
+import { deleteProjectSandboxSnapshots } from '../sandbox-snapshots.ts';
 import {
   deployments as deploymentsTable,
   projectCleanupJobs,
@@ -289,6 +290,8 @@ async function cleanupCriticalResources(
   projectId: string,
   inFlightDeploymentIds: ReadonlyArray<string>,
 ): Promise<void> {
+  // Snapshot records outlive the project; the scheduled sweep deletes them.
+  await deleteProjectSandboxSnapshots(context.get('db'), projectId);
   const resources = await getProjectResources(context.get('db'), projectId);
   for (const resource of resources) {
     if (resource.type !== 'container') {

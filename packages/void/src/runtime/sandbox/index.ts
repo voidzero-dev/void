@@ -4,7 +4,9 @@ import { requireRuntimeBinding } from '../env/runtime.ts';
 import { UsageLimit } from '../limits/index.ts';
 import {
   INVALID_SANDBOX_ID_MESSAGE,
+  INVALID_SANDBOX_SNAPSHOT_MESSAGE,
   isSandboxId,
+  isSandboxSnapshotId,
   SandboxContainer,
   SANDBOX_ID_HEADER,
   SANDBOX_PORT_HEADER,
@@ -15,11 +17,13 @@ import type {
   SandboxOptions,
   SandboxExecOptions,
   SandboxProcessWire,
+  SandboxSnapshot,
+  SandboxSnapshotOptions,
 } from './container.ts';
 
 // oxlint-disable-next-line import/export -- The resolver misses the sandbox package's conditional exports.
 export * from '@cloudflare/sandbox';
-export type { SandboxOptions, SandboxExecOptions };
+export type { SandboxOptions, SandboxExecOptions, SandboxSnapshot, SandboxSnapshotOptions };
 export const DEFAULT_SANDBOX_ID = 'default';
 export const DEFAULT_SANDBOX_BINDING = 'SANDBOX';
 export const SANDBOX_SERVICE_BINDING = '__VOID_SANDBOX';
@@ -47,12 +51,15 @@ export type SandboxClient = {
   fetch(port: number, request: Request): Promise<Response>;
   running(): Promise<boolean>;
   destroy(): Promise<void>;
+  /** Snapshots the container's filesystem. Starts the container if it isn't running. */
+  snapshot(options?: SandboxSnapshotOptions): Promise<SandboxSnapshot>;
 };
+type SandboxLimitReason = 'concurrency' | 'runtime_budget' | 'snapshots';
 
 export class SandboxLimitError extends UsageLimit {
   override readonly name = 'SandboxLimitError';
-  declare readonly reason: 'concurrency' | 'runtime_budget';
-  constructor(reason: 'concurrency' | 'runtime_budget', message?: string) {
+  declare readonly reason: SandboxLimitReason;
+  constructor(reason: SandboxLimitReason, message?: string) {
     super({ resource: 'sandbox', reason, message: message ?? `Sandbox limit reached: ${reason}` });
   }
 }
@@ -67,12 +74,27 @@ export function __setSandboxBindingName(bindingName: string): void {
   sandboxBindingName = bindingName;
 }
 
+const SNAPSHOTS_UNSUPPORTED =
+  "This Void platform doesn't support Sandbox snapshots. Upgrade it and redeploy.";
+
 function rethrowSandboxError(error: unknown): never {
   const message = error instanceof Error ? error.message : String(error);
-  for (const reason of ['concurrency', 'runtime_budget'] as const) {
+  // An older controller rejects the operation, the options or the method.
+  if (
+    /Unsupported Sandbox (operation|option): snapshot/.test(message) ||
+    message.includes('"deleteSnapshot"')
+  ) {
+    throw new SandboxUnavailableError(SNAPSHOTS_UNSUPPORTED);
+  }
+  for (const reason of ['concurrency', 'runtime_budget', 'snapshots'] as const) {
     if (message.includes(`VOID_SANDBOX_${reason}`)) {
       throw new SandboxLimitError(reason);
     }
+  }
+  if (message.includes('VOID_SANDBOX_snapshot_unavailable')) {
+    throw new SandboxUnavailableError(
+      "This Sandbox snapshot can't be restored here. It may have been deleted or expired, belong to another project, or come from a different image.",
+    );
   }
   if (message.includes('VOID_SANDBOX_unavailable')) {
     throw new SandboxUnavailableError();
@@ -222,6 +244,7 @@ function client(
     destroy: async () => {
       await call('destroy', []);
     },
+    snapshot: async (options) => (await call('snapshot', [options])) as SandboxSnapshot,
   };
 }
 
@@ -285,6 +308,30 @@ export async function getSandbox(
   await stub.configure(sandboxOptions);
   return client(stub, (request) => stub.fetch(request));
 }
+/**
+ * Deletes a snapshot this project took. Managed platforms only: a native
+ * Worker has no API token to delete with, so there it throws and names the
+ * `cf` command. Unused snapshots expire 30 days after their last restore.
+ */
+export async function deleteSandboxSnapshot(id: string): Promise<void> {
+  if (!isSandboxSnapshotId(id)) {
+    throw new TypeError(INVALID_SANDBOX_SNAPSHOT_MESSAGE);
+  }
+  const service = getRawRuntimeEnv()[SANDBOX_SERVICE_BINDING] as
+    | { deleteSnapshot(id: string): Promise<void> }
+    | undefined;
+  if (!service) {
+    throw new SandboxUnavailableError(
+      `Deleting a Sandbox snapshot needs a Cloudflare API token, so Workers can't do it on native Cloudflare deployments. Run \`cf containers snapshots delete ${id}\`, or let it expire 30 days after its last restore.`,
+    );
+  }
+  try {
+    await service.deleteSnapshot(id);
+  } catch (error) {
+    rethrowSandboxError(error);
+  }
+}
+
 type SandboxFactory = { get: typeof getSandbox };
 
 export const sandbox: SandboxFactory = { get: getSandbox };

@@ -12,7 +12,14 @@ export type SandboxOptions = {
   inactivityTimeoutMs?: number;
   enableInternet?: boolean;
   labels?: Record<string, string>;
+  /** A snapshot id. The next container start restores it instead of the image. */
+  snapshot?: string;
+  /** Snapshot the container before an idle stop, and restore it on the next start. */
+  snapshotOnIdle?: boolean;
 };
+/** A container snapshot, as Cloudflare returns it. */
+export type SandboxSnapshot = { id: string; size: number; name?: string };
+export type SandboxSnapshotOptions = { name?: string };
 export type SandboxExecOptions = ContainerExecOptions & {
   signal?: AbortSignal;
   pty?: boolean | { cols?: number; rows?: number };
@@ -35,20 +42,28 @@ export type SandboxProcessWire = {
 // image selection, abort signals and PTYs on the native Container API.
 export type SandboxNativeContainer = Omit<Container, 'start' | 'exec'> & {
   readonly images: Record<string, string>;
-  start(options: {
-    image: string;
-    instance: SandboxInstance;
-    enableInternet: boolean;
-    labels?: Record<string, string>;
-    entrypoint?: Array<string>;
-  }): void;
+  start(
+    options: {
+      instance: SandboxInstance;
+      enableInternet: boolean;
+      labels?: Record<string, string>;
+      entrypoint?: Array<string>;
+    } & ({ image: string } | { containerSnapshot: { id: string } }),
+  ): void;
+  snapshotContainer(options?: SandboxSnapshotOptions): Promise<SandboxSnapshot>;
   exec(
     argv: Array<string>,
     options?: SandboxExecOptions,
   ): Promise<ExecProcess & { isPty?: boolean; resize(cols: number, rows: number): void }>;
 };
 
-const OPTIONS = new Set(['inactivityTimeoutMs', 'enableInternet', 'labels']);
+const OPTIONS = new Set([
+  'inactivityTimeoutMs',
+  'enableInternet',
+  'labels',
+  'snapshot',
+  'snapshotOnIdle',
+]);
 const FILE_OPERATIONS = new Set<keyof Files>([
   'readFile',
   'writeFile',
@@ -62,6 +77,29 @@ const FILE_OPERATIONS = new Set<keyof Files>([
 export const DEFAULT_SANDBOX_INACTIVITY_TIMEOUT_MS: number = 10 * 60 * 1000;
 
 export const INVALID_SANDBOX_ID_MESSAGE = 'Sandbox id must contain between 1 and 63 characters.';
+export const INVALID_SANDBOX_SNAPSHOT_MESSAGE = 'Invalid Sandbox snapshot id.';
+
+/** Snapshot ids come from Cloudflare; this only rejects values that can't be one. */
+export function isSandboxSnapshotId(id: unknown): id is string {
+  return typeof id === 'string' && /^[\w.:-]{1,128}$/.test(id);
+}
+
+export function validateSandboxSnapshotOptions(options: unknown): SandboxSnapshotOptions {
+  if (options === undefined) {
+    return {};
+  }
+  if (!options || typeof options !== 'object' || Array.isArray(options)) {
+    throw new TypeError('Sandbox snapshot options must be an object.');
+  }
+  const { name, ...rest } = options as SandboxSnapshotOptions;
+  if (Object.keys(rest).length > 0) {
+    throw new TypeError(`Unsupported Sandbox snapshot option: ${Object.keys(rest)[0]}`);
+  }
+  if (name !== undefined && (typeof name !== 'string' || name.length === 0 || name.length > 128)) {
+    throw new TypeError('Sandbox snapshot name must contain between 1 and 128 characters.');
+  }
+  return name === undefined ? {} : { name };
+}
 
 /** Shared by the SDK and the platform controller, which checks ids apps send it. */
 export function isSandboxId(id: string | null): id is string {
@@ -97,6 +135,12 @@ export function validateSandboxOptions(options: SandboxOptions): void {
   ) {
     throw new TypeError('Sandbox labels must be strings.');
   }
+  if (options.snapshot !== undefined && !isSandboxSnapshotId(options.snapshot)) {
+    throw new TypeError(INVALID_SANDBOX_SNAPSHOT_MESSAGE);
+  }
+  if (options.snapshotOnIdle !== undefined && typeof options.snapshotOnIdle !== 'boolean') {
+    throw new TypeError('Sandbox snapshotOnIdle must be a boolean.');
+  }
 }
 
 /** `getSandbox()` calls repeat their options; unchanged ones need no write or update. */
@@ -106,6 +150,8 @@ function sameSandboxOptions(current: SandboxOptions, next: SandboxOptions): bool
   return (
     current.inactivityTimeoutMs === next.inactivityTimeoutMs &&
     current.enableInternet === next.enableInternet &&
+    current.snapshot === next.snapshot &&
+    current.snapshotOnIdle === next.snapshotOnIdle &&
     (current.labels === undefined) === (next.labels === undefined) &&
     labels(current) === labels(next)
   );
@@ -254,6 +300,17 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
   protected get inactivityTimeoutMs(): number {
     return this.#options.inactivityTimeoutMs ?? DEFAULT_SANDBOX_INACTIVITY_TIMEOUT_MS;
   }
+  protected get snapshotOnIdle(): boolean {
+    return this.#options.snapshotOnIdle ?? false;
+  }
+  /** The snapshot the next start restores, if any. */
+  protected async startSnapshot(): Promise<string | undefined> {
+    return this.#options.snapshot;
+  }
+  protected async takeSnapshot(options: SandboxSnapshotOptions): Promise<SandboxSnapshot> {
+    const { id, size, name } = await this.container.snapshotContainer(options);
+    return { id, size, ...(name === undefined ? {} : { name }) };
+  }
   protected async beforeStart(): Promise<void> {}
   protected async afterStart(): Promise<void> {}
   protected async beforeUse(): Promise<void> {}
@@ -352,8 +409,12 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
         throw new Error('Sandbox startup was cancelled.');
       }
       if (!this.container.running) {
+        const snapshot = await this.startSnapshot();
+        if (epoch !== this.#epoch) {
+          throw new Error('Sandbox startup was cancelled.');
+        }
         this.container.start({
-          image: this.image,
+          ...(snapshot ? { containerSnapshot: { id: snapshot } } : { image: this.image }),
           instance: this.instanceType,
           enableInternet: this.#options.enableInternet ?? false,
           labels: this.#options.labels,
@@ -398,6 +459,11 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
     }
     if (operation === 'running') {
       return this.container.running;
+    }
+    if (operation === 'snapshot') {
+      const options = validateSandboxSnapshotOptions(args[0]);
+      await this.ensureRunning();
+      return this.takeSnapshot(options);
     }
     if (operation === 'files') {
       const [method, ...parameters] = args;
