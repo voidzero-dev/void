@@ -3543,6 +3543,96 @@ describe('managed native Durable Objects', () => {
     expect(result.workers.map(currentRelease)).toEqual(result.workers.map(() => result.first.id));
   });
 
+  it.each([
+    { target: 'has both classes', targetHasCounter: true },
+    { target: 'lacks the second class', targetHasCounter: false },
+  ])(
+    'puts back every host it can after a failed rollback whose target $target',
+    async ({ targetHasCounter }) => {
+      // Hosts move together, so one that fails leaves the others moved. The
+      // undo must not stop at the failed host and leave the others on the
+      // target's code, or serving 503 when the target has no such class.
+      const counter = { ...binding, bindingName: 'COUNTER', className: 'CounterDurableObject' };
+      const first = await deploy('one', targetHasCounter ? [binding, counter] : [binding]);
+      const second = await deploy('two', [binding, counter]);
+      const [workspace, counterWorker] = await Promise.all(
+        [binding, counter].map((value) => durableObjectWorkerName(project.id, value.className)),
+      );
+      // The workspace host's bindings read after the rollback's check fails.
+      let workspaceReads = 0;
+      const stubbed = globalThis.fetch;
+      vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        if (
+          !init?.method &&
+          url.endsWith(`/scripts/${workspace}/bindings`) &&
+          ++workspaceReads > 1
+        ) {
+          return Response.json(
+            { success: false, errors: [{ code: 10_007, message: 'script not found' }] },
+            { status: 404 },
+          );
+        }
+        return stubbed(input, init);
+      });
+      const errors = vi.spyOn(console, 'error');
+
+      const response = await rollback(first.id!);
+
+      expect(response.status).toBe(500);
+      expect(currentRelease(counterWorker)).toBe(second.id);
+      expect(currentRelease(workspace)).toBe(second.id);
+      const reported = errors.mock.calls
+        .flat()
+        .flatMap((value): Array<unknown> =>
+          value instanceof AggregateError ? (value.errors as Array<unknown>) : [],
+        )
+        .filter((value): value is Error => value instanceof Error)
+        .map((value) => value.message);
+      expect(reported).toContain(
+        'Custom Durable Object hosts could not be restored: WorkspaceDurableObject.',
+      );
+    },
+  );
+
+  it('puts back every host it can when compensating a failed deploy', async () => {
+    const counter = { ...binding, bindingName: 'COUNTER', className: 'CounterDurableObject' };
+    const first = await deploy('one', [binding, counter]);
+    const [workspace, counterWorker] = await Promise.all(
+      [binding, counter].map((value) => durableObjectWorkerName(project.id, value.className)),
+    );
+    // Once the application Worker is uploaded, the workspace host's bindings
+    // read after the host check fails.
+    let uploaded = false;
+    let workspaceReads = 0;
+    const stubbed = globalThis.fetch;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (init?.method === 'PUT' && url.includes(`/scripts/user-${project.slug}-`)) {
+        uploaded = true;
+      }
+      if (
+        uploaded &&
+        !init?.method &&
+        url.endsWith(`/scripts/${workspace}/bindings`) &&
+        ++workspaceReads > 1
+      ) {
+        return Response.json(
+          { success: false, errors: [{ code: 10_007, message: 'script not found' }] },
+          { status: 404 },
+        );
+      }
+      return stubbed(input, init);
+    });
+
+    const result = await deploy('two', [binding, counter]);
+
+    expect(result.id).toBeUndefined();
+    expect(currentRelease(counterWorker)).toBe(first.id);
+    expect(currentRelease(workspace)).toBe(first.id);
+  });
+
   it('rejects an unconfirmed destructive rollback before moving any class host', async () => {
     const first = await deploy();
     const second = await deploy('two');

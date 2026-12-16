@@ -180,6 +180,14 @@ late the application upload ends. A fifth class moves in a second batch, which f
 application upload left time. Every host is checked before any moves, so a host that doesn't match
 stops the pass before it changes anything.
 
+A move that fails can still leave the other hosts of its batch moved. So a pass that puts hosts back
+after a failure works host by host: the undo of a failed rollback, compensation's pass before the
+project lock, and a superseded deployment's restore. A host that can't be checked or moved does
+not stop the others. The pass puts back every host it can, while the caller still owns the
+operation, then fails with one error that names the hosts it could not restore. Without that, a
+host that became unreadable after the check stopped the undo, and another host stayed on the
+target's code, or served 503 when the target had no such class.
+
 Moving hosts together must not multiply what the isolate holds in memory. A host's asset bucket
 holds its files only while it holds an upload slot, and one upload has three slots. The hosts of
 a pass share one set of three, so a batch holds at most three buckets of asset bytes, as one move
@@ -283,5 +291,8 @@ The design adds three numeric constants: the pack idle limit, the cutover time a
   leaves less than one attempt.
 - Four hosts that move together, each with assets in several buckets, never have more than three
   asset uploads in flight.
+- When one host becomes unreadable during a rollback, with a target that has both classes and one
+  that lacks the second, the undo puts the other host back on the active release and reports the
+  unreadable one. Compensating a failed deploy does the same.
 - A host move that ends past the run's deadline leaves the routing switch's Workflow settings
   write time to run, and that write ends as long before the cutover deadline as the move took.

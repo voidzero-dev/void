@@ -1100,6 +1100,10 @@ async function restoreObject(
  * outside the lock throws from it to stop once it no longer owns the operation.
  * `onlyFrom` limits the pass to hosts that still run that release. A host on
  * any other release belongs to whoever moved it there.
+ * `restoreEach` is for a pass that puts hosts back after a failure. A host that
+ * cannot be checked or moved does not stop the others: the pass moves every
+ * host it can, then throws one error naming those it could not. Otherwise a
+ * host that does not match stops the pass before any host moves.
  */
 export async function reconcileManagedDurableObjects(
   env: Env,
@@ -1112,17 +1116,16 @@ export async function reconcileManagedDurableObjects(
   projectResources?: ReadonlyArray<Resource>,
   beforeHost?: () => Promise<void>,
   onlyFrom?: string,
+  restoreEach = false,
 ): Promise<void> {
   const desired = new Set(
     manifest?.durableObjects?.bindings.map((binding) => binding.className) ?? [],
   );
   // Check every host before moving any, so one that does not match stops the
-  // pass before it changes anything.
+  // pass before it changes anything, unless the pass restores each host it can.
   const moves: Array<{ resource: Resource; previous: string | null; next: string | null }> = [];
-  for (const resource of projectResources ?? (await getProjectResources(db, projectId))) {
-    if (resource.type !== 'durable-object') {
-      continue;
-    }
+  const failures: Array<{ resource: Resource; error: unknown }> = [];
+  const check = async (resource: Resource) => {
     if (
       resource.cf_id !== (await durableObjectWorkerName(projectId, resource.binding_name)) ||
       resource.metadata.dispatchNamespace !== namespace(env)
@@ -1136,7 +1139,7 @@ export async function reconcileManagedDurableObjects(
     // Skip a host this pass leaves alone before checking it against
     // `manifest`, so that host cannot stop the pass for the others.
     if (onlyFrom !== undefined && release(current) !== onlyFrom) {
-      continue;
+      return;
     }
     const namespaceId = verify(env, projectId, resource, current);
     const expected = manifest?.durableObjects?.runtime?.namespaces[resource.binding_name];
@@ -1147,6 +1150,20 @@ export async function reconcileManagedDurableObjects(
     const next = desired.has(resource.binding_name) ? deploymentId : null;
     if (previous !== next) {
       moves.push({ resource, previous, next });
+    }
+  };
+  for (const resource of projectResources ?? (await getProjectResources(db, projectId))) {
+    if (resource.type !== 'durable-object') {
+      continue;
+    }
+    if (!restoreEach) {
+      await check(resource);
+      continue;
+    }
+    try {
+      await check(resource);
+    } catch (error) {
+      failures.push({ resource, error });
     }
   }
   // Undoing a move replays a release onto the host again, which takes about as
@@ -1172,10 +1189,11 @@ export async function reconcileManagedDurableObjects(
     );
     movedMs += Date.now() - started;
     for (const [position, outcome] of outcomes.entries()) {
+      const { resource, next } = batch[position];
       if (outcome.status === 'rejected') {
+        failures.push({ resource, error: outcome.reason });
         continue;
       }
-      const { resource, next } = batch[position];
       const [deployment] = next
         ? await db.select().from(deployments).where(eq(deployments.id, next))
         : [];
@@ -1186,10 +1204,17 @@ export async function reconcileManagedDurableObjects(
         })
         .where(eq(resources.id, resource.id));
     }
-    const failed = outcomes.find((outcome) => outcome.status === 'rejected');
-    if (failed) {
-      throw failed.reason;
+    if (failures.length > 0 && !restoreEach) {
+      throw failures[0].error;
     }
+  }
+  if (failures.length > 0) {
+    throw new AggregateError(
+      failures.map(({ error }) => error),
+      `Custom Durable Object hosts could not be restored: ${failures
+        .map(({ resource }) => resource.binding_name)
+        .join(', ')}.`,
+    );
   }
 }
 

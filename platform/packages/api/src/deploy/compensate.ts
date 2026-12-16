@@ -418,6 +418,10 @@ export async function recoverFailedDeployment(input: {
                 : null,
               undefined,
               hostMoveDeadline,
+              undefined,
+              undefined,
+              undefined,
+              true,
             );
           }
         } catch (error) {

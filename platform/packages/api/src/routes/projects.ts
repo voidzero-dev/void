@@ -1651,6 +1651,8 @@ const app = new Hono<ApiEnv>()
               undefined,
               undefined,
               refreshLeaseBeforeHost,
+              undefined,
+              true,
             );
           }
         } catch (error) {

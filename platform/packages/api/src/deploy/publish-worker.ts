@@ -443,6 +443,7 @@ export async function publishWorkerDeployment(input: {
           undefined,
           undefined,
           deployment.id,
+          true,
         );
       })
       .catch((restoreError: unknown) => {
