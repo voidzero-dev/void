@@ -76,7 +76,7 @@ node .github/scripts/release.ts ship "$sha"
 
 The command verifies readiness and advances `prod` by fast-forward. The production workflow checks the candidate again before migrations. Ordinary platform deployments still run the full platform workflow. The ship command waits for the successful production run and verifies both the deployed SHA and the version at [platform discovery](https://api.void.cloud/.well-known/void-platform). Only then does it annotate and push the release tag.
 
-The tag workflow checks production and the tested artifact ID, downloads those archives, verifies their digest and publishes through the Release environment. It never rebuilds the packages. The separate **Verify npm propagation** workflow checks every npm version and channel. Run `node .github/scripts/release-registry.ts` from the release checkout for a local check.
+The tag workflow checks production and the tested artifact ID, downloads those archives, verifies their digest and publishes through the Release environment. It never rebuilds the packages. The separate **Verify npm propagation** job checks every npm version and channel. Run `node .github/scripts/release-registry.ts` from the release checkout for a local check.
 
 - If a job fails, inspect the step and retry only failed jobs when appropriate. For a failed production rollout, check migration and Worker state first. Once the rollout succeeds, rerun ship with the same SHA to resume before tagging.
 - If the tag exists, inspect the publication run and npm first. Rerun failed jobs for a partial publication. Existing packages must match the tested bytes and channel. A retry tag such as `v1.17.0+retry.1` must identify the same commit. Never move a tag or republish for registry lag.

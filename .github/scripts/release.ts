@@ -7,6 +7,26 @@ import { prepare, available } from './release-prepare.ts';
 
 const git = (...args: Array<string>) => execFileSync('git', args, { encoding: 'utf8' }).trim();
 
+// Propagation continues in a separate read-only job once npm accepts the uploads.
+export async function waitForPublication(id: number, get: typeof github = github): Promise<void> {
+  const path = 'actions/runs/' + id;
+  for (;;) {
+    const { jobs } = (await get(path + '/jobs?filter=latest')) as {
+      jobs: Array<{ name: string; conclusion: string | null }>;
+    };
+    const job = jobs.find((entry) => entry.name === 'publish');
+    if (job?.conclusion) {
+      assert.equal(job.conclusion, 'success', 'Publication ended with ' + job.conclusion);
+      return;
+    }
+    if (!job) {
+      const run = (await get(path)) as { status: string; conclusion: string };
+      assert(run.status !== 'completed', 'Missing publication job: ' + run.conclusion);
+    }
+    await delay(5000);
+  }
+}
+
 async function waitForPush(file: string, sha: string, branch: string): Promise<void> {
   const path =
     'actions/workflows/' +
@@ -22,9 +42,12 @@ async function waitForPush(file: string, sha: string, branch: string): Promise<v
     };
     if (runs[0]) {
       console.log(runs[0].html_url);
+      if (file === 'publish.yml') {
+        return waitForPublication(runs[0].id);
+      }
       execFileSync(
         'gh',
-        ['run', 'watch', String(runs[0].id), '--exit-status', '--interval', '10', '--compact'],
+        ['run', 'watch', String(runs[0].id), '--exit-status', '--interval', '5', '--compact'],
         { stdio: 'inherit' },
       );
       return;

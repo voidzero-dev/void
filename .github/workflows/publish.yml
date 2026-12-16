@@ -5,15 +5,14 @@ on:
     tags:
       - 'v*'
 
-# Keep production stable while checking deployment history and publishing.
-concurrency:
-  group: platform-deploy-production
-  cancel-in-progress: false
-
 permissions: {}
 
 jobs:
   publish:
+    # Release the deployment lock as soon as npm accepts the uploads.
+    concurrency:
+      group: platform-deploy-production
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     environment: Release
     permissions:
@@ -49,3 +48,21 @@ jobs:
         env:
           RELEASE_DIGEST: ${{ steps.candidate.outputs.digest }}
         run: node .github/scripts/release-archives.mjs publish "$RUNNER_TEMP/packages"
+
+  registry:
+    name: Verify npm propagation
+    needs: publish
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: voidzero-dev/setup-vp@3496cbd4e491436c9ab28d631857a07692cf5a74 # v1.23.0
+        with:
+          node-version-file: .node-version
+          run-install: false
+          cache: false
+      - run: node .github/scripts/release-registry.ts

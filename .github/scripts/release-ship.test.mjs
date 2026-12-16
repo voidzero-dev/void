@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ship } from './release.ts';
+import { ship, waitForPublication } from './release.ts';
 
 const sha = 'a'.repeat(40);
 const previous = 'b'.repeat(40);
@@ -89,4 +89,21 @@ void test('stops when the local commit differs from the approved SHA', async () 
   const { actions, events } = rehearsal();
   await assert.rejects(ship(previous, '1.17.0', actions));
   assert.deepEqual(events, []);
+});
+
+void test('publication finishes independently of the registry check and rejects cancelled runs', async () => {
+  const response = (conclusion, jobs) => async (path) =>
+    path.endsWith('/jobs?filter=latest') ? { jobs } : { status: 'completed', conclusion };
+  await waitForPublication(
+    1,
+    response(null, [
+      { name: 'publish', conclusion: 'success' },
+      { name: 'Verify npm propagation', conclusion: null },
+    ]),
+  );
+  await assert.rejects(waitForPublication(1, response('cancelled', [])), /cancelled/);
+  await assert.rejects(
+    waitForPublication(1, response('failure', [{ name: 'publish', conclusion: 'failure' }])),
+    /failure/,
+  );
 });

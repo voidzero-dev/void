@@ -46,6 +46,6 @@ a different version or substitute a new SHA for an explicitly approved candidate
    observation. Never cancel a deployment during migration or Worker rollout.
 2. Follow the [recovery steps](../../../platform/meta/operations.md#ship-an-approved-candidate)
    for partial deployments or publication. A transient registry 404 after a successful
-   publish calls for waiting. Check the Verify npm propagation workflow separately.
+   publish calls for waiting. Check the Verify npm propagation job separately.
 3. Report the version, exact SHA, production and CI status, publish link and npm verification
    status. Distinguish a successful publish from completed registry propagation.
