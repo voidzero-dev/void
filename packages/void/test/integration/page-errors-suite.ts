@@ -272,6 +272,34 @@ export const loader = defineHandler(c => {
           "import { ref, onBeforeUpdate } from 'vue'; const count = ref(0); onBeforeUpdate(() => { throw new Error('SECRET_BEFORE_UPDATE_MARKER'); });",
         ),
       );
+      // A shared layout whose template fails only for the second page, and pages whose
+      // template, or the update patching it, fails after a click.
+      write(
+        'pages/proof/layout.vue',
+        component(
+          '<p id="proof-layout">{{ params.name === "two" ? boom() : "Proof layout" }}</p>',
+          "function boom(){ throw new Error('SECRET_PROOF_MARKER'); }",
+          true,
+        ),
+      );
+      write(
+        'pages/proof/[name].vue',
+        component('<h1>Proof page</h1><Link id="to-two" href="/proof/two">Two</Link>'),
+      );
+      write(
+        'pages/render-update-throws.vue',
+        component(
+          '<h1>Render update route</h1><input id="draft" /><button id="break" @click="broken = true">Break</button><p>{{ broken ? boom() : "Fine" }}</p>',
+          "import { ref } from 'vue'; const broken = ref(false); function boom(){ throw new Error('SECRET_RENDER_UPDATE_MARKER'); }",
+        ),
+      );
+      write(
+        'pages/patch-throws.vue',
+        component(
+          '<h1>Patch route</h1><button id="break" @click="attrs = { \'bad name\': 1 }">Break</button><p v-bind="attrs">Fine</p>',
+          "import { ref } from 'vue'; const attrs = ref({});",
+        ),
+      );
       // A layout part that appears once the page is on screen, such as a menu.
       write(
         'pages/menu/layout.vue',
@@ -443,6 +471,32 @@ export const loader = defineHandler(c => {
       await page.click('#open-menu');
       await expectPageStays(page, 'Menu route');
       expect(await page.inputValue('#draft')).toBe('kept draft');
+    }
+  }
+  /**
+   * With Vue, checks a render that fails after the page mounted still replaces it, since Vue
+   * leaves nothing of the failed component: a shared layout on navigation, the page's own
+   * template on an update, and an update that stops while patching.
+   */
+  async function expectVueRenderErrorReplacesPage(page: Page, origin: string, boundary: boolean) {
+    const replaced = async () => {
+      if (boundary) {
+        await expect.poll(() => page.locator('h1').textContent()).toBe('Error page');
+      } else {
+        await page.locator('main[data-void-page-error]').waitFor();
+      }
+      expect(await page.locator('body').textContent()).not.toContain('SECRET_');
+    };
+    await page.goto(origin + '/proof/one');
+    await page.waitForSelector('#app[data-hydrated="true"]');
+    await page.click('#to-two');
+    await page.waitForURL(origin + '/proof/two');
+    await replaced();
+    for (const path of ['/render-update-throws', '/patch-throws']) {
+      await page.goto(origin + path);
+      await page.waitForSelector('#app[data-hydrated="true"]');
+      await page.click('#break');
+      await replaced();
     }
   }
   afterAll(async () => {
@@ -658,6 +712,18 @@ export const loader = defineHandler(c => {
     }
   });
 
+  it.skipIf(framework !== 'vue')(
+    'replaces the page when a Vue render fails after it mounted',
+    async () => {
+      const page = await browser.newPage();
+      page.setDefaultTimeout(8000);
+      try {
+        await expectVueRenderErrorReplacesPage(page, base, true);
+      } finally {
+        await page.close();
+      }
+    },
+  );
   it('keeps the page when an event handler or a Vue mounted hook throws', async () => {
     const page = await browser.newPage();
     page.setDefaultTimeout(8000);
@@ -1157,6 +1223,9 @@ export const loader = defineHandler(c => {
         await crashScreen.waitFor({ timeout: 8000 });
         expect(await crashScreen.textContent()).toContain('browser');
         await expectClickErrorKeepsPage(crash, server.base);
+        if (framework === 'vue') {
+          await expectVueRenderErrorReplacesPage(crash, server.base, false);
+        }
       } finally {
         await crash.close();
       }

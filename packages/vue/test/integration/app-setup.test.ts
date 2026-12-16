@@ -213,6 +213,14 @@ const vBoom = { updated() { throw new Error("directive probe"); } };
 </script><template><h1>Directive probe</h1><input id="draft" /><p v-boom>{{ count }}</p><button id="bump" @click="count++">Bump</button></template>`,
   );
   writeFileSync(
+    join(pages, 'setup-plain/render-update.vue'),
+    `<script setup>
+import { ref } from "vue";
+const broken = ref(false);
+function boom() { throw new Error("render update probe"); }
+</script><template><h1>Render update probe</h1><button id="break" @click="broken = true">Break</button><p>{{ broken ? boom() : "Fine" }}</p></template>`,
+  );
+  writeFileSync(
     join(pages, 'setup-plain/render.vue'),
     `<script setup>
 if (!import.meta.env.SSR) throw new Error("client render probe");
@@ -417,6 +425,25 @@ it('gives a render error on navigation to the setup error handler, then shows th
         () => (window as unknown as { observedErrors?: Array<string> }).observedErrors,
       ),
     ).toEqual(['Error: client render probe']);
+  } finally {
+    await page.context().close();
+  }
+});
+
+it('gives a render error after mount to the setup error handler, then shows the fallback screen', async () => {
+  const page = await browser.newPage();
+  try {
+    await page.goto(`${server.base}/setup-plain/render-update`);
+    await page.locator('#app[data-hydrated="true"]').waitFor();
+    await page.click('#break');
+    const screen = page.locator('main[data-void-page-error]');
+    await screen.waitFor();
+    expect(await screen.textContent()).toMatch(/Reference [0-9a-f]{16}/);
+    expect(
+      await page.evaluate(
+        () => (window as unknown as { observedErrors?: Array<string> }).observedErrors,
+      ),
+    ).toEqual(['Error: render update probe']);
   } finally {
     await page.context().close();
   }
