@@ -26,14 +26,21 @@ export type { DeploymentInput, DeploymentOperation } from './deployment-operatio
 // that invocation is gone, and never repeats its provider writes or SQL.
 export const DEPLOYMENT_INVOCATION_MS = 15 * 60 * 1000;
 export const DEPLOYMENT_EXECUTION_LEASE_MS = 18 * 60 * 1000;
-// Worker uploads of a run (the application, then each custom Durable Object
-// host) end this long before the invocation does. Each host upload also leaves
-// time before then to replay the committed release onto every host the run has
-// moved, so a failed run can undo them. This reserve then covers restoring
-// routing, queues and cron, and an undo slower than the move it reverts. The
-// other 10 minutes cover the 8-minute application upload budget and the steps
-// before it.
+// The application upload and the steps around it end this long before the
+// invocation does: the run's `deadline`. The other 10 minutes cover the
+// 8-minute application upload budget and the steps before it.
 export const DEPLOYMENT_COMPENSATION_RESERVE_MS = 5 * 60 * 1000;
+// Custom Durable Object host moves may run this long past the run's
+// `deadline`, out of the reserve above, so the application upload can never
+// spend their time. Hosts move four at a time, each replaying the release from
+// its pack (design doc 0098), so a batch takes about as long as one move. Each
+// batch keeps half of what is left to undo it. This fits one batch that starts
+// at the deadline: about 35 seconds to read the snapshot and set up assets, and
+// one upload attempt (`WORKER_UPLOAD_MIN_ATTEMPT_MS`), twice. The routing
+// switch's provider writes end as long before this as the moves took, so a
+// failure there leaves compensation that long to restore routing, queues and
+// cron and then move the hosts back. The last 90 seconds are slack.
+export const DEPLOYMENT_CUTOVER_MS = 210 * 1000;
 const MAX_PROGRESS_EVENTS = 1000;
 
 export async function installationDeploymentAdmissionClosed(

@@ -1087,10 +1087,7 @@ const app = new Hono<ApiEnv>()
             projectId,
             deploymentId,
             targetManifest,
-            undefined,
-            undefined,
-            undefined,
-            refreshLeaseBeforeHost,
+            { beforeHost: refreshLeaseBeforeHost },
           );
         }
         rollbackResult = await context.get('db').transaction(async (tx) => {
@@ -1647,10 +1644,7 @@ const app = new Hono<ApiEnv>()
               committedActive?.manifest
                 ? (JSON.parse(committedActive.manifest) as DeployManifest)
                 : null,
-              undefined,
-              undefined,
-              undefined,
-              refreshLeaseBeforeHost,
+              { beforeHost: refreshLeaseBeforeHost, restoreEach: true },
             );
           }
         } catch (error) {
