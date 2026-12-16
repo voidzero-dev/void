@@ -160,6 +160,29 @@ describe('playground/node-static build (target: node, output: static)', () => {
       });
     `,
     );
+    // Path discovery runs as a request too: its waitUntil() work finishes before the build
+    // moves on.
+    mkdirSync(join(fixture.root, 'pages/background'), { recursive: true });
+    writeFileSync(
+      join(fixture.root, 'pages/background/[id].server.ts'),
+      `import { writeFileSync } from 'node:fs';
+import { defineHandler, waitUntil } from 'void';
+export const prerender = true;
+export function getPrerenderPaths() {
+  waitUntil(
+    new Promise((resolve) => setTimeout(resolve, 50)).then(() => {
+      writeFileSync(${JSON.stringify(join(fixture.root, 'prerender-paths-work.txt'))}, 'done');
+    }),
+  );
+  return [{ id: 'a' }];
+}
+export const loader = defineHandler((c) => ({ id: c.req.param('id') ?? '' }));
+`,
+    );
+    writeFileSync(
+      join(fixture.root, 'pages/background/[id].tsx'),
+      'export default function Background({ id }: { id: string }) {\n  return <p>background {id}</p>;\n}\n',
+    );
     execFileSync('vp', ['run', 'build'], { cwd: fixture.root, stdio: 'pipe' });
 
     const clientDir = join(DIST, 'client');
@@ -189,6 +212,11 @@ describe('playground/node-static build (target: node, output: static)', () => {
         staticServer!.close(() => resolveClose());
       });
     }
+  });
+
+  it("finishes getPrerenderPaths()'s waitUntil() work before the build moves on", () => {
+    expect(readFileSync(join(fixture.root, 'prerender-paths-work.txt'), 'utf8')).toBe('done');
+    expect(readFileSync(join(DIST, 'client/background/a.html'), 'utf8')).toContain('background');
   });
 
   it('emits Node SSR entry', () => {

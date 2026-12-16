@@ -36,6 +36,8 @@ Files or directories starting with `_` are ignored.
 
 Each batch is one [request](./request-state.md#what-counts-as-a-request): request locals start fresh for every batch.
 
+A queue handler gets no `ctx`. To keep work running after the batch, use [`waitUntil()`](./server-routing.md#background-work) from `void`.
+
 ## Sending messages
 
 Send messages through the property matching the queue name. TypeScript checks each message against the consumer’s `defineQueue<T>` type.

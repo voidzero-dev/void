@@ -1467,6 +1467,7 @@ describe('Astro server entry', () => {
   // An app's own Worker entry calls handle() from this module.
   const handler = '@astrojs/cloudflare/handler';
   const scopedHandler = '\0void:astro-handler';
+  const requestLocalUrl = new URL('../../src/runtime/request-local.ts', import.meta.url).href;
   const envUrl = new URL('../../src/runtime/env/runtime.ts', import.meta.url).href;
 
   type Respond = (request: Request, env: unknown, ctx: unknown) => Promise<Response>;
@@ -1611,10 +1612,12 @@ describe('Astro server entry', () => {
           root,
           loadedCode(await container.load(scoped)),
           `import { getRuntimeBinding, getRuntimeRequestResource } from ${JSON.stringify(envUrl)};
+import { waitUntil } from ${JSON.stringify(requestLocalUrl)};
 export const named = "kept";
 export function handle(request, env, ctx) {
   // Throws outside a request scope.
   getRuntimeRequestResource({}, () => ({}));
+  waitUntil(Promise.resolve());
   return Response.json({ url: request.url, database: getRuntimeBinding("DATABASE_URL"), id: ctx.id });
 }
 export default { marker: "kept", fetch: handle };
@@ -1625,16 +1628,19 @@ export default { marker: "kept", fetch: handle };
         // The module's other exports pass through, and so do the entry's other members.
         expect(wrapper.named).toBe('kept');
         expect(wrapper.default?.marker).toBe(scoped === scopedEntry ? 'kept' : undefined);
+        const waitUntil = vi.fn();
         const response = await respondWith(wrapper)(
           new Request('http://localhost/api'),
           { DATABASE_URL: 'postgres://request' },
-          { id: 'ctx' },
+          { id: 'ctx', waitUntil },
         );
         expect(await response.json()).toEqual({
           url: 'http://localhost/api',
           database: 'postgres://request',
           id: 'ctx',
         });
+        // The wrapper hands the request's own waitUntil to the scope.
+        expect(waitUntil).toHaveBeenCalledOnce();
       } finally {
         await server.close();
       }
@@ -1699,7 +1705,7 @@ export default { marker: "kept", fetch: handle };
       expect(resolved).toBe(scoped);
       const load = getHookHandler(plugin.load) as (id: string) => unknown;
       const buildCode = loadedCode(await load(scoped));
-      expect(buildCode).toContain('withFrameworkRequest(env, respond)');
+      expect(buildCode).toContain('withFrameworkRequest(env, respond, ctx)');
       expect(buildCode).not.toContain('dev-triggers');
       expect(buildCode).not.toContain('handleDevTrigger');
     },

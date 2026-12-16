@@ -25,6 +25,8 @@ Choose the relevant page under that docs root.
   `app.env` again after each reset. Void doesn't migrate or reset external databases.
 - For per-request state, read `guide/request-state.md`. Use `requestLocal()` from `void`, not
   `authContext` or a new `AsyncLocalStorage`.
+- For work a response shouldn't wait for, use `waitUntil()` from `void`, which works on every
+  target and in tests. See `guide/server-routing.md#background-work`.
 - For a Content Security Policy, set `csp` in `void.config.ts` and pass `useNonce()` to inline
   `<style>` or `<script>` tags in components. See `guide/pages-routing/content-security-policy.md`.
 - Find the command group in `reference/cli.md` and read its page for syntax and target.

@@ -75,6 +75,36 @@ export default async function (batch, env) {
   await env.EVENTS.put('queue', JSON.stringify(trail.get()));
 }
 `,
+  // Background work that outlives the response, from a route and from a queue consumer,
+  // whose handler gets no ctx of its own.
+  // The route's write waits for the test to set `release:<id>`, so the test can see the
+  // response before the write, then the write after it, without racing a timer.
+  'routes/background.ts': `import { waitUntil } from 'void';
+export function GET(c) {
+  const id = c.req.query('id');
+  waitUntil(
+    (async () => {
+      for (let attempt = 0; attempt < 500; attempt++) {
+        if ((await c.env.EVENTS.get('release:' + id)) !== null) {
+          await c.env.EVENTS.put('background:' + id, '"written"');
+          return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+    })(),
+  );
+  return c.text('sent');
+}
+`,
+  'queues/audits.ts': `import { waitUntil } from 'void';
+export default async function (batch, env) {
+  waitUntil(
+    new Promise((resolve) => setTimeout(resolve, 50)).then(() =>
+      env.EVENTS.put('queue-background', JSON.stringify(batch.messages.length)),
+    ),
+  );
+}
+`,
 };
 
 async function event(key: string): Promise<unknown> {
@@ -106,7 +136,7 @@ describe('the request scope in a generated Worker', () => {
       filePath,
     });
     const scan: ScanResult = {
-      routes: [route('/visit', 'visit.ts')],
+      routes: [route('/visit', 'visit.ts'), route('/background', 'background.ts')],
       websockets: [
         {
           pattern: '/chat',
@@ -123,7 +153,10 @@ describe('the request scope in a generated Worker', () => {
       ],
       middleware: [],
       jobs: [{ filePath: 'sync.ts', name: 'sync', crons: ['*/5 * * * *'] }],
-      queues: [{ filePath: 'emails.ts', name: 'emails', bindingName: 'QUEUE_EMAILS' }],
+      queues: [
+        { filePath: 'emails.ts', name: 'emails', bindingName: 'QUEUE_EMAILS' },
+        { filePath: 'audits.ts', name: 'audits', bindingName: 'QUEUE_AUDITS' },
+      ],
       pages: { pages: [], layouts: [], namedLayouts: [] },
       email: { addresses: [], defaultHandler: '_default.ts' },
     };
@@ -203,7 +236,7 @@ describe('the request scope in a generated Worker', () => {
         modulesRoot: output,
         scriptPath: join(output, 'worker.mjs'),
         kvNamespaces: ['EVENTS'],
-        queueConsumers: ['emails'],
+        queueConsumers: ['emails', 'audits'],
         // Lets the test deliver mail through Miniflare's local email endpoint.
         unsafeTriggerHandlers: true,
         durableObjects: { CHAT_WS: { className: 'ChatWs', useSQLite: true } },
@@ -270,6 +303,25 @@ describe('the request scope in a generated Worker', () => {
     expect(await event('ws:one')).toEqual(['message one']);
     expect(await event('ws:two')).toEqual(['message two']);
     socket.close(1000, 'done');
+  });
+
+  it('sends the response first and finishes waitUntil() work after it', async () => {
+    const kv = await runtime.getKVNamespace('EVENTS');
+    const response = await runtime.dispatchFetch(new URL('/background?id=a', url));
+    expect(await response.text()).toBe('sent');
+    expect(await kv.get('background:a')).toBeNull();
+    await kv.put('release:a', '1');
+    expect(await event('background:a')).toBe('written');
+  });
+
+  it('keeps a queue batch alive for waitUntil() work', async () => {
+    const worker = await runtime.getWorker();
+    const result = await worker.queue('audits', [
+      { id: 'one', timestamp: new Date(), attempts: 1, body: {} },
+      { id: 'two', timestamp: new Date(), attempts: 1, body: {} },
+    ]);
+    expect(result.outcome).toBe('ok');
+    expect(await event('queue-background')).toBe(2);
   });
 });
 

@@ -5,11 +5,12 @@ import { dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { toSlash } from 'pathslash';
 import type { Plugin } from 'vite';
-import { afterEach, describe, expect, it } from 'vite-plus/test';
+import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { findInstalledPackage } from '../../src/installed-packages.ts';
 import voidNitroModule from '../../src/nitro.ts';
 import { db } from '../../src/runtime/db/index.ts';
 import { getRuntimeRequestResource, withRuntimeEnv } from '../../src/runtime/env/runtime.ts';
+import { waitUntil } from '../../src/runtime/request-local.ts';
 
 const roots: Array<string> = [];
 const envModuleFile = fileURLToPath(import.meta.resolve('#self/_env'));
@@ -429,6 +430,48 @@ describe('void/nitro', () => {
     expect(a[0]).toEqual({ path: '/a' });
     expect(b[0]).toEqual({ path: '/b' });
     expect(a[0]).not.toBe(b[0]);
+  });
+
+  it.each([
+    [
+      'Nitro 2 hands its fetch context',
+      'request-scope-wait-2.mjs',
+      (requestScope: (app: unknown) => void, host: { waitUntil: () => void }) => {
+        const nitroApp = {
+          h3App: { handler: async (_event: unknown) => waitUntil(Promise.resolve()) },
+        };
+        requestScope(nitroApp);
+        return nitroApp.h3App.handler({ node: { req: { __unenv__: host } } });
+      },
+    ],
+    [
+      'Nitro 3 hands the request',
+      'request-scope-wait-3.mjs',
+      (requestScope: (app: unknown) => void, host: { waitUntil: () => void }) => {
+        const nitroApp = { fetch: async (_request: unknown) => waitUntil(Promise.resolve()) };
+        requestScope(nitroApp);
+        return nitroApp.fetch(Object.assign(new Request('http://localhost/'), host));
+      },
+    ],
+  ])("%s's waitUntil to waitUntil()", async (_, file, run) => {
+    const options = setUp(createApp('pg'), { dev: true });
+    const source = options.virtual[options.plugins[0]] as string;
+    const pluginFile = join(roots[0], file);
+    writeFileSync(
+      pluginFile,
+      source.replace(
+        JSON.stringify(envModuleFile),
+        JSON.stringify(pathToFileURL(envModuleFile).href),
+      ),
+    );
+    const { default: requestScope } = (await import(pathToFileURL(pluginFile).href)) as {
+      default: (app: unknown) => void;
+    };
+    (globalThis as { __env__?: unknown }).__env__ = Promise.resolve({ DATABASE_URL: 'x' });
+    const host = { waitUntil: vi.fn() };
+    await run(requestScope, host);
+    expect(host.waitUntil).toHaveBeenCalledTimes(1);
+    expect(host.waitUntil.mock.calls[0][0]).toBeInstanceOf(Promise);
   });
 
   it("runs D1 requests as one request on workerd's own AsyncLocalStorage", () => {
