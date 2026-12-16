@@ -128,6 +128,10 @@ If a check can't reach the platform, for example a timeout or a database outage,
 
 Each deployment keeps the Sandbox controller it was deployed with. After `void platform upgrade`, redeploy an app for its Sandboxes to follow these timings.
 
+[Sandbox snapshots](../../sandboxes.md#snapshots) are stored in the platform's Cloudflare account and belong to the project that took them. `sandboxMaxSnapshots` caps how many a project keeps, 10 by default, and `sandboxMaxSnapshotBytes` caps their total size, 20 GB by default. A snapshot past either limit fails with `SandboxLimitError`, and one that would go over the size limit is deleted. Lowering a limit keeps existing snapshots, but the project can't take more until it's below the limit. The platform deletes a project's snapshots when the app deletes them or the project is deleted, and Cloudflare deletes any snapshot 30 days after it was taken or last restored.
+
+A plan that sets `sandboxMaxSnapshots` or `sandboxMaxSnapshotBytes` to anything other than its default blocks a [rollback](../installation/maintenance.md#upgrade-the-platform) to a runtime from before these limits.
+
 ### Workflow limits
 
 Say a project on the Free plan schedules five posts for tomorrow. If all five Workflow instances have started and are sleeping until publication, a sixth waits for a slot before it runs application code. Sleeping, paused, and waiting instances still count toward the project's limit.

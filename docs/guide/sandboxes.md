@@ -49,7 +49,7 @@ Commands take an executable and arguments as an array. For shell syntax, explici
 
 Sandbox operations return promises. `run()` resolves with `stdout` and `stderr` as `ArrayBuffer`s and the command's exit code. Usage limits reject with [`UsageLimit`](#usage-limits); other failures reject normally.
 
-`exec()` resolves with a process. Await `process.output()` to collect its output and exit code, or read the streams and await `process.exitCode`. Waiting for completion keeps a long command active during pauses in its output; unattended background commands can stop when the Sandbox becomes idle. On a managed platform, output alone doesn't count as activity, so when you stream a long command's output, also await `process.exitCode` to keep the Sandbox running. A runtime limit can reject completion after a command has successfully started.
+`exec()` resolves with a process. Await `process.output()` to collect its output and exit code, or read the streams and await `process.exitCode`. Waiting for completion keeps a long command active during pauses in its output; unattended background commands can stop when the Sandbox becomes idle (see [Idle stops](#idle-stops)). A runtime limit can reject completion after a command has successfully started.
 
 Use `stdin: 'pipe'` for a writable input stream. `kill(signal?)` stops a process, and `resize(cols, rows)` resizes its terminal.
 
@@ -69,17 +69,15 @@ export const GET = defineHandler(async (c) => {
 });
 ```
 
-On a managed platform, Void's idle check counts an open WebSocket as Sandbox activity, so it doesn't stop the container while the socket is open. The inactivity timeout starts again when the socket closes. On native deployments, `inactivityTimeoutMs` sets Cloudflare's [container inactivity timeout](https://developers.cloudflare.com/durable-objects/api/container/), which starts when the Sandbox's Durable Object becomes inactive.
-
 Managed WebSockets need an upgraded platform and a fresh deployment. Upgrade the platform with `void platform upgrade`, then redeploy the app. Until then, a platform that hasn't been upgraded answers WebSocket upgrades with a plain `404 Not found` response, and deployments made before the upgrade reject them with `SandboxUnavailableError`.
 
-`getSandbox()` options include `inactivityTimeoutMs` (default ten minutes, maximum six hours), `enableInternet` (default `false`), and string `labels`. Internet access and labels take effect on the next container start. `binding` selects a custom native binding; managed platforms use the configured binding.
+`getSandbox()` options include `inactivityTimeoutMs` (default ten minutes, maximum six hours), `enableInternet` (default `false`), string `labels`, and the [snapshot](#snapshots) options `snapshot` and `snapshotOnIdle`. Internet access, labels and snapshots take effect on the next container start. `binding` selects a custom native binding; managed platforms use the configured binding.
 
 For code that runs on both deployment targets, use `getSandbox()`. Direct access through `c.env.SANDBOX` is available only on local and native Cloudflare deployments.
 
 ## Usage limits
 
-Sandbox limits reject with `SandboxLimitError`, which extends `UsageLimit` from `void/limits`. The error includes `resource: 'sandbox'` and a `reason` of `concurrency` or `runtime_budget`. Void route handlers and Pages actions automatically send a structured HTTP 429 when the error is left uncaught.
+Sandbox limits reject with `SandboxLimitError`, which extends `UsageLimit` from `void/limits`. The error includes `resource: 'sandbox'` and a `reason` of `concurrency`, `runtime_budget` or `snapshots`. Void route handlers and Pages actions automatically send a structured HTTP 429 when the error is left uncaught.
 
 On a managed platform, a running Sandbox is checked against its limits about every 30 seconds, so a limit can take that long to stop it. A brief platform outage doesn't stop it. See [Sandbox limits](./platform/administration/plans.md#sandbox-limits).
 
@@ -108,11 +106,96 @@ export const POST = defineHandler(async (c) => {
 
 Keep user input available so it can be retried. Checking `running()`, stopping a process, and `destroy()` remain available after a usage limit.
 
+## Idle stops
+
+A Sandbox stops once it has been idle for `inactivityTimeoutMs`.
+
+On a managed platform, the Sandbox is in use while your app is waiting on it:
+
+- an operation such as `run()`, a file operation or `sandbox.fetch()` is in progress;
+- your app awaits `process.exitCode` or `process.output()`, or writes to `stdin`;
+- a response body from `sandbox.fetch()` or `readFile()` is still being read;
+- a WebSocket from `sandbox.fetch()` is open.
+
+Output alone doesn't count, even output your app reads. When you stream a long command's output, also await `process.exitCode` to keep the Sandbox running. Dropping the process without awaiting it ends that use. The timeout starts again when the last use ends.
+
+On native deployments, `inactivityTimeoutMs` sets Cloudflare's [container inactivity timeout](https://developers.cloudflare.com/durable-objects/api/container/), which starts when the Sandbox's Durable Object becomes inactive.
+
 ## State persistence
 
-`getSandbox(id)` selects the same Durable Object for that ID within a deployment. Native Cloudflare deployments preserve that namespace across Worker versions. Each managed platform deployment has its own namespace; rolling back to a retained deployment reconnects to that deployment's namespace.
+`getSandbox(id)` selects the same Durable Object for that ID within a deployment. Native Cloudflare deployments preserve that namespace across Worker versions. Each managed platform deployment has its own namespace, so a redeploy starts every Sandbox fresh; rolling back to a retained deployment reconnects to that deployment's namespace.
 
-Files, running processes, and listening servers last only as long as the container. It can stop after inactivity, crash, or restart. Save anything you need to keep in your database, KV, or R2. Deleting a project on a Void platform removes both its Durable Objects and containers.
+Files, running processes, and listening servers last only as long as the container. It can stop after inactivity, crash, or restart. Use [snapshots](#snapshots) to keep a prepared filesystem, and save anything else you need in your database, KV, or R2. Deleting a project on a Void platform removes its Durable Objects, containers and snapshots.
+
+## Snapshots
+
+A snapshot saves a running Sandbox's filesystem. Any Sandbox of the same app and image can start from it, so you can prepare an environment once and reuse it:
+
+```ts
+import { defineHandler } from 'void';
+import { getSandbox } from 'void/sandbox';
+
+// Prepare a template once and save it.
+export const POST = defineHandler(async (c) => {
+  const template = await getSandbox('template');
+  await template.run(['git', 'clone', 'https://github.com/example/app', '/workspace/app']);
+  await template.run(['npm', 'ci'], { cwd: '/workspace/app' });
+  const snapshot = await template.snapshot({ name: 'app-deps' });
+  // { id: '…', size: 412000000, name: 'app-deps' }
+  return c.json(snapshot);
+});
+
+// Start each user's Sandbox from it, with dependencies already installed.
+export const PUT = defineHandler(async (c) => {
+  const { snapshotId, user } = await c.req.json<{ snapshotId: string; user: string }>();
+  const sandbox = await getSandbox(`user-${user}`, { snapshot: snapshotId });
+  const result = await sandbox.run(['npm', 'test'], { cwd: '/workspace/app' });
+  return c.json({ exitCode: result.exitCode });
+});
+```
+
+A snapshot holds the files, not memory or running processes. A restored container runs its entrypoint again, so start your servers again after a restore. The `snapshot` option applies whenever that Sandbox's container starts; a container that's already running isn't replaced.
+
+To keep a Sandbox's files across idle stops, pass `snapshotOnIdle: true`. The Sandbox takes a snapshot just before it stops for inactivity, and its next start restores it. It keeps one such snapshot, replacing it on each idle stop. `destroy()`, crashes and usage limits don't take one. If the snapshot can't be restored, for example after you deploy a new image, the Sandbox starts from the image instead. An explicit `snapshot` option takes precedence.
+
+A snapshot belongs to the image it was taken from. Changing the image, including a platform image update, means taking new snapshots. Snapshots expire 30 days after they're taken or last restored, and each can hold up to 20 GB. Delete one you no longer need with `deleteSandboxSnapshot(id)`:
+
+```ts
+import { deleteSandboxSnapshot } from 'void/sandbox';
+
+await deleteSandboxSnapshot(snapshotId);
+```
+
+On a managed platform, snapshots belong to the project and the platform checks each one:
+
+- A project keeps 10 snapshots and 20 GB of them by default. Taking one more rejects with `SandboxLimitError` with the reason `snapshots`. See [Sandbox limits](./platform/administration/plans.md#sandbox-limits).
+- A Sandbox can start only from its own project's snapshot of the same image. Any other snapshot, or one that was deleted or expired, rejects with `SandboxUnavailableError`.
+- Snapshots need an upgraded platform and a fresh deployment. Until then, snapshot calls and options reject with `SandboxUnavailableError`.
+
+On native Cloudflare deployments, a Worker has no API token, so `deleteSandboxSnapshot()` throws `SandboxUnavailableError`. Run `cf containers snapshots delete <id>` instead, or let the snapshot expire.
+
+## Native and managed deployments
+
+The runtime API is the same on both. These behave differently:
+
+|                         | Native Cloudflare                            | Managed platform                                                 |
+| ----------------------- | -------------------------------------------- | ---------------------------------------------------------------- |
+| Idle stops              | Cloudflare's inactivity timeout              | Void's idle check; see [Idle stops](#idle-stops)                 |
+| After a redeploy        | The same Sandboxes                           | Fresh Sandboxes; use `snapshotOnIdle` or snapshots to keep files |
+| Default image           | Node.js 26 on Debian Trixie                  | Cloudflare's managed Node.js image                               |
+| Custom images           | Built from your Dockerfile on deploy         | A digest-pinned `platformImage` in the platform's registry       |
+| `c.env.SANDBOX`         | Available                                    | Use `getSandbox()`                                               |
+| Usage limits            | Your Cloudflare account's                    | The platform's plan, checked about every 30 seconds              |
+| `deleteSandboxSnapshot` | Throws; use `cf containers snapshots delete` | Deletes the snapshot                                             |
+| WebSockets              | Connected directly                           | Relayed by the platform; see [Performance](#performance)         |
+
+## Performance
+
+- **Reuse a Sandbox.** A cold start pays for the container start and, on a managed platform, one admission check. Later operations on a running Sandbox skip both. Keep one Sandbox per user or thread instead of creating one per request.
+- **Prepare once, snapshot, restore.** Starting from a snapshot is faster than installing dependencies after every start.
+- **Use a WebSocket for long streams.** One `sandbox.fetch()` WebSocket carries a control channel or tunneled traffic without a request per message.
+- **Add flow control to bulk WebSocket traffic.** On a managed platform the platform relays each WebSocket and can't pause a sender. If one side falls more than 16 MiB behind, the platform closes both sides with code `1013` (try again later). Have the receiver acknowledge chunks, and send the next chunk after an acknowledgement.
+- **Keep heavy relays to a few Sandboxes.** On a managed platform, a deployment's Sandboxes can share a Worker isolate and its 128 MB of memory. Several Sandboxes relaying at full speed at once can run that out, which restarts the isolate and closes their connections.
 
 ## Configuration
 
