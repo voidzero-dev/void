@@ -163,14 +163,29 @@ The host move failed before sending a byte. The live deployment stayed, but a re
 modules from the store and failed the same way.
 
 A host move reads the pack that the application upload has just stored, so it costs one R2 read
-and the bytes, not a read per module. That keeps it short whatever the module count, so it now has
-a deadline of its own. The cutover deadline is 3.5 minutes past the run's deadline
-(`DEPLOYMENT_CUTOVER_MS`), out of the compensation reserve. That fits a move that starts when the
-run's deadline passes, and its undo: about 35 seconds to read the snapshot and set up the host's
-assets, and one attempt, twice. The last 90 seconds of the invocation restore routing, queues and
-cron. The routing switch's provider writes use the same deadline: the reconcile inside the cutover
-fence and the Workflow settings. Otherwise a move that ended past the run's deadline would make
-them fail.
+and the bytes, not a read per module. That keeps it short whatever the module count, so host moves
+now have a deadline of their own. The cutover deadline is 3.5 minutes past the run's deadline
+(`DEPLOYMENT_CUTOVER_MS`), out of the compensation reserve.
+
+Each custom class has its own host Worker. Moved one after another, each host had to keep time to
+undo every earlier move as well as its own, so the second of two hosts fit only if the first took
+about 40 seconds. Hosts now move in batches of four (`HOST_MOVES_AT_ONCE`). Each upload holds one of
+the six connections until its body ends, and its body waits on a pack read that needs another, so
+four leave two for those reads and the polls that confirm each move. A batch takes about as long as
+one move, and so does undoing it. Each batch gets half of what is left before the cutover deadline
+once earlier batches are paid for, and keeps the other half to undo itself. 3.5 minutes fits one
+batch that starts when the run's deadline passes, and its undo: about 35 seconds to read the
+snapshot and set up the host's assets, and one attempt, twice. So up to four classes fit however
+late the application upload ends. A fifth class moves in a second batch, which fits only when the
+application upload left time. Every host is checked before any moves, so a host that doesn't match
+stops the pass before it changes anything.
+
+When the routing switch fails, compensation restores routing, queues and cron first, then moves the
+hosts back. So the routing switch's provider writes, the reconcile inside the cutover fence and the
+Workflow settings, end as long before the cutover deadline as the host moves took. A failure there
+leaves compensation that long, and the last 90 seconds of the invocation are slack. Capping
+compensation's own host pass at the end of the invocation would not help. When it stops, the
+reconcile under the project lock moves the hosts anyway, with no deadline and inside a transaction.
 
 The application upload keeps the run's deadline. A host that still runs out of time, for example
 because its release has no pack and every module is read from the store, fails with "The
@@ -214,7 +229,7 @@ the store or the legacy prefix as before.
 
 ## Limits
 
-The design adds two numeric constants, the pack idle limit and the cutover time. It relies on these:
+The design adds three numeric constants: the pack idle limit, the cutover time and the hosts moved at once. It relies on these:
 
 | Limit                                                             | Value                                         | Source                                                                                                     |
 | ----------------------------------------------------------------- | --------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
@@ -223,19 +238,20 @@ The design adds two numeric constants, the pack idle limit and the cutover time.
 | Modules read ahead                                                | `WORKER_UPLOAD_READ_AHEAD`, 4 modules / 8 MiB | Existing; leaves one connection beside the PUT                                                             |
 | Pack idle limit, bounds a hung pack write and the final pack wait | `RELEASE_PACK_IDLE_MS`, 10 s                  | Release pack writer; under the 60 s upload idle limit                                                      |
 | Queue invocation                                                  | 15 minutes                                    | `DEPLOYMENT_INVOCATION_MS`; the run's deadline is 5 minutes before its end                                 |
-| Cutover time past the run's deadline                              | `DEPLOYMENT_CUTOVER_MS`, 3.5 minutes          | One host move and its undo; 90 s are left to restore routing, queues and cron                              |
+| Cutover time past the run's deadline                              | `DEPLOYMENT_CUTOVER_MS`, 3.5 minutes          | One batch of host moves and its undo, with 90 s of slack                                                   |
+| Hosts moved at once                                               | `HOST_MOVES_AT_ONCE`, 4                       | Each upload holds a connection until its body ends; leaves two for pack reads and polls                    |
 
 ## Not in this design
 
 - Packs for apps without custom Durable Objects, which would let their uploads use a base too.
-- Uploading hosts in parallel. They share the same six connections, so the reads would not get
-  faster.
 - Uploading a host while the application uploads. A host serves the live application's
   Durable Objects, so it would run the new code before cutover. Workers for Platforms user
   Workers have no versions to upload without deploying.
 - Moving hosts in a second queued run with its own 15 minutes. Recovery treats a run that ends
   before its deployment is terminal as lost, so this would change how every deployment is
   claimed, resumed and recovered. A host move from a pack fits in the reserve.
+- Sizing the cutover by the number of hosts and moving them one after another. Two moves and
+  their undos need about 6.5 minutes, more than the reserve has.
 - Reusing a failed deployment's pack as the next upload's base. A retry would read one pack
   instead of the store, but the first deploy would still fail.
 
@@ -254,5 +270,9 @@ The design adds two numeric constants, the pack idle limit and the cutover time.
 - A base slice that differs, and a base read that stalls, fall back to the store and the
   deployment goes live. Only the differing pack is deleted.
 - A queued deployment whose application upload ends 30 seconds before the run's deadline moves
-  its host and goes live. A host move left less than one attempt fails before sending anything,
-  and the live deployment stays.
+  its host and goes live, with one class and with two whose moves take 100 seconds. A host move
+  left less than one attempt fails before sending anything, and the live deployment stays.
+- With five classes, the second batch keeps time to move the first back and stops when that
+  leaves less than one attempt.
+- A host move that ends past the run's deadline leaves the routing switch's Workflow settings
+  write time to run, and that write ends as long before the cutover deadline as the move took.

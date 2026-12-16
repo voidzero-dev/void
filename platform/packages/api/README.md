@@ -547,7 +547,7 @@ Cutover, rollback, and recovery reconcile class code under the project lock. Rem
 
 Release modules and encrypted binding metadata are stored under the deployment's private `worker-bundles/` R2 prefix. Snapshot ciphertext is bound to the project and deployment; module hashes are checked before replay. Keep encryption key versions available for every retained snapshot. Publication reads the retained application Worker's current proxy token, and token rotation patches active class Workers before revoking the old generation. Rollback changes code, never stored data.
 
-A queued deployment moves each class Worker to the release after the application upload, from the release's module pack. The moves have their own deadline, 3.5 minutes past the run's upload deadline, so a long application upload can't leave them too little time. See [release module packs](../../meta/design-docs/0098-durable-object-release-packs.md#time-for-host-moves-in-a-queued-run).
+A queued deployment moves the class Workers to the release after the application upload, four at a time, each from the release's module pack. The moves have their own deadline, 3.5 minutes past the run's upload deadline, so a long application upload can't leave them too little time. See [release module packs](../../meta/design-docs/0098-durable-object-release-packs.md#time-for-host-moves-in-a-queued-run).
 
 ## Connected apps
 
