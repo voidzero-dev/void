@@ -111,7 +111,7 @@ void secret sync "$RUNNER_TEMP/production.env" --yes --project "$VOID_PROJECT"
 
 `sync` sets the secrets in the file and never deletes any. If the store returns only some values, the others stay as they were. To remove a secret, run `void secret delete <name>`. With `set -euo pipefail`, a failed read stops the job before anything is uploaded.
 
-The token can't read secret values, and every write appears in the project's audit log with the token's name. Rotate it with `void project token renew <id>`.
+The token can't read secret values. Platform administrators can see every write in the project's [audit log](./platform/administration/projects.md#project-audit-log), with the token's name. Rotate it with `void project token renew <id>`.
 
 ## Client values
 

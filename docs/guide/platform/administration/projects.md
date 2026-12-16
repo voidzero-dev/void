@@ -45,14 +45,14 @@ The audit log stays after the project is deleted, so you can still find out who 
 | --------------------------------------------------------------- | ------------------------------------------- |
 | Invitations, joining, leaving, role changes and member removals | The member and, where it applies, the roles |
 | The project transferred to another owner                        | The new and the previous owner              |
-| A secret set or deleted                                         | The secret's name                           |
+| A secret set or deleted                                         | The secret's name, and the CI token if any  |
 | The database URL set                                            | That it changed                             |
 | [Zero Trust protection](./zero-trust.md) turned on or off       | Who changed it                              |
 | The project's monthly security scan cap changed                 | The old and new cap                         |
 | A request to make the project public, and its outcome           | The request and the state it reached        |
 | The project deleted                                             | Who deleted it                              |
 
-Secret values and database URLs are never recorded.
+Secret values and database URLs are never recorded. A secret change made with a [project token](../../../reference/cli/project.md#void-project-token-create-list-renew-revoke) is recorded as the owner's, and the `VIA` column names the token and its credential ID.
 
 ### Platform Administrators
 

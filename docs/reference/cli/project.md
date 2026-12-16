@@ -176,8 +176,10 @@ void project token revoke <credential-id>
 
 `--allow secrets` also lets the credential run `void secret put`, `sync` and
 `delete` for this project. It can't read a secret's value: like everyone,
-it sees only names in `void secret list`. Each write is recorded in the
-project's audit log as the owner's change, with the credential's ID and name.
+it sees only names in `void secret list`. Each write is recorded as the
+owner's change, with the credential's ID and name, in the project's
+[audit log](../../guide/platform/administration/projects.md#project-audit-log),
+which platform administrators can read.
 A renewed credential keeps its access, and `list` shows it as `deploy` or
 `deploy, secrets`. Give the job that pushes secrets its own credential, so deploy
 jobs don't carry secret access. See [Push secrets from CI](../../guide/env-vars.md#push-secrets-from-ci).

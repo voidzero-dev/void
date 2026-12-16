@@ -118,6 +118,25 @@ function table(rows: Array<unknown>, indent: string): Array<string> {
   ];
 }
 
+/**
+ * One audit log entry as a table row: who acted, in what role, and the CI
+ * token they acted through. The raw entry nests the secret's name and the
+ * token in `details`, which the generic table can't show; `--json` keeps it.
+ */
+function projectAuditRow(entry: unknown) {
+  const event = entry as Record<string, unknown>;
+  const details = (event.details ?? {}) as Record<string, unknown>;
+  const credential = details.credential as Record<string, unknown> | undefined;
+  return {
+    created_at: event.created_at,
+    action: event.action,
+    subject: details.secret ?? event.subject_user_id,
+    actor: event.actor_kind === 'system' ? 'Void' : event.actor_user_id,
+    role: event.actor_kind === 'installation_admin' ? 'platform admin' : event.actor_role,
+    via: credential ? `token ${String(credential.name)} (${String(credential.id)})` : null,
+  };
+}
+
 function eventLines(events: Array<unknown>, indent: string): Array<string> {
   if (!events.length) {
     return [`${indent}(none)`];
@@ -899,6 +918,13 @@ export async function runOperatorCommand(args: OperatorArgs): Promise<void> {
           ...eventLines(result.deployments, '  '),
         ].join('\n'),
       );
+    } else if (
+      args.group === 'project' &&
+      args.action === 'audit-log' &&
+      !args.json &&
+      Array.isArray(result.entries)
+    ) {
+      output({ ...result, entries: result.entries.map(projectAuditRow) }, false);
     } else if (args.group === 'project' && args.action === 'show' && !args.json) {
       // One readable line instead of the raw AI logging fields; --json keeps them all.
       const { aiLogging, ...project } = result;

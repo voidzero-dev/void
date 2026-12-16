@@ -2461,6 +2461,77 @@ describe('project AI logging commands', () => {
   );
 });
 
+describe('project audit log command', () => {
+  it('shows who acted, their role, and the CI token a change came through', async () => {
+    vi.stubEnv('VOID_API_URL', 'https://one.example');
+    vi.stubEnv('VOID_OPERATOR_TOKEN', 'operator');
+    const entry = {
+      id: 'pau_2',
+      project_id: 'p1',
+      project_slug: 'app',
+      actor_kind: 'user',
+      actor_user_id: 'user_owner',
+      actor_role: 'owner',
+      subject_user_id: null,
+      created_at: '2026-12-16T12:00:00.000Z',
+    };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn<typeof fetch>().mockImplementation(async (input) => {
+        const url = new URL(String(input));
+        if (url.pathname === '/.well-known/void-platform') {
+          return platformDiscoveryResponse(url.origin, '1.9.0');
+        }
+        return Response.json({
+          entries: [
+            {
+              ...entry,
+              action: 'secret_set',
+              details: { secret: 'API_TOKEN', credential: { id: 'cred-1', name: 'store-sync' } },
+            },
+            { ...entry, id: 'pau_1', action: 'secret_deleted', details: { secret: 'OLD_KEY' } },
+            {
+              ...entry,
+              id: 'pau_0',
+              actor_kind: 'installation_admin',
+              actor_user_id: 'user_admin',
+              actor_role: null,
+              action: 'project_deleted',
+              details: {},
+            },
+          ],
+          page: 1,
+          limit: 20,
+          total: 3,
+          totalPages: 1,
+        });
+      }),
+    );
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+    await runOperatorCommand(parseOperatorArgs(['project', 'audit-log', 'p1']));
+
+    const lines = log.mock.calls
+      .map(([line]) => String(line))
+      .join('\n')
+      .split('\n');
+    expect(lines.slice(0, 5).map((line) => line.trim().split(/ {2,}/))).toEqual([
+      ['Entries:'],
+      ['ACTION', 'CREATED_AT', 'SUBJECT', 'ACTOR', 'ROLE', 'VIA'],
+      [
+        'secret_set',
+        '2026-12-16T12:00:00.000Z',
+        'API_TOKEN',
+        'user_owner',
+        'owner',
+        'token store-sync (cred-1)',
+      ],
+      ['secret_deleted', '2026-12-16T12:00:00.000Z', 'OLD_KEY', 'user_owner', 'owner', '—'],
+      ['project_deleted', '2026-12-16T12:00:00.000Z', '—', 'user_admin', 'platform admin', '—'],
+    ]);
+  });
+});
+
 describe('platform security commands', () => {
   type Call = { method: string; path: string; body: Record<string, unknown> | null };
 
