@@ -47,6 +47,7 @@ describe('connectLiveStream', () => {
       headers: expect.any(Headers),
       credentials: 'include',
       body: expect.stringContaining('"topic":"post:12"'),
+      signal: expect.any(AbortSignal),
     });
   });
 
@@ -91,6 +92,7 @@ describe('connectLiveStream', () => {
       headers: expect.any(Headers),
       credentials: 'same-origin',
       body: expect.stringContaining('"kind":"unsubscribe"'),
+      signal: expect.any(AbortSignal),
     });
   });
 
@@ -538,6 +540,7 @@ describe('connectLiveStream', () => {
       headers: expect.any(Headers),
       credentials: 'same-origin',
       body: expect.stringContaining('"lastEventId":"v2"'),
+      signal: expect.any(AbortSignal),
     });
   });
 
@@ -1567,6 +1570,43 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
       'message',
       JSON.stringify({ subscriptionId: 'card', topic: 'post:12', data: { n: 1 } }),
     );
+    expect(onEvent).toHaveBeenCalledTimes(1);
+  });
+
+  it('restores on a new stream without waiting for an answer the dropped stream still owes', async () => {
+    vi.useFakeTimers();
+    const signals: Array<AbortSignal | null | undefined> = [];
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      signals.push(init?.signal);
+      if (signals.length === 1) {
+        // The answer never comes, and the signal is ignored, like a stalled proxy.
+        return await new Promise<Response>(() => {});
+      }
+      return ackAll(init);
+    });
+    const live = openLive(fetchMock, { retryDelay: 25 });
+    const onEvent = vi.fn();
+    const original = live.subscribe({ id: 'card', topic: 'post:12' }).catch((e: unknown) => e);
+    const dropped = await emitOpen();
+    await flushMicrotasks();
+    // Replaced while its request is out, so only that request could have settled it.
+    const replacement = live.subscribe({ id: 'card', topic: 'post:13', onEvent });
+
+    dropped.emit('error', new Event('error'));
+    await vi.advanceTimersByTimeAsync(30);
+    const reopened = MockEventSource.instances[1];
+    openStream(reopened);
+    await flushMicrotasks(20);
+
+    expect(fetchMock.mock.calls.map(([, init]) => controlBody(init).operations)).toEqual([
+      [{ kind: 'subscribe', id: 'card', topic: 'post:12' }],
+      [{ kind: 'subscribe', id: 'card', topic: 'post:13' }],
+    ]);
+    await expect(replacement).resolves.toEqual(expect.any(Function));
+    expect(await original).toMatchObject({ code: 'CONNECTION_CLOSED' });
+    // The dropped stream's request is cancelled; the new one's isn't.
+    expect(signals.map((signal) => signal?.aborted)).toEqual([true, false]);
+    reopened.emit('message', JSON.stringify({ subscriptionId: 'card', topic: 'post:13', data: 1 }));
     expect(onEvent).toHaveBeenCalledTimes(1);
   });
 

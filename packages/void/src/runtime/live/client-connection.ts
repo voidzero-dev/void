@@ -25,7 +25,7 @@ export type LiveClientConnectionOptions = {
   withCredentials?: boolean;
   retryDelay: number;
   releaseHiddenAfter: number | false;
-  /** Called after every change to the state, the generation, the retry or the tab's visibility. */
+  /** Called after every change to the state, the stream, the retry or the tab's visibility. */
   onChange: () => void;
   onEvent: (type: 'message' | 'revoked', data: string) => void;
   onError: (error: Event | Error) => void;
@@ -41,11 +41,11 @@ const LEGACY_MAX_OPERATIONS = 100;
 
 /**
  * The client's one `EventSource`, reopened by the shared reconnect policy. It knows nothing about
- * subscriptions: the server forgets a connection's subscriptions with its stream, so `generation`
- * goes up on every drop and whatever the server held belongs to the old one.
+ * subscriptions: the server forgets a connection's subscriptions with its stream, so whatever the
+ * server held, and every control request still out, belongs to the stream that `signal` stood for.
  */
 export class LiveClientConnection {
-  generation = 0;
+  private controller = new AbortController();
   /** The most operations one control request may carry: from `ready`, or 100 until it arrives. */
   maxOperations: number = LEGACY_MAX_OPERATIONS;
 
@@ -61,6 +61,11 @@ export class LiveClientConnection {
       release: () => this.closeSource(),
       onChange: options.onChange,
     });
+  }
+
+  /** Stands for the current stream, and aborts when it closes. Each stream gets a new one. */
+  get signal(): AbortSignal {
+    return this.controller.signal;
   }
 
   get state(): LiveConnectionState {
@@ -154,7 +159,8 @@ export class LiveClientConnection {
     if (this.source) {
       this.source.close();
       this.source = null;
-      this.generation += 1;
+      this.controller.abort(new Error('live: connection lost.'));
+      this.controller = new AbortController();
     }
   }
 

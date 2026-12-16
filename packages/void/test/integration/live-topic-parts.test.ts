@@ -309,6 +309,60 @@ export const DELETE = defineHandler(async (c) => {
     expect(sent.get('second')!.slice(before)).toEqual([]);
     await within(first.subscribe({ id: 'three', topic: 'z' }), 'subscribing to the freed topic');
   }, 30_000);
+
+  // The server answers the first subscribe, but the answer is held and its signal ignored, like a
+  // stalled proxy. Once the stream drops, that answer must not hold back restoring on the next one.
+  it('restores on a new stream without waiting for an answer the dropped stream still owes', async () => {
+    const url = new URL(`${base}/api/swap`);
+    const sources: Array<FetchEventSource> = [];
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let reachedServer!: () => void;
+    const answered = new Promise<void>((resolve) => {
+      reachedServer = resolve;
+    });
+    const signals: Array<AbortSignal | null | undefined> = [];
+    const client = connectLiveStream(url, {
+      eventSource: class extends FetchEventSource {
+        constructor(source: string) {
+          super(source);
+          sources.push(this);
+        }
+      },
+      retryDelay: 50,
+      releaseHiddenAfter: false,
+      fetch: async (input, init) => {
+        signals.push(init?.signal);
+        if (signals.length > 1) {
+          return await fetch(input, init);
+        }
+        const response = await fetch(input, { ...init, signal: null });
+        reachedServer();
+        await held;
+        return response;
+      },
+    });
+    onTestFinished(() => {
+      release();
+      client.close();
+    });
+    const received: Array<unknown> = [];
+    const subscribed = client.subscribe({
+      id: 'held',
+      topic: 'held',
+      onEvent: (event) => received.push(event.data),
+    });
+
+    await within(answered, 'the first subscribe');
+    sources[0].dispatchEvent(new Event('error'));
+    await within(subscribed, 'restoring on the new stream');
+    expect(sources).toHaveLength(2);
+    expect(signals.map((signal) => signal?.aborted)).toEqual([true, false]);
+    await fetch(`${url}?topic=held&n=1`, { method: 'PUT' });
+    await vi.waitFor(() => expect(received).toEqual([{ n: 1 }]));
+  }, 30_000);
 });
 
 /** Rejects with `label` if the promise takes more than five seconds. */
