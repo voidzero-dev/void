@@ -329,9 +329,9 @@ code). It reports:
   or `next` name anywhere in it, case-insensitively. This catches names inside generated-code
   strings;
 - any `X-Void-…` or `x-void-…` token anywhere in a literal, or a `Void-` token followed by a
-  capital letter that is shaped like a header name (`Void-Word` or `Void-Word-Word`, ending the
-  literal or followed by `:`). A short allowlist in the test covers prose and user agents that
-  match, such as `'Void-Security-Webhook/1'`;
+  capital letter and shaped like a header name (`Void-Word` or `Void-Word-Word`, not followed by
+  `/`). Case-sensitivity and the `/` rule let prose such as `Void-managed` and the
+  `Void-Security-Webhook/1` user agent through, so no allowlist is needed;
 - a lowercase `void-` literal in a header position: a `Headers` method, `c.req.header()` or a key
   of a headers object.
 
