@@ -110,6 +110,22 @@ export default { async fetch(request, env) {
     await wait(150);
     return Response.json(await service.check(id));
   }
+  if (route === 'reading') {
+    const sandbox = await getSandbox(id, { inactivityTimeoutMs: 50 });
+    const process = await sandbox.exec(['chatty']);
+    // Read the logs as they arrive, past the idle deadline, without waiting
+    // for the process to exit.
+    const reader = process.stdout.getReader();
+    const until = Date.now() + 150;
+    let chunks = 0;
+    while (Date.now() < until) {
+      await reader.read();
+      chunks++;
+    }
+    const running = await service.check(id);
+    await reader.cancel();
+    return Response.json({ read: chunks > 5, running });
+  }
   if (route === 'helper') {
     await service.useImage(id, 'cloudflare/debian-trixie');
     const sandbox = await getSandbox(id);
@@ -214,6 +230,10 @@ export default { async fetch(request, env) {
       installed: 'test sandbox helper',
     });
     expect(outbound).toEqual([]);
+  });
+
+  it('lets a sandbox idle while the app reads output but waits for nothing', async () => {
+    expect(await call('/reading/reader')).toEqual({ read: true, running: false });
   });
 
   it('skips option writes and timeout updates when getSandbox() options are unchanged', async () => {

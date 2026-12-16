@@ -12,7 +12,8 @@ import sandboxHelper from 'void:sandbox-helper';
 type Admission = { ok: true } | { ok: false; reason: string };
 type Control = {
   reserve(instanceId: string, generation: string): Promise<Admission>;
-  started(instanceId: string, generation: string): Promise<Admission>;
+  /** `reused` says `reserve` was admitted within the reuse window. */
+  started(instanceId: string, generation: string, reused?: boolean): Promise<Admission>;
   heartbeat(instanceId: string, generation: string): Promise<Admission>;
   stopped(instanceId: string, generation: string): Promise<void>;
 };
@@ -182,10 +183,20 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
    * Resolves with the lease to keep. A rejection stops the sandbox.
    */
   async #admit(method: 'reserve' | 'started' | 'heartbeat', lease: Lease): Promise<Lease> {
+    // A start right after its reservation reuses that admission, so a cold
+    // start runs the full check once.
+    const reused =
+      method === 'started' && Date.now() - (lease.admittedAt ?? 0) < ADMISSION_REUSE_MS;
     let result: Admission;
     try {
       result = await bounded(
-        this.env.__VOID_SANDBOX_CONTROL[method](this.ctx.id.toString(), lease.generation),
+        method === 'started'
+          ? this.env.__VOID_SANDBOX_CONTROL.started(
+              this.ctx.id.toString(),
+              lease.generation,
+              reused,
+            )
+          : this.env.__VOID_SANDBOX_CONTROL[method](this.ctx.id.toString(), lease.generation),
       );
     } catch (error) {
       if (method === 'heartbeat' && Date.now() - (lease.admittedAt ?? 0) < ADMISSION_GRACE_MS) {
@@ -197,7 +208,7 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
     if (!result.ok) {
       throw denied(result.reason);
     }
-    return { ...lease, admittedAt: Date.now() };
+    return reused ? lease : { ...lease, admittedAt: Date.now() };
   }
 
   protected override async waitForProcessExit(
@@ -387,7 +398,7 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
     lease = { generation: crypto.randomUUID(), phase: 'pending' };
     await this.#saveLease(lease);
     await this.#arm();
-    await this.#admit('reserve', lease);
+    await this.#saveLease(await this.#admit('reserve', lease));
   }
   protected override async initialize(): Promise<void> {
     await super.initialize();

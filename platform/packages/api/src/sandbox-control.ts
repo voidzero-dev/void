@@ -163,8 +163,27 @@ export class SandboxControl extends WorkerEntrypoint<
     return this.admit('reserve', instance, generation);
   }
 
-  started(instance: string, generation: string): Promise<SandboxControlResult> {
-    return this.admit('started', instance, generation);
+  /**
+   * Starts metering a reserved run. When the controller's `reserve` was
+   * admitted within the reuse window (`reused`), the run starts without a
+   * second authority check; the counter still requires that reservation, and
+   * the next heartbeat checks authority again.
+   */
+  async started(
+    instance: string,
+    generation: string,
+    reused = false,
+  ): Promise<SandboxControlResult> {
+    if (reused !== true) {
+      return this.admit('started', instance, generation);
+    }
+    const identity = this.identity();
+    // oxlint-disable-next-line quality/no-known-value-widening -- Validate RPC arguments at runtime even when TypeScript callers see strings.
+    if (!identity || !validIdentifier(instance) || !validIdentifier(generation)) {
+      return unavailable;
+    }
+    // `reserve` just checked the plan's concurrency limit (0 means no limit).
+    return this.counter(identity).started(this.instanceId(identity, instance), generation, 0);
   }
 
   heartbeat(instance: string, generation: string): Promise<SandboxControlResult> {

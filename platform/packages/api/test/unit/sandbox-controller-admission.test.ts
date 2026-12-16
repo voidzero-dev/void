@@ -24,6 +24,7 @@ import { SandboxService as Service, SandboxController } from ${JSON.stringify(jo
 export { default } from ${JSON.stringify(join(root, 'platform/packages/api/src/sandbox-controller-runtime.ts'))};
 export class Native extends SandboxController {
   heartbeats = 0;
+  starts = [];
   mode = 'admit';
   #native = {
     running: false, images: { default: 'custom' },
@@ -38,7 +39,11 @@ export class Native extends SandboxController {
   };
   constructor(ctx, env) {
     super(ctx, { ...env, __VOID_SANDBOX_CONTROL: {
-      reserve: async () => ({ ok: true }), started: async () => ({ ok: true }),
+      reserve: async () => ({ ok: true }),
+      started: async (_instance, _generation, reused) => {
+        this.starts.push(reused ?? null);
+        return { ok: true };
+      },
       heartbeat: async () => {
         this.heartbeats++;
         if (this.mode === 'deny') return { ok: false, reason: 'runtime_budget' };
@@ -51,6 +56,7 @@ export class Native extends SandboxController {
   get container() { return this.#native; }
   setMode(mode) { this.mode = mode; }
   count() { return this.heartbeats; }
+  startChecks() { return this.starts; }
   async age(ms) {
     // Make the last successful admission look older, as time passing would.
     const lease = await this.ctx.storage.get('__voidSandboxLease');
@@ -62,6 +68,7 @@ export class SandboxService extends Service {
   stub(id) { return this.env.SANDBOX.getByName(id); }
   async setMode(id, mode) { await this.stub(id).setMode(mode); }
   async count(id) { return this.stub(id).count(); }
+  async startChecks(id) { return this.stub(id).startChecks(); }
   async age(id, ms) { await this.stub(id).age(ms); }
   async check(id) { return this.stub(id).check(); }
 }
@@ -80,6 +87,7 @@ export default { async fetch(request, env) {
     for (let index = 0; index < Number(value); index++) await sandbox.run(['true']);
     return Response.json(await service.count(id));
   }
+  if (route === 'starts') return Response.json(await service.startChecks(id));
   if (route === 'mode') return Response.json(await service.setMode(id, value) ?? null);
   if (route === 'age') return Response.json(await service.age(id, Number(value)) ?? null);
   return Response.json(await service.check(id));
@@ -150,6 +158,12 @@ export default { async fetch(request, env) {
   it('reuses a recent admission instead of checking on every operation', async () => {
     // Startup admits the sandbox; the next operations reuse that admission.
     expect(await call('/run/burst/5')).toBe(0);
+  });
+
+  it('runs the full admission check once on a cold start', async () => {
+    expect(await call('/run/cold/1')).toBe(0);
+    // `started` reuses the reservation's admission instead of checking again.
+    expect(await call('/starts/cold')).toEqual([true]);
   });
 
   it('keeps a sandbox running through one failed heartbeat', async () => {

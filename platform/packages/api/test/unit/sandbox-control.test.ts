@@ -127,6 +127,25 @@ describe('private SandboxControl authority', () => {
     },
   );
 
+  it('starts a run reserved within the reuse window without a second authority check', async () => {
+    const { control, counter } = setup();
+    expect(await control.started('instance', 'run', true)).toEqual({ ok: true });
+    expect(mocks.authority).not.toHaveBeenCalled();
+    expect(mocks.checkpoint).not.toHaveBeenCalled();
+    expect(counter.started).toHaveBeenCalledWith(
+      JSON.stringify(['project', 'deployment', 'instance']),
+      'run',
+      0,
+    );
+    // The identity still comes only from the private binding.
+    const anonymous = setup({});
+    expect(await anonymous.control.started('instance', 'run', true)).toEqual({
+      ok: false,
+      reason: 'unavailable',
+    });
+    expect(anonymous.counter.started).not.toHaveBeenCalled();
+  });
+
   it.each(['deleting', 'retained', 'failed', 'legacy', 'untrusted-marker'] as const)(
     'denies %s deployments',
     async (kind) => {

@@ -128,7 +128,7 @@ describe('trusted Sandbox lifecycle', () => {
       }),
     );
     expect(f.control.reserve).toHaveBeenCalledOnce();
-    expect(f.control.started).toHaveBeenCalledWith('namespace-instance', expect.any(String));
+    expect(f.control.started).toHaveBeenCalledWith('namespace-instance', expect.any(String), true);
     expect(f.data.get('__voidSandboxLease')).toMatchObject({ phase: 'running' });
   });
   it('installs the matching helper into the managed Node image before admitting operations', async () => {
