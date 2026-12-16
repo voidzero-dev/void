@@ -270,6 +270,8 @@ Likewise, once a plan sets a [project](../administration/plans.md#project-limit)
 
 Keep the earlier runtime files if you need rollback. If the installed version is a custom build, also pass its files with `--from-runtime /path/to/current/runtime`. Void checks that the earlier version can run against your current database and refuses incompatible rollbacks. A later `upgrade` can move forward again. See [Platform Development](https://github.com/voidzero-dev/void/blob/main/platform/meta/development/runtime.md#deploying-your-runtime) for working with custom builds.
 
+Once an installation runs a release whose dispatch deletes every forged `Void-` header, Void refuses a rollback or `upgrade --runtime` to a runtime from before it. Projects deployed since then rely on dispatch to delete those headers, so an older dispatch would let forged ones reach them. See [HTTP Headers](../../../reference/headers.md#trust-levels). Roll forward with `void platform upgrade` instead.
+
 Do not roll back to 0.26.0 or earlier after upgrading to a later release. Void does not refuse this rollback, but those releases reject the credentials that later releases give your apps. Every project deployed or rotated since the upgrade loses AI, email, ISR revalidation, remote D1, KV, and R2, and prerendering until you upgrade again. If you have rolled back that far, upgrade again, then run `void platform system rotate-proxy-tokens --all --yes` and check with `--plan` until nothing is pending or failed.
 
 Rolling back can restore prompt and response logging:
