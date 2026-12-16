@@ -1,5 +1,9 @@
 import { RpcTarget, WorkerEntrypoint } from 'cloudflare:workers';
-import { SandboxContainer, validateSandboxOptions } from 'void/_sandbox-container';
+import {
+  SANDBOX_ID_HEADER,
+  SandboxContainer,
+  validateSandboxOptions,
+} from 'void/_sandbox-container';
 import type { SandboxOptions, SandboxInstance } from 'void/_sandbox-container';
 import { getSandboxShim } from './sandbox-shim.ts';
 
@@ -58,9 +62,13 @@ class SandboxCapability extends RpcTarget {
   }
 }
 
+function validSandboxId(id: string | null): id is string {
+  return typeof id === 'string' && id.length > 0 && id.length <= 63;
+}
+
 export default class SandboxService extends WorkerEntrypoint<ControllerEnv> {
   async getSandbox(id: string, options: SandboxOptions = {}): Promise<SandboxCapability> {
-    if (typeof id !== 'string' || id.length === 0 || id.length > 63) {
+    if (!validSandboxId(id)) {
       throw new TypeError('Sandbox id must contain between 1 and 63 characters.');
     }
     validateSandboxOptions(options);
@@ -68,8 +76,19 @@ export default class SandboxService extends WorkerEntrypoint<ControllerEnv> {
     await stub.configure(options);
     return new SandboxCapability(stub);
   }
-  fetch(): Response {
-    return new Response('Not found', { status: 404 });
+  // WebSocket upgrades cannot travel over RPC. The app names a sandbox, which
+  // resolves within this deployment's namespace, and the Durable Object checks
+  // the port.
+  async fetch(request: Request): Promise<Response> {
+    const id = request.headers.get(SANDBOX_ID_HEADER);
+    if (!validSandboxId(id)) {
+      return new Response('Sandbox id must contain between 1 and 63 characters.', {
+        status: 400,
+      });
+    }
+    const headers = new Headers(request.headers);
+    headers.delete(SANDBOX_ID_HEADER);
+    return this.env.SANDBOX.getByName(id).fetch(new Request(request, { headers }));
   }
 }
 
@@ -216,6 +235,60 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
       close: () => run(() => writer.close()),
       abort: (reason) => run(() => writer.abort(reason)),
     });
+  }
+  /** Relays an accepted socket so its lifetime counts as activity. */
+  #relay(upstream: WebSocket, finish: () => Promise<void>): WebSocket {
+    const [client, server] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket];
+    let open = true;
+    const end = (peer: WebSocket, code: number, reason: string) => {
+      if (!open) {
+        return;
+      }
+      open = false;
+      // 1005, 1006 and 1015 describe a close and cannot be sent in one.
+      if (code === 1005 || code === 1006 || code === 1015) {
+        peer.close();
+      } else {
+        peer.close(code, reason);
+      }
+      void finish();
+    };
+    for (const [from, to] of [
+      [server, upstream],
+      [upstream, server],
+    ] as const) {
+      from.accept();
+      from.addEventListener('message', (event) => {
+        if (open) {
+          to.send(event.data as string | ArrayBuffer);
+        }
+      });
+      from.addEventListener('close', (event) => end(to, event.code, event.reason));
+      from.addEventListener('error', () => end(to, 1011, 'Sandbox WebSocket failed.'));
+    }
+    return client;
+  }
+  override async fetch(request: Request): Promise<Response> {
+    const finish = await this.#active();
+    let response: Response;
+    try {
+      response = await super.fetch(request);
+    } catch (error) {
+      await finish();
+      throw error;
+    }
+    if (response.webSocket) {
+      return new Response(null, {
+        status: 101,
+        headers: response.headers,
+        webSocket: this.#relay(response.webSocket, finish),
+      });
+    }
+    if (!response.body) {
+      await finish();
+      return response;
+    }
+    return new Response(this.#readable(response.body, finish), response);
   }
   // oxlint-disable-next-line quality/no-unknown-returns -- Preserve the inherited RPC result contract while wrapping streams.
   override async invoke(operation: string, args: Array<unknown>): Promise<unknown> {

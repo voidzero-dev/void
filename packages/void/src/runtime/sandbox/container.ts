@@ -21,6 +21,8 @@ export type SandboxCapability = {
   invoke(operation: string, args: Array<unknown>): Promise<unknown>;
 };
 export const SANDBOX_PORT_HEADER = 'x-void-sandbox-port';
+/** Names the sandbox when a managed app reaches the platform controller over fetch. */
+export const SANDBOX_ID_HEADER = 'x-void-sandbox-id';
 export type SandboxProcessWire = {
   capability: SandboxCapability;
   pid: number;
