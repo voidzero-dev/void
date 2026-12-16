@@ -28,8 +28,7 @@ import {
   createManifestLoader,
   createSsrFallback,
   createAssetNotFound,
-  stripUntrustedVoidResponseHeaders,
-  stripUntrustedVoidHeaders,
+  serveNodeRequest,
 } from '../../src/runtime/routing/index.ts';
 import type { RoutingContext, RoutingRuntime } from '../../src/runtime/routing/index.ts';
 
@@ -1160,15 +1159,12 @@ describe('compileNodeApp', () => {
       // oxlint-disable-next-line typescript/no-unsafe-call -- Execute the generated fixture with its test bindings.
       const app: Hono = new Function(
         'Hono',
-        'innerApp',
         'fileURLToPath',
         'serveStatic',
-        '__stripUntrustedVoidResponseHeaders',
-        '__stripUntrustedVoidHeaders',
+        '__voidServeNode',
         code,
       )(
         Hono,
-        innerApp,
         () => String.raw`C:\client`,
         (options: Parameters<typeof serveStatic>[0]) =>
           serveStatic({
@@ -1177,8 +1173,8 @@ describe('compileNodeApp', () => {
             isDir: (path) => files.has(win32.join(lookup(path), 'index.html')),
             getContent: async (path) => files.get(lookup(path)) ?? null,
           }),
-        stripUntrustedVoidResponseHeaders,
-        stripUntrustedVoidHeaders,
+        (request: Request, env: Record<string, unknown>) =>
+          serveNodeRequest(innerApp, request, env, undefined),
       );
       for (const [path, body] of [
         ['/', 'home'],
@@ -1203,11 +1199,11 @@ describe('compileNodeApp', () => {
     expect(code).toContain('assetApp.get("*", serveStatic(options));');
     // From Void's routing runtime, so the app and the runtime share one Hono.
     expect(code).toContain(
-      `import { Hono, prerenderPathsResponse as __prerenderPathsResponse, stripUntrustedVoidResponseHeaders as __stripUntrustedVoidResponseHeaders, stripUntrustedVoidHeaders as __stripUntrustedVoidHeaders } from ${JSON.stringify(routingRuntimePath)};`,
+      `import { Hono, prerenderPathsResponse as __prerenderPathsResponse } from ${JSON.stringify(routingRuntimePath)};`,
     );
     expect(code).toContain('export default app');
     expect(code).toContain(
-      'import innerApp, { __voidCollectPrerenderPaths, __voidRenderStaticNotFound } from "virtual:void-routes"',
+      'import { __voidCollectPrerenderPaths, __voidRenderStaticNotFound, __voidServeNode } from "virtual:void-routes"',
     );
     expect(code).toContain('app.post("/__void/prerender-paths"');
     // Only the prerender runner passes the marker as the Hono env.

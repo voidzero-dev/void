@@ -9,10 +9,6 @@ import type { Plugin } from 'vite';
 import { findVoidDependentPackages } from './installed-packages.ts';
 import { PRECOMPRESSED_ASSET_DIR, precompressAssets } from './precompress-assets.ts';
 import { readProjectPaths } from './project-paths.ts';
-import {
-  stripUntrustedVoidHeaders,
-  stripUntrustedVoidResponseHeaders,
-} from './runtime/routing/void-header-boundary.ts';
 
 /** Imports that require CF bindings and are not available in Node.js mode. */
 const CF_ONLY_IMPORTS: Array<string> = [
@@ -299,21 +295,13 @@ export function nodeTargetPlugin(
         honoMiddleware(
           async () => {
             const mod = (await server.ssrLoadModule('virtual:void-routes')) as {
-              default: {
-                fetch(request: Request, env: { ASSETS: typeof assets }): Promise<Response>;
-              };
+              __voidServeNode(request: Request, env: { ASSETS: typeof assets }): Promise<Response>;
               __voidIsDirectoryDenial?: HonoApp['__voidIsDirectoryDenial'];
             };
             return {
-              // Nothing strips asserted headers in front of the dev server, so it does, as the
-              // built Node server and Workers do.
-              fetch: async (request: Request) =>
-                stripUntrustedVoidResponseHeaders(
-                  await mod.default.fetch(stripUntrustedVoidHeaders(request, {}), {
-                    ASSETS: assets,
-                  }),
-                  {},
-                ),
+              // Nothing stands in front of the dev server, so it enters the runtime as the built
+              // Node server and Workers do (record 0103).
+              fetch: (request: Request) => mod.__voidServeNode(request, { ASSETS: assets }),
               __voidIsDirectoryDenial: mod.__voidIsDirectoryDenial,
             };
           },

@@ -6,6 +6,8 @@ import { VOID_HEADER_SPECS } from './void-header-specs.ts';
 import { VOID_HEADER_PREFIX } from './void-headers.ts';
 import type { VoidCredentialSpec, VoidHeaderSpec } from './void-headers.ts';
 
+export type { VoidCredentialSpec };
+
 /**
  * The `__VOID_ACCESS_IDENTITY` value a platform provisions once its dispatch runs `stripAtVoidEdge`
  * (record 0103). An older platform provisions `'1'`, and a Worker outside a platform has none.

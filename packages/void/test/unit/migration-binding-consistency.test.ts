@@ -6,6 +6,11 @@ import type { MigrationFile } from '../../src/migrations/validate.ts';
 import { createMigrationHandler } from '../../src/runtime/db/migrations/d1-handler.ts';
 import type { MigrationResponse } from '../../src/runtime/db/migrations/d1-handler.ts';
 
+/** The handler as the runtime's entry calls it after the request proved the project token. */
+function proven(handle: (request: Request, authorized: boolean) => Promise<Response>) {
+  return (request: Request) => handle(request, true);
+}
+
 const noBindings: InferredBindings = {
   needsD1: false,
   needsKV: false,
@@ -161,12 +166,13 @@ describe('createMigrationHandler with missing D1 binding', () => {
   function makeRequest() {
     return new Request('https://example.com/__void/migrate', {
       method: 'POST',
-      headers: { 'x-void-internal': proxyToken },
     });
   }
 
   it('returns error when env.DB is undefined', async () => {
-    const handler = createMigrationHandler({ __VOID_PROXY_TOKEN: proxyToken }, sampleMigrations);
+    const handler = proven(
+      createMigrationHandler({ __VOID_PROXY_TOKEN: proxyToken }, sampleMigrations),
+    );
 
     const response = await handler(makeRequest());
     const body = await response.json<MigrationResponse>();
@@ -178,9 +184,8 @@ describe('createMigrationHandler with missing D1 binding', () => {
   });
 
   it('returns error when env.DB is null', async () => {
-    const handler = createMigrationHandler(
-      { __VOID_PROXY_TOKEN: proxyToken, DB: null },
-      sampleMigrations,
+    const handler = proven(
+      createMigrationHandler({ __VOID_PROXY_TOKEN: proxyToken, DB: null }, sampleMigrations),
     );
 
     const response = await handler(makeRequest());
@@ -191,29 +196,15 @@ describe('createMigrationHandler with missing D1 binding', () => {
     expect(body.error).toBe('no D1 binding found');
   });
 
-  it('rejects requests with wrong proxy token', async () => {
+  it('rejects a request that did not prove the project token', async () => {
     const handler = createMigrationHandler({ __VOID_PROXY_TOKEN: proxyToken }, sampleMigrations);
 
-    const badRequest = new Request('https://example.com/__void/migrate', {
-      method: 'POST',
-      headers: { 'x-void-internal': 'wrong-token' },
-    });
-    const response = await handler(badRequest);
+    const response = await handler(makeRequest(), false);
     const body = await response.json<MigrationResponse>();
 
     expect(response.status).toBe(401);
     expect(body.ok).toBe(false);
     expect(body.error).toBe('unauthorized');
-  });
-
-  it('rejects requests with no proxy token', async () => {
-    const handler = createMigrationHandler({ __VOID_PROXY_TOKEN: proxyToken }, sampleMigrations);
-
-    const noAuthRequest = new Request('https://example.com/__void/migrate', {
-      method: 'POST',
-    });
-    const response = await handler(noAuthRequest);
-    expect(response.status).toBe(401);
   });
 });
 
@@ -346,14 +337,15 @@ describe('createMigrationHandler D1 execution', () => {
           ? new Error('D1_EXEC_ERROR: Error in line 1: CREATE TABLE notes (: incomplete input')
           : undefined,
     });
-    const handler = createMigrationHandler({ __VOID_PROXY_TOKEN: proxyToken, DB: db }, [
-      { name: '0001_semicolon.sql', sql },
-    ]);
+    const handler = proven(
+      createMigrationHandler({ __VOID_PROXY_TOKEN: proxyToken, DB: db }, [
+        { name: '0001_semicolon.sql', sql },
+      ]),
+    );
 
     const response = await handler(
       new Request('https://example.com/__void/migrate', {
         method: 'POST',
-        headers: { 'x-void-internal': proxyToken },
       }),
     );
     const body = await response.json<MigrationResponse>();
@@ -381,14 +373,15 @@ describe('createMigrationHandler D1 execution', () => {
       'END;',
     ].join('\n');
     const { calls, db } = createMockD1();
-    const handler = createMigrationHandler({ __VOID_PROXY_TOKEN: proxyToken, DB: db }, [
-      { name: '0001_trigger.sql', sql },
-    ]);
+    const handler = proven(
+      createMigrationHandler({ __VOID_PROXY_TOKEN: proxyToken, DB: db }, [
+        { name: '0001_trigger.sql', sql },
+      ]),
+    );
 
     const response = await handler(
       new Request('https://example.com/__void/migrate', {
         method: 'POST',
-        headers: { 'x-void-internal': proxyToken },
       }),
     );
     const body = await response.json<MigrationResponse>();
@@ -409,17 +402,19 @@ describe('createMigrationHandler D1 execution', () => {
           ? new Error('D1_EXEC_ERROR: Error in line 1: CREATE TABLE notes (: incomplete input')
           : undefined,
     });
-    const handler = createMigrationHandler(
-      { __VOID_PROXY_TOKEN: proxyToken, DB: db },
-      migrations,
-      undefined,
-      buildMigrationPlanBundle(migrations),
+    const handler = proven(
+      createMigrationHandler(
+        { __VOID_PROXY_TOKEN: proxyToken, DB: db },
+        migrations,
+        undefined,
+        buildMigrationPlanBundle(migrations),
+      ),
     );
 
     const response = await handler(
       new Request('https://example.com/__void/migrate/app', {
         body: JSON.stringify({ attemptId: 'attempt_legacy', deploymentId: 'dpl_1' }),
-        headers: { 'content-type': 'application/json', 'x-void-internal': proxyToken },
+        headers: { 'content-type': 'application/json' },
         method: 'POST',
       }),
     );
@@ -449,14 +444,15 @@ describe('createMigrationHandler D1 execution', () => {
           ? new Error('D1_EXEC_ERROR: Error in line 1: CREATE TABLE `posts` (: incomplete input')
           : undefined,
     });
-    const handler = createMigrationHandler({ __VOID_PROXY_TOKEN: proxyToken, DB: db }, [
-      { name: '0000_generated.sql', sql },
-    ]);
+    const handler = proven(
+      createMigrationHandler({ __VOID_PROXY_TOKEN: proxyToken, DB: db }, [
+        { name: '0000_generated.sql', sql },
+      ]),
+    );
 
     const response = await handler(
       new Request('https://example.com/__void/migrate', {
         method: 'POST',
-        headers: { 'x-void-internal': proxyToken },
       }),
     );
     const body = await response.json<MigrationResponse>();
@@ -490,14 +486,15 @@ describe('createMigrationHandler D1 execution', () => {
       ');',
     ].join('\n');
     const { calls, db } = createMockD1();
-    const handler = createMigrationHandler({ __VOID_PROXY_TOKEN: proxyToken, DB: db }, [
-      { name: '0001_drizzle.sql', sql },
-    ]);
+    const handler = proven(
+      createMigrationHandler({ __VOID_PROXY_TOKEN: proxyToken, DB: db }, [
+        { name: '0001_drizzle.sql', sql },
+      ]),
+    );
 
     const response = await handler(
       new Request('https://example.com/__void/migrate', {
         method: 'POST',
-        headers: { 'x-void-internal': proxyToken },
       }),
     );
     const body = await response.json<MigrationResponse>();
@@ -530,14 +527,15 @@ describe('createMigrationHandler D1 execution', () => {
       '/* --> statement-breakpoint */',
     ].join('\n');
     const { calls, db } = createMockD1();
-    const handler = createMigrationHandler({ __VOID_PROXY_TOKEN: proxyToken, DB: db }, [
-      { name: '0001_literal_marker.sql', sql },
-    ]);
+    const handler = proven(
+      createMigrationHandler({ __VOID_PROXY_TOKEN: proxyToken, DB: db }, [
+        { name: '0001_literal_marker.sql', sql },
+      ]),
+    );
 
     const response = await handler(
       new Request('https://example.com/__void/migrate', {
         method: 'POST',
-        headers: { 'x-void-internal': proxyToken },
       }),
     );
     const body = await response.json<MigrationResponse>();
@@ -562,17 +560,19 @@ describe('createMigrationHandler D1 execution', () => {
     ].join('\n');
     const migrations = [{ name: '0001_users.sql', sql }];
     const { calls, db } = createMockD1();
-    const handler = createMigrationHandler(
-      { __VOID_PROXY_TOKEN: proxyToken, DB: db },
-      migrations,
-      undefined,
-      buildMigrationPlanBundle(migrations),
+    const handler = proven(
+      createMigrationHandler(
+        { __VOID_PROXY_TOKEN: proxyToken, DB: db },
+        migrations,
+        undefined,
+        buildMigrationPlanBundle(migrations),
+      ),
     );
 
     const response = await handler(
       new Request('https://example.com/__void/migrate/app', {
         body: JSON.stringify({ attemptId: 'attempt_1', deploymentId: 'dpl_1' }),
-        headers: { 'content-type': 'application/json', 'x-void-internal': proxyToken },
+        headers: { 'content-type': 'application/json' },
         method: 'POST',
       }),
     );
@@ -594,17 +594,19 @@ describe('createMigrationHandler D1 execution', () => {
   it('does not steal a lock when an older executor has not published its attempt', async () => {
     const migrations: Array<MigrationFile> = [];
     const { db, getLockAttemptId } = createMockD1({ lockAttemptId: 'attempt_orphan' });
-    const handler = createMigrationHandler(
-      { __VOID_PROXY_TOKEN: proxyToken, DB: db },
-      migrations,
-      undefined,
-      buildMigrationPlanBundle(migrations),
+    const handler = proven(
+      createMigrationHandler(
+        { __VOID_PROXY_TOKEN: proxyToken, DB: db },
+        migrations,
+        undefined,
+        buildMigrationPlanBundle(migrations),
+      ),
     );
 
     const response = await handler(
       new Request('https://example.com/__void/migrate/app', {
         body: JSON.stringify({ attemptId: 'attempt_new', deploymentId: 'dpl_new' }),
-        headers: { 'content-type': 'application/json', 'x-void-internal': proxyToken },
+        headers: { 'content-type': 'application/json' },
         method: 'POST',
       }),
     );

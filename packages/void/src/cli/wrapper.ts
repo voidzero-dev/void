@@ -235,6 +235,9 @@ export async function generateWrapper(
   if (features.isr) {
     await bundleFrameworkIsr(root, workerDir);
   }
+  if (takesCredentials(features, migrations)) {
+    await bundleRuntimeEntry(root, workerDir);
+  }
 
   const isrBuildId = features.isr
     ? await hashWorkerFiles(
@@ -335,6 +338,49 @@ async function bundleFrameworkIsr(root: string, workerDir: string): Promise<void
         output: {
           entryFileNames: '__void_isr.mjs',
           chunkFileNames: '__void_isr-[hash].mjs',
+        },
+      },
+    },
+  });
+  for (const file of readdirSync(outDir)) {
+    copyFileSync(join(outDir, file), join(workerDir, file));
+  }
+}
+
+/**
+ * Whether the wrapper answers a route that a credential guards (`/__void/scheduled`,
+ * `/__void/queue`, `/__void/migrate*`). Then it is the runtime's entry: it takes the credentials and
+ * strips them from every request before the framework sees it (record 0103).
+ */
+function takesCredentials(
+  features: WrapperFeatures,
+  migrations: ReadonlyArray<unknown> | undefined,
+): boolean {
+  return features.crons.length > 0 || features.queues.length > 0 || (migrations?.length ?? 0) > 0;
+}
+
+/** The runtime's entry, which the Void Worker shares, as `__void_runtime_entry.mjs`. */
+async function bundleRuntimeEntry(root: string, workerDir: string): Promise<void> {
+  const entry = fileURLToPath(import.meta.resolve('#self/runtime/void-header-boundary'));
+  const tmpDir = join(root, '.void', 'runtime-entry');
+  const outDir = join(tmpDir, 'out');
+  mkdirSync(tmpDir, { recursive: true });
+  await build({
+    root: tmpDir,
+    logLevel: 'silent',
+    ssr: { noExternal: true },
+    build: {
+      outDir,
+      emptyOutDir: true,
+      minify: false,
+      ssr: entry,
+      target: 'esnext',
+      rollupOptions: {
+        input: entry,
+        external: [/^cloudflare:/, /^node:/],
+        output: {
+          entryFileNames: '__void_runtime_entry.mjs',
+          chunkFileNames: '__void_runtime_entry-[hash].mjs',
         },
       },
     },
@@ -687,6 +733,10 @@ function generateWrapperSource(
   if (features.queues.length > 0) {
     lines.push(`import { handleQueue, handleQueueRelay } from "./${handlersModule}";`);
   }
+  const guarded = takesCredentials(features, migrations);
+  if (guarded) {
+    lines.push('import { enterVoidRuntime } from "./__void_runtime_entry.mjs";');
+  }
   if (migrations && migrations.length > 0) {
     lines.push(
       `import { createMigrationHandler } from "./__void_migration_handler.mjs";`,
@@ -710,6 +760,15 @@ function generateWrapperSource(
       'async function wrappedFetch(request, env, ctx) {',
       '  const url = new URL(request.url);',
     );
+    if (guarded) {
+      lines.push(
+        // Asserted headers stay: behind a platform dispatch strips them, and on native Cloudflare a
+        // framework Worker receives them unchanged.
+        '  const __entry = enterVoidRuntime(request, env ?? {}, { stripAsserted: false });',
+        '  request = __entry.request;',
+        '  const __project = __entry.credentials.has("project");',
+      );
+    }
     if (features.isr) {
       lines.push(
         '  env.__VOID_ISR_DEPLOYMENT_ID ??= __voidIsrDeploymentId(env);',
@@ -744,8 +803,7 @@ function generateWrapperSource(
     if (features.queues.length > 0) {
       lines.push(
         '  if (request.method === "POST" && url.pathname === "/__void/queue") {',
-        '    const expected = env?.__VOID_PROXY_TOKEN;',
-        '    if (!expected || request.headers.get("x-void-internal") !== expected) {',
+        '    if (!__project) {',
         '      return Response.json({ error: "unauthorized" }, { status: 401 });',
         '    }',
         '    try {',
@@ -761,19 +819,19 @@ function generateWrapperSource(
       lines.push(
         '  if (request.method === "POST" && url.pathname === "/__void/migrate") {',
         '    const handler = createMigrationHandler(env, __migrations);',
-        '    return handler(request);',
+        '    return handler(request, __project);',
         '  }',
         '  if (request.method === "GET" && url.pathname === "/__void/migrate/capabilities") {',
         '    const handler = createMigrationHandler(env, __migrations, undefined, __migrationPlanBundle);',
-        '    return handler(request);',
+        '    return handler(request, __project);',
         '  }',
         '  if (request.method === "POST" && url.pathname === "/__void/migrate/app") {',
         '    const handler = createMigrationHandler(env, __migrations, undefined, __migrationPlanBundle);',
-        '    return handler(request);',
+        '    return handler(request, __project);',
         '  }',
         '  if (request.method === "GET" && url.pathname.startsWith("/__void/migrate/app/attempt/")) {',
         '    const handler = createMigrationHandler(env, __migrations, undefined, __migrationPlanBundle);',
-        '    return handler(request);',
+        '    return handler(request, __project);',
         '  }',
       );
     }
@@ -782,9 +840,8 @@ function generateWrapperSource(
     if (features.crons.length > 0) {
       lines.push(
         '  if (request.method === "POST" && url.pathname === "/__void/scheduled") {',
-        '    const __token = request.headers.get("x-void-internal");',
-        '    const __expected = env?.__VOID_PROXY_TOKEN || env?.CRON_SECRET;',
-        '    if (!__expected || __token !== __expected) {',
+        // The project token when the platform set one, else `CRON_SECRET` on native Cloudflare.
+        '    if (!(env?.__VOID_PROXY_TOKEN ? __project : __entry.credentials.has("cron"))) {',
         "      return new Response(JSON.stringify({ error: 'unauthorized' }), {",
         '        status: 401,',
         '        headers: { "Content-Type": "application/json" },',

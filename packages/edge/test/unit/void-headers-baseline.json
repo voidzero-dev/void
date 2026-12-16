@@ -30,7 +30,6 @@
     "packages/void/src/cli/platform-auth-bootstrap.ts": ["X-Void-Auth-Setup"],
     "packages/void/src/cli/platform-domain.ts": ["X-Void-Platform-Probe"],
     "packages/void/src/cli/platform-installer-health.ts": ["X-Void-Platform-Probe"],
-    "packages/void/src/cli/wrapper.ts": ["x-void-internal"],
     "packages/void/src/pages/action-key.ts": ["X-VoidPages-Preserved-Query"],
     "packages/void/src/pages/dev-css-assets.ts": ["X-Void-Dev-Asset-Request"],
     "packages/void/src/pages/navigation-engine.ts": [
@@ -42,24 +41,14 @@
     "packages/void/src/pages/redirect.ts": ["X-VoidPages-Redirect"],
     "packages/void/src/pages/request-kind.ts": ["X-VoidPages", "X-VoidPages-Prerender"],
     "packages/void/src/plugin-dev-triggers-hint.ts": ["x-void-dev-trigger"],
-    "packages/void/src/plugin-framework-triggers.ts": ["x-void-dev-trigger"],
     "packages/void/src/plugin-node-target.ts": ["X-VoidPages"],
     "packages/void/src/plugin-restart.ts": ["x-void-restart"],
     "packages/void/src/prerender-render.ts": ["X-VoidPages"],
     "packages/void/src/prerender.ts": ["X-VoidPages", "X-VoidPages-Version"],
-    "packages/void/src/router/compile.ts": [
-      "x-void-dev-trigger",
-      "x-void-email-receipt",
-      "x-void-email-recipient",
-      "x-void-internal"
-    ],
+    "packages/void/src/router/compile.ts": ["x-void-email-receipt", "x-void-email-recipient"],
     "packages/void/src/runtime/auth/response.ts": ["x-void-auth-session"],
-    "packages/void/src/runtime/db/migrations/d1-handler.ts": ["x-void-internal"],
-    "packages/void/src/runtime/db/migrations/mysql-handler.ts": ["x-void-internal"],
-    "packages/void/src/runtime/db/migrations/postgres-handler.ts": ["x-void-internal"],
     "packages/void/src/runtime/email/dev-inbox.ts": ["x-void-dev-trigger", "x-void-email-inbox"],
     "packages/void/src/runtime/email/protocol.ts": ["x-void-internal"],
-    "packages/void/src/runtime/remote/binding-handler.ts": ["x-void-internal"],
     "packages/void/src/runtime/remote/kv-metadata.ts": ["x-void-kv-metadata"],
     "packages/void/src/runtime/remote/r2-conditions.ts": ["x-void-r2-object"],
     "packages/void/src/runtime/routing/index.ts": [

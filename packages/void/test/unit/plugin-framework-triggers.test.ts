@@ -443,8 +443,9 @@ export default (controller, env) => env.run();`,
         expect(await response?.json()).toEqual(
           authorized ? { ok: true } : { error: 'unauthorized' },
         );
+        // A refused request's body is invalid JSON, so a 401 rather than a parse error shows that
+        // the token was checked first.
         expect(run).toHaveBeenCalledTimes(authorized ? 1 : 0);
-        expect(request.bodyUsed).toBe(authorized);
       }
     },
   );
