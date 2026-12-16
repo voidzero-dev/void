@@ -118,6 +118,12 @@ Limits are nonnegative whole numbers; `0` means unlimited by the plan. Build tim
 
 Void reads each account's AI usage from AI Gateway analytics every 15 minutes. It uses the runtime token, which needs **Account → Account Analytics → Read** ([token permissions](../installation/credentials.md#runtime-token-permissions)). If a read fails within a billing period, Void keeps the account's last usage and any AI blocks, logs the error, and tries again later. A new billing period still lifts the previous period's blocks.
 
+### Sandbox limits
+
+A running Sandbox checks its account's plan, suspension and runtime budget about every 30 seconds. Its operations reuse the last check for up to 15 seconds instead of checking again. So a suspension or an exhausted runtime budget stops a running Sandbox within about 30 seconds and blocks new operations within about 15.
+
+If a check can't reach the platform, for example a timeout or a database outage, the Sandbox keeps running and tries again. It stops once checks have failed for about 60 seconds since the last one that succeeded. An explicit denial always stops it at once.
+
 ### Workflow limits
 
 Say a project on the Free plan schedules five posts for tomorrow. If all five Workflow instances have started and are sleeping until publication, a sixth waits for a slot before it runs application code. Sleeping, paused, and waiting instances still count toward the project's limit.

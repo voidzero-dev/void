@@ -81,6 +81,8 @@ For code that runs on both deployment targets, use `getSandbox()`. Direct access
 
 Sandbox limits reject with `SandboxLimitError`, which extends `UsageLimit` from `void/limits`. The error includes `resource: 'sandbox'` and a `reason` of `concurrency` or `runtime_budget`. Void route handlers and Pages actions automatically send a structured HTTP 429 when the error is left uncaught.
 
+On a managed platform, a running Sandbox is checked against its limits about every 30 seconds, so a limit can take that long to stop it. A brief platform outage doesn't stop it. See [Sandbox limits](./platform/administration/plans.md#sandbox-limits).
+
 Use `instanceof UsageLimit` to optionally handle both AI and Sandbox limits, or `instanceof SandboxLimitError` for Sandbox-specific handling:
 
 ```ts
