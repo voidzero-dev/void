@@ -39,6 +39,12 @@ On a Void platform, dispatch verifies the visitor's Cloudflare Access token and 
 | `X-Void-Delivery`  | Security webhooks                               | The same value on every retry of one delivery                                                                                 |
 | `X-Void-Signature` | Security webhooks                               | `t=<seconds>,v1=<hex>`, an HMAC-SHA256 over `<t>.<body>` with the webhook's signing secret                                    |
 
+## Pages Navigation Headers
+
+During a client navigation, Void's Pages client asks for page data with `X-VoidPages` and `X-VoidPages-Version`, and the server answers with JSON instead of HTML. Those responses list both headers in `Vary`.
+
+If you put a CDN or another cache in front of an app deployed directly to Cloudflare, make it vary on `X-VoidPages` and `X-VoidPages-Version`. Otherwise it can serve page JSON to a browser that asked for the HTML page. A Void platform already handles this.
+
 ## Headers You Send to Void
 
 | Header                          | Meaning                                                                                                                     |
