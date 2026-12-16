@@ -120,15 +120,17 @@ export class ReconnectPolicy {
 
   /** The connection dropped or failed to open: reopen after the backoff, or once the tab is visible. */
   lost(error: Error): void {
-    if (!this.wanted) {
-      this.set('closed');
-    } else if (this.attempt >= (this.options.maxAttempts ?? Infinity)) {
+    if (!this.wanted || this.attempt >= (this.options.maxAttempts ?? Infinity)) {
       this.stop();
-    } else if (this.hidden && this.pausesWhenHidden) {
+      return;
+    }
+
+    const attempt = this.attempt;
+    this.attempt += 1;
+    if (this.hidden && this.pausesWhenHidden) {
       this.set('paused');
     } else {
-      const delay = reconnectDelay(this.options.delay, this.attempt);
-      this.attempt += 1;
+      const delay = reconnectDelay(this.options.delay, attempt);
       this.retry = { at: Date.now() + delay, error };
       this.timer = setTimeout(() => this.connect(), delay);
       this.set('retrying');

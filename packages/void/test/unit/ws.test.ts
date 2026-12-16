@@ -513,6 +513,24 @@ describe('typed websocket client', () => {
     });
 
     describe('releaseHiddenAfter', () => {
+      it('counts a retry deferred by a drop while hidden toward maxReconnectAttempts', () => {
+        const socket = connect('/notifications', {
+          releaseHiddenAfter: 60_000,
+          maxReconnectAttempts: 1,
+        });
+        open();
+        setVisibility('hidden');
+        drop();
+        expect(socket.status.state).toBe('paused');
+
+        setVisibility('visible');
+        expect(MockWebSocket.instances).toHaveLength(2);
+        drop();
+        vi.advanceTimersByTime(60_000);
+        expect(MockWebSocket.instances).toHaveLength(2);
+        expect(socket.status.state).toBe('closed');
+      });
+
       it('releases the socket after the set time hidden, buffers sends, and reopens when visible', () => {
         const socket = connect('/notifications', { releaseHiddenAfter: 60_000 });
         const statuses = watch(socket);
