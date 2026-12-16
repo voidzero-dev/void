@@ -287,8 +287,6 @@ export class VoidSocket<P extends keyof WebSocketRouteMap & string> {
       // A hidden tab keeps its socket, and reconnects at once when it's visible again.
       releaseHiddenAfter: false,
       open: () => this.open(),
-      release: () => {},
-      onChange: () => {},
     });
     this.policy.start();
     this.opening = false;

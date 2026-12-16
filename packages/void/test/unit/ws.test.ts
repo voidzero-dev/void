@@ -1,3 +1,4 @@
+import { getEventListeners } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import type { WebSocketLike } from '../../src/runtime/ws/index.ts';
 import { connect } from '../../src/runtime/ws/index.ts';
@@ -260,6 +261,92 @@ describe('typed websocket client', () => {
       vi.advanceTimersByTime(1000);
 
       expect(MockWebSocket.instances).toHaveLength(1);
+    });
+  });
+
+  describe('online and visibility', () => {
+    let network: EventTarget;
+    let page: EventTarget & { visibilityState: DocumentVisibilityState };
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      network = new EventTarget();
+      vi.stubGlobal('addEventListener', network.addEventListener.bind(network));
+      vi.stubGlobal('removeEventListener', network.removeEventListener.bind(network));
+      page = Object.assign(new EventTarget(), { visibilityState: 'visible' as const });
+      vi.stubGlobal('document', page);
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    /** How many `online` and `visibilitychange` listeners are attached. */
+    const listening = () => [
+      getEventListeners(network, 'online').length,
+      getEventListeners(page, 'visibilitychange').length,
+    ];
+    const drop = () =>
+      MockWebSocket.instances.at(-1)!.emit('close', { code: 1006, wasClean: false });
+
+    it('listens while it wants a connection', () => {
+      connect('/notifications');
+      expect(listening()).toEqual([1, 1]);
+    });
+
+    it.each([
+      ['close() is called', () => connect('/notifications').close()],
+      [
+        'the room refuses with a 4xxx code',
+        () => {
+          connect('/notifications');
+          MockWebSocket.instances[0].emit('close', { code: 4001, reason: 'revoked' });
+        },
+      ],
+      [
+        'it gives up after maxReconnectAttempts',
+        () => {
+          connect('/notifications', { reconnectDelayMs: 50, maxReconnectAttempts: 1 });
+          drop();
+          vi.advanceTimersByTime(50);
+          drop();
+        },
+      ],
+      [
+        'reconnect is false and the socket drops',
+        () => {
+          connect('/notifications', { reconnect: false });
+          drop();
+        },
+      ],
+    ])('stops listening when %s', (_case, run) => {
+      run();
+      expect(listening()).toEqual([0, 0]);
+    });
+
+    it('retries at once on online, and still counts each retry toward maxReconnectAttempts', () => {
+      connect('/notifications', { reconnectDelayMs: 60_000, maxReconnectAttempts: 2 });
+      for (let attempt = 0; attempt < 2; attempt++) {
+        drop();
+        network.dispatchEvent(new Event('online'));
+        expect(MockWebSocket.instances).toHaveLength(attempt + 2);
+      }
+      // A third failure in a row gives up, however often online fires.
+      drop();
+      network.dispatchEvent(new Event('online'));
+      vi.advanceTimersByTime(10 * 60_000);
+      expect(MockWebSocket.instances).toHaveLength(3);
+      expect(listening()).toEqual([0, 0]);
+    });
+
+    it('retries at once when the tab becomes visible', () => {
+      connect('/notifications', { reconnectDelayMs: 60_000 });
+      page.visibilityState = 'hidden';
+      page.dispatchEvent(new Event('visibilitychange'));
+      drop();
+      page.visibilityState = 'visible';
+      page.dispatchEvent(new Event('visibilitychange'));
+      expect(MockWebSocket.instances).toHaveLength(2);
     });
   });
 });

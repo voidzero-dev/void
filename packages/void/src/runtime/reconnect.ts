@@ -37,9 +37,9 @@ export type ReconnectPolicyOptions = {
   /** Opens a new connection, which reports back with `opened()` and `lost()`. */
   open: () => void;
   /** Closes the open connection because the tab stayed hidden. It must not report `lost()`. */
-  release: () => void;
+  release?: () => void;
   /** Called after every change to the state, the retry or the tab's visibility. */
-  onChange: () => void;
+  onChange?: () => void;
 };
 
 /**
@@ -140,7 +140,7 @@ export class ReconnectPolicy {
 
   private set(state: ReconnectState): void {
     this.state = state;
-    this.options.onChange();
+    this.options.onChange?.();
   }
 
   /** Listens to the tab and the network only while the connection is wanted. */
@@ -174,7 +174,7 @@ export class ReconnectPolicy {
       this.hiddenTimer = null;
       this.released = true;
       if (this.state === 'connecting' || this.state === 'open') {
-        this.options.release();
+        this.options.release?.();
       }
       if (this.state !== 'closed') {
         this.clearTimer();
@@ -190,10 +190,13 @@ export class ReconnectPolicy {
     }
   }
 
-  /** The network is back: a retry that's waiting goes now, and backs off from the start. */
+  /**
+   * The network is back: a retry that's waiting goes now. It still counts toward `maxAttempts`,
+   * so flaky Wi-Fi that fires `online` again and again can't retry forever; an open that proves
+   * itself resets the count through `healthy()`.
+   */
   private readonly onOnline = (): void => {
     if (this.state === 'retrying') {
-      this.attempt = 0;
       this.connect();
     }
   };
@@ -220,6 +223,6 @@ export class ReconnectPolicy {
         return;
       }
     }
-    this.options.onChange();
+    this.options.onChange?.();
   };
 }
