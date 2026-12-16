@@ -3,7 +3,7 @@ import { createServer } from 'node:http';
 import { Hono } from 'hono';
 import { matchedRoutes } from 'hono/route';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
-import type { RouteDestination } from 'void/routes';
+import type { PageQuery, RouteDestination } from 'void/routes';
 import { applyHeaderRules } from '../../../edge/src/headers.ts';
 import { PAGES_PROTOCOL_VERSION } from '../../../edge/src/pages-protocol.ts';
 import { mergeRoutingRules } from '../../src/cli/headers.ts';
@@ -51,8 +51,15 @@ declare module 'void/routes' {
       actions: { save: { body: Record<string, unknown>; result: number } };
     };
   }
+  interface PageQueryMap {
+    '/typed-query-orders': {
+      input: { status: 'all' | 'open' | 'shipped'; sort?: 'newest' | 'oldest'; page?: number };
+      output: { status: 'all' | 'open' | 'shipped'; sort: 'newest' | 'oldest'; page: number };
+    };
+  }
   interface RoutePathMap {
     '/typed-router/:id': 'id';
+    '/typed-query-orders': never;
   }
 }
 
@@ -1451,6 +1458,123 @@ describe('createVoidRouter', () => {
       () => ({ page: 3 }),
     );
     expect(facade._pageQuery).toEqual({ page: 3 });
+  });
+
+  it('resolves a functional query update in router.visit from the current page query', async () => {
+    const doc = stubClientGlobals();
+    window.location.pathname = '/typed-query-orders';
+    window.location.search = '?status=all&sort=newest&page=1';
+    const page = {
+      component: 'home',
+      props: {},
+      url: '/typed-query-orders?status=all&sort=newest&page=1',
+      query: { status: 'all', sort: 'newest', page: 1 },
+    };
+    const originalGet = doc.getElementById.getMockImplementation()!;
+    doc.getElementById.mockImplementation((id) =>
+      id === '__VOID_PAGE_DATA__' ? { textContent: serializePageData(page) } : originalGet(id),
+    );
+    const fetchMock = vi.fn(async () =>
+      pageJson({
+        component: 'home',
+        props: {},
+        url: '/typed-query-orders?status=open',
+        query: { status: 'open', sort: 'newest', page: 1 },
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const { router } = await createTestRouter();
+    let previousSeen: unknown;
+
+    await router.visit({
+      pathname: '/typed-query-orders',
+      query: (previous: PageQuery<'/typed-query-orders'>) => {
+        previousSeen = previous;
+        return { ...previous, status: 'open', page: 1 };
+      },
+      queryDefaults: { sort: 'newest', page: 1 },
+    });
+
+    expect(previousSeen).toEqual({ status: 'all', sort: 'newest', page: 1 });
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      '/typed-query-orders?status=open',
+      expect.anything(),
+    );
+  });
+
+  it('resolves a facade query updater from the facade current query and URL', async () => {
+    stubClientGlobals();
+    window.location.pathname = '/typed-query-orders';
+    const fetchMock = vi.fn(async () =>
+      pageJson({ component: 'home', props: {}, url: '/typed-query-orders?status=open' }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const { router } = await createTestRouter();
+    const facade = createRouterFacade(
+      router,
+      () => '/typed-query-orders',
+      () => ({}),
+      () => ({ status: 'all', sort: 'newest', page: 2 }),
+    );
+    let previousSeen: unknown;
+
+    await facade.visit({
+      pathname: '/typed-query-orders',
+      query: (previous: PageQuery<'/typed-query-orders'>) => {
+        previousSeen = previous;
+        return { ...previous, status: 'open', page: 1 };
+      },
+      queryDefaults: { sort: 'newest', page: 1 },
+    });
+
+    expect(previousSeen).toEqual({ status: 'all', sort: 'newest', page: 2 });
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      '/typed-query-orders?status=open',
+      expect.anything(),
+    );
+  });
+
+  it('matches a dynamic destination against the rendered path for a query updater', async () => {
+    stubClientGlobals();
+    window.location.pathname = '/typed-router/1';
+    const fetchMock = vi.fn(async () =>
+      pageJson({ component: 'home', props: {}, url: '/typed-router/1?tab=activity' }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const { router } = await createTestRouter();
+
+    await router.visit({
+      pathname: '/typed-router/:id',
+      params: { id: '1' },
+      query: (previous: Record<string, string | Array<string>>) => ({
+        ...previous,
+        tab: 'activity',
+      }),
+    });
+
+    expect(fetchMock).toHaveBeenLastCalledWith('/typed-router/1?tab=activity', expect.anything());
+  });
+
+  it('rejects a query updater for another page before calling it', async () => {
+    stubClientGlobals();
+    window.location.pathname = '/typed-query-orders';
+    const fetchMock = vi.fn(async () => pageJson({ component: 'home', props: {} }));
+    vi.stubGlobal('fetch', fetchMock);
+    const { router } = await createTestRouter();
+    let called = false;
+
+    expect(() =>
+      router.visit({
+        pathname: '/typed-router/:id',
+        params: { id: '1' },
+        query: () => {
+          called = true;
+          return {};
+        },
+      }),
+    ).toThrow('Query updater in router.visit() can only update the current page.');
+    expect(called).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('passes raw query values to adapters when the payload only carries the page URL', async () => {
