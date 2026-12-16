@@ -18,8 +18,10 @@ export type ConnectLiveStreamOptions = {
   eventSource?: EventSourceConstructor;
   keepOpen?: boolean;
   /**
-   * The first delay, in milliseconds, before reconnecting or retrying a subscription. Each
-   * failure in a row doubles it, up to 30 seconds, varied by up to 20%. Default `1000`.
+   * The most the first reconnect or subscription retry waits, in milliseconds. Each retry waits a
+   * random time up to that limit, which doubles for each failure in a row, up to 30 seconds. The
+   * client also reconnects at once when the browser comes back online or the tab becomes visible.
+   * Default `1000`.
    */
   retryDelay?: number;
   onError?: (error: Event | Error) => void;
