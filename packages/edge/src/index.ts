@@ -29,7 +29,6 @@ export {
 } from './pages-protocol.ts';
 export { redirectToHttps } from './https.ts';
 export {
-  VOID_HEADER_SPECS,
   VoidHeader,
   type VoidHeaderDirection,
   type VoidHeaderLevel,

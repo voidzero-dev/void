@@ -8,9 +8,12 @@
  *   request entering Void and from every response leaving it.
  * - `credential` (`X-Void-Auth-*`): carries a secret. Its one reader compares it in constant time and
  *   deletes it, so app code never sees it.
- * - `protocol` (`X-Void-*`): sent by anyone, including Void's own browser code and CLI. Passed
- *   through and never trusted on its own.
+ * - `protocol` (`X-Void-*`, and the existing `X-VoidPages*` and `X-ISR-Cache`): sent by anyone,
+ *   including Void's own browser code and CLI. Passed through and never trusted on its own.
  * - `standard`: a header Void didn't name, recorded for the rule Void applies to it.
+ *
+ * This module holds the headers that apps, the SDK runtime and Pages use. Headers only the platform,
+ * the installer and the security scanner use are in `@void/edge/platform-headers`.
  *
  * Void's own packages must name these headers through this registry. A test fails on any
  * `X-Void-*` or `Void-*` literal elsewhere. Apps are not affected and read headers as before.
@@ -42,7 +45,7 @@ type LevelSpec<Level extends VoidHeaderLevel, Name extends string> = Readonly<
 export type VoidHeaderSpec =
   | LevelSpec<'asserted', `Void-${string}`>
   | LevelSpec<'credential', `X-Void-Auth-${string}`>
-  | LevelSpec<'protocol', `X-Void-${string}`>
+  | LevelSpec<'protocol', `X-Void-${string}` | `X-VoidPages${string}` | 'X-ISR-Cache'>
   | LevelSpec<'standard', string>;
 
 export const VoidHeader = {
@@ -94,32 +97,29 @@ export const VoidHeader = {
     direction: 'request',
     public: false,
   },
-  // `createTestEnv({ rooms: true })` controls its generated test Worker with these.
+  // `createTestEnv({ rooms: true })` controls its generated local test Worker with these. No Void
+  // edge sits in front of that Worker, so they stay protocol headers under their names.
   TestConnection: {
     name: 'X-Void-Test-Connection',
-    next: 'Void-Test-Connection',
-    level: 'asserted',
+    level: 'protocol',
     direction: 'request',
     public: false,
   },
   TestRoute: {
     name: 'X-Void-Test-Route',
-    next: 'Void-Test-Route',
-    level: 'asserted',
+    level: 'protocol',
     direction: 'request',
     public: false,
   },
   TestAuth: {
     name: 'X-Void-Test-Auth',
-    next: 'Void-Test-Auth',
-    level: 'asserted',
+    level: 'protocol',
     direction: 'request',
     public: false,
   },
   TestError: {
     name: 'X-Void-Test-Error',
-    next: 'Void-Test-Error',
-    level: 'asserted',
+    level: 'protocol',
     direction: 'response',
     public: false,
   },
@@ -155,7 +155,6 @@ export const VoidHeader = {
     direction: 'response',
     public: false,
   },
-
   // Credentials.
   /** One name for 11 credentials today; split into one `X-Void-Auth-*` header per secret. */
   Internal: {
@@ -164,49 +163,6 @@ export const VoidHeader = {
     level: 'credential',
     direction: 'request',
     public: true,
-  },
-  /** The proxy's HMAC to the API, bound to route and project. */
-  ProxyAuth: {
-    name: 'X-Void-Proxy-Internal',
-    next: 'X-Void-Auth-Proxy',
-    level: 'credential',
-    direction: 'request',
-    public: false,
-  },
-  ProbeAuth: {
-    name: 'X-Void-Platform-Probe',
-    next: 'X-Void-Auth-Probe',
-    level: 'credential',
-    direction: 'request',
-    public: false,
-  },
-  SetupAuth: {
-    name: 'X-Void-Auth-Setup',
-    level: 'credential',
-    direction: 'request',
-    public: false,
-  },
-  AppAccessAuth: {
-    name: 'X-Void-App-Access-Setup',
-    next: 'X-Void-Auth-App-Access',
-    level: 'credential',
-    direction: 'request',
-    public: false,
-  },
-  GitHubIngressProof: {
-    name: 'X-Void-GitHub-Ingress-Proof',
-    next: 'X-Void-Auth-GitHub-Ingress',
-    level: 'credential',
-    direction: 'request',
-    public: false,
-  },
-  /** Folded into `X-Void-Auth-GitHub-Ingress` as `t=…,v1=…`. */
-  GitHubIngressTimestamp: {
-    name: 'X-Void-GitHub-Ingress-Timestamp',
-    next: null,
-    level: 'credential',
-    direction: 'request',
-    public: false,
   },
   /** The dev server's trigger and inbox token. */
   DevAuth: {
@@ -223,68 +179,51 @@ export const VoidHeader = {
     direction: 'request',
     public: false,
   },
-  /** A second name for the build agent's credential, which it also sends as `Authorization`. */
-  AgentToken: {
-    name: 'X-Agent-Token',
-    next: null,
-    level: 'credential',
-    direction: 'request',
-    public: false,
-  },
-
   // Protocol: Pages client navigation.
   Pages: {
     name: 'X-VoidPages',
-    next: 'X-Void-Pages',
     level: 'protocol',
     direction: 'both',
     public: true,
   },
   PagesVersion: {
     name: 'X-VoidPages-Version',
-    next: 'X-Void-Pages-Version',
     level: 'protocol',
     direction: 'both',
     public: true,
   },
   PagesBuild: {
     name: 'X-VoidPages-Build',
-    next: 'X-Void-Pages-Build',
     level: 'protocol',
     direction: 'both',
     public: false,
   },
   PagesRedirect: {
     name: 'X-VoidPages-Redirect',
-    next: 'X-Void-Pages-Redirect',
     level: 'protocol',
     direction: 'both',
     public: false,
   },
   PagesPreservedQuery: {
     name: 'X-VoidPages-Preserved-Query',
-    next: 'X-Void-Pages-Preserved-Query',
     level: 'protocol',
     direction: 'request',
     public: false,
   },
   PagesActionResult: {
     name: 'X-VoidPages-Action-Result',
-    next: 'X-Void-Pages-Action-Result',
     level: 'protocol',
     direction: 'both',
     public: false,
   },
   PagesActionValidation: {
     name: 'X-VoidPages-Action-Validation',
-    next: 'X-Void-Pages-Action-Validation',
     level: 'protocol',
     direction: 'response',
     public: false,
   },
   PagesFollowup: {
     name: 'X-VoidPages-Followup',
-    next: 'X-Void-Pages-Followup',
     level: 'protocol',
     direction: 'request',
     public: false,
@@ -297,58 +236,17 @@ export const VoidHeader = {
     direction: 'request',
     public: false,
   },
-
   // Protocol: diagnostics.
   /** Dev only: the routing rule that matched. */
   Routing: { name: 'X-Void-Routing', level: 'protocol', direction: 'response', public: true },
-  Timeout: { name: 'X-Void-Timeout', level: 'protocol', direction: 'response', public: false },
-  StorageError: {
-    name: 'X-Void-Storage-Error',
-    level: 'protocol',
-    direction: 'response',
-    public: false,
-  },
   /** `HIT`, `MISS` or `STALE` from ISR. */
   Cache: {
     name: 'X-ISR-Cache',
-    next: 'X-Void-Cache',
     level: 'protocol',
     direction: 'response',
     public: false,
   },
-
   // Protocol: CLI and platform API.
-  CliVersion: {
-    name: 'X-Void-CLI-Version',
-    level: 'protocol',
-    direction: 'request',
-    public: false,
-  },
-  DeployIdempotencyKey: {
-    name: 'X-Void-Deploy-Idempotency-Key',
-    level: 'protocol',
-    direction: 'request',
-    public: true,
-  },
-  DeploymentId: {
-    name: 'X-Void-Deployment-Id',
-    level: 'protocol',
-    direction: 'response',
-    public: false,
-  },
-  OperatorApiVersion: {
-    name: 'X-Void-Operator-Api-Version',
-    level: 'protocol',
-    direction: 'response',
-    public: false,
-  },
-  AuditId: { name: 'X-Void-Audit-Id', level: 'protocol', direction: 'response', public: false },
-  AuditStatus: {
-    name: 'X-Void-Audit-Status',
-    level: 'protocol',
-    direction: 'response',
-    public: false,
-  },
   /** Dev only: a guard header next to the dev server's bearer token. */
   DevAssetRequest: {
     name: 'X-Void-Dev-Asset-Request',
@@ -365,29 +263,14 @@ export const VoidHeader = {
   },
   /** Remote dev: R2 object metadata. */
   R2Object: { name: 'X-Void-R2-Object', level: 'protocol', direction: 'response', public: false },
-
+  /** Remote dev: KV value metadata from the deployed Worker's binding handler. */
+  KvMetadata: {
+    name: 'X-Void-KV-Metadata',
+    level: 'protocol',
+    direction: 'response',
+    public: false,
+  },
   // Protocol: email relay claims, sent under the relay's bearer secret.
-  EmailAccount: {
-    name: 'X-Void-Email-Account',
-    level: 'protocol',
-    direction: 'request',
-    public: false,
-  },
-  EmailZone: { name: 'X-Void-Email-Zone', level: 'protocol', direction: 'request', public: false },
-  EmailIngress: {
-    name: 'X-Void-Email-Ingress',
-    level: 'protocol',
-    direction: 'request',
-    public: false,
-  },
-  EmailRequestId: {
-    name: 'X-Void-Email-Request-Id',
-    level: 'protocol',
-    direction: 'request',
-    public: false,
-  },
-  EmailFrom: { name: 'X-Void-Email-From', level: 'protocol', direction: 'request', public: false },
-  EmailTo: { name: 'X-Void-Email-To', level: 'protocol', direction: 'request', public: false },
   /** The email gateway hands a receipt to a project, which verifies it through the proxy. */
   EmailReceipt: {
     name: 'X-Void-Email-Receipt',
@@ -401,73 +284,6 @@ export const VoidHeader = {
     direction: 'request',
     public: false,
   },
-  ProbeChallenge: {
-    name: 'X-Void-Probe-Challenge',
-    level: 'protocol',
-    direction: 'request',
-    public: false,
-  },
-  ProbeGeneration: {
-    name: 'X-Void-Probe-Generation',
-    level: 'protocol',
-    direction: 'request',
-    public: false,
-  },
-
-  // Protocol: the security scanner and its model proxy.
-  ScanSession: {
-    name: 'X-Void-Scan-Session',
-    level: 'protocol',
-    direction: 'request',
-    public: false,
-  },
-  ScanStop: { name: 'X-Void-Scan-Stop', level: 'protocol', direction: 'response', public: false },
-  ScanBudgetLeft: {
-    name: 'X-Void-Scan-Budget-Left',
-    level: 'protocol',
-    direction: 'response',
-    public: false,
-  },
-  ScanWrapUp: {
-    name: 'X-Void-Scan-Wrap-Up',
-    level: 'protocol',
-    direction: 'response',
-    public: false,
-  },
-  Copy: { name: 'X-Void-Copy', level: 'protocol', direction: 'both', public: false },
-  CopyGuard: { name: 'X-Void-Copy-Guard', level: 'protocol', direction: 'request', public: false },
-  CopyBlocked: {
-    name: 'X-Void-Copy-Blocked',
-    level: 'protocol',
-    direction: 'response',
-    public: false,
-  },
-  CopyStub: { name: 'X-Void-Copy-Stub', level: 'protocol', direction: 'response', public: false },
-
-  // Protocol: outbound security webhooks. Customers verify these names; Void never reads them.
-  WebhookEvent: { name: 'X-Void-Event', level: 'protocol', direction: 'request', public: true },
-  WebhookDelivery: {
-    name: 'X-Void-Delivery',
-    level: 'protocol',
-    direction: 'request',
-    public: true,
-  },
-  WebhookSignature: {
-    name: 'X-Void-Signature',
-    level: 'protocol',
-    direction: 'request',
-    public: true,
-  },
-
-  /** A fixed value any client can send; dispatch health moves to the probe credential. */
-  HealthCheck: {
-    name: 'X-Health-Check',
-    next: null,
-    level: 'protocol',
-    direction: 'request',
-    public: false,
-  },
-
   // Standard headers whose trust matters to Void.
   /** `prefetch` from Void's client. An untrusted hint: `c.isPrefetch()`. */
   Purpose: { name: 'Purpose', level: 'standard', direction: 'request', public: true },
@@ -504,6 +320,3 @@ export const VoidHeader = {
   /** An app response header that sets the ISR lifetime. */
   Revalidate: { name: 'x-revalidate', level: 'standard', direction: 'response', public: true },
 } as const;
-
-/** Every registered header. The annotation also checks each entry against its level's prefix. */
-export const VOID_HEADER_SPECS: ReadonlyArray<VoidHeaderSpec> = Object.values(VoidHeader);
