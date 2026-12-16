@@ -310,8 +310,6 @@ export async function uploadInstallationWorkers(input: {
         await writeManifest(intended);
       }
     });
-    await dependencies.revalidateBeforeWorkerDeploy(state.manifest, action);
-    markWorkerStep('revalidate');
     const preservedRoutes = dependencies.deployWorker
       ? []
       : action.action === 'create'
@@ -378,6 +376,12 @@ export async function uploadInstallationWorkers(input: {
     });
     markWorkerStep('record');
   };
+  const revalidationStarted = performance.now();
+  await dependencies.revalidateBeforeWorkerDeploy(
+    state.manifest,
+    workerKeys.map((key) => platformWorkerAction(workerActions, key)),
+  );
+  writePlatformTiming('workers revalidate', revalidationStarted);
   if (parallelWorkerUploads) {
     const tasks: Array<Promise<void>> = [];
     for (const [index, key] of workerKeys.entries()) {

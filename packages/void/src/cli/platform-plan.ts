@@ -934,23 +934,42 @@ export function platformWorkersDevUrl(plan: PlatformInstallPlan, workerName: str
   return `https://${workerName}.${plan.workersSubdomain}.workers.dev`;
 }
 
-export async function revalidatePlatformInstallAction(
+/**
+ * Recheck the approved plan right before its Workers deploy. One refreshed plan
+ * covers every Worker in the batch.
+ */
+export async function revalidatePlatformInstallActions(
   client: PlanningClient,
   original: PlatformInstallPlan,
   manifest: PlatformInstallationManifest,
-  action: PlatformInstallPlanAction,
+  actions: ReadonlyArray<PlatformInstallPlanAction>,
   options?: {
     authoritativeProvisionIntents?: boolean;
     repairMissing?: boolean;
     stableWorkerUpdate?: boolean;
   },
 ): Promise<void> {
+  const assertOwnershipMarker = async (action: PlatformInstallPlanAction) => {
+    const bindings = await client.getWorkerPlainTextBindings(original.account.id, action.name);
+    if (
+      resourceMarkerProblem(bindings.PLATFORM_OWNERSHIP_MARKER, manifest, {
+        id: action.name,
+        key: action.key,
+        kind: 'worker',
+        name: action.name,
+      })
+    ) {
+      throw new Error(
+        `platform: Cloudflare Worker ${JSON.stringify(action.name)} no longer has this installation's ownership marker. Review a new plan before retrying.`,
+      );
+    }
+  };
   // The installed-platform upgrade already planned and verified every shared
-  // resource under its lifecycle lock. Recheck the Worker immediately before
+  // resource under its lifecycle lock. Recheck the Workers immediately before
   // deployment; deployPlatformWorker independently proves the active version
   // and deployment lineage. Keep full replanning for recovery and provisioning.
-  if (
-    options?.stableWorkerUpdate &&
+  const stableUpdate = (action: PlatformInstallPlanAction) =>
+    !!options?.stableWorkerUpdate &&
     !options.repairMissing &&
     action.kind === 'worker' &&
     action.action === 'update' &&
@@ -971,8 +990,13 @@ export async function revalidatePlatformInstallAction(
         resource.id === entry.id &&
         resource.name === entry.name
       );
-    })
-  ) {
+    });
+  const replanned: Array<PlatformInstallPlanAction> = [];
+  for (const action of actions) {
+    if (!stableUpdate(action)) {
+      replanned.push(action);
+      continue;
+    }
     const recorded = manifest.resources.find((resource) => resource.key === action.key);
     if (
       !recorded ||
@@ -985,19 +1009,9 @@ export async function revalidatePlatformInstallAction(
         `platform: Worker ${JSON.stringify(action.name)} no longer matches the approved installation plan. Review a new plan before retrying.`,
       );
     }
-    const bindings = await client.getWorkerPlainTextBindings(original.account.id, action.name);
-    if (
-      resourceMarkerProblem(bindings.PLATFORM_OWNERSHIP_MARKER, manifest, {
-        id: action.name,
-        key: action.key,
-        kind: 'worker',
-        name: action.name,
-      })
-    ) {
-      throw new Error(
-        `platform: Cloudflare Worker ${JSON.stringify(action.name)} no longer has this installation's ownership marker. Review a new plan before retrying.`,
-      );
-    }
+    await assertOwnershipMarker(action);
+  }
+  if (replanned.length === 0) {
     return;
   }
   const deployment = original.deployment;
@@ -1021,30 +1035,20 @@ export async function revalidatePlatformInstallAction(
       deploymentExecution: original.actions.some((entry) => entry.key === 'deployment-queue'),
     },
   );
-  const current = refreshed.actions.find((entry) => entry.key === action.key);
-  if (
-    !current ||
-    current.kind !== action.kind ||
-    current.name !== action.name ||
-    current.action !== action.action
-  ) {
-    throw new Error(
-      `platform: Cloudflare changed after the installation plan was approved for ${action.kind} ${JSON.stringify(action.name)}. Review a new plan before retrying.`,
-    );
-  }
-  if (action.kind === 'worker' && action.action === 'update') {
-    const bindings = await client.getWorkerPlainTextBindings(original.account.id, action.name);
+  for (const action of replanned) {
+    const current = refreshed.actions.find((entry) => entry.key === action.key);
     if (
-      resourceMarkerProblem(bindings.PLATFORM_OWNERSHIP_MARKER, manifest, {
-        id: action.name,
-        key: action.key,
-        kind: 'worker',
-        name: action.name,
-      })
+      !current ||
+      current.kind !== action.kind ||
+      current.name !== action.name ||
+      current.action !== action.action
     ) {
       throw new Error(
-        `platform: Cloudflare Worker ${JSON.stringify(action.name)} no longer has this installation's ownership marker. Review a new plan before retrying.`,
+        `platform: Cloudflare changed after the installation plan was approved for ${action.kind} ${JSON.stringify(action.name)}. Review a new plan before retrying.`,
       );
+    }
+    if (action.kind === 'worker' && action.action === 'update') {
+      await assertOwnershipMarker(action);
     }
   }
 }

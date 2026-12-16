@@ -23,7 +23,7 @@ import {
   createPlatformInstallPlan,
   formatPlatformInstallPlan,
   platformProvisionIntentHash,
-  revalidatePlatformInstallAction,
+  revalidatePlatformInstallActions,
 } from '../../src/cli/platform-plan.ts';
 import type { PlatformInstallPlan } from '../../src/cli/platform-plan.ts';
 import { ownershipMarker } from '../helpers/platform-installation.ts';
@@ -255,7 +255,7 @@ describe('platform installation planning', () => {
       name: 'void-example-deployments-legacy',
     });
     await expect(
-      revalidatePlatformInstallAction(api, recovered, manifest, queue),
+      revalidatePlatformInstallActions(api, recovered, manifest, [queue]),
     ).resolves.toBeUndefined();
     const unsupported = await createPlatformInstallPlan(api, input, manifest, {
       deploymentExecution: false,
@@ -1931,9 +1931,9 @@ describe('platform installation planning', () => {
     const action = original.actions.find((entry) => entry.key === 'api-worker')!;
     liveMarker = undefined;
 
-    await expect(revalidatePlatformInstallAction(fake, original, manifest, action)).rejects.toThrow(
-      "no longer has this installation's ownership marker",
-    );
+    await expect(
+      revalidatePlatformInstallActions(fake, original, manifest, [action]),
+    ).rejects.toThrow("no longer has this installation's ownership marker");
   });
 
   it('revalidates a stable upgrade Worker without rebuilding the platform plan', async () => {
@@ -1972,7 +1972,7 @@ describe('platform installation planning', () => {
     });
 
     await expect(
-      revalidatePlatformInstallAction(fake, stablePlan, manifest, action, {
+      revalidatePlatformInstallActions(fake, stablePlan, manifest, [action], {
         stableWorkerUpdate: true,
       }),
     ).resolves.toBeUndefined();
@@ -1980,14 +1980,14 @@ describe('platform installation planning', () => {
 
     marker = 'another installation';
     await expect(
-      revalidatePlatformInstallAction(fake, stablePlan, manifest, action, {
+      revalidatePlatformInstallActions(fake, stablePlan, manifest, [action], {
         stableWorkerUpdate: true,
       }),
     ).rejects.toThrow("no longer has this installation's ownership marker");
     expect(listAccounts).not.toHaveBeenCalled();
 
     await expect(
-      revalidatePlatformInstallAction(fake, initial, manifest, action, {
+      revalidatePlatformInstallActions(fake, initial, manifest, [action], {
         stableWorkerUpdate: true,
       }),
     ).rejects.toThrow('full planning was called');
@@ -2120,7 +2120,7 @@ describe('platform installation planning', () => {
     const action = plan.actions.find((entry) => entry.key === 'api-worker')!;
 
     await expect(
-      revalidatePlatformInstallAction(client(), plan, manifest, action, {
+      revalidatePlatformInstallActions(client(), plan, manifest, [action], {
         repairMissing: true,
       }),
     ).resolves.toBeUndefined();

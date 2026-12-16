@@ -27,7 +27,7 @@ import {
 } from '../../src/cli/platform-installer.ts';
 import {
   createPlatformInstallPlan,
-  revalidatePlatformInstallAction,
+  revalidatePlatformInstallActions,
 } from '../../src/cli/platform-plan.ts';
 import {
   listInstallationManifests,
@@ -540,8 +540,8 @@ async function runInstall(
         previousSchemaDigest: '',
         schemaDigest: '',
       }),
-      revalidateBeforeWorkerDeploy: (manifest, action) =>
-        revalidatePlatformInstallAction(cloud.planningClient, plan, manifest, action),
+      revalidateBeforeWorkerDeploy: (manifest, actions) =>
+        revalidatePlatformInstallActions(cloud.planningClient, plan, manifest, actions),
       verifyHealth: options.verifyHealth ?? (async () => {}),
       ...(options.bootstrapEmail ? { bootstrapEmail: options.bootstrapEmail } : {}),
     },
@@ -1188,7 +1188,7 @@ it('counts the Cloudflare work of a fresh install and an upgrade', async () => {
     providerReads: 0,
     processLaunches: 50,
     peakParallelUploads: 1,
-    apiCalls: 244,
+    apiCalls: 188,
     checkpointWrites: 42,
   });
   expect(upgrade).toEqual({
@@ -1197,7 +1197,7 @@ it('counts the Cloudflare work of a fresh install and an upgrade', async () => {
     providerReads: 0,
     processLaunches: 56,
     peakParallelUploads: 1,
-    apiCalls: 270,
+    apiCalls: 214,
     checkpointWrites: 23,
   });
 });

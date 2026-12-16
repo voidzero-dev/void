@@ -341,9 +341,10 @@ export type PlatformInstallerDependencies = Readonly<{
    * traffic.
    */
   uploadOutsideChanges?: (configs: ReadonlyArray<Record<string, unknown>>) => Promise<void>;
+  /** Recheck the plan for a batch of Workers right before they deploy. */
   revalidateBeforeWorkerDeploy: (
     manifest: PlatformInstallationManifest,
-    action: PlatformInstallPlanAction,
+    actions: ReadonlyArray<PlatformInstallPlanAction>,
   ) => Promise<void>;
   runtime?: PlatformRuntime;
   verifyExistingOwnership?: (

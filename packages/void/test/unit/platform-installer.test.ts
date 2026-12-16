@@ -7234,8 +7234,10 @@ describe('platform installer', () => {
             action.key === 'api-worker' ? { ...action, action: 'reuse', id: action.name } : action,
           );
       },
-      revalidateBeforeWorkerDeploy: async (_manifest, action) => {
-        replannedActions.push(`${action.key}:${action.action}`);
+      revalidateBeforeWorkerDeploy: async (_manifest, actions) => {
+        for (const action of actions) {
+          replannedActions.push(`${action.key}:${action.action}`);
+        }
       },
       verifyHealth: async () => {},
     });
