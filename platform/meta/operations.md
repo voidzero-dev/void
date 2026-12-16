@@ -181,6 +181,14 @@ Before rolling the platform back, let running rotations finish (`--plan` shows n
 
 Releases with the content-addressed Worker module store ([design doc 0097](./design-docs/0097-content-addressed-worker-modules.md)) save custom Durable Object releases as version 2 snapshots, whose modules live under `worker-modules/{projectId}/`. Do not roll the platform back to a release without the store once one with it has run. The older release looks for those modules under each deployment's own prefix, so a rollback to, or a cutover onto, a Durable Object release saved since the upgrade fails with "Custom Durable Object release module is missing". Deploys queued with store uploads fail with "Durable deployment input is missing" and must be deployed again. Store objects are not collected until the platform is upgraded again. If such a rollback is unavoidable, first run `void platform system materialize-durable-snapshots --plan`, then `--yes` on the current release, passing `nextCursor` as `--cursor` until `complete`. Each run copies for up to about four minutes and may return the release it stopped in. It copies each stored release's modules back to the layout older releases read. Releases saved after the rollback do not need it.
 
+### Void header strip
+
+From the release where dispatch strips every asserted `Void-*` header ([design record 0103](./design-docs/0103-void-http-headers.md#rollback-floor)), the API deploys projects with `__VOID_ACCESS_IDENTITY` set to `2`. That value tells the project's runtime that dispatch already deleted forged asserted headers, so the runtime stops deleting them itself. A dispatch from before that release only deletes `Void-Access-*` and `X-Void-Original-URL`, so projects deployed since would trust any other forged asserted header it lets through.
+
+That release is a rollback floor. Its runtime manifest declares `safetyProtocols.headerStrip: 1`, and the installation checkpoint records it before any Worker deploys. `void platform rollback` and `void platform upgrade --runtime` refuse a runtime that declares less. Roll forward with `void platform upgrade` instead.
+
+On Void Cloud, `void platform worker rollback dispatch` and `rollback-all` don't check the floor yet. Don't roll dispatch back to a release before the strip. Roll forward instead.
+
 ## Secrets
 
 Use separate credentials for CI deployment and platform runtime access. Runtime permissions cover tenant resource provisioning; the deploy credential also needs the permissions required to upload the configured Workers and build-container images.

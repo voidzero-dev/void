@@ -39,6 +39,17 @@ export function isSandboxDrainProtocol(value: unknown): value is 0 | 1 | 2 | 3 {
   return value === 0 || value === 1 || value === 2 || value === 3;
 }
 
+/**
+ * Protocols a runtime must keep once installed: rollback and upgrade refuse a runtime below the
+ * installed level. `headerStrip: 1` means dispatch strips asserted `Void-*` headers and projects
+ * are told so (record 0103); an older dispatch would let them trust forged ones.
+ */
+export type PlatformSafetyProtocols = Readonly<{ sandboxDrain: 0 | 1 | 2 | 3; headerStrip: 0 | 1 }>;
+
+export function isHeaderStripProtocol(value: unknown): value is 0 | 1 {
+  return value === 0 || value === 1;
+}
+
 export function isUsageProtocolVersion(value: unknown): value is 0 | 1 | 2 {
   return value === 0 || value === 1 || value === 2;
 }

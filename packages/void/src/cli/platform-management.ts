@@ -1147,6 +1147,11 @@ export function assertPlatformRollbackCompatibility(
       'platform: The rollback target predates the installed sandbox-drain safety protocol.',
     );
   }
+  if (target.manifest.safetyProtocols.headerStrip < installation.safetyProtocols.headerStrip) {
+    throw new Error(
+      'platform: The rollback target predates dispatch stripping forged Void- headers, which deployed projects now rely on. Roll forward with `void platform upgrade` instead.',
+    );
+  }
   // The API Worker keeps the SecurityScanScheduler Durable Object once its
   // migration ran. Cloudflare refuses an upload that no longer exports the
   // class, so a rollback across that release would stop half way.
