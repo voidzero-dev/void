@@ -3,6 +3,7 @@ import { isResourceName } from '../../shared/resource-name.ts';
 import type { StandardSchemaV1 } from '../../standard-schema.ts';
 import type { AuthUser } from '../auth/index.ts';
 import type { CloudEnv } from '../handler/index.ts';
+import { ReconnectPolicy } from '../reconnect.ts';
 import { interpolateRouteParams } from '../routing/route-url.ts';
 
 type MaybePromise<T> = T | Promise<T>;
@@ -255,6 +256,14 @@ type ListenerMap<ServerEvent> = {
   error: (error: unknown) => void;
 };
 
+/**
+ * Close codes 4000 to 4999 belong to the app. A room that closes with one is refusing the
+ * connection, such as a revoked session, so reconnecting would only be refused again.
+ */
+function isRefusal(code: number | undefined): boolean {
+  return code !== undefined && code >= 4000 && code <= 4999;
+}
+
 export class VoidSocket<P extends keyof WebSocketRouteMap & string> {
   private socket: WebSocketLike | null = null;
   private readonly listeners: ListenerSets<ServerEventOf<P>> = {
@@ -264,15 +273,25 @@ export class VoidSocket<P extends keyof WebSocketRouteMap & string> {
     error: new Set(),
   };
   private readonly buffer: Array<ClientEventOf<P>> = [];
-  private reconnectAttempts = 0;
-  private closedByUser = false;
-  private reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+  private readonly policy: ReconnectPolicy;
+  /** The first socket's errors reach the caller of `connect()`; later ones go to `error` listeners. */
+  private opening = true;
 
   constructor(
     private readonly url: string,
     private readonly options: ConnectCommonOptions,
   ) {
-    this.connect();
+    this.policy = new ReconnectPolicy({
+      delay: options.reconnectDelayMs ?? 1000,
+      maxAttempts: options.reconnect === false ? 0 : options.maxReconnectAttempts,
+      // A hidden tab keeps its socket, and reconnects at once when it's visible again.
+      releaseHiddenAfter: false,
+      open: () => this.open(),
+      release: () => {},
+      onChange: () => {},
+    });
+    this.policy.start();
+    this.opening = false;
   }
 
   private emit<K extends keyof ListenerMap<ServerEventOf<P>>>(
@@ -296,27 +315,30 @@ export class VoidSocket<P extends keyof WebSocketRouteMap & string> {
     return new WebSocketCtor(this.url, protocols);
   }
 
-  private connect(): void {
+  private open(): void {
+    let socket: WebSocketLike;
     try {
-      this.socket = this.createSocket();
+      socket = this.createSocket();
     } catch (error) {
-      if (this.reconnectAttempts === 0) {
+      if (this.opening) {
         throw error;
       }
       this.emit('error', error);
-      this.scheduleReconnect();
+      this.policy.lost(error instanceof Error ? error : new Error(String(error)));
       return;
     }
-    this.socket.addEventListener('open', () => {
-      this.reconnectAttempts = 0;
+    this.socket = socket;
+    socket.addEventListener('open', () => {
+      this.policy.healthy();
+      this.policy.opened();
       const queued = this.buffer.splice(0);
       for (const item of queued) {
-        this.socket?.send(JSON.stringify(item));
+        socket.send(JSON.stringify(item));
       }
       this.emit('open', undefined);
     });
 
-    this.socket.addEventListener('message', (event: { data: string }) => {
+    socket.addEventListener('message', (event: { data: string }) => {
       try {
         this.emit('message', JSON.parse(event.data) as ServerEventOf<P>);
       } catch (error) {
@@ -324,11 +346,11 @@ export class VoidSocket<P extends keyof WebSocketRouteMap & string> {
       }
     });
 
-    this.socket.addEventListener('error', (error) => {
+    socket.addEventListener('error', (error) => {
       this.emit('error', error);
     });
 
-    this.socket.addEventListener(
+    socket.addEventListener(
       'close',
       (event: { code?: number; reason?: string; wasClean?: boolean }) => {
         this.emit('close', {
@@ -336,23 +358,16 @@ export class VoidSocket<P extends keyof WebSocketRouteMap & string> {
           reason: event.reason,
           wasClean: event.wasClean,
         });
-
-        this.scheduleReconnect();
+        if (this.socket !== socket) {
+          return;
+        }
+        if (isRefusal(event.code)) {
+          this.policy.stop();
+        } else {
+          this.policy.lost(new Error(`ws: connection closed (${event.code ?? 'no code'}).`));
+        }
       },
     );
-  }
-
-  private scheduleReconnect(): void {
-    const { reconnect, maxReconnectAttempts, reconnectDelayMs } = this.options;
-    if (
-      this.closedByUser ||
-      reconnect === false ||
-      this.reconnectAttempts >= (maxReconnectAttempts ?? Infinity)
-    ) {
-      return;
-    }
-    this.reconnectAttempts += 1;
-    this.reconnectTimer = setTimeout(() => this.connect(), reconnectDelayMs ?? 1000);
   }
 
   send(event: ClientEventOf<P>): void {
@@ -364,8 +379,7 @@ export class VoidSocket<P extends keyof WebSocketRouteMap & string> {
   }
 
   close(code?: number, reason?: string): void {
-    this.closedByUser = true;
-    clearTimeout(this.reconnectTimer);
+    this.policy.stop();
     this.socket?.close(code, reason);
   }
 
