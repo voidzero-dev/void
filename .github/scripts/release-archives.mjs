@@ -77,7 +77,7 @@ export async function publicationPlan(packages, tag, request = fetch) {
   return { npmTag, pending: checks.filter(Boolean) };
 }
 
-// Each batch settles before any dependent package starts. The starter resolves
+// Keep a dependency in remaining until npm accepts it. The starter resolves
 // the matching CLI and adapters dynamically, outside its manifest.
 /**
  * @template { {manifest: {name: string, dependencies?: object, optionalDependencies?: object, peerDependencies?: object}} } T
@@ -86,9 +86,16 @@ export async function publicationPlan(packages, tag, request = fetch) {
  */
 export async function publishInOrder(packages, upload) {
   const remaining = new Map(packages.map((pkg) => [pkg.manifest.name, pkg]));
-  while (remaining.size) {
-    const batch = [...remaining.values()]
-      .filter(({ manifest }) => {
+  /** @type {Map<string, Promise<void>>} */
+  const active = new Map();
+  /** @type {unknown[]} */
+  const failures = [];
+  try {
+    while (remaining.size) {
+      const ready = [...remaining.values()].filter(({ manifest }) => {
+        if (active.has(manifest.name)) {
+          return false;
+        }
         if (manifest.name === 'create-void') {
           return remaining.size === 1;
         }
@@ -97,17 +104,31 @@ export async function publishInOrder(packages, upload) {
           ...manifest.optionalDependencies,
           ...manifest.peerDependencies,
         }).some((name) => remaining.has(name));
-      })
-      .slice(0, 5);
-    assert(batch.length, 'Circular release dependencies');
-    const results = await Promise.allSettled(batch.map(upload));
-    const failed = results.find((result) => result.status === 'rejected');
-    if (failed) {
-      throw failed.reason;
+      });
+      for (const pkg of ready.slice(0, 5 - active.size)) {
+        const name = pkg.manifest.name;
+        active.set(
+          name,
+          upload(pkg).then(
+            () => {
+              remaining.delete(name);
+              active.delete(name);
+            },
+            (/** @type {unknown} */ error) => {
+              failures.push(error);
+            },
+          ),
+        );
+      }
+      assert(active.size, 'Circular release dependencies');
+      await Promise.race(active.values());
+      if (failures.length) {
+        throw failures[0];
+      }
     }
-    for (const pkg of batch) {
-      remaining.delete(pkg.manifest.name);
-    }
+  } finally {
+    // A failed upload stops scheduling. Finish every upload already in flight.
+    await Promise.allSettled(active.values());
   }
 }
 
