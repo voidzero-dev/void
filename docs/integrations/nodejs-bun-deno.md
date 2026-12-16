@@ -125,7 +125,7 @@ The following imports are **not available** with a non-CF target and produce a c
 
 If you need a database or storage, use an external provider and connect via standard Node.js libraries.
 
-WebSocket route files (`*.ws.ts`) require Cloudflare. You can still use the `void/ws` browser client to connect to a separately hosted WebSocket server.
+WebSocket route files (`*.ws.ts`) require Cloudflare. You can still use the `void/ws` browser client to connect to a separately hosted WebSocket server. That server must answer the raw text `void:ping` with `void:pong`, or pass `heartbeat: false` to `connect()`. Otherwise the client drops the socket 10 seconds after every return to the tab. See [Heartbeat](../guide/websockets.md#heartbeat).
 
 ### No cron job runtime
 

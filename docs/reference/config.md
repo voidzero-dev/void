@@ -353,7 +353,7 @@ Deploy target runtime. Defaults to `"cloudflare"`.
 
 Non-CF targets disable CF binding imports (`void/db`, `void/kv`, `void/auth`, `void/storage`, `void/ai`, `void/sandbox`, `void/flags`, `void/env`). Importing any of these with a non-CF target produces a compile-time error. File-based routing, middleware, and `void/client` all work normally.
 
-WebSocket route files (`*.ws.ts`) require Cloudflare. The browser client can use `connect()` from `void/ws` with any server target.
+WebSocket route files (`*.ws.ts`) require Cloudflare. The browser client can use `connect()` from `void/ws` with any server target. A server that isn't a Void room must answer `void:ping` with `void:pong`, or the client should pass `heartbeat: false` (see [Heartbeat](../guide/websockets.md#heartbeat)).
 
 ```json
 { "target": "node" }

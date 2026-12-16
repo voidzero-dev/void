@@ -167,6 +167,8 @@ Show people whether the chat is live. `socket.status` is where the socket stands
 
 ```ts
 import { connect, type VoidSocketStatus } from 'void/ws';
+// showBadge is your own UI function.
+import { showBadge } from './badge';
 
 const socket = connect('/chat/[room]', { params: { room: 'general' } });
 
@@ -200,11 +202,11 @@ socket.on('status', render);
 | `refused`    | The room closed with `code` from 4000 to 4999, and `reason`. It doesn't reconnect.                          |
 | `closed`     | You called `close()`, or `maxReconnectAttempts` ran out.                                                    |
 
-The states match a [live subscription's status](./live.md#subscription-status), except that a socket is `open` where a subscription is `live`, so one badge component can show both.
+The states are similar to a [live subscription's status](./live.md#subscription-status), so one badge component can cover both. A socket is `open` where a subscription is `live`. A socket's `retrying` carries the `close` and its `refused` carries `code` and `reason`, where a subscription's carry an `error`. A subscription has no `closed`.
 
 ### Hidden tabs
 
-When a tab has been hidden for a minute, `connect()` closes its socket with code `1000`, and the status goes `paused`. The room's `onClose` runs, and `socket.on('close')` hears `{ code: 1000, reason: 'tab hidden' }`. Messages you `send()` while it's paused wait in the buffer. When the tab is visible again, `connect()` reopens the socket at once and sends them. A socket that drops while the tab is hidden also waits for the tab before it reconnects.
+When a tab has been hidden for a minute, `connect()` closes its socket with code `1000`, and the status goes `paused`. The room's `onClose` runs, and `socket.on('close')` hears `{ code: 1000, reason: 'tab hidden' }`. Messages you `send()` while it's paused wait in the buffer. When the tab is visible again, `connect()` reopens the socket at once and sends them. A socket that drops while the tab is hidden also waits for the tab before it reconnects, unless `releaseHiddenAfter` is `false`.
 
 To keep background tabs receiving, for example to show an unread count in the tab title, turn this off or wait longer:
 
@@ -216,7 +218,7 @@ connect('/chat/[room]', { params: { room: 'general' }, releaseHiddenAfter: false
 connect('/chat/[room]', { params: { room: 'general' }, releaseHiddenAfter: 5 * 60_000 });
 ```
 
-Earlier versions kept hidden tabs connected. If your app relies on background tabs receiving messages, set `releaseHiddenAfter` when you upgrade.
+Earlier versions kept hidden tabs connected. If your app relies on background tabs receiving messages, set `releaseHiddenAfter` when you upgrade. If `connect()` talks to a server that isn't a Void room, see [Heartbeat](#heartbeat): it must answer `void:ping`, or the client needs `heartbeat: false`.
 
 ### Heartbeat
 
@@ -231,9 +233,9 @@ connect('/chat/[room]', { params: { room: 'general' }, heartbeat: 30_000 });
 connect('/chat/[room]', { params: { room: 'general' }, heartbeat: false });
 ```
 
-Auto-responses don't add Durable Object duration, but incoming messages count toward Durable Object requests, at one request per 20 messages. An interval of 30 seconds is about 144 requests a day for each tab that stays visible all day. The default pings only on wake, so an idle tab sends nothing.
+Cloudflare's [Durable Objects pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/) doesn't charge duration for auto-responses, but it counts incoming WebSocket messages toward requests, at one request per 20 messages. An interval of 30 seconds is about 144 requests a day for each tab that stays visible all day. The default pings only on wake, so an idle tab sends nothing.
 
-A `connect()` client newer than the app it connects to, such as a separate Node client, can ping a room that doesn't answer. That room closes the socket with `1007`. Pass `heartbeat: false` to such a client.
+A server that isn't a Void room, such as a separately hosted WebSocket server, must answer the raw text `void:ping` with `void:pong`. Otherwise pass `heartbeat: false`, or the client drops the socket 10 seconds after every return to the tab. The same goes for a room deployed with an earlier Void version that a newer client reaches: it closes the socket with `1007` on the ping. Outside a browser, as in Node, there's no tab or `online` event, so only a numeric `heartbeat` pings.
 
 ### Custom sockets
 
