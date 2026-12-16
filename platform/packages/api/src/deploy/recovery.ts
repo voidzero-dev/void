@@ -684,6 +684,11 @@ export async function settleDeploymentForSandboxDrain(
             }
           },
           finish: async (lockedTx, lastAttempt) => {
+            // A request that adopted the lease once it looked abandoned
+            // restores the project itself: write nothing after it.
+            if (!(await refreshRollbackLease(lockedTx, deployment.id, recoveryOwnerId))) {
+              return { state: 'waiting' };
+            }
             const lockedProject = await getProject(lockedTx, project.id);
             if (!lockedProject || lockedProject.status === 'deleting') {
               return { state: 'recovery_incomplete' };

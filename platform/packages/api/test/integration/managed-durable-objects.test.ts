@@ -5021,6 +5021,129 @@ describe('managed native Durable Objects', () => {
       expect(currentRelease(worker)).toBe(second.id);
     });
 
+    it('writes nothing under the lock once another request adopts the rollback lease it recovers', async () => {
+      const worker = await durableObjectWorkerName(project.id, binding.className);
+      const first = await deploy();
+      await deploy('two');
+      const upload = holdHostUpload(worker, 'after');
+      const abandoned = rollback(first.id!);
+      await vi.waitFor(() => expect(upload.reached).toBe(true));
+      const lease = (
+        await env.db.select().from(deployments).where(eq(deployments.source, 'rollback-lease'))
+      )[0];
+      await env.db
+        .update(deployments)
+        .set({ updated_at: new Date(Date.now() - 31 * 60 * 1000).toISOString() })
+        .where(eq(deployments.id, lease.id));
+      // While this recovery moves the host back, its lease looks abandoned
+      // again and another request adopts it.
+      let tookOver = false;
+      const stubbed = globalThis.fetch;
+      vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+        const response = await stubbed(input, init);
+        if (!tookOver && init?.method === 'PUT' && urlOf(input).endsWith(`/scripts/${worker}`)) {
+          tookOver = true;
+          const [current] = await env.db
+            .select()
+            .from(deployments)
+            .where(eq(deployments.id, lease.id));
+          await env.db
+            .update(deployments)
+            .set({
+              manifest: JSON.stringify({
+                ...(JSON.parse(current.manifest!) as object),
+                ownerId: 'another-request',
+              }),
+              updated_at: new Date().toISOString(),
+            })
+            .where(eq(deployments.id, lease.id));
+        }
+        return response;
+      });
+      const routingWrites: Array<string> = [];
+      const put = env.ROUTING.put.bind(env.ROUTING);
+      vi.spyOn(env.ROUTING, 'put').mockImplementation(async (key, value, options) => {
+        if (tookOver) {
+          routingWrites.push(`put ${key}`);
+        }
+        return put(key, value, options);
+      });
+      const remove = env.ROUTING.delete.bind(env.ROUTING);
+      vi.spyOn(env.ROUTING, 'delete').mockImplementation(async (key) => {
+        if (tookOver) {
+          routingWrites.push(`delete ${key}`);
+        }
+        return remove(key);
+      });
+
+      const settlement = await settleDeploymentForSandboxDrain(
+        env as unknown as ApiEnv['Bindings'],
+        env.db,
+        lease.id,
+      );
+
+      expect(tookOver).toBe(true);
+      expect(settlement.state).toBe('waiting');
+      expect(routingWrites).toEqual([]);
+      upload.release();
+      await abandoned;
+    });
+
+    it('writes no routing once another recovery takes over the deployment it compensates', async () => {
+      const worker = await durableObjectWorkerName(project.id, binding.className);
+      const first = await deploy();
+      // The next release lands on the host but its acknowledgement is lost, so
+      // the deployment compensates. While it moves the host back, another
+      // recovery claims the deployment.
+      failPublication = true;
+      let compensating: string | undefined;
+      const stubbed = globalThis.fetch;
+      vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+        const response = await stubbed(input, init);
+        if (
+          !compensating &&
+          init?.method === 'PUT' &&
+          urlOf(input).endsWith(`/scripts/${worker}`) &&
+          currentRelease(worker) === first.id
+        ) {
+          const [row] = await env.db
+            .select()
+            .from(deployments)
+            .where(eq(deployments.status, 'compensating'));
+          compensating = row.id;
+          await env.db
+            .update(deployments)
+            .set({ updated_at: new Date(Date.now() + 1000).toISOString() })
+            .where(eq(deployments.id, row.id));
+        }
+        return response;
+      });
+      const routingWrites: Array<string> = [];
+      const put = env.ROUTING.put.bind(env.ROUTING);
+      vi.spyOn(env.ROUTING, 'put').mockImplementation(async (key, value, options) => {
+        if (compensating) {
+          routingWrites.push(`put ${key}`);
+        }
+        return put(key, value, options);
+      });
+      const remove = env.ROUTING.delete.bind(env.ROUTING);
+      vi.spyOn(env.ROUTING, 'delete').mockImplementation(async (key) => {
+        if (compensating) {
+          routingWrites.push(`delete ${key}`);
+        }
+        return remove(key);
+      });
+
+      const failed = await deploy('two');
+
+      expect(failed.id).toBeUndefined();
+      expect(compensating).toBeDefined();
+      expect(routingWrites).toEqual([]);
+      // The recovery that took over settles the deployment.
+      expect((await getDeployment(env.db, compensating!))?.status).toBe('compensating');
+      expect(await activeDeploymentId()).toBe(first.id);
+    });
+
     it('clears the pages a failed protected cutover prerendered', async () => {
       await deploy();
       // The next deployment prerendered a page before its cutover failed.
