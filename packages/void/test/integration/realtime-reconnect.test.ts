@@ -133,7 +133,7 @@ describe.each(['dev', 'preview'] as const)('realtime clients reconnecting in %s'
 
   it('reconnects at once when the browser comes back online', async () => {
     const network = stubWindow();
-    // The longest wait the backoff allows: 59 s.
+    // Near the longest wait the backoff allows: about 29.7 s, under the 30 s cap.
     vi.spyOn(Math, 'random').mockReturnValue(0.99);
     const proxy = await startProxy(new URL(base));
     onTestFinished(() => proxy.close());
