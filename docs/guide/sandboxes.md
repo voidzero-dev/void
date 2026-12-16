@@ -57,7 +57,19 @@ File operations live under `sandbox.files`: `readFile`, `writeFile`, `stat`, `ls
 
 To reach a server inside the container, await `sandbox.fetch(port, new Request(url))`. `sandbox.running()` checks whether the container is running; `sandbox.destroy()` stops it.
 
-On native Cloudflare deployments, `sandbox.fetch()` also supports WebSocket upgrade requests. Return its response from your Worker handler to connect the client to the container. WebSocket upgrades are currently unavailable on managed Void deployments.
+`sandbox.fetch()` also supports WebSocket upgrade requests, on native Cloudflare and managed Void deployments alike. Return its response from your Worker handler to connect the client to the container:
+
+```ts
+import { defineHandler } from 'void';
+import { getSandbox } from 'void/sandbox';
+
+export const GET = defineHandler(async (c) => {
+  const sandbox = await getSandbox('default');
+  return sandbox.fetch(3000, c.req.raw);
+});
+```
+
+On a managed platform, an open WebSocket counts as Sandbox activity, so the container is not stopped for inactivity while the socket is open. The inactivity timeout starts again when the socket closes. Managed deployments made before the platform supported Sandbox WebSockets reject upgrades; redeploy the app to use them.
 
 `getSandbox()` options include `inactivityTimeoutMs` (default ten minutes, maximum six hours), `enableInternet` (default `false`), and string `labels`. Internet access and labels take effect on the next container start. `binding` selects a custom native binding; managed platforms use the configured binding.
 
