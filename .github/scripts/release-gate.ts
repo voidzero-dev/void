@@ -137,11 +137,11 @@ export async function verifyCandidate(
     'build and typecheck (windows-latest)',
     'build and typecheck (ubuntu-latest)',
   ]);
-  for (const [os, count] of [
-    ['windows-latest', 6],
-    ['ubuntu-latest', 2],
+  for (const [os, units, count] of [
+    ['windows-latest', ['unit 1/2', 'unit 2/2'], 9],
+    ['ubuntu-latest', ['unit'], 2],
   ] as const) {
-    const shards = ['unit', ...Array.from({ length: count }, (_, i) => i + 1 + '/' + count)];
+    const shards = [...units, ...Array.from({ length: count }, (_, i) => i + 1 + '/' + count)];
     requireJobs(
       ci.jobs,
       shards.map((shard) => 'test (' + os + ', ' + shard + ')'),

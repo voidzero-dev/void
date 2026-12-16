@@ -39,7 +39,7 @@ function fixture(published = false) {
     'build and typecheck (windows-latest)',
     'build and typecheck (ubuntu-latest)',
     ...['unit', '1/2', '2/2'].map((s) => 'test (ubuntu-latest, ' + s + ')'),
-    ...['unit', '1/6', '2/6', '3/6', '4/6', '5/6', '6/6'].map(
+    ...['unit 1/2', 'unit 2/2', '1/9', '2/9', '3/9', '4/9', '5/9', '6/9', '7/9', '8/9', '9/9'].map(
       (s) => 'test (windows-latest, ' + s + ')',
     ),
   ]);
@@ -184,7 +184,11 @@ for (const [problem, change] of Object.entries({
       .get('actions/runs/2/jobs?filter=latest&per_page=100')
       .jobs.find((job) => job.name === 'smoke-test / smoke-test').conclusion = 'skipped';
   },
-  'incomplete Windows suite': (f) => {
+  'missing Windows unit shard': (f) => {
+    const { jobs } = f.data.get('actions/runs/1/jobs?filter=latest&per_page=100');
+    jobs.find((job) => job.name === 'test (windows-latest, unit 2/2)').conclusion = 'skipped';
+  },
+  'incomplete Windows integration suite': (f) => {
     f.data.get('actions/runs/1/jobs?filter=latest&per_page=100').jobs.pop();
   },
   'partial matrix': (f) => {
