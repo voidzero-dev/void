@@ -40,6 +40,11 @@ export type ReconnectPolicyOptions = {
   release?: () => void;
   /** Called after every change to the state, the retry or the tab's visibility. */
   onChange?: () => void;
+  /**
+   * The browser came back online or the tab became visible while the connection is open. After
+   * a laptop sleeps, that connection may be half-open, so a client can check it.
+   */
+  onWake?: () => void;
 };
 
 /**
@@ -198,6 +203,8 @@ export class ReconnectPolicy {
   private readonly onOnline = (): void => {
     if (this.state === 'retrying') {
       this.connect();
+    } else if (this.state === 'open') {
+      this.options.onWake?.();
     }
   };
 
@@ -224,5 +231,8 @@ export class ReconnectPolicy {
       }
     }
     this.options.onChange?.();
+    if (!hidden && this.state === 'open') {
+      this.options.onWake?.();
+    }
   };
 }

@@ -5,6 +5,7 @@ import { requestLocal } from '../../src/runtime/request-local.ts';
 import { defineRoom } from '../../src/runtime/ws/index.ts';
 import { createWebSocketDurableObject } from '../../src/runtime/ws/server.ts';
 import type { StandardSchemaV1 } from '../../src/standard-schema.ts';
+import { fakeWebSocketState } from '../helpers/websocket-state.ts';
 
 vi.mock('cloudflare:workers', () => ({ DurableObject: class {} }));
 
@@ -14,7 +15,7 @@ const schema: StandardSchemaV1 = {
 const route = { pattern: '/chat', params: [], className: 'ChatWs', bindingName: 'CHAT_WS' };
 
 it("runs each WebSocket message as its own request, signed in as the connection's user", async () => {
-  const state = { storage: {}, getWebSockets: () => [] } as unknown as DurableObjectState;
+  const state = fakeWebSocketState();
   const user = { id: 'u1', name: 'Ada' } as AuthUser;
   const webSocket = {
     readyState: 1,
