@@ -25,6 +25,9 @@ import {
   databaseTimestampMs,
 } from '../../src/deploy/recovery.ts';
 import {
+  DEPLOYMENT_COMPENSATION_RESERVE_MS,
+  DEPLOYMENT_CUTOVER_MS,
+  DEPLOYMENT_INVOCATION_MS,
   deploymentInputModule,
   getDeploymentOperation,
   processDeploymentBatch,
@@ -67,11 +70,11 @@ import {
   writeWorkerModuleIndex,
 } from '../../src/worker-modules.ts';
 import {
+  DURABLE_OBJECT_UPLOAD_OUT_OF_TIME,
   DURABLE_SNAPSHOT_BUDGET_MS,
   WORKER_UPLOAD_BUDGET_MS,
   WORKER_UPLOAD_IDLE_MS,
   WORKER_UPLOAD_MIN_ATTEMPT_MS,
-  WORKER_UPLOAD_OUT_OF_TIME,
 } from '../../src/worker-upload.ts';
 // oxlint-disable-next-line import/no-namespace -- The test replaces the upload deadline.
 import * as workerUpload from '../../src/worker-upload.ts';
@@ -2786,7 +2789,7 @@ describe('managed native Durable Objects', () => {
 
     // Too little of the run is left: nothing is sent.
     const sent = writes.length;
-    await expect(replay(Date.now() + 30_000)).rejects.toThrow(WORKER_UPLOAD_OUT_OF_TIME);
+    await expect(replay(Date.now() + 30_000)).rejects.toThrow(DURABLE_OBJECT_UPLOAD_OUT_OF_TIME);
     expect(writes).toHaveLength(sent);
     expect(currentRelease(worker)).toBe(second.id);
 
@@ -2842,29 +2845,17 @@ describe('managed native Durable Objects', () => {
         undefined,
         deadline,
       ),
-    ).rejects.toThrow(WORKER_UPLOAD_OUT_OF_TIME);
+    ).rejects.toThrow(DURABLE_OBJECT_UPLOAD_OUT_OF_TIME);
     expect(workers.map(currentRelease).sort((a, b) => String(a).localeCompare(String(b)))).toEqual(
       [first.id, second.id].sort((a, b) => String(a).localeCompare(String(b))),
     );
   });
 
-  it.each([
-    {
-      phase: 'application binding verification',
-      elapsed: 600_000,
-      readsBindings: false,
-      message:
-        'The deployment reached its time limit while verifying application Durable Object bindings.',
-    },
-    {
-      phase: 'Durable Object host upload',
-      elapsed: 570_000,
-      readsBindings: true,
-      message: WORKER_UPLOAD_OUT_OF_TIME,
-    },
-  ])('enforces the queued deadline during $phase', async ({ elapsed, readsBindings, message }) => {
-    const first = await deploy();
-    const worker = await durableObjectWorkerName(project.id, binding.className);
+  // How long the run leaves for its uploads.
+  const uploadWindowMs = DEPLOYMENT_INVOCATION_MS - DEPLOYMENT_COMPENSATION_RESERVE_MS;
+
+  /** Starts a queued deployment of release `two`, and returns how to run it. */
+  async function queuedDeploy() {
     const queuedEnv = {
       ...env,
       DEPLOYMENTS_QUEUE: { send: vi.fn(async () => {}) },
@@ -2883,35 +2874,111 @@ describe('managed native Durable Objects', () => {
     );
     await response.body?.cancel();
     const id = response.headers.get('x-void-deployment-id')!;
-    const candidate = `user-${project.slug}-${id}`;
+    return {
+      id,
+      candidate: `user-${project.slug}-${id}`,
+      run: () =>
+        processDeploymentBatch(
+          {
+            queue: 'void-deployments',
+            messages: [{ body: { deploymentId: id }, ack: vi.fn(), retry: vi.fn() }],
+          } as unknown as MessageBatch<unknown>,
+          queuedEnv,
+        ),
+    };
+  }
+
+  it('releases the custom Durable Object host after an application upload that used most of the run', async () => {
+    // A large application upload ended 30 seconds before the run's upload
+    // deadline. The host move needs one upload attempt and the time to undo
+    // it, so it used to fail before sending anything, and so did every retry.
+    const first = await deploy();
+    const worker = await durableObjectWorkerName(project.id, binding.className);
+    const queued = await queuedDeploy();
     const now = Date.now.bind(Date);
     vi.spyOn(Date, 'now').mockImplementation(
-      () => now() + (provider.state.hostScripts.has(candidate) ? elapsed : 0),
-    );
-    const fetchMock = vi.fn(globalThis.fetch);
-    vi.stubGlobal('fetch', fetchMock);
-    const sent = writes.filter((write) => write.name === worker).length;
-
-    await processDeploymentBatch(
-      {
-        queue: 'void-deployments',
-        messages: [{ body: { deploymentId: id }, ack: vi.fn(), retry: vi.fn() }],
-      } as unknown as MessageBatch<unknown>,
-      queuedEnv,
+      () =>
+        now() + (provider.state.hostScripts.has(queued.candidate) ? uploadWindowMs - 30_000 : 0),
     );
 
-    expect((await getDeployment(env.db, id))?.status).toBe('failed');
-    expect((await getDeploymentOperation(env.db, id))?.events.at(-1)?.event).toMatchObject({
-      event: 'error',
-      message,
+    await queued.run();
+
+    expect((await getDeploymentOperation(env.db, queued.id))?.events.at(-1)?.event).toMatchObject({
+      event: 'done',
+      deployment: queued.id,
     });
-    expect(
-      fetchMock.mock.calls.some(([url]) => String(url).endsWith(`/scripts/${candidate}/bindings`)),
-    ).toBe(readsBindings);
-    expect(provider.state.hostScripts.has(candidate)).toBe(false);
-    expect(writes.filter((write) => write.name === worker)).toHaveLength(sent);
-    expect(currentRelease(worker)).toBe(first.id);
+    expect((await getDeployment(env.db, queued.id))?.status).toBe('live');
+    expect(currentRelease(worker)).toBe(queued.id);
+    expect(currentRelease(worker)).not.toBe(first.id);
   });
+
+  it.each([
+    {
+      phase: 'application binding verification',
+      at: 'application upload',
+      elapsed: uploadWindowMs,
+      readsBindings: false,
+      message:
+        'The deployment reached its time limit while verifying application Durable Object bindings.',
+    },
+    {
+      // The host move keeps half of what is left of the cutover to undo it:
+      // 50 seconds, less than one attempt.
+      phase: 'Durable Object host upload',
+      at: 'host read',
+      elapsed: uploadWindowMs + DEPLOYMENT_CUTOVER_MS - 100_000,
+      readsBindings: true,
+      message: DURABLE_OBJECT_UPLOAD_OUT_OF_TIME,
+    },
+  ])(
+    'enforces the queued deadline during $phase',
+    async ({ at, elapsed, readsBindings, message }) => {
+      const first = await deploy();
+      const worker = await durableObjectWorkerName(project.id, binding.className);
+      const { id, candidate, run } = await queuedDeploy();
+      // The clock jumps once the application Worker exists, or once the host
+      // move reads the host.
+      let hostRead = false;
+      const now = Date.now.bind(Date);
+      vi.spyOn(Date, 'now').mockImplementation(
+        () =>
+          now() +
+          (provider.state.hostScripts.has(candidate) && (at === 'application upload' || hostRead)
+            ? elapsed
+            : 0),
+      );
+      const stubbed = globalThis.fetch;
+      const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        if (
+          url.endsWith(`/scripts/${worker}/bindings`) &&
+          provider.state.hostScripts.has(candidate)
+        ) {
+          hostRead = true;
+        }
+        return stubbed(input, init);
+      });
+      vi.stubGlobal('fetch', fetchMock);
+      const sent = writes.filter((write) => write.name === worker).length;
+
+      await run();
+
+      expect((await getDeployment(env.db, id))?.status).toBe('failed');
+      expect((await getDeploymentOperation(env.db, id))?.events.at(-1)?.event).toMatchObject({
+        event: 'error',
+        message,
+      });
+      expect(
+        fetchMock.mock.calls.some(([url]) =>
+          String(url).endsWith(`/scripts/${candidate}/bindings`),
+        ),
+      ).toBe(readsBindings);
+      expect(provider.state.hostScripts.has(candidate)).toBe(false);
+      expect(writes.filter((write) => write.name === worker)).toHaveLength(sent);
+      expect(currentRelease(worker)).toBe(first.id);
+    },
+  );
 
   it('adds another class without migrating or replacing the existing namespace', async () => {
     const first = await deploy();

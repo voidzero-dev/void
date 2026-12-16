@@ -28,6 +28,7 @@ import {
   writeWorkerModuleIndex,
 } from '../worker-modules.ts';
 import {
+  DURABLE_OBJECT_UPLOAD_OUT_OF_TIME,
   WORKER_UPLOAD_IDLE_MS,
   WORKER_UPLOAD_RESPONSE_MS,
   blobWorkerModule,
@@ -214,7 +215,10 @@ async function upload(
   // gets as long as the application upload had, but never past the end of a
   // queued deployment run's uploads. A stalled one is still cut by the idle
   // and response limits.
-  const deadline = workerUploadDeadline(replay?.deadline ?? runDeadline);
+  const deadline = workerUploadDeadline(
+    replay?.deadline ?? runDeadline,
+    DURABLE_OBJECT_UPLOAD_OUT_OF_TIME,
+  );
   const runLimited = deadline === runDeadline;
   // A release replays the application's modules; stream them like the
   // application upload so the whole bundle is never held in memory.
@@ -1021,7 +1025,7 @@ async function restoreObject(
     const packKey = releasePackKey(projectId, deploymentId);
     const progress = { reading: false };
     const packed = releasePackModules(env.STATIC_ASSETS_R2, packKey, modules, progress);
-    const replayDeadline = workerUploadDeadline(deadline);
+    const replayDeadline = workerUploadDeadline(deadline, DURABLE_OBJECT_UPLOAD_OUT_OF_TIME);
     const uploadStartedAt = Date.now();
     timing.modules = modules.length + 1;
     timing.moduleBytes = modules.reduce((sum, module) => sum + module.size, entry.size);
@@ -1076,9 +1080,10 @@ async function restoreObject(
 
 /**
  * Called only under the project cutover/rollback lock. Captures undo before each provider write.
- * `deadline` (epoch ms) is when a queued deployment run's uploads must end,
- * the uploads that undo this pass included. The recorded undo gets no
- * deadline: compensation runs it in the time this pass leaves.
+ * `deadline` (epoch ms) is when a queued deployment run's host moves must end
+ * (its cutover deadline), the uploads that undo this pass included. The
+ * recorded undo gets no deadline: compensation runs it in the time this pass
+ * leaves.
  * `beforeHost` runs before each host move; a caller moving hosts outside the
  * lock throws from it to stop once it no longer owns the operation.
  * `onlyFrom` limits the pass to hosts that still run that release. A host on

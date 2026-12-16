@@ -22,6 +22,7 @@ import {
   getProjectResources,
 } from '../db.ts';
 import type { Db } from '../db.ts';
+import { DEPLOYMENT_CUTOVER_MS } from '../deployment-execution.ts';
 import type { ApiEnv } from '../env.ts';
 import { createIsrStore } from '../isr-store.ts';
 import type { DeployLogger } from '../observability/logger.ts';
@@ -465,6 +466,11 @@ export async function publishWorkerDeployment(input: {
     }
     await assertDeploymentCanProceed(context.get('db'), deployment.id, projectId);
   };
+  // Host moves and the routing switch's provider writes may run past the run's
+  // deadline, into time the application upload cannot spend. A large upload
+  // otherwise left the hosts too little time to start.
+  const cutoverDeadline =
+    input.deadline === undefined ? undefined : input.deadline + DEPLOYMENT_CUTOVER_MS;
   input.currentStep = 'durable_objects';
   markPhase('durable_objects');
   try {
@@ -481,7 +487,7 @@ export async function publishWorkerDeployment(input: {
       deployment.id,
       manifest,
       undefined,
-      input.deadline,
+      cutoverDeadline,
       projectResources.filter((resource) => activeClasses.has(resource.binding_name)),
       assertOwnsCutover,
     );
@@ -529,7 +535,7 @@ export async function publishWorkerDeployment(input: {
       deployment.id,
       manifest,
       undefined,
-      input.deadline,
+      cutoverDeadline,
     );
     await putTrackedRouting(projectRouteKey(project), routingJson);
     input.routingSwitched = true;

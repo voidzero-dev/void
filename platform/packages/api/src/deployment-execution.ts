@@ -26,14 +26,19 @@ export type { DeploymentInput, DeploymentOperation } from './deployment-operatio
 // that invocation is gone, and never repeats its provider writes or SQL.
 export const DEPLOYMENT_INVOCATION_MS = 15 * 60 * 1000;
 export const DEPLOYMENT_EXECUTION_LEASE_MS = 18 * 60 * 1000;
-// Worker uploads of a run (the application, then each custom Durable Object
-// host) end this long before the invocation does. Each host upload also leaves
-// time before then to replay the committed release onto every host the run has
-// moved, so a failed run can undo them. This reserve then covers restoring
-// routing, queues and cron, and an undo slower than the move it reverts. The
-// other 10 minutes cover the 8-minute application upload budget and the steps
-// before it.
+// The application upload and the steps around it end this long before the
+// invocation does: the run's `deadline`. The other 10 minutes cover the
+// 8-minute application upload budget and the steps before it.
 export const DEPLOYMENT_COMPENSATION_RESERVE_MS = 5 * 60 * 1000;
+// The cutover's provider writes may run this long past the run's `deadline`,
+// out of the reserve above. These are the custom Durable Object host moves,
+// each of which replays the release from its pack (design doc 0098), and the
+// Workflow settings. The application upload can therefore never spend their
+// time. Each move keeps half of what is left to undo it, so this fits one that
+// starts at the deadline: about 35 seconds to read its snapshot and set up its
+// assets, and one upload attempt (`WORKER_UPLOAD_MIN_ATTEMPT_MS`), twice. The
+// last 90 seconds of the invocation restore routing, queues and cron.
+export const DEPLOYMENT_CUTOVER_MS = 210 * 1000;
 const MAX_PROGRESS_EVENTS = 1000;
 
 export async function installationDeploymentAdmissionClosed(
