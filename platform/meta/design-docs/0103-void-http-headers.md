@@ -35,7 +35,6 @@ gateway, the security scanner and the CLI. They grew one feature at a time.
     `X-Void-CLI-Version`, which any client may send.
 - **Filtering is per name and per site.**
   - Dispatch deletes client copies of `X-Void-Original-URL` and of the `void-access-` prefix.
-  - The private-preview hop deletes every `x-void-*`, Pages protocol headers included.
   - Each Durable Object hop deletes its own header by hand.
   - A new trusted header can be forged until someone remembers to add a delete.
 - **A list breaks under version skew.** Dispatch serves apps built with many SDK versions. A
@@ -72,12 +71,12 @@ already resolves deferred props inline. Removing it is cleanup.
 
 Each level has its own prefix and one filtering rule.
 
-| Level      | Prefix                                                                           | Who may send it                                       | Filtering rule                                                                                                                                                                                                                                                                                             | Enforced in                                                                                                            |
-| ---------- | -------------------------------------------------------------------------------- | ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| Asserted   | `Void-`                                                                          | Only a Void hop, after it verifies the fact           | Stripped from every request that enters Void from outside, and from every response that leaves Void                                                                                                                                                                                                        | Dispatch ingress and egress; the runtime entry when no stripping dispatch is in front; the preview hop; scanner copies |
-| Credential | `X-Void-Auth-`                                                                   | A caller holding the named secret                     | Taken, then stripped. Each edge first takes the credentials whose registry `readBy` names it: it compares each in constant time, records the verdict on the request scope and deletes the header. Hops that forward to a project or to app code then strip the prefix and every registered credential name | `takeVoidCredential()` at each edge's entry; dispatch ingress; runtime entry                                           |
-| Protocol   | `X-Void-` (any other), plus the existing `X-VoidPages*` family and `x-isr-cache` | Anyone: Void's browser code, the CLI, Void components | Passed through unchanged. Never trusted on its own: the reader validates the value, and any authority comes from the request's credential                                                                                                                                                                  | The reader                                                                                                             |
-| Standard   | none (`Purpose`, `Cf-Access-*`, `cf-connecting-ip`, …)                           | Browsers or Cloudflare                                | Per header, stated in the registry. Not renamed                                                                                                                                                                                                                                                            | The reader                                                                                                             |
+| Level      | Prefix                                                                           | Who may send it                                       | Filtering rule                                                                                                                                                                                                                                                                                             | Enforced in                                                                                                                                                              |
+| ---------- | -------------------------------------------------------------------------------- | ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Asserted   | `Void-`                                                                          | Only a Void hop, after it verifies the fact           | Stripped from every request that enters Void from outside, and from every response that leaves Void                                                                                                                                                                                                        | Dispatch ingress and egress; the runtime entry when no stripping dispatch is in front, and its exit when no dispatch is in front at all; the preview hop; scanner copies |
+| Credential | `X-Void-Auth-`                                                                   | A caller holding the named secret                     | Taken, then stripped. Each edge first takes the credentials whose registry `readBy` names it: it compares each in constant time, records the verdict on the request scope and deletes the header. Hops that forward to a project or to app code then strip the prefix and every registered credential name | `takeVoidCredential()` at each edge's entry; dispatch ingress; runtime entry                                                                                             |
+| Protocol   | `X-Void-` (any other), plus the existing `X-VoidPages*` family and `x-isr-cache` | Anyone: Void's browser code, the CLI, Void components | Passed through unchanged. Never trusted on its own: the reader validates the value, and any authority comes from the request's credential                                                                                                                                                                  | The reader                                                                                                                                                               |
+| Standard   | none (`Purpose`, `Cf-Access-*`, `cf-connecting-ip`, …)                           | Browsers or Cloudflare                                | Per header, stated in the registry. Not renamed                                                                                                                                                                                                                                                            | The reader                                                                                                                                                               |
 
 An unregistered header with a reserved prefix that arrives from outside:
 
@@ -267,15 +266,19 @@ much dispatch strips:
 
 - **absent:** native Cloudflare, dev, Node, build-time prerender. The runtime strips every asserted
   header.
-- **`'1'`:** an older platform whose dispatch strips only `void-access-*`. The runtime strips every
-  other asserted header and keeps `Void-Access-*`.
+- **`'1'`:** an older platform whose dispatch deletes client copies of `void-access-*` and
+  `X-Void-Original-URL`, and sets both legitimately. The runtime strips every other asserted header
+  and keeps those, so a newer SDK on an older platform keeps `getAccessIdentity()` and
+  `c.originalUrl()`.
 - **`'2'`:** a platform whose dispatch runs `stripAtVoidEdge`. The runtime strips nothing asserted.
 
 Older SDKs only check that the binding is defined, so `'2'` keeps working for them, and no 2.0
 removal step is needed. `hasPlatformAccess()` checks the same thing.
 
-The runtime doesn't strip responses. Its `Void-*` response headers are signals for dispatch, which
-reads them and then strips every response.
+On exit, the runtime strips asserted response headers only when the binding is absent, so
+`X-Void-No-Match` and `X-Void-Asset-Miss` no longer reach browsers on native, Node or in dev.
+Under `'1'` and `'2'` they are signals that dispatch reads before it strips them, so the runtime
+leaves them. An older dispatch deletes exactly those signals and the shared-cache stamp.
 
 Framework Workers (Astro, TanStack Start) have no Void entry on each request. The wrapper from
 `generateWrapperSource` exists only for crons, queues, migrations, readiness or ISR. Behind a
@@ -314,9 +317,9 @@ These stay public:
 - `/internal/ai-logging`: kept for 1.8.x proxies.
 
 **Preview hop and scanner copies.** `previews.ts` replaces its `x-void-*` strip with
-`stripAtVoidEdge`, plus its existing `Cookie`, `Authorization` and `cf-access-*` deletes. Pages
-protocol headers now reach previews. Scanner runtime copies strip both directions, so scans see
-what production dispatch forwards.
+`stripAtVoidEdge`, plus its existing `Cookie`, `Authorization` and `cf-access-*` deletes, so the
+preview hop strips what dispatch strips. Scanner runtime copies strip both directions, so scans
+see what production dispatch forwards.
 
 **CI.** A test in `packages/edge` parses production sources in `packages/*/src`,
 `platform/packages/*/src` and `platform/scripts`, excluding `platform/scripts/fixtures/*` (app
@@ -325,8 +328,10 @@ code). It reports:
 - any string or template literal outside the registry that contains a registered name, legacy name
   or `next` name anywhere in it, case-insensitively. This catches names inside generated-code
   strings;
-- any `X-Void-…` or `x-void-…` token, or `Void-` followed by a capital letter, anywhere in a
-  literal;
+- any `X-Void-…` or `x-void-…` token anywhere in a literal, or a `Void-` token followed by a
+  capital letter that is shaped like a header name (`Void-Word` or `Void-Word-Word`, ending the
+  literal or followed by `:`). A short allowlist in the test covers prose and user agents that
+  match, such as `'Void-Security-Webhook/1'`;
 - a lowercase `void-` literal in a header position: a `Headers` method, `c.req.header()` or a key
   of a headers object.
 
@@ -392,15 +397,15 @@ in dispatch, the proxy and the API first. Only then do dispatch and the operator
 
 ## Migration and version skew
 
-| Case                                            | What happens                                                                                                                                                                                                                                                                                                                    |
-| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Older SDK app behind a newer dispatch           | Dispatch reads `X-VoidPages` and the other protocol headers as today. It strips only legacy asserted names (`X-Void-No-Match`, `X-Void-Original-URL`, …), after reading the response signals. During the asserted renames it sets both `Void-Original-URL` and `X-Void-Original-URL`. The app keeps working without a redeploy. |
-| Newer SDK app behind an older dispatch          | The Worker's binding is `'1'` or absent, so the runtime strips asserted headers itself and keeps `Void-Access-*` under `'1'`. The CLI's `MIN_PLATFORM_VERSION` rises to the release that ships the strip, so `void deploy` refuses the older platform.                                                                          |
-| Platform calls an older SDK Worker              | The API, dispatch and proxy send both `X-Void-Auth-Project` and `x-void-internal` until 2.0.                                                                                                                                                                                                                                    |
-| Old CLI against a newer API                     | The API accepts the probe on installer routes for one release, with a warning.                                                                                                                                                                                                                                                  |
-| External scheduler on a native framework Worker | `x-void-internal` is accepted as a legacy name for `X-Void-Auth-Cron` until 2.0, with a deprecation warning in logs.                                                                                                                                                                                                            |
-| Dev scripts                                     | `x-void-dev-trigger` is accepted until 2.0. The printed curl uses the new name.                                                                                                                                                                                                                                                 |
-| Rollback of dispatch below the strip release    | Refused (below). Otherwise Workers carrying `'2'` would trust a forged `Void-Original-URL`, and `c.originalUrl()` would return it.                                                                                                                                                                                              |
+| Case                                            | What happens                                                                                                                                                                                                                                                                                                                                              |
+| ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Older SDK app behind a newer dispatch           | Dispatch reads `X-VoidPages` and the other protocol headers as today. It strips only legacy asserted names (`X-Void-No-Match`, `X-Void-Original-URL`, …), after reading the response signals. During the asserted renames it sets both `Void-Original-URL` and `X-Void-Original-URL`. The app keeps working without a redeploy.                           |
+| Newer SDK app behind an older dispatch          | The Worker's binding is `'1'` or absent, so the runtime strips asserted headers itself. Under `'1'` it keeps `Void-Access-*` and `X-Void-Original-URL`, which that dispatch strips and sets, so `c.originalUrl()` keeps working. The CLI's `MIN_PLATFORM_VERSION` rises to the release that ships the strip, so `void deploy` refuses the older platform. |
+| Platform calls an older SDK Worker              | The API, dispatch and proxy send both `X-Void-Auth-Project` and `x-void-internal` until 2.0.                                                                                                                                                                                                                                                              |
+| Old CLI against a newer API                     | The API accepts the probe on installer routes for one release, with a warning.                                                                                                                                                                                                                                                                            |
+| External scheduler on a native framework Worker | `x-void-internal` is accepted as a legacy name for `X-Void-Auth-Cron` until 2.0, with a deprecation warning in logs.                                                                                                                                                                                                                                      |
+| Dev scripts                                     | `x-void-dev-trigger` is accepted until 2.0. The printed curl uses the new name.                                                                                                                                                                                                                                                                           |
+| Rollback of dispatch below the strip release    | Refused (below). Otherwise Workers carrying `'2'` would trust a forged `Void-Original-URL`, and `c.originalUrl()` would return it.                                                                                                                                                                                                                        |
 
 The invariant: the API provisions `__VOID_ACCESS_IDENTITY = '2'` only when dispatch already
 strips. Hosted deploys dispatch before the API, and a self-hosted upgrade pauses traffic until the
@@ -421,13 +426,13 @@ up new names on their next deploy. Removing legacy names is a 2.0 change outside
 
 The release that ships the asserted strip and binding value `'2'` becomes the rollback floor.
 
-- `drizzle/compatibility.json` gains `"rollbackFloor": "<that version>"`. Release preparation drops
-  every `rollbackSafeFrom` entry below it, and `release-prepare.ts` fails if one comes back.
-- `void platform rollback --runtime` already refuses any runtime that the installed manifest's
-  `rollbackSafeFrom` doesn't list.
-- On hosted, `void platform worker rollback dispatch <version>` and `rollback-all` refuse a dispatch
-  version below the floor. Hosted deploys tag dispatch versions with the platform version
-  (`--tag`). `prepareWorkerRollback` refuses an untagged version or one tagged below the floor.
+- The runtime manifest's `safetyProtocols` gains `headerStrip: 0 | 1`, next to `sandboxDrain`.
+  The floor release sets it to `1`, and the installation checkpoint records the installed value.
+  `void platform rollback` refuses a target whose `headerStrip` is below the installed one, the
+  same way it refuses an older `sandboxDrain` (`platform-management.ts`).
+- On hosted, deploys will tag dispatch versions with the platform version, from the floor release
+  on. `void platform worker rollback dispatch <version>` and `rollback-all` refuse an untagged
+  dispatch version or one tagged below the floor (`prepareWorkerRollback`).
 - [Operations](../operations.md) notes the floor and the command to roll forward instead.
 
 ## Hosted deploy order
@@ -448,6 +453,10 @@ entrypoints ship in two releases:
   headers, including the framework gap. It lists every `public` entry: `Void-Access-*`,
   `X-Void-Auth-Cron`, `X-Void-Auth-Dev`, `X-Void-Routing`, `X-Void-Deploy-Idempotency-Key`, the
   webhook headers, and the standard headers Void reads.
+- `docs/reference/headers.md` also says that a CDN in front of a native deploy must vary on
+  `X-VoidPages` and `X-VoidPages-Version`.
+- Update `guide/edge/revalidation.md`, whose cache-bypass list names two `Void-Access-*` headers
+  while the code bypasses on the whole prefix.
 - Update `guide/jobs.md`, `guide/queues.md` and `guide/email/sending.md` for the renamed
   credentials, with the legacy names and their 2.0 removal.
 - Document the installer credential and the rollback refusal in the platform administration guide
@@ -460,12 +469,14 @@ fail on the code before it.
 
 1. Registry with split exports, the substring-aware literal test with a baseline, and the reference
    page. No behavior change.
-2. The asserted strip: dispatch ingress and egress, the runtime entry under the binding values, the
-   preview hop and scanner copies. Binding value `'2'`, the rollback floor and the operations note.
+2. The asserted strip: dispatch ingress and egress, the runtime entry and exit under the binding
+   values, the preview hop and scanner copies. Binding value `'2'`, the rollback floor and the
+   operations note.
    - Tests: a `Void-Future` request header doesn't reach the project, and a `Void-Future` response
      header doesn't reach the client, both through `dispatcher.fetch` with a fake namespace.
-     `/health` with the probe still answers. A forged `Void-Access-Email` and a forged
-     `c.originalUrl()` are rejected on native. A rollback below the floor is refused.
+     `/health` with the probe still answers. On native, a raw `c.req.header('Void-Access-Email')`
+     echo returns nothing for a forged header, and a 404 carries no `X-Void-No-Match`. A
+     rollback below the floor is refused.
 3. Credential plumbing under today's names: take, then strip, at every edge. The runtime takes
    credentials before app middleware. Constant-time compares everywhere.
    - Tests: in workerd, app global middleware on `POST /__void/scheduled` sees no `x-void-internal`

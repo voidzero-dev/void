@@ -275,8 +275,10 @@ Docs: `installation/domains.md`.
   and `cf-access-*`. Phase 16 strips every other client `x-void-*` too, a prefix
   `Void-Access-*` does not match. `cf-access-*` stays with the token replay record. No exploit is
   known. Status: replaced by [record 0103](./0103-void-http-headers.md), which strips by trust
-  level: every `Void-*` header at dispatch and the runtime, and credentials after their reader
-  takes them. Protocol `X-Void-*` headers such as `X-VoidPages` pass by design.
+  level. Dispatch strips every `Void-*` header in both directions, and a Void Worker strips them
+  itself when no stripping dispatch is in front. Credentials are stripped after their reader takes
+  them. Framework Workers on native Cloudflare aren't covered, since Void has no entry on each of
+  their requests. Protocol `X-Void-*` headers such as `X-VoidPages` pass by design.
 - **Code fix**: deleting a project loses its history. Deployments are deleted
   (`api/src/db/resources.ts:176`), `project_access_events` cascade (`api/src/schema.ts:579-581`),
   and secret writes (`api/src/db/secrets.ts`) record no actor. Add `project_audit_events`, with no
