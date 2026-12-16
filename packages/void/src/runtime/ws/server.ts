@@ -6,6 +6,7 @@ import { FORWARDED_SESSION_HEADER, requestSessionCookies } from '../auth/respons
 import { withAuthState } from '../auth/state.ts';
 import { withRuntimeEnv } from '../env/runtime.ts';
 import type { CloudEnv } from '../handler/index.ts';
+import { HEARTBEAT_PING, HEARTBEAT_PONG } from './heartbeat.ts';
 import type {
   AnyWebSocketDefinition,
   RoomActionContext,
@@ -376,6 +377,11 @@ export function createWebSocketDurableObject(
       // Every other method stays `#`-private so it never joins that RPC surface.
       super(state, env);
       this.state = state;
+      // connect() pings to find a half-open socket. The runtime answers without waking the
+      // room, so neither onMessage nor the client schema ever sees the ping.
+      state.setWebSocketAutoResponse(
+        new WebSocketRequestResponsePair(HEARTBEAT_PING, HEARTBEAT_PONG),
+      );
     }
 
     fetch(request: Request): Promise<Response> {

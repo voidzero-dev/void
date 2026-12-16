@@ -1,3 +1,4 @@
+import { ReconnectPolicy } from '../reconnect.ts';
 import type { LiveReadyEvent } from './index.ts';
 
 export type EventSourceLike = {
@@ -30,7 +31,6 @@ export type LiveClientConnectionOptions = {
   onError: (error: Event | Error) => void;
 };
 
-const MAX_RETRY_DELAY_MS = 30_000;
 /**
  * How long an open stream may go without a `ready` event before the client takes it for a server
  * from before `ready` existed. A current server sends `ready` as soon as the stream opens.
@@ -39,79 +39,73 @@ const READY_TIMEOUT_MS = 1000;
 /** The operations per control request a server from before `ready` allows by default. */
 const LEGACY_MAX_OPERATIONS = 100;
 
-/** `retryDelay` doubled for each failure in a row, up to 30 seconds, varied by up to 20%. */
-export function backoff(retryDelay: number, attempt: number): number {
-  const base = Math.min(MAX_RETRY_DELAY_MS, Math.max(retryDelay, 1) * 2 ** attempt);
-  return base * (0.8 + Math.random() * 0.4);
-}
-
 /**
- * The client's one `EventSource`, with one backoff timer and the hidden-tab release. It knows
- * nothing about subscriptions: the server forgets a connection's subscriptions with its stream,
- * so `generation` goes up on every drop and whatever the server held belongs to the old one.
+ * The client's one `EventSource`, reopened by the shared reconnect policy. It knows nothing about
+ * subscriptions: the server forgets a connection's subscriptions with its stream, so `generation`
+ * goes up on every drop and whatever the server held belongs to the old one.
  */
 export class LiveClientConnection {
-  state: LiveConnectionState = 'closed';
   generation = 0;
   /** The most operations one control request may carry: from `ready`, or 100 until it arrives. */
   maxOperations: number = LEGACY_MAX_OPERATIONS;
-  /** While `connecting` waits to reopen: when, and why the stream dropped. */
-  retry: { at: number; error: Error } | null = null;
-  hidden = false;
 
-  private wanted = false;
-  /** The tab stayed hidden for `releaseHiddenAfter`, so the stream stays closed until it's visible. */
-  private released = false;
   private source: EventSourceLike | null = null;
-  private timer: ReturnType<typeof setTimeout> | null = null;
-  private hiddenTimer: ReturnType<typeof setTimeout> | null = null;
   private readyTimer: ReturnType<typeof setTimeout> | null = null;
-  /** Failures in a row, for the backoff. */
-  private attempt = 0;
-  private readonly page: Document | undefined;
+  private readonly policy: ReconnectPolicy;
 
   constructor(private readonly options: LiveClientConnectionOptions) {
-    this.page = options.releaseHiddenAfter === false ? undefined : globalThis.document;
+    this.policy = new ReconnectPolicy({
+      delay: options.retryDelay,
+      releaseHiddenAfter: options.releaseHiddenAfter,
+      open: () => this.open(),
+      release: () => this.closeSource(),
+      onChange: options.onChange,
+    });
+  }
+
+  get state(): LiveConnectionState {
+    const { state } = this.policy;
+    return state === 'retrying' ? 'connecting' : state;
+  }
+
+  /** While `connecting` waits to reopen: when, and why the stream dropped. */
+  get retry(): { at: number; error: Error } | null {
+    return this.policy.retry;
+  }
+
+  /** The tab is hidden, and that holds back retries. */
+  get hidden(): boolean {
+    return this.policy.hidden && this.policy.pausesWhenHidden;
   }
 
   /** Opens the stream while something needs it, and closes it once nothing does. */
   want(wanted: boolean): void {
-    if (wanted === this.wanted) {
-      return;
-    }
-    this.wanted = wanted;
-    this.watchVisibility(wanted);
     if (wanted) {
-      this.connect();
+      this.policy.start();
     } else {
-      this.stop('closed');
+      this.close();
     }
   }
 
   /** A control request failed, so the server's view is unknown: start over on a new stream. */
   drop(error: Error): void {
     if (this.source) {
-      this.lost(error);
+      this.closeSource();
+      this.policy.lost(error);
     }
   }
 
   /** Control requests are getting through, so the next failure backs off from the start. */
   healthy(): void {
-    this.attempt = 0;
+    this.policy.healthy();
   }
 
   close(): void {
-    this.wanted = false;
-    this.watchVisibility(false);
-    this.stop('closed');
+    this.closeSource();
+    this.policy.stop();
   }
 
-  private connect(): void {
-    this.clearTimer();
-    if (this.released) {
-      this.set('paused');
-      return;
-    }
+  private open(): void {
     const source = new this.options.eventSource(this.options.streamUrl(), {
       withCredentials: this.options.withCredentials,
     });
@@ -124,9 +118,7 @@ export class LiveClientConnection {
     const opened = (maxOperations: number): void => {
       this.clearReadyTimer();
       this.maxOperations = maxOperations;
-      if (this.state !== 'open') {
-        this.set('open');
-      }
+      this.policy.opened();
     };
     source.addEventListener(
       'open',
@@ -152,35 +144,9 @@ export class LiveClientConnection {
       this.options.onError(event);
       if (this.source === source) {
         // The client reopens the stream itself, so the browser doesn't reconnect behind it.
-        this.lost(new Error('live: connection lost.'));
+        this.drop(new Error('live: connection lost.'));
       }
     });
-    this.set('connecting');
-  }
-
-  /** The stream dropped or failed to open: reopen after the backoff, or once the tab is visible. */
-  private lost(error: Error): void {
-    this.closeSource();
-    if (!this.wanted) {
-      this.set('closed');
-    } else if (this.hidden) {
-      this.set('paused');
-    } else {
-      const delay = backoff(this.options.retryDelay, this.attempt);
-      this.attempt += 1;
-      this.retry = { at: Date.now() + delay, error };
-      this.timer = setTimeout(() => this.connect(), delay);
-      this.set('connecting');
-    }
-  }
-
-  private stop(state: 'closed' | 'paused'): void {
-    this.clearTimer();
-    this.closeSource();
-    if (state === 'closed') {
-      this.attempt = 0;
-    }
-    this.set(state);
   }
 
   private closeSource(): void {
@@ -192,86 +158,10 @@ export class LiveClientConnection {
     }
   }
 
-  private clearTimer(): void {
-    if (this.timer !== null) {
-      clearTimeout(this.timer);
-      this.timer = null;
-    }
-    this.retry = null;
-  }
-
-  private set(state: LiveConnectionState): void {
-    this.state = state;
-    this.options.onChange();
-  }
-
-  private startHiddenTimer(): void {
-    this.hiddenTimer = setTimeout(() => {
-      this.hiddenTimer = null;
-      this.released = true;
-      if (this.state !== 'closed') {
-        this.stop('paused');
-      }
-    }, this.options.releaseHiddenAfter as number);
-  }
-
   private clearReadyTimer(): void {
     if (this.readyTimer !== null) {
       clearTimeout(this.readyTimer);
       this.readyTimer = null;
     }
   }
-
-  /**
-   * Listens for the tab's visibility only while the stream is needed, and reads it afresh each
-   * time it's needed again.
-   */
-  private watchVisibility(watch: boolean): void {
-    if (!this.page) {
-      return;
-    }
-    this.clearHiddenTimer();
-    this.released = false;
-    if (watch) {
-      this.page.addEventListener('visibilitychange', this.onVisibilityChange);
-      this.hidden = this.page.visibilityState === 'hidden';
-      if (this.hidden) {
-        this.startHiddenTimer();
-      }
-    } else {
-      this.page.removeEventListener('visibilitychange', this.onVisibilityChange);
-      this.hidden = false;
-    }
-  }
-
-  private clearHiddenTimer(): void {
-    if (this.hiddenTimer !== null) {
-      clearTimeout(this.hiddenTimer);
-      this.hiddenTimer = null;
-    }
-  }
-
-  private readonly onVisibilityChange = (): void => {
-    const hidden = this.page?.visibilityState === 'hidden';
-    if (hidden === this.hidden) {
-      return;
-    }
-    this.hidden = hidden;
-    if (hidden) {
-      this.startHiddenTimer();
-      if (this.timer !== null) {
-        // A reconnect waits for the tab to be visible.
-        this.stop('paused');
-        return;
-      }
-    } else {
-      this.clearHiddenTimer();
-      this.released = false;
-      if (this.state === 'paused' && this.wanted) {
-        this.connect();
-        return;
-      }
-    }
-    this.options.onChange();
-  };
 }

@@ -7,6 +7,7 @@ import {
   __registerWebSocketRoutes,
 } from '../../src/runtime/ws/server.ts';
 import type { StandardSchemaV1 } from '../../src/standard-schema.ts';
+import { fakeWebSocketState } from '../helpers/websocket-state.ts';
 
 vi.mock('cloudflare:workers', () => ({ DurableObject: class {} }));
 
@@ -135,7 +136,7 @@ describe('server-side room actions', () => {
 });
 
 describe('room action dispatch inside the Durable Object', () => {
-  const state = {} as unknown as DurableObjectState;
+  const state = fakeWebSocketState();
   const definition = defineRoom({
     messages,
     actions: {

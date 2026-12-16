@@ -577,6 +577,7 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
 
   afterEach(() => {
     vi.useRealTimers();
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
     (globalThis as { location?: unknown }).location = originalLocation;
   });
@@ -643,15 +644,15 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
       error: { code: 'TOPIC_FULL', retryable: true },
     });
     const firstDelay = (retrying as { retryAt: number }).retryAt - Date.now();
-    expect(firstDelay).toBeGreaterThanOrEqual(800);
-    expect(firstDelay).toBeLessThanOrEqual(1200);
+    expect(firstDelay).toBeGreaterThanOrEqual(0);
+    expect(firstDelay).toBeLessThanOrEqual(1000);
     expect(settled).toBe(false);
 
     await vi.advanceTimersByTimeAsync(firstDelay);
     const second = statuses.at(-1) as { state: string; retryAt: number };
     expect(second.state).toBe('retrying');
-    // The delay doubles.
-    expect(second.retryAt - Date.now()).toBeGreaterThanOrEqual(1600);
+    // The limit doubles.
+    expect(second.retryAt - Date.now()).toBeLessThanOrEqual(2000);
 
     await vi.advanceTimersByTimeAsync(2400);
     await pending;
@@ -898,6 +899,8 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
 
   it('backs off between failed reconnects and starts over once the restore succeeds', async () => {
     vi.useFakeTimers();
+    // Halfway through each random delay, so every delay is half its limit.
+    vi.spyOn(Math, 'random').mockReturnValue(0.5);
     const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => ackAll(init));
     const statuses: Array<LiveSubscriptionStatus> = [];
     const live = openLive(fetchMock, { retryDelay: 1000 });
@@ -921,10 +924,7 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
       MockEventSource.instances.at(-1)?.emit('error', new Event('error'));
     }
     const expected = [1000, 2000, 4000, 8000, 16_000, 30_000];
-    for (const [index, delay] of delays.entries()) {
-      expect(delay).toBeGreaterThanOrEqual(expected[index] * 0.8);
-      expect(delay).toBeLessThanOrEqual(expected[index] * 1.2);
-    }
+    expect(delays).toEqual(expected.map((limit) => limit / 2));
     expect(MockEventSource.instances).toHaveLength(7);
 
     const retrying = statuses.at(-1) as Extract<LiveSubscriptionStatus, { state: 'retrying' }>;
@@ -1370,6 +1370,8 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
 
   it('keeps backing off when the stream reopens but restoring fails', async () => {
     vi.useFakeTimers();
+    // Near the top of each random delay, so a doubled limit shows in the delay.
+    vi.spyOn(Math, 'random').mockReturnValue(0.9);
     let failRestore = false;
     const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
       if (failRestore) {
@@ -1398,7 +1400,7 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
     const retrying = statuses.at(-1) as Extract<LiveSubscriptionStatus, { state: 'retrying' }>;
     expect(retrying).toMatchObject({ state: 'retrying', error: { message: 'Failed to fetch' } });
     // The second failure in a row: the delay doubled instead of starting over at open.
-    expect(retrying.retryAt - Date.now()).toBeGreaterThanOrEqual(1600);
+    expect(retrying.retryAt - Date.now()).toBe(1800);
     await vi.advanceTimersByTimeAsync(retrying.retryAt - Date.now());
     openStream(MockEventSource.instances[2]);
     await flushMicrotasks(20);
@@ -1727,7 +1729,8 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
       await vi.advanceTimersByTimeAsync(10 * 60_000);
 
       expect(source.closed).toBe(false);
-      expect(page.listeners.size).toBe(0);
+      // It still listens, to reconnect at once when the tab is visible again.
+      expect(page.listeners.size).toBe(1);
     });
 
     it('stops listening for visibility changes when closed', async () => {
