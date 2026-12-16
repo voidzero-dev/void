@@ -139,9 +139,7 @@ describe('project token command', () => {
     await runProjectTokenCommand(root, { ...args, action: 'list', scopes: [] });
     const lines = output.mock.calls.map(([line]) => String(line));
     expect(
-      lines.some((line) =>
-        /credential-2 +active +2999-10-18 +deploy, secrets +secrets-sync/.test(line),
-      ),
+      lines.some((line) => /credential-2 +active +2999-10-18 +secrets +secrets-sync/.test(line)),
     ).toBe(true);
   });
 

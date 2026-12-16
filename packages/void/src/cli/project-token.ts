@@ -28,7 +28,7 @@ async function resolveTarget(root: string, args: TokenArgs) {
 
 /** What a credential can do, as `token list` and `create` show it. */
 function describeAccess(scopes: ReadonlyArray<string> = []): string {
-  return scopes.includes('secrets') ? 'deploy, secrets' : 'deploy';
+  return scopes.includes('secrets') ? 'secrets' : 'deploy';
 }
 
 function printIssued(
@@ -97,7 +97,7 @@ export async function runProjectTokenCommand(root: string, args: TokenArgs): Pro
     const prefix = tablePrefix();
     console.log(prefix);
     console.log(
-      `${prefix}${dim('id                                    status   expires     access           name')}`,
+      `${prefix}${dim('id                                    status   expires     access   name')}`,
     );
     for (const row of rows) {
       const status = row.revokedAt
@@ -106,7 +106,7 @@ export async function runProjectTokenCommand(root: string, args: TokenArgs): Pro
           ? 'expired'
           : 'active';
       console.log(
-        `${prefix}${row.id.padEnd(38)}${status.padEnd(9)}${row.expiresAt.slice(0, 10)}  ${describeAccess(row.scopes).padEnd(17)}${row.name}`,
+        `${prefix}${row.id.padEnd(38)}${status.padEnd(9)}${row.expiresAt.slice(0, 10)}  ${describeAccess(row.scopes).padEnd(9)}${row.name}`,
       );
     }
     if (rows.length === 0) {

@@ -484,9 +484,9 @@ export const projectDeployCredentials = pgTable(
       .references(() => users.id),
     name: text('name').notNull(),
     /**
-     * Access beyond `void deploy`, opted into when the credential is created.
-     * Empty for deploy-only credentials, including every credential issued
-     * before scopes existed.
+     * What the credential is for, chosen when it is created. Empty for a
+     * deploy credential, including every credential issued before scopes
+     * existed; `{secrets}` for a secrets credential, which cannot deploy.
      */
     scopes: text('scopes')
       .array()

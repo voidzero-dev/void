@@ -442,7 +442,7 @@ type ProjectInvitationDelivery = {
 export type ProjectDeployCredentialResponse = {
   id: string;
   name: string;
-  /** Access beyond deploy. Platforms that predate scopes leave it out. */
+  /** `['secrets']` for a secrets token. Platforms that predate scopes leave it out. */
   scopes?: Array<ProjectTokenScope>;
   createdAt: string;
   expiresAt: string;

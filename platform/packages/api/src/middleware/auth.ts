@@ -40,9 +40,8 @@ import { isAdminSuspended } from '../suspension.ts';
  * `:id` is matched against `payload.project` by the caller — the entries
  * below carry a `null` segment placeholder for the project id.
  *
- * A CI credential created with the `secrets` scope may also write the
- * project's secrets (`SECRETS_SCOPE_ALLOWLIST`). Nothing returns a stored
- * value, so the scope is write-only: `GET /secrets` lists names alone.
+ * A CI credential created with the `secrets` scope uses
+ * `SECRETS_TOKEN_ALLOWLIST` instead: it can manage secrets and cannot deploy.
  */
 type DeployAllowEntry = Readonly<{ method: string; segments: ReadonlyArray<string | null> }>;
 const DEPLOY_TOKEN_ALLOWLIST: ReadonlyArray<DeployAllowEntry> = [
@@ -62,29 +61,35 @@ const DEPLOY_TOKEN_ALLOWLIST: ReadonlyArray<DeployAllowEntry> = [
   { method: 'POST', segments: ['projects', null, 'deploy'] },
 ];
 
-/** Endpoints `void secret put`, `sync` and `delete` call, for credentials with the `secrets` scope. */
-const SECRETS_SCOPE_ALLOWLIST: ReadonlyArray<DeployAllowEntry> = [
+/**
+ * Endpoints a CI credential with the `secrets` scope may call: enough to find
+ * its project, list secret names, and put or delete secrets — what
+ * `void secret list`, `put`, `sync` and `delete` need. No endpoint returns a
+ * stored value, so the token is write-only, and it cannot deploy.
+ */
+const SECRETS_TOKEN_ALLOWLIST: ReadonlyArray<DeployAllowEntry> = [
+  { method: 'GET', segments: ['projects'] },
+  { method: 'GET', segments: ['projects', 'resolve'] },
+  { method: 'GET', segments: ['projects', null] },
+  { method: 'GET', segments: ['projects', null, 'secrets'] },
   { method: 'PUT', segments: ['projects', null, 'secrets', ':secretName'] },
   { method: 'DELETE', segments: ['projects', null, 'secrets', ':secretName'] },
 ];
 
 /**
- * Returns `true` when `method`+`path` is on the deploy-token allowlist for the
- * given project scope. `path` is matched as exact, slash-split segments so a
+ * Returns `true` when `method`+`path` is on `allowlist` for the given
+ * project scope. `path` is matched as exact, slash-split segments so a
  * sibling like `/deploy/upload-urls` can never be confused with `/deploy`. The
  * `null` placeholder in an entry matches exactly the scoped project id, so a
  * P-scoped token can never reach another project's path.
  */
 function isDeployTokenAllowed(
+  allowlist: ReadonlyArray<DeployAllowEntry>,
   method: string,
   path: string,
   projectScope: string,
-  credentialScopes: ReadonlyArray<ProjectCredentialScope>,
 ): boolean {
   const segments = path.split('/').filter((segment) => segment.length > 0);
-  const allowlist = credentialScopes.includes('secrets')
-    ? [...DEPLOY_TOKEN_ALLOWLIST, ...SECRETS_SCOPE_ALLOWLIST]
-    : DEPLOY_TOKEN_ALLOWLIST;
   return allowlist.some((entry) => {
     if (entry.method !== method || entry.segments.length !== segments.length) {
       return false;
@@ -324,16 +329,26 @@ export const authMiddleware: MiddlewareHandler<ApiEnv> = async (context, next) =
       credentialScopes = credential.scopes;
     }
     // Default-deny: a deploy token may only reach the handful of endpoints the
-    // real `void deploy` flow needs, and only for its own project. The
-    // deploy.ts cross-project guard remains as defense-in-depth.
-    if (
-      !isDeployTokenAllowed(context.req.method, context.req.path, payload.project, credentialScopes)
-    ) {
+    // real `void deploy` flow needs, and only for its own project; a secrets
+    // token only the secret endpoints. The deploy.ts cross-project guard
+    // remains as defense-in-depth.
+    const secretsToken = credentialScopes.includes('secrets');
+    const projectScope = payload.project;
+    const allowed = (allowlist: ReadonlyArray<DeployAllowEntry>) =>
+      isDeployTokenAllowed(allowlist, context.req.method, context.req.path, projectScope);
+    if (!allowed(secretsToken ? SECRETS_TOKEN_ALLOWLIST : DEPLOY_TOKEN_ALLOWLIST)) {
+      if (secretsToken) {
+        return context.json(
+          {
+            error: 'forbidden',
+            message:
+              "This is a secrets token: it can only list, set and delete this project's secrets. To deploy, use a deploy token from `void project token create` without --allow secrets.",
+          },
+          403,
+        );
+      }
       // Point a CI credential at the scope it lacks. Build tokens can't be given one.
-      if (
-        payload.credential &&
-        isDeployTokenAllowed(context.req.method, context.req.path, payload.project, ['secrets'])
-      ) {
+      if (payload.credential && allowed(SECRETS_TOKEN_ALLOWLIST)) {
         return context.json(
           {
             error: 'forbidden',

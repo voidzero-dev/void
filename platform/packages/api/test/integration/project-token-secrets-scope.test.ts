@@ -14,6 +14,7 @@ import {
   createTestProject,
   createTestProjectSecret,
   createTestUser,
+  mockCfApi,
   setupEnv,
   teardownEnv,
 } from './helpers.ts';
@@ -185,6 +186,58 @@ it('lets a secrets-scoped token put, sync and delete through the CLI, keeping se
     expect(read.status).toBe(403);
     expect(await read.text()).not.toContain(SECRET_VALUE);
   }
+});
+
+it('refuses a secrets token on the deploy endpoints and points at a deploy token, while a deploy token still deploys', async () => {
+  const owner = await createTestUser(env.db, 'two-token-owner');
+  const project = await createTestProject(env.db, owner.id, 'two-tokens');
+  mockCfApi();
+  const secrets = await createToken(owner.jwt, project.id, { scopes: ['secrets'] });
+  const deploy = await createToken(owner.jwt, project.id, {});
+  const upload = {
+    modules: [{ name: 'index.js', size: 18, sha256: 'a'.repeat(64) }],
+  };
+
+  // Enough to find the project and manage its secrets.
+  for (const path of [
+    '/projects',
+    `/projects/resolve?slug=${project.slug}`,
+    `/projects/${project.id}`,
+    `/projects/${project.id}/secrets`,
+  ]) {
+    expect((await request(secrets.token, path)).status).toBe(200);
+  }
+
+  const deployCalls: Array<[string, string, unknown?]> = [
+    ['POST', 'deploy', {}],
+    ['POST', 'deploy/preflight', {}],
+    ['POST', 'deploy/upload-urls', {}],
+    ['POST', 'deploy/worker-upload-urls', upload],
+    ['POST', 'database', {}],
+    ['POST', 'prerender-token', {}],
+    ['GET', 'resources'],
+    ['GET', 'deployments'],
+    ['GET', 'security'],
+  ];
+  for (const [method, path, body] of deployCalls) {
+    const response = await request(secrets.token, `/projects/${project.id}/${path}`, method, body);
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({
+      error: 'forbidden',
+      message:
+        "This is a secrets token: it can only list, set and delete this project's secrets. To deploy, use a deploy token from `void project token create` without --allow secrets.",
+    });
+  }
+
+  const uploads = await request(
+    deploy.token,
+    `/projects/${project.id}/deploy/worker-upload-urls`,
+    'POST',
+    upload,
+  );
+  expect(uploads.status).toBe(200);
+  const finalize = await request(deploy.token, `/projects/${project.id}/deploy`, 'POST', {});
+  expect(finalize.status).not.toBe(403);
 });
 
 it('keeps a secrets-scoped token to its own project', async () => {

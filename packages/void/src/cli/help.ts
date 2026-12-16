@@ -731,7 +731,7 @@ const HELP_TREE = {
           { command: '--expires-in <days>', description: 'Expiry from 1 to 90 days' },
           {
             command: '--allow secrets',
-            description: 'Also let the token put and delete secrets (create only)',
+            description: 'Create a secrets token: put, sync and delete secrets; no deploy',
           },
           { command: '--json', description: 'Print machine-readable output' },
         ],

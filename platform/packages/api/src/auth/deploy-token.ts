@@ -22,8 +22,9 @@ const PRERENDER_TOKEN_TTL_SECONDS = 5 * 60;
 export const PROJECT_CREDENTIAL_MAX_DAYS = 90;
 
 /**
- * Access a project credential can carry beyond `void deploy`. `secrets` lets
- * CI put and delete the project's secrets; no credential can read their values.
+ * Scopes that turn a project credential into something other than a deploy
+ * credential. `secrets` lets CI list, put and delete the project's secrets
+ * and nothing else: it cannot deploy, and no credential can read secret values.
  */
 export const PROJECT_CREDENTIAL_SCOPES = ['secrets'] as const;
 export type ProjectCredentialScope = (typeof PROJECT_CREDENTIAL_SCOPES)[number];

@@ -14,7 +14,7 @@ const TEAM_ROLES = new Set(['reader', 'collaborator', 'admin']);
 
 type TeamRole = 'reader' | 'collaborator' | 'admin';
 
-/** Access a project token can carry beyond `void deploy`. */
+/** Makes a project token a secrets token instead of a deploy token. */
 export type ProjectTokenScope = 'secrets';
 
 export const projectSubcommands: Array<SubcommandDef> = [
@@ -368,7 +368,7 @@ export type ProjectArgs =
       projectSlug: string;
       name: string;
       expiresInDays?: number;
-      /** Access beyond deploy, from `--allow` (create only). */
+      /** From `--allow` (create only). Empty for a deploy token. */
       scopes: ReadonlyArray<ProjectTokenScope>;
       json: boolean;
     }
