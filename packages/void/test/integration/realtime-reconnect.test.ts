@@ -22,18 +22,36 @@ import {
 import { connectLiveStream } from '../../src/runtime/live/client.ts';
 import type { LiveSubscriptionStatus } from '../../src/runtime/live/client.ts';
 import { connect } from '../../src/runtime/ws/index.ts';
-import type { ConnectCommonOptions, VoidSocketCloseEvent } from '../../src/runtime/ws/index.ts';
+import type {
+  ConnectCommonOptions,
+  VoidSocketCloseEvent,
+  VoidSocketStatus,
+} from '../../src/runtime/ws/index.ts';
 
 const repository = join(import.meta.dirname, '../../../..');
 
-// A room that closes a connection with the code its client asks for: 1012 is a restart, such as
-// a deploy, and 4001 is the room refusing the connection.
+// A room that closes a connection with the code its client asks for (1012 is a restart, such as
+// a deploy, and 4001 is the room refusing the connection), or echoes a message with how many
+// messages onMessage has seen in this room. Its schema accepts only objects.
 const ROOM = `import { defineRoom } from 'void/ws';
-const any = { '~standard': { version: 1, vendor: 'test', validate: (value) => ({ value }) } };
+const object = {
+  '~standard': {
+    version: 1,
+    vendor: 'test',
+    validate: (value) =>
+      typeof value === 'object' && value !== null ? { value } : { issues: [{ message: 'not an object' }] },
+  },
+};
 export default defineRoom({
-  messages: { client: any, server: any },
-  onMessage(ctx, event) {
-    ctx.connection.close(event.close, 'test');
+  messages: { client: object, server: object },
+  async onMessage(ctx, event) {
+    const messages = ((await ctx.storage.get('messages')) ?? 0) + 1;
+    await ctx.storage.put('messages', messages);
+    if (event.close) {
+      ctx.connection.close(event.close, 'test');
+    } else {
+      await ctx.connection.send({ echo: event.echo, messages });
+    }
   },
 });
 `;
@@ -99,8 +117,12 @@ describe.each(['dev', 'preview'] as const)('realtime clients reconnecting in %s'
     const closes: Array<{ at: number } & VoidSocketCloseEvent> = [];
     socket.on('open', () => opens.push(Date.now()));
     socket.on('close', (event) => closes.push({ at: Date.now(), ...event }));
+    const statuses = [socket.status];
+    socket.on('status', (status) => statuses.push(status));
+    const messages: Array<unknown> = [];
+    socket.on('message', (message) => messages.push(message));
     onTestFinished(() => socket.close());
-    return { room, socket, opens, closes };
+    return { room, socket, opens, closes, statuses, messages };
   }
 
   // Every viewer of a deployed app drops at once. Before, each came back exactly one delay later.
@@ -180,6 +202,106 @@ describe.each(['dev', 'preview'] as const)('realtime clients reconnecting in %s'
     expect(opens).toHaveLength(2);
   }, 30_000);
 
+  it('reports each status, with retryAt while retrying and the code when refused', async () => {
+    const { socket, statuses } = openRoom({ reconnectDelayMs: 200 });
+    await vi.waitFor(() => expect(statuses.at(-1)).toEqual({ state: 'open' }), { timeout: 10_000 });
+
+    socket.send({ close: 1012 });
+    // Four statuses later: retrying, connecting, then open again.
+    await vi.waitFor(() => expect(statuses.at(4)).toEqual({ state: 'open' }), { timeout: 10_000 });
+    socket.send({ close: 4001 });
+    await vi.waitFor(() => expect(statuses.at(-1)?.state).toBe('refused'), { timeout: 10_000 });
+
+    expect(statuses, output()).toEqual([
+      { state: 'connecting' },
+      { state: 'open' },
+      {
+        state: 'retrying',
+        retryAt: expect.any(Number),
+        close: { code: 1012, reason: 'test', wasClean: true },
+      },
+      { state: 'connecting' },
+      { state: 'open' },
+      { state: 'refused', code: 4001, reason: 'test' },
+    ]);
+  }, 30_000);
+
+  it('releases a hidden tab, buffers sends, and reopens and delivers them when visible', async () => {
+    stubWindow();
+    const page = stubDocument();
+    const { socket, statuses, closes, messages } = openRoom({ releaseHiddenAfter: 300 });
+    await vi.waitFor(() => expect(statuses.at(-1)).toEqual({ state: 'open' }), { timeout: 10_000 });
+
+    page.setVisibility('hidden');
+    await vi.waitFor(() => expect(statuses.at(-1)).toEqual({ state: 'paused' }), { timeout: 5000 });
+    expect(closes).toMatchObject([{ code: 1000, reason: 'tab hidden', wasClean: true }]);
+    socket.send({ echo: 'sent while hidden' });
+    await new Promise((resolve) => {
+      setTimeout(resolve, 500);
+    });
+    expect(messages).toEqual([]);
+
+    page.setVisibility('visible');
+    await vi.waitFor(() => expect(messages).toEqual([{ echo: 'sent while hidden', messages: 1 }]), {
+      timeout: 10_000,
+    });
+  }, 30_000);
+
+  it('finds a half-open socket when the browser comes back online, and reconnects', async () => {
+    const network = stubWindow();
+    const proxy = await startProxy(new URL(base));
+    onTestFinished(() => proxy.close());
+    const { socket, statuses, closes, messages } = openRoom({ baseURL: proxy.url });
+    await vi.waitFor(() => expect(statuses.at(-1)).toEqual({ state: 'open' }), { timeout: 10_000 });
+
+    // A healthy socket answers the wake ping, and the pong never reaches message listeners.
+    network.dispatchEvent(new Event('online'));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 1000);
+    });
+    expect(closes).toEqual([]);
+
+    // The laptop slept: the socket still looks open, but nothing gets through.
+    proxy.stall();
+    network.dispatchEvent(new Event('online'));
+    await vi.waitFor(
+      () =>
+        expect(closes).toMatchObject([
+          { code: 1006, reason: 'heartbeat timeout', wasClean: false },
+        ]),
+      { timeout: 15_000, interval: 200 },
+    );
+    expect(statuses.at(-1)?.state).toMatch(/retrying|connecting|open/);
+    await vi.waitFor(() => expect(statuses.at(-1)).toEqual({ state: 'open' }), { timeout: 10_000 });
+    socket.send({ echo: 'after reconnect' });
+    await vi.waitFor(() => expect(messages).toEqual([{ echo: 'after reconnect', messages: 1 }]), {
+      timeout: 10_000,
+    });
+  }, 40_000);
+
+  it('answers void:ping in the runtime, before onMessage or the schema sees it', async () => {
+    const url = new URL(`/reconnect/${mode}-ping-${++rooms}`, base);
+    url.protocol = 'ws:';
+    const socket = new WebSocket(url);
+    onTestFinished(() => socket.close());
+    const received: Array<string> = [];
+    socket.addEventListener('message', (event) => received.push(String(event.data)));
+    let closed: number | undefined;
+    socket.addEventListener('close', (event) => (closed = event.code));
+    await new Promise((resolve, reject) => {
+      socket.addEventListener('open', resolve);
+      socket.addEventListener('error', reject);
+    });
+
+    socket.send('void:ping');
+    await vi.waitFor(() => expect(received, output()).toEqual(['void:pong']), { timeout: 5000 });
+    // Not JSON and not an object: had the room seen it, it would have closed with 1007.
+    socket.send(JSON.stringify({ echo: 'counted' }));
+    await vi.waitFor(() => expect(received).toHaveLength(2), { timeout: 5000 });
+    expect(JSON.parse(received[1])).toEqual({ echo: 'counted', messages: 1 });
+    expect(closed).toBeUndefined();
+  }, 30_000);
+
   it('reconnects a live stream at once when the browser comes back online', async () => {
     const network = stubWindow();
     vi.spyOn(Math, 'random').mockReturnValue(0.99);
@@ -214,8 +336,11 @@ describe.each(['dev', 'preview'] as const)('realtime clients reconnecting in %s'
 type TestConnectOptions = ConnectCommonOptions & { params: Record<string, string> };
 
 type TestSocket = {
+  readonly status: VoidSocketStatus;
   send(event: unknown): void;
   close(code?: number, reason?: string): void;
+  on(type: 'status', handler: (status: VoidSocketStatus) => void): () => void;
+  on(type: 'message', handler: (message: unknown) => void): () => void;
   on(type: 'open', handler: () => void): () => void;
   on(type: 'close', handler: (event: VoidSocketCloseEvent) => void): () => void;
 };
@@ -285,6 +410,13 @@ async function startProxy(target: URL) {
     },
     online() {
       connected = true;
+    },
+    /** Open connections stop carrying data without closing, like a socket after sleep. */
+    stall() {
+      for (const socket of sockets) {
+        socket.unpipe();
+        socket.pause();
+      }
     },
     close() {
       this.offline();
