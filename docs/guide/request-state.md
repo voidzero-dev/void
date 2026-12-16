@@ -48,6 +48,47 @@ export const GET = defineHandler(async (c) => {
 
 Declare a request local once, at module scope. `init` runs on the first `.get()` in each request, and its return type is the local's type. `.set(value)` replaces the value for the rest of the request. The handle is the key, so another module can't read or overwrite your value unless you export the handle.
 
+## Your own AsyncLocalStorage {#async-local-storage}
+
+A library may keep its value in its own `AsyncLocalStorage`, such as an i18n library's current locale. Set it in middleware by running `next()` inside `run()`:
+
+```ts
+// src/locale.ts
+import { AsyncLocalStorage } from 'node:async_hooks';
+
+export const locale = new AsyncLocalStorage<string>();
+```
+
+```ts
+// middleware/01.locale.ts
+import { defineMiddleware } from 'void';
+import { locale } from '../src/locale';
+
+export default defineMiddleware((c, next) => {
+  const lang = c.req.header('accept-language')?.startsWith('fr') ? 'fr' : 'en';
+  return locale.run(lang, () => next());
+});
+```
+
+The value holds for the rest of the request, including work that finishes after the first HTML is sent. Route handlers, page loaders and `defer()` resolvers can read it, and so can components while the page renders on the server, including Suspense boundaries that React streams after the shell:
+
+```ts
+// pages/index.server.ts
+import { defineHandler, defer } from 'void';
+import { locale } from '../src/locale';
+
+export const loader = defineHandler(() => ({
+  greeting: locale.getStore() === 'fr' ? 'Bonjour' : 'Hello',
+  today: defer(async () =>
+    new Intl.DateTimeFormat(locale.getStore(), { dateStyle: 'long' }).format(new Date()),
+  ),
+}));
+```
+
+Overlapping requests each see their own value. Request locals read during the render work the same way. Components also render in the browser, which has no request store, so pass what they show through loader props.
+
+For state your own code keeps, prefer `requestLocal()`. It also covers cron runs, queue batches, email and WebSocket messages, and it throws outside a request instead of returning `undefined`.
+
 ## What counts as a request {#what-counts-as-a-request}
 
 One request is one invocation of your Worker:
@@ -55,7 +96,7 @@ One request is one invocation of your Worker:
 | Entry point                                    | Scope                                                      |
 | ---------------------------------------------- | ---------------------------------------------------------- |
 | HTTP: middleware, route handlers, page loaders | One per incoming request. Rewrites and fallbacks share it. |
-| `defer()` streaming                            | Its page request, while chunks stream.                     |
+| Page rendering and `defer()` streaming         | Its page request, while chunks stream.                     |
 | [WebSocket rooms](./websockets.md)             | The upgrade, and each message and close, on their own.     |
 | [Cron jobs](./jobs.md)                         | One per run.                                               |
 | [Queue consumers](./queues.md)                 | One per batch.                                             |

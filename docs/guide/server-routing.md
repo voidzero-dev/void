@@ -218,6 +218,8 @@ export const addServerTiming = defineMiddleware(async (c, next) => {
 });
 ```
 
+To make a value available for the rest of the request, use a [request local](./request-state.md) or run `next()` inside your own [`AsyncLocalStorage`](./request-state.md#async-local-storage).
+
 Any `hono/*` built-in middleware, response helpers, or third-party Hono ecosystem packages can be used in Void apps. If you want to import from `hono/*` in your app, make sure to install `hono` in your app first:
 
 ```bash
