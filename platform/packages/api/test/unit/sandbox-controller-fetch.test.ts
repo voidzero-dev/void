@@ -67,10 +67,17 @@ describe('managed Sandbox fetch through the platform controller', () => {
       `
 import SandboxService, { SandboxController } from ${JSON.stringify(join(root, 'platform/packages/api/src/sandbox-controller-runtime.ts'))};
 export class Native extends SandboxController {
+  #sockets = new Set();
+  #denied = false;
   #native = {
     running: false, images: { default: 'custom' },
     start: () => { this.#native.running = true; },
-    destroy: async () => { this.#native.running = false; },
+    // Stopping a container drops its TCP connections.
+    destroy: async () => {
+      this.#native.running = false;
+      for (const socket of this.#sockets) socket.close(1011, 'stopped');
+      this.#sockets.clear();
+    },
     setInactivityTimeout: async () => {},
     exec: async () => ({
       pid: 1, stdin: null, stdout: null, stderr: null, exitCode: Promise.resolve(0),
@@ -88,8 +95,12 @@ export class Native extends SandboxController {
         const [client, server] = Object.values(new WebSocketPair());
         server.accept();
         server.send('ready ' + where);
-        server.addEventListener('message', event => server.send('echo ' + event.data));
-        server.addEventListener('close', event => server.close(event.code, 'bye'));
+        this.#sockets.add(server);
+        server.addEventListener('message', event => {
+          if (event.data === 'quit') { this.#sockets.delete(server); server.close(4001, 'quit'); }
+          else server.send('echo ' + event.data);
+        });
+        server.addEventListener('close', event => { this.#sockets.delete(server); server.close(event.code, 'bye'); });
         return new Response(null, { status: 101, webSocket: client });
       },
     }),
@@ -97,14 +108,17 @@ export class Native extends SandboxController {
   constructor(ctx, env) {
     super(ctx, { ...env, __VOID_SANDBOX_CONTROL: {
       reserve: async () => (ctx.id.name === 'limited' ? { ok: false, reason: 'concurrency' } : { ok: true }), started: async () => ({ ok: true }),
-      heartbeat: async () => ({ ok: true }), stopped: async () => {},
+      heartbeat: async () => (this.#denied ? { ok: false, reason: 'unavailable' } : { ok: true }),
+      stopped: async () => {},
     } });
   }
   get container() { return this.#native; }
   async check() { await this.alarm(); return this.invoke('running', []); }
+  deny() { this.#denied = true; }
 }
 export default class extends SandboxService {
   async check(id) { return this.env.SANDBOX.getByName(id).check(); }
+  async deny(id) { await this.env.SANDBOX.getByName(id).deny(); }
 }
 `,
     );
@@ -122,7 +136,13 @@ export default { async fetch(request, env) {
     return env.__VOID_SANDBOX.fetch(new Request('http://sandbox/raw', { headers }));
   }
   if (route === 'check') return Response.json(await env.__VOID_SANDBOX.check(id));
+  if (route === 'deny') return Response.json(await env.__VOID_SANDBOX.deny(id));
   const sandbox = await getSandbox(id, { inactivityTimeoutMs: 50 });
+  if (route === 'discard') {
+    const upgrade = new Request('http://sandbox/discard', { headers: { upgrade: 'websocket' } });
+    const response = await sandbox.fetch(Number(port), upgrade);
+    return new Response(String(response.status));
+  }
   // Forward the incoming request as an app would, headers included.
   try {
     return await sandbox.fetch(Number(port), new Request('http://sandbox/' + route, request));
@@ -205,9 +225,16 @@ export default { async fetch(request, env) {
     expect(await response.json()).toMatchObject({ resource: 'sandbox', reason: 'concurrency' });
   });
 
-  it('forwards plain HTTP requests to a container port', async () => {
+  it('forwards plain HTTP sandbox.fetch() over RPC', async () => {
     const response = await fetchApp('a', '/page/web/3000');
     expect(await response.text()).toBe('a/web:3000 /page []');
+  });
+
+  it('forwards plain HTTP through the controller fetch without routing headers', async () => {
+    const response = await fetchApp('a', '/raw/_/3000', {
+      headers: { 'x-void-sandbox-id': 'web' },
+    });
+    expect(await response.text()).toBe('a/web:3000 /raw []');
   });
 
   it.each([
@@ -236,6 +263,28 @@ export default { async fetch(request, env) {
     await closed;
     await delay(150);
     expect(await (await fetchApp('a', '/check/idle')).json()).toBe(false);
+  });
+
+  it('relays a close from the container, then lets the sandbox idle', async () => {
+    const { socket, next, closed } = await connect('a', 'quits');
+    expect(await next()).toBe('ready a/quits:8080');
+    socket.send('quit');
+    expect(await closed).toBe(4001);
+    await delay(150);
+    expect(await (await fetchApp('a', '/check/quits')).json()).toBe(false);
+  });
+
+  it('lets the sandbox idle when the app discards an upgraded response', async () => {
+    expect(await (await fetchApp('a', '/discard/dropped')).text()).toBe('101');
+    await expect.poll(async () => (await fetchApp('a', '/check/dropped')).json()).toBe(false);
+  });
+
+  it('stops a sandbox with an open socket when its heartbeat is denied', async () => {
+    const { next, closed } = await connect('a', 'denied');
+    expect(await next()).toBe('ready a/denied:8080');
+    await fetchApp('a', '/deny/denied');
+    expect(await (await fetchApp('a', '/check/denied')).json()).toBe(false);
+    expect(await closed).toBe(1011);
   });
 
   it("never reaches another deployment's sandbox", async () => {
