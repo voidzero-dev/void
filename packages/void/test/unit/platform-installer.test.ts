@@ -5814,7 +5814,7 @@ describe('platform installer', () => {
       resumedWorkerSecrets,
       {
         ...sourceManifest,
-        safetyProtocols: { sandboxDrain: 0 },
+        safetyProtocols: { sandboxDrain: 0, headerStrip: 0 },
         steps: interruptedManifest.steps,
       },
       {
@@ -5844,7 +5844,7 @@ describe('platform installer', () => {
       },
     );
     expect(emptyCoreUpgrade.waitingForSandboxDrain).toBe(false);
-    expect(emptyCoreUpgrade.manifest.safetyProtocols).toEqual({ sandboxDrain: 3 });
+    expect(emptyCoreUpgrade.manifest.safetyProtocols).toEqual({ sandboxDrain: 3, headerStrip: 1 });
     expect(emptyCoreUpgrade.manifest.deployment).toMatchObject({
       schemaVersion: 3,
       authentication: { configurable: true, providers: ['google', 'oidc'] },
@@ -5921,7 +5921,7 @@ describe('platform installer', () => {
     const waitingForSandboxDrain = await installPlatform(
       upgradedPlan,
       secrets,
-      { ...sourceManifest, safetyProtocols: { sandboxDrain: 0 } },
+      { ...sourceManifest, safetyProtocols: { sandboxDrain: 0, headerStrip: 0 } },
       {
         acquireDatabaseLifecycleLock,
         claimDatabase,
@@ -6172,7 +6172,7 @@ describe('platform installer', () => {
                     : database,
                 safetyProtocols:
                   reason === 'unsupported Sandbox protocol'
-                    ? { sandboxDrain: 0 }
+                    ? { sandboxDrain: 0, headerStrip: 1 }
                     : runtime.manifest.safetyProtocols,
               },
             },
@@ -6709,7 +6709,7 @@ describe('platform installer', () => {
     const { secrets, upgradedPlan, upgradeClient, upgraded } = await upgradedPlatform();
     const legacyDisabled = {
       ...setInstallationDesiredState(upgraded.manifest, 'disabled', '2026-09-14T00:00:03.500Z'),
-      safetyProtocols: { sandboxDrain: 0 as const },
+      safetyProtocols: { sandboxDrain: 0 as const, headerStrip: 0 as const },
       status: 'disabled' as const,
     };
     const disabledLegacyUpgrade = await installPlatform(upgradedPlan, secrets, legacyDisabled, {

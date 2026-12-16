@@ -1051,13 +1051,18 @@ async function readRequiredPlatformSafetyProtocols(
 
 export function assertPlatformRuntimeSafety(
   runtime: Pick<PlatformRuntimeManifest, 'platformVersion' | 'safetyProtocols'>,
-  installed: Readonly<{ sandboxDrain: 0 | 1 | 2 | 3 }>,
+  installed: PlatformRuntimeManifest['safetyProtocols'],
   database: Readonly<{ sandboxDrain: 0 | 1 | 2 | 3 }> = { sandboxDrain: 0 },
 ): void {
   const requiredSandboxDrain = Math.max(installed.sandboxDrain, database.sandboxDrain);
   if ((runtime.safetyProtocols?.sandboxDrain ?? 0) < requiredSandboxDrain) {
     throw new Error(
       `platform: Void Platform ${runtime.platformVersion} predates the required sandbox-drain safety protocol. Refusing to upload or activate a runtime that could reopen sandbox creation after drain.`,
+    );
+  }
+  if ((runtime.safetyProtocols?.headerStrip ?? 0) < installed.headerStrip) {
+    throw new Error(
+      `platform: Void Platform ${runtime.platformVersion} predates dispatch stripping forged Void- headers, which deployed projects now rely on. Refusing to upload or activate it; roll forward instead.`,
     );
   }
 }

@@ -6,11 +6,13 @@ import {
 import type { PlatformDeploymentManifest } from './manifest.ts';
 import {
   assertRecord,
+  isHeaderStripProtocol,
   isSandboxDrainProtocol,
   isSourceRevision,
   isUsageProtocolVersion,
   requiredString,
 } from './validate.ts';
+import type { PlatformSafetyProtocols } from './validate.ts';
 
 export const PLATFORM_INSTALLATION_SCHEMA_VERSION = 2 as const;
 export const PLATFORM_DISABLED_KEY = '__void/platform/disabled/v1';
@@ -185,7 +187,7 @@ export type PlatformInstallationManifest = Readonly<{
   platformVersion: string;
   resources: ReadonlyArray<InstallationResource>;
   runtime: PlatformRuntimeProvenance | null;
-  safetyProtocols: Readonly<{ sandboxDrain: 0 | 1 | 2 | 3 }>;
+  safetyProtocols: PlatformSafetyProtocols;
   schemaVersion: 1 | typeof PLATFORM_INSTALLATION_SCHEMA_VERSION;
   status: InstallationStatus;
   steps: ReadonlyArray<InstallationStep>;
@@ -322,7 +324,7 @@ export function createPlatformInstallationManifest(input: {
   id: string;
   ownershipNonce: string;
   platformVersion: string;
-  safetyProtocols?: Readonly<{ sandboxDrain: 0 | 1 | 2 | 3 }>;
+  safetyProtocols?: PlatformSafetyProtocols;
   usageProtocolVersion?: 0 | 1 | 2;
 }): PlatformInstallationManifest {
   const createdAt = assertTimestamp(input.createdAt, 'createdAt');
@@ -351,7 +353,7 @@ export function createPlatformInstallationManifest(input: {
     platformVersion: requiredString(input.platformVersion, 'platformVersion'),
     resources: [],
     runtime: null,
-    safetyProtocols: input.safetyProtocols ?? { sandboxDrain: 0 },
+    safetyProtocols: input.safetyProtocols ?? { sandboxDrain: 0, headerStrip: 0 },
     schemaVersion: 1,
     status: 'draft',
     steps: [],
@@ -650,13 +652,17 @@ export function parseUsageProtocolVersion(value: unknown): 0 | 1 | 2 {
 
 function parseSafetyProtocols(value: unknown): PlatformInstallationManifest['safetyProtocols'] {
   if (value === undefined) {
-    return { sandboxDrain: 0 };
+    return { sandboxDrain: 0, headerStrip: 0 };
   }
   assertRecord(value, 'safetyProtocols');
-  if (!isSandboxDrainProtocol(value.sandboxDrain)) {
+  const { sandboxDrain, headerStrip = 0 } = value;
+  if (!isSandboxDrainProtocol(sandboxDrain)) {
     throw new Error('safetyProtocols.sandboxDrain must be 0, 1, 2, or 3.');
   }
-  return { sandboxDrain: value.sandboxDrain };
+  if (!isHeaderStripProtocol(headerStrip)) {
+    throw new Error('safetyProtocols.headerStrip must be 0 or 1.');
+  }
+  return { sandboxDrain, headerStrip };
 }
 
 function parsePlatformRuntimeProvenance(value: unknown): PlatformRuntimeProvenance | null {

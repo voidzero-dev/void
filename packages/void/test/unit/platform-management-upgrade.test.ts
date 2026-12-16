@@ -1004,12 +1004,15 @@ describe('installed platform upgrade', () => {
       ),
       status: 'disabled' as const,
       desiredState: 'disabled' as const,
-      safetyProtocols: { sandboxDrain: 3 as const },
+      safetyProtocols: { sandboxDrain: 3 as const, headerStrip: 1 as const },
     };
     state.manifest = disabled;
     state.runtime = {
       ...state.runtime!,
-      manifest: { ...state.runtime!.manifest, safetyProtocols: { sandboxDrain: 0 } },
+      manifest: {
+        ...state.runtime!.manifest,
+        safetyProtocols: { sandboxDrain: 0, headerStrip: 1 },
+      },
     };
     state.createSecrets.mockReturnValue({ databaseUrl: 'postgres://database' });
     const checkpoint = vi.fn(async (_manifest: PlatformInstallationManifest) => {});
