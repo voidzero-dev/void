@@ -68,6 +68,8 @@ void project zero-trust reconcile
 
 `status` also tells you whether protection can be changed right now. Making a project public does not change the default for new projects.
 
+Before making a project public, check that the people Access signed in can get back in. If the app has no auth of its own, they have no password. See [When a project becomes public](/guide/auth#when-a-project-becomes-public).
+
 Installation administrators can do the same from the project page in the administrator UI or with `void platform zero-trust project-status|project-protect|project-public|project-reconcile <project-id>`.
 
 Deploys and rollbacks wait until a project's protection change is finished. If one is refused, run `void project zero-trust status` to see why; the owner or a project administrator can run `void project zero-trust reconcile` before you try again. A protected project can have up to 100 custom domains.
@@ -120,6 +122,8 @@ Protection follows the project to every hostname it answers on:
 | `<slug>.<your domain>`                    | Sign-in required  | Open to anyone |
 | The project's `workers.dev` testing URL   | Sign-in required  | Open to anyone |
 | Custom domains, such as `app.example.com` | Sign-in required  | Open to anyone |
+
+On a public project, the app's own sign-in applies. On a protected one, apps that use Void auth with no `auth.ts` or `auth.providers` sign in the visitor Access verified. Apps with auth of their own keep it either way.
 
 Void only covers the `workers.dev` testing URLs of this installation. Other Workers in the account are not affected. On an installation without a domain, the `workers.dev` testing URL is the only project URL, and the shared project application covers only those URLs.
 
@@ -177,7 +181,7 @@ export const GET = defineHandler((c) => {
 - The identity belongs to this project. `getAccessIdentity()` returns it only when `Void-Access-Project` matches the project the code is deployed to, so an identity verified on another project's hostname never counts.
 - On `void dev`, set `VOID_DEV_ACCESS_EMAIL` to the email `getAccessIdentity()` should return. `name` and `sub` are `null`. Production builds and the platform ignore it. It works in apps that use Void's routes; framework apps such as Astro don't get a dev identity yet.
 
-To create users and sessions from the identity, use [`cloudflareAccess()`](/guide/auth#cloudflare-access) instead.
+Apps that use Void auth and have no `auth.ts` or `auth.providers` sign the visitor in automatically. See [Sign-in on a Void platform](/guide/auth#void-platform). Other apps can add [`cloudflareAccess()`](/guide/auth#cloudflare-access) to create users and sessions from the identity.
 
 Access's cookie is `HttpOnly` on every application Void manages, so your app's scripts in the browser can't read it either.
 

@@ -24,6 +24,7 @@ import {
 } from '../routing/cache-policy-source.ts';
 import { isUnchangedStaticAsset } from '../routing/static-asset-marker.ts';
 import type { AuthState, VoidAuthConfig } from './index.ts';
+import { withPlatformAccess } from './platform-access.ts';
 import { bindVoidAuthRequest } from './request-plugins.ts';
 import {
   SHARED_CACHE_HEADERS,
@@ -738,9 +739,14 @@ export function createVoidAuthRuntime(
       trustedOrigins: [origin],
     };
 
+    const bound = { request, dev: runtime.dev === true };
+    const options = resolveUserConfig(runtime.userConfig, defaults, request, env, dialect);
+    // An app with auth of its own (an `auth.ts`, or `auth.providers` in `void.config.ts`) keeps it
+    // whatever the project's protection; it opts in to Access with `cloudflareAccess()`.
+    const ownAuth = runtime.userConfig !== undefined || (runtime.providers?.length ?? 0) > 0;
     const resolved = bindVoidAuthRequest(
-      resolveUserConfig(runtime.userConfig, defaults, request, env, dialect),
-      { request, dev: runtime.dev === true },
+      ownAuth ? options : withPlatformAccess(options, bound),
+      bound,
     );
     assertSocialProviderSettings(resolved, runtime.providers);
     return runtime.dev !== true && cloudflareClientIp(request)
