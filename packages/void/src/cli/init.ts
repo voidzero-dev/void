@@ -65,6 +65,7 @@ import { discoverPlatform, saveDiscoveredPlatform } from './platform-cmd.ts';
 import { formatProjectCommand } from './preset.ts';
 import { readDeploymentPlatform, readProjectConfig, writeDeploymentPlatform } from './project.ts';
 import type { DeploymentPlatform } from './project.ts';
+import { compareVersions, parseVersion } from './runtime-support.ts';
 import { runBehindSpinner } from './subprocess.ts';
 import {
   createPagesStarterTemplate,
@@ -834,6 +835,62 @@ function resolveWorkspaceDeferral(
     return undefined;
   }
   return { workspaceRoot };
+}
+
+/**
+ * Yarn 2 through 4.17.0 applies its built-in TypeScript patch to TypeScript 7,
+ * which lacks the patched files, so the install fails (yarnpkg/berry#7190).
+ */
+const YARN_TYPESCRIPT_7_MINIMUM = '4.17.1';
+
+/**
+ * The Yarn release that installs `root`. `yarnPath` overrides the Corepack pin;
+ * with neither, the Yarn that started init installs the new project.
+ */
+function detectYarnVersion(root: string): string | undefined {
+  const yarnrc = join(root, '.yarnrc.yml');
+  const yarnPath = existsSync(yarnrc)
+    ? /^yarnPath:.*yarn-(\d+\.\d+\.\d+)/m.exec(readFileSync(yarnrc, 'utf8'))?.[1]
+    : undefined;
+  if (yarnPath) {
+    return yarnPath;
+  }
+  const pinned = readPackageJson(root)?.packageManager;
+  if (typeof pinned === 'string' && pinned.startsWith('yarn@')) {
+    return pinned.slice('yarn@'.length);
+  }
+  return /^yarn\/(\S+)/.exec(process.env.npm_config_user_agent ?? '')?.[1];
+}
+
+/** Stops before writing a starter that the project's Yarn cannot install. */
+function assertYarnInstallsStarter(
+  root: string,
+  pkg: JsonObject | null,
+  packageManager: PackageManager,
+  framework: ScaffoldFramework,
+): void {
+  const workspaceRoot = resolveWorkspaceDeferral(root, pkg)?.workspaceRoot;
+  const installRoot = workspaceRoot ?? root;
+  const installer = workspaceRoot
+    ? detectProjectState(workspaceRoot, readDelegatedPackageManager()).packageManager
+    : packageManager;
+  const typescript =
+    getPackageDependencies(pkg ?? {}).typescript ??
+    SCAFFOLD_FRAMEWORKS[framework].devDependencies?.typescript ??
+    SCAFFOLD_BASE_DEV_DEPENDENCIES.typescript;
+  if (installer !== 'yarn' || Number(/\d+/.exec(typescript)?.[0]) < 7) {
+    return;
+  }
+  const found = detectYarnVersion(installRoot);
+  const version = found === undefined ? null : parseVersion(found);
+  const minimum = parseVersion(YARN_TYPESCRIPT_7_MINIMUM);
+  if (!version || !minimum || version[0] < 2 || compareVersions(version, minimum) >= 0) {
+    return;
+  }
+  throw new Error(
+    `init: Yarn ${version.join('.')} cannot install TypeScript 7, which this starter uses. ` +
+      `Run \`yarn set version stable\` to upgrade to Yarn ${YARN_TYPESCRIPT_7_MINIMUM} or later, then run void init again.`,
+  );
 }
 
 export function detectProjectState(
@@ -2792,6 +2849,12 @@ async function runInitSteps(root: string, report: InitReport, initArgs?: InitArg
       scaffoldToolchain === 'vite-plus' && !hasPackageManager && !delegatedPackageManager
         ? 'pnpm'
         : preScaffoldState.packageManager;
+    assertYarnInstallsStarter(
+      root,
+      existingPackageJson,
+      scaffoldPackageManager,
+      scaffoldedPagesFramework,
+    );
     const scaffoldWroteDeps = scaffoldPagesApp(
       root,
       scaffoldPackageManager,

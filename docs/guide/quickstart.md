@@ -24,6 +24,7 @@ pnpm void init
 ```
 
 ```sh [yarn]
+# Use Yarn 4.17.1+: Yarn 2 through 4.17.0 can’t install TypeScript 7
 yarn add -D void
 yarn void init
 ```

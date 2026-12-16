@@ -59,6 +59,8 @@ Vite+ is the recommended toolchain. Vite+ starters include [`@cloudflare/oxlint-
 
 Vite+ projects install dependencies through `vp install`; no global Vite+ installation is required. Void preserves existing package-manager versions and lockfiles. New Vite+ projects without a package-manager configuration use pnpm without pinning a version.
 
+With Yarn, use 4.17.1 or later. Yarn 2 through 4.17.0 can’t install TypeScript 7, which the React, Svelte, and Solid starters use. When `void init` finds one of those releases in `packageManager`, `yarnPath`, or the Yarn that runs it, it stops before writing files. Run `yarn set version stable`, then run `void init` again.
+
 In an existing app, Void adds missing dependencies and scripts and updates the Vite config. If it cannot edit your config, it prints the snippet to add.
 
 The wizard configures TypeScript and environment declarations. If you skip sign-in during setup, run `void connect` when you’re ready to deploy. See the [Quickstart](../../guide/quickstart.md).

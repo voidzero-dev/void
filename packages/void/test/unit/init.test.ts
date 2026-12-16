@@ -297,6 +297,90 @@ describe('init scaffold arguments', () => {
     }
   });
 
+  describe('Yarn installing a TypeScript 7 starter', () => {
+    const yarnFlags = (framework: string) =>
+      parseInitArgs([
+        '--toolchain',
+        'vite',
+        '--framework',
+        framework,
+        '--starter',
+        'static',
+        '--deploy',
+        'none',
+        '--no-install',
+      ]);
+    const outdatedYarn = (version: string) =>
+      `init: Yarn ${version} cannot install TypeScript 7, which this starter uses. ` +
+      'Run `yarn set version stable` to upgrade to Yarn 4.17.1 or later, then run void init again.';
+
+    beforeEach(() => {
+      vi.stubEnv('npm_config_user_agent', '');
+    });
+
+    it.each([
+      { packageManager: 'yarn@4.12.0', framework: 'react', rejected: '4.12.0' },
+      { packageManager: 'yarn@4.17.0+sha512.abc', framework: 'solid', rejected: '4.17.0' },
+      { packageManager: 'yarn@4.17.1', framework: 'react', rejected: undefined },
+      { packageManager: 'yarn@1.22.22', framework: 'svelte', rejected: undefined },
+      { packageManager: 'yarn@4.12.0', framework: 'vue', rejected: undefined },
+    ])(
+      'checks a $framework starter in a workspace pinned to $packageManager',
+      async ({ packageManager, framework, rejected }) => {
+        const wsroot = mkdtempSync(join(tmpdir(), 'void-init-yarn-ts7-'));
+        const appRoot = join(wsroot, 'packages', 'app');
+        try {
+          writeFileSync(
+            join(wsroot, 'package.json'),
+            JSON.stringify({ private: true, packageManager, workspaces: ['packages/*'] }),
+          );
+          writeFileSync(join(wsroot, 'yarn.lock'), '');
+          mkdirSync(appRoot, { recursive: true });
+
+          const run = runInitCommand(appRoot, yarnFlags(framework));
+          if (rejected) {
+            await expect(run).rejects.toThrow(outdatedYarn(rejected));
+            expect(readdirSync(appRoot)).toEqual([]);
+          } else {
+            await run;
+            expect(existsSync(join(appRoot, 'package.json'))).toBe(true);
+          }
+        } finally {
+          rmSync(wsroot, { recursive: true, force: true });
+        }
+      },
+    );
+
+    it('checks the release in yarnPath', async () => {
+      const root = mkdtempSync(join(tmpdir(), 'void-init-yarn-path-'));
+      try {
+        writeFileSync(join(root, 'yarn.lock'), '');
+        writeFileSync(join(root, '.yarnrc.yml'), 'yarnPath: .yarn/releases/yarn-3.8.7.cjs\n');
+
+        await expect(runInitCommand(root, yarnFlags('react'))).rejects.toThrow(
+          outdatedYarn('3.8.7'),
+        );
+        expect(existsSync(join(root, 'package.json'))).toBe(false);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
+
+    it('checks the Yarn that ran create-void in a new project', async () => {
+      vi.stubEnv('VOID_PACKAGE_MANAGER', 'yarn');
+      vi.stubEnv('npm_config_user_agent', 'yarn/4.12.0 npm/? node/v24.22.1 darwin arm64');
+      const root = mkdtempSync(join(tmpdir(), 'void-init-yarn-agent-'));
+      try {
+        await expect(runInitCommand(root, yarnFlags('react'))).rejects.toThrow(
+          outdatedYarn('4.12.0'),
+        );
+        expect(readdirSync(root)).toEqual([]);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
+  });
+
   it('scaffolds from flags without prompting when stdin is not a terminal', async () => {
     const root = mkdtempSync(join(tmpdir(), 'void-init-flags-'));
     try {
@@ -2888,7 +2972,7 @@ describe('isScaffoldableEmptyProject', () => {
     }
   });
 
-  it.each(['npm@11.20.0', 'pnpm@10.34.4', 'yarn@4.5.3', 'bun@1.1.42'])(
+  it.each(['npm@11.20.0', 'pnpm@10.34.4', 'yarn@4.17.1', 'bun@1.1.42'])(
     'preserves %s when scaffolding with Vite+',
     async (packageManager) => {
       const root = mkdtempSync(join(tmpdir(), 'void-init-'));
