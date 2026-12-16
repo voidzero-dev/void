@@ -26,7 +26,7 @@ import { securityPlatformSpend, securityProjectSpend, securityScans } from './sc
 
 export { securitySpendMonth };
 
-export const NANO_USD_PER_CENT = 10_000_000;
+const NANO_USD_PER_CENT = 10_000_000;
 export const NANO_USD_PER_USD = 1_000_000_000;
 
 /** Alert thresholds, in percent of a cap (spec §16.3). */

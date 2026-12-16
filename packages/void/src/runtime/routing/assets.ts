@@ -1,5 +1,6 @@
-import { isClientManifest } from '@void/edge';
+import { isClientManifest, PAGES_BUILD_META } from '@void/edge';
 import type { ClientManifest } from '@void/edge';
+import { pagesBuildId } from '../../pages/build-id.ts';
 import { nonceAttr } from '../../pages/head.ts';
 import type { DevCssAsset } from '../../pages/types.ts';
 import type { RuntimeEnvironment } from './worker.ts';
@@ -183,7 +184,8 @@ export function createClientAssetTags(
       }
       const preloads = [script('/@vite/client'), script('/@id/virtual:void/binding-hint')];
       if (nonce) {
-        // Vite's client reads it to add the nonce to the styles it injects.
+        // Vite's client reads it to add the nonce to the styles it injects, and useNonce() to
+        // return it in the browser.
         preloads.unshift(`<meta property="csp-nonce"${attr}>`);
       }
       if (options.kind === 'ssr' && options.reactRefresh) {
@@ -258,13 +260,23 @@ export function createClientAssetTags(
     if (hasExtra) {
       body += '\n' + script('/' + extraFile);
     }
+    const preloadTags = [
+      // Vite's preload helper and useNonce() read it in the browser.
+      ...(nonce ? [`<meta property="csp-nonce"${attr}>`] : []),
+      ...[...preloads].map(
+        (file) => `<link rel="modulepreload" href="/${escapeAttribute(file)}"${attr}>`,
+      ),
+    ];
+    // The Pages client reads its build from the page, so no chunk carries the id.
+    const build = options.kind === 'pages' ? pagesBuildId() : '';
+    if (build !== '') {
+      preloadTags.unshift(`<meta name="${PAGES_BUILD_META}" content="${escapeAttribute(build)}">`);
+    }
     return {
       css: [...css]
         .map((file) => `<link rel="stylesheet" href="/${escapeAttribute(file)}">`)
         .join('\n'),
-      preloads: [...preloads]
-        .map((file) => `<link rel="modulepreload" href="/${escapeAttribute(file)}"${attr}>`)
-        .join('\n'),
+      preloads: preloadTags.join('\n'),
       body,
     };
   };

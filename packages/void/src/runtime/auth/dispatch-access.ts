@@ -1,7 +1,9 @@
 /**
- * The platform dispatch identity behind `getAccessIdentity()` and `cloudflareAccess()`. Internal:
- * not a package entry, so these helpers stay out of the public types. It imports nothing from
- * Better Auth or jose, so `getAccessIdentity()` loads in an app without Void auth.
+ * `getAccessIdentity()`, which the root `void` entry exports, and the platform dispatch identity it
+ * shares with `cloudflareAccess()`. It imports nothing from Better Auth or jose, so the helper loads
+ * in an app without Void auth: the dev server loads modules unbundled, and Better Auth needs
+ * `node:crypto`, which default apps don't enable. Only `getAccessIdentity` and `AccessIdentity` are
+ * public; the rest is internal.
  */
 import {
   ACCESS_AUDIENCE_HEADER,
@@ -11,7 +13,8 @@ import {
   ACCESS_PROJECT_HEADER,
   ACCESS_SUB_HEADER,
 } from '@void/edge';
-import { getRawRuntimeEnv } from '../env/raw.ts';
+import { readRuntimeEnv } from '../env/current.ts';
+import type { RuntimeEnv } from '../env/current.ts';
 
 export function nonEmptyString(value: unknown): string | null {
   if (typeof value !== 'string') {
@@ -48,6 +51,17 @@ function decodeName(value: string | null): string | null {
   }
 }
 
+/** The Worker's env when a Void platform deployed it with Access identity, otherwise `null`. */
+function platformAccessEnv(): RuntimeEnv | null {
+  const env = readRuntimeEnv();
+  return env?.[ACCESS_IDENTITY_BINDING] === undefined ? null : env;
+}
+
+/** Whether a Void platform deployed this Worker with Access identity, so Access can sign people in. */
+export function hasPlatformAccess(): boolean {
+  return platformAccessEnv() !== null;
+}
+
 /** What platform dispatch verified for a request to a host whose Access it manages. */
 type DispatchAccess = { identity: AccessIdentity | null; audience: string | null };
 
@@ -62,14 +76,9 @@ type DispatchAccess = { identity: AccessIdentity | null; audience: string | null
  * count. The project check keeps an identity verified for another project's hostname out.
  */
 export function readDispatchAccess(headers: Headers): DispatchAccess | undefined {
-  let env: Record<string, unknown>;
-  try {
-    env = getRawRuntimeEnv();
-  } catch {
-    return undefined;
-  }
+  const env = platformAccessEnv();
   const project = headers.get(ACCESS_PROJECT_HEADER);
-  if (env[ACCESS_IDENTITY_BINDING] === undefined || project === null) {
+  if (!env || project === null) {
     return undefined;
   }
   const audience = nonEmptyString(headers.get(ACCESS_AUDIENCE_HEADER));
@@ -85,4 +94,20 @@ export function readDispatchAccess(headers: Headers): DispatchAccess | undefined
     },
     audience,
   };
+}
+
+/**
+ * Returns the visitor that Cloudflare Access signed in, as verified by Void platform dispatch for
+ * this project. Returns `null` when the request carries no such identity: on a public project, on
+ * a host whose Access application the platform doesn't manage, outside the Void platform, and for
+ * anything else, so callers fail closed. On Void's dev server, in apps that use Void's routes,
+ * `VOID_DEV_ACCESS_EMAIL` supplies the identity instead.
+ */
+export function getAccessIdentity(request: Pick<Request, 'headers'>): AccessIdentity | null {
+  const dispatched = readDispatchAccess(request.headers);
+  if (dispatched !== undefined) {
+    return dispatched.identity;
+  }
+  const devEmail = (globalThis as { [DEV_ACCESS_EMAIL]?: unknown })[DEV_ACCESS_EMAIL];
+  return typeof devEmail === 'string' ? { email: devEmail, name: null, sub: null } : null;
 }

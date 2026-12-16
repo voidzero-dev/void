@@ -7,7 +7,7 @@ import type { AddressInfo } from 'node:net';
 
 export type FakeReply = { json: unknown; headers?: Record<string, string> };
 
-export type RecordedRequest = { path: string; headers: Record<string, string>; body: unknown };
+type RecordedRequest = { path: string; headers: Record<string, string>; body: unknown };
 
 export type FakeModel = { url: string; requests: Array<RecordedRequest>; close(): Promise<void> };
 

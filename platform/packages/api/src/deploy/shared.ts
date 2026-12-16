@@ -243,7 +243,7 @@ export type WorkerInput = Readonly<{
   originalSources?: WorkerOriginalSources;
 }>;
 
-export type WorkerOriginalSources = Readonly<{ size: number; sha256: string }>;
+type WorkerOriginalSources = Readonly<{ size: number; sha256: string }>;
 
 export type WorkerUploadProblem = Readonly<{
   status: 400 | 413;

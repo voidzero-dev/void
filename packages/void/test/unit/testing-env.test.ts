@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vite-plus/test';
 import { getSession, getUser } from '../../src/runtime/auth/index.ts';
 import type { AuthState } from '../../src/runtime/auth/index.ts';
 import { db, getBookmark, setSession, sql } from '../../src/runtime/db/index.ts';
+import { requestLocal } from '../../src/runtime/handler/index.ts';
 import { kv } from '../../src/runtime/kv/index.ts';
 import { storage } from '../../src/runtime/storage/index.ts';
 import { createTestEnv } from '../../src/testing/index.ts';
@@ -143,6 +144,19 @@ export const GET = () => Response.json({ db, kv, storage });
     expect(typeof first.bookmark).toBe('string');
     expect(second).toBeNull();
     expect(() => setSession('first-primary')).toThrow(/requires Void's request scope/);
+  });
+
+  it('starts request locals fresh in each run()', async () => {
+    const t = await start(project(NOTES_MIGRATIONS));
+    const visits = requestLocal(() => ({ count: 0 }));
+    const visit = () =>
+      t.run(async () => {
+        visits.get().count++;
+        await Promise.resolve();
+        return visits.get().count;
+      });
+    await expect(visit()).resolves.toBe(1);
+    await expect(visit()).resolves.toBe(1);
   });
 
   it('gives a nested run() its own request scope and env', async () => {

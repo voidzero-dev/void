@@ -8,6 +8,7 @@ export { useForm } from './use-form.ts';
 export { useNavigation } from './use-navigation.ts';
 export { useIslandForm } from './use-island-form.ts';
 export { useHead } from './use-head.ts';
+export { useNonce } from './use-nonce.ts';
 export { action, setActionRouter } from './action.ts';
 export {
   getValidationErrors,

@@ -217,6 +217,20 @@ function runOperationChild(
   });
 }
 
+/**
+ * Pin a cf child to the profile of Void's session for this project. cf otherwise picks a profile
+ * from each child's working directory, and some children run in a build output directory that
+ * can be bound to another profile, and so another Cloudflare user, partway through one deploy.
+ * Every runner that can start cf outside the project root goes through this.
+ */
+export async function withCloudflareSessionProfile(
+  root: string,
+  env: NodeJS.ProcessEnv,
+): Promise<NodeJS.ProcessEnv> {
+  const { resolveCfProfile } = await import('./cf-session.ts');
+  return { ...env, CLOUDFLARE_AUTH_PROFILE: resolveCfProfile(root) };
+}
+
 export function createCloudflareProcessRunner(options: {
   root: string;
   accountId?: string;
@@ -234,11 +248,11 @@ export function createCloudflareProcessRunner(options: {
       !run.capture && (operation.type === 'auth.login' || operation.type === 'tail');
     const baseEnv =
       typeof options.env === 'function' ? options.env() : (options.env ?? process.env);
-    const env = {
+    const env = await withCloudflareSessionProfile(options.root, {
       ...baseEnv,
       ...(options.accountId ? { CLOUDFLARE_ACCOUNT_ID: options.accountId } : {}),
       ...(options.apiBaseUrl ? { CLOUDFLARE_API_BASE_URL: options.apiBaseUrl } : {}),
-    };
+    });
     const cwd = run.cwd ?? options.root;
     // Disposed once the child has exited, after it has read the operation file.
     using files = new DisposableStack();

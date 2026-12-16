@@ -92,7 +92,7 @@ const ASSET_BUCKET_UPLOAD_RETRY_DELAY_MS = 1000;
 const MAX_UPLOAD_RETRIES = 5; // 5 retries + 1 initial = 6 total tries (matching Wrangler)
 const UPLOAD_CONCURRENCY = 3;
 /** Maximum concurrent static-asset storage operations per deploy. */
-export const STATIC_ASSET_UPLOAD_CONCURRENCY = 4;
+const STATIC_ASSET_UPLOAD_CONCURRENCY = 4;
 const GATEWAY_BACKOFF_BASE_MS = 5000;
 const MAX_GATEWAY_ERRORS = 5; // start counting attempts after this many 524s (4 free retries)
 
@@ -241,10 +241,52 @@ export function assetReadTimer() {
 export type AssetReadTimer = ReturnType<typeof assetReadTimer>;
 
 /**
+ * Upload slots for asset buckets. A bucket holds its files in memory only
+ * while it holds a slot, so the slots bound the asset bytes an isolate holds.
+ * Uploads that run at the same time, such as the hosts of one batch of custom
+ * Durable Object moves, share one set, so together they hold at most
+ * UPLOAD_CONCURRENCY buckets. On a CF gateway error (524) every user of the
+ * set drops to one slot.
+ */
+export type AssetUploadSlots = Readonly<{
+  acquire(): Promise<void>;
+  release(): void;
+  /** Drop to one slot, and let waiters recheck. */
+  throttle(): void;
+}>;
+
+export function assetUploadSlots(): AssetUploadSlots {
+  let concurrency = UPLOAD_CONCURRENCY;
+  let active = 0;
+  const waiters: Array<() => void> = [];
+  return {
+    async acquire() {
+      while (active >= concurrency) {
+        await new Promise<void>((resolve) => {
+          waiters.push(resolve);
+        });
+      }
+      active++;
+    },
+    release() {
+      active--;
+      waiters.shift()?.();
+    },
+    throttle() {
+      concurrency = 1;
+      while (waiters.length > 0) {
+        waiters.shift()?.();
+      }
+    },
+  };
+}
+
+/**
  * Step 2: Upload asset file contents for each bucket.
  *
- * Buckets are uploaded concurrently (up to UPLOAD_CONCURRENCY). A bucket's
- * files are loaded only once it holds an upload slot, and are dropped once it
+ * Buckets are uploaded concurrently, each holding one of `slots` (up to
+ * UPLOAD_CONCURRENCY, shared with any other upload given the same slots). A
+ * bucket's files are loaded only once it holds a slot, and are dropped once it
  * is sent or before it waits to retry, so memory holds at most
  * UPLOAD_CONCURRENCY buckets rather than every asset. On CF gateway
  * errors (524), concurrency drops to 1 and gateway-specific backoff applies.
@@ -261,11 +303,13 @@ export async function uploadAssetBuckets(
     retryDelayMs = ASSET_BUCKET_UPLOAD_RETRY_DELAY_MS,
     gatewayDelayMs = GATEWAY_BACKOFF_BASE_MS,
     readTimer = assetReadTimer(),
+    slots = assetUploadSlots(),
   }: {
     retryDelayMs?: number;
     gatewayDelayMs?: number;
     /** Times the loader's store reads; pack and in-memory hits are not reads. */
     readTimer?: AssetReadTimer;
+    slots?: AssetUploadSlots;
   } = {},
 ): Promise<string> {
   if (!buckets.some((bucket) => bucket.length > 0)) {
@@ -278,28 +322,6 @@ export async function uploadAssetBuckets(
   const startedAt = Date.now();
   let uploadedFiles = 0;
   let uploadedBytes = 0;
-
-  // Adaptive concurrency — shared across bucket tasks, drops to 1 on 524
-  let concurrency = UPLOAD_CONCURRENCY;
-  let activeCount = 0;
-  const waiters: Array<() => void> = [];
-
-  async function acquireSlot(): Promise<void> {
-    while (activeCount >= concurrency) {
-      await new Promise<void>((resolve) => {
-        waiters.push(resolve);
-      });
-    }
-    activeCount++;
-  }
-
-  function releaseSlot(): void {
-    activeCount--;
-    const next = waiters.shift();
-    if (next) {
-      next();
-    }
-  }
 
   async function uploadBucket(bucket: ReadonlyArray<string>, bucketIndex: number): Promise<void> {
     console.log(
@@ -317,7 +339,7 @@ export async function uploadAssetBuckets(
         return;
       }
 
-      await acquireSlot();
+      await slots.acquire();
       try {
         reads.signal.throwIfAborted();
         const readStartedAt = Date.now();
@@ -367,7 +389,7 @@ export async function uploadAssetBuckets(
           break;
         }
       } finally {
-        releaseSlot();
+        slots.release();
       }
       // Drop the files while waiting, so a bucket holds them only with a slot;
       // the retry reads them again.
@@ -385,10 +407,7 @@ export async function uploadAssetBuckets(
 
       if (lastErr instanceof AssetUploadError && lastErr.status === 524) {
         // Gateway error — throttle concurrency + additional backoff
-        concurrency = 1;
-        while (waiters.length > 0) {
-          waiters.shift()?.();
-        }
+        slots.throttle();
 
         await new Promise((resolve) => {
           setTimeout(resolve, Math.pow(2, bucketGatewayErrors) * gatewayDelayMs);

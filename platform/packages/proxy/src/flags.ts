@@ -42,7 +42,7 @@ flags.post('/evaluate', async (context) => {
     const url = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(env.CF_ACCOUNT_ID)}/flagship/apps/${encodeURIComponent(appId)}/evaluate`;
     const response = await fetch(url, {
       method: 'POST',
-      redirect: 'error',
+      redirect: 'manual',
       signal: AbortSignal.timeout(15_000),
       headers: { Authorization: `Bearer ${env.CF_API_TOKEN}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ flagKey, context: attributes }),

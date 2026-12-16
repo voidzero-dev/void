@@ -54,6 +54,7 @@ async function pollObservation(
   accepts: (value: string | null, now: number) => boolean,
   description: string,
   options: PollOptions,
+  firstReadAt = 0,
 ): Promise<string> {
   const now = options.now ?? Date.now;
   const wait =
@@ -62,9 +63,13 @@ async function pollObservation(
       new Promise((resolve) => {
         setTimeout(resolve, milliseconds);
       }));
-  const deadline = now() + options.timeoutMs;
+  const start = now();
+  const deadline = start + options.timeoutMs;
+  if (firstReadAt > start) {
+    await wait(Math.min(firstReadAt - start, options.timeoutMs));
+  }
   for (;;) {
-    const latest = await read();
+    const latest = now() < firstReadAt ? null : await read();
     if (latest !== null && accepts(latest, now())) {
       return latest;
     }
@@ -82,6 +87,12 @@ export function waitForFreshHeartbeat(
   read: () => Promise<string | null>,
   options: PollOptions & { notBefore?: number },
 ): Promise<string> {
+  // The fixture writes the scheduled minute. Reading before that tick can
+  // cache a missing KV key. Allow one poll interval for dispatch as well.
+  const firstTick =
+    options.notBefore === undefined
+      ? 0
+      : Math.ceil(options.notBefore / 60_000) * 60_000 + (options.intervalMs ?? 3000);
   return pollObservation(
     read,
     (value, now) => {
@@ -96,6 +107,7 @@ export function waitForFreshHeartbeat(
     },
     'No fresh cron heartbeat was observed; check cron registration and dispatch logs, then the fixture KV binding and cron:last-heartbeat key',
     options,
+    firstTick,
   );
 }
 

@@ -1,7 +1,16 @@
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import { killChild, spawnTestServer, startServer } from '../../../../test/integration-helpers.ts';
 import type { StartedServer } from '../../../../test/integration-helpers.ts';
@@ -39,8 +48,7 @@ function createApp(): string {
   // The example from docs/guide/platform/administration/zero-trust.md, as written.
   write(
     'routes/me.ts',
-    `import { defineHandler } from 'void';
-import { getAccessIdentity } from 'void/auth/access-identity';
+    `import { defineHandler, getAccessIdentity } from 'void';
 
 export const GET = defineHandler((c) => {
   const visitor = getAccessIdentity(c.req.raw);
@@ -135,3 +143,121 @@ for (const mode of ['dev', 'production'] as const) {
     }
   });
 }
+
+describe('the root void entry in browser code', () => {
+  let root: string;
+
+  afterAll(() => {
+    if (root) {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('builds and loads without Node built-ins', async () => {
+    root = createApp();
+    // Browser code that imports runtime values from `void`, which Void resolves to its handler
+    // entry in every environment, `getAccessIdentity` included.
+    writeFileSync(
+      join(root, 'index.html'),
+      '<!doctype html><html><body><script type="module" src="./main.ts"></script></body></html>',
+    );
+    writeFileSync(
+      join(root, 'main.ts'),
+      `import { ValidationError, getAccessIdentity } from 'void';
+globalThis.__accessIdentityResult = {
+  identity: getAccessIdentity(new Request('https://app.test/')),
+  validationError: typeof ValidationError,
+};
+`,
+    );
+    writeFileSync(
+      join(root, 'vite.config.mjs'),
+      "import { voidPlugin } from 'void'; export default { build: { modulePreload: { polyfill: false } }, plugins: [voidPlugin()] };",
+    );
+    const build = spawnSync(process.execPath, [vp, 'build'], {
+      cwd: root,
+      encoding: 'utf8',
+      timeout: 90_000,
+      env: { ...process.env, NODE_ENV: 'production' },
+    });
+    expect(build.status, build.stdout + build.stderr).toBe(0);
+    expect(build.stdout + build.stderr).not.toContain('externalized for browser compatibility');
+    const assets = join(root, 'dist/client/assets');
+    const [script] = readdirSync(assets).filter((name) => name.endsWith('.js'));
+    // A Node built-in becomes an empty stub in a browser bundle, so a module that uses one at load
+    // throws here.
+    await import(pathToFileURL(join(assets, script)).href);
+    expect((globalThis as { __accessIdentityResult?: unknown }).__accessIdentityResult).toEqual({
+      identity: null,
+      validationError: 'function',
+    });
+  }, 150_000);
+});
+
+describe('the root void entry outside Vite', () => {
+  let root: string;
+
+  beforeAll(() => {
+    // The built package as a consumer installs it, with no Void plugin to redirect `void`.
+    root = realpathSync.native(mkdtempSync(join(tmpdir(), 'void-root-entry-')));
+    mkdirSync(join(root, 'node_modules'));
+    symlinkSync(packageRoot, join(root, 'node_modules/void'), 'junction');
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ type: 'module' }));
+  });
+
+  afterAll(() => {
+    if (root) {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('typechecks the documented import', () => {
+    writeFileSync(
+      join(root, 'consumer.ts'),
+      `import { defineHandler, getAccessIdentity, ValidationError, type AccessIdentity } from 'void';
+
+// Exported from the handler entry, so it must reach the package root too.
+export const isValidationError = (error: unknown) => error instanceof ValidationError;
+
+export const GET = defineHandler((c) => {
+  const visitor: AccessIdentity | null = getAccessIdentity(c.req.raw);
+  return visitor ? c.json({ email: visitor.email, sub: visitor.sub }) : c.text('Not signed in', 401);
+});
+`,
+    );
+    writeFileSync(
+      join(root, 'tsconfig.json'),
+      JSON.stringify({
+        compilerOptions: {
+          target: 'ES2022',
+          module: 'NodeNext',
+          moduleResolution: 'NodeNext',
+          strict: true,
+          skipLibCheck: true,
+          noEmit: true,
+        },
+        files: ['consumer.ts'],
+      }),
+    );
+    const typecheck = spawnSync(
+      process.execPath,
+      [join(packageRoot, '../../node_modules/tsrs/bin/tsrs'), '--project', root],
+      { encoding: 'utf8' },
+    );
+    expect(typecheck.status, typecheck.stdout + typecheck.stderr).toBe(0);
+  });
+
+  it('loads it from the built package root', () => {
+    const load = spawnSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '--eval',
+        "import { getAccessIdentity, ValidationError } from 'void'; console.log(JSON.stringify({ identity: getAccessIdentity(new Request('https://app.test/')), validationError: typeof ValidationError }));",
+      ],
+      { cwd: root, encoding: 'utf8', timeout: 60_000 },
+    );
+    expect(load.status, load.stderr).toBe(0);
+    expect(JSON.parse(load.stdout)).toEqual({ identity: null, validationError: 'function' });
+  });
+});

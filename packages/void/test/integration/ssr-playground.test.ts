@@ -1,12 +1,13 @@
 import { execFileSync } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { getWorkerAssetsDir, getWorkerConfigPath } from '@cloudflare/build-output-utils';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import {
   createIsolatedPlayground,
   killChild,
+  requestWebSocketUpgrade,
   spawnFixtureServer,
   startServer,
 } from '../../../../test/integration-helpers.ts';
@@ -71,12 +72,24 @@ describe('playground/ssr dev', () => {
     const contentType = clientEntryResponse.headers.get('content-type') ?? '';
     expect(contentType).toContain('javascript');
   });
+
+  it('answers a browser WebSocket to an unknown path with 404 and keeps serving', async () => {
+    // Browsers send `Sec-Fetch-Dest: websocket`, which the SSR fallback looks up as an asset.
+    const status = await requestWebSocketUpgrade(`${DEV_BASE}/no-such-socket`, {
+      'Sec-Fetch-Dest': 'websocket',
+    });
+    expect(status).toBe(404);
+    expect((await fetch(`${DEV_BASE}/dashboard`)).status).toBe(200);
+  });
 });
 
 describe('playground/ssr build + preview', () => {
   let child: ChildProcess;
 
   beforeAll(async () => {
+    mkdirSync(join(fixture.root, 'public'), { recursive: true });
+    writeFileSync(join(fixture.root, 'public/favicon.ico'), 'icon');
+    writeFileSync(join(fixture.root, 'public/about'), 'shadow');
     execFileSync('vp', ['run', 'build'], { cwd: fixture.root, stdio: 'pipe' });
 
     const server = await startServer((port) => {
@@ -116,6 +129,7 @@ describe('playground/ssr build + preview', () => {
     };
     // No middleware or routing rules: Cloudflare serves the hashed bundles itself.
     const runWorkerFirst = wranglerConfig.assets?.run_worker_first as Array<string>;
+    expect(runWorkerFirst).toContain('!/favicon.ico');
     expect(runWorkerFirst[0]).toBe('/**');
     expect(runWorkerFirst).toContain(`!/${clientEntryFile()}`);
     expect(wranglerConfig.assets?.not_found_handling).toBe('none');

@@ -48,7 +48,7 @@ it.each([
 
 it('computes the automatic and explicit scan reserves', () => {
   const { limits } = defaultSecurityPolicy();
-  const deepseek = '@cf/deepseek-ai/deepseek-v4.1-flash-1017';
+  const deepseek = '@cf/deepseek-ai/deepseek-v4.1-flash-1214';
   for (const [maxInputTokens, expected] of [
     [600_000, 324_000_000],
     [1_200_000, 504_000_000],

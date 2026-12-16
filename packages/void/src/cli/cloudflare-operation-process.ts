@@ -8,7 +8,10 @@ import { fileURLToPath } from 'node:url';
  * Execute typed Cloudflare operations using the pinned provider CLI and API.
  * Secret values arrive on stdin; captured results use one structured envelope.
  */
-import { cloudflareVersionMessageReference } from '@void/deploy-cloudflare';
+import {
+  cloudflareVersionMessageReference,
+  cloudflareWorkerSettingsFromSnapshot,
+} from '@void/deploy-cloudflare';
 import type {
   CloudflareCommandResult as Result,
   CloudflareOperation,
@@ -654,16 +657,29 @@ async function sessionCredential(): Promise<
 }
 
 async function auth(): Promise<Result> {
+  // cf auth login and logout always act on the default profile, even where the project is bound
+  // to another. Sign in to and out of the profile every other command here resolves, so neither
+  // can leave the project on a user it didn't mean.
   if (operation.type === 'auth.login') {
-    const loggedIn = await runInteractiveCf(['auth', 'login', '--force']);
+    const { persistCfKeyringPreference, resolveCfProfile } = await import('./cf-session.ts');
+    const profile = resolveCfProfile(process.cwd());
+    const loggedIn = await runInteractiveCf(
+      profile === 'default' ? ['auth', 'login', '--force'] : ['auth', 'create', profile],
+    );
     if (loggedIn.status === 0) {
-      const { persistCfKeyringPreference } = await import('./cf-session.ts');
       persistCfKeyringPreference(process.cwd());
     }
     return loggedIn;
   }
   if (operation.type === 'auth.logout') {
-    return runCf(['auth', 'logout']);
+    const { logoutCfProfile, resolveCfProfile } = await import('./cf-session.ts');
+    const profile = resolveCfProfile(process.cwd());
+    if (profile === 'default') {
+      return runCf(['auth', 'logout']);
+    }
+    // `cf auth delete <name>` would also drop the profile's directory bindings.
+    await logoutCfProfile(process.cwd(), profile);
+    return result(0);
   }
   if (operation.type === 'auth.whoami') {
     const called = runCf(['auth', 'whoami']);
@@ -683,8 +699,10 @@ async function auth(): Promise<Result> {
       accounts: identity.accounts,
       email: identity.email,
       tokenPermissions: identity.scopes,
+      profile: (identity.profile as { name?: unknown } | undefined)?.name,
       authType:
-        process.env.CLOUDFLARE_API_KEY || process.env.CF_API_KEY
+        (process.env.CLOUDFLARE_API_KEY || process.env.CF_API_KEY) &&
+        (process.env.CLOUDFLARE_EMAIL || process.env.CF_EMAIL)
           ? 'Global API Key'
           : String(identity.authSource).startsWith('OAuth token')
             ? 'OAuth Token'
@@ -1518,13 +1536,13 @@ async function workerChanges(): Promise<Result> {
     const deployed = await withBuildOutput(raw, null, (directory) =>
       runCf(['workers', 'triggers', 'deploy', '--prebuilt'], { cwd: directory }),
     );
-    if (deployed.status === 0 && (raw.observability !== undefined || raw.logpush !== undefined)) {
+    const settings = deployed.status === 0 ? cloudflareWorkerSettingsFromSnapshot(raw) : null;
+    if (settings) {
       await publishCloudflareWorkerSettings({
         apiBaseUrl: apiBaseUrl(),
         accountId: accountId(),
         workerName: name,
-        observability: raw.observability,
-        logpush: raw.logpush,
+        settings,
         headers: await apiHeaders(),
       });
     }

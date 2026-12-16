@@ -36,6 +36,13 @@ async function productionBaseline(options: {
     }
     return response.json();
   };
+  return deployedRuntime(environment, get);
+}
+
+export async function deployedRuntime(
+  environment: string,
+  get: (path: string) => Promise<unknown>,
+): Promise<string> {
   // The branch can already point at the candidate. GitHub's last successful
   // environment deployment identifies the runtime that actually finished rollout.
   const deployments = await get(
@@ -72,13 +79,15 @@ async function productionBaseline(options: {
   );
 }
 
-const sha = await productionBaseline({
-  configuredSha: process.env.PRODUCTION_REF,
-  repository: process.env.GITHUB_REPOSITORY ?? '',
-  token: process.env.GITHUB_TOKEN,
-  environment: process.env.PRODUCTION_ENVIRONMENT || 'Prod',
-});
-if (process.env.GITHUB_OUTPUT) {
-  appendFileSync(process.env.GITHUB_OUTPUT, `sha=${sha}\n`);
+if (process.argv[1] === import.meta.filename) {
+  const sha = await productionBaseline({
+    configuredSha: process.env.PRODUCTION_REF,
+    repository: process.env.GITHUB_REPOSITORY ?? '',
+    token: process.env.GITHUB_TOKEN,
+    environment: process.env.PRODUCTION_ENVIRONMENT || 'Prod',
+  });
+  if (process.env.GITHUB_OUTPUT) {
+    appendFileSync(process.env.GITHUB_OUTPUT, `sha=${sha}\n`);
+  }
+  console.log(`Previous production runtime: ${sha}`);
 }
-console.log(`Previous production runtime: ${sha}`);

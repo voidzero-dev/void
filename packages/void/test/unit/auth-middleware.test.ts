@@ -20,6 +20,7 @@ import { getAuth, getUser, requireAuth } from '../../src/runtime/auth/index.ts';
 import type { AuthState, AuthUser } from '../../src/runtime/auth/index.ts';
 import { createRoutingRuntime } from '../../src/runtime/routing/index.ts';
 import { markStaticAsset } from '../../src/runtime/routing/static-asset-marker.ts';
+import { openTestRequest } from '../helpers/request-scope.ts';
 
 const authRuntimeOptions: VoidAuthRuntimeOptions = {
   dialect: 'sqlite',
@@ -39,6 +40,7 @@ function createApp(sessionResult: { response: AuthState | null; headers: Headers
   });
 
   const app = new Hono();
+  app.use(openTestRequest);
   app.use(async (c, next) => {
     await runtime.runVoidAuthMiddleware(c, next, authRuntimeOptions, {});
   });
@@ -287,6 +289,7 @@ describe('runVoidAuthMiddleware Better Auth plugins', () => {
     mocks.getSession.mockResolvedValue({ response: null, headers: new Headers() });
     mocks.betterAuth.mockReturnValue({ api: { getSession: mocks.getSession }, options: {} });
     const app = new Hono();
+    app.use(openTestRequest);
     app.use((c, next) =>
       runtime.runVoidAuthMiddleware(c, next, { ...authRuntimeOptions, userConfig }, {}),
     );
@@ -400,6 +403,7 @@ describe('cross-origin cookie sessions', () => {
 
   function routeApp() {
     const app = new Hono<{ Variables: { user: AuthUser | null } }>();
+    app.use(openTestRequest);
     app.use(async (c, next) => {
       await runtime.runVoidAuthMiddleware(c, next, authRuntimeOptions, {});
     });

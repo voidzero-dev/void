@@ -62,3 +62,17 @@ function fibonacci(n) {
 
 console.log(fibonacci(10));
 ```
+
+## Code Group
+
+::: code-group
+
+```sh [npm]
+npm install @void/md
+```
+
+```sh [pnpm]
+pnpm add @void/md
+```
+
+:::

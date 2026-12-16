@@ -33,6 +33,11 @@ vi.mock('node:child_process', () => ({
   execFileSync: (...args: Parameters<typeof mockExecFileSync>) => mockExecFileSync(...args),
 }));
 
+// These cases cover drizzle-kit's arguments; db-triggers-d1.test.ts runs the trigger probe.
+vi.mock('../../src/drizzle/schema-triggers.ts', () => ({
+  readSchemaSqliteTriggers: () => [],
+}));
+
 vi.mock('pg', async (importOriginal) => {
   // Keep pg's own connection-string parsing; stub only the network calls.
   const pg = await importOriginal<typeof import('pg')>();

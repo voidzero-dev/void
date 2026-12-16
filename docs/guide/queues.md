@@ -34,6 +34,10 @@ export default defineQueue<Message>(async (batch, env) => {
 
 Files or directories starting with `_` are ignored.
 
+Each batch is one [request](./request-state.md#what-counts-as-a-request): request locals start fresh for every batch.
+
+A queue handler gets no `ctx`. To keep work running after the batch, use [`waitUntil()`](./server-routing.md#background-work) from `void`.
+
 ## Sending messages
 
 Send messages through the property matching the queue name. TypeScript checks each message against the consumer’s `defineQueue<T>` type.
@@ -78,6 +82,8 @@ export default defineQueue<Message>(async (batch, env) => {
 The first `ack()` or `retry()` call wins for each message. Messages without an explicit decision are acknowledged when the handler succeeds and retried when it throws. Void logs handler errors automatically.
 
 The `timestamp` field on each message is a `Date` object.
+
+On a Void platform, each batch is held to the plan's CPU and subrequest limits, like a request. A batch that exceeds them fails and its messages are retried, and each of those retries counts toward `maxRetries`. Keep batches small enough for one handler run to finish within the limit, or lower `maxBatchSize`.
 
 ## Consumer options
 

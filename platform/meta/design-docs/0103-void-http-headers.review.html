@@ -1,0 +1,2263 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Void headers: trust levels and one registry (for approval)</title>
+    <style>
+      :root {
+        --bg: #fbfaf8;
+        --card: #ffffff;
+        --ink: #1d1d1f;
+        --muted: #6b6b73;
+        --line: #e6e3de;
+        --soft: #f3f1ed;
+        --asserted: #6d3df2;
+        --asserted-bg: #f0ebff;
+        --cred: #c2410c;
+        --cred-bg: #fff1e8;
+        --proto: #0f766e;
+        --proto-bg: #e6f6f4;
+        --std: #475569;
+        --std-bg: #eef1f5;
+        --risk: #b91c1c;
+        --risk-bg: #fdecec;
+        --warn: #a16207;
+        --warn-bg: #fdf6e3;
+        --ok: #15803d;
+        --ok-bg: #e9f7ee;
+        --mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--ink);
+        font:
+          15px/1.5 -apple-system,
+          BlinkMacSystemFont,
+          'Segoe UI',
+          Inter,
+          sans-serif;
+      }
+      main {
+        max-width: 1240px;
+        margin: 0 auto;
+        padding: 32px 28px 80px;
+      }
+      h1 {
+        font-size: 28px;
+        margin: 0 0 6px;
+        letter-spacing: -0.01em;
+      }
+      h2 {
+        font-size: 22px;
+        margin: 48px 0 6px;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+      h2 .num {
+        font: 600 13px var(--mono);
+        background: var(--ink);
+        color: #fff;
+        border-radius: 6px;
+        padding: 2px 8px;
+      }
+      h3 {
+        font-size: 16px;
+        margin: 28px 0 10px;
+      }
+      p.lead {
+        color: var(--muted);
+        margin: 0 0 18px;
+        max-width: 900px;
+      }
+      code,
+      .mono {
+        font-family: var(--mono);
+        font-size: 0.92em;
+      }
+      .card {
+        background: var(--card);
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        padding: 18px 20px;
+      }
+      .ask {
+        border: 2px solid var(--ink);
+        border-radius: 14px;
+        padding: 20px 22px;
+        background: #fff;
+      }
+      .ask h2 {
+        margin-top: 0;
+      }
+      .decisions {
+        display: grid;
+        gap: 12px;
+        margin-top: 14px;
+      }
+      .decision {
+        display: grid;
+        grid-template-columns: 34px 1fr;
+        gap: 12px;
+        padding: 14px 16px;
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        background: var(--card);
+      }
+      .decision .d {
+        font: 700 13px var(--mono);
+        width: 30px;
+        height: 30px;
+        border-radius: 8px;
+        background: var(--soft);
+        display: grid;
+        place-items: center;
+      }
+      .decision .t {
+        font-weight: 600;
+      }
+      .rec {
+        display: inline-block;
+        font: 600 11px/1 var(--mono);
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: var(--ok);
+        background: var(--ok-bg);
+        border-radius: 4px;
+        padding: 4px 6px;
+        margin-right: 6px;
+        vertical-align: 1px;
+      }
+      .alt {
+        color: var(--muted);
+        font-size: 14px;
+        margin-top: 4px;
+      }
+      .levels {
+        display: grid;
+        grid-template-columns: repeat(4, 1fr);
+        gap: 12px;
+      }
+      .level {
+        border-radius: 12px;
+        padding: 16px;
+        border: 1px solid var(--line);
+        background: var(--card);
+        position: relative;
+        overflow: hidden;
+      }
+      .level::before {
+        content: '';
+        position: absolute;
+        inset: 0 0 auto 0;
+        height: 4px;
+        background: var(--c);
+      }
+      .level .icon {
+        width: 34px;
+        height: 34px;
+        border-radius: 9px;
+        display: grid;
+        place-items: center;
+        background: var(--cb);
+        color: var(--c);
+      }
+      .level .name {
+        font-weight: 700;
+        margin: 10px 0 2px;
+      }
+      .level .prefix {
+        font: 700 18px var(--mono);
+        color: var(--c);
+      }
+      .level .rule {
+        margin: 10px 0;
+        font-size: 14px;
+      }
+      .level dl {
+        margin: 0;
+        font-size: 13px;
+      }
+      .level dt {
+        color: var(--muted);
+        font-size: 11px;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        margin-top: 8px;
+      }
+      .level dd {
+        margin: 2px 0 0;
+      }
+      .lv-asserted {
+        --c: var(--asserted);
+        --cb: var(--asserted-bg);
+      }
+      .lv-credential {
+        --c: var(--cred);
+        --cb: var(--cred-bg);
+      }
+      .lv-protocol {
+        --c: var(--proto);
+        --cb: var(--proto-bg);
+      }
+      .lv-standard {
+        --c: var(--std);
+        --cb: var(--std-bg);
+      }
+      .badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        font:
+          600 11.5px/1 -apple-system,
+          sans-serif;
+        padding: 4px 7px;
+        border-radius: 999px;
+        white-space: nowrap;
+        border: 1px solid transparent;
+      }
+      .badge svg {
+        width: 12px;
+        height: 12px;
+      }
+      .b-strip {
+        color: var(--asserted);
+        background: var(--asserted-bg);
+      }
+      .b-exit {
+        color: var(--asserted);
+        background: #fff;
+        border-color: #cdbdfc;
+      }
+      .b-consume {
+        color: var(--cred);
+        background: var(--cred-bg);
+      }
+      .b-pass {
+        color: var(--proto);
+        background: var(--proto-bg);
+      }
+      .b-resp {
+        color: var(--proto);
+        background: #fff;
+        border-color: #a7dcd5;
+      }
+      .b-std {
+        color: var(--std);
+        background: var(--std-bg);
+      }
+      .b-removed {
+        color: var(--muted);
+        background: var(--soft);
+        text-decoration: line-through;
+      }
+      .b-risk {
+        color: var(--risk);
+        background: var(--risk-bg);
+      }
+      .b-warn {
+        color: var(--warn);
+        background: var(--warn-bg);
+      }
+      .b-ok {
+        color: var(--ok);
+        background: var(--ok-bg);
+      }
+      .b-doc {
+        color: #1e40af;
+        background: #e8efff;
+      }
+      .b-int {
+        color: var(--muted);
+        background: var(--soft);
+      }
+      .b-dev {
+        color: #7c2d92;
+        background: #f7e9fb;
+      }
+      .b-test {
+        color: #6b7280;
+        background: #f1f1f1;
+      }
+      .lvtag {
+        font: 700 10.5px var(--mono);
+        padding: 3px 6px;
+        border-radius: 4px;
+        color: #fff;
+        background: var(--c);
+      }
+      table {
+        width: 100%;
+        border-collapse: separate;
+        border-spacing: 0;
+        font-size: 13.5px;
+      }
+      th {
+        text-align: left;
+        font-size: 11px;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        color: var(--muted);
+        font-weight: 600;
+        padding: 8px 10px;
+        border-bottom: 1px solid var(--line);
+        background: var(--soft);
+        position: sticky;
+        top: 0;
+        z-index: 1;
+      }
+      td {
+        padding: 9px 10px;
+        border-bottom: 1px solid var(--line);
+        vertical-align: top;
+      }
+      tr.group td {
+        background: var(--cb);
+        color: var(--c);
+        font-weight: 700;
+        font-size: 13px;
+        padding: 10px;
+        border-left: 4px solid var(--c);
+      }
+      tr.row td:first-child {
+        border-left: 4px solid var(--cb);
+      }
+      .hname {
+        font: 600 13px var(--mono);
+        overflow-wrap: anywhere;
+      }
+      .legacy {
+        display: block;
+        font: 12px var(--mono);
+        color: var(--muted);
+        margin-top: 3px;
+      }
+      .legacy::before {
+        content: 'was ';
+        font-family: -apple-system, sans-serif;
+      }
+      .who {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        flex-wrap: nowrap;
+      }
+      .legend .who {
+        flex-wrap: wrap;
+      }
+      td.note {
+        min-width: 220px;
+      }
+      .av {
+        width: 22px;
+        height: 22px;
+        border-radius: 50%;
+        display: inline-grid;
+        place-items: center;
+        font: 700 9.5px/1 var(--mono);
+        color: #fff;
+        flex: none;
+      }
+      .arrow {
+        color: var(--muted);
+        font-size: 12px;
+        margin: 0 2px;
+      }
+      .dir {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        font: 600 11.5px var(--mono);
+        color: var(--muted);
+        white-space: nowrap;
+      }
+      .note {
+        color: var(--muted);
+        font-size: 12.5px;
+      }
+      .tablewrap {
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        overflow: auto;
+        max-height: 820px;
+        background: var(--card);
+      }
+      .legend {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 14px;
+        font-size: 12.5px;
+        color: var(--muted);
+        margin: 10px 0 12px;
+        align-items: center;
+      }
+      .legend .who {
+        gap: 6px;
+      }
+      .flow {
+        display: grid;
+        gap: 14px;
+      }
+      .lane {
+        display: grid;
+        grid-template-columns: 150px 1fr;
+        gap: 14px;
+        align-items: center;
+      }
+      .lane .lname {
+        font-weight: 700;
+        font-size: 14px;
+      }
+      .lane .lname small {
+        display: block;
+        color: var(--muted);
+        font-weight: 400;
+        font-size: 12px;
+      }
+      .hops {
+        display: flex;
+        align-items: stretch;
+        gap: 0;
+        flex-wrap: nowrap;
+        overflow-x: auto;
+      }
+      .hop {
+        min-width: 150px;
+        background: var(--card);
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        padding: 10px 12px;
+        font-size: 13px;
+      }
+      .hop b {
+        display: block;
+        font-size: 13.5px;
+        margin-bottom: 4px;
+      }
+      .hop .act {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        margin-top: 4px;
+      }
+      .hop .badge {
+        white-space: normal;
+        line-height: 1.25;
+      }
+      .link {
+        display: grid;
+        place-items: center;
+        min-width: 36px;
+        color: var(--muted);
+        font-size: 18px;
+      }
+      .code2 {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 14px;
+      }
+      pre {
+        margin: 0;
+        background: #17171a;
+        color: #e7e7ea;
+        border-radius: 10px;
+        padding: 14px 16px;
+        font: 12.5px/1.55 var(--mono);
+        overflow: auto;
+      }
+      pre .c {
+        color: #8b8b95;
+      }
+      pre .k {
+        color: #c792ea;
+      }
+      pre .s {
+        color: #a5e3a1;
+      }
+      pre .x {
+        color: #ff8a8a;
+      }
+      pre .ok {
+        color: #7fd3c7;
+      }
+      .codehead {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        font-weight: 600;
+        margin-bottom: 8px;
+        font-size: 14px;
+      }
+      .stats {
+        display: grid;
+        grid-template-columns: repeat(5, 1fr);
+        gap: 12px;
+        margin: 14px 0;
+      }
+      .stat {
+        background: var(--card);
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        padding: 14px 16px;
+      }
+      .stat .v {
+        font:
+          700 26px/1.1 -apple-system,
+          sans-serif;
+      }
+      .stat .l {
+        color: var(--muted);
+        font-size: 12.5px;
+        margin-top: 4px;
+      }
+      .findings {
+        display: grid;
+        gap: 8px;
+      }
+      .finding {
+        display: grid;
+        grid-template-columns: 92px 1fr 300px;
+        gap: 12px;
+        align-items: start;
+        padding: 12px 14px;
+        background: var(--card);
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        font-size: 14px;
+      }
+      .finding > .badge {
+        justify-self: start;
+      }
+      .finding .fix {
+        font-size: 13px;
+        color: var(--muted);
+      }
+      .finding .fix b {
+        color: var(--ink);
+        font-weight: 600;
+      }
+      .diff {
+        display: inline-flex;
+        gap: 6px;
+        align-items: center;
+        flex-wrap: wrap;
+      }
+      details {
+        background: var(--card);
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        padding: 12px 16px;
+        margin-bottom: 8px;
+      }
+      details summary {
+        cursor: pointer;
+        font-weight: 600;
+      }
+      details p {
+        margin: 8px 0 0;
+        color: var(--muted);
+        font-size: 14px;
+      }
+      .unreg {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 12px;
+      }
+      .unreg .card {
+        padding: 14px 16px;
+      }
+      .unreg .card .mono {
+        font-weight: 700;
+      }
+      .meta {
+        color: var(--muted);
+        font-size: 13px;
+        margin-top: 4px;
+      }
+      .pill-row {
+        display: flex;
+        gap: 6px;
+        flex-wrap: wrap;
+        margin-top: 6px;
+      }
+      .skew td:first-child {
+        font-weight: 600;
+        width: 260px;
+      }
+      @media (max-width: 1000px) {
+        .levels,
+        .stats,
+        .unreg {
+          grid-template-columns: 1fr 1fr;
+        }
+        .code2 {
+          grid-template-columns: 1fr;
+        }
+        .finding {
+          grid-template-columns: 1fr;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Void headers: one trust level per prefix, one registry</h1>
+      <p class="lead">
+        Design record <code>platform/meta/design-docs/0103-void-http-headers.md</code>. The
+        inventory covers <code>origin/main</code> at <code>9c348f53a</code> across
+        <code>packages/</code> and <code>platform/</code>, including dev-only and test-only headers.
+        No product code changes until you approve.
+      </p>
+
+      <section class="ask">
+        <h2>What you're asked to approve</h2>
+        <p style="margin: 0 0 4px">
+          Approve the scheme in part 1, and the seven product decisions below, each with my
+          recommendation first. Approval unblocks the dispatch strip (0101 phase 16) and the Pages
+          rename, which are on hold. It also starts the eight phases in the record. Each phase is a
+          separate PR that you review.
+        </p>
+        <div class="decisions" id="decisions"></div>
+      </section>
+
+      <!-- ============================ PART 1 ============================ -->
+      <h2><span class="num">1</span> What we'd build</h2>
+      <p class="lead">
+        Four levels, each with its own prefix and a single filtering rule. A reader can tell from
+        the name whether a client may send a header and whether Void strips it. Every header lives
+        in <code>@void/edge</code>'s registry. The strips are generated from that registry, so an
+        unregistered reserved name fails closed.
+      </p>
+
+      <div class="levels" id="levels"></div>
+
+      <h3>Where each rule is enforced</h3>
+      <div class="card flow" id="flow"></div>
+
+      <h3>An unregistered reserved-prefix header arriving from outside</h3>
+      <div class="unreg">
+        <div class="card lv-asserted">
+          <span class="mono" style="color: var(--asserted)">Void-Anything</span>
+          <div class="pill-row"><span class="badge b-strip">Stripped</span></div>
+          <div class="meta">
+            Removed by prefix at dispatch, or at the runtime's entry when no dispatch is in front.
+            This also covers a name a newer SDK adds behind an older dispatch.
+          </div>
+        </div>
+        <div class="card">
+          <span class="mono" style="color: var(--cred)">X-Void-Auth-Anything</span>
+          <div class="pill-row"><span class="badge b-consume">Stripped before app code</span></div>
+          <div class="meta">
+            Dispatch strips the prefix before forwarding to a project. The runtime deletes any left
+            after its readers, so app code and logs never see a credential.
+          </div>
+        </div>
+        <div class="card">
+          <span class="mono" style="color: var(--proto)">X-Void-Anything</span>
+          <div class="pill-row"><span class="badge b-pass">Passed through</span></div>
+          <div class="meta">
+            Nothing reads it. Protocol headers are never trusted on their own, so an unknown one has
+            no effect.
+          </div>
+        </div>
+      </div>
+
+      <h3>App code stays the same. Framework code must use the registry.</h3>
+      <div class="code2">
+        <div>
+          <div class="codehead">
+            <span class="badge b-ok">Unchanged</span> App route: <code>routes/api/me.ts</code>
+          </div>
+          <pre><span class="k">import</span> { defineHandler } <span class="k">from</span> <span class="s">'void'</span>;
+
+<span class="k">export const</span> GET = defineHandler((c) =&gt; {
+  <span class="c">// Your own headers: no registry, no new API.</span>
+  <span class="k">const</span> plan = c.req.header(<span class="s">'x-plan'</span>);
+  <span class="k">const</span> country = c.req.header(<span class="s">'CF-IPCountry'</span>);
+
+  <span class="c">// Void's asserted headers read the same as today.</span>
+  <span class="c">// On the platform, dispatch stripped any client copy.</span>
+  <span class="k">const</span> email = c.req.header(<span class="s">'Void-Access-Email'</span>);
+
+  <span class="k">return</span> c.json({ plan, country, email });
+});</pre>
+          <p class="note">
+            The literal check scans Void's own packages only. A <code>Void-*</code> header an app
+            sets on its own response is stripped on the way out, and the reference page says so.
+          </p>
+        </div>
+        <div>
+          <div class="codehead">
+            <span class="badge b-warn">Must go through the registry</span> Framework:
+            <code>packages/void/src/runtime/…</code>
+          </div>
+          <pre><span class="k">import</span> { VoidHeader, readVoidHeader, takeVoidCredential } <span class="k">from</span> <span class="s">'@void/edge'</span>;
+
+<span class="k">const</span> original = readVoidHeader(headers, VoidHeader.OriginalUrl);
+<span class="c">// reads Void-Original-URL, then legacy X-Void-Original-URL</span>
+
+<span class="k">if</span> (!takeVoidCredential(headers, VoidHeader.ProjectAuth, env.__VOID_PROXY_TOKEN)) {
+  <span class="k">return new</span> Response(<span class="k">null</span>, { status: <span class="s">401</span> });
+} <span class="c">// constant-time compare, then the header is deleted</span>
+
+headers.get(<span class="s">'Void-Original-URL'</span>);
+<span class="x">// ✗ CI: reserved-prefix literal outside void-headers.ts</span>
+
+readVoidHeader(headers, <span class="s">'X-Void-Foo'</span>);
+<span class="x">// ✗ type error: argument is not a VoidHeaderSpec</span>
+
+defineVoidHeaders({ Foo: { name: <span class="s">'X-Void-Foo'</span>, level: <span class="s">'asserted'</span>, … } });
+<span class="x">// ✗ type error: asserted names must start with Void-</span></pre>
+          <p class="note">
+            Enforcement has three parts. Helpers accept only registry entries. A CI test fails on
+            any reserved-prefix literal outside the registry: string literals, template literals,
+            <code>Headers</code> methods, <code>c.req.header()</code> and
+            <code>headers</code> object keys. Test files may use only registered names. A second
+            test keeps <code>docs/reference/headers.md</code> in sync with the entries marked
+            public.
+          </p>
+        </div>
+      </div>
+
+      <h3>Every header after the change</h3>
+      <div class="legend" id="legend"></div>
+      <div class="tablewrap"><table id="after"></table></div>
+
+      <h3>Version skew and upgrade order</h3>
+      <div class="card" style="padding: 0">
+        <table class="skew">
+          <tr>
+            <th>Case</th>
+            <th>What happens</th>
+          </tr>
+          <tr>
+            <td>Older SDK app behind a newer dispatch</td>
+            <td>
+              Dispatch reads and strips legacy names (<code>X-Void-No-Match</code>,
+              <code>X-VoidPages</code>, …). It sets both <code>Void-Original-URL</code> and
+              <code>X-Void-Original-URL</code>. <span class="badge b-ok">No redeploy</span>
+            </td>
+          </tr>
+          <tr>
+            <td>Newer SDK app behind an older dispatch</td>
+            <td>
+              The CLI's <code>MIN_PLATFORM_VERSION</code> rises to the platform release that ships
+              the edge strip, so <code>void deploy</code> refuses an older platform. A Worker that
+              gets there anyway has no <code>__VOID_HEADER_BOUNDARY</code> binding, so it strips
+              <code>Void-*</code> itself. <span class="badge b-warn">Platform upgrade first</span>
+            </td>
+          </tr>
+          <tr>
+            <td>Browser tab on the old build after a deploy</td>
+            <td>
+              The old tab sends <code>X-VoidPages</code>. The runtime answers any legacy Pages
+              request with the existing stale-build reload reply, so the tab reloads once. The
+              server never replies in the old dialect.
+            </td>
+          </tr>
+          <tr>
+            <td>Platform calls an older SDK Worker</td>
+            <td>
+              The API, dispatch and proxy send <code>X-Void-Auth-Project</code> and
+              <code>x-void-internal</code> together until 2.0.
+            </td>
+          </tr>
+          <tr>
+            <td>External cron on a native framework Worker, dev curl scripts</td>
+            <td>
+              <code>x-void-internal</code> (as <code>CRON_SECRET</code>) and
+              <code>x-void-dev-trigger</code> still work until 2.0, and log a deprecation warning.
+            </td>
+          </tr>
+          <tr>
+            <td>Caches</td>
+            <td>
+              No cache key includes a request header, so shared keys don't change. Browsers miss
+              once per URL because the <code>Vary</code> names change. Cache API entries stamped
+              <code>x-void-shared-cache-policy</code> stay valid, because the stamp is read under
+              its legacy name. There is no cold cache after the upgrade.
+            </td>
+          </tr>
+        </table>
+      </div>
+      <p class="note" style="margin-top: 8px">
+        The order matters for Pages. An older dispatch that sees <code>X-Void-Pages</code> treats
+        the request as HTML, so it could store a JSON answer under the HTML cache key. The
+        <code>MIN_PLATFORM_VERSION</code> gate prevents that.
+      </p>
+
+      <!-- ============================ PART 2 ============================ -->
+      <h2><span class="num">2</span> Now</h2>
+      <p class="lead">
+        Today's headers on <code>origin/main</code>. Each row shows today's filtering, what forging
+        it does, and what changes. Rows marked <span class="badge b-risk">wrong level</span> have a
+        name or handling that doesn't match who may really send them.
+      </p>
+
+      <div class="stats">
+        <div class="stat">
+          <div class="v">~70</div>
+          <div class="l">header names across 103 production files</div>
+        </div>
+        <div class="stat">
+          <div class="v">5</div>
+          <div class="l">
+            spellings: <code>x-void-</code>, <code>X-Void-</code>, <code>X-VoidPages-</code>,
+            <code>Void-</code>, <code>x-isr-</code>
+          </div>
+        </div>
+        <div class="stat">
+          <div class="v">11</div>
+          <div class="l">credentials sent under the one name <code>x-void-internal</code></div>
+        </div>
+        <div class="stat">
+          <div class="v">9</div>
+          <div class="l">strip sites, each with its own list or prefix</div>
+        </div>
+        <div class="stat">
+          <div class="v">0</div>
+          <div class="l">high-impact forgeries found (one medium: probe token scope)</div>
+        </div>
+      </div>
+
+      <h3>Forgery and trust risks found</h3>
+      <div class="findings" id="findings"></div>
+
+      <h3>Today's headers, with each difference called out</h3>
+      <div class="tablewrap"><table id="now"></table></div>
+
+      <!-- ============================ PART 3 ============================ -->
+      <h2><span class="num">3</span> Ideas we're not building</h2>
+      <details>
+        <summary>
+          Keep <code>x-void-*</code> everywhere and drive strips from an explicit registry list
+        </summary>
+        <p>
+          This needs no renames, but the name stops saying what Void does with a header, which is
+          the point of the request. It also fails under version skew: dispatch serves apps on many
+          SDK versions, and an older dispatch can't strip a trusted name that a newer SDK
+          introduced. A prefix rule covers future names.
+        </p>
+      </details>
+      <details>
+        <summary>
+          Spell the level out: <code>Void-Trusted-*</code>, <code>Void-Client-*</code>,
+          <code>Void-Internal-*</code>
+        </summary>
+        <p>
+          These are the most explicit names, but they rename <code>Void-Access-*</code> (shipped in
+          1.15.0 and documented) and lengthen every header. <code>Void-</code> /
+          <code>X-Void-</code> follows the convention that a client may send an
+          <code>X-</code> header, and the reference page opens with the level table.
+        </p>
+      </details>
+      <details>
+        <summary>
+          Strip every client <code>x-void-*</code> at dispatch (0101 phase 16 as written)
+        </summary>
+        <p>
+          After the rename this would delete the Pages protocol (<code>X-Void-Pages-*</code>), the
+          CLI headers and the dev-trigger credential. The private-preview hop already has this bug
+          waiting. Protocol headers must pass through. Only asserted and credential prefixes are
+          stripped.
+        </p>
+      </details>
+      <details>
+        <summary>An allowlist of the headers dispatch forwards</summary>
+        <p>
+          It would drop every app header such as <code>X-DB-Bookmark</code>. Void owns only its
+          reserved prefixes.
+        </p>
+      </details>
+      <details>
+        <summary>Have dispatch HMAC-sign asserted headers</summary>
+        <p>
+          The deploy-time binding plus the prefix strip already prove the hop. Signing would put
+          another secret on every project Worker and add no guarantee.
+        </p>
+      </details>
+      <details>
+        <summary>Reject reserved prefixes in user <code>headerRules</code></summary>
+        <p>
+          A <code>Void-*</code> rule is stripped on the way out anyway, and an
+          <code>X-Void-*</code> rule only affects the app's own responses. Rejecting them would
+          break builds for no security gain.
+        </p>
+      </details>
+      <details>
+        <summary>
+          Rename <code>x-revalidate</code>, <code>X-Void-Signature</code>/<code>-Event</code>/<code
+            >-Delivery</code
+          >
+        </summary>
+        <p>
+          These are documented contracts read by apps and customer webhook receivers, not by Void.
+          Each is registered as standard or protocol with its current name.
+        </p>
+      </details>
+      <details>
+        <summary>Keep <code>X-VoidPages-*</code> as the Pages sub-namespace</summary>
+        <p>
+          Keeping it avoids the dual-read period in dispatch, but it leaves a fifth spelling outside
+          the <code>X-Void-</code> family, and the preview-hop prefix would still need a special
+          case. With the reload reply and the platform-version gate, the rename costs one legacy
+          alias per name until 2.0.
+        </p>
+      </details>
+    </main>
+
+    <script>
+      const PARTIES = {
+        browser: ['BR', '#2563eb', 'Browser (Void client code)'],
+        cli: ['CL', '#0f172a', 'CLI'],
+        dispatch: ['DI', '#7c3aed', 'Dispatch'],
+        runtime: ['RT', '#0d9488', 'Void runtime (app Worker)'],
+        api: ['AP', '#db2777', 'Platform API'],
+        proxy: ['PX', '#ea580c', 'Proxy'],
+        gateway: ['EG', '#65a30d', 'Email gateway / relay'],
+        scanner: ['SC', '#9333ea', 'Security scanner'],
+        dev: ['DV', '#a21caf', 'Dev server'],
+        test: ['TS', '#6b7280', 'Test harness'],
+        cf: ['CF', '#f38020', 'Cloudflare edge / Access'],
+        user: ['US', '#334155', 'User, app or scheduler'],
+        edge: ['ED', '#4f46e5', 'Static edge Worker'],
+        do: ['DO', '#0e7490', 'Durable Object'],
+        hook: ['WH', '#57534e', 'Customer webhook'],
+        none: ['∅', '#c4c4c4', 'No reader'],
+      };
+      const av = (k) => {
+        const [i, c, t] = PARTIES[k];
+        return `<span class="av" style="background:${c}" title="${t}">${i}</span>`;
+      };
+      const who = (from, to) =>
+        `<span class="who">${from.map(av).join('')}<span class="arrow">→</span>${to.map(av).join('')}</span>`;
+
+      const ICON = {
+        shield:
+          '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/><path d="M9 12l2 2 4-4"/></svg>',
+        key: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M17 6l3 3M15 8l2 2"/></svg>',
+        swap: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M7 7h13l-4-4M17 17H4l4 4"/></svg>',
+        globe:
+          '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/></svg>',
+        cut: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M5 5l14 14M19 5L5 19"/></svg>',
+        out: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M5 12h14M13 6l6 6-6 6"/></svg>',
+        pass: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M4 12h16M14 6l6 6-6 6"/></svg>',
+        back: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 12H4M10 6l-6 6 6 6"/></svg>',
+        lock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>',
+      };
+
+      const LEVELS = [
+        {
+          key: 'asserted',
+          cls: 'lv-asserted',
+          icon: 'shield',
+          name: 'Asserted by Void',
+          prefix: 'Void-',
+          rule: 'Stripped from every request that enters Void from outside, and from every response that leaves Void. Set only by a Void hop after it verifies the fact.',
+          sends: 'Only a Void hop: dispatch, the runtime on an internal hop, the test harness.',
+          where:
+            'Dispatch ingress and egress. The runtime entry and exit when there is no dispatch (native, dev, Node, prerender). The public handlers of the API, proxy and gateway. The preview hop. Scanner copies.',
+          eg: 'Void-Access-Email, Void-Original-URL',
+        },
+        {
+          key: 'credential',
+          cls: 'lv-credential',
+          icon: 'key',
+          name: 'Credential',
+          prefix: 'X-Void-Auth-',
+          rule: 'Passed through to its one reader, which compares it in constant time and deletes it. Never reaches app code or logs.',
+          sends:
+            'A caller holding the named secret: a platform component, a scheduler, a dev script.',
+          where:
+            'takeVoidCredential() in each reader. Dispatch strips the prefix before a project sees it. The runtime deletes any left before app code runs.',
+          eg: 'X-Void-Auth-Project, X-Void-Auth-Cron',
+        },
+        {
+          key: 'protocol',
+          cls: 'lv-protocol',
+          icon: 'swap',
+          name: 'Protocol',
+          prefix: 'X-Void-',
+          rule: "Passed through unchanged. Never trusted on its own: the reader validates the value, and any authority comes from the request's credential.",
+          sends:
+            "Anyone: Void's browser code, the CLI, Void components. Response headers are visible to clients.",
+          where: 'The reader. No strip.',
+          eg: 'X-Void-Pages, X-Void-CLI-Version',
+        },
+        {
+          key: 'standard',
+          cls: 'lv-standard',
+          icon: 'globe',
+          name: 'Standard',
+          prefix: 'no prefix',
+          rule: 'Not renamed. The registry records who sets each one and the rule Void applies.',
+          sends: 'Browsers or Cloudflare.',
+          where:
+            'The reader. Cf-Access-Jwt-Assertion is verified, then kept from projects (record 0102).',
+          eg: 'Purpose, Cf-Access-Jwt-Assertion',
+        },
+      ];
+
+      document.getElementById('levels').innerHTML = LEVELS.map(
+        (l) => `
+  <div class="level ${l.cls}">
+    <div class="icon">${ICON[l.icon]}</div>
+    <div class="name">${l.name}</div>
+    <div class="prefix">${l.prefix}</div>
+    <div class="rule">${l.rule}</div>
+    <dl><dt>Who may send</dt><dd>${l.sends}</dd><dt>Enforced in</dt><dd>${l.where}</dd><dt>Example</dt><dd class="mono" style="font-size:12px">${l.eg}</dd></dl>
+  </div>`,
+      ).join('');
+
+      const B = {
+        strip: `<span class="badge b-strip">${ICON.cut}Stripped at edge</span>`,
+        exit: `<span class="badge b-exit">${ICON.cut}Stripped on exit</span>`,
+        consume: `<span class="badge b-consume">${ICON.lock}Consumed by reader</span>`,
+        pass: `<span class="badge b-pass">${ICON.pass}Passed through</span>`,
+        resp: `<span class="badge b-resp">${ICON.back}Response only</span>`,
+        both: `<span class="badge b-pass">${ICON.pass}Passed through</span> <span class="badge b-resp">${ICON.back}also response</span>`,
+        out: `<span class="badge b-resp">${ICON.out}Outbound only</span>`,
+        std: `<span class="badge b-std">Per header</span>`,
+        removed: `<span class="badge b-removed">Removed</span>`,
+      };
+
+      document.getElementById('flow').innerHTML = [
+        {
+          n: 'Managed platform',
+          s: 'client → dispatch → project Worker',
+          hops: [
+            ['Client', ['<span class="note">may send anything</span>']],
+            [
+              'Dispatch ingress',
+              [
+                B.strip.replace('Stripped at edge', 'deletes void-*'),
+                `<span class="badge b-consume">${ICON.cut}deletes x-void-auth-*</span>`,
+                '<span class="note">then sets Void-Access-*, Void-Original-URL</span>',
+              ],
+            ],
+            [
+              'Project Worker',
+              ['<span class="note">has __VOID_HEADER_BOUNDARY, so trusts Void-*</span>', B.consume],
+            ],
+            ['App code', ['<span class="note">reads headers as today</span>']],
+            [
+              'Dispatch egress',
+              [B.exit.replace('Stripped on exit', 'deletes void-* on the response')],
+            ],
+          ],
+        },
+        {
+          n: 'Native Cloudflare',
+          s: 'client → app Worker',
+          hops: [
+            ['Client', ['<span class="note">may send anything</span>']],
+            [
+              'Runtime entry',
+              [B.strip.replace('Stripped at edge', 'deletes void-* (no binding)'), B.consume],
+            ],
+            ['App code', ['<span class="note">reads headers as today</span>']],
+            [
+              'Runtime exit',
+              [
+                B.exit.replace(
+                  'Stripped on exit',
+                  'deletes void-* (Void-No-Match no longer leaks)',
+                ),
+              ],
+            ],
+          ],
+        },
+        {
+          n: 'Dev, Node, prerender',
+          s: 'same entry as native',
+          hops: [
+            [
+              'Vite / Node / runner',
+              ['<span class="note">X-Void-Auth-Dev, X-Void-Auth-Restart</span>'],
+            ],
+            ['Runtime entry', [B.strip.replace('Stripped at edge', 'deletes void-*'), B.consume]],
+            [
+              'App code',
+              ['<span class="note">VOID_DEV_ACCESS_EMAIL still fakes identity in dev</span>'],
+            ],
+          ],
+        },
+        {
+          n: 'Platform API, proxy, gateway',
+          s: 'public route or service binding',
+          hops: [
+            ['Public fetch', [B.strip.replace('Stripped at edge', 'deletes void-*')]],
+            [
+              'Internal entrypoint',
+              ['<span class="note">service bindings only; trusts Void-Preview-URL</span>'],
+            ],
+            [
+              'Preview hop / scanner copy',
+              [B.strip.replace('Stripped at edge', 'same edge strip; Pages headers now pass')],
+            ],
+          ],
+        },
+      ]
+        .map(
+          (lane) =>
+            `<div class="lane"><div class="lname">${lane.n}<small>${lane.s}</small></div><div class="hops">${lane.hops.map(([t, acts], i) => `${i ? '<div class="link">→</div>' : ''}<div class="hop"><b>${t}</b><div class="act">${acts.join('')}</div></div>`).join('')}</div></div>`,
+        )
+        .join('');
+
+      document.getElementById('legend').innerHTML =
+        `${B.strip}${B.exit}${B.consume}${B.pass}${B.resp}
+  <span class="badge b-doc">Public docs</span><span class="badge b-int">Internal</span><span class="badge b-dev">Dev only</span><span class="badge b-test">Test only</span>
+  <span class="who">${Object.keys(PARTIES)
+    .filter((k) => k !== 'none')
+    .map((k) => `${av(k)}<span style="margin-right:8px">${PARTIES[k][2]}</span>`)
+    .join('')}</span>`;
+
+      // level, next, legacy names, dir, from, to, filter, docs, note, now-status, forge, flag
+      // flag: same | rename | wrong | risk | removed
+      const H = [
+        // ----- asserted
+        [
+          'asserted',
+          'Void-Access-Email',
+          [],
+          'req',
+          ['dispatch'],
+          ['runtime'],
+          'strip',
+          'doc',
+          'getAccessIdentity(); also bypasses ISR and the static cache',
+          'Stripped by dispatch (prefix void-access-); ignored without the Access binding',
+          'No',
+          'same',
+        ],
+        [
+          'asserted',
+          'Void-Access-Sub',
+          [],
+          'req',
+          ['dispatch'],
+          ['runtime'],
+          'strip',
+          'doc',
+          '',
+          'Same as above',
+          'No',
+          'same',
+        ],
+        [
+          'asserted',
+          'Void-Access-Name',
+          [],
+          'req',
+          ['dispatch'],
+          ['runtime'],
+          'strip',
+          'doc',
+          'percent-encoded',
+          'Same as above',
+          'No',
+          'same',
+        ],
+        [
+          'asserted',
+          'Void-Access-Project',
+          [],
+          'req',
+          ['dispatch'],
+          ['runtime'],
+          'strip',
+          'doc',
+          'must equal __PROJECT_ID',
+          'Same as above',
+          'No',
+          'same',
+        ],
+        [
+          'asserted',
+          'Void-Access-Audience',
+          [],
+          'req',
+          ['dispatch'],
+          ['runtime'],
+          'strip',
+          'doc',
+          '',
+          'Same as above',
+          'No',
+          'same',
+        ],
+        [
+          'asserted',
+          'Void-Original-URL',
+          ['X-Void-Original-URL'],
+          'req',
+          ['dispatch', 'edge'],
+          ['runtime'],
+          'strip',
+          'doc',
+          'c.originalUrl(), c.isRewritten(); dispatch sets it in three places',
+          'Stripped by dispatch by name; edge Worker never strips; read only in managed builds',
+          'No (would only spoof c.originalUrl())',
+          'wrong',
+        ],
+        [
+          'asserted',
+          'Void-Preview-URL',
+          ['X-Void-Preview-URL'],
+          'req',
+          ['dispatch'],
+          ['api'],
+          'strip',
+          'int',
+          'route moves to an internal entrypoint',
+          'Dispatch overwrites it, but the API route is also public and trusts the header when present',
+          'Yes, low: any path on a preview you can already open',
+          'risk',
+        ],
+        [
+          'asserted',
+          'Void-Session',
+          ['x-void-auth-session'],
+          'req',
+          ['runtime'],
+          ['do'],
+          'strip',
+          'int',
+          'Worker → WebSocket DO session hand-off',
+          'Each hop deletes it by hand',
+          'No',
+          'wrong',
+        ],
+        [
+          'asserted',
+          'Void-Sandbox-Port',
+          ['x-void-sandbox-port'],
+          'req',
+          ['runtime'],
+          ['do'],
+          'strip',
+          'int',
+          'Worker → Sandbox container port',
+          'Relies on set(); app code forwarding a raw request lets the client pick a port',
+          'Only through an app bug',
+          'wrong',
+        ],
+        [
+          'asserted',
+          'Void-Test-Connection',
+          ['x-void-test-connection'],
+          'req',
+          ['test'],
+          ['runtime'],
+          'strip',
+          'test',
+          'createTestEnv({ rooms })',
+          'Harness strips x-void-test-*',
+          'Test Worker only',
+          'rename',
+        ],
+        [
+          'asserted',
+          'Void-Test-Route',
+          ['x-void-test-route'],
+          'req',
+          ['test'],
+          ['runtime'],
+          'strip',
+          'test',
+          '',
+          'Same as above',
+          'Test Worker only',
+          'rename',
+        ],
+        [
+          'asserted',
+          'Void-Test-Auth',
+          ['x-void-test-auth'],
+          'req',
+          ['test'],
+          ['runtime'],
+          'strip',
+          'test',
+          'injects a user; never deployed',
+          'Same as above',
+          'Test Worker only',
+          'rename',
+        ],
+        [
+          'asserted',
+          'Void-No-Match',
+          ['X-Void-No-Match'],
+          'res',
+          ['runtime'],
+          ['dispatch'],
+          'exit',
+          'int',
+          'drives dispatch fallback',
+          'Dispatch strips it; reaches browsers on native and Node',
+          'n/a (leaks only)',
+          'wrong',
+        ],
+        [
+          'asserted',
+          'Void-Asset-Miss',
+          ['X-Void-Asset-Miss'],
+          'res',
+          ['runtime'],
+          ['dispatch'],
+          'exit',
+          'int',
+          'retained-asset fallback',
+          'Dispatch strips it',
+          'n/a',
+          'rename',
+        ],
+        [
+          'asserted',
+          'Void-Shared-Cache-Policy',
+          ['x-void-shared-cache-policy'],
+          'res',
+          ['runtime', 'dispatch'],
+          ['runtime', 'dispatch'],
+          'exit',
+          'int',
+          'Cache API admission stamp; stored entries read under the legacy name',
+          'Deleted by hand at four sites',
+          'n/a',
+          'rename',
+        ],
+        [
+          'asserted',
+          'Void-Test-Error',
+          ['x-void-test-error'],
+          'res',
+          ['test'],
+          ['test'],
+          'exit',
+          'test',
+          '',
+          'Test Worker only',
+          'n/a',
+          'rename',
+        ],
+        // ----- credential
+        [
+          'credential',
+          'X-Void-Auth-Project',
+          ['x-void-internal'],
+          'req',
+          ['api', 'dispatch', 'proxy', 'runtime'],
+          ['runtime', 'proxy', 'api'],
+          'consume',
+          'int',
+          "the project's __VOID_PROXY_TOKEN: /__void/migrate, queue, bindings, receipts, revalidate",
+          'Not stripped; compared with ===',
+          'No (token)',
+          'wrong',
+        ],
+        [
+          'credential',
+          'X-Void-Auth-Owner',
+          ['x-void-internal'],
+          'req',
+          ['proxy'],
+          ['api'],
+          'consume',
+          'int',
+          'HMAC under JWT_SECRET for verify-owner',
+          'Same name as six other credentials',
+          'No (HMAC)',
+          'wrong',
+        ],
+        [
+          'credential',
+          'X-Void-Auth-Email',
+          ['x-void-internal'],
+          'req',
+          ['proxy', 'gateway'],
+          ['api'],
+          'consume',
+          'int',
+          'HMAC under EMAIL_SIGNING_SECRET; now bound to route and time',
+          'Action HMACs cover the body only',
+          'No, but replayable across routes',
+          'risk',
+        ],
+        [
+          'credential',
+          'X-Void-Auth-Cron',
+          ['x-void-internal'],
+          'req',
+          ['user'],
+          ['runtime'],
+          'consume',
+          'doc',
+          'CRON_SECRET for /__void/scheduled on native framework Workers',
+          'Documented as x-void-internal in guide/jobs.md',
+          'No (secret)',
+          'wrong',
+        ],
+        [
+          'credential',
+          'X-Void-Auth-Proxy',
+          ['x-void-proxy-internal'],
+          'req',
+          ['proxy'],
+          ['api'],
+          'consume',
+          'int',
+          'HMAC per route and project',
+          'Verified',
+          'No (HMAC)',
+          'rename',
+        ],
+        [
+          'credential',
+          'X-Void-Auth-Probe',
+          ['X-Void-Platform-Probe'],
+          'req',
+          ['cli', 'api'],
+          ['api', 'proxy', 'dispatch'],
+          'consume',
+          'int',
+          'health checks only after the change',
+          'The same token authorizes cache purge, domain activation and email bootstrap; passes the disabled gate',
+          'No, but one leak allows changes (medium)',
+          'risk',
+        ],
+        [
+          'credential',
+          'X-Void-Auth-Setup',
+          [],
+          'req',
+          ['cli'],
+          ['api'],
+          'consume',
+          'int',
+          'installer HMAC',
+          'Present-only check passes the platform-disabled gate',
+          'No (HMAC checked later)',
+          'risk',
+        ],
+        [
+          'credential',
+          'X-Void-Auth-App-Access',
+          ['X-Void-App-Access-Setup'],
+          'req',
+          ['cli'],
+          ['api'],
+          'consume',
+          'int',
+          'installer HMAC',
+          'Verified',
+          'No',
+          'rename',
+        ],
+        [
+          'credential',
+          'X-Void-Auth-GitHub-Ingress',
+          ['X-Void-GitHub-Ingress-Proof', 'X-Void-GitHub-Ingress-Timestamp'],
+          'req',
+          ['api'],
+          ['api'],
+          'consume',
+          'int',
+          'one header, t=…,v1=…',
+          'Verified, 5-minute window',
+          'No',
+          'rename',
+        ],
+        [
+          'credential',
+          'X-Void-Auth-Dev',
+          ['x-void-dev-trigger'],
+          'req',
+          ['user', 'runtime'],
+          ['dev'],
+          'consume',
+          'doc',
+          'dev trigger and inbox token; the printed curl uses the new name',
+          'Documented in jobs, queues, email',
+          'Dev only (token)',
+          'rename',
+        ],
+        [
+          'credential',
+          'X-Void-Auth-Restart',
+          ['x-void-restart'],
+          'req',
+          ['browser'],
+          ['dev'],
+          'consume',
+          'int',
+          'per-server restart token',
+          'Constant-time already',
+          'Dev only (token)',
+          'rename',
+        ],
+        // ----- protocol: pages
+        [
+          'protocol',
+          'X-Void-Pages',
+          ['X-VoidPages'],
+          'both',
+          ['browser', 'runtime'],
+          ['runtime', 'dispatch', 'api'],
+          'both',
+          'doc',
+          'client navigation; one predicate replaces has() vs === "true"; CDNs must vary on it',
+          'Not stripped; Vary',
+          'Own response only',
+          'rename',
+        ],
+        [
+          'protocol',
+          'X-Void-Pages-Version',
+          ['X-VoidPages-Version'],
+          'both',
+          ['browser', 'runtime'],
+          ['runtime', 'dispatch'],
+          'both',
+          'doc',
+          'Vary',
+          'Not stripped',
+          'Own response only',
+          'rename',
+        ],
+        [
+          'protocol',
+          'X-Void-Pages-Build',
+          ['X-VoidPages-Build'],
+          'both',
+          ['browser', 'runtime'],
+          ['runtime', 'dispatch', 'browser'],
+          'both',
+          'int',
+          'stale-build reload',
+          'Not stripped',
+          'Own response only',
+          'rename',
+        ],
+        [
+          'protocol',
+          'X-Void-Pages-Redirect',
+          ['X-VoidPages-Redirect'],
+          'both',
+          ['browser', 'runtime'],
+          ['runtime', 'browser', 'dispatch'],
+          'both',
+          'int',
+          'manual redirects; Vary on redirects',
+          'Not stripped',
+          'Own response only',
+          'rename',
+        ],
+        [
+          'protocol',
+          'X-Void-Pages-Preserved-Query',
+          ['X-VoidPages-Preserved-Query'],
+          'req',
+          ['browser'],
+          ['runtime'],
+          'pass',
+          'int',
+          'named action selection',
+          'Not stripped; same-origin check',
+          'Own request only',
+          'rename',
+        ],
+        [
+          'protocol',
+          'X-Void-Pages-Action-Result',
+          ['X-VoidPages-Action-Result'],
+          'both',
+          ['browser', 'runtime'],
+          ['runtime', 'browser'],
+          'both',
+          'int',
+          'result-only action replies, forced no-store',
+          'Not stripped',
+          'Own request only',
+          'rename',
+        ],
+        [
+          'protocol',
+          'X-Void-Pages-Action-Validation',
+          ['X-VoidPages-Action-Validation'],
+          'res',
+          ['runtime'],
+          ['browser'],
+          'resp',
+          'int',
+          '422 field errors',
+          'Response',
+          'n/a',
+          'rename',
+        ],
+        [
+          'protocol',
+          'X-Void-Pages-Followup',
+          ['X-VoidPages-Followup'],
+          'req',
+          ['browser'],
+          ['dispatch'],
+          'pass',
+          'int',
+          'analytics dedupe; one definition instead of two',
+          'Not stripped',
+          'Skews own analytics',
+          'rename',
+        ],
+        [
+          'protocol',
+          'X-VoidPages-Prerender',
+          [],
+          'req',
+          ['test'],
+          ['runtime'],
+          'removed',
+          'int',
+          'resolvesDeferredInline() uses the prerender context instead',
+          'Not stripped; meant for the build-time runner only',
+          'Yes, low: forces inline deferred props',
+          'risk',
+        ],
+        [
+          'protocol',
+          'x-void-page-data',
+          [],
+          'res',
+          ['none'],
+          ['runtime', 'dispatch'],
+          'removed',
+          'int',
+          'readers deleted; legacy strip kept until 2.0',
+          'Nothing sets it since March; readers still prefer it over embedded data',
+          'Upstream response could pick the JSON payload',
+          'risk',
+        ],
+        // ----- protocol: diagnostics & API
+        [
+          'protocol',
+          'X-Void-Routing',
+          [],
+          'res',
+          ['runtime'],
+          ['user'],
+          'resp',
+          'doc',
+          'dev only; matched rule',
+          'Response',
+          'n/a',
+          'same',
+        ],
+        [
+          'protocol',
+          'X-Void-Timeout',
+          [],
+          'res',
+          ['dispatch'],
+          ['user'],
+          'resp',
+          'int',
+          'names the stalled operation',
+          'Response',
+          'n/a',
+          'same',
+        ],
+        [
+          'protocol',
+          'X-Void-Storage-Error',
+          [],
+          'res',
+          ['dispatch'],
+          ['user'],
+          'resp',
+          'int',
+          '',
+          'Response',
+          'n/a',
+          'same',
+        ],
+        [
+          'protocol',
+          'X-Void-Cache',
+          ['x-isr-cache'],
+          'res',
+          ['runtime', 'dispatch'],
+          ['user'],
+          'resp',
+          'int',
+          'HIT, MISS, STALE',
+          'Outside the family',
+          'n/a',
+          'rename',
+        ],
+        [
+          'protocol',
+          'X-Void-CLI-Version',
+          [],
+          'req',
+          ['cli'],
+          ['api'],
+          'pass',
+          'int',
+          '426 compatibility gate',
+          'Not stripped',
+          'Skips own compatibility check',
+          'same',
+        ],
+        [
+          'protocol',
+          'X-Void-Deploy-Idempotency-Key',
+          ['x-void-deploy-idempotency-key'],
+          'req',
+          ['cli', 'user'],
+          ['api'],
+          'pass',
+          'doc',
+          'connected apps set it to approval_id; case only',
+          'Scoped to project and actor',
+          'No',
+          'same',
+        ],
+        [
+          'protocol',
+          'X-Void-Deployment-Id',
+          ['x-void-deployment-id'],
+          'res',
+          ['api'],
+          ['cli'],
+          'resp',
+          'int',
+          'case only',
+          'Response',
+          'n/a',
+          'same',
+        ],
+        [
+          'protocol',
+          'X-Void-Operator-Api-Version',
+          [],
+          'res',
+          ['api'],
+          ['none'],
+          'resp',
+          'int',
+          'no reader',
+          'Response',
+          'n/a',
+          'same',
+        ],
+        [
+          'protocol',
+          'X-Void-Audit-Id',
+          [],
+          'res',
+          ['api'],
+          ['none'],
+          'resp',
+          'int',
+          'no reader',
+          'Response',
+          'n/a',
+          'same',
+        ],
+        [
+          'protocol',
+          'X-Void-Audit-Status',
+          [],
+          'res',
+          ['api'],
+          ['none'],
+          'resp',
+          'int',
+          'no reader',
+          'Response',
+          'n/a',
+          'same',
+        ],
+        // ----- protocol: dev, remote, email, scanner
+        [
+          'protocol',
+          'X-Void-Dev-Asset-Request',
+          [],
+          'req',
+          ['runtime'],
+          ['dev'],
+          'pass',
+          'dev',
+          'CSRF guard next to a bearer token',
+          'Dev only',
+          'No (token)',
+          'same',
+        ],
+        [
+          'protocol',
+          'X-Void-Email-Inbox',
+          ['x-void-email-inbox'],
+          'res',
+          ['dev'],
+          ['runtime'],
+          'resp',
+          'dev',
+          'capture ack',
+          'Dev only',
+          'n/a',
+          'same',
+        ],
+        [
+          'protocol',
+          'X-Void-R2-Object',
+          ['x-void-r2-object'],
+          'res',
+          ['runtime'],
+          ['cli'],
+          'resp',
+          'int',
+          'remote-dev R2 metadata',
+          'Behind X-Void-Auth-Project',
+          'n/a',
+          'same',
+        ],
+        [
+          'protocol',
+          'X-Void-Email-Account / -Zone / -Ingress / -Request-Id / -From / -To',
+          [],
+          'req',
+          ['gateway'],
+          ['gateway'],
+          'pass',
+          'int',
+          'claims under the relay bearer',
+          'Bound to the relay secret',
+          'No (bearer)',
+          'same',
+        ],
+        [
+          'protocol',
+          'X-Void-Email-Receipt / -Recipient',
+          ['x-void-email-receipt', 'x-void-email-recipient'],
+          'req',
+          ['gateway'],
+          ['runtime'],
+          'pass',
+          'int',
+          'verified through the proxy',
+          'Path blocked at dispatch; HMAC',
+          'No',
+          'same',
+        ],
+        [
+          'protocol',
+          'X-Void-Probe-Challenge / -Generation',
+          [],
+          'req',
+          ['api'],
+          ['gateway'],
+          'pass',
+          'int',
+          'relay probe; answers any challenge (no forgery)',
+          'Public HMAC oracle',
+          'No',
+          'same',
+        ],
+        [
+          'protocol',
+          'X-Void-Scan-Session',
+          ['x-void-scan-session'],
+          'req',
+          ['scanner'],
+          ['api'],
+          'pass',
+          'int',
+          'picks a per-session cap; overall caps still apply',
+          'Container-chosen',
+          'Low stakes',
+          'same',
+        ],
+        [
+          'protocol',
+          'X-Void-Scan-Stop / -Budget-Left / -Wrap-Up',
+          ['x-void-scan-stop', 'x-void-scan-budget-left', 'x-void-scan-wrap-up'],
+          'res',
+          ['api'],
+          ['scanner'],
+          'resp',
+          'int',
+          'one constant each instead of two',
+          'Response',
+          'n/a',
+          'same',
+        ],
+        [
+          'protocol',
+          'X-Void-Copy / -Copy-Guard / -Copy-Blocked / -Copy-Stub',
+          ['x-void-copy', 'x-void-copy-guard', 'x-void-copy-blocked', 'x-void-copy-stub'],
+          'both',
+          ['scanner'],
+          ['scanner'],
+          'both',
+          'int',
+          'runtime-copy markers',
+          'Controller deletes inbound copies',
+          'No',
+          'same',
+        ],
+        [
+          'protocol',
+          'X-Void-Event / -Delivery / -Signature',
+          [],
+          'out',
+          ['api'],
+          ['hook'],
+          'out',
+          'doc',
+          'customers verify these names; Void never reads them',
+          'Outbound',
+          'n/a',
+          'same',
+        ],
+        [
+          'protocol',
+          'X-Health-Check',
+          [],
+          'req',
+          ['api'],
+          ['dispatch'],
+          'removed',
+          'int',
+          'dispatch health uses X-Void-Auth-Probe only',
+          'Literal value; anyone can send it',
+          'Yes, low: spoofs /health',
+          'risk',
+        ],
+        [
+          'protocol',
+          'X-Agent-Token',
+          [],
+          'req',
+          ['scanner'],
+          ['api'],
+          'removed',
+          'int',
+          'build agent already sends Authorization',
+          'Second name for one credential',
+          'No',
+          'wrong',
+        ],
+        // ----- standard
+        [
+          'standard',
+          'Purpose',
+          [],
+          'req',
+          ['browser'],
+          ['runtime', 'dispatch'],
+          'std',
+          'doc',
+          'untrusted hint; c.isPrefetch(); Vary: Purpose when read',
+          'Not stripped',
+          'Own response, analytics',
+          'same',
+        ],
+        [
+          'standard',
+          'Sec-Purpose / X-Moz / X-Purpose',
+          [],
+          'req',
+          ['browser'],
+          ['dispatch'],
+          'std',
+          'int',
+          'analytics only',
+          'Not stripped',
+          'Skews analytics',
+          'same',
+        ],
+        [
+          'standard',
+          'Cf-Access-Jwt-Assertion',
+          [],
+          'req',
+          ['cf'],
+          ['dispatch', 'runtime'],
+          'std',
+          'doc',
+          'verified; dispatch keeps it from projects (0102)',
+          'Verified wherever read',
+          'No (signed)',
+          'same',
+        ],
+        [
+          'standard',
+          'Cf-Access-Authenticated-User-Email',
+          [],
+          'req',
+          ['cf'],
+          ['none'],
+          'std',
+          'int',
+          'never read: unsigned',
+          'Ignored on purpose',
+          'No',
+          'same',
+        ],
+        [
+          'standard',
+          'CF-Access-Client-Id / -Secret, cf-access-token',
+          [],
+          'req',
+          ['cli', 'runtime'],
+          ['cf'],
+          'std',
+          'doc',
+          'origin-scoped outbound credentials',
+          'Never sent to another origin',
+          'n/a',
+          'same',
+        ],
+        [
+          'standard',
+          'cf-connecting-ip',
+          [],
+          'req',
+          ['cf'],
+          ['runtime'],
+          'std',
+          'int',
+          'Better Auth rate-limit key; Cloudflare overwrites it',
+          'Ignored off Cloudflare',
+          'No',
+          'same',
+        ],
+        [
+          'standard',
+          'Cloudflare-Workers-Version-Overrides',
+          [],
+          'req',
+          ['cli', 'user'],
+          ['cf'],
+          'std',
+          'doc',
+          'any client can pin a version that is in the deployment',
+          'Cloudflare behaviour',
+          'Picks an in-deployment version',
+          'same',
+        ],
+        [
+          'standard',
+          'x-revalidate',
+          [],
+          'res',
+          ['user'],
+          ['runtime', 'dispatch'],
+          'std',
+          'doc',
+          'documented app response header for ISR TTL',
+          'App-set',
+          'n/a',
+          'same',
+        ],
+      ];
+
+      const LV = Object.fromEntries(LEVELS.map((l) => [l.key, l]));
+      const DOC = {
+        doc: '<span class="badge b-doc">Public docs</span>',
+        int: '<span class="badge b-int">Internal</span>',
+        dev: '<span class="badge b-dev">Dev only</span>',
+        test: '<span class="badge b-test">Test only</span>',
+      };
+      const DIR = { req: 'request', res: 'response', both: 'req + res', out: 'outbound' };
+      const FLAG = {
+        same: '<span class="badge b-ok">Unchanged</span>',
+        rename: '<span class="badge b-warn">Renamed</span>',
+        wrong: '<span class="badge b-risk">Wrong level</span>',
+        risk: '<span class="badge b-risk">Forgery risk</span>',
+        removed: '<span class="badge b-removed">Removed</span>',
+      };
+
+      function afterTable() {
+        let html =
+          '<tr><th style="width:250px">Header</th><th>Level</th><th>Dir</th><th>Set by → read by</th><th>Filtering</th><th>Docs</th><th>Notes</th></tr>';
+        for (const l of LEVELS) {
+          html += `<tr class="group ${l.cls}"><td colspan="7">${l.name} · <span class="mono">${l.prefix}</span> · ${l.rule}</td></tr>`;
+          for (const r of H.filter((h) => h[0] === l.key && h[6] !== 'removed')) {
+            const [lv, name, legacy, dir, from, to, filter, docs, note] = r;
+            html += `<tr class="row ${l.cls}"><td><span class="hname" style="color:var(--c)">${name}</span>${legacy.length ? `<span class="legacy">${legacy.join(', ')}</span>` : ''}</td>
+        <td><span class="lvtag">${l.prefix}</span></td><td><span class="dir">${DIR[dir]}</span></td><td>${who(from, to)}</td><td>${B[filter]}</td><td>${DOC[docs]}</td><td class="note">${note}</td></tr>`;
+          }
+        }
+        const removed = H.filter((h) => h[6] === 'removed');
+        html += `<tr class="group lv-standard"><td colspan="7">Removed</td></tr>`;
+        for (const r of removed)
+          html += `<tr class="row lv-standard"><td><span class="hname" style="text-decoration:line-through;color:var(--muted)">${r[1]}</span></td><td>${B.removed}</td><td><span class="dir">${DIR[r[3]]}</span></td><td>${who(r[4], r[5])}</td><td>—</td><td>${DOC[r[7]]}</td><td class="note">${r[8]}</td></tr>`;
+        return html;
+      }
+      document.getElementById('after').innerHTML = afterTable();
+
+      function nowTable() {
+        let html =
+          '<tr><th style="min-width:230px">Header today</th><th>Set by → read by</th><th>Today\'s filtering</th><th>Client forging it today</th><th>Docs</th><th style="width:300px">Change</th></tr>';
+        const order = { risk: 0, wrong: 1, removed: 2, rename: 3, same: 4 };
+        const rows = [...H].sort((a, b) => order[a[11]] - order[b[11]]);
+        let last = null;
+        const groupName = {
+          risk: 'Forgery risk',
+          wrong: 'Wrong level: the name or handling misstates who may send it',
+          removed: 'Removed',
+          rename: 'Renamed into the family',
+          same: 'Unchanged',
+        };
+        for (const r of rows) {
+          const [lv, next, legacy, dir, from, to, filter, docs, note, today, forge, flag] = r;
+          if (flag !== last) {
+            html += `<tr class="group ${flag === 'risk' || flag === 'wrong' ? '' : 'lv-standard'}" style="${flag === 'risk' || flag === 'wrong' ? '--c:var(--risk);--cb:var(--risk-bg)' : ''}"><td colspan="6">${groupName[flag]}</td></tr>`;
+            last = flag;
+          }
+          const nowName = legacy.length ? legacy.join('<br>') : next;
+          const change =
+            filter === 'removed'
+              ? `${FLAG.removed} <span class="note">${note}</span>`
+              : legacy.length
+                ? `<span class="diff">${FLAG[flag]} → <span class="hname" style="color:${getComputedStyle(document.documentElement).getPropertyValue('--' + (lv === 'credential' ? 'cred' : lv === 'protocol' ? 'proto' : lv === 'standard' ? 'std' : 'asserted'))}">${next}</span></span> ${B[filter]}`
+                : `${FLAG[flag]} ${B[filter]}`;
+          const forgeBadge = /^Yes/.test(forge)
+            ? `<span class="badge b-risk">${forge}</span>`
+            : /medium|replay/i.test(forge)
+              ? `<span class="badge b-warn">${forge}</span>`
+              : `<span class="note">${forge}</span>`;
+          html += `<tr class="row ${LV[lv].cls}"><td><span class="hname">${nowName}</span></td><td>${who(from, to)}</td><td class="note">${today}</td><td>${forgeBadge}</td><td>${DOC[docs]}</td><td>${change}</td></tr>`;
+        }
+        return html;
+      }
+      document.getElementById('now').innerHTML = nowTable();
+
+      const FINDINGS = [
+        [
+          'warn',
+          'Medium',
+          "<b><code>X-Void-Platform-Probe</code> unlocks more than health checks.</b> The token is held by the API, proxy, dispatch and installer CLI, and travels over public HTTPS. On its own it authorizes cache purge on a zone ID taken from the request body, domain activation and email bootstrap. It also passes the platform-disabled gate. Comparisons aren't constant-time.",
+          '<b>Phase 3:</b> <code>X-Void-Auth-Probe</code> authorizes health only; changes need the setup HMAC.',
+        ],
+        [
+          'risk',
+          'Low',
+          '<b><code>X-VoidPages-Prerender</code> is meant for the build-time runner only.</b> Nothing strips it, so any client can make deferred props resolve inline for its own request (<code>pages/request-kind.ts:25</code>).',
+          '<b>Phase 4:</b> remove the header; use the existing prerender context.',
+        ],
+        [
+          'risk',
+          'Low',
+          '<b><code>X-Void-Preview-URL</code> is trusted just by being present</b> on <code>/oauth/preview-serve/:id</code>, which the public API host also serves, exempt from Access and frame-deny. The caller still needs their own preview ticket.',
+          '<b>Phase 2–3:</b> becomes <code>Void-Preview-URL</code>; the route moves to an internal entrypoint.',
+        ],
+        [
+          'risk',
+          'Low',
+          '<b>Email action HMACs cover the raw body only</b>, with no route or timestamp, so a captured body could be replayed to a sibling route.',
+          '<b>Phase 3:</b> <code>X-Void-Auth-Email</code> binds route and time.',
+        ],
+        [
+          'risk',
+          'Low',
+          '<b><code>X-Void-Auth-Setup</code> lets a request past the platform-disabled 503 just by being present.</b> The handler still checks the HMAC.',
+          '<b>Phase 5:</b> the gate calls <code>takeVoidCredential()</code>.',
+        ],
+        [
+          'risk',
+          'Low',
+          "<b><code>X-Health-Check: void-admin</code></b> lets any client make a project's <code>/health</code> answer from dispatch on installs without an installation ID.",
+          '<b>Phase 3:</b> removed; health uses the probe credential.',
+        ],
+        [
+          'risk',
+          'Low',
+          "<b><code>x-void-page-data</code> from an upstream response</b> is still preferred over the page's embedded data when the JSON cache fills. Nothing in Void has set it since March.",
+          '<b>Phase 4:</b> delete both readers.',
+        ],
+        [
+          'warn',
+          'Design',
+          '<b><code>x-void-internal</code> carries 11 credentials</b> under four secrets, in both directions, with no constant. Token checks use <code>===</code>.',
+          '<b>Phase 5:</b> one <code>X-Void-Auth-*</code> name per secret; constant-time <code>takeVoidCredential()</code>.',
+        ],
+        [
+          'warn',
+          'Design',
+          '<b>The private-preview hop strips every <code>x-void-*</code>.</b> After the Pages rename that deletes <code>X-Void-Pages-*</code>, breaking navigation in previews. The same applies to 0101 phase 16 as written.',
+          '<b>Phase 2:</b> the preview hop uses <code>stripAtVoidEdge</code>, which passes protocol headers.',
+        ],
+        [
+          'warn',
+          'Info',
+          '<b><code>X-Void-No-Match</code> reaches browsers</b> on native and Node, because only dispatch strips it.',
+          '<b>Phase 4:</b> <code>Void-No-Match</code> is stripped at runtime exit.',
+        ],
+        [
+          'warn',
+          'Accuracy',
+          "<b>Scanner runtime copies skip dispatch's strip</b>, so a scan can report header spoofing that production prevents.",
+          '<b>Phase 2:</b> copies call <code>stripAtVoidEdge</code>.',
+        ],
+        [
+          'ok',
+          'Fixed',
+          "<b>Encoded <code>/__void/</code> paths</b> (<code>/%5F%5Fvoid/…</code>) got past dispatch's internal-path block. Every handler they reach checks a token.",
+          "Draft #1290 checks Hono's decoded path. Not this design.",
+        ],
+      ];
+      document.getElementById('findings').innerHTML = FINDINGS.map(
+        ([k, sev, what, fix]) =>
+          `<div class="finding"><span class="badge b-${k}">${sev}</span><div>${what}</div><div class="fix">${fix}</div></div>`,
+      ).join('');
+
+      const DECISIONS = [
+        [
+          'Naming scheme',
+          '<span class="rec">Recommend</span><code>Void-</code> for asserted headers (stripped at the edge), <code>X-Void-Auth-</code> for credentials (consumed by one reader), <code>X-Void-</code> for protocol (passed through), with standard headers left as they are.',
+          "Alternatives: spell levels out (<code>Void-Trusted-</code>, <code>Void-Client-</code>), which renames the shipped <code>Void-Access-*</code>. Or keep <code>x-void-*</code> plus a list, where the name says nothing and an older dispatch can't strip new names.",
+        ],
+        [
+          'Renames that apps or users can see',
+          '<span class="rec">Recommend</span>Rename, and accept the old names until 2.0. The documented ones: <code>x-void-internal</code> as <code>CRON_SECRET</code> → <code>X-Void-Auth-Cron</code>, and <code>x-void-dev-trigger</code> → <code>X-Void-Auth-Dev</code>. The visible but undocumented ones: <code>X-VoidPages*</code> → <code>X-Void-Pages-*</code>, <code>X-Void-Original-URL</code> → <code>Void-Original-URL</code> (<code>c.originalUrl()</code> unchanged), <code>x-isr-cache</code> → <code>X-Void-Cache</code>. Unchanged: <code>Void-Access-*</code>, <code>X-Void-Routing</code>, the deploy idempotency key, the webhook headers and <code>x-revalidate</code>.',
+          'Alternative: keep the two documented credential names as permanent exceptions. That means no guide changes, but two names that misstate their level.',
+        ],
+        [
+          'Upgrade order',
+          '<span class="rec">Recommend</span>The platform release ships first and reads both names. The next SDK release raises <code>MIN_PLATFORM_VERSION</code> to it, so <code>void deploy</code> refuses older platforms. Operators run <code>void platform upgrade</code>; apps need no redeploy and pick up new names on their next deploy.',
+          "Alternative: the SDK sends old and new Pages names together with no gate. That doubles headers, and an older dispatch still couldn't strip new <code>Void-*</code> names.",
+        ],
+        [
+          'How long old names keep working',
+          '<span class="rec">Recommend</span>Until 2.0. Dispatch keeps reading and stripping old SDK names; the runtime accepts old credential names with a deprecation log line.',
+          "Alternative: a fixed number of minor releases. Dispatch can't tell how old a deployed app is, so a cutoff before a major would break old apps behind a new platform.",
+        ],
+        [
+          'Deploy binding and stored cache entries',
+          '<span class="rec">Recommend</span>Add a <code>__VOID_HEADER_BOUNDARY</code> binding at deploy, meaning "dispatch strips <code>void-*</code> in front of this Worker". It generalizes <code>__VOID_ACCESS_IDENTITY</code>, which is removed in 2.0. Read Cache API stamps under their legacy name, so nothing goes cold.',
+          'Alternative: let stamped entries miss once after the upgrade. That is simpler, but every cached page re-renders once.',
+        ],
+        [
+          'How the registry is enforced',
+          '<span class="rec">Recommend</span>Helpers that accept only registry entries, a CI test that fails on any reserved-prefix literal outside the registry module, strips generated from the registry by prefix (fail closed), and a test that keeps the docs page in sync. A shrinking baseline file covers files not yet migrated and is deleted in the last phase.',
+          "Alternative: allow registered literals anywhere. That means a smaller migration, but a typo'd name in a strip list type-checks.",
+        ],
+        [
+          'Probe token scope (platform behaviour)',
+          '<span class="rec">Recommend</span><code>X-Void-Auth-Probe</code> authorizes health checks only. Domain preflight, domain activation and email bootstrap also require the setup HMAC, which the new CLI sends. An older CLI gets the existing upgrade error.',
+          'Alternative: keep the scope and only rename. That leaves one leaked health token able to purge cache and activate routing.',
+        ],
+      ];
+      document.getElementById('decisions').innerHTML = DECISIONS.map(
+        ([t, rec, alt], i) =>
+          `<div class="decision"><div class="d">D${i + 1}</div><div><div class="t">${t}</div><div>${rec}</div><div class="alt">${alt}</div></div></div>`,
+      ).join('');
+    </script>
+  </body>
+</html>

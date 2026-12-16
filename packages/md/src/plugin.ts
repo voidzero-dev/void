@@ -12,8 +12,13 @@ import { emitSvelteComponent } from './emit-svelte.ts';
 import { emitVueComponent } from './emit-vue.ts';
 import { extractScript } from './extract-script.ts';
 import { extractMetadata } from './metadata.ts';
+import { CODE_COPY_SCRIPT } from './plugins/pre-wrapper.ts';
 
 const MD_CLIENT_ENTRY_ID = 'virtual:void-md-client';
+/** The CSP source that allows the copy button's inline script: the hash of its body. */
+const CODE_COPY_SCRIPT_HASH = `'sha256-${createHash('sha256')
+  .update(CODE_COPY_SCRIPT.slice('<script>'.length, -'</script>'.length))
+  .digest('base64')}'`;
 
 type FrameworkAdapter = 'vue' | 'react' | 'svelte' | 'solid';
 
@@ -178,6 +183,8 @@ export function voidMarkdown(options?: MarkdownOptions): Array<Plugin> {
 
       api: {
         clientEntryId: MD_CLIENT_ENTRY_ID,
+        // A strict CSP lets the copy button's inline script run by its hash.
+        cspScriptHashes: [CODE_COPY_SCRIPT_HASH],
         getClientScripts(): Map<string, string> {
           return clientScripts;
         },
