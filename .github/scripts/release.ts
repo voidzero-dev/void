@@ -100,10 +100,10 @@ if (process.argv[1] === import.meta.filename) {
     arg &&
       (flags.length === 0 ||
         (command === 'prepare' && flags.length === 1 && flags[0] === '--dry-run')),
-    'Expected prepare <version> [--dry-run], ready <sha> or ship <sha>',
+    'Expected mock <version>, prepare <version> [--dry-run], ready <sha> or ship <sha>',
   );
-  if (command === 'prepare') {
-    await prepare(arg, flags.length === 1);
+  if (command === 'prepare' || command === 'mock') {
+    await prepare(arg, flags.length === 1 ? 'plan' : command);
   } else if (command === 'ready') {
     console.log(await verifyCandidate(arg, 'ready'));
   } else {

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { publicPackages } from './release-policy.ts';
-import { checkUpgrade, plan } from './release-prepare.ts';
+import { checkUpgrade, plan, validateCandidate } from './release-prepare.ts';
 
 void test('prepares all public packages without rewriting their dependencies', () => {
   const packages = publicPackages();
@@ -35,5 +35,18 @@ void test('checks every patch sharing the prior 1.15 schema before a migration',
   assert.throws(
     () => checkUpgrade(['v1.15.1', 'v1.15.2'], history),
     /v1\.15\.2 at schema 9bf38114/,
+  );
+});
+
+void test('generates the playground and dashboard configs before a release typecheck', () => {
+  /** @type {string[][]} */
+  const commands = [];
+  validateCandidate(true, (program, ...args) => {
+    commands.push([program, ...args]);
+  });
+  const tasks = commands.filter(([program, action]) => program === 'vp' && action === 'run');
+  assert.deepEqual(
+    tasks.map((args) => args.at(-1)),
+    ['build:all', 'check:types'],
   );
 });
