@@ -55,7 +55,7 @@ function fixture(published = false) {
   ]);
   const names = ['Verified packages 42'];
   for (const os of ['ubuntu-latest', 'macos-latest']) {
-    for (const pm of ['npm', 'pnpm']) {
+    for (const pm of os === 'macos-latest' ? ['npm+pnpm'] : ['npm', 'pnpm']) {
       for (const target of ['react', 'vue', 'svelte', 'solid', 'vite-plus']) {
         names.push('Packed (' + os + ', ' + pm + ', ' + target + ')');
       }
@@ -190,6 +190,11 @@ for (const [problem, change] of Object.entries({
   },
   'incomplete Windows integration suite': (f) => {
     f.data.get('actions/runs/1/jobs?filter=latest&per_page=100').jobs.pop();
+  },
+  'macOS testing only one package manager': (f) => {
+    const { jobs } = f.data.get('actions/runs/3/jobs?filter=latest&per_page=100');
+    jobs.find((job) => job.name === 'Packed (macos-latest, npm+pnpm, react)').name =
+      'Packed (macos-latest, npm, react)';
   },
   'partial matrix': (f) => {
     f.data.get('actions/runs/3/jobs?filter=latest&per_page=100').jobs.pop();

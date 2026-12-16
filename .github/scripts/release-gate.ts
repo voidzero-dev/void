@@ -160,7 +160,7 @@ export async function verifyCandidate(
     [1, 2, 3].map((i) => 'ci / test (platform-api-integration, ' + i + '/3)'),
   );
   for (const os of ['ubuntu-latest', 'macos-latest']) {
-    for (const pm of ['npm', 'pnpm']) {
+    for (const pm of os === 'macos-latest' ? ['npm+pnpm'] : ['npm', 'pnpm']) {
       requireJobs(
         packed.jobs,
         ['react', 'vue', 'svelte', 'solid', 'vite-plus'].map(
