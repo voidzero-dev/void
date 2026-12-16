@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
 import { appendFileSync } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { deployedRuntime } from './production-baseline.ts';
 import { publicPackages, releasePolicy } from './release-policy.ts';
@@ -17,7 +18,7 @@ type Run = {
   conclusion: string;
   status: string;
 };
-type Check = { name: string; app: { id: number }; conclusion: string };
+type Check = { name: string; app: { id: number }; status: string; conclusion: string | null };
 type Artifact = {
   id: number;
   expired: boolean;
@@ -94,15 +95,39 @@ export async function verifyCandidate(
   sha: string,
   mode: 'ready' | 'promote' | 'publish',
   get: ReadApi = github,
+  wait: (ms: number) => Promise<void> = delay,
 ): Promise<{ artifact: number; digest: string; run: number }> {
   assert.match(sha, /^[a-f0-9]{40}$/);
-  const [ci, stage, packed, checks, live, production] = await Promise.all([
+  // Pushing prod can start another Workers Build for the already verified SHA.
+  // Wait for that build before reading the deployment baseline and workflow results.
+  for (let attempt = 0; ; attempt++) {
+    const { check_runs: checks } = (await get(
+      'commits/' + sha + '/check-runs?filter=latest&per_page=100',
+    )) as { check_runs: Array<Check> };
+    const check = (name: string, id: number) =>
+      checks.find((c) => c.name === name && c.app.id === id);
+    assert(check('Void Build', 3_113_472)?.conclusion === 'success', 'Waiting for Void Build');
+    assert(
+      check('Socket Security: Project Report', 156_372)?.conclusion === 'success',
+      'Waiting for Socket Security: Project Report',
+    );
+    const workers = check('Workers Builds: void-cloud', 85_455);
+    if (workers?.conclusion === 'success') {
+      break;
+    }
+    assert(
+      mode !== 'ready' &&
+        workers?.conclusion === null &&
+        (workers.status === 'queued' || workers.status === 'in_progress') &&
+        attempt < 36,
+      'Workers Builds: void-cloud ' + (workers?.conclusion ?? workers?.status ?? 'missing'),
+    );
+    await wait(5000);
+  }
+  const [ci, stage, packed, live, production] = await Promise.all([
     successfulPush(get, 'ci.yml', sha),
     successfulPush(get, 'platform-deploy-staging.yml', sha),
     successfulPush(get, 'prepublish-test.yml', sha),
-    get('commits/' + sha + '/check-runs?filter=latest&per_page=100') as Promise<{
-      check_runs: Array<Check>;
-    }>,
     deployedRuntime('Prod', get),
     mode === 'publish' ? successfulPush(get, 'platform-deploy.yml', sha, 'prod') : undefined,
   ]);
@@ -120,16 +145,6 @@ export async function verifyCandidate(
     requireJobs(
       ci.jobs,
       shards.map((shard) => 'test (' + os + ', ' + shard + ')'),
-    );
-  }
-  for (const [name, id] of [
-    ['Void Build', 3_113_472],
-    ['Workers Builds: void-cloud', 85_455],
-    ['Socket Security: Project Report', 156_372],
-  ] as const) {
-    assert(
-      checks.check_runs.find((c) => c.name === name && c.app.id === id)?.conclusion === 'success',
-      'Waiting for ' + name,
     );
   }
   requireJobs(stage.jobs, [

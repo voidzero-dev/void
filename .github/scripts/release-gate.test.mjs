@@ -74,7 +74,7 @@ function fixture(published = false) {
     ['Void Build', 3_113_472],
     ['Workers Builds: void-cloud', 85_455],
     ['Socket Security: Project Report', 156_372],
-  ].map(([name, id]) => ({ name, app: { id }, conclusion: 'success' }));
+  ].map(([name, id]) => ({ name, app: { id }, status: 'completed', conclusion: 'success' }));
   data.set('commits/' + sha + '/check-runs?filter=latest&per_page=100', { check_runs: checks });
   data.set('deployments?environment=Prod&per_page=100', [
     { id: 5, environment: 'Prod', sha: published ? sha : previous },
@@ -90,7 +90,7 @@ function fixture(published = false) {
     data,
     get: async (path) => {
       assert(data.has(path), path);
-      return /** @type {unknown} */ (data.get(path));
+      return /** @type {unknown} */ (structuredClone(data.get(path)));
     },
   };
 }
@@ -104,6 +104,65 @@ void test('promotion checks the tested baseline, publication checks the successf
   );
   await assert.rejects(verifyCandidate(sha, 'publish', fixture().get), /last successful/);
 });
+
+for (const mode of ['promote', 'publish']) {
+  void test(mode + ' waits for a new Workers Build on the same commit', async () => {
+    const f = fixture(mode === 'publish');
+    const build = f.checks[1];
+    Object.assign(build, { status: 'queued', conclusion: null });
+    let waits = 0;
+    const result = await verifyCandidate(sha, mode, f.get, async () => {
+      if (++waits === 1) {
+        build.status = 'in_progress';
+      } else {
+        Object.assign(build, { status: 'completed', conclusion: 'success' });
+      }
+    });
+    assert.equal(waits, 2);
+    assert.equal(result.artifact, 42);
+  });
+}
+
+void test('a failed Workers Build blocks deployment even after an earlier success', async () => {
+  const f = fixture();
+  f.checks.unshift({ ...f.checks[1], status: 'in_progress', conclusion: null });
+  let waits = 0;
+  await assert.rejects(
+    verifyCandidate(sha, 'promote', f.get, async () => {
+      waits++;
+      Object.assign(f.checks[0], { status: 'completed', conclusion: 'failure' });
+    }),
+    /Workers Builds: void-cloud/,
+  );
+  assert.equal(waits, 1);
+});
+
+void test('bounds the wait for Workers Builds and keeps readiness immediate', async () => {
+  const f = fixture();
+  Object.assign(f.checks[1], { status: 'in_progress', conclusion: null });
+  let elapsed = 0;
+  const wait = async (ms) => {
+    elapsed += ms;
+    assert(elapsed <= 180_000);
+  };
+  await assert.rejects(verifyCandidate(sha, 'ready', f.get, wait), /Workers Builds/);
+  assert.equal(elapsed, 0);
+  await assert.rejects(verifyCandidate(sha, 'promote', f.get, wait), /Workers Builds/);
+  assert.equal(elapsed, 180_000);
+});
+
+void test('checks the production ref after waiting for Cloudflare', async () => {
+  const f = fixture();
+  Object.assign(f.checks[1], { status: 'in_progress', conclusion: null });
+  await assert.rejects(
+    verifyCandidate(sha, 'promote', f.get, async () => {
+      Object.assign(f.checks[1], { status: 'completed', conclusion: 'success' });
+      f.data.get('git/ref/heads/prod').object.sha = previous;
+    }),
+    /prod moved/,
+  );
+});
+
 for (const [problem, change] of Object.entries({
   'PR run': (f) => {
     f.ci.event = 'pull_request';
@@ -133,6 +192,9 @@ for (const [problem, change] of Object.entries({
   },
   'unrelated app': (f) => {
     f.checks[0].app.id = 0;
+  },
+  'missing Workers Build': (f) => {
+    f.checks.splice(1, 1);
   },
   'expired packages': (f) => {
     f.artifact.expired = true;
