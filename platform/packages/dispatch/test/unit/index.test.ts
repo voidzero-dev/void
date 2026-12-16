@@ -5922,6 +5922,36 @@ describe('rewrite rules', () => {
     expect(forwarded.headers.get('X-VoidPages')).toBe('1');
   });
 
+  // Record 0103 phase 3: no legitimate caller sends a credential through public dispatch; the
+  // platform calls a project through the namespace binding.
+  it('strips every client credential before the tenant sees it', async () => {
+    const { env, workerFetch } = createEnv({
+      routing: { workerName: 'test-worker', projectId: 'proj-1' },
+      workerResponse: new Response('ok'),
+    });
+
+    const response = await app.fetch(
+      new Request('https://test.void.app/plain', {
+        headers: {
+          'x-void-internal': 'token',
+          'x-void-dev-trigger': 'dev',
+          'X-Void-Platform-Probe': 'probe',
+          'X-Void-Auth-Future': 'secret',
+          'X-Agent-Token': 'agent',
+          'X-VoidPages': '1',
+        },
+      }),
+      env,
+      createCtx(),
+    );
+
+    expect(response.status).toBe(200);
+    const forwarded: Request = workerFetch.mock.calls[0][0];
+    expect([...forwarded.headers.keys()].filter((name) => name.startsWith('x-'))).toEqual([
+      'x-voidpages',
+    ]);
+  });
+
   it('strips every asserted header a tenant response sets before it leaves dispatch', async () => {
     const { env } = createEnv({
       routing: { workerName: 'test-worker', projectId: 'proj-1' },

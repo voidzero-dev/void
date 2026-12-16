@@ -1,0 +1,371 @@
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
+import type { RequestInit as MiniflareRequestInit } from 'miniflare';
+import { build } from 'vite';
+import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
+import { generateWrapper } from '../../src/cli/wrapper.ts';
+import { compileRouteTable, compileWorkerEntry } from '../../src/router/compile.ts';
+import type { ScanResult } from '../../src/router/scan.ts';
+
+/**
+ * Record 0103 phase 3: the runtime takes the project, cron and dev credentials at its entry, before
+ * app middleware, and the `/__void/*` handlers check what it recorded. Each test runs a generated
+ * Worker in workerd and sends what the platform, a scheduler or the dev CLI sends.
+ */
+
+const source = (file: string) =>
+  fileURLToPath(new URL(`../../src/runtime/${file}`, import.meta.url));
+
+const PROJECT_TOKEN = 'project-token';
+const DEV_TOKEN = 'dev-trigger-token';
+const CRON_SECRET = 'cron-secret';
+
+const directory = mkdtempSync(join(tmpdir(), 'void-credential-entry-'));
+const runtimes: Array<Miniflare> = [];
+
+function write(path: string, contents: string): void {
+  const file = join(directory, path);
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, contents);
+}
+
+/** What app middleware saw, from the header the middleware below sets. */
+function seen(response: { headers: { get(name: string): string | null } }): Array<string> {
+  return (response.headers.get('x-seen') ?? 'missing').split(',').filter(Boolean);
+}
+
+// Every credential the registry knows, under today's and planned names, plus one under the prefix.
+const CREDENTIAL_HEADERS = {
+  'X-Void-Auth-Project': PROJECT_TOKEN,
+  'X-Void-Auth-Future': 'secret',
+  'x-void-dev-trigger': DEV_TOKEN,
+  'X-Void-Platform-Probe': 'probe',
+};
+
+async function buildVoidWorker(name: string, dev: boolean): Promise<Miniflare> {
+  const root = join(directory, name);
+  const files: Record<string, string> = {
+    // App global middleware: lists every Void header the request still carries.
+    'middleware/01.seen.ts': `export default async function seen(c, next) {
+  const names = [...c.req.raw.headers.keys()].filter((n) => n.startsWith('x-void') || n === 'x-agent-token');
+  await next();
+  c.header('x-seen', names.join(','));
+}
+`,
+    'routes/echo.ts': 'export const GET = (c) => c.text("ok");\n',
+    'crons/sync.ts': `export default async function (controller, env) {
+  await env.EVENTS.put('cron', controller.cron);
+}
+`,
+    'queues/emails.ts': 'export default async function () {}\n',
+  };
+  for (const [path, contents] of Object.entries(files)) {
+    write(join(name, path), contents);
+  }
+  const scan: ScanResult = {
+    routes: [
+      {
+        pattern: '/echo',
+        methods: ['GET'],
+        params: [],
+        catchAll: false,
+        env: null,
+        filePath: 'echo.ts',
+      },
+    ],
+    middleware: [{ order: 1, filePath: '01.seen.ts' }],
+    jobs: [{ filePath: 'sync.ts', name: 'sync', crons: ['0 * * * *'] }],
+    queues: [{ filePath: 'emails.ts', name: 'emails', bindingName: 'QUEUE_EMAILS' }],
+    pages: { pages: [], layouts: [], namedLayouts: [] },
+  };
+  const runtimeEnvPath = source('env/runtime.ts');
+  const routeTable = join(root, 'generated-routes.ts');
+  writeFileSync(
+    routeTable,
+    compileRouteTable(
+      scan,
+      join(root, 'routes'),
+      join(root, 'middleware'),
+      join(root, 'crons'),
+      join(root, 'queues'),
+      null,
+      {
+        runtimeEnvPath,
+        projectRoot: root,
+        homeDir: root,
+        reactRefresh: false,
+        auth: null,
+        dev,
+        devTriggerToken: DEV_TOKEN,
+        migrationHandlerPath: source('db/migrations/d1-handler.ts'),
+        migrations: [{ name: '0001_init.sql', sql: 'CREATE TABLE notes (id integer);' }],
+        bindingHandlerPath: source('remote/binding-handler.ts'),
+      },
+    ),
+  );
+  const entry = join(root, 'worker.ts');
+  writeFileSync(entry, compileWorkerEntry({ hasQueues: true, runtimeEnvPath }));
+  const output = join(root, 'output');
+  await build({
+    configFile: false,
+    logLevel: 'silent',
+    plugins: [
+      {
+        name: 'void-credential-entry-test',
+        enforce: 'pre',
+        resolveId(id) {
+          if (id === 'virtual:void-routes') {
+            return routeTable;
+          }
+          // App code imports bare `void`, which the Void plugin points at the runtime.
+          if (id === 'void') {
+            return source('handler/index.ts');
+          }
+        },
+      },
+    ],
+    ssr: { noExternal: true },
+    build: {
+      outDir: output,
+      ssr: entry,
+      target: 'esnext',
+      rollupOptions: {
+        external: [/^cloudflare:/, /^node:/],
+        output: { entryFileNames: 'worker.mjs', codeSplitting: false },
+      },
+    },
+  });
+  const runtime = new Miniflare(
+    convertV4MiniflareOptions({
+      compatibilityDate: '2026-07-01',
+      compatibilityFlags: ['nodejs_compat'],
+      modules: true,
+      modulesRoot: output,
+      scriptPath: join(output, 'worker.mjs'),
+      kvNamespaces: ['EVENTS'],
+      d1Databases: ['DB'],
+      bindings: dev ? {} : { __VOID_PROXY_TOKEN: PROJECT_TOKEN },
+    }),
+  );
+  runtimes.push(runtime);
+  await runtime.ready;
+  return runtime;
+}
+
+const post = (headers: Record<string, string>, body: unknown): MiniflareRequestInit => ({
+  method: 'POST',
+  headers: { 'content-type': 'application/json', ...headers },
+  body: JSON.stringify(body),
+});
+
+afterAll(async () => {
+  await Promise.all(runtimes.map((runtime) => runtime.dispose()));
+  if (!process.env.KEEP_CREDENTIAL_ENTRY) {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+let native: Miniflare;
+let dev: Miniflare;
+
+describe('the runtime entry takes credentials before app middleware', () => {
+  beforeAll(async () => {
+    [native, dev] = await Promise.all([
+      buildVoidWorker('native', false),
+      buildVoidWorker('dev', true),
+    ]);
+  }, 120_000);
+
+  it('hides the cron credential from app middleware on POST /__void/scheduled, and runs the job', async () => {
+    const response = await native.dispatchFetch(
+      'https://app.test/__void/scheduled',
+      post(
+        { 'x-void-internal': PROJECT_TOKEN, ...CREDENTIAL_HEADERS },
+        { cron: '0 * * * *', scheduledTime: 0 },
+      ),
+    );
+    expect(response.status).toBe(200);
+    expect(seen(response)).toEqual([]);
+    expect(await (await native.getKVNamespace('EVENTS')).get('cron')).toBe('0 * * * *');
+  });
+
+  it('refuses a scheduled trigger without the project token', async () => {
+    for (const headers of <Array<Record<string, string>>>[
+      {},
+      { 'x-void-internal': 'guess' },
+      { 'x-void-internal': CRON_SECRET },
+      { 'x-void-dev-trigger': DEV_TOKEN },
+    ]) {
+      const response = await native.dispatchFetch(
+        'https://app.test/__void/scheduled',
+        post(headers, { cron: '0 * * * *', scheduledTime: 0 }),
+      );
+      expect(response.status).toBe(401);
+      expect(seen(response)).toEqual([]);
+    }
+  });
+
+  it('accepts the platform queue relay and hides its token from app middleware', async () => {
+    const relay = (token: string) =>
+      native.dispatchFetch(
+        'https://app.test/__void/queue',
+        post({ 'x-void-internal': token }, { queue: 'emails', messages: [] }),
+      );
+    const accepted = await relay(PROJECT_TOKEN);
+    expect(accepted.status).toBe(200);
+    expect(await accepted.json()).toEqual({ ok: true });
+    expect(seen(accepted)).toEqual([]);
+    expect((await relay('guess')).status).toBe(401);
+  });
+
+  it('runs migrations at deploy only for the project token', async () => {
+    const migrate = (headers: Record<string, string>) =>
+      native.dispatchFetch('https://app.test/__void/migrate', { method: 'POST', headers });
+    expect((await migrate({ 'x-void-internal': 'guess' })).status).toBe(401);
+    const accepted = await migrate({ 'x-void-internal': PROJECT_TOKEN });
+    expect(accepted.status).toBe(200);
+    expect(await accepted.json()).toMatchObject({
+      ok: true,
+      migrations: [{ name: '0001_init.sql' }],
+    });
+  });
+
+  it('serves remote bindings only for the project token', async () => {
+    await (await native.getKVNamespace('EVENTS')).put('remote', 'value');
+    const read = (token: string) =>
+      native.dispatchFetch(
+        'https://app.test/__void/kv/get',
+        post({ 'x-void-internal': token }, { binding: 'EVENTS', key: 'remote' }),
+      );
+    const refused = await read('guess');
+    expect(refused.status).toBe(403);
+    expect(seen(refused)).toEqual([]);
+    const accepted = await read(PROJECT_TOKEN);
+    expect(accepted.status).toBe(200);
+    expect(await accepted.json()).toBe('value');
+    expect(seen(accepted)).toEqual([]);
+  });
+
+  it.each([
+    ['no platform', {}],
+    ['a platform whose dispatch strips', { __VOID_ACCESS_IDENTITY: '2' }],
+  ])('strips every credential from app requests behind %s', async (_label, bindings) => {
+    await native.setOptions(
+      convertV4MiniflareOptions({
+        compatibilityDate: '2026-07-01',
+        compatibilityFlags: ['nodejs_compat'],
+        modules: true,
+        modulesRoot: join(directory, 'native', 'output'),
+        scriptPath: join(directory, 'native', 'output', 'worker.mjs'),
+        kvNamespaces: ['EVENTS'],
+        d1Databases: ['DB'],
+        bindings: { __VOID_PROXY_TOKEN: PROJECT_TOKEN, ...bindings },
+      }),
+    );
+    const response = await native.dispatchFetch('https://app.test/echo', {
+      headers: {
+        'x-void-internal': PROJECT_TOKEN,
+        'X-Agent-Token': 'agent',
+        ...CREDENTIAL_HEADERS,
+      },
+    });
+    expect(await response.text()).toBe('ok');
+    expect(seen(response)).toEqual([]);
+  });
+
+  it('accepts only the dev trigger token on the dev server, and hides it from app middleware', async () => {
+    const scheduled = (headers: Record<string, string>) =>
+      dev.dispatchFetch(
+        'https://app.test/__void/scheduled',
+        post(headers, { cron: '0 * * * *', scheduledTime: 0 }),
+      );
+    const accepted = await scheduled({ 'x-void-dev-trigger': DEV_TOKEN });
+    expect(accepted.status).toBe(200);
+    expect(seen(accepted)).toEqual([]);
+    expect((await scheduled({ 'x-void-dev-trigger': 'guess' })).status).toBe(401);
+    expect((await scheduled({ 'x-void-internal': PROJECT_TOKEN })).status).toBe(401);
+  });
+});
+
+describe('the framework wrapper takes credentials before the framework', () => {
+  let framework: Miniflare;
+  const bindings = (extra: Record<string, string>) =>
+    convertV4MiniflareOptions({
+      compatibilityDate: '2026-07-01',
+      compatibilityFlags: ['nodejs_compat'],
+      modulesRoot: join(directory, 'framework', 'worker'),
+      // Every module the deploy uploads, the wrapper first.
+      modules: readdirSync(join(directory, 'framework', 'worker'))
+        .filter((file) => file.endsWith('.mjs'))
+        .sort((x, y) => Number(y === 'index.mjs') - Number(x === 'index.mjs'))
+        .map((file) => ({
+          type: 'ESModule' as const,
+          path: join(directory, 'framework', 'worker', file),
+        })),
+      kvNamespaces: ['EVENTS'],
+      bindings: extra,
+    });
+
+  beforeAll(async () => {
+    const root = join(directory, 'framework');
+    // A framework's own Worker: answers every request with the Void headers it received.
+    write(
+      'framework/worker/index.mjs',
+      `export default {
+  fetch(request) {
+    const names = [...request.headers.keys()].filter((n) => n.startsWith('x-void'));
+    return new Response('framework', { headers: { 'x-seen': names.join(',') } });
+  },
+};
+`,
+    );
+    write(
+      'framework/crons/sync.ts',
+      `export default async function (controller, env) {
+  await env.EVENTS.put('cron', controller.cron);
+}
+`,
+    );
+    mkdirSync(join(root, 'node_modules'), { recursive: true });
+    symlinkSync(
+      join(import.meta.dirname, '..', '..'),
+      join(root, 'node_modules', 'void'),
+      process.platform === 'win32' ? 'junction' : 'dir',
+    );
+    await generateWrapper(join(root, 'worker'), 'index.mjs', root, {
+      crons: [{ name: 'sync', filePath: 'sync.ts', crons: ['0 * * * *'] }],
+      queues: [],
+    });
+    framework = new Miniflare(bindings({ CRON_SECRET }));
+    runtimes.push(framework);
+    await framework.ready;
+  }, 120_000);
+
+  const scheduled = (token: string) =>
+    framework.dispatchFetch(
+      'https://app.test/__void/scheduled',
+      post({ 'x-void-internal': token }, { cron: '0 * * * *', scheduledTime: 0 }),
+    );
+
+  it('runs a native cron with CRON_SECRET and hides every credential from the framework', async () => {
+    const accepted = await scheduled(CRON_SECRET);
+    expect(accepted.status).toBe(200);
+    expect(await (await framework.getKVNamespace('EVENTS')).get('cron')).toBe('0 * * * *');
+    expect((await scheduled('guess')).status).toBe(401);
+
+    const response = await framework.dispatchFetch('https://app.test/page', {
+      headers: { 'x-void-internal': CRON_SECRET, ...CREDENTIAL_HEADERS },
+    });
+    expect(await response.text()).toBe('framework');
+    expect(seen(response)).toEqual([]);
+  });
+
+  it('takes only the project token once a platform sets one', async () => {
+    await framework.setOptions(bindings({ CRON_SECRET, __VOID_PROXY_TOKEN: PROJECT_TOKEN }));
+    expect((await scheduled(CRON_SECRET)).status).toBe(401);
+    expect((await scheduled(PROJECT_TOKEN)).status).toBe(200);
+  });
+});
