@@ -184,7 +184,7 @@ Short-lived tokens that prove which project is calling, from `void/workload-iden
 ```ts
 function getWorkloadToken(options: {
   audience: string;
-  /** From 60 to 900. The default is 300. */
+  /** The longest the token may live, from 60 to 900. The default is 300. */
   lifetimeSeconds?: number;
 }): Promise<{ token: string; expiresAt: number }>;
 

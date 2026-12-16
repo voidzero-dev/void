@@ -7,7 +7,7 @@ import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { getRawRuntimeEnv } from '../env/raw.ts';
 
 export type WorkloadToken = Readonly<{
-  /** A compact RS256 JWT. */
+  /** An opaque JWT. Pass it on as is; do not parse it or depend on its algorithm. */
   token: string;
   /** Seconds since the epoch. */
   expiresAt: number;
@@ -16,7 +16,7 @@ export type WorkloadToken = Readonly<{
 export type WorkloadTokenOptions = Readonly<{
   /** The relying party: a cloud provider's expected audience, or `project:<id>` for a project. */
   audience: string;
-  /** From 60 to 900. The default is 300. */
+  /** The longest the token may live, from 60 to 900. The default is 300. */
   lifetimeSeconds?: number;
 }>;
 

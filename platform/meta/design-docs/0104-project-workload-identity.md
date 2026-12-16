@@ -154,3 +154,18 @@ deploys are unaffected.
 - **Rate limits.** The proxy limits mints to 60 a minute per project with a
   `WORKLOAD_IDENTITY_RATE_LIMIT` rate-limit binding. Billing metering covers only Browser Run
   and Images, so it does not apply.
+
+## Future: Cloudflare federated credentials
+
+Cloudflare's `federated_credentials` and `oidc_tokens` bindings are not supported on user Workers
+in dispatch namespaces, so projects here cannot use them
+([reference](https://developers.cloudflare.com/workers/configuration/federated-credentials/oidc-identity/#platform-limitations)).
+If that changes, the public surface stays `getWorkloadToken()` and `verifyWorkloadToken()`. Apps
+treat the token as opaque, and `lifetimeSeconds` is an upper bound, because Cloudflare tokens live
+five minutes. Provider `fetch()` bindings would be added beside them, keeping the token functions
+for other providers.
+
+A move to Cloudflare's issuer changes what relying parties trust: the issuer is
+`https://oidc.cloudflare.com/accounts/<account ID>` and `sub` is `worker:<worker ID>`, so cloud
+trust policies must be registered again. `verifyWorkloadToken()` would also need a worker-to-project
+mapping to keep returning `{ projectId }`.

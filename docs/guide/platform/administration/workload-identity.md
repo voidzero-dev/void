@@ -20,13 +20,13 @@ The issuer is `<API URL>/oidc`. Its discovery document is `<API URL>/oidc/.well-
 
 Each token carries:
 
-| Claim | Value                                         |
-| ----- | --------------------------------------------- |
-| `iss` | The issuer URL                                |
-| `sub` | `project:<project ID>`                        |
-| `aud` | The audience the project asked for            |
-| `exp` | 60 to 900 seconds after issue, 300 by default |
-| `jti` | A new random ID for every token               |
+| Claim | Value                                                 |
+| ----- | ----------------------------------------------------- |
+| `iss` | The issuer URL                                        |
+| `sub` | `project:<project ID>`                                |
+| `aud` | The audience the project asked for                    |
+| `exp` | At most 60 to 900 seconds after issue, 300 by default |
+| `jti` | A new random ID for every token                       |
 
 The project ID comes from the platform, not from app code, so a project can only get tokens for itself. A project can mint 60 tokens a minute.
 
