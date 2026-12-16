@@ -362,6 +362,8 @@ export function generateRouteTypes(
     '  export type RouteOptions<P extends RoutePath> = {',
     '    hash?: string | undefined;',
     "    query?: RouteQueryOptionsForPath<P>['query'] | undefined;",
+    '    /** Keys whose value equals the given default stay out of the URL. */',
+    '    queryDefaults?: Partial<PageQueryInput<P>>;',
     '  } & RouteQueryOptions<P> & ([RoutePathMap[P]] extends [never]',
     '    ? { params?: undefined }',
     '    : { params: { [K in RoutePathMap[P] & string]: string | number } });',

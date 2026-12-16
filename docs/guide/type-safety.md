@@ -285,10 +285,26 @@ const query = usePageQuery<'/admin/payments'>();
 function showPending() {
   return router.visit({
     pathname: '/admin/payments',
-    query: { ...query, status: 'pending', page: 1 },
+    query: (previous) => ({ ...previous, status: 'pending', page: 1 }),
   });
 }
 ```
+
+`previous` is the page's current query with the type `usePageQuery()` returns. The updater can only target the page on screen, and its result is checked against the schema input. When a schema parses its input into different output values, `previous` holds the output and the updater returns input values.
+
+Use `queryDefaults` to leave keys equal to a default out of the URL:
+
+```ts
+import { routeUrl } from 'void/routes';
+
+routeUrl('/admin/payments', {
+  query: { status: 'paid', page: 1 },
+  queryDefaults: { page: 1 },
+});
+// /admin/payments?status=paid
+```
+
+Pass the defaults explicitly. Void does not run the query schema in the browser. Defaults compare with the strings written to the URL, so `queryDefaults: { page: '2' }` also matches `page: 2`, and array values match in order. `routeUrl()` takes a query object, not a function, and `Link` takes the built URL as `href`. Use `router.visit()` for a functional update.
 
 For `?status=paid`, `query.page` is the number `1` from the schema. Without `exposeQuery`, or if the schema doesn't return a plain object, the page sees the raw URL values instead.
 

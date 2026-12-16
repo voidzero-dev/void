@@ -2,9 +2,13 @@
 
 import type {
   ActionUrl,
+  PageQuery,
   ResolveActionBody,
   ResolveActionParams,
   ResolveActionResult,
+  RouteOptions,
+  RoutePath,
+  RouteQuery,
   RouteUrlInput,
 } from 'void/routes';
 import { toUrlString } from '../runtime/routing/route-url.ts';
@@ -148,6 +152,26 @@ export type NavigationState = {
   page?: RouterPage | null;
 };
 
+type QueryUpdater<Previous, Result> = [Result] extends [never]
+  ? never
+  : (previous: Previous) => Result;
+
+type VisitQueryOptions<Options, Previous> = Options extends { query: infer Query }
+  ? { query: Query | QueryUpdater<Previous, Query> }
+  : Options extends { query?: infer Query }
+    ? {
+        query?: Exclude<Query, undefined> | QueryUpdater<Previous, Exclude<Query, undefined>>;
+      }
+    : { query?: never };
+
+type RouteVisitDestination<P extends RoutePath = RoutePath> = P extends RoutePath
+  ? RouteOptions<P> extends infer Options
+    ? { pathname: P } & Omit<Options, 'query'> & VisitQueryOptions<Options, PageQuery<P>>
+    : never
+  : never;
+
+type RouteVisitInput<P extends RoutePath = RoutePath> = RouteUrlInput | RouteVisitDestination<P>;
+
 export type VoidRouter = {
   _hoverDelay: number;
   /** How Links without a `prefetch` prop prefetch. Absent during SSR. */
@@ -168,7 +192,10 @@ export type VoidRouter = {
    * or throws.
    */
   readonly page: RouterPage | null;
-  visit(url: RouteUrlInput, options?: VisitOptions): Promise<unknown>;
+  visit<P extends RoutePath = RoutePath>(
+    url: RouteVisitInput<P>,
+    options?: VisitOptions,
+  ): Promise<unknown>;
   refresh(options?: VisitOptions): Promise<unknown>;
   prefetch(url: RouteUrlInput, options?: PrefetchOptions): Promise<unknown>;
   flush(url: RouteUrlInput, method?: string): void;
@@ -280,6 +307,54 @@ function normalizeUrl(value: RouteUrlInput): string {
   }
   const url = toUrl(urlString);
   return isSameOrigin(url, getUrlOrigin()) ? url.pathname + url.search + url.hash : url.href;
+}
+
+type QueryUpdaterDestination = {
+  pathname: string;
+  params?: Record<string, string | number>;
+  queryDefaults?: RouteQuery;
+  hash?: string;
+  query: (previous: Record<string, unknown>) => RouteQuery;
+};
+
+function hasQueryUpdater<P extends RoutePath>(
+  value: RouteVisitInput<P>,
+): value is RouteVisitInput<P> & QueryUpdaterDestination {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    !('href' in value) &&
+    'pathname' in value &&
+    typeof (value as { query?: unknown }).query === 'function'
+  );
+}
+
+/** Resolve a same-page query updater against the page already on screen. */
+function resolveVisitInput<P extends RoutePath>(
+  value: RouteVisitInput<P>,
+  currentQuery: Record<string, unknown>,
+  currentUrl: URL,
+): RouteUrlInput {
+  if (!hasQueryUpdater(value)) {
+    return value as RouteUrlInput;
+  }
+  const { pathname, params, queryDefaults, hash, query } = value;
+  const destination = { pathname, params, queryDefaults, hash } as RouteUrlInput;
+  const target = new URL(toUrlString(destination), currentUrl);
+  if (target.pathname !== currentUrl.pathname) {
+    throw new TypeError('Query updater in router.visit() can only update the current page.');
+  }
+  const next = query(currentQuery);
+  if (typeof next !== 'object' || next === null || Array.isArray(next)) {
+    throw new TypeError('Query updater in router.visit() must return an object.');
+  }
+  return {
+    pathname,
+    ...(params === undefined ? {} : { params }),
+    ...(hash === undefined ? {} : { hash }),
+    ...(queryDefaults === undefined ? {} : { queryDefaults }),
+    query: next,
+  } as RouteUrlInput;
 }
 
 function navigationMethod(method: string): NavigationMethod {
@@ -403,8 +478,11 @@ export function createRouterFacade(
         : readPage(url);
     },
 
-    visit(url, options = {}) {
-      return router.visit(url, options);
+    visit<P extends RoutePath = RoutePath>(url: RouteVisitInput<P>, options: VisitOptions = {}) {
+      return router.visit(
+        resolveVisitInput(url, getCurrentQuery(), new URL(getCurrentUrl() || '/', router.url)),
+        options,
+      );
     },
 
     refresh(options = {}) {
@@ -947,11 +1025,14 @@ export async function createVoidRouter<Component = unknown>(
       return routeQuery;
     },
 
-    visit(url, options = {}) {
+    visit<P extends RoutePath = RoutePath>(url: RouteVisitInput<P>, options: VisitOptions = {}) {
       if (terminal) {
         return Promise.reject(terminal.error);
       }
-      const resource = engine.prepareVisit(normalizeUrl(url), options);
+      const resource = engine.prepareVisit(
+        normalizeUrl(resolveVisitInput(url, routeQuery, router.url)),
+        options,
+      );
       if (resource.immediate) {
         return applyImmediateResource(resource);
       }

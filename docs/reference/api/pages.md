@@ -39,6 +39,19 @@ Build a URL with [`routeUrl()`](./types.md#routeurl-path-options) and pass it to
 
 The router's `visit(destination, options?)`, `prefetch(destination, options?)`, and `flush(destination, method?)` accept [`RouteUrlInput`](./types.md#route-types): a string, `URL`, or typed destination object.
 
+`visit()` also accepts a query updater for the page on screen. `previous` has the page's `PageQuery<P>` type, and the returned query is checked against the schema input:
+
+```ts
+await router.visit({
+  pathname: '/orders',
+  query: (previous) => ({ ...previous, status: 'open', page: 1 }),
+  queryDefaults: { page: 1 },
+});
+// /orders?status=open
+```
+
+A query updater can only target the current page and must return an object. Targeting another page or returning a non-object throws a `TypeError` before navigation starts. `prefetch()` and `flush()` keep accepting query objects. `queryDefaults` works on any query options, including [`routeUrl()`](./types.md#routeurl-path-options).
+
 With [`routing.typedRoutes`](../config.md#routing-typedroutes), `href` and router strings must match one of your routes, or be a same-page or external URL. Without it, both accept any string.
 
 See [Typed navigation](../../guide/pages-routing/overview.md#typed-navigation) for framework examples.
