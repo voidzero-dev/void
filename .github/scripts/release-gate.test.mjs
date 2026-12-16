@@ -244,3 +244,33 @@ void test('requires every compatibility shard against the deployed baseline', as
   jobs.find((job) => job.name === 'ci / schema-compat (6/6)').conclusion = 'skipped';
   await assert.rejects(verifyCandidate(sha, 'ready', f.get), /schema-compat/);
 });
+
+void test('production can build while Cloudflare rebuilds but cannot deploy or publish', async () => {
+  const f = fixture();
+  Object.assign(f.checks[1], { status: 'in_progress', conclusion: null });
+  const noWait = async () => {
+    throw new Error('preflight should not wait on a repeated build');
+  };
+  const result = await verifyCandidate(sha, 'preflight', f.get, noWait);
+  assert.equal(result.artifact, 42);
+  await assert.rejects(
+    verifyCandidate(sha, 'promote', f.get, async () => {
+      Object.assign(f.checks[1], { status: 'completed', conclusion: 'failure' });
+    }),
+    /Workers Builds/,
+  );
+  await assert.rejects(verifyCandidate(sha, 'preflight', f.get, noWait), /Workers Builds/);
+  f.checks.splice(1, 1);
+  await assert.rejects(verifyCandidate(sha, 'preflight', f.get, noWait), /Workers Builds/);
+});
+
+void test('production build preflight still requires a tested release against the live baseline', async () => {
+  const f = fixture(true);
+  Object.assign(f.checks[1], { status: 'queued', conclusion: null });
+  await assert.rejects(
+    verifyCandidate(sha, 'preflight', f.get, async () => {
+      throw new Error('unexpected wait');
+    }),
+    /Deploy staging against/,
+  );
+});

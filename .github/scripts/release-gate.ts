@@ -93,13 +93,14 @@ function requireJobs(jobs: Set<string>, names: Array<string>): void {
 
 export async function verifyCandidate(
   sha: string,
-  mode: 'ready' | 'promote' | 'publish',
+  mode: 'ready' | 'preflight' | 'promote' | 'publish',
   get: ReadApi = github,
   wait: (ms: number) => Promise<void> = delay,
 ): Promise<{ artifact: number; digest: string; run: number }> {
   assert.match(sha, /^[a-f0-9]{40}$/);
   // Pushing prod can start another Workers Build for the already verified SHA.
-  // Wait for that build before reading the deployment baseline and workflow results.
+  // Preflight only schedules the local build. Promotion must see a green check
+  // before reading the final deployment baseline and applying migrations.
   for (let attempt = 0; ; attempt++) {
     const { check_runs: checks } = (await get(
       'commits/' + sha + '/check-runs?filter=latest&per_page=100',
@@ -122,6 +123,9 @@ export async function verifyCandidate(
         attempt < 36,
       'Workers Builds: void-cloud ' + (workers?.conclusion ?? workers?.status ?? 'missing'),
     );
+    if (mode === 'preflight') {
+      break;
+    }
     await wait(5000);
   }
   const [ci, stage, packed, live, production] = await Promise.all([
@@ -215,7 +219,7 @@ export async function verifyLive(version: string, request: typeof fetch = fetch)
 
 if (process.argv[1] === import.meta.filename) {
   const mode = process.argv[2];
-  assert(mode === 'promote' || mode === 'publish');
+  assert(mode === 'preflight' || mode === 'promote' || mode === 'publish');
   const sha = process.env.GITHUB_SHA;
   assert(sha && process.env.GITHUB_REPOSITORY === repository);
   const packages = publicPackages();
@@ -224,7 +228,7 @@ if (process.argv[1] === import.meta.filename) {
   const candidate =
     execFileSync('git', ['log', '-1', '--format=%s'], { encoding: 'utf8' }).trim() ===
     'Release ' + version + '.';
-  if (mode === 'promote') {
+  if (mode === 'preflight' || mode === 'promote') {
     assert.equal(process.env.GITHUB_REF, 'refs/heads/prod');
   }
   if (mode === 'publish') {

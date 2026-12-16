@@ -39,7 +39,9 @@ jobs:
           run-install: false
           cache: false
       - id: candidate
-        run: node .github/scripts/release-gate.ts promote
+        # Build while a repeated Workers Build for this SHA finishes. The
+        # promote step below waits for it before any production writes.
+        run: node .github/scripts/release-gate.ts preflight
         env:
           GH_TOKEN: ${{ github.token }}
 
