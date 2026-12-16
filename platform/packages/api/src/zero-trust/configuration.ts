@@ -4,6 +4,7 @@ import {
   platformProjectIngressPrefix,
   readPlatformApplication,
 } from '@void/platform';
+import type { PublicApprovalMode } from '@void/platform/security-policy';
 import { and, eq, sql } from 'drizzle-orm';
 import type { DbOrTx } from '../db.ts';
 import { getPlatformSetting, setPlatformSetting } from '../platform-settings.ts';
@@ -49,6 +50,8 @@ export type ZeroTrustConfiguration = Readonly<{
   revision: number;
   enabled: boolean;
   protectNewProjects: boolean;
+  /** Who turns a protected project public; saved before this setting existed reads as `project`. */
+  publicApproval: ZeroTrustPublicApproval;
   accountId: string;
   teamDomain: string;
   identityProviderIds: ReadonlyArray<string>;
@@ -68,6 +71,9 @@ export type ZeroTrustConfiguration = Readonly<{
   lastError: string | null;
   updatedAt: string;
 }>;
+
+/** `admin`: only a platform administrator turns a project public; others open a public request. */
+type ZeroTrustPublicApproval = 'project' | 'admin';
 
 export type ZeroTrustStatus = 'configuring' | 'ready' | 'disabling' | 'error';
 
@@ -91,7 +97,10 @@ export type ZeroTrustConfigureInput = Readonly<{
   apiToken: string;
   identityProviderIds: ReadonlyArray<string>;
   policyIds: ReadonlyArray<string>;
-  protectNewProjects: boolean;
+  /** Omitted: the saved value, or protected for a first protected configuration. */
+  protectNewProjects?: boolean;
+  /** Omitted: the saved value, or `admin` for a first protected configuration. */
+  publicApproval?: ZeroTrustPublicApproval;
   /** Required when enabling from disabled; rejected otherwise. */
   existingProjects?: 'protected' | 'public';
 }>;
@@ -275,6 +284,13 @@ export function parseZeroTrustApplicationTarget(value: unknown): PlatformApplica
   }
 }
 
+function parsePublicApproval(value: unknown): ZeroTrustPublicApproval {
+  if (value !== 'project' && value !== 'admin') {
+    throw new ZeroTrustConfigurationError('publicApproval must be project or admin');
+  }
+  return value;
+}
+
 function parseZeroTrustConfiguration(value: unknown): ZeroTrustConfiguration | null {
   if (value === null || value === undefined) {
     return null;
@@ -293,7 +309,7 @@ function parseZeroTrustConfiguration(value: unknown): ZeroTrustConfiguration | n
   if (
     (input.publicAccess !== undefined && input.publicAccess !== true) ||
     (input.managePublicCustomDomains !== undefined && input.managePublicCustomDomains !== true) ||
-    (input.publicAccess && input.protectNewProjects)
+    (input.publicAccess && (input.protectNewProjects || input.publicApproval === 'admin'))
   ) {
     throw new ZeroTrustConfigurationError('invalid public app access configuration');
   }
@@ -360,6 +376,7 @@ function parseZeroTrustConfiguration(value: unknown): ZeroTrustConfiguration | n
     revision,
     enabled: input.enabled,
     protectNewProjects: input.protectNewProjects,
+    publicApproval: parsePublicApproval(input.publicApproval ?? 'project'),
     accountId: requiredText(input.accountId, 'Cloudflare account id', 128),
     teamDomain,
     ...(input.publicAccess === true
@@ -394,7 +411,7 @@ function parseZeroTrustConfiguration(value: unknown): ZeroTrustConfiguration | n
 
 export function normalizeZeroTrustConfigureInput(input: unknown): ZeroTrustConfigureInput {
   const value = record(input, 'Zero Trust configuration');
-  if (typeof value.protectNewProjects !== 'boolean') {
+  if (value.protectNewProjects !== undefined && typeof value.protectNewProjects !== 'boolean') {
     throw new ZeroTrustConfigurationError('protectNewProjects must be a boolean');
   }
   const existingProjects = value.existingProjects ?? undefined;
@@ -417,7 +434,12 @@ export function normalizeZeroTrustConfigureInput(input: unknown): ZeroTrustConfi
       value.publicAccess === true ? 0 : 1,
     ),
     policyIds: ids(value.policyIds, 'policies', value.publicAccess === true ? 0 : 1),
-    protectNewProjects: value.protectNewProjects,
+    ...(value.protectNewProjects === undefined
+      ? {}
+      : { protectNewProjects: value.protectNewProjects }),
+    ...(value.publicApproval === undefined
+      ? {}
+      : { publicApproval: parsePublicApproval(value.publicApproval) }),
     ...(existingProjects ? { existingProjects } : {}),
   };
 }
@@ -431,6 +453,26 @@ export async function readZeroTrustConfigurationStrict(
   } catch (error) {
     if (error instanceof ZeroTrustConfigurationError) {
       throw new ZeroTrustSavedConfigurationError(error.message);
+    }
+    throw error;
+  }
+}
+
+/** Whether going public needs a platform administrator (`zeroTrust.publicApproval: admin`). */
+export function requiresPublicApproval(configuration: ZeroTrustConfiguration | null): boolean {
+  return !!configuration?.enabled && configuration.publicApproval === 'admin';
+}
+
+/**
+ * Who approves going public, for copy that names who can bypass the scan. `null` while the
+ * saved configuration is invalid.
+ */
+export async function readPublicApprovalMode(db: DbOrTx): Promise<PublicApprovalMode> {
+  try {
+    return requiresPublicApproval(await readZeroTrustConfigurationStrict(db)) ? 'admin' : 'project';
+  } catch (error) {
+    if (error instanceof ZeroTrustConfigurationError) {
+      return null;
     }
     throw error;
   }

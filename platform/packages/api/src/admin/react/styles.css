@@ -727,6 +727,11 @@ body {
   border: 1px solid var(--color-border);
   border-radius: var(--radius-element);
 }
+.void-admin-access-refused-account {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacing-2);
+}
 .void-admin-access-copy-value {
   display: grid;
   width: 100%;

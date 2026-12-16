@@ -1,4 +1,3 @@
-import { readFile } from 'node:fs/promises';
 import { DEFAULT_SECURITY_MODEL, SECURITY_MODEL_IDS } from '@void/platform/security-models';
 import { defaultSecurityPolicy } from '@void/platform/security-policy';
 import type { SecurityPolicy } from '@void/platform/security-policy';
@@ -15,16 +14,22 @@ import {
   vi,
 } from 'vite-plus/test';
 import { app } from '../../src/index.ts';
+import { installationAdminActor, userActor } from '../../src/project-audit.ts';
 import {
   operatorEvents,
+  projectAuditEvents,
   projects,
   projectZeroTrust,
   securityFindings,
   securityPublicRequests,
 } from '../../src/schema.ts';
+import { setProjectSecurityCeiling } from '../../src/security/operator.ts';
+import { recordProtectionChange } from '../../src/security/public-gate.ts';
+import { routeAdminToApp } from './admin-browser.ts';
 import { clearTables, createTestUser, setupEnv, teardownEnv } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
 import {
+  insertSecurityFinding,
   liveProject,
   saveSecurityPolicy,
   securityBindings,
@@ -159,6 +164,54 @@ describe('admin security pages', () => {
     expect((await readPolicy()).limits).toEqual({ ...limits, concurrency: 5 });
   });
 
+  it('flags repeated protection changes from the project history while an urgent finding is open', async () => {
+    const { project, owner: ownerUser } = await liveProject(env, 'churning-app');
+    const owner = ownerUser.id;
+    await recordProtectionChange(env.db, {
+      projectId: project.id,
+      protectedNow: true,
+      actor: userActor(owner, 'owner'),
+    });
+    await recordProtectionChange(env.db, {
+      projectId: project.id,
+      protectedNow: false,
+      actor: installationAdminActor('admin-user'),
+    });
+    expect(text(await (await get('/admin/security/scans')).text())).not.toContain(
+      'Protection changed 2 or more times',
+    );
+    await insertSecurityFinding(env, project.id, { severity: 'critical' });
+    expect(text(await (await get('/admin/security/scans')).text())).toContain(
+      'Protection changed 2 or more times in 7 days while urgent findings are open, so some deploys may not have been scanned: churning-app (2 changes).',
+    );
+    await setProjectSecurityCeiling(env.db, {
+      projectId: project.id,
+      userId: 'admin-user',
+      cents: 5000,
+    });
+    expect(
+      (
+        await env.db
+          .select()
+          .from(projectAuditEvents)
+          .where(eq(projectAuditEvents.project_id, project.id))
+          .orderBy(projectAuditEvents.created_at, projectAuditEvents.id)
+      ).map((event) => ({
+        action: event.action,
+        actor: [event.actor_kind, event.actor_user_id, event.actor_role],
+        details: event.details,
+      })),
+    ).toEqual([
+      { action: 'protection_on', actor: ['user', owner, 'owner'], details: {} },
+      { action: 'protection_off', actor: ['installation_admin', 'admin-user', null], details: {} },
+      {
+        action: 'cap_changed',
+        actor: ['installation_admin', 'admin-user', null],
+        details: { capKind: 'ceiling', oldCents: null, newCents: 5000 },
+      },
+    ]);
+  });
+
   it('offers no bypass while findings hold a public request, and refuses one (I6)', async () => {
     const s = await setupGate(env);
     await askPublic(s);
@@ -217,37 +270,13 @@ describe('admin security pages', () => {
       first_scan_id: 'ss_x',
       last_seen_scan_id: 'ss_x',
     });
-    const assets = new URL('../../dist/admin-assets/admin/', import.meta.url);
-    const client = await readFile(new URL('client.js', assets));
-    const css = await readFile(new URL('style.css', assets));
     const browser = await chromium.launch();
     try {
       for (const width of [1280, 390]) {
         const context = await browser.newContext({ viewport: { width, height: 844 } });
         await context.addCookies([{ name: 'admin_token', value: cookie, url: 'http://localhost' }]);
         const page = await context.newPage();
-        await page.route('**/*', async (route) => {
-          const url = new URL(route.request().url());
-          if (url.origin !== 'http://localhost') {
-            return route.abort();
-          }
-          if (url.pathname === '/admin/client.js' || url.pathname === '/admin/style.css') {
-            const js = url.pathname.endsWith('.js');
-            return route.fulfill({
-              contentType: js ? 'text/javascript' : 'text/css',
-              body: js ? client : css,
-            });
-          }
-          const response = await app.fetch(
-            new Request(url, { headers: await route.request().allHeaders() }),
-            onEnv,
-          );
-          await route.fulfill({
-            status: response.status,
-            headers: Object.fromEntries(response.headers),
-            body: (Buffer as BufferConstructor).from(await response.arrayBuffer()),
-          });
-        });
+        await routeAdminToApp(page, onEnv);
         const open = async (path: string) => {
           await page.goto(`http://localhost/admin/security${path}`);
         };

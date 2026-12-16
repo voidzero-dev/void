@@ -7,7 +7,7 @@ const fullSuitePaths = [
   /^packages\/[^/]+\/(?:package\.json|tsdown\.config\.[cm]?[jt]s|tsconfig[^/]*\.json)$/,
   /^packages\/(?:create-void|react|vue|svelte|solid|md)\/(?:src|bin)\//,
   /^packages\/void\/src\/cli\/(?:init|template|package|agents)(?:[-./])/,
-  /^\.github\/scripts\/(?:packed-|release-policy)/,
+  /^\.github\/scripts\/(?:packed-|release-policy|release-archives)/,
   /^\.github\/workflows\/(?:packed-consumers|prepublish-test|publish)\.yml$/,
 ];
 

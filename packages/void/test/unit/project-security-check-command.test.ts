@@ -30,7 +30,7 @@ const UPLOAD =
 
 const preview = {
   dryRun: true,
-  model: '@cf/deepseek-ai/deepseek-v4.1-flash-1017',
+  model: '@cf/deepseek-ai/deepseek-v4.1-flash-1214',
   thirdParty: false,
   notice: null,
   worstCaseUsd: 0.5,
@@ -57,7 +57,7 @@ const ended = {
     status: 'succeeded',
     coverageLabel: 'full scan (local check)',
     filesScanned: 2,
-    model: '@cf/deepseek-ai/deepseek-v4.1-flash-1017',
+    model: '@cf/deepseek-ai/deepseek-v4.1-flash-1214',
   },
   ended: true,
   result: {

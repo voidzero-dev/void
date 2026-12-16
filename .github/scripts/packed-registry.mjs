@@ -31,6 +31,8 @@ export function inspectPackage(tarball) {
   assert(files.has('package/LICENSE'), `${manifest.name}: missing packaged LICENSE`);
 
   if (manifest.name === 'void') {
+    assert.equal(manifest.bin.void, 'dist/cli/cli.mjs', 'void: expected the packaged CLI');
+    assert(!files.has('package/workspace-cli.mjs'), 'void: workspace CLI must stay in the repo');
     assert(manifest.exports['./image'], 'void: missing image export');
     assert.equal(manifest.exports['./og'], undefined);
     for (const file of [

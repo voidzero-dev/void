@@ -6,6 +6,8 @@ packages:
   - playground/*
   # Dependencies for the Kit 2 compatibility test; app source comes from the Kit 3 playground.
   - test/fixtures/sveltekit-v2
+  # React 19.0, the oldest React the adapter supports, for its streaming CSP test.
+  - test/fixtures/react-19-0
 
 catalogMode: strict
 
@@ -60,6 +62,7 @@ catalog:
   '@cloudflare/build-output-utils': 1.0.2
   '@cloudflare/config': 1.1.1
   '@cloudflare/runtime-types': 1.0.3
+  '@cloudflare/test-server': 0.1.8
   '@cloudflare/vite-plugin': 2.0.3
   '@cloudflare/workers-auth': ^0.20.0
   '@nkzw/fate': 2.3.2

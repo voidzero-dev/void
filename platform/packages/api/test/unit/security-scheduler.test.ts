@@ -22,7 +22,7 @@ import { onPolicy as securityOn } from '../helpers/security-policy.ts';
 
 const NOW = Date.parse('2026-11-18T12:00:00.000Z');
 const CF = '@cf/zai-org/glm-5.3';
-const FLASH = '@cf/deepseek-ai/deepseek-v4.1-flash-1017';
+const FLASH = '@cf/deepseek-ai/deepseek-v4.1-flash-1214';
 const OPUS = 'anthropic/claude-opus-5.5';
 
 // These cases are written around glm; the product default is deepseek flash.
@@ -147,6 +147,14 @@ it('keeps installation concurrency, one scan per project and one per @cf model',
   wide.queue.running = [{ scanId: 'r1', projectId: 'proj_r1', modelUsed: CF }];
   wide.queue.candidates = [candidate('s1'), candidate('s2', { model: FLASH })];
   expect((await runSecurityScanQueue(wide.deps)).started).toEqual(['s2']);
+
+  // A scan claimed before its model was renamed holds its replacement's slot.
+  const renamed = harness(onPolicy({ limits: { ...onPolicy().limits, concurrency: 5 } }));
+  renamed.queue.running = [
+    { scanId: 'r1', projectId: 'proj_r1', modelUsed: '@cf/deepseek-ai/deepseek-v4.1-flash-1017' },
+  ];
+  renamed.queue.candidates = [candidate('s1', { model: FLASH }), candidate('s2')];
+  expect((await runSecurityScanQueue(renamed.deps)).started).toEqual(['s2']);
 });
 
 // I8: code stays on @cf until the project accepted the provider notice and the host check passed.

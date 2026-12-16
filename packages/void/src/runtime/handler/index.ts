@@ -14,6 +14,7 @@ import type { RewriteDestination, RouteDestination, RouteUrl, RouteUrlInput } fr
 import type { HeadConfig } from '../../pages/head.ts';
 import { base64ToBytes } from '../../shared/base64.ts';
 import type { AuthSession, AuthUser } from '../auth/index.ts';
+import type { CspConfig } from '../csp/policy.ts';
 import type { CloudBindings } from '../env/bindings.ts';
 import { isVoidInternalPath } from '../routing/internal-path.ts';
 import type { TypedRoutes } from '../routing/route-url.ts';
@@ -54,6 +55,11 @@ export interface CloudContextVariables {
   user: AuthUser | null;
   session: AuthSession | null;
   headDefaults?: HeadConfig;
+  /**
+   * This request's Content Security Policy when `csp` is set in `void.config.ts`: the
+   * config with the baseline filled in. Set another policy, or `false` for none.
+   */
+  csp?: CspConfig | false;
   [key: string]: unknown;
 }
 
@@ -133,13 +139,24 @@ declare module 'hono' {
     isRewritten: () => boolean;
 
     /**
+     * Returns `true` when Void answers this request with a page: a page's loader
+     * or action, or the not-found page for a URL that matches no route.
+     *
+     * Decided from the route that matches the URL, before middleware runs, so
+     * global middleware can load data that only pages use. Returns `false` for a
+     * server route and for apps without Void Pages.
+     */
+    isPageRequest: () => boolean;
+
+    /**
      * Returns `true` when the Pages client requested this page for a client-side
      * navigation or a prefetch, and `false` for a full page load.
      *
      * A prefetch counts as a client navigation: its result is what the
-     * navigation that follows renders. Answers in a page's loader and the
-     * middleware passed to its `defineHandler()`, before the loader returns; returns
-     * `false` elsewhere.
+     * navigation that follows renders. Answers wherever `c.isPageRequest()` is
+     * `true`, including global middleware, and returns `false` elsewhere. Asking
+     * while a full page load renders keeps that page's data out of client
+     * navigations.
      */
     isClientNavigation: () => boolean;
 
@@ -148,9 +165,9 @@ declare module 'hono' {
      * such as on hover.
      *
      * Calling it makes the response vary between prefetches and navigations, so
-     * the navigation that follows a prefetch requests the page again. Answers in a
-     * page's loader and the middleware passed to its `defineHandler()`, before the
-     * loader returns; returns `false` elsewhere.
+     * the navigation that follows a prefetch requests the page again. Answers
+     * wherever `c.isPageRequest()` is `true`, including global middleware, and
+     * returns `false` elsewhere.
      */
     isPrefetch: () => boolean;
   }
@@ -576,11 +593,29 @@ function basicAuthChallenge(realm: string, message: string) {
   });
 }
 
-function resolveBasicAuthOption(value: BasicAuthOptionValue | undefined, fallback: string): string {
-  if (value === undefined) {
+function resolveBasicAuthOption(
+  name: keyof BasicAuthOptions,
+  value: BasicAuthOptionValue | undefined,
+  fallback: string,
+): string {
+  const resolved: unknown = typeof value === 'function' ? value() : value;
+  // An unset env var reads as undefined and means "not set", like an omitted option.
+  if (resolved === undefined) {
     return fallback;
   }
-  return typeof value === 'function' ? value() : value;
+  // Anything else, such as an async callback's Promise, would be compared by its
+  // string form and let matching credentials like "[object Promise]" through.
+  if (typeof resolved !== 'string') {
+    const isPromise = resolved instanceof Promise;
+    if (isPromise) {
+      // Report the configuration error below even if the callback rejects later.
+      void resolved.catch(() => {});
+    }
+    throw new Error(
+      `basicAuth: the \`${name}\` option must be a string or a function that returns a string synchronously, but it resolved to ${isPromise ? 'a Promise' : typeof resolved}. Async callbacks are not supported: read the secret before calling basicAuth(), or return it from a sync function.`,
+    );
+  }
+  return resolved;
 }
 
 /**
@@ -598,8 +633,8 @@ export function basicAuth(options: BasicAuthOptions): MiddlewareHandler<CloudEnv
       return;
     }
 
-    const username = resolveBasicAuthOption(options.username, '');
-    const password = resolveBasicAuthOption(options.password, '');
+    const username = resolveBasicAuthOption('username', options.username, '');
+    const password = resolveBasicAuthOption('password', options.password, '');
     // An unset secret must not turn into a gate that accepts an empty password.
     if (!password) {
       throw new Error(
@@ -611,8 +646,8 @@ export function basicAuth(options: BasicAuthOptions): MiddlewareHandler<CloudEnv
     const passwordMatches = credentials && timingSafeStringEqual(credentials.password, password);
 
     if (!usernameMatches || !passwordMatches) {
-      const realm = resolveBasicAuthOption(options.realm, 'Restricted');
-      const message = resolveBasicAuthOption(options.message, 'Authentication required');
+      const realm = resolveBasicAuthOption('realm', options.realm, 'Restricted');
+      const message = resolveBasicAuthOption('message', options.message, 'Authentication required');
       return basicAuthChallenge(realm, message);
     }
 
@@ -654,9 +689,14 @@ export function defineQueue<T = unknown>(handler: QueueFn<T>): TypedQueueHandler
   return handler as TypedQueueHandler<T>;
 }
 
+export { getAccessIdentity } from '../auth/dispatch-access.ts';
+export type { AccessIdentity } from '../auth/dispatch-access.ts';
 export type { ValidatorSlots, HandlerInput } from './validator.ts';
 export { ValidationError } from '../../pages/validation-error.ts';
 export { defer } from '../../pages/defer.ts';
+export { waitUntil } from '../request-local.ts';
 export type { Deferred, InferProps } from '../../pages/defer.ts';
 export { matchPage } from '../../pages/match.ts';
+export { requestLocal } from '../request-local.ts';
+export type { RequestLocal } from '../request-local.ts';
 export type { MatchPageOptions, PageMatch } from '../../pages/match.ts';

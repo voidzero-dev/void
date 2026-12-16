@@ -22,13 +22,37 @@ void platform project list --user <user-id>
 void platform project show <project-id>
 ```
 
-Project details include resources, domains, and recent builds and deployments. The [command reference](../../../reference/cli/platform.md#operator-commands) also covers suspending and restoring users, deleting projects, and removing accounts.
+Project details include resources, domains, and recent builds and deployments. The [audit log](#project-audit-log) shows who changed a project. The [command reference](../../../reference/cli/platform.md#operator-commands) also covers suspending and restoring users, deleting projects, and removing accounts.
 
 ### Names of Deleted Projects {#deleted-project-names}
 
 A project's slug names its hostname, the OAuth callbacks registered for it, and its mailbox on the shared mail domain. When a project is deleted, Void holds its slug and email alias for 30 days so the next person to claim the name does not receive its traffic or mail. During that time only the former owner or a platform administrator can create a project or set an email alias with that name. Anyone else is told the date the hold ends.
 
 To keep a name from being claimed after the hold ends, sign in as a platform administrator and create a placeholder project with that slug.
+
+### Project Audit Log {#project-audit-log}
+
+Each project has one audit log of who changed its team, secrets, database URL and security settings, and who deleted it. Read it newest first with the project ID:
+
+```sh
+void platform project audit-log <project-id>
+void platform project audit-log <project-id> --page 2
+```
+
+The audit log stays after the project is deleted, so you can still find out who deleted it and what changed before. Each entry shows the slug the project had at the time and who acted: a user, a platform administrator, or Void itself, such as when previews expire.
+
+| Change                                                          | Recorded                                    |
+| --------------------------------------------------------------- | ------------------------------------------- |
+| Invitations, joining, leaving, role changes and member removals | The member and, where it applies, the roles |
+| The project transferred to another owner                        | The new and the previous owner              |
+| A secret set or deleted                                         | The secret's name                           |
+| The database URL set                                            | That it changed                             |
+| [Zero Trust protection](./zero-trust.md) turned on or off       | Who changed it                              |
+| The project's monthly security scan cap changed                 | The old and new cap                         |
+| A request to make the project public, and its outcome           | The request and the state it reached        |
+| The project deleted                                             | Who deleted it                              |
+
+Secret values and database URLs are never recorded.
 
 ### Platform Administrators
 
@@ -91,7 +115,7 @@ void platform project owner <project-id> <new-owner-user-id> --plan
 void platform project owner <project-id> <new-owner-user-id> --yes
 ```
 
-The preview shows both owners, their plans and suspension state, blockers, and the changes to routing and usage counters. Wait for active rollbacks and builds to finish. For an ordinary active deployment, wait or use `void platform deployment cancel <id>`; rollback deployments cannot be canceled. A managed Sandbox controller also blocks transfer until its cleanup completes, even if no Sandbox container is running; the preview identifies the deployment that owns it.
+The preview shows both owners, their plans and suspension state, blockers, and the changes to routing and usage counters. If the new owner already owns as many projects as their plan's [project limit](./plans.md#project-limit) allows, the preview lists that as a blocker and the transfer is refused. A private preview counts against the owner's ten previews instead. Wait for active rollbacks and builds to finish. For an ordinary active deployment, wait or use `void platform deployment cancel <id>`; rollback deployments cannot be canceled. A managed Sandbox controller also blocks transfer until its cleanup completes, even if no Sandbox container is running; the preview identifies the deployment that owns it.
 
 After the transfer, the former owner becomes a project administrator. Existing project-scoped CI deploy credentials are revoked; create replacements as the new owner. The new owner's plan and limits apply immediately. Its AI logging default normally applies within 2 minutes, unless the project has its own setting.
 

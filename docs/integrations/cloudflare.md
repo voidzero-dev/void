@@ -94,6 +94,10 @@ void deploy
 
 Void opens your browser to sign in and asks which account to use when you have several. If the browser doesn't open, follow the link and confirm the code printed in the terminal.
 
+The account list shows only the accounts the signed-in Cloudflare user can access. To use an account that isn't listed, run `void cloudflare login` and sign in as a user who can access it. When `CLOUDFLARE_API_TOKEN` is set, the list is the accounts that token can access instead, so use a token for the account you want. In CI, set `CLOUDFLARE_ACCOUNT_ID` with a `CLOUDFLARE_API_TOKEN` for that account.
+
+Void saves the account you pick and later deploys reuse it, even after you sign in as another user. To switch accounts, set `cloudflare.account_id` in `void.config.ts` (or `account_id` in `wrangler.jsonc`) to the new account's ID, then deploy again. `void cloudflare status` lists the accounts you can access with their IDs.
+
 To set up deployment later, run `void connect --platform cloudflare`. To select Cloudflare for one deploy, run:
 
 ```sh
@@ -129,6 +133,20 @@ Void creates missing resources, builds the app, checks secrets and migrations, u
 A failed build or validation can leave provisioned resources in your account. Run the first deploy from one machine at a time, then commit the lock file before deploying from other machines or CI.
 
 Apps using email need `email.from` in `void.config.ts`. Void reviews the domain's setup before building and asks before changing it. See [Email](../guide/email/domains.md#your-own-cloudflare-account).
+
+#### Signed in as the wrong Cloudflare user
+
+Before building or creating anything, Void checks that its Cloudflare credentials can read Workers in the deployment account. A user can be a member of an account without Workers access, so seeing the account in `void cloudflare status` isn't enough. If Cloudflare refuses, the deploy stops with an error that names the account and the user Void is signed in as. Run `void cloudflare login` in the project folder and sign in as a user who can access Workers in that account.
+
+Void uses the first of these it finds, in the same order as the `cf` CLI:
+
+1. `CLOUDFLARE_API_KEY` with `CLOUDFLARE_EMAIL` (a Global API Key).
+2. `CLOUDFLARE_API_TOKEN`.
+3. The session from `void cloudflare login`.
+
+When one of the variables is set, replace it with credentials for the account, or unset it to use your login. A separate `wrangler login` doesn't change which user Void deploys as.
+
+If you use `cf` profiles, Void signs in to and deploys with the profile bound to the project folder, or `CLOUDFLARE_AUTH_PROFILE` when it's set, and the error names that profile. `void cloudflare login` and `logout` act on that profile, not your default one, and `void cloudflare status` shows which profile is in use.
 
 ### Deploying from CI
 

@@ -79,6 +79,11 @@ export type CloudflareTriggerConfig = Readonly<{
   observability?: Readonly<Record<string, unknown>>;
   /** Explicit Worker-wide Logpush setting, published after version activation. */
   logpush?: boolean;
+  /**
+   * Explicit Worker-wide tail consumers (`tail_consumers`), published after version activation.
+   * Version uploads do not apply them. Absent from annotations written before this field existed.
+   */
+  tailConsumers?: ReadonlyArray<Readonly<Record<string, unknown>>>;
   workers_dev: boolean;
   preview_urls: boolean;
   routes: ReadonlyArray<unknown>;
@@ -202,8 +207,19 @@ type CurrentProductionVersion =
       versions: ReadonlyArray<ProductionVersionPercentage>;
       deploymentId?: string;
     }
-  | { kind: 'failed'; status?: number; diagnostic?: string }
+  | { kind: 'failed'; status?: number; diagnostic?: string; cloudflareErrorCode?: number }
   | { kind: 'split' };
+
+/** The exit status and Cloudflare's own reason for a deployment status read that failed. */
+function statusFailure(read: Extract<CurrentProductionVersion, { kind: 'failed' }>) {
+  return {
+    status: read.status,
+    ...(read.diagnostic ? { diagnostic: read.diagnostic } : {}),
+    ...(read.cloudflareErrorCode === undefined
+      ? {}
+      : { cloudflareErrorCode: read.cloudflareErrorCode }),
+  };
+}
 
 type RecentCloudflareVersion = Readonly<{
   id: string;
@@ -385,7 +401,7 @@ export function parseCloudflareVersionMessage(
 
 /**
  * Capture shared configuration published after activation: routes, workers.dev / preview flags,
- * crons, queue consumers, workflows, Email Routing addresses, and explicit observability.
+ * crons, queue consumers, workflows, Email Routing addresses, and explicit Worker settings.
  */
 export function readCloudflareTriggerConfig(
   configPath: string,
@@ -398,6 +414,7 @@ export function readCloudflareTriggerConfig(
     ...config,
     observability: source.observability,
     logpush: source.logpush,
+    tail_consumers: source.tail_consumers,
   });
   if (!sourceConfigPath) {
     return result;
@@ -615,8 +632,7 @@ export async function stabilizeCloudflareVersionTriggers(
       return {
         ok: false,
         reason: 'status-failed',
-        status: owner.status,
-        diagnostic: owner.diagnostic,
+        ...statusFailure(owner),
       };
     }
     if (owner.kind === 'split') {
@@ -665,8 +681,7 @@ export async function stabilizeCloudflareVersionTriggers(
       return {
         ok: false,
         reason: 'status-failed',
-        status: after.status,
-        diagnostic: after.diagnostic,
+        ...statusFailure(after),
       };
     }
     if (after.kind === 'split') {
@@ -902,6 +917,7 @@ function triggerConfigFromWrangler(config: Record<string, unknown>): CloudflareT
   const workersDev =
     typeof config.workers_dev === 'boolean' ? config.workers_dev : routes.length === 0;
   const addresses = readStringArray(config.addresses);
+  const tailConsumers = readTailConsumers(config.tail_consumers);
   return {
     ...(config.routes === undefined && config.route === undefined ? { preserveRoutes: true } : {}),
     ...(config.workers_dev === undefined ? { preserveWorkersDev: true } : {}),
@@ -909,6 +925,7 @@ function triggerConfigFromWrangler(config: Record<string, unknown>): CloudflareT
     settingsHash: nonVersionedSettingsHash(config),
     ...(isRecord(config.observability) ? { observability: config.observability } : {}),
     ...(typeof config.logpush === 'boolean' ? { logpush: config.logpush } : {}),
+    ...(tailConsumers === undefined ? {} : { tailConsumers }),
     workers_dev: workersDev,
     preview_urls: typeof config.preview_urls === 'boolean' ? config.preview_urls : workersDev,
     routes,
@@ -928,6 +945,40 @@ function desiredTriggerConfigFor(
     return metadata.triggerConfig;
   }
   return configPath ? readCloudflareTriggerConfig(configPath) : triggerConfigFromWrangler({});
+}
+
+/**
+ * The `script-settings` body a trigger snapshot publishes after activation: its explicit
+ * observability, Logpush and tail consumers. Null when it publishes none. Every runner that
+ * applies a snapshot publishes through this, so they read the same fields.
+ */
+export function cloudflareWorkerSettingsFromSnapshot(
+  snapshot: Record<string, unknown>,
+): Record<string, unknown> | null {
+  const { observability, logpush, tail_consumers: tailConsumers } = snapshot;
+  if (observability !== undefined && !isRecord(observability)) {
+    throw new Error('The Cloudflare Worker observability settings were not readable.');
+  }
+  if (logpush !== undefined && typeof logpush !== 'boolean') {
+    throw new Error('The Cloudflare Worker Logpush setting was not readable.');
+  }
+  if (tailConsumers !== undefined && readTailConsumers(tailConsumers) === undefined) {
+    throw new Error('The Cloudflare Worker tail consumers were not readable.');
+  }
+  const settings = {
+    ...(observability === undefined ? {} : { observability }),
+    ...(logpush === undefined ? {} : { logpush }),
+    ...(tailConsumers === undefined ? {} : { tail_consumers: tailConsumers }),
+  };
+  return Object.keys(settings).length ? settings : null;
+}
+
+/** Tail consumers, each naming its Worker in `service`, or undefined when absent or malformed. */
+function readTailConsumers(value: unknown): CloudflareTriggerConfig['tailConsumers'] {
+  return Array.isArray(value) &&
+    value.every((entry) => isRecord(entry) && typeof entry.service === 'string')
+    ? value
+    : undefined;
 }
 
 /** A string array, or undefined when the field is absent or malformed. */
@@ -953,12 +1004,14 @@ function parseTriggerConfig(value: unknown): CloudflareTriggerConfig | null {
   const addresses = readStringArray(value.addresses);
   const cleanup = value.workflowScheduleCleanup;
   const deferred = readStringArray(value.deferredWorkflowSchedules);
+  const tailConsumers = readTailConsumers(value.tailConsumers);
   if (
     ['preserve', 'preserveRoutes', 'preserveWorkersDev', 'preservePreviewUrls', 'logpush'].some(
       (key) => value[key] !== undefined && typeof value[key] !== 'boolean',
     ) ||
     (value.settingsHash !== undefined && typeof value.settingsHash !== 'string') ||
     (value.observability !== undefined && !isRecord(value.observability)) ||
+    (value.tailConsumers !== undefined && tailConsumers === undefined) ||
     typeof value.workers_dev !== 'boolean' ||
     typeof value.preview_urls !== 'boolean' ||
     !Array.isArray(value.routes) ||
@@ -986,6 +1039,7 @@ function parseTriggerConfig(value: unknown): CloudflareTriggerConfig | null {
     ...(typeof value.settingsHash === 'string' ? { settingsHash: value.settingsHash } : {}),
     ...(isRecord(value.observability) ? { observability: value.observability } : {}),
     ...(typeof value.logpush === 'boolean' ? { logpush: value.logpush } : {}),
+    ...(tailConsumers === undefined ? {} : { tailConsumers }),
     workers_dev: value.workers_dev,
     preview_urls: value.preview_urls,
     routes: value.routes,
@@ -1035,6 +1089,9 @@ function triggerWranglerConfig(
       ? {}
       : { observability: triggerConfig.observability }),
     ...(triggerConfig.logpush === undefined ? {} : { logpush: triggerConfig.logpush }),
+    ...(triggerConfig.tailConsumers === undefined
+      ? {}
+      : { tail_consumers: triggerConfig.tailConsumers }),
     triggers,
     queues,
     workflows,
@@ -1074,6 +1131,7 @@ function resolvePreservedTraffic(
     ...(desired.settingsHash ? { settingsHash: desired.settingsHash } : {}),
     ...(desired.observability === undefined ? {} : { observability: desired.observability }),
     ...(desired.logpush === undefined ? {} : { logpush: desired.logpush }),
+    ...(desired.tailConsumers === undefined ? {} : { tailConsumers: desired.tailConsumers }),
     workers_dev: desired.preserveWorkersDev
       ? (previous?.workers_dev ?? desired.workers_dev)
       : desired.workers_dev,
@@ -1232,7 +1290,7 @@ async function activateCloudflareVersionWithSecretsFile(
   options.onProgress?.('Checking the current Worker deployment...');
   const previous = await readCurrentProductionVersion(options);
   if (previous.kind === 'failed') {
-    return { ok: false, reason: 'status-failed', status: previous.status };
+    return { ok: false, reason: 'status-failed', ...statusFailure(previous) };
   }
   if (previous.kind === 'split') {
     return { ok: false, reason: 'traffic-split-unsupported' };
@@ -1320,7 +1378,7 @@ async function activateCloudflareVersionWithSecretsFile(
       // parent of a candidate that would then break the next deploy.
       const owner = await readCurrentProductionVersion(options);
       if (owner.kind === 'failed') {
-        return { ok: false, reason: 'status-failed', status: owner.status };
+        return { ok: false, reason: 'status-failed', ...statusFailure(owner) };
       }
       if (
         owner.kind !== 'ok' ||
@@ -1828,7 +1886,7 @@ async function activateCloudflareVersionWithSecretsFile(
     return {
       ok: false,
       reason: 'status-failed',
-      status: ownerAfterWait.status,
+      ...statusFailure(ownerAfterWait),
       versionId,
       previousVersionId: previous.versionId,
       rollback: 'not-needed',
@@ -2094,7 +2152,7 @@ async function activateCloudflareVersionWithSecretsFile(
   ) {
     const failure =
       ownerBeforeActivation.kind === 'failed'
-        ? { reason: 'status-failed' as const, status: ownerBeforeActivation.status }
+        ? { reason: 'status-failed' as const, ...statusFailure(ownerBeforeActivation) }
         : { reason: 'deployment-changed' as const };
     // Status that never caught up may hide Void's staging deployment, so remove it if a fresh
     // read shows it. Any other deployment is newer than Void's and is left alone.
@@ -2199,8 +2257,7 @@ async function activateCloudflareVersionWithSecretsFile(
       return {
         ok: false,
         reason: 'status-failed',
-        status: owner.status,
-        diagnostic: owner.diagnostic,
+        ...statusFailure(owner),
         versionId,
         previousVersionId,
         activeVersionId: null,
@@ -2746,7 +2803,7 @@ async function checkUploadOwnership(
   }
   const current = await readCurrentProductionVersion(options);
   if (current.kind === 'failed') {
-    return { ok: false, reason: 'status-failed', status: current.status };
+    return { ok: false, reason: 'status-failed', ...statusFailure(current) };
   }
   if (
     current.kind !== 'ok' ||
@@ -2899,7 +2956,7 @@ async function bootstrapFirstDeployment(
       return {
         ok: false,
         reason: 'status-failed',
-        status: owner.status,
+        ...statusFailure(owner),
         versionId,
         previousVersionId,
         rollback: 'unsafe',
@@ -3112,7 +3169,7 @@ async function bootstrapFirstDeployment(
     return {
       ok: false,
       reason: 'status-failed',
-      status: ownerAfterReadiness.status,
+      ...statusFailure(ownerAfterReadiness),
       versionId,
       previousVersionId,
       rollback: 'unsafe',
@@ -3204,7 +3261,12 @@ async function readCurrentProductionVersion(
     if (isWorkerNotFound(result)) {
       return { kind: 'ok', versionId: null, versions: [] };
     }
-    return { kind: 'failed', status: result.status };
+    return {
+      kind: 'failed',
+      status: result.status,
+      ...commandDiagnosticFields(result),
+      ...(result.errorCode === undefined ? {} : { cloudflareErrorCode: result.errorCode }),
+    };
   }
   try {
     const deployment = result.data;
@@ -3378,7 +3440,7 @@ async function verifyReadinessStagingOwner(
     return {
       ok: false,
       reason: 'status-failed',
-      status: owner.status,
+      ...statusFailure(owner),
       versionId,
       previousVersionId,
       rollback: 'not-needed',

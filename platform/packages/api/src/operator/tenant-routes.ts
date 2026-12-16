@@ -4,6 +4,7 @@ import { isAiLoggingMode } from '../ai-logging-policy.ts';
 import { readProjectAiLoggingStatus, setProjectAiLogging } from '../ai-logging.ts';
 import type { ApiEnv } from '../env.ts';
 import { initialPlanDefaultFor } from '../plans.ts';
+import { readProjectAuditLog } from '../project-audit.ts';
 import {
   allowOperatorSignup,
   getOperatorSignup,
@@ -26,6 +27,7 @@ import {
   listOperatorUsers,
   restoreOperatorUser,
   setOperatorProjectBrowserRate,
+  signOutOperatorUser,
   suspendOperatorUser,
   transferOperatorProjectOwner,
 } from './tenant-service.ts';
@@ -85,6 +87,10 @@ tenantRoutes.post('/users/:id/suspend', async (context) => {
     ),
   );
 });
+tenantRoutes.post('/users/:id/sign-out', async (context) => {
+  const body = await readBody(context);
+  return context.json(await signOutOperatorUser(context, context.req.param('id'), dryRun(body)));
+});
 tenantRoutes.post('/users/:id/restore', async (context) => {
   const body = await readBody(context);
   return context.json(await restoreOperatorUser(context, context.req.param('id'), dryRun(body)));
@@ -105,6 +111,11 @@ tenantRoutes.get('/projects', async (context) =>
 );
 tenantRoutes.get('/projects/:id', async (context) =>
   context.json(await getOperatorProject(context.get('db'), context.env, context.req.param('id'))),
+);
+tenantRoutes.get('/projects/:id/audit-log', async (context) =>
+  context.json(
+    await readProjectAuditLog(context.get('db'), context.req.param('id'), pagination(context)),
+  ),
 );
 tenantRoutes.get('/projects/:id/ai-logging', async (context) => {
   const status = await readProjectAiLoggingStatus(

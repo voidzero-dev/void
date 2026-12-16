@@ -119,6 +119,15 @@ export function compatibilityTestFiles(root: string): Array<string> {
   return files.sort();
 }
 
+// Every runner uses the same sorted file list from the selected deployed SHA.
+export function compatibilityShard(files: Array<string>, shard: string): Array<string> {
+  const [index, total] = shard.split('/').map(Number);
+  if (!/^[1-9]\d*\/[1-9]\d*$/.test(shard) || index > total || total > files.length) {
+    throw new Error('Invalid schema compatibility shard: ' + shard);
+  }
+  return files.filter((_, i) => i % total === index - 1);
+}
+
 /** Keep the deployed runtime/tests intact, with one upgraded database snapshot per file. */
 async function runIsolatedCompatibilityTests(options: {
   templateUrl: string;
@@ -220,7 +229,12 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   if (selected.some((file) => !allFiles.includes(file))) {
     throw new Error('Select existing platform API integration test files.');
   }
-  const files = selected.length ? selected : allFiles;
+  const shard = process.env.COMPAT_SHARD;
+  const files = selected.length
+    ? selected
+    : shard === undefined
+      ? allFiles
+      : compatibilityShard(allFiles, shard);
   for (const [fixture, correct] of [
     ['platform/packages/api/test/integration/email-connections.test.ts', correctLegacyEmailFixture],
     ['platform/packages/api/test/integration/deploy-direct-r2.test.ts', correctLegacyDeployFixture],

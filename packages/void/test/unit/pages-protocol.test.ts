@@ -670,7 +670,7 @@ describe('handlePageGet', () => {
   });
 
   it.each([
-    [{ defaultHead: true }, { title: 'Site | Site', titleTemplate: '%s | Site' }],
+    [{ defaultHead: true }, { title: 'Site', titleTemplate: '%s | Site' }],
     [{}, undefined],
   ])('sends the head without the page head() when asked (%o)', async (options, defaultHead) => {
     const request = async (head?: () => { title: string }) =>
@@ -790,7 +790,15 @@ describe('handlePageGet', () => {
         expect(body.deferredErrors).toEqual({ usage: message });
         expect(body.props).toEqual({ stats: { count: 1 }, ok: 1 });
         expect(body.deferredKeys).toEqual({ usage: 'usage', ok: 'ok' });
-        expect(consoleError).toHaveBeenCalledExactlyOnceWith(error);
+        expect(consoleError).toHaveBeenCalledOnce();
+        expect(JSON.parse(consoleError.mock.calls[0][0] as string)).toMatchObject({
+          msg: 'deferred prop failed',
+          id: expect.stringMatching(/^[0-9a-f]{16}$/),
+          origin: 'server',
+          status: 500,
+          path: '/dashboard',
+          error: { message: error.message },
+        });
       } finally {
         consoleError.mockRestore();
       }
@@ -1932,7 +1940,12 @@ describe('handlePageGet with deferred props', () => {
         __deferred: 'usage',
         error: 'Internal Server Error',
       });
-      expect(consoleError).toHaveBeenCalledWith(error);
+      expect(consoleError).toHaveBeenCalledWith(
+        expect.stringContaining('"msg":"deferred prop failed"'),
+      );
+      expect(JSON.parse(consoleError.mock.calls[0][0] as string)).toMatchObject({
+        error: { message: error.message },
+      });
     } finally {
       consoleError.mockRestore();
     }
@@ -1957,7 +1970,12 @@ describe('handlePageGet with deferred props', () => {
       expect(text).not.toContain('10.0.0.5');
       expect(text).toContain('window.__rejectDeferred("usage",');
       expect(text).toContain('"Internal Server Error"');
-      expect(consoleError).toHaveBeenCalledWith(error);
+      expect(consoleError).toHaveBeenCalledWith(
+        expect.stringContaining('"msg":"deferred prop failed"'),
+      );
+      expect(JSON.parse(consoleError.mock.calls[0][0] as string)).toMatchObject({
+        error: { message: error.message },
+      });
     } finally {
       consoleError.mockRestore();
     }
@@ -2136,6 +2154,7 @@ describe('handlePageGet with deferred props', () => {
 describe('Pages build recovery', () => {
   afterEach(() => {
     vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
   });
 
   function pagesContext(method: 'GET' | 'POST', build: string | null) {
@@ -2149,7 +2168,7 @@ describe('Pages build recovery', () => {
   }
 
   it('answers a tab from another build with a reload instead of page props', async () => {
-    vi.stubEnv('__VOID_PAGES_BUILD_ID', 'build-2');
+    vi.stubGlobal('__VOID_PAGES_BUILD_ID__', 'build-2');
     const handler = vi.fn(() => ({ title: 'post' }));
     const render = vi.fn(async () => 'rendered');
 
@@ -2172,7 +2191,7 @@ describe('Pages build recovery', () => {
   });
 
   it('serves the payload to the build that rendered it', async () => {
-    vi.stubEnv('__VOID_PAGES_BUILD_ID', 'build-2');
+    vi.stubGlobal('__VOID_PAGES_BUILD_ID__', 'build-2');
 
     const response = await handlePageGet(
       () => ({ title: 'post' }),
@@ -2188,7 +2207,7 @@ describe('Pages build recovery', () => {
   });
 
   it('names its build on the HTML document, which ISR copies into its JSON cache', async () => {
-    vi.stubEnv('__VOID_PAGES_BUILD_ID', 'build-2');
+    vi.stubGlobal('__VOID_PAGES_BUILD_ID__', 'build-2');
 
     const response = await handlePageGet(
       () => ({ title: 'post' }),
@@ -2204,7 +2223,7 @@ describe('Pages build recovery', () => {
   });
 
   it('keeps its response for a stale mutation, so the action never replays', async () => {
-    vi.stubEnv('__VOID_PAGES_BUILD_ID', 'build-2');
+    vi.stubGlobal('__VOID_PAGES_BUILD_ID__', 'build-2');
     const action = vi.fn();
 
     const response = await handlePageMutation(

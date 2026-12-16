@@ -1,3 +1,4 @@
+import type { PublicApprovalMode } from '@void/platform/security-policy';
 import type { ApiEnv } from './env.ts';
 import {
   getPlatformApiUrl,
@@ -388,6 +389,7 @@ export function sendSecurityPublicHeldEmail(
       state: SecurityPublicHeldState;
       noResultReason: string | null;
       unreadFiles?: boolean;
+      publicApproval: PublicApprovalMode;
     }>,
   reason: SecurityEmailReason,
 ): Promise<void> {

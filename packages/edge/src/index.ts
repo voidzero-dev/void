@@ -1,6 +1,7 @@
 export { isClientManifest } from './client-manifest.ts';
 export type { ClientManifest } from './client-manifest.ts';
 export {
+  ACCESS_ASSERTION_PLACEHOLDER,
   ACCESS_AUDIENCE_HEADER,
   ACCESS_EMAIL_HEADER,
   ACCESS_IDENTITY_BINDING,
@@ -22,16 +23,12 @@ export {
   PAGE_ACTION_VALIDATION_HEADER,
   pagesPayloadFitsBuild,
   PAGES_BUILD_HEADER,
+  PAGES_BUILD_META,
   PAGES_PROTOCOL_VERSION,
   protectPageActionResultCache,
 } from './pages-protocol.ts';
 export { redirectToHttps } from './https.ts';
 export {
-  HEADER_BOUNDARY_BINDING,
-  isVoidEdgeHeader,
-  stripAtVoidEdge,
-  stripRequestAtVoidEdge,
-  VOID_HEADER_SPECS,
   VoidHeader,
   type VoidHeaderDirection,
   type VoidHeaderLevel,

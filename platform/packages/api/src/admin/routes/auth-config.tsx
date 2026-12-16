@@ -11,13 +11,13 @@ import { executeAuditedMutation, operatorAuditIntent } from '../../operator/audi
 import {
   authenticationActor,
   changeAuthenticationConnection,
-  configureAuthenticationAdmission,
   configureAuthenticationConnection,
 } from '../../operator/auth-config.ts';
 import { OperatorError } from '../../operator/common.ts';
 import { getPlatformDisplayName } from '../../platform-identity.ts';
 import { renderFateListPage } from '../fate/render.ts';
 import { renderAdminPage } from '../react/server.ts';
+import { saveSignupPolicy } from './signup-review.ts';
 
 const app = new Hono<ApiEnv>();
 const HOME = '/admin/config/auth';
@@ -122,28 +122,6 @@ for (const action of ['enable', 'disable', 'link'] as const) {
     );
   });
 }
-app.post('/admission', async (context) => {
-  const body = admissionFormBody(await context.req.parseBody({ all: true }));
-  return executeAuditedMutation(
-    context,
-    operatorAuditIntent('config/auth/admission', body),
-    async () => {
-      await configureAuthenticationAdmission(context, body);
-      return { response: context.redirect(HOME), succeeded: true };
-    },
-  );
-});
-
-export function admissionFormBody(form: Record<string, string | File | Array<string | File>>) {
-  const connections = Array.isArray(form.connections)
-    ? form.connections.map(String)
-    : form.connections
-      ? [String(form.connections)]
-      : [];
-  return {
-    revision: Number(form.revision),
-    admission: { mode: String(form.mode), connections, access: form.access === 'true' },
-  };
-}
+app.post('/admission', (context) => saveSignupPolicy(context, HOME));
 
 export default app;

@@ -1,4 +1,5 @@
 import {
+  ACCESS_ASSERTION_PLACEHOLDER,
   ACCESS_AUDIENCE_HEADER,
   ACCESS_EMAIL_HEADER,
   ACCESS_NAME_HEADER,
@@ -73,15 +74,38 @@ function nameClaim(payload: JWTPayload): string | null {
   return name.length > 0 && name.length <= 256 ? name : null;
 }
 
+const ACCESS_COOKIE = 'CF_Authorization';
+
+function withoutAccessCookie(cookie: string): string {
+  return cookie
+    .split(';')
+    .map((pair) => pair.trim())
+    .filter((pair) => pair !== '' && pair.split('=', 1)[0].trim() !== ACCESS_COOKIE)
+    .join('; ');
+}
+
 /**
- * Passes a verified Access identity on to the project with the project it was verified for. Client
- * copies of `Void-Access-*` never get this far: dispatch strips every `Void-*` request header first.
+ * Passes a verified Access identity on to the project with the project it was verified for. The
+ * token, `Cf-Access-Token` and the `CF_Authorization` cookie are removed, since every project
+ * behind the same Access application would accept them. Client copies of `Void-Access-*` never get
+ * this far: dispatch strips every `Void-*` request header first.
  */
 export function forwardProjectAccess(
   headers: Headers,
   identity: ProjectAccessIdentity,
   projectId: string,
 ): void {
+  headers.set('Cf-Access-Jwt-Assertion', ACCESS_ASSERTION_PLACEHOLDER);
+  headers.delete('Cf-Access-Token');
+  const cookie = headers.get('Cookie');
+  if (cookie !== null) {
+    const kept = withoutAccessCookie(cookie);
+    if (kept) {
+      headers.set('Cookie', kept);
+    } else {
+      headers.delete('Cookie');
+    }
+  }
   headers.set(ACCESS_PROJECT_HEADER, projectId);
   headers.set(ACCESS_AUDIENCE_HEADER, identity.audience);
   if (identity.email) {

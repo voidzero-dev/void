@@ -106,6 +106,8 @@ Requests with `Cookie`, `Authorization`, Cloudflare Access's `Cf-Access-Jwt-Asse
 
 Requests for other formats, such as `Accept: text/event-stream` or `Accept: text/markdown`, run your handler on each request.
 
+A response whose Content Security Policy uses a nonce is never stored, because every visitor would get the same nonce. With [`csp`](../pages-routing/content-security-policy.md#cached-and-static-pages) set, pages render on every request, and `void build` lists the pages that set `revalidate`.
+
 ## Cache keys and rewrites
 
 For a dispatch rewrite, the cache key includes both the destination and original pathname. A direct request to `/en/docs/foo` therefore uses a different entry from `/docs/foo` rewritten to that destination.

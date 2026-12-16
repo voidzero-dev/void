@@ -1,0 +1,84 @@
+import { describe, expect, it, vi } from 'vite-plus/test';
+import { withRuntimeEnv, withRuntimeRequest } from '../../src/runtime/env/runtime.ts';
+import { requestLocal } from '../../src/runtime/request-local.ts';
+
+describe('requestLocal', () => {
+  it('creates a value lazily, once per request', async () => {
+    const init = vi.fn(() => ({ hits: 0 }));
+    const counter = requestLocal(init);
+    const seen: Array<number> = [];
+    for (const _ of [1, 2]) {
+      await withRuntimeEnv({}, async () => {
+        counter.get().hits++;
+        await Promise.resolve();
+        counter.get().hits++;
+        seen.push(counter.get().hits);
+      });
+    }
+    expect(seen).toEqual([2, 2]);
+    expect(init).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps concurrent requests apart', async () => {
+    const name = requestLocal<string | null>(() => null);
+    const read = (value: string) =>
+      withRuntimeEnv({}, async () => {
+        name.set(value);
+        await new Promise((resolve) => {
+          setTimeout(resolve, 5);
+        });
+        return name.get();
+      });
+    await expect(Promise.all([read('a'), read('b')])).resolves.toEqual(['a', 'b']);
+  });
+
+  it('shares the value with nested entry points such as rewrites', async () => {
+    const nonce = requestLocal(() => crypto.randomUUID());
+    const [outer, inner] = await withRuntimeEnv({}, async () => [
+      nonce.get(),
+      await withRuntimeEnv({ OTHER: '1' }, async () => nonce.get()),
+    ]);
+    expect(inner).toBe(outer);
+  });
+
+  it('throws outside a request', () => {
+    const local = requestLocal(() => 1);
+    expect(() => local.get()).toThrow(
+      /requestLocal\.get\(\) ran outside a request\. .*In tests, call it inside testEnv\.run\(\)\./,
+    );
+    expect(() => local.set(2)).toThrow(/requestLocal\.set\(\) ran outside a request/);
+  });
+});
+
+describe('withRuntimeRequest', () => {
+  it('starts a new request even inside another', async () => {
+    const id = requestLocal(() => crypto.randomUUID());
+    const [outer, inner] = await withRuntimeRequest({}, async () => [
+      id.get(),
+      await withRuntimeRequest({}, () => id.get()),
+    ]);
+    expect(inner).not.toBe(outer);
+  });
+});
+
+describe('Node targets', () => {
+  it('open a request per app request', async () => {
+    const { Hono } = await import('hono');
+    const { createRoutingRuntime } = await import('../../src/runtime/routing/index.ts');
+    const app = new Hono();
+    const routing = createRoutingRuntime(app, { nodeTarget: true });
+    app.use(routing.contextMiddleware);
+    app.use(routing.requestMiddleware);
+    const visits = requestLocal(() => ({ count: 0 }));
+    app.get('/count', async (c) => {
+      visits.get().count++;
+      await Promise.resolve();
+      return c.text(String(visits.get().count));
+    });
+
+    const counts = await Promise.all(
+      [1, 2].map(async () => (await app.fetch(new Request('http://localhost/count'))).text()),
+    );
+    expect(counts).toEqual(['1', '1']);
+  });
+});

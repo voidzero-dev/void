@@ -31,6 +31,7 @@ import {
 } from '@voidcloud/api/routing-records';
 import type { RoutingEntry } from '@voidcloud/api/routing-records';
 import { WorkerEntrypoint } from 'cloudflare:workers';
+import { getPath } from 'hono/utils/url';
 import { forwardProjectAccess, projectAccessVerifier } from './access.ts';
 import { readAnalyticsSetting } from './analytics-setting.ts';
 import type { Env } from './env.ts';
@@ -834,13 +835,17 @@ const dispatcher = {
     // Block Void-internal routes from external HTTP access.
     // Only /__void/* is reserved by the platform — other __ prefixes
     // (e.g. /__nuxt_content, /__og-image__) are user/framework assets.
+    // The project Worker matches routes on Hono's decoded path, where
+    // `/%5F%5Fvoid/queue` is `/__void/queue`, so check that path, not the raw one.
+    const routePath = getPath(request);
     if (
-      url.pathname.startsWith('/__void/') ||
+      routePath === '/__void' ||
+      routePath.startsWith('/__void/') ||
       // Legacy: old SDK versions register these top-level paths. Block them
       // at the edge so we don't rely solely on worker-side token checks.
       // TODO: remove once all deployed workers use /__void/* paths. See #88
-      url.pathname === '/__scheduled' ||
-      url.pathname === '/__queue'
+      routePath === '/__scheduled' ||
+      routePath === '/__queue'
     ) {
       return createErrorResponse(request, 404, 'Not Found');
     }
@@ -2312,7 +2317,9 @@ const dispatcher = {
       attempts: message.attempts,
     }));
 
-    const worker = env.DISPATCH.get(workerName);
+    // Limits come from the routing entry at relay time, not from the message,
+    // so a message queued before a plan change runs under the current plan.
+    const worker = getWorker(env, routing);
     try {
       const body = JSON.stringify({ queue: queueName, messages });
       const queueHeaders: QueueRelayHeaders = { 'Content-Type': 'application/json' };
@@ -2593,7 +2600,7 @@ async function fetchStaticAssetOnce(
 }
 
 /** Get a dispatch worker, applying custom limits if configured. */
-function getWorker(env: Env, routing: RoutingEntry): Fetcher {
+function getWorker(env: Env, routing: Pick<RoutingEntry, 'workerName' | 'limits'>): Fetcher {
   if (routing.workerName === undefined) {
     throw new Error('Worker routing entry is missing a Worker name');
   }

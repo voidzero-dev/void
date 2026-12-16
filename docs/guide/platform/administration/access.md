@@ -207,7 +207,78 @@ void platform invitation list
 Invitation history remains available after an involved account is removed. The stored actor ID
 remains visible when that account's login no longer exists.
 
-`void platform signup open` allows anyone to sign up. Everyone who signs up can deploy apps on your application domain, so check how those apps [share cookies](/guide/platform/installation/domains#adding-a-domain) before opening signup. Use `void platform signup restrict` to require an allowlist match again. Disallowing an entry affects future signup; it does not suspend an existing account.
+`void platform signup open` allows anyone to sign up. Everyone who signs up can deploy apps on your application domain, so check how those apps [share cookies](/guide/platform/installation/domains#adding-a-domain) before opening signup. Use `void platform signup restrict` to require an allowlist match again.
+
+### Removing someone's access
+
+With invited/allowlisted or company signup, the same rules decide who keeps
+access, not just who can join. Void checks the account again each time someone
+signs in, through whichever login they use. The account keeps signing in while
+anything still admits it:
+
+| What admits the account   | What it matches                                                                                                  |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| Email entry or invitation | The email saved on the account                                                                                   |
+| GitHub entry              | The account’s GitHub username, or that of any GitHub login linked to it                                          |
+| Identity entry            | Any login linked to the account                                                                                  |
+| Company login             | A linked login of a method the policy trusts, while it passes that method’s required groups or Workspace domains |
+| Access company signup     | Every account, while Access protection is on                                                                     |
+
+So someone approved by GitHub username keeps access when they sign in through a
+linked Google login. A GitHub login linked before this release has no saved
+username until it is next used.
+
+A company login vouches only for the sign-in it carries. If the account has no
+other grant, signing in through another login is refused with a prompt to use
+the company login, and nothing is revoked. Someone who leaves the required
+groups is refused at their next sign-in through the company login. When nothing
+admits the account any more, Void refuses the login and ends all of the account's sessions, including CLI
+logins and connected-app access. Project deploy tokens the account created are
+revoked too.
+
+Before you save a policy change or remove a grant that would refuse existing
+accounts, the Access page names them and asks you to confirm. If the affected
+accounts change before you save, Void asks you to review the updated list. The
+`void platform signup restrict`, `disallow` and `config auth admission` previews
+list them too. Accounts the saved rules already refuse, such as ones that joined
+while signup was open, stay listed at the top of the Access page and in
+`void platform signup show` until a grant admits them or they are removed.
+Accounts linked to a trusted company login aren't listed, because only their
+next sign-in shows whether they are still in its required groups.
+
+The check runs when the person signs in, so sessions they already have keep
+working until they sign in again or the sessions expire. To end them right
+away, sign the user out everywhere with
+[`void platform user sign-out <id>`](../../../reference/cli/platform-users.md) or
+**Sessions** on their page in the admin dashboard. Signing out leaves the
+project deploy tokens they created working. To cut someone off completely,
+[suspend the account](../../../reference/cli/platform-users.md), which also
+refuses those tokens, or have a project owner revoke each token with
+[`void project token revoke`](../../../reference/cli/project.md).
+Administrators are not checked again. Change an administrator's role in
+**People** first.
+
+### Session length
+
+Login sessions on new installations last 7 days. A GitHub-only installation
+gets the same 7 days once you initialize its authentication settings with
+`void platform config auth initialize`. An installation that already had
+authentication settings keeps its stored length, which is 30 days unless you
+changed it. Change it with:
+
+```sh
+void platform config auth session --lifetime 12h
+```
+
+The lifetime is from 5 minutes to 30 days and applies to sessions started after
+the change. Users can end all of their own sessions with
+`void account logout --everywhere`, or **Sign out everywhere** under
+**Account** in the optional dashboard.
+
+On a platform upgraded from a release before sign-in sessions, logins made
+before the upgrade have no session to end. They keep working until you enable
+or disable a login method under **Authentication**, or turn on Access
+protection. After that, only logins with a session work.
 
 ## Connected apps
 

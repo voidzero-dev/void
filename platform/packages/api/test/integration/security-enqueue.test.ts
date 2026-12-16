@@ -13,14 +13,24 @@ import {
 import { getDeploymentOperation, processDeploymentBatch } from '../../src/deployment-execution.ts';
 import type { ApiEnv } from '../../src/env.ts';
 import app from '../../src/index.ts';
-import { deployments, securityPublicRequests, securityScans } from '../../src/schema.ts';
+import {
+  deploymentOperations,
+  deployments,
+  securityPublicRequests,
+  securityScans,
+} from '../../src/schema.ts';
 import {
   enqueueSecurityScanInTx,
   finishSecurityScanEnqueue,
   SECURITY_SCAN_COPY_MAX_BYTES,
   securityScanInputPrefix,
 } from '../../src/security/enqueue.ts';
+import { prepareSecurityScanInputFiles } from '../../src/security/input/prepare.ts';
+import { readSecurityPolicyLenient } from '../../src/security/policy.ts';
+import { requeueSecurityScan } from '../../src/security/queue.ts';
+import { runSecurityScanQueue, securityScanQueueStore } from '../../src/security/scheduler.ts';
 import { blobWorkerModule } from '../../src/worker-upload.ts';
+import { memoryDurableStorage } from '../helpers/memory-storage.ts';
 import {
   clearTables,
   createTestDeployment,
@@ -32,12 +42,14 @@ import {
 } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
 import {
+  insertRunningScan,
   saveSecurityPolicy,
   securityBindings,
   securityOff,
   seedProtectedProject,
   setProjectRule,
 } from './security-fixtures.ts';
+import { stageDeploymentInput } from './security-input-fixtures.ts';
 
 let env: TestEnv;
 let onEnv: TestEnv;
@@ -324,14 +336,16 @@ describe('real deploys', () => {
   const hash = 'a'.repeat(32);
   const bytes = new TextEncoder().encode('<h1>scan me</h1>');
 
-  function spaPayload() {
+  function sitePayload(type: 'spa' | 'static') {
     return {
       manifest: {
         version: 3,
         assetManifestVersion: 2,
         bindings: {},
-        type: 'spa',
-        assetConfig: { not_found_handling: 'single-page-application' },
+        type,
+        ...(type === 'spa'
+          ? { assetConfig: { not_found_handling: 'single-page-application' } }
+          : {}),
       },
       assetManifest: {
         '/index.html': { blake3: hash, md5: 'b'.repeat(32), size: bytes.byteLength },
@@ -342,13 +356,21 @@ describe('real deploys', () => {
     };
   }
 
-  async function deployQueued(base: TestEnv) {
+  /** A site deploy sent to the API: through the deployments queue, or inline without it. */
+  async function deploySite(
+    base: TestEnv,
+    options: { type?: 'spa' | 'static'; queued?: boolean; rule?: 'always' } = {},
+  ) {
+    const { type = 'spa', queued = true } = options;
     const { user, project } = await setup();
+    if (options.rule) {
+      await setProjectRule(env, project.id, options.rule);
+    }
     await env.STATIC_ASSETS_R2.put(`assets/${project.id}/${hash}`, bytes.buffer);
     const bindings = {
       ...base,
       SECURITY_SCAN_SCHEDULER: onEnv.SECURITY_SCAN_SCHEDULER,
-      DEPLOYMENTS_QUEUE: { send: vi.fn(async () => {}) },
+      ...(queued ? { DEPLOYMENTS_QUEUE: { send: vi.fn(async () => {}) } } : {}),
     } as unknown as ApiEnv['Bindings'];
     const admitted = await app.fetch(
       new Request(`https://api.test/projects/${project.id}/deploy`, {
@@ -358,26 +380,77 @@ describe('real deploys', () => {
           'content-type': 'application/json',
           'x-void-deploy-idempotency-key': crypto.randomUUID(),
         },
-        body: JSON.stringify(spaPayload()),
+        body: JSON.stringify(sitePayload(type)),
       }),
       bindings,
     );
-    await admitted.body?.cancel();
-    const id = admitted.headers.get('x-void-deployment-id')!;
-    await processDeploymentBatch(
-      {
-        queue: 'void-deployments',
-        messages: [{ body: { deploymentId: id }, ack: vi.fn(), retry: vi.fn() }],
-      } as unknown as MessageBatch<unknown>,
-      bindings,
+    if (queued) {
+      await admitted.body?.cancel();
+      await processDeploymentBatch(
+        {
+          queue: 'void-deployments',
+          messages: [
+            {
+              body: { deploymentId: admitted.headers.get('x-void-deployment-id')! },
+              ack: vi.fn(),
+              retry: vi.fn(),
+            },
+          ],
+        } as unknown as MessageBatch<unknown>,
+        bindings,
+      );
+    } else {
+      await admitted.text();
+    }
+    const [deployment] = await env.db.select().from(deployments);
+    expect(deployment).toMatchObject({ project_id: project.id, status: 'live' });
+    const id = deployment.id;
+    return { user, project, id, operation: await getDeploymentOperation(env.db, id) };
+  }
+
+  /** The scheduler claims the queued scan; the stub container starts it. */
+  async function claim(scanId: string) {
+    const started: Array<string> = [];
+    await runSecurityScanQueue({
+      now: () => Date.now(),
+      storage: memoryDurableStorage().storage,
+      readPolicy: () => readSecurityPolicyLenient(env.db),
+      store: securityScanQueueStore(env.db),
+      controller: {
+        start: async (request) => {
+          started.push(request.scanId);
+          return { ok: true };
+        },
+        cancel: async () => {},
+      },
+    });
+    expect(started).toEqual([scanId]);
+  }
+
+  /** The attempt reads the site's assets and keeps an empty module snapshot for the next one. */
+  async function expectAssetScan(projectId: string, deploymentId: string, scanId: string) {
+    const [{ attempt }] = await env.db
+      .select({ attempt: securityScans.attempt })
+      .from(securityScans)
+      .where(eq(securityScans.id, scanId));
+    const prepared = await prepareSecurityScanInputFiles(onEnv, env.db, scanId, attempt);
+    const prefix = securityScanInputPrefix(projectId, deploymentId);
+    expect(await scan(scanId)).toMatchObject({
+      status: 'running',
+      status_reason: null,
+      input_prefix: null,
+      input_r2_key: prefix,
+    });
+    expect(prepared?.built.entries.map((entry) => entry.path)).toContain(
+      'input/_assets/index.html',
     );
-    expect(await env.db.select().from(deployments)).toMatchObject([{ id, status: 'live' }]);
-    return { project, id, operation: await getDeploymentOperation(env.db, id) };
+    const snapshot = await env.STATIC_ASSETS_R2.get(`${prefix}modules.json`);
+    expect(JSON.parse(await snapshot!.text())).toEqual({ version: 1, modules: [] });
   }
 
   it('a queued deploy goes live, queues its scan and holds its staged input', async () => {
     await savePolicy('all');
-    const { project, id, operation } = await deployQueued(onEnv);
+    const { project, id, operation } = await deploySite(onEnv);
     expect(await scans(project.id)).toMatchObject([
       { deployment_id: id, status: 'queued', input_prefix: operation.input_prefix },
     ]);
@@ -387,9 +460,104 @@ describe('real deploys', () => {
 
   it('nothing changes with the capability off (I13)', async () => {
     await savePolicy('all');
-    const { project, operation } = await deployQueued(securityOff(env));
+    const { project, operation } = await deploySite(securityOff(env));
     expect(operation).toMatchObject({ inputs_deleted: true });
     expect(await scans(project.id)).toEqual([]);
     expect(pokes).toBe(0);
+  });
+
+  it.each([
+    ['a queued static', 'static', true],
+    ['a queued SPA', 'spa', true],
+    ['an inline static', 'static', false],
+  ] as const)(
+    '%s deploy has no Worker modules: its scan reads the assets',
+    async (_name, type, queued) => {
+      await savePolicy('selected');
+      const { project, id } = await deploySite(onEnv, { type, queued, rule: 'always' });
+      const [row] = await scans(project.id);
+      expect(row).toMatchObject({ status: 'queued', input_r2_key: null });
+      expect(row.input_prefix === null).toBe(!queued);
+      await claim(row.id);
+      await expectAssetScan(project.id, id, row.id);
+      // A second attempt reads the snapshot the first one left.
+      expect(await requeueSecurityScan(env.db, row.id, 1)).toBe(true);
+      await claim(row.id);
+      expect(await scan(row.id)).toMatchObject({ status: 'running', attempt: 2 });
+      await expectAssetScan(project.id, id, row.id);
+    },
+  );
+
+  it('rescans a static deployment whose deploy scan never read it', async () => {
+    await savePolicy('selected');
+    const { user, project, id } = await deploySite(onEnv, { type: 'static' });
+    expect(await scans(project.id)).toMatchObject([
+      { status: 'skipped', status_reason: 'not_selected', input_r2_key: null },
+    ]);
+    await setProjectRule(env, project.id, 'always');
+    const queued = await app.fetch(
+      new Request(`https://api.test/projects/${project.id}/security/scans`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${user.jwt}`, 'content-type': 'application/json' },
+        body: '{}',
+      }),
+      onEnv,
+    );
+    const body = await queued.json<{ scanId: string; message?: string }>();
+    expect({ status: queued.status, message: body.message }).toEqual({
+      status: 202,
+      message: undefined,
+    });
+    expect(await scan(body.scanId)).toMatchObject({
+      trigger: 'rescan',
+      status: 'queued',
+      input_r2_key: null,
+      input_prefix: null,
+    });
+    await claim(body.scanId);
+    await expectAssetScan(project.id, id, body.scanId);
+  });
+});
+
+describe('a scan whose Worker input is missing', () => {
+  const gone = 'the staged deploy input is gone';
+  const none = 'the deployment has no stored Worker input';
+  it.each([
+    ['a Worker deploy whose staged input is gone', { type: 'void', workerMain: 'index.js' }, gone],
+    ['a Worker app with the legacy static field', { static: 'ssg', type: 'void' }, none],
+    ['no manifest', null, none],
+  ])('still fails it (input_missing): %s', async (_name, manifest, reason) => {
+    await savePolicy('all');
+    const { project } = await setup();
+    const deployment = await createTestDeployment(env.db, project.id);
+    await env.db
+      .update(deployments)
+      .set({ manifest: manifest && JSON.stringify(manifest), bundle_stored: false })
+      .where(eq(deployments.id, deployment.id));
+    let inputPrefix: string | null = null;
+    if (reason === gone) {
+      inputPrefix = await stageDeploymentInput(env, project.id, deployment.id, {
+        'index.js': 'export default {}',
+      });
+      await env.db
+        .update(deploymentOperations)
+        .set({ inputs_deleted: true, payload: { body: {}, modules: [] } })
+        .where(eq(deploymentOperations.id, deployment.id));
+    }
+    await insertRunningScan(env, 'scan_missing', project.id, deployment.id, {
+      input_prefix: inputPrefix,
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(await prepareSecurityScanInputFiles(onEnv, env.db, 'scan_missing', 1)).toBeNull();
+    expect(warn).toHaveBeenCalledWith('[security-scan] scan input missing', {
+      scanId: 'scan_missing',
+      reason,
+    });
+    expect(await scan('scan_missing')).toMatchObject({
+      status: 'failed',
+      status_reason: 'input_missing',
+      failure_cause: 'project',
+      input_r2_key: null,
+    });
   });
 });

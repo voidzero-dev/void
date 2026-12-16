@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { chromium } from 'playwright';
 import {
@@ -29,7 +29,7 @@ import {
   operatorEvents,
   users,
 } from '../../src/schema.ts';
-import { putAllowlist } from '../../src/signup-allowlist.ts';
+import { getAllowlist, putAllowlist } from '../../src/signup-allowlist.ts';
 import { clearTables, createTestUser, setupEnv, teardownEnv } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
 
@@ -708,6 +708,269 @@ describe('configured platform login routes', () => {
     });
     expect((await callback(await start())).status).toBe(400);
   });
+  describe('refusing an existing account at sign-in', () => {
+    async function memberSessions() {
+      const [member] = await env.db.select().from(users).where(eq(users.role, 'user'));
+      return env.db
+        .select()
+        .from(platformHumanSessions)
+        .where(eq(platformHumanSessions.user_id, member.id));
+    }
+
+    it('ends its sessions once the company login no longer reports a required group', async () => {
+      await stageLoginConfiguration(
+        env.db,
+        env,
+        {
+          id: 'company',
+          kind: 'oidc',
+          label: 'Company SSO',
+          clientId: 'client',
+          issuer,
+          requiredGroups: ['engineering'],
+        },
+        'client-secret',
+        1,
+      );
+      await env.db
+        .update(platformLoginConnections)
+        .set({ active_revision: 2 })
+        .where(eq(platformLoginConnections.id, 'company'));
+      await env.db
+        .update(platformAuthSettings)
+        .set({ admission: { mode: 'company', access: false, connections: ['company'] } });
+      oidcGroups = ['engineering'];
+      expect((await callback(await start())).status).toBe(302);
+      expect(await memberSessions()).toMatchObject([{ revoked_at: null }]);
+
+      oidcGroups = ['sales'];
+      expect((await callback(await start())).status).toBe(400);
+      const [session] = await memberSessions();
+      expect(session.revoked_at).not.toBeNull();
+    });
+
+    it('ends its sessions once the grant that admitted it is removed', async () => {
+      await env.db.update(platformAuthSettings).set({ admission: { mode: 'restricted' } });
+      await putAllowlist(env.ROUTING, [
+        { type: 'identity', connectionId: 'company', subject: 'employee' },
+      ]);
+      expect((await callback(await start())).status).toBe(302);
+
+      await putAllowlist(env.ROUTING, []);
+      const refused = await callback(await start());
+      expect(refused.status).toBe(403);
+      expect(await refused.text()).toContain('no longer approved');
+      const [session] = await memberSessions();
+      expect(session.revoked_at).not.toBeNull();
+    });
+  });
+  describe('accounts the saved rules no longer admit', () => {
+    function signup(path: string, body?: Record<string, unknown>) {
+      return app.fetch(
+        new Request(`${origin}/operator/v1/signup${path}`, {
+          method: body === undefined ? 'GET' : 'POST',
+          headers: { Authorization: `Bearer ${operatorToken}`, 'Content-Type': 'application/json' },
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        }),
+        env,
+      );
+    }
+    function adminForm(path: string, fields: Record<string, string>) {
+      return app.fetch(
+        new Request(`${origin}/admin/signup-control${path}`, {
+          method: 'POST',
+          headers: {
+            Cookie: browserAdminCookie,
+            Origin: origin,
+            'Content-Type': 'application/x-www-form-urlencoded',
+          },
+          body: new URLSearchParams(fields).toString(),
+        }),
+        env,
+      );
+    }
+    function confirmation(html: string) {
+      const values = [...html.matchAll(/<input type="hidden" name="confirm" value="([^"]+)"/g)];
+      expect(values).toHaveLength(1);
+      return values[0][1];
+    }
+
+    type Refusals = { refusedAtNextSignIn: { total: number; accounts: Array<{ login: string }> } };
+
+    it('names an account that joined while signup was open before restricting signup refuses it', async () => {
+      await env.db.update(platformAuthSettings).set({ admission: { mode: 'public' } });
+      expect((await callback(await start())).status).toBe(302);
+      const [member] = await env.db.select().from(users).where(eq(users.role, 'user'));
+
+      const preview = await (await signup('/restrict', { dryRun: true })).json<Refusals>();
+      expect(preview.refusedAtNextSignIn).toEqual({
+        total: 1,
+        accounts: [{ id: member.id, login: member.login, email: member.email }],
+      });
+      expect((await signup('/restrict', {})).status).toBe(200);
+      // An upgraded installation already in restricted mode shows the same accounts.
+      expect((await (await signup('')).json<Refusals>()).refusedAtNextSignIn.total).toBe(1);
+      const access = await app.fetch(
+        new Request(`${origin}/admin/signup-control`, { headers: { Cookie: browserAdminCookie } }),
+        env,
+      );
+      expect(await access.text()).toContain('1 existing account is no longer admitted');
+
+      const refused = await callback(await start());
+      expect(refused.status).toBe(403);
+      expect(await refused.text()).toContain('no longer approved');
+      // Refused once, the account stays listed until a grant admits it.
+      await putAllowlist(env.ROUTING, [
+        { type: 'identity', connectionId: 'company', subject: 'employee' },
+      ]);
+      expect((await (await signup('')).json<Refusals>()).refusedAtNextSignIn.total).toBe(0);
+    }, 30_000);
+
+    it('names the accounts a grant removal would refuse, on the CLI and the Access page', async () => {
+      await env.db.update(platformAuthSettings).set({ admission: { mode: 'restricted' } });
+      const grant = { type: 'identity', connectionId: 'company', subject: 'employee' } as const;
+      await putAllowlist(env.ROUTING, [grant]);
+      expect((await callback(await start())).status).toBe(302);
+      const [member] = await env.db.select().from(users).where(eq(users.role, 'user'));
+
+      const preview = await (
+        await signup('/disallow', { ...grant, dryRun: true })
+      ).json<Refusals>();
+      expect(preview.refusedAtNextSignIn.accounts).toMatchObject([{ login: member.login }]);
+
+      const review = await adminForm('/delete', grant);
+      expect(review.status).toBe(200);
+      const page = await review.text();
+      expect(page).toContain('1 existing account will lose access');
+      expect(page).toContain(`/admin/users/${member.id}`);
+      // Nothing changes until the administrator confirms.
+      expect(await getAllowlist(env.ROUTING)).toHaveLength(1);
+
+      expect((await adminForm('/delete', { ...grant, confirm: confirmation(page) })).status).toBe(
+        302,
+      );
+      expect(await getAllowlist(env.ROUTING)).toHaveLength(0);
+    }, 30_000);
+
+    it('asks again if someone signs up while the administrator reviews the policy', async () => {
+      await env.db.update(platformAuthSettings).set({ admission: { mode: 'public' } });
+      await createTestUser(env.db, 'existing');
+      const [settings] = await env.db.select().from(platformAuthSettings);
+      const fields = { revision: String(settings.revision), mode: 'restricted' };
+      const original = await (await adminForm('/policy', fields)).text();
+      expect(original).toContain('1 existing account will lose access');
+
+      expect((await callback(await start())).status).toBe(302);
+      const response = await adminForm('/policy', { ...fields, confirm: confirmation(original) });
+      expect(response.status).toBe(200);
+      const refreshed = await response.text();
+      expect(refreshed).toContain('2 existing accounts will lose access');
+      expect(refreshed).toContain('employee@example.com');
+      expect((await env.db.select().from(platformAuthSettings))[0]).toEqual(settings);
+
+      const save = await adminForm('/policy', { ...fields, confirm: confirmation(refreshed) });
+      expect(save.status).toBe(302);
+      expect((await env.db.select().from(platformAuthSettings))[0].admission.mode).toBe(
+        'restricted',
+      );
+    }, 30_000);
+
+    it('checks accounts beyond the first 100 even when the number losing access stays the same', async () => {
+      await env.db.update(platformAuthSettings).set({ admission: { mode: 'restricted' } });
+      const grant = { type: 'email', pattern: '*@example.org' } as const;
+      await putAllowlist(env.ROUTING, [grant]);
+      await env.db.insert(users).values(
+        Array.from({ length: 101 }, (_, index) => ({
+          id: `member-${index}`,
+          provider: 'github',
+          provider_id: String(index),
+          login: `member-${String(index).padStart(3, '0')}`,
+          email: `member-${index}@example.org`,
+        })),
+      );
+      const original = await (await adminForm('/delete', grant)).text();
+      expect(original).toContain('101 existing accounts will lose access');
+      expect(original).not.toContain('member-100@example.org');
+      await env.db.delete(users).where(eq(users.id, 'member-100'));
+      const replacement = await createTestUser(env.db, 'replacement');
+      await env.db
+        .update(users)
+        .set({ email: 'replacement@example.org' })
+        .where(eq(users.id, replacement.id));
+
+      const response = await adminForm('/delete', { ...grant, confirm: confirmation(original) });
+      expect(response.status).toBe(200);
+      const refreshed = await response.text();
+      expect(refreshed).toContain('101 existing accounts will lose access');
+      expect(confirmation(refreshed)).not.toBe(confirmation(original));
+      expect(await getAllowlist(env.ROUTING)).toEqual([grant]);
+      expect(
+        (await adminForm('/delete', { ...grant, confirm: confirmation(refreshed) })).status,
+      ).toBe(302);
+      expect(await getAllowlist(env.ROUTING)).toEqual([]);
+    }, 30_000);
+
+    it('rejects a signup policy save if someone joined between validation and the write', async () => {
+      await env.db.update(platformAuthSettings).set({ admission: { mode: 'public' } });
+      const [settings] = await env.db.select().from(platformAuthSettings);
+      // Complete a signup as the audit intent is persisted, before the policy transaction starts.
+      await env.db.execute(sql`CREATE FUNCTION join_before_save() RETURNS trigger AS $$
+        BEGIN
+          INSERT INTO users (id, login, provider_id) VALUES ('late', 'late', 'late');
+          RETURN NEW;
+        END;
+      $$ LANGUAGE plpgsql`);
+      try {
+        await env.db.execute(sql`CREATE TRIGGER signup_during_save AFTER INSERT ON operator_events
+          FOR EACH ROW WHEN (NEW.action = 'config/auth/admission') EXECUTE FUNCTION join_before_save()`);
+        const save = await adminForm('/policy', {
+          revision: String(settings.revision),
+          mode: 'restricted',
+        });
+        expect(save.status).toBe(409);
+        expect((await env.db.select().from(platformAuthSettings))[0]).toEqual(settings);
+      } finally {
+        await env.db.execute(sql`DROP FUNCTION join_before_save() CASCADE`);
+      }
+    });
+
+    it('asks before an Access page policy change that refuses existing accounts', async () => {
+      await env.db.update(platformAuthSettings).set({ admission: { mode: 'public' } });
+      expect((await callback(await start())).status).toBe(302);
+      const [settings] = await env.db.select().from(platformAuthSettings);
+      const fields = { revision: String(settings.revision), mode: 'restricted' };
+
+      const review = await adminForm('/policy', fields);
+      expect(review.status).toBe(200);
+      const page = await review.text();
+      expect(page).toContain('This signup policy leaves nothing that admits');
+      // The Authentication page saves the same policy through its own form.
+      const authReview = await app.fetch(
+        new Request(`${origin}/admin/config/auth/admission`, {
+          method: 'POST',
+          headers: {
+            Cookie: browserAdminCookie,
+            Origin: origin,
+            'Content-Type': 'application/x-www-form-urlencoded',
+          },
+          body: new URLSearchParams(fields).toString(),
+        }),
+        env,
+      );
+      expect(authReview.status).toBe(200);
+      expect(await authReview.text()).toContain('href="/admin/config/auth"');
+      expect((await env.db.select().from(platformAuthSettings))[0].admission).toEqual({
+        mode: 'public',
+      });
+
+      expect((await adminForm('/policy', { ...fields, confirm: confirmation(page) })).status).toBe(
+        302,
+      );
+      expect((await env.db.select().from(platformAuthSettings))[0].admission).toEqual({
+        mode: 'restricted',
+      });
+    }, 30_000);
+  });
   it('backfills a GitHub App installation after successful managed GitHub login', async () => {
     const user = await createTestUser(env.db, 'github-user', 'github', '4242');
     await env.db.insert(platformLoginIdentities).values({
@@ -1188,5 +1451,143 @@ describe('configured platform login routes', () => {
       .set({ enabled: false })
       .where(eq(platformLoginConnections.id, 'github'));
     expect((await app.fetch(new Request(next.url), env)).status).toBe(400);
+  });
+});
+
+describe('session lifetime and sign out everywhere', () => {
+  async function ordinaryUser(login = 'ordinary') {
+    const user = await createTestUser(env.db, login, 'github', `${login}-id`);
+    await env.db.insert(platformLoginIdentities).values({
+      id: crypto.randomUUID(),
+      user_id: user.id,
+      connection_id: 'github',
+      issuer: 'https://github.com',
+      subject: `${login}-id`,
+    });
+    return user;
+  }
+  function session(userId: string) {
+    return createHumanSession(env.db, env.JWT_SECRET, {
+      userId,
+      connectionId: 'github',
+      revision: 1,
+      generation: 1,
+      audience: 'api',
+    });
+  }
+  function me(token: string, path = '', method = 'GET') {
+    return app.fetch(
+      new Request(`${origin}/me${path}`, {
+        method,
+        headers: { Authorization: `Bearer ${token}` },
+      }),
+      env,
+    );
+  }
+  async function liveSessions(userId: string) {
+    return (
+      await env.db
+        .select()
+        .from(platformHumanSessions)
+        .where(eq(platformHumanSessions.user_id, userId))
+    ).filter((row) => row.revoked_at === null);
+  }
+
+  it('keeps a stored lifetime until an administrator changes it, then applies the new one to new sessions only', async () => {
+    // An installation whose settings predate the 7-day default stored 30 days.
+    await env.db.update(platformAuthSettings).set({ session_seconds: 2_592_000 });
+    const [settings] = await env.db.select().from(platformAuthSettings);
+    expect((await (await operator('')).json<{ sessionSeconds: number }>()).sessionSeconds).toBe(
+      2_592_000,
+    );
+    const user = await ordinaryUser();
+    const before = await session(user.id);
+
+    const tooShort = await operator('/session', {
+      revision: settings.revision,
+      sessionSeconds: 60,
+    });
+    expect(tooShort.status).toBe(400);
+    const stale = await operator('/session', {
+      revision: settings.revision + 1,
+      sessionSeconds: 3600,
+    });
+    expect(stale.status).toBe(409);
+    const preview = await operator('/session', {
+      revision: settings.revision,
+      sessionSeconds: 3600,
+      dryRun: true,
+    });
+    expect(await preview.json()).toMatchObject({ dryRun: true, sessionSeconds: 3600 });
+    expect((await env.db.select().from(platformAuthSettings))[0].session_seconds).toBe(2_592_000);
+
+    const applied = await operator('/session', {
+      revision: settings.revision,
+      sessionSeconds: 3600,
+    });
+    expect(await applied.json()).toEqual({ ok: true, sessionSeconds: 3600 });
+    expect((await (await operator('')).json<{ sessionSeconds: number }>()).sessionSeconds).toBe(
+      3600,
+    );
+    const after = await session(user.id);
+    const lifetime = (row: { created_at: string; expires_at: string }) =>
+      (Date.parse(row.expires_at) - Date.now()) / 1000;
+    expect(lifetime(after.session)).toBeLessThanOrEqual(3600);
+    expect(lifetime(before.session)).toBeGreaterThan(29 * 86_400);
+    expect((await me(before.token)).status).toBe(200);
+    const targets = (await env.db.select().from(operatorEvents)).map((event): unknown =>
+      JSON.parse(event.target),
+    );
+    expect(targets).toContainEqual(
+      expect.objectContaining({ action: 'session', sessionSeconds: 3600 }),
+    );
+  });
+
+  it('lets a user sign out everywhere, ending their sessions and nobody else’s', async () => {
+    const user = await ordinaryUser();
+    const browser = await session(user.id);
+    const cli = await session(user.id);
+    const other = await session((await ordinaryUser('other')).id);
+    const response = await me(cli.token, '/sessions/revoke', 'POST');
+    expect(response.status).toBe(200);
+    expect((await me(browser.token)).status).toBe(401);
+    expect((await me(cli.token)).status).toBe(401);
+    expect(await liveSessions(user.id)).toHaveLength(0);
+    expect((await me(other.token)).status).toBe(200);
+  });
+
+  it('lets an administrator sign a user out everywhere', async () => {
+    const user = await ordinaryUser();
+    const browser = await session(user.id);
+    const signOut = (body: { dryRun?: boolean }) =>
+      app.fetch(
+        new Request(`${origin}/operator/v1/users/${user.id}/sign-out`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${operatorToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(body),
+        }),
+        env,
+      );
+    expect(await (await signOut({ dryRun: true })).json()).toMatchObject({
+      dryRun: true,
+      action: 'user.sign-out',
+    });
+    expect((await me(browser.token)).status).toBe(200);
+    expect((await signOut({})).status).toBe(200);
+    expect((await me(browser.token)).status).toBe(401);
+
+    const again = await session(user.id);
+    const dashboard = await app.fetch(
+      new Request(`${origin}/admin/users/${user.id}/sign-out`, {
+        method: 'POST',
+        headers: { Cookie: browserAdminCookie, Origin: origin },
+      }),
+      env,
+    );
+    expect(dashboard.status).toBe(303);
+    expect((await me(again.token)).status).toBe(401);
   });
 });

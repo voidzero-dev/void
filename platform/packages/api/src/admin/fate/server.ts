@@ -66,7 +66,7 @@ export const healthDataView = dataView<HealthRecord>('AdminHealth')({
   checkedAt: true,
 });
 
-export const topProjectDataView = dataView<TopProjectRecord>('AdminTopProject')({
+const topProjectDataView = dataView<TopProjectRecord>('AdminTopProject')({
   id: true,
   user_id: true,
   slug: true,
@@ -78,7 +78,7 @@ export const topProjectDataView = dataView<TopProjectRecord>('AdminTopProject')(
   url: true,
 });
 
-export const dashboardDataView = dataView<DashboardRecord>('AdminDashboard')({
+const dashboardDataView = dataView<DashboardRecord>('AdminDashboard')({
   id: true,
   userCount: true,
   projectCount: true,

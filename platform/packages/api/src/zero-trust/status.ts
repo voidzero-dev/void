@@ -3,6 +3,7 @@ import { sql } from 'drizzle-orm';
 import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { projectZeroTrust } from '../schema.ts';
+import { countPublicRequestsWaitingApproval } from '../security/public-gate.ts';
 import { resolveZeroTrustApplicationEnvironment } from './application.ts';
 import {
   ZeroTrustConfigurationError,
@@ -12,6 +13,25 @@ import {
 } from './configuration.ts';
 import type { ZeroTrustConfiguration } from './configuration.ts';
 import { clientForConfiguration, projectZeroTrustState } from './state.ts';
+
+/** Settings that suit an installation where any employee can publish. */
+function zeroTrustRecommendations(configuration: ZeroTrustConfiguration): Array<string> {
+  if (configuration.publicAccess) {
+    return [];
+  }
+  return [
+    ...(configuration.protectNewProjects
+      ? []
+      : [
+          'New projects start public: configure Zero Trust again with --protect-new-projects, or choose it in Admin → Zero Trust.',
+        ]),
+    ...(configuration.publicApproval === 'admin'
+      ? []
+      : [
+          'Only platform administrators should make projects public: configure Zero Trust again with --public-approval admin, or choose it in Admin → Zero Trust.',
+        ]),
+  ];
+}
 
 /**
  * Installation status from saved state. `check` also asks Cloudflare whether
@@ -43,6 +63,7 @@ export async function zeroTrustStatus(
     state: projectZeroTrustState({ status, desired_protected: desiredProtected }),
     count,
   }));
+  const waitingApproval = await countPublicRequestsWaitingApproval(db);
   let configuration: ZeroTrustConfiguration | null;
   try {
     configuration = await readZeroTrustConfigurationStrict(db);
@@ -58,6 +79,8 @@ export async function zeroTrustStatus(
       checked: false,
       live: null,
       projects: projectCounts,
+      waitingApproval,
+      recommendations: [],
     };
   }
   const checked =
@@ -97,5 +120,7 @@ export async function zeroTrustStatus(
     checked,
     live,
     projects: projectCounts,
+    waitingApproval,
+    recommendations: checked && configuration ? zeroTrustRecommendations(configuration) : [],
   };
 }
