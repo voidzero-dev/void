@@ -184,6 +184,7 @@ describe('per-deploy sandbox integration', () => {
       type: 'service',
       name: '__VOID_SANDBOX',
       service: controllerName,
+      entrypoint: 'SandboxService',
     });
     expect(
       userWorker!.bindings.some((binding) => binding.type === 'durable_object_namespace'),

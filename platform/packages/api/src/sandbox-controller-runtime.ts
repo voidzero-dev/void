@@ -64,7 +64,11 @@ class SandboxCapability extends RpcTarget {
   }
 }
 
-export default class SandboxService extends WorkerEntrypoint<ControllerEnv> {
+/**
+ * The app's `__VOID_SANDBOX` binding targets this named entrypoint. It is not the
+ * default export, so the Worker's own public `fetch` can never forward to a sandbox.
+ */
+export class SandboxService extends WorkerEntrypoint<ControllerEnv> {
   async getSandbox(id: string, options: SandboxOptions = {}): Promise<SandboxCapability> {
     if (!isSandboxId(id)) {
       throw new TypeError(INVALID_SANDBOX_ID_MESSAGE);
@@ -87,6 +91,13 @@ export default class SandboxService extends WorkerEntrypoint<ControllerEnv> {
     return this.env.SANDBOX.getByName(id).fetch(new Request(request, { headers }));
   }
 }
+
+/** The controller's public surface, such as a workers.dev URL, reaches only this. */
+export default {
+  fetch(): Response {
+    return new Response('Not found', { status: 404 });
+  },
+} satisfies ExportedHandler;
 
 type LaunchFailure = { failure?: Error };
 
