@@ -50,7 +50,12 @@ import {
 } from '../shared/package-managers.ts';
 import type { PackageManager } from '../shared/package-managers.ts';
 import { findViteConfig } from '../shared/vite-config.ts';
-import { detectAgents, getOwnVersion, getPackageDir } from './agents.ts';
+import {
+  detectAgents,
+  getOwnVersion,
+  getPackageDir,
+  getVoidPeerDependencyRange,
+} from './agents.ts';
 import { ASTRO_CONFIG, patchAstroConfig } from './astro-config-patch.ts';
 import { connectCloudflare } from './cloudflare-connect.ts';
 import { maybeSetupDeployProject } from './deploy-setup.ts';
@@ -2308,14 +2313,12 @@ function ensureExistingProjectPackage(
   }
 
   // A project that already has Vite or Vite+, directly or through its workspace
-  // root, keeps that toolchain and version.
+  // root, keeps that toolchain.
   const ownVite = pickViteDependencies(getPackageDependencies(pkg, DEPENDENCY_FIELDS));
   const workspace = resolveWorkspaceDeferral(root, pkg);
   const workspaceVite =
     Object.keys(ownVite).length === 0 && workspace
-      ? pickViteDependencies(
-          getPackageDependencies(readPackageJson(workspace.workspaceRoot) ?? {}, DEPENDENCY_FIELDS),
-        )
+      ? inheritedViteDependencies(workspace.workspaceRoot)
       : {};
   const inheritsVite = Object.keys(workspaceVite).length > 0;
   const addVitePlus = viteSetup && Object.keys(ownVite).length === 0 && !inheritsVite;
@@ -2395,6 +2398,24 @@ function pickViteDependencies(dependencies: Record<string, string>): Record<stri
   return Object.fromEntries(
     Object.entries(dependencies).filter(([name]) => name === 'vite' || name === 'vite-plus'),
   );
+}
+
+/**
+ * What a workspace member without its own Vite uses. A complete Vite+ setup is
+ * shared as in the starter path. A plain Vite root may predate the Vite
+ * version Void requires, so the member gets Void's supported range.
+ */
+function inheritedViteDependencies(workspaceRoot: string): Record<string, string> {
+  const rootVite = pickViteDependencies(
+    getPackageDependencies(readPackageJson(workspaceRoot) ?? {}, DEPENDENCY_FIELDS),
+  );
+  if (rootVite['vite-plus']) {
+    return rootVite.vite?.startsWith('npm:@voidzero-dev/vite-plus-core@') ||
+      rootVite.vite?.startsWith('catalog:')
+      ? rootVite
+      : {};
+  }
+  return rootVite.vite ? { vite: getVoidPeerDependencyRange('vite') } : {};
 }
 
 function getBasicVoidViteConfig(vitePlus: boolean): string {

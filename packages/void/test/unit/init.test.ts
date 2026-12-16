@@ -42,6 +42,10 @@ import { LATEST_KNOWN_COMPAT_DATE } from '../../src/cli/wrangler.ts';
 import { buildDrizzleKitSpawnEnv } from '../../src/cli/yarn-pnp.ts';
 import { readConfig } from '../../src/config.ts';
 
+const voidPackageJson = JSON.parse(
+  readFileSync(join(import.meta.dirname, '../../package.json'), 'utf8'),
+) as { peerDependencies: { vite: string } };
+
 type Prompts = typeof import('@voidzero-dev/vite-plus-prompts');
 type PromptAnswer<T> = T | symbol | undefined | Promise<T | symbol | undefined>;
 
@@ -5465,11 +5469,25 @@ export default config;
   });
 
   it.each([
-    ['Vite+', { 'vite-plus': 'catalog:', vite: 'npm:@voidzero-dev/vite-plus-core@1.6.0' }, 'vp'],
-    ['plain Vite', { vite: '^8.4.2' }, 'vite'],
+    [
+      'Vite+',
+      { 'vite-plus': 'catalog:', vite: 'npm:@voidzero-dev/vite-plus-core@1.6.0' },
+      { 'vite-plus': 'catalog:', vite: 'npm:@voidzero-dev/vite-plus-core@1.6.0' },
+      'vp',
+    ],
+    ['plain Vite', { vite: '^7.1.0' }, { vite: voidPackageJson.peerDependencies.vite }, 'vite'],
+    [
+      'partial Vite+',
+      { 'vite-plus': '^1.0.0' },
+      {
+        'vite-plus': SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES['vite-plus'],
+        vite: SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES.vite,
+      },
+      'vp',
+    ],
   ] as const)(
     'keeps the workspace %s for an existing member without its own Vite',
-    async (_, rootDevDependencies, bin) => {
+    async (_, rootDevDependencies, memberViteDependencies, bin) => {
       const wsroot = mkdtempSync(join(tmpdir(), 'void-init-'));
       try {
         writeFileSync(join(wsroot, 'pnpm-workspace.yaml'), "packages:\n  - 'packages/*'\n");
@@ -5486,7 +5504,10 @@ export default config;
         await runInitCommand(member);
 
         const pkg = JSON.parse(readFileSync(join(member, 'package.json'), 'utf8'));
-        expect(pkg.devDependencies).toEqual({ void: expect.any(String), ...rootDevDependencies });
+        expect(pkg.devDependencies).toEqual({
+          void: expect.any(String),
+          ...memberViteDependencies,
+        });
         expect(pkg.scripts).toEqual({
           dev: bin === 'vp' ? 'vp dev' : 'vite',
           build: `${bin} build`,
