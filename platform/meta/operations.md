@@ -185,9 +185,9 @@ Releases with the content-addressed Worker module store ([design doc 0097](./des
 
 From the release where dispatch strips every asserted `Void-*` header ([design record 0103](./design-docs/0103-void-http-headers.md#rollback-floor)), the API deploys projects with `__VOID_ACCESS_IDENTITY` set to `2`. That value tells the project's runtime that dispatch already deleted forged asserted headers, so the runtime stops deleting them itself. A dispatch from before that release only deletes `Void-Access-*` and `X-Void-Original-URL`, so projects deployed since would trust any other forged asserted header it lets through.
 
-That release is a rollback floor. Its runtime manifest declares `safetyProtocols.headerStrip: 1`, and the installation checkpoint records it before any Worker deploys. `void platform rollback` and `void platform upgrade --runtime` refuse a runtime that declares less. Roll forward with `void platform upgrade` instead.
+That release is a rollback floor. Its runtime manifest declares `safetyProtocols.headerStrip: 1`. An upgrade that crosses it pauses application traffic and the API until the new dispatch is live, and activation records it in the installation checkpoint. `void platform rollback` and `void platform upgrade --runtime` then refuse a runtime that declares less. Roll forward with `void platform upgrade` instead.
 
-On Void Cloud, `void platform worker rollback dispatch` and `rollback-all` don't check the floor yet. Don't roll dispatch back to a release before the strip. Roll forward instead.
+On Void Cloud, deploys tag each dispatch version with its platform release from that release on. `void platform worker rollback dispatch` and `rollback-all` refuse a dispatch version without a release tag, since it may predate the strip. A dispatch version created by a secret change may also lack the tag; choose a tagged version or roll forward.
 
 ## Secrets
 

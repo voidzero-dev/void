@@ -14,6 +14,7 @@ import { getDeployment } from '../../src/db.ts';
 import { app } from '../../src/index.ts';
 import { getProjectDeploymentWorkerName, getProjectQueueName } from '../../src/naming.ts';
 import { loadSandboxDeploymentPageProjection } from '../../src/operator/sandbox-operations.ts';
+import type { WorkerVersion } from '../../src/provisioning/workers-versions.ts';
 import {
   advanceProxyTokenRotation,
   reconcileProxyTokenRotations,
@@ -260,7 +261,12 @@ test.runIf(Boolean(process.env.VOID_TEST_DATABASE_URL))(
     expect(inventoryRead).toBe(true);
   },
 );
-function cloudflareWorkerStub(failScript?: string) {
+const RELEASED = { 'workers/tag': '1.18.0' };
+
+function cloudflareWorkerStub(
+  failScript?: string,
+  previousAnnotations: WorkerVersion['annotations'] = RELEASED,
+) {
   return vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const url = String(input);
     const script = /\/scripts\/([^/]+)/.exec(url)?.[1];
@@ -279,7 +285,12 @@ function cloudflareWorkerStub(failScript?: string) {
     if (url.endsWith('/versions')) {
       return Response.json({
         success: true,
-        result: { items: [{ id: 'previous' }, { id: 'current' }] },
+        result: {
+          items: [
+            { id: 'previous', annotations: previousAnnotations },
+            { id: 'current', annotations: RELEASED },
+          ],
+        },
       });
     }
     if (url.endsWith('/deployments')) {
@@ -972,6 +983,23 @@ describe('operator installation-aware system and worker operations', () => {
     expect(fetch.mock.calls.every(([, init]) => init?.method !== 'POST')).toBe(true);
     expect(await env.db.select().from(platformEvents)).toEqual([]);
     expect((await req('/workers/rollback-all', {})).status).toBe(400);
+  });
+  // Record 0103: projects deployed since the header strip trust dispatch to delete forged asserted
+  // headers. Untagged dispatch versions predate it.
+  test('refuses to roll dispatch back to a version without a release tag', async () => {
+    const fetch = cloudflareWorkerStub(undefined, {});
+    const single = await req('/workers/dispatch/rollback', { versionId: 'previous' });
+    expect(single.status).toBe(409);
+    expect(await single.json()).toMatchObject({
+      message: expect.stringContaining('no platform release tag'),
+    });
+    expect((await req('/workers/rollback-all', { dryRun: true })).status).toBe(409);
+    // Other Workers don't depend on the tag.
+    expect(
+      (await req('/workers/api/rollback', { versionId: 'previous', dryRun: true })).status,
+    ).toBe(200);
+    expect(fetch.mock.calls.every(([, init]) => init?.method !== 'POST')).toBe(true);
+    expect(await env.db.select().from(platformEvents)).toEqual([]);
   });
   test('bulk rollback pins reviewed targets, stops after failure, and persists partial outcomes', async () => {
     const fetch = cloudflareWorkerStub('void-api-staging');
