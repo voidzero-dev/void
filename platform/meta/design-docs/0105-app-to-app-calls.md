@@ -110,6 +110,10 @@ There are two kinds of call, and the callee tells them apart with `getUser()`:
 
 ### What an app author writes
 
+This API is a starting point, not a final design. It is clearer than earlier drafts but not
+perfect, and it is open to refinement, including during implementation. The identity, transport
+and checks underneath don't depend on its exact shape.
+
 The inbox (callee):
 
 ```ts
@@ -608,7 +612,8 @@ All ten decisions are approved.
    for one; `getCaller()` returns `{ app }`; and `callApp(name, input, init?)` from `void/apps`,
    which carries the person automatically and has a 5-second default timeout that any `signal`
    replaces. Route paths written out in config, a typed `apps.inbox` object and a general `fetch`
-   were all rejected as harder to read.
+   were all rejected as harder to read. The approval is for this API as a starting point: it isn't
+   final, and it may still change, including during implementation.
 5. **Routes that take calls with no person never key on a person the caller supplies**
    (approved). The one
    exception is a change signal that names a person and carries no content.
