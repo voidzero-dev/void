@@ -105,26 +105,29 @@ import { defineConfig } from 'void/config';
 
 export default defineConfig({
   apps: {
-    inbox: { project: 'inbox' },
+    inbox: { project: 'inbox-prod' },
   },
 });
 ```
 
+The key, `inbox`, is the name the dashboard's code uses: it becomes the property `apps.inbox`.
+`project` is the platform project it calls, here `inbox-prod`. Neither is a hostname.
+
 ```ts
 // dashboard/routes/api/inbox.ts
 import { defineHandler } from 'void';
-import { app } from 'void/apps';
+import { apps } from 'void/apps';
 
 // Person-bound: the inbox sees the person who made this request.
 export const GET = defineHandler(async (c) => {
-  const res = await app('inbox').fetch('/api/notifications', { person: true });
+  const res = await apps.inbox.fetch('/api/notifications', { person: true });
   return c.json(await res.json());
 });
 
 // Person-bound, with a body.
 export const POST = defineHandler(async (c) => {
   const { id } = await c.req.json<{ id: string }>();
-  await app('inbox').fetch(`/api/notifications/${id}/read`, { method: 'POST', person: true });
+  await apps.inbox.fetch(`/api/notifications/${id}/read`, { method: 'POST', person: true });
   return c.body(null, 204);
 });
 ```
@@ -133,10 +136,10 @@ export const POST = defineHandler(async (c) => {
 // dashboard/routes/api/badge.ts: the person's own unread count is per-person data, so it is
 // person-bound too. A short signal keeps a slow inbox off the page's critical path.
 import { defineHandler } from 'void';
-import { app } from 'void/apps';
+import { apps } from 'void/apps';
 
 export const GET = defineHandler(async (c) => {
-  const res = await app('inbox').fetch('/api/notifications/count', {
+  const res = await apps.inbox.fetch('/api/notifications/count', {
     person: true,
     signal: AbortSignal.timeout(1000),
   });
@@ -153,7 +156,7 @@ import { defineConfig } from 'void/config';
 export default defineConfig({
   callers: {
     dashboard: {
-      project: 'dashboard',
+      project: 'dashboard-prod',
       person: [
         'GET /api/notifications',
         'GET /api/notifications/count',
@@ -186,7 +189,9 @@ The types:
 
 ```ts
 // void/apps
-export function app(name: AppName): AppClient; // AppName is generated from `apps`
+// Generated from the caller's `apps` config: one property per key, so a typo fails type checking.
+// For `apps: { inbox: { project: 'inbox-prod' } }`, AppName is 'inbox'.
+export const apps: { readonly [K in AppName]: AppClient };
 export interface AppClient {
   fetch(input: string | Request, init?: AppRequestInit): Promise<Response>;
 }
@@ -235,14 +240,14 @@ Worker streams without buffering is [open](#open-questions).
    Access. Because the dashboard's production routing entry declares `apps`, dispatch also adds a
    person grant (see below) as `X-Void-Auth-Person`. The runtime takes it out of the request
    before app code runs and keeps it request-local.
-2. **The dashboard calls `app('inbox').fetch(...)`.** The SDK sends the request to the
+2. **The dashboard calls `apps.inbox.fetch(...)`.** The SDK sends the request to the
    `__VOID_APP_INBOX` binding. With `person: true` it attaches the grant. Without it, the call is
    project-only. It also attaches the current call depth (see [loops](#limits-and-loops)).
 3. **The binding is a service binding to a new dispatch entrypoint, `AppCallDispatcher`.** The API
    injects one per declared app when it deploys the dashboard's production deployment, like the
    proxy bindings:
-   `{ type: 'service', name: '__VOID_APP_INBOX', service: dispatch, entrypoint: 'AppCallDispatcher', props: { caller: dashboardId, target: { projectId: inboxId, slug: 'inbox' } } }`.
-   The deploy resolves `project: 'inbox'` to the project's ID, so a slug that is later deleted and
+   `{ type: 'service', name: '__VOID_APP_INBOX', service: dispatch, entrypoint: 'AppCallDispatcher', props: { caller: dashboardId, target: { projectId: inboxId, slug: 'inbox-prod' } } }`.
+   The deploy resolves `project: 'inbox-prod'` to the project's ID, so a slug that is later deleted and
    taken by another project fails closed instead of reaching the new owner.
 4. **Dispatch checks the call** in the same order as public traffic, and answers any failure
    itself, so the inbox Worker never runs:
@@ -405,7 +410,7 @@ callee.**
   ```ts
   callers: {
     dashboard: {
-      project: 'dashboard',
+      project: 'dashboard-prod',
       person: [{ route: 'POST /api/feedback/:app', unknown: 'allow' }],
     },
   },
@@ -426,18 +431,25 @@ Live updates are project-only change signals. The inbox declares the dashboard i
 dashboard lists the inbox in `callers`:
 
 ```ts
+// inbox/void.config.ts, alongside `callers`
+apps: {
+  dashboard: { project: 'dashboard-prod' },
+},
+```
+
+```ts
 // dashboard/void.config.ts, alongside `apps`
 callers: {
-  inbox: { project: 'inbox', projectOnly: ['POST /api/hooks/inbox'] },
+  inbox: { project: 'inbox-prod', projectOnly: ['POST /api/hooks/inbox'] },
 },
 ```
 
 ```ts
 // inbox/src/notify.ts
-import { app } from 'void/apps';
+import { apps } from 'void/apps';
 
 export async function notificationsChanged(email: string) {
-  await app('dashboard').fetch('/api/hooks/inbox', {
+  await apps.dashboard.fetch('/api/hooks/inbox', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ email }),
@@ -495,7 +507,7 @@ carry a WebSocket upgrade. A person-bound upgrade to a callee room would reuse t
     caller: { name: 'dashboard', person: { email: 'person@example.com' } },
   });
 
-  // In the dashboard's tests: a stand-in inbox for app('inbox').
+  // In the dashboard's tests: a stand-in inbox for apps.inbox.
   const env = await createTestEnv({
     apps: { inbox: () => Response.json({ unread: 3 }) },
   });
@@ -511,8 +523,8 @@ carry a WebSocket upgrade. A person-bound upgrade to a callee room would reuse t
 which Workers Free includes:
 
 - The caller's `apps.inbox` becomes
-  `services: [{ binding: '__VOID_APP_INBOX', service: 'inbox', entrypoint: 'VoidAppCall', props: { caller: 'dashboard' } }]`,
-  where `inbox` is the other app's Worker name.
+  `services: [{ binding: '__VOID_APP_INBOX', service: 'inbox-prod', entrypoint: 'VoidAppCall', props: { caller: 'dashboard-prod' } }]`,
+  where `inbox-prod` is the other app's Worker name.
 - The callee's `callers` generates a `VoidAppCall` entrypoint that checks `ctx.props.caller` and
   the route with the shared matcher, sets the caller and runs the app's `fetch`.
 - There is no dispatch, so no grant. The caller's runtime sends the person it signed in itself
@@ -608,8 +620,10 @@ trusted (see [native deploys](#native-cloudflare-deploys)).
    is created. The cost is privacy: the callee learns the verified identity of someone who never
    used it.
 4. **The API:** `apps` and `callers` in `void.config.ts`, `person` and `projectOnly` route lists,
-   `app(name).fetch(input, { person: true })` from `void/apps`, `getCaller()` from `void`, and a
+   `apps.inbox.fetch(input, { person: true })` from `void/apps`, `getCaller()` from `void`, and a
    5-second default timeout replaced by any `signal`. `getUser()` stays `null` on app calls.
+   `apps` is a typed object that mirrors `apps: { inbox }` in `void.config.ts`, so where the name
+   comes from is visible at a glance.
 5. **Project-only routes never key on a person the caller supplies.** The one exception is a
    change signal that names a person and carries no content.
 6. **Platform state:** a new `appCallers` field in `RoutingEntry`, written at cutover, and a new
@@ -716,6 +730,9 @@ real account.
   `Void-App-Error`.
 - **A dev credential between dev servers.** The dev person is a free-form environment variable,
   so a machine key would protect nothing.
+- **`app(name)`, a function that takes the app name as a string.** The string reads like a
+  hostname or a project name, and hides the link to the `apps` key in `void.config.ts`. A typed
+  `apps` object shows that link.
 - **The proxy as the hop.** Every Worker already has `__VOID_PROXY`, and its `dispatchToWorker`
   calls a project's Worker (`platform/packages/proxy/src/dispatch.ts:77-146`). But it resolves the
   Worker through a PostgreSQL lookup in the API on every call, and posts to `/__void/*` handlers.
