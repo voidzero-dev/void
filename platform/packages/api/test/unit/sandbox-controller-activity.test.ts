@@ -19,7 +19,8 @@ describe('managed Sandbox activity writes through actual Workers RPC', () => {
     writeFileSync(
       join(temporary, 'controller.ts'),
       `
-import SandboxService, { SandboxController } from ${JSON.stringify(join(root, 'platform/packages/api/src/sandbox-controller-runtime.ts'))};
+import { SandboxService as Service, SandboxController } from ${JSON.stringify(join(root, 'platform/packages/api/src/sandbox-controller-runtime.ts'))};
+export { default } from ${JSON.stringify(join(root, 'platform/packages/api/src/sandbox-controller-runtime.ts'))};
 export class Native extends SandboxController {
   activityWrites = 0;
   #native = {
@@ -67,7 +68,7 @@ export class Native extends SandboxController {
   writes() { return this.activityWrites; }
   async check() { await this.alarm(); return this.invoke('running', []); }
 }
-export default class extends SandboxService {
+export class SandboxService extends Service {
   async writes(id) { return this.env.SANDBOX.getByName(id).writes(); }
   async check(id) { return this.env.SANDBOX.getByName(id).check(); }
 }
@@ -148,7 +149,9 @@ export default { async fetch(request, env) {
             name: 'application',
             scriptPath: join(temporary, 'application.mjs'),
             routes: ['*/*'],
-            serviceBindings: { __VOID_SANDBOX: 'controller' },
+            serviceBindings: {
+              __VOID_SANDBOX: { name: 'controller', entrypoint: 'SandboxService' },
+            },
           },
         ],
       }),
