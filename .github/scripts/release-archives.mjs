@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { appendFileSync, mkdirSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path/posix';
+import { promisify } from 'node:util';
 import { inspectPackage } from './packed-registry.mjs';
 import { publicPackages, releasePolicy } from './release-policy.ts';
 
@@ -43,38 +44,70 @@ export async function publicationPlan(packages, tag, request = fetch) {
     tag,
     packages.map((p) => p.manifest),
   );
-  const pending = [];
-  for (const {
-    manifest: { name, version },
-    integrity,
-    tarball,
-  } of packages) {
-    const response = await request('https://registry.npmjs.org/' + name.replace('/', '%2f'), {
-      signal: AbortSignal.timeout(20_000),
-    });
-    if (!response.ok && response.status !== 404) {
-      throw new Error('Registry check failed for ' + name + ': ' + response.status);
-    }
-    const data = response.ok ? await response.json() : {};
-    const published = data.versions?.[version];
-    if (published) {
-      assert.equal(
-        published.dist.integrity,
-        integrity,
-        'Different archive already published for ' + name,
-      );
-      assert.equal(data['dist-tags'][npmTag], version, 'Check the existing npm tag for ' + name);
-      continue;
-    }
-    assert(!data.time?.[version], name + '@' + version + ' was unpublished');
-    pending.push(tarball);
-  }
-  return { npmTag, pending };
+  const checks = await Promise.all(
+    packages.map(async ({ manifest: { name, version }, integrity, tarball }) => {
+      const response = await request('https://registry.npmjs.org/' + name.replace('/', '%2f'), {
+        signal: AbortSignal.timeout(20_000),
+      });
+      if (!response.ok && response.status !== 404) {
+        throw new Error('Registry check failed for ' + name + ': ' + response.status);
+      }
+      const data = response.ok ? await response.json() : {};
+      const published = data.versions?.[version];
+      if (published) {
+        assert.equal(
+          published.dist.integrity,
+          integrity,
+          'Different archive already published for ' + name,
+        );
+        assert.equal(data['dist-tags'][npmTag], version, 'Check the existing npm tag for ' + name);
+        return null;
+      }
+      assert(!data.time?.[version], name + '@' + version + ' was unpublished');
+      return tarball;
+    }),
+  );
+  return { npmTag, pending: checks.filter(Boolean) };
 }
 
+// Each batch settles before any dependent package starts. The starter resolves
+// the matching CLI and adapters dynamically, outside its manifest.
+/**
+ * @template { {manifest: {name: string, dependencies?: object, optionalDependencies?: object, peerDependencies?: object}} } T
+ * @param {T[]} packages
+ * @param {(pkg: T) => Promise<void>} upload
+ */
+export async function publishInOrder(packages, upload) {
+  const remaining = new Map(packages.map((pkg) => [pkg.manifest.name, pkg]));
+  while (remaining.size) {
+    const batch = [...remaining.values()]
+      .filter(({ manifest }) => {
+        if (manifest.name === 'create-void') {
+          return remaining.size === 1;
+        }
+        return !Object.keys({
+          ...manifest.dependencies,
+          ...manifest.optionalDependencies,
+          ...manifest.peerDependencies,
+        }).some((name) => remaining.has(name));
+      })
+      .slice(0, 5);
+    assert(batch.length, 'Circular release dependencies');
+    const results = await Promise.allSettled(batch.map(upload));
+    const failed = results.find((result) => result.status === 'rejected');
+    if (failed) {
+      throw failed.reason;
+    }
+    for (const pkg of batch) {
+      remaining.delete(pkg.manifest.name);
+    }
+  }
+}
+
+const npm = promisify(execFile);
 if (process.argv[1] === import.meta.filename) {
   const [mode, dir] = process.argv.slice(2);
-  assert(['pack', 'verify', 'publish'].includes(mode));
+  assert(['pack', 'verify', 'rehearse', 'publish'].includes(mode));
   const packages = readArchives(dir, mode === 'pack');
   const hash = digest(packages, process.env.GITHUB_SHA);
   if (mode === 'pack') {
@@ -84,25 +117,33 @@ if (process.argv[1] === import.meta.filename) {
     }
   } else {
     assert.equal(hash, process.env.RELEASE_DIGEST, 'Release archive digest mismatch');
-    if (mode === 'publish') {
-      assert.equal(process.env.GITHUB_REF_TYPE, 'tag');
-      const { pending, npmTag } = await publicationPlan(packages, process.env.GITHUB_REF_NAME);
-      for (const file of pending) {
-        execFileSync(
-          'npm',
-          [
-            'publish',
-            file,
-            '--access',
-            'public',
-            '--tag',
-            npmTag,
-            '--ignore-scripts',
-            '--registry=https://registry.npmjs.org',
-          ],
-          { stdio: 'inherit' },
-        );
+    if (mode === 'publish' || mode === 'rehearse') {
+      const dry = mode === 'rehearse';
+      if (!dry) {
+        assert.equal(process.env.GITHUB_REF_TYPE, 'tag');
       }
+      const { npmTag, pending = [] } = dry
+        ? releasePolicy('v' + packages[0].manifest.version, publicPackages())
+        : await publicationPlan(packages, process.env.GITHUB_REF_NAME);
+      const selected = dry ? packages : packages.filter((pkg) => pending.includes(pkg.tarball));
+      await publishInOrder(selected, async ({ tarball, integrity, manifest }) => {
+        const { stdout } = await npm('npm', [
+          'publish',
+          tarball,
+          '--access',
+          'public',
+          '--tag',
+          npmTag,
+          '--ignore-scripts',
+          '--registry=https://registry.npmjs.org',
+          ...(dry ? ['--dry-run', '--offline', '--json'] : []),
+        ]);
+        if (dry) {
+          const report = JSON.parse(stdout);
+          assert.equal((report[manifest.name] ?? report).integrity, integrity);
+        }
+        console.log(dry ? 'Rehearsed' : 'Published', manifest.name, manifest.version);
+      });
     }
   }
 }

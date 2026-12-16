@@ -81,6 +81,11 @@ jobs:
           node --test .github/scripts/release-*.test.mjs
           vp run build
           node .github/scripts/release-archives.mjs pack "$RUNNER_TEMP/packages"
+      - name: Rehearse npm publication offline
+        if: steps.release.outputs.candidate || github.event_name == 'workflow_dispatch'
+        env:
+          RELEASE_DIGEST: ${{ steps.pack.outputs.digest }}
+        run: node .github/scripts/release-archives.mjs rehearse "$RUNNER_TEMP/packages"
       - id: upload
         if: steps.scope.outputs.suite != 'skip'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
