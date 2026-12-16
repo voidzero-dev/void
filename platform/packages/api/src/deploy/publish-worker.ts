@@ -455,8 +455,9 @@ export async function publishWorkerDeployment(input: {
   // deployment as live, failed or compensating, all of which stop here.
   // Known gap: a takeover writes its intent inside the admission transaction,
   // before that status commits, and no committed row marks it earlier. Until
-  // it commits, a stale KV read lets one more host move start. Closing that
-  // needs a committed takeover record or the project lock before each move.
+  // it commits, a stale KV read lets one more batch of host moves start.
+  // Closing that needs a committed takeover record or the project lock before
+  // each batch.
   const assertOwnsCutover = async (): Promise<void> => {
     const intent = parseCutoverMarker(
       await context.env.ROUTING.get(cutoverIntentKey(deployment.id)),

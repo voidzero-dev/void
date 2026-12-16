@@ -119,6 +119,12 @@ const binding = {
   className: 'WorkspaceDurableObject',
   storage: 'sqlite' as const,
 };
+/** One more class than move at once, so a pass moves its hosts in two batches. */
+const twoBatches = Array.from({ length: HOST_MOVES_AT_ONCE + 1 }, (_, index) => ({
+  ...binding,
+  bindingName: `CLASS_${index}`,
+  className: `Class${index}DurableObject`,
+}));
 
 beforeAll(async () => {
   env = await setupEnv();
@@ -2528,10 +2534,9 @@ describe('managed native Durable Objects', () => {
   });
 
   it('stops moving class hosts once another deployment takes over the cutover', async () => {
-    const counter = { ...binding, bindingName: 'COUNTER', className: 'CounterDurableObject' };
-    const first = await deploy('one', [binding, counter]);
+    const first = await deploy('one', twoBatches);
     const workers = await Promise.all(
-      [binding, counter].map((value) => durableObjectWorkerName(project.id, value.className)),
+      twoBatches.map((value) => durableObjectWorkerName(project.id, value.className)),
     );
     // Once the next release lands on its first host, a later deployment takes
     // over the cutover: it writes its own owner into the cutover intent.
@@ -2559,7 +2564,7 @@ describe('managed native Durable Objects', () => {
       return response;
     });
 
-    const result = await deploy('two', [binding, counter]);
+    const result = await deploy('two', twoBatches);
 
     expect(superseded).toBeDefined();
     expect(result.id).toBeUndefined();
@@ -2569,15 +2574,17 @@ describe('managed native Durable Objects', () => {
           (value) => value.name === '__VOID_DURABLE_DEPLOYMENT',
         )?.text,
     );
-    expect(releasesWritten.filter((release) => release === superseded)).toHaveLength(1);
-    expect(workers.map(currentRelease)).toEqual([first.id, first.id]);
+    // The batch in flight lands, and the next one never starts.
+    expect(releasesWritten.filter((release) => release === superseded)).toHaveLength(
+      HOST_MOVES_AT_ONCE,
+    );
+    expect(workers.map(currentRelease)).toEqual(workers.map(() => first.id));
   });
 
   it('stops moving class hosts after a committed takeover even when its cutover read is stale', async () => {
-    const counter = { ...binding, bindingName: 'COUNTER', className: 'CounterDurableObject' };
-    const first = await deploy('one', [binding, counter]);
+    const first = await deploy('one', twoBatches);
     const workers = await Promise.all(
-      [binding, counter].map((value) => durableObjectWorkerName(project.id, value.className)),
+      twoBatches.map((value) => durableObjectWorkerName(project.id, value.className)),
     );
     // Once the next release lands on its first host, a takeover commits: the
     // deployment row leaves its cutover status. Workers KV is eventually
@@ -2620,7 +2627,7 @@ describe('managed native Durable Objects', () => {
       return response;
     });
 
-    const result = await deploy('two', [binding, counter]);
+    const result = await deploy('two', twoBatches);
 
     expect(superseded).toBeDefined();
     expect(result.id).toBeUndefined();
@@ -2630,8 +2637,11 @@ describe('managed native Durable Objects', () => {
           (value) => value.name === '__VOID_DURABLE_DEPLOYMENT',
         )?.text,
     );
-    expect(releasesWritten.filter((release) => release === superseded)).toHaveLength(1);
-    expect(workers.map(currentRelease)).toEqual([first.id, first.id]);
+    // The batch in flight lands, and the next one never starts.
+    expect(releasesWritten.filter((release) => release === superseded)).toHaveLength(
+      HOST_MOVES_AT_ONCE,
+    );
+    expect(workers.map(currentRelease)).toEqual(workers.map(() => first.id));
   });
 
   it('leaves class hosts on the deployment that took over when the superseded one restores them before it goes live', async () => {
@@ -2824,15 +2834,10 @@ describe('managed native Durable Objects', () => {
   });
 
   it('keeps time to move back every batch of hosts it has moved', async () => {
-    const classes = Array.from({ length: HOST_MOVES_AT_ONCE + 1 }, (_, index) => ({
-      ...binding,
-      bindingName: `CLASS_${index}`,
-      className: `Class${index}DurableObject`,
-    }));
-    const first = await deploy('one', classes);
-    const second = await deploy('two', classes);
+    const first = await deploy('one', twoBatches);
+    const second = await deploy('two', twoBatches);
     const workers = await Promise.all(
-      classes.map((value) => durableObjectWorkerName(project.id, value.className)),
+      twoBatches.map((value) => durableObjectWorkerName(project.id, value.className)),
     );
     const deadline = Date.now() + 300_000;
     // The first batch takes 100 seconds to move. Moving the next may then use
@@ -3469,15 +3474,14 @@ describe('managed native Durable Objects', () => {
   });
 
   /**
-   * Two class hosts on the second of two deployments, and a hook that runs
-   * after each rollback upload that moves a host to the first.
+   * Class hosts in two batches on the second of two deployments, and a hook
+   * that runs after each rollback upload that moves a host to the first.
    */
-  async function rollbackTwoHosts(afterMove: (moved: number) => Promise<void>) {
-    const counter = { ...binding, bindingName: 'COUNTER', className: 'CounterDurableObject' };
-    const first = await deploy('one', [binding, counter]);
-    const second = await deploy('two', [binding, counter]);
+  async function rollbackTwoBatches(afterMove: (moved: number) => Promise<void>) {
+    const first = await deploy('one', twoBatches);
+    const second = await deploy('two', twoBatches);
     const workers = await Promise.all(
-      [binding, counter].map((value) => durableObjectWorkerName(project.id, value.className)),
+      twoBatches.map((value) => durableObjectWorkerName(project.id, value.className)),
     );
     let moved = 0;
     const stubbed = globalThis.fetch;
@@ -3497,7 +3501,7 @@ describe('managed native Durable Objects', () => {
     (await env.db.select().from(deployments).where(eq(deployments.source, 'rollback-lease')))[0];
 
   it('stops moving class hosts for a rollback once its lease is taken over', async () => {
-    const result = await rollbackTwoHosts(async (moved) => {
+    const result = await rollbackTwoBatches(async (moved) => {
       if (moved !== 1) {
         return;
       }
@@ -3511,20 +3515,20 @@ describe('managed native Durable Objects', () => {
     });
 
     expect(result.response.status).toBe(409);
-    expect(result.moved()).toBe(1);
+    expect(result.moved()).toBe(HOST_MOVES_AT_ONCE);
     expect(result.workers.map(currentRelease)).toEqual(
       expect.arrayContaining([result.first.id, result.second.id]),
     );
     expect(JSON.parse((await leaseRow()).manifest!)).toMatchObject({ ownerId: 'another-rollback' });
   });
 
-  it('keeps its rollback lease fresh between class host moves', async () => {
+  it('keeps its rollback lease fresh between batches of class host moves', async () => {
     const ages: Array<number> = [];
-    const result = await rollbackTwoHosts(async (moved) => {
+    const result = await rollbackTwoBatches(async (moved) => {
       const lease = await leaseRow();
       ages.push(Date.now() - databaseTimestampMs(lease.updated_at)!);
       if (moved === 1) {
-        // The first move took longer than a running lease stays unadoptable.
+        // The first batch took longer than a running lease stays unadoptable.
         await env.db
           .update(deployments)
           .set({ updated_at: new Date(Date.now() - 31 * 60 * 1000).toISOString() })
@@ -3533,10 +3537,10 @@ describe('managed native Durable Objects', () => {
     });
 
     expect(result.response.status).toBe(200);
-    expect(result.moved()).toBe(2);
-    expect(ages).toHaveLength(2);
-    expect(ages[1]).toBeLessThan(60_000);
-    expect(result.workers.map(currentRelease)).toEqual([result.first.id, result.first.id]);
+    expect(result.moved()).toBe(twoBatches.length);
+    expect(ages).toHaveLength(twoBatches.length);
+    expect(ages.at(-1)).toBeLessThan(60_000);
+    expect(result.workers.map(currentRelease)).toEqual(result.workers.map(() => result.first.id));
   });
 
   it('rejects an unconfirmed destructive rollback before moving any class host', async () => {
