@@ -840,7 +840,7 @@ export {
 export type { PageError, ErrorPageProps } from './types.ts';
 export {
   pageBoundarySlots,
-  clientPageError,
+  reportPageError,
   showTerminalPageError,
   type ClientPageBoundary,
 } from './boundary-client.ts';

@@ -1,7 +1,10 @@
 import type { Context } from 'hono';
 import { nonceAttr } from '../../pages/head.ts';
 import { requestNonce } from '../../pages/nonce.ts';
-import { renderDefaultErrorPage } from './error-pages/index.ts';
+import { logPageError } from '../../pages/page-error-log.ts';
+import { requestPageErrorId } from '../../pages/page-error.ts';
+import { pageFallbackDevDetail, pageFallbackDocument } from '../../pages/page-fallback/index.ts';
+import { renderDefaultNotFoundPage } from './error-pages/index.ts';
 import type { RuntimeEnvironment } from './worker.ts';
 
 type ErrorPageStatus = 404 | 500;
@@ -589,16 +592,34 @@ export function createErrorRenderer(options: ErrorRendererOptions): ErrorRendere
   }
 
   function renderErrorPage(
+    request: Request,
     status: ErrorPageStatus,
-    title: string,
     error: unknown,
     nonce: string | undefined,
   ): string {
-    const page = renderDefaultErrorPage(status, nonce);
-    const html = injectErrorAssetCss(page, getErrorAssetCss(error));
-    return dev && status === 500 && error
-      ? injectDevErrorOverlay(html, renderDevErrorOverlay(status, title, error, nonce))
-      : html;
+    if (status === 404) {
+      return injectErrorAssetCss(renderDefaultNotFoundPage(nonce), getErrorAssetCss(error));
+    }
+    const url = new URL(request.url);
+    const attr = nonceAttr(nonce);
+    return pageFallbackDocument(
+      {
+        status,
+        origin: 'server',
+        id: requestPageErrorId(request),
+        url: url.pathname + url.search,
+        time: new Date(),
+        ...(dev &&
+          error !== undefined && {
+            dev: pageFallbackDevDetail(error, undefined, options.projectRoot),
+          }),
+      },
+      attr,
+      // Void's dev client reloads the screen when a file is saved.
+      dev
+        ? `<script type="module" src="/@vite/client"${attr}></script><script type="module" src="/@id/virtual:void/binding-hint"${attr}></script>`
+        : '',
+    );
   }
 
   function createErrorResponse(
@@ -611,7 +632,7 @@ export function createErrorRenderer(options: ErrorRendererOptions): ErrorRendere
     if (!shouldServeHtmlErrorPage(request)) {
       return new Response(title, { status });
     }
-    const html = request.method === 'HEAD' ? null : renderErrorPage(status, title, error, nonce);
+    const html = request.method === 'HEAD' ? null : renderErrorPage(request, status, error, nonce);
     return new Response(html, {
       status,
       headers: { 'content-type': 'text/html; charset=utf-8' },
@@ -634,9 +655,9 @@ export function createErrorRenderer(options: ErrorRendererOptions): ErrorRendere
           // The build writes Void's default page to 404.html without a nonce, so
           // the request's policy would block its inline style and script.
           const page = nonce ? await response.text() : undefined;
-          if (page === renderDefaultErrorPage(status)) {
+          if (status === 404 && page === renderDefaultNotFoundPage()) {
             return new Response(
-              c.req.method === 'HEAD' ? null : renderErrorPage(status, fallbackText, error, nonce),
+              c.req.method === 'HEAD' ? null : renderErrorPage(c.req.raw, status, error, nonce),
               { status, headers: { 'content-type': 'text/html; charset=utf-8' } },
             );
           }
@@ -679,7 +700,7 @@ export function createErrorRenderer(options: ErrorRendererOptions): ErrorRendere
       ) {
         return (error.getResponse as () => Response)();
       }
-      console.error(error);
+      logPageError(c.req.raw, 500, error);
       return serveCustomPage(c, 500, 'Internal Server Error', error);
     },
   };

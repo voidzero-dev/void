@@ -4,7 +4,7 @@ import { renderToReadableStream, version as reactDomVersion } from 'react-dom/se
 import { createSsrRouter, idleNavigationState } from 'void/pages-client';
 import { renderBodyAttrs, renderHeadToString, renderHtmlAttrs } from 'void/pages-head';
 import type { PageObject } from 'void/pages-protocol';
-import { serializePageData } from 'void/pages-server';
+import { logPageError, serializePageData } from 'void/pages-server';
 import {
   ErrorsContext,
   NavigationContext,
@@ -45,6 +45,8 @@ export type ReactPagesServerConfig = Readonly<{
   components: Record<string, () => Promise<ComponentModule>>;
   layoutTree: Record<string, Array<string>>;
   requestUrl?: string;
+  /** The request being rendered, for the id in error logs. */
+  request: Request;
   preambleScript?: string;
   /** React's `progressiveChunkSize`. Defaults to keeping every finished boundary inline. */
   progressiveChunkSize?: number;
@@ -81,6 +83,7 @@ export async function renderReactPage({
   components,
   layoutTree,
   requestUrl,
+  request,
   preambleScript = '',
   progressiveChunkSize = Number.POSITIVE_INFINITY,
 }: ReactPagesServerConfig): Promise<ReadableStream<Uint8Array>> {
@@ -138,7 +141,7 @@ export async function renderReactPage({
         return DEFERRED_SHELL_DIGEST;
       }
       if (shellSent) {
-        console.error(error);
+        logPageError(request, 500, error, 'streamed render failed');
         return;
       }
       shellError ??= { error };

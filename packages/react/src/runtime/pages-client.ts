@@ -917,9 +917,7 @@ export async function startReactPages(config: ReactPagesConfig): Promise<ReactPa
     dev: config.dev,
     hotPageModule: config.hotPageModule,
   }).catch((error: unknown) => {
-    if (config.boundaryManifest && Object.keys(config.boundaryManifest.plans).length) {
-      showTerminalPageError(undefined, { error, dev: config.dev });
-    }
+    showTerminalPageError(undefined, { error, dev: config.dev });
     throw error;
   });
   const router = createRouter(engine);
@@ -942,35 +940,39 @@ export async function startReactPages(config: ReactPagesConfig): Promise<ReactPa
     navigationFallback: config.navigationFallback,
   });
   startTransition(() => {
-    const rootOptions =
-      config.boundaryManifest && Object.keys(config.boundaryManifest.plans).length
-        ? {
-            onRecoverableError,
-            onUncaughtError: (error: unknown) => {
-              const resource = terminalResource;
-              if (resource) {
-                resource.dispose();
-                engine.flush(resource.fetchUrl);
-                engine.flush(resource.resolvedUrl ?? resource.fetchUrl);
-              }
-              for (const settler of pendingVisitSettlers.values()) {
-                settler.reject(error);
-              }
-              pendingVisitSettlers.clear();
-              for (const resolve of viewTransitionWaiters.values()) {
-                resolve();
-              }
-              viewTransitionWaiters.clear();
-              activePendingNavigationId = null;
-              showTerminalPageError(
-                resource
-                  ? (resource.resolvedUrl ?? resource.fetchUrl + resource.hash)
-                  : currentUrl(),
-                { error, dev: config.dev },
-              );
-            },
-          }
-        : { onRecoverableError };
+    // Without these, a render failure no boundary catches leaves the page blank, with or
+    // without _error files.
+    const rootOptions = {
+      onRecoverableError,
+      // Void's boundaries report what they catch through reportError(). React would
+      // log it a second time.
+      onCaughtError: (error: unknown, info: { errorBoundary?: unknown }) => {
+        if (!(info.errorBoundary instanceof PageErrorBoundary)) {
+          console.error(error);
+        }
+      },
+      onUncaughtError: (error: unknown) => {
+        const resource = terminalResource;
+        if (resource) {
+          resource.dispose();
+          engine.flush(resource.fetchUrl);
+          engine.flush(resource.resolvedUrl ?? resource.fetchUrl);
+        }
+        for (const settler of pendingVisitSettlers.values()) {
+          settler.reject(error);
+        }
+        pendingVisitSettlers.clear();
+        for (const resolve of viewTransitionWaiters.values()) {
+          resolve();
+        }
+        viewTransitionWaiters.clear();
+        activePendingNavigationId = null;
+        showTerminalPageError(
+          resource ? (resource.resolvedUrl ?? resource.fetchUrl + resource.hash) : currentUrl(),
+          { error, dev: config.dev },
+        );
+      },
+    };
     if (!isSsr) {
       createRoot(appEl, rootOptions).render(appRoot);
     } else {
