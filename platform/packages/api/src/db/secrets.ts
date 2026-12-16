@@ -1,12 +1,16 @@
 import { and, asc, eq, sql } from 'drizzle-orm';
 import { generateId } from '../id.ts';
 import { recordProjectAuditEvent } from '../project-audit.ts';
-import type { ProjectAuditActor } from '../project-audit.ts';
+import type { ProjectAuditActor, ProjectAuditCredential } from '../project-audit.ts';
 import { projectSecrets, projectDatabaseCredentials } from '../schema.ts';
 import type { ProjectDatabaseCredentials, ProjectSecret } from '../types.ts';
 import type { Db } from './client.ts';
 
 // --- Project secrets ---
+
+function secretAuditDetails(secret: string, credential: ProjectAuditCredential | undefined) {
+  return credential ? { secret, credential } : { secret };
+}
 
 export async function listProjectSecretNames(
   db: Db,
@@ -41,6 +45,8 @@ export async function upsertProjectSecret(
     keyVersion: string;
     managedReason?: string;
     actor: ProjectAuditActor;
+    /** The CI credential that made the change, named in the audit entry. */
+    credential?: ProjectAuditCredential;
   }>,
 ): Promise<ProjectSecret> {
   const { projectId, name, ciphertext, iv, keyVersion } = args;
@@ -49,7 +55,7 @@ export async function upsertProjectSecret(
     projectId,
     actor: args.actor,
     action: 'secret_set',
-    details: { secret: name },
+    details: secretAuditDetails(name, args.credential),
   });
   const [row] = await db
     .insert(projectSecrets)
@@ -79,14 +85,19 @@ export async function upsertProjectSecret(
 /** Delete a project secret and record who deleted it in the project's history. */
 export async function deleteProjectSecret(
   db: Db,
-  args: Readonly<{ projectId: string; name: string; actor: ProjectAuditActor }>,
+  args: Readonly<{
+    projectId: string;
+    name: string;
+    actor: ProjectAuditActor;
+    credential?: ProjectAuditCredential;
+  }>,
 ): Promise<void> {
   const { projectId, name } = args;
   await recordProjectAuditEvent(db, {
     projectId,
     actor: args.actor,
     action: 'secret_deleted',
-    details: { secret: name },
+    details: secretAuditDetails(name, args.credential),
   });
   await db
     .delete(projectSecrets)

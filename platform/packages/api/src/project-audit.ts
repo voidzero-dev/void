@@ -45,8 +45,6 @@ export type ProjectAuditActor = Readonly<{
   userId: string | null;
   /** The actor's project role when they acted, when known. */
   role: string | null;
-  /** The CI credential the user's change came through. Stored in the entry's details. */
-  credential?: ProjectAuditCredential;
 }>;
 
 /** What changed, by action. Never holds a secret value. */
@@ -64,7 +62,7 @@ export type ProjectAuditDetails = Readonly<{
   /** For public-request events: the request and the state it moved to. */
   requestId?: string;
   requestState?: SecurityPublicRequestState;
-  /** The CI credential the change came through, when it was not a signed-in session. */
+  /** For `secret_set` and `secret_deleted`: the CI credential the change came through, if any. */
   credential?: ProjectAuditCredential;
 }>;
 
@@ -84,16 +82,9 @@ export function installationAdminActor(userId: string | null): ProjectAuditActor
   return { kind: 'installation_admin', userId, role: null };
 }
 
-/**
- * A change made by a user: signed in, or through a CI credential they issued,
- * which the entry then names.
- */
-export function userActor(
-  userId: string,
-  role: string | null = null,
-  credential?: ProjectAuditCredential,
-): ProjectAuditActor {
-  return credential ? { kind: 'user', userId, role, credential } : { kind: 'user', userId, role };
+/** A change made by a user, signed in or through a CI credential they issued. */
+export function userActor(userId: string, role: string | null = null): ProjectAuditActor {
+  return { kind: 'user', userId, role };
 }
 
 /**
@@ -102,9 +93,6 @@ export function userActor(
  * so the event still names the project after it is deleted.
  */
 export async function recordProjectAuditEvent(db: DbOrTx, event: ProjectAuditEvent): Promise<void> {
-  const details = event.actor.credential
-    ? { ...event.details, credential: event.actor.credential }
-    : (event.details ?? {});
   await db.execute(sql`
     INSERT INTO ${projectAuditEvents} (
       id, project_id, project_slug, actor_kind, actor_user_id, actor_role,
@@ -112,7 +100,7 @@ export async function recordProjectAuditEvent(db: DbOrTx, event: ProjectAuditEve
     )
     SELECT ${generateId('pau')}, ${projects.id}, ${projects.slug}, ${event.actor.kind},
       ${event.actor.userId}, ${event.actor.role}, ${event.action},
-      ${event.subjectUserId ?? null}, ${JSON.stringify(details)}::jsonb
+      ${event.subjectUserId ?? null}, ${JSON.stringify(event.details ?? {})}::jsonb
     FROM ${projects}
     WHERE ${projects.id} = ${event.projectId}`);
 }
