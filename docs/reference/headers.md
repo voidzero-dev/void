@@ -10,11 +10,11 @@ Void sets and reads a few HTTP headers of its own. Your app reads its own header
 
 The prefix of a Void header says who may send it and what Void does with it:
 
-| Prefix         | Who may send it                                       | What Void does                                                                                                                                           |
-| -------------- | ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Void-`        | Only Void, after it checks the fact the header states | Deletes every copy a client sends before your code runs, and every one your app sets before the response leaves                                          |
-| `X-Void-Auth-` | A caller holding the matching secret                  | Verifies the secret before it acts on the request                                                                                                        |
-| `X-Void-`      | Anyone, including Void's own browser code and its CLI | Treats it as input, never as proof of anything. Passes it through, except that a Void platform removes the `X-Void-` headers it uses for its own routing |
+| Prefix         | Who may send it                                       | What Void does                                                                                                                                                                                                                                                                              |
+| -------------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Void-`        | Only Void, after it checks the fact the header states | Deletes every copy a client sends before your code runs, and every one your app sets before the response leaves. A Void platform from before Void deleted every `Void-` header only deletes the ones Void itself uses                                                                       |
+| `X-Void-Auth-` | A caller holding the matching secret                  | Verifies the secret before it acts on the request                                                                                                                                                                                                                                           |
+| `X-Void-`      | Anyone, including Void's own browser code and its CLI | Treats it as input, never as proof of anything. Passes it through, except the older names of `Void-` headers: `X-Void-Original-URL` on requests, and `X-Void-No-Match` and `X-Void-Asset-Miss` on responses. A Void platform also removes the `X-Void-` headers it uses for its own routing |
 
 Void deletes `Void-` headers in these places:
 
