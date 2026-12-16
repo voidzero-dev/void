@@ -61,6 +61,13 @@ const FILE_OPERATIONS = new Set<keyof Files>([
 ]);
 export const DEFAULT_SANDBOX_INACTIVITY_TIMEOUT_MS: number = 10 * 60 * 1000;
 
+export const INVALID_SANDBOX_ID_MESSAGE = 'Sandbox id must contain between 1 and 63 characters.';
+
+/** Shared by the SDK and the platform controller, which checks ids apps send it. */
+export function isSandboxId(id: string | null): id is string {
+  return typeof id === 'string' && id.length > 0 && id.length <= 63;
+}
+
 export function validateSandboxOptions(options: SandboxOptions): void {
   if (!options || typeof options !== 'object' || Array.isArray(options)) {
     throw new TypeError('Sandbox options must be an object.');

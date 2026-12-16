@@ -3,6 +3,8 @@ import { getRawRuntimeEnv } from '../env/raw.ts';
 import { requireRuntimeBinding } from '../env/runtime.ts';
 import { UsageLimit } from '../limits/index.ts';
 import {
+  INVALID_SANDBOX_ID_MESSAGE,
+  isSandboxId,
   SandboxContainer,
   SANDBOX_ID_HEADER,
   SANDBOX_PORT_HEADER,
@@ -245,8 +247,8 @@ export async function getSandbox(
     throw new TypeError('Sandbox normalizeId must be a boolean.');
   }
   validateSandboxOptions(sandboxOptions);
-  if (typeof id !== 'string' || id.length === 0 || id.length > 63) {
-    throw new TypeError('Sandbox id must contain between 1 and 63 characters.');
+  if (!isSandboxId(id)) {
+    throw new TypeError(INVALID_SANDBOX_ID_MESSAGE);
   }
   if (normalizeId) {
     id = id.toLowerCase();

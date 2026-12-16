@@ -1,5 +1,7 @@
 import { RpcTarget, WorkerEntrypoint } from 'cloudflare:workers';
 import {
+  INVALID_SANDBOX_ID_MESSAGE,
+  isSandboxId,
   SANDBOX_ID_HEADER,
   SandboxContainer,
   validateSandboxOptions,
@@ -62,14 +64,10 @@ class SandboxCapability extends RpcTarget {
   }
 }
 
-function validSandboxId(id: string | null): id is string {
-  return typeof id === 'string' && id.length > 0 && id.length <= 63;
-}
-
 export default class SandboxService extends WorkerEntrypoint<ControllerEnv> {
   async getSandbox(id: string, options: SandboxOptions = {}): Promise<SandboxCapability> {
-    if (!validSandboxId(id)) {
-      throw new TypeError('Sandbox id must contain between 1 and 63 characters.');
+    if (!isSandboxId(id)) {
+      throw new TypeError(INVALID_SANDBOX_ID_MESSAGE);
     }
     validateSandboxOptions(options);
     const stub = this.env.SANDBOX.getByName(id);
@@ -81,10 +79,8 @@ export default class SandboxService extends WorkerEntrypoint<ControllerEnv> {
   // the port.
   async fetch(request: Request): Promise<Response> {
     const id = request.headers.get(SANDBOX_ID_HEADER);
-    if (!validSandboxId(id)) {
-      return new Response('Sandbox id must contain between 1 and 63 characters.', {
-        status: 400,
-      });
+    if (!isSandboxId(id)) {
+      return new Response(INVALID_SANDBOX_ID_MESSAGE, { status: 400 });
     }
     const headers = new Headers(request.headers);
     headers.delete(SANDBOX_ID_HEADER);
@@ -251,7 +247,11 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
       } else {
         peer.close(code, reason);
       }
-      void finish();
+      // Activity is best effort once the socket is gone; finish() always
+      // releases the busy count.
+      finish().catch((error: unknown) => {
+        console.error('[void/sandbox] WebSocket activity update failed', error);
+      });
     };
     for (const [from, to] of [
       [server, upstream],
