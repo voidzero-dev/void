@@ -3646,6 +3646,69 @@ describe('managed native Durable Objects', () => {
     expect(sessions).toHaveLength(3);
   });
 
+  it('shares three asset uploads across the hosts that move together', async () => {
+    // Each host move uploads its assets. Moving four hosts at once with three
+    // uploads each held twelve buckets of asset bytes at a time.
+    const classes = twoBatches.slice(0, HOST_MOVES_AT_ONCE);
+    const assetManifest: Record<string, { blake3: string; md5: string; size: number }> = {};
+    for (let index = 0; index < 4; index++) {
+      const bytes = new Uint8Array([index]);
+      const hash = assetHash(bytes, `/asset-${index}.js`);
+      await env.STATIC_ASSETS_R2.put(`assets/${project.id}/${hash}`, bytes);
+      assetManifest[`/asset-${index}.js`] = { blake3: hash, md5: 'b'.repeat(32), size: 1 };
+    }
+    const first = await deploy('one', classes, {}, assetManifest);
+    expect(first.id).toBeDefined();
+    // Each host's session asks for every asset, one per bucket, and each
+    // upload stays open briefly so the uploads of different hosts overlap.
+    const buckets = new Map<string, number>();
+    const uploaded = new Map<string, number>();
+    let active = 0;
+    let peak = 0;
+    const stubbed = globalThis.fetch;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      const host = /\/scripts\/(void-do-[^/]+)\/assets-upload-session/.exec(url)?.[1];
+      if (host) {
+        const response = await stubbed(input, init);
+        const body = await response.json<{ result: { buckets: Array<Array<string>> } }>();
+        const hashes = body.result.buckets.flat();
+        buckets.set(host, hashes.length);
+        return cfSuccess({ jwt: host, buckets: hashes.map((hash) => [hash]) });
+      }
+      const session = new Headers(init?.headers).get('authorization')?.replace('Bearer ', '');
+      if (init?.method !== 'POST' || !url.includes('/workers/assets/upload') || !session) {
+        return stubbed(input, init);
+      }
+      if (!buckets.has(session)) {
+        return stubbed(input, init);
+      }
+      active++;
+      peak = Math.max(peak, active);
+      try {
+        await new Response(init.body).arrayBuffer();
+        await new Promise((resolve) => {
+          realSetTimeout(resolve, 50);
+        });
+        const count = (uploaded.get(session) ?? 0) + 1;
+        uploaded.set(session, count);
+        return cfSuccess(count === buckets.get(session) ? { jwt: `${session}-done` } : {});
+      } finally {
+        active--;
+      }
+    });
+
+    const second = await deploy('two', classes, {}, assetManifest);
+
+    expect(second.id).toBeDefined();
+    const workers = await Promise.all(
+      classes.map((value) => durableObjectWorkerName(project.id, value.className)),
+    );
+    expect(workers.map(currentRelease)).toEqual(workers.map(() => second.id));
+    expect([...buckets.keys()].sort()).toEqual([...workers].sort());
+    expect(peak).toBe(3);
+  });
+
   it('reads a restored host’s assets a few at a time', async () => {
     const assetManifest: Record<string, { blake3: string; md5: string; size: number }> = {};
     const keys: Array<string> = [];

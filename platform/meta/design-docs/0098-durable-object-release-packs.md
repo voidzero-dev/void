@@ -180,6 +180,13 @@ late the application upload ends. A fifth class moves in a second batch, which f
 application upload left time. Every host is checked before any moves, so a host that doesn't match
 stops the pass before it changes anything.
 
+Moving hosts together must not multiply what the isolate holds in memory. A host's asset bucket
+holds its files only while it holds an upload slot, and one upload has three slots. The hosts of
+a pass share one set of three, so a batch holds at most three buckets of asset bytes, as one move
+did. Before that, four hosts with three slots each held twelve. Module bytes need no limit of their
+own. An upload body opens a few modules ahead but reads none of them before its turn, so each move
+holds about one chunk, whether it reads the pack or, after a pack failure, the store.
+
 When the routing switch fails, compensation restores routing, queues and cron first, then moves the
 hosts back. So the routing switch's provider writes, the reconcile inside the cutover fence and the
 Workflow settings, end as long before the cutover deadline as the host moves took. A failure there
@@ -274,5 +281,7 @@ The design adds three numeric constants: the pack idle limit, the cutover time a
   left less than one attempt fails before sending anything, and the live deployment stays.
 - With five classes, the second batch keeps time to move the first back and stops when that
   leaves less than one attempt.
+- Four hosts that move together, each with assets in several buckets, never have more than three
+  asset uploads in flight.
 - A host move that ends past the run's deadline leaves the routing switch's Workflow settings
   write time to run, and that write ends as long before the cutover deadline as the move took.

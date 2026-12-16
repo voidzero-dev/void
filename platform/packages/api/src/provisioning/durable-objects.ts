@@ -3,13 +3,14 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { and, eq, sql } from 'drizzle-orm';
 import {
   assetReadTimer,
+  assetUploadSlots,
   createAssetUploadSession,
   normalizeForCfAssetSession,
   uploadAssetBuckets,
   buildAssetMetadata,
   resolveAssetTypes,
 } from '../assets.ts';
-import type { AssetManifestEntry } from '../assets.ts';
+import type { AssetManifestEntry, AssetUploadSlots } from '../assets.ts';
 import type { R2CallBudget } from '../concurrency.ts';
 import { R2_CONCURRENCY, uploadPool } from '../concurrency.ts';
 import { DEFAULT_DISPATCH_NAMESPACE } from '../constants.ts';
@@ -874,6 +875,9 @@ async function restoreObject(
   resource: Resource,
   deploymentId: string | null,
   deadline?: number,
+  // Shared by the hosts that move together, so they hold the asset bytes of
+  // at most one upload's slots between them.
+  slots?: AssetUploadSlots,
 ): Promise<void> {
   const startedAt = Date.now();
   const timing = { modules: 0, moduleBytes: 0, uploadMs: 0, assetHashes: 0, assetMs: 0 };
@@ -994,7 +998,7 @@ async function restoreObject(
             }
             return { bytes, ...typeOf(hash) };
           },
-          { readTimer },
+          { readTimer, slots },
         );
       } finally {
         clearTimeout(timer);
@@ -1149,7 +1153,10 @@ export async function reconcileManagedDurableObjects(
   // long as the move did. So each batch may use half of what is left before
   // `deadline` once the batches this pass already moved are paid for. Hosts in
   // a batch move at once: each move reads its release pack once, so a batch
-  // takes about as long as one move, and so does undoing it.
+  // takes about as long as one move, and so does undoing it. The moves share
+  // one set of asset upload slots, so a batch holds the asset bytes of at most
+  // three buckets, as one move does.
+  const slots = assetUploadSlots();
   let movedMs = 0;
   for (let index = 0; index < moves.length; index += HOST_MOVES_AT_ONCE) {
     const batch = moves.slice(index, index + HOST_MOVES_AT_ONCE);
@@ -1160,7 +1167,7 @@ export async function reconcileManagedDurableObjects(
     const outcomes = await Promise.allSettled(
       batch.map(async ({ resource, previous, next }) => {
         recordUndo?.(() => restoreObject(env, projectId, resource, previous));
-        await restoreObject(env, projectId, resource, next, hostDeadline);
+        await restoreObject(env, projectId, resource, next, hostDeadline, slots);
       }),
     );
     movedMs += Date.now() - started;
