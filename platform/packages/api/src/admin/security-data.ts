@@ -537,6 +537,8 @@ export async function loadProjectGate(
       blockers: { count: request.blockers.count, ids: [...request.blockers.ids] },
     },
     copy: publicRequestCopy({
+      // Read by platform administrators, who can always bypass.
+      publicApproval: 'project',
       slug: project.slug,
       state: request.state,
       reason: request.heldReason,

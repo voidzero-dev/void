@@ -184,7 +184,8 @@ export function createClientAssetTags(
       }
       const preloads = [script('/@vite/client'), script('/@id/virtual:void/binding-hint')];
       if (nonce) {
-        // Vite's client reads it to add the nonce to the styles it injects.
+        // Vite's client reads it to add the nonce to the styles it injects, and useNonce() to
+        // return it in the browser.
         preloads.unshift(`<meta property="csp-nonce"${attr}>`);
       }
       if (options.kind === 'ssr' && options.reactRefresh) {
@@ -259,9 +260,13 @@ export function createClientAssetTags(
     if (hasExtra) {
       body += '\n' + script('/' + extraFile);
     }
-    const preloadTags = [...preloads].map(
-      (file) => `<link rel="modulepreload" href="/${escapeAttribute(file)}"${attr}>`,
-    );
+    const preloadTags = [
+      // Vite's preload helper and useNonce() read it in the browser.
+      ...(nonce ? [`<meta property="csp-nonce"${attr}>`] : []),
+      ...[...preloads].map(
+        (file) => `<link rel="modulepreload" href="/${escapeAttribute(file)}"${attr}>`,
+      ),
+    ];
     // The Pages client reads its build from the page, so no chunk carries the id.
     const build = options.kind === 'pages' ? pagesBuildId() : '';
     if (build !== '') {

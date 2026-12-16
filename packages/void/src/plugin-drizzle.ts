@@ -313,11 +313,9 @@ export function createDb(connectionString) {
         return `
 export { ${DRIZZLE_OPERATORS} } from ${JSON.stringify(drizzleOrmResolved)};
 import { drizzle } from ${JSON.stringify(drizzleD1Resolved)};
-import { getRuntimeRequestResource } from ${JSON.stringify(envModuleResolved)};
 import { createD1SessionAccess, resolveD1SessionStart } from ${JSON.stringify(dbSessionResolved)};
 ${schemaImport}
 
-const _requestResourceKey = {};
 const sessions = createD1SessionAccess(${JSON.stringify(d1BindingName)});
 
 export function setSession(start) {
@@ -339,11 +337,7 @@ export const db = new Proxy({}, {
     ) {
       return undefined;
     }
-    const instance = getRuntimeRequestResource(
-      _requestResourceKey,
-      () => drizzle(sessions.getSession()${drizzleConfig}),
-      () => drizzle(sessions.getSession()${drizzleConfig})
-    );
+    const instance = sessions.getClient(() => drizzle(sessions.getSession()${drizzleConfig}));
     return Reflect.get(instance, prop);
   },
 });

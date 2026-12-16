@@ -1134,7 +1134,7 @@ describe('provider-independent first administrator setup', () => {
           checkpoint: (replacement) => replacements.push(replacement),
         },
         (apiUrl, id, token, json) =>
-          initializeInstalledPlatformAuthentication(apiUrl, id, token, json, fetcher),
+          initializeInstalledPlatformAuthentication(apiUrl, id, token, json, { fetcher }),
       ),
     };
   }

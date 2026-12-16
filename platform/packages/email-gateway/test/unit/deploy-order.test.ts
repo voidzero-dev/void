@@ -1,22 +1,56 @@
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { describe, expect, it } from 'vite-plus/test';
+import { deployWorkers } from '../../../../scripts/deploy-workers.ts';
 
-const scripts: Record<string, string> = JSON.parse(
-  readFileSync(join(import.meta.dirname, '../../../../package.json'), 'utf8'),
-).scripts;
-
-// The API's confirmation page posts back through the gateway, so the gateway
-// must relay that POST before the new API serves the page.
 describe('hosted deploy order', () => {
-  it.each([
-    ['deploy', 'deploy:email-gateway', 'deploy:api'],
-    ['deploy:staging', 'deploy:staging:email-gateway', 'deploy:staging:api'],
-  ])('%s deploys the email gateway before the API', (script, gateway, api) => {
-    const steps = scripts[script].split('&&').map((step) => step.trim());
-    const gatewayStep = steps.indexOf(`vp run ${gateway}`);
-    const apiStep = steps.indexOf(`vp run ${api}`);
-    expect(gatewayStep).toBeGreaterThan(-1);
-    expect(apiStep).toBeGreaterThan(gatewayStep);
+  it.each(['production', 'staging'] as const)('respects Worker dependencies in %s', async (env) => {
+    const prefix = env === 'production' ? 'deploy:' : 'deploy:staging:';
+    const events: Array<string> = [];
+    await deployWorkers(env, async (task) => {
+      expect(task.startsWith(prefix)).toBe(true);
+      const worker = task.slice(prefix.length);
+      events.push(worker);
+      await Promise.resolve();
+      events.push('done ' + worker);
+    });
+
+    expect(events.slice(0, 3).sort()).toEqual(['email-gateway', 'proxy', 'tail']);
+    // Dispatch sends logs to tail. The new API can serve confirmation forms
+    // only once the gateway can relay them, and the dashboard uses the API.
+    expect(events.slice(3, 6).sort()).toEqual(['done email-gateway', 'done proxy', 'done tail']);
+    expect(events.slice(6)).toEqual([
+      'dispatch',
+      'done dispatch',
+      'api',
+      'done api',
+      'dashboard',
+      'done dashboard',
+    ]);
+  });
+
+  it('drains in-flight deploys after a failure without starting dispatch or migrations', async () => {
+    const done: Array<string> = [];
+    const result = deployWorkers('production', async (task) => {
+      if (task === 'deploy:email-gateway') {
+        throw new Error('gateway failed');
+      }
+      await delay(10);
+      done.push(task);
+    });
+    await expect(result).rejects.toThrow('gateway failed');
+    expect(done.sort()).toEqual(['deploy:proxy', 'deploy:tail']);
+  });
+
+  it.each(['dispatch', 'api'])('stops on %s failure', async (worker) => {
+    const tasks: Array<string> = [];
+    await expect(
+      deployWorkers('staging', async (task) => {
+        tasks.push(task);
+        if (task === 'deploy:staging:' + worker) {
+          throw new Error('deploy failed');
+        }
+      }),
+    ).rejects.toThrow('deploy failed');
+    expect(tasks.at(-1)).toBe('deploy:staging:' + worker);
   });
 });

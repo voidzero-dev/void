@@ -21,7 +21,16 @@ You can correct the database URL if the initial connection failed. Once Void has
 
 ### Cloudflare Access blocks the health check {#cloudflare-access}
 
-If installation reports **Default-Deny (error 1050)**, Cloudflare blocked the HTTP health check before it reached Void. This is separate from the API token used to deploy the Workers.
+If you see “Waiting for Cloudflare Access rules to propagate…”, leave the
+installer running. When Access returns **Default-Deny (error 1050)**, Void
+retries every two seconds, up to 30 times for authentication setup, app access
+setup, and each health check separately.
+
+If the error persists, check that the Access application covers the blocked
+hostname, then [resume the installation](#resume-an-installation).
+
+Once the platform accepts the app access configuration, Void checks readiness
+up to ten times, one second apart. These checks don't reset the Access retry limit.
 
 Keep the company protection in place. Automatic Access setup saves its scoped
 service credentials with the installation's encrypted recovery material. For an
@@ -257,7 +266,7 @@ void platform rollback [id] --runtime /path/to/earlier/runtime
 
 Use Void CLI 1.13 or later to manage an installation running a runtime with managed Workflows. Once an installation has Workflow resources or saves Workflow limits in its plan catalog, choose a rollback runtime that supports managed Workflows.
 
-Likewise, once a plan sets a [project limit](../administration/plans.md#project-limit) other than its default, such as `maxProjects` on a copy of `standard`, Void refuses a rollback runtime from before project limits, which cannot read the plan catalog. Choose a later runtime, or first set the limit to 0 with `void platform config plans set <plan-id> --file <file>`, or reset a built-in plan with `void platform config plans reset <plan-id>`.
+Likewise, once a plan sets a [project](../administration/plans.md#project-limit) or [resource limit](../administration/plans.md#resource-limit) other than its default, such as on a copy of `standard`, Void refuses a rollback runtime from before these limits, which cannot read the plan catalog. The refusal lists each such limit with its plan's default: 20 on the built-in `standard` plan and 0 on other plans, including copies of `standard`. Choose a later runtime, or first set each limit back to its default with `void platform config plans set <plan-id> --file <file>`, or reset a built-in plan with `void platform config plans reset <plan-id>`.
 
 Keep the earlier runtime files if you need rollback. If the installed version is a custom build, also pass its files with `--from-runtime /path/to/current/runtime`. Void checks that the earlier version can run against your current database and refuses incompatible rollbacks. A later `upgrade` can move forward again. See [Platform Development](https://github.com/voidzero-dev/void/blob/main/platform/meta/development/runtime.md#deploying-your-runtime) for working with custom builds.
 

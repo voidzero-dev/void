@@ -47,7 +47,7 @@ jobs:
       - run: vp run check:types
 
   test:
-    name: test (${{ matrix.os }}, ${{ matrix.shard }})
+    name: test (${{ matrix.os }}, ${{ matrix.shard }}${{ matrix.unitShard && format(' {0}', matrix.unitShard) || '' }})
     runs-on: ${{ matrix.os == 'ubuntu-latest' && github.repository == 'voidzero-dev/void' && 'blacksmith-4vcpu-ubuntu-2404' || matrix.os }}
     permissions:
       contents: read
@@ -62,15 +62,21 @@ jobs:
         os: [ubuntu-latest]
         shard: [unit, '1/2', '2/2']
         # Windows uses one integration worker per runner to reduce browser socket pressure.
-        # Run four shards in parallel to keep the same number of integration workers overall.
+        # Split unit tests separately so neither unit job installs a browser.
         include: >-
           ${{ ((github.event_name == 'push' || contains(github.event.pull_request.labels.*.name, 'test: windows')) && !inputs.skip_windows) &&
             fromJSON('[
-              {"os":"windows-latest","shard":"unit"},
-              {"os":"windows-latest","shard":"1/4"},
-              {"os":"windows-latest","shard":"2/4"},
-              {"os":"windows-latest","shard":"3/4"},
-              {"os":"windows-latest","shard":"4/4"}
+              {"os":"windows-latest","shard":"unit","unitShard":"1/2"},
+              {"os":"windows-latest","shard":"unit","unitShard":"2/2"},
+              {"os":"windows-latest","shard":"1/9"},
+              {"os":"windows-latest","shard":"2/9"},
+              {"os":"windows-latest","shard":"3/9"},
+              {"os":"windows-latest","shard":"4/9"},
+              {"os":"windows-latest","shard":"5/9"},
+              {"os":"windows-latest","shard":"6/9"},
+              {"os":"windows-latest","shard":"7/9"},
+              {"os":"windows-latest","shard":"8/9"},
+              {"os":"windows-latest","shard":"9/9"}
             ]') || fromJSON('[]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -86,7 +92,7 @@ jobs:
       - run: vp run build:core
         if: ${{ matrix.shard == 'unit' }}
 
-      - run: vp test run --project unit --project unit-pglite --project cli-unit
+      - run: vp test run --project unit --project unit-pglite --project cli-unit ${{ matrix.unitShard && format('--shard={0}', matrix.unitShard) || '' }}
         if: ${{ matrix.shard == 'unit' }}
 
       - run: vp run build

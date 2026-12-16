@@ -106,6 +106,7 @@ function fixture(userConfig: VoidAuthConfig = cookieCache, beforeRoutes?: (app: 
   const app = new Hono();
   const routing = createRoutingRuntime(app, { nodeTarget: true });
   app.use(routing.contextMiddleware);
+  app.use(routing.requestMiddleware);
   app.use(async (c, next) => runtime.runVoidAuthMiddleware(c, next, options, database));
   beforeRoutes?.(app);
   app.on(['GET', 'POST'], '/api/auth/*', (c) =>

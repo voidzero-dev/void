@@ -133,16 +133,12 @@ export function UserDetailPage({ path, platformName, username }: AdminPageProps)
               </TableCell>
             </TableRow>
             <TableRow>
-              <TableCell>D1 storage</TableCell>
-              <TableCell>{formatLimit(limits.d1StorageBytes, 'bytes')}</TableCell>
+              <TableCell>Projects</TableCell>
+              <TableCell>{formatLimit(limits.maxProjects)}</TableCell>
             </TableRow>
             <TableRow>
-              <TableCell>R2 storage</TableCell>
-              <TableCell>{formatLimit(limits.r2StorageBytes, 'bytes')}</TableCell>
-            </TableRow>
-            <TableRow>
-              <TableCell>KV storage</TableCell>
-              <TableCell>{formatLimit(limits.kvStorageBytes, 'bytes')}</TableCell>
+              <TableCell>D1, KV, R2 and Queue resources / project</TableCell>
+              <TableCell>{formatLimit(limits.resourcesPerProject)}</TableCell>
             </TableRow>
             <TableRow>
               <TableCell>AI neurons / month</TableCell>

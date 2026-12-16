@@ -1,5 +1,12 @@
 import { securityPickProblemNote } from '@void/platform/security-models';
-import { SECURITY_ERRORS, securityTraceLines } from '@void/platform/security-policy';
+import {
+  PUBLIC_BYPASS_COMMAND,
+  publicBypasser,
+  publicBypassOffer,
+  SECURITY_ERRORS,
+  securityTraceLines,
+  urgentDismissalOffer,
+} from '@void/platform/security-policy';
 import { isCI } from 'ci-info';
 import { hasOwnKey } from '../shared/has-own-key.ts';
 import { getToken, openBrowser } from './auth.ts';
@@ -33,7 +40,7 @@ import { sarifToolVersion, securityFindingsSarif } from './security-sarif.ts';
 
 type Args = ProjectSecurityArgs;
 
-export const usd = (value: number) => `$${value.toFixed(2)}`;
+const usd = (value: number) => `$${value.toFixed(2)}`;
 
 export function day(iso: string | null | undefined): string {
   const time = iso ? Date.parse(iso) : Number.NaN;
@@ -312,7 +319,9 @@ function withStop(text: string): string {
  * (when known) the gate scan, the model and the project id for the raise line.
  */
 export type RequestSecurity = Pick<ProjectSecurityStatus, 'backlogFiles' | 'budget'> &
-  Partial<Pick<ProjectSecurityStatus, 'lastScan' | 'model'>> & { projectId?: string };
+  Partial<Pick<ProjectSecurityStatus, 'lastScan' | 'model' | 'publicApproval'>> & {
+    projectId?: string;
+  };
 
 /** Spec §11.4 public request copy, with the command that moves it on. */
 export function publicRequestLines(
@@ -322,7 +331,10 @@ export function publicRequestLines(
 ): Array<string> {
   const ids = request.blockers.ids.map(cleanLine).join(', ');
   const target = cleanLine(request.targetDeploymentId);
-  const bypass = 'void project zero-trust bypass --reason "…"';
+  // Without the status the CLI cannot tell who may bypass: the copy names the one who always can.
+  const mode = status.publicApproval ?? null;
+  const membersBypass = mode === 'project';
+  const orBypass = publicBypassOffer(mode, `: ${PUBLIC_BYPASS_COMMAND}`);
   const reason = request.heldReason;
   const lines: Array<string> = [];
   switch (request.state) {
@@ -341,7 +353,7 @@ export function publicRequestLines(
     case 'held_findings': {
       const count = request.blockers.ids.length;
       lines.push(
-        `Stays protected: ${count} urgent ${count === 1 ? 'finding' : 'findings'} must be resolved before Zero Trust is turned off (${ids}). Resolve each one as fixed (then deploy the fix), or as false-positive or accepted-risk with a comment; then the request unlocks.`,
+        `Stays protected: ${count} urgent ${count === 1 ? 'finding' : 'findings'} must be resolved before Zero Trust is turned off (${ids}). Resolve each one as fixed (then deploy the fix), or ${urgentDismissalOffer(mode)}; then the request unlocks.`,
         '→ void project security list --urgent',
       );
       break;
@@ -351,18 +363,18 @@ export function publicRequestLines(
         reason === 'unproven_fix'
           ? `Stays protected: ${ids} ${request.blockers.ids.length === 1 ? 'was' : 'were'} resolved as fixed. Deploy the fix (if it is already live, deploy again); ${slug} goes public when the scan of that deploy is clean.`
           : `Stays protected: the live deployment ${target} cannot be scanned (its code was not kept for scanning). Deploy again; that deploy is scanned before ${slug} goes public.`,
-        `Or bypass the scan: ${bypass}`,
+        `Or ${orBypass}`,
       );
       break;
     case 'held_no_result': {
       if (reason === 'unread_files') {
         // Asking again scans the same code: it does not help.
         lines.push(
-          `Stays protected: the security scan could not read some project files (too large, not text, or a path the scanner cannot send). Fix them and deploy again, or bypass the scan: ${bypass}`,
+          `Stays protected: the security scan could not read some project files (too large, not text, or a path the scanner cannot send). Fix them and deploy again, or ${orBypass}`,
         );
       } else if (reason === 'failed_installation') {
         lines.push(
-          `Stays protected: the security scan could not run (a platform problem; your platform admin can see it). A project admin or owner can bypass the scan: ${bypass}`,
+          `Stays protected: the security scan could not run (a platform problem; your platform admin can see it). ${publicBypasser(mode)} can bypass the scan${membersBypass ? `: ${PUBLIC_BYPASS_COMMAND}` : '.'}`,
         );
       } else if (reason === 'skipped_budget') {
         const gate =
@@ -372,16 +384,16 @@ export function publicRequestLines(
         const resets = copy.resets ? ` ${copy.resets}` : '';
         if (copy.raised) {
           lines.push(
-            `Stays protected: ${copy.why}, so the scan could not run. Ask again with void project zero-trust public, or bypass the scan: ${bypass}`,
+            `Stays protected: ${copy.why}, so the scan could not run. Ask again with void project zero-trust public, or ${orBypass}`,
           );
         } else if (copy.next === null) {
           lines.push(
-            `Stays protected: ${copy.why}, so the scan could not run.${resets} Ask your platform admin, or bypass the scan: ${bypass}`,
+            `Stays protected: ${copy.why}, so the scan could not run.${resets} ${membersBypass ? `Ask your platform admin, or ${orBypass}` : 'Ask your platform admin, who can also bypass the scan.'}`,
           );
         } else {
           lines.push(
             `Stays protected: ${copy.why}, so the scan could not run.${resets} ${withStop(copy.next)}`,
-            `Or bypass the scan: ${bypass}`,
+            `Or ${orBypass}`,
           );
         }
       } else {
@@ -390,7 +402,7 @@ export function publicRequestLines(
             ? HELD_CAUSES[reason]
             : cleanLine((reason ?? 'no result').split('_').join(' '));
         lines.push(
-          `Stays protected: the security scan did not finish (${cause}). Ask again with void project zero-trust public, deploy again, or bypass the scan: ${bypass}`,
+          `Stays protected: the security scan did not finish (${cause}). Ask again with void project zero-trust public, deploy again, or ${orBypass}`,
         );
         if (reason === 'refused') {
           lines.push('To switch model: void project security model <id>, then ask again.');

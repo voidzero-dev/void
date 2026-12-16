@@ -5,7 +5,7 @@ import { ChartLegend, NumbersTable } from './ChartParts.tsx';
 import { formatCount, formatFull } from './format.ts';
 import { areaPath, linePath, niceTicks, pointX, round2, scaleLinear } from './scale.ts';
 
-export type AreaPoint = Readonly<{ label: string; total: number; part: number }>;
+type AreaPoint = Readonly<{ label: string; total: number; part: number }>;
 
 const WIDTH = 640;
 const HEIGHT = 200;

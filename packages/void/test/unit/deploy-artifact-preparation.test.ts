@@ -130,7 +130,7 @@ it.each([undefined, false, true])(
     expect(fetch).not.toHaveBeenCalled();
   },
 );
-it('reports the cloudflare settings a managed deployment ignores', async () => {
+it('refuses cloudflare settings a managed deployment cannot honor', async () => {
   writeFileSync(
     join(root, 'void.config.ts'),
     `export default ${JSON.stringify({
@@ -141,14 +141,11 @@ it('reports the cloudflare settings a managed deployment ignores', async () => {
       },
     })};`,
   );
-  const { warnings } = await prepareDeployArtifact(root);
-  expect(warnings).toEqual([
-    expect.stringContaining(
-      'Void platform deploys ignore cloudflare.analytics_engine_datasets, cloudflare.r2_buckets binding UPLOADS in void.config.ts',
-    ),
-  ]);
+  await expect(prepareDeployArtifact(root)).rejects.toThrow(
+    "Void platforms don't support cloudflare.analytics_engine_datasets in void.config.ts.",
+  );
 });
-it('reports only bindings missing from the packaged Worker', async () => {
+it('refuses only bindings missing from the packaged Worker', async () => {
   writeFileSync(
     join(root, 'void.config.ts'),
     `export default {
@@ -158,16 +155,26 @@ it('reports only bindings missing from the packaged Worker', async () => {
       kv_namespaces: [{ binding: 'KV', id: 'local' }],
       r2_buckets: [{ binding: 'FILES', bucket_name: 'files' }],
       hyperdrive: [{ binding: 'HYPERDRIVE', id: 'main' }, { binding: 'REPORTING', id: 'reports' }],
-      ai: { binding: 'MODELS' },
+    },
+  };`,
+  );
+  await expect(prepareDeployArtifact(root)).rejects.toThrow(
+    "Void platforms don't support cloudflare.kv_namespaces binding KV, cloudflare.hyperdrive binding REPORTING in void.config.ts.",
+  );
+
+  writeFileSync(
+    join(root, 'void.config.ts'),
+    `export default {
+    database: 'pg',
+    inference: { bindings: { db: true, kv: false, storage: 'FILES', ai: true } },
+    cloudflare: {
+      r2_buckets: [{ binding: 'FILES', bucket_name: 'files' }],
+      hyperdrive: [{ binding: 'HYPERDRIVE', id: 'main' }],
     },
   };`,
   );
   const { artifact, warnings } = await prepareDeployArtifact(root);
-  expect(warnings).toEqual([
-    expect.stringContaining(
-      'cloudflare.kv_namespaces binding KV, cloudflare.hyperdrive binding REPORTING, cloudflare.ai binding MODELS in void.config.ts',
-    ),
-  ]);
+  expect(warnings).toEqual([]);
   expect(artifact.manifest.bindings).toEqual({
     hyperdrive: ['HYPERDRIVE'],
     r2: ['FILES'],
@@ -175,7 +182,7 @@ it('reports only bindings missing from the packaged Worker', async () => {
   });
 });
 
-it('packages explicit static output without scanning unused Durable Objects for warnings', async () => {
+it('refuses explicit static output bindings without scanning unused Durable Objects', async () => {
   writeFileSync(
     join(root, 'void.config.ts'),
     `export default {
@@ -187,9 +194,9 @@ it('packages explicit static output without scanning unused Durable Objects for 
   for (const name of ['counter-store.ts', 'counterStore.ts']) {
     writeFileSync(join(root, 'durable-objects', name), 'export default class Store {}');
   }
-  const { artifact, warnings } = await prepareDeployArtifact(root);
-  expect(artifact.manifest.type).toBe('static');
-  expect(warnings).toEqual([expect.stringContaining('cloudflare.durable_objects binding COUNTER')]);
+  await expect(prepareDeployArtifact(root)).rejects.toThrow(
+    "Void platforms don't support cloudflare.durable_objects binding COUNTER in void.config.ts.",
+  );
 });
 
 it('reports no warnings when a managed deployment honors every setting', async () => {
@@ -333,3 +340,74 @@ it.each([true, false, undefined])(
     );
   },
 );
+
+function writeConfig(config: Record<string, unknown>): void {
+  writeFileSync(join(root, 'void.config.ts'), `export default ${JSON.stringify(config)};`);
+}
+
+it('passes cloudflare Worker settings to a Void platform', async () => {
+  writeConfig({
+    worker: { vars: { REGION: 'eu' } },
+    cloudflare: {
+      // Dev binding sync writes __VOID_AI_BINDING for a named AI binding. It never reaches the Worker.
+      vars: {
+        PUBLIC_API_BASE: 'https://api.example.com',
+        REGION: 'eu',
+        __VOID_AI_BINDING: 'MODELS',
+      },
+      limits: { cpu_ms: 50, subrequests: 20 },
+      placement: { mode: 'smart' },
+      version_metadata: { binding: 'VERSION' },
+      ai: { binding: 'MODELS', remote: true },
+    },
+  });
+  const { artifact, warnings } = await prepareDeployArtifact(root);
+  const { manifest } = artifact;
+  expect(warnings).toEqual([
+    'Skipping cloudflare.vars.__VOID_AI_BINDING, which Void writes for local development.',
+  ]);
+  expect(manifest.version).toBe(10);
+  expect(manifest.vars).toEqual({ PUBLIC_API_BASE: 'https://api.example.com', REGION: 'eu' });
+  expect(manifest.limits).toEqual({ cpuMs: 50, subRequests: 20 });
+  expect(manifest.placement).toEqual({ mode: 'smart' });
+  expect(manifest.bindings).toEqual({
+    versionMetadata: 'VERSION',
+    workersAi: 'MODELS',
+  });
+});
+
+// A variable named like an Object.prototype property has no worker.vars counterpart to differ from.
+it('passes a variable named like an inherited property', async () => {
+  writeConfig({ cloudflare: { vars: { constructor: 'set' } } });
+  const { manifest } = (await prepareDeployArtifact(root)).artifact;
+  expect(manifest.vars).toEqual({ constructor: 'set' });
+});
+
+it('keeps the manifest version for an app without Worker settings', async () => {
+  writeConfig({ cloudflare: { assets: { binding: 'ASSETS' } } });
+  const { manifest } = (await prepareDeployArtifact(root)).artifact;
+  expect(manifest.version).toBe(3);
+  expect(manifest).not.toHaveProperty('placement');
+  expect(manifest.bindings).toEqual({});
+});
+
+it.each([
+  [
+    { worker: { vars: { REGION: 'eu' } }, cloudflare: { vars: { REGION: 'us' } } },
+    'cloudflare.vars.REGION and worker.vars.REGION differ',
+  ],
+  [{ cloudflare: { vars: { FLAGS: { beta: true } } } }, 'cloudflare.vars.FLAGS must be a string'],
+  [
+    { worker: { limits: { cpu_ms: 50 } }, cloudflare: { limits: { cpu_ms: 30 } } },
+    'cloudflare.limits.cpu_ms and worker.limits.cpu_ms differ',
+  ],
+  [{ cloudflare: { limits: { subrequests: 0 } } }, 'subrequests in void.config.ts must be'],
+  // The same range `worker.limits.cpu_ms` accepts, so neither key can carry a limit the other can't.
+  [
+    { cloudflare: { limits: { cpu_ms: 300_001 } } },
+    'cloudflare.limits.cpu_ms in void.config.ts must be an integer between 1 and 300000',
+  ],
+])('refuses %j', async (config, message) => {
+  writeConfig(config);
+  await expect(prepareDeployArtifact(root)).rejects.toThrow(message);
+});

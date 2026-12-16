@@ -396,18 +396,8 @@ export async function publishStaticDeployment(input: {
     // successful deploy. The project fence still protects live hashes.
     // Shared Worker modules that no deployment references any more go too.
     input.orphanSweepAfterResponse = async () => {
-      if (assetCleanupSafe) {
-        try {
-          const orphans = await sweepAssetOrphansWithProjectFence(retainedHashes);
-          if (orphans > 0) {
-            input.logger.info('retention_cleanup', 'r2_orphans_swept', { count: orphans });
-          }
-        } catch (e) {
-          input.logger.warn('retention_cleanup', 'r2_orphan_sweep_failed', {
-            err: e instanceof Error ? e.message : String(e),
-          });
-        }
-      }
+      // Modules first: the cleanup below grows with the project's history, and a
+      // run that ends during it would otherwise never collect them.
       try {
         const collected = await collectWorkerModules(
           context.get('db'),
@@ -421,6 +411,18 @@ export async function publishStaticDeployment(input: {
         input.logger.warn('retention_cleanup', 'worker_module_collection_failed', {
           err: e instanceof Error ? e.message : String(e),
         });
+      }
+      if (assetCleanupSafe) {
+        try {
+          const orphans = await sweepAssetOrphansWithProjectFence(retainedHashes);
+          if (orphans > 0) {
+            input.logger.info('retention_cleanup', 'r2_orphans_swept', { count: orphans });
+          }
+        } catch (e) {
+          input.logger.warn('retention_cleanup', 'r2_orphan_sweep_failed', {
+            err: e instanceof Error ? e.message : String(e),
+          });
+        }
       }
     };
   }

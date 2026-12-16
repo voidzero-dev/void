@@ -363,6 +363,28 @@ You can also pass URL strings or `URL` instances to these router methods. See [T
 
 `router.visit()` updates the page in place for same-origin URLs. `http(s)` URLs on another origin get a full page load, and other schemes such as `javascript:` are rejected.
 
+#### Shallow URL updates
+
+Use `shallow: true` for state that only affects the client, such as which settings panel is open. If a query parameter changes what your loader returns, use a regular visit so the page data matches the URL.
+
+On `/settings?panel=files`, call `showBilling()` to switch to `/settings?panel=billing` without fetching page data. The page keeps its state and deferred props.
+
+```ts
+import { useRouter } from '@void/vue'; // or "@void/react", "@void/svelte", "@void/solid"
+
+const router = useRouter();
+
+function showBilling() {
+  return router.visit('?panel=billing', { shallow: true, replace: true });
+}
+```
+
+Read `router.query.get('panel')` when rendering the panel. Components that read `router.query` or `router.url` can re-render when the URL changes. In React, the event handler still sees the values from its render, even after `await router.visit(...)`. `usePageQuery()` keeps the query that produced the current page data.
+
+`replace: true` reuses the current history entry. Omit it to let Back and Forward switch panels without fetching the page again. Scroll stays in place unless you pass `preserveScroll: false`.
+
+Shallow visits only support GET requests that change the current page's query or hash. You can't pass `data`.
+
 For dynamic route params, use `useParams()` from the same adapter package. Pass the page's URL pattern as the type argument to type the result:
 
 ::: code-group
@@ -715,3 +737,64 @@ router.visit('/users', { preserveScroll: true });
 ```
 
 :::
+
+## What the first page loads
+
+A production build puts what the first page needs in a few files, so the page can hydrate sooner. Everything the client entry and the root layout import when the page starts goes into a few groups:
+
+- **`styles`**: the stylesheets your app and its packages import on first load.
+- **`vendor`**: packages from `node_modules`. The file keeps its name until your dependencies change, so returning visitors keep it cached across deploys.
+- **`shell`**: your own modules that the entry and the root layout import.
+- **`common`**: modules the [islands](./islands.md) runtime loads too. Island pages load this file and never the shell.
+- **`shared-lazy`**: modules the shell uses right away and an island loads when it hydrates. An island set to hydrate on visibility can wait until it scrolls into view.
+
+Each page, and anything the shell loads with `import()`, keeps its own chunks and loads when needed. The client entry and the root layout stay small files of their own. The entry waits for the first page, and that page imports the shell, so an entry inside the shell would never finish loading. The client loads the layout with `import()`, like a page.
+
+A module in a group runs when the module that imports it runs, not as soon as the group file loads. So a throw from a module that only the layout imports still happens inside the layout's `import()`, and the page shows your [error page](./errors.md).
+
+Void keeps stylesheets that load together in import order. For example, a component library can override a reset you import before it, and your own stylesheet can override the library. When your app also has island pages, Void separates the styles both entries use from those only one entry needs. This keeps the root layout’s styles off an island page that sets `layout = false` when no other island uses that layout.
+
+The groups reach the root layout's imports when the build adds the layout as an entry, which happens when every page that isn't an island renders it. See [How the root layout loads](./layouts.md#how-the-root-layout-loads).
+
+A change to a shell module changes the whole shell file, not one small chunk. A deploy that only changes pages leaves the shell alone. If you deploy shell changes many times a day and would rather keep Rolldown's default splitting, set `codeSplitting` yourself. Void leaves the client output alone when your config sets `codeSplitting`, `advancedChunks` or `manualChunks`:
+
+```ts
+// vite.config.ts
+import { voidReact } from '@void/react/plugin'; // or @void/vue/plugin, @void/svelte/plugin, @void/solid/plugin
+import { defineConfig } from 'vite';
+import { voidPlugin } from 'void';
+
+export default defineConfig({
+  plugins: [voidPlugin(), voidReact()],
+  build: {
+    rolldownOptions: {
+      // Rolldown's default splitting
+      output: { codeSplitting: true },
+    },
+  },
+});
+```
+
+To choose your own groups instead, list them. Void adds none of its own, and doesn't turn on `strictExecutionOrder` either. Set it yourself if your groups take what the root layout imports, so a throw there still shows your error page. Group stylesheets that load together to preserve their import order. If your app has multiple entries, keep their separate styles in separate groups.
+
+```ts
+// vite.config.ts
+export default defineConfig({
+  plugins: [voidPlugin(), voidReact()],
+  build: {
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            { name: 'styles', tags: ['$initial'], test: /\.css$/, entriesAware: true, priority: 2 },
+            { name: 'charts', test: /node_modules[\\/]echarts/, priority: 1 },
+          ],
+        },
+        strictExecutionOrder: true,
+      },
+    },
+  },
+});
+```
+
+The dev server serves modules one at a time, as before. See Rolldown's [manual code splitting](https://rolldown.rs/in-depth/manual-code-splitting) guide for the group options.

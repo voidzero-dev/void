@@ -53,16 +53,24 @@ export function releasePolicy(
   return { version, npmTag };
 }
 
-if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+export function publicPackages(): Array<{ directory: string; name: string; version: string }> {
   const root = new URL('../../packages/', import.meta.url);
-  const packages = readdirSync(root, { withFileTypes: true })
+  return readdirSync(root, { withFileTypes: true })
     .filter((entry) => entry.isDirectory())
-    .flatMap(({ name }) => {
+    .map((entry) => entry.name)
+    .sort()
+    .flatMap((name) => {
       const manifest = JSON.parse(
         readFileSync(new URL(`${encodeURIComponent(name)}/package.json`, root), 'utf8'),
       ) as { private?: boolean; name: string; version: string };
-      return manifest.private ? [] : [{ name: manifest.name, version: manifest.version }];
+      return manifest.private
+        ? []
+        : [{ directory: name, name: manifest.name, version: manifest.version }];
     });
+}
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  const packages = publicPackages();
   const result = releasePolicy(process.env.GITHUB_REF_NAME ?? '', packages);
   if (process.env.GITHUB_OUTPUT) {
     appendFileSync(

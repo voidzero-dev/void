@@ -104,17 +104,10 @@ jobs:
           include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 7
-      - run: vp exec playwright install chromium
-      - name: Reset app state
-        run: |
-          curl -sf -X POST https://kitchen-sink.staging.void.app/api/reset \
-            -H "CF-Access-Client-Id: $CF_ACCESS_CLIENT_ID" \
-            -H "CF-Access-Client-Secret: $CF_ACCESS_CLIENT_SECRET"
-        env:
-          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID_STAGING }}
-          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET_STAGING }}
+      - run: vp exec playwright install --only-shell chromium
+      # The suite resets the fixture itself and allows 150s for a fresh heartbeat.
       - name: Run smoke tests
-        run: node --test-timeout=120000 --test platform/scripts/kitchen-sink-smoke-test.ts
+        run: node --test-timeout=240000 --test platform/scripts/kitchen-sink-smoke-test.ts
         env:
           SMOKE_URL: https://kitchen-sink.staging.void.app
           CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID_STAGING }}

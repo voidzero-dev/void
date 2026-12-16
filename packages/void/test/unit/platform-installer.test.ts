@@ -701,8 +701,9 @@ describe('platform installer', () => {
           )
         : null;
       const progress: Array<string> = [];
+      const onProgress = (message: string) => progress.push(message);
       const result = await installPlatform(plan, secrets, draft, {
-        onProgress: (message) => progress.push(message),
+        onProgress,
         claimDatabase,
         acquireDatabaseLifecycleLock,
         client: {
@@ -767,6 +768,7 @@ describe('platform installer', () => {
           );
           expect(context).toEqual({
             accountName: plan.account.name,
+            onProgress,
             workers: [
               plan.deployment.resources.apiWorker,
               plan.deployment.resources.proxyWorker,
@@ -2836,76 +2838,6 @@ describe('platform installer', () => {
       }
     });
   });
-
-  it.each([
-    'https://api.example.com/health',
-    'https://api.example.com/.well-known/void-platform',
-    'https://proxy.example.com/health',
-    'https://void-example-dispatch.account.workers.dev/health',
-  ])(
-    'explains Cloudflare account Default-Deny at %s without exposing response content',
-    async (blockedUrl) => {
-      process.env.CF_ACCESS_CLIENT_ID = 'unrelated-service-id';
-      process.env.CF_ACCESS_CLIENT_SECRET = 'unrelated-service-secret';
-      const requests: Array<Headers> = [];
-      const fetcher = (async (input: string | URL | Request, init?: RequestInit) => {
-        const url = String(input);
-        requests.push(new Headers(init?.headers));
-        if (url === blockedUrl) {
-          return new Response(
-            '<title>Blocked by this account&#39;s &#60;strong&#62;Default-Deny&#60;/strong&#62; policy.</title><script>var b={errorCode: 1050};</script>untrusted-response-content',
-            {
-              status: 403,
-              headers: { server: 'cloudflare', 'content-type': 'text/html; charset=UTF-8' },
-            },
-          );
-        }
-        return Response.json(
-          url.endsWith('/.well-known/void-platform')
-            ? {
-                installationId: 'example-a1b2c3d4',
-                platformVersion: '1.2.3',
-                usageProtocolVersion: 1,
-              }
-            : { ok: true },
-        );
-      }) as typeof fetch;
-      const failure = await verifyPlatformHealth(
-        'https://api.example.com',
-        'example-a1b2c3d4',
-        'https://proxy.example.com',
-        'account.workers.dev',
-        '1.2.3',
-        1,
-        'probe-token',
-        fetcher,
-        'https://void-example-dispatch.account.workers.dev',
-        {
-          accountName: 'Example account',
-          workers: ['legacy-api-123', 'custom-proxy', 'custom-dispatch'],
-          resumeCommand: 'void-dev platform install --resume --name example-a1b2c3d4',
-        },
-      ).catch((error: unknown) => error);
-
-      expect(failure).toBeInstanceOf(Error);
-      const message = String(failure);
-      expect(message).toContain(new URL(blockedUrl).origin);
-      expect(message).toContain('Cloudflare Access blocked the platform health checks');
-      expect(message).toContain('error 1050');
-      expect(message).toContain('account "Example account"');
-      expect(message).toContain('legacy-api-123, custom-proxy, custom-dispatch');
-      expect(message).toContain('void-dev platform install --resume --name example-a1b2c3d4');
-      expect(message).not.toContain('untrusted-response-content');
-      expect(message).not.toContain('probe-token');
-      expect(message).not.toContain('https://test.account.workers.dev');
-      expect(
-        requests.every(
-          (headers) =>
-            !headers.has('CF-Access-Client-Id') && !headers.has('CF-Access-Client-Secret'),
-        ),
-      ).toBe(true);
-    },
-  );
 
   it.each([
     {

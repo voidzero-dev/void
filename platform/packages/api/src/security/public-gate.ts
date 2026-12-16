@@ -16,7 +16,7 @@ import type { SQL } from 'drizzle-orm';
 import type { DbOrTx } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { generateId } from '../id.ts';
-import { projectRoleForUser } from '../project-access.ts';
+import { ProjectAccessDeniedError, projectRoleForUser } from '../project-access.ts';
 import { recordProjectAuditEvent, SYSTEM_ACTOR } from '../project-audit.ts';
 import type { ProjectAuditAction, ProjectAuditActor } from '../project-audit.ts';
 import {
@@ -29,6 +29,7 @@ import {
 import {
   ZeroTrustConfigurationError,
   readZeroTrustConfigurationStrict,
+  requiresPublicApproval,
 } from '../zero-trust/configuration.ts';
 import { ZeroTrustUnavailableError } from '../zero-trust/errors.ts';
 import { projectZeroTrustAvailable } from '../zero-trust/state.ts';
@@ -42,14 +43,9 @@ import {
   SECURITY_NOT_SELECTED_SKIP_REASON,
   SECURITY_PROJECT_POLICY_SKIP_REASON,
 } from './project-policy.ts';
-import { urgentFindingsRefusal } from './public-gate-copy.ts';
+import { BYPASS_NEEDS_ADMINISTRATOR, urgentFindingsRefusal } from './public-gate-copy.ts';
 import { bypassSkips, judgeGate, SECURITY_GATE_UNREAD_FILES } from './public-gate-judge.ts';
-import type {
-  GateHeldState,
-  GateJudgeInput,
-  GateScanFacts,
-  GateVerdict,
-} from './public-gate-judge.ts';
+import type { GateJudgeInput, GateScanFacts, GateVerdict } from './public-gate-judge.ts';
 import {
   SECURITY_PUBLIC_REQUEST_OPEN_STATES,
   SECURITY_BYPASSABLE_REQUEST_STATES,
@@ -92,9 +88,22 @@ export async function readGateState(
  * `zeroTrust.publicApproval: admin` on an enabled installation: a request from a project member
  * waits for a platform administrator. Bad Zero Trust data throws, like the Zero Trust change itself.
  */
-export async function publicApprovalRequired(tx: DbOrTx): Promise<boolean> {
-  const configuration = await readZeroTrustConfigurationStrict(tx);
-  return !!configuration?.enabled && configuration.publicApproval === 'admin';
+async function publicApprovalRequired(tx: DbOrTx): Promise<boolean> {
+  return requiresPublicApproval(await readZeroTrustConfigurationStrict(tx));
+}
+
+/**
+ * Under `zeroTrust.publicApproval: admin`, a project member cannot take a step that clears the
+ * way to public without an administrator: a scan bypass, or clearing an urgent finding by hand.
+ */
+export async function assertPublicStepAllowed(
+  tx: DbOrTx,
+  byProjectMember: boolean,
+  refusal: string,
+): Promise<void> {
+  if (byProjectMember && (await publicApprovalRequired(tx))) {
+    throw new ProjectAccessDeniedError('platform administrator required', refusal);
+  }
 }
 
 /** Whether the gate is on, strictly read (bad policy data throws, 503). */
@@ -826,6 +835,7 @@ export async function gateBypass(
   env: Pick<ApiEnv['Bindings'], 'PLATFORM_CAPABILITIES'>,
   input: GateBypassInput,
 ): Promise<GateStep> {
+  await assertPublicStepAllowed(tx, input.actor.kind === 'user', BYPASS_NEEDS_ADMINISTRATOR);
   const { open, state, unproven } = await checkBypassable(tx, env, input);
   const { actor, effects } = input;
   return {
@@ -1081,5 +1091,3 @@ export async function openPublicRequestView(
   const open = await readOpenPublicRequest(db, projectId);
   return open ? publicRequestView(db, open) : null;
 }
-
-export type { GateHeldState };

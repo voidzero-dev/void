@@ -38,7 +38,7 @@ const fields: Array<{ title: string; keys: Array<EditablePlanLimit> }> = [
       'aiNeuronsPerMonth',
     ],
   },
-  { title: 'Projects', keys: ['maxProjects'] },
+  { title: 'Projects', keys: ['maxProjects', 'resourcesPerProject'] },
   {
     title: 'Deployments and builds',
     keys: ['deploysPerDay', 'retainedDeployments', 'concurrentBuilds', 'buildTimeoutMinutes'],
@@ -73,6 +73,7 @@ const labels: Record<EditablePlanLimit, string> = {
   imageTransformationsPerMonth: 'Image transformations per billing month',
   browserRequestsPer10Seconds: 'Browser Run requests per app in 10 seconds',
   maxProjects: 'Projects per account',
+  resourcesPerProject: 'D1, KV, R2 and Queue resources per project',
 };
 function limit(value: number, key?: EditablePlanLimit) {
   return value === 0

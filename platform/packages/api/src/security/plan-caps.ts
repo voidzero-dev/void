@@ -20,8 +20,6 @@ import type { DbOrTx } from '../db.ts';
 import { getPlatformSetting, setPlatformSetting } from '../platform-settings.ts';
 import { platformSettings, projects, users } from '../schema.ts';
 
-export { PLAN_SECURITY_CAPS_SETTING };
-
 function readCaps(value: unknown): PlanSecurityCaps {
   const { caps, dropped } = readPlanSecurityCaps(value);
   if (dropped > 0) {

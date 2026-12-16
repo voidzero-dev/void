@@ -97,7 +97,7 @@ function getBookmark<TSchema extends Record<string, unknown>>(
 ): D1SessionBookmark | null;
 ```
 
-`setSession()` and the no-argument `getBookmark()` require Void's request scope. For a framework-owned endpoint, such as an Astro API route, use an [explicit client](../../guide/database/d1.md#using-createdb) instead.
+`setSession()` and the no-argument `getBookmark()` work in a Void app’s routes, pages, middleware, jobs and queue consumers. For a framework-owned endpoint, such as an Astro API route, use an [explicit client](../../guide/database/d1.md#using-createdb) instead.
 
 For cookie and header middleware, a browser fetch wrapper, and guidance on combining both transports, see [See your writes in subsequent requests](../../guide/database/d1.md#cross-request-bookmarks).
 

@@ -2,7 +2,7 @@ import type { CloudContext } from '../runtime/handler/index.ts';
 
 export const DEFERRED: unique symbol = Symbol('deferred');
 
-export type DeferredSentinel = {
+type DeferredSentinel = {
   [DEFERRED]: true;
   group: string | null;
   resolver: (c: CloudContext) => Promise<unknown>;
