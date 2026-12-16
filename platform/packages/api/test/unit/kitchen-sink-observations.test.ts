@@ -73,6 +73,31 @@ describe('kitchen-sink acceptance observations', () => {
     expect(read).toHaveBeenCalledTimes(5);
   });
 
+  it('avoids polling a missing KV key before the first eligible cron minute', async () => {
+    const options = { ...clock(), timeoutMs: 150_000 };
+    const tick = options.now() + 60_000;
+    await options.wait(8000);
+    const read = vi.fn(async () => (options.now() >= tick ? new Date(tick).toISOString() : null));
+
+    await waitForFreshHeartbeat(read, { ...options, notBefore: options.now() });
+
+    expect(read).toHaveBeenCalledOnce();
+    expect(options.now()).toBeGreaterThanOrEqual(tick);
+    expect(options.now()).toBeLessThanOrEqual(tick + 5000);
+  });
+
+  it('counts the wait for the first cron tick against the existing deadline', async () => {
+    const options = clock();
+    await options.wait(8000);
+    const start = options.now();
+    const read = vi.fn().mockResolvedValue(null);
+    await expect(waitForFreshHeartbeat(read, { ...options, notBefore: start })).rejects.toThrow(
+      'No fresh cron heartbeat',
+    );
+    expect(options.now() - start).toBe(options.timeoutMs);
+    expect(read).not.toHaveBeenCalled();
+  });
+
   it('rejects a recent heartbeat from before the fixture reset', async () => {
     const options = clock();
     const read = vi
