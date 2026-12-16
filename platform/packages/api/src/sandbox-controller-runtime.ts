@@ -4,6 +4,7 @@ import {
   INVALID_SANDBOX_SNAPSHOT_MESSAGE,
   isSandboxId,
   isSandboxSnapshotId,
+  SANDBOX_HEARTBEAT_MS,
   SANDBOX_ID_HEADER,
   SandboxContainer,
   validateSandboxOptions,
@@ -11,7 +12,6 @@ import {
 import type {
   SandboxOptions,
   SandboxInstance,
-  SandboxProcessWire,
   SandboxSnapshot,
   SandboxSnapshotOptions,
 } from 'void/_sandbox-container';
@@ -42,29 +42,22 @@ type ControllerEnv = {
   __VOID_SANDBOX_INSTANCE?: SandboxInstance;
 };
 /**
- * The controller's only durable lifecycle record. `admittedAt` is the last
- * successful admission check; `lastActivity` is when the sandbox was last in
- * use, as of the last lease write.
+ * The controller's admission record for one run. `admittedAt` is the last
+ * successful admission check.
  */
 type Lease = {
   generation: string;
   phase: 'pending' | 'running' | 'stopped';
   admittedAt?: number;
-  lastActivity?: number;
 };
 const LEASE_KEY = '__voidSandboxLease';
-// The snapshot `snapshotOnIdle` took before the last idle stop.
-const IDLE_SNAPSHOT_KEY = '__voidSandboxIdleSnapshot';
-const HEARTBEAT_MS = 30_000;
 const CONTROL_TIMEOUT_MS = 5000;
 // Operations reuse an admission this recent instead of checking again.
-const ADMISSION_REUSE_MS = HEARTBEAT_MS / 2;
+const ADMISSION_REUSE_MS = SANDBOX_HEARTBEAT_MS / 2;
 // A heartbeat that fails without an answer (a timeout or transport error) is
 // tolerated until this long after the last admission, about two heartbeats.
 // An explicit denial always stops the sandbox at once.
-const ADMISSION_GRACE_MS = HEARTBEAT_MS * 2;
-// Bytes a relayed WebSocket peer may fall behind, beyond the message just sent.
-const RELAY_BACKLOG_BYTES = 16 * 1024 * 1024;
+const ADMISSION_GRACE_MS = SANDBOX_HEARTBEAT_MS * 2;
 // The helper binary, fetched once per isolate.
 let helperBytes: Uint8Array<ArrayBuffer> | undefined;
 
@@ -146,64 +139,28 @@ export default {
   },
 } satisfies ExportedHandler;
 
-type LaunchFailure = { failure?: Error };
-
 /**
- * Platform-owned lifecycle; no application code is loaded in this Worker.
+ * What only a platform needs on top of the shared lifecycle in
+ * `SandboxContainer`; no application code is loaded in this Worker.
  *
- * - **In use**: every operation, process wait, response body, stdin write and
- *   WebSocket takes a hold (`#hold`) and releases it on every exit path,
- *   including the app dropping it. Process output does not count.
- * - **Idle**: no hold is open and `inactivityTimeoutMs` has passed since the
- *   last one began or ended (`#idle`). The alarm stops idle sandboxes.
- * - **Admitted**: one policy (`#admit`) for startup and heartbeats.
- * - **Persisted**: one record, the lease (`#saveLease`), written at startup,
- *   on admission and by the alarm. Holds never wait on storage.
+ * - **Admitted**: one policy (`#admit`) for startup, operations and the
+ *   alarm's heartbeat, checked against the account's plan and budget.
+ * - **Leased**: one record per run (`#saveLease`), so the platform's
+ *   concurrency count is released exactly once, even after a restart.
+ * - **Snapshots** belong to the project: the platform checks the quota,
+ *   records each one and allows only the project's own restores.
  */
 export class SandboxController extends SandboxContainer<ControllerEnv> {
   #finishing: Promise<void> | undefined;
-  #holds = 0;
-  #lastActivity: number | undefined;
-  #generation: LaunchFailure = {};
-  protected override processContext(exitCode: Promise<number>): LaunchFailure {
-    const generation = this.#generation;
-    const completion: LaunchFailure = {};
-    const capture = () => {
-      completion.failure = generation.failure;
-    };
-    void exitCode.then(capture, capture);
-    return completion;
-  }
 
-  #hold(): () => void {
-    this.#holds++;
-    this.#lastActivity = Date.now();
-    let held = true;
-    return () => {
-      if (held) {
-        held = false;
-        this.#holds--;
-        this.#lastActivity = Date.now();
-      }
-    };
-  }
-  #idle(): boolean {
-    // Unknown activity, such as a lease from an older write, is not idle.
-    const lastActivity = this.#lastActivity ?? Date.now();
-    return this.#holds === 0 && Date.now() >= lastActivity + this.inactivityTimeoutMs;
-  }
   async #lease(): Promise<Lease | undefined> {
-    const lease = await this.ctx.storage.get<Lease>(LEASE_KEY);
-    // After a restart the stored time is the best record of use. It trails
-    // the lost one by at most one alarm, and a restart has already ended
-    // every hold.
-    this.#lastActivity ??= lease?.lastActivity;
-    return lease;
+    return this.ctx.storage.get<Lease>(LEASE_KEY);
   }
   async #saveLease(lease: Lease): Promise<void> {
     await this.ctx.storage.put(LEASE_KEY, {
-      ...lease,
-      lastActivity: this.#lastActivity,
+      generation: lease.generation,
+      phase: lease.phase,
+      admittedAt: lease.admittedAt,
     } satisfies Lease);
   }
   /**
@@ -241,171 +198,6 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
     return reused ? lease : { ...lease, admittedAt: Date.now() };
   }
 
-  protected override async waitForProcessExit(
-    exitCode: Promise<number>,
-    context: unknown,
-    released: AbortSignal,
-  ): Promise<number> {
-    // Waiting holds the sandbox until the process exits or the app drops the
-    // process, for example when its request ends.
-    const release = this.#hold();
-    if (released.aborted) {
-      release();
-    }
-    released.addEventListener('abort', release, { once: true });
-    try {
-      try {
-        const code = await exitCode;
-        if ((context as { failure?: Error })?.failure) {
-          throw (context as { failure: Error }).failure;
-        }
-        return code;
-      } catch (error) {
-        throw (context as { failure?: Error })?.failure ?? error;
-      }
-    } finally {
-      released.removeEventListener('abort', release);
-      release();
-    }
-  }
-  /** Holds until the body is read to the end, fails or is cancelled. */
-  #holdBody(response: Response & { body: ReadableStream }, release: () => void): Response {
-    const reader = response.body.getReader();
-    return new Response(
-      new ReadableStream(
-        {
-          pull: async (controller) => {
-            try {
-              const chunk = await reader.read();
-              if (chunk.done) {
-                release();
-                controller.close();
-              } else {
-                controller.enqueue(chunk.value);
-              }
-            } catch (error) {
-              release();
-              controller.error(error);
-            }
-          },
-          cancel: async (reason) => {
-            release();
-            await reader.cancel(reason);
-          },
-        },
-        { highWaterMark: 0 },
-      ),
-      response,
-    );
-  }
-  /** Holds while each stdin write, close or abort is pending. */
-  #holdWrites(stream: WritableStream): WritableStream {
-    const writer = stream.getWriter();
-    const held = async (operation: () => Promise<void>) => {
-      const release = this.#hold();
-      try {
-        await operation();
-      } finally {
-        release();
-      }
-    };
-    return new WritableStream({
-      write: (chunk) => held(() => writer.write(chunk)),
-      close: () => held(() => writer.close()),
-      abort: (reason) => held(() => writer.abort(reason)),
-    });
-  }
-  /**
-   * Relays an accepted socket, holding the sandbox until either side ends.
-   * Workers can't pause an accepted socket, so a peer that reads more slowly
-   * than the other side sends is disconnected once it falls
-   * `RELAY_BACKLOG_BYTES` behind, instead of buffering in this isolate.
-   */
-  #relay(upstream: WebSocket, release: () => void): WebSocket {
-    const [client, server] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket];
-    let open = true;
-    const end = (peer: WebSocket, code: number, reason: string) => {
-      if (!open) {
-        return;
-      }
-      open = false;
-      // 1005, 1006 and 1015 describe a close and cannot be sent in one.
-      if (code === 1005 || code === 1006 || code === 1015) {
-        peer.close();
-      } else {
-        peer.close(code, reason);
-      }
-      release();
-    };
-    for (const [from, to] of [
-      [server, upstream],
-      [upstream, server],
-    ] as const) {
-      from.binaryType = 'arraybuffer';
-      from.accept();
-      from.addEventListener('message', (event) => {
-        if (!open) {
-          return;
-        }
-        const data = event.data as string | ArrayBuffer;
-        to.send(data);
-        const size = typeof data === 'string' ? data.length * 3 : data.byteLength;
-        if (to.bufferedAmount - size > RELAY_BACKLOG_BYTES) {
-          from.close(1013, 'Sandbox WebSocket peer is too slow.');
-          end(to, 1013, 'Sandbox WebSocket peer is too slow.');
-        }
-      });
-      from.addEventListener('close', (event) => end(to, event.code, event.reason));
-      from.addEventListener('error', () => end(to, 1011, 'Sandbox WebSocket failed.'));
-    }
-    return client;
-  }
-  override async fetch(request: Request): Promise<Response> {
-    const release = this.#hold();
-    let response: Response;
-    try {
-      response = await super.fetch(request);
-    } catch (error) {
-      release();
-      throw error;
-    }
-    if (response.webSocket) {
-      return new Response(null, {
-        status: 101,
-        headers: response.headers,
-        webSocket: this.#relay(response.webSocket, release),
-      });
-    }
-    if (!response.body) {
-      release();
-      return response;
-    }
-    return this.#holdBody(response as Response & { body: ReadableStream }, release);
-  }
-  // oxlint-disable-next-line quality/no-unknown-returns -- Preserve the inherited RPC result contract while wrapping streams.
-  override async invoke(operation: string, args: Array<unknown>): Promise<unknown> {
-    if (!['exec', 'files', 'fetch', 'snapshot'].includes(operation)) {
-      return super.invoke(operation, args);
-    }
-    const release = this.#hold();
-    try {
-      const result = await super.invoke(operation, args);
-      if (result instanceof Response && result.body) {
-        return this.#holdBody(result as Response & { body: ReadableStream }, release);
-      }
-      if (operation === 'exec') {
-        const process = result as SandboxProcessWire;
-        if (process.stdin) {
-          process.stdin = this.#holdWrites(process.stdin);
-        }
-      }
-      release();
-      return result;
-    } catch (error) {
-      release();
-      throw error;
-    }
-  }
   protected override get image(): string {
     return this.env.__VOID_SANDBOX_IMAGE === 'cloudflare/debian-trixie'
       ? 'cloudflare/debian-trixie'
@@ -416,15 +208,12 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
   }
   protected override instanceType: SandboxInstance = 'lite';
 
-  async #arm(): Promise<void> {
-    await this.ctx.storage.setAlarm(Date.now() + HEARTBEAT_MS);
-  }
   protected override async beforeStart(): Promise<void> {
     this.instanceType = this.env.__VOID_SANDBOX_INSTANCE ?? 'lite';
     let lease = await this.#lease();
     if (lease?.phase === 'running' && this.container.running) {
       await this.#saveLease(await this.#admit('heartbeat', lease));
-      await this.#arm();
+      await this.armAlarm();
       return;
     }
     if (lease) {
@@ -437,10 +226,10 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
     if (this.container.running) {
       await this.container.destroy();
     }
-    this.#generation = {};
     lease = { generation: crypto.randomUUID(), phase: 'pending' };
     await this.#saveLease(lease);
-    await this.#arm();
+    // A start that dies before it finishes still releases its reservation.
+    await this.armAlarm();
     await this.#saveLease(await this.#admit('reserve', lease));
   }
   protected override async initialize(): Promise<void> {
@@ -464,7 +253,6 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
   get #snapshotImage(): string {
     return this.env.__VOID_SANDBOX_IMAGE ?? this.image;
   }
-  /** Snapshots belong to the project: the platform checks the quota and records each one. */
   protected override async takeSnapshot(options: SandboxSnapshotOptions): Promise<SandboxSnapshot> {
     const control = this.env.__VOID_SANDBOX_CONTROL;
     const reserved = await bounded(control.reserveSnapshot(this.#snapshotImage));
@@ -484,44 +272,14 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
     }
     return snapshot;
   }
-  /**
-   * Restores only a snapshot the platform allows. An explicit one that isn't
-   * allowed fails the start; an idle snapshot that isn't starts from the image.
-   */
-  protected override async startSnapshot(): Promise<string | undefined> {
-    const explicit = await super.startSnapshot();
-    const id =
-      explicit ??
-      (this.snapshotOnIdle ? await this.ctx.storage.get<string>(IDLE_SNAPSHOT_KEY) : undefined);
-    if (!id) {
-      return undefined;
-    }
+  protected override async allowSnapshot(id: string): Promise<boolean> {
     const result = await bounded(
       this.env.__VOID_SANDBOX_CONTROL.authorizeSnapshot(id, this.#snapshotImage),
     );
-    if (result.ok) {
-      return id;
-    }
-    if (explicit) {
-      throw denied('snapshot_unavailable');
-    }
-    await this.ctx.storage.delete(IDLE_SNAPSHOT_KEY);
-    return undefined;
+    return result.ok;
   }
-  /** Keeps one idle snapshot per sandbox. A failed snapshot keeps the previous one. */
-  async #snapshotBeforeIdleStop(): Promise<void> {
-    try {
-      const snapshot = await this.takeSnapshot({ name: 'void-idle' });
-      const previous = await this.ctx.storage.get<string>(IDLE_SNAPSHOT_KEY);
-      await this.ctx.storage.put(IDLE_SNAPSHOT_KEY, snapshot.id);
-      if (previous && previous !== snapshot.id) {
-        await bounded(this.env.__VOID_SANDBOX_CONTROL.deleteSnapshot(previous)).catch(
-          (error: unknown) => console.warn('[void/sandbox] previous idle snapshot remains', error),
-        );
-      }
-    } catch (error) {
-      console.warn('[void/sandbox] idle snapshot failed; stopping without one', error);
-    }
+  protected override async discardSnapshot(id: string): Promise<void> {
+    await bounded(this.env.__VOID_SANDBOX_CONTROL.deleteSnapshot(id));
   }
   /**
    * The platform keeps one verified copy of the helper. An older platform
@@ -542,11 +300,8 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
       throw denied('unavailable');
     }
     if (lease.phase === 'pending') {
-      const admitted = await this.#admit('started', lease);
-      this.#lastActivity = Date.now();
-      await this.#saveLease({ ...admitted, phase: 'running' });
+      await this.#saveLease({ ...(await this.#admit('started', lease)), phase: 'running' });
     }
-    await this.#arm();
   }
   protected override async beforeUse(): Promise<void> {
     const lease = await this.#lease();
@@ -562,10 +317,17 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
         await this.#saveLease(admitted);
       }
     } catch (error) {
-      this.#generation.failure = error instanceof Error ? error : denied('unavailable');
-      await this.destroy().catch(() => {});
+      await this.fail(error);
       throw error;
     }
+  }
+  protected override async heartbeat(): Promise<void> {
+    const lease = await this.#lease();
+    // A running container without an admitted run is never kept.
+    if (lease?.phase !== 'running') {
+      throw denied('unavailable');
+    }
+    await this.#saveLease(await this.#admit('heartbeat', lease));
   }
   protected override async stopped(): Promise<void> {
     if (this.#finishing) {
@@ -580,13 +342,12 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
         return;
       }
       await this.#saveLease({ ...lease, phase: 'stopped' });
-      await this.#arm();
+      // Retried by the alarm until the platform confirms the release.
+      await this.armAlarm();
       await bounded(
         this.env.__VOID_SANDBOX_CONTROL.stopped(this.ctx.id.toString(), lease.generation),
       );
       await this.ctx.storage.delete(LEASE_KEY);
-      this.#lastActivity = undefined;
-      await this.ctx.storage.deleteAlarm();
     })();
     this.#finishing = pending;
     try {
@@ -594,38 +355,6 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
     } finally {
       if (this.#finishing === pending) {
         this.#finishing = undefined;
-      }
-    }
-  }
-  async alarm(): Promise<void> {
-    try {
-      const lease = await this.#lease();
-      if (!lease) {
-        return;
-      }
-      if (lease.phase === 'running' && this.container.running) {
-        if (this.#idle()) {
-          if (this.snapshotOnIdle) {
-            await this.#snapshotBeforeIdleStop();
-            // Use during the snapshot cancels the stop; the snapshot stays.
-            if (!this.#idle()) {
-              return;
-            }
-          }
-          await this.destroy();
-          return;
-        }
-        await this.#saveLease(await this.#admit('heartbeat', lease));
-      } else if (lease.phase !== 'pending' || !this.starting) {
-        await this.destroy();
-      }
-    } catch (error) {
-      this.#generation.failure = error instanceof Error ? error : denied('unavailable');
-      await this.destroy().catch(() => {});
-      console.error('[void/sandbox] lifecycle check failed', error);
-    } finally {
-      if (await this.ctx.storage.get(LEASE_KEY)) {
-        await this.#arm();
       }
     }
   }

@@ -198,15 +198,6 @@ export default { async fetch(request, env) {
     rmSync(temporary, { recursive: true, force: true });
   });
 
-  it('restores a snapshot into another sandbox of the same project and image', async () => {
-    const snapshot = (await call('/snapshot/source/base')) as { id: string; name: string };
-    expect(snapshot).toMatchObject({ size: 1024, name: 'base' });
-    expect(await call('/restore/copy/' + snapshot.id)).toEqual({
-      starts: [snapshot.id],
-      running: true,
-    });
-  });
-
   it("refuses to restore a snapshot the platform doesn't allow", async () => {
     expect(await call('/restore/stranger/snap-unknown')).toMatchObject({
       error: 'SandboxUnavailableError',

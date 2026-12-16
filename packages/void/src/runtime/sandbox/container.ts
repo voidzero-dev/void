@@ -241,7 +241,37 @@ function operationOptions(value: unknown): SandboxOperationOptions {
   };
 }
 
-/** Shared native execution, used by local Workers and the trusted platform controller. */
+/** How often a running sandbox checks whether it's idle. */
+export const SANDBOX_HEARTBEAT_MS = 30_000;
+// Bytes a relayed WebSocket peer may fall behind, beyond the message just sent.
+const RELAY_BACKLOG_BYTES = 16 * 1024 * 1024;
+const OPTIONS_KEY = '__voidSandboxOptions';
+const ACTIVITY_KEY = '__voidSandboxActivity';
+// The snapshot `snapshotOnIdle` took before the last idle stop.
+const IDLE_SNAPSHOT_KEY = '__voidSandboxIdleSnapshot';
+// Whether output the app reads counts as use, as well as what holds the
+// sandbox. Off until it's known that Workers RPC sends a process's output
+// only as the app reads it, rather than pumping it regardless.
+const OUTPUT_IS_ACTIVITY = false;
+
+type SandboxRun = { failure?: Error };
+
+/**
+ * Shared Sandbox lifecycle, used by native Workers and the platform controller.
+ *
+ * - **In use**: every operation, process wait, response body, stdin write and
+ *   WebSocket takes a hold (`#hold`) and releases it on every exit path,
+ *   including the app dropping it. Process output does not count.
+ * - **Idle**: no hold is open and `inactivityTimeoutMs` has passed since the
+ *   last one began or ended (`#idle`). The alarm stops idle sandboxes, taking
+ *   a snapshot first with `snapshotOnIdle`.
+ * - **Persisted**: the last activity time, written at startup and by the
+ *   alarm. Holds never wait on storage.
+ *
+ * Subclasses add admission through `beforeStart`, `afterStart`, `beforeUse`,
+ * `heartbeat` and `stopped`, and snapshot ownership through `allowSnapshot`,
+ * `takeSnapshot` and `discardSnapshot`.
+ */
 export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
   protected instanceType: SandboxInstance = 'lite';
   #setup: Promise<void> | undefined;
@@ -249,30 +279,22 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
   #ready: Promise<void>;
   protected starting = false;
   #epoch = 0;
-
-  // WebSockets must travel through DO fetch, since RPC cannot serialize them.
-  async fetch(request: Request): Promise<Response> {
-    const value = request.headers.get(SANDBOX_PORT_HEADER);
-    if (!value || !/^\d+$/.test(value)) {
-      return new Response('Invalid Sandbox TCP port.', { status: 400 });
-    }
-    const port = Number(value);
-    if (!Number.isInteger(port) || port < 1 || port > 65_535) {
-      return new Response('Invalid Sandbox TCP port.', { status: 400 });
-    }
-    const headers = new Headers(request.headers);
-    headers.delete(SANDBOX_PORT_HEADER);
-    await this.ensureRunning();
-    return this.container.getTcpPort(port).fetch(new Request(request, { headers }));
-  }
+  #holds = 0;
+  #lastActivity: number | undefined;
+  #savedActivity: number | undefined;
+  #run: SandboxRun = {};
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
-    // Inactivity timeouts are not retained across Durable Object restarts.
     this.#ready = ctx.blockConcurrencyWhile(async () => {
-      this.#options = (await ctx.storage.get<SandboxOptions>('__voidSandboxOptions')) ?? {};
+      this.#options = (await ctx.storage.get<SandboxOptions>(OPTIONS_KEY)) ?? {};
+      // After a restart the stored time is the best record of use. It trails
+      // the lost one by at most one alarm, and a restart has ended every hold.
+      this.#lastActivity = await ctx.storage.get<number>(ACTIVITY_KEY);
+      this.#savedActivity = this.#lastActivity;
+      // Inactivity timeouts are not retained across Durable Object restarts.
       if (this.container.running) {
-        await this.container.setInactivityTimeout(this.inactivityTimeoutMs);
+        await this.container.setInactivityTimeout(this.#backstopMs);
       }
     });
   }
@@ -291,39 +313,209 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
       return;
     }
     this.#options = { ...options };
-    await this.ctx.storage.put('__voidSandboxOptions', this.#options);
+    await this.ctx.storage.put(OPTIONS_KEY, this.#options);
     if (this.container.running) {
-      await this.container.setInactivityTimeout(this.inactivityTimeoutMs);
+      await this.container.setInactivityTimeout(this.#backstopMs);
     }
   }
 
   protected get inactivityTimeoutMs(): number {
     return this.#options.inactivityTimeoutMs ?? DEFAULT_SANDBOX_INACTIVITY_TIMEOUT_MS;
   }
-  protected get snapshotOnIdle(): boolean {
-    return this.#options.snapshotOnIdle ?? false;
+  // Cloudflare's own inactivity timeout only backs up the alarm, which
+  // decides when a sandbox is idle.
+  get #backstopMs(): number {
+    return this.inactivityTimeoutMs + 2 * SANDBOX_HEARTBEAT_MS;
   }
-  /** The snapshot the next start restores, if any. */
-  protected async startSnapshot(): Promise<string | undefined> {
-    return this.#options.snapshot;
+
+  // Lifecycle hooks. Each runs inside the shared lifecycle; a rejection stops
+  // the sandbox.
+  protected async beforeStart(): Promise<void> {}
+  protected async afterStart(): Promise<void> {}
+  protected async beforeUse(): Promise<void> {}
+  /** Runs on every alarm while the sandbox is running and in use. */
+  protected async heartbeat(): Promise<void> {}
+  protected async stopped(): Promise<void> {}
+  /** Whether this sandbox may restore the snapshot. */
+  protected async allowSnapshot(_id: string): Promise<boolean> {
+    return true;
   }
   protected async takeSnapshot(options: SandboxSnapshotOptions): Promise<SandboxSnapshot> {
     const { id, size, name } = await this.container.snapshotContainer(options);
     return { id, size, ...(name === undefined ? {} : { name }) };
   }
-  protected async beforeStart(): Promise<void> {}
-  protected async afterStart(): Promise<void> {}
-  protected async beforeUse(): Promise<void> {}
-  protected async stopped(): Promise<void> {}
-  protected processContext(_exitCode: Promise<number>): unknown {
-    return undefined;
+  /** Deletes an idle snapshot a newer one replaced, where the runtime can. */
+  protected async discardSnapshot(_id: string): Promise<void> {}
+
+  protected async armAlarm(): Promise<void> {
+    await this.ctx.storage.setAlarm(Date.now() + SANDBOX_HEARTBEAT_MS);
   }
-  protected async waitForProcessExit(
-    exitCode: Promise<number>,
-    _context: unknown,
-    _released: AbortSignal,
-  ): Promise<number> {
-    return exitCode;
+  /** Stops the sandbox, failing waits on its processes with `error`. */
+  protected async fail(error: unknown): Promise<void> {
+    this.#run.failure = error instanceof Error ? error : new Error('VOID_SANDBOX_unavailable');
+    await this.destroy().catch(() => {});
+  }
+
+  #hold(): () => void {
+    this.#holds++;
+    this.#lastActivity = Date.now();
+    let held = true;
+    return () => {
+      if (held) {
+        held = false;
+        this.#holds--;
+        this.#lastActivity = Date.now();
+      }
+    };
+  }
+  async #saveActivity(): Promise<void> {
+    if (this.#lastActivity !== this.#savedActivity) {
+      this.#savedActivity = this.#lastActivity;
+      await this.ctx.storage.put(ACTIVITY_KEY, this.#lastActivity);
+    }
+  }
+  #idle(): boolean {
+    this.#lastActivity ??= Date.now();
+    return this.#holds === 0 && Date.now() >= this.#lastActivity + this.inactivityTimeoutMs;
+  }
+
+  /** Holds until the body is read to the end, fails or is cancelled. */
+  #holdBody(response: Response & { body: ReadableStream }, release: () => void): Response {
+    const reader = response.body.getReader();
+    return new Response(
+      new ReadableStream(
+        {
+          pull: async (controller) => {
+            try {
+              const chunk = await reader.read();
+              if (chunk.done) {
+                release();
+                controller.close();
+              } else {
+                controller.enqueue(chunk.value);
+              }
+            } catch (error) {
+              release();
+              controller.error(error);
+            }
+          },
+          cancel: async (reason) => {
+            release();
+            await reader.cancel(reason);
+          },
+        },
+        { highWaterMark: 0 },
+      ),
+      response,
+    );
+  }
+  /** Holds while each stdin write, close or abort is pending. */
+  #holdWrites(stream: WritableStream): WritableStream {
+    const writer = stream.getWriter();
+    const held = async (operation: () => Promise<void>) => {
+      const release = this.#hold();
+      try {
+        await operation();
+      } finally {
+        release();
+      }
+    };
+    return new WritableStream({
+      write: (chunk) => held(() => writer.write(chunk)),
+      close: () => held(() => writer.close()),
+      abort: (reason) => held(() => writer.abort(reason)),
+    });
+  }
+  /** Counts each chunk of output the app reads as use. */
+  #countReads(stream: ReadableStream): ReadableStream {
+    return stream.pipeThrough(
+      new TransformStream({
+        transform: (chunk, controller) => {
+          this.#lastActivity = Date.now();
+          controller.enqueue(chunk);
+        },
+      }),
+    );
+  }
+  /**
+   * Relays an accepted socket, holding the sandbox until either side ends.
+   * Workers can't pause an accepted socket, so a peer that reads more slowly
+   * than the other side sends is disconnected once it falls
+   * `RELAY_BACKLOG_BYTES` behind, instead of buffering in this isolate.
+   */
+  #relay(upstream: WebSocket, release: () => void): WebSocket {
+    const [client, server] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket];
+    let open = true;
+    const end = (peer: WebSocket, code: number, reason: string) => {
+      if (!open) {
+        return;
+      }
+      open = false;
+      // 1005, 1006 and 1015 describe a close and cannot be sent in one.
+      if (code === 1005 || code === 1006 || code === 1015) {
+        peer.close();
+      } else {
+        peer.close(code, reason);
+      }
+      release();
+    };
+    for (const [from, to] of [
+      [server, upstream],
+      [upstream, server],
+    ] as const) {
+      from.binaryType = 'arraybuffer';
+      from.accept();
+      from.addEventListener('message', (event) => {
+        if (!open) {
+          return;
+        }
+        const data = event.data as string | ArrayBuffer;
+        to.send(data);
+        const size = typeof data === 'string' ? data.length * 3 : data.byteLength;
+        if (to.bufferedAmount - size > RELAY_BACKLOG_BYTES) {
+          from.close(1013, 'Sandbox WebSocket peer is too slow.');
+          end(to, 1013, 'Sandbox WebSocket peer is too slow.');
+        }
+      });
+      from.addEventListener('close', (event) => end(to, event.code, event.reason));
+      from.addEventListener('error', () => end(to, 1011, 'Sandbox WebSocket failed.'));
+    }
+    return client;
+  }
+
+  // WebSockets must travel through DO fetch, since RPC cannot serialize them.
+  async fetch(request: Request): Promise<Response> {
+    const value = request.headers.get(SANDBOX_PORT_HEADER);
+    if (!value || !/^\d+$/.test(value)) {
+      return new Response('Invalid Sandbox TCP port.', { status: 400 });
+    }
+    const port = Number(value);
+    if (!Number.isInteger(port) || port < 1 || port > 65_535) {
+      return new Response('Invalid Sandbox TCP port.', { status: 400 });
+    }
+    const headers = new Headers(request.headers);
+    headers.delete(SANDBOX_PORT_HEADER);
+    const release = this.#hold();
+    let response: Response;
+    try {
+      await this.ensureRunning();
+      response = await this.container.getTcpPort(port).fetch(new Request(request, { headers }));
+    } catch (error) {
+      release();
+      throw error;
+    }
+    if (response.webSocket) {
+      return new Response(null, {
+        status: 101,
+        headers: response.headers,
+        webSocket: this.#relay(response.webSocket, release),
+      });
+    }
+    if (!response.body) {
+      release();
+      return response;
+    }
+    return this.#holdBody(response as Response & { body: ReadableStream }, release);
   }
 
   /** Native abort listeners must be detached as soon as a process exits. */
@@ -401,6 +593,50 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
     await this.#setup;
     await this.beforeUse();
   }
+  /**
+   * The snapshot a start restores: the `snapshot` option, or with
+   * `snapshotOnIdle` the last idle snapshot. An idle snapshot that isn't
+   * allowed any more is dropped, and the sandbox starts from its image.
+   */
+  async #startSnapshot(): Promise<{ id: string; idle: boolean } | undefined> {
+    const explicit = this.#options.snapshot;
+    if (explicit) {
+      if (!(await this.allowSnapshot(explicit))) {
+        throw new Error('VOID_SANDBOX_snapshot_unavailable');
+      }
+      return { id: explicit, idle: false };
+    }
+    const idle = this.#options.snapshotOnIdle
+      ? await this.ctx.storage.get<string>(IDLE_SNAPSHOT_KEY)
+      : undefined;
+    if (!idle) {
+      return undefined;
+    }
+    if (await this.allowSnapshot(idle)) {
+      return { id: idle, idle: true };
+    }
+    await this.ctx.storage.delete(IDLE_SNAPSHOT_KEY);
+    return undefined;
+  }
+  async #boot(epoch: number, snapshot: string | undefined): Promise<void> {
+    if (!this.container.running) {
+      this.#run = {};
+      this.container.start({
+        ...(snapshot ? { containerSnapshot: { id: snapshot } } : { image: this.image }),
+        instance: this.instanceType,
+        enableInternet: this.#options.enableInternet ?? false,
+        labels: this.#options.labels,
+        ...(this.entrypoint ? { entrypoint: this.entrypoint } : {}),
+      });
+    }
+    // Startup returns before the VM is ready. Retain it while initialization
+    // waits for boot; setting the timeout afterwards can lose the VM first.
+    await this.container.setInactivityTimeout(this.#backstopMs);
+    await this.initialize();
+    if (epoch !== this.#epoch) {
+      throw new Error('Sandbox startup was cancelled.');
+    }
+  }
   private async setup(epoch: number): Promise<void> {
     await this.#ready;
     try {
@@ -408,27 +644,29 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
       if (epoch !== this.#epoch) {
         throw new Error('Sandbox startup was cancelled.');
       }
-      if (!this.container.running) {
-        const snapshot = await this.startSnapshot();
-        if (epoch !== this.#epoch) {
-          throw new Error('Sandbox startup was cancelled.');
-        }
-        this.container.start({
-          ...(snapshot ? { containerSnapshot: { id: snapshot } } : { image: this.image }),
-          instance: this.instanceType,
-          enableInternet: this.#options.enableInternet ?? false,
-          labels: this.#options.labels,
-          ...(this.entrypoint ? { entrypoint: this.entrypoint } : {}),
-        });
-      }
-      // Startup returns before the VM is ready. Retain it while initialization
-      // waits for boot; setting the timeout afterwards can lose the VM first.
-      await this.container.setInactivityTimeout(this.inactivityTimeoutMs);
-      await this.initialize();
+      const snapshot = this.container.running ? undefined : await this.#startSnapshot();
       if (epoch !== this.#epoch) {
         throw new Error('Sandbox startup was cancelled.');
       }
+      try {
+        await this.#boot(epoch, snapshot?.id);
+      } catch (error) {
+        // An idle snapshot that no longer restores, for example after an
+        // image change, gives way to a fresh start.
+        if (!snapshot?.idle || epoch !== this.#epoch) {
+          throw error;
+        }
+        console.warn('[void/sandbox] idle snapshot did not restore; starting fresh', error);
+        await this.ctx.storage.delete(IDLE_SNAPSHOT_KEY);
+        if (this.container.running) {
+          await this.container.destroy();
+        }
+        await this.#boot(epoch, undefined);
+      }
       await this.afterStart();
+      this.#lastActivity = Date.now();
+      await this.#saveActivity();
+      await this.armAlarm();
     } catch (error) {
       // Readiness, admission and initialization must all succeed before use.
       await this.destroy().catch(() => {});
@@ -448,6 +686,59 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
       this.#setup = undefined;
     }
     await this.stopped();
+    this.#lastActivity = undefined;
+    this.#savedActivity = undefined;
+    await this.ctx.storage.delete(ACTIVITY_KEY);
+    await this.ctx.storage.deleteAlarm();
+  }
+
+  /** Keeps one idle snapshot per sandbox. A failed snapshot keeps the previous one. */
+  async #snapshotBeforeIdleStop(): Promise<void> {
+    try {
+      const snapshot = await this.takeSnapshot({ name: 'void-idle' });
+      const previous = await this.ctx.storage.get<string>(IDLE_SNAPSHOT_KEY);
+      await this.ctx.storage.put(IDLE_SNAPSHOT_KEY, snapshot.id);
+      if (previous && previous !== snapshot.id) {
+        await this.discardSnapshot(previous).catch((error: unknown) =>
+          console.warn('[void/sandbox] previous idle snapshot remains', error),
+        );
+      }
+    } catch (error) {
+      console.warn('[void/sandbox] idle snapshot failed; stopping without one', error);
+    }
+  }
+
+  async alarm(): Promise<void> {
+    await this.#ready;
+    try {
+      if (!this.container.running) {
+        // Clean up after a container that stopped or a start that died.
+        if (!this.starting) {
+          await this.destroy();
+        }
+        return;
+      }
+      if (this.#idle()) {
+        if (this.#options.snapshotOnIdle) {
+          await this.#snapshotBeforeIdleStop();
+          // Use during the snapshot cancels the stop; the snapshot stays.
+          if (!this.#idle()) {
+            return;
+          }
+        }
+        await this.destroy();
+        return;
+      }
+      await this.#saveActivity();
+      await this.heartbeat();
+    } catch (error) {
+      await this.fail(error);
+      console.error('[void/sandbox] lifecycle check failed', error);
+    } finally {
+      if (this.container.running || this.starting) {
+        await this.armAlarm();
+      }
+    }
   }
 
   async invoke(operation: string, args: Array<unknown>): Promise<unknown> {
@@ -460,6 +751,21 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
     if (operation === 'running') {
       return this.container.running;
     }
+    const release = this.#hold();
+    try {
+      const result = await this.#operate(operation, args);
+      if (result instanceof Response && result.body) {
+        return this.#holdBody(result as Response & { body: ReadableStream }, release);
+      }
+      release();
+      return result;
+    } catch (error) {
+      release();
+      throw error;
+    }
+  }
+
+  async #operate(operation: string, args: Array<unknown>): Promise<unknown> {
     if (operation === 'snapshot') {
       const options = validateSandboxSnapshotOptions(args[0]);
       await this.ensureRunning();
@@ -532,16 +838,24 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
           ...options,
         });
         void process.exitCode.then(finish, finish);
-        const processContext = this.processContext(process.exitCode);
+        // A process that outlives its run reports why the run ended.
+        const run = this.#run;
+        const exit: SandboxRun = {};
+        const record = () => {
+          exit.failure = run.failure;
+        };
+        void process.exitCode.then(record, record);
+        const stdout = process.stdout ?? null;
+        const stderr = process.stderr ?? null;
         return {
           capability: new ProcessCapability(process, (released) =>
-            this.waitForProcessExit(process.exitCode, processContext, released),
+            this.#waitForExit(process.exitCode, exit, released),
           ),
           pid: process.pid,
           isPty: process.isPty ?? false,
-          stdin: process.stdin ?? null,
-          stdout: process.stdout ?? null,
-          stderr: process.stderr ?? null,
+          stdin: process.stdin ? this.#holdWrites(process.stdin) : null,
+          stdout: stdout && OUTPUT_IS_ACTIVITY ? this.#countReads(stdout) : stdout,
+          stderr: stderr && OUTPUT_IS_ACTIVITY ? this.#countReads(stderr) : stderr,
         } satisfies SandboxProcessWire;
       } catch (error) {
         finish();
@@ -557,5 +871,36 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
       return this.container.getTcpPort(port as number).fetch(request as Request);
     }
     throw new TypeError(`Unsupported Sandbox operation: ${operation}`);
+  }
+
+  /**
+   * Waiting holds the sandbox until the process exits or the app drops the
+   * process, for example when its request ends.
+   */
+  async #waitForExit(
+    exitCode: Promise<number>,
+    exit: SandboxRun,
+    released: AbortSignal,
+  ): Promise<number> {
+    const release = this.#hold();
+    if (released.aborted) {
+      release();
+    }
+    released.addEventListener('abort', release, { once: true });
+    try {
+      let code: number;
+      try {
+        code = await exitCode;
+      } catch (error) {
+        throw exit.failure ?? error;
+      }
+      if (exit.failure) {
+        throw exit.failure;
+      }
+      return code;
+    } finally {
+      released.removeEventListener('abort', release);
+      release();
+    }
   }
 }

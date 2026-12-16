@@ -1,0 +1,525 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { build } from 'vite';
+import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
+
+// The Sandbox lifecycle lives in the shared `SandboxContainer`, so native
+// Workers (`VoidPlatformSandbox`) and the managed platform controller must
+// behave the same. Every case here runs against both, through the SDK an app
+// imports, with only the container itself stubbed.
+
+const root = join(import.meta.dirname, '..', '..', '..', '..', '..');
+// Reuse the core SDK's declared Miniflare test dependency.
+const require = createRequire(join(root, 'packages/void/package.json'));
+const { Miniflare, convertV4MiniflareOptions } = await import(require.resolve('miniflare'));
+const temporary = mkdtempSync(join(tmpdir(), 'void-sandbox-lifecycle-'));
+const source = (path: string) => JSON.stringify(join(root, path));
+type TestSocket = WebSocket & { accept(): void };
+type TestResponse = Response & { webSocket: TestSocket | null };
+let runtime: {
+  dispatchFetch(url: string, init?: RequestInit): Promise<TestResponse>;
+  dispose(): Promise<void>;
+};
+const delay = (ms: number) =>
+  new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+
+describe.each(['native', 'managed'] as const)('%s Sandbox lifecycle', (target) => {
+  const request = (path: string, init?: RequestInit) =>
+    runtime.dispatchFetch(`http://${target}.test${path}`, init);
+  const call = async (path: string) => (await request(path)).json<unknown>();
+  async function connect(id: string) {
+    const response = await request(`/ws/${id}`, { headers: { upgrade: 'websocket' } });
+    expect(response.status).toBe(101);
+    const socket = response.webSocket!;
+    const messages: Array<string> = [];
+    const waiters: Array<() => void> = [];
+    socket.addEventListener('message', (event) => {
+      messages.push(String(event.data));
+      for (const resolve of waiters.splice(0)) {
+        resolve();
+      }
+    });
+    const closed = new Promise<number>((resolve) => {
+      socket.addEventListener('close', (event) => resolve(event.code));
+    });
+    socket.accept();
+    const next = async (): Promise<string> => {
+      while (messages.length === 0) {
+        await new Promise<void>((resolve) => {
+          waiters.push(resolve);
+        });
+      }
+      return messages.shift()!;
+    };
+    return { socket, next, closed };
+  }
+
+  it('releases an exit-code wait the app abandoned', async () => {
+    expect(await call('/abandon/abandoned')).toBe(2);
+    await delay(150);
+    expect(await call('/check/abandoned')).toBe(false);
+  });
+
+  it('keeps a sandbox running while the app waits for a process to exit', async () => {
+    expect(await call('/waiting/waiter')).toBe(true);
+  });
+
+  // Use is held in memory, so streams and their operations write nothing.
+  it.each(['stdout', 'stdin'])('streams %s without a storage write per chunk', async (route) => {
+    expect(await call(`/${route}/${route}`)).toEqual({ result: 400, writes: 0 });
+  });
+
+  it('writes activity on an alarm only when it changed', async () => {
+    await call('/stdout/persist');
+    // Managed also renews its admission lease on each alarm.
+    const lease = target === 'managed' ? 1 : 0;
+    // The first alarm records the stream's use; the next has nothing new.
+    expect(await call('/alarm/persist')).toEqual({ running: true, writes: 1 + lease });
+    expect(await call('/alarm/persist')).toEqual({ running: true, writes: lease });
+  });
+
+  it('stops a sandbox whose only activity is output nobody reads', async () => {
+    expect(await call('/unread/chatty')).toBe(false);
+  });
+
+  it('lets a sandbox idle while the app reads output but waits for nothing', async () => {
+    expect(await call('/reading/reader')).toEqual({ read: true, running: false });
+  });
+
+  it('keeps a sandbox with an open WebSocket running past its idle deadline', async () => {
+    const { socket, next, closed } = await connect('socket');
+    expect(await next()).toBe('ready socket:8080');
+    socket.send('hello');
+    expect(await next()).toBe('echo hello');
+    await delay(150);
+    expect(await call('/check/socket')).toBe(true);
+    socket.close(1000, 'done');
+    expect(await closed).toBe(1000);
+    await delay(150);
+    expect(await call('/check/socket')).toBe(false);
+  });
+
+  it('relays a close from the container, then lets the sandbox idle', async () => {
+    const { socket, next, closed } = await connect('quits');
+    expect(await next()).toBe('ready quits:8080');
+    socket.send('quit');
+    expect(await closed).toBe(4001);
+    await delay(150);
+    expect(await call('/check/quits')).toBe(false);
+  });
+
+  it('disconnects a WebSocket reader that falls too far behind', async () => {
+    // 1013: try again later. The sandbox is free to idle afterwards.
+    expect(await call('/stall/stalled')).toEqual({ status: 101, closes: [1013], running: false });
+  });
+
+  it('skips option writes and timeout updates when getSandbox() options are unchanged', async () => {
+    expect(await call('/repeat/repeat')).toEqual({
+      same: { options: 0, timeouts: 0 },
+      changed: { options: 1, timeouts: 1 },
+    });
+  });
+
+  it('restores a snapshot into another sandbox', async () => {
+    const snapshot = (await call('/snapshot/source')) as { id: string };
+    expect(snapshot).toMatchObject({ size: 1024, name: 'base' });
+    expect(await call(`/restore/copy/${snapshot.id}`)).toEqual({
+      starts: [snapshot.id],
+      running: true,
+    });
+  });
+
+  it('snapshots an idle sandbox before stopping it and resumes from that snapshot', async () => {
+    expect(await call('/idle-run/resume')).toEqual({ starts: [null], running: true });
+    const stopped = (await call('/idle/resume')) as { running: boolean; snapshot: string };
+    expect(stopped.running).toBe(false);
+    expect(await call('/idle-run/resume')).toEqual({
+      starts: [null, stopped.snapshot],
+      running: true,
+    });
+  });
+
+  it('starts fresh when its idle snapshot no longer restores', async () => {
+    await call('/idle-run/rebuilt');
+    const { snapshot } = (await call('/idle/rebuilt')) as { snapshot: string };
+    // As after an image change: the snapshot exists but can't boot.
+    await call(`/break/rebuilt/${snapshot}`);
+    expect(await call('/idle-run/rebuilt')).toEqual({
+      starts: [null, snapshot, null],
+      running: true,
+    });
+  });
+});
+
+beforeAll(async () => {
+  writeFileSync(
+    join(temporary, 'stub.ts'),
+    `
+// The container both targets drive. Module state is per isolate.
+export const platform = { snapshots: new Map(), taken: 0, broken: new Set() };
+const exited = (code) => ({
+  pid: 1, stdin: null, stdout: null, stderr: null, exitCode: Promise.resolve(code),
+  output: async () => ({ exitCode: code, stdout: new ArrayBuffer(0), stderr: new ArrayBuffer(0) }),
+  kill() {}, resize() {},
+});
+export function stubbed(Base, envFor = (env) => env) {
+  return class extends Base {
+    starts = [];
+    closes = [];
+    writes = {};
+    timeouts = 0;
+    #booted;
+    #sockets = new Set();
+    #native = {
+      running: false, images: { default: 'custom' },
+      start: (options) => {
+        this.#booted = options.containerSnapshot?.id;
+        this.starts.push(this.#booted ?? null);
+        this.#native.running = true;
+      },
+      // Stopping a container drops its TCP connections.
+      destroy: async () => {
+        this.#native.running = false;
+        for (const socket of this.#sockets) socket.close(1011, 'stopped');
+        this.#sockets.clear();
+      },
+      setInactivityTimeout: async () => { this.timeouts++; },
+      snapshotContainer: async ({ name } = {}) =>
+        ({ id: 'snap-' + ++platform.taken, size: 1024, ...(name && { name }) }),
+      exec: async (argv) => {
+        if (argv[0] === 'sh' && platform.broken.has(this.#booted)) return exited(1);
+        if (argv[0] === 'stream') {
+          let sent = 0;
+          const stdout = new ReadableStream({
+            pull(controller) {
+              if (sent === 400) controller.close();
+              else { sent++; controller.enqueue(new TextEncoder().encode('x')); }
+            },
+          }, { highWaterMark: 0 });
+          return { ...exited(0), pid: 4, stdout };
+        }
+        if (argv[0] === 'cat') {
+          let resolve;
+          const exitCode = new Promise((done) => { resolve = done; });
+          let bytes = 0;
+          const stdin = new WritableStream({
+            write(chunk) { bytes += chunk.byteLength; },
+            close() { resolve(bytes); },
+          });
+          return { ...exited(0), pid: 5, stdin, exitCode };
+        }
+        if (argv[0] === 'sleep') {
+          return { ...exited(0), pid: 2, exitCode: new Promise(() => {}) };
+        }
+        if (argv[0] === 'chatty') {
+          // Logs forever and never exits.
+          let timer;
+          const stdout = new ReadableStream({
+            start(controller) {
+              timer = setInterval(() => controller.enqueue(new TextEncoder().encode('log\\n')), 10);
+            },
+            cancel() { clearInterval(timer); },
+          });
+          return { ...exited(0), pid: 3, stdout, exitCode: new Promise(() => {}) };
+        }
+        return exited(0);
+      },
+      // A container port: echoes WebSocket messages, or floods them on 9000.
+      getTcpPort: (port) => ({
+        fetch: async () => {
+          const [client, server] = Object.values(new WebSocketPair());
+          server.accept();
+          if (port === 9000) {
+            server.addEventListener('close', (event) => this.closes.push(event.code));
+            const chunk = new Uint8Array(1024 * 1024);
+            void (async () => {
+              for (let index = 0; index < 64 && server.readyState === 1; index++) {
+                server.send(chunk);
+                await new Promise((resolve) => setTimeout(resolve, 1));
+              }
+            })();
+            return new Response(null, { status: 101, webSocket: client });
+          }
+          server.send('ready ' + this.ctx.id.name + ':' + port);
+          this.#sockets.add(server);
+          server.addEventListener('message', (event) => {
+            if (event.data === 'quit') { this.#sockets.delete(server); server.close(4001, 'quit'); }
+            else server.send('echo ' + event.data);
+          });
+          server.addEventListener('close', (event) => {
+            this.#sockets.delete(server);
+            server.close(event.code, 'bye');
+          });
+          return new Response(null, { status: 101, webSocket: client });
+        },
+      }),
+    };
+    constructor(ctx, env) {
+      super(ctx, envFor(env));
+      const put = ctx.storage.put.bind(ctx.storage);
+      ctx.storage.put = (key, value) => {
+        this.writes[key] = (this.writes[key] ?? 0) + 1;
+        return put(key, value);
+      };
+    }
+    get container() { return this.#native; }
+    async check() { await this.alarm(); return this.invoke('running', []); }
+    async idle() {
+      await this.alarm();
+      return { running: this.#native.running, snapshot: 'snap-' + platform.taken };
+    }
+    record() { return { starts: this.starts, running: this.#native.running }; }
+    counts() { return { options: this.writes.__voidSandboxOptions ?? 0, timeouts: this.timeouts }; }
+    totalWrites() { return Object.values(this.writes).reduce((sum, count) => sum + count, 0); }
+    closesSeen() { return this.closes; }
+    breakSnapshot(id) { platform.broken.add(id); }
+  };
+}
+`,
+  );
+  writeFileSync(
+    join(temporary, 'handler.ts'),
+    `
+import { getSandbox } from ${source('packages/void/src/runtime/sandbox/index.ts')};
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+export async function handle(request, env) {
+  const [, route, id, value] = new URL(request.url).pathname.split('/');
+  // Test-only methods on the sandbox: on the Durable Object natively, or
+  // through the controller's service on a managed platform.
+  const probe = env.__VOID_SANDBOX
+    ? new Proxy({}, { get: (_, method) => (...args) => env.__VOID_SANDBOX[method](id, ...args) })
+    : env.SANDBOX.getByName(id);
+  if (route === 'check') return Response.json(await probe.check());
+  if (route === 'idle') return Response.json(await probe.idle());
+  if (route === 'break') return Response.json((await probe.breakSnapshot(value)) ?? null);
+  if (route === 'alarm') {
+    const before = await probe.totalWrites();
+    const running = await probe.check();
+    return Response.json({ running, writes: (await probe.totalWrites()) - before });
+  }
+  if (route === 'stdout' || route === 'stdin') {
+    const sandbox = await getSandbox(id, { inactivityTimeoutMs: 60000 });
+    await sandbox.run(['true']);
+    const before = await probe.totalWrites();
+    let result;
+    if (route === 'stdout') {
+      const process = await sandbox.exec(['stream']);
+      result = (await new Response(process.stdout).text()).length;
+    } else {
+      const process = await sandbox.exec(['cat'], { stdin: 'pipe' });
+      const writer = process.stdin.getWriter();
+      for (let index = 0; index < 400; index++) await writer.write(new Uint8Array([1]));
+      await writer.close();
+      result = await process.exitCode;
+    }
+    return Response.json({ result, writes: (await probe.totalWrites()) - before });
+  }
+  if (route === 'waiting') {
+    const sandbox = await getSandbox(id, { inactivityTimeoutMs: 50 });
+    const process = await sandbox.exec(['sleep', 'infinity']);
+    const exit = process.exitCode.catch(() => {});
+    await wait(150);
+    const running = await probe.check();
+    void exit;
+    return Response.json(running);
+  }
+  if (route === 'abandon') {
+    const sandbox = await getSandbox(id, { inactivityTimeoutMs: 50 });
+    const process = await sandbox.exec(['sleep', 'infinity']);
+    // Start waiting for the exit code, then return without awaiting it.
+    void process.exitCode.catch(() => {});
+    return Response.json(process.pid);
+  }
+  if (route === 'unread') {
+    const sandbox = await getSandbox(id, { inactivityTimeoutMs: 50 });
+    await sandbox.exec(['chatty']);
+    // Keep this request, and its unread stdout, open past the idle deadline.
+    await wait(150);
+    return Response.json(await probe.check());
+  }
+  if (route === 'reading') {
+    const sandbox = await getSandbox(id, { inactivityTimeoutMs: 50 });
+    const process = await sandbox.exec(['chatty']);
+    // Read the logs as they arrive, past the idle deadline, without waiting
+    // for the process to exit.
+    const reader = process.stdout.getReader();
+    const until = Date.now() + 150;
+    let chunks = 0;
+    while (Date.now() < until) {
+      await reader.read();
+      chunks++;
+    }
+    const running = await probe.check();
+    await reader.cancel();
+    return Response.json({ read: chunks > 5, running });
+  }
+  if (route === 'ws') {
+    const sandbox = await getSandbox(id, { inactivityTimeoutMs: 50 });
+    return sandbox.fetch(8080, request);
+  }
+  if (route === 'stall') {
+    const sandbox = await getSandbox(id, { inactivityTimeoutMs: 50 });
+    // Takes the socket but never reads it.
+    const upgrade = new Request('http://sandbox/stall', { headers: { upgrade: 'websocket' } });
+    const response = await sandbox.fetch(9000, upgrade);
+    await wait(300);
+    return Response.json({
+      status: response.status,
+      closes: await probe.closesSeen(),
+      running: await probe.check(),
+    });
+  }
+  if (route === 'repeat') {
+    const sandbox = await getSandbox(id, { inactivityTimeoutMs: 60000, labels: { a: '1' } });
+    await sandbox.run(['true']);
+    const before = await probe.counts();
+    for (let index = 0; index < 4; index++) {
+      await getSandbox(id, { labels: { a: '1' }, inactivityTimeoutMs: 60000 });
+    }
+    const same = await probe.counts();
+    await getSandbox(id, { inactivityTimeoutMs: 120000, labels: { a: '1' } });
+    const changed = await probe.counts();
+    const diff = (a, b) => ({ options: b.options - a.options, timeouts: b.timeouts - a.timeouts });
+    return Response.json({ same: diff(before, same), changed: diff(same, changed) });
+  }
+  if (route === 'snapshot') {
+    const sandbox = await getSandbox(id);
+    return Response.json(await sandbox.snapshot({ name: 'base' }));
+  }
+  if (route === 'restore') {
+    const sandbox = await getSandbox(id, { snapshot: value });
+    await sandbox.run(['true']);
+    return Response.json(await probe.record());
+  }
+  if (route === 'idle-run') {
+    const sandbox = await getSandbox(id, { inactivityTimeoutMs: 1, snapshotOnIdle: true });
+    await sandbox.run(['true']);
+    return Response.json(await probe.record());
+  }
+  return new Response('Not found', { status: 404 });
+}
+`,
+  );
+  // A native app: the generated Worker exports the SDK's Durable Object class.
+  writeFileSync(
+    join(temporary, 'native.ts'),
+    `
+import { VoidPlatformSandbox } from ${source('packages/void/src/runtime/sandbox/index.ts')};
+import { stubbed } from './stub.ts';
+import { handle } from './handler.ts';
+export class SandboxV1 extends stubbed(VoidPlatformSandbox) {}
+export default { fetch: handle };
+`,
+  );
+  // A managed app and its platform controller, which admits every run and
+  // keeps snapshot records in memory.
+  writeFileSync(
+    join(temporary, 'controller.ts'),
+    `
+import { SandboxService as Service, SandboxController } from ${source('platform/packages/api/src/sandbox-controller-runtime.ts')};
+import { platform, stubbed } from './stub.ts';
+export { default } from ${source('platform/packages/api/src/sandbox-controller-runtime.ts')};
+const image = 'registry.example/app@sha256:1';
+const control = {
+  reserve: async () => ({ ok: true }),
+  started: async () => ({ ok: true }),
+  heartbeat: async () => ({ ok: true }),
+  stopped: async () => {},
+  reserveSnapshot: async () => ({ ok: true, reservation: 'r' }),
+  commitSnapshot: async (_reservation, snapshot) => {
+    if (snapshot) platform.snapshots.set(snapshot.id, image);
+    return { ok: true };
+  },
+  authorizeSnapshot: async (id, snapshotImage) =>
+    platform.snapshots.get(id) === snapshotImage ? { ok: true } : { ok: false, reason: 'snapshot_unavailable' },
+  deleteSnapshot: async (id) => ({ ok: platform.snapshots.delete(id) }),
+};
+export class Managed extends stubbed(SandboxController, (env) => ({
+  ...env, __VOID_SANDBOX_IMAGE: image, __VOID_SANDBOX_CONTROL: control,
+})) {}
+export class SandboxService extends Service {
+  constructor(ctx, env) { super(ctx, { ...env, __VOID_SANDBOX_CONTROL: control }); }
+  check(id) { return this.env.SANDBOX.getByName(id).check(); }
+  idle(id) { return this.env.SANDBOX.getByName(id).idle(); }
+  record(id) { return this.env.SANDBOX.getByName(id).record(); }
+  counts(id) { return this.env.SANDBOX.getByName(id).counts(); }
+  totalWrites(id) { return this.env.SANDBOX.getByName(id).totalWrites(); }
+  closesSeen(id) { return this.env.SANDBOX.getByName(id).closesSeen(); }
+  breakSnapshot(id, snapshot) { return this.env.SANDBOX.getByName(id).breakSnapshot(snapshot); }
+}
+`,
+  );
+  writeFileSync(
+    join(temporary, 'managed.ts'),
+    `
+import { handle } from './handler.ts';
+export default { fetch: handle };
+`,
+  );
+  for (const name of ['native', 'controller', 'managed']) {
+    await build({
+      configFile: false,
+      logLevel: 'silent',
+      resolve: {
+        alias: {
+          'void/_sandbox-container': join(root, 'packages/void/src/runtime/sandbox/container.ts'),
+        },
+      },
+      ssr: { noExternal: true },
+      build: {
+        ssr: join(temporary, `${name}.ts`),
+        outDir: temporary,
+        emptyOutDir: false,
+        target: 'esnext',
+        rollupOptions: {
+          external: [/^cloudflare:/, /^node:/],
+          output: { entryFileNames: `${name}.mjs`, codeSplitting: false },
+        },
+      },
+    });
+  }
+  const worker = {
+    modules: true,
+    compatibilityDate: '2026-09-30',
+    compatibilityFlags: ['nodejs_compat'],
+    modulesRoot: temporary,
+  };
+  // oxlint-disable-next-line typescript/no-unsafe-call -- The Worker test environment resolves the SDK fixture dependency dynamically.
+  runtime = new Miniflare(
+    // oxlint-disable-next-line typescript/no-unsafe-call -- The Worker test environment resolves the SDK fixture dependency dynamically.
+    convertV4MiniflareOptions({
+      workers: [
+        {
+          ...worker,
+          name: 'native',
+          scriptPath: join(temporary, 'native.mjs'),
+          routes: ['native.test/*'],
+          durableObjects: { SANDBOX: { className: 'SandboxV1', useSQLite: true } },
+        },
+        {
+          ...worker,
+          name: 'controller',
+          scriptPath: join(temporary, 'controller.mjs'),
+          durableObjects: { SANDBOX: { className: 'Managed', useSQLite: true } },
+        },
+        {
+          ...worker,
+          name: 'managed',
+          scriptPath: join(temporary, 'managed.mjs'),
+          routes: ['managed.test/*'],
+          serviceBindings: {
+            __VOID_SANDBOX: { name: 'controller', entrypoint: 'SandboxService' },
+          },
+        },
+      ],
+    }),
+  );
+}, 30_000);
+afterAll(async () => {
+  await runtime?.dispose();
+  rmSync(temporary, { recursive: true, force: true });
+});

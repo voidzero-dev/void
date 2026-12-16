@@ -99,7 +99,8 @@ describe('trusted Sandbox lifecycle', () => {
   it('retains the VM before waiting for boot readiness', async () => {
     const f = fixture();
     f.container.exec.mockImplementation(async () => {
-      expect(f.container.setInactivityTimeout).toHaveBeenCalledWith(10 * 60 * 1000);
+      // The alarm decides idleness; Cloudflare's timeout only backs it up.
+      expect(f.container.setInactivityTimeout).toHaveBeenCalledWith(11 * 60 * 1000);
       return f.process;
     });
     await f.start();
@@ -277,7 +278,6 @@ describe('trusted Sandbox lifecycle', () => {
       generation,
       phase: 'stopped',
       admittedAt: expect.any(Number),
-      lastActivity: expect.any(Number),
     });
     await f.controller.alarm();
     expect(f.control.stopped).toHaveBeenLastCalledWith('namespace-instance', generation);
@@ -299,10 +299,10 @@ describe('trusted Sandbox lifecycle', () => {
     const resumed = new SandboxController(f.ctx as never, f.env as never);
     await Promise.resolve();
     await Promise.resolve();
-    expect(f.container.setInactivityTimeout).toHaveBeenLastCalledWith(2000);
+    expect(f.container.setInactivityTimeout).toHaveBeenLastCalledWith(2000 + 60_000);
     await resumed.invoke('exec', [['true']]);
     expect(f.control.reserve).toHaveBeenCalledOnce();
-    expect(f.container.setInactivityTimeout).toHaveBeenLastCalledWith(2000);
+    expect(f.container.setInactivityTimeout).toHaveBeenLastCalledWith(2000 + 60_000);
   });
   it('does not use a long-running monitor that defeats inactivity expiration', async () => {
     const f = fixture();
