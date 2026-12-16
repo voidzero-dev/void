@@ -67,6 +67,9 @@ to `link:../../../theme` and run `vp install`. Revert the link when asked to unl
   dependencies and peers. For dependency changes, follow the [update workflow](./.agents/skills/void-deps-updates/SKILL.md)
   for coordinated Cloudflare pins, starter versions, and measuring a fresh production install.
 - For releases use the [repository release skill](./.agents/skills/void-release/SKILL.md).
+  Verify upgrades and post-success rollback on every release, including patches with
+  unchanged SQL. Rollback requires each supported version and its exact schema digest
+  in [compatibility.json](./platform/packages/api/drizzle/compatibility.json).
   Prepare on main, then promote the approved SHA. Deploy hosted production before
   publishing npm packages. The [release policy](./.github/scripts/release-policy.ts)
   tracks unavailable versions. [Release operations](./platform/meta/operations.md#github-actions)

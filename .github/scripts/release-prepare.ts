@@ -15,8 +15,11 @@ const run = (command: string, ...args: Array<string>) =>
   execFileSync(command, args, { stdio: 'inherit' });
 const json = (file: string) => JSON.parse(read(file)) as Record<string, unknown>;
 
-export function changesSince(tag: string): { server: boolean; scanner: boolean } {
-  const files = git('diff', '--name-only', tag, 'HEAD').split('\n');
+export function changesSince(
+  tag: string,
+  readHistory: (...args: Array<string>) => string = git,
+): { server: boolean; scanner: boolean } {
+  const files = readHistory('diff', '--name-only', tag, 'HEAD').split('\n');
   const scanner = files.some((file) =>
     /^(platform\/packages\/security-scanner\/|platform\/scripts\/publish-security-scanner-images\.ts$|pnpm-lock.yaml$|pnpm-workspace.yaml$|\.node-version$)/.test(
       file,
@@ -26,13 +29,15 @@ export function changesSince(tag: string): { server: boolean; scanner: boolean }
     scanner,
     server: files.some(
       (file) =>
-        /^platform\/packages\//.test(file) && !file.includes('/test/') && !file.endsWith('.md'),
+        /^platform\/packages\//.test(file) &&
+        file !== 'platform/packages/api/drizzle/compatibility.json' &&
+        !file.includes('/test/') &&
+        !file.endsWith('.md'),
     ),
   };
 }
 
-// Never infer rollback safety from a version number. Require an explicit tested
-// compatibility edge for every stable release sharing the previous schema.
+// Post-success rollback checks the exact version and digest even without new SQL.
 export function checkUpgrade(
   tags: Array<string>,
   readHistory: (...args: Array<string>) => string = git,
@@ -54,9 +59,6 @@ export function checkUpgrade(
     '',
     'Released SQL changed',
   );
-  if (entries.length === current.length) {
-    return;
-  }
   const digest = platformDatabaseSchemaDigest(
     lineage,
     entries.map(({ idx, tag, when }) => ({
@@ -195,6 +197,8 @@ export function validateCandidate(
     'packages/void/test/unit/release-policy.test.ts',
     'packages/void/test/unit/client-platform-version.test.ts',
     'packages/void/test/unit/platform-database-migrations.test.ts',
+    'packages/void/test/unit/platform-management-upgrade.test.ts',
+    'packages/void/test/unit/platform-rollback.test.ts',
   );
   if (server) {
     execute('vp', 'run', '--cache', 'check:types');

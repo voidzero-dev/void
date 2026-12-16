@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { publicPackages } from './release-policy.ts';
-import { checkUpgrade, plan, validateCandidate } from './release-prepare.ts';
+import { changesSince, checkUpgrade, plan, validateCandidate } from './release-prepare.ts';
 
 void test('prepares all public packages without rewriting their dependencies', () => {
   const packages = publicPackages();
@@ -23,6 +23,23 @@ void test('prepares all public packages without rewriting their dependencies', (
   );
   assert.throws(() => plan(previous, previous, true));
   assert.throws(() => plan('3.0.0', previous, false), /previously unpublished/);
+});
+
+void test('requires explicit rollback compatibility even without migrations', () => {
+  const journal = String(readFileSync('platform/packages/api/drizzle/meta/_journal.json', 'utf8'));
+  assert.throws(
+    () => checkUpgrade(['v99.0.1'], (command) => (command === 'show' ? journal : '')),
+    /v99\.0\.1 at schema/,
+  );
+});
+
+void test('recording rollback compatibility alone keeps the CLI minimum unchanged', () => {
+  const manifest = 'platform/packages/api/drizzle/compatibility.json';
+  assert.equal(changesSince('previous', () => manifest).server, false);
+  assert.equal(
+    changesSince('previous', () => manifest + '\nplatform/packages/api/src/schema.ts').server,
+    true,
+  );
 });
 
 void test('checks every patch sharing the prior 1.15 schema before a migration', () => {

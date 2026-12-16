@@ -69,7 +69,7 @@ To test installation on Linux and macOS, run **Prepublish Test** manually with `
 
 When authorized to prepare a candidate, run `node .github/scripts/release.ts prepare 1.17.0` with the intended version. This **pushes a release commit to main**. It deploys staging and the website. Production, the release tag and npm wait for the ship command.
 
-Preparation checks npm availability and migration history. When migrations were added, check [database compatibility](development/schema-ci.md) for every stable version sharing the previous schema. Verify those versions before recording their digests. The command stops if any are missing. It also updates the website CLI pin to the last stable release and raises the minimum platform version for server changes. Review the planned minimum and any obsolete compatibility fallbacks.
+Preparation checks npm availability and migration history. Check [database compatibility](development/schema-ci.md) for every stable version sharing the previous schema. Even with unchanged SQL, post-success rollback requires the exact version and schema digest. Verify those versions before recording their digests. Preparation stops if any are missing. It also updates the website CLI pin to the last stable release and raises the minimum platform version for server changes. Recording rollback compatibility alone keeps the minimum unchanged. Review the planned minimum and any obsolete compatibility fallbacks.
 
 When scanner inputs change, preparation dispatches `platform-security-scanner-images.yml` on the current main commit and copies its two verified image digests into `platform/packages/api/src/security/scanner-images.json`. The image packages must remain publicly readable. A dry run never dispatches the job.
 

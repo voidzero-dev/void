@@ -31,6 +31,22 @@ publication, rollout and npm authentication. A rehearsal never authorizes shippi
 
 ## Prepare
 
+### Upgrade and rollback checks for every release
+
+- Compare the [migration history](../../../platform/meta/development/schema-ci.md) and runtime
+  protocols with the previous stable release and the deployed production revision. Check the
+  published `@void/platform` runtime manifest for each stable version sharing the previous
+  schema. Verify its version, lineage, migration prefix and schema digest.
+- Even with unchanged SQL, post-success rollback needs each verified version and digest in
+  [rollbackSafeFrom](../../../platform/packages/api/drizzle/compatibility.json). Test the old
+  runtime against the upgraded schema before recording compatibility. If a protocol or stored
+  state prevents safe rollback, stop and resolve it. Never add an entry just to pass preparation.
+- Run the platform database migration, management upgrade and rollback tests. Check the built
+  candidate manifest against the previous published runtime and confirm all three staging
+  schema checks passed against production before promotion. Review the CLI minimum separately.
+
+### Release candidate
+
 1. Review main, recent CI failures, server changes, migration compatibility, due fallback
    removals and the planned CLI minimum. Resolve any unavailable or uncertain version.
    Run `node .github/scripts/release.ts prepare X.Y.Z --dry-run`.
