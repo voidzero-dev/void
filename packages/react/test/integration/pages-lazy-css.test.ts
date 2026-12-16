@@ -4,6 +4,14 @@ definePagesLazyCssContract({
   playground: 'playground/react-pages',
   plugin: { name: 'voidReact', module: '@void/react/plugin' },
   pages: {
+    // A deferred value makes the renderer abort pending boundaries once the shell is sent, so
+    // the lazy component has to finish loading before that.
+    'pages/index.server.ts': `import { defineHandler, defer } from 'void';
+
+export const loader = defineHandler(() => ({
+  later: defer(async () => 'later'),
+}));
+`,
     'pages/index.tsx': `import { lazy } from 'react';
 
 const components = {

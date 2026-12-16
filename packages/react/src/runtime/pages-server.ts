@@ -155,12 +155,13 @@ export async function renderReactPage({
     throw shellError.error;
   }
   shellSent = true;
+  // Lazy components the shell started loading finish loading, and React renders them, before
+  // the head is sent. Their markup then goes out with the shell and their CSS goes in the head.
+  // This comes before the abort below, which would end their boundaries too.
+  const renderedCss = (await assetTags.renderedCss?.()) ?? '';
   // Void streams deferred values separately. Let React finish its fallback
   // boundaries with an identifiable digest instead of truncating its stream.
   deferredAbort?.abort(DEFERRED_SHELL_CANCEL_REASON);
-  // Lazy components the shell started loading finish loading, and React renders them, before
-  // the head is sent. Their markup then goes out with the shell and their CSS goes in the head.
-  const renderedCss = (await assetTags.renderedCss?.()) ?? '';
   const pageData = serializePageData(pageObj);
   const headHtml = pageObj.head ? renderHeadToString(pageObj.head, assetTags.nonce) : '';
   const htmlAttrs = pageObj.head ? renderHtmlAttrs(pageObj.head) : '';

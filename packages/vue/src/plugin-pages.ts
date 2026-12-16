@@ -325,7 +325,7 @@ import { renderToString } from "vue/server-renderer";
 import { createSsrRouter, idleNavigationState } from "void/pages-client";
 import { renderHeadToString, renderHtmlAttrs, renderBodyAttrs } from "void/pages-head";
 import { serializePageData${appSetup ? ', appStateScript, requestAppSetup' : ''} } from "void/pages-server";
-import { recordRenderModule } from "void/pages-protocol";${appSetup ? generateSsrAppSetup(appSetup) : ''}
+import { recordRenderModule } from "void/_pages-render";${appSetup ? generateSsrAppSetup(appSetup) : ''}
 
 ${generateComponentManifest(scan, pagesDir)}
 

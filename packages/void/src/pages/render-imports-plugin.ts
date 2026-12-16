@@ -28,15 +28,15 @@ export function pagesRenderImportsPlugin(root: string, pagesDir: string): Plugin
     name: 'void:pages-render-imports',
     // After framework compilers, glob imports and variable dynamic imports become `import('…')`.
     enforce: 'post',
-    applyToEnvironment: (environment) => environment.config.consumer === 'server',
+    // An app without Pages renders no pages, so its imports stay as they are.
+    applyToEnvironment: (environment) =>
+      environment.config.consumer === 'server' && existsSync(pagesDir),
     transform: {
       filter: { code: 'import(' },
       async handler(code, id) {
         const file = normalizePath(id.split('?', 1)[0]);
         // App code only: not Void's own modules, packages, virtual modules or server-only files.
-        // An app without Pages renders no pages, so its imports stay as they are.
         if (
-          !existsSync(pagesDir) ||
           !file.startsWith(normalizedRoot + '/') ||
           file.includes('/node_modules/') ||
           !MODULE_RE.test(file) ||
@@ -74,7 +74,7 @@ export function pagesRenderImportsPlugin(root: string, pagesDir: string): Plugin
           return;
         }
         output.prepend(
-          `import { recordRenderImport as ${RECORD_IMPORT} } from "void/pages-protocol";\n`,
+          `import { recordRenderImport as ${RECORD_IMPORT} } from "void/_pages-render";\n`,
         );
         return { code: output.toString(), map: output.generateMap({ hires: 'boundary' }) };
       },

@@ -215,10 +215,10 @@ export function createClientAssetTags(
         if (kind === 'pages') {
           const sent = new Set(devCssAssets.map((asset) => asset.url));
           tags.importedCss = async (modules) => {
-            // The dev server serves the app root's files from `/`.
-            const urls = modules
-              .filter((module) => !module.startsWith('../'))
-              .map((module) => '/' + module);
+            // The dev server serves the app root's files from `/`, and resolves `../` paths.
+            const urls = modules.map((module) =>
+              module.startsWith('../') ? module : '/' + module,
+            );
             const assets = await devCss(request, env, { kind, componentId, rootPhases: [urls] });
             const added = assets.filter((asset) => !sent.has(asset.url));
             for (const asset of added) {

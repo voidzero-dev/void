@@ -11,11 +11,14 @@ type RenderModules = { used: Array<string>; seen: Set<string>; loading: Array<Pr
  * `Symbol.for` key.
  */
 const RENDER_MODULES_SYMBOL: unique symbol = Symbol.for('void.pageRenderModules.v1');
-const shared = globalThis as {
+const renderModulesGlobal = globalThis as {
   [RENDER_MODULES_SYMBOL]?: RequestLocal<RenderModules | undefined>;
 };
-shared[RENDER_MODULES_SYMBOL] ??= requestLocal<RenderModules | undefined>(() => undefined);
-const renderModulesLocal: RequestLocal<RenderModules | undefined> = shared[RENDER_MODULES_SYMBOL];
+renderModulesGlobal[RENDER_MODULES_SYMBOL] ??= requestLocal<RenderModules | undefined>(
+  () => undefined,
+);
+const renderModulesLocal: RequestLocal<RenderModules | undefined> =
+  renderModulesGlobal[RENDER_MODULES_SYMBOL];
 
 function currentRenderModules(): RenderModules | undefined {
   return currentRequestResources() ? renderModulesLocal.get() : undefined;
@@ -37,7 +40,7 @@ export function recordRenderModule(module: string): void {
 type ModuleNamespace = Record<PropertyKey, unknown>;
 type ModuleFunction = (this: unknown, ...args: Array<unknown>) => unknown;
 
-const views = new WeakMap<ModuleNamespace, ModuleNamespace>();
+const moduleViews = new WeakMap<ModuleNamespace, ModuleNamespace>();
 
 /**
  * Frameworks keep a lazy component once it loads, so later renders never call `import()` again.
@@ -45,7 +48,7 @@ const views = new WeakMap<ModuleNamespace, ModuleNamespace>();
  * (Solid calls the component), so this view of the module notes it whenever they do.
  */
 function recordingView(module: string, namespace: ModuleNamespace): ModuleNamespace {
-  let view = views.get(namespace);
+  let view = moduleViews.get(namespace);
   if (view) {
     return view;
   }
@@ -71,7 +74,7 @@ function recordingView(module: string, namespace: ModuleNamespace): ModuleNamesp
       return recording;
     },
   });
-  views.set(namespace, view);
+  moduleViews.set(namespace, view);
   return view;
 }
 

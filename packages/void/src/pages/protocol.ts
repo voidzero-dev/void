@@ -15,6 +15,7 @@ import { executeComposedHandler, getHandlerComposition } from '../runtime/handle
 import type { HandlerLeaf, LoaderValidationOptions } from '../runtime/handler/composition.ts';
 import type { CloudBindings, CloudContext } from '../runtime/handler/index.ts';
 import { isConvertedResponse } from '../runtime/handler/response.ts';
+import type { ClientAssetTags } from '../runtime/routing/assets.ts';
 import { isPrerender } from '../runtime/routing/prerender-context.ts';
 import type { StandardSchemaV1 } from '../standard-schema.ts';
 import { hasActionKey, pageActionTargetId, searchWithoutActionKey } from './action-key.ts';
@@ -50,7 +51,6 @@ import { decodePagePath } from './url.ts';
 import { ValidationError } from './validation-error.ts';
 
 export { ValidationError };
-export { recordRenderImport, recordRenderModule } from './render-imports.ts';
 
 const POWERED_BY = { 'X-Powered-By': 'Void' } as const;
 const RENDER_ERROR_ASSET_TAGS_KEY = '__voidPageAssetTags';
@@ -144,7 +144,7 @@ type AssetTags = {
   devCssNonce?: string;
   /** The request's CSP nonce from Hono's `secureHeaders`, for inline tags a renderer adds. */
   nonce?: string;
-  importedCss?: (modules: Array<string>) => Promise<{ css: string; devCss?: Array<DevCssAsset> }>;
+  importedCss?: ClientAssetTags['importedCss'];
   /**
    * Stylesheet tags for the lazy components the render has loaded so far, once they finish
    * loading, leaving out what `css` and earlier calls include. A renderer adds them to the head
