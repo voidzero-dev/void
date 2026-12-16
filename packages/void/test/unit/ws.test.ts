@@ -198,7 +198,8 @@ describe('typed websocket client', () => {
 
       vi.advanceTimersByTime(50);
       expect(onError).toHaveBeenCalledExactlyOnceWith(error);
-      vi.advanceTimersByTime(50);
+      // The second retry waits up to twice the delay.
+      vi.advanceTimersByTime(100);
       const replacement = MockWebSocket.instances[1];
       replacement.emit('open');
       expect(replacement.sent).toEqual([JSON.stringify({ type: 'notifications.ack', id: '1' })]);
