@@ -248,29 +248,29 @@ export type ConnectCommonOptions = {
    * A released socket closes with 1000 and the status goes `paused`; sends are buffered, and
    * it reopens as soon as the tab is visible. A drop while hidden also waits for the tab.
    * With `reconnect: false` the socket is never released, since nothing would reopen it.
-   * Default `60_000`.
+   * Default `false`.
    */
   releaseHiddenAfter?: number | false;
   /**
    * Checks that an open socket still reaches the room. `'wake'` pings once when the tab becomes
    * visible or the browser comes back online, the moments a socket may be half-open after a
    * laptop sleeps. A number also pings every that many milliseconds while the tab is visible.
-   * A pong missing after 10 seconds counts as a drop. Default `'wake'`.
+   * A pong missing after 10 seconds counts as a drop. A server that isn't a Void room must answer
+   * the raw text `void:ping` with `void:pong`. Default `false`.
    */
   heartbeat?: 'wake' | number | false;
 };
 
 /**
  * Where a socket stands. `retryAt` is when it reconnects, in epoch milliseconds, and `close` is
- * the drop it's recovering from. `refused` is a room's close with a code from 4000 to 4999.
- * `closed` means the app called `close()`, or `maxReconnectAttempts` ran out.
+ * the drop it's recovering from. `closed` means the app called `close()`, or
+ * `maxReconnectAttempts` ran out.
  */
 export type VoidSocketStatus =
   | { state: 'connecting' }
   | { state: 'open' }
   | { state: 'retrying'; retryAt: number; close: VoidSocketCloseEvent }
   | { state: 'paused' }
-  | { state: 'refused'; code: number; reason: string }
   | { state: 'closed' };
 
 type ConnectOptions<P extends keyof WebSocketRouteMap> = ConnectCommonOptions &
@@ -287,15 +287,6 @@ type ListenerMap<ServerEvent> = {
 };
 
 const PONG_TIMEOUT_MS = 10_000;
-const DEFAULT_RELEASE_HIDDEN_AFTER_MS = 60_000;
-
-/**
- * Close codes 4000 to 4999 belong to the app. A room that closes with one is refusing the
- * connection, such as a revoked session, so reconnecting would only be refused again.
- */
-function isRefusal(code: number | undefined): code is number {
-  return code !== undefined && code >= 4000 && code <= 4999;
-}
 
 export class VoidSocket<P extends keyof WebSocketRouteMap & string> {
   private socket: WebSocketLike | null = null;
@@ -313,7 +304,7 @@ export class VoidSocket<P extends keyof WebSocketRouteMap & string> {
   private current: VoidSocketStatus = { state: 'connecting' };
   /** The drop the socket is recovering from, for `retrying`. */
   private lastClose: VoidSocketCloseEvent = {};
-  private refusal: { code: number; reason: string } | null = null;
+  private readonly heartbeat: 'wake' | number | false;
   private pingTimer: ReturnType<typeof setTimeout> | null = null;
   private pongTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -321,17 +312,18 @@ export class VoidSocket<P extends keyof WebSocketRouteMap & string> {
     private readonly url: string,
     private readonly options: ConnectCommonOptions,
   ) {
-    const releaseHiddenAfter = options.releaseHiddenAfter ?? DEFAULT_RELEASE_HIDDEN_AFTER_MS;
+    const { releaseHiddenAfter = false } = options;
     if (
       releaseHiddenAfter !== false &&
       (!Number.isFinite(releaseHiddenAfter) || releaseHiddenAfter < 0)
     ) {
       throw new Error('ws: releaseHiddenAfter must be a non-negative finite number or false.');
     }
-    const { heartbeat = 'wake' } = options;
+    const { heartbeat = false } = options;
     if (typeof heartbeat === 'number' && (!Number.isFinite(heartbeat) || heartbeat <= 0)) {
       throw new Error('ws: heartbeat must be a positive finite number, "wake" or false.');
     }
+    this.heartbeat = heartbeat;
     this.policy = new ReconnectPolicy({
       delay: options.reconnectDelayMs ?? 1000,
       maxAttempts: options.reconnect === false ? 0 : options.maxReconnectAttempts,
@@ -438,14 +430,9 @@ export class VoidSocket<P extends keyof WebSocketRouteMap & string> {
         this.clearHeartbeat();
         const close = { code: event.code, reason: event.reason, wasClean: event.wasClean };
         this.lastClose = close;
+        // A close listener that calls close() stops the reconnect, as for a revoked session.
         this.emit('close', close);
-        const { code } = event;
-        if (isRefusal(code)) {
-          this.refusal = { code, reason: event.reason ?? '' };
-          this.policy.stop();
-        } else {
-          this.policy.lost(new Error(`ws: connection closed (${event.code ?? 'no code'}).`));
-        }
+        this.policy.lost(new Error(`ws: connection closed (${event.code ?? 'no code'}).`));
       }),
     );
   }
@@ -470,7 +457,7 @@ export class VoidSocket<P extends keyof WebSocketRouteMap & string> {
 
   /** Sends a ping unless one is waiting for its pong. */
   private ping(): void {
-    if (this.options.heartbeat === false || this.pongTimer !== null) {
+    if (this.heartbeat === false || this.pongTimer !== null) {
       return;
     }
     if (this.socket?.readyState !== 1) {
@@ -488,7 +475,7 @@ export class VoidSocket<P extends keyof WebSocketRouteMap & string> {
 
   /** With a heartbeat interval, pings again after it while the socket is open and the tab visible. */
   private schedulePing(): void {
-    const { heartbeat } = this.options;
+    const { heartbeat } = this;
     if (
       typeof heartbeat !== 'number' ||
       this.pingTimer !== null ||
@@ -534,8 +521,6 @@ export class VoidSocket<P extends keyof WebSocketRouteMap & string> {
     let next: VoidSocketStatus;
     if (state === 'retrying' && retry) {
       next = { state, retryAt: retry.at, close: this.lastClose };
-    } else if (state === 'closed' && this.refusal) {
-      next = { state: 'refused', ...this.refusal };
     } else {
       next = { state } as VoidSocketStatus;
     }

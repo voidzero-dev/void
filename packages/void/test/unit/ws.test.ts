@@ -47,6 +47,9 @@ class MockWebSocket {
   }
 
   emit(type: string, event: MockSocketEvent = {}) {
+    if (type === 'close') {
+      this.readyState = 3;
+    }
     for (const listener of this.listeners.get(type) ?? []) {
       listener(event);
     }
@@ -57,6 +60,10 @@ class MockWebSocket {
   }
 
   close(code?: number, reason?: string) {
+    // Like a browser socket, a closed one doesn't close again.
+    if (this.readyState === 3) {
+      return;
+    }
     this.emit('close', { code, reason, wasClean: true });
   }
 }
@@ -298,9 +305,10 @@ describe('typed websocket client', () => {
     it.each([
       ['close() is called', () => connect('/notifications').close()],
       [
-        'the room refuses with a 4xxx code',
+        'a close listener calls close()',
         () => {
-          connect('/notifications');
+          const socket = connect('/notifications');
+          socket.on('close', () => socket.close());
           MockWebSocket.instances[0].emit('close', { code: 4001, reason: 'revoked' });
         },
       ],
@@ -448,7 +456,7 @@ describe('typed websocket client', () => {
         ]);
       });
 
-      it('reports connecting, open, retrying with retryAt and the close, then refused with its code', () => {
+      it('reports connecting, open, then retrying with retryAt and the close, for any code', () => {
         vi.spyOn(Math, 'random').mockReturnValue(0.5);
         const socket = connect('/notifications', { reconnectDelayMs: 1000 });
         const statuses = watch(socket);
@@ -458,6 +466,7 @@ describe('typed websocket client', () => {
         open();
         MockWebSocket.instances[1].emit('close', { code: 4001, reason: 'revoked', wasClean: true });
 
+        // A 4xxx close retries like any other.
         expect(statuses).toEqual([
           { state: 'connecting' },
           { state: 'open' },
@@ -468,8 +477,26 @@ describe('typed websocket client', () => {
           },
           { state: 'connecting' },
           { state: 'open' },
-          { state: 'refused', code: 4001, reason: 'revoked' },
+          {
+            state: 'retrying',
+            retryAt: Date.now() + 500,
+            close: { code: 4001, reason: 'revoked', wasClean: true },
+          },
         ]);
+      });
+
+      it('stops when a close listener calls close(), as for a revoked session', () => {
+        const socket = connect('/notifications', { reconnectDelayMs: 50 });
+        socket.on('close', (event) => {
+          if (event.code === 4001) {
+            socket.close();
+          }
+        });
+        open();
+        MockWebSocket.instances[0].emit('close', { code: 4001, reason: 'revoked', wasClean: true });
+        vi.advanceTimersByTime(10 * 60_000);
+        expect(MockWebSocket.instances).toHaveLength(1);
+        expect(socket.status).toEqual({ state: 'closed' });
       });
 
       it('reports closed when the app closes it, and when it runs out of attempts', () => {
@@ -486,8 +513,8 @@ describe('typed websocket client', () => {
     });
 
     describe('releaseHiddenAfter', () => {
-      it('releases the socket after a minute hidden, buffers sends, and reopens when visible', () => {
-        const socket = connect('/notifications');
+      it('releases the socket after the set time hidden, buffers sends, and reopens when visible', () => {
+        const socket = connect('/notifications', { releaseHiddenAfter: 60_000 });
         const statuses = watch(socket);
         const closes: Array<unknown> = [];
         socket.on('close', (event) => closes.push(event));
@@ -538,8 +565,11 @@ describe('typed websocket client', () => {
         expect(socket.status).toEqual({ state: 'closed' });
       });
 
-      it('keeps the socket while hidden with releaseHiddenAfter: false', () => {
-        const socket = connect('/notifications', { releaseHiddenAfter: false });
+      it.each([
+        ['by default', {}],
+        ['with releaseHiddenAfter: false', { releaseHiddenAfter: false as const }],
+      ])('keeps the socket while hidden %s', (_case, options) => {
+        const socket = connect('/notifications', options);
         const first = open();
         const close = vi.spyOn(first, 'close');
         setVisibility('hidden');
@@ -551,7 +581,7 @@ describe('typed websocket client', () => {
 
     describe('heartbeat', () => {
       it('pings on wake, and treats a missing pong as a drop', () => {
-        const socket = connect('/notifications', { reconnectDelayMs: 60_000 });
+        const socket = connect('/notifications', { reconnectDelayMs: 60_000, heartbeat: 'wake' });
         const closes: Array<unknown> = [];
         socket.on('close', (event) => closes.push(event));
         const messages: Array<unknown> = [];
@@ -578,7 +608,7 @@ describe('typed websocket client', () => {
       });
 
       it('stops waiting for a pong when the app closes the socket', () => {
-        const socket = connect('/notifications');
+        const socket = connect('/notifications', { heartbeat: 'wake' });
         const closes: Array<unknown> = [];
         socket.on('close', (event) => closes.push(event));
         open();
@@ -590,7 +620,7 @@ describe('typed websocket client', () => {
       });
 
       it('ignores a pong that arrives on a socket it already dropped', () => {
-        const socket = connect('/notifications', { reconnectDelayMs: 60_000 });
+        const socket = connect('/notifications', { reconnectDelayMs: 60_000, heartbeat: 'wake' });
         const statuses = watch(socket);
         const messages: Array<unknown> = [];
         socket.on('message', (event) => messages.push(event));
@@ -626,8 +656,11 @@ describe('typed websocket client', () => {
         expect(first.sent).toHaveLength(2);
       });
 
-      it('never pings with heartbeat: false', () => {
-        connect('/notifications', { heartbeat: false, releaseHiddenAfter: false });
+      it.each([
+        ['by default', {}],
+        ['with heartbeat: false', { heartbeat: false as const }],
+      ])('never pings %s', (_case, options) => {
+        connect('/notifications', options);
         const first = open();
         network.dispatchEvent(new Event('online'));
         setVisibility('hidden');

@@ -187,32 +187,39 @@ describe.each(['dev', 'preview'] as const)('realtime clients reconnecting in %s'
     await vi.waitFor(() => expect(opens).toHaveLength(2), { timeout: 5000 });
   }, 30_000);
 
-  it('stops reconnecting when the room refuses the connection with a 4xxx code', async () => {
+  it('retries a 4xxx close, and stops when a close listener calls close()', async () => {
     const { socket, opens, closes } = openRoom({ reconnectDelayMs: 50 });
     await vi.waitFor(() => expect(opens).toHaveLength(1), { timeout: 10_000 });
 
-    // A restart comes back.
-    socket.send({ close: 1012 });
+    // An app code retries like any other close.
+    socket.send({ close: 4001 });
     await vi.waitFor(() => expect(opens).toHaveLength(2), { timeout: 10_000 });
 
+    // The app decides a revoked session stays closed.
+    socket.on('close', (event) => {
+      if (event.code === 4001) {
+        socket.close();
+      }
+    });
     socket.send({ close: 4001 });
     await vi.waitFor(() => expect(closes).toHaveLength(2), { timeout: 10_000 });
     await new Promise((resolve) => {
       setTimeout(resolve, 1000);
     });
-    expect(closes.map(({ code }) => code)).toEqual([1012, 4001]);
+    expect(closes.map(({ code }) => code)).toEqual([4001, 4001]);
     expect(opens).toHaveLength(2);
+    expect(socket.status).toEqual({ state: 'closed' });
   }, 30_000);
 
-  it('reports each status, with retryAt while retrying and the code when refused', async () => {
+  it('reports each status, with retryAt and the close while retrying', async () => {
     const { socket, statuses } = openRoom({ reconnectDelayMs: 200 });
     await vi.waitFor(() => expect(statuses.at(-1)).toEqual({ state: 'open' }), { timeout: 10_000 });
 
     socket.send({ close: 1012 });
     // Four statuses later: retrying, connecting, then open again.
     await vi.waitFor(() => expect(statuses.at(4)).toEqual({ state: 'open' }), { timeout: 10_000 });
-    socket.send({ close: 4001 });
-    await vi.waitFor(() => expect(statuses.at(-1)?.state).toBe('refused'), { timeout: 10_000 });
+    socket.close();
+    await vi.waitFor(() => expect(statuses.at(-1)?.state).toBe('closed'), { timeout: 10_000 });
 
     expect(statuses, output()).toEqual([
       { state: 'connecting' },
@@ -224,7 +231,7 @@ describe.each(['dev', 'preview'] as const)('realtime clients reconnecting in %s'
       },
       { state: 'connecting' },
       { state: 'open' },
-      { state: 'refused', code: 4001, reason: 'test' },
+      { state: 'closed' },
     ]);
   }, 30_000);
 
@@ -253,7 +260,10 @@ describe.each(['dev', 'preview'] as const)('realtime clients reconnecting in %s'
     const network = stubWindow();
     const proxy = await startProxy(new URL(base));
     onTestFinished(() => proxy.close());
-    const { socket, statuses, closes, messages, errors } = openRoom({ baseURL: proxy.url });
+    const { socket, statuses, closes, messages, errors } = openRoom({
+      baseURL: proxy.url,
+      heartbeat: 'wake',
+    });
     await vi.waitFor(() => expect(statuses.at(-1)).toEqual({ state: 'open' }), { timeout: 10_000 });
 
     // A healthy socket answers the wake ping, and the pong never reaches message listeners.
@@ -339,7 +349,6 @@ describe.each(['dev', 'preview'] as const)('realtime clients reconnecting in %s'
 });
 
 type TestConnectOptions = ConnectCommonOptions & { params: Record<string, string> };
-
 type TestSocket = {
   readonly status: VoidSocketStatus;
   send(event: unknown): void;
