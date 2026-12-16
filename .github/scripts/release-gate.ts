@@ -132,7 +132,8 @@ export async function verifyCandidate(
     );
   }
   requireJobs(stage.jobs, [
-    'ci / schema-compat',
+    'ci / production-baseline',
+    ...[1, 2, 3].map((i) => 'ci / schema-compat (' + i + '/3)'),
     'ci / postgres-concurrency',
     'ci / lint-build-check',
     'ci / test (platform-unit)',

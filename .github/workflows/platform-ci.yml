@@ -18,7 +18,7 @@ on:
     outputs:
       baseline:
         description: Last successful production SHA tested against the new schema
-        value: ${{ jobs.schema-compat.outputs.baseline }}
+        value: ${{ jobs.production-baseline.outputs.baseline }}
     inputs:
       require-schema-compat:
         description: Run the production schema-compatibility guard. The production deploy sets this for every trigger.
@@ -174,20 +174,44 @@ jobs:
   # Upgrade a populated previous schema, then run that immutable runtime's tests.
   # The prod branch can already be the candidate, so never use it as the baseline.
   # Keep both checkouts side by side so each revision only needs one install.
-  schema-compat:
+  production-baseline:
     outputs:
       baseline: ${{ steps.baseline.outputs.sha }}
     if: >-
       ${{ inputs.require-schema-compat || (github.event_name == 'pull_request'
       && (github.repository == 'voidzero-dev/void' || vars.VOID_PLATFORM_PRODUCTION_REF != '')) }}
     runs-on: ${{ github.repository == 'voidzero-dev/void' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-latest' }}
-    timeout-minutes: 20
     permissions:
       contents: read
       deployments: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: voidzero-dev/setup-vp@3496cbd4e491436c9ab28d631857a07692cf5a74 # v1.23.0
+        with:
+          run-install: false
+          cache: false
+          node-version-file: .node-version
+      - id: baseline
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PRODUCTION_REF: ${{ vars.VOID_PLATFORM_PRODUCTION_REF }}
+          PRODUCTION_ENVIRONMENT: ${{ vars.VOID_PLATFORM_PRODUCTION_ENV || 'Prod' }}
+        run: node .github/scripts/production-baseline.ts
+
+  schema-compat:
+    needs: production-baseline
+    name: schema-compat (${{ matrix.shard }})
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ['1/3', '2/3', '3/3']
+    runs-on: ${{ github.repository == 'voidzero-dev/void' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-latest' }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
     env:
-      PRODUCTION_REF: ${{ vars.VOID_PLATFORM_PRODUCTION_REF }}
-      PRODUCTION_ENVIRONMENT: ${{ vars.VOID_PLATFORM_PRODUCTION_ENV || 'Prod' }}
       POSTGRES_USER: void_ci
       POSTGRES_PASSWORD: void_ci_pass
       POSTGRES_DB: void_schema_compat
@@ -219,18 +243,14 @@ jobs:
           cache: true
           cache-save: false
           node-version-file: .node-version
-      - name: Resolve the immutable deployed runtime
-        id: baseline
+      - name: Copy the candidate's compatibility runner
         working-directory: candidate
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
         run: |
-          node .github/scripts/production-baseline.ts
           cp .github/scripts/schema-fixture.mjs "$RUNNER_TEMP/void-schema-fixture.mjs"
           cp .github/scripts/schema-compat-tests.ts "$RUNNER_TEMP/void-schema-compat-tests.ts"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ steps.baseline.outputs.sha }}
+          ref: ${{ needs.production-baseline.outputs.baseline }}
           path: deployed
           persist-credentials: false
       - name: Require platform code in the deployed revision
@@ -271,3 +291,4 @@ jobs:
           node "$RUNNER_TEMP/void-schema-compat-tests.ts"
         env:
           COMPAT_DATABASE_URL: ${{ env.COMPAT_DATABASE_URL }}
+          COMPAT_SHARD: ${{ matrix.shard }}

@@ -44,7 +44,8 @@ function fixture(published = false) {
     ),
   ]);
   workflow('platform-deploy-staging.yml', 2, [
-    'ci / schema-compat',
+    'ci / production-baseline',
+    ...[1, 2, 3].map((i) => 'ci / schema-compat (' + i + '/3)'),
     'ci / postgres-concurrency',
     'ci / lint-build-check',
     'ci / test (platform-unit)',
@@ -120,7 +121,9 @@ for (const [problem, change] of Object.entries({
     f.ci.conclusion = 'failure';
   },
   'skipped smoke test': (f) => {
-    f.data.get('actions/runs/2/jobs?filter=latest&per_page=100').jobs[4].conclusion = 'skipped';
+    f.data
+      .get('actions/runs/2/jobs?filter=latest&per_page=100')
+      .jobs.find((job) => job.name === 'smoke-test / smoke-test').conclusion = 'skipped';
   },
   'incomplete Windows suite': (f) => {
     f.data.get('actions/runs/1/jobs?filter=latest&per_page=100').jobs.pop();
@@ -158,4 +161,11 @@ void test('rejects a replaced archive after rollout and a stale platform version
     verifyLive('1.17.0', async () => Response.json({ platformVersion: '1.16.0' })),
     /version differs/,
   );
+});
+
+void test('requires every compatibility shard against the deployed baseline', async () => {
+  const f = fixture();
+  const { jobs } = f.data.get('actions/runs/2/jobs?filter=latest&per_page=100');
+  jobs.find((job) => job.name === 'ci / schema-compat (2/3)').conclusion = 'skipped';
+  await assert.rejects(verifyCandidate(sha, 'ready', f.get), /schema-compat/);
 });
