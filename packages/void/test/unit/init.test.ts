@@ -5371,11 +5371,11 @@ export default config;
       const pkg = JSON.parse(readFileSync(join(subpkgRoot, 'package.json'), 'utf8'));
       expect(pkg.devDependencies.void).toBeDefined();
       expect(pkg.devDependencies['@void/vue']).toBeDefined();
+      expect(pkg.devDependencies.vite).toBe(SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES.vite);
       expect(pkg.overrides).toBeUndefined();
-      expect(parseYaml(readFileSync(join(wsroot, 'pnpm-workspace.yaml'), 'utf8'))).toMatchObject({
-        overrides: { 'vite@*': SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES.vite },
-        peerDependencyRules: { allowedVersions: { vite: '*' } },
-      });
+      const workspaceConfig = parseYaml(readFileSync(join(wsroot, 'pnpm-workspace.yaml'), 'utf8'));
+      expect(workspaceConfig).not.toHaveProperty('overrides');
+      expect(workspaceConfig).not.toHaveProperty('peerDependencyRules');
       expect(installCalls()).toHaveLength(0);
       expect(drizzleGenerateCalls()).toHaveLength(0);
       const notes = workspaceNotes();
@@ -5387,66 +5387,77 @@ export default config;
       // The starter's own files stay hidden, but not the edit to the workspace root.
       expect(summaryMessages('✓')[0]).toEqual([
         'Created a Vue Pages starter with D1 (SQLite)',
-        '~ ../../pnpm-workspace.yaml  approved builds, configured Vite+',
+        '~ ../../pnpm-workspace.yaml  approved builds',
       ]);
     } finally {
       rmSync(wsroot, { recursive: true, force: true });
     }
   });
 
-  it('leaves workspace Vite settings alone when another member uses plain Vite', async () => {
+  it.each(
+    (['pnpm', 'npm', 'bun', 'yarn'] as const).flatMap((manager) =>
+      (['starter', 'existing'] as const).map((mode) => [manager, mode] as const),
+    ),
+  )('leaves the %s workspace root unchanged for a new %s member', async (manager, mode) => {
     const wsroot = mkdtempSync(join(tmpdir(), 'void-init-'));
     try {
-      const workspaceConfig = "packages:\n  - 'packages/*'\n";
-      writeFileSync(join(wsroot, 'pnpm-workspace.yaml'), workspaceConfig);
-      mkdirSync(join(wsroot, 'packages', 'site'), { recursive: true });
+      const rootPackage: Record<string, unknown> = { name: 'root', private: true };
+      if (manager === 'pnpm') {
+        writeFileSync(
+          join(wsroot, 'pnpm-workspace.yaml'),
+          'packages: [packages/*]\noverrides: { vite: "7.3.0" }\n',
+        );
+        writeFileSync(join(wsroot, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n");
+      } else {
+        rootPackage.workspaces = ['packages/*'];
+        rootPackage[manager === 'yarn' ? 'resolutions' : 'overrides'] = { vite: '7.3.0' };
+        const lockfile = { npm: 'package-lock.json', bun: 'bun.lock', yarn: 'yarn.lock' }[manager];
+        writeFileSync(join(wsroot, lockfile), '');
+      }
+      if (manager === 'yarn') {
+        writeFileSync(join(wsroot, '.yarnrc.yml'), 'nodeLinker: pnp\n');
+      }
+      const rootPackageJson = JSON.stringify(rootPackage, null, 2) + '\n';
+      writeFileSync(join(wsroot, 'package.json'), rootPackageJson);
+      mkdirSync(join(wsroot, 'packages', 'web'), { recursive: true });
       writeFileSync(
-        join(wsroot, 'packages', 'site', 'package.json'),
-        JSON.stringify({ name: 'site', devDependencies: { vite: '^8.0.0' } }),
+        join(wsroot, 'packages', 'web', 'package.json'),
+        JSON.stringify({ name: 'web', devDependencies: { vitest: '^4.0.0' } }),
       );
       const subpkgRoot = join(wsroot, 'packages', 'my-new-app');
       mkdirSync(subpkgRoot, { recursive: true });
-
-      mockSelect.mockResolvedValueOnce('react').mockResolvedValueOnce('static');
-      mockConfirm.mockResolvedValueOnce(false);
+      if (mode === 'existing') {
+        mkdirSync(join(subpkgRoot, 'src'));
+        writeFileSync(join(subpkgRoot, 'package.json'), JSON.stringify({ name: 'my-new-app' }));
+        mockSelect.mockResolvedValueOnce('none');
+        mockConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
+      } else {
+        mockSelect.mockResolvedValueOnce('react').mockResolvedValueOnce('static');
+        mockConfirm.mockResolvedValueOnce(false);
+      }
 
       await runInitCommand(subpkgRoot);
 
       const pkg = JSON.parse(readFileSync(join(subpkgRoot, 'package.json'), 'utf8'));
-      expect(pkg.devDependencies.vite).toBe(SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES.vite);
-      expect(pkg.overrides).toBeUndefined();
-      const updated = parseYaml(readFileSync(join(wsroot, 'pnpm-workspace.yaml'), 'utf8'));
-      expect(updated).not.toHaveProperty('overrides');
-      expect(updated).not.toHaveProperty('peerDependencyRules');
-      expect(mockLogInfo).toHaveBeenCalledWith(
-        'Other workspace packages use their own Vite version, so Void left the workspace Vite settings unchanged.',
-      );
-    } finally {
-      rmSync(wsroot, { recursive: true, force: true });
-    }
-  });
-
-  it('writes Vite+ overrides to the root of an npm workspace', async () => {
-    const wsroot = mkdtempSync(join(tmpdir(), 'void-init-'));
-    try {
-      writeFileSync(
-        join(wsroot, 'package.json'),
-        JSON.stringify({ name: 'root', private: true, workspaces: ['packages/*'] }),
-      );
-      writeFileSync(join(wsroot, 'package-lock.json'), '{"lockfileVersion":3}\n');
-      const subpkgRoot = join(wsroot, 'packages', 'my-new-app');
-      mkdirSync(subpkgRoot, { recursive: true });
-
-      mockSelect.mockResolvedValueOnce('react').mockResolvedValueOnce('static');
-      mockConfirm.mockResolvedValueOnce(false);
-
-      await runInitCommand(subpkgRoot);
-
-      const pkg = JSON.parse(readFileSync(join(subpkgRoot, 'package.json'), 'utf8'));
-      expect(pkg.overrides).toBeUndefined();
-      expect(JSON.parse(readFileSync(join(wsroot, 'package.json'), 'utf8')).overrides).toEqual({
+      expect(pkg.devDependencies).toMatchObject({
         vite: SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES.vite,
+        'vite-plus': SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES['vite-plus'],
       });
+      expect(pkg).not.toHaveProperty('overrides');
+      expect(pkg).not.toHaveProperty('resolutions');
+      expect(pkg).not.toHaveProperty('devEngines');
+      expect(readFileSync(join(wsroot, 'package.json'), 'utf8')).toBe(rootPackageJson);
+      if (manager === 'pnpm') {
+        const workspaceConfig = parseYaml(
+          readFileSync(join(wsroot, 'pnpm-workspace.yaml'), 'utf8'),
+        );
+        expect(workspaceConfig.overrides).toEqual({ vite: '7.3.0' });
+        expect(workspaceConfig).not.toHaveProperty('peerDependencyRules');
+      }
+      if (manager === 'yarn') {
+        expect(readFileSync(join(wsroot, '.yarnrc.yml'), 'utf8')).toBe('nodeLinker: pnp\n');
+      }
+      expect(existsSync(join(subpkgRoot, '.yarnrc.yml'))).toBe(false);
       expect(existsSync(join(subpkgRoot, 'pnpm-workspace.yaml'))).toBe(false);
     } finally {
       rmSync(wsroot, { recursive: true, force: true });

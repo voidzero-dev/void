@@ -60,7 +60,7 @@ Void preserves existing package-manager versions and lockfiles. New projects wit
 
 In an existing app, Void adds missing dependencies and scripts and updates the Vite config. If it cannot edit your config, it prints the snippet to add. A project without Vite gets Vite+; a project that already uses Vite keeps it.
 
-In a workspace, Void writes the Vite+ settings to the workspace root. If other workspace packages use their own Vite version, Void leaves the root settings unchanged so those packages keep their Vite.
+In a workspace package, Void adds Vite+ to that package’s `package.json` and leaves the workspace root’s overrides, resolutions and Yarn linker setting unchanged, so other packages keep their Vite. If the root pins `vite` with an override or resolution, the pin also applies to the new app.
 
 The wizard configures TypeScript and environment declarations. If you skip sign-in during setup, run `void connect` when you’re ready to deploy. See the [Quickstart](../../guide/quickstart.md).
 

@@ -1,6 +1,6 @@
-import { existsSync, globSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { minimatch } from 'minimatch';
-import { basename, dirname, join, relative } from 'pathslash';
+import { dirname, join, relative } from 'pathslash';
 
 /**
  * Nearest ancestor of `start` (excluding `start`) with a `pnpm-workspace.yaml`
@@ -177,26 +177,4 @@ export function findWorkspaceMemberRoot(root: string): string | undefined {
   if (workspaceRoot !== undefined && isWorkspaceSubpackage(workspaceRoot, root)) {
     return workspaceRoot;
   }
-}
-
-/** Directories of the workspace's member packages that have a package.json. */
-export function listWorkspaceMembers(workspaceRoot: string): Array<string> {
-  const members = new Set<string>();
-  for (const raw of readWorkspacePatterns(workspaceRoot)) {
-    if (raw.startsWith('!')) {
-      continue;
-    }
-    const pattern = raw.replaceAll(/^\.\/|\/+$/g, '');
-    const matches = globSync(`${pattern}/package.json`, {
-      cwd: workspaceRoot,
-      exclude: (path) => basename(path) === 'node_modules',
-    });
-    for (const match of matches) {
-      const member = join(workspaceRoot, dirname(match));
-      if (isWorkspaceSubpackage(workspaceRoot, member)) {
-        members.add(member);
-      }
-    }
-  }
-  return Array.from(members);
 }

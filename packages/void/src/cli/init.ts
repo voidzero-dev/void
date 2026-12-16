@@ -59,11 +59,7 @@ import { migrateFrameworkAdapterPaths } from './framework-config-migrate.ts';
 import { initialCommitCommand, setupGit } from './init-git.ts';
 import { InitReport } from './init-report.ts';
 import { commandInProject, quoteShellArgument } from './init-shell.ts';
-import {
-  configureVitePlusScaffold,
-  resolveVitePlusBootstrapSpec,
-  workspaceUsesOtherVite,
-} from './init-vite-plus.ts';
+import { configureVitePlusScaffold, resolveVitePlusBootstrapSpec } from './init-vite-plus.ts';
 import { log, confirm, isCancel, cancel, select, text } from './interactive-prompts.ts';
 import { migrateLegacyVoidConfig } from './migrate.ts';
 import { formatDuration, formatUrl, note, printSuccess } from './output.ts';
@@ -881,19 +877,6 @@ export function detectProjectState(
     packageManager,
     typescriptWanted: hasTypescript,
   };
-}
-
-/** The package manager that installs `root`: a workspace member's comes from its workspace. */
-function detectInstallingPackageManager(
-  root: string,
-  fallbackPackageManager?: PackageManager,
-): PackageManager {
-  const local = detectProjectState(root, fallbackPackageManager).packageManager;
-  const workspace = resolveWorkspaceDeferral(root, readPackageJson(root));
-  if (!workspace || local !== (fallbackPackageManager ?? DEFAULT_PACKAGE_MANAGER)) {
-    return local;
-  }
-  return detectProjectState(workspace.workspaceRoot, fallbackPackageManager).packageManager;
 }
 
 function hasDrizzleSchema(root: string): boolean {
@@ -1857,9 +1840,9 @@ function resolvePnpmConfigRoot(root: string, pkg: JsonObject): string {
 }
 
 /**
- * Point the app's Vite consumers at Vite+ core. A workspace member's settings
- * belong to the workspace root, which other packages share: when one of them
- * uses another Vite, the member's own `vite` dependency has to suffice.
+ * Point the app's Vite consumers at Vite+ core. Workspace overrides,
+ * resolutions and linker settings apply to every package, so a workspace
+ * member relies on its own `vite` dependency instead.
  */
 function configureVitePlusToolchain(
   root: string,
@@ -1867,31 +1850,22 @@ function configureVitePlusToolchain(
   packageManager: PackageManager,
   report: InitReport,
 ): void {
-  const workspace = resolveWorkspaceDeferral(root, pkg);
-  if (workspace && workspaceUsesOtherVite(workspace.workspaceRoot, root)) {
-    log.info(
-      'Other workspace packages use their own Vite version, so Void left the workspace Vite settings unchanged.',
-    );
+  if (
+    resolveWorkspaceDeferral(root, pkg) ||
+    (packageManager === 'pnpm' && resolvePnpmConfigRoot(root, pkg) !== root)
+  ) {
     return;
   }
-  const configRoot =
-    packageManager === 'pnpm'
-      ? resolvePnpmConfigRoot(root, pkg)
-      : (workspace?.workspaceRoot ?? root);
-  // The caller writes and reports the app's own package.json.
+  // The caller writes and reports package.json.
   const files = new Set(
     PACKAGE_MANAGERS[packageManager].viteOverride
       .map((edit) => edit.file)
-      .filter((file) => configRoot !== root || file !== 'package.json'),
+      .filter((file) => file !== 'package.json'),
   );
-  const existing = new Set(Array.from(files).filter((file) => existsSync(join(configRoot, file))));
-  const configPackage = configRoot === root ? pkg : (readPackageJson(configRoot) ?? {});
-  configureVitePlusScaffold(configRoot, packageManager, configPackage);
-  if (files.has('package.json')) {
-    writeFileSync(join(configRoot, 'package.json'), JSON.stringify(configPackage, null, 2) + '\n');
-  }
+  const existing = new Set(Array.from(files).filter((file) => existsSync(join(root, file))));
+  configureVitePlusScaffold(root, packageManager, pkg);
   for (const file of files) {
-    report.wrote(relative(root, join(configRoot, file)), existing.has(file), 'configured Vite+');
+    report.wrote(file, existing.has(file), 'configured Vite+');
   }
 }
 
@@ -2921,7 +2895,7 @@ async function runInitSteps(root: string, report: InitReport, initArgs?: InitArg
     const scaffoldPackageManager =
       !hasPackageManager && !delegatedPackageManager
         ? 'pnpm'
-        : detectInstallingPackageManager(root, delegatedPackageManager);
+        : detectProjectState(root, delegatedPackageManager).packageManager;
     const scaffoldWroteDeps = scaffoldPagesApp(
       root,
       scaffoldPackageManager,
@@ -2966,7 +2940,7 @@ async function runInitSteps(root: string, report: InitReport, initArgs?: InitArg
     const dependencyAdded = setupExistingProject(
       root,
       report,
-      detectInstallingPackageManager(root, delegatedPackageManager),
+      detectProjectState(root, delegatedPackageManager).packageManager,
       framework,
     );
     const voidResolvable = isVoidResolvableFrom(root);
