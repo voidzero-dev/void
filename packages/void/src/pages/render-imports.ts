@@ -1,106 +1,108 @@
 import { currentRequestResources, requestLocal } from '../runtime/request-local.ts';
 import type { RequestLocal } from '../runtime/request-local.ts';
 
-/** The client modules a page render used, as paths from the app root, with pending loads. */
+/**
+ * Records the client modules a page render uses, so the page's HTML can link the CSS of the lazy
+ * components it rendered. Modules are paths from the app root, such as `src/Chart.tsx`, which are
+ * also their client manifest keys. The server build calls in here from rewritten `import()` calls
+ * and from each adapter's wrapper around its `lazy()`.
+ */
+
+/** The modules one page render used, in order, and the loads it waits for. */
 type RenderModules = { used: Array<string>; seen: Set<string>; loading: Array<Promise<unknown>> };
 
+/** What every request shares: modules some `import()` loaded, and loads still in flight. */
+type ImportedModules = { loaded: Set<string>; inFlight: Map<string, Promise<unknown>> };
+
 /**
- * The modules the page this request renders has used, as a request local. The server build's
- * rewritten `import()` calls and the runtime can load different copies of this module (Vite's
- * SSR module runner beside the bundled runtime), so every copy shares the one local under this
- * `Symbol.for` key.
+ * The server build's rewritten `import()` calls and the runtime can load different copies of this
+ * module (Vite's SSR module runner beside the bundled runtime), so every copy shares this state
+ * under `Symbol.for` keys.
  */
-const RENDER_MODULES_SYMBOL: unique symbol = Symbol.for('void.pageRenderModules.v1');
-const renderModulesGlobal = globalThis as {
+const RENDER_MODULES_SYMBOL: unique symbol = Symbol.for('void.pageRenderModules.v2');
+const IMPORTED_MODULES_SYMBOL: unique symbol = Symbol.for('void.pageImportedModules.v1');
+const renderImportsGlobal = globalThis as {
   [RENDER_MODULES_SYMBOL]?: RequestLocal<RenderModules | undefined>;
+  [IMPORTED_MODULES_SYMBOL]?: ImportedModules;
 };
-renderModulesGlobal[RENDER_MODULES_SYMBOL] ??= requestLocal<RenderModules | undefined>(
+renderImportsGlobal[RENDER_MODULES_SYMBOL] ??= requestLocal<RenderModules | undefined>(
   () => undefined,
 );
+renderImportsGlobal[IMPORTED_MODULES_SYMBOL] ??= { loaded: new Set(), inFlight: new Map() };
 const renderModulesLocal: RequestLocal<RenderModules | undefined> =
-  renderModulesGlobal[RENDER_MODULES_SYMBOL];
+  renderImportsGlobal[RENDER_MODULES_SYMBOL];
+const importedModules: ImportedModules = renderImportsGlobal[IMPORTED_MODULES_SYMBOL];
 
 function currentRenderModules(): RenderModules | undefined {
   return currentRequestResources() ? renderModulesLocal.get() : undefined;
 }
 
-/**
- * @internal Note that the page render used `module`, a path from the app root such as
- * `src/Chart.vue`. Does nothing outside a page render.
- */
-export function recordRenderModule(module: string): void {
-  const modules = currentRenderModules();
-  if (modules && !modules.seen.has(module)) {
+function note(modules: RenderModules, module: string): void {
+  if (!modules.seen.has(module)) {
     modules.seen.add(module);
     modules.used.push(module);
   }
 }
 
-/** What `import()` resolves to: a module's exports by name. */
-type ModuleNamespace = Record<PropertyKey, unknown>;
-type ModuleFunction = (this: unknown, ...args: Array<unknown>) => unknown;
-
-const moduleViews = new WeakMap<ModuleNamespace, ModuleNamespace>();
-
 /**
- * Frameworks keep a lazy component once it loads, so later renders never call `import()` again.
- * They still read the module's exports (React reads `default` on every render) or call them
- * (Solid calls the component), so this view of the module notes it whenever they do.
+ * @internal What the server build calls in place of each `import()` of an app module. Returns the
+ * same promise. During a page render it notes the module and waits for it before the head is
+ * sent. A framework keeps a lazy component once it loads, so this alone only sees first loads.
  */
-function recordingView(module: string, namespace: ModuleNamespace): ModuleNamespace {
-  let view = moduleViews.get(namespace);
-  if (view) {
-    return view;
+export function recordRenderImport<T>(module: string, loaded: Promise<T>): Promise<T> {
+  importedModules.loaded.add(module);
+  if (!importedModules.inFlight.has(module)) {
+    importedModules.inFlight.set(module, loaded);
+    const settled = () => importedModules.inFlight.delete(module);
+    loaded.then(settled, settled);
   }
-  const functions = new WeakMap<ModuleFunction, ModuleFunction>();
-  view = new Proxy(namespace, {
-    get(target, property) {
-      recordRenderModule(module);
-      const value = target[property];
-      if (typeof value !== 'function') {
-        return value;
-      }
-      const fn = value as ModuleFunction;
-      let recording = functions.get(fn);
-      if (!recording) {
-        recording = new Proxy(fn, {
-          apply(original, self, args: Array<unknown>) {
-            recordRenderModule(module);
-            return original.apply(self, args);
-          },
-        });
-        functions.set(fn, recording);
-      }
-      return recording;
-    },
-  });
-  moduleViews.set(namespace, view);
-  return view;
+  const modules = currentRenderModules();
+  if (modules) {
+    note(modules, module);
+    modules.loading.push(loaded);
+  }
+  return loaded;
 }
 
 /**
- * @internal What the server build calls in place of each `import()` of an app module. During a
- * page render, notes the module and returns it through a view that notes it again whenever a later
- * render uses it. Elsewhere, such as in a loader, returns the module as it is.
+ * @internal What an adapter's wrapper around its `lazy()` calls each time the lazy component
+ * renders, with the modules its factory imports. A render that finds a module still loading for
+ * another request waits for that load too.
  */
-export function recordRenderImport<T extends ModuleNamespace>(
-  module: string,
-  loaded: Promise<T>,
-): Promise<T> {
-  const modules = currentRenderModules();
-  if (!modules) {
-    return loaded;
+export function recordLazyRender(modules: ReadonlyArray<string>): void {
+  const render = currentRenderModules();
+  if (!render) {
+    return;
   }
-  const viewed = loaded.then((namespace) => recordingView(module, namespace) as T);
-  recordRenderModule(module);
-  modules.loading.push(viewed);
-  return viewed;
+  for (const module of modules) {
+    note(render, module);
+    const loading = importedModules.inFlight.get(module);
+    if (loading) {
+      render.loading.push(loading);
+    }
+  }
+}
+
+/**
+ * @internal Note the modules a framework reports as rendered that some `import()` loaded. Vue
+ * reports every component that renders, and the static ones' CSS is already in the head.
+ */
+export function recordRenderedModules(modules: Iterable<string>): void {
+  const render = currentRenderModules();
+  if (!render) {
+    return;
+  }
+  for (const module of modules) {
+    if (importedModules.loaded.has(module)) {
+      note(render, module);
+    }
+  }
 }
 
 /**
  * @internal Start recording the modules this request's page render uses. The result waits until
- * every module imported so far has loaded, along with any that loading them, or rendering what
- * they export, uses in turn, and returns the modules it hasn't returned before.
+ * every load the render noted has settled, along with any that rendering what loaded starts in
+ * turn, and returns the modules it hasn't returned before.
  */
 export function recordPageRenderModules(): () => Promise<Array<string>> {
   const modules: RenderModules = { used: [], seen: new Set(), loading: [] };

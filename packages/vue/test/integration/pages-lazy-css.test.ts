@@ -4,7 +4,11 @@ definePagesLazyCssContract({
   playground: 'playground/vue-pages',
   plugin: { name: 'voidVue', module: '@void/vue/plugin' },
   pages: {
-    'pages/index.vue': `<script setup lang="ts">
+    'pages/index.vue': `<template>
+  <main>index</main>
+</template>
+`,
+    'pages/lazy.vue': `<script setup lang="ts">
 import { defineAsyncComponent } from 'vue';
 
 const components = {

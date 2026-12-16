@@ -325,7 +325,7 @@ import { renderToString } from "vue/server-renderer";
 import { createSsrRouter, idleNavigationState } from "void/pages-client";
 import { renderHeadToString, renderHtmlAttrs, renderBodyAttrs } from "void/pages-head";
 import { serializePageData${appSetup ? ', appStateScript, requestAppSetup' : ''} } from "void/pages-server";
-import { recordRenderModule } from "void/_pages-render";${appSetup ? generateSsrAppSetup(appSetup) : ''}
+import { recordRenderedModules } from "void/_pages-render";${appSetup ? generateSsrAppSetup(appSetup) : ''}
 
 ${generateComponentManifest(scan, pagesDir)}
 
@@ -358,7 +358,8 @@ export async function renderPage(pageObj, assetTags, requestUrl${appSetup ? ', r
 
   ${generateSsrRender(appSetup)}
   // Vue keeps a lazy component once it loads, so its \`import()\` runs only on the first render.
-  for (const module of ssrContext.modules ?? []) recordRenderModule(module);
+  // plugin-vue lists every component that rendered, which notes it on later renders too.
+  recordRenderedModules(ssrContext.modules ?? []);
   const renderedCss = (await assetTags.renderedCss?.()) ?? "";
   const pageData = serializePageData(pageObj);${appSetup ? '\n  const appState = pageObj.documentOnly || request.method === "HEAD" ? "" : appStateScript(appHooks);' : ''}
   const headHtml = pageObj.head ? renderHeadToString(pageObj.head, assetTags.nonce) : "";

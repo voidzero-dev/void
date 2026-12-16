@@ -1,18 +1,23 @@
+import { expect } from 'vite-plus/test';
 import { definePagesLazyCssContract } from '../../../../test/pages-lazy-css-contract.ts';
 
 definePagesLazyCssContract({
   playground: 'playground/solid-pages',
   plugin: { name: 'voidSolid', module: '@void/solid/plugin' },
   pages: {
+    'pages/index.tsx': `export default function IndexPage() {
+  return <main>index</main>;
+}
+`,
     // renderToStringAsync waits for lazy components inside a Suspense boundary.
-    'pages/index.tsx': `import { lazy, Suspense } from 'solid-js';
+    'pages/lazy.tsx': `import { lazy, Suspense } from 'solid-js';
 
 const components = {
   lazy: lazy(() => import('../src/Lazy.tsx')),
   unused: lazy(() => import('../src/Unused.tsx')),
 };
 
-export default function IndexPage() {
+export default function LazyPage() {
   const Lazy = components.lazy;
   return (
     <main>
@@ -23,14 +28,16 @@ export default function IndexPage() {
   );
 }
 `,
-    'src/Lazy.tsx': `import { lazy, Suspense } from 'solid-js';
+    'src/Lazy.tsx': `import { createSignal, lazy, onMount, Suspense } from 'solid-js';
 import './lazy.css';
 
 const Nested = lazy(() => import('./Nested.tsx'));
 
 export default function Lazy() {
+  const [hydrated, setHydrated] = createSignal(false);
+  onMount(() => setHydrated(true));
   return (
-    <section class="lazy-marker">
+    <section class="lazy-marker" data-hydrated={hydrated() ? '' : undefined}>
       <p>lazy content</p>
       <Suspense>
         <Nested />
@@ -54,4 +61,12 @@ export default function Unused() {
   },
   rendersLazy: true,
   nested: true,
+  // The server wraps each lazy component and the client doesn't, so hydration keys must still match.
+  async hydrated(page) {
+    await page.locator('.lazy-marker[data-hydrated]').waitFor();
+    await page.locator('.nested-marker').waitFor();
+    // A hydration key mismatch renders the component again beside the server markup.
+    expect(await page.locator('.lazy-marker').count()).toBe(1);
+    expect(await page.locator('.nested-marker').count()).toBe(1);
+  },
 });

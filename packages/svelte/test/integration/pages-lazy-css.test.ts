@@ -7,7 +7,9 @@ definePagesLazyCssContract({
   playground: 'playground/svelte-pages',
   plugin: { name: 'voidSvelte', module: '@void/svelte/plugin' },
   pages: {
-    'pages/index.svelte': `<script lang="ts">
+    'pages/index.svelte': `<main>index</main>
+`,
+    'pages/lazy.svelte': `<script lang="ts">
   const components = {
     lazy: () => import('../src/Lazy.svelte'),
     unused: () => import('../src/Unused.svelte'),

@@ -1,14 +1,17 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { Page } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
+import { collectBrowserDiagnostics } from './browser-helpers.ts';
 import {
   createIsolatedPlayground,
   killChild,
   spawnFixtureServer,
   startServer,
 } from './integration-helpers.ts';
+import { launchPagesBrowser } from './pages-browser.ts';
 
 // Adapter packages typecheck their tests without Void's Worker types, so load the test app at
 // runtime instead of importing its types.
@@ -32,7 +35,8 @@ export type PagesLazyCssFixture = {
   /** The adapter's Vite plugin, as `import { <name> } from '<module>'`. */
   plugin: { name: string; module: string };
   /**
-   * `pages/index.*` keeps lazy components for `src/Lazy.*` and `src/Unused.*` and renders only
+   * `pages/index.*` renders no lazy components, so the dev server's readiness probe loads none.
+   * `pages/lazy.*` keeps lazy components for `src/Lazy.*` and `src/Unused.*` and renders only
    * `Lazy`, which imports `./lazy.css` and renders `lazy content`. With `nested`, `Lazy` renders a
    * lazy `src/Nested.*` in turn, which imports `./nested.css` and renders `nested content`.
    * `Unused` imports `./unused.css`.
@@ -41,7 +45,20 @@ export type PagesLazyCssFixture = {
   /** Whether the server renders the lazy components' markup, not just starts loading them. */
   rendersLazy: boolean;
   nested: boolean;
+  /** More markup `/lazy` renders on the server. */
+  html?: ReadonlyArray<string>;
+  /** Checks `/lazy` once it hydrates in `vp dev`. Any console error fails the test. */
+  hydrated?: (page: Page) => Promise<void>;
 };
+
+/** Markers of the server-only recording, which the client build must not carry. */
+const RECORDING_MARKERS = ['void.pageRenderModules', 'void.pageImportedModules'];
+
+function clientScripts(directory: string): Array<string> {
+  return readdirSync(directory, { recursive: true, encoding: 'utf8' })
+    .filter((file) => file.endsWith('.js'))
+    .map((file) => readFileSync(join(directory, file), 'utf8'));
+}
 
 /** Every selector in `css`, with whitespace removed so dev and minified output compare alike. */
 function compact(css: string): string {
@@ -62,6 +79,23 @@ function expectLazyCss(html: string, css: string, fixture: PagesLazyCssFixture):
       expect(html).toContain('nested content');
     }
   }
+  for (const markup of fixture.html ?? []) {
+    expect(html).toContain(markup);
+  }
+}
+
+/**
+ * Two requests that arrive together load the lazy components once between them, and both must
+ * link their CSS. A later request renders the components the framework has kept.
+ */
+async function eachLazyRequest(
+  fetchLazy: () => Promise<string>,
+  check: (html: string) => Promise<void>,
+) {
+  for (const html of await Promise.all([fetchLazy(), fetchLazy()])) {
+    await check(html);
+  }
+  await check(await fetchLazy());
 }
 
 function headOf(html: string): string {
@@ -114,14 +148,25 @@ export default { plugins: [voidPlugin(), ${fixture.plugin.name}()] };
 
     it('links their stylesheets in a production build', async () => {
       await using app = await createTestApp({ root });
-      // The first request loads the lazy components. Later ones render the loaded components.
-      for (let request = 0; request < 2; request++) {
-        const html = await (await app.fetch('/')).text();
-        const hrefs = [...headOf(html).matchAll(/<link rel="stylesheet" href="([^"]+)"/g)].map(
-          (match) => match[1],
-        );
-        const css = await Promise.all(hrefs.map(async (href) => (await app.fetch(href)).text()));
-        expectLazyCss(html, css.join('\n'), fixture);
+      await eachLazyRequest(
+        async () => (await app.fetch('/lazy')).text(),
+        async (html) => {
+          const hrefs = [...headOf(html).matchAll(/<link rel="stylesheet" href="([^"]+)"/g)].map(
+            (match) => match[1],
+          );
+          const css = await Promise.all(hrefs.map(async (href) => (await app.fetch(href)).text()));
+          expectLazyCss(html, css.join('\n'), fixture);
+        },
+      );
+    });
+
+    it('keeps the recording out of the client build', () => {
+      const scripts = clientScripts(join(root, 'dist/client'));
+      expect(scripts.length).toBeGreaterThan(0);
+      for (const script of scripts) {
+        for (const marker of RECORDING_MARKERS) {
+          expect(script).not.toContain(marker);
+        }
       }
     });
 
@@ -132,12 +177,34 @@ export default { plugins: [voidPlugin(), ${fixture.plugin.name}()] };
           (port) => (child = spawnFixtureServer(root, 'dev', port)),
           60_000,
         );
-        for (let request = 0; request < 2; request++) {
-          const html = await (await fetch(`${server.base}/`)).text();
-          const css = [...headOf(html).matchAll(/<style[^>]*>([^<]*)<\/style>/g)].map(
-            (match) => match[1],
-          );
-          expectLazyCss(html, css.join('\n'), fixture);
+        await eachLazyRequest(
+          async () => (await fetch(`${server.base}/lazy`)).text(),
+          async (html) => {
+            const css = [...headOf(html).matchAll(/<style[^>]*>([^<]*)<\/style>/g)].map(
+              (match) => match[1],
+            );
+            expectLazyCss(html, css.join('\n'), fixture);
+          },
+        );
+        const { hydrated } = fixture;
+        if (hydrated) {
+          const browser = await launchPagesBrowser();
+          try {
+            const page = await browser.newPage();
+            const diagnostics = collectBrowserDiagnostics(page);
+            const errors: Array<string> = [];
+            page.on('console', (message) => {
+              if (message.type() === 'error') {
+                errors.push(message.text());
+              }
+            });
+            page.on('pageerror', (error) => errors.push(error.message));
+            await page.goto(`${server.base}/lazy`);
+            await hydrated(page);
+            expect(errors, diagnostics()).toEqual([]);
+          } finally {
+            await browser.close();
+          }
         }
       } finally {
         if (child) {

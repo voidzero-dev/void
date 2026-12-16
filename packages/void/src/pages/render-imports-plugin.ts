@@ -2,10 +2,17 @@ import { existsSync } from 'node:fs';
 import MagicString from 'magic-string';
 import { relative } from 'pathslash';
 import { normalizePath, parseSync } from 'vite';
-import type { Plugin } from 'vite';
+import type { Plugin, Rollup } from 'vite';
+import { asAstProgram, isIdentifier, isMemberExpression, moduleExportName } from '../shared/ast.ts';
+import type { AstNode } from '../shared/ast.ts';
 
 const RECORD_IMPORT = '__voidRecordRenderImport';
+const RECORD_LAZY = '__voidRecordLazy';
 const MODULE_RE = /\.(?:[cm]?[jt]sx?|vue|svelte)$/;
+const SERVER_ONLY_RE = /\.server\.[^/]+$/;
+
+type ParsedModule = ReturnType<typeof parseSync>;
+type DynamicImport = ParsedModule['module']['dynamicImports'][number];
 
 function stringLiteralValue(source: string): string | undefined {
   const quote = source[0];
@@ -16,14 +23,56 @@ function stringLiteralValue(source: string): string | undefined {
   return /[\\'"`]|\$\{/.test(value) ? undefined : value;
 }
 
+/** App code only: not Void's own modules, packages, virtual modules or server-only files. */
+function parseAppModule(code: string, id: string, root: string): ParsedModule | undefined {
+  const file = normalizePath(id.split('?', 1)[0]);
+  if (
+    !file.startsWith(normalizePath(root) + '/') ||
+    file.includes('/node_modules/') ||
+    !MODULE_RE.test(file) ||
+    SERVER_ONLY_RE.test(file)
+  ) {
+    return undefined;
+  }
+  try {
+    const parsed = parseSync(file, code, { lang: 'js' });
+    return parsed.errors.length > 0 ? undefined : parsed;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The app module an `import()` loads, as its path from the app root, which is also its client
+ * manifest key. Undefined for computed specifiers, packages, virtual and server-only modules.
+ */
+async function importedAppModule(
+  context: Rollup.PluginContext,
+  code: string,
+  { moduleRequest }: DynamicImport,
+  importer: string,
+  root: string,
+): Promise<string | undefined> {
+  const specifier = stringLiteralValue(code.slice(moduleRequest.start, moduleRequest.end));
+  if (specifier === undefined) {
+    return undefined;
+  }
+  const resolved = await context.resolve(specifier, importer);
+  if (!resolved || resolved.external || resolved.id.startsWith('\0')) {
+    return undefined;
+  }
+  const target = normalizePath(resolved.id.split('?', 1)[0]);
+  return target.includes('/node_modules/') || SERVER_ONLY_RE.test(target)
+    ? undefined
+    : relative(root, target);
+}
+
 /**
  * Records the app modules a page render loads with `import()`, so the page's HTML can link the
  * CSS of the lazy components it rendered. Rewrites the server environment's app modules only:
- * `import('./Chart')` becomes a call that notes `src/Chart.tsx`, the module's path from the app
- * root and its client manifest key, and returns the module through a recording view.
+ * `import('./Chart')` becomes a call that notes `src/Chart.tsx` and returns the same promise.
  */
 export function pagesRenderImportsPlugin(root: string, pagesDir: string): Plugin {
-  const normalizedRoot = normalizePath(root);
   return {
     name: 'void:pages-render-imports',
     // After framework compilers, glob imports and variable dynamic imports become `import('…')`.
@@ -34,47 +83,163 @@ export function pagesRenderImportsPlugin(root: string, pagesDir: string): Plugin
     transform: {
       filter: { code: 'import(' },
       async handler(code, id) {
-        const file = normalizePath(id.split('?', 1)[0]);
-        // App code only: not Void's own modules, packages, virtual modules or server-only files.
-        if (
-          !file.startsWith(normalizedRoot + '/') ||
-          file.includes('/node_modules/') ||
-          !MODULE_RE.test(file) ||
-          /\.server\.[^/]+$/.test(file)
-        ) {
-          return;
-        }
-        let parsed: ReturnType<typeof parseSync>;
-        try {
-          parsed = parseSync(file, code, { lang: 'js' });
-        } catch {
-          return;
-        }
-        if (parsed.errors.length > 0) {
+        const parsed = parseAppModule(code, id, root);
+        if (!parsed) {
           return;
         }
         const output = new MagicString(code);
-        for (const { start, end, moduleRequest } of parsed.module.dynamicImports) {
-          const specifier = stringLiteralValue(code.slice(moduleRequest.start, moduleRequest.end));
-          if (specifier === undefined) {
-            continue;
+        for (const dynamicImport of parsed.module.dynamicImports) {
+          const module = await importedAppModule(this, code, dynamicImport, id, root);
+          if (module !== undefined) {
+            output.prependLeft(dynamicImport.start, `${RECORD_IMPORT}(${JSON.stringify(module)}, `);
+            output.appendRight(dynamicImport.end, ')');
           }
-          const resolved = await this.resolve(specifier, id);
-          if (!resolved || resolved.external || resolved.id.startsWith('\0')) {
-            continue;
-          }
-          const target = normalizePath(resolved.id.split('?', 1)[0]);
-          if (target.includes('/node_modules/') || /\.server\.[^/]+$/.test(target)) {
-            continue;
-          }
-          output.prependLeft(start, `${RECORD_IMPORT}(${JSON.stringify(relative(root, target))}, `);
-          output.appendRight(end, ')');
         }
         if (!output.hasChanged()) {
           return;
         }
         output.prepend(
           `import { recordRenderImport as ${RECORD_IMPORT} } from "void/_pages-render";\n`,
+        );
+        return { code: output.toString(), map: output.generateMap({ hires: 'boundary' }) };
+      },
+    },
+  };
+}
+
+/** The local names that refer to `lazy` from `source`: bare calls, and `<namespace>.lazy`. */
+function lazyBindings(parsed: ParsedModule, source: string) {
+  const calls = new Set<string>();
+  const namespaces = new Set<string>();
+  for (const item of parsed.module.staticImports) {
+    if (item.moduleRequest.value !== source) {
+      continue;
+    }
+    for (const entry of item.entries) {
+      if (entry.isType) {
+        continue;
+      }
+      if (entry.importName.kind === 'Name' && entry.importName.name === 'lazy') {
+        calls.add(entry.localName.value);
+      } else if (entry.importName.kind !== 'Name') {
+        namespaces.add(entry.localName.value);
+      }
+    }
+  }
+  return { calls, namespaces };
+}
+
+function isLazyCallee(callee: AstNode | undefined, bindings: ReturnType<typeof lazyBindings>) {
+  if (isIdentifier(callee)) {
+    return bindings.calls.has(callee.name);
+  }
+  return (
+    isMemberExpression(callee) &&
+    !callee.computed &&
+    isIdentifier(callee.object) &&
+    bindings.namespaces.has(callee.object.name) &&
+    moduleExportName(callee.property) === 'lazy'
+  );
+}
+
+/** Every `lazy(…)` call node in the program. Shadowed names are rare enough to ignore. */
+function lazyCalls(
+  node: unknown,
+  bindings: ReturnType<typeof lazyBindings>,
+  found: Array<AstNode>,
+) {
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      lazyCalls(child, bindings, found);
+    }
+    return;
+  }
+  if (!node || typeof node !== 'object' || typeof (node as AstNode).type !== 'string') {
+    return;
+  }
+  const ast = node as AstNode;
+  if (ast.type === 'CallExpression' && isLazyCallee(ast.callee as AstNode | undefined, bindings)) {
+    found.push(ast);
+  }
+  for (const [key, value] of Object.entries(ast)) {
+    if (key !== 'type' && value && typeof value === 'object') {
+      lazyCalls(value, bindings, found);
+    }
+  }
+}
+
+export type LazyRenderPluginOptions = Readonly<{
+  /** The adapter's plugin name. */
+  name: string;
+  /** The app's pages directory. Without one, nothing renders pages. */
+  pagesDir: string;
+  /** The framework module whose `lazy` the app imports, such as `react`. */
+  source: string;
+  /** The module that exports the adapter's `recordLazy(component, modules)` for the server. */
+  recordFrom: string;
+}>;
+
+/**
+ * @internal For adapters whose framework keeps a lazy component after its first load, so later
+ * renders never call `import()` again. Wraps each `lazy(() => import('./Chart'))` in the server
+ * environment so that every render of the component notes `src/Chart.tsx`. Client builds and
+ * `lazy` from any other module stay as they are.
+ */
+export function createLazyRenderPlugin(options: LazyRenderPluginOptions): Plugin {
+  let root = '';
+  return {
+    name: options.name,
+    enforce: 'post',
+    applyToEnvironment: (environment) =>
+      environment.config.consumer === 'server' && existsSync(options.pagesDir),
+    configResolved(config) {
+      root = config.root;
+    },
+    transform: {
+      filter: { code: 'lazy' },
+      async handler(code, id) {
+        const parsed = parseAppModule(code, id, root);
+        if (!parsed) {
+          return;
+        }
+        const bindings = lazyBindings(parsed, options.source);
+        if (bindings.calls.size === 0 && bindings.namespaces.size === 0) {
+          return;
+        }
+        const calls: Array<AstNode> = [];
+        lazyCalls(asAstProgram(parsed.program).body, bindings, calls);
+        const output = new MagicString(code);
+        for (const call of calls) {
+          const factory = (call.arguments as Array<AstNode> | undefined)?.[0];
+          if (
+            factory?.start === undefined ||
+            factory.end === undefined ||
+            call.start === undefined
+          ) {
+            continue;
+          }
+          const modules: Array<string> = [];
+          for (const dynamicImport of parsed.module.dynamicImports) {
+            if (dynamicImport.start >= factory.start && dynamicImport.end <= factory.end) {
+              const module = await importedAppModule(this, code, dynamicImport, id, root);
+              if (module !== undefined) {
+                modules.push(module);
+              }
+            }
+          }
+          // A factory that hides its import() behind a helper has nothing to record. One that can
+          // import several modules, such as a computed specifier Vite expands into one import()
+          // per match, can't say which it rendered. Its first load still records the one it loaded.
+          if (modules.length === 1) {
+            output.prependLeft(call.start, `${RECORD_LAZY}(`);
+            output.appendRight(call.end as number, `, ${JSON.stringify(modules)})`);
+          }
+        }
+        if (!output.hasChanged()) {
+          return;
+        }
+        output.prepend(
+          `import { recordLazy as ${RECORD_LAZY} } from ${JSON.stringify(options.recordFrom)};\n`,
         );
         return { code: output.toString(), map: output.generateMap({ hires: 'boundary' }) };
       },
