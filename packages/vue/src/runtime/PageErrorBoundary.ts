@@ -13,16 +13,22 @@ import {
 import type { AppConfig, Component, ComponentPublicInstance, PropType } from 'vue';
 
 /**
- * Whether a Vue failure leaves a page on screen: the failing component has mounted, or the
- * current page has. The page stays and the failure keeps Vue's usual handling, so a throw in any
- * hook, directive, handler or watcher, or in a component that appears later, doesn't lose what
- * the user typed. Anything else failed before the page could show, such as a new page during
- * navigation, a layout created with it, or a broken error component, so it gets an error page.
+ * Whether a Vue failure leaves a page on screen, so it keeps Vue's usual handling instead of an
+ * error page. A failed render never does: Vue swaps the component's output for an empty comment,
+ * or, when an update stops partway, leaves it half patched. Vue reports those as its render
+ * function and component update errors, by label in development and by error-reference code in
+ * production. Any other failure, in a hook, directive, handler or watcher, or in setup of a
+ * component that appears later, leaves the page and what the user typed, once the failing
+ * component or the current page has mounted. Before that, nothing is on screen yet.
  */
 export function isVuePageRendered(
   instance: ComponentPublicInstance | null,
+  info: string,
   pageOnScreen: boolean,
 ): boolean {
+  if (/^(?:render function|component update)$|#runtime-(?:1|15)$/.test(info)) {
+    return false;
+  }
   return !!instance?.$.isMounted || pageOnScreen;
 }
 
@@ -49,7 +55,7 @@ export const PageErrorBoundary: Component = defineComponent({
       },
     );
     onErrorCaptured((failure, instance, info) => {
-      if (error.value || isVuePageRendered(instance, pageOnScreen())) {
+      if (error.value || isVuePageRendered(instance, info, pageOnScreen())) {
         return;
       }
       error.value = reportPageError(failure, props.dev);

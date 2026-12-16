@@ -386,23 +386,23 @@ function generateClientEntry(
   prefetchContext = 'undefined',
 ): string {
   const { defaultStrategy, hoverDelay, cacheFor } = resolvePrefetchConfig(prefetch);
-  // Reaches only failures no boundary caught. One while a page is on screen leaves it there
-  // with Vue's usual handling: the app's own errorHandler, or the console. One before the page
-  // mounted shows the fallback screen, after the app's handler has seen it.
+  // Reaches only failures no boundary caught. One that leaves the page on screen keeps Vue's
+  // usual handling: the app's own errorHandler, or the console. A failed render, or one before
+  // the page mounted, shows the fallback screen, after the app's handler has seen it.
   const errorHandler = appSetup
     ? `{
     const handleAppError = app.config.errorHandler;
     // A boundary stops propagation so outer boundaries keep their content, then calls this.
     app.provide("__void_app_error_handler", handleAppError);
     app.config.errorHandler = (error, instance, info) => {
-      const rendered = isVuePageRendered(instance, pageOnScreen());
+      const rendered = isVuePageRendered(instance, info, pageOnScreen());
       if (handleAppError) handleAppError(error, instance, info);
       else if (rendered) console.error(error);
       if (!rendered) showTerminalPageError(routeUrl.value, { error, dev: import.meta.env.DEV });
     };
   }`
-    : `app.config.errorHandler = (error, instance) => {
-  if (isVuePageRendered(instance, pageOnScreen())) console.error(error);
+    : `app.config.errorHandler = (error, instance, info) => {
+  if (isVuePageRendered(instance, info, pageOnScreen())) console.error(error);
   else showTerminalPageError(routeUrl.value, { error, dev: import.meta.env.DEV });
 };`;
   return `
