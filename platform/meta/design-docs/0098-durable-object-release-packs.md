@@ -140,6 +140,49 @@ and a decryption to each such deployment. Only apps with custom Durable Objects 
 only they get a base. Writing packs for other apps would store a copy of every release and is not
 part of this design.
 
+## Time for host moves in a queued run
+
+A queued deployment runs in one queue invocation, which Cloudflare ends after 15 minutes. The
+application upload and the steps before it must end 10 minutes in, at the run's deadline. The
+last 5 minutes are kept for compensation. A host move comes after the application upload, and it
+must leave one upload attempt (`WORKER_UPLOAD_MIN_ATTEMPT_MS`, 60 seconds). It also keeps half of
+what is left to move the host back, so each move needs about two minutes.
+
+Host moves used to share the run's deadline, and nothing kept that time for them. A large app
+with custom Durable Objects changed most of its 3,231 modules in one rebuild. Its application
+upload read 2,165 of them from the store and 1,066 from the live release's pack:
+
+| Field                  |   Value |
+| ---------------------- | ------: |
+| `sendMs`               | 358,860 |
+| `sourceWaitMs`         | 358,820 |
+| `latencyMs`            | 365,885 |
+| Time left at the moves |   ~60 s |
+
+The host move failed before sending a byte. The live deployment stayed, but a retry read the same
+modules from the store and failed the same way.
+
+A host move reads the pack that the application upload has just stored, so it costs one R2 read
+and the bytes, not a read per module. That keeps it short whatever the module count, so it now has
+a deadline of its own. The cutover deadline is 3.5 minutes past the run's deadline
+(`DEPLOYMENT_CUTOVER_MS`), out of the compensation reserve. That fits a move that starts when the
+run's deadline passes, and its undo: about 35 seconds to read the snapshot and set up the host's
+assets, and one attempt, twice. The last 90 seconds of the invocation restore routing, queues and
+cron. The routing switch's provider writes use the same deadline: the reconcile inside the cutover
+fence and the Workflow settings. Otherwise a move that ended past the run's deadline would make
+them fail.
+
+The application upload keeps the run's deadline. A host that still runs out of time, for example
+because its release has no pack and every module is read from the store, fails with "The
+deployment ran out of time before the custom Durable Object upload could start", and the live
+deployment stays.
+
+Store reads are what made the application upload slow: about 0.17 seconds per module with four in
+flight, so about 0.66 seconds each. The upload cannot read more at once. The Cloudflare PUT and the
+pack write hold two of the six connections a Worker may have waiting for headers, which leaves four
+for reads. The host moves already avoid these reads. Reading the application upload's changed
+modules in fewer requests needs them stored together, which is not part of this design.
+
 ## Relation to the module store
 
 The pack duplicates bytes the store already holds. `modules.json` keeps listing store hashes,
@@ -171,7 +214,7 @@ the store or the legacy prefix as before.
 
 ## Limits
 
-The design adds one numeric constant, the pack idle limit. It relies on these:
+The design adds two numeric constants, the pack idle limit and the cutover time. It relies on these:
 
 | Limit                                                             | Value                                         | Source                                                                                                     |
 | ----------------------------------------------------------------- | --------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
@@ -179,12 +222,22 @@ The design adds one numeric constant, the pack idle limit. It relies on these:
 | R2 single PUT                                                     | 4.995 GiB                                     | [R2 limits](https://developers.cloudflare.com/r2/platform/limits/)                                         |
 | Modules read ahead                                                | `WORKER_UPLOAD_READ_AHEAD`, 4 modules / 8 MiB | Existing; leaves one connection beside the PUT                                                             |
 | Pack idle limit, bounds a hung pack write and the final pack wait | `RELEASE_PACK_IDLE_MS`, 10 s                  | Release pack writer; under the 60 s upload idle limit                                                      |
+| Queue invocation                                                  | 15 minutes                                    | `DEPLOYMENT_INVOCATION_MS`; the run's deadline is 5 minutes before its end                                 |
+| Cutover time past the run's deadline                              | `DEPLOYMENT_CUTOVER_MS`, 3.5 minutes          | One host move and its undo; 90 s are left to restore routing, queues and cron                              |
 
 ## Not in this design
 
 - Packs for apps without custom Durable Objects, which would let their uploads use a base too.
 - Uploading hosts in parallel. They share the same six connections, so the reads would not get
   faster.
+- Uploading a host while the application uploads. A host serves the live application's
+  Durable Objects, so it would run the new code before cutover. Workers for Platforms user
+  Workers have no versions to upload without deploying.
+- Moving hosts in a second queued run with its own 15 minutes. Recovery treats a run that ends
+  before its deployment is terminal as lost, so this would change how every deployment is
+  claimed, resumed and recovered. A host move from a pack fits in the reserve.
+- Reusing a failed deployment's pack as the next upload's base. A retry would read one pack
+  instead of the store, but the first deploy would still fail.
 
 ## Verification
 
@@ -200,3 +253,6 @@ The design adds one numeric constant, the pack idle limit. It relies on these:
   stores a pack of its own modules, and both releases still replay from their packs.
 - A base slice that differs, and a base read that stalls, fall back to the store and the
   deployment goes live. Only the differing pack is deleted.
+- A queued deployment whose application upload ends 30 seconds before the run's deadline moves
+  its host and goes live. A host move left less than one attempt fails before sending anything,
+  and the live deployment stays.
