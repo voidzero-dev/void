@@ -122,8 +122,8 @@ jobs:
         with:
           node-version-file: .node-version
           cache: true
-          # Keep one macOS cache writer off the slow npm path.
-          cache-save: ${{ matrix.os == 'macos-latest' && matrix.pm == 'pnpm' && matrix.target == 'solid' }}
+          # Warm macOS on manual rehearsals. A cold cache upload can hold a release for two minutes.
+          cache-save: ${{ github.event_name == 'workflow_dispatch' && matrix.os == 'macos-latest' && matrix.pm == 'pnpm' && matrix.target == 'solid' }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.scope.outputs.artifact }}
