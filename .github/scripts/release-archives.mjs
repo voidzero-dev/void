@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { appendFileSync, mkdirSync, readdirSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readdirSync, renameSync } from 'node:fs';
 import { join, resolve } from 'node:path/posix';
 import { promisify } from 'node:util';
 import { inspectPackage } from './packed-registry.mjs';
@@ -11,15 +11,22 @@ import { publicPackages, releasePolicy } from './release-policy.ts';
 export function readArchives(dir, pack = false, expected = publicPackages()) {
   if (pack) {
     mkdirSync(dir, { recursive: true });
+    const filters = expected.flatMap(({ name }) => ['--filter', name]);
+    execFileSync('vp', ['pm', 'pack', '-r', ...filters, '--out', resolve(dir, '%s.tgz')], {
+      cwd: join(import.meta.dirname, '../..'),
+      stdio: ['ignore', 'ignore', 'inherit'],
+      timeout: 300_000,
+    });
+    // pnpm expands %s to the flattened package name. Keep the existing artifact paths.
+    for (const { directory, name } of expected) {
+      const filename = name.replace(/^@/, '').replace('/', '-');
+      if (filename !== directory) {
+        renameSync(join(dir, filename + '.tgz'), join(dir, directory + '.tgz'));
+      }
+    }
   }
   const packages = expected.map(({ directory, name, version }) => {
     const tarball = resolve(dir, directory + '.tgz');
-    if (pack) {
-      execFileSync('vp', ['pm', 'pack', '--out', tarball], {
-        cwd: join(import.meta.dirname, '../../packages', directory),
-        timeout: 300_000,
-      });
-    }
     const pkg = inspectPackage(tarball);
     assert.equal(pkg.manifest.name, name);
     assert.equal(pkg.manifest.version, version);
