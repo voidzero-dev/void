@@ -49,8 +49,8 @@ function fixture(published = false) {
     'ci / postgres-concurrency',
     'ci / lint-build-check',
     'ci / test (platform-unit)',
-    'smoke-test / smoke-test',
-    'Deploy staging against ' + previous,
+    'rollout / smoke-test / smoke-test',
+    'rollout / Deploy staging against ' + previous,
     ...[1, 2, 3].map((i) => 'ci / test (platform-api-integration, ' + i + '/3)'),
   ]);
   const names = ['Verified packages 42'];
@@ -179,10 +179,15 @@ for (const [problem, change] of Object.entries({
   'failed rerun': (f) => {
     f.ci.conclusion = 'failure';
   },
-  'skipped smoke test': (f) => {
+  'skipped staging deployment': (f) => {
+    const { jobs } = f.data.get('actions/runs/2/jobs?filter=latest&per_page=100');
+    jobs.find((job) => job.name === 'rollout / Deploy staging against ' + previous).conclusion =
+      'skipped';
+  },
+  'superseded rollout with skipped smoke test': (f) => {
     f.data
       .get('actions/runs/2/jobs?filter=latest&per_page=100')
-      .jobs.find((job) => job.name === 'smoke-test / smoke-test').conclusion = 'skipped';
+      .jobs.find((job) => job.name === 'rollout / smoke-test / smoke-test').conclusion = 'skipped';
   },
   'missing Windows unit shard': (f) => {
     const { jobs } = f.data.get('actions/runs/1/jobs?filter=latest&per_page=100');

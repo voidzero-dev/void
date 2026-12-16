@@ -38,13 +38,16 @@ The `deploy` and `deploy:staging` scripts in `platform/package.json` target thes
 | -------------------------------------- | ----------------------------------------------------------------- |
 | `platform-ci.yml`                      | Source validation and database schema compatibility checks        |
 | `platform-deploy.yml`                  | Production deployment from `prod`                                 |
-| `platform-deploy-staging.yml`          | Staging deployment from `main`                                    |
+| `platform-deploy-staging.yml`          | Validate `main` and queue a staging rollout                       |
+| `platform-rollout-staging.yml`         | Deploy to staging and run the smoke test under one lock           |
 | `platform-smoke-test.yml`              | Deploy and exercise a disposable kitchen-sink app in staging      |
 | `platform-security-scanner-images.yml` | Publish the Engine A / C security scanner images to ghcr (manual) |
 
 These deployment and smoke-test workflows target Void Cloud, from `prod` for production or `main` for staging, with `VOID_PLATFORM_DEPLOY_ENABLED=true`. They use the `Prod` and `Staging` GitHub environments. Restrict those environments to the same refs and appropriate reviewers, and keep deployment credentials in environment secrets. Forks use their own source-runtime release workflow.
 
 Both deploy workflows serialize deployments without cancelling an active rollout. Advancing `prod` requests a production deployment. A failed or interrupted deployment needs inspection before another rollout, particularly when database migrations already ran.
+
+Staging CI can run while a previous rollout finishes. Once a run acquires the staging lock, it compares its commit to the latest staging run on `main`. Superseded commits skip deployment and smoke testing, so they cannot qualify for release. The lock stays held through the smoke test.
 
 #### Prepare a stable release
 

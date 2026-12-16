@@ -153,7 +153,7 @@ export async function verifyCandidate(
     'ci / postgres-concurrency',
     'ci / lint-build-check',
     'ci / test (platform-unit)',
-    'smoke-test / smoke-test',
+    'rollout / smoke-test / smoke-test',
   ]);
   requireJobs(
     stage.jobs,
@@ -186,7 +186,7 @@ export async function verifyCandidate(
     ((await get('git/ref/heads/' + branch)) as { object: { sha: string } }).object.sha;
   if (mode !== 'publish') {
     assert.equal(await ref('main'), sha, 'main advanced. Prepare its new head.');
-    requireJobs(stage.jobs, ['Deploy staging against ' + live]);
+    requireJobs(stage.jobs, ['rollout / Deploy staging against ' + live]);
   }
   if (mode !== 'ready') {
     assert.equal(await ref('prod'), sha, 'prod moved');
