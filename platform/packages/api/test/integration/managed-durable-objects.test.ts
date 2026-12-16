@@ -4486,6 +4486,18 @@ describe('managed native Durable Objects', () => {
           },
         };
       }
+      /** Count the writes of `deploymentId`'s cutover intent marker from now on. */
+      function countIntentWrites(deploymentId: string) {
+        const writes = { count: 0 };
+        const put = env.ROUTING.put.bind(env.ROUTING);
+        vi.spyOn(env.ROUTING, 'put').mockImplementation(async (key, value, options) => {
+          if (key === cutoverIntentKey(deploymentId)) {
+            writes.count++;
+          }
+          return put(key, value, options);
+        });
+        return writes;
+      }
       /** Record each class host upload: the release it left and the project locks held. */
       function recordHostUploads(workers: ReadonlyArray<string>) {
         const locks = trackProjectLocks();
@@ -4523,10 +4535,12 @@ describe('managed native Durable Objects', () => {
         const uploads = recordHostUploads([worker]);
         // The takeover's first read of the committed snapshot fails once.
         const read = failSnapshotReadOnce(first.id!);
+        const intentWrites = countIntentWrites(abandonedId);
 
         const winner = await deploy('three');
 
         expect(read.failed).toBe(true);
+        expect(intentWrites.count).toBe(1);
         expect(winner.id).toBeDefined();
         expect(uploads).toEqual([
           { release: first.id, locks: 0 },
@@ -4596,11 +4610,14 @@ describe('managed native Durable Objects', () => {
         const { abandonedId } = half;
         expect(workers.map(currentRelease)).toEqual([abandonedId, first.id]);
         await makeStale(abandonedId);
+        // Workers KV takes one write per key each second.
+        const intentWrites = countIntentWrites(abandonedId);
         const uploads = recordHostUploads(workers);
 
         const winner = await deploy('three', [binding, counter]);
 
         expect(winner.id).toBeDefined();
+        expect(intentWrites.count).toBe(1);
         expect(uploads[0]).toEqual({ release: abandonedId, locks: 0 });
         expect(uploads.map((entry) => entry.locks)).toEqual([0, 0, 0]);
         expect(workers.map(currentRelease)).toEqual([winner.id, winner.id]);
