@@ -22,7 +22,7 @@ export async function runAccountCommand(root: string, args: AccountArgs): Promis
         }
         await new PlatformClient(token, { root }).signOutEverywhere();
       }
-      if (removeToken(root)) {
+      if (removeToken(root) || args.everywhere) {
         printSuccess(args.everywhere ? 'Signed out everywhere.' : 'Logged out.');
       } else {
         log.info('Not logged in.');

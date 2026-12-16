@@ -65,6 +65,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   delete process.env.VOID_PLATFORM_REGISTRY_DIR;
+  delete process.env.VOID_API_URL;
   delete process.env.VOID_TOKEN;
   rmSync(state.home, { force: true, recursive: true });
 });
@@ -96,6 +97,19 @@ describe('void account logout', () => {
     await logout(true);
     expect(state.signOutEverywhere).toHaveBeenCalledOnce();
     expect(await savedToken()).toBeNull();
+  });
+
+  it('reports successful sign-out everywhere with only an environment token', async () => {
+    const { removeToken } = await import('../../src/cli/auth.ts');
+    const { printSuccess } = await import('../../src/cli/output.ts');
+    removeToken(state.home);
+    process.env.VOID_API_URL = apiUrl;
+    process.env.VOID_TOKEN = 'ci-token';
+
+    await logout(true);
+
+    expect(state.signOutEverywhere).toHaveBeenCalledOnce();
+    expect(printSuccess).toHaveBeenCalledWith('Signed out everywhere.');
   });
 
   it('keeps the local token when the platform cannot sign out everywhere', async () => {
