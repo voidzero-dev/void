@@ -64,6 +64,10 @@ describe.each(['native', 'managed'] as const)('%s Sandbox lifecycle', (target) =
     expect(await call('/check/abandoned')).toBe(false);
   });
 
+  it('lets a start that outlasts a heartbeat finish', async () => {
+    expect(await call('/slow/slow-start')).toEqual({ result: 0, running: true });
+  });
+
   it('keeps a sandbox running while the app waits for a process to exit', async () => {
     expect(await call('/waiting/waiter')).toBe(true);
   });
@@ -214,6 +218,10 @@ export function stubbed(Base, envFor = (env) => env) {
         ({ id: 'snap-' + ++platform.taken, size: 1024, ...(name && { name }) }),
       exec: async (argv) => {
         if (argv[0] === 'sh' && platform.broken.has(this.#booted)) return exited(1);
+        // A slow boot: initialization outlasts an alarm.
+        if (argv[0] === 'sh' && this.ctx.id.name?.startsWith('slow')) {
+          await new Promise((resolve) => setTimeout(resolve, 200));
+        }
         if (argv[0] === 'stream') {
           let sent = 0;
           const stdout = new ReadableStream({
@@ -419,6 +427,14 @@ export async function handle(request, env) {
     const sandbox = await getSandbox(id, { snapshot: value });
     await sandbox.run(['true']);
     return Response.json(await probe.record());
+  }
+  if (route === 'slow') {
+    const sandbox = await getSandbox(id, { inactivityTimeoutMs: 60000 });
+    const run = sandbox.run(['true']).then((result) => result.exitCode, (error) => error.name);
+    await wait(50);
+    // The heartbeat alarm fires while the container is still starting.
+    await probe.check();
+    return Response.json({ result: await run, running: (await probe.record()).running });
   }
   if (route === 'restore-error') {
     const sandbox = await getSandbox(id, { snapshot: value });

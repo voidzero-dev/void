@@ -290,8 +290,16 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
       this.#options = (await ctx.storage.get<SandboxOptions>(OPTIONS_KEY)) ?? {};
       // After a restart the stored time is the best record of use. It trails
       // the lost one by at most one alarm, and a restart has ended every hold.
-      this.#lastActivity = await ctx.storage.get<number>(ACTIVITY_KEY);
-      this.#savedActivity = this.#lastActivity;
+      const activity = await ctx.storage.get<unknown>(ACTIVITY_KEY);
+      // Controllers before the shared lifecycle stored `{ lastActivity }`; a
+      // promoted controller keeps that storage. Rewrite it on the next alarm.
+      this.#lastActivity =
+        typeof activity === 'number'
+          ? activity
+          : typeof (activity as { lastActivity?: unknown } | undefined)?.lastActivity === 'number'
+            ? (activity as { lastActivity: number }).lastActivity
+            : undefined;
+      this.#savedActivity = typeof activity === 'number' ? activity : undefined;
       // Inactivity timeouts are not retained across Durable Object restarts.
       if (this.container.running) {
         await this.container.setInactivityTimeout(this.#backstopMs);
@@ -718,11 +726,14 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
   async alarm(): Promise<void> {
     await this.#ready;
     try {
+      // A start owns the container until it finishes or fails; boot and
+      // initialization can outlast a heartbeat, and admission isn't done yet.
+      if (this.starting) {
+        return;
+      }
       if (!this.container.running) {
-        // Clean up after a container that stopped or a start that died.
-        if (!this.starting) {
-          await this.destroy();
-        }
+        // Clean up after a container that stopped.
+        await this.destroy();
         return;
       }
       if (this.#idle()) {

@@ -344,6 +344,25 @@ describe('trusted Sandbox lifecycle', () => {
     await resumed.alarm();
     expect(f.container.running).toBe(false);
   });
+  it('reads the activity record a controller from before the shared lifecycle stored', async () => {
+    vi.useFakeTimers();
+    const f = fixture();
+    await f.controller.configure({ inactivityTimeoutMs: 120_000 });
+    await f.start();
+    // A promoted controller keeps the earlier controller's storage.
+    f.data.set('__voidSandboxActivity', {
+      lastActivity: Date.now(),
+      idleDeadline: Date.now() + 120_000,
+    });
+    const promoted = new SandboxController(f.ctx as never, f.env as never);
+    await vi.advanceTimersByTimeAsync(90_000);
+    await promoted.alarm();
+    expect(f.container.running).toBe(true);
+    expect(typeof f.data.get('__voidSandboxActivity')).toBe('number');
+    await vi.advanceTimersByTimeAsync(30_000);
+    await promoted.alarm();
+    expect(f.container.running).toBe(false);
+  });
   it('keeps an active startup request alive and starts a fresh idle deadline after boot', async () => {
     vi.useFakeTimers();
     const f = fixture();
