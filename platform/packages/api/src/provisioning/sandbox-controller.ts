@@ -182,7 +182,7 @@ export async function provisionSandboxController(input: {
   const applicationName = perDeployContainerApplicationName(
     identity.projectId,
     identity.deploymentId,
-    sandbox.containerName ?? 'void-sandbox-v1',
+    sandbox.containerName,
   );
   let settings = await readSettings(accountId, apiToken, workerName);
   if (settings) {
@@ -286,11 +286,7 @@ export async function verifySandboxController(
   const application = await findContainerApplication(
     accountId,
     apiToken,
-    perDeployContainerApplicationName(
-      projectId,
-      deploymentId,
-      sandbox.containerName ?? 'void-sandbox',
-    ),
+    perDeployContainerApplicationName(projectId, deploymentId, sandbox.containerName),
   );
   if (!application || application.durable_objects?.namespace_id !== namespaceId(settings)) {
     throw new Error(
@@ -315,11 +311,7 @@ export async function deleteSandboxController(
   const application = await findContainerApplication(
     accountId,
     apiToken,
-    perDeployContainerApplicationName(
-      projectId,
-      deploymentId,
-      sandbox.containerName ?? 'void-sandbox',
-    ),
+    perDeployContainerApplicationName(projectId, deploymentId, sandbox.containerName),
   );
   if (!settings) {
     if (application) {

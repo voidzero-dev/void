@@ -428,7 +428,7 @@ async function sweepSandboxDeployments(
     const orphanName = perDeployContainerApplicationName(
       projectId,
       deployment.id,
-      deployment.sandbox.containerName ?? 'void-sandbox',
+      deployment.sandbox.containerName,
     );
     const orphan = await findContainerApplication(
       context.env.CF_ACCOUNT_ID,
