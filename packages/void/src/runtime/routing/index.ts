@@ -32,6 +32,7 @@ import {
 import { VoidAssetRewriteError } from '../handler/index.ts';
 import type { CloudContext } from '../handler/index.ts';
 import { convertReturnValue } from '../handler/response.ts';
+import { getRequestScope, openRequest } from '../request-scope.ts';
 import { ASSET_EXTENSIONS } from './assets.ts';
 import { markRouteResponse, markRuleCachePolicy } from './cache-policy-source.ts';
 import { markRouteHandler } from './pages.ts';
@@ -41,6 +42,15 @@ import type { SegmentParams } from './segment-params.ts';
 import { isUnchangedStaticAsset, markStaticAsset } from './static-asset-marker.ts';
 import { intentionalNotFoundRequests } from './worker.ts';
 export { createErrorRenderer } from './errors.ts';
+
+/**
+ * @internal Run `fn` as a Node target's request, unless one is open. Node targets have no
+ * Worker entry around the app, so the app opens each request, including prerender path
+ * discovery, which runs outside the routed app.
+ */
+export function withNodeRequest<T>(fn: () => T): T {
+  return getRequestScope() ? fn() : openRequest(fn, true);
+}
 // Generated routes take Hono from here. Importing it by file path instead gives a dev Worker a
 // second copy beside the one this runtime imports, loaded as one request for each Hono file.
 export { Hono } from 'hono';
@@ -284,6 +294,8 @@ export function createRoutingRuntime(
       status: response.status,
       statusText: response.statusText,
       headers,
+      // workerd only builds a 101 that carries its socket.
+      webSocket: response.webSocket,
     });
   };
   const dispatch = async (request: Request, c: Context, trace: string): Promise<Response> => {
@@ -620,12 +632,14 @@ export function createRoutingRuntime(
       if (middlewareDiagnostic) {
         return c.text(middlewareDiagnostic, 500, { 'Cache-Control': 'no-store' });
       }
-      await requestContext.run(
-        options.nodeTarget
-          ? { request: c.req.raw }
-          : { request: c.req.raw, executionCtx: c.executionCtx },
-        next,
-      );
+      const run = () =>
+        requestContext.run(
+          options.nodeTarget
+            ? { request: c.req.raw }
+            : { request: c.req.raw, executionCtx: c.executionCtx },
+          next,
+        );
+      await (options.nodeTarget ? withNodeRequest(run) : run());
     },
     routingMiddleware: (rules) => async (c, next) => {
       if (originalUrls.has(c.req.raw)) {

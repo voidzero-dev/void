@@ -14,8 +14,8 @@ import type { ApplicationAnalysis } from '../application-analysis.ts';
 import { resolveLocalVoidAuthMigration } from '../auth/node.ts';
 import { readRootWranglerConfig } from '../cli/wrangler.ts';
 import { readConfig } from '../config.ts';
-import { authContext } from '../runtime/auth/index.ts';
 import type { AuthState, AuthUser } from '../runtime/auth/index.ts';
+import { withAuthState } from '../runtime/auth/state.ts';
 import type { MigrationEntry } from '../runtime/db/migrations/d1-handler.ts';
 import { withRuntimeRequest } from '../runtime/env/runtime.ts';
 import type { ActionHandle } from '../runtime/ws/action-handle.ts';
@@ -311,9 +311,7 @@ export async function createTestEnv(options: TestEnvOptions = {}): Promise<TestE
       assertOpen();
       const session = runOptions.session ?? null;
       const user = runOptions.user === undefined ? (session?.user ?? null) : runOptions.user;
-      return withRuntimeRequest(env, () =>
-        authContext.run({ user, state: session }, async () => fn()),
-      );
+      return withRuntimeRequest(env, () => withAuthState({ user, state: session }, fn));
     },
     room(path, ...[roomOptions]) {
       assertOpen();

@@ -201,7 +201,7 @@ function generateIslandRenderer(
 
   return `
 import React from "react";
-import { renderToString } from "react-dom/server";
+import { renderReactIslandHtml } from "@void/react/pages-server";
 import { SharedContext, ErrorsContext, ParamsContext, FrontmatterContext } from "@void/react";
 import { nonceAttr, renderHeadToString, renderHtmlAttrs, renderBodyAttrs } from "void/pages-head";
 import { islandFrontmatterScript } from "void/pages-server";
@@ -245,8 +245,7 @@ export async function renderIslandPage(pageObj, assetTags) {
       )
     )
   );
-
-  const html = renderToString(element);
+  const html = await renderReactIslandHtml(element, assetTags.nonce);
   // Islands hydrate as separate roots. Send the page frontmatter so their
   // useFrontmatter() returns the same value in the browser.
   const __frontmatterScript = __pagesNeedingClientJS.has(pageObj.component) && html.includes("data-island=")

@@ -1,15 +1,16 @@
 /**
- * Build-time decision for letting Cloudflare serve fingerprinted build files
+ * Build-time decision for letting Cloudflare serve public and fingerprinted files
  * without starting the Worker. Native Cloudflare builds of apps with no global
  * middleware and no edge rules gain nothing from running the Worker for those
  * files: the Worker would only copy the asset response. Skipping it makes
  * those requests free static requests and keeps auth and its session read off
- * them. Each bypassed chunk gets a negative `run_worker_first` rule, because a
+ * them. Each bypassed file gets a negative `run_worker_first` rule, because a
  * request matching a negative rule never reaches the Worker, even when the
  * file is missing. Misses and other paths in the folder keep the Worker's
  * not-found, SPA and page handling.
  * `routing.alwaysUseHttps` alone does not block this: hashed files are only
- * linked from pages the Worker has already moved to HTTPS.
+ * linked from pages the Worker has already moved to HTTPS. Public files
+ * can be linked directly and must keep that redirect.
  *
  * The asset layer does not know which files are fingerprinted, so a generated
  * `_headers` file gives every bypassed chunk the immutable policy the Worker
@@ -24,6 +25,7 @@
  * all hashed chunks.
  */
 
+import { matchSegmentPattern } from '@void/edge';
 import { VOID_INTERNAL_WORKER_FIRST } from './asset-routing.ts';
 import type { ClientAsset } from './client-asset-manifest.ts';
 import { parseRouteSegment } from './shared/route-segment.ts';
@@ -64,6 +66,8 @@ export type AssetWorkerBypassFacts = {
   assetsDir: string;
   /** Fingerprinted files the manifest marks immutable, relative to the client root. */
   clientAssets: Array<ClientAsset>;
+  /** Copied public files, relative to the client root. */
+  publicFiles?: Iterable<string>;
   /**
    * For an `output: "static"` Pages build, the patterns with server code:
    * routes, WebSockets, and pages that have a server module or parameters.
@@ -137,24 +141,6 @@ function fitsHeaderPath(file: string): boolean {
   );
 }
 
-/**
- * Whether `run_worker_first` is the rule an earlier bypass wrote. A watch
- * rebuild of only the client still finds it, because the Worker build that
- * would write `['/**']` again did not run.
- */
-export function isAssetBypassRule(runWorkerFirst: unknown, assetsDir: string): boolean {
-  const dir = normalizeAssetsDir(assetsDir);
-  return (
-    dir !== null &&
-    Array.isArray(runWorkerFirst) &&
-    runWorkerFirst.length > 1 &&
-    runWorkerFirst[0] === '/**' &&
-    runWorkerFirst
-      .slice(1)
-      .every((rule) => typeof rule === 'string' && rule.startsWith('!/' + dir + '/'))
-  );
-}
-
 /** The bypass this build can use, or null when any rule keeps the Worker in front. */
 export function resolveAssetWorkerBypass(facts: AssetWorkerBypassFacts): AssetWorkerBypass | null {
   const { runWorkerFirst } = facts;
@@ -175,7 +161,7 @@ export function resolveAssetWorkerBypass(facts: AssetWorkerBypassFacts): AssetWo
     return null;
   }
   const assetsDir = normalizeAssetsDir(facts.assetsDir);
-  // Only hashed chunks skip the Worker; the Worker gives other hashed files their immutable policy.
+  // The Worker gives other fingerprinted files their immutable policy.
   const chunkFiles =
     assetsDir === null
       ? []
@@ -185,37 +171,60 @@ export function resolveAssetWorkerBypass(facts: AssetWorkerBypassFacts): AssetWo
           .sort();
   return (
     resolveStaticPageBypass(facts, assetsDir, chunkFiles) ??
-    resolveHashedFileBypass(facts, assetsDir, chunkFiles)
+    resolveFileBypass(facts, assetsDir, chunkFiles)
   );
 }
 
-/** One negative rule per hashed chunk, so only those files skip the Worker. */
-function resolveHashedFileBypass(
+/** Fingerprinted chunks get first choice of the available exact rules. */
+function resolveFileBypass(
   facts: AssetWorkerBypassFacts,
   assetsDir: string | null,
   files: Array<string>,
 ): AssetWorkerBypass | null {
-  if (!assetsDir || !isPlainPath(assetsDir)) {
-    return null;
-  }
   const patterns = [
     ...facts.patterns,
     // Void's own Worker paths. They are not in the route scan.
     ...VOID_INTERNAL_WORKER_FIRST,
     ...(facts.authEnabled ? AUTH_PATTERNS : []),
   ];
-  if (patterns.some((pattern) => patternCanReachUnder(pattern, assetsDir))) {
-    return null;
-  }
-  const rules = ['/**', ...files.map((file) => '!/' + file)];
+  const chunkRules = ['/**', ...files.map((file) => '!/' + file)];
+  let headers: string | null = null;
   if (
-    files.length === 0 ||
-    files.some((file) => !isPlainPath(file)) ||
-    !fitsRunWorkerFirstLimits(rules)
+    assetsDir &&
+    isPlainPath(assetsDir) &&
+    files.length > 0 &&
+    files.every((file) => isPlainPath(file)) &&
+    !patterns.some((pattern) => patternCanReachUnder(pattern, assetsDir)) &&
+    fitsRunWorkerFirstLimits(chunkRules)
   ) {
-    return null;
+    headers = renderGeneratedAssetHeaders(files);
   }
-  return { runWorkerFirst: rules, headers: renderGeneratedAssetHeaders(files) };
+
+  const rules = headers ? chunkRules : ['/**'];
+  if (facts.publicFiles && !facts.alwaysUseHttps && rules.length < MAX_RUN_WORKER_FIRST_RULES) {
+    for (const file of facts.publicFiles) {
+      const path = '/' + file;
+      if (
+        path.length + 1 > MAX_RUN_WORKER_FIRST_RULE_LENGTH ||
+        !isPlainPath(file) ||
+        // Extensionless paths can render documents through createSsrFallback.
+        !/\/[^/]+\.[^/]+$/.test(path) ||
+        /\.html?$/i.test(file) ||
+        patterns.some(
+          (pattern) =>
+            matchSegmentPattern(pattern, path) ||
+            (pattern.endsWith('/*') && matchSegmentPattern(pattern.slice(0, -2), path)),
+        )
+      ) {
+        continue;
+      }
+      rules.push('!' + path);
+      if (rules.length === MAX_RUN_WORKER_FIRST_RULES) {
+        break;
+      }
+    }
+  }
+  return rules.length > 1 ? { runWorkerFirst: rules, headers } : null;
 }
 
 /**

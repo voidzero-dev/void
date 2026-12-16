@@ -418,6 +418,26 @@ const b = 2;
 
 Start from a specific number with `:line-numbers=5`.
 
+### Code Groups
+
+Show code blocks as tabs with a `code-group` container. Put each tab title in brackets after the language:
+
+````md
+::: code-group
+
+```sh [npm]
+npm install @void/md
+```
+
+```sh [pnpm]
+pnpm add @void/md
+```
+
+:::
+````
+
+A block without a title uses its language as the tab title. The first tab starts selected. With either [default theme](#default-css-theme), you can click a tab or use the arrow keys to switch examples without JavaScript.
+
 ### Emoji
 
 Shortcodes convert to unicode: `:tada:` becomes :tada:, `:rocket:` becomes :rocket:.

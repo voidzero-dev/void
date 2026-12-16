@@ -13,7 +13,7 @@ const SECURITY_FILE_MAX_BYTES = 256 * 1024;
 export const SECURITY_BACKLOG_MAX_PATHS = 50_000;
 /** One batch: what one scan session can review in its turns. */
 export const SECURITY_BATCH_MAX_FILES = 25;
-export const SECURITY_BATCH_MAX_BYTES = 320 * 1024;
+const SECURITY_BATCH_MAX_BYTES = 320 * 1024;
 
 export type SecurityBatchCaps = Readonly<{ maxFiles: number; maxBytes: number }>;
 

@@ -28,9 +28,9 @@ runs:
       with:
         node-version-file: .node-version
         cache: true
-    - run: vp exec playwright install chromium
+    - run: vp exec playwright install --only-shell chromium
       shell: bash
       if: ${{ inputs.browser == 'true' && (runner.os != 'Linux' || github.repository == 'voidzero-dev/void') }}
-    - run: vp exec playwright install --with-deps chromium
+    - run: vp exec playwright install --with-deps --only-shell chromium
       shell: bash
       if: ${{ inputs.browser == 'true' && runner.os == 'Linux' && github.repository != 'voidzero-dev/void' }}

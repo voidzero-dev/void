@@ -25,7 +25,7 @@ import {
 } from './page-data.ts';
 
 type PlansRecord = Awaited<ReturnType<typeof loadPlansPage>>;
-export const plansDataView = dataView<PlansRecord>('AdminPlans')({
+const plansDataView = dataView<PlansRecord>('AdminPlans')({
   id: true,
   catalog: true,
   accounts: true,
@@ -57,7 +57,7 @@ type EmailProjectRecord = Awaited<ReturnType<typeof loadEmailProjectPage>>;
 type ZeroTrustRecord = Awaited<ReturnType<typeof loadZeroTrustPage>>;
 type SecurityRecord = Awaited<ReturnType<typeof loadSecurityPage>>;
 
-export const usersPageDataView = dataView<UsersPageRecord>('AdminUsersPage')({
+const usersPageDataView = dataView<UsersPageRecord>('AdminUsersPage')({
   id: true,
   users: true,
   search: true,
@@ -65,7 +65,7 @@ export const usersPageDataView = dataView<UsersPageRecord>('AdminUsersPage')({
   totalPages: true,
   tz: true,
 });
-export const projectsPageDataView = dataView<ProjectsPageRecord>('AdminProjectsPage')({
+const projectsPageDataView = dataView<ProjectsPageRecord>('AdminProjectsPage')({
   id: true,
   projects: true,
   search: true,
@@ -74,7 +74,7 @@ export const projectsPageDataView = dataView<ProjectsPageRecord>('AdminProjectsP
   siteDomain: true,
   tz: true,
 });
-export const deploymentsPageDataView = dataView<DeploymentsPageRecord>('AdminDeploymentsPage')({
+const deploymentsPageDataView = dataView<DeploymentsPageRecord>('AdminDeploymentsPage')({
   id: true,
   deployments: true,
   search: true,
@@ -82,7 +82,7 @@ export const deploymentsPageDataView = dataView<DeploymentsPageRecord>('AdminDep
   totalPages: true,
   tz: true,
 });
-export const userDetailDataView = dataView<UserDetailRecord>('AdminUserDetail')({
+const userDetailDataView = dataView<UserDetailRecord>('AdminUserDetail')({
   limits: true,
   aiLogging: true,
   plans: true,
@@ -93,7 +93,7 @@ export const userDetailDataView = dataView<UserDetailRecord>('AdminUserDetail')(
   usage: true,
   tz: true,
 });
-export const projectDetailDataView = dataView<ProjectDetailRecord>('AdminProjectDetail')({
+const projectDetailDataView = dataView<ProjectDetailRecord>('AdminProjectDetail')({
   id: true,
   project: true,
   deployments: true,
@@ -110,7 +110,7 @@ export const projectDetailDataView = dataView<ProjectDetailRecord>('AdminProject
   deployUrl: true,
   tz: true,
 });
-export const deploymentDetailDataView = dataView<DeploymentDetailRecord>('AdminDeploymentDetail')({
+const deploymentDetailDataView = dataView<DeploymentDetailRecord>('AdminDeploymentDetail')({
   id: true,
   deployment: true,
   project: true,
@@ -118,18 +118,18 @@ export const deploymentDetailDataView = dataView<DeploymentDetailRecord>('AdminD
   canCancel: true,
   tz: true,
 });
-export const buildDetailDataView = dataView<BuildDetailRecord>('AdminBuildDetail')({
+const buildDetailDataView = dataView<BuildDetailRecord>('AdminBuildDetail')({
   id: true,
   build: true,
   tz: true,
 });
-export const cliVersionsDataView = dataView<CliVersionsRecord>('AdminCliVersions')({
+const cliVersionsDataView = dataView<CliVersionsRecord>('AdminCliVersions')({
   id: true,
   allTime: true,
   last30Days: true,
   tz: true,
 });
-export const signupDataView = dataView<SignupRecord>('AdminSignup')({
+const signupDataView = dataView<SignupRecord>('AdminSignup')({
   id: true,
   enabled: true,
   entries: true,
@@ -150,38 +150,38 @@ export const signupDataView = dataView<SignupRecord>('AdminSignup')({
   result: true,
   tz: true,
 });
-export const invitationsDataView = dataView<InvitationsRecord>('AdminInvitations')({
+const invitationsDataView = dataView<InvitationsRecord>('AdminInvitations')({
   id: true,
   invitations: true,
   page: true,
   totalPages: true,
   tz: true,
 });
-export const authSettingsDataView = dataView<AuthSettingsRecord>('AdminAuthSettings')({
+const authSettingsDataView = dataView<AuthSettingsRecord>('AdminAuthSettings')({
   id: true,
   data: true,
   tested: true,
 });
-export const authNewDataView = dataView<AuthNewRecord>('AdminAuthNew')({
+const authNewDataView = dataView<AuthNewRecord>('AdminAuthNew')({
   id: true,
   kind: true,
   connectionId: true,
   callbackUrl: true,
 });
-export const authEditDataView = dataView<AuthEditRecord>('AdminAuthEdit')({
+const authEditDataView = dataView<AuthEditRecord>('AdminAuthEdit')({
   id: true,
   configuration: true,
   label: true,
   revision: true,
   callbackUrl: true,
 });
-export const emailSettingsDataView = dataView<EmailSettingsRecord>('AdminEmailSettings')({
+const emailSettingsDataView = dataView<EmailSettingsRecord>('AdminEmailSettings')({
   id: true,
   policy: true,
   management: true,
   senderDomain: true,
 });
-export const emailProjectDataView = dataView<EmailProjectRecord>('AdminEmailProject')({
+const emailProjectDataView = dataView<EmailProjectRecord>('AdminEmailProject')({
   id: true,
   projectId: true,
   project: true,
@@ -196,7 +196,7 @@ export const emailProjectDataView = dataView<EmailProjectRecord>('AdminEmailProj
   senderDomain: true,
   tz: true,
 });
-export const securityDataView = dataView<SecurityRecord>('AdminSecurity')({
+const securityDataView = dataView<SecurityRecord>('AdminSecurity')({
   id: true,
   section: true,
   capability: true,
@@ -214,7 +214,7 @@ export const securityDataView = dataView<SecurityRecord>('AdminSecurity')({
   scans: true,
   requests: true,
 });
-export const zeroTrustDataView = dataView<ZeroTrustRecord>('AdminZeroTrust')({
+const zeroTrustDataView = dataView<ZeroTrustRecord>('AdminZeroTrust')({
   id: true,
   publicGate: true,
   configured: true,

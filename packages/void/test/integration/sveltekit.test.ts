@@ -1,6 +1,16 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
+import { getWorkerBundleDir, readBuildOutput } from '@cloudflare/build-output-utils';
 import spawn from 'cross-spawn';
+import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import { collectBrowserDiagnostics } from '../../../../test/browser-helpers.ts';
 import {
@@ -10,6 +20,7 @@ import {
   startServer,
 } from '../../../../test/integration-helpers.ts';
 import type { IsolatedPlayground } from '../../../../test/integration-helpers.ts';
+import { prepareCfFrameworkBuildOutput } from '../../src/cli/cf-build-output.ts';
 
 const ROOT = join(import.meta.dirname, '..', '..', '..', '..');
 const PLAYGROUND = 'playground/sveltekit';
@@ -241,4 +252,95 @@ export function checkSchema() {
     expect(result.status, result.stdout + result.stderr).toBe(0);
     expect(existsSync(join(fixture.root, '.svelte-kit/cloudflare/_worker.js'))).toBe(true);
   });
+
+  // Kit 3's adapter passes no platform, so its production Worker has no `ctx` to give Void.
+  it.runIf(major === 3)(
+    "hands waitUntil() to each request's own waitUntil in the production Worker",
+    async () => {
+      await killChild(child);
+      const root = fixture.root;
+      mkdirSync(join(root, 'src/routes/background'));
+      writeFileSync(
+        join(root, 'src/routes/background/+server.ts'),
+        "import { waitUntil } from 'void/handler';\n" +
+          'export const GET = () => {\n' +
+          '  waitUntil(\n' +
+          '    new Promise((resolve) => setTimeout(resolve, 20)).then(() => {\n' +
+          "      (globalThis as { voidBackground?: string }).voidBackground = 'done';\n" +
+          '    }),\n' +
+          '  );\n' +
+          "  return new Response('sent');\n" +
+          '};\n',
+      );
+      mkdirSync(join(root, 'src/routes/background-result'));
+      writeFileSync(
+        join(root, 'src/routes/background-result/+server.ts'),
+        'export const GET = () =>\n' +
+          "  new Response((globalThis as { voidBackground?: string }).voidBackground ?? 'pending');\n",
+      );
+      const result = spawn.sync(
+        process.execPath,
+        [join(root, 'node_modules/vite-plus/bin/vp'), 'build'],
+        {
+          cwd: root,
+          encoding: 'utf8',
+          timeout: 120_000,
+          env: { ...process.env, VOID_INSPECTOR_PORT: 'false' },
+        },
+      );
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+
+      // Package the adapter's output as a native Cloudflare deploy does.
+      writeFileSync(
+        join(root, 'wrangler.json'),
+        JSON.stringify({
+          name: 'playground-sveltekit',
+          main: '.svelte-kit/cloudflare/_worker.js',
+          compatibility_date: '2026-02-24',
+          compatibility_flags: ['nodejs_als'],
+          assets: { directory: '.svelte-kit/cloudflare' },
+        }),
+      );
+      const prepared = await prepareCfFrameworkBuildOutput({
+        projectRoot: root,
+        configPath: join(root, 'wrangler.json'),
+        accountId: 'account-id',
+      });
+      if (!prepared) {
+        throw new Error('Expected native build output.');
+      }
+      try {
+        const directory = getWorkerBundleDir(prepared.directory);
+        const { mainModule } = (await readBuildOutput(prepared.directory)).workers.default.config
+          .manifest!;
+        const miniflare = new Miniflare(
+          convertV4MiniflareOptions({
+            modulesRoot: directory,
+            modules: readdirSync(directory, { recursive: true, encoding: 'utf8' })
+              .filter((file) => /\.m?js$/.test(file))
+              .sort((a, b) => Number(b === mainModule) - Number(a === mainModule))
+              .map((file) => ({ type: 'ESModule' as const, path: join(directory, file) })),
+            compatibilityDate: '2026-02-24',
+            compatibilityFlags: ['nodejs_als'],
+            d1Databases: ['DB'],
+            kvNamespaces: ['KV'],
+          }),
+        );
+        try {
+          const response = await miniflare.dispatchFetch('http://localhost/background');
+          const body = await response.text();
+          expect({ status: response.status, body }).toEqual({ status: 200, body: 'sent' });
+          await expect
+            .poll(async () =>
+              (await miniflare.dispatchFetch('http://localhost/background-result')).text(),
+            )
+            .toBe('done');
+        } finally {
+          await miniflare.dispose();
+        }
+      } finally {
+        await prepared.dispose();
+      }
+    },
+  );
 });

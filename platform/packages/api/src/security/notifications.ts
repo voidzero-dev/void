@@ -25,6 +25,7 @@ import type { PlatformEmailEnv } from '../email.ts';
 import { generateId } from '../id.ts';
 import { projectRoleForUser } from '../project-access.ts';
 import { deployments, projects, projectZeroTrust, users } from '../schema.ts';
+import { readPublicApprovalMode } from '../zero-trust/configuration.ts';
 import {
   formatSecurityUsd,
   securityBudgetResetLabel,
@@ -995,6 +996,7 @@ async function deliverPublicHeld({ db, env, row }: DeliveryInput): Promise<Deliv
     blockerCount: request.blockers,
     noResultReason: noResult ? noResultReason(scan) : null,
     unreadFiles: noResult && request.held_reason === SECURITY_GATE_UNREAD_FILES,
+    publicApproval: await readPublicApprovalMode(db),
   });
 }
 
@@ -1394,5 +1396,3 @@ export async function hasPendingSecurityNotifications(db: Db): Promise<boolean> 
     .limit(1);
   return row !== undefined;
 }
-
-export type { SecurityNotificationKind };

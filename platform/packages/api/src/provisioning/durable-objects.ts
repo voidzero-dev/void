@@ -22,7 +22,7 @@ import { encryptPlatformCredential, decryptPlatformCredential } from '../project
 import { projects, resources, deployments } from '../schema.ts';
 import type { DeployManifest, Resource } from '../types.ts';
 import {
-  listStoredWorkerModules,
+  findStoredWorkerModules,
   workerModuleKey,
   workerModuleKeyHash,
   writeWorkerModuleIndex,
@@ -582,7 +582,12 @@ export async function storeDurableObjectSnapshot(
       );
       checkDeadline();
       const stored = await untilAborted(
-        listStoredWorkerModules(env.STATIC_ASSETS_R2, projectId, 'durable_snapshot'),
+        findStoredWorkerModules(
+          env.STATIC_ASSETS_R2,
+          projectId,
+          toPromote.keys(),
+          'durable_snapshot',
+        ),
         signal,
       );
       // A stored object of another size, or another MD5 when the bytes were

@@ -194,6 +194,101 @@ describe('zero-trust operator output', () => {
     });
   });
 
+  it('asks for an upgrade when an older platform needs the new-project choice', async () => {
+    // A platform from before the saved choice refuses a configure without the field.
+    const older = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      Response.json(
+        {
+          error: 'invalid_zero_trust_configuration',
+          message: 'protectNewProjects must be a boolean',
+        },
+        { status: 400 },
+      ),
+    );
+    stubOperator(older);
+    vi.spyOn(process, 'stdin', 'get').mockReturnValue(Readable.from(['access-token']) as never);
+    await expect(
+      runOperatorCommand(
+        parseOperatorArgs([
+          'zero-trust',
+          'configure',
+          '--identity-providers',
+          'idp-1',
+          '--policies',
+          'policy-1',
+          '--token-stdin',
+          '--yes',
+        ]),
+      ),
+    ).rejects.toMatchObject({
+      code: 'unsupported',
+      message:
+        'This platform does not support keeping the saved new-project choice. Upgrade it with `void platform upgrade`, or pass --protect-new-projects or --public-new-projects. No change was requested.',
+    });
+    expect(older).toHaveBeenCalledTimes(1);
+  });
+
+  it('configures public app access and other newer fields against an older platform', async () => {
+    // A platform from before the saved choice: it needs protectNewProjects and
+    // previews without publicApproval.
+    const older = vi.fn<typeof fetch>(async (_input, init) => {
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      if (typeof body.protectNewProjects !== 'boolean') {
+        return Response.json(
+          {
+            error: 'invalid_zero_trust_configuration',
+            message: 'protectNewProjects must be a boolean',
+          },
+          { status: 400 },
+        );
+      }
+      return body.dryRun
+        ? Response.json({
+            identityProviderIds: [],
+            policyIds: [],
+            appAccess: 'public',
+            protectNewProjects: false,
+            dryRun: true,
+            action: 'zero-trust.configure',
+            target: 'platform',
+          })
+        : Response.json({ ok: true, configuration: { status: 'ready', operation: null } });
+    });
+    const configure = (...flags: Array<string>) => {
+      vi.spyOn(process, 'stdin', 'get').mockReturnValue(Readable.from(['access-token']) as never);
+      return runOperatorCommand(
+        parseOperatorArgs(['zero-trust', 'configure', ...flags, '--token-stdin', '--yes']),
+      );
+    };
+    stubOperator(older);
+
+    // Public app access has no new-project choice to keep: every project is public.
+    await configure('--public-apps');
+    expect(older).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(String(older.mock.calls[1][1]!.body))).toMatchObject({
+      publicAccess: true,
+      protectNewProjects: false,
+    });
+
+    // Passing a new-project flag would only stop at --public-approval: offer the upgrade alone.
+    older.mockClear();
+    await expect(
+      configure(
+        '--identity-providers',
+        'idp-1',
+        '--policies',
+        'policy-1',
+        '--public-approval',
+        'admin',
+      ),
+    ).rejects.toMatchObject({
+      code: 'unsupported',
+      message:
+        'This platform does not support keeping the saved new-project choice. Upgrade it with `void platform upgrade`. No change was requested.',
+    });
+    expect(older).toHaveBeenCalledTimes(1);
+  });
+
   it('reports a finished change as completed', async () => {
     const output = await reconcile({ status: 'ready', operation: null, lastError: null });
     expect(output.printed()).not.toContain('still applying');
@@ -412,11 +507,25 @@ describe('operator argument and help coverage', () => {
       'policy-1',
       '--token-stdin',
     ]);
+    // Without a new-project choice the platform keeps the saved one, so a rerun never
+    // makes new projects public again.
     expect(reconfigure.body).toEqual({
       identityProviderIds: ['idp-1'],
       policyIds: ['policy-1'],
-      protectNewProjects: false,
     });
+    const selection = ['--identity-providers', 'idp-1', '--policies', 'policy-1', '--token-stdin'];
+    expect(
+      parseOperatorArgs(['zero-trust', 'configure', ...selection, '--public-new-projects']).body,
+    ).toMatchObject({ protectNewProjects: false });
+    expect(() =>
+      parseOperatorArgs([
+        'zero-trust',
+        'configure',
+        ...selection,
+        '--protect-new-projects',
+        '--public-new-projects',
+      ]),
+    ).toThrow('choose --protect-new-projects or --public-new-projects, not both');
     // Without --public-approval the platform keeps its saved choice.
     const approval = (value: string, ...extra: Array<string>) =>
       parseOperatorArgs([

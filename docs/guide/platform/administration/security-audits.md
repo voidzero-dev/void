@@ -275,7 +275,7 @@ void project zero-trust bypass --reason "Scanner down since 09:00; launch today.
 void platform security bypass <project-id> --reason "Scanner down since 09:00; launch today."
 ```
 
-A bypass never skips an open urgent finding: it is refused and nothing is recorded. Every bypass is recorded with its reason and emailed to every platform administrator; list them with `void platform security bypasses`. Later findings follow the normal flow.
+A bypass never skips an open urgent finding: it is refused and nothing is recorded. With [public approval](./zero-trust.md#approve-public-projects) set to `admin`, only installation administrators can bypass, resolve an urgent finding as false-positive or accepted-risk, or lower its severity. Every bypass is recorded with its reason and emailed to every platform administrator; list them with `void platform security bypasses`. Later findings follow the normal flow.
 
 ## What users see
 

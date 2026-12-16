@@ -83,6 +83,8 @@ void db status
 
 PostgreSQL rolls back the entire migration if a statement fails.
 
+`void db generate` doesn't create triggers. Write them in a migration from [`void gen migration`](../../reference/cli/generate.md#void-gen-migration).
+
 `void deploy` applies pending migrations before making the new version live. See [Deployment](../deployment.md).
 
 ## Updating the Connection String

@@ -1,3 +1,5 @@
+import { ACCESS_ASSERTION_PLACEHOLDER } from '@void/edge';
+import { shouldBypassIsr } from '@void/isr/core';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import type { JWTPayload } from 'jose';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vite-plus/test';
@@ -173,5 +175,75 @@ describe('dispatch passes the verified Access identity to the project', () => {
 
     expect(response.status).toBe(403);
     expect(received.a).toHaveLength(0);
+  });
+});
+
+/** What Access in front of dispatch adds to a browser request on a protected project. */
+function accessHeaders(): Record<string, string> {
+  return {
+    'Cf-Access-Jwt-Assertion': token,
+    Cookie: `theme=dark; CF_Authorization=${token}; cart=3`,
+  };
+}
+
+describe('dispatch keeps the Access token from tenant Workers', () => {
+  it('replaces the token and drops the Access cookie, keeping other cookies', async () => {
+    const { received, send } = createInstallation({ protectedProjects: true });
+
+    const response = await send('a', { ...accessHeaders(), 'Cf-Access-Token': token });
+
+    expect(response.status).toBe(200);
+    const [request] = received.a;
+    expect(request.headers.get('Cf-Access-Jwt-Assertion')).toBe(ACCESS_ASSERTION_PLACEHOLDER);
+    expect(request.headers.has('Cf-Access-Token')).toBe(false);
+    expect(request.headers.get('Cookie')).toBe('theme=dark; cart=3');
+    for (const [name, value] of request.headers) {
+      expect(value, name).not.toContain(token);
+    }
+  });
+
+  it('removes a Cookie header that held only the Access cookie', async () => {
+    const { received, send } = createInstallation({ protectedProjects: true });
+
+    await send('a', { ...accessHeaders(), Cookie: `CF_Authorization=${token}` });
+
+    expect(received.a[0].headers.has('Cookie')).toBe(false);
+  });
+
+  it('leaves a public project its cookies and headers', async () => {
+    const { received, send } = createInstallation({ protectedProjects: false });
+
+    await send('a', { Cookie: 'theme=dark; CF_Authorization=other', 'Cf-Access-Token': 'other' });
+
+    expect(received.a[0].headers.get('Cookie')).toBe('theme=dark; CF_Authorization=other');
+    expect(received.a[0].headers.get('Cf-Access-Token')).toBe('other');
+  });
+
+  it('gives another project nothing it accepts when one project replays what it received', async () => {
+    const { received, send } = createInstallation({ protectedProjects: true });
+    await send('a', accessHeaders());
+    const captured = received.a[0];
+
+    // Project A's owner sends everything their Worker saw to project B, as a server-side client
+    // holding a token would.
+    const replay = await send('b', Object.fromEntries(captured.headers));
+
+    expect(replay.status).toBe(403);
+    expect(received.b).toHaveLength(0);
+  });
+
+  it('keeps Workers built before the identity headers out of the shared ISR cache', async () => {
+    const { received, send } = createInstallation({ protectedProjects: true });
+
+    await send('a', accessHeaders());
+
+    const request = received.a[0];
+    // Those SDKs bypassed their ISR cache only when this header was present.
+    expect(request.headers.has('Cf-Access-Jwt-Assertion')).toBe(true);
+    // The current SDK keys the bypass off the identity headers.
+    const withoutPlaceholder = new Request(request);
+    withoutPlaceholder.headers.delete('Cf-Access-Jwt-Assertion');
+    withoutPlaceholder.headers.delete('Cookie');
+    expect(shouldBypassIsr(withoutPlaceholder)).toBe(true);
   });
 });

@@ -3,7 +3,7 @@ import type { DeployManifest } from './types.ts';
 
 /**
  * Compute the `dispatchLimits` blob `buildRoutingJson` embeds in a routing
- * entry, honoring an optional per-project `manifest.limits.cpuMs` override.
+ * entry, honoring optional per-project `manifest.limits` overrides.
  *
  * - Override present: clamp to the plan's `maxCpuMsPerRequest` when that
  *   ceiling is non-zero (rollback under a downgraded plan clamps, never
@@ -15,7 +15,8 @@ import type { DeployManifest } from './types.ts';
  *   falls back to the plan default. A rollback replays a stored manifest,
  *   and a manifest stored before ingest validated `limits` can carry an
  *   out-of-domain value that must not erase or corrupt the plan cap.
- * - `subRequests` always comes from the plan (0 = no key).
+ * - `subRequests` works the same way against the plan's `subRequestsPerInvocation`, which is
+ *   both the default and the ceiling (0 = no default and no ceiling).
  *
  * Returns `null` when neither limit is set so the routing entry omits the
  * `limits` key entirely.
@@ -38,8 +39,22 @@ export function computeDispatchLimits(
       : planLimits.cpuMsPerRequest > 0
         ? planLimits.cpuMsPerRequest
         : undefined;
+  const rawSubRequests = manifestLimits?.subRequests;
+  const requestedSubRequests =
+    typeof rawSubRequests === 'number' &&
+    Number.isSafeInteger(rawSubRequests) &&
+    rawSubRequests >= 1
+      ? rawSubRequests
+      : undefined;
+  const planSubRequests = planLimits.subRequestsPerInvocation;
   const subRequests =
-    planLimits.subRequestsPerInvocation > 0 ? planLimits.subRequestsPerInvocation : undefined;
+    requestedSubRequests !== undefined
+      ? planSubRequests > 0
+        ? Math.min(requestedSubRequests, planSubRequests)
+        : requestedSubRequests
+      : planSubRequests > 0
+        ? planSubRequests
+        : undefined;
   if (!cpuMs && !subRequests) {
     return null;
   }

@@ -1,4 +1,5 @@
 import { createHmac } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { stripVTControlCharacters } from 'node:util';
 import {
   platformAccessDefaultDenyApplies,
@@ -17,6 +18,10 @@ import {
   platformDefaultDenyInstructions,
   platformPublicAccessTargets,
 } from './platform-access-health.ts';
+import {
+  isAccessDefaultDeny,
+  requestWithAccessPropagation,
+} from './platform-access-propagation.ts';
 import {
   PlatformAccessClient,
   platformAccessIdentityProvider,
@@ -398,6 +403,7 @@ export async function initializeInstalledAppAccess(
   input: {
     apiUrl: string;
     installationId: string;
+    onProgress?: (message: string) => void;
     probeToken: string;
     setupJson: string;
     setupToken: string;
@@ -413,8 +419,10 @@ export async function initializeInstalledAppAccess(
       `${PLATFORM_APP_ACCESS_SETUP_PROOF_PREFIX}\n${input.installationId}\n${input.setupJson}`,
     )
     .digest('base64url');
-  for (let attempt = 0; attempt < 10; attempt++) {
-    const response = await fetcher(new URL('/internal/platform/app-access', input.apiUrl), {
+  // A 202 advances the setup handoff without resetting the Access retry limit.
+  const budget = { retries: 0 };
+  const request = () =>
+    fetcher(new URL('/internal/platform/app-access', input.apiUrl), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -426,15 +434,20 @@ export async function initializeInstalledAppAccess(
       redirect: 'manual',
       signal: AbortSignal.timeout(60_000),
     });
-    if (response.status === 403) {
-      const detail = await response.clone().text();
-      if (/1050|Default-Deny/i.test(detail)) {
-        throw new Error(
-          `platform: Account Default-Deny blocks the platform API at ${input.apiUrl}. Configure Access for the platform API and its installer credentials, then resume.`,
-        );
-      }
+  for (let attempt = 0; attempt < 10; attempt++) {
+    if (attempt > 0) {
+      await delay(1000);
     }
-    let body: { ready?: boolean; installationId?: string; error?: string; code?: string };
+    const response = await requestWithAccessPropagation(request, {
+      budget,
+      onProgress: input.onProgress,
+    });
+    if (await isAccessDefaultDeny(response)) {
+      throw new Error(
+        `platform: Account Default-Deny blocks the platform API at ${input.apiUrl}. Configure Access for the platform API and its installer credentials, then resume.`,
+      );
+    }
+    let body: { ready?: unknown; installationId?: unknown; error?: unknown; code?: unknown } | null;
     try {
       body = await response.json<typeof body>();
     } catch {
@@ -442,18 +455,23 @@ export async function initializeInstalledAppAccess(
         `platform: App access setup did not respond (HTTP ${response.status}). Check platform Access permissions and resume.`,
       );
     }
-    if (body.code === 'app_access_credentials') {
+    if (body?.code === 'app_access_credentials') {
       throw new PlatformAppAccessCredentialError(
         'App access token rejected. Resume installation to provide a replacement.',
       );
     }
-    if (!response.ok || body.installationId !== input.installationId) {
+    if (!response.ok || body?.installationId !== input.installationId) {
+      const message =
+        typeof body?.error === 'string' && body.error ? body.error : 'App access setup failed.';
       throw new Error(
-        `platform: ${body.error || 'App access setup failed.'} Resume installation after correcting the Access configuration.`,
+        `platform: ${message} Resume installation after correcting the Access configuration.`,
       );
     }
-    if (body.ready) {
+    if (response.status === 200 && body.ready === true) {
       return;
+    }
+    if (response.status !== 202 || body.ready !== false) {
+      throw new Error('platform: The platform returned an invalid app access setup response.');
     }
   }
   throw new Error(

@@ -1,11 +1,15 @@
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import type { JWTPayload, JWTVerifyGetKey } from 'jose';
+import { ASCII_EMAIL, INVALID, MISSING, UNAVAILABLE, dispatchCheck } from './access-session.ts';
+import type {
+  AccessCheck,
+  AccessIdentitySource,
+  CloudflareAccessIdentity,
+} from './access-session.ts';
 import { nonEmptyString, readDispatchAccess } from './dispatch-access.ts';
-import type { AccessIdentity } from './dispatch-access.ts';
 
 export { nonEmptyString };
-
-export type CloudflareAccessIdentity = { email: string; name: string | null };
+export type { AccessCheck, AccessIdentitySource, CloudflareAccessIdentity };
 
 /** What `cloudflareAccess()` needs to verify tokens. */
 export type AccessIdentityOptions = {
@@ -31,9 +35,6 @@ const CERTS_TIMEOUT_MS = 2500;
 /** The certs endpoint's own `Cache-Control: max-age=14400`. */
 const CERTS_MAX_AGE_MS = 4 * 60 * 60 * 1000;
 
-/** A plain ASCII address: `toLowerCase` folds some non-ASCII letters into ASCII ones. */
-const ASCII_EMAIL = /^[!-?A-~]+@[!-?A-~]+$/;
-
 /**
  * jose's errors that mean the token itself is wrong. Anything else (a timeout,
  * a failed or malformed certs fetch) means it couldn't be checked.
@@ -49,29 +50,6 @@ const INVALID_TOKEN_CODES = new Set([
   'ERR_JWKS_NO_MATCHING_KEY',
   'ERR_JWKS_MULTIPLE_MATCHING_KEYS',
 ]);
-
-/**
- * Who a request is from: `verified` with an identity, `missing` when it
- * presents none, `invalid` when what it presents proves nothing, or
- * `unavailable` when it couldn't be checked (the team's signing keys couldn't
- * be fetched).
- */
-export type AccessCheck =
-  | { status: 'verified'; identity: CloudflareAccessIdentity }
-  | { status: 'missing' }
-  | { status: 'invalid' }
-  | { status: 'unavailable' };
-
-const MISSING: AccessCheck = { status: 'missing' };
-const INVALID: AccessCheck = { status: 'invalid' };
-const UNAVAILABLE: AccessCheck = { status: 'unavailable' };
-
-/**
- * The one place a request's identity comes from. Today it verifies the Access
- * JWT. A platform that verifies the token in front of the Worker could supply
- * its verified identity here instead, without changes to the app.
- */
-export type AccessIdentitySource = (headers: Headers) => Promise<AccessCheck>;
 
 const logged = new Set<string>();
 
@@ -214,16 +192,6 @@ function accessJwtSource(teamDomain: string, audiences: Array<string>): AccessId
     }
     return verifyAccessJwt(token, { teamDomain, audiences }, accessCerts(teamDomain));
   };
-}
-
-/** `cloudflareAccess()`'s view of the dispatch identity, with its own email rules. */
-function dispatchCheck(identity: AccessIdentity | null): AccessCheck {
-  if (!identity) {
-    return MISSING;
-  }
-  return ASCII_EMAIL.test(identity.email)
-    ? { status: 'verified', identity: { email: identity.email.toLowerCase(), name: identity.name } }
-    : INVALID;
 }
 
 /**

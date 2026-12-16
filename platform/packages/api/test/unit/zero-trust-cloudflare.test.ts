@@ -238,6 +238,60 @@ describe('ZeroTrustCloudflareClient', () => {
     ).toHaveLength(1);
   });
 
+  describe('HttpOnly Access cookie', () => {
+    const spec = {
+      name: 'void-installation-project-zero-trust',
+      destinations: ['*.apps.example.com'],
+      policies: reusablePolicyReferences(['policy-1']),
+    };
+
+    it('creates applications whose cookie page scripts cannot read', async () => {
+      const { client, fetcher } = applicationFixture();
+      await client.ensureApplication(spec);
+      const create = fetcher.mock.calls.find(([, init]) => init?.method === 'POST');
+      expect(JSON.parse(String(create?.[1]?.body))).toMatchObject({
+        http_only_cookie_attribute: true,
+      });
+    });
+
+    it('reports an application without it as drift, and reconcile turns it back on', async () => {
+      const { applications, client, fetcher } = applicationFixture();
+      const created = await client.ensureApplication(spec);
+      // An installation upgraded from a release that never set the attribute, after someone
+      // turned it off in the dashboard.
+      applications.set(created.id, {
+        ...applications.get(created.id),
+        http_only_cookie_attribute: false,
+      });
+      await expect(client.inspectApplication(created, spec)).resolves.toEqual({
+        present: true,
+        drifted: true,
+      });
+
+      fetcher.mockClear();
+      await client.ensureApplication(spec, { id: created.id, name: created.name });
+      const update = fetcher.mock.calls.find(([, init]) => init?.method === 'PUT');
+      expect(JSON.parse(String(update?.[1]?.body))).toMatchObject({
+        http_only_cookie_attribute: true,
+      });
+      await expect(client.inspectApplication(created, spec)).resolves.toEqual({
+        present: true,
+        drifted: false,
+      });
+    });
+
+    it('accepts an application that leaves the attribute at its default', async () => {
+      const { applications, client } = applicationFixture();
+      const created = await client.ensureApplication(spec);
+      const { http_only_cookie_attribute: _omitted, ...defaulted } = applications.get(created.id)!;
+      applications.set(created.id, defaulted);
+      await expect(client.inspectApplication(created, spec)).resolves.toEqual({
+        present: true,
+        drifted: false,
+      });
+    });
+  });
+
   describe('public path override for /health', () => {
     const spec = {
       name: 'void-installation-project-zero-trust',
