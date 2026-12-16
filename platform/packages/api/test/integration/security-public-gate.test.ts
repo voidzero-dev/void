@@ -194,6 +194,41 @@ describe('public gate (I6)', () => {
     expect((await ztRow(s)).desired_protected).toBe(true);
   });
 
+  it('gate-scans a static site with no scan yet: its code is its assets', async () => {
+    const s = await setup();
+    await env.db
+      .update(deployments)
+      .set({ manifest: JSON.stringify({ version: 3, type: 'static', bindings: {} }) })
+      .where(eq(deployments.id, s.deployment.id));
+    expect((await ask(s)).publicRequest?.state).toBe('waiting_scan');
+    expect(await gateScans(s)).toMatchObject([
+      { trigger: 'gate', status: 'queued', input_r2_key: null, input_prefix: null },
+    ]);
+    expect((await ztRow(s)).desired_protected).toBe(true);
+  });
+
+  it.each([
+    ['a static site scans its assets again', true],
+    ['a Worker with its bundle still needs a deploy', false],
+  ])('a scan that ended input_missing before the fix: %s', async (_name, assetsOnly) => {
+    const s = await setup();
+    await env.db
+      .update(deployments)
+      .set(
+        assetsOnly
+          ? { manifest: JSON.stringify({ version: 3, type: 'static', bindings: {} }) }
+          : { bundle_stored: true },
+      )
+      .where(eq(deployments.id, s.deployment.id));
+    await endedScan(s, 'ss_missing', { failure_cause: 'project', status_reason: 'input_missing' });
+    const held = assetsOnly ? 'held_no_result' : 'needs_deploy';
+    expect((await ask(s)).publicRequest?.state).toBe(held);
+    expect((await ask(s)).publicRequest?.state).toBe(assetsOnly ? 'waiting_scan' : held);
+    expect((await gateScans(s)).filter((scan) => scan.status === 'queued')).toMatchObject(
+      assetsOnly ? [{ trigger: 'gate', input_r2_key: null, input_prefix: null }] : [],
+    );
+  });
+
   it('a failed scan is no pass: asking again queues one new gate scan (I10)', async () => {
     const s = await setup();
     const key = await keepInput(s);

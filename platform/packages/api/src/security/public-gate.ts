@@ -37,6 +37,7 @@ import { securityAuditsOn, securityScanHoldsInputSql, securityScanInputPrefix } 
 import { SecurityApiError } from './errors.ts';
 import { SECURITY_FINDINGS_CAPPED_NOTE } from './findings.ts';
 import { securityNotesLeftFilesUnread } from './input/build.ts';
+import { readSecurityManifest, securityManifestHasNoWorker } from './manifest.ts';
 import { enqueueSecurityNotification } from './notifications.ts';
 import { lockSecurityPolicyShared, readSecurityPolicyStrict } from './policy.ts';
 import {
@@ -226,12 +227,16 @@ async function newestScan(
   return { ...facts, capped, unreadFiles: securityNotesLeftFilesUnread(notes) };
 }
 
-/** Where a new scan reads the code: a snapshot, the held staged deploy input, or the bundle. */
-type LiveInput = Readonly<{ r2Key: string | null; inputPrefix: string | null }>;
+/**
+ * Where a new scan reads the code: a snapshot, the held staged deploy input, or the bundle
+ * (both `null`, as for a static or SPA site, which has only assets).
+ */
+type LiveInput = Readonly<{ r2Key: string | null; inputPrefix: string | null; assetsOnly?: true }>;
 
 /**
  * Whether a scan of the deployment can read its code: an R2 snapshot, the staged deploy
- * input an ended gate scan still holds, or the stored Worker bundle.
+ * input an ended gate scan still holds, or the stored Worker bundle; a static or SPA
+ * deployment needs none: its code is its assets.
  */
 export async function findLiveInput(
   env: Pick<ApiEnv['Bindings'], 'STATIC_ASSETS_R2'>,
@@ -285,11 +290,16 @@ export async function findLiveInput(
     return { r2Key: null, inputPrefix: staged.prefix };
   }
   const [deployment] = await db
-    .select({ stored: deployments.bundle_stored })
+    .select({ stored: deployments.bundle_stored, manifest: deployments.manifest })
     .from(deployments)
     .where(and(eq(deployments.id, deploymentId), eq(deployments.project_id, projectId)))
     .limit(1);
-  return deployment?.stored ? { r2Key: null, inputPrefix: null } : null;
+  if (deployment?.stored) {
+    return { r2Key: null, inputPrefix: null };
+  }
+  return securityManifestHasNoWorker(readSecurityManifest(deployment?.manifest))
+    ? { r2Key: null, inputPrefix: null, assetsOnly: true }
+    : null;
 }
 
 // --- Judging ---
@@ -390,6 +400,7 @@ async function judgeRequest(
     zeroTrustReady: options.zeroTrustReady ?? (await zeroTrustReady(tx, projectId)),
     scan,
     hasInput: input !== null,
+    assetsOnly: input?.assetsOnly === true,
     urgent: await openUrgentFindingLabels(tx, projectId),
     unproven: await unprovenFixLabels(tx, projectId, target),
   };
