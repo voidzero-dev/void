@@ -1,6 +1,6 @@
 {
-  "id": "e88dd9e1-3199-47c6-84f7-6b0eeb3bbaa7",
-  "prevId": "7a806c3b-a976-4a8b-b66a-052816debb7d",
+  "id": "aab2bb7e-c982-4d18-a491-b78f303fa944",
+  "prevId": "e88dd9e1-3199-47c6-84f7-6b0eeb3bbaa7",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -4311,6 +4311,13 @@
           "primaryKey": false,
           "notNull": true
         },
+        "scopes": {
+          "name": "scopes",
+          "type": "text[]",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{}'"
+        },
         "expires_at": {
           "name": "expires_at",
           "type": "timestamp with time zone",
@@ -4396,6 +4403,10 @@
         "project_deploy_credentials_name": {
           "name": "project_deploy_credentials_name",
           "value": "length(\"project_deploy_credentials\".\"name\") BETWEEN 1 AND 80"
+        },
+        "project_deploy_credentials_scopes": {
+          "name": "project_deploy_credentials_scopes",
+          "value": "\"project_deploy_credentials\".\"scopes\" <@ ARRAY['secrets']::text[]"
         }
       },
       "isRLSEnabled": false

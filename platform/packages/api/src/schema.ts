@@ -18,6 +18,7 @@ import {
   unique,
   uniqueIndex,
 } from 'drizzle-orm/pg-core';
+import type { ProjectCredentialScope } from './auth/deploy-token.ts';
 import type { PlatformOidcIdentity, CompanyIdentity } from './auth/identity-types.ts';
 import type { OAuthScope, OAuthRequestData, OAuthSession } from './auth/oauth-types.ts';
 import type { PlatformWorkerName, PlatformEnv } from './operator/platform-workers.ts';
@@ -482,6 +483,16 @@ export const projectDeployCredentials = pgTable(
       .notNull()
       .references(() => users.id),
     name: text('name').notNull(),
+    /**
+     * Access beyond `void deploy`, opted into when the credential is created.
+     * Empty for deploy-only credentials, including every credential issued
+     * before scopes existed.
+     */
+    scopes: text('scopes')
+      .array()
+      .notNull()
+      .default(sql`'{}'`)
+      .$type<Array<ProjectCredentialScope>>(),
     expires_at: timestamp('expires_at', { mode: 'string', withTimezone: true }).notNull(),
     revoked_at: timestamp('revoked_at', { mode: 'string', withTimezone: true }),
     created_at: timestamp('created_at', { mode: 'string', withTimezone: true })
@@ -492,6 +503,7 @@ export const projectDeployCredentials = pgTable(
     index('project_deploy_credentials_project').on(table.project_id, table.created_at),
     index('project_deploy_credentials_expiry').on(table.expires_at),
     check('project_deploy_credentials_name', sql`length(${table.name}) BETWEEN 1 AND 80`),
+    check('project_deploy_credentials_scopes', sql`${table.scopes} <@ ARRAY['secrets']::text[]`),
   ],
 );
 

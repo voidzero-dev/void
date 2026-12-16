@@ -1,0 +1,2 @@
+ALTER TABLE "project_deploy_credentials" ADD COLUMN "scopes" text[] DEFAULT '{}' NOT NULL;--> statement-breakpoint
+ALTER TABLE "project_deploy_credentials" ADD CONSTRAINT "project_deploy_credentials_scopes" CHECK ("project_deploy_credentials"."scopes" <@ ARRAY['secrets']::text[]);

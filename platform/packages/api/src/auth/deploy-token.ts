@@ -21,6 +21,13 @@ const PRERENDER_TOKEN_TTL_SECONDS = 5 * 60;
 
 export const PROJECT_CREDENTIAL_MAX_DAYS = 90;
 
+/**
+ * Access a project credential can carry beyond `void deploy`. `secrets` lets
+ * CI put and delete the project's secrets; no credential can read their values.
+ */
+export const PROJECT_CREDENTIAL_SCOPES = ['secrets'] as const;
+export type ProjectCredentialScope = (typeof PROJECT_CREDENTIAL_SCOPES)[number];
+
 /** Hard ceiling on a deploy token's lifetime — even an "unlimited" (0) build
  * timeout can't mint an unbounded-life token. */
 export const DEPLOY_TOKEN_HARD_MAX_MINUTES = 60;

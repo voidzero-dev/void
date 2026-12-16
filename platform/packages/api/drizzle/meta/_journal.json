@@ -505,6 +505,13 @@
       "when": 1797321149649,
       "tag": "0078_session_seven_day_default",
       "breakpoints": true
+    },
+    {
+      "idx": 79,
+      "version": "7",
+      "when": 1797445333392,
+      "tag": "0079_project_credential_scopes",
+      "breakpoints": true
     }
   ]
 }
