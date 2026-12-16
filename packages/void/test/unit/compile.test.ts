@@ -83,7 +83,7 @@ describe('compileRouteTable', () => {
 
     expect(code).not.toContain('getRuntimeEnv');
     expect(code).not.toContain(`import { withRuntimeEnv }`);
-    expect(code).toContain('const withRuntimeEnv = (_env, fn) => fn();');
+    expect(code).toContain('const withRuntimeEnv = (_env, fn) => __withNodeRequest(fn);');
   });
 
   it.each([true, false])('adds a tracked SSR fallback (managed dispatch %s)', (managedDispatch) => {

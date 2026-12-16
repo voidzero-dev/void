@@ -283,7 +283,10 @@ export function compileRouteTable(
     );
   }
   if (options.nodeTarget) {
-    lines.push(`const withRuntimeEnv = (_env, fn) => fn();`);
+    lines.push(
+      `import { withNodeRequest as __withNodeRequest } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
+      `const withRuntimeEnv = (_env, fn) => __withNodeRequest(fn);`,
+    );
   } else {
     lines.push(`import { withRuntimeEnv } from ${JSON.stringify(options.runtimeEnvPath)};`);
   }
