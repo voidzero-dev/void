@@ -348,3 +348,51 @@ it('keeps effects after paint when a finished visit changes no reader', async ()
     unmount();
   }
 });
+
+it('commits useNavigation() with the update that starts a visit', () => {
+  const router = createSsrRouter('/posts');
+  let start!: () => void;
+  const expose = (next: () => void) => {
+    start = next;
+  };
+  const effects: Array<string> = [];
+  function Router({ children }: { children: ReactNode }) {
+    const [navigation, setNavigation] = useState(idleNavigationState);
+    const [started, setStarted] = useState(false);
+    useLayoutEffect(() =>
+      expose(() => {
+        setStarted(true);
+        setNavigation({
+          state: 'loading',
+          location: new URL('/posts/2', router.url),
+          method: 'GET',
+        });
+      }),
+    );
+    return createElement(
+      RouterNavigationProvider,
+      { value: navigation },
+      createElement(Probe, { started }),
+      children,
+    );
+  }
+  function Probe({ started }: { started: boolean }) {
+    const { state } = useNavigation();
+    useEffect(() => {
+      effects.push(started + '/' + state);
+    }, [started, state]);
+    return null;
+  }
+  const root = createRoot(document.createElement('div'));
+  try {
+    act(() => {
+      root.render(
+        createElement(RouterContext.Provider, { value: router }, createElement(Router, null)),
+      );
+    });
+    act(() => start());
+    expect(effects).toEqual(['false/idle', 'true/loading']);
+  } finally {
+    act(() => root.unmount());
+  }
+});

@@ -16,20 +16,31 @@ import {
   idleNavigationState,
 } from 'void/pages-client';
 import type { NavigationState, NavigationStore } from 'void/pages-client';
-import { NavigationContext, NavigationStoreContext } from './context.ts';
+import { NavigationContext, NavigationStoreContext, RouterNavigationContext } from './context.ts';
 
 const increment = (count: number) => count + 1;
-const identity = (navigation: NavigationState) => navigation;
+const serverIdle = idleNavigationState();
 const subscribeNever = () => () => {};
+const hydrated = () => false;
+const hydrating = () => true;
 
 export function useNavigation(): NavigationState {
-  const store = useNavigationStore();
-  return useNavigationSelection(store, store.subscribe, identity);
+  const navigation = useContext(NavigationContext);
+  const routerNavigation = useContext(RouterNavigationContext);
+  // During selective hydration the router's server snapshot is idle. A nested provider
+  // supplies its own server value, including during a visit to the same destination.
+  const isServerSnapshot = useSyncExternalStore(
+    subscribeNever,
+    hydrated,
+    navigation === routerNavigation && navigation.state !== 'idle' ? hydrating : hydrated,
+  );
+  return isServerSnapshot ? serverIdle : navigation;
 }
 
 /**
- * Under a router, NavigationContext changes on every visit, so reading it would re-render every
- * Link. Without one, as in tests or Storybook, NavigationContext supplies the state.
+ * Under a router, NavigationContext changes on every visit, so a Link reading it would re-render
+ * on every visit. Without a store, as in tests, Storybook or islands, NavigationContext supplies
+ * the state.
  */
 export function useNavigationStore(): NavigationStore {
   const store = useContext(NavigationStoreContext);
@@ -88,6 +99,10 @@ export function RouterNavigationProvider({
   return createElement(
     NavigationContext.Provider,
     { value },
-    createElement(NavigationStoreContext.Provider, { value: store }, children),
+    createElement(
+      RouterNavigationContext.Provider,
+      { value },
+      createElement(NavigationStoreContext.Provider, { value: store }, children),
+    ),
   );
 }

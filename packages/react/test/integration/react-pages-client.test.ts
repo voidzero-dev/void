@@ -241,7 +241,7 @@ beforeAll(async () => {
     join(statusFixture, 'layout.tsx'),
     `
 import { useContext, useLayoutEffect, useRef } from 'react';
-import { Link, NavigationContext, useLinkStatus, useNavigation } from '@void/react';
+import { Link, NavigationContext, useLinkStatus, useNavigation, useRouter } from '@void/react';
 const href = '/navigation-status/next';
 function Reader({ id }: { id: string }) {
   const { state } = useNavigation();
@@ -263,7 +263,11 @@ function ContextReader() {
   return <p id="context"><span>{state}</span><output ref={commits} /></p>;
 }
 export default function Layout({ children }: { children: React.ReactNode }) {
-  return <><Reader id="outer" /><ContextReader />{children}</>;
+  const url = useRouter().url;
+  return <><Reader id="outer" /><NavigationContext.Provider
+    value={{ state: 'loading', method: 'GET', location: new URL(href, url) }}>
+    <Reader id="scoped" />
+  </NavigationContext.Provider><ContextReader />{children}</>;
 }`,
   );
   writeHeadOverrideFixture(REACT_PAGES_ROOT, 'react');
@@ -1047,10 +1051,15 @@ function registerClientTests(getBase: () => string, coverage: 'smoke' | 'full') 
     }
   });
 
-  it('hydrates NavigationContext readers and commits pending status together with navigation', async () => {
+  it('hydrates NavigationContext readers and scoped Links, and commits pending status with navigation', async () => {
     const page = await newPage();
     const errors: Array<string> = [];
     page.on('pageerror', (error) => errors.push(error.message));
+    page.on('console', (message) => {
+      if (message.type() === 'error') {
+        errors.push(message.text());
+      }
+    });
     let release = () => {};
     const waiting = new Promise<void>((resolve) => {
       release = resolve;
@@ -1063,6 +1072,8 @@ function registerClientTests(getBase: () => string, coverage: 'smoke' | 'full') 
       await page.goto(BASE + '/navigation-status');
       await waitForHydration(page);
       expect(await page.locator('#outer a').textContent()).toBe('idle');
+      expect(await page.locator('#scoped output').textContent()).toBe('loading/true ');
+      expect(await page.locator('#scoped a').textContent()).toBe('idle');
       expect(await page.locator('#context span').textContent()).toBe('idle');
       expect(errors).toEqual([]);
       await page.click('#outer a');

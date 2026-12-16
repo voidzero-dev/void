@@ -18,8 +18,11 @@ export const ParamsContext: Context<Record<string, string> | null> = createConte
 export const RouterContext: Context<VoidRouter | null> = createContext<VoidRouter | null>(null);
 export const NavigationContext: Context<NavigationState> =
   createContext<NavigationState>(idleNavigationState());
-// Links and navigation hooks read the router through this store so a visit re-renders only the
-// readers it changes. NavigationContext still carries the same state for direct readers.
+// Identifies the router's own value when a server-rendered subtree hydrates during a visit.
+export const RouterNavigationContext: Context<NavigationState | null> =
+  createContext<NavigationState | null>(null);
+// Links read the router through this store so a visit re-renders only the Links it changes.
+// Hooks read NavigationContext so they commit with the visit that changes them.
 export const NavigationStoreContext: Context<NavigationStore | null> =
   createContext<NavigationStore | null>(null);
 

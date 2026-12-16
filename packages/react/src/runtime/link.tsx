@@ -27,7 +27,7 @@ import type {
   LinkStatusOptions,
 } from 'void/pages-client';
 import { RouterContext } from './context.ts';
-import { useNavigationSelection, useNavigationStore } from './use-navigation.ts';
+import { useNavigation, useNavigationSelection, useNavigationStore } from './use-navigation.ts';
 
 type CommonProps = BaseLinkProps & {
   children?: ReactNode | ((status: LinkStatus) => ReactNode);
@@ -51,7 +51,7 @@ export function useLinkStatus(
     () => matchResolvedLink(router, resolveLink({ href, method, data }), activeMatch),
     [activeMatch, data, href, method, router],
   );
-  return useMatchedLinkStatus(status);
+  return useStatus(status, status.pending(useNavigation()));
 }
 
 /** Subscribes by path so a visit doesn't check every Link on the page. */
@@ -67,9 +67,8 @@ function useLinkPending(match: LinkStatusMatch): boolean {
 }
 
 /** Keeps one object per status value so memoized children and effects skip unchanged updates. */
-function useMatchedLinkStatus(match: LinkStatusMatch): LinkStatus {
+function useStatus(match: LinkStatusMatch, pending: boolean): LinkStatus {
   const { current, active } = match;
-  const pending = useLinkPending(match);
   return useMemo(() => ({ current, active, pending }), [active, current, pending]);
 }
 
@@ -80,7 +79,7 @@ function LinkContent({
   match: LinkStatusMatch;
   render: (status: LinkStatus) => JSX.Element;
 }): JSX.Element {
-  const status = useMatchedLinkStatus(match);
+  const status = useStatus(match, useLinkPending(match));
   return useMemo(() => render(status), [render, status]);
 }
 
