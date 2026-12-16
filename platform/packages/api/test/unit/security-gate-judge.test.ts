@@ -20,6 +20,7 @@ const input = (patch: Partial<GateJudgeInput> = {}): GateJudgeInput => ({
   zeroTrustReady: true,
   scan: scan(),
   hasInput: true,
+  assetsOnly: false,
   urgent: [],
   unproven: [],
   ...patch,
@@ -50,6 +51,19 @@ it.each<[string, Partial<GateJudgeInput>, Record<string, unknown>]>([
     'failed scan',
     { scan: scan({ status: 'failed' }) },
     { state: 'held_no_result', reason: 'failed' },
+  ],
+  [
+    'input missing',
+    { scan: scan({ status: 'failed', statusReason: 'input_missing' }) },
+    { state: 'needs_deploy', reason: 'input_missing' },
+  ],
+  [
+    'input missing on a static site: asking again scans its assets',
+    {
+      scan: scan({ status: 'failed', statusReason: 'input_missing', failureCause: 'project' }),
+      assetsOnly: true,
+    },
+    { state: 'held_no_result', reason: 'failed_project' },
   ],
   [
     'skipped for budget, no input left',
