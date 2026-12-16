@@ -930,7 +930,9 @@ describe('managed native Durable Objects', () => {
         }
       },
     };
-    expect(await collectWorkerModules(env.db, r2, project.id)).toBe(0);
+    // Candidates old enough to collect make the collector read the indexes.
+    const later = Date.now() + WORKER_MODULE_PROTECTION_MS + 1;
+    expect(await collectWorkerModules(env.db, r2, project.id, later)).toBe(0);
     expect(peak).toBe(3);
   });
 

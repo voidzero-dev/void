@@ -59,7 +59,7 @@ import type { SecurityScanEnqueued } from '../security/enqueue.ts';
 import { recheckPublicRequestBestEffort } from '../security/public-gate-flow.ts';
 import type { DeployManifest, Deployment, Project } from '../types.ts';
 import {
-  listStoredWorkerModules,
+  missingWorkerModules,
   workerModuleKey,
   writeWorkerModuleIndex,
 } from '../worker-modules.ts';
@@ -1219,20 +1219,16 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
         recoveredCutover ??
         (committedActiveDeploymentId ? await getDeployment(tx, committedActiveDeploymentId) : null);
       // Store modules must still exist. The collector takes this lock too, and
-      // the module index written below protects them once this commits.
+      // the module index written below protects them once this commits. The
+      // lookup reads only the hashes this deploy names, so a store that grows
+      // does not hold this transaction open for longer.
       if (workerInput && storeInput) {
-        const stored = await listStoredWorkerModules(
+        const missing = await missingWorkerModules(
           context.env.STATIC_ASSETS_R2,
           projectId,
+          storeObjects,
           'admission',
         );
-        const missing = [
-          ...new Set(
-            storeObjects.flatMap((object) =>
-              stored.get(object.sha256)?.size === object.size ? [] : [object.sha256],
-            ),
-          ),
-        ];
         if (missing.length > 0) {
           return { missingWorkerModules: missing } as const;
         }
