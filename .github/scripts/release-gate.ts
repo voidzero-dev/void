@@ -19,6 +19,11 @@ type Run = {
   status: string;
 };
 type Check = { name: string; app: { id: number }; status: string; conclusion: string | null };
+const requiredApps = [
+  ['Void Build', 3_113_472],
+  ['Socket Security: Project Report', 156_372],
+  ['Workers Builds: void-cloud', 85_455],
+] as const;
 type Artifact = {
   id: number;
   expired: boolean;
@@ -91,6 +96,64 @@ function requireJobs(jobs: Set<string>, names: Array<string>): void {
   }
 }
 
+async function appChecks(sha: string, get: ReadApi) {
+  const { check_runs: checks } = (await get(
+    'commits/' + sha + '/check-runs?filter=latest&per_page=100',
+  )) as { check_runs: Array<Check> };
+  return requiredApps.map(([name, id]) => checks.find((c) => c.name === name && c.app.id === id));
+}
+
+// Poll the overview while work is in flight. ship() still runs the full
+// verification, including job names, baseline and archive identity, before pushing.
+export async function waitForCandidate(
+  sha: string,
+  get: ReadApi = github,
+  wait: (ms: number) => Promise<void> = delay,
+  attempts = 360,
+): Promise<void> {
+  assert.match(sha, /^[a-f0-9]{40}$/);
+  let last = '';
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    const [head, runs, checks] = await Promise.all([
+      get('git/ref/heads/main') as Promise<{ object: { sha: string } }>,
+      get('actions/runs?event=push&branch=main&head_sha=' + sha + '&per_page=100') as Promise<{
+        workflow_runs: Array<Run>;
+      }>,
+      appChecks(sha, get),
+    ]);
+    assert.equal(head.object.sha, sha, 'main advanced. Prepare its new head.');
+    const pending: Array<string> = [];
+    const track = (name: string, result?: string | null) => {
+      if (!result) {
+        pending.push(name);
+      } else {
+        assert.equal(result, 'success', name + ' ended with ' + result);
+      }
+    };
+    for (const file of ['ci.yml', 'platform-deploy-staging.yml', 'prepublish-test.yml']) {
+      const run = runs.workflow_runs.find(
+        (r) =>
+          r.path === '.github/workflows/' + file &&
+          r.head_sha === sha &&
+          r.head_branch === 'main' &&
+          r.event === 'push',
+      );
+      track(file, run?.conclusion);
+    }
+    requiredApps.forEach(([name], i) => track(name, checks[i]?.conclusion));
+    if (!pending.length) {
+      return;
+    }
+    const next = pending.join(', ');
+    if (next !== last) {
+      console.log('Waiting for ' + next);
+    }
+    last = next;
+    await wait(5000);
+  }
+  throw new Error('Timed out waiting for ' + last + ' on ' + sha);
+}
+
 export async function verifyCandidate(
   sha: string,
   mode: 'ready' | 'preflight' | 'promote' | 'publish',
@@ -102,17 +165,9 @@ export async function verifyCandidate(
   // Preflight only schedules the local build. Promotion must see a green check
   // before reading the final deployment baseline and applying migrations.
   for (let attempt = 0; ; attempt++) {
-    const { check_runs: checks } = (await get(
-      'commits/' + sha + '/check-runs?filter=latest&per_page=100',
-    )) as { check_runs: Array<Check> };
-    const check = (name: string, id: number) =>
-      checks.find((c) => c.name === name && c.app.id === id);
-    assert(check('Void Build', 3_113_472)?.conclusion === 'success', 'Waiting for Void Build');
-    assert(
-      check('Socket Security: Project Report', 156_372)?.conclusion === 'success',
-      'Waiting for Socket Security: Project Report',
-    );
-    const workers = check('Workers Builds: void-cloud', 85_455);
+    const [build, socket, workers] = await appChecks(sha, get);
+    assert(build?.conclusion === 'success', 'Waiting for Void Build');
+    assert(socket?.conclusion === 'success', 'Waiting for Socket Security: Project Report');
     if (workers?.conclusion === 'success') {
       break;
     }

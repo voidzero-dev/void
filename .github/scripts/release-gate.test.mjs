@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { verifyCandidate, verifyLive } from './release-gate.ts';
+import { verifyCandidate, verifyLive, waitForCandidate } from './release-gate.ts';
 
 const sha = 'a'.repeat(40);
 const previous = 'b'.repeat(40);
@@ -42,7 +42,7 @@ function fixture(published = false) {
     ...[1, 2, 3].map((i) => 'test (windows-latest, unit ' + i + '/3)'),
     ...Array.from({ length: 14 }, (_, i) => 'test (windows-latest, ' + (i + 1) + '/14)'),
   ]);
-  workflow('platform-deploy-staging.yml', 2, [
+  const staging = workflow('platform-deploy-staging.yml', 2, [
     'ci / production-baseline',
     ...[1, 2, 3, 4, 5, 6].map((i) => 'ci / schema-compat (' + i + '/6)'),
     'ci / postgres-concurrency',
@@ -60,7 +60,11 @@ function fixture(published = false) {
       }
     }
   }
-  workflow('prepublish-test.yml', 3, names);
+  const packed = workflow('prepublish-test.yml', 3, names);
+  const runs = [ci, staging, packed];
+  data.set('actions/runs?event=push&branch=main&head_sha=' + sha + '&per_page=100', {
+    workflow_runs: runs,
+  });
   workflow('platform-deploy.yml', 4, ['Promote packages 42'], 'prod');
   const artifact = {
     id: 42,
@@ -84,6 +88,7 @@ function fixture(published = false) {
   }
   return {
     ci,
+    runs,
     artifact,
     checks,
     data,
@@ -272,5 +277,47 @@ void test('production build preflight still requires a tested release against th
       throw new Error('unexpected wait');
     }),
     /Deploy staging against/,
+  );
+});
+
+void test('waits for all three main workflows and all trusted apps on the candidate', async () => {
+  const f = fixture();
+  const { runs } = f;
+  const late = runs.pop();
+  Object.assign(f.ci, { status: 'in_progress', conclusion: null });
+  Object.assign(f.checks[1], { status: 'queued', conclusion: null });
+  let waits = 0;
+  await waitForCandidate(sha, f.get, async () => {
+    if (++waits === 1) {
+      runs.push(late);
+    } else if (waits === 2) {
+      Object.assign(f.ci, { status: 'completed', conclusion: 'success' });
+    } else if (waits === 3) {
+      Object.assign(f.checks[1], { status: 'completed', conclusion: 'success' });
+    } else {
+      throw new Error('stuck');
+    }
+  });
+  assert.equal(waits, 3);
+});
+
+void test('stops automatic promotion on a failed run, failed app, stale SHA or timeout', async () => {
+  const f = fixture();
+  const noWait = async () => {
+    throw new Error('unexpected delay');
+  };
+  f.ci.conclusion = 'cancelled';
+  await assert.rejects(waitForCandidate(sha, f.get, noWait), /cancelled/);
+  f.ci.conclusion = 'success';
+  f.checks[1].conclusion = 'failure';
+  await assert.rejects(waitForCandidate(sha, f.get, noWait), /failure/);
+  f.checks[1].conclusion = 'success';
+  f.data.set('git/ref/heads/main', { object: { sha: previous } });
+  await assert.rejects(waitForCandidate(sha, f.get, noWait), /main advanced/);
+  f.data.set('git/ref/heads/main', { object: { sha } });
+  f.checks.pop();
+  await assert.rejects(
+    waitForCandidate(sha, f.get, async () => {}, 1),
+    /Timed out/,
   );
 });
