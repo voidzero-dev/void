@@ -416,12 +416,7 @@ export async function recoverFailedDeployment(input: {
               committedActive?.manifest
                 ? (JSON.parse(committedActive.manifest) as DeployManifest)
                 : null,
-              undefined,
-              hostMoveDeadline,
-              undefined,
-              undefined,
-              undefined,
-              true,
+              { deadline: hostMoveDeadline, restoreEach: true },
             );
           }
         } catch (error) {

@@ -438,12 +438,7 @@ export async function publishWorkerDeployment(input: {
           projectId,
           committed?.id ?? null,
           committed?.manifest ? (JSON.parse(committed.manifest) as DeployManifest) : null,
-          undefined,
-          undefined,
-          undefined,
-          undefined,
-          deployment.id,
-          true,
+          { onlyFrom: deployment.id, restoreEach: true },
         );
       })
       .catch((restoreError: unknown) => {
@@ -489,10 +484,11 @@ export async function publishWorkerDeployment(input: {
       projectId,
       deployment.id,
       manifest,
-      undefined,
-      cutoverDeadline,
-      projectResources.filter((resource) => activeClasses.has(resource.binding_name)),
-      assertOwnsCutover,
+      {
+        deadline: cutoverDeadline,
+        resources: projectResources.filter((resource) => activeClasses.has(resource.binding_name)),
+        beforeHost: assertOwnsCutover,
+      },
     );
     await assertDeploymentCanProceed(context.get('db'), deployment.id, projectId);
   } catch (error) {

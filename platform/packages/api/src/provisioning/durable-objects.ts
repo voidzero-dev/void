@@ -1111,12 +1111,22 @@ export async function reconcileManagedDurableObjects(
   projectId: string,
   deploymentId: string | null,
   manifest: DeployManifest | null,
-  recordUndo?: (undo: () => Promise<void>) => void,
-  deadline?: number,
-  projectResources?: ReadonlyArray<Resource>,
-  beforeHost?: () => Promise<void>,
-  onlyFrom?: string,
-  restoreEach = false,
+  {
+    recordUndo,
+    deadline,
+    resources: projectResources,
+    beforeHost,
+    onlyFrom,
+    restoreEach = false,
+  }: {
+    recordUndo?: (undo: () => Promise<void>) => void;
+    deadline?: number;
+    /** The project's resources, when the caller has read them. */
+    resources?: ReadonlyArray<Resource>;
+    beforeHost?: () => Promise<void>;
+    onlyFrom?: string;
+    restoreEach?: boolean;
+  } = {},
 ): Promise<void> {
   const desired = new Set(
     manifest?.durableObjects?.bindings.map((binding) => binding.className) ?? [],

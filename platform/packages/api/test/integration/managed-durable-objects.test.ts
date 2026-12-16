@@ -2773,11 +2773,7 @@ describe('managed native Durable Objects', () => {
       project.id,
       first.id!,
       target,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      second.id,
+      { onlyFrom: second.id },
     );
 
     expect(currentRelease(workspace)).toBe(first.id);
@@ -2797,8 +2793,7 @@ describe('managed native Durable Objects', () => {
         project.id,
         first.id!,
         manifest,
-        undefined,
-        deadline,
+        { deadline },
       );
 
     // Too little of the run is left: nothing is sent.
@@ -2855,8 +2850,7 @@ describe('managed native Durable Objects', () => {
         project.id,
         first.id!,
         await stored(first.id!),
-        undefined,
-        deadline,
+        { deadline },
       ),
     ).rejects.toThrow(DURABLE_OBJECT_UPLOAD_OUT_OF_TIME);
     const releases = workers.map(currentRelease);
@@ -3932,8 +3926,7 @@ describe('managed native Durable Objects', () => {
         project.id,
         first.id!,
         manifest,
-        undefined,
-        Date.now() + WORKER_UPLOAD_BUDGET_MS,
+        { deadline: Date.now() + WORKER_UPLOAD_BUDGET_MS },
       ).then(
         () => (outcome = 'published'),
         (error: unknown) => (outcome = error),
@@ -3986,8 +3979,7 @@ describe('managed native Durable Objects', () => {
         project.id,
         first.id!,
         release,
-        undefined,
-        Date.now() + WORKER_UPLOAD_BUDGET_MS,
+        { deadline: Date.now() + WORKER_UPLOAD_BUDGET_MS },
       );
       const rejected = expect(restore).rejects.toThrow('time limit while reading');
       await vi.waitFor(() => expect(pulling).toHaveBeenCalled());
