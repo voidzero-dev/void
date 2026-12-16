@@ -386,6 +386,28 @@ describe('typed websocket client', () => {
         ]);
       });
 
+      it('opens no socket when a status listener closes it on connecting', () => {
+        const socket = connect('/notifications', { reconnectDelayMs: 50 });
+        const statuses = watch(socket);
+        socket.on('status', (status) => {
+          if (status.state === 'connecting') {
+            socket.close();
+          }
+        });
+        open();
+        MockWebSocket.instances[0].emit('close', { code: 1012, reason: 'restart', wasClean: true });
+        vi.advanceTimersByTime(10 * 60_000);
+
+        expect(MockWebSocket.instances).toHaveLength(1);
+        expect(statuses.map(({ state }) => state)).toEqual([
+          'connecting',
+          'open',
+          'retrying',
+          'connecting',
+          'closed',
+        ]);
+      });
+
       it('does not repeat a status when only the tab changes', () => {
         const socket = connect('/notifications', { releaseHiddenAfter: false });
         const statuses = watch(socket);
@@ -494,6 +516,26 @@ describe('typed websocket client', () => {
           'connecting',
           'open',
         ]);
+      });
+
+      it('never releases or reopens a socket with reconnect: false', () => {
+        const socket = connect('/notifications', { reconnect: false, releaseHiddenAfter: 10 });
+        const first = open();
+        const close = vi.spyOn(first, 'close');
+        setVisibility('hidden');
+        vi.advanceTimersByTime(60_000);
+        setVisibility('visible');
+        expect(close).not.toHaveBeenCalled();
+        expect(MockWebSocket.instances).toHaveLength(1);
+        expect(socket.status).toEqual({ state: 'open' });
+
+        // A drop while hidden ends it, and showing the tab doesn't bring it back.
+        setVisibility('hidden');
+        first.emit('close', { code: 1006, wasClean: false });
+        setVisibility('visible');
+        vi.advanceTimersByTime(60_000);
+        expect(MockWebSocket.instances).toHaveLength(1);
+        expect(socket.status).toEqual({ state: 'closed' });
       });
 
       it('keeps the socket while hidden with releaseHiddenAfter: false', () => {

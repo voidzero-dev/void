@@ -206,7 +206,7 @@ The states are similar to a [live subscription's status](./live.md#subscription-
 
 ### Hidden tabs
 
-When a tab has been hidden for a minute, `connect()` closes its socket with code `1000`, and the status goes `paused`. The room's `onClose` runs, and `socket.on('close')` hears `{ code: 1000, reason: 'tab hidden' }`. Messages you `send()` while it's paused wait in the buffer. When the tab is visible again, `connect()` reopens the socket at once and sends them. A socket that drops while the tab is hidden also waits for the tab before it reconnects, unless `releaseHiddenAfter` is `false`.
+When a tab has been hidden for a minute, `connect()` closes its socket with code `1000`, and the status goes `paused`. The room's `onClose` runs, and `socket.on('close')` hears `{ code: 1000, reason: 'tab hidden' }`. Messages you `send()` while it's paused wait in the buffer. When the tab is visible again, `connect()` reopens the socket at once and sends them. A socket that drops while the tab is hidden also waits for the tab before it reconnects, unless `releaseHiddenAfter` is `false`. With `reconnect: false`, `connect()` never releases the socket, because nothing would reopen it.
 
 To keep background tabs receiving, for example to show an unread count in the tab title, turn this off or wait longer:
 

@@ -247,6 +247,7 @@ export type ConnectCommonOptions = {
    * Milliseconds the tab stays hidden before the socket is released, or `false` to keep it.
    * A released socket closes with 1000 and the status goes `paused`; sends are buffered, and
    * it reopens as soon as the tab is visible. A drop while hidden also waits for the tab.
+   * With `reconnect: false` the socket is never released, since nothing would reopen it.
    * Default `60_000`.
    */
   releaseHiddenAfter?: number | false;

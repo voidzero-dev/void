@@ -74,6 +74,16 @@ export class ReconnectPolicy {
     return this.options.releaseHiddenAfter !== false;
   }
 
+  /**
+   * Whether the tab staying hidden closes the connection. Not when the policy may never reopen it,
+   * such as `reconnect: false`: releasing would leave the app with a closed connection, and
+   * reopening it on visible would be a reconnect the app turned off.
+   */
+  private get releasesWhenHidden(): boolean {
+    const after = this.options.releaseHiddenAfter;
+    return after !== false && after !== Infinity && this.options.maxAttempts !== 0;
+  }
+
   /** Opens the connection and keeps it open until `stop()`. */
   start(): void {
     if (this.wanted) {
@@ -132,7 +142,10 @@ export class ReconnectPolicy {
       return;
     }
     this.set('connecting');
-    this.options.open();
+    // A listener that heard `connecting` may have stopped the policy.
+    if (this.state === 'connecting') {
+      this.options.open();
+    }
   }
 
   private clearTimer(): void {
@@ -172,7 +185,7 @@ export class ReconnectPolicy {
 
   private startHiddenTimer(): void {
     const after = this.options.releaseHiddenAfter;
-    if (after === false || after === Infinity) {
+    if (after === false || !this.releasesWhenHidden) {
       return;
     }
     this.hiddenTimer = setTimeout(() => {
