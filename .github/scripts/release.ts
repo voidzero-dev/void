@@ -78,16 +78,15 @@ export async function ship(
   assert.equal(git('rev-parse', 'HEAD'), sha);
   assert.equal(git('log', '-1', '--format=%s'), 'Release ' + version + '.');
   assert.equal(git('tag', '--list', tag), '', 'Inspect the existing tag before retrying.');
-  assert.equal(git('ls-remote', 'origin', 'refs/tags/' + tag), '', 'Release tag already exists');
-  await actions.available(version);
-  const prod = git('ls-remote', 'origin', 'refs/heads/prod').split(/\s/)[0];
-  if (prod !== sha) {
-    await verify(sha, 'ready');
+  const refs = git('ls-remote', 'origin', 'refs/heads/prod', 'refs/tags/' + tag);
+  assert(!refs.includes('\trefs/tags/'), 'Release tag already exists');
+  const resume = refs === sha + '\trefs/heads/prod';
+  await Promise.all([actions.available(version), resume ? undefined : verify(sha, 'ready')]);
+  if (!resume) {
     git('push', 'origin', sha + ':refs/heads/prod');
   }
   await wait('platform-deploy.yml', sha, 'prod');
-  await verify(sha, 'publish');
-  await live(version);
+  await Promise.all([verify(sha, 'publish'), live(version)]);
   git('tag', '-a', tag, sha, '-m', 'Release ' + version + '.');
   git('push', 'origin', 'refs/tags/' + tag);
   await wait('publish.yml', sha, tag);

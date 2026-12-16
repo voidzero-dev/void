@@ -96,7 +96,7 @@ export async function verifyCandidate(
   get: ReadApi = github,
 ): Promise<{ artifact: number; digest: string; run: number }> {
   assert.match(sha, /^[a-f0-9]{40}$/);
-  const [ci, stage, packed, checks, live] = await Promise.all([
+  const [ci, stage, packed, checks, live, production] = await Promise.all([
     successfulPush(get, 'ci.yml', sha),
     successfulPush(get, 'platform-deploy-staging.yml', sha),
     successfulPush(get, 'prepublish-test.yml', sha),
@@ -104,6 +104,7 @@ export async function verifyCandidate(
       check_runs: Array<Check>;
     }>,
     deployedRuntime('Prod', get),
+    mode === 'publish' ? successfulPush(get, 'platform-deploy.yml', sha, 'prod') : undefined,
   ]);
   requireJobs(ci.jobs, [
     'done',
@@ -177,8 +178,8 @@ export async function verifyCandidate(
   }
   if (mode === 'publish') {
     assert.equal(live, sha, 'The last successful production deployment differs');
-    const prod = await successfulPush(get, 'platform-deploy.yml', sha, 'prod');
-    requireJobs(prod.jobs, ['Promote packages ' + artifact]);
+    assert(production);
+    requireJobs(production.jobs, ['Promote packages ' + artifact]);
   }
   return { artifact, digest, run: packed.id };
 }

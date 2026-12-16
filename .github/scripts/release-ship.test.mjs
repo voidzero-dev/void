@@ -4,7 +4,7 @@ import { ship, waitForPublication } from './release.ts';
 
 const sha = 'a'.repeat(40);
 const previous = 'b'.repeat(40);
-function rehearsal(failure, prod = previous) {
+function rehearsal(failure, prod = previous, tagged = false) {
   const events = [];
   function record(event) {
     events.push(event);
@@ -24,7 +24,8 @@ function rehearsal(failure, prod = previous) {
         case 'log':
           return 'Release 1.17.0.';
         case 'ls-remote':
-          return args[1].endsWith('/prod') ? prod : '';
+          assert.deepEqual(args, ['origin', 'refs/heads/prod', 'refs/tags/v1.17.0']);
+          return (tagged ? previous + '\trefs/tags/v1.17.0\n' : '') + prod + '\trefs/heads/prod';
         case 'tag':
           if (args[0] === '-a') {
             assert.equal(args[2], sha);
@@ -75,10 +76,35 @@ for (const step of ['available', 'ready', 'platform-deploy.yml', 'publish', 'liv
   void test('stops before tagging on failure of ' + step, async () => {
     const { actions, events } = rehearsal(step);
     await assert.rejects(ship(sha, '1.17.0', actions), { message: step });
-    assert.equal(events.at(-1), step);
+    assert(events.includes(step));
+    if (step === 'available' || step === 'ready') {
+      assert(!events.includes(sha + ':refs/heads/prod'));
+    }
     assert(!events.includes('tag'));
   });
 }
+void test('rejects a remote release tag before any push', async () => {
+  const { actions, events } = rehearsal(null, previous, true);
+  await assert.rejects(ship(sha, '1.17.0', actions), /Release tag already exists/);
+  assert.deepEqual(events, []);
+});
+
+void test('overlaps independent checks on both sides of the production push', async () => {
+  const { actions, events } = rehearsal();
+  await ship(sha, '1.17.0', {
+    ...actions,
+    async available() {
+      await actions.available();
+      assert(events.includes('ready'));
+    },
+    async verify(commit, mode) {
+      await actions.verify(commit, mode);
+      if (mode === 'publish') {
+        assert(events.includes('live'));
+      }
+    },
+  });
+});
 void test('resumes an interrupted rollout without a second production push', async () => {
   const { actions, events } = rehearsal(null, sha);
   await ship(sha, '1.17.0', actions);
