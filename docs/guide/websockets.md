@@ -161,6 +161,80 @@ Close with any other code, such as `1012` for a restart, and the client reconnec
 
 Earlier versions retried every `reconnectDelayMs` without a random wait, and reconnected after a 4000–4999 close too. If your app relies on reconnecting after one of those codes, close with a code outside that range.
 
+### Connection status
+
+Show people whether the chat is live. `socket.status` is where the socket stands now, and `socket.on('status', handler)` hears every change after that:
+
+```ts
+import { connect, type VoidSocketStatus } from 'void/ws';
+
+const socket = connect('/chat/[room]', { params: { room: 'general' } });
+
+function render(status: VoidSocketStatus) {
+  switch (status.state) {
+    case 'connecting':
+      return showBadge('Connecting…');
+    case 'open':
+      return showBadge('Live');
+    case 'retrying':
+      return showBadge(`Retrying in ${Math.ceil((status.retryAt - Date.now()) / 1000)} s`);
+    case 'paused':
+      return showBadge('Paused');
+    case 'refused':
+      return showBadge(status.code === 4001 ? 'Signed out' : 'Disconnected');
+    case 'closed':
+      return showBadge('Offline');
+  }
+}
+
+render(socket.status);
+socket.on('status', render);
+```
+
+| State        | Meaning                                                                                                     |
+| ------------ | ----------------------------------------------------------------------------------------------------------- |
+| `connecting` | A socket is opening. `connect()` starts here, before you can add a listener, so read `socket.status` first. |
+| `open`       | The socket is up.                                                                                           |
+| `retrying`   | The socket dropped. It reconnects at `retryAt` (epoch milliseconds), and `close` is the drop.               |
+| `paused`     | The tab is hidden. The socket was [released](#hidden-tabs), or a reconnect waits for the tab.               |
+| `refused`    | The room closed with `code` from 4000 to 4999, and `reason`. It doesn't reconnect.                          |
+| `closed`     | You called `close()`, or `maxReconnectAttempts` ran out.                                                    |
+
+The states match a [live subscription's status](./live.md#subscription-status), except that a socket is `open` where a subscription is `live`, so one badge component can show both.
+
+### Hidden tabs
+
+When a tab has been hidden for a minute, `connect()` closes its socket with code `1000`, and the status goes `paused`. The room's `onClose` runs, and `socket.on('close')` hears `{ code: 1000, reason: 'tab hidden' }`. Messages you `send()` while it's paused wait in the buffer. When the tab is visible again, `connect()` reopens the socket at once and sends them. A socket that drops while the tab is hidden also waits for the tab before it reconnects.
+
+To keep background tabs receiving, for example to show an unread count in the tab title, turn this off or wait longer:
+
+```ts
+// Keep the socket while the tab is hidden:
+connect('/chat/[room]', { params: { room: 'general' }, releaseHiddenAfter: false });
+
+// Or wait five minutes before releasing it:
+connect('/chat/[room]', { params: { room: 'general' }, releaseHiddenAfter: 5 * 60_000 });
+```
+
+Earlier versions kept hidden tabs connected. If your app relies on background tabs receiving messages, set `releaseHiddenAfter` when you upgrade.
+
+### Heartbeat
+
+After a laptop sleeps, its socket can be half-open: it still looks open, but nothing reaches the room, and messages you send are lost until the network notices, which can take minutes. To catch that, `connect()` sends a ping when the tab becomes visible or the browser comes back online. If no pong arrives within 10 seconds, it treats the socket as dropped: `socket.on('close')` hears `{ code: 1006, reason: 'heartbeat timeout', wasClean: false }`, and the socket reconnects with the usual backoff. Messages sent after that wait for the new socket.
+
+Every room and `defineWebSocket()` route answers the ping in the Cloudflare runtime, using [WebSocket auto-response](https://developers.cloudflare.com/durable-objects/api/state/#setwebsocketautoresponse). The ping doesn't wake a hibernating room, doesn't run `onMessage`, and never reaches your message schema or `socket.on('message')`.
+
+To also ping on an interval while the tab is visible, pass the interval in milliseconds. To never ping, pass `false`:
+
+```ts
+connect('/chat/[room]', { params: { room: 'general' }, heartbeat: 30_000 });
+connect('/chat/[room]', { params: { room: 'general' }, heartbeat: false });
+```
+
+Auto-responses don't add Durable Object duration, but incoming messages count toward Durable Object requests, at one request per 20 messages. An interval of 30 seconds is about 144 requests a day for each tab that stays visible all day. The default pings only on wake, so an idle tab sends nothing.
+
+A `connect()` client newer than the app it connects to, such as a separate Node client, can ping a room that doesn't answer. That room closes the socket with `1007`. Pass `heartbeat: false` to such a client.
+
 ### Custom sockets
 
 `connect()` uses the global `WebSocket` by default. Supply `createWebSocket` to choose another implementation. For example, a Node client can send authentication headers when opening a socket. Browsers do not support custom headers on that request.
@@ -195,7 +269,7 @@ Define schemas for messages sent by the client and server:
 - `ctx.room.broadcast()`, `ctx.connection.send()`, and `ctx.socket.send()` are typed from `messages.server`
 - `connect()` infers route params, outgoing client messages, and incoming server messages from generated route types
 
-Messages are JSON events. Raw string and binary messages are not supported.
+Messages are JSON events. Raw string and binary messages are not supported. The raw string `void:ping` is the [heartbeat](#heartbeat), which the runtime answers before your room sees it.
 
 ## Authentication
 
