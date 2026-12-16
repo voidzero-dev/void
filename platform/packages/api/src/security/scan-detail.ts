@@ -37,9 +37,9 @@ const SESSION_OUTCOMES = [
 /** More than a scan runs (3 focus hunts and 10 verify sessions at most). */
 const MAX_SESSIONS = 32;
 /** Input files listed; `total` counts them all. */
-export const SECURITY_SCAN_DETAIL_MAX_FILES = 100;
+const SECURITY_SCAN_DETAIL_MAX_FILES = 100;
 
-export type SecurityRunnerSession = Readonly<{
+type SecurityRunnerSession = Readonly<{
   phase: (typeof SESSION_PHASES)[number];
   index: number;
   outcome: (typeof SESSION_OUTCOMES)[number];
@@ -114,7 +114,7 @@ function parseSession(value: unknown): SecurityRunnerSession | null {
  * The runner part of a stored `status.json`; `null` when there is none or it is not the
  * runner's (a status the controller set has no `sessions`).
  */
-export function parseRunnerView(text: string | null): SecurityRunnerView | null {
+function parseRunnerView(text: string | null): SecurityRunnerView | null {
   let value: unknown;
   try {
     value = text === null ? null : JSON.parse(text);
@@ -153,7 +153,7 @@ export function parseContainerStartView(text: string | null): SecurityContainerS
 }
 
 /** The files of a stored `scope.json` (`ingest.ts` `serializeSecurityScanScope`). */
-export function parseInputView(text: string | null): SecurityScanInputView | null {
+function parseInputView(text: string | null): SecurityScanInputView | null {
   const scope = parseVersionOne(text);
   if (scope === null || typeof scope.full !== 'boolean' || !Array.isArray(scope.paths)) {
     return null;

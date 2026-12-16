@@ -21,6 +21,16 @@ export function markStaticAsset(c: Context, response: Response): Response {
 }
 
 /**
+ * True when the final response still sends the marked file's bytes: a success status and the
+ * same body. Later steps may have changed its headers, such as auth making Cache-Control
+ * private or a rule adding a cookie, which matters for caching but not for what the file holds.
+ */
+export function sendsStaticAssetBody(c: Context): boolean {
+  const mark = c.get(STATIC_ASSET_KEY) as StaticAssetMark | undefined;
+  return mark !== undefined && [200, 206, 304].includes(c.res.status) && c.res.body === mark.body;
+}
+
+/**
  * True when the final response is still the marked file: a success status, the
  * same body and Cache-Control the fallback served, and no cookie added by
  * later middleware.

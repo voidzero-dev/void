@@ -27,6 +27,10 @@ import {
   defineSharedPagePrefetchHmrTest,
   defineSharedIslandTests,
 } from '../../../../test/pages-island-contract.ts';
+import {
+  registerSharedLiveStatusDevTest,
+  writeLiveStatusFixture,
+} from '../../../../test/pages-live-contract.ts';
 
 declare global {
   interface Window {
@@ -48,6 +52,7 @@ let browser: Browser;
 beforeAll(async () => {
   fixture = createIsolatedPlayground(ROOT, 'playground/vue-pages');
   writeHeadOverrideFixture(fixture.root, 'vue');
+  writeLiveStatusFixture(fixture.root, 'vue');
   writeFileSync(
     join(fixture.root, 'pages/query-keys.vue'),
     `<script setup>
@@ -59,6 +64,93 @@ const router = useRouter();
 <template>
   <p id="query-keys">{{ typeof query.hasOwnProperty }}:{{ query.hasOwnProperty }}:{{ Object.keys(query).join(',') }}</p>
   <button @click="router.visit('/query-keys?hasOwnProperty=next&added=1', { preserveState: true })">Update query</button>
+</template>`,
+  );
+  writeFileSync(
+    join(fixture.root, 'pages/race-slow.server.ts'),
+    `import { defineHandler } from 'void';
+
+export type Props = Readonly<{ renderedAt: string }>;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+export const loader = defineHandler<Props>(async (c) => {
+  if (c.req.query('delay')) {
+    await sleep(5000);
+  }
+  return { renderedAt: new Date().toISOString() };
+});
+`,
+  );
+  writeFileSync(
+    join(fixture.root, 'pages/race-slow.vue'),
+    `<script setup lang="ts">
+import type { Props } from './race-slow.server.ts';
+
+const { renderedAt } = defineProps<Props>();
+</script>
+<template>
+  <p id="race-slow">{{ renderedAt }}</p>
+</template>`,
+  );
+  writeFileSync(
+    join(fixture.root, 'pages/race.vue'),
+    `<script setup lang="ts">
+import { onMounted } from 'vue';
+import { useNavigation, useRouter } from '@void/vue';
+
+type RaceHook = {
+  start(): Promise<void>;
+  shallow(): Promise<void>;
+};
+
+const router = useRouter();
+const navigation = useNavigation();
+
+onMounted(() => {
+  (window as Window & { __race?: RaceHook }).__race = {
+    start: () => router.visit('/race-slow?delay=1', { viewTransition: true }),
+    shallow: () => router.visit('?p=c', { shallow: true }),
+  };
+});
+</script>
+<template>
+  <p id="race-nav">{{ navigation.state }}</p>
+  <p id="race-url">{{ router.url.pathname + router.url.search }}</p>
+</template>`,
+  );
+  writeFileSync(
+    join(fixture.root, 'pages/probe.server.ts'),
+    `import { defineHandler } from 'void';
+
+export type Props = Readonly<{ renderedAt: string }>;
+
+export const loader = defineHandler<Props>(async () => {
+  return { renderedAt: new Date().toISOString() };
+});
+`,
+  );
+  writeFileSync(
+    join(fixture.root, 'pages/probe.vue'),
+    `<script setup lang="ts">
+import { onMounted } from 'vue';
+import { useRouter } from '@void/vue';
+import type { Props } from './probe.server.ts';
+
+const { renderedAt } = defineProps<Props>();
+const router = useRouter();
+
+onMounted(() => {
+  (window as Window & { __probe?: typeof router }).__probe = router;
+});
+</script>
+<template>
+  <p id="probe-rendered-at">{{ renderedAt }}</p>
+  <p id="probe-url">{{ router.url.pathname + router.url.search }}</p>
 </template>`,
   );
   browser = await launchPagesBrowser();
@@ -99,6 +191,156 @@ async function waitForViteHmr(page: Page) {
 function defineClientTests(getBase: () => string, coverage: 'smoke' | 'full' = 'full') {
   const clientSuite = coverage === 'smoke' ? describe : describe.concurrent;
   clientSuite('shared client behavior', () => registerClientTests(getBase, coverage));
+  describe.concurrent('pending view transition', () => defineTransitionRaceTests(getBase));
+  describe.concurrent('shallow visits', () => defineShallowVisitTests(getBase));
+}
+
+/** A shallow visit leaves the original history entry with its loader data on Back. */
+function defineShallowVisitTests(getBase: () => string) {
+  it('shows the arriving entry when Back returns to a fragmented URL a shallow visit reused', async () => {
+    const page = await browser.newPage();
+    try {
+      await page.goto(getBase() + '/probe?p=a#top');
+      await page.waitForSelector('#app[data-hydrated="true"]');
+      await page.waitForFunction(
+        () => Boolean((window as Window & { __probe?: unknown }).__probe),
+        undefined,
+        { timeout: 15_000 },
+      );
+      const outcome = await page.evaluate(async () => {
+        const router = (
+          window as Window & {
+            __probe?: {
+              visit(url: string, options?: { shallow?: boolean; replace?: boolean }): Promise<void>;
+            };
+          }
+        ).__probe;
+        if (!router) {
+          return null;
+        }
+        const stamp = () => document.getElementById('probe-rendered-at')?.textContent ?? '';
+        const requests: Array<string> = [];
+        const original = window.fetch.bind(window);
+        window.fetch = (input, init) => {
+          requests.push(String(input instanceof Request ? input.url : input));
+          return original(input, init);
+        };
+
+        // A full visit renders ?p=b, then a shallow replace reuses its entry with ?p=a.
+        await router.visit('/probe?p=b');
+        await new Promise((resolve) => {
+          setTimeout(resolve, 200);
+        });
+        const bStamp = stamp();
+        await router.visit('?p=a', { shallow: true, replace: true });
+        await new Promise((resolve) => {
+          setTimeout(resolve, 100);
+        });
+
+        const beforeBack = requests.length;
+        history.back();
+        await new Promise((resolve) => {
+          setTimeout(resolve, 2000);
+        });
+
+        return {
+          bStamp,
+          afterBackUrl: location.pathname + location.search + location.hash,
+          afterBackStamp: stamp(),
+          fetchesOnBack: requests.length - beforeBack,
+        };
+      });
+
+      expect(outcome).not.toBeNull();
+      expect(outcome?.afterBackUrl).toBe('/probe?p=a#top');
+      expect(outcome?.afterBackStamp).not.toBe(outcome?.bStamp);
+      expect(outcome?.fetchesOnBack).toBe(1);
+    } finally {
+      await page.context().close();
+    }
+  });
+}
+
+/** A shallow visit must not take the pending slot of a slow visit with a view transition. */
+function defineTransitionRaceTests(getBase: () => string) {
+  it('keeps the transition and the indicator of a loading visit', async () => {
+    const page = await browser.newPage();
+    try {
+      await page.goto(getBase() + '/race');
+      await page.waitForSelector('#race-nav');
+      // Hooks are installed on mount, so the page is interactive once one exists.
+      await page.waitForFunction(
+        () => Boolean((window as Window & { __race?: unknown }).__race),
+        undefined,
+        { timeout: 15_000 },
+      );
+
+      const outcome = await page.evaluate(async () => {
+        const race = (
+          window as Window & {
+            __race?: { start(): Promise<void>; shallow(): Promise<void> };
+          }
+        ).__race;
+        if (!race) {
+          return null;
+        }
+        const waitFor = async (predicate: () => boolean, budget: number) => {
+          const started = Date.now();
+          while (Date.now() - started < budget) {
+            if (predicate()) {
+              return true;
+            }
+            await new Promise((resolve) => {
+              setTimeout(resolve, 16);
+            });
+          }
+          return false;
+        };
+        const navigationState = () => document.getElementById('race-nav')?.textContent ?? '';
+
+        const slow = race.start();
+        const sawLoading = await waitFor(() => navigationState() === 'loading', 10_000);
+        let shallowError = '';
+        try {
+          await race.shallow();
+        } catch (error) {
+          shallowError = String(error);
+        }
+        const afterShallowUrl = location.pathname + location.search;
+        const afterShallowNavigation = navigationState();
+        const settled = await Promise.race([
+          slow.then(
+            () => 'resolved',
+            () => 'rejected',
+          ),
+          new Promise((resolve) => {
+            setTimeout(() => resolve('timeout'), 20_000);
+          }),
+        ]);
+        const rendered = await waitFor(() => Boolean(document.getElementById('race-slow')), 20_000);
+        return {
+          sawLoading,
+          shallowError,
+          afterShallowUrl,
+          afterShallowNavigation,
+          settled,
+          rendered,
+          finalUrl: location.pathname + location.search,
+        };
+      });
+
+      expect(outcome).not.toBeNull();
+      expect(outcome?.sawLoading).toBe(true);
+      expect(outcome?.shallowError).toBe('');
+      expect(outcome?.afterShallowUrl).toBe('/race?p=c');
+      expect(outcome?.afterShallowNavigation).toBe('loading');
+      expect(outcome?.settled).toBe('resolved');
+      expect(outcome?.rendered).toBe(true);
+      expect(outcome?.finalUrl).toBe('/race-slow?delay=1');
+    } finally {
+      await page.context().close();
+    }
+  });
 }
 
 function registerClientTests(getBase: () => string, coverage: 'smoke' | 'full') {
@@ -238,6 +480,7 @@ describe('vue-pages client (dev)', () => {
   });
 
   registerSharedDevSsrTest({ getBase: () => DEV_BASE, framework: 'Vue' });
+  registerSharedLiveStatusDevTest({ getBase: () => DEV_BASE, getBrowser: () => browser });
 
   defineClientTests(() => DEV_BASE, 'smoke');
   defineSharedIslandTests(

@@ -7,6 +7,7 @@ import {
   readLoginConnection,
   readLoginRevision,
 } from '../auth/configuration.ts';
+import { accountsRefusedAtNextSignIn, readAdmissionState } from '../auth/identities.ts';
 import {
   countInvitations,
   createInvitation,
@@ -78,11 +79,12 @@ function entryTarget(entry: AllowlistEntry): Record<string, string> {
 }
 
 export async function getOperatorSignup(context: Context<ApiEnv>) {
-  const [raw, entries, settings, connectionRows] = await Promise.all([
+  const [raw, entries, settings, connectionRows, admission] = await Promise.all([
     context.env.ROUTING.get('signup:enabled'),
     getAllowlist(context.env.ROUTING),
     readAuthSettings(context.get('db')),
     context.get('db').select().from(platformLoginConnections).orderBy(platformLoginConnections.id),
+    readAdmissionState(context.get('db'), context.env),
   ]);
   const restricted = settings
     ? settings.admission.mode !== 'public'
@@ -92,6 +94,10 @@ export async function getOperatorSignup(context: Context<ApiEnv>) {
     restricted,
     signupsOpen: !restricted,
     ...(settings ? { admission: settings.admission } : {}),
+    // Accounts the saved rules no longer admit, such as ones that joined while signup was open.
+    refusedAtNextSignIn: admission
+      ? await accountsRefusedAtNextSignIn(context.get('db'), admission)
+      : { total: 0, accounts: [] },
     entries: await getAllowlistEntryStatuses(context.get('db'), entries),
     connections: await Promise.all(
       connectionRows.map(async (connection) => {
@@ -119,9 +125,19 @@ export async function setOperatorSignup(
   const action = enabled ? 'signup.restrict' : 'signup.open';
   const target = { restrictionsEnabled: enabled };
   if (dryRun) {
+    const current = await readAdmissionState(context.get('db'), context.env);
     return preview(action, target, {
       previousRestrictionsEnabled: previous,
       effect: enabled ? 'Only allowlisted users may sign up.' : 'All users may sign up.',
+      ...(current && enabled
+        ? {
+            refusedAtNextSignIn: await accountsRefusedAtNextSignIn(
+              context.get('db'),
+              { ...current, admission: { mode: 'restricted' } },
+              current,
+            ),
+          }
+        : {}),
     });
   }
   await context.get('db').transaction(async (transaction) => {
@@ -228,7 +244,19 @@ export async function removeOperatorSignup(
   }
   const target = entryTarget(candidate);
   if (dryRun) {
-    return preview(`signup.${action}`, target, { removed });
+    const current = await readAdmissionState(context.get('db'), context.env);
+    return preview(`signup.${action}`, target, {
+      removed,
+      ...(current
+        ? {
+            refusedAtNextSignIn: await accountsRefusedAtNextSignIn(
+              context.get('db'),
+              { ...current, allowlist: entries.filter((entry) => !sameEntry(entry, candidate)) },
+              current,
+            ),
+          }
+        : {}),
+    });
   }
   await putAllowlist(
     context.env.ROUTING,

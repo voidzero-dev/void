@@ -130,7 +130,7 @@ function splitMySqlStatements(sql: string): Array<MySqlMigrationStatement> {
  * The index after the quoted string or name that opens at `open`. Pass `backslashEscapes: false`
  * for a server in `NO_BACKSLASH_ESCAPES` mode, where a backslash is an ordinary character.
  */
-export function skipMySqlQuoted(
+function skipMySqlQuoted(
   sql: string,
   open: number,
   quote: string,

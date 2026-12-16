@@ -828,6 +828,7 @@ export async function runInstalledPlatformCommand(
           checkpoint: databaseLock?.checkpoint,
           assertWorkflowRollbackSafe: databaseLock?.assertWorkflowRollbackSafe,
           assertFlagsRollbackSafe: databaseLock?.assertFlagsRollbackSafe,
+          assertProjectLimitsRollbackSafe: databaseLock?.assertProjectLimitsRollbackSafe,
           liftProjectZeroTrustFence: databaseLock?.liftProjectZeroTrustFence,
           prepareDatabase: databaseLock?.prepareDatabase,
           prepareSandboxDrain: databaseLock?.prepareSandboxDrain,
@@ -1180,7 +1181,7 @@ export function resolvePlatformRuntimeTokenToPreflight(
  * on. Returns nothing when the Workers keep their pair, or when the assets
  * bucket is created by this run and cannot answer yet.
  */
-export function resolvePlatformR2PairToPreflight(
+function resolvePlatformR2PairToPreflight(
   plan: {
     actions: ReadonlyArray<{ action: string; key: string; kind: string; name: string }>;
   },

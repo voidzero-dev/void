@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { createPageNavigationEngine } from '../../src/pages/navigation-engine.ts';
 import { parseCacheFor } from '../../src/pages/prefetch.ts';
+import { createScrollRestoration } from '../../src/pages/scroll-restoration.ts';
 
 async function setup(
   state: Record<string, unknown> | null = null,
@@ -68,6 +69,7 @@ async function setup(
           ? { getAttribute: () => null }
           : (elements[id] ?? null),
     head: { querySelectorAll: () => [], querySelector: () => null },
+    querySelector: () => null,
   });
   const engine = await createPageNavigationEngine({
     adapter: {
@@ -113,6 +115,81 @@ async function departedPage(options?: Parameters<typeof setup>[2]) {
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+function stubTraversalGlobals() {
+  const positions = new Map<string, string>();
+  const windowStub = {
+    location: { origin: 'http://localhost', pathname: '/', search: '', hash: '' },
+    scrollX: 0,
+    scrollY: 0,
+    addEventListener: vi.fn(),
+  };
+  const updateHistory = (
+    next: Record<string, unknown>,
+    _title: string,
+    url?: string | URL | null,
+  ) => {
+    historyStub.state = next;
+    if (url !== null && url !== undefined) {
+      const target = new URL(url, windowStub.location.origin);
+      Object.assign(windowStub.location, {
+        pathname: target.pathname,
+        search: target.search,
+        hash: target.hash,
+      });
+    }
+  };
+  const historyStub: { state: unknown; replaceState: unknown; pushState: unknown } = {
+    state: null,
+    replaceState: vi.fn(updateHistory),
+    pushState: vi.fn(updateHistory),
+  };
+  vi.stubGlobal('window', windowStub);
+  vi.stubGlobal('history', { ...historyStub, scrollRestoration: 'auto' });
+  return { window: windowStub, history: historyStub, positions };
+}
+
+describe('scroll positions across history traversal', () => {
+  it('keeps a position with the entry it was rendered in when traversal outruns the page', () => {
+    stubTraversalGlobals();
+    const restore = createScrollRestoration();
+    restore.start();
+    restore.commit();
+    const first = restore.currentKey;
+    expect(first).not.toBeNull();
+
+    window.scrollY = 300;
+    restore.save();
+    restore.writeHistory('/b', false);
+    restore.commit();
+    const second = restore.currentKey;
+    expect(second).not.toBeNull();
+    expect(second).not.toBe(first);
+
+    window.scrollY = 500;
+    // Back to the first entry, Forward before its page loads, then Back again.
+    window.location.pathname = '/';
+    expect(restore.pop({ __voidScrollKey: first })).toEqual({ x: 0, y: 300 });
+    window.location.pathname = '/b';
+    restore.pop({ __voidScrollKey: second });
+    window.location.pathname = '/';
+    expect(restore.pop({ __voidScrollKey: first })).toEqual({ x: 0, y: 300 });
+  });
+
+  it('marks a fragment entry created without state as a fresh fragment navigation', () => {
+    stubTraversalGlobals();
+    const restore = createScrollRestoration();
+    restore.start();
+    restore.commit();
+    const first = restore.currentKey;
+    expect(first).not.toBeNull();
+
+    window.location.hash = '#top';
+    expect(restore.pop(null)).toBeNull();
+    expect(restore.incomingFragment).toBe(true);
+    expect(restore.incomingKey).not.toBe(first);
+  });
 });
 
 describe('Pages scroll restoration', () => {
@@ -451,6 +528,38 @@ describe('Pages scroll restoration', () => {
       page.engine.commitInitialRender();
       expect(page.window.scrollTo).not.toHaveBeenCalled();
       expect(page.window.scrollY).toBe(120);
+    });
+
+    it('leaves a fresh entry with a hash where the browser or reader put it', async () => {
+      const target = { scrollIntoView: vi.fn() };
+      const page = await setup({ app: 'new entry' }, undefined, {
+        ...disabled,
+        elements: { api: target },
+        hash: '#api',
+        navigationType: 'navigate',
+      });
+      page.window.scrollY = 120;
+      page.engine.start();
+      page.engine.commitInitialRender();
+      expect(target.scrollIntoView).not.toHaveBeenCalled();
+      expect(page.window.scrollTo).not.toHaveBeenCalled();
+      expect(page.window.scrollY).toBe(120);
+    });
+
+    it('scrolls a fresh entry to the hash target its render created', async () => {
+      const elements: Record<string, object> = {};
+      const page = await setup({ app: 'new entry' }, undefined, {
+        ...disabled,
+        elements,
+        hash: '#api',
+        navigationType: 'navigate',
+      });
+      page.engine.start();
+      const target = { scrollIntoView: vi.fn() };
+      elements.api = target;
+      page.engine.commitInitialRender();
+      expect(target.scrollIntoView).toHaveBeenCalledOnce();
+      expect(page.window.scrollTo).not.toHaveBeenCalled();
     });
 
     it('does not reset over a navigation that starts before the first render commits', async () => {

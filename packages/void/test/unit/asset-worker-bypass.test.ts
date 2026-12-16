@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vite-plus/test';
 import {
   GENERATED_ASSET_HEADERS_MARKER,
-  isAssetBypassRule,
   isGeneratedAssetHeaders,
   normalizeAssetsDir,
   patternCanReachUnder,
@@ -41,6 +40,60 @@ const svgFiles = Array.from(
   { length: 120 },
   (_, i) => `assets/a-${String(i).padStart(3, '0')}.svg`,
 );
+
+describe('public file bypass', () => {
+  it('keeps HTML, reserved paths and routes on the Worker, even without chunks', () => {
+    const plan = resolveAssetWorkerBypass(
+      facts({
+        clientAssets: [],
+        authEnabled: true,
+        patterns: [
+          '/feed.xml',
+          '/blog/:id',
+          '/posts/[id].json',
+          '/docs/:path{.+}',
+          '/shop/*',
+          '/item.txt/*',
+        ],
+        publicFiles: [
+          'feed.xml',
+          'blog/foo.png',
+          'posts/1.json',
+          'docs/a/b.png',
+          'item.txt',
+          'shop/info.css',
+          '__void/ready.txt',
+          'api/auth/session.json',
+          'index.html',
+          'help.HTM',
+          'not plain.txt',
+          'a'.repeat(95) + '.txt',
+          'icons/logo.svg',
+          'robots.txt',
+        ],
+      }),
+    );
+    expect(plan).toEqual({
+      runWorkerFirst: ['/**', '!/icons/logo.svg', '!/robots.txt'],
+      headers: null,
+    });
+  });
+
+  it('uses only the slots left after chunks and keeps HTTPS redirects on public files', () => {
+    const publicFiles = ['favicon.ico', 'robots.txt'];
+    const plan = resolveAssetWorkerBypass(
+      facts({ clientAssets: clientAssets(files(98)), publicFiles }),
+    );
+    expect(plan?.runWorkerFirst).toEqual([
+      '/**',
+      ...files(98).map((file) => '!/' + file),
+      '!/favicon.ico',
+    ]);
+    expect(resolveAssetWorkerBypass(facts({ alwaysUseHttps: true, publicFiles }))).toEqual(
+      resolveAssetWorkerBypass(facts({ alwaysUseHttps: true })),
+    );
+  });
+});
 
 describe('patternCanReachUnder', () => {
   it.each(['/assets/:id', '/:a/:b', '/:slug{.+}', '*', '/*', '/Assets/x', '/assets/*'])(
@@ -317,17 +370,6 @@ describe('resolveAssetWorkerBypass for output: "static" Pages builds', () => {
       resolveAssetWorkerBypass(facts({ serverPatterns: ['/products'], ...overrides }))
         ?.runWorkerFirst,
     ).toEqual(chunkRule);
-  });
-});
-
-describe('isAssetBypassRule', () => {
-  it('recognises only /** followed by negative rules in the assets folder', () => {
-    expect(isAssetBypassRule(['/**', '!/assets/a-12345678.js'], '/assets/')).toBe(true);
-    expect(isAssetBypassRule(['/**'], 'assets')).toBe(false);
-    expect(isAssetBypassRule(['/**', '/x'], 'assets')).toBe(false);
-    expect(isAssetBypassRule(['/**', '!/other/a-12345678.js'], 'assets')).toBe(false);
-    expect(isAssetBypassRule(['/api/*', '!/assets/a-12345678.js'], 'assets')).toBe(false);
-    expect(isAssetBypassRule(true, 'assets')).toBe(false);
   });
 });
 

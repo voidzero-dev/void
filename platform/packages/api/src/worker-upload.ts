@@ -51,19 +51,25 @@ export const WORKER_UPLOAD_MIN_ATTEMPT_MS = 60_000;
 export const WORKER_UPLOAD_OUT_OF_TIME =
   'The deployment ran out of time before the Worker upload could start. Deploy again.';
 
+export const DURABLE_OBJECT_UPLOAD_OUT_OF_TIME =
+  'The deployment ran out of time before the custom Durable Object upload could start. Deploy again.';
+
 /**
  * When an upload must end (epoch ms): `WORKER_UPLOAD_BUDGET_MS` from now, or
  * `runDeadline`, the end of the deployment run, if that comes first. Throws
- * when the run leaves less than one attempt, rather than start an upload that
- * cannot finish.
+ * `outOfTime` when the run leaves less than one attempt, rather than start an
+ * upload that cannot finish.
  */
-export function workerUploadDeadline(runDeadline: number | undefined): number {
+export function workerUploadDeadline(
+  runDeadline: number | undefined,
+  outOfTime = WORKER_UPLOAD_OUT_OF_TIME,
+): number {
   const now = Date.now();
   if (runDeadline === undefined) {
     return now + WORKER_UPLOAD_BUDGET_MS;
   }
   if (runDeadline - now < WORKER_UPLOAD_MIN_ATTEMPT_MS) {
-    throw new Error(WORKER_UPLOAD_OUT_OF_TIME);
+    throw new Error(outOfTime);
   }
   return Math.min(now + WORKER_UPLOAD_BUDGET_MS, runDeadline);
 }

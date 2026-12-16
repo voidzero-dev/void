@@ -13,19 +13,19 @@ type BuildLogRecord = Awaited<ReturnType<typeof buildLogs>> & { id: string };
 type BuildStatusRecord = { id: string; status: string; terminal: boolean };
 type DeploymentLogRecord = Awaited<ReturnType<typeof deploymentLogs>> & { id: string };
 
-export const buildLogsDataView = dataView<BuildLogRecord>('AdminBuildLogs')({
+const buildLogsDataView = dataView<BuildLogRecord>('AdminBuildLogs')({
   id: true,
   lines: true,
   lastSeq: true,
   terminal: true,
   logsComplete: true,
 });
-export const buildStatusDataView = dataView<BuildStatusRecord>('AdminBuildStatus')({
+const buildStatusDataView = dataView<BuildStatusRecord>('AdminBuildStatus')({
   id: true,
   status: true,
   terminal: true,
 });
-export const deploymentLogsDataView = dataView<DeploymentLogRecord>('AdminDeploymentLogs')({
+const deploymentLogsDataView = dataView<DeploymentLogRecord>('AdminDeploymentLogs')({
   id: true,
   data: true,
   runtimeLogs: true,

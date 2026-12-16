@@ -293,7 +293,7 @@ function readQuoted(text: string, from: number): string | null {
 }
 
 /** Relative specifiers after `from`, `import` and `import(`; plain text scan, no regex. */
-export function relativeImports(text: string): Array<string> {
+function relativeImports(text: string): Array<string> {
   const found: Array<string> = [];
   const take = (specifier: string | null) => {
     if (specifier !== null && (specifier.startsWith('./') || specifier.startsWith('../'))) {

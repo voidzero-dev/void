@@ -45,17 +45,17 @@ it('starts costly files across projects without crossing phase barriers or delay
 });
 
 it('uses measured fixture estimates when no local result exists', async () => {
-  const angular = specification(
+  const long = specification(
     'parallel-integration',
-    'packages/void/test/integration/analog.test.ts',
+    'packages/void/test/integration/astro.test.ts',
   );
   const unknown = specification('unit', 'new-test.ts');
   const short = specification(
     'parallel-integration',
     'packages/void/test/integration/trigger-auth.test.ts',
   );
-  expect(await new SuiteSequencer(context(new Map())).sort([short, unknown, angular])).toEqual([
-    angular,
+  expect(await new SuiteSequencer(context(new Map())).sort([short, unknown, long])).toEqual([
+    long,
     unknown,
     short,
   ]);

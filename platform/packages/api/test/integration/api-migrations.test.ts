@@ -1472,6 +1472,57 @@ describe('POST /projects/:id/migrations/apply', () => {
     });
   });
 
+  it('applies a trigger replace without the pragma but blocks a bare trigger drop', async () => {
+    // `void db generate` changes a trigger with a same-name DROP and CREATE, and a trigger
+    // body is stored rather than run, so neither is destructive. Dropping a trigger outright
+    // still removes behavior and needs the pragma.
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id, 'trigger-replace');
+    await insertD1Resource(env.db, project.id);
+
+    const state = createD1State();
+    mockCfApi({ queryD1: makeQueryD1(state) });
+
+    const apply = (migrations: Array<{ name: string; sql: string }>) =>
+      app.fetch(
+        authedReq(`/projects/${project.id}/migrations/apply`, user.jwt, {
+          method: 'POST',
+          body: JSON.stringify({ migrations }),
+        }),
+        env,
+      );
+    const replace = {
+      name: '001_triggers.sql',
+      sql: [
+        'DROP TRIGGER `posts_audit`;',
+        '--> statement-breakpoint',
+        'CREATE TRIGGER `posts_audit` -- void:managed',
+        'AFTER DELETE ON `posts`',
+        'FOR EACH ROW',
+        'BEGIN',
+        '  DELETE FROM `comments` WHERE post_id = OLD.`id`;',
+        'END;',
+      ].join('\n'),
+    };
+
+    const replaced = await apply([replace]);
+    expect(replaced.status).toBe(200);
+    expect(await replaced.json()).toEqual({
+      ok: true,
+      applied: ['001_triggers.sql'],
+      skipped: [],
+    });
+
+    const dropped = await apply([
+      replace,
+      { name: '002_drop.sql', sql: 'DROP TRIGGER posts_audit;' },
+    ]);
+    expect(dropped.status).toBe(400);
+    const body = await dropped.json<{ ok: boolean; error: string }>();
+    expect(body.error).toContain('002_drop.sql');
+    expect(body.error).toContain('void:allow-destructive');
+  });
+
   it('blocks a destructive migration with an upper-case pragma variant', async () => {
     // The pragma match is exact casing — "-- VOID:ALLOW-DESTRUCTIVE"
     // must stay blocked even though the intent is obvious. This pins
@@ -2384,13 +2435,11 @@ describe('POST /projects/:id/migrations/apply', () => {
     expect(state.queries.find((q) => /INSERT\s+OR\s+REPLACE\s+INTO/i.test(q.sql))).toBeUndefined();
   });
 
-  it('blocks a trigger body containing unbounded DELETE', async () => {
-    // The outer `CREATE TRIGGER` is benign DDL, but its body can contain
-    // any statement the engine supports — including unbounded
-    // DELETE/UPDATE/DROP. The guard must catch destructive DML nested in
-    // a BEGIN…END block.
+  it('does not treat a stored trigger body as a write', async () => {
+    // A trigger's body is stored, not run, when the migration applies, so its writes can't
+    // delete data then. `void db generate` writes triggers like these from the schema.
     const user = await createTestUser(env.db);
-    const project = await createTestProject(env.db, user.id, 'r25f3-trigger-delete');
+    const project = await createTestProject(env.db, user.id, 'trigger-body-stored');
     await insertD1Resource(env.db, project.id);
 
     const state = createD1State();
@@ -2405,57 +2454,28 @@ describe('POST /projects/:id/migrations/apply', () => {
               name: '001_trigger.sql',
               sql: 'CREATE TRIGGER t AFTER INSERT ON logs BEGIN DELETE FROM old_logs; END',
             },
-          ],
-        }),
-      }),
-      env,
-    );
-    expect(res.status).toBe(400);
-    const body = await res.json<{ error: string }>();
-    expect(body.error).toContain('001_trigger.sql');
-    expect(body.error).toContain('void:allow-destructive');
-    expect(state.queries.find((q) => /DELETE\s+FROM\s+old_logs/i.test(q.sql))).toBeUndefined();
-  });
-
-  it('blocks a TEMP TRIGGER body containing unbounded UPDATE', async () => {
-    // SQLite accepts the `TEMP` (and `TEMPORARY`) qualifier between
-    // CREATE and TRIGGER. The trigger-body detector must accept both
-    // forms so the temp qualifier can't be used to sidestep the recursion.
-    const user = await createTestUser(env.db);
-    const project = await createTestProject(env.db, user.id, 'r25f3-temp-trigger');
-    await insertD1Resource(env.db, project.id);
-
-    const state = createD1State();
-    mockCfApi({ queryD1: makeQueryD1(state) });
-
-    const res = await app.fetch(
-      authedReq(`/projects/${project.id}/migrations/apply`, user.jwt, {
-        method: 'POST',
-        body: JSON.stringify({
-          migrations: [
             {
-              name: '001_temp_trigger.sql',
-              sql: 'CREATE TEMP TRIGGER t AFTER INSERT ON x BEGIN UPDATE x SET y = NULL; END',
+              name: '002_temp_trigger.sql',
+              sql: 'CREATE TEMP TRIGGER u AFTER INSERT ON x BEGIN UPDATE x SET y = NULL; END',
             },
           ],
         }),
       }),
       env,
     );
-    expect(res.status).toBe(400);
-    const body = await res.json<{ error: string }>();
-    expect(body.error).toContain('001_temp_trigger.sql');
-    expect(body.error).toContain('void:allow-destructive');
-    expect(state.queries.find((q) => /UPDATE\s+x\s+SET/i.test(q.sql))).toBeUndefined();
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({
+      ok: true,
+      applied: ['001_trigger.sql', '002_temp_trigger.sql'],
+      skipped: [],
+    });
   });
 
-  it('blocks a trigger body containing DROP TABLE', async () => {
-    // Triggers can execute DDL as well as DML. A CREATE TRIGGER whose
-    // body drops a table still bypasses the outer destructive-DDL regex
-    // set — the recursion must re-run the full destructive check on the
-    // body so inner DDL is also caught.
+  it('still checks the statements after a trigger', async () => {
+    // The trigger body is kept whole up to its END, and the statement after it is checked
+    // on its own.
     const user = await createTestUser(env.db);
-    const project = await createTestProject(env.db, user.id, 'r25f3-trigger-drop');
+    const project = await createTestProject(env.db, user.id, 'trigger-then-drop');
     await insertD1Resource(env.db, project.id);
 
     const state = createD1State();
@@ -2468,7 +2488,7 @@ describe('POST /projects/:id/migrations/apply', () => {
           migrations: [
             {
               name: '001_trigger_drop.sql',
-              sql: 'CREATE TRIGGER t AFTER INSERT ON x BEGIN DROP TABLE legacy; END',
+              sql: 'CREATE TRIGGER t AFTER INSERT ON x BEGIN SELECT CASE WHEN 1 THEN 1 END; END; DROP TABLE legacy;',
             },
           ],
         }),

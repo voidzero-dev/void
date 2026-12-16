@@ -171,6 +171,17 @@ export function mergeWorkerBindings(
   // wrangler settings instead of letting the Cloudflare plugin concatenate
   // them with generated rules. This preserves static-first behavior for
   // API-only apps while avoiding asset-served HTML bypassing middleware.
+  // An app's own `run_worker_first` would change which layer answers Void's routes, so a
+  // Void-routed app can't set it. Framework apps and `--dir` static deploys still pass it on.
+  if (
+    workerConfig.assets &&
+    !application.framework &&
+    config.cloudflare?.assets?.run_worker_first !== undefined
+  ) {
+    throw new Error(
+      'Void sets cloudflare.assets.run_worker_first from your routes, so void.config.ts cannot set it. Remove it. For paths that need the Worker first, add a route or middleware.',
+    );
+  }
   if (workerConfig.assets && resolved.assets) {
     delete (resolved.assets as Record<string, unknown>).not_found_handling;
     delete (resolved.assets as Record<string, unknown>).run_worker_first;

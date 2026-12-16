@@ -32,6 +32,7 @@ import {
 import { VoidAssetRewriteError } from '../handler/index.ts';
 import type { CloudContext } from '../handler/index.ts';
 import { convertReturnValue } from '../handler/response.ts';
+import { getRequestScope, openRequest } from '../request-scope.ts';
 import { ASSET_EXTENSIONS } from './assets.ts';
 import { markRouteResponse, markRuleCachePolicy } from './cache-policy-source.ts';
 import { markRouteHandler } from './pages.ts';
@@ -41,6 +42,15 @@ import type { SegmentParams } from './segment-params.ts';
 import { isUnchangedStaticAsset, markStaticAsset } from './static-asset-marker.ts';
 import { intentionalNotFoundRequests } from './worker.ts';
 export { createErrorRenderer } from './errors.ts';
+
+/**
+ * @internal Run `fn` as a Node target's request, unless one is open. Node targets have no
+ * Worker entry around the app, so the app opens each request, including prerender path
+ * discovery, which runs outside the routed app.
+ */
+export function withNodeRequest<T>(fn: () => T): T {
+  return getRequestScope() ? fn() : openRequest(fn, true);
+}
 // Generated routes take Hono from here. Importing it by file path instead gives a dev Worker a
 // second copy beside the one this runtime imports, loaded as one request for each Hono file.
 export { Hono } from 'hono';
@@ -64,6 +74,7 @@ export type RoutingContext = Context & {
   rewrite: (path: string | RouteDestination) => Promise<Response>;
   originalUrl: () => URL | null;
   isRewritten: () => boolean;
+  isPageRequest: () => boolean;
   isClientNavigation: () => boolean;
   isPrefetch: () => boolean;
 };
@@ -77,6 +88,8 @@ export type RoutingRuntime = {
   routingMiddleware: (rules: Array<RoutingRule>) => MiddlewareHandler;
   headerMiddleware: (rules: Array<RoutingHeaderRule>, phase?: 'auth-error') => MiddlewareHandler;
   applyFallback: (context: Context, rules: Array<RoutingRule>) => Promise<Response | undefined>;
+  /** Whether `applyFallback` would answer this request with one of `rules`. */
+  answersWithFallback: (context: Context, rules: Array<RoutingRule>) => boolean;
   markNoMatch: (request: Request, response: Response) => Response;
   onError: (handler: ErrorHandler) => void;
   directoryMiddleware: (
@@ -281,6 +294,8 @@ export function createRoutingRuntime(
       status: response.status,
       statusText: response.statusText,
       headers,
+      // workerd only builds a 101 that carries its socket.
+      webSocket: response.webSocket,
     });
   };
   const dispatch = async (request: Request, c: Context, trace: string): Promise<Response> => {
@@ -330,12 +345,8 @@ export function createRoutingRuntime(
         : `[void] failed to compile route pattern ${JSON.stringify(pattern)}: ${detail}`,
     );
   };
-  const applyRules = async (
-    c: Context,
-    rules: Array<RoutingRule>,
-    fallback: boolean,
-  ): Promise<Response | undefined> => {
-    const url = new URL(c.req.url);
+  // The first rule for this URL. Every matching rule answers, with a rewrite or a redirect.
+  const matchRule = (rules: Array<RoutingRule>, url: URL, report: boolean) => {
     for (const rule of rules) {
       if (rule.host && rule.host !== url.hostname) {
         continue;
@@ -343,13 +354,27 @@ export function createRoutingRuntime(
       try {
         compilePattern(rule.source);
       } catch (error) {
-        warn(rule.source, error, 'routing');
+        if (report) {
+          warn(rule.source, error, 'routing');
+        }
         continue;
       }
       const params = matchPatternCaptures(rule.source, url.pathname);
-      if (!params) {
-        continue;
+      if (params) {
+        return { rule, params };
       }
+    }
+    return undefined;
+  };
+  const applyRules = async (
+    c: Context,
+    rules: Array<RoutingRule>,
+    fallback: boolean,
+  ): Promise<Response | undefined> => {
+    const url = new URL(c.req.url);
+    const match = matchRule(rules, url, true);
+    if (match) {
+      const { rule, params } = match;
       const destination = substituteParams(rule.destination, params);
       if (rule.status === 200) {
         const q = destination.indexOf('?');
@@ -607,12 +632,14 @@ export function createRoutingRuntime(
       if (middlewareDiagnostic) {
         return c.text(middlewareDiagnostic, 500, { 'Cache-Control': 'no-store' });
       }
-      await requestContext.run(
-        options.nodeTarget
-          ? { request: c.req.raw }
-          : { request: c.req.raw, executionCtx: c.executionCtx },
-        next,
-      );
+      const run = () =>
+        requestContext.run(
+          options.nodeTarget
+            ? { request: c.req.raw }
+            : { request: c.req.raw, executionCtx: c.executionCtx },
+          next,
+        );
+      await (options.nodeTarget ? withNodeRequest(run) : run());
     },
     routingMiddleware: (rules) => async (c, next) => {
       if (originalUrls.has(c.req.raw)) {
@@ -704,6 +731,8 @@ export function createRoutingRuntime(
     },
     applyFallback: (c, rules) =>
       fallbackHandled.has(c.req.raw) ? Promise.resolve(undefined) : applyRules(c, rules, true),
+    answersWithFallback: (c, rules) =>
+      !fallbackHandled.has(c.req.raw) && matchRule(rules, new URL(c.req.url), false) !== undefined,
     markNoMatch,
   };
 }
@@ -821,7 +850,7 @@ export {
   createPageMutationHandler,
   createPagesFallback,
   renderDirectoryNotFound,
-  createNamedActionMarker,
+  createPageRouteMarker,
   markRouteHandler,
 } from './pages.ts';
 

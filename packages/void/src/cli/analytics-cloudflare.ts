@@ -19,9 +19,9 @@ import {
 import type { EmailFetch, ZoneByNameRead } from './email-cloudflare.ts';
 
 /** The OAuth scope that reads zone analytics. */
-export const ANALYTICS_READ_SCOPE = 'analytics.read';
+const ANALYTICS_READ_SCOPE = 'analytics.read';
 
-export const CLOUDFLARE_ANALYTICS_RANGES = ['24h', '7d', '30d'] as const;
+const CLOUDFLARE_ANALYTICS_RANGES = ['24h', '7d', '30d'] as const;
 export type CloudflareAnalyticsRange = (typeof CLOUDFLARE_ANALYTICS_RANGES)[number];
 
 export function isCloudflareAnalyticsRange(range: VisitRangeId): range is CloudflareAnalyticsRange {
@@ -161,7 +161,7 @@ export interface ZoneQueryInput {
 const FILTER_TYPE = 'ZoneHttpRequestsAdaptiveGroupsFilter_InputObject';
 
 /** The `httpRequestsAdaptiveGroups` filter fields this command sets. */
-export type AdaptiveFilter = {
+type AdaptiveFilter = {
   datetime_geq: string;
   datetime_lt: string;
   clientRequestHTTPHost_in: Array<string>;
@@ -284,7 +284,7 @@ function isoSeconds(date: Date): string {
 // ── Transport ──────────────────────────────────────────────────────────────────
 
 /** A GraphQL authorization refusal; the caller names the missing permission. */
-export class CloudflareAnalyticsAuthError extends Error {}
+class CloudflareAnalyticsAuthError extends Error {}
 
 /** The reply body as JSON, or `null` when it is not JSON. */
 async function readJson(response: Response): Promise<Record<string, unknown> | null> {
@@ -311,7 +311,7 @@ function isAuthzError(error: unknown): boolean {
  * POST one query to `{apiBaseUrl}/graphql` and read the zone's rows. The bearer goes only into
  * the header; every error text is scrubbed of it before it is thrown.
  */
-export async function postCloudflareGraphql<T>(
+async function postCloudflareGraphql<T>(
   fetchImpl: EmailFetch,
   bearer: string,
   apiBaseUrl: string,

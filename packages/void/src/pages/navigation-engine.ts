@@ -6,6 +6,7 @@ import {
   isStaleBuild,
   PAGE_ACTION_RESULT_HEADER,
   PAGES_BUILD_HEADER,
+  PAGES_BUILD_META,
   PAGES_PROTOCOL_VERSION,
 } from '@void/edge';
 import { parse } from 'devalue';
@@ -18,7 +19,6 @@ import {
 import { createActionErrorFromResponse, isAbortError } from './action-result.ts';
 import { pageBoundarySlots, clientPageError, showTerminalPageError } from './boundary-client.ts';
 import type { BoundaryManifest } from './boundary-plans.ts';
-import { pagesBuildId } from './build-id.ts';
 import { isPlainObject } from './form-value-equality.ts';
 import { initClientHead, applyClientHead } from './head-client.ts';
 import { matchRouterPage } from './match.ts';
@@ -52,7 +52,7 @@ function withoutActionKey(fetchUrl: string, pageUrl: string): string {
     : fetchUrl;
 }
 
-export type PageComponentModule<Component = unknown> = {
+type PageComponentModule<Component = unknown> = {
   default: Component;
   /** A page's client-side prefetch, called when Void prefetches the page or starts a visit to it. */
   prefetch?: unknown;
@@ -61,7 +61,7 @@ export type PageComponentModule<Component = unknown> = {
 };
 
 /** A page and the params its URL pattern captured. */
-export type PageRouteMatch = { id: string; params: Record<string, string> };
+type PageRouteMatch = { id: string; params: Record<string, string> };
 
 export type PageData = PageObject;
 
@@ -100,6 +100,12 @@ export type VisitOptions = {
   _popstate?: boolean;
   /** @internal Used by router.refresh() to refetch the current URL even when it has a hash */
   _refresh?: boolean;
+  /**
+   * Update the current page's query or hash without fetching page data. Use this for
+   * client-only state. Components that read the URL can re-render. Keeps scroll unless
+   * `preserveScroll` is false. Combine with `replace` to reuse the current history entry.
+   */
+  shallow?: boolean;
   /** @internal Used by actions: the page query they added to the URL, which redirects leave out */
   _preservedQuery?: string;
   /** @internal Receives an action result without changing the visit return value. */
@@ -175,6 +181,11 @@ export type PageNavigationResource<Component = unknown> = {
   method: string;
   options: VisitOptions;
   immediate: boolean;
+  /**
+   * The URL a visit wrote without rendering, such as a same-page hash or shallow visit.
+   * Route state follows it even though no page data arrives for it.
+   */
+  clientOnlyUrl?: string;
   shell: Promise<PageNavigationResult<Component> | undefined>;
   abort(): void;
   /** Resolves false when a newer visit has already set the URL, so nothing was committed. */
@@ -269,6 +280,11 @@ function withPageQuery(pageData: PageData, requestUrl: string): PageData {
   return pageData.query === undefined
     ? { ...pageData, query: pageUrlQuery(pageData.url || requestUrl) }
     : pageData;
+}
+
+/** The build of the document this tab started on, empty when it names none (dev, tests, older servers). */
+function readPageBuild(): string {
+  return document.querySelector(`meta[name="${PAGES_BUILD_META}"]`)?.getAttribute('content') ?? '';
 }
 
 function readInitialPageData(): PageData {
@@ -392,8 +408,8 @@ function findHashTarget(fragment: string): HTMLElement | null {
 }
 
 /**
- * How long a navigation keeps looking for a #hash target that is not rendered yet,
- * such as one inside Suspense or data fetched on the client.
+ * How long a navigation or the first render keeps looking for a #hash target that is not
+ * rendered yet, such as one inside Suspense or data fetched on the client.
  */
 const HASH_TARGET_WAIT_MS = 10_000;
 /** Input that shows the reader has moved on, so a late target must not move the page. */
@@ -460,6 +476,45 @@ function restoreScroll(
     // The target may render after the page commits. Scroll to it once it appears.
     waitForHashTarget(hash.slice(1));
   }
+}
+
+/** Why a visit cannot be shallow, or null when it can. */
+function shallowVisitError(
+  fetchUrl: string,
+  committedFetchUrl: string,
+  method: string,
+  options: VisitOptions,
+  traversalPending: boolean,
+): Error | null {
+  if (method !== 'GET') {
+    return new Error('Void Router: shallow visits only support GET.');
+  }
+  if (options.data) {
+    return new Error('Void Router: a shallow visit cannot send data.');
+  }
+  // The page on screen decides, not the address bar: a back/forward visit moves the bar
+  // before its page data arrives.
+  const target = new URL(fetchUrl, window.location.origin);
+  if (
+    target.origin !== window.location.origin ||
+    target.pathname !== pagePathOf(committedFetchUrl)
+  ) {
+    return new Error(
+      'Void Router: shallow visits only change the query and hash of the current page.',
+    );
+  }
+  // A back/forward entry never writes history, so a shallow write during one would leave the
+  // bar on this URL while the arriving page renders.
+  if (traversalPending) {
+    return new Error(
+      'Void Router: a shallow visit cannot run while a back or forward visit is loading.',
+    );
+  }
+  return null;
+}
+
+function pagePathOf(url: string): string {
+  return new URL(url, window.location.origin).pathname;
 }
 
 /** Why a page-data request was made. Only a prefetch is marked; a visit sends no `Purpose`. */
@@ -557,6 +612,9 @@ export async function createPageNavigationEngine<Component>(
   const prefetchTtl = (cacheFor: CacheForInput | undefined): CacheForResult =>
     cacheFor ? parseCacheFor(cacheFor) : PREFETCH_DEFAULT_CACHE_FOR;
 
+  // This tab's chunks belong to the build of the page it started on.
+  const pageBuild = readPageBuild();
+
   const hasBoundaries = Object.keys(config.boundaryManifest?.plans ?? {}).length > 0;
   const _prefetchCache = new PrefetchCache(PREFETCH_DEFAULT_CACHE_FOR);
   // Destinations whose page `prefetch` was called recently, keyed by `pagePrefetchKey()`. An entry holds until `staleAt`,
@@ -623,6 +681,9 @@ export async function createPageNavigationEngine<Component>(
   let _committedDeferredRegistry: DeferredRegistry | null = null;
   let _htmlDeferredRegistry: DeferredRegistry | null = null;
   let _currentFetchUrl = window.location.pathname + window.location.search;
+  // The URL the page on screen is visible at. A shallow visit moves it without changing the
+  // URL the page data came from.
+  let _currentUrl = _currentFetchUrl;
   let popStateHandler: ((url: string, options: VisitOptions) => void) | null = null;
   let initialScroll: RestoredScroll = null;
   const initialUrl = window.location.pathname + window.location.search + window.location.hash;
@@ -631,6 +692,17 @@ export async function createPageNavigationEngine<Component>(
   let _committedShared: PageData['shared'] = {};
   let _defaultHead: PageData['head'];
   const scrollRestoration = createScrollRestoration(SCROLL_RESTORATION);
+  // History entries that belong to the page on screen: the entry it rendered into, plus the
+  // entries same-page hash visits and shallow visits wrote. Back and forward between them
+  // renders nothing. Keys identify the entries, since two entries can share one URL.
+  const _renderedKeys = new Set<string>();
+
+  function addRenderedKey(): void {
+    const key = scrollRestoration.currentKey;
+    if (key) {
+      _renderedKeys.add(key);
+    }
+  }
 
   /**
    * The module whose exports in `PAGE_HOT_EXPORTS` the router reads. In dev, a hot update
@@ -1167,7 +1239,7 @@ export async function createPageNavigationEngine<Component>(
       headers: {
         'X-VoidPages': 'true',
         'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
-        ...buildHeaders(pagesBuildId()),
+        ...buildHeaders(pageBuild),
         Accept: 'application/json',
         Purpose: 'prefetch',
       },
@@ -1178,7 +1250,7 @@ export async function createPageNavigationEngine<Component>(
     }
     // A visit against a different deployment must take the guarded document reload path.
     const servedBy = response.headers.get(PAGES_BUILD_HEADER);
-    if (servedBy !== null && isStaleBuild(pagesBuildId(), servedBy)) {
+    if (servedBy !== null && isStaleBuild(pageBuild, servedBy)) {
       stalePrefetches.set(url, servedBy);
       return { data: null, reuse: 'visit' };
     }
@@ -1219,7 +1291,9 @@ export async function createPageNavigationEngine<Component>(
       scrollRestoration.writeHistory(effectiveFetchUrl + hash, !!options.replace);
     }
     _currentFetchUrl = effectiveFetchUrl;
+    _currentUrl = effectiveFetchUrl;
     scrollRestoration.commit();
+    addRenderedKey();
     restoreScroll(options._scrollPosition, hash);
   }
 
@@ -1506,7 +1580,7 @@ export async function createPageNavigationEngine<Component>(
       > = {
       'X-VoidPages': 'true',
       'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
-      ...buildHeaders(pagesBuildId()),
+      ...buildHeaders(pageBuild),
       Accept: 'application/json',
     };
     if (options._preservedQuery && method !== 'GET') {
@@ -1628,7 +1702,7 @@ export async function createPageNavigationEngine<Component>(
       // redirected to with a 303. A response that names no build, from an older
       // Void, is not evidence of a new one.
       const servedBy = response?.headers.get(PAGES_BUILD_HEADER) ?? null;
-      if (answeredMethod === 'GET' && servedBy !== null && isStaleBuild(pagesBuildId(), servedBy)) {
+      if (answeredMethod === 'GET' && servedBy !== null && isStaleBuild(pageBuild, servedBy)) {
         // A newer visit owns the page now. Leaving it is not this visit's call, and
         // neither is the reload this tab may spend.
         if (signal.aborted) {
@@ -1944,7 +2018,12 @@ export async function createPageNavigationEngine<Component>(
       _committedSession = commitTarget.session;
       _defaultHead = result.pageData.defaultHead ?? result.pageData.head;
       _currentFetchUrl = commitTarget.fetchUrl;
+      _currentUrl = commitTarget.fetchUrl;
       scrollRestoration.commit();
+      // The page on screen owns its entry now, so the entries shallow visits wrote for the
+      // page before it no longer render without a fetch.
+      _renderedKeys.clear();
+      addRenderedKey();
       _scrollNavigationId = resourceId;
 
       requestAnimationFrame(() => {
@@ -2031,24 +2110,89 @@ export async function createPageNavigationEngine<Component>(
       const effectiveFetchUrl = fetchUrl || currentPath;
       const method = (options.method || 'GET').toUpperCase();
       const id = ++_nextNavigationId;
-      const hashNavigationBaseUrl = options._popstate ? _currentFetchUrl : currentPath;
+      // A back/forward visit renders nothing when the entry belongs to the page on screen,
+      // including the query variants shallow visits wrote for it. The key decides even when
+      // another entry carries the same URL.
+      // A pop moves the bar before the page for it commits, so its key comes from the traversal.
+      // A programmatic back/forward visit has no traversal and keeps the rendered entry.
+      const poppedKey = options._popstate
+        ? (scrollRestoration.incomingKey ?? scrollRestoration.currentKey)
+        : null;
+      // Only a fragment the browser just opened on the visible page, or an entry with no key,
+      // may match by URL: two entries can share one address, fragment included, and still
+      // belong to different renders.
+      const samePageEntry =
+        (poppedKey !== null && _renderedKeys.has(poppedKey)) ||
+        (effectiveFetchUrl === _currentUrl &&
+          (poppedKey === null || scrollRestoration.incomingFragment));
+      const samePageBaseUrl = options._popstate ? samePageEntry : effectiveFetchUrl === currentPath;
 
-      _pendingResource?.abort();
-      _pendingResource = null;
+      if (options.shallow) {
+        // A shallow visit moves the URL of the page on screen. Nothing is fetched or rendered,
+        // and Deferred values keep their state. It keeps scroll unless asked to reset it. A
+        // failed write ends it like any other failed visit: through its shell. A pending
+        // navigation keeps running: it renders a page, so it decides where the bar ends up.
+        const shallowError = shallowVisitError(
+          effectiveFetchUrl,
+          _currentFetchUrl,
+          method,
+          options,
+          _pendingResource?.options._popstate === true,
+        );
+        let shell: Promise<undefined> = Promise.resolve(undefined);
+        let wroteUrl: string | undefined;
+        if (shallowError) {
+          shell = Promise.reject(shallowError);
+        } else {
+          try {
+            scrollRestoration.writeHistory(effectiveFetchUrl + hash, !!options.replace);
+            _currentUrl = effectiveFetchUrl;
+            scrollRestoration.commit();
+            addRenderedKey();
+            wroteUrl = effectiveFetchUrl + hash;
+          } catch (error) {
+            shell = Promise.reject(error);
+          }
+          if (options.preserveScroll === false) {
+            restoreScroll(options._scrollPosition, hash);
+          }
+        }
+        return {
+          id,
+          url,
+          fetchUrl: effectiveFetchUrl,
+          hash,
+          method,
+          options,
+          immediate: true,
+          ...(wroteUrl ? { clientOnlyUrl: wroteUrl } : {}),
+          shell,
+          abort() {},
+          async commit() {
+            return true;
+          },
+          dispose() {},
+        };
+      }
 
       const isSamePageHashNavigation =
         !options._refresh &&
-        effectiveFetchUrl === hashNavigationBaseUrl &&
+        samePageBaseUrl &&
         method === 'GET' &&
         !options.data &&
         Boolean(hash || options._popstate);
 
+      _pendingResource?.abort();
+      _pendingResource = null;
+
       if (isSamePageHashNavigation) {
         // A failed history write ends this visit like any other failed visit: through its shell.
         let shell: Promise<undefined> = Promise.resolve(undefined);
+        let wroteUrl: string | undefined;
         try {
           commitHashNavigation(effectiveFetchUrl, hash, options, !options._popstate);
           _scrollNavigationId = id;
+          wroteUrl = effectiveFetchUrl + hash;
         } catch (error) {
           shell = Promise.reject(error);
         }
@@ -2060,6 +2204,7 @@ export async function createPageNavigationEngine<Component>(
           method,
           options,
           immediate: true,
+          ...(wroteUrl ? { clientOnlyUrl: wroteUrl } : {}),
           shell,
           abort() {},
           // Same-page hash visits commit right away. They do not stop an older visit
@@ -2228,14 +2373,24 @@ export async function createPageNavigationEngine<Component>(
       const saved = initialScroll;
       initialScroll = null;
       scrollRestoration.commit();
-      if (saved && _nextNavigationId === 0) {
+      if (_nextNavigationId !== 0) {
+        return;
+      }
+      const hash = window.location.hash;
+      if (saved) {
         // A reset runs after the render, once a client-rendered page has its hash target.
-        restoreScroll(saved === 'reset' ? null : saved, window.location.hash);
+        restoreScroll(saved === 'reset' ? null : saved, hash);
+      } else if (hash && window.scrollX === 0 && window.scrollY === 0) {
+        // The browser jumps to a hash target only while the document loads. One rendered
+        // later, by hydration, Suspense or client data, gets the same wait as a navigation.
+        // A page that has moved was scrolled by the browser or the reader, so it stays.
+        restoreScroll(null, hash);
       }
     },
 
     start() {
       initialScroll = scrollRestoration.start();
+      addRenderedKey();
 
       initClientHead(initialPageData.head);
 

@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { revokeUserSessions } from '../auth/sessions.ts';
 import type { ApiEnv } from '../env.ts';
 import { resolvePlanLimits } from '../plans.ts';
 
@@ -17,6 +18,18 @@ const app = new Hono<ApiEnv>()
       billing_cycle_start: user.billing_cycle_start,
       limits,
     });
+  })
+
+  // Only a login session can end every session; deploy and app tokens never reach /me.
+  .post('/sessions/revoke', async (context) => {
+    if (!context.get('humanSession')) {
+      return context.json(
+        { error: 'session_required', message: 'Sign in again to sign out everywhere.' },
+        401,
+      );
+    }
+    await revokeUserSessions(context.get('db'), context.get('user').id);
+    return context.json({ ok: true });
   });
 
 export default app;
