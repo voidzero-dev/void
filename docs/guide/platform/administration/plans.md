@@ -124,6 +124,8 @@ A running Sandbox checks its account's plan, suspension and runtime budget about
 
 If a check can't reach the platform, for example a timeout or a database outage, the Sandbox keeps running and tries again. It stops once checks have failed for about 60 seconds since the last one that succeeded. An explicit denial always stops it at once.
 
+Each deployment keeps the Sandbox controller it was deployed with. After `void platform upgrade`, redeploy an app for its Sandboxes to follow these timings.
+
 ### Workflow limits
 
 Say a project on the Free plan schedules five posts for tomorrow. If all five Workflow instances have started and are sleeping until publication, a sixth waits for a slot before it runs application code. Sleeping, paused, and waiting instances still count toward the project's limit.
