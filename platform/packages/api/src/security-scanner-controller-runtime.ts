@@ -22,7 +22,7 @@
 // deny, else a TLS client hangs ~8 s; scan code starts through stdin and a short argv;
 // nothing reads /run/cloudchamber.
 
-import { stripAtVoidEdge } from '@void/edge';
+import { stripAtVoidEdge } from '@void/edge/void-header-strip';
 /// <reference path="./security-scanner-controller-modules.d.ts" />
 import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
 import runnerSource from 'void:security-scanner-runner-source';

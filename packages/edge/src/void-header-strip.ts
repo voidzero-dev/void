@@ -1,3 +1,7 @@
+/**
+ * The edge strip that dispatch and the SDK runtime share (record 0103). Internal to Void, like
+ * `@void/edge/platform-headers`: apps read headers as usual.
+ */
 import { VOID_HEADER_SPECS } from './void-header-specs.ts';
 
 /**
