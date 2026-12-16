@@ -2,7 +2,8 @@ import { globSync, readFileSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
 import { parseSync } from 'vite';
 import { describe, expect, it } from 'vite-plus/test';
-import { VOID_HEADER_SPECS } from '../../src/void-headers.ts';
+import { PlatformHeader } from '../../src/platform-headers.ts';
+import { VOID_HEADER_SPECS } from '../../src/void-header-specs.ts';
 import type { VoidHeaderSpec } from '../../src/void-headers.ts';
 
 /**
@@ -12,7 +13,10 @@ import type { VoidHeaderSpec } from '../../src/void-headers.ts';
  */
 
 const root = resolve(import.meta.dirname, '../../../..');
-const registryFile = 'packages/edge/src/void-headers.ts';
+const registryFiles = new Set([
+  'packages/edge/src/void-headers.ts',
+  'packages/edge/src/platform-headers.ts',
+]);
 const baselineFile = 'packages/edge/test/unit/void-headers-baseline.json';
 
 const specs: ReadonlyArray<VoidHeaderSpec> = VOID_HEADER_SPECS;
@@ -29,8 +33,29 @@ const enforced = new Set(specs.filter((spec) => spec.level !== 'standard').flatM
 
 const HEADER_METHODS = new Set(['get', 'set', 'has', 'delete', 'append', 'getAll', 'header']);
 const RESERVED_TOKEN = /^(?:x-void[a-z0-9-]*|void-[a-z0-9-]+)$/i;
-const RESERVED_CANONICAL = /^(?:[xX]-[vV][oO][iI][dD][a-zA-Z0-9-]*|Void-[A-Z][A-Za-z0-9-]*)$/;
-const RESERVED_HEAD = /^(?:[xX]-[vV][oO][iI][dD]|Void-[A-Z])/;
+
+const escape = (name: string) => name.replaceAll(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`);
+const bounded = (body: string, flags: string) =>
+  new RegExp(`(?<![A-Za-z0-9-])(?:${body})(?![A-Za-z0-9/-])`, flags);
+/** A registered name, or any `x-void` token, anywhere in a literal. */
+const ENFORCED_ANYWHERE = bounded(
+  [...enforced]
+    .sort((a, b) => b.length - a.length)
+    .map(escape)
+    .concat('x-void[a-z0-9-]*')
+    .join('|'),
+  'gi',
+);
+/**
+ * A header-shaped `X-Void-…` or `Void-Name` anywhere in a literal. Case-sensitive and not followed
+ * by `/`, so prose like "Void-managed" and the `Void-Security-Webhook/1` user agent pass.
+ */
+const CANONICAL_ANYWHERE = bounded(
+  '[xX]-[vV][oO][iI][dD][A-Za-z0-9-]*|Void-[A-Z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*',
+  'g',
+);
+/** A template piece that ends where a dynamic header name would start. */
+const DYNAMIC_TAIL = /(?:^|[^A-Za-z0-9-])(?:[xX]-[vV][oO][iI][dD]-|Void-)$/;
 
 type Violation = { file: string; line: number; text: string };
 type AstNode = { type: string; start: number; [key: string]: unknown };
@@ -77,7 +102,14 @@ function isHeaderPosition(node: AstNode, parents: ReadonlyArray<AstNode>): boole
  */
 function scan(file: string, production: boolean): Array<Violation> {
   const text = readFileSync(join(root, file), 'utf8');
-  if (!/x-void|void-|x-isr-cache|x-health-check|x-agent-token/i.test(text)) {
+  // Parsing is most of this test's time, so skip files that can't hold a violation.
+  if (
+    !(
+      production
+        ? /x-void|void-|x-isr-cache|x-health-check|x-agent-token/i
+        : /[xX]-[vV][oO][iI][dD]|Void-[A-Z]/
+    ).test(text)
+  ) {
     return [];
   }
   const { program } = parseSync(file, text, { lang: file.endsWith('x') ? 'tsx' : 'ts' });
@@ -88,30 +120,30 @@ function scan(file: string, production: boolean): Array<Violation> {
   };
   const check = (node: AstNode, parents: ReadonlyArray<AstNode>) => {
     const quasis = node.type === 'TemplateLiteral' ? (node.quasis as Array<AstNode>) : [];
-    const value =
+    const pieces =
       node.type === 'Literal' && typeof node.value === 'string'
-        ? node.value
-        : quasis.length === 1
-          ? String((quasis[0].value as { cooked: string }).cooked)
-          : undefined;
-    if (value !== undefined) {
-      const lower = value.toLowerCase();
-      if (production) {
-        if (
-          RESERVED_CANONICAL.test(value) ||
-          enforced.has(lower) ||
-          (RESERVED_TOKEN.test(value) && isHeaderPosition(node, parents))
-        ) {
-          report(node, value);
-        }
-      } else if (RESERVED_CANONICAL.test(value) && !registered.has(lower)) {
-        report(node, value);
+        ? [node.value]
+        : quasis.map((quasi) => String((quasi.value as { cooked: string }).cooked));
+    for (const [index, piece] of pieces.entries()) {
+      const found = production
+        ? [...piece.matchAll(ENFORCED_ANYWHERE), ...piece.matchAll(CANONICAL_ANYWHERE)]
+        : [...piece.matchAll(CANONICAL_ANYWHERE)].filter(
+            (match) => !registered.has(match[0].toLowerCase()),
+          );
+      for (const name of new Set(found.map((match) => match[0]))) {
+        report(node, name);
       }
-    } else if (production && quasis.length > 1) {
-      const head = String((quasis[0].value as { cooked: string }).cooked);
-      if (RESERVED_HEAD.test(head)) {
-        report(node, `${head}\${…}`);
+      if (production && index < pieces.length - 1 && DYNAMIC_TAIL.test(piece)) {
+        report(node, `${piece.slice(-12)}\${…}`);
       }
+    }
+    if (
+      production &&
+      pieces.length === 1 &&
+      RESERVED_TOKEN.test(pieces[0]) &&
+      isHeaderPosition(node, parents)
+    ) {
+      report(node, pieces[0]);
     }
   };
   const visit = (node: AstNode, parents: Array<AstNode>) => {
@@ -140,7 +172,7 @@ function listFiles(patterns: ReadonlyArray<string>): Array<string> {
       /(?:^|[\\/])(?:node_modules|dist|fixtures|\.void|\.wrangler)(?:[\\/]|$)/.test(String(path)),
   })
     .map((path) => relative(root, resolve(root, path)).split(sep).join('/'))
-    .filter((path) => path !== registryFile && !path.endsWith('.d.ts'))
+    .filter((path) => !registryFiles.has(path) && !path.endsWith('.d.ts'))
     .sort();
 }
 
@@ -160,10 +192,19 @@ describe('Void header registry', () => {
           ? target.startsWith('Void-')
           : spec.level === 'credential'
             ? target.startsWith('X-Void-Auth-')
-            : target.startsWith('X-Void-') && !target.startsWith('X-Void-Auth-');
+            : (target.startsWith('X-Void-') && !target.startsWith('X-Void-Auth-')) ||
+              target.startsWith('X-VoidPages') ||
+              target === 'X-ISR-Cache';
       return fits ? [] : [target];
     });
     expect(misfits).toEqual([]);
+  });
+
+  it('keeps platform-only headers out of the public root', async () => {
+    const edge = await import('../../src/index.ts');
+    expect(Object.keys(edge)).not.toContain('PlatformHeader');
+    const root = new Set(Object.keys(edge.VoidHeader));
+    expect(Object.keys(PlatformHeader).filter((key) => root.has(key))).toEqual([]);
   });
 
   it('declares each name once', () => {
@@ -171,6 +212,7 @@ describe('Void header registry', () => {
     expect(all.filter((name, index) => all.indexOf(name) !== index)).toEqual([]);
   });
 
+  // Parses every production and test source in the repository, hence the longer timeout.
   it('is the only place Void spells a reserved header name', () => {
     const baseline = new Set<string>(
       (JSON.parse(readFileSync(join(root, baselineFile), 'utf8')) as { files: Array<string> })
@@ -186,11 +228,11 @@ describe('Void header registry', () => {
     );
     expect(
       unexpected,
-      'Name Void headers through VoidHeader in packages/edge/src/void-headers.ts',
+      'Name Void headers through VoidHeader or PlatformHeader in @void/edge',
     ).toEqual([]);
     // The baseline only shrinks: a migrated file must leave it.
     expect([...baseline].filter((file) => !offending.has(file))).toEqual([]);
-  });
+  }, 60_000);
 
   it('lists every public header that already has its final name on the reference page', () => {
     const page = readFileSync(join(root, 'docs/reference/headers.md'), 'utf8');
