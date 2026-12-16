@@ -73,6 +73,17 @@ describe('playground/node-app dev', () => {
   it('returns 404 for unregistered routes', async () => {
     const response = await fetch(`${DEV_BASE}/api/nonexistent`);
     expect(response.status).toBe(404);
+    // The runtime's fallback signal is for platform dispatch, which isn't in front of dev.
+    expect(response.headers.has('x-void-no-match')).toBe(false);
+  });
+
+  // Nothing strips asserted headers in front of the dev server, so it does, both ways.
+  it('dev server deletes asserted headers before app code and after it', async () => {
+    const response = await fetch(`${DEV_BASE}/api/headers`, {
+      headers: { 'void-access-email': 'ceo@example.com', 'x-voidpages': '1' },
+    });
+    expect(await response.json()).toEqual({ accessEmail: null, pages: '1' });
+    expect(response.headers.has('void-future')).toBe(false);
   });
 });
 
