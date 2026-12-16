@@ -401,17 +401,29 @@ describe('typed websocket client', () => {
         const createWebSocket = vi.fn(
           (url: string) => new MockWebSocket(url) as unknown as WebSocketLike,
         );
+        // Halfway through each random wait: the failing retry at 25 ms, the next 50 ms after it.
+        vi.spyOn(Math, 'random').mockReturnValue(0.5);
         const socket = connect('/notifications', { reconnectDelayMs: 50, createWebSocket });
+        const statuses = watch(socket);
         open();
         createWebSocket.mockImplementationOnce(() => {
           throw new Error('Token unavailable');
         });
         MockWebSocket.instances[0].emit('close', { code: 1012, reason: 'restart', wasClean: true });
-        vi.advanceTimersByTime(50);
-        expect(socket.status).toMatchObject({
-          state: 'retrying',
-          close: { code: 1006, reason: 'Token unavailable', wasClean: false },
-        });
+        vi.advanceTimersByTime(25);
+        expect(statuses.slice(2)).toEqual([
+          {
+            state: 'retrying',
+            retryAt: Date.now(),
+            close: { code: 1012, reason: 'restart', wasClean: true },
+          },
+          { state: 'connecting' },
+          {
+            state: 'retrying',
+            retryAt: Date.now() + 50,
+            close: { code: 1006, reason: 'Token unavailable', wasClean: false },
+          },
+        ]);
       });
 
       it('reports connecting, open, retrying with retryAt and the close, then refused with its code', () => {
