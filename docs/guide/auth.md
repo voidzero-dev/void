@@ -319,8 +319,6 @@ With [Project Zero Trust](./platform/administration/zero-trust.md#access-applica
 - For the platform-provided project URL or its `workers.dev` testing URL, use the shared project application's AUD.
 - For managed custom domains, use the project's custom-domain application AUD. One application covers all of that project's managed custom domains.
 - If visitors sign in on both, pass both AUD tags in the `audience` array.
-
-Only accept the shared AUD if you trust the owners of the other protected projects on the platform. An owner who receives a visitor's token for that AUD could use it to sign in to your app as that visitor.
 :::
 
 ## Database and Migrations
