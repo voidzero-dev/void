@@ -1,4 +1,5 @@
 import { createHmac } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import {
   createPlatformDeploymentManifest,
   parsePlatformAppAccessSetup,
@@ -336,9 +337,52 @@ describe('guided installation app access', () => {
     }),
   };
 
-  it('shares the Default-Deny retry limit across app access readiness polls', async () => {
+  it.each([
+    [200, { installationId: 'team', ready: 'false' }],
+    [200, { installationId: 'team', ready: false }],
+    [202, { installationId: 'team', ready: true }],
+    [202, { installationId: 'team' }],
+    [200, null],
+  ] as const)('rejects invalid app access readiness on HTTP %i with %j', async (status, body) => {
+    const fetcher = vi.fn(async () => Response.json(body, { status }));
+    await expect(initializeInstalledAppAccess(handoff, fetcher)).rejects.toThrow(
+      /app access setup/i,
+    );
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+  it('waits only between pending app access polls', async () => {
+    const onProgress = vi.fn();
     let calls = 0;
     const fetcher = async () => {
+      expect(delay).toHaveBeenCalledTimes(calls++);
+      return Response.json({ installationId: 'team', ready: false }, { status: 202 });
+    };
+    await expect(initializeInstalledAppAccess({ ...handoff, onProgress }, fetcher)).rejects.toThrow(
+      'safely checkpointed',
+    );
+    expect(calls).toBe(10);
+    expect(delay).toHaveBeenCalledTimes(9);
+    expect(delay).toHaveBeenCalledWith(1000);
+    expect(onProgress).not.toHaveBeenCalled();
+  });
+  it('preserves app access credential errors that mention 1050', async () => {
+    const fetcher = vi.fn(async () =>
+      Response.json({ code: 'app_access_credentials', error: 'Reference 1050' }, { status: 403 }),
+    );
+    await expect(initializeInstalledAppAccess(handoff, fetcher)).rejects.toBeInstanceOf(
+      PlatformAppAccessCredentialError,
+    );
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+  it('shares the Default-Deny retry limit across app access readiness polls', async () => {
+    const onProgress = vi.fn();
+    let calls = 0;
+    const fetcher = async () => {
+      if (calls === 1) {
+        expect(onProgress).toHaveBeenCalledWith(
+          'Waiting for Cloudflare Access rules to propagate…',
+        );
+      }
       if (++calls === 21) {
         return Response.json({ installationId: 'team', ready: false }, { status: 202 });
       }
@@ -347,7 +391,10 @@ describe('guided installation app access', () => {
         headers: { server: 'cloudflare', 'content-type': 'text/html' },
       });
     };
-    await expect(initializeInstalledAppAccess(handoff, fetcher)).rejects.toThrow('Default-Deny');
+    await expect(initializeInstalledAppAccess({ ...handoff, onProgress }, fetcher)).rejects.toThrow(
+      'Default-Deny',
+    );
+    expect(onProgress).toHaveBeenCalledTimes(1);
     // 30 retries, one accepted readiness poll and the final block.
     expect(calls).toBe(32);
   });

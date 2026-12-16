@@ -59,6 +59,7 @@ describe('installer authentication handoff', () => {
       setup.bootstrapCredentialHash,
     );
     const checkpoint = vi.fn();
+    const onProgress = vi.fn();
     const retry = vi.fn(async () => ({
       setupPending: true,
       expiresAt: new Date(Date.now() + 600_000).toISOString(),
@@ -69,6 +70,7 @@ describe('installer authentication handoff', () => {
         installationId: 'installation',
         setupToken: 'key',
         setupJson: saved!.authenticationSetupJson,
+        onProgress,
         checkpoint,
       },
       retry,
@@ -78,6 +80,7 @@ describe('installer authentication handoff', () => {
       'installation',
       'key',
       saved!.authenticationSetupJson,
+      { onProgress },
     );
     expect(checkpoint).not.toHaveBeenCalled();
   });
@@ -132,12 +135,13 @@ describe('installer authentication handoff', () => {
         'installation',
         'setup-key',
         JSON.stringify(setup),
-        request,
+        { fetcher: request },
       ),
     ).toMatchObject({ setupPending: true });
     expect(request).toHaveBeenCalledTimes(1);
   });
   it('retries the same authentication setup when Access returns Default-Deny', async () => {
+    const onProgress = vi.fn();
     const request = vi
       .fn()
       .mockResolvedValueOnce(
@@ -152,8 +156,9 @@ describe('installer authentication handoff', () => {
       'installation',
       'setup-key',
       JSON.stringify(setup),
-      request,
+      { fetcher: request, onProgress },
     );
+    expect(onProgress).toHaveBeenCalledWith('Waiting for Cloudflare Access rules to propagate…');
     expect(request).toHaveBeenCalledTimes(2);
     expect(request.mock.calls[1]?.[1]).toMatchObject({
       body: request.mock.calls[0]?.[1].body,
@@ -175,7 +180,7 @@ describe('installer authentication handoff', () => {
         'installation',
         'setup-key',
         JSON.stringify(setup),
-        request,
+        { fetcher: request },
       ),
     ).rejects.toThrow('Default-Deny, error 1050');
     expect(request).toHaveBeenCalledTimes(31);
@@ -197,7 +202,7 @@ describe('installer authentication handoff', () => {
           'installation',
           'setup-key',
           JSON.stringify(setup),
-          request,
+          { fetcher: request },
         ),
       ).rejects.toThrow(`HTTP ${response.status}`);
       expect(request).toHaveBeenCalledTimes(1);

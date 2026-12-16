@@ -34,10 +34,12 @@ export async function requestWithAccessPropagation(
   request: () => Promise<Response>,
   {
     dispatchHealth,
+    onProgress,
     signal,
     budget = { retries: 0 },
   }: {
     dispatchHealth?: boolean;
+    onProgress?: (message: string) => void;
     signal?: AbortSignal;
     budget?: { retries: number };
   } = {},
@@ -48,6 +50,9 @@ export async function requestWithAccessPropagation(
       (dispatchHealth && isAccessLoginRedirect(response)) || (await isAccessDefaultDeny(response));
     if (!waitingForAccess) {
       return response;
+    }
+    if (budget.retries === 0 && !signal?.aborted) {
+      onProgress?.('Waiting for Cloudflare Access rules to propagate…');
     }
     budget.retries++;
     await response.body?.cancel();

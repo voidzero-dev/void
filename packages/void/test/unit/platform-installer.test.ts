@@ -701,8 +701,9 @@ describe('platform installer', () => {
           )
         : null;
       const progress: Array<string> = [];
+      const onProgress = (message: string) => progress.push(message);
       const result = await installPlatform(plan, secrets, draft, {
-        onProgress: (message) => progress.push(message),
+        onProgress,
         claimDatabase,
         acquireDatabaseLifecycleLock,
         client: {
@@ -767,6 +768,7 @@ describe('platform installer', () => {
           );
           expect(context).toEqual({
             accountName: plan.account.name,
+            onProgress,
             workers: [
               plan.deployment.resources.apiWorker,
               plan.deployment.resources.proxyWorker,

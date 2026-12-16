@@ -84,6 +84,33 @@ const accessLogin = () =>
     headers: { Location: 'https://team.cloudflareaccess.com/cdn-cgi/access/login/dispatch' },
   });
 
+it('reports the first Access retry once across concurrent health checks', async () => {
+  const onProgress = vi.fn();
+  const blocked = new Set<string>();
+  await verifyPlatformHealth(
+    api,
+    'installation',
+    proxy,
+    'apps.example.com',
+    '1.2.1',
+    2,
+    'private-probe',
+    async (input) => {
+      const url = String(input);
+      if (blocked.has(url)) {
+        return healthy(url);
+      }
+      blocked.add(url);
+      return url === dispatch ? accessLogin() : defaultDeny();
+    },
+    undefined,
+    { accountName: 'Team', workers: [], onProgress },
+  );
+  expect(blocked.size).toBeGreaterThan(1);
+  expect(onProgress).toHaveBeenCalledTimes(1);
+  expect(onProgress).toHaveBeenCalledWith('Waiting for Cloudflare Access rules to propagate…');
+});
+
 it.each(['Access', 'transport'])(
   'stops a pending %s retry when another probe fails',
   async (kind) => {

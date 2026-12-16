@@ -83,9 +83,15 @@ export async function verifyPlatformHealth(
       }
     }
   };
+  // Parallel probes can encounter the same Access rollout.
+  let reportProgress = context?.onProgress;
   const request = async (label: string, url: string, dispatchHealth = false) => {
     const response = await requestWithAccessPropagation(() => probe(url), {
       dispatchHealth,
+      onProgress(message) {
+        reportProgress?.(message);
+        reportProgress = undefined;
+      },
       signal,
     });
     if (!response.ok) {

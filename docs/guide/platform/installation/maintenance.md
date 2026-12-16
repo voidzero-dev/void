@@ -21,13 +21,16 @@ You can correct the database URL if the initial connection failed. Once Void has
 
 ### Cloudflare Access blocks the health check {#cloudflare-access}
 
-Cloudflare Access can take a little time to apply new rules. If Access returns
-**Default-Deny (error 1050)**, Void waits two seconds before retrying. The limit
-of 30 retries applies separately to authentication setup, app access setup,
-and each health check. Checking whether app access is ready doesn't reset the limit.
+If you see “Waiting for Cloudflare Access rules to propagate…”, leave the
+installer running. When Access returns **Default-Deny (error 1050)**, Void
+retries every two seconds, up to 30 times for authentication setup, app access
+setup, and each health check separately.
 
 If the error persists, check that the Access application covers the blocked
 hostname, then [resume the installation](#resume-an-installation).
+
+Once the platform accepts the app access configuration, Void checks readiness
+up to ten times, one second apart. These checks don't reset the Access retry limit.
 
 Keep the company protection in place. Automatic Access setup saves its scoped
 service credentials with the installation's encrypted recovery material. For an
