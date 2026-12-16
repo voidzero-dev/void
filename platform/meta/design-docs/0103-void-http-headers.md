@@ -74,7 +74,7 @@ Each level has its own prefix and one filtering rule.
 | Level      | Prefix                                                                           | Who may send it                                       | Filtering rule                                                                                                                                                                                                                                                                                             | Enforced in                                                                                                                                                              |
 | ---------- | -------------------------------------------------------------------------------- | ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Asserted   | `Void-`                                                                          | Only a Void hop, after it verifies the fact           | Stripped from every request that enters Void from outside, and from every response that leaves Void                                                                                                                                                                                                        | Dispatch ingress and egress; the runtime entry when no stripping dispatch is in front, and its exit when no dispatch is in front at all; the preview hop; scanner copies |
-| Credential | `X-Void-Auth-`                                                                   | A caller holding the named secret                     | Taken, then stripped. Each edge first takes the credentials whose registry `readBy` names it: it compares each in constant time, records the verdict on the request scope and deletes the header. Hops that forward to a project or to app code then strip the prefix and every registered credential name | `takeVoidCredential()` at each edge's entry; dispatch ingress; runtime entry                                                                                             |
+| Credential | `X-Void-Auth-`                                                                   | A caller holding the named secret                     | Taken, then stripped. Each edge first takes the credentials whose registry `readBy` names it: it compares each in constant time, records the verdict on the request scope and deletes the header. Hops that forward to a project or to app code then strip the prefix and every registered credential name | `takeVoidCredentials()` at each edge's entry; dispatch ingress; runtime entry                                                                                            |
 | Protocol   | `X-Void-` (any other), plus the existing `X-VoidPages*` family and `x-isr-cache` | Anyone: Void's browser code, the CLI, Void components | Passed through unchanged. Never trusted on its own: the reader validates the value, and any authority comes from the request's credential                                                                                                                                                                  | The reader                                                                                                                                                               |
 | Standard   | none (`Purpose`, `Cf-Access-*`, `cf-connecting-ip`, …)                           | Browsers or Cloudflare                                | Per header, stated in the registry. Not renamed                                                                                                                                                                                                                                                            | The reader                                                                                                                                                               |
 
@@ -242,8 +242,13 @@ Helpers take a registry entry, never a string:
 
 - `readVoidHeader(headers, VoidHeader.OriginalUrl)` reads the name, then each legacy name.
 - `setVoidHeader(headers, entry, value)` sets the name, and during a rename the legacy name too.
-- `takeVoidCredential(headers, VoidHeader.ProjectAuth, expected)` compares in constant time, deletes
-  the header and its legacy names, and returns the verdict.
+- `checkVoidCredential(headers, entry, expected)` reads the credential and compares it in constant
+  time. Hops that never forward (the API, the proxy) use it, since their request headers are
+  immutable.
+- `takeVoidCredentials(headers, [[entry, expected], …])` checks every credential, then deletes each
+  one's names, and returns the set of entries the request proved. It checks all before it deletes
+  any, because `ProjectAuth` and `CronAuth` share `x-void-internal` until phase 8. This replaced a
+  singular `takeVoidCredential`, which would have deleted the shared name before the second check.
 - `stripAtVoidEdge(headers, 'request' | 'response')` deletes the `void-` prefix and every name an
   asserted header has had. Phase 3 extends it, on requests, to the `x-void-auth-` prefix and every
   registered credential name. Only hops that forward to a project or app code call it on requests.
@@ -289,18 +294,32 @@ which the public headers page states.
 
 **Runtime: credentials.** At its entry, before app middleware, the runtime:
 
-1. takes `ProjectAuth`, `CronAuth` and `DevAuth`;
+1. takes `ProjectAuth` against `__VOID_PROXY_TOKEN`, `CronAuth` against `CRON_SECRET` and, on the dev
+   server, `DevAuth` against the dev trigger token;
 2. records the verdict on the request scope;
 3. deletes the `x-void-auth-` prefix and every registered credential name.
 
 This applies with or without the binding, because platform-to-project calls arrive with
-credentials. `/__void/scheduled`, `/__void/queue`, the migration routes, the remote binding handler
-and the dev trigger and inbox check that verdict. Generated code (`compileRouteTable`,
-`generateWrapperSource`) does the same in the framework wrapper.
+credentials. `enterVoidRuntime` does all three for `createWorkerFetch`, the built Node server and
+the Node dev server (one `__voidServeNode` entry). `/__void/scheduled`, `/__void/queue`, the
+migration routes, the remote binding routes and the dev triggers check `hasRuntimeCredential`
+instead of a header. The migration handlers take the verdict from their caller, and the binding
+handler no longer authenticates on its own. A Void Worker's `/__void/scheduled` accepts the project
+token only, as before. The dev inbox and restart routes belong to the Vite dev server, which reads
+`DevAuth` and `RestartAuth` before the Worker and already compared them in constant time.
+
+When the framework wrapper answers a guarded route (crons, queues or migrations), it bundles the
+same entry as `__void_runtime_entry.mjs` and runs it on every request before the framework, without
+the asserted strip. Its `/__void/scheduled` keeps today's rule: the project token when a platform
+set one, else `CRON_SECRET`. A wrapper that exists only for readiness or ISR takes nothing, so on
+native Cloudflare that framework receives credential headers unchanged, like `Void-*`. The
+framework dev trigger compares through the same entry.
 
 **API, proxy and email gateway.** Each public handler takes the credentials its routes read. These
 Workers never forward a request to a project or to app code, so their public handlers delete
-`Void-*` but leave `X-Void-Auth-*` to the readers.
+`Void-*` but leave `X-Void-Auth-*` to the readers. Their readers compare in constant time: the probe through
+`checkVoidCredential` (`hasInstallerProbe` in the API), the HMAC credentials through their
+verifiers.
 
 **Routes that move to a named `WorkerEntrypoint`** that service bindings target and the public
 route can't reach:
@@ -320,9 +339,9 @@ These stay public:
 
 **Preview hop and scanner copies.** The preview request re-enters `dispatcher.fetch` through the
 `PreviewDispatcher` entrypoint, so dispatch's own ingress and egress strips cover asserted headers
-on that hop. `previews.ts` keeps deleting every `x-void-*` header, with `Cookie`, `Authorization`
-and `cf-access-*`, because until phase 3 strips credentials that delete is the only thing keeping
-a visitor's credential headers from a preview. Phase 3 replaces it with the credential strip.
+on that hop. `previews.ts` deletes `Cookie`, `Authorization` and `cf-access-*`, and runs
+`stripAtVoidEdge` for credentials and asserted headers. Phase 3 replaced its blanket `x-void-*`
+delete, so protocol headers now reach a preview as they reach production.
 Scanner runtime copies strip both directions, so scans see what production dispatch forwards.
 
 **CI.** A test in `packages/edge` parses production sources in `packages/*/src`,
@@ -391,7 +410,7 @@ Three places change together:
 - the Access bypass in `middleware/platform-access.ts`;
 - each handler's own check.
 
-The setup gate lets a request through paused traffic only after `takeVoidCredential` verifies the
+The setup gate lets a request through paused traffic only after `takeVoidCredentials` verifies the
 HMAC, not just because the header is present.
 
 Hosted operator health sends `X-Health-Check` because hosted has no installation ID and no
