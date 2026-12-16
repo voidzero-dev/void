@@ -60,7 +60,7 @@ export class Native extends SandboxController {
     } });
     const put = ctx.storage.put.bind(ctx.storage);
     ctx.storage.put = (key, value) => {
-      if (key === '__voidSandboxActivity') this.activityWrites++;
+      this.activityWrites++;
       return put(key, value);
     };
   }
@@ -162,28 +162,23 @@ export default { async fetch(request, env) {
     rmSync(temporary, { recursive: true, force: true });
   });
 
-  // One write as each operation ends, not one or two per chunk: stdout ends
-  // the exec call; stdin also ends its close and the exit-code wait.
+  // Use is held in memory, so streams and their operations write nothing.
   it.each([
-    ['stdout', 1],
-    ['stdin', 3],
+    ['stdout', 0],
+    ['stdin', 0],
   ])('streams %s without a storage write per chunk', async (route, writes) => {
     const response = await runtime.dispatchFetch(`http://localhost/${route}/${route}`);
     expect(await response.json()).toEqual({ result: CHUNKS, writes });
   });
 
-  it('persists stream activity on the alarm', async () => {
+  it('persists activity with the lease, once per alarm', async () => {
     await runtime.dispatchFetch('http://localhost/stdout/persist?timeout=60000');
-    // stdout chunks arrive after the exec call's write; the alarm stores them.
-    expect(await (await runtime.dispatchFetch('http://localhost/alarm/persist')).json()).toEqual({
-      running: true,
-      writes: 1,
-    });
-    // Nothing new to store.
-    expect(await (await runtime.dispatchFetch('http://localhost/alarm/persist')).json()).toEqual({
-      running: true,
-      writes: 0,
-    });
+    for (let check = 0; check < 2; check++) {
+      expect(await (await runtime.dispatchFetch('http://localhost/alarm/persist')).json()).toEqual({
+        running: true,
+        writes: 1,
+      });
+    }
   });
 
   it('still stops the sandbox once the stream is idle', async () => {

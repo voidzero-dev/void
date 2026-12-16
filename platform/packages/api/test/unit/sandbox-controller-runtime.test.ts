@@ -260,6 +260,7 @@ describe('trusted Sandbox lifecycle', () => {
       generation,
       phase: 'stopped',
       admittedAt: expect.any(Number),
+      lastActivity: expect.any(Number),
     });
     await f.controller.alarm();
     expect(f.control.stopped).toHaveBeenLastCalledWith('namespace-instance', generation);
@@ -299,12 +300,14 @@ describe('trusted Sandbox lifecycle', () => {
     const f = fixture();
     await f.controller.configure({ inactivityTimeoutMs: 120_000 });
     await f.start();
-    const activity = structuredClone(f.data.get('__voidSandboxActivity'));
+    const lastActivity = () =>
+      (f.data.get('__voidSandboxLease') as { lastActivity: number }).lastActivity;
+    const activity = lastActivity();
     for (let check = 0; check < 3; check++) {
       await vi.advanceTimersByTimeAsync(30_000);
       await f.controller.alarm();
       expect(f.container.running).toBe(true);
-      expect(f.data.get('__voidSandboxActivity')).toEqual(activity);
+      expect(lastActivity()).toBe(activity);
     }
     await vi.advanceTimersByTimeAsync(30_000);
     await f.controller.alarm();
@@ -323,24 +326,6 @@ describe('trusted Sandbox lifecycle', () => {
     await vi.advanceTimersByTimeAsync(30_000);
     await resumed.alarm();
     expect(f.container.running).toBe(false);
-  });
-  it('retries a failed activity read instead of caching the rejection', async () => {
-    const f = fixture();
-    f.data.set('__voidSandboxActivity', { lastActivity: 1000, idleDeadline: 601_000 });
-    const get = f.ctx.storage.get;
-    let failed = false;
-    f.ctx.storage.get = async (key: string) => {
-      if (key === '__voidSandboxActivity' && !failed) {
-        failed = true;
-        throw new Error('storage unavailable');
-      }
-      return get(key);
-    };
-    await expect(f.controller.configure({ inactivityTimeoutMs: 2000 })).rejects.toThrow(
-      'storage unavailable',
-    );
-    await f.controller.configure({ inactivityTimeoutMs: 2000 });
-    expect(f.data.get('__voidSandboxActivity')).toEqual({ lastActivity: 1000, idleDeadline: 3000 });
   });
   it('keeps an active startup request alive and starts a fresh idle deadline after boot', async () => {
     vi.useFakeTimers();
@@ -415,7 +400,7 @@ describe('trusted Sandbox lifecycle', () => {
     await f.controller.alarm();
     expect(f.container.running).toBe(false);
   });
-  it('refreshes the idle deadline when process output bytes arrive', async () => {
+  it('does not count process output as activity', async () => {
     vi.useFakeTimers();
     const f = fixture();
     await f.controller.configure({ inactivityTimeoutMs: 1000 });
@@ -435,9 +420,6 @@ describe('trusted Sandbox lifecycle', () => {
     source.enqueue(new Uint8Array([1]));
     await reading;
     await reader.cancel();
-    await vi.advanceTimersByTimeAsync(500);
-    await f.controller.alarm();
-    expect(f.container.running).toBe(true);
     await vi.advanceTimersByTimeAsync(500);
     await f.controller.alarm();
     expect(f.container.running).toBe(false);

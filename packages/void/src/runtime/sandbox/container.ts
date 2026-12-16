@@ -99,13 +99,28 @@ export function validateSandboxOptions(options: SandboxOptions): void {
   }
 }
 
+/** `getSandbox()` calls repeat their options; unchanged ones need no write or update. */
+function sameSandboxOptions(current: SandboxOptions, next: SandboxOptions): boolean {
+  const labels = (options: SandboxOptions) =>
+    JSON.stringify(Object.entries(options.labels ?? {}).sort(([a], [b]) => (a < b ? -1 : 1)));
+  return (
+    current.inactivityTimeoutMs === next.inactivityTimeoutMs &&
+    current.enableInternet === next.enableInternet &&
+    (current.labels === undefined) === (next.labels === undefined) &&
+    labels(current) === labels(next)
+  );
+}
+
 class ProcessCapability extends RpcTarget {
   #process: ExecProcess & { resize(cols: number, rows: number): void };
   #exited = false;
-  #waitForExit: () => Promise<number>;
+  #waitForExit: (released: AbortSignal) => Promise<number>;
+  // Aborts when the app drops this capability, for example when its request
+  // ends, so a wait nobody is listening to stops counting as use.
+  #released = new AbortController();
   constructor(
     process: ExecProcess & { resize(cols: number, rows: number): void },
-    waitForExit: () => Promise<number>,
+    waitForExit: (released: AbortSignal) => Promise<number>,
   ) {
     super();
     this.#process = process;
@@ -124,7 +139,7 @@ class ProcessCapability extends RpcTarget {
       throw new TypeError('Sandbox arguments must be an array.');
     }
     if (operation === 'exitCode') {
-      return this.#waitForExit();
+      return this.#waitForExit(this.#released.signal);
     }
     if (operation === 'kill') {
       if (this.#exited) {
@@ -136,6 +151,9 @@ class ProcessCapability extends RpcTarget {
       return this.#process.resize(args[0] as number, args[1] as number);
     }
     throw new TypeError(`Unsupported Sandbox process operation: ${operation}`);
+  }
+  [Symbol.dispose](): void {
+    this.#released.abort();
   }
 }
 
@@ -223,6 +241,9 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
   async configure(options: SandboxOptions): Promise<void> {
     validateSandboxOptions(options);
     await this.#ready;
+    if (sameSandboxOptions(this.#options, options)) {
+      return;
+    }
     this.#options = { ...options };
     await this.ctx.storage.put('__voidSandboxOptions', this.#options);
     if (this.container.running) {
@@ -242,7 +263,8 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
   }
   protected async waitForProcessExit(
     exitCode: Promise<number>,
-    _context?: unknown,
+    _context: unknown,
+    _released: AbortSignal,
   ): Promise<number> {
     return exitCode;
   }
@@ -446,8 +468,8 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
         void process.exitCode.then(finish, finish);
         const processContext = this.processContext(process.exitCode);
         return {
-          capability: new ProcessCapability(process, () =>
-            this.waitForProcessExit(process.exitCode, processContext),
+          capability: new ProcessCapability(process, (released) =>
+            this.waitForProcessExit(process.exitCode, processContext, released),
           ),
           pid: process.pid,
           isPty: process.isPty ?? false,

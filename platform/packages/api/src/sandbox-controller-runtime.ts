@@ -6,7 +6,7 @@ import {
   SandboxContainer,
   validateSandboxOptions,
 } from 'void/_sandbox-container';
-import type { SandboxOptions, SandboxInstance } from 'void/_sandbox-container';
+import type { SandboxOptions, SandboxInstance, SandboxProcessWire } from 'void/_sandbox-container';
 import { getSandboxShim } from './sandbox-shim.ts';
 
 type Admission = { ok: true } | { ok: false; reason: string };
@@ -22,11 +22,18 @@ type ControllerEnv = {
   __VOID_SANDBOX_IMAGE?: string;
   __VOID_SANDBOX_INSTANCE?: SandboxInstance;
 };
-/** `admittedAt` is the time of the last successful admission check. */
-type Lease = { generation: string; phase: 'pending' | 'running' | 'stopped'; admittedAt?: number };
+/**
+ * The controller's only durable lifecycle record. `admittedAt` is the last
+ * successful admission check; `lastActivity` is when the sandbox was last in
+ * use, as of the last lease write.
+ */
+type Lease = {
+  generation: string;
+  phase: 'pending' | 'running' | 'stopped';
+  admittedAt?: number;
+  lastActivity?: number;
+};
 const LEASE_KEY = '__voidSandboxLease';
-const ACTIVITY_KEY = '__voidSandboxActivity';
-type Activity = { lastActivity: number; idleDeadline: number };
 const HEARTBEAT_MS = 30_000;
 const CONTROL_TIMEOUT_MS = 5000;
 // Operations reuse an admission this recent instead of checking again.
@@ -108,13 +115,22 @@ export default {
 
 type LaunchFailure = { failure?: Error };
 
-/** Platform-owned lifecycle; no application code is loaded in this Worker. */
+/**
+ * Platform-owned lifecycle; no application code is loaded in this Worker.
+ *
+ * - **In use**: every operation, process wait, response body, stdin write and
+ *   WebSocket takes a hold (`#hold`) and releases it on every exit path,
+ *   including the app dropping it. Process output does not count.
+ * - **Idle**: no hold is open and `inactivityTimeoutMs` has passed since the
+ *   last one began or ended (`#idle`). The alarm stops idle sandboxes.
+ * - **Admitted**: one policy (`#admit`) for startup and heartbeats.
+ * - **Persisted**: one record, the lease (`#saveLease`), written at startup,
+ *   on admission and by the alarm. Holds never wait on storage.
+ */
 export class SandboxController extends SandboxContainer<ControllerEnv> {
   #finishing: Promise<void> | undefined;
-  #activity: Activity | undefined;
-  #activityReady: Promise<void> | undefined;
-  #activityDirty = false;
-  #busy = 0;
+  #holds = 0;
+  #lastActivity: number | undefined;
   #generation: LaunchFailure = {};
   protected override processContext(exitCode: Promise<number>): LaunchFailure {
     const generation = this.#generation;
@@ -126,81 +142,74 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
     return completion;
   }
 
-  async #loadActivity(): Promise<void> {
-    // Concurrent callers share one read; a failed read is retried by the next.
-    this.#activityReady ??= this.ctx.storage.get<Activity>(ACTIVITY_KEY).then(
-      (activity) => {
-        // Activity recorded while the read was pending is newer.
-        this.#activity ??= activity;
-      },
-      (error: unknown) => {
-        this.#activityReady = undefined;
-        throw error;
-      },
-    );
-    await this.#activityReady;
-  }
-  /**
-   * Records activity in memory, so streams never wait on storage. The alarm,
-   * startup and the end of each operation persist it. If the Durable Object is
-   * evicted, the stored time can trail the lost one by up to one heartbeat, so
-   * the idle stop can come that much early. Eviction has already ended every
-   * operation and socket, so no live work is cut short.
-   */
-  #mark(): void {
-    if (!this.container.running) {
-      return;
-    }
-    const lastActivity = Date.now();
-    this.#activity = { lastActivity, idleDeadline: lastActivity + this.inactivityTimeoutMs };
-    this.#activityDirty = true;
-  }
-  async #flush(): Promise<void> {
-    if (!this.#activityDirty || !this.#activity) {
-      return;
-    }
-    this.#activityDirty = false;
-    try {
-      await this.ctx.storage.put(ACTIVITY_KEY, this.#activity);
-    } catch (error) {
-      this.#activityDirty = true;
-      throw error;
-    }
-  }
-  #active(): () => Promise<void> {
-    this.#busy++;
-    this.#mark();
-    let finished = false;
-    return async () => {
-      if (finished) {
-        return;
-      }
-      finished = true;
-      try {
-        this.#mark();
-        await this.#flush();
-      } finally {
-        this.#busy--;
+  #hold(): () => void {
+    this.#holds++;
+    this.#lastActivity = Date.now();
+    let held = true;
+    return () => {
+      if (held) {
+        held = false;
+        this.#holds--;
+        this.#lastActivity = Date.now();
       }
     };
   }
-  override async configure(options: SandboxOptions): Promise<void> {
-    await super.configure(options);
-    await this.#loadActivity();
-    if (this.#activity) {
-      this.#activity = {
-        ...this.#activity,
-        idleDeadline: this.#activity.lastActivity + this.inactivityTimeoutMs,
-      };
-      this.#activityDirty = true;
-      await this.#flush();
-    }
+  #idle(): boolean {
+    // Unknown activity, such as a lease from an older write, is not idle.
+    const lastActivity = this.#lastActivity ?? Date.now();
+    return this.#holds === 0 && Date.now() >= lastActivity + this.inactivityTimeoutMs;
   }
+  async #lease(): Promise<Lease | undefined> {
+    const lease = await this.ctx.storage.get<Lease>(LEASE_KEY);
+    // After a restart the stored time is the best record of use. It trails
+    // the lost one by at most one alarm, and a restart has already ended
+    // every hold.
+    this.#lastActivity ??= lease?.lastActivity;
+    return lease;
+  }
+  async #saveLease(lease: Lease): Promise<void> {
+    await this.ctx.storage.put(LEASE_KEY, {
+      ...lease,
+      lastActivity: this.#lastActivity,
+    } satisfies Lease);
+  }
+  /**
+   * Startup (`reserve`, `started`) must be admitted. A heartbeat's explicit
+   * denial rejects at once; a heartbeat with no answer (a timeout or transport
+   * error) is tolerated until `ADMISSION_GRACE_MS` after the last admission.
+   * Resolves with the lease to keep. A rejection stops the sandbox.
+   */
+  async #admit(method: 'reserve' | 'started' | 'heartbeat', lease: Lease): Promise<Lease> {
+    let result: Admission;
+    try {
+      result = await bounded(
+        this.env.__VOID_SANDBOX_CONTROL[method](this.ctx.id.toString(), lease.generation),
+      );
+    } catch (error) {
+      if (method === 'heartbeat' && Date.now() - (lease.admittedAt ?? 0) < ADMISSION_GRACE_MS) {
+        console.warn('[void/sandbox] admission heartbeat failed; retrying', error);
+        return lease;
+      }
+      throw error;
+    }
+    if (!result.ok) {
+      throw denied(result.reason);
+    }
+    return { ...lease, admittedAt: Date.now() };
+  }
+
   protected override async waitForProcessExit(
     exitCode: Promise<number>,
-    context?: unknown,
+    context: unknown,
+    released: AbortSignal,
   ): Promise<number> {
-    const finish = this.#active();
+    // Waiting holds the sandbox until the process exits or the app drops the
+    // process, for example when its request ends.
+    const release = this.#hold();
+    if (released.aborted) {
+      release();
+    }
+    released.addEventListener('abort', release, { once: true });
     try {
       try {
         const code = await exitCode;
@@ -212,74 +221,59 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
         throw (context as { failure?: Error })?.failure ?? error;
       }
     } finally {
-      await finish();
+      released.removeEventListener('abort', release);
+      release();
     }
   }
-  #readable(stream: ReadableStream, finish?: () => Promise<void>): ReadableStream {
-    const reader = stream.getReader();
-    return new ReadableStream(
-      {
-        pull: async (controller) => {
-          try {
-            const chunk = await reader.read();
-            if (chunk.done) {
-              controller.close();
-              await finish?.();
-            } else {
-              // Workers RPC eagerly pumps transferred streams, even if the
-              // application never reads them. A pending transport read must
-              // not keep an unattended background process alive forever.
-              if (!finish) {
-                this.#mark();
+  /** Holds until the body is read to the end, fails or is cancelled. */
+  #holdBody(response: Response & { body: ReadableStream }, release: () => void): Response {
+    const reader = response.body.getReader();
+    return new Response(
+      new ReadableStream(
+        {
+          pull: async (controller) => {
+            try {
+              const chunk = await reader.read();
+              if (chunk.done) {
+                release();
+                controller.close();
+              } else {
+                controller.enqueue(chunk.value);
               }
-              controller.enqueue(chunk.value);
+            } catch (error) {
+              release();
+              controller.error(error);
             }
-          } catch (error) {
-            controller.error(error);
-            await finish?.();
-          }
-        },
-        cancel: async (reason) => {
-          try {
+          },
+          cancel: async (reason) => {
+            release();
             await reader.cancel(reason);
-          } finally {
-            if (finish) {
-              await finish();
-            }
-          }
+          },
         },
-      },
-      { highWaterMark: 0 },
+        { highWaterMark: 0 },
+      ),
+      response,
     );
   }
-  #writable(stream: WritableStream): WritableStream {
+  /** Holds while each stdin write, close or abort is pending. */
+  #holdWrites(stream: WritableStream): WritableStream {
     const writer = stream.getWriter();
-    const run = async (operation: () => Promise<void>) => {
-      const finish = this.#active();
+    const held = async (operation: () => Promise<void>) => {
+      const release = this.#hold();
       try {
         await operation();
       } finally {
-        await finish();
+        release();
       }
     };
     return new WritableStream({
-      // A pending write keeps the sandbox busy; only the end is persisted.
-      write: async (chunk) => {
-        this.#busy++;
-        this.#mark();
-        try {
-          await writer.write(chunk);
-        } finally {
-          this.#mark();
-          this.#busy--;
-        }
-      },
-      close: () => run(() => writer.close()),
-      abort: (reason) => run(() => writer.abort(reason)),
+      write: (chunk) => held(() => writer.write(chunk)),
+      close: () => held(() => writer.close()),
+      abort: (reason) => held(() => writer.abort(reason)),
     });
   }
-  /** Relays an accepted socket so its lifetime counts as activity. */
-  #relay(upstream: WebSocket, finish: () => Promise<void>): WebSocket {
+  /** Relays an accepted socket, holding the sandbox until either side ends. */
+  #relay(upstream: WebSocket, release: () => void): WebSocket {
     const [client, server] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket];
     let open = true;
     const end = (peer: WebSocket, code: number, reason: string) => {
@@ -293,11 +287,7 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
       } else {
         peer.close(code, reason);
       }
-      // Activity is best effort once the socket is gone; finish() always
-      // releases the busy count.
-      finish().catch((error: unknown) => {
-        console.error('[void/sandbox] WebSocket activity update failed', error);
-      });
+      release();
     };
     for (const [from, to] of [
       [server, upstream],
@@ -315,61 +305,49 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
     return client;
   }
   override async fetch(request: Request): Promise<Response> {
-    const finish = this.#active();
+    const release = this.#hold();
     let response: Response;
     try {
       response = await super.fetch(request);
     } catch (error) {
-      await finish();
+      release();
       throw error;
     }
     if (response.webSocket) {
       return new Response(null, {
         status: 101,
         headers: response.headers,
-        webSocket: this.#relay(response.webSocket, finish),
+        webSocket: this.#relay(response.webSocket, release),
       });
     }
     if (!response.body) {
-      await finish();
+      release();
       return response;
     }
-    return new Response(this.#readable(response.body, finish), response);
+    return this.#holdBody(response as Response & { body: ReadableStream }, release);
   }
   // oxlint-disable-next-line quality/no-unknown-returns -- Preserve the inherited RPC result contract while wrapping streams.
   override async invoke(operation: string, args: Array<unknown>): Promise<unknown> {
     if (!['exec', 'files', 'fetch'].includes(operation)) {
       return super.invoke(operation, args);
     }
-    const finish = this.#active();
-    let streaming = false;
+    const release = this.#hold();
     try {
       const result = await super.invoke(operation, args);
       if (result instanceof Response && result.body) {
-        streaming = true;
-        return new Response(this.#readable(result.body, finish), result);
+        return this.#holdBody(result as Response & { body: ReadableStream }, release);
       }
       if (operation === 'exec') {
-        const process = result as {
-          stdout: ReadableStream | null;
-          stderr: ReadableStream | null;
-          stdin: WritableStream | null;
-        };
-        if (process.stdout) {
-          process.stdout = this.#readable(process.stdout);
-        }
-        if (process.stderr) {
-          process.stderr = this.#readable(process.stderr);
-        }
+        const process = result as SandboxProcessWire;
         if (process.stdin) {
-          process.stdin = this.#writable(process.stdin);
+          process.stdin = this.#holdWrites(process.stdin);
         }
       }
+      release();
       return result;
-    } finally {
-      if (!streaming) {
-        await finish();
-      }
+    } catch (error) {
+      release();
+      throw error;
     }
   }
   protected override get image(): string {
@@ -385,41 +363,11 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
   async #arm(): Promise<void> {
     await this.ctx.storage.setAlarm(Date.now() + HEARTBEAT_MS);
   }
-  /**
-   * Rejects on a denial, or on a failure once the grace period since the last
-   * admission has passed. The caller then stops the sandbox.
-   */
-  async #heartbeat(lease: Lease): Promise<void> {
-    let result: Admission;
-    try {
-      result = await bounded(
-        this.env.__VOID_SANDBOX_CONTROL.heartbeat(this.ctx.id.toString(), lease.generation),
-      );
-    } catch (error) {
-      if (Date.now() - (lease.admittedAt ?? 0) < ADMISSION_GRACE_MS) {
-        console.warn('[void/sandbox] admission heartbeat failed; retrying', error);
-        return;
-      }
-      throw error;
-    }
-    if (!result.ok) {
-      throw denied(result.reason);
-    }
-    await this.ctx.storage.put(LEASE_KEY, { ...lease, admittedAt: Date.now() } satisfies Lease);
-  }
-  async #control(method: 'reserve' | 'started', lease: Lease): Promise<void> {
-    const result = await bounded(
-      this.env.__VOID_SANDBOX_CONTROL[method](this.ctx.id.toString(), lease.generation),
-    );
-    if (!result.ok) {
-      throw denied(result.reason);
-    }
-  }
   protected override async beforeStart(): Promise<void> {
     this.instanceType = this.env.__VOID_SANDBOX_INSTANCE ?? 'lite';
-    let lease = await this.ctx.storage.get<Lease>(LEASE_KEY);
+    let lease = await this.#lease();
     if (lease?.phase === 'running' && this.container.running) {
-      await this.#heartbeat(lease);
+      await this.#saveLease(await this.#admit('heartbeat', lease));
       await this.#arm();
       return;
     }
@@ -435,9 +383,9 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
     }
     this.#generation = {};
     lease = { generation: crypto.randomUUID(), phase: 'pending' };
-    await this.ctx.storage.put(LEASE_KEY, lease);
+    await this.#saveLease(lease);
     await this.#arm();
-    await this.#control('reserve', lease);
+    await this.#admit('reserve', lease);
   }
   protected override async initialize(): Promise<void> {
     await super.initialize();
@@ -458,24 +406,19 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
     }
   }
   protected override async afterStart(): Promise<void> {
-    const lease = await this.ctx.storage.get<Lease>(LEASE_KEY);
+    const lease = await this.#lease();
     if (!lease || lease.phase === 'stopped' || !this.container.running) {
       throw denied('unavailable');
     }
     if (lease.phase === 'pending') {
-      await this.#control('started', lease);
-      await this.ctx.storage.put(LEASE_KEY, {
-        ...lease,
-        phase: 'running',
-        admittedAt: Date.now(),
-      } satisfies Lease);
-      this.#mark();
-      await this.#flush();
+      const admitted = await this.#admit('started', lease);
+      this.#lastActivity = Date.now();
+      await this.#saveLease({ ...admitted, phase: 'running' });
     }
     await this.#arm();
   }
   protected override async beforeUse(): Promise<void> {
-    const lease = await this.ctx.storage.get<Lease>(LEASE_KEY);
+    const lease = await this.#lease();
     if (!lease || lease.phase !== 'running') {
       throw denied('unavailable');
     }
@@ -483,7 +426,10 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
       return;
     }
     try {
-      await this.#heartbeat(lease);
+      const admitted = await this.#admit('heartbeat', lease);
+      if (admitted !== lease) {
+        await this.#saveLease(admitted);
+      }
     } catch (error) {
       this.#generation.failure = error instanceof Error ? error : denied('unavailable');
       await this.destroy().catch(() => {});
@@ -498,19 +444,17 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
       if (this.container.running) {
         return;
       }
-      const lease = await this.ctx.storage.get<Lease>(LEASE_KEY);
+      const lease = await this.#lease();
       if (!lease) {
         return;
       }
-      await this.ctx.storage.put(LEASE_KEY, { ...lease, phase: 'stopped' } satisfies Lease);
+      await this.#saveLease({ ...lease, phase: 'stopped' });
       await this.#arm();
       await bounded(
         this.env.__VOID_SANDBOX_CONTROL.stopped(this.ctx.id.toString(), lease.generation),
       );
       await this.ctx.storage.delete(LEASE_KEY);
-      await this.ctx.storage.delete(ACTIVITY_KEY);
-      this.#activity = undefined;
-      this.#activityDirty = false;
+      this.#lastActivity = undefined;
       await this.ctx.storage.deleteAlarm();
     })();
     this.#finishing = pending;
@@ -524,21 +468,16 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
   }
   async alarm(): Promise<void> {
     try {
-      const lease = await this.ctx.storage.get<Lease>(LEASE_KEY);
+      const lease = await this.#lease();
       if (!lease) {
         return;
       }
       if (lease.phase === 'running' && this.container.running) {
-        await this.#loadActivity();
-        if (!this.#activity) {
-          this.#mark();
-        }
-        if (this.#busy === 0 && this.#activity && Date.now() >= this.#activity.idleDeadline) {
+        if (this.#idle()) {
           await this.destroy();
           return;
         }
-        await this.#flush();
-        await this.#heartbeat(lease);
+        await this.#saveLease(await this.#admit('heartbeat', lease));
       } else if (lease.phase !== 'pending' || !this.starting) {
         await this.destroy();
       }
