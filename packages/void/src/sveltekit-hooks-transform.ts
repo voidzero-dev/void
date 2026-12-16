@@ -32,7 +32,7 @@ export function injectSvelteKitHooks(
 /**
  * Run each request of a SvelteKit build as one request. `envModule` is the env module
  * void/db imports. Kit prerenders in Node, where `cloudflare:workers` does not load and Kit 3
- * passes no platform, so those requests run without an env.
+ * passes no platform, so those requests run without an env or a `waitUntil` host.
  */
 export function injectSvelteKitBuildHooks(
   code: string,
@@ -45,11 +45,13 @@ export function injectSvelteKitBuildHooks(
     `\n  const { withFrameworkRequest } = await import(${JSON.stringify(envModule)});`,
     `const __origHandle = handle ?? (({ event, resolve }) => resolve(event));\n` +
       `  handle = async ({ event, resolve }) => {\n` +
-      `    const __voidEnv = event.platform?.env ??\n` +
-      `      (typeof navigator !== 'undefined' && navigator.userAgent === 'Cloudflare-Workers'\n` +
-      `        ? (await import('cloudflare:workers')).env\n` +
-      `        : undefined);\n` +
-      `    return withFrameworkRequest(__voidEnv, () => __origHandle({ event, resolve }), event.platform?.ctx);\n` +
+      // Kit 3's adapter passes no platform. In workerd, its module has the env and this
+      // request's own waitUntil; Kit's Node prerender has neither.
+      "    const __voidWorkers = !(event.platform?.env && event.platform?.ctx) && typeof navigator !== 'undefined' && navigator.userAgent === 'Cloudflare-Workers'\n" +
+      "      ? await import('cloudflare:workers')\n" +
+      '      : undefined;\n' +
+      '    const __voidEnv = event.platform?.env ?? __voidWorkers?.env;\n' +
+      '    return withFrameworkRequest(__voidEnv, () => __origHandle({ event, resolve }), event.platform?.ctx ?? __voidWorkers);\n' +
       `  };\n  `,
   );
 }

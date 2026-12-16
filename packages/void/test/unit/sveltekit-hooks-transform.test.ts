@@ -129,14 +129,15 @@ export async function get_hooks ( ) {
         `${result.code.replaceAll(/^export /gm, '').replaceAll('import(', 'load(')}; return get_hooks;`,
       )(load, appHandle) as () => Promise<{
         handle: (options: {
-          event: { request: Request; platform?: { env: typeof env } };
+          event: { request: Request; platform?: { env: typeof env; ctx: { waitUntil(): void } } };
         }) => Promise<Response>;
       }>;
       const { handle } = await getHooks();
       const response = await handle({
         event: {
           request: new Request('https://example.com/__void/scheduled'),
-          ...(kit.platform ? { platform: { env } } : {}),
+          // Kit 2's adapter passes the Worker's ctx beside its env.
+          ...(kit.platform ? { platform: { env, ctx: { waitUntil() {} } } } : {}),
         },
       });
 
