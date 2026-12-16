@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Page } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
@@ -47,6 +47,13 @@ export type PagesLazyCssFixture = {
   nested: boolean;
   /** More markup `/lazy` renders on the server. */
   html?: ReadonlyArray<string>;
+  /** More selectors whose CSS `/lazy` links. */
+  css?: ReadonlyArray<string>;
+  /**
+   * Files of a workspace package beside the app root, outside it and outside `node_modules`.
+   * Pages import them through `__WORKSPACE__`, such as `__WORKSPACE__/Panel.tsx`.
+   */
+  workspace?: Record<string, string>;
   /** Checks `/lazy` once it hydrates in `vp dev`. Any console error fails the test. */
   hydrated?: (page: Page) => Promise<void>;
 };
@@ -82,6 +89,9 @@ function expectLazyCss(html: string, css: string, fixture: PagesLazyCssFixture):
   for (const markup of fixture.html ?? []) {
     expect(html).toContain(markup);
   }
+  for (const selector of fixture.css ?? []) {
+    expect(styles).toContain(`${selector}{`);
+  }
 }
 
 /**
@@ -110,6 +120,7 @@ export function definePagesLazyCssContract(fixture: PagesLazyCssFixture): void {
   describe('CSS for lazy components a page renders on the server', () => {
     let root: string;
     let cleanup: () => void;
+    let workspace: string | undefined;
 
     beforeAll(() => {
       ({ root, cleanup } = createIsolatedPlayground(
@@ -135,15 +146,29 @@ export default { plugins: [voidPlugin(), ${fixture.plugin.name}()] };
         ...shared,
         ...fixture.pages,
       };
+      const workspacePath = join(root, '..', `${basename(root)}-workspace`);
       for (const [path, contents] of Object.entries(files)) {
         mkdirSync(dirname(join(root, path)), { recursive: true });
-        writeFileSync(join(root, path), contents);
+        writeFileSync(
+          join(root, path),
+          contents.replaceAll('__WORKSPACE__', workspacePath.replaceAll('\\', '/')),
+        );
+      }
+      if (fixture.workspace) {
+        workspace = workspacePath;
+        for (const [path, contents] of Object.entries(fixture.workspace)) {
+          mkdirSync(dirname(join(workspace, path)), { recursive: true });
+          writeFileSync(join(workspace, path), contents);
+        }
       }
       execFileSync('vp', ['build'], { cwd: root, stdio: 'pipe' });
     }, 120_000);
 
     afterAll(() => {
       cleanup?.();
+      if (workspace) {
+        rmSync(workspace, { recursive: true, force: true });
+      }
     });
 
     it('links their stylesheets in a production build', async () => {

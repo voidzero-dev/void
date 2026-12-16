@@ -1,6 +1,6 @@
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { normalizePath } from 'vite';
 import type { Plugin } from 'vite';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
@@ -13,17 +13,24 @@ type TransformHandler = (
   id: string,
 ) => Promise<{ code: string } | undefined>;
 
+/** Holds the app root beside a linked workspace package and a linked Void package. */
+let workspace: string;
 let root: string;
 let pagesDir: string;
 
 beforeAll(() => {
-  root = normalizePath(mkdtempSync(join(tmpdir(), 'void-render-imports-')));
+  workspace = normalizePath(mkdtempSync(join(tmpdir(), 'void-render-imports-')));
+  root = `${workspace}/app`;
   pagesDir = `${root}/pages`;
-  mkdirSync(pagesDir);
+  mkdirSync(pagesDir, { recursive: true });
+  mkdirSync(`${workspace}/ui/src`, { recursive: true });
+  writeFileSync(`${workspace}/ui/package.json`, JSON.stringify({ name: '@acme/ui' }));
+  mkdirSync(`${workspace}/void-react/src`, { recursive: true });
+  writeFileSync(`${workspace}/void-react/package.json`, JSON.stringify({ name: '@void/react' }));
 });
 
 afterAll(() => {
-  rmSync(root, { recursive: true, force: true });
+  rmSync(workspace, { recursive: true, force: true });
 });
 
 function appliesTo(plugin: Plugin, consumer: 'client' | 'server'): boolean {
@@ -33,8 +40,12 @@ function appliesTo(plugin: Plugin, consumer: 'client' | 'server'): boolean {
   return apply({ config: { consumer } });
 }
 
-/** Runs the plugin's transform on `pages/index.tsx`, resolving `./x` and `../x` beside it. */
-async function transform(plugin: Plugin, code: string): Promise<string | undefined> {
+/** Runs the plugin's transform on `importer`, resolving `./x` and `../x` beside it. */
+async function transform(
+  plugin: Plugin,
+  code: string,
+  importer = `${pagesDir}/index.tsx`,
+): Promise<string | undefined> {
   const configResolved = plugin.configResolved as ((config: { root: string }) => void) | undefined;
   configResolved?.({ root });
   const { handler } = plugin.transform as { handler: TransformHandler };
@@ -44,11 +55,11 @@ async function transform(plugin: Plugin, code: string): Promise<string | undefin
         if (!specifier.startsWith('.')) {
           return { id: `${root}/node_modules/${specifier}/index.js` };
         }
-        return { id: normalizePath(join(pagesDir, specifier)) };
+        return { id: normalizePath(join(dirname(importer), specifier)) };
       },
     },
     code,
-    `${pagesDir}/index.tsx`,
+    importer,
   );
   return result?.code;
 }
@@ -131,7 +142,50 @@ const Chart = lazy(() => load('./Chart.tsx'));
 const Map = lazy(() => import(\`./\${name}.tsx\`));
 const Package = lazy(() => import('some-package'));
 const Either = lazy(() => (wide ? import('./Wide.tsx') : import('./Narrow.tsx')));
+const OrPackage = lazy(() => (wide ? import('./Wide.tsx') : import('some-package')));
 `,
+    );
+    expect(code).toBeUndefined();
+  });
+
+  it('leaves a module alone that declares its own binding with the name', async () => {
+    const code = await transform(
+      plugin,
+      `import { lazy } from 'react';
+const Chart = lazy(() => import('./Chart.tsx'));
+function wrap() {
+  const lazy = (load) => load;
+  return lazy(() => import('./Other.tsx'));
+}
+`,
+    );
+    expect(code).toBeUndefined();
+  });
+
+  it('wraps lazy() in a linked workspace package outside the app root', async () => {
+    const code = await transform(
+      plugin,
+      `import { lazy } from 'react';
+const Chart = lazy(() => import('./Chart.tsx'));
+`,
+      `${workspace}/ui/src/Panel.tsx`,
+    );
+    // The package may not depend on Void, so it imports the recording the app resolves.
+    expect(code).toContain(
+      `import { recordLazy as __voidRecordLazy } from "${root}/node_modules/@void/react/pages-render/index.js";`,
+    );
+    expect(code).toContain(
+      `__voidRecordLazy(lazy(() => import('./Chart.tsx')), ["../ui/src/Chart.tsx"])`,
+    );
+  });
+
+  it("leaves Void's own linked packages alone", async () => {
+    const code = await transform(
+      plugin,
+      `import { lazy } from 'react';
+const Chart = lazy(() => import('./Chart.tsx'));
+`,
+      `${workspace}/void-react/src/Panel.tsx`,
     );
     expect(code).toBeUndefined();
   });

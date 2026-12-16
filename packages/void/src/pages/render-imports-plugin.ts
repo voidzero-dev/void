@@ -1,6 +1,6 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import MagicString from 'magic-string';
-import { relative } from 'pathslash';
+import { dirname, isAbsolute, relative } from 'pathslash';
 import { normalizePath, parseSync } from 'vite';
 import type { Plugin, Rollup } from 'vite';
 import { asAstProgram, isIdentifier, isMemberExpression, moduleExportName } from '../shared/ast.ts';
@@ -8,7 +8,7 @@ import type { AstNode } from '../shared/ast.ts';
 
 const RECORD_IMPORT = '__voidRecordRenderImport';
 const RECORD_LAZY = '__voidRecordLazy';
-const MODULE_RE = /\.(?:[cm]?[jt]sx?|vue|svelte)$/;
+const TRANSFORMED_FILE_RE = /\.(?:[cm]?[jt]sx?|vue|svelte)$/;
 const SERVER_ONLY_RE = /\.server\.[^/]+$/;
 
 type ParsedModule = ReturnType<typeof parseSync>;
@@ -23,16 +23,48 @@ function stringLiteralValue(source: string): string | undefined {
   return /[\\'"`]|\$\{/.test(value) ? undefined : value;
 }
 
-/** App code only: not Void's own modules, packages, virtual modules or server-only files. */
+const owningPackageNames = new Map<string, string | undefined>();
+
+/** The `name` in the nearest `package.json` above `directory`. */
+function owningPackageName(directory: string): string | undefined {
+  if (owningPackageNames.has(directory)) {
+    return owningPackageNames.get(directory);
+  }
+  let name: string | undefined;
+  const manifest = `${directory}/package.json`;
+  if (existsSync(manifest)) {
+    try {
+      name = (JSON.parse(readFileSync(manifest, 'utf8')) as { name?: string }).name;
+    } catch {
+      name = undefined;
+    }
+  } else if (dirname(directory) !== directory) {
+    name = owningPackageName(dirname(directory));
+  }
+  owningPackageNames.set(directory, name);
+  return name;
+}
+
+/**
+ * App code only: not packages, virtual modules or server-only files. Code outside the app root
+ * counts too, such as a linked workspace package, except Void's own packages, which link that
+ * way in Void's repository.
+ */
 function parseAppModule(code: string, id: string, root: string): ParsedModule | undefined {
   const file = normalizePath(id.split('?', 1)[0]);
   if (
-    !file.startsWith(normalizePath(root) + '/') ||
+    !isAbsolute(file) ||
     file.includes('/node_modules/') ||
-    !MODULE_RE.test(file) ||
+    !TRANSFORMED_FILE_RE.test(file) ||
     SERVER_ONLY_RE.test(file)
   ) {
     return undefined;
+  }
+  if (!file.startsWith(normalizePath(root) + '/')) {
+    const name = owningPackageName(dirname(file));
+    if (name === 'void' || name?.startsWith('@void/')) {
+      return undefined;
+    }
   }
   try {
     const parsed = parseSync(file, code, { lang: 'js' });
@@ -40,6 +72,24 @@ function parseAppModule(code: string, id: string, root: string): ParsedModule | 
   } catch {
     return undefined;
   }
+}
+
+/**
+ * What a rewritten module imports the recording from. A module outside the app root, such as a
+ * linked workspace package, may not depend on Void, so it imports what the app root resolves.
+ */
+async function recordingSource(
+  context: Rollup.PluginContext,
+  specifier: string,
+  importer: string,
+  root: string,
+): Promise<string> {
+  const appRoot = normalizePath(root);
+  if (normalizePath(importer.split('?', 1)[0]).startsWith(`${appRoot}/`)) {
+    return specifier;
+  }
+  const resolved = await context.resolve(specifier, `${appRoot}/package.json`);
+  return resolved?.id ?? specifier;
 }
 
 /**
@@ -98,8 +148,9 @@ export function pagesRenderImportsPlugin(root: string, pagesDir: string): Plugin
         if (!output.hasChanged()) {
           return;
         }
+        const source = await recordingSource(this, 'void/_pages-render', id, root);
         output.prepend(
-          `import { recordRenderImport as ${RECORD_IMPORT} } from "void/_pages-render";\n`,
+          `import { recordRenderImport as ${RECORD_IMPORT} } from ${JSON.stringify(source)};\n`,
         );
         return { code: output.toString(), map: output.generateMap({ hires: 'boundary' }) };
       },
@@ -142,7 +193,64 @@ function isLazyCallee(callee: AstNode | undefined, bindings: ReturnType<typeof l
   );
 }
 
-/** Every `lazy(…)` call node in the program. Shadowed names are rare enough to ignore. */
+/** Every name the module declares other than by import, in any scope. */
+function declaredNames(node: unknown, names: Set<string>): void {
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      declaredNames(child, names);
+    }
+    return;
+  }
+  if (!node || typeof node !== 'object' || typeof (node as AstNode).type !== 'string') {
+    return;
+  }
+  const ast = node as AstNode;
+  const bindings: Array<unknown> = [];
+  if (ast.type === 'VariableDeclarator') {
+    bindings.push(ast.id);
+  } else if (ast.type === 'CatchClause') {
+    bindings.push(ast.param);
+  } else if (/^(?:Function|Class)/.test(ast.type) || ast.type === 'ArrowFunctionExpression') {
+    bindings.push(ast.id, ast.params);
+  }
+  for (const binding of bindings) {
+    bindingNames(binding, names);
+  }
+  for (const [key, value] of Object.entries(ast)) {
+    if (key !== 'type' && value && typeof value === 'object') {
+      declaredNames(value, names);
+    }
+  }
+}
+
+/** The names a binding pattern such as `{ a, b: [c] = [] }` declares. */
+function bindingNames(node: unknown, names: Set<string>): void {
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      bindingNames(child, names);
+    }
+    return;
+  }
+  if (!node || typeof node !== 'object') {
+    return;
+  }
+  const ast = node as AstNode;
+  if (isIdentifier(ast)) {
+    names.add(ast.name);
+  } else if (ast.type === 'ObjectPattern') {
+    bindingNames(ast.properties, names);
+  } else if (ast.type === 'Property') {
+    bindingNames(ast.value, names);
+  } else if (ast.type === 'ArrayPattern') {
+    bindingNames(ast.elements, names);
+  } else if (ast.type === 'AssignmentPattern') {
+    bindingNames(ast.left, names);
+  } else if (ast.type === 'RestElement') {
+    bindingNames(ast.argument, names);
+  }
+}
+
+/** Every `lazy(…)` call node in the program. */
 function lazyCalls(
   node: unknown,
   bindings: ReturnType<typeof lazyBindings>,
@@ -206,8 +314,15 @@ export function createLazyRenderPlugin(options: LazyRenderPluginOptions): Plugin
         if (bindings.calls.size === 0 && bindings.namespaces.size === 0) {
           return;
         }
+        const program = asAstProgram(parsed.program);
+        // A module that declares its own binding with an imported name may call that instead.
+        const declared = new Set<string>();
+        declaredNames(program.body, declared);
+        if ([...bindings.calls, ...bindings.namespaces].some((name) => declared.has(name))) {
+          return;
+        }
         const calls: Array<AstNode> = [];
-        lazyCalls(asAstProgram(parsed.program).body, bindings, calls);
+        lazyCalls(program.body, bindings, calls);
         const output = new MagicString(code);
         for (const call of calls) {
           const factory = (call.arguments as Array<AstNode> | undefined)?.[0];
@@ -218,29 +333,27 @@ export function createLazyRenderPlugin(options: LazyRenderPluginOptions): Plugin
           ) {
             continue;
           }
-          const modules: Array<string> = [];
-          for (const dynamicImport of parsed.module.dynamicImports) {
-            if (dynamicImport.start >= factory.start && dynamicImport.end <= factory.end) {
-              const module = await importedAppModule(this, code, dynamicImport, id, root);
-              if (module !== undefined) {
-                modules.push(module);
-              }
-            }
-          }
+          const { start: factoryStart, end: factoryEnd } = factory;
+          const imports = parsed.module.dynamicImports.filter(
+            ({ start, end }) => start >= factoryStart && end <= factoryEnd,
+          );
           // A factory that hides its import() behind a helper has nothing to record. One that can
           // import several modules, such as a computed specifier Vite expands into one import()
           // per match, can't say which it rendered. Its first load still records the one it loaded.
-          if (modules.length === 1) {
+          if (imports.length !== 1) {
+            continue;
+          }
+          const module = await importedAppModule(this, code, imports[0], id, root);
+          if (module !== undefined) {
             output.prependLeft(call.start, `${RECORD_LAZY}(`);
-            output.appendRight(call.end as number, `, ${JSON.stringify(modules)})`);
+            output.appendRight(call.end as number, `, ${JSON.stringify([module])})`);
           }
         }
         if (!output.hasChanged()) {
           return;
         }
-        output.prepend(
-          `import { recordLazy as ${RECORD_LAZY} } from ${JSON.stringify(options.recordFrom)};\n`,
-        );
+        const source = await recordingSource(this, options.recordFrom, id, root);
+        output.prepend(`import { recordLazy as ${RECORD_LAZY} } from ${JSON.stringify(source)};\n`);
         return { code: output.toString(), map: output.generateMap({ hires: 'boundary' }) };
       },
     },

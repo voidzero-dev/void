@@ -21,6 +21,7 @@ export const loader = defineHandler(() => ({
     // that the wrapper leaves React's ids alone.
     'pages/lazy.tsx': `import { lazy } from 'react';
 import { IdProbe } from '../src/IdProbe.tsx';
+import { Panel } from '__WORKSPACE__/Panel.tsx';
 
 const components = {
   lazy: lazy(() => import('../src/Lazy.tsx')),
@@ -33,6 +34,7 @@ export default function LazyPage() {
     <main>
       <Lazy />
       <IdProbe />
+      <Panel />
     </main>
   );
 }
@@ -96,7 +98,27 @@ export default function Unused() {
   },
   rendersLazy: true,
   nested: true,
-  html: ['formatter=LAZY identical=true'],
+  html: ['formatter=LAZY identical=true', 'workspace content'],
+  css: ['.workspace-marker'],
+  // A linked workspace package that doesn't depend on Void declares its own lazy component.
+  workspace: {
+    'package.json': JSON.stringify({ name: 'lazy-css-workspace', private: true }),
+    'Panel.tsx': `import { lazy } from 'react';
+
+const Chart = lazy(() => import('./Chart.tsx'));
+
+export function Panel() {
+  return <Chart />;
+}
+`,
+    'Chart.tsx': `import './chart.css';
+
+export default function Chart() {
+  return <p className="workspace-marker">workspace content</p>;
+}
+`,
+    'chart.css': '.workspace-marker { color: rgb(10, 11, 12); }\n',
+  },
   async hydrated(page) {
     const probes = page.locator('[data-id-probe]');
     await expect.poll(() => probes.count()).toBe(2);
