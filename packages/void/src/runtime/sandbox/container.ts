@@ -14,7 +14,7 @@ export type SandboxOptions = {
   labels?: Record<string, string>;
   /** A snapshot id. The next container start restores it instead of the image. */
   snapshot?: string;
-  /** Snapshot the container before an idle stop, and restore it on the next start. */
+  /** Experimental. Snapshot the container before an idle stop, and restore it on the next start. */
   snapshotOnIdle?: boolean;
 };
 /** A container snapshot, as Cloudflare returns it. */
@@ -651,11 +651,18 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
       try {
         await this.#boot(epoch, snapshot?.id);
       } catch (error) {
-        // An idle snapshot that no longer restores, for example after an
-        // image change, gives way to a fresh start.
-        if (!snapshot?.idle || epoch !== this.#epoch) {
+        if (!snapshot || epoch !== this.#epoch) {
           throw error;
         }
+        // A snapshot the app asked for must not quietly become an empty
+        // workspace: it may be deleted, expired, from another image, or, until
+        // Cloudflare confirms it, from another container application.
+        if (!snapshot.idle) {
+          console.error('[void/sandbox] snapshot did not restore', error);
+          throw new Error('VOID_SANDBOX_snapshot_unavailable', { cause: error });
+        }
+        // An idle snapshot that no longer restores, for example after an
+        // image change, gives way to a fresh start.
         console.warn('[void/sandbox] idle snapshot did not restore; starting fresh', error);
         await this.ctx.storage.delete(IDLE_SNAPSHOT_KEY);
         if (this.container.running) {

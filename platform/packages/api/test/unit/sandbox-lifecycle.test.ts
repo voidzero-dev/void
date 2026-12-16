@@ -133,6 +133,15 @@ describe.each(['native', 'managed'] as const)('%s Sandbox lifecycle', (target) =
     });
   });
 
+  it('rejects with SandboxUnavailableError when a requested snapshot no longer restores', async () => {
+    const snapshot = (await call('/snapshot/gone-source')) as { id: string };
+    await call(`/break/gone-source/${snapshot.id}`);
+    expect(await call(`/restore-error/gone-copy/${snapshot.id}`)).toEqual({
+      name: 'SandboxUnavailableError',
+      running: false,
+    });
+  });
+
   it('snapshots an idle sandbox before stopping it and resumes from that snapshot', async () => {
     expect(await call('/idle-run/resume')).toEqual({ starts: [null], running: true });
     const stopped = (await call('/idle/resume')) as { running: boolean; snapshot: string };
@@ -410,6 +419,15 @@ export async function handle(request, env) {
     const sandbox = await getSandbox(id, { snapshot: value });
     await sandbox.run(['true']);
     return Response.json(await probe.record());
+  }
+  if (route === 'restore-error') {
+    const sandbox = await getSandbox(id, { snapshot: value });
+    try {
+      await sandbox.run(['true']);
+      return Response.json(null);
+    } catch (error) {
+      return Response.json({ name: error.name, running: (await probe.record()).running });
+    }
   }
   if (route === 'idle-run') {
     const sandbox = await getSandbox(id, { inactivityTimeoutMs: 1, snapshotOnIdle: true });

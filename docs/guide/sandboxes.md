@@ -154,9 +154,9 @@ export const PUT = defineHandler(async (c) => {
 });
 ```
 
-A snapshot holds the files, not memory or running processes. A restored container runs its entrypoint again, so start your servers again after a restore. The `snapshot` option applies whenever that Sandbox's container starts; a container that's already running isn't replaced.
+A snapshot holds the files, not memory or running processes. A restored container runs its entrypoint again, so start your servers again after a restore. The `snapshot` option applies whenever that Sandbox's container starts; a container that's already running isn't replaced. If the snapshot can't be restored, for example because it was deleted, expired or comes from another image, the operation rejects with `SandboxUnavailableError` instead of starting an empty Sandbox.
 
-To keep a Sandbox's files across idle stops, pass `snapshotOnIdle: true`. The Sandbox takes a snapshot just before it stops for inactivity, and its next start restores it. It keeps one such snapshot, replacing it on each idle stop. `destroy()`, crashes and usage limits don't take one. If the snapshot can't be restored, for example after you deploy a new image, the Sandbox starts from the image instead. An explicit `snapshot` option takes precedence.
+To keep a Sandbox's files across idle stops, pass `snapshotOnIdle: true`. This option is experimental: how long a large snapshot takes, and whether it always finishes before the Sandbox stops, hasn't been measured on Cloudflare yet. The Sandbox takes a snapshot just before it stops for inactivity, and its next start restores it. It keeps one such snapshot, replacing it on each idle stop. `destroy()`, crashes and usage limits don't take one. If the snapshot can't be restored, for example after you deploy a new image, the Sandbox starts from the image instead. An explicit `snapshot` option takes precedence.
 
 A snapshot belongs to the image it was taken from. Changing the image, including a platform image update, means taking new snapshots. Snapshots expire 30 days after they're taken or last restored, and each can hold up to 20 GB. Delete one you no longer need with `deleteSandboxSnapshot(id)`:
 
@@ -169,7 +169,7 @@ await deleteSandboxSnapshot(snapshotId);
 On a managed platform, snapshots belong to the project and the platform checks each one:
 
 - A project keeps 10 snapshots and 20 GB of them by default. Taking one more rejects with `SandboxLimitError` with the reason `snapshots`. See [Sandbox limits](./platform/administration/plans.md#sandbox-limits).
-- A Sandbox can start only from its own project's snapshot of the same image. Any other snapshot, or one that was deleted or expired, rejects with `SandboxUnavailableError`.
+- A Sandbox can start only from its own project's snapshot of the same image. The platform rejects any other snapshot with `SandboxUnavailableError`.
 - Snapshots need an upgraded platform and a fresh deployment. Until then, snapshot calls and options reject with `SandboxUnavailableError`.
 
 On native Cloudflare deployments, a Worker has no API token, so `deleteSandboxSnapshot()` throws `SandboxUnavailableError`. Run `cf containers snapshots delete <id>` instead, or let the snapshot expire.
@@ -182,7 +182,7 @@ Idle stops, state, WebSockets and snapshots work the same on both. These differ:
 
 |                         | Native Cloudflare                            | Managed platform                                           |
 | ----------------------- | -------------------------------------------- | ---------------------------------------------------------- |
-| Default image           | Node.js 26 on Debian Trixie                  | Cloudflare's managed Node.js image                         |
+| Default image           | Node.js 26 on Debian Trixie                  | Node.js 24 on Debian Trixie, Cloudflare's managed image    |
 | Custom images           | Built from your Dockerfile on deploy         | A digest-pinned `platformImage` in the platform's registry |
 | `c.env.SANDBOX`         | Available                                    | Use `getSandbox()`                                         |
 | Usage limits            | Your Cloudflare account's                    | The platform's plan, checked about every 30 seconds        |
@@ -199,7 +199,7 @@ Idle stops, state, WebSockets and snapshots work the same on both. These differ:
 
 ## Configuration
 
-The default environment provides Node.js 26 on Debian Trixie. Managed platform deploys use Cloudflare's managed Node.js image.
+The default environment provides Node.js 26 on Debian Trixie. Managed platform deploys use Cloudflare's managed `cloudflare/debian-trixie` image, which provides Node.js 24.
 
 Use `void.config.ts` when you need a custom image or container size:
 
