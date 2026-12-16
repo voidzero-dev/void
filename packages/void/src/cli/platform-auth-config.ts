@@ -17,6 +17,7 @@ import { readOperatorToken, resolveOperatorOrigin } from './operator-auth.ts';
 import { OperatorClient } from './operator-client.ts';
 import { humanLines } from './operator-cmd.ts';
 import { printSuccess, formatUrl } from './output.ts';
+import { parseSessionLifetime } from './platform-config-args.ts';
 import type { PlatformConfigArgs } from './platform-config-args.ts';
 import { platformPromptAnswer } from './platform-setup.ts';
 
@@ -35,6 +36,7 @@ type Listing = {
   callbackUrl?: string;
   revision?: number;
   admission?: PlatformAdmissionPolicy;
+  sessionSeconds?: number;
   protection?: unknown;
 };
 
@@ -290,6 +292,7 @@ export async function runPlatformAuthConfig(args: PlatformConfigArgs): Promise<v
           })),
           { value: ':add', label: 'Add login method' },
           { value: ':admission', label: 'Who can join?' },
+          { value: ':session', label: 'Session lifetime' },
           { value: ':protection', label: 'Platform protection (Cloudflare Access)' },
         ],
       }),
@@ -309,6 +312,27 @@ export async function runPlatformAuthConfig(args: PlatformConfigArgs): Promise<v
     }
     if (chosen === ':admission') {
       return runPlatformAuthConfig({ ...args, action: 'admission' });
+    }
+    if (chosen === ':session') {
+      const days = (listing.sessionSeconds ?? 0) / 86_400;
+      const lifetime = platformPromptAnswer(
+        await text({
+          message: 'How long should new login sessions last? (such as 7d or 12h)',
+          initialValue: Number.isInteger(days) ? `${days}d` : '',
+          validate: (value) => {
+            try {
+              parseSessionLifetime(value ?? '');
+            } catch (error) {
+              return (error as Error).message.replace(/^platform: /, '');
+            }
+          },
+        }),
+      );
+      return runPlatformAuthConfig({
+        ...args,
+        action: 'session',
+        lifetime: parseSessionLifetime(lifetime),
+      });
     }
     if (chosen === ':add') {
       const kind = platformPromptAnswer(
@@ -354,6 +378,18 @@ export async function runPlatformAuthConfig(args: PlatformConfigArgs): Promise<v
   }
   if (!listing.initialized) {
     throw new Error('platform: Run void platform config auth initialize, then sign in again.');
+  }
+  if (args.action === 'session') {
+    printApplied(
+      await apply(
+        client,
+        '/config/auth/session',
+        { revision: listing.revision, sessionSeconds: args.lifetime },
+        args,
+      ),
+      args,
+    );
+    return;
   }
   if (args.action === 'admission') {
     let admission: PlatformAdmissionPolicy;

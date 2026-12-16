@@ -23,6 +23,7 @@ import {
 import type { UserAiLoggingPublishProgress } from '../ai-logging-plans.ts';
 import { readProjectAiLoggingStatus } from '../ai-logging.ts';
 import { AuthenticationConfigurationError } from '../auth/configuration.ts';
+import { revokeUserSessions } from '../auth/sessions.ts';
 import { readProjectBrowserRateOverride } from '../browser-rate.ts';
 import { PlatformBusyError, readBudgetFor } from '../cloudflare-read-budget.ts';
 import {
@@ -1210,6 +1211,18 @@ export async function suspendOperatorUser(
     );
   }
   return { action: 'user.suspend', target, reason };
+}
+
+/** Ends every login session of the account; deploy credentials are separate and stay. */
+export async function signOutOperatorUser(context: Context<ApiEnv>, id: string, dryRun = false) {
+  const db = context.get('db');
+  const user = await requireUser(db, id);
+  const target = { id, login: user.login };
+  if (dryRun) {
+    return preview('user.sign-out', target, { preservesScopedDeploymentTokens: true });
+  }
+  await revokeUserSessions(db, id);
+  return { action: 'user.sign-out', target };
 }
 
 export async function restoreOperatorUser(context: Context<ApiEnv>, id: string, dryRun = false) {

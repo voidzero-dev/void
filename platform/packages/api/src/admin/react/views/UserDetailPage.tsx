@@ -225,6 +225,17 @@ export function UserDetailPage({ path, platformName, username }: AdminPageProps)
       </SectionStack>
 
       <SectionStack>
+        <h2>Sessions</h2>
+        <form
+          method="post"
+          action={`/admin/users/${user.id}/sign-out`}
+          data-confirm={`Sign "${user.login}" out everywhere? Their browser, CLI and connected-app sessions end. Project deploy tokens keep working.`}
+        >
+          <Button type="submit" label="Sign out everywhere" variant="destructive" />
+        </form>
+      </SectionStack>
+
+      <SectionStack>
         <h2>Suspension</h2>
         {user.suspended_reason ? (
           <form method="post" action={`/admin/users/${user.id}/unsuspend`}>

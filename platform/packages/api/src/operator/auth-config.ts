@@ -16,12 +16,14 @@ import {
   readLoginSecret,
   stageLoginConfiguration,
 } from '../auth/configuration.ts';
+import { accountsRefusedAtNextSignIn, readAdmissionState } from '../auth/identities.ts';
 import { createLoginTestLaunch } from '../auth/login.ts';
 import {
   disableLoginConnection,
   enableLoginConnection,
   linkTestedIdentity,
   updateAuthenticationAdmission,
+  updateAuthenticationSessionLifetime,
 } from '../auth/management.ts';
 import type { AuthenticationActor } from '../auth/management.ts';
 import {
@@ -341,15 +343,44 @@ export async function configureAuthenticationAdmission(
     },
     dryRun(body),
   );
-  return dryRun(body)
-    ? preview('Change signup policy', 'platform', {
-        admission: parsePlatformAdmissionPolicy(body.admission),
-      })
-    : { ok: true };
+  if (!dryRun(body)) {
+    return { ok: true };
+  }
+  const admission = parsePlatformAdmissionPolicy(body.admission);
+  const current = await readAdmissionState(context.get('db'), context.env);
+  return preview('Change signup policy', 'platform', {
+    admission,
+    ...(current
+      ? {
+          refusedAtNextSignIn: await accountsRefusedAtNextSignIn(
+            context.get('db'),
+            { ...current, admission },
+            current,
+          ),
+        }
+      : {}),
+  });
 }
 authenticationConfigRoutes.post('/config/auth/admission', async (context) =>
   context.json(await configureAuthenticationAdmission(context, await readBody(context))),
 );
+authenticationConfigRoutes.post('/config/auth/session', async (context) => {
+  const body = await readBody(context);
+  const sessionSeconds = await updateAuthenticationSessionLifetime(
+    context.get('db'),
+    authenticationActor(context),
+    { revision: revisionField(body.revision), sessionSeconds: body.sessionSeconds },
+    dryRun(body),
+  );
+  return context.json(
+    dryRun(body)
+      ? preview('Change session lifetime', 'platform', {
+          sessionSeconds,
+          existingSessionsKeepTheirExpiry: true,
+        })
+      : { ok: true, sessionSeconds },
+  );
+});
 authenticationConfigRoutes.get('/config/auth', async (context) =>
   context.json(await getAuthenticationConfiguration(context)),
 );

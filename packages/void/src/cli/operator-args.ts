@@ -94,6 +94,14 @@ export const operatorCommands: Array<OperatorCommand> = [
   },
   {
     group: 'user',
+    action: 'sign-out',
+    description: 'End every login session of a user',
+    path: '/users/:id/sign-out',
+    positional: ['id'],
+    method: 'POST',
+  },
+  {
+    group: 'user',
     action: 'restore',
     description: 'Restore a suspended user',
     path: '/users/:id/restore',

@@ -1,6 +1,6 @@
 {
-  "id": "74355feb-62d7-4b30-ba3d-e648821e2c5f",
-  "prevId": "10c8e7e6-f4e1-48b0-bd85-0fc90f60f46c",
+  "id": "e88dd9e1-3199-47c6-84f7-6b0eeb3bbaa7",
+  "prevId": "7a806c3b-a976-4a8b-b66a-052816debb7d",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -3025,7 +3025,7 @@
           "type": "integer",
           "primaryKey": false,
           "notNull": true,
-          "default": 2592000
+          "default": 604800
         },
         "sessions_required": {
           "name": "sessions_required",
@@ -3512,6 +3512,12 @@
           "type": "text",
           "primaryKey": false,
           "notNull": true
+        },
+        "login": {
+          "name": "login",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
         },
         "last_authenticated_at": {
           "name": "last_authenticated_at",
