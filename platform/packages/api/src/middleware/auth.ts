@@ -329,7 +329,9 @@ export const authMiddleware: MiddlewareHandler<ApiEnv> = async (context, next) =
     if (
       !isDeployTokenAllowed(context.req.method, context.req.path, payload.project, credentialScopes)
     ) {
+      // Point a CI credential at the scope it lacks. Build tokens can't be given one.
       if (
+        payload.credential &&
         isDeployTokenAllowed(context.req.method, context.req.path, payload.project, ['secrets'])
       ) {
         return context.json(
