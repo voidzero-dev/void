@@ -60,7 +60,7 @@ export type BackfillQueueTokensResult = Readonly<{
  * (two reads, a binding lookup and a write), so a run stays within the
  * per-invocation limit of 1,000.
  */
-export const QUEUE_TOKEN_KEYS_PER_RUN = 200;
+const QUEUE_TOKEN_KEYS_PER_RUN = 200;
 
 /** A limit set in key order; no key and `null` both mean no limit. */
 function canonicalLimits(limits: Record<string, number> | null | undefined): string {

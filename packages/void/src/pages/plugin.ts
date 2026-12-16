@@ -143,7 +143,7 @@ function integrationPrefetchContexts(
  * integrations in plugin order and then the app's `prefetch.context`, each once. Loaded the
  * first time a page's `prefetch` runs; `undefined` when there are none.
  */
-export function prefetchContextLoader(
+function prefetchContextLoader(
   integrations: ReadonlyArray<string>,
   appContext: unknown,
   root: string,

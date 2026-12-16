@@ -22,7 +22,7 @@ const R2_DELETE_BATCH = 1000;
 /** Store objects this recent are never collected: they may await admission. */
 export const WORKER_MODULE_PROTECTION_MS = PENDING_UPLOAD_PROTECTION_SECONDS * 1000;
 
-export function workerModulePrefix(projectId: string): string {
+function workerModulePrefix(projectId: string): string {
   return `${STORE_ROOT}${projectId}/`;
 }
 
@@ -49,7 +49,7 @@ export function workerModuleKeyHash(projectId: string, key: string): string | nu
  * The module index of a deployment. It sits under the deployment's bundle
  * prefix, so every path that deletes that prefix also drops its references.
  */
-export function workerModuleIndexKey(projectId: string, deploymentId: string): string {
+function workerModuleIndexKey(projectId: string, deploymentId: string): string {
   return `worker-bundles/${projectId}/${deploymentId}/modules.json`;
 }
 

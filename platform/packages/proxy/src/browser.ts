@@ -55,7 +55,7 @@ function browserError(status: number, message: string): Response {
 }
 
 /** Seconds in one window of the proxy's `BROWSER_RATE_LIMIT` and `BROWSER_RATE_LIMIT_FREE` bindings. */
-export const BROWSER_RATE_LIMIT_PERIOD_SECONDS = 10;
+const BROWSER_RATE_LIMIT_PERIOD_SECONDS = 10;
 
 // The Quick Action rates Cloudflare gives an account, applied per project: Workers
 // Free (1 per 10 seconds) or Workers Paid (300). The standard rate applies until the

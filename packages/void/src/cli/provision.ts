@@ -167,7 +167,7 @@ export type RunWrangler = (
 ) => RunWranglerResult | Promise<RunWranglerResult>;
 
 /** A Cloudflare Hyperdrive config as returned by the account-list existence check. */
-export interface HyperdriveConfig {
+interface HyperdriveConfig {
   id: string;
   name: string;
 }
@@ -176,7 +176,7 @@ export interface HyperdriveConfig {
  * Lists the account's Hyperdrive configs. There is no machine-readable Hyperdrive list
  * command, so the default uses the REST API. It always receives the pinned account and base.
  */
-export type ListHyperdriveConfigs = (ctx: {
+type ListHyperdriveConfigs = (ctx: {
   accountId: string;
   apiBaseUrl: string;
   /** Aborts at the overall lister deadline; the caller also races the call against it. */
@@ -184,7 +184,7 @@ export type ListHyperdriveConfigs = (ctx: {
 }) => Promise<Array<HyperdriveConfig>>;
 
 /** Per-resource outcome, so the orchestrator can log what happened. */
-export interface ProvisionOutcome {
+interface ProvisionOutcome {
   kind: 'd1' | 'kv' | 'r2' | 'hyperdrive' | 'queue';
   /** Binding name (absent for queue resources, which are not bindings here). */
   binding?: string;
@@ -575,7 +575,7 @@ export class WranglerQuarantineError extends Error {
 }
 
 /** Quarantine owner metadata: the child's pid (its process-group id on POSIX) and a reason. */
-export interface QuarantineInfo {
+interface QuarantineInfo {
   pid?: number;
   reason: string;
 }
@@ -620,7 +620,7 @@ function acquireProcessProvisionSlot(): () => void {
 let activeProvisionQuarantineHook: ((info: QuarantineInfo) => void) | undefined;
 
 /** True when `error` is a quarantine failure whose provision lock must stay retained. */
-export function isQuarantineError(error: unknown): error is WranglerQuarantineError {
+function isQuarantineError(error: unknown): error is WranglerQuarantineError {
   return (
     error instanceof WranglerQuarantineError ||
     (error as { quarantine?: boolean } | null)?.quarantine === true

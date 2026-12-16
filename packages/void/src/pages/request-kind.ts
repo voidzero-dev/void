@@ -20,7 +20,7 @@ export function isPageDataRequest(c: Context): boolean {
 }
 
 /** Whether the Pages client sent this page-data request to prefetch the page. */
-export function isPagesPrefetch(c: Context): boolean {
+function isPagesPrefetch(c: Context): boolean {
   return isPageDataRequest(c) && c.req.header('Purpose')?.trim().toLowerCase() === 'prefetch';
 }
 
