@@ -17,6 +17,7 @@ import {
   platformDefaultDenyInstructions,
   platformPublicAccessTargets,
 } from './platform-access-health.ts';
+import { requestWithAccessPropagation } from './platform-access-propagation.ts';
 import {
   PlatformAccessClient,
   platformAccessIdentityProvider,
@@ -413,8 +414,10 @@ export async function initializeInstalledAppAccess(
       `${PLATFORM_APP_ACCESS_SETUP_PROOF_PREFIX}\n${input.installationId}\n${input.setupJson}`,
     )
     .digest('base64url');
-  for (let attempt = 0; attempt < 10; attempt++) {
-    const response = await fetcher(new URL('/internal/platform/app-access', input.apiUrl), {
+  // A 202 advances the setup handoff without resetting the Access retry limit.
+  const budget = { retries: 0 };
+  const request = () =>
+    fetcher(new URL('/internal/platform/app-access', input.apiUrl), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -426,6 +429,8 @@ export async function initializeInstalledAppAccess(
       redirect: 'manual',
       signal: AbortSignal.timeout(60_000),
     });
+  for (let attempt = 0; attempt < 10; attempt++) {
+    const response = await requestWithAccessPropagation(request, { budget });
     if (response.status === 403) {
       const detail = await response.clone().text();
       if (/1050|Default-Deny/i.test(detail)) {

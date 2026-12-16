@@ -6,6 +6,11 @@ import {
   resumeInstalledPlatformAuthentication,
 } from '../../src/cli/platform-auth-bootstrap.ts';
 
+vi.mock('node:timers/promises', async (original) => ({
+  ...(await original<typeof import('node:timers/promises')>()),
+  setTimeout: vi.fn(async () => {}),
+}));
+
 const setup = {
   connections: [
     {
@@ -132,10 +137,37 @@ describe('installer authentication handoff', () => {
     ).toMatchObject({ setupPending: true });
     expect(request).toHaveBeenCalledTimes(1);
   });
-  it('does not follow redirects or retry a failed setup write', async () => {
+  it('retries the same authentication setup when Access returns Default-Deny', async () => {
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response('Default-Deny errorCode: 1050', {
+          status: 403,
+          headers: { server: 'cloudflare', 'content-type': 'text/html' },
+        }),
+      )
+      .mockResolvedValueOnce(Response.json({ setupPending: false }));
+    await initializeInstalledPlatformAuthentication(
+      'https://api.example.com',
+      'installation',
+      'setup-key',
+      JSON.stringify(setup),
+      request,
+    );
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(request.mock.calls[1]?.[1]).toMatchObject({
+      body: request.mock.calls[0]?.[1].body,
+      headers: request.mock.calls[0]?.[1].headers,
+      redirect: 'manual',
+    });
+  });
+  it('identifies persistent Default-Deny during authentication setup', async () => {
     const request = vi.fn(
       async () =>
-        new Response(null, { status: 302, headers: { Location: 'https://another.example.com' } }),
+        new Response('Default-Deny errorCode: 1050', {
+          status: 403,
+          headers: { server: 'cloudflare', 'content-type': 'text/html' },
+        }),
     );
     await expect(
       initializeInstalledPlatformAuthentication(
@@ -145,7 +177,30 @@ describe('installer authentication handoff', () => {
         JSON.stringify(setup),
         request,
       ),
-    ).rejects.toThrow('HTTP 302');
-    expect(request).toHaveBeenCalledTimes(1);
+    ).rejects.toThrow('Default-Deny, error 1050');
+    expect(request).toHaveBeenCalledTimes(31);
   });
+  it.each([
+    new Response(null, { status: 302, headers: { Location: 'https://another.example.com' } }),
+    new Response('Other firewall block', {
+      status: 403,
+      headers: { server: 'cloudflare', 'content-type': 'text/html' },
+    }),
+    Response.json({ error: 'Default-Deny errorCode: 1050' }, { status: 403 }),
+  ])(
+    'does not retry a setup write on HTTP $status without a Cloudflare block page',
+    async (response) => {
+      const request = vi.fn(async () => response);
+      await expect(
+        initializeInstalledPlatformAuthentication(
+          'https://api.example.com',
+          'installation',
+          'setup-key',
+          JSON.stringify(setup),
+          request,
+        ),
+      ).rejects.toThrow(`HTTP ${response.status}`);
+      expect(request).toHaveBeenCalledTimes(1);
+    },
+  );
 });

@@ -21,7 +21,13 @@ You can correct the database URL if the initial connection failed. Once Void has
 
 ### Cloudflare Access blocks the health check {#cloudflare-access}
 
-If installation reports **Default-Deny (error 1050)**, Cloudflare blocked the HTTP health check before it reached Void. This is separate from the API token used to deploy the Workers.
+Cloudflare Access can take a little time to apply new rules. If Access returns
+**Default-Deny (error 1050)**, Void waits two seconds before retrying. The limit
+of 30 retries applies separately to authentication setup, app access setup,
+and each health check. Checking whether app access is ready doesn't reset the limit.
+
+If the error persists, check that the Access application covers the blocked
+hostname, then [resume the installation](#resume-an-installation).
 
 Keep the company protection in place. Automatic Access setup saves its scoped
 service credentials with the installation's encrypted recovery material. For an

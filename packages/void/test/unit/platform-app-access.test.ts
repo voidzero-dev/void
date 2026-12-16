@@ -19,6 +19,11 @@ import type { PlatformAuthSelection } from '../../src/cli/platform-install-auth.
 import type { PlatformInstallPlan } from '../../src/cli/platform-plan.ts';
 import { platformInstallCommandArguments } from '../../src/cli/platform-setup.ts';
 
+vi.mock('node:timers/promises', async (original) => ({
+  ...(await original<typeof import('node:timers/promises')>()),
+  setTimeout: vi.fn(async () => {}),
+}));
+
 const prompts = vi.hoisted(() => ({
   select: vi.fn(),
   confirm: vi.fn(),
@@ -316,40 +321,62 @@ describe('guided installation app access', () => {
     });
     expect(checkpoint.appAccessTokenRejected).toBe('');
   });
-  it('waits for the authenticated handoff to report readiness and rejects a different installation', async () => {
-    const input = {
-      apiUrl: 'https://platform.example.test',
-      installationId: 'team',
-      probeToken: 'proof',
-      setupToken: 'one-time-setup-authority'.repeat(3),
-      setupJson: JSON.stringify({
-        version: 1,
-        accountId: 'account',
-        mode: 'public',
-        managed: false,
-        identityProviderIds: [],
-        policyIds: [],
-      }),
+  const handoff = {
+    apiUrl: 'https://platform.example.test',
+    installationId: 'team',
+    probeToken: 'proof',
+    setupToken: 'one-time-setup-authority'.repeat(3),
+    setupJson: JSON.stringify({
+      version: 1,
+      accountId: 'account',
+      mode: 'public',
+      managed: false,
+      identityProviderIds: [],
+      policyIds: [],
+    }),
+  };
+
+  it('shares the Default-Deny retry limit across app access readiness polls', async () => {
+    let calls = 0;
+    const fetcher = async () => {
+      if (++calls === 21) {
+        return Response.json({ installationId: 'team', ready: false }, { status: 202 });
+      }
+      return new Response('Default-Deny errorCode: 1050', {
+        status: 403,
+        headers: { server: 'cloudflare', 'content-type': 'text/html' },
+      });
     };
+    await expect(initializeInstalledAppAccess(handoff, fetcher)).rejects.toThrow('Default-Deny');
+    // 30 retries, one accepted readiness poll and the final block.
+    expect(calls).toBe(32);
+  });
+  it('waits for Default-Deny to clear and the authenticated handoff to report readiness', async () => {
     const fetcher = vi
       .fn()
+      .mockResolvedValueOnce(
+        new Response('Default-Deny errorCode: 1050', {
+          status: 403,
+          headers: { server: 'cloudflare', 'content-type': 'text/html' },
+        }),
+      )
       .mockResolvedValueOnce(
         Response.json({ installationId: 'team', ready: false }, { status: 202 }),
       )
       .mockResolvedValueOnce(Response.json({ installationId: 'team', ready: true }));
-    await initializeInstalledAppAccess(input, fetcher);
-    expect(fetcher.mock.calls).toHaveLength(2);
+    await initializeInstalledAppAccess(handoff, fetcher);
+    expect(fetcher.mock.calls).toHaveLength(3);
     expect(fetcher.mock.calls[0]?.[1]).toMatchObject({
       redirect: 'manual',
       headers: { 'X-Void-Platform-Probe': 'proof' },
     });
     await expect(
-      initializeInstalledAppAccess(input, async () =>
+      initializeInstalledAppAccess(handoff, async () =>
         Response.json({ installationId: 'other', ready: true }),
       ),
     ).rejects.toThrow('App access setup failed');
     await expect(
-      initializeInstalledAppAccess(input, async () =>
+      initializeInstalledAppAccess(handoff, async () =>
         Response.json({ code: 'app_access_credentials' }, { status: 403 }),
       ),
     ).rejects.toBeInstanceOf(PlatformAppAccessCredentialError);

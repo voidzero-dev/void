@@ -2,6 +2,10 @@ import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { parsePlatformAuthenticationSetup, PLATFORM_AUTH_SETUP_PROOF_PREFIX } from '@void/platform';
 import { cfAccessHeaders } from '../shared/cf-access.ts';
 import { ensurePlatformAccessToken } from './cf-access.ts';
+import {
+  isAccessDefaultDeny,
+  requestWithAccessPropagation,
+} from './platform-access-propagation.ts';
 import { normalizePlatformApiUrl } from './platform-registry.ts';
 
 /** Checkpoint a replacement before submission so an interrupted response is safely replayable. */
@@ -53,18 +57,25 @@ export async function initializeInstalledPlatformAuthentication(
   const signature = createHmac('sha256', setupToken)
     .update(`${PLATFORM_AUTH_SETUP_PROOF_PREFIX}\n${installationId}\n${body}`)
     .digest('base64url');
-  const response = await fetcher(`${origin}/internal/platform/auth-initialize`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Void-Auth-Setup': signature,
-      ...cfAccessHeaders(process.env, origin),
-    },
-    body,
-    redirect: 'manual',
-    signal: AbortSignal.timeout(30_000),
-  });
+  const response = await requestWithAccessPropagation(() =>
+    fetcher(`${origin}/internal/platform/auth-initialize`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Void-Auth-Setup': signature,
+        ...cfAccessHeaders(process.env, origin),
+      },
+      body,
+      redirect: 'manual',
+      signal: AbortSignal.timeout(30_000),
+    }),
+  );
   if (!response.ok) {
+    if (await isAccessDefaultDeny(response)) {
+      throw new Error(
+        `platform: Cloudflare Access blocked authentication setup at ${origin} (Default-Deny, error 1050). Check that an Access application covers this hostname, then resume installation.`,
+      );
+    }
     throw new Error(
       `platform: Authentication setup failed (HTTP ${response.status}). Its outcome may be unknown; preserve the encrypted setup checkpoint and resume installation.`,
     );
