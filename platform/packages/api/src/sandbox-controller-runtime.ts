@@ -7,7 +7,7 @@ import {
   validateSandboxOptions,
 } from 'void/_sandbox-container';
 import type { SandboxOptions, SandboxInstance, SandboxProcessWire } from 'void/_sandbox-container';
-import { getSandboxShim } from './sandbox-shim.ts';
+import sandboxHelper from 'void:sandbox-helper';
 
 type Admission = { ok: true } | { ok: false; reason: string };
 type Control = {
@@ -42,6 +42,8 @@ const ADMISSION_REUSE_MS = HEARTBEAT_MS / 2;
 // tolerated until this long after the last admission, about two heartbeats.
 // An explicit denial always stops the sandbox at once.
 const ADMISSION_GRACE_MS = HEARTBEAT_MS * 2;
+// Decoded once per isolate from the embedded helper.
+let helperBytes: Uint8Array<ArrayBuffer> | undefined;
 
 function denied(reason: string): Error {
   return new Error(
@@ -390,14 +392,16 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
   protected override async initialize(): Promise<void> {
     await super.initialize();
     if (this.env.__VOID_SANDBOX_IMAGE === 'cloudflare/debian-trixie') {
-      const bytes = await getSandboxShim();
+      // The platform build verified this helper against its pinned layer digest.
+      // It arrives gzipped and the image's Node unpacks it.
+      helperBytes ??= Uint8Array.from(atob(sandboxHelper), (character) => character.charCodeAt(0));
       const result = await this.initializationOutput(
         [
           'node',
           '-e',
-          'const fs=require("node:fs");const chunks=[];process.stdin.on("data",c=>chunks.push(c));process.stdin.on("end",()=>{const path="/usr/local/bin/sandbox-shim-"+require("node:crypto").randomUUID();fs.writeFileSync(path,Buffer.concat(chunks),{mode:0o755});fs.renameSync(path,"/usr/local/bin/sandbox-shim");});',
+          'const fs=require("node:fs");const chunks=[];process.stdin.on("data",c=>chunks.push(c));process.stdin.on("end",()=>{const path="/usr/local/bin/sandbox-shim-"+require("node:crypto").randomUUID();fs.writeFileSync(path,require("node:zlib").gunzipSync(Buffer.concat(chunks)),{mode:0o755});fs.renameSync(path,"/usr/local/bin/sandbox-shim");});',
         ],
-        { stdin: new Blob([bytes as Uint8Array<ArrayBuffer>]).stream() },
+        { stdin: new Blob([helperBytes]).stream() },
         30_000,
       );
       if (result.exitCode !== 0) {

@@ -23,9 +23,7 @@ vi.mock('cloudflare:workers', () => ({
     }
   },
 }));
-vi.mock('../../src/sandbox-shim.ts', () => ({ getSandboxShim: vi.fn() }));
 import { SandboxService, SandboxController } from '../../src/sandbox-controller-runtime.ts';
-import { getSandboxShim } from '../../src/sandbox-shim.ts';
 
 function fixture() {
   const data = new Map<string, unknown>();
@@ -136,8 +134,17 @@ describe('trusted Sandbox lifecycle', () => {
   it('installs the matching helper into the managed Node image before admitting operations', async () => {
     const f = fixture();
     Object.assign(f.env, { __VOID_SANDBOX_IMAGE: 'cloudflare/debian-trixie' });
-    vi.mocked(getSandboxShim).mockResolvedValue(new Uint8Array([127, 69, 76, 70]));
+    let installed: Promise<string> | undefined;
+    f.container.exec.mockImplementation(async (argv, options) => {
+      if (argv[0] === 'node') {
+        const { stdin } = options as unknown as { stdin: ReadableStream<Uint8Array<ArrayBuffer>> };
+        installed = new Response(stdin.pipeThrough(new DecompressionStream('gzip'))).text();
+      }
+      return f.process;
+    });
     await f.start();
+    // The embedded helper, with no download.
+    expect(await installed).toBe('test sandbox helper');
     expect(f.container.start).toHaveBeenCalledWith(
       expect.objectContaining({
         image: 'cloudflare/debian-trixie',
@@ -152,8 +159,16 @@ describe('trusted Sandbox lifecycle', () => {
   it('stops before billing when helper preparation fails', async () => {
     const f = fixture();
     Object.assign(f.env, { __VOID_SANDBOX_IMAGE: 'cloudflare/debian-trixie' });
-    vi.mocked(getSandboxShim).mockRejectedValue(new Error('integrity check failed'));
-    await expect(f.start()).rejects.toThrow('integrity check failed');
+    f.container.exec.mockImplementation(async (argv) => ({
+      ...f.process,
+      stdout: new Blob(['ok']).stream(),
+      output: vi.fn().mockResolvedValue({
+        exitCode: argv[0] === 'node' ? 1 : 0,
+        stdout: new ArrayBuffer(0),
+        stderr: new ArrayBuffer(0),
+      }),
+    }));
+    await expect(f.start()).rejects.toThrow('VOID_SANDBOX_unavailable');
     expect(f.container.running).toBe(false);
     expect(f.control.started).not.toHaveBeenCalled();
   });

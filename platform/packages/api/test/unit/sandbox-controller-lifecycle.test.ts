@@ -10,6 +10,7 @@ const root = join(import.meta.dirname, '..', '..', '..', '..', '..');
 const require = createRequire(join(root, 'packages/void/package.json'));
 const { Miniflare, convertV4MiniflareOptions } = await import(require.resolve('miniflare'));
 const temporary = mkdtempSync(join(tmpdir(), 'void-controller-lifecycle-'));
+const outbound: Array<string> = [];
 let runtime: { dispatchFetch(url: string): Promise<Response>; dispose(): Promise<void> };
 
 const call = async (path: string) =>
@@ -29,12 +30,17 @@ export { default } from ${JSON.stringify(join(root, 'platform/packages/api/src/s
 export class Native extends SandboxController {
   writes = {};
   timeouts = 0;
+  installed = null;
   #native = {
     running: false, images: { default: 'custom' },
     start: () => { this.#native.running = true; },
     destroy: async () => { this.#native.running = false; },
     setInactivityTimeout: async () => { this.timeouts++; },
-    exec: async argv => {
+    exec: async (argv, options) => {
+      if (argv[0] === 'node') {
+        // Stands in for the managed image's Node, which unpacks the helper.
+        this.installed = await new Response(options.stdin.pipeThrough(new DecompressionStream('gzip'))).text();
+      }
       if (argv[0] === 'sleep') {
         return { pid: 2, stdin: null, stdout: null, stderr: null, exitCode: new Promise(() => {}), kill() {}, resize() {} };
       }
@@ -68,12 +74,16 @@ export class Native extends SandboxController {
     };
   }
   get container() { return this.#native; }
+  useImage(image) { this.env.__VOID_SANDBOX_IMAGE = image; }
+  helper() { return this.installed; }
   counts() { return { options: this.writes.__voidSandboxOptions ?? 0, timeouts: this.timeouts }; }
   async check() { await this.alarm(); return this.invoke('running', []); }
 }
 export class SandboxService extends Service {
   async check(id) { return this.env.SANDBOX.getByName(id).check(); }
   async counts(id) { return this.env.SANDBOX.getByName(id).counts(); }
+  async useImage(id, image) { return this.env.SANDBOX.getByName(id).useImage(image); }
+  async helper(id) { return this.env.SANDBOX.getByName(id).helper(); }
 }
 `,
     );
@@ -100,6 +110,12 @@ export default { async fetch(request, env) {
     await wait(150);
     return Response.json(await service.check(id));
   }
+  if (route === 'helper') {
+    await service.useImage(id, 'cloudflare/debian-trixie');
+    const sandbox = await getSandbox(id);
+    const { exitCode } = await sandbox.run(['true']);
+    return Response.json({ exitCode, installed: await service.helper(id) });
+  }
   if (route === 'repeat') {
     const sandbox = await getSandbox(id, { inactivityTimeoutMs: 60000, labels: { a: '1' } });
     await sandbox.run(['true']);
@@ -124,6 +140,10 @@ export default { async fetch(request, env) {
         resolve: {
           alias: {
             'void/_sandbox-container': join(root, 'packages/void/src/runtime/sandbox/container.ts'),
+            'void:sandbox-helper': join(
+              root,
+              'platform/packages/api/test/__mocks__/sandbox-helper.ts',
+            ),
           },
         },
         ssr: { noExternal: true },
@@ -155,6 +175,10 @@ export default { async fetch(request, env) {
             name: 'controller',
             scriptPath: join(temporary, 'controller.mjs'),
             durableObjects: { SANDBOX: { className: 'Native', useSQLite: true } },
+            outboundService: (request: Request) => {
+              outbound.push(request.url);
+              return new Response('No network in tests', { status: 503 });
+            },
           },
           {
             ...worker,
@@ -182,6 +206,14 @@ export default { async fetch(request, env) {
 
   it('lets a sandbox idle while its output goes unread', async () => {
     expect(await call('/unread/chatty')).toBe(false);
+  });
+
+  it('installs the helper built into the controller without downloading it', async () => {
+    expect(await call('/helper/managed-image')).toEqual({
+      exitCode: 0,
+      installed: 'test sandbox helper',
+    });
+    expect(outbound).toEqual([]);
   });
 
   it('skips option writes and timeout updates when getSandbox() options are unchanged', async () => {

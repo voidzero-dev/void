@@ -80,6 +80,10 @@ export default { async fetch(request, env) {
         resolve: {
           alias: {
             'void/_sandbox-container': join(root, 'packages/void/src/runtime/sandbox/container.ts'),
+            'void:sandbox-helper': join(
+              root,
+              'platform/packages/api/test/__mocks__/sandbox-helper.ts',
+            ),
           },
         },
         ssr: { noExternal: true },
