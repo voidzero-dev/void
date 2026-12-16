@@ -17,7 +17,8 @@ describe('managed Sandbox idle expiry through actual Workers RPC', () => {
     writeFileSync(
       join(temporary, 'controller.ts'),
       `
-import SandboxService, { SandboxController } from ${JSON.stringify(join(root, 'platform/packages/api/src/sandbox-controller-runtime.ts'))};
+import { SandboxService as Service, SandboxController } from ${JSON.stringify(join(root, 'platform/packages/api/src/sandbox-controller-runtime.ts'))};
+export { default } from ${JSON.stringify(join(root, 'platform/packages/api/src/sandbox-controller-runtime.ts'))};
 export class Native extends SandboxController {
   #finish;
   #native = {
@@ -49,7 +50,7 @@ export class Native extends SandboxController {
   async check() { await this.alarm(); return this.invoke('running', []); }
   complete() { this.#finish?.(0); }
 }
-export default class extends SandboxService {
+export class SandboxService extends Service {
   async check(id) { return this.env.SANDBOX.getByName(id).check(); }
   async complete(id) { await this.env.SANDBOX.getByName(id).complete(); }
 }
@@ -116,7 +117,9 @@ export default { async fetch(request, env) {
             modulesRoot: temporary,
             scriptPath: join(temporary, 'application.mjs'),
             routes: ['*/*'],
-            serviceBindings: { __VOID_SANDBOX: 'controller' },
+            serviceBindings: {
+              __VOID_SANDBOX: { name: 'controller', entrypoint: 'SandboxService' },
+            },
           },
         ],
       }),

@@ -24,7 +24,7 @@ vi.mock('cloudflare:workers', () => ({
   },
 }));
 vi.mock('../../src/sandbox-shim.ts', () => ({ getSandboxShim: vi.fn() }));
-import SandboxService, { SandboxController } from '../../src/sandbox-controller-runtime.ts';
+import { SandboxService, SandboxController } from '../../src/sandbox-controller-runtime.ts';
 import { getSandboxShim } from '../../src/sandbox-shim.ts';
 
 function fixture() {

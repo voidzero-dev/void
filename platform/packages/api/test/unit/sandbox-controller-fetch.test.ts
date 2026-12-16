@@ -65,7 +65,8 @@ describe('managed Sandbox fetch through the platform controller', () => {
     writeFileSync(
       join(temporary, 'controller.ts'),
       `
-import SandboxService, { SandboxController } from ${JSON.stringify(join(root, 'platform/packages/api/src/sandbox-controller-runtime.ts'))};
+import { SandboxService as Service, SandboxController } from ${JSON.stringify(join(root, 'platform/packages/api/src/sandbox-controller-runtime.ts'))};
+export { default } from ${JSON.stringify(join(root, 'platform/packages/api/src/sandbox-controller-runtime.ts'))};
 export class Native extends SandboxController {
   #sockets = new Set();
   #denied = false;
@@ -116,7 +117,7 @@ export class Native extends SandboxController {
   async check() { await this.alarm(); return this.invoke('running', []); }
   deny() { this.#denied = true; }
 }
-export default class extends SandboxService {
+export class SandboxService extends Service {
   async check(id) { return this.env.SANDBOX.getByName(id).check(); }
   async deny(id) { await this.env.SANDBOX.getByName(id).deny(); }
 }
@@ -189,6 +190,8 @@ export default { async fetch(request, env) {
         name: `controller-${name}`,
         scriptPath: join(temporary, 'controller.mjs'),
         bindings: { __VOID_DEPLOYMENT_ID: name },
+        // Stands in for a public URL such as workers.dev.
+        routes: [`controller-${name}.test/*`],
         durableObjects: { SANDBOX: { className: 'Native', useSQLite: true } },
       },
       {
@@ -196,7 +199,9 @@ export default { async fetch(request, env) {
         name: `application-${name}`,
         scriptPath: join(temporary, 'application.mjs'),
         routes: [`${name}.test/*`],
-        serviceBindings: { __VOID_SANDBOX: `controller-${name}` },
+        serviceBindings: {
+          __VOID_SANDBOX: { name: `controller-${name}`, entrypoint: 'SandboxService' },
+        },
       },
     ];
     // oxlint-disable-next-line typescript/no-unsafe-call -- The Worker test environment resolves the SDK fixture dependency dynamically.
@@ -285,6 +290,14 @@ export default { async fetch(request, env) {
     await fetchApp('a', '/deny/denied');
     expect(await (await fetchApp('a', '/check/denied')).json()).toBe(false);
     expect(await closed).toBe(1011);
+  });
+
+  it("keeps the controller's public fetch from forwarding", async () => {
+    const response = await runtime.dispatchFetch('http://controller-a.test/raw', {
+      headers: { 'x-void-sandbox-id': 'web', 'x-void-sandbox-port': '3000' },
+    });
+    expect(response.status).toBe(404);
+    expect(await response.text()).toBe('Not found');
   });
 
   it("never reaches another deployment's sandbox", async () => {
