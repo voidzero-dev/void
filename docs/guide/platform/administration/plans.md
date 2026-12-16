@@ -103,6 +103,8 @@ Limits are nonnegative whole numbers; `0` means unlimited by the plan. Build tim
 | `retainedDeployments`            | Worker versions kept. The previous active version is retained even at the limit.            |
 | `sandboxRuntimeSecondsPerMonth`  | Sandbox runtime seconds per account billing month                                           |
 | `sandboxMaxConcurrentInstances`  | Simultaneous Sandbox instances                                                              |
+| `sandboxMaxSnapshots`            | Sandbox snapshots a project keeps                                                           |
+| `sandboxMaxSnapshotBytes`        | Total bytes of the Sandbox snapshots a project keeps                                        |
 | `workflowsPerProject`            | Provisioned Workflow definitions per project                                                |
 | `workflowSchedulesPerProject`    | Recurring Workflow cron expressions across all definitions in a project                     |
 | `workflowMaxConcurrentInstances` | Unfinished Workflow instances admitted per project, including sleeping and paused instances |

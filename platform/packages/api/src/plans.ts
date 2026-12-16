@@ -115,6 +115,8 @@ export function parseSavedPlanCatalog(
 const ROLLBACK_OMITTED_LIMITS: ReadonlySet<string> = new Set([
   'maxProjects',
   'resourcesPerProject',
+  'sandboxMaxSnapshots',
+  'sandboxMaxSnapshotBytes',
 ]);
 
 /**

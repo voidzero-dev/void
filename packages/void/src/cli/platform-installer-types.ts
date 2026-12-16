@@ -24,6 +24,7 @@ import type {
   PlatformCloudflareClient,
   ReadCloudflare,
 } from './platform-cloudflare.ts';
+import type { PlanLimitRuntimeFlag } from './platform-installer-database.ts';
 import type {
   bootstrapPlatformSharedEmail,
   verifyPlatformHealth,
@@ -161,7 +162,7 @@ export type PlatformDatabaseLifecycleLock = (() => Promise<void>) & {
   requiredSafetyProtocols?: Readonly<{ sandboxDrain: 0 | 1 | 2 | 3 }>;
   assertWorkflowRollbackSafe?: () => Promise<void>;
   assertFlagsRollbackSafe?: () => Promise<void>;
-  assertProjectLimitsRollbackSafe?: () => Promise<void>;
+  assertProjectLimitsRollbackSafe?: (flags: ReadonlyArray<PlanLimitRuntimeFlag>) => Promise<void>;
   verifyDatabase?: (
     runtimeDirectory: string,
     database: PlatformRuntimeDatabaseManifest,
