@@ -1,5 +1,8 @@
 import type { Context } from 'hono';
-import type { RefusedAccounts } from '../../auth/identities.ts';
+import { AuthenticationConfigurationError } from '../../auth/configuration.ts';
+import { REFUSED_ACCOUNTS_SHOWN } from '../../auth/identities.ts';
+import type { RefusedAccounts, SignupReview } from '../../auth/identities.ts';
+import { hashLoginProof } from '../../auth/proofs.ts';
 import type { ApiEnv } from '../../env.ts';
 import { executeAuditedMutation, operatorAuditIntent } from '../../operator/audit.ts';
 import type { OperatorAuditIntent } from '../../operator/audit.ts';
@@ -22,9 +25,14 @@ export async function saveSignupPolicy(context: Context<ApiEnv>, returnTo: strin
     form,
     change: 'This signup policy',
     intent: operatorAuditIntent('config/auth/admission', body),
-    run: (dryRun) => configureAuthenticationAdmission(context, { ...body, dryRun }),
+    run: (dryRun, review) => configureAuthenticationAdmission(context, { ...body, dryRun }, review),
     returnTo,
   });
+}
+
+// Include the IDs beyond the first 100 shown on the page.
+function reviewDigest(refused: RefusedAccounts) {
+  return hashLoginProof(JSON.stringify(refused.accounts.map(({ id }) => id)));
 }
 
 /** A review page is read-only. A rejected submission and a save both need an audit event. */
@@ -34,14 +42,24 @@ export async function saveSignupChange(
     form: Record<string, string | File | Array<string | File>>;
     change: string;
     intent: OperatorAuditIntent;
-    run: (dryRun: boolean) => Promise<object>;
+    run: (dryRun: boolean, review: SignupReview) => Promise<object>;
     returnTo: string;
   }>,
 ): Promise<Response> {
   const { form, intent, run } = input;
+  const review: SignupReview = {
+    async check(accounts) {
+      if (accounts?.total && form.confirm !== (await reviewDigest(accounts))) {
+        throw new AuthenticationConfigurationError(
+          'The affected accounts changed. Review the change again before saving.',
+          'revision_conflict',
+        );
+      }
+    },
+  };
   let preview;
   try {
-    preview = await run(true);
+    preview = await run(true, review);
   } catch (error) {
     return executeAuditedMutation(context, intent, async () => {
       throw error;
@@ -51,18 +69,20 @@ export async function saveSignupChange(
     'refusedAtNextSignIn' in preview
       ? (preview.refusedAtNextSignIn as RefusedAccounts | undefined)
       : undefined;
-  if (form.confirm === 'true' || !refused?.total) {
+  const confirm = refused?.total ? await reviewDigest(refused) : undefined;
+  if (!refused?.total || form.confirm === confirm) {
     return executeAuditedMutation(context, intent, async () => {
-      await run(false);
+      await run(false, review);
       return { response: context.redirect(input.returnTo), succeeded: true };
     });
   }
   return renderAdminPage(context, 'signupChangeReview', 'Review access change', {
     change: input.change,
-    refused,
+    refused: { total: refused.total, accounts: refused.accounts.slice(0, REFUSED_ACCOUNTS_SHOWN) },
+    changed: form.confirm !== undefined,
     action: new URL(context.req.url).pathname,
     returnTo: input.returnTo,
-    fields: Object.entries(form).flatMap(([name, value]) =>
+    fields: Object.entries({ ...form, confirm }).flatMap(([name, value]) =>
       (Array.isArray(value) ? value : [value]).map((item) => [name, String(item)] as const),
     ),
     platformName: getPlatformDisplayName(context.env, context.req.url),

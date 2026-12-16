@@ -31,6 +31,8 @@ import {
   readLoginConnection,
   readLoginRevision,
 } from './configuration.ts';
+import { accountsRefusedAtNextSignIn } from './identities.ts';
+import type { AdmissionState, SignupReview } from './identities.ts';
 import {
   revokeConnectionSessions,
   SESSION_SECONDS_MAX,
@@ -52,6 +54,7 @@ export async function updateAuthenticationAdmission(
   input: {
     revision: number;
     admission: unknown;
+    review?: SignupReview & Pick<AdmissionState, 'allowlist'>;
   },
   dryRun = false,
 ): Promise<void> {
@@ -68,13 +71,21 @@ export async function updateAuthenticationAdmission(
     const enabled = (await readEnabledLoginConnections(transaction)).map(
       (row) => row.configuration,
     );
-    const admission = validateAdmission(
-      input.admission,
-      enabled,
-      parsePlatformAccessProtection(settings.protection),
-      storedAdmission(settings, enabled),
-    );
+    const current = storedAdmission(settings, enabled);
+    const admission = validateAdmission(input.admission, enabled, current.protection, current);
     if (!dryRun) {
+      // Sign-in takes this same settings lock. Nobody can join between the check and the write.
+      if (input.review) {
+        const state = {
+          admission: current.policy,
+          protection: current.protection,
+          configurations: enabled,
+          allowlist: input.review.allowlist,
+        };
+        await input.review.check(
+          await accountsRefusedAtNextSignIn(transaction, { ...state, admission }, state, Infinity),
+        );
+      }
       await transaction
         .update(platformAuthSettings)
         .set({ admission, revision: sql`${platformAuthSettings.revision} + 1` })

@@ -17,6 +17,7 @@ import {
   stageLoginConfiguration,
 } from '../auth/configuration.ts';
 import { accountsRefusedAtNextSignIn, readAdmissionState } from '../auth/identities.ts';
+import type { SignupReview } from '../auth/identities.ts';
 import { createLoginTestLaunch } from '../auth/login.ts';
 import {
   disableLoginConnection,
@@ -33,6 +34,7 @@ import {
 import { getPlatformCapabilities } from '../capabilities.ts';
 import type { ApiEnv } from '../env.ts';
 import { platformLoginConnections, platformLoginTests } from '../schema.ts';
+import { getAllowlist } from '../signup-allowlist.ts';
 import { dryRun, OperatorError, preview, readBody, stringField } from './common.ts';
 
 export function authenticationActor(context: Context<ApiEnv>): AuthenticationActor {
@@ -333,17 +335,23 @@ authenticationConfigRoutes.post('/config/auth/protection', async (context) => {
 export async function configureAuthenticationAdmission(
   context: Context<ApiEnv>,
   body: Record<string, unknown>,
+  review?: SignupReview,
 ) {
+  const previewOnly = dryRun(body);
   await updateAuthenticationAdmission(
     context.get('db'),
     authenticationActor(context),
     {
       revision: revisionField(body.revision),
       admission: body.admission,
+      review:
+        review && !previewOnly
+          ? { ...review, allowlist: await getAllowlist(context.env.ROUTING) }
+          : undefined,
     },
-    dryRun(body),
+    previewOnly,
   );
-  if (!dryRun(body)) {
+  if (!previewOnly) {
     return { ok: true };
   }
   const admission = parsePlatformAdmissionPolicy(body.admission);
@@ -356,6 +364,7 @@ export async function configureAuthenticationAdmission(
             context.get('db'),
             { ...current, admission },
             current,
+            review ? Infinity : undefined,
           ),
         }
       : {}),

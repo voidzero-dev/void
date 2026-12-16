@@ -104,7 +104,7 @@ app.post('/delete', async (context) => {
     form: body,
     change: 'Removing this grant',
     intent: operatorAuditIntent('signup/remove', entry),
-    run: (dryRun) => removeOperatorSignup(context, entry, dryRun),
+    run: (dryRun, review) => removeOperatorSignup(context, entry, dryRun, 'remove', review),
     returnTo: '/admin/signup-control',
   });
 });
