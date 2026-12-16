@@ -108,9 +108,7 @@ Keep user input available so it can be retried. Checking `running()`, stopping a
 
 ## Idle stops
 
-A Sandbox stops once it has been idle for `inactivityTimeoutMs`.
-
-On a managed platform, the Sandbox is in use while your app is waiting on it:
+A Sandbox stops once it has been idle for `inactivityTimeoutMs`. It is in use while your app is waiting on it:
 
 - an operation such as `run()`, a file operation or `sandbox.fetch()` is in progress;
 - your app awaits `process.exitCode` or `process.output()`, or writes to `stdin`;
@@ -119,11 +117,13 @@ On a managed platform, the Sandbox is in use while your app is waiting on it:
 
 Output alone doesn't count, even output your app reads. When you stream a long command's output, also await `process.exitCode` to keep the Sandbox running. Dropping the process without awaiting it ends that use. The timeout starts again when the last use ends.
 
-On native deployments, `inactivityTimeoutMs` sets Cloudflare's [container inactivity timeout](https://developers.cloudflare.com/durable-objects/api/container/), which starts when the Sandbox's Durable Object becomes inactive.
+Native and managed deployments follow these rules alike. Native deployments used to rely only on Cloudflare's [container inactivity timeout](https://developers.cloudflare.com/durable-objects/api/container/), where output nobody read kept a container running. Cloudflare's timeout now stays as a backstop, one minute after Void's.
 
 ## State persistence
 
-`getSandbox(id)` selects the same Durable Object for that ID within a deployment. Native Cloudflare deployments preserve that namespace across Worker versions. Each managed platform deployment has its own namespace, so a redeploy starts every Sandbox fresh; rolling back to a retained deployment reconnects to that deployment's namespace.
+`getSandbox(id)` selects the same Durable Object for that ID in every deployment of the app, so a redeploy keeps running Sandboxes. A deploy or rollback that changes the Sandbox image or instance type restarts running containers; use [snapshots](#snapshots) to keep files across it.
+
+On a managed platform, each project has one Sandbox controller, created by its first Sandbox deploy. After a platform upgrade, the next deploy keeps the live deployment's Sandboxes. Deployments from before the upgrade keep their own Sandboxes until they're evicted, so rolling back to one reconnects to those.
 
 Files, running processes, and listening servers last only as long as the container. It can stop after inactivity, crash, or restart. Use [snapshots](#snapshots) to keep a prepared filesystem, and save anything else you need in your database, KV, or R2. Deleting a project on a Void platform removes its Durable Objects, containers and snapshots.
 
@@ -178,24 +178,24 @@ On native Cloudflare deployments, a Worker has no API token, so `deleteSandboxSn
 
 The runtime API is the same on both. These behave differently:
 
-|                         | Native Cloudflare                            | Managed platform                                                 |
-| ----------------------- | -------------------------------------------- | ---------------------------------------------------------------- |
-| Idle stops              | Cloudflare's inactivity timeout              | Void's idle check; see [Idle stops](#idle-stops)                 |
-| After a redeploy        | The same Sandboxes                           | Fresh Sandboxes; use `snapshotOnIdle` or snapshots to keep files |
-| Default image           | Node.js 26 on Debian Trixie                  | Cloudflare's managed Node.js image                               |
-| Custom images           | Built from your Dockerfile on deploy         | A digest-pinned `platformImage` in the platform's registry       |
-| `c.env.SANDBOX`         | Available                                    | Use `getSandbox()`                                               |
-| Usage limits            | Your Cloudflare account's                    | The platform's plan, checked about every 30 seconds              |
-| `deleteSandboxSnapshot` | Throws; use `cf containers snapshots delete` | Deletes the snapshot                                             |
-| WebSockets              | Connected directly                           | Relayed by the platform; see [Performance](#performance)         |
+Idle stops, state, WebSockets and snapshots work the same on both. These differ:
+
+|                         | Native Cloudflare                            | Managed platform                                           |
+| ----------------------- | -------------------------------------------- | ---------------------------------------------------------- |
+| Default image           | Node.js 26 on Debian Trixie                  | Cloudflare's managed Node.js image                         |
+| Custom images           | Built from your Dockerfile on deploy         | A digest-pinned `platformImage` in the platform's registry |
+| `c.env.SANDBOX`         | Available                                    | Use `getSandbox()`                                         |
+| Usage limits            | Your Cloudflare account's                    | The platform's plan, checked about every 30 seconds        |
+| `deleteSandboxSnapshot` | Throws; use `cf containers snapshots delete` | Deletes the snapshot                                       |
+| New features            | Update `void` and redeploy                   | Upgrade the platform, then redeploy                        |
 
 ## Performance
 
 - **Reuse a Sandbox.** A cold start pays for the container start and, on a managed platform, one admission check. Later operations on a running Sandbox skip both. Keep one Sandbox per user or thread instead of creating one per request.
 - **Prepare once, snapshot, restore.** Starting from a snapshot is faster than installing dependencies after every start.
 - **Use a WebSocket for long streams.** One `sandbox.fetch()` WebSocket carries a control channel or tunneled traffic without a request per message.
-- **Add flow control to bulk WebSocket traffic.** On a managed platform the platform relays each WebSocket and can't pause a sender. If one side falls more than 16 MiB behind, the platform closes both sides with code `1013` (try again later). Have the receiver acknowledge chunks, and send the next chunk after an acknowledgement.
-- **Keep heavy relays to a few Sandboxes.** On a managed platform, a deployment's Sandboxes can share a Worker isolate and its 128 MB of memory. Several Sandboxes relaying at full speed at once can run that out, which restarts the isolate and closes their connections.
+- **Add flow control to bulk WebSocket traffic.** The Sandbox's Durable Object relays each WebSocket so it can track use, and it can't pause a sender. If one side falls more than 16 MiB behind, it closes both sides with code `1013` (try again later). Have the receiver acknowledge chunks, and send the next chunk after an acknowledgement. Native deployments used to connect WebSockets to the container directly; they now take this relay too.
+- **Keep heavy relays to a few Sandboxes.** An app's Sandboxes can share a Worker isolate and its 128 MB of memory. Several Sandboxes relaying at full speed at once can run that out, which restarts the isolate and closes their connections.
 
 ## Configuration
 

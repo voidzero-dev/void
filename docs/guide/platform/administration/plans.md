@@ -126,7 +126,7 @@ A running Sandbox checks its account's plan, suspension and runtime budget about
 
 If a check can't reach the platform, for example a timeout or a database outage, the Sandbox keeps running and tries again. It stops once checks have failed for about 60 seconds since the last one that succeeded. An explicit denial always stops it at once.
 
-Each deployment keeps the Sandbox controller it was deployed with. After `void platform upgrade`, redeploy an app for its Sandboxes to follow these timings.
+Each project has one Sandbox controller. After `void platform upgrade`, the app's next deploy updates it, and its Sandboxes follow these timings.
 
 [Sandbox snapshots](../../sandboxes.md#snapshots) are stored in the platform's Cloudflare account and belong to the project that took them. `sandboxMaxSnapshots` caps how many a project keeps, 10 by default, and `sandboxMaxSnapshotBytes` caps their total size, 20 GB by default. A snapshot past either limit fails with `SandboxLimitError`, and one that would go over the size limit is deleted. Lowering a limit keeps existing snapshots, but the project can't take more until it's below the limit. The platform deletes a project's snapshots when the app deletes them or the project is deleted, and Cloudflare deletes any snapshot 30 days after it was taken or last restored.
 

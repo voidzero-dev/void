@@ -393,15 +393,20 @@ async function getOwnershipTransferBlockers(
       .orderBy(asc(builds.created_at), asc(builds.id)),
     // Live/failed/canceled deployments no longer block as active work, but
     // their owner-bound Sandbox controllers still do until cleanup completes.
+    // The project's own controller doesn't: it denies the previous owner's
+    // runs at their next heartbeat, and the next deploy moves it to the new one.
     db
       .select({ id: deployments.id, status: deployments.status })
       .from(deployments)
+      .innerJoin(projects, eq(projects.id, deployments.project_id))
       .where(
         and(
           eq(deployments.project_id, projectId),
           inArray(deployments.status, TERMINAL_DEPLOYMENT_STATUSES),
           sql`${deployments.manifest}::jsonb #>> '{sandbox,runtime,protocol}' IN ('1', '2')`,
           sql`COALESCE(${deployments.manifest}::jsonb #>> '{sandbox,runtime,cleanupComplete}', 'false') <> 'true'`,
+          sql`COALESCE(${deployments.manifest}::jsonb #>> '{sandbox,runtime,controller}', ${deployments.id}) = ${deployments.id}`,
+          sql`${projects.sandbox_controller_deployment_id} IS DISTINCT FROM ${deployments.id}`,
         ),
       )
       .orderBy(asc(deployments.created_at), asc(deployments.id)),

@@ -887,6 +887,36 @@ describe('operator tenant mutations', () => {
     });
   });
 
+  test("doesn't block transfer on the project's own Sandbox controller", async () => {
+    const owner = await createTestUser(env.db, 'sandbox-project-owner');
+    const target = await createTestUser(env.db, 'sandbox-project-target');
+    const project = await createTestProject(env.db, owner.id, 'sandbox-project-controller');
+    const origin = await createTestDeployment(env.db, project.id, 'live');
+    const bound = await createTestDeployment(env.db, project.id, 'live');
+    await env.db
+      .update(deployments)
+      .set({ manifest: JSON.stringify({ sandbox: { runtime: { protocol: 2 } } }) })
+      .where(eq(deployments.id, origin.id));
+    await env.db
+      .update(deployments)
+      .set({
+        manifest: JSON.stringify({ sandbox: { runtime: { protocol: 2, controller: origin.id } } }),
+      })
+      .where(eq(deployments.id, bound.id));
+    await env.db
+      .update(projects)
+      .set({ sandbox_controller_deployment_id: origin.id, active_deployment_id: bound.id })
+      .where(eq(projects.id, project.id));
+
+    const response = await req(`/projects/${project.id}/owner`, {
+      userId: target.id,
+      dryRun: true,
+    });
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ blockers: [] });
+  });
+
   test('blocks transfer until a managed Sandbox controller finishes cleanup', async () => {
     const owner = await createTestUser(env.db, 'sandbox-transfer-owner');
     const target = await createTestUser(env.db, 'sandbox-transfer-target');
