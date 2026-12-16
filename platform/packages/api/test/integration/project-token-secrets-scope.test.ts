@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { eq } from 'drizzle-orm';
@@ -73,20 +73,14 @@ async function createToken(ownerJwt: string, projectId: string, body: Record<str
   return response.json<{ id: string; name: string; scopes: Array<string>; token: string }>();
 }
 
-/** A linked app directory running the CLI with a CI token, as a workflow would. */
-function ciCheckout(project: { id: string; slug: string }, token: string): string {
+/**
+ * A fresh CI checkout running the CLI with a CI token, as the guide's recipe
+ * does. `.void` is gitignored, so there is no project link: the project comes
+ * from `VOID_PROJECT`, passed as `--project`.
+ */
+function ciCheckout(project: { slug: string }, token: string): string {
   const root = mkdtempSync(join(tmpdir(), 'void-token-secrets-'));
   roots.push(root);
-  mkdirSync(join(root, '.void'));
-  writeFileSync(
-    join(root, '.void/project.json'),
-    JSON.stringify({
-      platform: 'void',
-      projectId: project.id,
-      slug: project.slug,
-      platformUrl: API_URL,
-    }),
-  );
   writeFileSync(join(root, 'env.ts'), 'export {};\n');
   // What `void connect "$VOID_API_URL" --no-login` saves in a fresh CI environment.
   process.env.VOID_PLATFORM_REGISTRY_DIR = join(root, 'platforms');
@@ -101,6 +95,7 @@ function ciCheckout(project: { id: string; slug: string }, token: string): strin
   });
   process.env.VOID_TOKEN = token;
   process.env.VOID_API_URL = API_URL;
+  process.env.VOID_PROJECT = project.slug;
   process.env.CI = 'true';
   return root;
 }
@@ -120,16 +115,35 @@ it('lets a secrets-scoped token put, sync and delete through the CLI, keeping se
   expect(credential.scopes).toEqual(['secrets']);
   const root = ciCheckout(project, credential.token);
 
-  await runSecretCommand(root, { action: 'put', name: 'API_TOKEN', value: SECRET_VALUE });
+  await runSecretCommand(root, {
+    action: 'put',
+    name: 'API_TOKEN',
+    value: SECRET_VALUE,
+    projectName: process.env.VOID_PROJECT,
+  });
   const file = join(root, 'from-store.env');
   writeFileSync(file, `API_TOKEN=${SECRET_VALUE}-2\nWEBHOOK_SECRET=${SECRET_VALUE}-3\n`);
-  await runSecretCommand(root, { action: 'sync', file, yes: true });
+  await runSecretCommand(root, {
+    action: 'sync',
+    file,
+    projectName: process.env.VOID_PROJECT,
+    yes: true,
+  });
   // A partial read from the store: the file lacks KEEP_ME and API_TOKEN.
   writeFileSync(file, `WEBHOOK_SECRET=${SECRET_VALUE}-4\n`);
-  await runSecretCommand(root, { action: 'sync', file, yes: true });
+  await runSecretCommand(root, {
+    action: 'sync',
+    file,
+    projectName: process.env.VOID_PROJECT,
+    yes: true,
+  });
   expect(await secretNames(project.id)).toEqual(['API_TOKEN', 'KEEP_ME', 'WEBHOOK_SECRET']);
 
-  await runSecretCommand(root, { action: 'delete', name: 'WEBHOOK_SECRET' });
+  await runSecretCommand(root, {
+    action: 'delete',
+    name: 'WEBHOOK_SECRET',
+    projectName: process.env.VOID_PROJECT,
+  });
   expect(await secretNames(project.id)).toEqual(['API_TOKEN', 'KEEP_ME']);
 
   // Every write is audited as the issuing owner, naming the token.

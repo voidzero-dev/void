@@ -90,7 +90,7 @@ If your production values live in another secret store, CI can copy them into a 
 void project token create --name secrets-sync --allow secrets
 ```
 
-Store the printed `VOID_TOKEN` and `VOID_API_URL` in CI. If Cloudflare Access protects the platform, the same `VOID_ACCESS_CREDENTIALS` you use for `void deploy` covers secret commands. Only the API origin is needed.
+Store the printed `VOID_TOKEN` and `VOID_API_URL` in CI, along with the project's slug as `VOID_PROJECT`. A CI checkout has no project link, since new apps ignore `.void`, so each command passes `--project`. If Cloudflare Access protects the platform, the same `VOID_ACCESS_CREDENTIALS` you use for `void deploy` covers secret commands. Only the API origin is needed.
 
 Run the job in the app's checkout after installing dependencies, since secret commands validate values against `env.ts`. In this example, `store-cli` stands for your store's command-line tool:
 
@@ -100,13 +100,13 @@ void connect "$VOID_API_URL" --no-login
 
 # One value. $(...) drops the trailing newline the store prints.
 value="$(store-cli read production/app/STRIPE_KEY)"
-printf '%s' "$value" | void secret put STRIPE_KEY
+printf '%s' "$value" | void secret put STRIPE_KEY --project "$VOID_PROJECT"
 
-# Many values, from a dotenv file outside the checkout.
+# Many values, from a dotenv file outside the checkout, removed even if sync fails.
 umask 077
+trap 'rm -f "$RUNNER_TEMP/production.env"' EXIT
 store-cli export --format dotenv production/app > "$RUNNER_TEMP/production.env"
-void secret sync "$RUNNER_TEMP/production.env" --yes
-rm "$RUNNER_TEMP/production.env"
+void secret sync "$RUNNER_TEMP/production.env" --yes --project "$VOID_PROJECT"
 ```
 
 `sync` sets the secrets in the file and never deletes any. If the store returns only some values, the others stay as they were. To remove a secret, run `void secret delete <name>`. With `set -euo pipefail`, a failed read stops the job before anything is uploaded.
