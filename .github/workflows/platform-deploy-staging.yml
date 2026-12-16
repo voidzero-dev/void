@@ -59,9 +59,11 @@ jobs:
       - uses: voidzero-dev/setup-vp@3496cbd4e491436c9ab28d631857a07692cf5a74 # v1.23.0
         with:
           cache: true
+          cache-save: false
+          run-install: false
           node-version-file: .node-version
-      - name: Build the staging platform
-        run: vp run build
+      - name: Build the SDK and prepare the staging build container
+        run: bash .github/scripts/build-hosted-platform.sh
       - name: Deploy the first-party staging platform
         run: vp run --filter @voidcloud/platform deploy:staging
         env:

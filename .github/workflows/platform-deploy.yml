@@ -75,8 +75,11 @@ jobs:
       - uses: voidzero-dev/setup-vp@3496cbd4e491436c9ab28d631857a07692cf5a74 # v1.23.0
         with:
           cache: true
+          cache-save: false
+          run-install: false
           node-version-file: .node-version
-      - run: vp run build
+      - name: Build the SDK and prepare the production build container
+        run: bash .github/scripts/build-hosted-platform.sh
       # Recheck after any environment approval delay, before applying migrations.
       - id: current
         if: needs.check-ref.outputs.artifact != ''
