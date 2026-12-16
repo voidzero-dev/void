@@ -40,7 +40,7 @@ import { sarifToolVersion, securityFindingsSarif } from './security-sarif.ts';
 
 type Args = ProjectSecurityArgs;
 
-export const usd = (value: number) => `$${value.toFixed(2)}`;
+const usd = (value: number) => `$${value.toFixed(2)}`;
 
 export function day(iso: string | null | undefined): string {
   const time = iso ? Date.parse(iso) : Number.NaN;

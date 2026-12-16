@@ -1,0 +1,100 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { setTimeout as delay } from 'node:timers/promises';
+import { github, verifyCandidate, verifyLive } from './release-gate.ts';
+import { publicPackages, releasePolicy } from './release-policy.ts';
+import { prepare, available } from './release-prepare.ts';
+
+const git = (...args: Array<string>) => execFileSync('git', args, { encoding: 'utf8' }).trim();
+
+async function waitForPush(file: string, sha: string, branch: string): Promise<void> {
+  const path =
+    'actions/workflows/' +
+    file +
+    '/runs?event=push&head_sha=' +
+    sha +
+    '&branch=' +
+    encodeURIComponent(branch) +
+    '&per_page=1';
+  for (let attempt = 0; attempt < 30; attempt++) {
+    const { workflow_runs: runs } = (await github(path)) as {
+      workflow_runs: Array<{ id: number; html_url: string }>;
+    };
+    if (runs[0]) {
+      console.log(runs[0].html_url);
+      execFileSync(
+        'gh',
+        ['run', 'watch', String(runs[0].id), '--exit-status', '--interval', '10', '--compact'],
+        { stdio: 'inherit' },
+      );
+      return;
+    }
+    await delay(4000);
+  }
+  throw new Error(
+    'No push run found for ' + file + ' at ' + sha + '. Inspect GitHub before retrying.',
+  );
+}
+
+export async function ship(
+  sha: string,
+  version: string,
+  actions: {
+    verify: typeof verifyCandidate;
+    git: (...args: Array<string>) => string;
+    live: typeof verifyLive;
+    wait: typeof waitForPush;
+    available: typeof available;
+  },
+): Promise<void> {
+  const tag = 'v' + version;
+  const { git, verify, live, wait } = actions;
+  assert.match(sha, /^[a-f0-9]{40}$/);
+  assert.equal(git('branch', '--show-current'), 'main');
+  assert.equal(git('status', '--porcelain'), '');
+  assert.equal(git('rev-parse', 'HEAD'), sha);
+  assert.equal(git('log', '-1', '--format=%s'), 'Release ' + version + '.');
+  assert.equal(git('tag', '--list', tag), '', 'Inspect the existing tag before retrying.');
+  assert.equal(git('ls-remote', 'origin', 'refs/tags/' + tag), '', 'Release tag already exists');
+  await actions.available(version);
+  const prod = git('ls-remote', 'origin', 'refs/heads/prod').split(/\s/)[0];
+  if (prod !== sha) {
+    await verify(sha, 'ready');
+    git('push', 'origin', sha + ':refs/heads/prod');
+  }
+  await wait('platform-deploy.yml', sha, 'prod');
+  await verify(sha, 'publish');
+  await live(version);
+  git('tag', '-a', tag, sha, '-m', 'Release ' + version + '.');
+  git('push', 'origin', 'refs/tags/' + tag);
+  await wait('publish.yml', sha, tag);
+  console.log('Published ' + tag + '. Checking npm propagation separately.');
+}
+
+if (process.argv[1] === import.meta.filename) {
+  const [command, arg, ...flags] = process.argv.slice(2);
+  assert(
+    arg &&
+      (flags.length === 0 ||
+        (command === 'prepare' && flags.length === 1 && flags[0] === '--dry-run')),
+    'Expected prepare <version> [--dry-run], ready <sha> or ship <sha>',
+  );
+  if (command === 'prepare') {
+    await prepare(arg, flags.length === 1);
+  } else if (command === 'ready') {
+    console.log(await verifyCandidate(arg, 'ready'));
+  } else {
+    assert.equal(command, 'ship');
+    const packages = publicPackages();
+    const version = packages.find((pkg) => pkg.name === 'void')?.version;
+    assert(version);
+    releasePolicy('v' + version, packages);
+    await ship(arg, version, {
+      git,
+      verify: verifyCandidate,
+      live: verifyLive,
+      wait: waitForPush,
+      available,
+    });
+  }
+}

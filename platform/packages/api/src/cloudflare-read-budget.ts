@@ -75,12 +75,12 @@ export type ReadBudgetEnv = Pick<
 /** A cached response body, already parsed. */
 export type CachedBody = Readonly<{ body: unknown; cachedAt: number }>;
 
-export type ReadBegin =
+type ReadBegin =
   | { status: 'granted' }
   | { status: 'fresh'; body: unknown; cachedAt: number }
   | { status: 'refused'; retryAfterSeconds: number; stale?: CachedBody };
 
-export type ReadRateLimited = { retryAfterSeconds: number; stale?: CachedBody };
+type ReadRateLimited = { retryAfterSeconds: number; stale?: CachedBody };
 
 export interface ReadBudget {
   /**
@@ -133,7 +133,7 @@ export type PlatformBusyBody = {
 };
 
 /** "about a minute" up to 60 s, else "about N minutes" (rounded up). */
-export function busyWait(retryAfterSeconds: number): string {
+function busyWait(retryAfterSeconds: number): string {
   if (retryAfterSeconds <= 60) {
     return 'about a minute';
   }
@@ -159,7 +159,7 @@ export function busyResponse(context: Context, retryAfterSeconds: number): Respo
 }
 
 /** Cancels a body nobody will read. Best effort: a failed cancel changes nothing. */
-export async function discardBody(response: Response): Promise<void> {
+async function discardBody(response: Response): Promise<void> {
   try {
     await response.body?.cancel();
   } catch {

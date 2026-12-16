@@ -433,7 +433,7 @@ function budgetSkipCopy(
 }
 
 /** Spec §11.4 status copy for the last scan; `null` when no copy applies. */
-export function scanStatusCopy(data: SecurityPageData): string | null {
+function scanStatusCopy(data: SecurityPageData): string | null {
   const { lastScan, lastSuccessfulScan, budget } = data.status;
   if (!lastScan) {
     return null;

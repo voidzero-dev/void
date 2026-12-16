@@ -766,7 +766,7 @@ describe('a production build behind Void platform dispatch', () => {
 
   beforeAll(async () => {
     dispatched = {
-      'cf-access-jwt-assertion': await sign(),
+      'cf-access-jwt-assertion': 'void-stripped',
       'void-access-email': 'Person@Example.test',
       'void-access-sub': 'person-id',
       'void-access-name': encodeURIComponent('Person Example'),

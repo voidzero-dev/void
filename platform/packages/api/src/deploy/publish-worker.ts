@@ -791,6 +791,22 @@ export async function publishWorkerDeployment(input: {
     // still protects live hashes. Shared Worker modules that no deployment
     // references any more go too.
     input.orphanSweepAfterResponse = async () => {
+      // Modules first: the cleanup below grows with the project's history, and a
+      // run that ends during it would otherwise never collect them.
+      try {
+        const collected = await collectWorkerModules(
+          context.get('db'),
+          context.env.STATIC_ASSETS_R2,
+          projectId,
+        );
+        if (collected > 0) {
+          input.logger.info('retention_cleanup', 'worker_modules_collected', { count: collected });
+        }
+      } catch (e) {
+        input.logger.warn('retention_cleanup', 'worker_module_collection_failed', {
+          err: e instanceof Error ? e.message : String(e),
+        });
+      }
       const isrStore = createIsrStore(context.env.STATIC_ASSETS_R2, context.env.ISR_CACHE);
       for (const evictedDeploymentId of isrEvictions) {
         await clearIsrCache(isrStore, projectId, evictedDeploymentId).catch((e: unknown) =>
@@ -810,20 +826,6 @@ export async function publishWorkerDeployment(input: {
             err: e instanceof Error ? e.message : String(e),
           });
         }
-      }
-      try {
-        const collected = await collectWorkerModules(
-          context.get('db'),
-          context.env.STATIC_ASSETS_R2,
-          projectId,
-        );
-        if (collected > 0) {
-          input.logger.info('retention_cleanup', 'worker_modules_collected', { count: collected });
-        }
-      } catch (e) {
-        input.logger.warn('retention_cleanup', 'worker_module_collection_failed', {
-          err: e instanceof Error ? e.message : String(e),
-        });
       }
     };
   }

@@ -9,7 +9,7 @@
     "check:platform": "vp run --filter './platform/**' --parallel typecheck",
     "check:sdk": "vp run --filter './packages/**' --parallel typecheck",
     "check:types": "vp run --filter './**' --filter '!./playground-local/**' --parallel --concurrency-limit=4 typecheck",
-    "deploy:docs": "vp run build:core && node packages/void/dist/cli/cli.mjs deploy",
+    "deploy:docs": "vp run build:core && node scripts/docs-cli.mjs deploy",
     "dev:docs": "vp run --filter ./docs dev",
     "dev:platform": "vp run --filter @voidcloud/platform dev",
     "fmt": "vp fmt --write .",

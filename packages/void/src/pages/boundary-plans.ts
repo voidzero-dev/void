@@ -1,7 +1,7 @@
 import { resolveEffectiveLayoutEntries } from './layout-resolution.ts';
 import type { PageBoundaryDefinition, PageScanResult } from './types.ts';
 
-export type BoundaryPlan = {
+type BoundaryPlan = {
   id: string;
   componentId: string;
   filePath: string;
@@ -10,7 +10,7 @@ export type BoundaryPlan = {
   source: string;
   layouts: Array<string>;
 };
-export type PageBoundaryPlans = {
+type PageBoundaryPlans = {
   notFound?: string;
   notFoundErrors?: Array<string>;
   errors: Array<string>;

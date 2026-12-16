@@ -44,12 +44,43 @@ These deployment and smoke-test workflows target Void Cloud, from `prod` for pro
 
 Both deploy workflows serialize deployments without cancelling an active rollout. Advancing `prod` requests a production deployment. A failed or interrupted deployment needs inspection before another rollout, particularly when database migrations already ran.
 
-Hosted API and email gateway deploys report the release version from `packages/platform/package.json` as `PLATFORM_VERSION`. The `void` CLI refuses platforms older than its minimum platform version, so release in this order: advance `prod` and wait for the production deployment to succeed, then push the release tag that publishes the npm packages.
+#### Prepare a stable release
 
-When `platform/packages/security-scanner` changes, also before advancing `prod`:
+Use the repository Node version, Vite+ and an authenticated GitHub CLI. Start from a clean, current `main`. The dry run reads the local release history and npm, then prints the planned files without committing or publishing anything.
 
-1. Run "Publish Security Scanner Images" with `gh workflow run platform-security-scanner-images.yml --ref main`.
-2. Commit the two digests from the run summary to `platform/packages/api/src/security/scanner-images.json`.
+```sh
+node .github/scripts/release.ts prepare 1.17.0 --dry-run
+```
+
+When authorized to prepare a candidate, run the same command without `--dry-run`. This **pushes a release commit to main**. It deploys staging and the website. Production, the release tag and npm wait for the ship command.
+
+Preparation checks npm availability and migration history. When migrations were added, check [database compatibility](development/schema-ci.md) for every stable version sharing the previous schema. Verify those versions before recording their digests. The command stops if any are missing. It also updates the website CLI pin to the last stable release and raises the minimum platform version for server changes. Review the planned minimum and any obsolete compatibility fallbacks.
+
+When scanner inputs change, preparation dispatches `platform-security-scanner-images.yml` on the current main commit and copies its two verified image digests into `platform/packages/api/src/security/scanner-images.json`. The image packages must remain publicly readable. A dry run never dispatches the job.
+
+The candidate commit has the subject `Release X.Y.Z.`. Its [release record](../../.github/scripts/release-prepare.ts) includes the source revision, so a replacement candidate at the same version triggers staging again. Keep the full candidate SHA printed by the command.
+
+```sh
+node .github/scripts/release.ts ready "$sha"
+```
+
+This read-only check requires successful main push runs for SDK CI, live deployment tests, platform CI, staging and its kitchen-sink smoke test, and the full [packed consumer matrix](../../TESTING.md#prepublish-test). It also checks Void Build, Workers Builds and Socket Security. The schema check must have exercised the current production deployment. Release tarballs expire after 14 days. Prepare a fresh candidate if main or production advances or the archives expire.
+
+#### Ship an approved candidate
+
+Only after approval of that exact SHA, run
+
+```sh
+node .github/scripts/release.ts ship "$sha"
+```
+
+The command verifies readiness and advances `prod` by fast-forward. The production workflow checks the candidate again before migrations. Ordinary platform deployments still run the full platform workflow. The ship command waits for the successful production run and verifies both the deployed SHA and the version at [platform discovery](https://api.void.cloud/.well-known/void-platform). Only then does it annotate and push the release tag.
+
+The tag workflow checks production and the tested artifact ID, downloads those archives, verifies their digest and publishes through the Release environment. It never rebuilds the packages. The separate **Verify npm propagation** workflow checks every npm version and channel. Run `node .github/scripts/release-registry.ts` from the release checkout for a local check.
+
+- If a job fails, inspect the step and retry only failed jobs when appropriate. For a failed production rollout, check migration and Worker state first. Once the rollout succeeds, rerun ship with the same SHA to resume before tagging.
+- If the tag exists, inspect the publication run and npm first. Rerun failed jobs for a partial publication. Existing packages must match the tested bytes and channel. A retry tag such as `v1.17.0+retry.1` must identify the same commit. Never move a tag or republish for registry lag.
+- Keep GitHub environment restrictions on `main`, `prod` and release tags. Protect the workflows and release scripts. The upstream verification expects the Void Cloud repository and its GitHub Apps.
 
 The security audits smoke does not gate a release. `platform-smoke-test.yml` runs it on staging every day, after the scheduled kitchen-sink smoke. Look into a failed run, but a single `incomplete` scan can come from one unreadable model answer. To check a scanner change sooner, run `gh workflow run platform-smoke-test.yml --ref main -f security_audits=true` after staging deploys it. The job needs an installation admin login token in `VOID_TOKEN_STAGING`. To run locally, see the [security smoke test README](../scripts/security-smoke-test.md).
 
@@ -296,6 +327,9 @@ The [kitchen-sink smoke checklist](../scripts/kitchen-sink-smoke-test.md) works 
 The documentation site deploys from `main` through the Void GitHub App using the
 `container` executor. The root [`void.config.ts`](../../void.config.ts) configures the monorepo
 as a static project that builds `docs` and publishes `docs/.vitepress/dist`.
+The source checkout routes the build agent's connect and deploy commands through
+[`scripts/docs-cli.mjs`](../../scripts/docs-cli.mjs), which runs a published CLI compatible
+with production while a candidate awaits approval. The npm package keeps its regular CLI.
 There is no documentation deploy workflow or `VOID_TOKEN` repository secret.
 
 Connect the repository once with:

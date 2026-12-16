@@ -73,7 +73,7 @@ export type ZeroTrustConfiguration = Readonly<{
 }>;
 
 /** `admin`: only a platform administrator turns a project public; others open a public request. */
-export type ZeroTrustPublicApproval = 'project' | 'admin';
+type ZeroTrustPublicApproval = 'project' | 'admin';
 
 export type ZeroTrustStatus = 'configuring' | 'ready' | 'disabling' | 'error';
 

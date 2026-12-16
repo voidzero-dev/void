@@ -19,30 +19,55 @@ jobs:
   check-ref:
     if: ${{ vars.VOID_PLATFORM_DEPLOY_ENABLED == 'true' && github.ref == 'refs/heads/prod' }}
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+      deployments: read
+    outputs:
+      artifact: ${{ steps.candidate.outputs.artifact }}
     steps:
       # Actions string comparisons ignore case. Check before entering Prod.
       - name: Verify the exact production branch
         run: test "$GITHUB_REF" = 'refs/heads/prod'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: voidzero-dev/setup-vp@3496cbd4e491436c9ab28d631857a07692cf5a74 # v1.23.0
+        with:
+          node-version-file: .node-version
+          run-install: false
+          cache: false
+      - id: candidate
+        run: node .github/scripts/release-gate.ts promote
+        env:
+          GH_TOKEN: ${{ github.token }}
 
+  # Keep full validation for ordinary platform deployments.
   ci:
-    if: ${{ vars.VOID_PLATFORM_DEPLOY_ENABLED == 'true' && github.ref == 'refs/heads/prod' }}
+    if: needs.check-ref.outputs.artifact == ''
     needs: check-ref
     uses: ./.github/workflows/platform-ci.yml
     with:
-      # Automatic and manual production runs use the prod ref and must pass
-      # the schema-compatibility guard.
       require-schema-compat: true
     permissions:
       contents: read
       deployments: read
 
   deploy:
-    if: ${{ vars.VOID_PLATFORM_DEPLOY_ENABLED == 'true' && github.ref == 'refs/heads/prod' }}
-    needs: ci
+    name: ${{ needs.check-ref.outputs.artifact && format('Promote packages {0}', needs.check-ref.outputs.artifact) || 'Deploy platform' }}
+    needs: [check-ref, ci]
+    if: >-
+      ${{ !cancelled() && needs.check-ref.result == 'success' &&
+          (needs.ci.result == 'success' ||
+            (needs.check-ref.outputs.artifact != '' && needs.ci.result == 'skipped')) }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
     environment: Prod
     permissions:
+      actions: read
+      checks: read
       contents: read
+      deployments: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -52,6 +77,14 @@ jobs:
           cache: true
           node-version-file: .node-version
       - run: vp run build
+      # Recheck after any environment approval delay, before applying migrations.
+      - id: current
+        if: needs.check-ref.outputs.artifact != ''
+        run: node .github/scripts/release-gate.ts promote
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - if: needs.check-ref.outputs.artifact != ''
+        run: test "${{ steps.current.outputs.artifact }}" = "${{ needs.check-ref.outputs.artifact }}"
       - run: vp run --filter @voidcloud/platform deploy
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CF_API_TOKEN }}

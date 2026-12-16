@@ -92,7 +92,7 @@ const ASSET_BUCKET_UPLOAD_RETRY_DELAY_MS = 1000;
 const MAX_UPLOAD_RETRIES = 5; // 5 retries + 1 initial = 6 total tries (matching Wrangler)
 const UPLOAD_CONCURRENCY = 3;
 /** Maximum concurrent static-asset storage operations per deploy. */
-export const STATIC_ASSET_UPLOAD_CONCURRENCY = 4;
+const STATIC_ASSET_UPLOAD_CONCURRENCY = 4;
 const GATEWAY_BACKOFF_BASE_MS = 5000;
 const MAX_GATEWAY_ERRORS = 5; // start counting attempts after this many 524s (4 free retries)
 
