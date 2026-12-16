@@ -24,6 +24,7 @@ import {
 } from './platform-errors.ts';
 import type { ProjectPermission } from './platform-errors.ts';
 import { normalizePlatformApiUrl } from './platform-registry.ts';
+import type { ProjectTokenScope } from './project-args.ts';
 import type {
   ProjectSecurityStatus,
   SecurityPublicRequest,
@@ -441,6 +442,8 @@ type ProjectInvitationDelivery = {
 export type ProjectDeployCredentialResponse = {
   id: string;
   name: string;
+  /** Access beyond deploy. Platforms that predate scopes leave it out. */
+  scopes?: Array<ProjectTokenScope>;
   createdAt: string;
   expiresAt: string;
   revokedAt: string | null;
@@ -1503,7 +1506,7 @@ export class PlatformClient {
 
   async createProjectToken(
     projectId: string,
-    input: { name?: string; expiresInDays?: number },
+    input: { name?: string; expiresInDays?: number; scopes?: ReadonlyArray<ProjectTokenScope> },
   ): Promise<IssuedProjectDeployCredentialResponse> {
     return this.json(
       `${this.baseUrl}/projects/${projectId}/tokens`,

@@ -23,6 +23,7 @@ describe('parseProjectArgs', () => {
         projectSlug: 'app',
         name: 'github-actions',
         expiresInDays: 30,
+        scopes: [],
         json: true,
       });
       expect(parseProjectArgs(['token', 'revoke', 'credential-id'])).toMatchObject({
@@ -30,6 +31,19 @@ describe('parseProjectArgs', () => {
         action: 'revoke',
         credentialId: 'credential-id',
       });
+    });
+
+    it('parses --allow secrets on create only', () => {
+      expect(parseProjectArgs(['token', 'create', '--allow', 'secrets'])).toMatchObject({
+        action: 'create',
+        scopes: ['secrets'],
+      });
+      expect(() => parseProjectArgs(['token', 'create', '--allow', 'members'])).toThrow(
+        "--allow accepts only 'secrets', not 'members'",
+      );
+      expect(() => parseProjectArgs(['token', 'renew', 'id', '--allow', 'secrets'])).toThrow(
+        '--allow is only valid with token create',
+      );
     });
 
     it('rejects missing actions, IDs, and unbounded expiry', () => {

@@ -685,7 +685,7 @@ const HELP_TREE = {
       { command: 'status [name]', description: 'Show deployments for a project' },
       { command: 'link [name]', description: 'Link this directory to a project' },
       { command: 'list', description: 'List your projects' },
-      { command: 'token <command>', description: 'Manage project-scoped CI deploy credentials' },
+      { command: 'token <command>', description: 'Manage project-scoped CI credentials' },
       { command: 'team <command>', description: 'Manage members and project invitations' },
       {
         command: 'zero-trust <command>',
@@ -729,12 +729,20 @@ const HELP_TREE = {
           { command: '--project <name>', description: 'Project name override' },
           { command: '--name <label>', description: 'Credential label (create only)' },
           { command: '--expires-in <days>', description: 'Expiry from 1 to 90 days' },
+          {
+            command: '--allow secrets',
+            description: 'Also let the token put and delete secrets (create only)',
+          },
           { command: '--json', description: 'Print machine-readable output' },
         ],
         examples: [
           {
             command: 'void project token create --name github-actions --expires-in 30',
             description: 'Create a CI deploy credential',
+          },
+          {
+            command: 'void project token create --name secrets-sync --allow secrets',
+            description: 'Create a credential CI can push secrets with',
           },
           { command: 'void project token revoke <id>', description: 'Revoke a credential now' },
         ],

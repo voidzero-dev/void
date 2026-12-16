@@ -78,6 +78,7 @@ describe('project token command', () => {
       projectSlug: '',
       name: 'ci',
       expiresInDays: 30,
+      scopes: [],
       json: true,
     });
     const [url, init] = request.mock.calls[0];
@@ -99,5 +100,88 @@ describe('project token command', () => {
         apiUrl: 'https://api.example.test',
       }),
     );
+  });
+
+  it('asks for the secrets scope and shows it in the token list', async () => {
+    const root = projectRoot();
+    process.env.VOID_TOKEN = 'human-token';
+    process.env.VOID_API_URL = 'https://api.example.test';
+    const credential = {
+      id: 'credential-2',
+      name: 'secrets-sync',
+      scopes: ['secrets'],
+      createdAt: '2026-09-18T00:00:00.000Z',
+      expiresAt: '2999-10-18T00:00:00.000Z',
+      revokedAt: null,
+    };
+    const request = vi.fn(async (_input: string | URL | Request, init?: RequestInit) =>
+      init?.method === 'POST'
+        ? Response.json({ ...credential, token: 'deploy-token' }, { status: 201 })
+        : Response.json([credential]),
+    );
+    vi.stubGlobal('fetch', withPlatformDiscovery(request));
+    const output = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const args = {
+      subcommand: 'token',
+      credentialId: '',
+      projectSlug: '',
+      name: 'secrets-sync',
+      scopes: ['secrets'],
+      json: false,
+    } as const;
+
+    await runProjectTokenCommand(root, { ...args, action: 'create' });
+    expect(JSON.parse(String(request.mock.calls[0][1]?.body))).toEqual({
+      name: 'secrets-sync',
+      scopes: ['secrets'],
+    });
+
+    await runProjectTokenCommand(root, { ...args, action: 'list', scopes: [] });
+    const lines = output.mock.calls.map(([line]) => String(line));
+    expect(
+      lines.some((line) =>
+        /credential-2 +active +2999-10-18 +deploy, secrets +secrets-sync/.test(line),
+      ),
+    ).toBe(true);
+  });
+
+  it('revokes and fails when the platform ignores the secrets scope', async () => {
+    const root = projectRoot();
+    process.env.VOID_TOKEN = 'human-token';
+    process.env.VOID_API_URL = 'https://api.example.test';
+    const request = vi.fn(async (_input: string | URL | Request, init?: RequestInit) =>
+      init?.method === 'POST'
+        ? Response.json(
+            {
+              id: 'credential-3',
+              name: 'CI deploy',
+              createdAt: '2026-09-18T00:00:00.000Z',
+              expiresAt: '2026-10-18T00:00:00.000Z',
+              revokedAt: null,
+              token: 'deploy-only-token',
+            },
+            { status: 201 },
+          )
+        : Response.json({ ok: true, id: 'credential-3' }),
+    );
+    vi.stubGlobal('fetch', withPlatformDiscovery(request));
+    const output = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+    await expect(
+      runProjectTokenCommand(root, {
+        subcommand: 'token',
+        action: 'create',
+        credentialId: '',
+        projectSlug: '',
+        name: '',
+        scopes: ['secrets'],
+        json: true,
+      }),
+    ).rejects.toThrow('cannot issue tokens with --allow secrets');
+    expect(request.mock.calls.map(([url, init]) => [init?.method, String(url)])).toEqual([
+      ['POST', 'https://api.example.test/projects/project-1/tokens'],
+      ['DELETE', 'https://api.example.test/projects/project-1/tokens/credential-3'],
+    ]);
+    expect(JSON.stringify(output.mock.calls)).not.toContain('deploy-only-token');
   });
 });

@@ -1,6 +1,7 @@
 import { outro } from '@voidzero-dev/vite-plus-prompts';
 import { getToken } from './auth.ts';
 import { PlatformClient } from './client.ts';
+import type { IssuedProjectDeployCredentialResponse } from './client.ts';
 import { printSuccess, dim, tablePrefix, log } from './output.ts';
 import type { ProjectArgs } from './project-args.ts';
 import { readProjectConfig } from './project.ts';
@@ -25,19 +26,26 @@ async function resolveTarget(root: string, args: TokenArgs) {
   return { client, projectId: linked.projectId, slug: linked.slug };
 }
 
+/** What a credential can do, as `token list` and `create` show it. */
+function describeAccess(scopes: ReadonlyArray<string> = []): string {
+  return scopes.includes('secrets') ? 'deploy, secrets' : 'deploy';
+}
+
 function printIssued(
   args: TokenArgs,
-  result: { id: string; token: string; expiresAt: string },
+  result: IssuedProjectDeployCredentialResponse,
   apiUrl: string,
 ) {
   if (args.json) {
     console.log(JSON.stringify({ ...result, apiUrl }));
     return;
   }
-  log.info(`Credential ${result.id} is valid until ${result.expiresAt}.`);
+  log.info(
+    `Credential ${result.id} (${describeAccess(result.scopes)}) is valid until ${result.expiresAt}.`,
+  );
   log.warn('Copy this token now. Void will not display it again.');
   console.log(`\nVOID_TOKEN=${result.token}\nVOID_API_URL=${apiUrl}\n`);
-  printSuccess('Project deploy credential created.');
+  printSuccess('Project credential created.');
 }
 
 export async function runProjectTokenCommand(root: string, args: TokenArgs): Promise<void> {
@@ -49,7 +57,16 @@ export async function runProjectTokenCommand(root: string, args: TokenArgs): Pro
     const result = await client.createProjectToken(projectId, {
       ...(args.name ? { name: args.name } : {}),
       ...(args.expiresInDays ? { expiresInDays: args.expiresInDays } : {}),
+      ...(args.scopes.length > 0 ? { scopes: args.scopes } : {}),
     });
+    // A platform that predates scopes ignores the request and issues a
+    // deploy-only token. Don't hand CI a token that can't do what was asked.
+    if (args.scopes.some((scope) => !result.scopes?.includes(scope))) {
+      await client.revokeProjectToken(projectId, result.id);
+      throw new Error(
+        'project: This platform cannot issue tokens with --allow secrets. Ask its administrator to upgrade it.',
+      );
+    }
     printIssued(args, result, client.apiUrl);
   } else if (args.action === 'renew') {
     printIssued(
@@ -73,7 +90,7 @@ export async function runProjectTokenCommand(root: string, args: TokenArgs): Pro
     const prefix = tablePrefix();
     console.log(prefix);
     console.log(
-      `${prefix}${dim('id                                    status   expires     name')}`,
+      `${prefix}${dim('id                                    status   expires     access           name')}`,
     );
     for (const row of rows) {
       const status = row.revokedAt
@@ -82,7 +99,7 @@ export async function runProjectTokenCommand(root: string, args: TokenArgs): Pro
           ? 'expired'
           : 'active';
       console.log(
-        `${prefix}${row.id.padEnd(38)}${status.padEnd(9)}${row.expiresAt.slice(0, 10)}  ${row.name}`,
+        `${prefix}${row.id.padEnd(38)}${status.padEnd(9)}${row.expiresAt.slice(0, 10)}  ${describeAccess(row.scopes).padEnd(17)}${row.name}`,
       );
     }
     if (rows.length === 0) {
@@ -90,6 +107,6 @@ export async function runProjectTokenCommand(root: string, args: TokenArgs): Pro
     }
   }
   if (!args.json) {
-    outro(`${slug} — project-scoped deploy access only`);
+    outro(`${slug} — project-scoped CI credentials`);
   }
 }

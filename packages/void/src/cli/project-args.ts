@@ -14,6 +14,9 @@ const TEAM_ROLES = new Set(['reader', 'collaborator', 'admin']);
 
 type TeamRole = 'reader' | 'collaborator' | 'admin';
 
+/** Access a project token can carry beyond `void deploy`. */
+export type ProjectTokenScope = 'secrets';
+
 export const projectSubcommands: Array<SubcommandDef> = [
   { name: 'status', arg: '[name]', description: 'Show deployments (omit name for linked project)' },
   { name: 'link', arg: '[name]', description: 'Link directory to a project' },
@@ -21,7 +24,7 @@ export const projectSubcommands: Array<SubcommandDef> = [
   {
     name: 'token',
     arg: '<create|list|renew|revoke>',
-    description: 'Manage project-scoped CI deploy credentials',
+    description: 'Manage project-scoped CI credentials',
   },
   {
     name: 'team',
@@ -365,6 +368,8 @@ export type ProjectArgs =
       projectSlug: string;
       name: string;
       expiresInDays?: number;
+      /** Access beyond deploy, from `--allow` (create only). */
+      scopes: ReadonlyArray<ProjectTokenScope>;
       json: boolean;
     }
   | {
@@ -405,6 +410,7 @@ export function parseProjectArgs(args: Array<string>): ProjectArgs {
     let projectSlug = '';
     let name = '';
     let expiresInDays: number | undefined;
+    const scopes: Array<ProjectTokenScope> = [];
     let json = false;
     for (let index = 0; index < rest.length; index++) {
       const value = rest[index];
@@ -418,6 +424,14 @@ export function parseProjectArgs(args: Array<string>): ProjectArgs {
           throw new Error('project: --expires-in must be an integer from 1 to 90 days.');
         }
         expiresInDays = parsed;
+      } else if (value === '--allow' && rest[index + 1]) {
+        const scope = rest[++index];
+        if (scope !== 'secrets') {
+          throw new Error(`project: --allow accepts only 'secrets', not '${scope}'.`);
+        }
+        if (!scopes.includes(scope)) {
+          scopes.push(scope);
+        }
       } else if (value === '--json') {
         json = true;
       } else if (value.startsWith('-')) {
@@ -434,6 +448,11 @@ export function parseProjectArgs(args: Array<string>): ProjectArgs {
     if (action !== 'create' && name) {
       throw new Error('project: --name is only valid with token create.');
     }
+    if (action !== 'create' && scopes.length > 0) {
+      throw new Error(
+        "project: --allow is only valid with token create. Renewal keeps the token's access.",
+      );
+    }
     if (action !== 'create' && action !== 'renew' && expiresInDays !== undefined) {
       throw new Error('project: --expires-in is only valid with token create or token renew.');
     }
@@ -444,6 +463,7 @@ export function parseProjectArgs(args: Array<string>): ProjectArgs {
       projectSlug,
       name,
       expiresInDays,
+      scopes,
       json,
     };
   }
