@@ -62,21 +62,27 @@ jobs:
         os: [ubuntu-latest]
         shard: [unit, '1/2', '2/2']
         # Windows uses one integration worker per runner to reduce browser socket pressure.
-        # Split unit tests separately so neither unit job installs a browser.
+        # Split unit tests separately so unit jobs skip browser installation.
         include: >-
           ${{ ((github.event_name == 'push' || contains(github.event.pull_request.labels.*.name, 'test: windows')) && !inputs.skip_windows) &&
             fromJSON('[
-              {"os":"windows-latest","shard":"unit","unitShard":"1/2"},
-              {"os":"windows-latest","shard":"unit","unitShard":"2/2"},
-              {"os":"windows-latest","shard":"1/9"},
-              {"os":"windows-latest","shard":"2/9"},
-              {"os":"windows-latest","shard":"3/9"},
-              {"os":"windows-latest","shard":"4/9"},
-              {"os":"windows-latest","shard":"5/9"},
-              {"os":"windows-latest","shard":"6/9"},
-              {"os":"windows-latest","shard":"7/9"},
-              {"os":"windows-latest","shard":"8/9"},
-              {"os":"windows-latest","shard":"9/9"}
+              {"os":"windows-latest","shard":"unit","unitShard":"1/3"},
+              {"os":"windows-latest","shard":"unit","unitShard":"2/3"},
+              {"os":"windows-latest","shard":"unit","unitShard":"3/3"},
+              {"os":"windows-latest","shard":"1/14"},
+              {"os":"windows-latest","shard":"2/14"},
+              {"os":"windows-latest","shard":"3/14"},
+              {"os":"windows-latest","shard":"4/14"},
+              {"os":"windows-latest","shard":"5/14"},
+              {"os":"windows-latest","shard":"6/14"},
+              {"os":"windows-latest","shard":"7/14"},
+              {"os":"windows-latest","shard":"8/14"},
+              {"os":"windows-latest","shard":"9/14"},
+              {"os":"windows-latest","shard":"10/14"},
+              {"os":"windows-latest","shard":"11/14"},
+              {"os":"windows-latest","shard":"12/14"},
+              {"os":"windows-latest","shard":"13/14"},
+              {"os":"windows-latest","shard":"14/14"}
             ]') || fromJSON('[]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

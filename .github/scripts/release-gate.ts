@@ -138,7 +138,7 @@ export async function verifyCandidate(
     'build and typecheck (ubuntu-latest)',
   ]);
   for (const [os, units, count] of [
-    ['windows-latest', ['unit 1/2', 'unit 2/2'], 9],
+    ['windows-latest', ['unit 1/3', 'unit 2/3', 'unit 3/3'], 14],
     ['ubuntu-latest', ['unit'], 2],
   ] as const) {
     const shards = [...units, ...Array.from({ length: count }, (_, i) => i + 1 + '/' + count)];
@@ -149,7 +149,7 @@ export async function verifyCandidate(
   }
   requireJobs(stage.jobs, [
     'ci / production-baseline',
-    ...[1, 2, 3].map((i) => 'ci / schema-compat (' + i + '/3)'),
+    ...[1, 2, 3, 4, 5, 6].map((i) => 'ci / schema-compat (' + i + '/6)'),
     'ci / postgres-concurrency',
     'ci / lint-build-check',
     'ci / test (platform-unit)',

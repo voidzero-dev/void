@@ -344,7 +344,7 @@ prints its own URL with the port (`Local: http://…:<port>/` or `Listening on h
 For a server that prints no URL, pass `printsUrl: false` and an `expectBody` only that app serves.
 
 Windows integration tests use `maxConcurrency: 2` to cap concurrent tests within each file.
-Windows CI runs two unit shards and nine integration shards with one file worker per runner so browser-heavy files
+Windows CI runs three unit shards and fourteen integration shards with one file worker per runner so browser-heavy files
 do not compete for sockets on the same runner. Do not retry browser navigation to hide
 `ERR_NO_BUFFER_SPACE`; it reports a Windows socket resource failure, not a readiness timeout.
 

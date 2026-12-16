@@ -42,7 +42,7 @@ publication, rollout and npm authentication. A rehearsal never authorizes shippi
   runtime against the upgraded schema before recording compatibility. If a protocol or stored
   state prevents safe rollback, stop and resolve it. Never add an entry just to pass preparation.
 - Run the platform database migration, management upgrade and rollback tests. Check the built
-  candidate manifest against the previous published runtime and confirm all three staging
+  candidate manifest against the previous published runtime and confirm all six staging
   schema checks passed against production before promotion. Review the CLI minimum separately.
 
 ### Release candidate

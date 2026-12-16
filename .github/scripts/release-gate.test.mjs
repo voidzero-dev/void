@@ -39,13 +39,12 @@ function fixture(published = false) {
     'build and typecheck (windows-latest)',
     'build and typecheck (ubuntu-latest)',
     ...['unit', '1/2', '2/2'].map((s) => 'test (ubuntu-latest, ' + s + ')'),
-    ...['unit 1/2', 'unit 2/2', '1/9', '2/9', '3/9', '4/9', '5/9', '6/9', '7/9', '8/9', '9/9'].map(
-      (s) => 'test (windows-latest, ' + s + ')',
-    ),
+    ...[1, 2, 3].map((i) => 'test (windows-latest, unit ' + i + '/3)'),
+    ...Array.from({ length: 14 }, (_, i) => 'test (windows-latest, ' + (i + 1) + '/14)'),
   ]);
   workflow('platform-deploy-staging.yml', 2, [
     'ci / production-baseline',
-    ...[1, 2, 3].map((i) => 'ci / schema-compat (' + i + '/3)'),
+    ...[1, 2, 3, 4, 5, 6].map((i) => 'ci / schema-compat (' + i + '/6)'),
     'ci / postgres-concurrency',
     'ci / lint-build-check',
     'ci / test (platform-unit)',
@@ -191,7 +190,7 @@ for (const [problem, change] of Object.entries({
   },
   'missing Windows unit shard': (f) => {
     const { jobs } = f.data.get('actions/runs/1/jobs?filter=latest&per_page=100');
-    jobs.find((job) => job.name === 'test (windows-latest, unit 2/2)').conclusion = 'skipped';
+    jobs.find((job) => job.name === 'test (windows-latest, unit 3/3)').conclusion = 'skipped';
   },
   'incomplete Windows integration suite': (f) => {
     f.data.get('actions/runs/1/jobs?filter=latest&per_page=100').jobs.pop();
@@ -242,6 +241,6 @@ void test('rejects a replaced archive after rollout and a stale platform version
 void test('requires every compatibility shard against the deployed baseline', async () => {
   const f = fixture();
   const { jobs } = f.data.get('actions/runs/2/jobs?filter=latest&per_page=100');
-  jobs.find((job) => job.name === 'ci / schema-compat (2/3)').conclusion = 'skipped';
+  jobs.find((job) => job.name === 'ci / schema-compat (6/6)').conclusion = 'skipped';
   await assert.rejects(verifyCandidate(sha, 'ready', f.get), /schema-compat/);
 });
