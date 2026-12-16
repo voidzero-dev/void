@@ -22,12 +22,19 @@ type ControllerEnv = {
   __VOID_SANDBOX_IMAGE?: string;
   __VOID_SANDBOX_INSTANCE?: SandboxInstance;
 };
-type Lease = { generation: string; phase: 'pending' | 'running' | 'stopped' };
+/** `admittedAt` is the time of the last successful admission check. */
+type Lease = { generation: string; phase: 'pending' | 'running' | 'stopped'; admittedAt?: number };
 const LEASE_KEY = '__voidSandboxLease';
 const ACTIVITY_KEY = '__voidSandboxActivity';
 type Activity = { lastActivity: number; idleDeadline: number };
 const HEARTBEAT_MS = 30_000;
 const CONTROL_TIMEOUT_MS = 5000;
+// Operations reuse an admission this recent instead of checking again.
+const ADMISSION_REUSE_MS = HEARTBEAT_MS / 2;
+// A heartbeat that fails without an answer (a timeout or transport error) is
+// tolerated until this long after the last admission, about two heartbeats.
+// An explicit denial always stops the sandbox at once.
+const ADMISSION_GRACE_MS = HEARTBEAT_MS * 2;
 
 function denied(reason: string): Error {
   return new Error(
@@ -378,7 +385,29 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
   async #arm(): Promise<void> {
     await this.ctx.storage.setAlarm(Date.now() + HEARTBEAT_MS);
   }
-  async #control(method: 'reserve' | 'started' | 'heartbeat', lease: Lease): Promise<void> {
+  /**
+   * Rejects on a denial, or on a failure once the grace period since the last
+   * admission has passed. The caller then stops the sandbox.
+   */
+  async #heartbeat(lease: Lease): Promise<void> {
+    let result: Admission;
+    try {
+      result = await bounded(
+        this.env.__VOID_SANDBOX_CONTROL.heartbeat(this.ctx.id.toString(), lease.generation),
+      );
+    } catch (error) {
+      if (Date.now() - (lease.admittedAt ?? 0) < ADMISSION_GRACE_MS) {
+        console.warn('[void/sandbox] admission heartbeat failed; retrying', error);
+        return;
+      }
+      throw error;
+    }
+    if (!result.ok) {
+      throw denied(result.reason);
+    }
+    await this.ctx.storage.put(LEASE_KEY, { ...lease, admittedAt: Date.now() } satisfies Lease);
+  }
+  async #control(method: 'reserve' | 'started', lease: Lease): Promise<void> {
     const result = await bounded(
       this.env.__VOID_SANDBOX_CONTROL[method](this.ctx.id.toString(), lease.generation),
     );
@@ -390,7 +419,7 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
     this.instanceType = this.env.__VOID_SANDBOX_INSTANCE ?? 'lite';
     let lease = await this.ctx.storage.get<Lease>(LEASE_KEY);
     if (lease?.phase === 'running' && this.container.running) {
-      await this.#control('heartbeat', lease);
+      await this.#heartbeat(lease);
       await this.#arm();
       return;
     }
@@ -435,7 +464,11 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
     }
     if (lease.phase === 'pending') {
       await this.#control('started', lease);
-      await this.ctx.storage.put(LEASE_KEY, { ...lease, phase: 'running' } satisfies Lease);
+      await this.ctx.storage.put(LEASE_KEY, {
+        ...lease,
+        phase: 'running',
+        admittedAt: Date.now(),
+      } satisfies Lease);
       this.#mark();
       await this.#flush();
     }
@@ -446,8 +479,11 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
     if (!lease || lease.phase !== 'running') {
       throw denied('unavailable');
     }
+    if (Date.now() - (lease.admittedAt ?? 0) < ADMISSION_REUSE_MS) {
+      return;
+    }
     try {
-      await this.#control('heartbeat', lease);
+      await this.#heartbeat(lease);
     } catch (error) {
       this.#generation.failure = error instanceof Error ? error : denied('unavailable');
       await this.destroy().catch(() => {});
@@ -502,7 +538,7 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
           return;
         }
         await this.#flush();
-        await this.#control('heartbeat', lease);
+        await this.#heartbeat(lease);
       } else if (lease.phase !== 'pending' || !this.starting) {
         await this.destroy();
       }

@@ -220,20 +220,30 @@ describe('trusted Sandbox lifecycle', () => {
     expect(f.control.stopped).toHaveBeenCalledOnce();
     expect(f.data.size).toBe(0);
   });
-  it('also gates each operation, rather than waiting for the next alarm', async () => {
+  it('also gates operations once the admission reuse window has passed', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
     const f = fixture();
     await f.start();
     f.control.heartbeat.mockResolvedValue({ ok: false, reason: 'runtime_budget' });
+    await f.start();
+    expect(f.control.heartbeat).not.toHaveBeenCalled();
+    vi.setSystemTime(Date.now() + 16_000);
     await expect(f.start()).rejects.toThrow('VOID_SANDBOX_runtime_budget');
     expect(f.container.running).toBe(false);
   });
-  it('terminates after bounded control timeouts', async () => {
+  it('terminates once bounded control timeouts outlast the grace period', async () => {
     vi.useFakeTimers();
     vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
     const f = fixture();
     await f.start();
     f.control.heartbeat.mockImplementation(() => new Promise(() => {}));
-    const alarm = f.controller.alarm();
+    let alarm = f.controller.alarm();
+    await vi.advanceTimersByTimeAsync(5000);
+    await alarm;
+    expect(f.container.running).toBe(true);
+    vi.setSystemTime(Date.now() + 60_000);
+    alarm = f.controller.alarm();
     await vi.advanceTimersByTimeAsync(5000);
     await alarm;
     expect(f.container.running).toBe(false);
@@ -246,7 +256,11 @@ describe('trusted Sandbox lifecycle', () => {
     f.container.running = false;
     f.control.stopped.mockRejectedValueOnce(new Error('unavailable'));
     await expect(f.controller.destroy()).rejects.toThrow('unavailable');
-    expect(f.data.get('__voidSandboxLease')).toEqual({ generation, phase: 'stopped' });
+    expect(f.data.get('__voidSandboxLease')).toEqual({
+      generation,
+      phase: 'stopped',
+      admittedAt: expect.any(Number),
+    });
     await f.controller.alarm();
     expect(f.control.stopped).toHaveBeenLastCalledWith('namespace-instance', generation);
     expect(f.data.size).toBe(0);
