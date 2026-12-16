@@ -1,5 +1,6 @@
 import type { Env } from 'hono';
 import type { Db } from './db.ts';
+import type { ProjectAuditCredential } from './project-audit.ts';
 import type { SandboxConcurrencyCounter } from './sandbox-concurrency-counter.ts';
 import type { SecurityScanScheduler } from './security/scheduler.ts';
 import type { User } from './types.ts';
@@ -239,6 +240,8 @@ export type ApiEnv = Env & {
      * credential's project, owner, revocation, and expiry checks pass.
      */
     deployCredential?: string;
+    /** The validated CI credential's id and name, so audit entries can name the token. */
+    deployCredentialIdentity?: ProjectAuditCredential;
     oauthApproval?: string;
     /** Only set by the Queue executor, never by request authentication. */
     deploymentExecution?: {

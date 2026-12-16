@@ -1,5 +1,6 @@
 import { and, eq, gt, isNull } from 'drizzle-orm';
 import type { MiddlewareHandler } from 'hono';
+import type { ProjectCredentialScope } from '../auth/deploy-token.ts';
 import { verifyJwt } from '../auth/jwt.ts';
 import { activeOAuthApproval, OAuthError } from '../auth/oauth.ts';
 import { validateHumanSession } from '../auth/sessions.ts';
@@ -38,6 +39,10 @@ import { isAdminSuspended } from '../suspension.ts';
  *
  * `:id` is matched against `payload.project` by the caller — the entries
  * below carry a `null` segment placeholder for the project id.
+ *
+ * A CI credential created with the `secrets` scope may also write the
+ * project's secrets (`SECRETS_SCOPE_ALLOWLIST`). Nothing returns a stored
+ * value, so the scope is write-only: `GET /secrets` lists names alone.
  */
 type DeployAllowEntry = Readonly<{ method: string; segments: ReadonlyArray<string | null> }>;
 const DEPLOY_TOKEN_ALLOWLIST: ReadonlyArray<DeployAllowEntry> = [
@@ -57,6 +62,12 @@ const DEPLOY_TOKEN_ALLOWLIST: ReadonlyArray<DeployAllowEntry> = [
   { method: 'POST', segments: ['projects', null, 'deploy'] },
 ];
 
+/** Endpoints `void secret put`, `sync` and `delete` call, for credentials with the `secrets` scope. */
+const SECRETS_SCOPE_ALLOWLIST: ReadonlyArray<DeployAllowEntry> = [
+  { method: 'PUT', segments: ['projects', null, 'secrets', ':secretName'] },
+  { method: 'DELETE', segments: ['projects', null, 'secrets', ':secretName'] },
+];
+
 /**
  * Returns `true` when `method`+`path` is on the deploy-token allowlist for the
  * given project scope. `path` is matched as exact, slash-split segments so a
@@ -64,18 +75,28 @@ const DEPLOY_TOKEN_ALLOWLIST: ReadonlyArray<DeployAllowEntry> = [
  * `null` placeholder in an entry matches exactly the scoped project id, so a
  * P-scoped token can never reach another project's path.
  */
-function isDeployTokenAllowed(method: string, path: string, projectScope: string): boolean {
+function isDeployTokenAllowed(
+  method: string,
+  path: string,
+  projectScope: string,
+  credentialScopes: ReadonlyArray<ProjectCredentialScope>,
+): boolean {
   const segments = path.split('/').filter((segment) => segment.length > 0);
-  return DEPLOY_TOKEN_ALLOWLIST.some((entry) => {
+  const allowlist = credentialScopes.includes('secrets')
+    ? [...DEPLOY_TOKEN_ALLOWLIST, ...SECRETS_SCOPE_ALLOWLIST]
+    : DEPLOY_TOKEN_ALLOWLIST;
+  return allowlist.some((entry) => {
     if (entry.method !== method || entry.segments.length !== segments.length) {
       return false;
     }
     return entry.segments.every((expected, index) =>
       expected === ':deploymentId'
         ? /^[A-Za-z0-9_-]{1,128}$/.test(segments[index])
-        : expected === null
-          ? segments[index] === projectScope
-          : segments[index] === expected,
+        : expected === ':secretName'
+          ? /^[A-Z][A-Z0-9_]*$/.test(segments[index])
+          : expected === null
+            ? segments[index] === projectScope
+            : segments[index] === expected,
     );
   });
 }
@@ -265,10 +286,15 @@ export const authMiddleware: MiddlewareHandler<ApiEnv> = async (context, next) =
     // Undefined for CI credential tokens, which are checked for revocation below.
     context.set('deployBuild', payload.build);
     context.set('deployTokenExpiresAt', payload.exp);
+    let credentialScopes: ReadonlyArray<ProjectCredentialScope> = [];
     if (payload.credential) {
       const credential = await context
         .get('db')
-        .select({ id: projectDeployCredentials.id })
+        .select({
+          id: projectDeployCredentials.id,
+          name: projectDeployCredentials.name,
+          scopes: projectDeployCredentials.scopes,
+        })
         .from(projectDeployCredentials)
         .innerJoin(projects, eq(projects.id, projectDeployCredentials.project_id))
         .where(
@@ -294,11 +320,27 @@ export const authMiddleware: MiddlewareHandler<ApiEnv> = async (context, next) =
         );
       }
       context.set('deployCredential', payload.credential);
+      context.set('deployCredentialIdentity', { id: credential.id, name: credential.name });
+      credentialScopes = credential.scopes;
     }
     // Default-deny: a deploy token may only reach the handful of endpoints the
     // real `void deploy` flow needs, and only for its own project. The
     // deploy.ts cross-project guard remains as defense-in-depth.
-    if (!isDeployTokenAllowed(context.req.method, context.req.path, payload.project)) {
+    if (
+      !isDeployTokenAllowed(context.req.method, context.req.path, payload.project, credentialScopes)
+    ) {
+      if (
+        isDeployTokenAllowed(context.req.method, context.req.path, payload.project, ['secrets'])
+      ) {
+        return context.json(
+          {
+            error: 'forbidden',
+            message:
+              'This credential cannot change secrets. Ask the project owner for a token created with `void project token create --allow secrets`.',
+          },
+          403,
+        );
+      }
       return context.json(
         {
           error: 'forbidden',

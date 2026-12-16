@@ -132,7 +132,11 @@ const app = new Hono<ApiEnv>()
         ciphertext: encrypted.ciphertext,
         iv: encrypted.iv,
         keyVersion: encrypted.keyVersion,
-        actor: userActor(context.get('user').id, access.role),
+        actor: userActor(
+          context.get('user').id,
+          access.role,
+          context.get('deployCredentialIdentity'),
+        ),
       });
 
       if (project.active_deployment_id) {
@@ -212,7 +216,11 @@ const app = new Hono<ApiEnv>()
       await deleteProjectSecret(db, {
         projectId,
         name: secretName,
-        actor: userActor(context.get('user').id, access.role),
+        actor: userActor(
+          context.get('user').id,
+          access.role,
+          context.get('deployCredentialIdentity'),
+        ),
       });
 
       if (project.active_deployment_id) {

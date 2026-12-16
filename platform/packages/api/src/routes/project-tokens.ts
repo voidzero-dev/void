@@ -1,7 +1,12 @@
 import { and, desc, eq, isNull } from 'drizzle-orm';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
-import { PROJECT_CREDENTIAL_MAX_DAYS, signProjectCredentialToken } from '../auth/deploy-token.ts';
+import {
+  PROJECT_CREDENTIAL_MAX_DAYS,
+  PROJECT_CREDENTIAL_SCOPES,
+  signProjectCredentialToken,
+} from '../auth/deploy-token.ts';
+import type { ProjectCredentialScope } from '../auth/deploy-token.ts';
 import { getProject } from '../db.ts';
 import type { DbOrTx } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
@@ -26,6 +31,19 @@ function parseName(value: unknown): string {
     throw new Error('name must contain 1 to 80 printable characters');
   }
   return name;
+}
+
+function parseScopes(value: unknown): Array<ProjectCredentialScope> {
+  if (value === undefined) {
+    return [];
+  }
+  if (
+    !Array.isArray(value) ||
+    !value.every((scope) => (PROJECT_CREDENTIAL_SCOPES as ReadonlyArray<unknown>).includes(scope))
+  ) {
+    throw new Error(`scopes must be a list of: ${PROJECT_CREDENTIAL_SCOPES.join(', ')}`);
+  }
+  return [...new Set(value as Array<ProjectCredentialScope>)];
 }
 
 async function ownedProject(context: Context<ApiEnv>): Promise<Project | 'forbidden' | null> {
@@ -100,6 +118,7 @@ function publicCredential(row: typeof projectDeployCredentials.$inferSelect) {
   return {
     id: row.id,
     name: row.name,
+    scopes: row.scopes,
     createdAt: new Date(row.created_at).toISOString(),
     expiresAt: new Date(row.expires_at).toISOString(),
     revokedAt: row.revoked_at === null ? null : new Date(row.revoked_at).toISOString(),
@@ -126,14 +145,15 @@ app.get('/:projectId/tokens', async (context) => {
 
 app.post('/:projectId/tokens', async (context) => {
   const projectId = context.req.param('projectId');
-  const body = await context.req
-    .json<{ name?: unknown; expiresInDays?: unknown }>()
-    .catch<{ name?: unknown; expiresInDays?: unknown }>(() => ({}));
+  type CreateInput = { name?: unknown; expiresInDays?: unknown; scopes?: unknown };
+  const body = await context.req.json<CreateInput>().catch<CreateInput>(() => ({}));
   let name: string;
   let days: number;
+  let scopes: Array<ProjectCredentialScope>;
   try {
     name = parseName(body.name);
     days = parseExpiryDays(body.expiresInDays);
+    scopes = parseScopes(body.scopes);
   } catch (error) {
     return context.json({ error: error instanceof Error ? error.message : 'invalid request' }, 400);
   }
@@ -159,6 +179,7 @@ app.post('/:projectId/tokens', async (context) => {
         project_id: project.id,
         issued_by: user.id,
         name,
+        scopes,
         expires_at: expiresAt.toISOString(),
       })
       .returning();
@@ -236,6 +257,7 @@ app.post('/:projectId/tokens/:credentialId/renew', async (context) => {
         project_id: project.id,
         issued_by: user.id,
         name: current.name,
+        scopes: current.scopes,
         expires_at: expiresAt.toISOString(),
       })
       .returning();
