@@ -234,17 +234,16 @@ export async function provisionInstallationServices(input: {
     );
   }
   const sandboxDrainState = sandboxDrainPreparation?.state ?? 'complete';
-  // Raised before any Worker deploys, so a failed upgrade can't roll back below what it started.
-  const installed = state.manifest.safetyProtocols;
-  const sandboxDrain =
-    targetSandboxDrainProtocol >= 1 && installed.sandboxDrain < targetSandboxDrainProtocol
-      ? targetSandboxDrainProtocol
-      : installed.sandboxDrain;
-  const headerStrip = Math.max(installed.headerStrip, runtime.safetyProtocols.headerStrip) as 0 | 1;
-  if (sandboxDrain !== installed.sandboxDrain || headerStrip !== installed.headerStrip) {
+  if (
+    targetSandboxDrainProtocol >= 1 &&
+    state.manifest.safetyProtocols.sandboxDrain < targetSandboxDrainProtocol
+  ) {
     state.manifest = {
       ...state.manifest,
-      safetyProtocols: { sandboxDrain, headerStrip },
+      safetyProtocols: {
+        ...state.manifest.safetyProtocols,
+        sandboxDrain: targetSandboxDrainProtocol,
+      },
       updatedAt: now(),
     };
     writeInstallationManifest(state.manifest);
