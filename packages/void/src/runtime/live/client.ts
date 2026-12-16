@@ -1,6 +1,6 @@
 import type { RequestUrl } from '../routing/route-url.ts';
 import { LiveClientConnection } from './client-connection.ts';
-import type { EventSourceConstructor } from './client-connection.ts';
+import type { EventSourceConstructor, LiveConnectionState } from './client-connection.ts';
 import { LiveClientSubscriptions, LiveSubscriptionError } from './client-subscriptions.ts';
 import type { LiveSubscribeOptions, SendLiveControl } from './client-subscriptions.ts';
 import type { LiveControlResponse } from './index.ts';
@@ -10,6 +10,11 @@ export {
   type LiveSubscribeOptions,
   type LiveSubscriptionStatus,
 } from './client-subscriptions.ts';
+
+/** The shared stream can be open even while an individual subscription is retrying. */
+export type LiveConnectionStatus =
+  | { state: LiveConnectionState }
+  | { state: 'retrying'; retryAt: number };
 
 export type ConnectLiveStreamOptions = {
   withCredentials?: boolean;
@@ -25,6 +30,8 @@ export type ConnectLiveStreamOptions = {
    */
   retryDelay?: number;
   onError?: (error: Event | Error) => void;
+  /** Called when the shared stream changes state, starting with the first subscription. */
+  onStatus?: ((status: LiveConnectionStatus) => void) | undefined;
   /**
    * Milliseconds a tab stays hidden before its connection is released, or `false` to keep it.
    * Subscriptions pause and resume when the tab is visible again. Default `60_000`.
@@ -97,6 +104,24 @@ export function connectLiveStream(
     return result.results;
   };
 
+  let reported: LiveConnectionStatus['state'] = 'closed';
+  function update(): void {
+    const { onStatus } = options;
+    if (onStatus) {
+      const { state, retry } = connection;
+      const next = retry ? 'retrying' : state;
+      if (reported !== next) {
+        reported = next;
+        try {
+          onStatus(retry ? { state: 'retrying', retryAt: retry.at } : { state });
+        } catch (error) {
+          reportError(error);
+        }
+      }
+    }
+    subscriptions.update();
+  }
+
   const connection = new LiveClientConnection({
     streamUrl: () => {
       const resolved = new URL(String(url), globalThis.location?.href);
@@ -107,7 +132,7 @@ export function connectLiveStream(
     withCredentials: options.withCredentials,
     retryDelay,
     releaseHiddenAfter,
-    onChange: () => subscriptions.update(),
+    onChange: update,
     onEvent: (type, data) =>
       type === 'message' ? subscriptions.receive(data) : subscriptions.revoked(data),
     onError: reportError,

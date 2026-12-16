@@ -91,7 +91,10 @@ export class ReconnectPolicy {
     }
     this.wanted = true;
     this.connect();
-    this.watch(true);
+    // A listener can close the connection as soon as it hears 'connecting'.
+    if (this.wanted) {
+      this.watch(true);
+    }
   }
 
   /** Stops reconnecting. The client closes its own connection. */

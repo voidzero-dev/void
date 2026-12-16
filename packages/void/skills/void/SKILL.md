@@ -15,6 +15,7 @@ Choose the relevant page under that docs root.
   Use `guide/pages-routing/` for Void Pages or `integrations/frameworks/` for framework integrations.
 - Use `reference/api.md` for public `void` and `@void/*` imports and `reference/config.md`
   for authored settings. Feature guides live under `guide/`.
+- For live updates, read `guide/live.md`. Use `connectLiveStream()`'s `onStatus` for the shared stream and `subscribe()`'s `onStatus` for one topic.
 - For static files and Worker routing on Cloudflare, see `guide/edge/static-assets.md`.
   Void can serve copied public files directly. Use middleware or a route when server code must run.
 - For tests, read `guide/testing.md`. Import `createTestEnv()` from `void/testing` for functions

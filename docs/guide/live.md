@@ -82,6 +82,25 @@ After reconnecting, the helper restores active subscriptions, sends their latest
 
 With [`routing.typedRoutes`](../reference/config.md#routing-typedroutes), TypeScript checks the URL against your routes. External `http://` and `https://` URLs also work. For a URL you validate at runtime, use `as RouteUrl` from `void/routes` to skip the type check.
 
+### Connection Status
+
+Pass `onStatus` to `connectLiveStream()` to show one reconnect message for the whole stream. The first subscription starts the connection. The callback receives a `LiveConnectionStatus` from `void/live/client` each time the state changes.
+
+```ts
+const live = connectLiveStream('/live', {
+  onStatus(status) {
+    banner.hidden = status.state !== 'retrying';
+    if (status.state === 'retrying') {
+      banner.textContent = `Reconnecting at ${new Date(status.retryAt).toLocaleTimeString()}`;
+    }
+  },
+});
+```
+
+The stream is `connecting` until it's ready for subscriptions (`open`). After a drop, `retrying` includes the next attempt time in milliseconds since the Unix epoch. While the stream waits for a hidden tab to become visible, it's `paused`. It becomes `closed` when you call `close()` or the last subscription ends, unless `keepOpen` keeps the idle connection open.
+
+An open stream can have a topic that's still retrying or was refused. Use the subscription's own `onStatus` for those updates.
+
 ### Subscription Status
 
 A subscription is always in one of five states. Pass `onStatus` to show it, and `signal` to clean it up:
