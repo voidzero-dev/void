@@ -3,13 +3,22 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
-import { createTestApp } from '../packages/void/src/testing/index.ts';
 import {
   createIsolatedPlayground,
   killChild,
   spawnFixtureServer,
   startServer,
 } from './integration-helpers.ts';
+
+// Adapter packages typecheck their tests without Void's Worker types, so load the test app at
+// runtime instead of importing its types.
+const { createTestApp } = (await import(
+  join(import.meta.dirname, '../packages/void/src/testing/index.ts')
+)) as {
+  createTestApp: (options: {
+    root: string;
+  }) => Promise<AsyncDisposable & { fetch: (path: string) => Promise<Response> }>;
+};
 
 /**
  * An app's own `AsyncLocalStorage`, set in middleware around `next()`, and Void's request
