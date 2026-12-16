@@ -6,7 +6,6 @@ export type NavigationStore = {
   getSnapshot: () => NavigationState;
   /** Hydrating readers must match the server, which renders idle navigation. */
   getServerSnapshot: () => NavigationState;
-  subscribe: (listener: () => void) => () => void;
   /**
    * Only a visit to this `navigationPendingPath()` can change whether a Link with the path is
    * pending, so a Link doesn't recheck on every visit.
@@ -19,12 +18,11 @@ export type RouterNavigationStore = NavigationStore & {
 };
 
 const unsubscribeNever = () => {};
+const serverIdle: NavigationState = { state: 'idle', location: null, method: null, page: null };
+const readServerIdle = () => serverIdle;
 
 export function createNavigationStore(initial: NavigationState): RouterNavigationStore {
   let snapshot = initial;
-  let idle: NavigationState =
-    initial.state === 'idle' ? initial : { state: 'idle', location: null, method: null };
-  const listeners = new Set<() => void>();
   const pendingListeners = new Map<string, Set<() => void>>();
   const notifyPending = (path: string | undefined) => {
     if (path === undefined) {
@@ -36,11 +34,7 @@ export function createNavigationStore(initial: NavigationState): RouterNavigatio
   };
   return {
     getSnapshot: () => snapshot,
-    getServerSnapshot: () => (snapshot.state === 'idle' ? snapshot : idle),
-    subscribe(listener) {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
+    getServerSnapshot: readServerIdle,
     subscribePending(path, listener) {
       let pathListeners = pendingListeners.get(path);
       if (!pathListeners) {
@@ -61,12 +55,6 @@ export function createNavigationStore(initial: NavigationState): RouterNavigatio
       }
       const previousPath = navigationPendingPath(snapshot);
       snapshot = navigation;
-      if (navigation.state === 'idle') {
-        idle = navigation;
-      }
-      for (const listener of listeners) {
-        listener();
-      }
       const nextPath = navigationPendingPath(navigation);
       notifyPending(previousPath);
       if (nextPath !== previousPath) {
@@ -80,7 +68,6 @@ export function createStaticNavigationStore(navigation: NavigationState): Naviga
   return {
     getSnapshot: () => navigation,
     getServerSnapshot: () => navigation,
-    subscribe: () => unsubscribeNever,
     subscribePending: () => unsubscribeNever,
   };
 }

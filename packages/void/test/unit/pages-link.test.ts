@@ -8,9 +8,9 @@ import {
   isLinkPending,
   linkStatusAttributes,
   matchResolvedLink,
-  navigationPendingPath,
 } from '../../src/pages/client.ts';
 import type { NavigationMethod, VoidRouter } from '../../src/pages/client.ts';
+import { navigationPendingPath } from '../../src/pages/link.ts';
 import {
   handleLinkClick,
   LINK_VISIBLE_PREFETCH_DELAY,
