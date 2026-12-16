@@ -1162,6 +1162,13 @@ export class PlatformClient {
     return this.json(`${this.baseUrl}/me`, 'Failed to fetch user info');
   }
 
+  /** Ends every login session of the signed-in account, including this one. */
+  async signOutEverywhere(): Promise<void> {
+    await this.call(`${this.baseUrl}/me/sessions/revoke`, 'Failed to sign out everywhere', {
+      method: 'POST',
+    });
+  }
+
   async listProjects(): Promise<Array<ProjectResponse>> {
     return this.json(`${this.baseUrl}/projects`, 'Failed to list projects');
   }

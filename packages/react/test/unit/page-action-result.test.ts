@@ -121,6 +121,9 @@ it.each([200, 422])('keeps the current page after a %i action result', async (st
 
   // React's act() rethrows render failures instead of calling the root's error handler.
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', false);
+  // Browsers have reportError; happy-dom does not.
+  const reportError = vi.fn();
+  vi.stubGlobal('reportError', reportError);
   document.querySelector<HTMLButtonElement>('#break-page')?.click();
   await vi.waitFor(() => {
     expect(document.querySelector('main a')?.textContent).toBe('Try again');
@@ -129,6 +132,7 @@ it.each([200, 422])('keeps the current page after a %i action result', async (st
     address: location.href,
     retry: document.querySelector('main a')?.getAttribute('href'),
   }).toEqual({ address: url, retry: url });
+  expect(reportError).toHaveBeenCalledOnce();
 });
 
 it('keeps the page and reports the result when useForm() submits a reload: false action', async () => {

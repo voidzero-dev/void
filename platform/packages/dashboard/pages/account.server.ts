@@ -1,3 +1,4 @@
+import { deleteCookie } from 'hono/cookie';
 import { defineHandler, defineHead } from 'void';
 import { fetchApi, getApiErrorMessage, readApiJson } from '../lib/api.ts';
 import { dashboardRequestOrigin } from '../lib/origin.ts';
@@ -42,6 +43,19 @@ export const action = defineHandler(async (context) => {
     );
   }
   const body = await context.req.parseBody();
+  if (body.intent === 'sign-out-everywhere') {
+    let response: Response;
+    try {
+      response = await fetchApi(context, '/me/sessions/revoke', { method: 'POST' });
+    } catch {
+      return context.text('The service is temporarily unavailable. Try again shortly.', 503);
+    }
+    if (!response.ok) {
+      return context.text(await getApiErrorMessage(response), response.status as 400);
+    }
+    deleteCookie(context, 'void_token', { path: '/' });
+    return context.redirect('/login', 303);
+  }
   if (typeof body.connectionId !== 'string') {
     return context.text('Choose a login method.', 400);
   }

@@ -5,7 +5,7 @@ outline: deep
 
 # Not Found & Errors
 
-Keep your app's navigation and layout visible when a page is missing or fails. Add `_not-found` and `_error` components to `pages/`; both receive an `error` prop with `status` and `message`:
+Keep your app's navigation and layout visible when a page is missing or fails. Add `_not-found` and `_error` components to `pages/`; both receive an `error` prop with its `status`, `message` and a reference `id` your visitors can send you:
 
 ::: code-group
 
@@ -18,6 +18,7 @@ export default function ErrorPage({ error }: ErrorPageProps) {
     <main>
       <h1>{error.status}</h1>
       <p>{error.message}</p>
+      <p>Reference: {error.id}</p>
       <a href="/">Go home</a>
     </main>
   );
@@ -36,6 +37,7 @@ defineProps<ErrorPageProps>();
   <main>
     <h1>{{ error.status }}</h1>
     <p>{{ error.message }}</p>
+    <p>Reference: {{ error.id }}</p>
     <a href="/">Go home</a>
   </main>
 </template>
@@ -49,7 +51,12 @@ defineProps<ErrorPageProps>();
   let { error }: ErrorPageProps = $props();
 </script>
 
-<main><h1>{error.status}</h1><p>{error.message}</p><a href="/">Go home</a></main>
+<main>
+  <h1>{error.status}</h1>
+  <p>{error.message}</p>
+  <p>Reference: {error.id}</p>
+  <a href="/">Go home</a>
+</main>
 ```
 
 ```tsx [Solid]
@@ -61,6 +68,7 @@ export default function ErrorPage(props: ErrorPageProps) {
     <main>
       <h1>{props.error.status}</h1>
       <p>{props.error.message}</p>
+      <p>Reference: {props.error.id}</p>
       <a href="/">Go home</a>
     </main>
   );
@@ -68,6 +76,14 @@ export default function ErrorPage(props: ErrorPageProps) {
 ```
 
 :::
+
+| Field     | What it holds                                                                                                                                                  |
+| --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `status`  | The HTTP status, such as `404` or `500`.                                                                                                                       |
+| `message` | A message that is safe to show. In production, unexpected failures say `Internal Server Error`.                                                                |
+| `id`      | The reference for this failure. On Cloudflare a server error uses the request's `cf-ray`; elsewhere, and for browser failures, it is a random 16-digit hex id. |
+| `origin`  | `'server'` when the server failed, `'browser'` when rendering or loading code in the browser failed.                                                           |
+| `stack`   | The stack trace, in development only.                                                                                                                          |
 
 ## Missing pages
 
@@ -86,9 +102,11 @@ In middleware, `c.notFound()` shows the root `_not-found` without running a page
 
 ## Failed pages
 
-`_error` handles unexpected loader and rendering failures. In production, visitors see a generic message and error details stay in your server logs. Development shows the error message.
+`_error` handles unexpected failures in middleware, loaders and rendering. In production, visitors see `Internal Server Error` and the details stay in your server logs. Development shows the error message and stack.
 
-Action errors that reach a client boundary keep their HTTP status and public message. See [Actions & Forms](./actions-and-forms.md) for handling failures inline.
+If middleware throws on a page request, Void renders the root `_error` without running the page's loader, for document loads and client-side navigation alike.
+
+Action errors that reach a client boundary keep their HTTP status and public message, with `origin: 'server'`. See [Actions & Forms](./actions-and-forms.md) for handling failures inline.
 
 ## HTTP exceptions
 
@@ -106,7 +124,7 @@ export const loader = defineHandler(() => {
 
 The nearest `_error` receives `{ status: 403, message: 'Your account is suspended' }`, and the response uses HTTP `403`. This works for both document requests and client-side page navigation. Use only messages that are safe to show to visitors.
 
-Use a 4xx or 5xx status; `404` shows `_not-found`. If middleware throws before the loader runs, Void shows the root error component and skips the loader. Without a matching error component, Void returns the exception's response.
+Use a 4xx or 5xx status; `404` shows `_not-found`. If middleware throws before the loader runs, Void shows the root error component and skips the loader. Without a root error component, Void returns the exception's response.
 
 Error components handle these exceptions on page GET and HEAD requests. API routes and actions keep their own error handling. Return `c.text()` or `c.json()` to send a custom response, or [throw a redirect](../../integrations/hono.md#redirects) to send the visitor elsewhere. Checks that determine the response status must finish before deferred streaming starts.
 
@@ -116,9 +134,52 @@ Void renders the error inside the layouts at or above the `_error` file, includi
 
 ## Nested errors
 
-Put an error component in a subdirectory to customize that section. Void uses the closest one and keeps its surrounding layouts. If a layout fails, an error component outside that layout handles it. If an error component fails, Void tries an outer one, then its built-in error page.
+Put an error component in a subdirectory to customize that section. Void uses the closest one and keeps its surrounding layouts. If a layout fails, an error component outside that layout handles it. If an error component fails, Void tries an outer one, then its fallback screen.
 
-The built-in page appears in the browser when no error component can render, such as when a root layout fails or a layout's import fails during client-side navigation. In development it shows the error message and stack, and saving a fix reloads the page. In production it shows a generic message with links to retry or go home, and logs the error to the browser console.
+## Fallback screen
+
+When no error component can render, such as when the root layout or the root `_error` fails, or the app has no `_error`, Void shows its fallback screen. It looks the same whether the server or the browser failed: the status, whether the failure came from the server or the browser, links to try again or go home, and the reference `id` with a button to copy it. In development it also shows where it failed, the message and the stack, and saving a fix reloads the page.
+
+In the browser, a page that fails before it renders shows `_error`, or the fallback screen. An error in an event handler leaves the page in place with your framework's usual handling, so what the user typed isn't lost. With React, Svelte and Solid, other errors, such as in an effect or a component that renders later, still go to the closest `_error`. With Vue, an error after the page mounts leaves the page in place too, such as one in a hook, a directive or a component that appears later. A template that fails to render still shows `_error`, even after the page mounts, since Vue leaves nothing of it on screen. An `app.config.errorHandler` from your Vue [app setup](../../reference/api/pages.md#vue-app-setup) still runs for every error, and a page that fails to render still shows the fallback screen.
+
+To replace the screen on the server with your own page, add `public/500.html`. Void serves it with status `500` for failed page requests. The browser keeps Void's screen, since a static page can't show the reference.
+
+## Failed page loads
+
+A page's code can fail to load during client-side navigation, for example when a deploy removed the file the open tab expects, or the network dropped. Void then loads the page as a new document once. If it fails again within a few seconds, Void shows `_error`, or the fallback screen when there is none. This also covers the first page load, and apps without error components. Void records the reload in session storage. When the browser blocks storage and the first page load fails, Void skips the reload and shows `_error` or the fallback screen straight away, so the page can't reload in a loop.
+
+## Error reports
+
+Every error that reaches an error component or the fallback screen carries the `id` it shows, so you can find the matching report.
+
+On the server, Void writes one JSON line per failure to the console with [`void/log`](../../reference/api/resources.md#logging), which [Cloudflare Workers Logs](https://developers.cloudflare.com/workers/observability/logs/workers-logs/) captures:
+
+```json
+{
+  "msg": "page request failed",
+  "id": "8a1b2c3d4e5f6789-SJC",
+  "origin": "server",
+  "status": 500,
+  "path": "/account",
+  "error": { "name": "Error", "message": "D1_ERROR: no such table: users", "stack": "..." }
+}
+```
+
+In the browser, Void passes each failure an error component catches, or that leaves no error component able to render, to [`reportError()`](https://developer.mozilla.org/docs/Web/API/Window/reportError), with the id on the error as `pageErrorId`. A thrown value that can't take the property, such as a string or a frozen error, is passed as the `cause` of an `Error` that carries the id. The browser logs it to the console and dispatches an `error` event, so error monitoring tools that capture uncaught errors receive it too. To send it yourself, listen for that event in your app's browser code:
+
+```ts
+window.addEventListener('error', (event) => {
+  const id = (event.error as { pageErrorId?: string } | null)?.pageErrorId;
+  if (id) {
+    void fetch('/api/client-errors', {
+      method: 'POST',
+      body: JSON.stringify({ id, message: String(event.error) }),
+    });
+  }
+});
+```
+
+With Vue, an `app.config.errorHandler` from your [app setup](../../reference/api/pages.md#vue-app-setup) also receives errors that a page's error component caught.
 
 Boundary components don't define routes, so you can still use `/error` and `/not-found` for ordinary pages. They support `.dev` and `.prod` variants but have no loader, actions, or `layout` export.
 

@@ -83,7 +83,18 @@ export type PageBoundaryDefinition = {
   serverPath?: string;
 };
 
-export type PageError = Readonly<{ status: number; message: string }>;
+/**
+ * What a Pages error boundary (`_error`, `_not-found`) receives. `id` names the failure in
+ * the logs: the request's `cf-ray` header for server errors, or a fresh id. `stack` is set
+ * only in development.
+ */
+export type PageError = Readonly<{
+  status: number;
+  message: string;
+  id: string;
+  origin: 'server' | 'browser';
+  stack?: string;
+}>;
 export type ErrorPageProps = Readonly<{ error: PageError }>;
 
 export type DevCssAsset = {

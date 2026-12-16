@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
-import { github, verifyCandidate, verifyLive } from './release-gate.ts';
+import { github, verifyCandidate, verifyLive, waitForCandidate } from './release-gate.ts';
 import { publicPackages, releasePolicy } from './release-policy.ts';
 import { prepare, available } from './release-prepare.ts';
 
@@ -99,19 +99,29 @@ if (process.argv[1] === import.meta.filename) {
     arg &&
       (flags.length === 0 ||
         (command === 'prepare' && flags.length === 1 && flags[0] === '--dry-run')),
-    'Expected mock <version>, prepare <version> [--dry-run], ready <sha> or ship <sha>',
+    'Expected mock <version>, prepare <version> [--dry-run], ready <sha>, ship <sha> or run <version>',
   );
   if (command === 'prepare' || command === 'mock') {
     await prepare(arg, flags.length === 1 ? 'plan' : command);
   } else if (command === 'ready') {
     console.log(await verifyCandidate(arg, 'ready'));
   } else {
-    assert.equal(command, 'ship');
+    assert(command === 'ship' || command === 'run');
+    let sha = arg;
+    if (command === 'run') {
+      const candidate = await prepare(arg, 'prepare');
+      assert(candidate);
+      sha = candidate;
+      await waitForCandidate(sha);
+    }
     const packages = publicPackages();
     const version = packages.find((pkg) => pkg.name === 'void')?.version;
     assert(version);
     releasePolicy('v' + version, packages);
-    await ship(arg, version, {
+    if (command === 'run') {
+      assert.equal(version, arg);
+    }
+    await ship(sha, version, {
       git,
       verify: verifyCandidate,
       live: verifyLive,

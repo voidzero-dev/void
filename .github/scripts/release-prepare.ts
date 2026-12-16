@@ -255,7 +255,10 @@ function rehearse(sha: string, changes: Map<string, string>, server: boolean): v
   }
 }
 
-export async function prepare(version: string, mode: 'plan' | 'mock' | 'prepare'): Promise<void> {
+export async function prepare(
+  version: string,
+  mode: 'plan' | 'mock' | 'prepare',
+): Promise<string | undefined> {
   assert.equal(git('branch', '--show-current'), 'main');
   if (mode !== 'plan') {
     assert.equal(git('status', '--porcelain'), '', 'Start with a clean checkout');
@@ -288,7 +291,8 @@ export async function prepare(version: string, mode: 'plan' | 'mock' | 'prepare'
     return;
   }
   if (mode === 'mock') {
-    return rehearse(sha, changes, server);
+    rehearse(sha, changes, server);
+    return;
   }
   assert.equal(mode, 'prepare');
   if (scanner) {
@@ -310,4 +314,5 @@ export async function prepare(version: string, mode: 'plan' | 'mock' | 'prepare'
   console.log(
     'Candidate ' + candidate + '. Wait for staging, CI and packed consumers before shipping.',
   );
+  return candidate;
 }
