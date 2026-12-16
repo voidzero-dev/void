@@ -79,7 +79,7 @@ try {
   const adminClientContents = readFileSync(adminClientAsset);
   const adminStyleContents = readFileSync(join(runtimeRoot, PLATFORM_ADMIN_STYLE_ASSET_PATH));
   const artifacts = {};
-  const controller = buildSandboxController(temporaryRoot);
+  const controller = await buildSandboxController(temporaryRoot);
   const scannerController = await buildSecurityScannerController(temporaryRoot);
 
   for (const [name, entrypoint] of workers) {
