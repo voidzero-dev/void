@@ -245,8 +245,10 @@ Helpers take a registry entry, never a string:
 - `takeVoidCredential(headers, VoidHeader.ProjectAuth, expected)` compares in constant time, deletes
   the header and its legacy names, and returns the verdict.
 - `stripAtVoidEdge(headers, 'request' | 'response')` deletes the `void-` prefix and every name an
-  asserted header has had. On requests it also deletes the `x-void-auth-` prefix and every
+  asserted header has had. Phase 3 extends it, on requests, to the `x-void-auth-` prefix and every
   registered credential name. Only hops that forward to a project or app code call it on requests.
+  It lives in the internal subpath `@void/edge/void-header-strip`, which dispatch and the SDK
+  runtime import, so it stays off the public root.
 
 ## Enforcement
 
@@ -316,10 +318,12 @@ These stay public:
 - `/internal/github-webhook`: it has its own ingress HMAC.
 - `/internal/ai-logging`: kept for 1.8.x proxies.
 
-**Preview hop and scanner copies.** `previews.ts` replaces its `x-void-*` strip with
-`stripAtVoidEdge`, plus its existing `Cookie`, `Authorization` and `cf-access-*` deletes, so the
-preview hop strips what dispatch strips. Scanner runtime copies strip both directions, so scans
-see what production dispatch forwards.
+**Preview hop and scanner copies.** The preview request re-enters `dispatcher.fetch` through the
+`PreviewDispatcher` entrypoint, so dispatch's own ingress and egress strips cover asserted headers
+on that hop. `previews.ts` keeps deleting every `x-void-*` header, with `Cookie`, `Authorization`
+and `cf-access-*`, because until phase 3 strips credentials that delete is the only thing keeping
+a visitor's credential headers from a preview. Phase 3 replaces it with the credential strip.
+Scanner runtime copies strip both directions, so scans see what production dispatch forwards.
 
 **CI.** A test in `packages/edge` parses production sources in `packages/*/src`,
 `platform/packages/*/src` and `platform/scripts`, excluding `platform/scripts/fixtures/*` (app
@@ -397,15 +401,15 @@ in dispatch, the proxy and the API first. Only then do dispatch and the operator
 
 ## Migration and version skew
 
-| Case                                            | What happens                                                                                                                                                                                                                                                                                                                                              |
-| ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Older SDK app behind a newer dispatch           | Dispatch reads `X-VoidPages` and the other protocol headers as today. It strips only legacy asserted names (`X-Void-No-Match`, `X-Void-Original-URL`, …), after reading the response signals. During the asserted renames it sets both `Void-Original-URL` and `X-Void-Original-URL`. The app keeps working without a redeploy.                           |
-| Newer SDK app behind an older dispatch          | The Worker's binding is `'1'` or absent, so the runtime strips asserted headers itself. Under `'1'` it keeps `Void-Access-*` and `X-Void-Original-URL`, which that dispatch strips and sets, so `c.originalUrl()` keeps working. The CLI's `MIN_PLATFORM_VERSION` rises to the release that ships the strip, so `void deploy` refuses the older platform. |
-| Platform calls an older SDK Worker              | The API, dispatch and proxy send both `X-Void-Auth-Project` and `x-void-internal` until 2.0.                                                                                                                                                                                                                                                              |
-| Old CLI against a newer API                     | The API accepts the probe on installer routes for one release, with a warning.                                                                                                                                                                                                                                                                            |
-| External scheduler on a native framework Worker | `x-void-internal` is accepted as a legacy name for `X-Void-Auth-Cron` until 2.0, with a deprecation warning in logs.                                                                                                                                                                                                                                      |
-| Dev scripts                                     | `x-void-dev-trigger` is accepted until 2.0. The printed curl uses the new name.                                                                                                                                                                                                                                                                           |
-| Rollback of dispatch below the strip release    | Refused (below). Otherwise Workers carrying `'2'` would trust a forged `Void-Original-URL`, and `c.originalUrl()` would return it.                                                                                                                                                                                                                        |
+| Case                                            | What happens                                                                                                                                                                                                                                                                                                                                                                            |
+| ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Older SDK app behind a newer dispatch           | Dispatch reads `X-VoidPages` and the other protocol headers as today. It strips only legacy asserted names (`X-Void-No-Match`, `X-Void-Original-URL`, …), after reading the response signals. During the asserted renames it sets both `Void-Original-URL` and `X-Void-Original-URL`. The app keeps working without a redeploy.                                                         |
+| Newer SDK app behind an older dispatch          | The Worker's binding is `'1'` or absent, so the runtime strips asserted headers itself. Under `'1'` it keeps `Void-Access-*` and `X-Void-Original-URL`, which that dispatch strips and sets, so `getAccessIdentity()` and `c.originalUrl()` keep working. `MIN_PLATFORM_VERSION` doesn't need to rise, because the runtime's own strip under `'1'` or absent covers the older dispatch. |
+| Platform calls an older SDK Worker              | The API, dispatch and proxy send both `X-Void-Auth-Project` and `x-void-internal` until 2.0.                                                                                                                                                                                                                                                                                            |
+| Old CLI against a newer API                     | The API accepts the probe on installer routes for one release, with a warning.                                                                                                                                                                                                                                                                                                          |
+| External scheduler on a native framework Worker | `x-void-internal` is accepted as a legacy name for `X-Void-Auth-Cron` until 2.0, with a deprecation warning in logs.                                                                                                                                                                                                                                                                    |
+| Dev scripts                                     | `x-void-dev-trigger` is accepted until 2.0. The printed curl uses the new name.                                                                                                                                                                                                                                                                                                         |
+| Rollback of dispatch below the strip release    | Refused (below). Otherwise Workers carrying `'2'` would trust a forged `Void-Original-URL`, and `c.originalUrl()` would return it.                                                                                                                                                                                                                                                      |
 
 The invariant: the API provisions `__VOID_ACCESS_IDENTITY = '2'` only when dispatch already
 strips. Hosted deploys dispatch before the API, and a self-hosted upgrade pauses traffic until the
@@ -427,12 +431,20 @@ up new names on their next deploy. Removing legacy names is a 2.0 change outside
 The release that ships the asserted strip and binding value `'2'` becomes the rollback floor.
 
 - The runtime manifest's `safetyProtocols` gains `headerStrip: 0 | 1`, next to `sandboxDrain`.
-  The floor release sets it to `1`, and the installation checkpoint records the installed value.
-  `void platform rollback` refuses a target whose `headerStrip` is below the installed one, the
-  same way it refuses an older `sandboxDrain` (`platform-management.ts`).
-- On hosted, deploys will tag dispatch versions with the platform version, from the floor release
-  on. `void platform worker rollback dispatch <version>` and `rollback-all` refuse an untagged
-  dispatch version or one tagged below the floor (`prepareWorkerRollback`).
+  The floor release sets it to `1`. An upgrade whose installed `headerStrip` is below the
+  runtime's takes the staged, traffic-paused path, which also pauses the API, because the API
+  deploys before dispatch and would otherwise provision `'2'` while the old dispatch serves.
+  Activation then records the runtime's value in the installation checkpoint, so the installed
+  value means the live dispatch strips.
+- `void platform rollback` and `void platform upgrade --runtime` refuse a runtime whose
+  `headerStrip` is below the installed one, the same way they refuse an older `sandboxDrain`.
+- A CLI from before the floor release doesn't know `headerStrip` and drops it when it rewrites the
+  installation manifest, so it neither enforces nor keeps the floor. That is inherent to adding a
+  protocol this way, as it was for `sandboxDrain`.
+- On hosted, deploys tag dispatch versions with the platform release, from the floor release on.
+  Every earlier version is untagged, so `void platform worker rollback dispatch <version>` and
+  `rollback-all` refuse an untagged dispatch version (`prepareWorkerRollback`). A version created
+  by a secret change may be untagged too, and is refused to be safe.
 - [Operations](../operations.md) notes the floor and the command to roll forward instead.
 
 ## Hosted deploy order
