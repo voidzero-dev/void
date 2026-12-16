@@ -82,6 +82,37 @@ Client-prefixed keys are rejected by secret commands. Keep local development cre
 
 The same secret commands work for direct Cloudflare deployments. Schema-declared server values must be Worker secrets, not plaintext `vars`.
 
+### Push secrets from CI
+
+If your production values live in another secret store, CI can copy them into a project on a Void platform. As the project owner, create a token that can write secrets:
+
+```sh
+void project token create --name secrets-sync --allow secrets
+```
+
+Store the printed `VOID_TOKEN` and `VOID_API_URL` in CI. If Cloudflare Access protects the platform, the same `VOID_ACCESS_CREDENTIALS` you use for `void deploy` covers secret commands. Only the API origin is needed.
+
+Run the job in the app's checkout after installing dependencies, since secret commands validate values against `env.ts`. In this example, `store-cli` stands for your store's command-line tool:
+
+```sh
+set -euo pipefail
+void connect "$VOID_API_URL" --no-login
+
+# One value. $(...) drops the trailing newline the store prints.
+value="$(store-cli read production/app/STRIPE_KEY)"
+printf '%s' "$value" | void secret put STRIPE_KEY
+
+# Many values, from a dotenv file outside the checkout.
+umask 077
+store-cli export --format dotenv production/app > "$RUNNER_TEMP/production.env"
+void secret sync "$RUNNER_TEMP/production.env" --yes
+rm "$RUNNER_TEMP/production.env"
+```
+
+`sync` sets the secrets in the file and never deletes any. If the store returns only some values, the others stay as they were. To remove a secret, run `void secret delete <name>`. With `set -euo pipefail`, a failed read stops the job before anything is uploaded.
+
+The token can't read secret values, and every write appears in the project's audit log with the token's name. Rotate it with `void project token renew <id>`.
+
 ## Client values
 
 Keys beginning with `VITE_` are client values, even if your framework customizes Vite's `envPrefix`.

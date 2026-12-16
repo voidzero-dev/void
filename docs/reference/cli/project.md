@@ -161,16 +161,26 @@ These commands require security audits on a Void platform. If your installation 
 
 ## `void project token <create|list|renew|revoke>` {#void-project-token-create-list-renew-revoke}
 
-Manage revocable `aud: deploy` credentials for one Void platform project. The
-credential can only call the endpoints used by `void deploy`; it cannot access
-operator, account, secret-writing, project-deletion, or other projects' routes.
+Manage revocable `aud: deploy` credentials for one Void platform project. By
+default a credential can only call the endpoints used by `void deploy`; it
+cannot access operator, account, secret-writing, project-deletion, or other
+projects' routes.
 
 ```sh
 void project token create --name github-actions --expires-in 30
+void project token create --name secrets-sync --allow secrets
 void project token list
 void project token renew <credential-id> --expires-in 30
 void project token revoke <credential-id>
 ```
+
+`--allow secrets` also lets the credential run `void secret put`, `sync` and
+`delete` for this project. It can't read a secret's value: like everyone,
+it sees only names in `void secret list`. Each write is recorded in the
+project's audit log as the owner's change, with the credential's ID and name.
+A renewed credential keeps its access, and `list` shows it as `deploy` or
+`deploy, secrets`. Give the job that pushes secrets its own credential, so deploy
+jobs don't carry secret access. See [Push secrets from CI](../../guide/env-vars.md#push-secrets-from-ci).
 
 Pass `--project <name>` outside a linked project. Expiry is bounded to 1–90
 days. Create and renew display the bearer value once; replace the stored secret
