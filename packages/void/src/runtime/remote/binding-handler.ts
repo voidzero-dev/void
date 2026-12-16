@@ -97,7 +97,11 @@ export function createBindingHandler(env: Record<string, unknown>): Hono {
       }
       case 'run': {
         const result = await stmt.run();
-        return c.json({ success: true, meta: result.meta });
+        return c.json({
+          results: result.results,
+          success: true,
+          meta: result.meta,
+        });
       }
       case 'all':
       default: {

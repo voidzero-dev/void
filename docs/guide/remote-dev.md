@@ -68,5 +68,6 @@ AI requests use your platform’s account and allowance in both local and remote
 - **R2 conditional writes:** `put(..., { onlyIf })` requires an updated platform and project deployment. Failed preconditions return `null`.
 - **R2 metadata and list options:** custom metadata, HTTP metadata, and `list()` with `delimiter`, `startAfter`, or `include` require an updated project deployment. Without one, `list()` with these options and `put()` with metadata other than `contentType` throw an error.
 - **KV metadata:** `put(..., { metadata })` and `getWithMetadata()` require an updated project deployment. Without one, `put()` with metadata throws an error and `getWithMetadata()` returns `null` metadata.
+- **D1 rows from `run()`:** `run()` returns rows in `results`, for example from `INSERT ... RETURNING`, only with an updated project deployment. Without one, `results` is `undefined`. `all()` returns the rows in both cases.
 - **D1 dump:** `db.dump()` is not supported in remote mode.
 - **D1 batches:** `db.batch()` requires an updated platform and project deployment.
