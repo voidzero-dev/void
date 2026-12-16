@@ -62,10 +62,17 @@ export async function runProjectTokenCommand(root: string, args: TokenArgs): Pro
     // A platform that predates scopes ignores the request and issues a
     // deploy-only token. Don't hand CI a token that can't do what was asked.
     if (args.scopes.some((scope) => !result.scopes?.includes(scope))) {
-      await client.revokeProjectToken(projectId, result.id);
-      throw new Error(
-        'project: This platform cannot issue tokens with --allow secrets. Ask its administrator to upgrade it.',
-      );
+      const unsupported =
+        'project: This platform cannot issue tokens with --allow secrets. Ask its administrator to upgrade it.';
+      try {
+        await client.revokeProjectToken(projectId, result.id);
+      } catch (error) {
+        throw new Error(
+          `${unsupported} It issued deploy-only credential ${result.id}, which could not be revoked: run \`void project token revoke ${result.id}\`.`,
+          { cause: error },
+        );
+      }
+      throw new Error(unsupported);
     }
     printIssued(args, result, client.apiUrl);
   } else if (args.action === 'renew') {

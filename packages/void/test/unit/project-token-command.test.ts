@@ -184,4 +184,41 @@ describe('project token command', () => {
     ]);
     expect(JSON.stringify(output.mock.calls)).not.toContain('deploy-only-token');
   });
+
+  it('names the credential to revoke when revoking the ignored-scope token fails', async () => {
+    const root = projectRoot();
+    process.env.VOID_TOKEN = 'human-token';
+    process.env.VOID_API_URL = 'https://api.example.test';
+    const request = vi.fn(async (_input: string | URL | Request, init?: RequestInit) =>
+      init?.method === 'POST'
+        ? Response.json(
+            {
+              id: 'credential-4',
+              name: 'CI deploy',
+              createdAt: '2026-09-18T00:00:00.000Z',
+              expiresAt: '2026-10-18T00:00:00.000Z',
+              revokedAt: null,
+              token: 'deploy-only-token',
+            },
+            { status: 201 },
+          )
+        : Response.json({ error: 'unavailable' }, { status: 503 }),
+    );
+    vi.stubGlobal('fetch', withPlatformDiscovery(request));
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+
+    const failure = runProjectTokenCommand(root, {
+      subcommand: 'token',
+      action: 'create',
+      credentialId: '',
+      projectSlug: '',
+      name: '',
+      scopes: ['secrets'],
+      json: true,
+    });
+    await expect(failure).rejects.toThrow(
+      'which could not be revoked: run `void project token revoke credential-4`.',
+    );
+    await expect(failure).rejects.not.toThrow('deploy-only-token');
+  });
 });

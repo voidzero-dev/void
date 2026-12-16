@@ -145,8 +145,8 @@ app.get('/:projectId/tokens', async (context) => {
 
 app.post('/:projectId/tokens', async (context) => {
   const projectId = context.req.param('projectId');
-  type CreateInput = { name?: unknown; expiresInDays?: unknown; scopes?: unknown };
-  const body = await context.req.json<CreateInput>().catch<CreateInput>(() => ({}));
+  type TokenCreateBody = { name?: unknown; expiresInDays?: unknown; scopes?: unknown };
+  const body = await context.req.json<TokenCreateBody>().catch<TokenCreateBody>(() => ({}));
   let name: string;
   let days: number;
   let scopes: Array<ProjectCredentialScope>;
