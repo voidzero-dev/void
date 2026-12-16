@@ -1,14 +1,13 @@
 import {
   isClientManifest,
   isStaleBuildReload,
-  isAssertedVoidHeader,
   matchLiteralPattern,
   pagesPayloadFitsBuild,
   PAGES_BUILD_HEADER,
   PAGES_PROTOCOL_VERSION,
   redirectToHttps,
-  stripAtVoidEdge,
 } from '@void/edge';
+import { isAssertedVoidHeader, stripAtVoidEdge } from '@void/edge/void-header-strip';
 import {
   clientRevalidateResponse,
   isEventStreamResponse,
@@ -2219,15 +2218,7 @@ const dispatcher = {
         }
       }
 
-      // Strip internal header before returning to client
-      if (response.headers.has('x-void-page-data')) {
-        const stripped = new Response(response.body, response);
-        stripped.headers.delete('x-void-page-data');
-        return meter(
-          applyHeaderRules(stripped, pathname, routing.headerRules),
-          responseFailureKind,
-        );
-      }
+      // `meter()` strips `x-void-page-data` with every other asserted response header.
       return meter(applyHeaderRules(response, pathname, routing.headerRules), responseFailureKind);
     } catch (err) {
       if (err instanceof DispatchTimeoutError) {

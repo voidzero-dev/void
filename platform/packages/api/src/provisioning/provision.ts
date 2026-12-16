@@ -1,6 +1,7 @@
 import { createDeployIntent, isR2LocationHint } from '@void/deploy-core';
 import type { R2LocationHint } from '@void/deploy-core';
-import { ACCESS_IDENTITY_BINDING, ACCESS_IDENTITY_DISPATCH_STRIPS } from '@void/edge';
+import { ACCESS_IDENTITY_BINDING } from '@void/edge';
+import { ACCESS_IDENTITY_DISPATCH_STRIPS } from '@void/edge/void-header-strip';
 import { getProjectResources, createResource } from '../db.ts';
 import type { Db } from '../db.ts';
 import { getProjectQueueName } from '../naming.ts';
