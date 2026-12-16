@@ -58,7 +58,7 @@ describe('the lazy() render plugin', () => {
     name: 'test:lazy-render',
     pagesDir: '',
     source: 'react',
-    recordFrom: '@void/react/pages-server',
+    recordFrom: '@void/react/pages-render',
   });
 
   it('runs in server environments only', () => {
@@ -66,7 +66,7 @@ describe('the lazy() render plugin', () => {
       name: 'test:lazy-render',
       pagesDir,
       source: 'react',
-      recordFrom: '@void/react/pages-server',
+      recordFrom: '@void/react/pages-render',
     });
     expect(appliesTo(scoped, 'server')).toBe(true);
     expect(appliesTo(scoped, 'client')).toBe(false);
@@ -77,7 +77,7 @@ describe('the lazy() render plugin', () => {
       name: 'test:lazy-render',
       pagesDir: `${root}/missing`,
       source: 'react',
-      recordFrom: '@void/react/pages-server',
+      recordFrom: '@void/react/pages-render',
     });
     expect(appliesTo(scoped, 'server')).toBe(false);
   });
@@ -90,7 +90,7 @@ const Chart = load(() => import('../src/Chart.tsx').then(({ Chart }) => ({ defau
 `,
     );
     expect(code).toContain(
-      `import { recordLazy as __voidRecordLazy } from "@void/react/pages-server";`,
+      `import { recordLazy as __voidRecordLazy } from "@void/react/pages-render";`,
     );
     expect(code).toContain(
       `__voidRecordLazy(load(() => import('../src/Chart.tsx').then(({ Chart }) => ({ default: Chart }))), ["src/Chart.tsx"])`,

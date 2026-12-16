@@ -216,5 +216,3 @@ export async function renderReactIslandHtml(
   shellDone.abort(ISLAND_SHELL_DONE);
   return new Response(stream).text();
 }
-
-export { recordLazy } from './lazy-render.ts';

@@ -32,7 +32,7 @@ export function voidReact(options?: VoidReactOptions): Array<Plugin> {
       name: 'void:react:lazy-render',
       pagesDir,
       source: 'react',
-      recordFrom: '@void/react/pages-server',
+      recordFrom: '@void/react/pages-render',
     }),
     streamingServerRendererPlugin(),
   ];
