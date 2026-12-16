@@ -1,6 +1,6 @@
 import { getEventListeners } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
-import type { WebSocketLike } from '../../src/runtime/ws/index.ts';
+import type { VoidSocketStatus, WebSocketLike } from '../../src/runtime/ws/index.ts';
 import { connect } from '../../src/runtime/ws/index.ts';
 
 declare module 'void/routes' {
@@ -279,6 +279,7 @@ describe('typed websocket client', () => {
 
     afterEach(() => {
       vi.useRealTimers();
+      vi.restoreAllMocks();
     });
 
     /** How many `online` and `visibilitychange` listeners are attached. */
@@ -347,6 +348,159 @@ describe('typed websocket client', () => {
       page.visibilityState = 'visible';
       page.dispatchEvent(new Event('visibilitychange'));
       expect(MockWebSocket.instances).toHaveLength(2);
+    });
+
+    const setVisibility = (state: DocumentVisibilityState) => {
+      page.visibilityState = state;
+      page.dispatchEvent(new Event('visibilitychange'));
+    };
+    /** Opens the newest socket, as the browser would. */
+    const open = () => {
+      const socket = MockWebSocket.instances.at(-1)!;
+      socket.readyState = 1;
+      socket.emit('open');
+      return socket;
+    };
+    const watch = (socket: {
+      status: VoidSocketStatus;
+      on: (type: 'status', fn: (s: VoidSocketStatus) => void) => unknown;
+    }) => {
+      const statuses = [socket.status];
+      socket.on('status', (status) => statuses.push(status));
+      return statuses;
+    };
+
+    describe('status', () => {
+      it('reports connecting, open, retrying with retryAt and the close, then refused with its code', () => {
+        vi.spyOn(Math, 'random').mockReturnValue(0.5);
+        const socket = connect('/notifications', { reconnectDelayMs: 1000 });
+        const statuses = watch(socket);
+        open();
+        MockWebSocket.instances[0].emit('close', { code: 1012, reason: 'restart', wasClean: true });
+        vi.advanceTimersByTime(500);
+        open();
+        MockWebSocket.instances[1].emit('close', { code: 4001, reason: 'revoked', wasClean: true });
+
+        expect(statuses).toEqual([
+          { state: 'connecting' },
+          { state: 'open' },
+          {
+            state: 'retrying',
+            retryAt: Date.now(),
+            close: { code: 1012, reason: 'restart', wasClean: true },
+          },
+          { state: 'connecting' },
+          { state: 'open' },
+          { state: 'refused', code: 4001, reason: 'revoked' },
+        ]);
+      });
+
+      it('reports closed when the app closes it, and when it runs out of attempts', () => {
+        const closed = connect('/notifications');
+        open();
+        closed.close();
+        expect(closed.status).toEqual({ state: 'closed' });
+
+        const exhausted = connect('/notifications', { maxReconnectAttempts: 0 });
+        open();
+        MockWebSocket.instances.at(-1)!.emit('close', { code: 1006, wasClean: false });
+        expect(exhausted.status).toEqual({ state: 'closed' });
+      });
+    });
+
+    describe('releaseHiddenAfter', () => {
+      it('releases the socket after a minute hidden, buffers sends, and reopens when visible', () => {
+        const socket = connect('/notifications');
+        const statuses = watch(socket);
+        const closes: Array<unknown> = [];
+        socket.on('close', (event) => closes.push(event));
+        const first = open();
+        const close = vi.spyOn(first, 'close');
+
+        setVisibility('hidden');
+        vi.advanceTimersByTime(59_999);
+        expect(close).not.toHaveBeenCalled();
+        vi.advanceTimersByTime(1);
+        expect(close).toHaveBeenCalledWith(1000, 'tab hidden');
+        expect(closes).toEqual([{ code: 1000, reason: 'tab hidden', wasClean: true }]);
+        expect(socket.status).toEqual({ state: 'paused' });
+
+        socket.send({ type: 'notifications.ack', id: '1' });
+        vi.advanceTimersByTime(10 * 60_000);
+        expect(MockWebSocket.instances).toHaveLength(1);
+
+        setVisibility('visible');
+        const second = open();
+        expect(second.sent).toEqual([JSON.stringify({ type: 'notifications.ack', id: '1' })]);
+        expect(statuses.map(({ state }) => state)).toEqual([
+          'connecting',
+          'open',
+          'paused',
+          'connecting',
+          'open',
+        ]);
+      });
+
+      it('keeps the socket while hidden with releaseHiddenAfter: false', () => {
+        const socket = connect('/notifications', { releaseHiddenAfter: false });
+        const first = open();
+        const close = vi.spyOn(first, 'close');
+        setVisibility('hidden');
+        vi.advanceTimersByTime(10 * 60_000);
+        expect(close).not.toHaveBeenCalled();
+        expect(socket.status).toEqual({ state: 'open' });
+      });
+    });
+
+    describe('heartbeat', () => {
+      it('pings on wake, and treats a missing pong as a drop', () => {
+        const socket = connect('/notifications', { reconnectDelayMs: 60_000 });
+        const closes: Array<unknown> = [];
+        socket.on('close', (event) => closes.push(event));
+        const messages: Array<unknown> = [];
+        socket.on('message', (event) => messages.push(event));
+        const first = open();
+
+        network.dispatchEvent(new Event('online'));
+        expect(first.sent).toEqual(['void:ping']);
+        first.emit('message', { data: 'void:pong' });
+        expect(messages).toEqual([]);
+
+        setVisibility('hidden');
+        setVisibility('visible');
+        expect(first.sent).toEqual(['void:ping', 'void:ping']);
+        vi.advanceTimersByTime(9999);
+        expect(closes).toEqual([]);
+        vi.advanceTimersByTime(1);
+        expect(closes).toEqual([{ code: 1006, reason: 'heartbeat timeout', wasClean: false }]);
+        expect(socket.status).toMatchObject({ state: 'retrying' });
+      });
+
+      it('pings on an interval only while the tab is visible', () => {
+        connect('/notifications', { heartbeat: 30_000 });
+        const first = open();
+        vi.advanceTimersByTime(30_000);
+        expect(first.sent).toEqual(['void:ping']);
+        first.emit('message', { data: 'void:pong' });
+        vi.advanceTimersByTime(30_000);
+        expect(first.sent).toEqual(['void:ping', 'void:ping']);
+        first.emit('message', { data: 'void:pong' });
+
+        setVisibility('hidden');
+        vi.advanceTimersByTime(50_000);
+        expect(first.sent).toHaveLength(2);
+      });
+
+      it('never pings with heartbeat: false', () => {
+        connect('/notifications', { heartbeat: false, releaseHiddenAfter: false });
+        const first = open();
+        network.dispatchEvent(new Event('online'));
+        setVisibility('hidden');
+        setVisibility('visible');
+        vi.advanceTimersByTime(10 * 60_000);
+        expect(first.sent).toEqual([]);
+        expect(first.readyState).toBe(1);
+      });
     });
   });
 });
