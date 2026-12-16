@@ -1,6 +1,6 @@
 ---
 title: App-to-app calls with identity
-status: proposed
+status: accepted
 created: 2026-12-15
 ---
 
@@ -397,14 +397,14 @@ callee.**
 - Requiring a live inbox session would add nothing. Access policies are installation-wide, so the
   inbox's Access would let this person straight back in. It would also mean a sign-in or a
   periodic reconnect, which requirement 10 rules out.
-- **A person the inbox hasn't met** (a [decision to approve](#decisions-to-approve)).
-  Recommendation: the call behaves as that person's first browser visit would. With Void's Access
+- **A person the inbox hasn't met** ([decision 3](#decisions), approved). The call behaves as
+  that person's first browser visit would. With Void's Access
   sign-in (`cloudflareAccess()`, and Access sign-in for platform apps in
   [#1302](https://github.com/voidzero-dev/void/pull/1302)), that creates their account. A feedback
   app that takes reports from another app's users then works without anyone opening it first. The
   privacy cost: the callee gets an account row and the verified identity of someone who never
-  opened it. The alternative: `getUser()` returns `null` for an unknown person, and `getCaller()`
-  carries the verified email, so the route decides.
+  opened it. Rejected alternative: `getUser()` returns `null` for an unknown person, and
+  `getCaller()` carries the verified email, so the route decides.
 - **Apps that sign people in another way.** If the callee doesn't use `cloudflareAccess()`, a
   browser visit from this person wouldn't sign them in either, so `getUser()` is `null`.
   `getAccessIdentity()` still returns the verified person.
@@ -589,35 +589,39 @@ which Workers Free includes:
 On native deploys, requirements 1 and 2 hold only as far as every Worker on the account is
 trusted (see [native deploys](#native-cloudflare-deploys)).
 
-## Decisions to approve
+## Decisions
 
-1. **Platform-routed calls through a dispatch entrypoint**, not HTTPS through the edge. Calls
+All ten decisions are approved.
+
+1. **Platform-routed calls through a dispatch entrypoint** (approved), not HTTPS through the edge. Calls
    never meet Access, need no policy change, and reach the callee's current deployment.
 2. **A call for a person needs a live, Access-verified request at the caller, not a session at the
-   callee.** The grant lasts 60 seconds. Calls can't be chained, and there's no offline delegation.
+   callee.** (approved) The grant lasts 60 seconds. Calls can't be chained, and there's no offline delegation.
    Previews get no app bindings and no grants.
-3. **A person the callee hasn't met.** Recommendation: the call behaves as that person's first
+3. **A person the callee hasn't met** (approved): the call behaves as that person's first
    browser visit would, so with Void's Access sign-in it creates their account. The cost is
    privacy: the callee gets an account row and the verified identity of someone who never opened
-   it. The alternative: `getUser()` returns `null`, and `getCaller()` carries the verified email.
+   it. Rejected alternative: `getUser()` returns `null`, and `getCaller()` carries the verified
+   email.
 4. **The app author API** (approved): `callers` in `void.config.ts` as the one place to grant or
    revoke a project; `allowApps` in route files; `getUser()` returns the person on an app call made
    for one; `getCaller()` returns `{ app }`; and `callApp(name, input, init?)` from `void/apps`,
    which carries the person automatically and has a 5-second default timeout that any `signal`
    replaces. Route paths written out in config, a typed `apps.inbox` object and a general `fetch`
    were all rejected as harder to read.
-5. **Routes that take calls with no person never key on a person the caller supplies.** The one
+5. **Routes that take calls with no person never key on a person the caller supplies**
+   (approved). The one
    exception is a change signal that names a person and carries no content.
-6. **Platform state:** a new `appCallers` field in `RoutingEntry`, written at cutover, and a new
+6. **Platform state** (approved): a new `appCallers` field in `RoutingEntry`, written at cutover, and a new
    ROUTING key `__void:person-grant-key:v1` derived from `JWT_SECRET` like the usage signing key.
-7. **Metering and loops:** an app call is metered as an `app` request to the callee and honours
+7. **Metering and loops** (approved): an app call is metered as an `app` request to the callee and honours
    maintenance, platform-disabled, suspension and the callee's request limits. Dispatch refuses
    calls past depth 4.
-8. **Rate limiting is app code in v1**, keyed on `getCaller()` and `getUser()`. No platform ceiling
+8. **Rate limiting is app code in v1** (approved), keyed on `getCaller()` and `getUser()`. No platform ceiling
    per caller.
-9. **Native deploys** use a service binding with props. There, requirements 1 and 2 hold only as
+9. **Native deploys** (approved) use a service binding with props. There, requirements 1 and 2 hold only as
    far as you trust every Worker on the account.
-10. **Live updates are change signals in v1.** Subscriptions and cross-project rooms come later, on
+10. **Live updates are change signals in v1** (approved). Subscriptions and cross-project rooms come later, on
     the same path.
 
 ## Open questions
