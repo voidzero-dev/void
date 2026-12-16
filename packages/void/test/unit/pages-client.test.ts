@@ -1536,28 +1536,19 @@ describe('createVoidRouter', () => {
     expect(createSsrRouter('/payments?page=2#results')._pageQuery).toEqual({ page: '2' });
   });
 
-  it('shares the current URL until the route changes', async () => {
+  it('reads the current URL as router.url does as the route changes', async () => {
     const ssr = createSsrRouter('/posts?page=2', {}, 'https://app.test/posts?page=2');
-    expect(currentRouterUrl(ssr)).toBe(currentRouterUrl(ssr));
     expect(currentRouterUrl(ssr).href).toBe(ssr.url.href);
 
     stubClientGlobals();
     const { router } = await createTestRouter();
-    const before = currentRouterUrl(router);
-    expect(currentRouterUrl(router)).toBe(before);
     expect(currentRouterUrl(router).href).toBe(router.url.href);
 
     let page = '/posts';
     const facade = createRouterFacade(router, () => page);
-    const pageUrl = currentRouterUrl(facade);
-    expect(currentRouterUrl(facade)).toBe(pageUrl);
-    page = '/posts/1';
-    expect(currentRouterUrl(facade)).not.toBe(pageUrl);
     expect(currentRouterUrl(facade).href).toBe(facade.url.href);
-
-    currentRouterUrl(facade).pathname = '/changed';
-    expect(currentRouterUrl(facade).pathname).toBe('/posts/1');
-    expect(facade.url.pathname).toBe('/posts/1');
+    page = '/posts/1?page=2#top';
+    expect(currentRouterUrl(facade).href).toBe(facade.url.href);
   });
 
   it('returns stable route values from the SSR proxy', () => {

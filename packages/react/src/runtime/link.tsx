@@ -54,7 +54,7 @@ export function useLinkStatus(
   return useStatus(status, status.pending(useNavigation()));
 }
 
-/** Subscribes by path so a visit doesn't check every Link on the page. */
+/** A visit can change only the Links to its destination, so the others shouldn't recheck. */
 function useLinkPending(match: LinkStatusMatch): boolean {
   const store = useNavigationStore();
   const path = match.pendingPath;

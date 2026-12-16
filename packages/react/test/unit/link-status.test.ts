@@ -249,7 +249,6 @@ it('re-renders only the store readers whose selection a visit changes', () => {
   }
 });
 
-/** Finishes a visit from page A to `/b` in a transition, as the router does. */
 function finishVisit(container: HTMLElement, PageB: () => ReactNode, layout: ReactNode = null) {
   const router = createSsrRouter('/a');
   type Shown = { page: 'a' | 'b'; navigation: NavigationState };
@@ -289,7 +288,7 @@ function finishVisit(container: HTMLElement, PageB: () => ReactNode, layout: Rea
   };
 }
 
-/** Runs `paint` once the commit's synchronous work, which React finishes before paint, ends. */
+/** React paints only after a commit's synchronous work, so a microtask sees what the user would. */
 function useBeforePaint(paint: () => void) {
   useLayoutEffect(() => {
     queueMicrotask(paint);

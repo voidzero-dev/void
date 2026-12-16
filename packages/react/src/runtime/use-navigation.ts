@@ -52,10 +52,9 @@ export function useNavigationStore(): NavigationStore {
 }
 
 /**
- * Subscribes in a layout effect: `useSyncExternalStore` subscribes in a passive effect, so a
- * reader a commit mounts would miss the provider's update in that commit and paint stale. The
- * provider updates the store in its own layout effect, which runs after its children subscribed.
- * `useSyncExternalStore` still reads, so hydration renders the server's selection.
+ * `useSyncExternalStore` subscribes in a passive effect, so a reader that a commit mounts would
+ * miss the provider's update in that commit and paint stale. The provider updates the store in its
+ * layout effect, which runs after its children's. Hydration still needs the server's selection.
  */
 export function useNavigationSelection<T>(
   store: NavigationStore,

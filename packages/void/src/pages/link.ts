@@ -253,9 +253,9 @@ export function getResolvedLinkStatus(
 export type LinkStatusMatch = {
   readonly current: boolean;
   readonly active: boolean;
-  /** Parses the link at most once, so adapters can call it for every navigation update. */
+  /** Adapters call it on every navigation update. */
   pending(navigation: NavigationState | null | undefined): boolean;
-  /** Compared with `navigationPendingPath()`. Undefined when the link is never pending. */
+  /** Lets a store notify a Link only for visits that can make it pending. */
   readonly pendingPath?: string;
 };
 

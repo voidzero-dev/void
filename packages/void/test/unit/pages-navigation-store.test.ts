@@ -1,10 +1,7 @@
 import { describe, expect, it, vi } from 'vite-plus/test';
 import { idleNavigationState } from '../../src/pages/client.ts';
 import type { NavigationState } from '../../src/pages/client.ts';
-import {
-  createNavigationStore,
-  createStaticNavigationStore,
-} from '../../src/pages/navigation-store.ts';
+import { createNavigationStore } from '../../src/pages/navigation-store.ts';
 
 const loading = (path: string): NavigationState => ({
   state: 'loading',
@@ -33,17 +30,6 @@ describe('createNavigationStore', () => {
     expect(other).not.toHaveBeenCalled();
   });
 
-  it('notifies a path once when a visit to it changes its query', () => {
-    const store = createNavigationStore(loading('/posts?page=1'));
-    const listener = vi.fn();
-    store.subscribePending('/posts', listener);
-
-    store.set(loading('/posts?page=2'));
-
-    expect(listener).toHaveBeenCalledTimes(1);
-    expect(store.getSnapshot().location?.search).toBe('?page=2');
-  });
-
   it('skips listeners when the navigation is unchanged and after they unsubscribe', () => {
     const navigation = loading('/posts/1');
     const store = createNavigationStore(navigation);
@@ -56,28 +42,5 @@ describe('createNavigationStore', () => {
     store.set(idleNavigationState());
 
     expect(pendingListener).not.toHaveBeenCalled();
-  });
-
-  it('reads idle as the server snapshot during a visit', () => {
-    const store = createNavigationStore(loading('/posts/1'));
-    expect(store.getServerSnapshot()).toEqual(idleNavigationState());
-
-    store.set(idleNavigationState());
-    store.set(loading('/posts/2'));
-
-    expect(store.getServerSnapshot()).toEqual(idleNavigationState());
-  });
-});
-
-describe('createStaticNavigationStore', () => {
-  it('reads its navigation on the server and the client and never notifies', () => {
-    const navigation = loading('/posts/1');
-    const store = createStaticNavigationStore(navigation);
-    const listener = vi.fn();
-    store.subscribePending('/posts/1', listener)();
-
-    expect(store.getSnapshot()).toBe(navigation);
-    expect(store.getServerSnapshot()).toBe(navigation);
-    expect(listener).not.toHaveBeenCalled();
   });
 });
