@@ -52,7 +52,17 @@ Use the repository Node version, Vite+ and an authenticated GitHub CLI. Start fr
 node .github/scripts/release.ts prepare 1.17.0 --dry-run
 ```
 
-When authorized to prepare a candidate, run the same command without `--dry-run`. This **pushes a release commit to main**. It deploys staging and the website. Production, the release tag and npm wait for the ship command.
+For a local rehearsal, use a clean main checkout and an unused version.
+
+```sh
+node .github/scripts/release.ts mock 1.17.0
+```
+
+The mock reads npm availability and exports the current commit to a temporary directory. It applies the proposed versions there, installs with a frozen lockfile, tests the release scripts and runs the same local checks as preparation. It packs the public packages and verifies their checksums with offline npm dry runs. It keeps the current scanner digests, leaves Git refs untouched and skips deployments and uploads.
+
+To test installation on Linux and macOS, run **Prepublish Test** manually with `suite=full` and `include_macos=true`. It tests the selected revision's versions and rehearses publication offline. Only a main push can qualify for promotion.
+
+When authorized to prepare a candidate, run `node .github/scripts/release.ts prepare 1.17.0` with the intended version. This **pushes a release commit to main**. It deploys staging and the website. Production, the release tag and npm wait for the ship command.
 
 Preparation checks npm availability and migration history. When migrations were added, check [database compatibility](development/schema-ci.md) for every stable version sharing the previous schema. Verify those versions before recording their digests. The command stops if any are missing. It also updates the website CLI pin to the last stable release and raises the minimum platform version for server changes. Review the planned minimum and any obsolete compatibility fallbacks.
 
@@ -71,12 +81,12 @@ This read-only check requires successful main push runs for SDK CI, live deploym
 Only after approval of that exact SHA, run
 
 ```sh
-node .github/scripts/release.ts ship "$sha"
+node --use-system-ca .github/scripts/release.ts ship "$sha"
 ```
 
-The command verifies readiness and advances `prod` by fast-forward. The production workflow checks the candidate again before migrations. Ordinary platform deployments still run the full platform workflow. The ship command waits for the successful production run and verifies both the deployed SHA and the version at [platform discovery](https://api.void.cloud/.well-known/void-platform). Only then does it annotate and push the release tag.
+The command uses the system trust store alongside Node’s bundled certificates for production discovery. It verifies readiness and advances `prod` by fast-forward. The production workflow checks the candidate again before migrations. Ordinary platform deployments still run the full platform workflow. The ship command waits for the successful production run and verifies both the deployed SHA and the version at [platform discovery](https://api.void.cloud/.well-known/void-platform). Only then does it annotate and push the release tag.
 
-The tag workflow checks production and the tested artifact ID, downloads those archives, verifies their digest and publishes through the Release environment. It never rebuilds the packages. The separate **Verify npm propagation** job checks every npm version and channel. Run `node .github/scripts/release-registry.ts` from the release checkout for a local check.
+The tag workflow checks production and the tested artifact ID, downloads those archives, verifies their digest and publishes through the Release environment. It checks every npm record before uploading. Independent packages publish in batches of up to five, with dependencies first and `create-void` last. If an upload fails, the current batch finishes and the next batch waits for a retry. The separate **Verify npm propagation** job checks every npm version and channel. Run `node .github/scripts/release-registry.ts` from the release checkout for a local check.
 
 - If a job fails, inspect the step and retry only failed jobs when appropriate. For a failed production rollout, check migration and Worker state first. Once the rollout succeeds, rerun ship with the same SHA to resume before tagging.
 - If the tag exists, inspect the publication run and npm first. Rerun failed jobs for a partial publication. Existing packages must match the tested bytes and channel. A retry tag such as `v1.17.0+retry.1` must identify the same commit. Never move a tag or republish for registry lag.

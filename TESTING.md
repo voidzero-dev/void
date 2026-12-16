@@ -282,7 +282,9 @@ reinstall, public Vite builds, TypeScript, and development HTTP requests for pag
 KV. It also verifies that the public `void/image` entry loads. It uses no browser.
 Full coverage adds Vue, Svelte, Solid, Markdown, production preview,
 and browser hydration/navigation. Each package manager and framework runs in a separate job.
-A candidate also runs the React Vite+ fixture on each OS and package manager. Every consumer
+A candidate also runs the React Vite+ fixture on each OS and package manager.
+Manual runs default to full Linux and macOS coverage. They run independently of branch
+pushes. Manual and candidate builds rehearse npm publication offline before artifact upload. Every consumer
 verifies the same archive digest before installation. A newer push supersedes the previous
 candidate. See [release operations](platform/meta/operations.md#prepare-a-stable-release).
 

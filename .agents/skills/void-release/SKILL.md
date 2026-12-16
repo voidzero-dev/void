@@ -22,6 +22,13 @@ Use the checkout's Node version, Vite+ and GitHub CLI. Preserve unrelated change
 - Verify contributor handles and omit employees. Return copyable Markdown. Leave posting
   the notes to the requester unless explicitly authorized.
 
+## Rehearse
+
+For a mock release, run `node .github/scripts/release.ts mock X.Y.Z` on clean main.
+Use an available version. It builds an isolated copy and runs npm offline in dry-run mode.
+Check actual CI times separately. Identify the live steps left untested, including scanner
+publication, rollout and npm authentication. A rehearsal never authorizes shipping.
+
 ## Prepare
 
 1. Review main, recent CI failures, server changes, migration compatibility, due fallback
@@ -41,7 +48,7 @@ An explicit request to ship a version authorizes preparation and release. Never 
 a different version or substitute a new SHA for an explicitly approved candidate.
 
 1. Verify the candidate against the requested scope. Run
-   `node .github/scripts/release.ts ship SHA` with the full SHA. This advances prod, checks
+   `node --use-system-ca .github/scripts/release.ts ship SHA` with the full SHA. This advances prod, checks
    production and pushes the annotated tag. Keep the deployment and publishing runs under
    observation. Never cancel a deployment during migration or Worker rollout.
 2. Follow the [recovery steps](../../../platform/meta/operations.md#ship-an-approved-candidate)
