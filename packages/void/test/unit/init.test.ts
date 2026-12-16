@@ -5464,6 +5464,42 @@ export default config;
     }
   });
 
+  it.each([
+    ['Vite+', { 'vite-plus': 'catalog:', vite: 'npm:@voidzero-dev/vite-plus-core@1.6.0' }, 'vp'],
+    ['plain Vite', { vite: '^8.4.2' }, 'vite'],
+  ] as const)(
+    'keeps the workspace %s for an existing member without its own Vite',
+    async (_, rootDevDependencies, bin) => {
+      const wsroot = mkdtempSync(join(tmpdir(), 'void-init-'));
+      try {
+        writeFileSync(join(wsroot, 'pnpm-workspace.yaml'), "packages:\n  - 'packages/*'\n");
+        writeFileSync(
+          join(wsroot, 'package.json'),
+          JSON.stringify({ private: true, devDependencies: rootDevDependencies }),
+        );
+        const member = join(wsroot, 'packages', 'api');
+        mkdirSync(join(member, 'src'), { recursive: true });
+        writeFileSync(join(member, 'package.json'), JSON.stringify({ name: 'api' }));
+        mockSelect.mockResolvedValueOnce('none');
+        mockConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
+
+        await runInitCommand(member);
+
+        const pkg = JSON.parse(readFileSync(join(member, 'package.json'), 'utf8'));
+        expect(pkg.devDependencies).toEqual({ void: expect.any(String), ...rootDevDependencies });
+        expect(pkg.scripts).toEqual({
+          dev: bin === 'vp' ? 'vp dev' : 'vite',
+          build: `${bin} build`,
+        });
+        expect(readFileSync(join(member, 'vite.config.mts'), 'utf8')).toContain(
+          `import { defineConfig } from "${bin === 'vp' ? 'vite-plus' : 'vite'}";`,
+        );
+      } finally {
+        rmSync(wsroot, { recursive: true, force: true });
+      }
+    },
+  );
+
   it('keeps plain Vite in an existing project that already uses it', async () => {
     const root = mkdtempSync(join(tmpdir(), 'void-init-'));
     try {

@@ -2307,13 +2307,20 @@ function ensureExistingProjectPackage(
     changed = true;
   }
 
-  // A project that already has Vite or Vite+ keeps its toolchain.
-  const addVitePlus =
-    viteSetup &&
-    !hasPackageDependency(pkg, 'vite', DEPENDENCY_FIELDS) &&
-    !hasPackageDependency(pkg, 'vite-plus', DEPENDENCY_FIELDS);
+  // A project that already has Vite or Vite+, directly or through its workspace
+  // root, keeps that toolchain and version.
+  const ownVite = pickViteDependencies(getPackageDependencies(pkg, DEPENDENCY_FIELDS));
+  const workspace = resolveWorkspaceDeferral(root, pkg);
+  const workspaceVite =
+    Object.keys(ownVite).length === 0 && workspace
+      ? pickViteDependencies(
+          getPackageDependencies(readPackageJson(workspace.workspaceRoot) ?? {}, DEPENDENCY_FIELDS),
+        )
+      : {};
+  const inheritsVite = Object.keys(workspaceVite).length > 0;
+  const addVitePlus = viteSetup && Object.keys(ownVite).length === 0 && !inheritsVite;
   const viteBin =
-    addVitePlus || hasPackageDependency(pkg, 'vite-plus', DEPENDENCY_FIELDS) ? 'vp' : 'vite';
+    addVitePlus || 'vite-plus' in ownVite || 'vite-plus' in workspaceVite ? 'vp' : 'vite';
   if (viteSetup) {
     const scripts = asRecord(pkg.scripts) ?? {};
     pkg.scripts = scripts;
@@ -2337,12 +2344,14 @@ function ensureExistingProjectPackage(
     dependencyAdded = true;
     addedPackages.push('void');
   }
-  if (addVitePlus) {
-    devDependencies['vite-plus'] = SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES['vite-plus'];
-    devDependencies.vite = SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES.vite;
+  if (addVitePlus || (viteSetup && inheritsVite)) {
+    Object.assign(
+      devDependencies,
+      addVitePlus ? pickViteDependencies(SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES) : workspaceVite,
+    );
     changed = true;
     dependencyAdded = true;
-    addedPackages.push('vite-plus');
+    addedPackages.push(viteBin === 'vp' ? 'vite-plus' : 'vite');
   }
   for (const [name, spec] of Object.entries(options.devDependencies ?? {})) {
     if (!hasPackageDependency(pkg, name, DEPENDENCY_FIELDS)) {
@@ -2360,11 +2369,7 @@ function ensureExistingProjectPackage(
   if (addVitePlus) {
     configureVitePlusToolchain(root, pkg, packageManager, report);
     // Without a package-manager marker, `vp install` would choose its own manager.
-    if (
-      !resolveWorkspaceDeferral(root, pkg) &&
-      !hasLocalLockfile(root) &&
-      parsePackageManagerField(pkg) === undefined
-    ) {
+    if (!workspace && !hasLocalLockfile(root) && parsePackageManagerField(pkg) === undefined) {
       const devEngines = asRecord(pkg.devEngines) ?? {};
       devEngines.packageManager ??= { name: packageManager, onFail: 'download' };
       pkg.devEngines = devEngines;
@@ -2384,6 +2389,12 @@ function ensureExistingProjectPackage(
   }
 
   return dependencyAdded;
+}
+
+function pickViteDependencies(dependencies: Record<string, string>): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(dependencies).filter(([name]) => name === 'vite' || name === 'vite-plus'),
+  );
 }
 
 function getBasicVoidViteConfig(vitePlus: boolean): string {

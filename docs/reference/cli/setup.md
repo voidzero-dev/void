@@ -58,7 +58,7 @@ Starters include [`@cloudflare/oxlint-config`](https://github.com/cloudflare/oxl
 
 Void preserves existing package-manager versions and lockfiles. New projects without a package-manager configuration use pnpm without pinning a version.
 
-In an existing app, Void adds missing dependencies and scripts and updates the Vite config. If it cannot edit your config, it prints the snippet to add. A project without Vite gets Vite+; a project that already uses Vite keeps it.
+In an existing app, Void adds missing dependencies and scripts and updates the Vite config. If it cannot edit your config, it prints the snippet to add. A project without Vite gets Vite+. A project that already uses Vite or Vite+ keeps it, including a workspace package that uses the version from the workspace root.
 
 In a workspace package, Void adds Vite+ to that package’s `package.json` and leaves the workspace root’s overrides, resolutions and Yarn linker setting unchanged, so other packages keep their Vite. If the root pins `vite` with an override or resolution, the pin also applies to the new app.
 
