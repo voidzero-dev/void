@@ -13,7 +13,7 @@ const scannerRoot = join(packageRoot, '../security-scanner');
  * streams it into the managed scanner image at start (Engine B, design doc 0095 R1
  * option C); the Engine A/C images copy the same file in.
  */
-export async function buildSecurityScannerRunner(outputDirectory) {
+async function buildSecurityScannerRunner(outputDirectory) {
   await build({
     configFile: false,
     root: scannerRoot,

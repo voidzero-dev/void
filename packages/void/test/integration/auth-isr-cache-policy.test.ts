@@ -20,6 +20,7 @@ import {
   createPagesFallback,
   createSsrFallback,
 } from '../../src/runtime/routing/pages.ts';
+import { openTestRequest } from '../helpers/request-scope.ts';
 
 const env = { BETTER_AUTH_SECRET: 'local-test-secret-with-at-least-32-characters' };
 const options = { dialect: 'sqlite' as const, providers: null };
@@ -28,6 +29,7 @@ function fixture() {
   const database = memoryAdapter({});
   const runtime = createVoidAuthRuntime('sqlite', async () => {});
   const app = new Hono();
+  app.use(openTestRequest);
   app.use(async (c, next) => runtime.runVoidAuthMiddleware(c, next, options, database));
   return { app, runtime, database };
 }
@@ -128,6 +130,7 @@ describe('auth cache policy with authored headers', () => {
       },
     ];
     app.use(routing.contextMiddleware);
+    app.use(routing.requestMiddleware);
     app.use(routing.headerMiddleware(rules, 'auth-error'));
     app.use(async (c, next) => runtime.runVoidAuthMiddleware(c, next, options, database));
     app.use(routing.headerMiddleware(rules));
@@ -329,6 +332,7 @@ describe('real authenticated Better Auth session cache policy', () => {
     }
     const routing = createRoutingRuntime(app, { nodeTarget: true });
     app.use(routing.contextMiddleware);
+    app.use(routing.requestMiddleware);
     app.use(async (c, next) => runtime.runVoidAuthMiddleware(c, next, authOptions, database));
     if (rules) {
       app.use(routing.headerMiddleware(rules));

@@ -58,6 +58,30 @@ describe('Cloudflare authentication', () => {
     expect(calls).toEqual(['auth.whoami', 'auth.login', 'auth.whoami']);
   });
 
+  it('says browser sign-in cannot replace credentials set in the shell', async () => {
+    vi.stubEnv('CLOUDFLARE_API_TOKEN', 'synthetic-token');
+    const calls: Array<string> = [];
+    try {
+      await expect(
+        ensureCloudflareAuthentication({
+          interactive: true,
+          requireAccounts: true,
+          runWrangler: (args) => {
+            calls.push(args.type);
+            return args.type === 'auth.whoami'
+              ? { status: 1, stderr: 'Invalid API Token [code: 1000]', stdout: '', data: '' }
+              : { status: 0, stderr: '', stdout: '', data: '' };
+          },
+        }),
+      ).rejects.toThrow(
+        "The Cloudflare credentials in CLOUDFLARE_API_TOKEN were rejected or can't access any account, and browser sign-in can't replace them. Correct or unset them, then retry.",
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(calls).toEqual(['auth.whoami']);
+  });
+
   it('requires a token or a prior browser session outside a terminal', async () => {
     await expect(
       ensureCloudflareAuthentication({

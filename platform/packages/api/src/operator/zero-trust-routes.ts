@@ -5,6 +5,7 @@ import type { ApiEnv } from '../env.ts';
 import { SecurityApiError } from '../security/errors.ts';
 import {
   assertPublicGateOff,
+  listPublicRequestsWaitingApproval,
   openPublicRequestView,
   publicGateIsOn,
   publicRequestView,
@@ -16,9 +17,11 @@ import {
   readZeroTrustConfigurationStrict,
   redactedZeroTrustConfiguration,
 } from '../zero-trust/configuration.ts';
+import type { ZeroTrustConfiguration } from '../zero-trust/configuration.ts';
 import { ZeroTrustUnavailableError } from '../zero-trust/errors.ts';
 import {
   assertExistingProjectsChoice,
+  configuredZeroTrustDefaults,
   configurePlatformZeroTrust,
   disablePlatformZeroTrust,
   reconcilePlatformZeroTrust,
@@ -26,7 +29,7 @@ import {
 import { reconcileProjectZeroTrust, setProjectZeroTrustProtection } from '../zero-trust/project.ts';
 import { getProjectZeroTrustState, operatorProjectZeroTrustState } from '../zero-trust/state.ts';
 import { zeroTrustStatus } from '../zero-trust/status.ts';
-import { dryRun, OperatorError, preview, readBody } from './common.ts';
+import { dryRun, OperatorError, pagination, preview, readBody } from './common.ts';
 
 export const zeroTrustOperatorRoutes = new Hono<ApiEnv>();
 
@@ -87,14 +90,13 @@ zeroTrustOperatorRoutes.post('/zero-trust/configure', async (context) => {
   if (dryRun(body)) {
     // A preview must fail wherever, and with the same code as, the real configure.
     // The gate refusal comes first there (#64), so it does here too.
+    let saved: ZeroTrustConfiguration | null = null;
     try {
       if (input.publicAccess) {
         await assertPublicGateOff(context.get('db'), context.env);
       }
-      assertExistingProjectsChoice(
-        await readZeroTrustConfigurationStrict(context.get('db')),
-        input,
-      );
+      saved = await readZeroTrustConfigurationStrict(context.get('db'));
+      assertExistingProjectsChoice(saved, input);
     } catch (error) {
       operationError(error);
     }
@@ -104,7 +106,7 @@ zeroTrustOperatorRoutes.post('/zero-trust/configure', async (context) => {
         ...(input.publicAccess ? { appAccess: 'public' } : {}),
         identityProviderIds: input.identityProviderIds,
         policyIds: input.policyIds,
-        protectNewProjects: input.protectNewProjects,
+        ...configuredZeroTrustDefaults(saved, input),
         existingProjects: input.existingProjects ?? null,
         credential: 'replace-encrypted',
       }),
@@ -168,6 +170,21 @@ zeroTrustOperatorRoutes.post('/zero-trust/disable', async (context) => {
   } catch (error) {
     operationError(error);
   }
+});
+
+zeroTrustOperatorRoutes.get('/zero-trust/public-requests', async (context) => {
+  const { page, limit, offset } = pagination(context);
+  const { requests, total } = await listPublicRequestsWaitingApproval(context.get('db'), {
+    limit,
+    offset,
+  });
+  return context.json({
+    requests,
+    page,
+    limit,
+    total,
+    totalPages: Math.max(1, Math.ceil(total / limit)),
+  });
 });
 
 zeroTrustOperatorRoutes.get('/zero-trust/projects/:id', async (context) => {

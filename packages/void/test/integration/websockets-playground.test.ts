@@ -8,6 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import {
   createIsolatedPlayground,
   killChild,
+  requestWebSocketUpgrade,
   spawnFixtureServer,
   startServer,
 } from '../../../../test/integration-helpers.ts';
@@ -219,5 +220,11 @@ describe('playground/websockets', () => {
     } finally {
       await page.context().close();
     }
+  });
+  it('answers a WebSocket to an unknown path with 404 and keeps serving', async () => {
+    // A tab reconnecting a socket during a reload can reach a path the app doesn't handle.
+    const status = await requestWebSocketUpgrade(`${base}/no-such-socket`);
+    expect(status).toBe(404);
+    expect((await fetch(`${base}/notifications`)).status).toBe(200);
   });
 });

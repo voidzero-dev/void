@@ -1,11 +1,12 @@
 import { DurableObject as CloudflareDurableObject } from 'cloudflare:workers';
 import type { StandardSchemaV1 } from '../../standard-schema.ts';
 import type { VoidAuthEnv, VoidAuthRuntimeOptions } from '../auth/better-auth-shared.ts';
-import { authContext } from '../auth/index.ts';
 import type { AuthState, AuthUser } from '../auth/index.ts';
 import { FORWARDED_SESSION_HEADER, requestSessionCookies } from '../auth/response.ts';
+import { withAuthState } from '../auth/state.ts';
 import { withRuntimeEnv } from '../env/runtime.ts';
 import type { CloudEnv } from '../handler/index.ts';
+import { HEARTBEAT_PING, HEARTBEAT_PONG } from './heartbeat.ts';
 import type {
   AnyWebSocketDefinition,
   RoomActionContext,
@@ -226,10 +227,8 @@ function parseIncomingMessage(message: string | ArrayBuffer | ArrayBufferView): 
   );
 }
 
-function withAuthState<T>(stored: StoredConnection, fn: () => Promise<T> | T): Promise<T> {
-  return Promise.resolve(
-    authContext.run({ user: stored.user, state: stored.authState ?? null }, fn),
-  );
+function withConnectionAuth<T>(stored: StoredConnection, fn: () => Promise<T> | T): Promise<T> {
+  return Promise.resolve(withAuthState({ user: stored.user, state: stored.authState ?? null }, fn));
 }
 
 function getStoredConnection(webSocket: WebSocket): StoredConnection {
@@ -378,30 +377,42 @@ export function createWebSocketDurableObject(
       // Every other method stays `#`-private so it never joins that RPC surface.
       super(state, env);
       this.state = state;
+      // connect() pings to find a half-open socket. The runtime answers without waking the
+      // room, so neither onMessage nor the client schema ever sees the ping.
+      state.setWebSocketAutoResponse(
+        new WebSocketRequestResponsePair(HEARTBEAT_PING, HEARTBEAT_PONG),
+      );
     }
 
     fetch(request: Request): Promise<Response> {
-      return withRuntimeEnv(this.env, () => this.#handleFetch(request));
+      return withRuntimeEnv(this.env, () => this.#handleFetch(request), this.state);
     }
 
     async __voidRoomAction(request: RoomActionRequest): Promise<unknown> {
-      return withRuntimeEnv(this.env, () => {
-        const actions = definition.__kind === 'room' ? definition.actions : undefined;
-        const action =
-          actions && Object.hasOwn(actions, request.name) ? actions[request.name] : undefined;
-        if (typeof action !== 'function') {
-          throw new Error(`ws: Unknown room action "${request.name}".`);
-        }
-        const context: RoomActionContext = {
-          id: request.id,
-          params: request.params,
-          env: this.env as CloudEnv['Bindings'],
-          storage: this.state.storage,
-          room: createRoomController<unknown>(this.state, definition.messages.server),
-        };
-        const handler = action as (context: RoomActionContext, ...args: Array<unknown>) => unknown;
-        return handler(context, ...request.args);
-      });
+      return withRuntimeEnv(
+        this.env,
+        () => {
+          const actions = definition.__kind === 'room' ? definition.actions : undefined;
+          const action =
+            actions && Object.hasOwn(actions, request.name) ? actions[request.name] : undefined;
+          if (typeof action !== 'function') {
+            throw new Error(`ws: Unknown room action "${request.name}".`);
+          }
+          const context: RoomActionContext = {
+            id: request.id,
+            params: request.params,
+            env: this.env as CloudEnv['Bindings'],
+            storage: this.state.storage,
+            room: createRoomController<unknown>(this.state, definition.messages.server),
+          };
+          const handler = action as (
+            context: RoomActionContext,
+            ...args: Array<unknown>
+          ) => unknown;
+          return handler(context, ...request.args);
+        },
+        this.state,
+      );
     }
 
     #context(
@@ -447,7 +458,7 @@ export function createWebSocketDurableObject(
         setStoredConnection(server, stored);
 
         const beforeConnectCtx = this.#context(request, server, stored);
-        const decision = await withAuthState(stored, () =>
+        const decision = await withConnectionAuth(stored, () =>
           definition.onBeforeConnect?.(beforeConnectCtx as never),
         );
         if (decision instanceof Response) {
@@ -457,7 +468,7 @@ export function createWebSocketDurableObject(
         this.state.acceptWebSocket(server);
 
         const connectCtx = this.#context(request, server, stored);
-        await withAuthState(stored, () => definition.onConnect?.(connectCtx as never));
+        await withConnectionAuth(stored, () => definition.onConnect?.(connectCtx as never));
 
         return new Response(null, { status: 101, webSocket: client });
       }
@@ -475,14 +486,18 @@ export function createWebSocketDurableObject(
         authState,
       };
       const ctx = this.#context(request, new WebSocketPair()[1], stored);
-      return withAuthState(stored, () => onRequest.call(definition, ctx as never));
+      return withConnectionAuth(stored, () => onRequest.call(definition, ctx as never));
     }
 
     webSocketMessage(
       webSocket: WebSocket,
       message: string | ArrayBuffer | ArrayBufferView,
     ): Promise<void> {
-      return withRuntimeEnv(this.env, () => this.#handleWebSocketMessage(webSocket, message));
+      return withRuntimeEnv(
+        this.env,
+        () => this.#handleWebSocketMessage(webSocket, message),
+        this.state,
+      );
     }
 
     async #handleWebSocketMessage(
@@ -508,7 +523,7 @@ export function createWebSocketDurableObject(
 
       const request = new Request(`https://void.local${route.pattern}`);
       const ctx = this.#context(request, webSocket, stored);
-      await withAuthState(stored, () =>
+      await withConnectionAuth(stored, () =>
         definition.onMessage?.(ctx as never, result.value as never),
       );
     }
@@ -519,8 +534,10 @@ export function createWebSocketDurableObject(
       reason: string,
       wasClean: boolean,
     ): Promise<void> {
-      return withRuntimeEnv(this.env, () =>
-        this.#handleWebSocketClose(webSocket, code, reason, wasClean),
+      return withRuntimeEnv(
+        this.env,
+        () => this.#handleWebSocketClose(webSocket, code, reason, wasClean),
+        this.state,
       );
     }
 
@@ -534,7 +551,7 @@ export function createWebSocketDurableObject(
       const stored = getStoredConnection(webSocket);
       const request = new Request(`https://void.local${route.pattern}`);
       const ctx = this.#context(request, webSocket, stored);
-      await withAuthState(stored, () =>
+      await withConnectionAuth(stored, () =>
         definition.onClose?.(ctx as never, { code, reason, wasClean }),
       );
     }

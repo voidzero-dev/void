@@ -160,7 +160,7 @@ Set `SMOKE_SANDBOX=1` and `SMOKE_E2E_TOKEN` to the fixture's secret when running
 ### 10. Cron — heartbeat is running
 
 1. Visit `/cron`.
-2. Poll for up to 150 seconds for the heartbeat timestamp, allowing the next scheduled invocation and KV propagation.
+2. Wait for the first scheduled minute after reset before reading the heartbeat. The 150-second deadline includes this wait, dispatch, and KV propagation.
 3. Assert it is a valid date recorded after the fixture reset, within the last 5 minutes, and no more than one second in the future. An old heartbeat cannot satisfy the check.
 4. If no fresh heartbeat arrives, fail the test. Check cron registration and dispatch logs, then verify the fixture's KV binding and `cron:last-heartbeat` key.
 

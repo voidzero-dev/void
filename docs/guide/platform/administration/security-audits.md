@@ -44,6 +44,8 @@ Use `--plan` to see how many projects the policy covers. The policy applies on e
 
 For a first scan, the entire deployment is eligible for review. A large app can take several scans, with up to 25 files reviewed at a time. Subsequent scans cover changes since the last successful scan and pick up files still waiting, including during a scan before going public.
 
+A static or SPA site has no Worker code, so its scan reviews its text assets. A text asset over 256 KB is not reviewed, only searched for stored secret values. That can be the main JavaScript bundle of a site, and the scan still reports full coverage. To have that code reviewed, deploy its source maps and rescan with `--client-assets`.
+
 A platform admin can give one project its own rule, from the project's **Security** section in the administrator UI or with `void platform security policy --project <project-id> <inherit|always|never>`:
 
 | Rule              | Scans                                                                                                             |
@@ -96,13 +98,13 @@ Anyone with deploy access can run a check on a project covered by the scan polic
 
 | Model                                                | Run by     |
 | ---------------------------------------------------- | ---------- |
-| `@cf/deepseek-ai/deepseek-v4.1-flash-1017` (default) | Cloudflare |
+| `@cf/deepseek-ai/deepseek-v4.1-flash-1214` (default) | Cloudflare |
 | `@cf/zai-org/glm-5.3`                                | Cloudflare |
 | `openai/gpt-6.1-terra`, `openai/gpt-6.2-sol`         | OpenAI     |
 | `anthropic/claude-sonnet-5.5`                        | Anthropic  |
 | `anthropic/claude-opus-5.5`                          | Anthropic  |
 
-`openai/gpt-6.2-sol` replaces `openai/gpt-6.1-sol`. A platform default, blocked model or project pick saved as `openai/gpt-6.1-sol` now means `openai/gpt-6.2-sol`.
+`@cf/deepseek-ai/deepseek-v4.1-flash-1214` replaces `@cf/deepseek-ai/deepseek-v4.1-flash-1017`, and `openai/gpt-6.2-sol` replaces `openai/gpt-6.1-sol`. A platform default, blocked model or project pick saved under an old ID now means its replacement. A scan that was already running when you upgraded finishes on its old model.
 
 Before you choose OpenAI or Anthropic, decide whether the provider may receive the project’s changed code, related files, and past findings and comments. Providers may retain request data for a limited time or refuse a scan. A refusal appears in the scan result.
 
@@ -179,7 +181,7 @@ These scans review more than a deploy scan. Each costs money and counts toward t
 | Review every live app in full on a schedule             | `void platform security sweeps on --every-days 30`                            | Platform administrators                             |
 | Scan again on Cloudflare when a third-party model fails | `void platform security fallback on`                                          | Platform administrators                             |
 
-Before confirming a rescan, check its model and [spend limit](#scan-spend-limit). Use `--client-assets` to include client code from deployed source maps. While a large app is still reviewed in parts (no successful scan yet, or files left in the backlog of the scan of its live deployment), a rescan without `--client-assets` reviews its next part, up to 25 files, instead of the whole app. Backfill covers up to 50 projects at a time; run it again for the rest. If the platform no longer has a deployment’s code, deploy the project again to scan it.
+Before confirming a rescan, check its model and [spend limit](#scan-spend-limit). Use `--client-assets` to include client code from deployed source maps. While a large app is still reviewed in parts (no successful scan yet, or files left in the backlog of the scan of its live deployment), a rescan without `--client-assets` reviews its next part, up to 25 files, instead of the whole app. Backfill covers up to 50 projects at a time; run it again for the rest. If the platform no longer has a deployment’s code, deploy the project again to scan it. Backfills and sweeps skip a static or SPA site that no scan has read yet. Rescan it instead.
 
 Scheduled sweeps and fallback scans are off by default. Fallback retries a failed third-party scan once with the default Cloudflare model. See [Findings and scans](/reference/cli/platform-security#findings-scans).
 
@@ -252,7 +254,7 @@ void platform security public-gate on
 
 The gate needs a scan mode of Public, All or Selected, a recent probe pass, and platform Zero Trust on and not public-only. While it is on, platform Zero Trust cannot be disabled or switched to public-only. Turning the gate off, or setting the mode to Off, cancels open requests; those projects stay protected.
 
-When someone runs `void project zero-trust public`, the project **stays protected** and the request waits for a scan. Deploys keep working. A large app goes public only after every part is reviewed; Void queues the next part each time one finishes.
+When someone runs `void project zero-trust public`, the project **stays protected** and the request waits for a scan. Deploys keep working. A large app goes public only after every part is reviewed; Void queues the next part each time one finishes. With [public approval](./zero-trust.md#approve-public-projects) set to `admin`, a clean scan also waits for an installation administrator to approve the request.
 
 | State            | Meaning                                                                                    | What to do                                  |
 | ---------------- | ------------------------------------------------------------------------------------------ | ------------------------------------------- |
@@ -275,7 +277,7 @@ void project zero-trust bypass --reason "Scanner down since 09:00; launch today.
 void platform security bypass <project-id> --reason "Scanner down since 09:00; launch today."
 ```
 
-A bypass never skips an open urgent finding: it is refused and nothing is recorded. Every bypass is recorded with its reason and emailed to every platform administrator; list them with `void platform security bypasses`. Later findings follow the normal flow.
+A bypass never skips an open urgent finding: it is refused and nothing is recorded. With [public approval](./zero-trust.md#approve-public-projects) set to `admin`, only installation administrators can bypass, resolve an urgent finding as false-positive or accepted-risk, or lower its severity. Every bypass is recorded with its reason and emailed to every platform administrator; list them with `void platform security bypasses`. Later findings follow the normal flow.
 
 ## What users see
 

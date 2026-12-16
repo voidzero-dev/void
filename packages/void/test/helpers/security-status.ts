@@ -17,7 +17,7 @@ export function scanSummary(overrides: Partial<SecurityScanSummary> = {}): Secur
     coverageLabel: null,
     backlogFiles: 0,
     filesScanned: 0,
-    model: '@cf/deepseek-ai/deepseek-v4.1-flash-1017',
+    model: '@cf/deepseek-ai/deepseek-v4.1-flash-1214',
     meteredUsd: null,
     startedAt: null,
     finishedAt: null,
@@ -31,6 +31,7 @@ export function securityStatus(
   overrides: Partial<ProjectSecurityStatus> = {},
 ): ProjectSecurityStatus {
   return {
+    publicApproval: 'project',
     policy: {
       mode: 'all',
       applies: true,
@@ -46,8 +47,8 @@ export function securityStatus(
       detail: 'full',
     },
     model: {
-      id: '@cf/deepseek-ai/deepseek-v4.1-flash-1017',
-      requested: '@cf/deepseek-ai/deepseek-v4.1-flash-1017',
+      id: '@cf/deepseek-ai/deepseek-v4.1-flash-1214',
+      requested: '@cf/deepseek-ai/deepseek-v4.1-flash-1214',
       source: 'default',
       thirdParty: false,
       noticeAccepted: false,

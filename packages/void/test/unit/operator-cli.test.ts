@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Readable } from 'node:stream';
 import { stripVTControlCharacters } from 'node:util';
 import {
   createPlatformDeploymentManifest,
@@ -126,6 +127,166 @@ describe('zero-trust operator output', () => {
       'Zero Trust is still applying this change. Void continues it within a few minutes; follow it with `void platform zero-trust status`.',
     );
     expect(output.terminal()).not.toContain('✓');
+  });
+
+  it('stops before applying when an older platform drops --public-approval', async () => {
+    const args = parseOperatorArgs([
+      'zero-trust',
+      'configure',
+      '--identity-providers',
+      'idp-1',
+      '--policies',
+      'policy-1',
+      '--protect-new-projects',
+      '--public-approval',
+      'admin',
+      '--token-stdin',
+      '--yes',
+    ]);
+    // configure reads the Access token from a pipe.
+    const pipeToken = () =>
+      vi.spyOn(process, 'stdin', 'get').mockReturnValue(Readable.from(['access-token']) as never);
+    const changes = {
+      accountId: 'account',
+      identityProviderIds: ['idp-1'],
+      policyIds: ['policy-1'],
+      protectNewProjects: true,
+      existingProjects: null,
+      credential: 'replace-encrypted',
+    };
+    // The preview of a platform from before public approval leaves the field out.
+    const older = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      Response.json({
+        ...changes,
+        dryRun: true,
+        action: 'zero-trust.configure',
+        target: 'platform',
+      }),
+    );
+    stubOperator(older);
+    pipeToken();
+    await expect(runOperatorCommand(args)).rejects.toMatchObject({
+      code: 'unsupported',
+      message:
+        'This platform does not support approval before a project goes public (--public-approval). Upgrade it with `void platform upgrade`. No change was requested.',
+    });
+    expect(older).toHaveBeenCalledTimes(1);
+
+    const current = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        Response.json({
+          ...changes,
+          publicApproval: 'admin',
+          dryRun: true,
+          action: 'zero-trust.configure',
+          target: 'platform',
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({ ok: true, configuration: { status: 'ready', operation: null } }),
+      );
+    stubOperator(current);
+    pipeToken();
+    await runOperatorCommand(args);
+    expect(JSON.parse(String(current.mock.calls[1][1]!.body))).toMatchObject({
+      publicApproval: 'admin',
+    });
+  });
+
+  it('asks for an upgrade when an older platform needs the new-project choice', async () => {
+    // A platform from before the saved choice refuses a configure without the field.
+    const older = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      Response.json(
+        {
+          error: 'invalid_zero_trust_configuration',
+          message: 'protectNewProjects must be a boolean',
+        },
+        { status: 400 },
+      ),
+    );
+    stubOperator(older);
+    vi.spyOn(process, 'stdin', 'get').mockReturnValue(Readable.from(['access-token']) as never);
+    await expect(
+      runOperatorCommand(
+        parseOperatorArgs([
+          'zero-trust',
+          'configure',
+          '--identity-providers',
+          'idp-1',
+          '--policies',
+          'policy-1',
+          '--token-stdin',
+          '--yes',
+        ]),
+      ),
+    ).rejects.toMatchObject({
+      code: 'unsupported',
+      message:
+        'This platform does not support keeping the saved new-project choice. Upgrade it with `void platform upgrade`, or pass --protect-new-projects or --public-new-projects. No change was requested.',
+    });
+    expect(older).toHaveBeenCalledTimes(1);
+  });
+
+  it('configures public app access and other newer fields against an older platform', async () => {
+    // A platform from before the saved choice: it needs protectNewProjects and
+    // previews without publicApproval.
+    const older = vi.fn<typeof fetch>(async (_input, init) => {
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      if (typeof body.protectNewProjects !== 'boolean') {
+        return Response.json(
+          {
+            error: 'invalid_zero_trust_configuration',
+            message: 'protectNewProjects must be a boolean',
+          },
+          { status: 400 },
+        );
+      }
+      return body.dryRun
+        ? Response.json({
+            identityProviderIds: [],
+            policyIds: [],
+            appAccess: 'public',
+            protectNewProjects: false,
+            dryRun: true,
+            action: 'zero-trust.configure',
+            target: 'platform',
+          })
+        : Response.json({ ok: true, configuration: { status: 'ready', operation: null } });
+    });
+    const configure = (...flags: Array<string>) => {
+      vi.spyOn(process, 'stdin', 'get').mockReturnValue(Readable.from(['access-token']) as never);
+      return runOperatorCommand(
+        parseOperatorArgs(['zero-trust', 'configure', ...flags, '--token-stdin', '--yes']),
+      );
+    };
+    stubOperator(older);
+
+    // Public app access has no new-project choice to keep: every project is public.
+    await configure('--public-apps');
+    expect(older).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(String(older.mock.calls[1][1]!.body))).toMatchObject({
+      publicAccess: true,
+      protectNewProjects: false,
+    });
+
+    // Passing a new-project flag would only stop at --public-approval: offer the upgrade alone.
+    older.mockClear();
+    await expect(
+      configure(
+        '--identity-providers',
+        'idp-1',
+        '--policies',
+        'policy-1',
+        '--public-approval',
+        'admin',
+      ),
+    ).rejects.toMatchObject({
+      code: 'unsupported',
+      message:
+        'This platform does not support keeping the saved new-project choice. Upgrade it with `void platform upgrade`. No change was requested.',
+    });
+    expect(older).toHaveBeenCalledTimes(1);
   });
 
   it('reports a finished change as completed', async () => {
@@ -346,11 +507,44 @@ describe('operator argument and help coverage', () => {
       'policy-1',
       '--token-stdin',
     ]);
+    // Without a new-project choice the platform keeps the saved one, so a rerun never
+    // makes new projects public again.
     expect(reconfigure.body).toEqual({
       identityProviderIds: ['idp-1'],
       policyIds: ['policy-1'],
-      protectNewProjects: false,
     });
+    const selection = ['--identity-providers', 'idp-1', '--policies', 'policy-1', '--token-stdin'];
+    expect(
+      parseOperatorArgs(['zero-trust', 'configure', ...selection, '--public-new-projects']).body,
+    ).toMatchObject({ protectNewProjects: false });
+    expect(() =>
+      parseOperatorArgs([
+        'zero-trust',
+        'configure',
+        ...selection,
+        '--protect-new-projects',
+        '--public-new-projects',
+      ]),
+    ).toThrow('choose --protect-new-projects or --public-new-projects, not both');
+    // Without --public-approval the platform keeps its saved choice.
+    const approval = (value: string, ...extra: Array<string>) =>
+      parseOperatorArgs([
+        'zero-trust',
+        'configure',
+        '--public-approval',
+        value,
+        ...extra,
+        '--token-stdin',
+      ]);
+    expect(
+      approval('admin', '--identity-providers', 'idp-1', '--policies', 'policy-1').body,
+    ).toMatchObject({ publicApproval: 'admin' });
+    expect(() =>
+      approval('owners', '--identity-providers', 'idp-1', '--policies', 'policy-1'),
+    ).toThrow('--public-approval must be admin or project');
+    expect(() => approval('admin', '--public-apps')).toThrow(
+      '--public-apps cannot require approval to go public',
+    );
     expect(() =>
       parseOperatorArgs([
         'zero-trust',
@@ -374,6 +568,14 @@ describe('operator argument and help coverage', () => {
       method: 'GET',
       query: { check: 'true' },
       body: {},
+    });
+    // Public requests waiting for approval are paged like other operator lists.
+    expect(
+      parseOperatorArgs(['zero-trust', 'requests', '--page', '2', '--limit', '50']),
+    ).toMatchObject({
+      method: 'GET',
+      path: '/zero-trust/public-requests',
+      query: { page: '2', limit: '50' },
     });
     expect(() =>
       parseOperatorArgs([
@@ -552,6 +754,18 @@ describe('operator argument and help coverage', () => {
     );
     expect(() => parseOperatorArgs(['system', 'sandbox-drain', '--all'])).toThrow(
       "Unknown flag '--all'",
+    );
+  });
+  it('pages a project audit log', () => {
+    expect(
+      parseOperatorArgs(['project', 'audit-log', 'prj_1', '--page', '2', '--limit', '50']),
+    ).toMatchObject({
+      method: 'GET',
+      path: '/projects/prj_1/audit-log',
+      query: { page: '2', limit: '50' },
+    });
+    expect(() => parseOperatorArgs(['project', 'audit-log', 'prj_1', '--limit', '101'])).toThrow(
+      '--limit must be an integer from 1 to 100',
     );
   });
   it('routes asset migration inventory with bounded pagination', () => {

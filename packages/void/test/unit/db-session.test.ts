@@ -12,7 +12,7 @@ import { drizzlePlugin } from '../../src/plugin-drizzle.ts';
 // oxlint-disable-next-line import/no-namespace -- The test replaces or spies on members of the module object.
 import * as runtimeDb from '../../src/runtime/db/index.ts';
 import { envContext } from '../../src/runtime/env/raw.ts';
-import { withRuntimeBindings, withRuntimeEnv } from '../../src/runtime/env/runtime.ts';
+import { withFrameworkRequest, withRuntimeEnv } from '../../src/runtime/env/runtime.ts';
 import { getHookHandler } from '../helpers/vite-hooks.ts';
 
 const roots: Array<string> = [];
@@ -254,10 +254,10 @@ describe.each(clients)('$module / $bindingName session lifecycle', (testCase) =>
     expect(withRuntimeEnv(env, getBookmark)).toBeNull();
   });
 
-  it('opens a fresh primary session for each access in a bindings-only scope', async () => {
+  it('opens a fresh primary session for each access in a framework request', async () => {
     const { db } = await loadClient();
     const { withSession, env } = mockBinding();
-    withRuntimeBindings(env, () => {
+    withFrameworkRequest(env, () => {
       void db.select;
       void db.select;
       void db.select;
@@ -501,6 +501,32 @@ describe.each(clients)('$module / $bindingName session lifecycle', (testCase) =>
       expect(withSession).not.toHaveBeenCalled();
     },
   );
+
+  // Void carries no D1 bookmarks for a framework's request, so it reads as if it had no scope.
+  it('shares a D1 session in a Void request but not in a framework request', async () => {
+    const { db, setSession } = await loadClient();
+    const { withSession, env } = mockBinding();
+    await withFrameworkRequest(env, async () => {
+      void db.select();
+      await Promise.resolve();
+      void db.select();
+      expect(() => setSession('first-primary')).toThrow(
+        "db: setSession() isn't available in a framework's handlers",
+      );
+    });
+    // As outside a request, every use opens a session of its own on the primary.
+    expect(withSession.mock.calls.length).toBeGreaterThan(1);
+    expect(new Set(withSession.mock.calls.map(([start]) => start))).toEqual(
+      new Set(['first-primary']),
+    );
+    withSession.mockClear();
+    await withRuntimeEnv(env, async () => {
+      void db.select();
+      await Promise.resolve();
+      void db.select();
+    });
+    expect(withSession.mock.calls).toEqual([['first-unconstrained']]);
+  });
 
   it('reads an explicit client bookmark without a Void request scope', async () => {
     const { createDb, getBookmark } = await loadClient();

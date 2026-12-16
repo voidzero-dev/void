@@ -15,7 +15,7 @@ export type SecurityThirdPartyHost = 'openai' | 'anthropic';
 export type SecurityRefusalRisk = 'low' | 'medium' | 'medium-high';
 
 export const SECURITY_MODEL_IDS = [
-  '@cf/deepseek-ai/deepseek-v4.1-flash-1017',
+  '@cf/deepseek-ai/deepseek-v4.1-flash-1214',
   '@cf/zai-org/glm-5.3',
   'openai/gpt-6.1-terra',
   'openai/gpt-6.2-sol',
@@ -26,7 +26,7 @@ export const SECURITY_MODEL_IDS = [
 export type SecurityModelId = (typeof SECURITY_MODEL_IDS)[number];
 
 /** The installation default when the policy names none. */
-export const DEFAULT_SECURITY_MODEL: SecurityModelId = '@cf/deepseek-ai/deepseek-v4.1-flash-1017';
+export const DEFAULT_SECURITY_MODEL: SecurityModelId = '@cf/deepseek-ai/deepseek-v4.1-flash-1214';
 
 export type SecurityModelPrice = Readonly<{
   /** USD per million input tokens. */
@@ -54,12 +54,12 @@ export type SecurityModel = Readonly<{
 /** In `SECURITY_MODEL_IDS` order, so the first `@cf/*` entry is the fallback model. */
 export const SECURITY_MODELS: ReadonlyArray<SecurityModel> = [
   {
-    id: '@cf/deepseek-ai/deepseek-v4.1-flash-1017',
+    id: '@cf/deepseek-ai/deepseek-v4.1-flash-1214',
     host: 'workers-ai',
     engine: 'void_loop',
     zeroDataRetention: true,
     refusalRisk: 'low',
-    // Workers AI catalog (ai/models/search), 2026-11-18.
+    // Workers AI catalog (model page), 2026-12-15.
     price: { inputUsdPerMillion: 0.3, outputUsdPerMillion: 1.2, cachedInputUsdPerMillion: 0.006 },
   },
   {
@@ -132,7 +132,9 @@ export function isSecurityModelId(value: unknown): value is SecurityModelId {
 }
 
 /** A model ID an earlier release listed; scans claimed before the rename still run on it. */
-export type RenamedSecurityModelId = 'openai/gpt-6.1-sol';
+export type RenamedSecurityModelId =
+  | '@cf/deepseek-ai/deepseek-v4.1-flash-1017'
+  | 'openai/gpt-6.1-sol';
 
 /**
  * Each renamed ID mapped to the model that replaced it. Saved policies, project picks and
@@ -140,6 +142,8 @@ export type RenamedSecurityModelId = 'openai/gpt-6.1-sol';
  * still reads them; readers map them with `currentSecurityModelId`.
  */
 const RENAMED_SECURITY_MODEL_IDS: Readonly<Record<RenamedSecurityModelId, SecurityModelId>> = {
+  // Workers AI serves 1017 as 1214 from 2026-12-28, at the same price.
+  '@cf/deepseek-ai/deepseek-v4.1-flash-1017': '@cf/deepseek-ai/deepseek-v4.1-flash-1214',
   'openai/gpt-6.1-sol': 'openai/gpt-6.2-sol',
 };
 

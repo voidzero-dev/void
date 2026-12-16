@@ -28,7 +28,10 @@ export let observedError = "missing error";
 export default function setup(app: App) {
   const state = { value: null as Date | null, hydrations: 0, throwOnDehydrate: false };
   app.provide("app-state", state);
-  app.config.errorHandler = (error) => { observedError = String(error); };
+  app.config.errorHandler = (error) => {
+    observedError = String(error);
+    if (typeof window !== "undefined") ((window as any).observedErrors ??= []).push(String(error));
+  };
   return {
     dehydrate() {
       if (state.throwOnDehydrate) throw new Error("Unexpected dehydration");
@@ -104,6 +107,21 @@ const requestState = inject("app-state").value?.toISOString();
 </script>
 <template><p id="setup-error">{{ observedError }}</p><p id="setup-error-state">{{ requestState }}</p></template>`,
   );
+  mkdirSync(join(pages, 'app-setup-client-error'));
+  writeFileSync(
+    join(pages, 'app-setup-client-error/index.vue'),
+    `<script setup>
+if (!import.meta.env.SSR) throw new Error("client error probe");
+</script><template><p>Page</p></template>`,
+  );
+  writeFileSync(
+    join(pages, 'app-setup-client-error/_error.vue'),
+    `<script setup>
+import { observedError } from "../../src/vue-app.ts";
+defineProps(["error"]);
+</script>
+<template><p id="client-error">{{ observedError }}</p><p id="client-error-origin">{{ error.origin }}</p></template>`,
+  );
   writeFileSync(
     join(pages, 'setup-head.vue'),
     `<script setup>
@@ -168,6 +186,45 @@ throw new HTTPException(404, {
 import { onMounted } from 'vue';
 onMounted(() => { throw new Error("mounted failure"); });
 </script><template><p id="handled-mount">Rendered with the Vue handler</p></template>`,
+  );
+  // No error component covers these pages.
+  mkdirSync(join(pages, 'setup-plain'));
+  writeFileSync(
+    join(pages, 'setup-plain/click.vue'),
+    `<script setup>
+import { Link } from "@void/vue";
+function boom() { throw new Error("click probe"); }
+</script><template><h1>Click probe</h1><input id="draft" /><button id="throw-click" @click="boom">Throw</button><Link id="to-render" href="/setup-plain/render">Render probe</Link></template>`,
+  );
+  writeFileSync(
+    join(pages, 'setup-plain/before-update.vue'),
+    `<script setup>
+import { ref, onBeforeUpdate } from "vue";
+const count = ref(0);
+onBeforeUpdate(() => { throw new Error("before update probe"); });
+</script><template><h1>Before update probe</h1><input id="draft" /><button id="bump" @click="count++">Bump {{ count }}</button></template>`,
+  );
+  writeFileSync(
+    join(pages, 'setup-plain/directive.vue'),
+    `<script setup>
+import { ref } from "vue";
+const count = ref(0);
+const vBoom = { updated() { throw new Error("directive probe"); } };
+</script><template><h1>Directive probe</h1><input id="draft" /><p v-boom>{{ count }}</p><button id="bump" @click="count++">Bump</button></template>`,
+  );
+  writeFileSync(
+    join(pages, 'setup-plain/render-update.vue'),
+    `<script setup>
+import { ref } from "vue";
+const broken = ref(false);
+function boom() { throw new Error("render update probe"); }
+</script><template><h1>Render update probe</h1><button id="break" @click="broken = true">Break</button><p>{{ broken ? boom() : "Fine" }}</p></template>`,
+  );
+  writeFileSync(
+    join(pages, 'setup-plain/render.vue'),
+    `<script setup>
+if (!import.meta.env.SSR) throw new Error("client render probe");
+</script><template><h1>Render probe</h1></template>`,
   );
   writeFileSync(
     join(pages, 'setup-handler/_not-found.vue'),
@@ -287,11 +344,130 @@ it('retains the hydrated page after an app handler handles a mounted error', asy
   }
 });
 
+it('gives a click handler error to the setup error handler and keeps the page and its input', async () => {
+  const page = await browser.newPage();
+  try {
+    await page.goto(`${server.base}/setup-plain/click`);
+    await page.locator('#app[data-hydrated="true"]').waitFor();
+    await page.fill('#draft', 'kept draft');
+    await page.click('#throw-click');
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () => (window as unknown as { observedErrors?: Array<string> }).observedErrors,
+        ),
+      )
+      .toEqual(['Error: click probe']);
+    expect(await page.locator('h1').textContent()).toBe('Click probe');
+    expect(await page.inputValue('#draft')).toBe('kept draft');
+    expect(await page.locator('main[data-void-page-error]').count()).toBe(0);
+  } finally {
+    await page.context().close();
+  }
+});
+
+it.each([
+  ['before-update', 'Before update probe', 'Error: before update probe'],
+  ['directive', 'Directive probe', 'Error: directive probe'],
+])(
+  'gives a %s error on a rendered page to the setup error handler and keeps the page and its input',
+  async (path, heading, message) => {
+    const page = await browser.newPage();
+    try {
+      await page.goto(`${server.base}/setup-plain/${path}`);
+      await page.locator('#app[data-hydrated="true"]').waitFor();
+      await page.fill('#draft', 'kept draft');
+      await page.click('#bump');
+      await expect
+        .poll(() =>
+          page.evaluate(
+            () => (window as unknown as { observedErrors?: Array<string> }).observedErrors,
+          ),
+        )
+        .toEqual([message]);
+      expect(await page.locator('h1').textContent()).toBe(heading);
+      expect(await page.inputValue('#draft')).toBe('kept draft');
+      expect(await page.locator('main[data-void-page-error]').count()).toBe(0);
+    } finally {
+      await page.context().close();
+    }
+  },
+);
+
+it('gives a render error to the setup error handler, then shows the fallback screen', async () => {
+  const page = await browser.newPage();
+  try {
+    await page.goto(`${server.base}/setup-plain/render`);
+    const screen = page.locator('main[data-void-page-error]');
+    await screen.waitFor();
+    expect(await screen.textContent()).toMatch(/Reference [0-9a-f]{16}/);
+    expect(
+      await page.evaluate(
+        () => (window as unknown as { observedErrors?: Array<string> }).observedErrors,
+      ),
+    ).toEqual(['Error: client render probe']);
+  } finally {
+    await page.context().close();
+  }
+});
+
+it('gives a render error on navigation to the setup error handler, then shows the fallback screen', async () => {
+  const page = await browser.newPage();
+  try {
+    await page.goto(`${server.base}/setup-plain/click`);
+    await page.locator('#app[data-hydrated="true"]').waitFor();
+    await page.click('#to-render');
+    const screen = page.locator('main[data-void-page-error]');
+    await screen.waitFor();
+    expect(await screen.textContent()).toMatch(/Reference [0-9a-f]{16}/);
+    expect(
+      await page.evaluate(
+        () => (window as unknown as { observedErrors?: Array<string> }).observedErrors,
+      ),
+    ).toEqual(['Error: client render probe']);
+  } finally {
+    await page.context().close();
+  }
+});
+
+it('gives a render error after mount to the setup error handler, then shows the fallback screen', async () => {
+  const page = await browser.newPage();
+  try {
+    await page.goto(`${server.base}/setup-plain/render-update`);
+    await page.locator('#app[data-hydrated="true"]').waitFor();
+    await page.click('#break');
+    const screen = page.locator('main[data-void-page-error]');
+    await screen.waitFor();
+    expect(await screen.textContent()).toMatch(/Reference [0-9a-f]{16}/);
+    expect(
+      await page.evaluate(
+        () => (window as unknown as { observedErrors?: Array<string> }).observedErrors,
+      ),
+    ).toEqual(['Error: render update probe']);
+  } finally {
+    await page.context().close();
+  }
+});
+
 it('includes setup styles in the initial HTML of static island pages', async () => {
   const response = await fetch(`${server.base}/setup-static`);
   expect(response.status).toBe(200);
   const html = await response.text();
   expect(html).toContain(SETUP_CSS);
+});
+
+it('gives the setup error handler a browser error that a page boundary caught', async () => {
+  const page = await browser.newPage();
+  try {
+    await page.goto(`${server.base}/app-setup-client-error`);
+    // The boundary keeps the error from outer boundaries without hiding it from the app.
+    await expect
+      .poll(() => page.locator('#client-error').textContent())
+      .toBe('Error: client error probe');
+    expect(await page.locator('#client-error-origin').textContent()).toBe('browser');
+  } finally {
+    await page.context().close();
+  }
 });
 
 it('reports a render error to the setup error handler and renders the page boundary', async () => {

@@ -239,6 +239,18 @@ export async function provisionBindings(
     }
   }
 
+  // A named Workers AI binding is the proxy's WorkersAi entrypoint, which runs each call
+  // through the project-tagged platform gateway, like `void/ai`.
+  if (manifest.bindings.workersAi) {
+    bindings.push({
+      type: 'service',
+      name: manifest.bindings.workersAi,
+      service: aiProxyService,
+      entrypoint: 'WorkersAi',
+      props: { projectId },
+    });
+  }
+
   // Images works the same way: the proxy's Images entrypoint holds the account binding.
   if (manifest.bindings.images) {
     bindings.push({

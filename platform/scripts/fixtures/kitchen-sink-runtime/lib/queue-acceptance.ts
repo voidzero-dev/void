@@ -8,7 +8,7 @@ export const queueCases = [
   'batch-retry-then-ack',
 ] as const;
 
-export type QueueCase = (typeof queueCases)[number];
+type QueueCase = (typeof queueCases)[number];
 export type AcceptanceMessage = { run: string; scenario: QueueCase };
 export const queueResultKey = (run: string) => `runtime-queue:${run}`;
 

@@ -31,7 +31,14 @@ import {
   readLoginConnection,
   readLoginRevision,
 } from './configuration.ts';
-import { revokeConnectionSessions, validateHumanSession } from './sessions.ts';
+import { accountsRefusedAtNextSignIn } from './identities.ts';
+import type { AdmissionState, SignupReview } from './identities.ts';
+import {
+  revokeConnectionSessions,
+  SESSION_SECONDS_MAX,
+  SESSION_SECONDS_MIN,
+  validateHumanSession,
+} from './sessions.ts';
 import type { CompanyIdentity } from './sessions.ts';
 
 export type AuthenticationActor = Readonly<{
@@ -47,6 +54,7 @@ export async function updateAuthenticationAdmission(
   input: {
     revision: number;
     admission: unknown;
+    review?: SignupReview & Pick<AdmissionState, 'allowlist'>;
   },
   dryRun = false,
 ): Promise<void> {
@@ -63,19 +71,67 @@ export async function updateAuthenticationAdmission(
     const enabled = (await readEnabledLoginConnections(transaction)).map(
       (row) => row.configuration,
     );
-    const admission = validateAdmission(
-      input.admission,
-      enabled,
-      parsePlatformAccessProtection(settings.protection),
-      storedAdmission(settings, enabled),
-    );
+    const current = storedAdmission(settings, enabled);
+    const admission = validateAdmission(input.admission, enabled, current.protection, current);
     if (!dryRun) {
+      // Sign-in takes this same settings lock. Nobody can join between the check and the write.
+      if (input.review) {
+        const state = {
+          admission: current.policy,
+          protection: current.protection,
+          configurations: enabled,
+          allowlist: input.review.allowlist,
+        };
+        await input.review.check(
+          await accountsRefusedAtNextSignIn(transaction, { ...state, admission }, state, Infinity),
+        );
+      }
       await transaction
         .update(platformAuthSettings)
         .set({ admission, revision: sql`${platformAuthSettings.revision} + 1` })
         .where(eq(platformAuthSettings.singleton, true));
     }
   });
+}
+
+/** Applies to sessions started afterwards; existing sessions keep their expiry. */
+export async function updateAuthenticationSessionLifetime(
+  db: Db,
+  actor: AuthenticationActor,
+  input: { revision: number; sessionSeconds: unknown },
+  dryRun = false,
+): Promise<number> {
+  const seconds = input.sessionSeconds;
+  if (
+    typeof seconds !== 'number' ||
+    !Number.isSafeInteger(seconds) ||
+    seconds < SESSION_SECONDS_MIN ||
+    seconds > SESSION_SECONDS_MAX
+  ) {
+    throw new AuthenticationConfigurationError(
+      'The session lifetime must be from 5 minutes to 30 days.',
+      'invalid_argument',
+      400,
+    );
+  }
+  await db.transaction(async (transaction) => {
+    await guardAuthenticationLifecycleMutation(transaction);
+    const settings = await lockAuthSettings(transaction);
+    await requireActor(transaction, actor, true);
+    if (!settings || settings.revision !== input.revision) {
+      throw new AuthenticationConfigurationError(
+        'Authentication settings changed. Reload before changing the session lifetime.',
+        'revision_conflict',
+      );
+    }
+    if (!dryRun) {
+      await transaction
+        .update(platformAuthSettings)
+        .set({ session_seconds: seconds, revision: sql`${platformAuthSettings.revision} + 1` })
+        .where(eq(platformAuthSettings.singleton, true));
+    }
+  });
+  return seconds;
 }
 
 /**
@@ -322,6 +378,7 @@ export async function linkTestedIdentity(
         connection_id: connection.id,
         issuer: test.issuer,
         subject: test.subject,
+        login: test.login || null,
       });
     }
   });

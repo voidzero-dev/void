@@ -161,6 +161,7 @@ export type PlatformDatabaseLifecycleLock = (() => Promise<void>) & {
   requiredSafetyProtocols?: Readonly<{ sandboxDrain: 0 | 1 | 2 | 3 }>;
   assertWorkflowRollbackSafe?: () => Promise<void>;
   assertFlagsRollbackSafe?: () => Promise<void>;
+  assertProjectLimitsRollbackSafe?: () => Promise<void>;
   verifyDatabase?: (
     runtimeDirectory: string,
     database: PlatformRuntimeDatabaseManifest,
@@ -288,6 +289,7 @@ export type PlatformInstallerDependencies = Readonly<{
   upgradePreflightLock?: Pick<
     PlatformDatabaseLifecycleLock,
     | 'assertFlagsRollbackSafe'
+    | 'assertProjectLimitsRollbackSafe'
     | 'assertWorkflowRollbackSafe'
     | 'preflightDatabaseUpgrade'
     | 'readAuthenticationState'
@@ -468,6 +470,7 @@ export type InterruptedWorkerCutover = Readonly<{
 
 export type PlatformHealthCheckContext = Readonly<{
   accountName: string;
+  onProgress?: (message: string) => void;
   accessProtected?: boolean;
   workers: ReadonlyArray<string>;
   resumeCommand?: string;

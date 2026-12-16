@@ -104,6 +104,7 @@ export function SignupControlPage({ path, platformName, username }: AdminPagePro
   const {
     enabled,
     admission,
+    refusedAtNextSignIn,
     initialized,
     revision,
     methods,
@@ -134,7 +135,7 @@ export function SignupControlPage({ path, platformName, username }: AdminPagePro
           <AdminCard
             title="Who can join?"
             titleId="access-policy-heading"
-            description="These rules apply when someone creates a platform account."
+            description="These rules decide who can create an account, and Void checks them again each time someone signs in."
             headerAccessory={
               <Badge
                 label={
@@ -148,6 +149,27 @@ export function SignupControlPage({ path, platformName, username }: AdminPagePro
               />
             }
           >
+            {refusedAtNextSignIn.total > 0 && (
+              <Banner
+                status="warning"
+                title={`${refusedAtNextSignIn.total} existing ${refusedAtNextSignIn.total === 1 ? 'account is' : 'accounts are'} no longer admitted`}
+                description={
+                  <>
+                    Nothing in these rules admits{' '}
+                    {refusedAtNextSignIn.accounts.map((account, index) => (
+                      <span key={account.id}>
+                        {index > 0 && ', '}
+                        <Link href={`/admin/users/${account.id}`}>{account.login}</Link>
+                      </span>
+                    ))}
+                    {refusedAtNextSignIn.total > refusedAtNextSignIn.accounts.length &&
+                      ` and ${refusedAtNextSignIn.total - refusedAtNextSignIn.accounts.length} more`}
+                    . Void refuses them at their next sign-in and ends their sessions. Add a direct
+                    grant below to keep someone.
+                  </>
+                }
+              />
+            )}
             {methods
               .filter((method) => method.companySignupOff)
               .map((method) => (
@@ -227,6 +249,10 @@ export function SignupControlPage({ path, platformName, username }: AdminPagePro
                 <p>
                   New accounts are ordinary users. Changing this policy does not change Cloudflare
                   Access protection.
+                </p>
+                <p>
+                  Existing people the new rules no longer admit lose access at their next sign-in.
+                  If a change would do that, you&apos;ll see who before it&apos;s saved.
                 </p>
                 <Button type="submit" label="Save signup policy" />
               </SectionStack>

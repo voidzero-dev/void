@@ -58,6 +58,7 @@ function configurationInput(protectedProject: boolean) {
     identityProviderIds: ['idp-1'],
     policyIds: ['policy-1'],
     protectNewProjects: protectedProject,
+    publicApproval: 'project' as const,
     existingProjects: protectedProject ? ('protected' as const) : ('public' as const),
   };
 }

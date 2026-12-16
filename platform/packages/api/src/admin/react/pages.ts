@@ -48,6 +48,9 @@ export const adminComponents = {
   cliVersions: async () => ({
     default: (await import('./views/CliVersionsPage.tsx')).CliVersionsPage,
   }),
+  signupChangeReview: async () => ({
+    default: (await import('./views/SignupChangeReviewPage.tsx')).SignupChangeReviewPage,
+  }),
   signupControl: async () => ({
     default: (await import('./views/SignupControlPage.tsx')).SignupControlPage,
   }),

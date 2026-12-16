@@ -16,7 +16,22 @@ All four adapters export `PageError` and `ErrorPageProps` for [`_not-found` and 
 import type { ErrorPageProps, PageError } from 'void/pages';
 ```
 
-`PageError` has a numeric `status` and a string `message`. `ErrorPageProps` contains `{ error: PageError }`.
+`ErrorPageProps` contains `{ error: PageError }`:
+
+```ts
+type PageError = Readonly<{
+  status: number;
+  /** Safe to show. Unexpected failures say "Internal Server Error" in production. */
+  message: string;
+  /** The reference for this failure: the request's `cf-ray` on Cloudflare, or a random id. */
+  id: string;
+  origin: 'server' | 'browser';
+  /** Development only. */
+  stack?: string;
+}>;
+```
+
+Errors that a page's error component catches in the browser are passed to `reportError()` with the same id as `pageErrorId`. See [Error reports](../../guide/pages-routing/errors.md#error-reports).
 
 ## Navigation destinations {#navigation-destinations}
 
@@ -108,7 +123,7 @@ function prefetchAnchor(anchor: HTMLAnchorElement) {
 }
 ```
 
-Following a prefetched link reuses its data when ready. If it is still loading, navigation starts a separate request so [deferred props](../../guide/pages-routing/loaders.md#deferred-props) can stream without delaying the page. A loader that calls [`c.isPrefetch()`](./types.md#c-isclientnavigation-c-isprefetch) opts out: its navigation runs the loader again.
+Following a prefetched link reuses its data when ready. If it is still loading, navigation starts a separate request so [deferred props](../../guide/pages-routing/loaders.md#deferred-props) can stream without delaying the page. A loader that calls [`c.isPrefetch()`](./types.md#c-ispagerequest) opts out: its navigation runs the loader again.
 
 Set `cacheFor` in milliseconds or as a duration such as `'5m'`. To show cached data while refreshing it in the background, use a pair such as `['30s', '5m']`: the page stays fresh for 30 seconds and can be reused for up to 5 minutes.
 
@@ -298,6 +313,7 @@ Import these helpers from your framework's adapter (`@void/react`, `@void/vue`, 
 | `useNavigation()`                  | Read `{ state, location, method, page }`. The state is `idle`, `loading`, or `submitting`. The location and [`page`](#router-page) are the pending destination's.                                                                                                                     |
 | `useShared()`                      | Read [shared data](../../guide/pages-routing/layouts.md#shared-data) set by middleware, loaders, or actions.                                                                                                                                                                          |
 | `useHead(head)`                    | Add a title, meta tags, or links to the page's head in the browser while the component is mounted. See [setting the head from a component](../../guide/pages-routing/head.md#use-head).                                                                                               |
+| `useNonce()`                       | Return the request's CSP nonce, or `undefined` when the page has none, for an inline `<style>` or `<script>` the component renders. See [inline tags in components](../../guide/pages-routing/content-security-policy.md#use-nonce).                                                  |
 | `useForm(url, defaults, options?)` | Manage a [form](#form) bound to a page action. Submit with `post`, `put`, `patch`, or `delete`.                                                                                                                                                                                       |
 | `useIslandForm(defaults)`          | Manage a form in an [island](../../guide/pages-routing/islands.md#forms). Pass the action URL to each submit method. With [typed routes](../config.md#routing-typedroutes), the URL must be a [`RouteUrl`](./types.md#route-types).                                                   |
 | `action(url, options?)`            | Run a page action and await its [`ActionResult`](../../guide/pages-routing/actions-and-forms.md#action-helper). Accepts `data`, `params`, `preserveScroll`, and `method` (`POST` by default, or `PUT`, `PATCH`, or `DELETE`).                                                         |

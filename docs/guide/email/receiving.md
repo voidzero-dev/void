@@ -36,6 +36,8 @@ Returning without an action accepts the message. Use bare email addresses for `f
 
 `parseEmail(message)` returns `from`, `to`, `subject`, `text`, `html`, `attachments`, and `headers`. Call it at most once per message — the underlying stream can only be read once.
 
+Each message is one [request](../request-state.md#what-counts-as-a-request): request locals start fresh for every message.
+
 ## Per-recipient routing {#per-recipient-routing}
 
 ```
