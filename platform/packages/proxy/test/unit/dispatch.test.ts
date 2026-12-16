@@ -1,6 +1,7 @@
 import { deriveProxyInternalAuth, deriveProxyToken } from '@voidcloud/api/proxy-token';
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vite-plus/test';
 import { createBindingHandler } from '../../../../../packages/void/src/runtime/remote/binding-handler.ts';
+import { enterVoidRuntime } from '../../../../../packages/void/src/runtime/routing/void-header-boundary.ts';
 import { dispatchToWorker } from '../../src/dispatch.ts';
 import worker from '../../src/index.ts';
 import { clearProxyTokenStateCache } from '../../src/proxy-token.ts';
@@ -136,18 +137,33 @@ function createAtomicD1() {
   return { db: { prepare, batch } as unknown as D1Database, rows, batch };
 }
 
+/**
+ * A deployed project Worker's `/__void/*` binding routes: the runtime's entry takes the project
+ * token, and the route admits only a request that proved it, as the generated route table does.
+ */
+function projectBindingRoutes(bindingEnv: Record<string, unknown>) {
+  const bindingHandler = createBindingHandler(bindingEnv);
+  return async (url: string, init: RequestInit): Promise<Response> => {
+    const target = new URL(url);
+    target.pathname = target.pathname.replace(/^\/__void/, '');
+    const entry = enterVoidRuntime(new Request(target, init), bindingEnv, { stripAsserted: true });
+    if (!entry.credentials.has('project')) {
+      return Response.json({ error: 'unauthorized' }, { status: 403 });
+    }
+    return bindingHandler.fetch(entry.request);
+  };
+}
+
 function attachNativeBindingHandler(
   env: ReturnType<typeof createEnv>,
   token: string,
   db: D1Database,
   afterResponse?: (response: Response) => void,
 ): void {
-  const bindingHandler = createBindingHandler({ DB: db, __VOID_PROXY_TOKEN: token });
+  const routes = projectBindingRoutes({ DB: db, __VOID_PROXY_TOKEN: token });
   env.DISPATCH.get = vi.fn(() => ({
     fetch: async (url: string, init: RequestInit) => {
-      const target = new URL(url);
-      target.pathname = target.pathname.replace(/^\/__void/, '');
-      const response = await bindingHandler.fetch(new Request(target, init));
+      const response = await routes(url, init);
       afterResponse?.(response);
       return response;
     },
@@ -730,7 +746,7 @@ describe('proxy token generations', () => {
     }>,
   ) {
     const sent: Array<Sent> = [];
-    const handler = createBindingHandler({
+    const routes = projectBindingRoutes({
       CACHE: { get: vi.fn(async () => 'hello') },
       __VOID_PROXY_TOKEN: options.held,
     });
@@ -755,9 +771,7 @@ describe('proxy token generations', () => {
             if (options.respond) {
               return options.respond(sentToken);
             }
-            const target = new URL(url);
-            target.pathname = target.pathname.replace(/^\/__void/, '');
-            return handler.fetch(new Request(target, init));
+            return routes(url, init);
           }),
         })),
       },

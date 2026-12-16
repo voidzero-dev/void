@@ -4,6 +4,7 @@ import { readAuthSettings } from '../auth/configuration.ts';
 import { verifyJwt } from '../auth/jwt.ts';
 import type { ApiEnv } from '../env.ts';
 import { isProjectId } from '../id.ts';
+import { hasInstallerProbe } from '../platform-probe.ts';
 
 /** These service-binding routes independently validate purpose-bound credentials. */
 function internallyAuthenticated(method: string, path: string): boolean {
@@ -82,9 +83,7 @@ export const platformAccessProtection: MiddlewareHandler<ApiEnv> = async (contex
       // oxlint-disable-next-line typescript/return-await -- Downstream route failures must reach the normal HTTP error handler.
       return next();
     }
-    const probe =
-      context.env.PLATFORM_HEALTH_PROBE_TOKEN &&
-      context.req.header('X-Void-Platform-Probe') === context.env.PLATFORM_HEALTH_PROBE_TOKEN;
+    const probe = hasInstallerProbe(context.req.raw, context.env);
     if (
       (path === '/.well-known/void-platform' && method === 'GET') ||
       (probe &&
