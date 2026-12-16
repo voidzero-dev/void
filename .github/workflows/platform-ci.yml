@@ -55,7 +55,6 @@ jobs:
         with:
           cache: true
           node-version-file: .node-version
-      - run: vp install
       - run: vp run --filter ./platform/packages/security-scanner build
       - name: Build Engine A scanner image
         run: docker build --platform linux/amd64 --tag void-scanner-claude:ci --file platform/packages/security-scanner/image/Dockerfile.claude .
@@ -118,10 +117,10 @@ jobs:
           node-version-file: .node-version
       - name: Install Chromium for native API forms
         if: ${{ startsWith(matrix.project, 'platform-api-integration') && github.repository == 'voidzero-dev/void' }}
-        run: vp exec playwright install chromium
+        run: vp exec playwright install --only-shell chromium
       - name: Install Chromium and system dependencies for native API forms
         if: ${{ startsWith(matrix.project, 'platform-api-integration') && github.repository != 'voidzero-dev/void' }}
-        run: vp exec playwright install --with-deps chromium
+        run: vp exec playwright install --with-deps --only-shell chromium
       - run: vp run build
       - run: vp run --filter './platform/packages/**' build
       - run: vp test run --project 'platform-unit*'
@@ -278,11 +277,11 @@ jobs:
       - name: Install Chromium for deployed runtime API forms
         if: ${{ github.repository == 'voidzero-dev/void' }}
         working-directory: deployed
-        run: vp exec playwright install chromium
+        run: vp exec playwright install --only-shell chromium
       - name: Install Chromium and system dependencies for deployed runtime API forms
         if: ${{ github.repository != 'voidzero-dev/void' }}
         working-directory: deployed
-        run: vp exec playwright install --with-deps chromium
+        run: vp exec playwright install --with-deps --only-shell chromium
       - name: Run the deployed runtime against the upgraded schema
         working-directory: deployed
         run: |

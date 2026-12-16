@@ -31,8 +31,9 @@ jobs:
       - uses: voidzero-dev/setup-vp@3496cbd4e491436c9ab28d631857a07692cf5a74 # v1.23.0
         with:
           cache: false
+          run-install: false
           node-version-file: .node-version
-      - run: vp install
+      - run: vp install --filter @voidcloud/security-scanner --frozen-lockfile --ignore-scripts
       - name: Log in to ghcr.io
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
