@@ -11,6 +11,10 @@ on:
         type: choice
         options: [smoke, full]
         default: full
+      include_macos:
+        description: Rehearse the full release matrix including macOS.
+        type: boolean
+        default: true
   workflow_call:
     inputs:
       suite:
@@ -27,7 +31,7 @@ on:
 permissions: {}
 
 concurrency:
-  group: prepublish-test-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: prepublish-test-${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
@@ -129,10 +133,15 @@ jobs:
           npm --version
           cache=$(mktemp -d "$RUNNER_TEMP/void-packed-npm.XXXXXX")
           echo "VOID_PACKED_NPM_CACHE=$cache" >> "$GITHUB_ENV"
-      - run: vp exec playwright install --with-deps chromium
-        if: ${{ needs.scope.outputs.suite == 'full' && runner.os == 'Linux' }}
-      - run: vp exec playwright install chromium
-        if: ${{ needs.scope.outputs.suite == 'full' && runner.os != 'Linux' }}
+      - name: Install headless Chromium
+        if: needs.scope.outputs.suite == 'full'
+        shell: bash
+        run: |
+          vp exec playwright install --only-shell chromium
+          # Avoid refreshing every apt repository on runners with browser libraries already installed.
+          if [[ "$RUNNER_OS" == Linux ]] && ! node --input-type=module -e "import { chromium } from 'playwright'; await (await chromium.launch()).close()"; then
+            vp exec playwright install-deps chromium
+          fi
       - run: node --test --test-timeout=10000 .github/scripts/packed-init.test.mjs .github/scripts/packed-server.test.mjs .github/scripts/packed-registry.test.mjs
       - name: Test the packed consumer
         env:
