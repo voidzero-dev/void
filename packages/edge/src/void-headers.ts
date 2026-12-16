@@ -4,10 +4,12 @@
  *
  * The level is visible in the name:
  *
- * - `asserted` (`Void-*`): set only by a Void hop after it verifies the fact. Stripped from every
- *   request entering Void and from every response leaving it.
- * - `credential` (`X-Void-Auth-*`): carries a secret. Its one reader compares it in constant time and
- *   deletes it, so app code never sees it.
+ * - `asserted` (`Void-*`): set only by a Void hop after it verifies the fact. Today dispatch deletes
+ *   client copies of `Void-Access-*` and `X-Void-Original-URL`. Record 0103's later phases strip
+ *   every asserted header at every Void edge.
+ * - `credential` (`X-Void-Auth-*`): carries a secret, which each component in `readBy` checks.
+ *   Later phases make each reader take it (compare in constant time, then delete) before anything
+ *   strips it, so app code never sees it.
  * - `protocol` (`X-Void-*`, and the existing `X-VoidPages*` and `X-ISR-Cache`): sent by anyone,
  *   including Void's own browser code and CLI. Passed through and never trusted on its own.
  * - `standard`: a header Void didn't name, recorded for the rule Void applies to it.
@@ -15,13 +17,17 @@
  * This module holds the headers that apps, the SDK runtime and Pages use. Headers only the platform,
  * the installer and the security scanner use are in `@void/edge/platform-headers`.
  *
- * Void's own packages must name these headers through this registry. A test fails on any
- * `X-Void-*` or `Void-*` literal elsewhere. Apps are not affected and read headers as before.
+ * Void's own packages must name these headers through this registry. A test fails on any header name
+ * spelled elsewhere, apart from the names its baseline still lists per file. Apps are not affected
+ * and read headers as before.
  */
 
 export type VoidHeaderLevel = 'asserted' | 'credential' | 'protocol' | 'standard';
 
 export type VoidHeaderDirection = 'request' | 'response' | 'both';
+
+/** The Void component that checks a credential. */
+export type VoidHeaderReader = 'runtime' | 'dev-server' | 'dispatch' | 'proxy' | 'api';
 
 type LevelSpec<Level extends VoidHeaderLevel, Name extends string> = Readonly<
   {
@@ -29,23 +35,35 @@ type LevelSpec<Level extends VoidHeaderLevel, Name extends string> = Readonly<
     direction: VoidHeaderDirection;
     /** Listed on the public headers reference page. */
     public: boolean;
-    /** Older names still read and stripped like this one, until Void 2.0. */
+    /** Older names, still read like this one until Void 2.0. Filled in by the rename phases. */
     legacy?: ReadonlyArray<string>;
-  } & (
-    | { name: Name; next?: never }
-    | {
-        /** Today's wire name, which doesn't fit the level's prefix yet. */
-        name: string;
-        /** The name a later phase of record 0103 moves it to, or `null` when it is removed. */
-        next: Name | null;
+  } & (Level extends 'credential'
+    ? {
+        /** Each component that checks this secret. It takes the header before anything strips it. */
+        readBy: ReadonlyArray<VoidHeaderReader>;
       }
-  )
+    : { readBy?: never }) &
+    (
+      | { name: Name; next?: never }
+      | {
+          /**
+           * Today's wire name, which doesn't fit the level's prefix yet. Credentials that share one
+           * name today each carry their own `next`.
+           */
+          name: string;
+          /** The name a later phase of record 0103 moves it to, or `null` when it is removed. */
+          next: Name | null;
+        }
+    )
 >;
 
 export type VoidHeaderSpec =
   | LevelSpec<'asserted', `Void-${string}`>
   | LevelSpec<'credential', `X-Void-Auth-${string}`>
-  | LevelSpec<'protocol', `X-Void-${string}` | `X-VoidPages${string}` | 'X-ISR-Cache'>
+  | LevelSpec<
+      'protocol',
+      `X-Void-${string}` | `x-void-${string}` | `X-VoidPages${string}` | 'x-isr-cache'
+    >
   | LevelSpec<'standard', string>;
 
 export const VoidHeader = {
@@ -71,7 +89,7 @@ export const VoidHeader = {
     next: 'Void-Original-URL',
     level: 'asserted',
     direction: 'request',
-    public: true,
+    public: false,
   },
   /** Dispatch to the API's private preview route. */
   PreviewUrl: {
@@ -83,7 +101,7 @@ export const VoidHeader = {
   },
   /** The Worker hands a session to its WebSocket Durable Object. */
   Session: {
-    name: 'X-Void-Auth-Session',
+    name: 'x-void-auth-session',
     next: 'Void-Session',
     level: 'asserted',
     direction: 'request',
@@ -91,7 +109,7 @@ export const VoidHeader = {
   },
   /** The Worker names the container port for its Sandbox Durable Object. */
   SandboxPort: {
-    name: 'X-Void-Sandbox-Port',
+    name: 'x-void-sandbox-port',
     next: 'Void-Sandbox-Port',
     level: 'asserted',
     direction: 'request',
@@ -100,25 +118,25 @@ export const VoidHeader = {
   // `createTestEnv({ rooms: true })` controls its generated local test Worker with these. No Void
   // edge sits in front of that Worker, so they stay protocol headers under their names.
   TestConnection: {
-    name: 'X-Void-Test-Connection',
+    name: 'x-void-test-connection',
     level: 'protocol',
     direction: 'request',
     public: false,
   },
   TestRoute: {
-    name: 'X-Void-Test-Route',
+    name: 'x-void-test-route',
     level: 'protocol',
     direction: 'request',
     public: false,
   },
   TestAuth: {
-    name: 'X-Void-Test-Auth',
+    name: 'x-void-test-auth',
     level: 'protocol',
     direction: 'request',
     public: false,
   },
   TestError: {
-    name: 'X-Void-Test-Error',
+    name: 'x-void-test-error',
     level: 'protocol',
     direction: 'response',
     public: false,
@@ -141,42 +159,56 @@ export const VoidHeader = {
   },
   /** Admission stamp on shared Cache API entries. */
   SharedCachePolicy: {
-    name: 'X-Void-Shared-Cache-Policy',
+    name: 'x-void-shared-cache-policy',
     next: 'Void-Shared-Cache-Policy',
     level: 'asserted',
     direction: 'response',
     public: false,
   },
-  /** Legacy page payload. Nothing sets it; the readers that still prefer it are removed. */
+  /** Legacy page payload. Nothing sets it; a later phase removes the readers that still prefer it. */
   PageData: {
-    name: 'X-Void-Page-Data',
+    name: 'x-void-page-data',
     next: null,
     level: 'asserted',
     direction: 'response',
     public: false,
   },
-  // Credentials.
-  /** One name for 11 credentials today; split into one `X-Void-Auth-*` header per secret. */
-  Internal: {
-    name: 'X-Void-Internal',
-    next: null,
+  // Credentials. `x-void-internal` carries several secrets today; each has its own entry and its own
+  // `next` name. The API's own uses (`OwnerAuth`, `EmailAuth`) are in `@void/edge/platform-headers`.
+  /** The project's `__VOID_PROXY_TOKEN`: platform to project, and proxy to API revalidation. */
+  ProjectAuth: {
+    name: 'x-void-internal',
+    next: 'X-Void-Auth-Project',
     level: 'credential',
     direction: 'request',
+    readBy: ['runtime', 'api'],
+    public: false,
+  },
+  /** `CRON_SECRET`, which a scheduler sends to a native framework Worker's `/__void/scheduled`. */
+  CronAuth: {
+    name: 'x-void-internal',
+    next: 'X-Void-Auth-Cron',
+    level: 'credential',
+    direction: 'request',
+    readBy: ['runtime'],
     public: true,
   },
   /** The dev server's trigger and inbox token. */
   DevAuth: {
-    name: 'X-Void-Dev-Trigger',
+    name: 'x-void-dev-trigger',
     next: 'X-Void-Auth-Dev',
     level: 'credential',
     direction: 'request',
+    readBy: ['runtime', 'dev-server'],
     public: true,
   },
+  /** The dev server's restart token. */
   RestartAuth: {
-    name: 'X-Void-Restart',
+    name: 'x-void-restart',
     next: 'X-Void-Auth-Restart',
     level: 'credential',
     direction: 'request',
+    readBy: ['dev-server'],
     public: false,
   },
   // Protocol: Pages client navigation.
@@ -240,8 +272,8 @@ export const VoidHeader = {
   /** Dev only: the routing rule that matched. */
   Routing: { name: 'X-Void-Routing', level: 'protocol', direction: 'response', public: true },
   /** `HIT`, `MISS` or `STALE` from ISR. */
-  Cache: {
-    name: 'X-ISR-Cache',
+  IsrCache: {
+    name: 'x-isr-cache',
     level: 'protocol',
     direction: 'response',
     public: false,
@@ -256,16 +288,16 @@ export const VoidHeader = {
   },
   /** Dev only: the inbox acknowledges a captured message. */
   EmailInbox: {
-    name: 'X-Void-Email-Inbox',
+    name: 'x-void-email-inbox',
     level: 'protocol',
     direction: 'response',
     public: false,
   },
   /** Remote dev: R2 object metadata. */
-  R2Object: { name: 'X-Void-R2-Object', level: 'protocol', direction: 'response', public: false },
+  R2Object: { name: 'x-void-r2-object', level: 'protocol', direction: 'response', public: false },
   /** Remote dev: KV value metadata from the deployed Worker's binding handler. */
   KvMetadata: {
-    name: 'X-Void-KV-Metadata',
+    name: 'x-void-kv-metadata',
     level: 'protocol',
     direction: 'response',
     public: false,
@@ -273,13 +305,13 @@ export const VoidHeader = {
   // Protocol: email relay claims, sent under the relay's bearer secret.
   /** The email gateway hands a receipt to a project, which verifies it through the proxy. */
   EmailReceipt: {
-    name: 'X-Void-Email-Receipt',
+    name: 'x-void-email-receipt',
     level: 'protocol',
     direction: 'request',
     public: false,
   },
   EmailRecipient: {
-    name: 'X-Void-Email-Recipient',
+    name: 'x-void-email-recipient',
     level: 'protocol',
     direction: 'request',
     public: false,
@@ -295,6 +327,25 @@ export const VoidHeader = {
     level: 'standard',
     direction: 'request',
     public: true,
+  },
+  // Origin-scoped outbound: Void sends an Access service token or user token only to its own origin.
+  CfAccessClientId: {
+    name: 'CF-Access-Client-Id',
+    level: 'standard',
+    direction: 'request',
+    public: false,
+  },
+  CfAccessClientSecret: {
+    name: 'CF-Access-Client-Secret',
+    level: 'standard',
+    direction: 'request',
+    public: false,
+  },
+  CfAccessToken: {
+    name: 'cf-access-token',
+    level: 'standard',
+    direction: 'request',
+    public: false,
   },
   /** Unsigned, so Void never reads it. */
   CfAccessAuthenticatedUserEmail: {
