@@ -395,6 +395,9 @@ export async function recoverFailedDeployment(input: {
         ),
       );
     let failedInRestore = false;
+    // Another recovery took over this deployment while its hosts moved, and
+    // owns its status and markers from then on.
+    let lostClaim = false;
     if (claim !== null) {
       const compensationClaim = claim;
       // Moving a custom Durable Object host back replays every module of the
@@ -432,28 +435,28 @@ export async function recoverFailedDeployment(input: {
         }
       };
       try {
-        const finishRestore = async (tx: Tx): Promise<boolean> => {
-          let failed = false;
+        const finishRestore = async (tx: Tx): Promise<'failed' | 'lost'> => {
           await tx.execute(drizzleSql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
+          // A recovery that took over this deployment once the claim looked
+          // abandoned restores the project itself: write nothing after it.
+          if (!(await holdsDeploymentCompensation(tx, deployment.id, compensationClaim))) {
+            return 'lost';
+          }
           // Fail the deployment in the transaction that finishes its restore.
           // What follows touches only this deployment's own Worker and Sandbox
           // controller, so an isolate evicted after this commits leaves no
           // `compensating` row to hold deploys or Workflow admission until it
-          // is stale. A recovery that already settled the row keeps its status.
-          const claimed = await getDeployment(tx, deployment.id);
-          if (claimed?.status === 'compensating') {
-            await updateDeploymentStatus(tx, deployment.id, 'failed', msg);
-            if (context.get('deploymentExecution')) {
-              // Keep the lease and retry private cleanup after eviction. A new
-              // deploy may enter once this transaction restores the project.
-              await tx.execute(drizzleSql`UPDATE deployment_operations SET status = 'cleaning'
-                WHERE id = ${deployment.id} AND owner_id = ${cutoverOwnerId} AND status = 'running'`);
-            }
-            failed = true;
+          // is stale.
+          await updateDeploymentStatus(tx, deployment.id, 'failed', msg);
+          if (context.get('deploymentExecution')) {
+            // Keep the lease and retry private cleanup after eviction. A new
+            // deploy may enter once this transaction restores the project.
+            await tx.execute(drizzleSql`UPDATE deployment_operations SET status = 'cleaning'
+              WHERE id = ${deployment.id} AND owner_id = ${cutoverOwnerId} AND status = 'running'`);
           }
           const lockedProject = await getProject(tx, projectId);
           if (!lockedProject || lockedProject.status === 'deleting') {
-            return failed;
+            return 'failed';
           }
           if (
             compensationErrors.length > 0 ||
@@ -494,7 +497,7 @@ export async function recoverFailedDeployment(input: {
               { verifyHosts: true },
             );
             if (!routingSwitched) {
-              return failed;
+              return 'failed';
             }
             // Exact undo succeeded, but a domain activation may have
             // committed after the earlier snapshot and copied this failed
@@ -513,13 +516,14 @@ export async function recoverFailedDeployment(input: {
                   );
             await reconcileProjectDomainRoutes(context.env, currentDomains, restoredRouting);
           }
-          return failed;
+          return 'failed';
         };
-        failedInRestore = await finishAfterHostMoves(
-          moveHosts,
-          () => db.transaction(finishRestore),
-          { deploymentId: deployment.id, deadline: hostMoveDeadline },
-        );
+        const outcome = await finishAfterHostMoves(moveHosts, () => db.transaction(finishRestore), {
+          deploymentId: deployment.id,
+          deadline: hostMoveDeadline,
+        });
+        failedInRestore = outcome === 'failed';
+        lostClaim = outcome === 'lost';
       } catch (error) {
         // No host write of this compensation is in flight any more. Let the
         // next deploy recover the deployment now rather than once it is stale.
@@ -552,26 +556,30 @@ export async function recoverFailedDeployment(input: {
     }
     await cleanupSandboxController();
 
-    const latestAfterFailure = await getDeployment(context.get('db'), deployment.id);
-    const wasCanceled =
-      latestAfterFailure !== null &&
-      CANCELLATION_REQUESTED_DEPLOYMENT_STATUSES.includes(latestAfterFailure.status);
-    if (input.currentStatus !== (wasCanceled ? 'canceled' : 'failed')) {
-      logger.info('status_transition', 'status_change', {
-        deploymentId: deployment.id,
-        from: input.currentStatus,
-        to: wasCanceled ? 'canceled' : 'failed',
-        reason: failureEvent,
-      });
+    if (lostClaim) {
+      logger.warn('catch', 'compensation_taken_over', { deploymentId: deployment.id });
+    } else {
+      const latestAfterFailure = await getDeployment(context.get('db'), deployment.id);
+      const wasCanceled =
+        latestAfterFailure !== null &&
+        CANCELLATION_REQUESTED_DEPLOYMENT_STATUSES.includes(latestAfterFailure.status);
+      if (input.currentStatus !== (wasCanceled ? 'canceled' : 'failed')) {
+        logger.info('status_transition', 'status_change', {
+          deploymentId: deployment.id,
+          from: input.currentStatus,
+          to: wasCanceled ? 'canceled' : 'failed',
+          reason: failureEvent,
+        });
+      }
+      await updateDeploymentStatus(
+        context.get('db'),
+        deployment.id,
+        wasCanceled ? 'canceled' : 'failed',
+        msg,
+        wasCanceled ? { force: true } : undefined,
+      ).catch(() => {});
+      input.currentStatus = wasCanceled ? 'canceled' : 'failed';
     }
-    await updateDeploymentStatus(
-      context.get('db'),
-      deployment.id,
-      wasCanceled ? 'canceled' : 'failed',
-      msg,
-      wasCanceled ? { force: true } : undefined,
-    ).catch(() => {});
-    input.currentStatus = wasCanceled ? 'canceled' : 'failed';
     // The deployment never went live, so no route reads the pages it
     // prerendered, and nothing else ever names its cache again.
     await clearIsrCache(
@@ -583,7 +591,7 @@ export async function recoverFailedDeployment(input: {
         deploymentId: deployment.id,
       }),
     );
-    if (!failedInRestore) {
+    if (!failedInRestore && !lostClaim) {
       const terminal = await getDeployment(context.get('db'), deployment.id).catch(() => null);
       if (terminal && TERMINAL_DEPLOYMENT_STATUSES.includes(terminal.status)) {
         await deleteCutoverMarkers();
