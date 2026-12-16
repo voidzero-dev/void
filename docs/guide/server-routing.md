@@ -380,6 +380,6 @@ export const PUT = defineHandler(async (c) => {
 - **Limits.** On Cloudflare, every entry point hands the promise to the invocation's own `waitUntil`: the request's or job's `ctx` in Void apps and framework apps, and the Durable Object's state in rooms, durable state and workflows. Workers stops that work 30 seconds after the response ends or the client leaves. On the Node, Bun and Deno targets, the work runs in the server process, and work still running when the process exits is lost.
 - **Prerendering.** When Void prerenders its own pages, work from `getPrerenderPaths()` and from each page finishes before the build moves on. Work started while the body streams, and work in a framework's prerendered pages (Astro, SvelteKit), isn't waited for.
 - **Tests.** [`testEnv.run()`](./testing.md#background-work) waits for the work.
-- **Nuxt and Nitro.** In server routes, import it from `void/handler`.
+- **Nuxt, Nitro and SvelteKit.** In server routes, import it from `void/handler`.
 
 On Cloudflare, `c.executionCtx.waitUntil()` and `waitUntil` from `cloudflare:workers` keep working. Use the one from `void` in code that also runs on a Node target or under `testEnv.run()`.
