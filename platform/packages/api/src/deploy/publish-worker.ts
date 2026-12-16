@@ -23,9 +23,9 @@ import {
   getProjectResources,
 } from '../db.ts';
 import type { Db } from '../db.ts';
+import { DEPLOYMENT_CUTOVER_MS } from '../deployment-execution.ts';
 import type { ApiEnv } from '../env.ts';
 import { createIsrStore } from '../isr-store.ts';
-import { getProjectQueueName } from '../naming.ts';
 import type { DeployLogger } from '../observability/logger.ts';
 import { resolvePlanLimits, workflowScheduleLimitError } from '../plans.ts';
 import { addQueueConsumer, removeQueueConsumer } from '../provisioning/cloudflare-api.ts';
@@ -41,6 +41,8 @@ import {
 import type { provisionBindings } from '../provisioning/provision.ts';
 import { reconcileManagedResources } from '../provisioning/reconcile.ts';
 import { deleteSandboxController, isManagedSandbox } from '../provisioning/sandbox-controller.ts';
+import { getDeployTimeWorker } from '../routing-limits.ts';
+import { queueRouteKey, queueRouteRecord } from '../routing-records.ts';
 import { domainRouteKey, projectRouteKey } from '../routing.ts';
 import { buildRoutingJson, computeDispatchLimits } from '../routing.ts';
 import { finishSecurityScanEnqueue } from '../security/enqueue.ts';
@@ -195,7 +197,7 @@ export async function publishWorkerDeployment(input: {
   const proxyToken = workerBindings.find((b) => b.name === '__VOID_PROXY_TOKEN')?.text;
   const queueConflicts: Array<{ queue: string; ownerScript: string }> = [];
   const projectResources = await getProjectResources(context.get('db'), projectId);
-  await withProjectCutoverFence(deployment.id, async () => {
+  await withProjectCutoverFence(deployment.id, async (txDb, currentOwner) => {
     for (const q of manifest.queues ?? []) {
       const queueBinding = workerBindings.find(
         (binding) => binding.type === 'queue' && binding.name === q.bindingName,
@@ -261,20 +263,24 @@ export async function publishWorkerDeployment(input: {
         .join('; ');
       throw new Error(`queue consumer conflict: ${details}`);
     }
+    // Resolved inside the fence, as the routing switch does, so a plan change or
+    // transfer during the deploy cannot leave the relay on the old plan.
+    const queueLimits = computeDispatchLimits(
+      await resolvePlanLimits(txDb, currentOwner.plan),
+      manifest.limits,
+    );
     for (const outcome of consumerOutcomes) {
       if (!outcome) {
         continue;
       }
-      const queueKey = `queue:${outcome.queueBinding.queue_name}`;
-      await putTrackedRouting(
-        queueKey,
-        JSON.stringify({
-          workerName,
-          projectId,
-          queueName: outcome.q.name,
-          proxyToken,
-        }),
-      );
+      const route = queueRouteRecord({
+        workerName,
+        projectId,
+        queueName: outcome.q.name,
+        proxyToken,
+        limits: queueLimits,
+      });
+      await putTrackedRouting(route.key, route.value);
     }
     const desiredQueueNames = new Set((manifest.queues ?? []).map((queue) => queue.name));
     for (const previousQueue of previousManifest?.queues ?? []) {
@@ -291,7 +297,7 @@ export async function publishWorkerDeployment(input: {
             dispatchWorkerName,
           );
         }
-        await deleteTrackedRouting(`queue:${getProjectQueueName(projectId, previousQueue.name)}`);
+        await deleteTrackedRouting(queueRouteKey(projectId, previousQueue.name));
       }
     }
   });
@@ -340,7 +346,12 @@ export async function publishWorkerDeployment(input: {
       },
       prewarm: async ({ pathname, ttl }, signal) => {
         const url = `https://${slugHost}${pathname}`;
-        const userWorker = context.env.DISPATCH.get(workerName);
+        const userWorker = getDeployTimeWorker(
+          context.env.DISPATCH,
+          workerName,
+          { planLimits: input.planLimits, manifestLimits: manifest.limits },
+          'prewarm',
+        );
         const response = await userWorker.fetch(new Request(url, { signal }));
         // Mirror dispatch's live-miss / background write gate so prewarm
         // cannot seed an entry the edge would refuse. A render that opts
@@ -395,8 +406,8 @@ export async function publishWorkerDeployment(input: {
   //
   // Without the lock, another deployment can take over this cutover and go live
   // while an upload is still in flight, so the upload lands after it. This
-  // deployment checks it still owns the cutover before each host. Once it
-  // finds it does not, it moves no more hosts and puts the moved ones back
+  // deployment checks it still owns the cutover before each batch of hosts.
+  // Once it finds it does not, it moves no more hosts and puts the moved ones back
   // under the lock: compensation stands down for a deployment that lost
   // ownership, so nothing else would. Having lost its cutover, it holds no
   // claim, so only the lock keeps the deployment that took over from going
@@ -456,8 +467,9 @@ export async function publishWorkerDeployment(input: {
   // deployment as live, failed or compensating, all of which stop here.
   // Known gap: a takeover writes its intent inside the admission transaction,
   // before that status commits, and no committed row marks it earlier. Until
-  // it commits, a stale KV read lets one more host move start. Closing that
-  // needs a committed takeover record or the project lock before each move.
+  // it commits, a stale KV read lets one more batch of host moves start.
+  // Closing that needs a committed takeover record or the project lock before
+  // each batch.
   const assertOwnsCutover = async (): Promise<void> => {
     const intent = parseCutoverMarker(
       await context.env.ROUTING.get(cutoverIntentKey(deployment.id)),
@@ -467,8 +479,14 @@ export async function publishWorkerDeployment(input: {
     }
     await assertDeploymentCanProceed(context.get('db'), deployment.id, projectId);
   };
+  // Host moves may run past the run's deadline, into time the application
+  // upload cannot spend. A large upload otherwise left the hosts too little
+  // time to start.
+  const cutoverDeadline =
+    input.deadline === undefined ? undefined : input.deadline + DEPLOYMENT_CUTOVER_MS;
   input.currentStep = 'durable_objects';
   markPhase('durable_objects');
+  const hostsStartedAt = Date.now();
   try {
     // Only release uploads need the unlocked pass. Idle scripts are small,
     // and carry no deployment identity: publish them inside the cutover fence
@@ -482,15 +500,20 @@ export async function publishWorkerDeployment(input: {
       projectId,
       deployment.id,
       manifest,
-      undefined,
-      input.deadline,
-      projectResources.filter((resource) => activeClasses.has(resource.binding_name)),
-      assertOwnsCutover,
+      {
+        deadline: cutoverDeadline,
+        resources: projectResources.filter((resource) => activeClasses.has(resource.binding_name)),
+        beforeHost: assertOwnsCutover,
+      },
     );
     await assertDeploymentCanProceed(context.get('db'), deployment.id, projectId);
   } catch (error) {
     await restoreHostsIfSuperseded(error);
   }
+  // The routing switch's provider writes must leave compensation as long as
+  // the host moves took, to move them back before the invocation ends.
+  const routingDeadline =
+    cutoverDeadline === undefined ? undefined : cutoverDeadline - (Date.now() - hostsStartedAt);
   input.currentStep = 'routing_switch';
   markPhase('routing_switch');
   await withProjectCutoverFence(deployment.id, async (txDb, currentOwner) => {
@@ -531,7 +554,7 @@ export async function publishWorkerDeployment(input: {
       deployment.id,
       manifest,
       undefined,
-      input.deadline,
+      routingDeadline,
     );
     await putTrackedRouting(projectRouteKey(project), routingJson);
     input.routingSwitched = true;
@@ -793,6 +816,22 @@ export async function publishWorkerDeployment(input: {
     // still protects live hashes. Shared Worker modules that no deployment
     // references any more go too.
     input.orphanSweepAfterResponse = async () => {
+      // Modules first: the cleanup below grows with the project's history, and a
+      // run that ends during it would otherwise never collect them.
+      try {
+        const collected = await collectWorkerModules(
+          context.get('db'),
+          context.env.STATIC_ASSETS_R2,
+          projectId,
+        );
+        if (collected > 0) {
+          input.logger.info('retention_cleanup', 'worker_modules_collected', { count: collected });
+        }
+      } catch (e) {
+        input.logger.warn('retention_cleanup', 'worker_module_collection_failed', {
+          err: e instanceof Error ? e.message : String(e),
+        });
+      }
       const isrStore = createIsrStore(context.env.STATIC_ASSETS_R2, context.env.ISR_CACHE);
       for (const evictedDeploymentId of isrEvictions) {
         await clearIsrCache(isrStore, projectId, evictedDeploymentId).catch((e: unknown) =>
@@ -812,20 +851,6 @@ export async function publishWorkerDeployment(input: {
             err: e instanceof Error ? e.message : String(e),
           });
         }
-      }
-      try {
-        const collected = await collectWorkerModules(
-          context.get('db'),
-          context.env.STATIC_ASSETS_R2,
-          projectId,
-        );
-        if (collected > 0) {
-          input.logger.info('retention_cleanup', 'worker_modules_collected', { count: collected });
-        }
-      } catch (e) {
-        input.logger.warn('retention_cleanup', 'worker_module_collection_failed', {
-          err: e instanceof Error ? e.message : String(e),
-        });
       }
     };
   }

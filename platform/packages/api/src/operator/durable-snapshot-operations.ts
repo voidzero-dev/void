@@ -30,7 +30,7 @@ import { preview } from './common.ts';
  *
  * The subrequest limit bounds a call too. See `R2CallBudget`.
  */
-export const MATERIALIZE_BUDGET_MS = 240_000;
+const MATERIALIZE_BUDGET_MS = 240_000;
 
 /**
  * Copy the modules of every stored Durable Object release back under its own

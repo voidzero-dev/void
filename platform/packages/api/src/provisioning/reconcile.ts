@@ -29,16 +29,11 @@ export async function reconcileManagedResources(
   if (verifyHosts) {
     await verifyManagedDurableObjects(env, db, projectId, deploymentId, manifest, resources);
   } else {
-    await reconcileManagedDurableObjects(
-      env,
-      db,
-      projectId,
-      deploymentId,
-      manifest,
+    await reconcileManagedDurableObjects(env, db, projectId, deploymentId, manifest, {
       recordUndo,
       deadline,
       resources,
-    );
+    });
   }
   const workflows = resources.filter((resource) => resource.type === 'workflow');
   if (!workflows.length) {

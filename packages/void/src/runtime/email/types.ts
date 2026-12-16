@@ -51,7 +51,8 @@ export interface SendEmailOptions {
   /**
    * Deduplicates a platform send for 30 days. Reuse the same key and message
    * when checking an uncertain attempt; a changed message is a conflict.
-   * Native Cloudflare bindings do not provide this guarantee.
+   * Only a Void platform can deduplicate: a native Cloudflare deploy returns
+   * `PLATFORM_REQUIRED` without sending.
    */
   idempotencyKey?: string;
   /**
@@ -73,6 +74,7 @@ export type SendEmailErrorCode =
   | 'MIME_ERROR'
   | 'QUOTA_EXCEEDED'
   | 'IDEMPOTENCY_CONFLICT'
+  | 'PLATFORM_REQUIRED'
   | 'OUTCOME_UNKNOWN'
   | 'UPSTREAM_ERROR';
 

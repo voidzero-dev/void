@@ -782,8 +782,8 @@ export async function sendEmail(opts: SendEmailOptions): Promise<SendEmailResult
   if (sendBinding) {
     if (opts.idempotencyKey !== undefined) {
       return err(
-        'MIME_ERROR',
-        'email: idempotencyKey requires a Void platform; the native Cloudflare binding cannot deduplicate sends.',
+        'PLATFORM_REQUIRED',
+        'email: idempotencyKey is only available on a Void platform. The native Cloudflare SEND_EMAIL binding cannot deduplicate sends, so nothing was sent. Remove idempotencyKey or deploy to a Void platform.',
       );
     }
     return sendViaBinding(sendBinding, normalized.from.email, recipients, raw, messageId);

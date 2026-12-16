@@ -750,3 +750,33 @@ export function parseSecurityUsdText(text: string): number | null | undefined {
   }
   return Number(amount);
 }
+
+/**
+ * `zeroTrust.publicApproval` as copy about a public request sees it. Under `project` a project
+ * admin or owner can bypass the scan and clear an urgent finding by hand; otherwise only a
+ * platform administrator can. `null`: unknown (an invalid saved configuration, or a status
+ * the CLI could not read), so copy names the platform administrator, who always can.
+ */
+export type PublicApprovalMode = 'project' | 'admin' | null;
+
+/** The command a project admin or owner runs to bypass the scan. */
+export const PUBLIC_BYPASS_COMMAND = 'void project zero-trust bypass --reason "…"';
+
+/** Who can bypass the scan, to start a sentence. */
+export function publicBypasser(mode: PublicApprovalMode): string {
+  return mode === 'project' ? 'A project admin or owner' : 'A platform administrator';
+}
+
+/** The bypass offered to a project member after "…, or ", ending with `how` (`.`, `: <command>`). */
+export function publicBypassOffer(mode: PublicApprovalMode, how: string): string {
+  return mode === 'project'
+    ? `bypass the scan${how}`
+    : 'ask a platform administrator to bypass the scan.';
+}
+
+/** How a project member clears an urgent finding without a fix, after "…, or ". */
+export function urgentDismissalOffer(mode: PublicApprovalMode): string {
+  return mode === 'project'
+    ? 'as false-positive or accepted-risk with a comment'
+    : 'ask a platform administrator to resolve it as false-positive or accepted-risk';
+}

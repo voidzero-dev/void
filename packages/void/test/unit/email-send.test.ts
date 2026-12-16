@@ -1298,7 +1298,10 @@ describe('sendEmail platform idempotency', () => {
     );
     expect(result).toMatchObject({
       ok: false,
-      error: { code: 'MIME_ERROR', message: expect.stringContaining('native Cloudflare') },
+      error: {
+        code: 'PLATFORM_REQUIRED',
+        message: expect.stringContaining('only available on a Void platform'),
+      },
     });
     expect(send).not.toHaveBeenCalled();
   });

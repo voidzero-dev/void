@@ -243,16 +243,45 @@ The [testing guide](../../../docs/guide/testing.md) shows usage.
     created, including ones only another room reached, without running `onClose`.
   - Room code runs in workerd, so `vi.mock()`, spies, fake timers, the debugger and
     coverage don't reach it. Only string, number and boolean `vars` reach it.
-- **Not covered.** These need the built Worker:
-  - middleware;
-  - route handlers over HTTP;
-  - real Better Auth sessions.
-
-  A later `createTestApp()` could build the Worker once per file and expose `fetch`, as
-  Void's integration tests do.
-
 - **Later.** A `runWithEnv(env, fn)` export could put the same scope around bindings from
   `@cloudflare/vitest-pool-workers`, once that supports Vitest 5.
+
+## Built Worker tests (2026-12-14)
+
+`createTestApp()` covers middleware, HTTP routes, pages, assets and real Better Auth
+sessions. Tests run in Node and send requests through `@cloudflare/test-server` to
+workerd. Keeping this separate from `createTestEnv()` lets function tests keep their
+Node request scope, fast resets and module mocks. A built Worker sees Node fetch mocks
+only for outbound HTTP requests.
+
+- Build once before running the suite so every file can use the same artifact. Use the
+  default Worker from Cloudflare Build Output. Void Pages, TanStack Start, React Router
+  and vinext produce it. Pages can prerender into the Worker's assets. Reject static
+  sites without a Worker, SvelteKit, Nuxt, Analog, Astro and Node.js, Bun and Deno targets.
+- Copy the root config and default Worker to a temporary project. Build Output rejects
+  symlinks. The copy keeps deploy artifacts unchanged, isolates the server from the
+  project's env files and lets tests add framework queue producers. Storage starts
+  empty, so local D1 IDs don't matter. Reserve server env keys as preview does. Apply explicit `vars` before
+  dropping unset secrets so resource names stay protected. Supply a fixed test secret
+  for Better Auth when omitted.
+- Remove Hyperdrive bindings without a local connection string so a provisioned Worker
+  can start without credentials. Miniflare reads shell overrides even for configured
+  connections. Check for these before startup and reset without modifying the shell.
+- The server can open a Cloudflare proxy at startup and on reset. Disable remote access
+  on bindings with local implementations and replace remote-only bindings with a Worker
+  that throws when called. Check the binding list against the pinned test server when
+  updating it.
+- Apply Void migrations to the app's D1 and resolve the Better Auth schema once per test
+  app. The auth config gets the Worker's vars, with explicit `vars` replacing declared
+  ones, so the tables include the fields the Worker adds. A deploy instead applies the
+  schema that the build resolved from its shell, so the two agree when the build sees
+  the same values. Reset recreates storage, refreshes the URL and bindings and applies
+  migrations again. Skip the restart until a test uses `fetch`, `url` or `env`. Reading
+  `logs` alone leaves a fresh app untouched. Disposal and failed startup both close the
+  server and remove its temporary project.
+- Keep the public types independent of the server. Leave auxiliary Workers, custom remote
+  fakes, scheduled events, workflow introspection and direct Durable Object storage access
+  outside this API. Use `void/email/testing` for inbound email.
 
 ## Tests
 
@@ -269,7 +298,9 @@ The [testing guide](../../../docs/guide/testing.md) shows usage.
   caller's user, closes from either side running `onClose`, rejected connections, hook
   errors, one instance per id and `reset()`. It also checks that a cached build is reused
   and that editing the room or a file it imports builds again.
-- `test/integration/vitest-app.test.ts` runs `vp test` in a copy of a playground app
+- `test/integration/testing-app.test.ts` exercises the built Worker, local storage and
+  reset, real sessions, outbound HTTP mocks, remote stubs, errors and cleanup.
+- `test/integration/vitest-app.test.ts` builds and typechecks a Pages test and runs `vp test` in a copy of a playground app
   against the built package. That covers the export, the schema-aware `void/db` and
   `reset()`. Another case drives the websockets playground's chat room.
 - `test/integration/websocket-room-db.test.ts` is the regression test for `void/db` inside a

@@ -16,7 +16,6 @@ export type {
   DeployWorkerStoreUploadResponse,
   DeployWorkerUploadRequest,
   DeployWorkerUploadResponse,
-  DeployWorkerUploadUrl,
   HeaderRule,
   LiveManifestMeta,
   QueueMeta,

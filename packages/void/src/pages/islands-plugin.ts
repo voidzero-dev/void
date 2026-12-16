@@ -27,6 +27,8 @@ export {
 type VoidMdPluginApi = {
   clientEntryId?: string;
   getClientScripts?(): Map<string, unknown>;
+  /** `'sha256-…'` sources for the inline scripts Markdown pages carry. */
+  cspScriptHashes?: Array<string>;
 };
 
 export type VoidMdPlugin = {

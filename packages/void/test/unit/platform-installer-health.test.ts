@@ -1,5 +1,6 @@
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import { PLATFORM_HEALTH_HOSTNAME_LABEL } from '@void/platform';
-import { beforeEach, expect, it, vi } from 'vite-plus/test';
+import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 import { verifyPlatformHealth } from '../../src/cli/platform-installer-health.ts';
 
 const wait = vi.hoisted(() => vi.fn(async (_milliseconds: number) => {}));
@@ -9,6 +10,7 @@ vi.mock('node:timers/promises', async (importOriginal) => ({
 }));
 
 beforeEach(() => wait.mockClear());
+afterEach(() => vi.unstubAllEnvs());
 
 const api = 'https://api.example.com';
 const proxy = 'https://proxy.example.com';
@@ -45,7 +47,7 @@ it('retries a transient transport failure without repeating successful health pr
   await expect(check(fetcher)).resolves.toBeUndefined();
   expect(calls.filter((url) => url === `${proxy}/health`)).toHaveLength(2);
   expect(calls.filter((url) => url === `${api}/health`)).toHaveLength(1);
-  expect(wait.mock.calls).toEqual([[250]]);
+  expect(wait.mock.calls.map(([ms]) => ms)).toEqual([250]);
 });
 
 it('identifies the unreachable endpoint after bounded transport retries', async () => {
@@ -63,15 +65,211 @@ it('identifies the unreachable endpoint after bounded transport retries', async 
     cause: failure,
   });
   expect(String(error)).not.toContain('private-probe');
-  expect(wait.mock.calls).toEqual([[250], [500]]);
+  expect(wait.mock.calls.map(([ms]) => ms)).toEqual([250, 500]);
 });
 
 const dispatch = `https://${PLATFORM_HEALTH_HOSTNAME_LABEL}.apps.example.com/health`;
+const defaultDeny = () =>
+  new Response(
+    '<title>Blocked by this account&#39;s &#60;strong&#62;Default-Deny&#60;/strong&#62; policy.</title><script>var b={errorCode: 1050};</script>untrusted-response-content',
+    {
+      status: 403,
+      headers: { server: 'cloudflare', 'content-type': 'text/html; charset=UTF-8' },
+    },
+  );
+
 const accessLogin = () =>
   new Response(null, {
     status: 302,
     headers: { Location: 'https://team.cloudflareaccess.com/cdn-cgi/access/login/dispatch' },
   });
+
+it('reports the first Access retry once across concurrent health checks', async () => {
+  const onProgress = vi.fn();
+  const blocked = new Set<string>();
+  await verifyPlatformHealth(
+    api,
+    'installation',
+    proxy,
+    'apps.example.com',
+    '1.2.1',
+    2,
+    'private-probe',
+    async (input) => {
+      const url = String(input);
+      if (blocked.has(url)) {
+        return healthy(url);
+      }
+      blocked.add(url);
+      return url === dispatch ? accessLogin() : defaultDeny();
+    },
+    undefined,
+    { accountName: 'Team', workers: [], onProgress },
+  );
+  expect(blocked.size).toBeGreaterThan(1);
+  expect(onProgress).toHaveBeenCalledTimes(1);
+  expect(onProgress).toHaveBeenCalledWith('Waiting for Cloudflare Access rules to propagate…');
+});
+
+it.each(['Access', 'transport'])(
+  'stops a pending %s retry when another probe fails',
+  async (kind) => {
+    let resume!: () => void;
+    const paused = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    const waiting = new Promise<void>((resolve) => {
+      wait.mockImplementationOnce(async () => {
+        resolve();
+        await paused;
+      });
+    });
+    let apiCalls = 0;
+    const verification = check(async (input) => {
+      const url = String(input);
+      if (url === `${api}/health` && ++apiCalls === 1) {
+        if (kind === 'Access') {
+          return defaultDeny();
+        }
+        throw new TypeError('temporary failure');
+      }
+      if (url === `${proxy}/health`) {
+        await waiting;
+        throw new TypeError('proxy unavailable');
+      }
+      return healthy(url);
+    });
+    await expect(verification).rejects.toThrow(`could not reach ${proxy}/health`);
+    resume();
+    await nextTurn();
+    expect(apiCalls).toBe(1);
+  },
+);
+
+it('cancels other probes on a terminal HTTP failure', async () => {
+  let attempts = 0;
+  let dispatchSignal: AbortSignal | null | undefined;
+  await expect(
+    check(async (input, init) => {
+      const url = String(input);
+      if (url === dispatch) {
+        dispatchSignal = init?.signal;
+        attempts++;
+        return accessLogin();
+      }
+      return url === `${proxy}/health` ? new Response(null, { status: 500 }) : healthy(url);
+    }),
+  ).rejects.toThrow('Proxy health check failed');
+  expect(dispatchSignal?.aborted).toBe(true);
+  expect(attempts).toBeLessThan(31);
+});
+
+it.each([
+  `${api}/health`,
+  `${api}/.well-known/void-platform`,
+  `${proxy}/health`,
+  dispatch,
+  'https://mail.example.com/health',
+])('retries only the probe blocked by Default-Deny at %s', async (blocked) => {
+  const calls: Array<string> = [];
+  const fetcher = async (input: string | URL | Request) => {
+    const url = String(input);
+    const first = !calls.includes(url);
+    calls.push(url);
+    if (url === blocked && first) {
+      return defaultDeny();
+    }
+    return url === 'https://mail.example.com/health'
+      ? Response.json({
+          installationId: 'installation',
+          platformVersion: '1.2.1',
+          emailProtocolVersion: 1,
+        })
+      : healthy(url);
+  };
+  await verifyPlatformHealth(
+    api,
+    'installation',
+    proxy,
+    'apps.example.com',
+    '1.2.1',
+    2,
+    'private-probe',
+    fetcher,
+    undefined,
+    { accountName: 'Team', workers: [], emailGatewayUrl: 'https://mail.example.com' },
+  );
+  expect(calls).toHaveLength(6);
+  expect(calls.at(-1)).toBe(blocked);
+  expect(wait.mock.calls.map(([ms]) => ms)).toEqual([2000]);
+});
+
+it('shares the dispatch retry limit across Default-Deny and Access redirects', async () => {
+  let attempts = 0;
+  await expect(
+    check(async (input) => {
+      if (String(input) !== dispatch) {
+        return healthy(String(input));
+      }
+      return ++attempts % 2 ? defaultDeny() : accessLogin();
+    }),
+  ).rejects.toThrow('Default-Deny, error 1050');
+  expect(attempts).toBe(31);
+  expect(wait).toHaveBeenCalledTimes(30);
+});
+
+it.each([
+  'https://api.example.com/health',
+  'https://api.example.com/.well-known/void-platform',
+  'https://proxy.example.com/health',
+  'https://void-example-dispatch.account.workers.dev/health',
+])(
+  'explains Cloudflare account Default-Deny at %s without exposing response content',
+  async (blockedUrl) => {
+    vi.stubEnv('CF_ACCESS_CLIENT_ID', 'unrelated-service-id');
+    vi.stubEnv('CF_ACCESS_CLIENT_SECRET', 'unrelated-service-secret');
+    const requests: Array<Headers> = [];
+    const fetcher = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      requests.push(new Headers(init?.headers));
+      return url === blockedUrl ? defaultDeny() : healthy(url);
+    }) as typeof fetch;
+    const failure = await verifyPlatformHealth(
+      api,
+      'installation',
+      proxy,
+      'account.workers.dev',
+      '1.2.1',
+      2,
+      'probe-token',
+      fetcher,
+      'https://void-example-dispatch.account.workers.dev',
+      {
+        accountName: 'Example account',
+        workers: ['legacy-api-123', 'custom-proxy', 'custom-dispatch'],
+        resumeCommand: 'void-dev platform install --resume --name example-a1b2c3d4',
+      },
+    ).catch((error: unknown) => error);
+
+    expect(wait).toHaveBeenCalledTimes(30);
+    expect(failure).toBeInstanceOf(Error);
+    const message = String(failure);
+    expect(message).toContain(new URL(blockedUrl).origin);
+    expect(message).toContain('Cloudflare Access blocked the platform health checks');
+    expect(message).toContain('error 1050');
+    expect(message).toContain('account "Example account"');
+    expect(message).toContain('legacy-api-123, custom-proxy, custom-dispatch');
+    expect(message).toContain('void-dev platform install --resume --name example-a1b2c3d4');
+    expect(message).not.toContain('untrusted-response-content');
+    expect(message).not.toContain('probe-token');
+    expect(message).not.toContain('https://test.account.workers.dev');
+    expect(
+      requests.every(
+        (headers) => !headers.has('CF-Access-Client-Id') && !headers.has('CF-Access-Client-Secret'),
+      ),
+    ).toBe(true);
+  },
+);
 
 it('waits for a new Access health exception to take effect on dispatch', async () => {
   const calls: Array<string> = [];
@@ -85,7 +283,7 @@ it('waits for a new Access health exception to take effect on dispatch', async (
   await expect(check(fetcher)).resolves.toBeUndefined();
   expect(calls.filter((url) => url === dispatch)).toHaveLength(3);
   expect(calls.filter((url) => url === `${api}/health`)).toHaveLength(1);
-  expect(wait.mock.calls).toEqual([[2000], [2000]]);
+  expect(wait.mock.calls.map(([ms]) => ms)).toEqual([2000, 2000]);
 });
 
 it('reports a dispatch health check that Access keeps redirecting to login', async () => {

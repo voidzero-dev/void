@@ -131,7 +131,7 @@ export class ReleasePackError extends Error {
 }
 
 /** Why a pack read fell back to the store. */
-export type PackFallback = 'missing' | 'size' | 'unreadable';
+type PackFallback = 'missing' | 'size' | 'unreadable';
 
 /**
  * Whether a release pack read is in flight, and once the pack was opened,

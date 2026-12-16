@@ -1,4 +1,4 @@
-import { isSecurityModelId } from '@void/platform/security-models';
+import { currentSecurityModelId, isSecurityModelId } from '@void/platform/security-models';
 import type { SecurityPolicy } from '@void/platform/security-policy';
 import { DurableObject } from 'cloudflare:workers';
 import { armAlarmBy } from '../alarm.ts';
@@ -259,7 +259,9 @@ export async function runSecurityScanQueue(
   const cfRunning = new Map<string, number>();
   for (const scan of view.running) {
     if (isWorkersAi(scan.modelUsed)) {
-      cfRunning.set(scan.modelUsed, (cfRunning.get(scan.modelUsed) ?? 0) + 1);
+      // Keyed like the proxy rate bucket: a scan claimed before a rename counts as its replacement.
+      const model = currentSecurityModelId(scan.modelUsed) ?? scan.modelUsed;
+      cfRunning.set(model, (cfRunning.get(model) ?? 0) + 1);
     }
   }
   let slots = policy.limits.concurrency - view.running.length;

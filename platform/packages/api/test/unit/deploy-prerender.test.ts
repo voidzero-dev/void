@@ -77,7 +77,7 @@ describe('prewarmPages', () => {
       {
         event: 'prerender_warning',
         message:
-          'Skipped prerendering: 1 page failed (/4). These pages render on their first request.',
+          'Skipped prerendering: 1 page failed (/4: render failed). These pages render on their first request.',
       },
       { event: 'prerender_done' },
     ]);

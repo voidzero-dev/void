@@ -23,9 +23,8 @@ import {
   TERMINAL_DEPLOYMENT_STATUSES,
 } from '../db.ts';
 import type { Db } from '../db.ts';
-import { DEPLOYMENT_COMPENSATION_RESERVE_MS } from '../deployment-execution.ts';
+import { DEPLOYMENT_CUTOVER_MS } from '../deployment-execution.ts';
 import type { ApiEnv } from '../env.ts';
-import { getProjectQueueName } from '../naming.ts';
 import { resolvePlanLimits } from '../plans.ts';
 import { requireProjectCapability } from '../project-access.ts';
 import { ProjectRequiresNormalizationError, requireNormalizedProject } from '../project-state.ts';
@@ -41,7 +40,12 @@ import {
 } from '../provisioning/durable-objects.ts';
 import { reconcileManagedResources } from '../provisioning/reconcile.ts';
 import { requestRotationIfReplacingUntrustedCode } from '../proxy-token-rotation.ts';
-import { recentAssetDeploymentsKey, RECENT_ASSET_DEPLOYMENT_LIMIT } from '../routing-records.ts';
+import {
+  recentAssetDeploymentsKey,
+  RECENT_ASSET_DEPLOYMENT_LIMIT,
+  queueRouteKey,
+  queueRouteRecord,
+} from '../routing-records.ts';
 import { domainRouteKey, projectRouteKey } from '../routing.ts';
 import { buildRoutingJson, buildStaticRoutingJson, computeDispatchLimits } from '../routing.ts';
 import { deployments, projects } from '../schema.ts';
@@ -325,7 +329,7 @@ async function detachProjectQueue(
       dispatchWorkerName,
     );
   }
-  await env.ROUTING.delete(`queue:${getProjectQueueName(projectId, queueName)}`);
+  await env.ROUTING.delete(queueRouteKey(projectId, queueName));
 }
 
 /**
@@ -473,10 +477,14 @@ export async function replayDeploymentCutover(
     if (consumer.status === 'conflict') {
       throw new Error(`queue consumer conflict: ${queue.name} owned by ${consumer.ownerScript}`);
     }
-    await env.ROUTING.put(
-      `queue:${getProjectQueueName(project.id, queue.name)}`,
-      JSON.stringify({ workerName, projectId: project.id, queueName: queue.name, proxyToken }),
-    );
+    const route = queueRouteRecord({
+      workerName,
+      projectId: project.id,
+      queueName: queue.name,
+      proxyToken: proxyToken ?? undefined,
+      limits: computeDispatchLimits(planLimits, manifest.limits),
+    });
+    await env.ROUTING.put(route.key, route.value);
   }
 
   for (const queueName of historicalQueueNames) {
@@ -518,15 +526,12 @@ export type SandboxDrainDeploymentSettlement = Readonly<{
 /** A rollback lease left `running` this long is treated as abandoned. */
 const ROLLBACK_LEASE_STALE_MS = 30 * 60 * 1000;
 
-/** Time a restore leaves after its host moves for the locked finish. */
-const HOST_RESTORE_FINISH_MS = 60_000;
-
 /**
  * When host moves that restore a deployment under a claim must end: before
  * the claim taken at `claimedAt` looks abandoned after `staleMs`, and in a
- * queued run, a minute before its invocation ends so the locked finish fits.
- * `runDeadline` is the run's upload deadline, which comes
- * `DEPLOYMENT_COMPENSATION_RESERVE_MS` before the invocation ends.
+ * queued run, at its cutover deadline, `DEPLOYMENT_CUTOVER_MS` past the run's
+ * upload deadline `runDeadline`. The invocation's last 90 seconds are left
+ * for the locked finish.
  */
 export function hostRestoreDeadline(
   claimedAt: number,
@@ -536,10 +541,7 @@ export function hostRestoreDeadline(
   const claimEnds = claimedAt + staleMs;
   return runDeadline === undefined
     ? claimEnds
-    : Math.min(
-        claimEnds,
-        runDeadline + DEPLOYMENT_COMPENSATION_RESERVE_MS - HOST_RESTORE_FINISH_MS,
-      );
+    : Math.min(claimEnds, runDeadline + DEPLOYMENT_CUTOVER_MS);
 }
 
 /** What a drain claimed under the lock, to restore outside it. */

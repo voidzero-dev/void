@@ -75,7 +75,7 @@ export async function runStaticDeploy(
   fallbackRules?: Array<DevRedirectRule>,
   routing?: RoutingConfig,
   cliLog?: CliLogger,
-  warnIgnoredCloudflare?: (manifest: DeployManifest) => void,
+  assertCloudflareBindingsProvided?: (manifest: DeployManifest) => void,
   /**
    * Explicit `routing.notFound`. Normally carried by `routing`, but the
    * "all pages prerendered -> static" redirect in `runFullDeploy` passes
@@ -163,7 +163,7 @@ export async function runStaticDeploy(
     mode: 'static',
     durationMs: Date.now() - packageStartedAt,
   });
-  warnIgnoredCloudflare?.(manifest);
+  assertCloudflareBindingsProvided?.(manifest);
   const result = await streamDirectR2Deploy({
     client,
     projectId: config.projectId,

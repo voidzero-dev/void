@@ -28,11 +28,11 @@ export function isVisitTraffic(value: string): value is VisitTraffic {
 }
 
 /** Rows in each top list. */
-export const VISIT_TOP_LIMIT = 10;
+const VISIT_TOP_LIMIT = 10;
 /** Named bot labels kept in `bots.labels`; the rest fold into `other`. */
-export const VISIT_BOT_LABEL_LIMIT = 6;
+const VISIT_BOT_LABEL_LIMIT = 6;
 
-export type VisitTopListName = 'pages' | 'referrers' | 'countries' | 'devices' | 'browsers';
+type VisitTopListName = 'pages' | 'referrers' | 'countries' | 'devices' | 'browsers';
 export type VisitQueryName = 'series' | VisitTopListName | 'breakdown';
 
 // Fixed column per top list; nothing user-supplied picks a column.
@@ -207,7 +207,7 @@ export function buildVisitBreakdownQuery(input: VisitBreakdownQueryInput): Visit
 
 // Rows as Analytics Engine returns them. Numbers can arrive as strings (64-bit
 // integers are quoted in JSON), so every field is read through count() or text().
-export interface VisitSeriesRow {
+interface VisitSeriesRow {
   bucket?: unknown;
   kind?: unknown;
   bot_label?: unknown;
@@ -215,7 +215,7 @@ export interface VisitSeriesRow {
   views?: unknown;
 }
 
-export interface VisitTopRow {
+interface VisitTopRow {
   value?: unknown;
   views?: unknown;
 }
@@ -302,7 +302,7 @@ export interface ProjectAnalyticsBody {
   stale?: VisitStale;
 }
 
-export interface VisitStale {
+interface VisitStale {
   /** ISO time the numbers were read. */
   cachedAt: string;
   reason: 'rate_limited';
@@ -328,7 +328,7 @@ function text(value: unknown): string {
 }
 
 /** ISO time without milliseconds, as `2026-11-29T12:00:00Z`. */
-export function visitTime(date: Date): string {
+function visitTime(date: Date): string {
   return `${date.toISOString().slice(0, 19)}Z`;
 }
 
@@ -495,7 +495,7 @@ export function buildVisitBody(input: VisitBodyInput): ProjectAnalyticsBody {
 }
 
 /** One `GET /projects/:id/analytics/breakdown` row; only the `by` columns are set. */
-export interface VisitBreakdownRow {
+interface VisitBreakdownRow {
   path?: string;
   /** `''`: no user agent stored (an older row or no header). */
   userAgent?: string;

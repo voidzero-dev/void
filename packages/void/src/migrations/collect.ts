@@ -37,7 +37,7 @@ export function collectMigrations(migrationsDir: string): Array<{ name: string; 
     }));
 }
 
-export type DrizzleJournalEntry = {
+type DrizzleJournalEntry = {
   idx: number;
   version: string;
   when: number;

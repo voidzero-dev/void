@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vite-plus/test';
 import { securityScanWantsFallback } from '../../src/security/fallback.ts';
 import { resolveSecurityScanModel, securityCfDefaultModel } from '../../src/security/models.ts';
 
-const CF = '@cf/deepseek-ai/deepseek-v4.1-flash-1017';
+const CF = '@cf/deepseek-ai/deepseek-v4.1-flash-1214';
 const CF_2 = '@cf/zai-org/glm-5.3';
 const OPUS = 'anthropic/claude-opus-5.5';
 

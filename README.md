@@ -46,12 +46,24 @@ Read the [Void documentation](https://void.cloud) online or use the Markdown gui
 
 ## Contributing
 
+Install Vite+ using the [official Homebrew tap](https://viteplus.dev/guide/homebrew) or follow the [Vite+ installation guide](https://viteplus.dev/guide/) for other options.
+
+```sh
+brew tap voidzero-dev/vite-plus https://github.com/voidzero-dev/vite-plus
+brew install voidzero-dev/vite-plus/vp
+vp
+```
+
+Open a new terminal after setup, then clone and build Void.
+
 ```sh
 git clone https://github.com/voidzero-dev/void.git
 cd void
 vp install
 vp run build:all
 ```
+
+Alternatively, skip the global install and run `pnpm install && pnpm vp run build:all` from the cloned repository. Use `pnpm vp` in place of `vp` for subsequent commands.
 
 Use `vp run dev:docs` to preview the docs. See [TESTING.md](./TESTING.md) for verification, [Platform Development](./platform/meta/development/README.md) for platform changes, and [operations](./platform/meta/operations.md) for repository deployments.
 

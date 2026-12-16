@@ -73,6 +73,7 @@ const referenceItems: Array<SidebarItem> = [
     items: [
       { text: 'Project Structure', link: '/reference/structure' },
       { text: 'Resource Inference', link: '/reference/resource-inference' },
+      { text: 'Cloudflare Keys on a Platform', link: '/reference/cloudflare-platform-support' },
     ],
   },
   {
@@ -307,6 +308,7 @@ export default extendConfig(
             collapsed: false,
             items: [
               { text: 'Server Routing', link: '/guide/server-routing' },
+              { text: 'Request State', link: '/guide/request-state' },
               {
                 text: 'Pages Routing',
                 collapsed: true,
@@ -318,6 +320,10 @@ export default extendConfig(
                   { text: 'Not Found & Errors', link: '/guide/pages-routing/errors' },
                   { text: 'View Transitions', link: '/guide/pages-routing/view-transitions' },
                   { text: 'Head Management', link: '/guide/pages-routing/head' },
+                  {
+                    text: 'Content Security Policy',
+                    link: '/guide/pages-routing/content-security-policy',
+                  },
                   { text: 'Islands', link: '/guide/pages-routing/islands' },
                   { text: 'Markdown', link: '/guide/pages-routing/markdown' },
                 ],

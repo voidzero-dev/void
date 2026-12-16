@@ -14,7 +14,7 @@ export type AnalyticsFilters = Readonly<{
   traffic: VisitTraffic;
 }>;
 
-export const DEFAULT_FILTERS: AnalyticsFilters = { range: '7d', host: null, traffic: 'human' };
+const DEFAULT_FILTERS: AnalyticsFilters = { range: '7d', host: null, traffic: 'human' };
 
 /** The ranges the page links to, shortest first. */
 export const RANGE_IDS = Object.keys(VISIT_RANGES) as Array<VisitRangeId>;
@@ -32,7 +32,7 @@ function isVisitTraffic(value: string): value is VisitTraffic {
 const HOST_CHARS = 'abcdefghijklmnopqrstuvwxyz0123456789-';
 
 /** A lowercase DNS name: dot-separated labels of letters, digits and inner hyphens. */
-export function isHostname(value: string): boolean {
+function isHostname(value: string): boolean {
   if (value.length === 0 || value.length > 253) {
     return false;
   }

@@ -127,8 +127,7 @@ export const POST = GET;
   write('routes/me.ts', route);
   write(
     'routes/identity.ts',
-    `import { defineHandler } from 'void';
-import { getAccessIdentity } from 'void/auth/access-identity';
+    `import { defineHandler, getAccessIdentity } from 'void';
 export const GET = defineHandler((c) => Response.json(getAccessIdentity(c.req.raw)));
 `,
   );
@@ -207,6 +206,10 @@ export default defineMiddleware(async (c, next) => {
   write(
     'routes/session-count.ts',
     "import { env } from 'cloudflare:workers';\nexport const GET = async () => Response.json(await env.DB.prepare('select count(*) as count from session').first('count'));\n",
+  );
+  write(
+    'routes/user-count.ts',
+    "import { env } from 'cloudflare:workers';\nexport const GET = async () => Response.json(await env.DB.prepare('select count(*) as count from user').first('count'));\n",
   );
   return root;
 }
@@ -609,8 +612,7 @@ function describeApp(mode: 'dev' | 'production') {
         expect(await sessionCount()).toBe(before - 1);
       });
 
-      // In dev, routing rebuilds a rewritten response to add its trace header, which fails for a 101.
-      it.skipIf(mode === 'dev')('gives an upgrade through c.rewrite() its user', async () => {
+      it('gives an upgrade through c.rewrite() its user', async () => {
         const token = await sign({ email: 'rewrite@example.test' });
         const before = await sessionCount();
         const cookieless = await upgrade('/rewritten-socket', token);
@@ -767,7 +769,7 @@ describe('a production build behind Void platform dispatch', () => {
 
   beforeAll(async () => {
     dispatched = {
-      'cf-access-jwt-assertion': await sign(),
+      'cf-access-jwt-assertion': 'void-stripped',
       'void-access-email': 'Person@Example.test',
       'void-access-sub': 'person-id',
       'void-access-name': encodeURIComponent('Person Example'),
@@ -826,10 +828,18 @@ describe('a production build behind Void platform dispatch', () => {
   });
 
   it("cloudflareAccess() refuses an identity verified for an audience the app doesn't accept", async () => {
+    const users = async () => (await fetch(`${server.base}/user-count`)).json<number>();
+    const before = await users();
     const response = await fetch(`${server.base}/me`, {
-      headers: { ...dispatched, 'void-access-audience': 'shared-aud' },
+      headers: {
+        ...dispatched,
+        'void-access-email': 'refused@example.test',
+        'void-access-audience': 'shared-aud',
+      },
     });
     expect(await response.json()).toEqual({ email: null, name: null });
+    // The app's own plugin decides alone: Void's platform sign-in doesn't add the person first.
+    expect(await users()).toBe(before);
   });
 
   it('cloudflareAccess() keeps verifying the token on a domain whose Access the owner manages', async () => {

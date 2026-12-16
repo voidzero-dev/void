@@ -25,6 +25,10 @@ import {
   defineSharedPagePrefetchHmrTest,
   defineSharedIslandTests,
 } from '../../../../test/pages-island-contract.ts';
+import {
+  registerSharedLiveStatusDevTest,
+  writeLiveStatusFixture,
+} from '../../../../test/pages-live-contract.ts';
 
 type NavElement = HTMLElement & { __stamp?: number };
 
@@ -39,6 +43,7 @@ let browser: Browser;
 beforeAll(async () => {
   fixture = createIsolatedPlayground(ROOT, 'playground/svelte-pages');
   writeHeadOverrideFixture(fixture.root, 'svelte');
+  writeLiveStatusFixture(fixture.root, 'svelte');
   writeFileSync(
     join(fixture.root, 'pages/query-keys.svelte'),
     `<script>
@@ -154,6 +159,7 @@ describe('svelte-pages client (dev)', () => {
   });
 
   registerSharedDevSsrTest({ getBase: () => DEV_BASE, framework: 'Svelte' });
+  registerSharedLiveStatusDevTest({ getBase: () => DEV_BASE, getBrowser: () => browser });
 
   defineClientTests(() => DEV_BASE, 'smoke');
   defineSharedIslandTests(

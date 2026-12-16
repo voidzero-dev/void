@@ -59,14 +59,8 @@ export function formatNumber(n: number): string {
   return n.toLocaleString('en-US');
 }
 
-export function formatLimit(value: number, unit?: string): string {
-  if (value === 0) {
-    return 'Unlimited';
-  }
-  if (unit === 'bytes') {
-    return formatBytes(value);
-  }
-  return formatNumber(value);
+export function formatLimit(value: number): string {
+  return value === 0 ? 'Unlimited' : formatNumber(value);
 }
 
 type StatusColors = Record<'success' | 'failed' | 'pending' | 'skipped', string> & {

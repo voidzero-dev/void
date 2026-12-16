@@ -63,7 +63,7 @@ void platform system rotate-proxy-tokens [--project <id> | --all]
 
 `asset-migrations` inventories stored deployment assets and reports `needsMigration` and `invalid` counts. Use the response's pagination fields to read all entries.
 
-`events` shows the administrator, target, and outcome of changes. A pending event means the outcome has not been recorded. Previews and session login/logout do not create these events. `backfill-queue-tokens` repairs older queue entries that are missing authentication tokens and supports `--plan` before applying the repair. Each run examines up to 200 queue entries; when the result is not `complete`, pass its `nextCursor` as `--cursor` to continue.
+`events` shows the administrator, target, and outcome of changes. A pending event means the outcome has not been recorded. Previews and session login/logout do not create these events. `backfill-queue-tokens` repairs queue entries an older platform wrote: it adds missing authentication tokens and sets each queue's plan CPU and subrequest limits where they are missing or out of date. `--plan` lists the entries that would get new limits in `limitUpdates`. Run it once after [upgrading](/guide/platform/installation/maintenance#upgrade-the-platform) from a release that did not apply limits to queues. Each run examines up to 200 queue entries; when the result is not `complete`, pass its `nextCursor` as `--cursor` to continue.
 
 `sandbox-drain` removes legacy tenant-owned Sandbox resources. Use `--plan` to preview and `--yes` to apply, then pass `nextCursor` as `--cursor` to continue. Application traffic stays paused during cleanup.
 

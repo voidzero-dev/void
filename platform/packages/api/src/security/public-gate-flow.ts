@@ -9,6 +9,7 @@
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
+import type { ProjectAuditActor } from '../project-audit.ts';
 import { ZeroTrustConfigurationError } from '../zero-trust/configuration.ts';
 import { errorMessage, ZeroTrustUnavailableError } from '../zero-trust/errors.ts';
 import { reconcileProjectZeroTrustGated } from '../zero-trust/project.ts';
@@ -19,7 +20,7 @@ import { pokeSecurityScanScheduler, securityAuditsOn } from './enqueue.ts';
 import { SecurityApiError } from './errors.ts';
 import { securityWorkPaused } from './paused.ts';
 import { parseBypassReason, readOpenPublicRequest } from './public-gate.ts';
-import type { GateActor, PublicRequestRow } from './public-gate.ts';
+import type { PublicRequestRow } from './public-gate.ts';
 import {
   SECURITY_PUBLIC_REQUEST_OPEN_STATES,
   securityPublicRequests,
@@ -36,9 +37,7 @@ export async function recheckPublicRequest(
   projectId: string,
   options: Readonly<{ routingBudget?: RoutingBudget }> = {},
 ): Promise<PublicRequestRow | null> {
-  if (!securityAuditsOn(env)) {
-    return null;
-  }
+  // Also without security audits: a request may wait for a platform administrator's approval.
   const open = await readOpenPublicRequest(db, projectId);
   if (!open) {
     return null;
@@ -104,7 +103,7 @@ export type BypassInput = Readonly<{
   /** The open request the caller saw; closed meanwhile is a 409 under the lock. */
   requestId?: string | null;
   reason: unknown;
-  actor: GateActor & { kind: 'user' | 'installation_admin'; userId: string };
+  actor: ProjectAuditActor & { kind: 'user' | 'installation_admin'; userId: string };
 }>;
 
 /** Bypass the open request's gate scan (§5.5), checked under the flip lock; refusals record nothing. */
@@ -143,9 +142,6 @@ export async function reconcilePendingPublicRequests(
   limit = 20,
   routingBudget: RoutingBudget = { remaining: MAX_ROUTING_KEYS_PER_RUN },
 ): Promise<number> {
-  if (!securityAuditsOn(env)) {
-    return 0;
-  }
   const rows = await db
     .select({ id: securityPublicRequests.id, projectId: securityPublicRequests.project_id })
     .from(securityPublicRequests)
@@ -175,7 +171,7 @@ export async function reconcilePendingPublicRequests(
       )
       .catch(() => undefined);
   }
-  if (judged > 0) {
+  if (judged > 0 && securityAuditsOn(env)) {
     await pokeSecurityScanScheduler(env);
   }
   return judged;

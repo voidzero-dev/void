@@ -71,7 +71,7 @@ function assertPlanRolloutComplete(context: Context<ApiEnv>): void {
   }
 }
 
-export function initialPlanDefault(context: Context<ApiEnv>): BuiltinPlanId {
+function initialPlanDefault(context: Context<ApiEnv>): BuiltinPlanId {
   return initialPlanDefaultFor(context.env);
 }
 
@@ -248,7 +248,8 @@ function proposePlanCatalog(
     if (plans.length === 100) {
       throw new OperatorError(400, 'A platform can contain at most 100 plans.', 'plan_limit');
     }
-    const source = requirePlan(catalog, parsePlatformPlanId(body.copyFrom));
+    // A copy is the operator's own plan, never the built-in it came from.
+    const { builtin: _, ...source } = requirePlan(catalog, parsePlatformPlanId(body.copyFrom));
     plans.push(
       applyPatch(
         {
@@ -261,6 +262,18 @@ function proposePlanCatalog(
         body,
       ),
     );
+  } else if (
+    action === 'reset' &&
+    id &&
+    Object.hasOwn(PLAN_LIMITS, id) &&
+    !plans.some((plan) => plan.id === id)
+  ) {
+    // Resetting a built-in plan the catalog doesn't have adds it, for example
+    // `standard` in a catalog saved before it existed.
+    if (plans.length === 100) {
+      throw new OperatorError(400, 'A platform can contain at most 100 plans.', 'plan_limit');
+    }
+    plans.push(requirePlan(createDefaultPlanCatalog(), id));
   } else if (action === 'default') {
     defaultPlanId = parsePlatformPlanId(body.planId);
     if (requirePlan(catalog, defaultPlanId).archived) {
@@ -301,6 +314,7 @@ function proposePlanCatalog(
         limits: { ...original.limits },
         buildInstanceType: original.buildInstanceType,
         allowShortSlugs: original.allowShortSlugs,
+        ...(original.builtin ? { builtin: original.builtin } : {}),
       });
     } else if (action === 'archive') {
       if (body.archived !== undefined && typeof body.archived !== 'boolean') {

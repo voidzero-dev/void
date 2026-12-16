@@ -14,7 +14,7 @@ export type FormSubmitOptions = Omit<VisitOptions, 'method' | 'data'> & {
   data?: Record<string, unknown>;
 };
 /** Submission state that `useForm()` and `useIslandForm()` report in every adapter. */
-export type FormStatus = {
+type FormStatus = {
   readonly error: VoidActionError | null;
   readonly pending: boolean;
   readonly hasChanges: boolean;

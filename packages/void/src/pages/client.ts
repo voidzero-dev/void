@@ -91,6 +91,7 @@ export type {
   PrefetchOptions,
   VisitOptions,
 } from './navigation-engine.ts';
+export { pageNonce } from './page-nonce.ts';
 export { latestHotPageModule } from './page-hot.ts';
 export type { ClientRoutingRule } from './routing-rules.ts';
 export {
@@ -555,6 +556,16 @@ export async function createVoidRouter(config: VoidRouterConfig): Promise<{
   };
 
   async function applyNavigationResource(resource: ReturnType<typeof engine.prepareVisit>) {
+    // A hash or shallow visit renders nothing, so it leaves a loading visit alone: the pending
+    // indicator, its view transition and its commit all belong to that visit.
+    if (resource.immediate) {
+      await resource.shell;
+      if (resource.clientOnlyUrl) {
+        setRouteState(resource.clientOnlyUrl);
+      }
+      return undefined;
+    }
+
     activeNavigationId = resource.id;
     setNavigation(navigationStateFor(resource.fetchUrl + resource.hash, resource.method));
     try {
@@ -626,6 +637,7 @@ export async function createVoidRouter(config: VoidRouterConfig): Promise<{
     } finally {
       // A same-page hash visit can settle before this one, so no visit may be active.
       const ownsNavigation = activeNavigationId === resource.id;
+      const routeUrl = currentUrl();
       if (ownsNavigation || activeNavigationId === null) {
         let restored = false;
         if (failedRender && renderedPage !== committedPage) {
@@ -647,14 +659,14 @@ export async function createVoidRouter(config: VoidRouterConfig): Promise<{
         if (ownsNavigation && activeNavigationId === resource.id) {
           activeNavigationId = null;
           setRouteState(
-            currentUrl(),
+            routeUrl,
             restored ? (committedPage.pageData.params ?? {}) : undefined,
             restored ? committedPage.pageData.query : undefined,
           );
           setNavigation(idleNavigationState());
         } else if (restored && activeNavigationId === null) {
           setRouteState(
-            currentUrl(),
+            routeUrl,
             committedPage.pageData.params ?? {},
             committedPage.pageData.query,
           );

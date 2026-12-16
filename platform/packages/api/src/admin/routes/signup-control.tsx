@@ -15,6 +15,7 @@ import { renderFateListPage } from '../fate/render.ts';
 import { renderOperationError } from '../operation-error.tsx';
 import { renderAdminPage } from '../react/server.ts';
 import { admissionFormBody } from './auth-config.tsx';
+import { previewRefusals, reviewRefusals } from './signup-review.ts';
 
 const app = new Hono<ApiEnv>();
 app.onError((error, context) =>
@@ -36,7 +37,19 @@ app.onError((error, context) =>
 app.get('/', (context) => renderFateListPage(context, 'signupControl'));
 
 app.post('/policy', async (context) => {
-  const body = admissionFormBody(await context.req.parseBody({ all: true }));
+  const form = await context.req.parseBody({ all: true });
+  const body = admissionFormBody(form);
+  const review = reviewRefusals(context, {
+    form,
+    change: 'This signup policy',
+    refused: previewRefusals(
+      await configureAuthenticationAdmission(context, { ...body, dryRun: true }),
+    ),
+    returnTo: '/admin/signup-control',
+  });
+  if (review) {
+    return review;
+  }
   return executeAuditedMutation(
     context,
     operatorAuditIntent('config/auth/admission', body),
@@ -111,6 +124,15 @@ app.post('/delete', async (context) => {
     body.type === 'identity'
       ? { type: body.type, connectionId: body.connectionId, subject: body.subject }
       : { type: body.type, pattern: body.pattern };
+  const review = reviewRefusals(context, {
+    form: body,
+    change: 'Removing this grant',
+    refused: previewRefusals(await removeOperatorSignup(context, entry, true)),
+    returnTo: '/admin/signup-control',
+  });
+  if (review) {
+    return review;
+  }
   return executeAuditedMutation(context, operatorAuditIntent('signup/remove', entry), async () => {
     await removeOperatorSignup(context, entry);
     return { response: context.redirect('/admin/signup-control'), succeeded: true };

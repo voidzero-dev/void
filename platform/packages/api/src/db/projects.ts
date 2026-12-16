@@ -16,6 +16,8 @@ import {
 import { alias } from 'drizzle-orm/pg-core';
 import { generateId } from '../id.ts';
 import { roleLosesDeployCapability } from '../project-access.ts';
+import { installationAdminActor, recordProjectAuditEvent, userActor } from '../project-audit.ts';
+import type { ProjectAuditActor } from '../project-audit.ts';
 import { requestProxyTokenRotation } from '../proxy-token-rotation-request.ts';
 import {
   users,
@@ -23,7 +25,6 @@ import {
   projectMembers,
   projectInvitations,
   projectOwnershipPeriods,
-  projectAccessEvents,
   deployments,
   heldProjectNames,
 } from '../schema.ts';
@@ -79,7 +80,7 @@ export async function getProjectByEmailAlias(db: Db, alias: string): Promise<Pro
 }
 
 /** How long a deleted project's slug and email alias stay held for its former owner. */
-export const HELD_PROJECT_NAME_DAYS = 30;
+const HELD_PROJECT_NAME_DAYS = 30;
 
 /**
  * Hold a deleting project's slug and email alias for its former owner. Runs in the
@@ -288,21 +289,38 @@ async function lockProject(db: Db, projectId: string): Promise<Project> {
   return project;
 }
 
-/** Re-check team-management access while the project lock is held. */
+/**
+ * Re-check team-management access while the project lock is held, and return
+ * who the change is recorded under in the project's audit log.
+ */
 async function requireLockedMembersCapability(
   db: Db,
   project: Project,
   actorUserId: string,
   platformAdmin = false,
-): Promise<void> {
+): Promise<ProjectAuditActor> {
   await requireLockedProjectOwnerActive(db, project);
-  if (platformAdmin || project.user_id === actorUserId) {
-    return;
+  return teamActor(db, project, actorUserId, platformAdmin);
+}
+
+/** An installation administrator, the owner or a project admin may manage the team. */
+async function teamActor(
+  db: Db,
+  project: Project,
+  actorUserId: string,
+  platformAdmin = false,
+): Promise<ProjectAuditActor> {
+  if (platformAdmin) {
+    return installationAdminActor(actorUserId);
+  }
+  if (project.user_id === actorUserId) {
+    return userActor(actorUserId, 'owner');
   }
   const actorMember = await getProjectMember(db, project.id, actorUserId);
   if (actorMember?.role !== 'admin') {
     throw new ProjectTeamMutationError('forbidden');
   }
+  return userActor(actorUserId, 'admin');
 }
 
 async function requireLockedProjectOwnerActive(db: Db, project: Project): Promise<void> {
@@ -321,23 +339,23 @@ async function createProjectAccessEvent(
   db: Db,
   args: {
     projectId: string;
-    actorUserId: string;
+    actor: ProjectAuditActor;
     action: ProjectAccessEventAction;
     subjectUserId?: string | null;
-    invitationEmailSnapshot?: string | null;
     previousRole?: ProjectMemberRole | null;
     newRole?: ProjectMemberRole | null;
   },
 ): Promise<void> {
-  await db.insert(projectAccessEvents).values({
-    id: generateId('pae'),
-    project_id: args.projectId,
-    actor_user_id: args.actorUserId,
-    subject_user_id: args.subjectUserId ?? null,
-    invitation_email_snapshot: args.invitationEmailSnapshot ?? null,
-    previous_role: args.previousRole ?? null,
-    new_role: args.newRole ?? null,
+  await recordProjectAuditEvent(db, {
+    projectId: args.projectId,
+    actor: args.actor,
     action: args.action,
+    subjectUserId: args.subjectUserId,
+    // The subject is enough to say who was invited; no email address is kept.
+    details: {
+      ...(args.previousRole && { previousRole: args.previousRole }),
+      ...(args.newRole && { newRole: args.newRole }),
+    },
   });
 }
 
@@ -353,7 +371,12 @@ export async function addProjectMember(
 ): Promise<ProjectMember> {
   return db.transaction(async (tx) => {
     const project = await lockProject(tx, args.projectId);
-    await requireLockedMembersCapability(tx, project, args.actorUserId, args.platformAdmin);
+    const actor = await requireLockedMembersCapability(
+      tx,
+      project,
+      args.actorUserId,
+      args.platformAdmin,
+    );
     if (project.user_id === args.subjectUserId) {
       throw new ProjectTeamMutationError('owner-conflict');
     }
@@ -391,9 +414,8 @@ export async function addProjectMember(
         .where(eq(projectInvitations.id, pending.id));
       await createProjectAccessEvent(tx, {
         projectId: args.projectId,
-        actorUserId: args.actorUserId,
+        actor,
         subjectUserId: args.subjectUserId,
-        invitationEmailSnapshot: pending.target_email_snapshot,
         action: 'invitation_revoked',
         previousRole: pending.role,
       });
@@ -410,7 +432,7 @@ export async function addProjectMember(
       .returning();
     await createProjectAccessEvent(tx, {
       projectId: args.projectId,
-      actorUserId: args.actorUserId,
+      actor,
       subjectUserId: args.subjectUserId,
       action: 'member_added',
       newRole: args.role,
@@ -431,7 +453,12 @@ export async function setProjectMemberRole(
 ): Promise<{ member: ProjectMember; cancelledBuilds: ReadonlyArray<TerminatedBuild> }> {
   return db.transaction(async (tx) => {
     const project = await lockProject(tx, args.projectId);
-    await requireLockedMembersCapability(tx, project, args.actorUserId, args.platformAdmin);
+    const actor = await requireLockedMembersCapability(
+      tx,
+      project,
+      args.actorUserId,
+      args.platformAdmin,
+    );
     if (project.user_id === args.subjectUserId) {
       throw new ProjectTeamMutationError('owner-conflict');
     }
@@ -454,7 +481,7 @@ export async function setProjectMemberRole(
       .returning();
     await createProjectAccessEvent(tx, {
       projectId: args.projectId,
-      actorUserId: args.actorUserId,
+      actor,
       subjectUserId: args.subjectUserId,
       action: 'role_changed',
       previousRole: current.role,
@@ -489,10 +516,17 @@ export async function removeProjectMember(
     if (!current) {
       throw new ProjectTeamMutationError('member-not-found');
     }
+    let actor: ProjectAuditActor;
     if (args.platformAdmin || args.actorUserId !== args.subjectUserId) {
-      await requireLockedMembersCapability(tx, project, args.actorUserId, args.platformAdmin);
+      actor = await requireLockedMembersCapability(
+        tx,
+        project,
+        args.actorUserId,
+        args.platformAdmin,
+      );
     } else {
       await requireLockedProjectOwnerActive(tx, project);
+      actor = userActor(args.actorUserId, current.role);
     }
     const [member] = await tx
       .delete(projectMembers)
@@ -508,7 +542,7 @@ export async function removeProjectMember(
     }
     await createProjectAccessEvent(tx, {
       projectId: args.projectId,
-      actorUserId: args.actorUserId,
+      actor,
       subjectUserId: args.subjectUserId,
       action:
         !args.platformAdmin && args.actorUserId === args.subjectUserId ? 'left' : 'member_removed',
@@ -650,12 +684,7 @@ export async function createOrRefreshProjectInvitation(
     if (lockedOwner && isAdminSuspended(lockedOwner.suspended_reason)) {
       throw new ProjectTeamMutationError('owner-suspended');
     }
-    if (!args.platformAdmin && project.user_id !== args.actorUserId) {
-      const actorMember = await getProjectMember(tx, project.id, args.actorUserId);
-      if (actorMember?.role !== 'admin') {
-        throw new ProjectTeamMutationError('forbidden');
-      }
-    }
+    const actor = await teamActor(tx, project, args.actorUserId, args.platformAdmin);
     if (project.user_id === target.id) {
       throw new ProjectTeamMutationError('owner-conflict');
     }
@@ -705,9 +734,8 @@ export async function createOrRefreshProjectInvitation(
     }
     await createProjectAccessEvent(tx, {
       projectId: args.projectId,
-      actorUserId: args.actorUserId,
+      actor,
       subjectUserId: target.id,
-      invitationEmailSnapshot: normalizedEmail,
       action: 'invited',
       previousRole: pending?.role,
       newRole: args.role,
@@ -723,7 +751,7 @@ export async function resendProjectInvitation(
   const expiresAt = new Date(Date.now() + PROJECT_INVITATION_TTL_MS).toISOString();
   return db.transaction(async (tx) => {
     const project = await lockProject(tx, args.projectId);
-    await requireLockedMembersCapability(tx, project, args.actorUserId);
+    const actor = await requireLockedMembersCapability(tx, project, args.actorUserId);
     const [invitation] = await tx
       .select()
       .from(projectInvitations)
@@ -759,9 +787,8 @@ export async function resendProjectInvitation(
       .returning();
     await createProjectAccessEvent(tx, {
       projectId: args.projectId,
-      actorUserId: args.actorUserId,
+      actor,
       subjectUserId: target.id,
-      invitationEmailSnapshot: normalizedEmail,
       action: 'invitation_resent',
       newRole: invitation.role,
     });
@@ -775,7 +802,12 @@ export async function revokeProjectInvitation(
 ): Promise<void> {
   await db.transaction(async (tx) => {
     const project = await lockProject(tx, args.projectId);
-    await requireLockedMembersCapability(tx, project, args.actorUserId, args.platformAdmin);
+    const actor = await requireLockedMembersCapability(
+      tx,
+      project,
+      args.actorUserId,
+      args.platformAdmin,
+    );
     const [invitation] = await tx
       .select()
       .from(projectInvitations)
@@ -803,9 +835,8 @@ export async function revokeProjectInvitation(
       .where(eq(projectInvitations.id, invitation.id));
     await createProjectAccessEvent(tx, {
       projectId: args.projectId,
-      actorUserId: args.actorUserId,
+      actor,
       subjectUserId: invitation.target_user_id,
-      invitationEmailSnapshot: invitation.target_email_snapshot,
       action: 'invitation_revoked',
       previousRole: invitation.role,
     });
@@ -896,9 +927,9 @@ export async function respondToProjectInvitation(
       .where(eq(projectInvitations.id, invitation.id));
     await createProjectAccessEvent(tx, {
       projectId: project.id,
-      actorUserId: args.actorUserId,
+      // Invitees act for themselves and hold no role yet.
+      actor: userActor(args.actorUserId),
       subjectUserId: args.actorUserId,
-      invitationEmailSnapshot: invitation.target_email_snapshot,
       action: args.response === 'accept' ? 'accepted' : 'declined',
       newRole: args.response === 'accept' ? invitation.role : null,
     });

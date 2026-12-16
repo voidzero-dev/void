@@ -21,7 +21,7 @@ const other = (id: string, status: string, trigger = 'deploy') => ({
   trigger,
   projectId: `p-${id}`,
   project: `app-${id}`,
-  model: '@cf/deepseek-ai/deepseek-v4.1-flash-1017',
+  model: '@cf/deepseek-ai/deepseek-v4.1-flash-1214',
 });
 const cancel = (id: string) => `POST /operator/v1/security/scans/${id}/cancel {}`;
 type Handler = (body: Record<string, unknown>) => unknown;
@@ -261,10 +261,10 @@ describe('security smoke flow', () => {
       calls.indexOf('POST /operator/v1/security/policy {"mode":"disabled","expectedRevision":8}'),
     );
     expect(log).toContain(
-      "Scan old of project app-old (deploy, @cf/deepseek-ai/deepseek-v4.1-flash-1017) is already running; this run's scan may wait for it.",
+      "Scan old of project app-old (deploy, @cf/deepseek-ai/deepseek-v4.1-flash-1214) is already running; this run's scan may wait for it.",
     );
     expect(log).toContain(
-      'Canceled Scan ks of project app-ks (deploy, @cf/deepseek-ai/deepseek-v4.1-flash-1017): it exists only because this run turned scanning on.',
+      'Canceled Scan ks of project app-ks (deploy, @cf/deepseek-ai/deepseek-v4.1-flash-1214): it exists only because this run turned scanning on.',
     );
   });
 

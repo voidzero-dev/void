@@ -1,6 +1,7 @@
 import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 import { describe, it, expect, vi, afterEach } from 'vite-plus/test';
 import { createDb } from '../../../src/runtime/db/index.ts';
+import { createBindingHandler } from '../../../src/runtime/remote/binding-handler.ts';
 import { ProxyClient } from '../../../src/runtime/remote/client.ts';
 import { ProxyD1Database } from '../../../src/runtime/remote/d1.ts';
 
@@ -95,6 +96,29 @@ describe('ProxyD1Database', () => {
       const body = JSON.parse(String(call[1].body));
       expect(body.method).toBe('run');
       expect(body.params).toEqual(['Bob', 1]);
+    });
+
+    it('returns the rows of a RETURNING clause through the binding handler', async () => {
+      const native = { results: [{ id: 1 }], success: true, meta: { changes: 1 } };
+      const statement = { bind: () => statement, run: async () => native };
+      const handler = createBindingHandler({
+        __VOID_PROXY_TOKEN: 'internal',
+        DB: { prepare: () => statement },
+      });
+      globalThis.fetch = vi.fn(async (input, init) =>
+        handler.request(new URL(String(input)).pathname, {
+          ...init,
+          headers: { 'content-type': 'application/json', 'x-void-internal': 'internal' },
+        }),
+      ) as typeof fetch;
+
+      const db = new ProxyD1Database(createClient(), 'DB');
+      const result = await db
+        .prepare('INSERT INTO users (name) VALUES (?) RETURNING id')
+        .bind('Bob')
+        .run();
+
+      expect(result).toEqual(native);
     });
   });
 

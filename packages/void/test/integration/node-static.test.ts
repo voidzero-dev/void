@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { Server } from 'node:http';
 import { extname, isAbsolute, join, relative, resolve } from 'node:path';
@@ -146,6 +146,43 @@ describe('playground/node-static build (target: node, output: static)', () => {
   beforeAll(async () => {
     // The dev test above leaves local state behind.
     rmSync(join(fixture.root, '.void'), { recursive: true, force: true });
+    // Global middleware publishes how it sees /request-kind while prerendering.
+    mkdirSync(join(fixture.root, 'middleware'), { recursive: true });
+    writeFileSync(
+      join(fixture.root, 'middleware/kind.ts'),
+      `
+      import { defineMiddleware } from 'void';
+      export default defineMiddleware(async (c, next) => {
+        if (c.req.path === '/request-kind') {
+          c.set('shared', { page: c.isPageRequest(), nav: c.isClientNavigation(), pre: c.isPrefetch() });
+        }
+        await next();
+      });
+    `,
+    );
+    // Path discovery runs as a request too: its waitUntil() work finishes before the build
+    // moves on.
+    mkdirSync(join(fixture.root, 'pages/background'), { recursive: true });
+    writeFileSync(
+      join(fixture.root, 'pages/background/[id].server.ts'),
+      `import { writeFileSync } from 'node:fs';
+import { defineHandler, waitUntil } from 'void';
+export const prerender = true;
+export function getPrerenderPaths() {
+  waitUntil(
+    new Promise((resolve) => setTimeout(resolve, 50)).then(() => {
+      writeFileSync(${JSON.stringify(join(fixture.root, 'prerender-paths-work.txt'))}, 'done');
+    }),
+  );
+  return [{ id: 'a' }];
+}
+export const loader = defineHandler((c) => ({ id: c.req.param('id') ?? '' }));
+`,
+    );
+    writeFileSync(
+      join(fixture.root, 'pages/background/[id].tsx'),
+      'export default function Background({ id }: { id: string }) {\n  return <p>background {id}</p>;\n}\n',
+    );
     execFileSync('vp', ['run', 'build'], { cwd: fixture.root, stdio: 'pipe' });
 
     const clientDir = join(DIST, 'client');
@@ -175,6 +212,11 @@ describe('playground/node-static build (target: node, output: static)', () => {
         staticServer!.close(() => resolveClose());
       });
     }
+  });
+
+  it("finishes getPrerenderPaths()'s waitUntil() work before the build moves on", () => {
+    expect(readFileSync(join(fixture.root, 'prerender-paths-work.txt'), 'utf8')).toBe('done');
+    expect(readFileSync(join(DIST, 'client/background/a.html'), 'utf8')).toContain('background');
   });
 
   it('emits Node SSR entry', () => {
@@ -271,6 +313,24 @@ describe('playground/node-static build (target: node, output: static)', () => {
       readFileSync(join(DIST, 'client/_void/pages/request-kind.json'), 'utf8'),
     );
     expect(data.props.kind).toBe('navigation');
+  });
+
+  it('prerenders with global middleware seeing the document load and the navigation', () => {
+    type Kind = { shared: { page: boolean; nav: boolean; pre: boolean } };
+    const html = readFileSync(join(DIST, 'client/request-kind.html'), 'utf8');
+    const script =
+      /<script id="__VOID_PAGE_DATA__" type="application\/json">([\s\S]*?)<\/script>/.exec(html);
+    expect(script).not.toBeNull();
+    expect(deserializePageData<Kind>(script?.[1] ?? '').shared).toEqual({
+      page: true,
+      nav: false,
+      pre: false,
+    });
+    const data = deserializePageData<Kind>(
+      readFileSync(join(DIST, 'client/_void/pages/request-kind.json'), 'utf8'),
+    );
+    // The page data file serves prefetches too, so it never answers as one.
+    expect(data.shared).toEqual({ page: true, nav: true, pre: false });
   });
 
   browserTest(

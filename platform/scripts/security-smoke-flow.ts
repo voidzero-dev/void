@@ -6,7 +6,7 @@
 import { SECURITY_ERRORS } from '../../packages/platform/src/security-policy.ts';
 import { STAGING_API } from './kitchen-sink-staging-env-setup.ts';
 
-export const PRODUCTION_API = 'https://api.void.cloud';
+const PRODUCTION_API = 'https://api.void.cloud';
 /** The route the fixture plants; the scan must report a finding in it. */
 export const PLANTED_FILE = 'routes/api/users/search.ts';
 const OPERATOR_SESSION_LIFE_MS = 60 * 60 * 1000; // What the server gives.
