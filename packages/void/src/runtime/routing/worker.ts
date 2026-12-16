@@ -1,10 +1,11 @@
 import {
   ACCESS_IDENTITY_BINDING,
   ACCESS_IDENTITY_HEADER_PREFIX,
-  HEADER_BOUNDARY_BINDING,
-  isVoidEdgeHeader,
+  isAssertedVoidHeader,
   redirectToHttps,
   safeDecodePathname,
+  stripAtVoidEdge,
+  VoidHeader,
 } from '@void/edge';
 import type { ExecutionContext } from 'hono';
 import { getPath } from 'hono/utils/url';
@@ -259,21 +260,29 @@ export async function prerenderPathsResponse(
   }
 }
 
+const ORIGINAL_URL = VoidHeader.OriginalUrl.name.toLowerCase();
+
 /**
- * Deletes the `Void-*` and `X-Void-Auth-*` headers a client sent, unless a Void platform dispatch
- * already did (record 0103). Native Cloudflare, dev, Node, build-time prerender and Workers behind
- * an older platform all strip here, so app code never sees a forged `c.originalUrl()` or identity.
+ * Deletes the asserted headers (`Void-*`, `X-Void-Original-URL`, …) a client sent that no Void
+ * dispatch stripped (record 0103). `__VOID_ACCESS_IDENTITY` says how much dispatch strips:
+ *
+ * - absent (native Cloudflare, dev, Node, prerender): nothing, so every asserted header goes;
+ * - `'1'` (an older dispatch): only `Void-Access-*` and `X-Void-Original-URL`, which it also
+ *   sets, so those stay and the rest go;
+ * - `'2'` or later: every asserted header, so nothing goes.
  */
 export function stripUntrustedVoidHeaders(request: Request, env: Record<string, unknown>): Request {
-  if (env[HEADER_BOUNDARY_BINDING] !== undefined) {
+  const binding = env[ACCESS_IDENTITY_BINDING];
+  if (binding !== undefined && binding !== '1') {
     return request;
   }
-  // An older dispatch deletes client copies of `Void-Access-*` only, and says so with this binding.
-  const dispatchSetAccess = env[ACCESS_IDENTITY_BINDING] !== undefined;
   const forged = [...request.headers.keys()].filter(
     (name) =>
-      isVoidEdgeHeader(name, 'request') &&
-      !(dispatchSetAccess && name.startsWith(ACCESS_IDENTITY_HEADER_PREFIX)),
+      isAssertedVoidHeader(name, 'request') &&
+      !(
+        binding === '1' &&
+        (name.startsWith(ACCESS_IDENTITY_HEADER_PREFIX) || name === ORIGINAL_URL)
+      ),
   );
   if (forged.length === 0) {
     return request;
@@ -283,6 +292,27 @@ export function stripUntrustedVoidHeaders(request: Request, env: Record<string, 
     headers.delete(name);
   }
   return new Request(request, { headers });
+}
+
+/**
+ * Deletes asserted response headers, such as the runtime's `X-Void-No-Match` signal to dispatch,
+ * when no dispatch sits in front to read and strip them. Behind any platform the runtime leaves
+ * them, because dispatch reads them first.
+ */
+export function stripAssertedResponseHeaders(
+  response: Response,
+  env: Record<string, unknown>,
+): Response {
+  if (
+    env[ACCESS_IDENTITY_BINDING] !== undefined ||
+    ![...response.headers.keys()].some((name) => isAssertedVoidHeader(name, 'response'))
+  ) {
+    return response;
+  }
+  // The response's own headers may be immutable, as on a `fetch()` or Cache API response.
+  const stripped = new Response(response.body, response);
+  stripAtVoidEdge(stripped.headers, 'response');
+  return stripped;
 }
 
 export function createWorkerFetch(
@@ -376,10 +406,11 @@ export function createWorkerFetch(
   };
   // Deployed Workers never carry the runner's binding. Render code reads the
   // scope through `isPrerender()`, because user-facing `c.env` hides it.
-  return (request, env, ctx) => {
+  return async (request, env, ctx) => {
     request = stripUntrustedVoidHeaders(request, env);
-    return env.__VOID_PRERENDER === '1'
+    const response = await (env.__VOID_PRERENDER === '1'
       ? withPrerender(() => handle(request, env, ctx, true))
-      : handle(request, env, ctx, false);
+      : handle(request, env, ctx, false));
+    return stripAssertedResponseHeaders(response, env);
   };
 }

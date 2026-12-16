@@ -5892,9 +5892,9 @@ describe('rewrite rules', () => {
     expect(forwarded.headers.has('X-Void-Original-URL')).toBe(false);
   });
 
-  // Record 0103: dispatch strips by prefix and registry, not a list of names. These requests
-  // reached the tenant before `stripAtVoidEdge`.
-  it('strips every client Void- and X-Void-Auth- header before the tenant sees it', async () => {
+  // Record 0103: dispatch strips every asserted header by prefix and registry, not a list of
+  // names. Before, a client could send any `Void-*` header other than `Void-Access-*` to a tenant.
+  it('strips every client asserted header before the tenant sees it', async () => {
     const { env, workerFetch } = createEnv({
       routing: { workerName: 'test-worker', projectId: 'proj-1' },
       workerResponse: new Response('ok'),
@@ -5903,11 +5903,10 @@ describe('rewrite rules', () => {
     const response = await app.fetch(
       new Request('https://test.void.app/plain', {
         headers: {
-          'void-forged': '1',
-          'X-Void-Auth-Session': 'stolen-session',
-          'X-Void-Sandbox-Port': '22',
-          'X-Void-Auth-Setup': 'forged-signature',
-          'X-Void-Pages': '1',
+          'Void-Future': 'forged',
+          'x-void-auth-session': 'stolen-session',
+          'x-void-sandbox-port': '22',
+          'X-VoidPages': '1',
         },
       }),
       env,
@@ -5916,28 +5915,26 @@ describe('rewrite rules', () => {
 
     expect(response.status).toBe(200);
     const forwarded = workerFetch.mock.calls[0][0];
-    expect(forwarded.headers.has('void-forged')).toBe(false);
-    expect(forwarded.headers.has('X-Void-Auth-Session')).toBe(false);
-    expect(forwarded.headers.has('X-Void-Sandbox-Port')).toBe(false);
-    expect(forwarded.headers.has('X-Void-Auth-Setup')).toBe(false);
+    expect(forwarded.headers.has('Void-Future')).toBe(false);
+    expect(forwarded.headers.has('x-void-auth-session')).toBe(false);
+    expect(forwarded.headers.has('x-void-sandbox-port')).toBe(false);
     // Protocol headers are not assertions, so they pass through.
-    expect(forwarded.headers.get('X-Void-Pages')).toBe('1');
+    expect(forwarded.headers.get('X-VoidPages')).toBe('1');
   });
 
-  it('strips every Void- header a tenant response asserts before it leaves dispatch', async () => {
+  it('strips every asserted header a tenant response sets before it leaves dispatch', async () => {
     const { env } = createEnv({
       routing: { workerName: 'test-worker', projectId: 'proj-1' },
       workerResponse: new Response('ok', {
-        headers: { 'void-forged': '1', 'X-Void-Test-Error': 'boom', 'X-Void-Pages-Build': 'b1' },
+        headers: { 'Void-Future': 'app', 'X-VoidPages-Build': 'b1' },
       }),
     });
 
     const response = await app.fetch(new Request('https://test.void.app/plain'), env, createCtx());
 
     expect(response.status).toBe(200);
-    expect(response.headers.has('void-forged')).toBe(false);
-    expect(response.headers.has('X-Void-Test-Error')).toBe(false);
-    expect(response.headers.get('X-Void-Pages-Build')).toBe('b1');
+    expect(response.headers.has('Void-Future')).toBe(false);
+    expect(response.headers.get('X-VoidPages-Build')).toBe('b1');
   });
 
   // On a rewrite, dispatch must overwrite any client value with the true

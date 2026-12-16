@@ -1,7 +1,7 @@
 import {
   isClientManifest,
   isStaleBuildReload,
-  isVoidEdgeHeader,
+  isAssertedVoidHeader,
   matchLiteralPattern,
   pagesPayloadFitsBuild,
   PAGES_BUILD_HEADER,
@@ -780,7 +780,7 @@ const dispatcher = {
   ): Promise<Response> {
     // Record 0103: no client may send a header that a Void hop asserts. Dispatch sets its own
     // after this, so app code only sees the copies dispatch verified.
-    if ([...request.headers.keys()].some((name) => isVoidEdgeHeader(name, 'request'))) {
+    if ([...request.headers.keys()].some((name) => isAssertedVoidHeader(name, 'request'))) {
       request = rebuildRequest(request, request.url, (headers) => {
         stripAtVoidEdge(headers, 'request');
       });

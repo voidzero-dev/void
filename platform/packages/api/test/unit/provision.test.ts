@@ -132,7 +132,7 @@ describe('provisionBindings', () => {
     expect(createResource).toHaveBeenCalledWith(mockDb, PROJECT_ID, 'd1', 'd1-uuid-123', 'DB');
     expect(bindings[0]).toEqual({ type: 'd1', name: 'DB', id: 'd1-uuid-123' });
     // + 5 always-injected platform bindings
-    expect(bindings).toHaveLength(7);
+    expect(bindings).toHaveLength(6);
   });
 
   it('rolls back the CF resource it created when the resources-row INSERT fails', async () => {
@@ -191,7 +191,7 @@ describe('provisionBindings', () => {
     expect(createKVNamespace).toHaveBeenCalledWith(ACCOUNT_ID, API_TOKEN, 'proj-abc123-kv');
     expect(createResource).toHaveBeenCalledWith(mockDb, PROJECT_ID, 'kv', 'kv-id-456', 'KV');
     expect(bindings[0]).toEqual({ type: 'kv_namespace', name: 'KV', namespace_id: 'kv-id-456' });
-    expect(bindings).toHaveLength(7);
+    expect(bindings).toHaveLength(6);
   });
 
   it('provisions R2 when manifest requires it', async () => {
@@ -225,7 +225,7 @@ describe('provisionBindings', () => {
       name: 'STORAGE',
       bucket_name: 'test-STORAGE',
     });
-    expect(bindings).toHaveLength(7);
+    expect(bindings).toHaveLength(6);
   });
 
   it('provisions queue and stores queue_id (UUID) as cf_id', async () => {
@@ -259,7 +259,7 @@ describe('provisionBindings', () => {
       queue_name: 'proj-abc123-emails',
       queue_id: 'queue-id-789',
     });
-    expect(bindings).toHaveLength(7);
+    expect(bindings).toHaveLength(6);
   });
 
   it('skips provisioning when resources already exist', async () => {
@@ -291,7 +291,7 @@ describe('provisionBindings', () => {
     expect(setD1ReadReplication).not.toHaveBeenCalled();
     expect(createResource).not.toHaveBeenCalled();
     expect(bindings[0]).toEqual({ type: 'd1', name: 'DB', id: 'existing-d1-id' });
-    expect(bindings).toHaveLength(7);
+    expect(bindings).toHaveLength(6);
   });
 
   describe('existing project database', () => {
@@ -328,7 +328,7 @@ describe('provisionBindings', () => {
         'existing-hd-id',
       );
       expect(bindings[0]).toEqual({ type: 'hyperdrive', name: 'HYPERDRIVE', id: 'existing-hd-id' });
-      expect(bindings).toHaveLength(7);
+      expect(bindings).toHaveLength(6);
     });
 
     it('fails the deploy when the Hyperdrive caching check fails', async () => {
@@ -395,7 +395,7 @@ describe('provisionBindings', () => {
     expect(createKVNamespace).toHaveBeenCalledOnce();
     expect(createR2Bucket).toHaveBeenCalledOnce();
     // 3 provisioned + 5 always-injected platform bindings
-    expect(bindings).toHaveLength(9);
+    expect(bindings).toHaveLength(8);
     expect(bindings[0]).toEqual({ type: 'd1', name: 'DB', id: 'd1-uuid-123' });
     expect(bindings[1]).toEqual({ type: 'kv_namespace', name: 'KV', namespace_id: 'kv-id-456' });
     expect(bindings[2]).toEqual({
@@ -423,7 +423,7 @@ describe('provisionBindings', () => {
     expect(createR2Bucket).not.toHaveBeenCalled();
     expect(createResource).not.toHaveBeenCalled();
     // Proxy bindings are always injected
-    expect(bindings).toHaveLength(6);
+    expect(bindings).toHaveLength(5);
     expect(bindings[0]).toEqual({ type: 'service', name: '__VOID_PROXY', service: 'void-proxy' });
   });
 
@@ -440,7 +440,7 @@ describe('provisionBindings', () => {
       { projectSlug: PROJECT_SLUG, proxyToken: PROXY_TOKEN },
     );
 
-    expect(bindings).toHaveLength(6);
+    expect(bindings).toHaveLength(5);
     expect(bindings[0]).toEqual({ type: 'service', name: '__VOID_PROXY', service: 'void-proxy' });
     expect(bindings[1]).toEqual({ type: 'plain_text', name: '__PROJECT_ID', text: PROJECT_ID });
     expect(bindings[2]).toEqual({
@@ -448,8 +448,7 @@ describe('provisionBindings', () => {
       name: '__VOID_PROXY_TOKEN',
       text: PROXY_TOKEN,
     });
-    expect(bindings[3]).toEqual({ type: 'plain_text', name: '__VOID_ACCESS_IDENTITY', text: '1' });
-    expect(bindings[4]).toEqual({ type: 'plain_text', name: '__VOID_HEADER_BOUNDARY', text: '1' });
+    expect(bindings[3]).toEqual({ type: 'plain_text', name: '__VOID_ACCESS_IDENTITY', text: '2' });
   });
 
   it('always injects __VOID_PROJECT_SLUG, for sandbox and non-sandbox projects alike', async () => {
@@ -535,7 +534,7 @@ describe('provisionBindings', () => {
     );
 
     // D1 + 5 platform bindings
-    expect(bindings).toHaveLength(7);
+    expect(bindings).toHaveLength(6);
     expect(bindings[0]).toEqual({ type: 'd1', name: 'DB', id: 'd1-uuid-123' });
     expect(bindings[1]).toEqual({ type: 'service', name: '__VOID_PROXY', service: 'void-proxy' });
     expect(bindings[2]).toEqual({ type: 'plain_text', name: '__PROJECT_ID', text: PROJECT_ID });
@@ -639,7 +638,7 @@ describe('provisionBindings', () => {
     expect(createD1Database).not.toHaveBeenCalled();
     expect(createKVNamespace).toHaveBeenCalledOnce();
     // 2 provisioned + 5 always-injected platform bindings
-    expect(bindings).toHaveLength(8);
+    expect(bindings).toHaveLength(7);
     expect(bindings[0]).toEqual({ type: 'd1', name: 'DB', id: 'existing-d1-id' });
     expect(bindings[1]).toEqual({ type: 'kv_namespace', name: 'KV', namespace_id: 'kv-id-456' });
   });

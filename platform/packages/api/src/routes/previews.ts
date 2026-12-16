@@ -4,7 +4,6 @@ import {
   validateManifestShape,
 } from '@void/deploy-core';
 import type { DeployArtifact } from '@void/deploy-core';
-import { stripAtVoidEdge } from '@void/edge';
 import { and, count, eq, gt, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
@@ -356,11 +355,13 @@ app.all('/preview-serve/:id', async (context) => {
   ) {
     throw new OAuthError('access_denied', 'Invalid preview request origin.', 403);
   }
-  // The visitor's platform credentials stay here. Void's protocol headers, such as Pages
-  // navigation, reach the preview as they reach production.
-  stripAtVoidEdge(headers, 'request');
   for (const key of context.req.raw.headers.keys()) {
-    if (key === 'cookie' || key === 'authorization' || key.startsWith('cf-access-')) {
+    if (
+      key === 'cookie' ||
+      key === 'authorization' ||
+      key.startsWith('cf-access-') ||
+      key.startsWith('x-void-')
+    ) {
       headers.delete(key);
     }
   }

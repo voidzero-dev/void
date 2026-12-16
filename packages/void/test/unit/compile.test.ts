@@ -28,6 +28,7 @@ import {
   createManifestLoader,
   createSsrFallback,
   createAssetNotFound,
+  stripAssertedResponseHeaders,
   stripUntrustedVoidHeaders,
 } from '../../src/runtime/routing/index.ts';
 import type { RoutingContext, RoutingRuntime } from '../../src/runtime/routing/index.ts';
@@ -1162,6 +1163,7 @@ describe('compileNodeApp', () => {
         'innerApp',
         'fileURLToPath',
         'serveStatic',
+        '__stripAssertedResponseHeaders',
         '__stripUntrustedVoidHeaders',
         code,
       )(
@@ -1175,6 +1177,7 @@ describe('compileNodeApp', () => {
             isDir: (path) => files.has(win32.join(lookup(path), 'index.html')),
             getContent: async (path) => files.get(lookup(path)) ?? null,
           }),
+        stripAssertedResponseHeaders,
         stripUntrustedVoidHeaders,
       );
       for (const [path, body] of [
@@ -1200,7 +1203,7 @@ describe('compileNodeApp', () => {
     expect(code).toContain('assetApp.get("*", serveStatic(options));');
     // From Void's routing runtime, so the app and the runtime share one Hono.
     expect(code).toContain(
-      `import { Hono, prerenderPathsResponse as __prerenderPathsResponse, stripUntrustedVoidHeaders as __stripUntrustedVoidHeaders } from ${JSON.stringify(routingRuntimePath)};`,
+      `import { Hono, prerenderPathsResponse as __prerenderPathsResponse, stripAssertedResponseHeaders as __stripAssertedResponseHeaders, stripUntrustedVoidHeaders as __stripUntrustedVoidHeaders } from ${JSON.stringify(routingRuntimePath)};`,
     );
     expect(code).toContain('export default app');
     expect(code).toContain(

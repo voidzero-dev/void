@@ -872,6 +872,7 @@ export {
   createWorkerFetch,
   filterInternalBindings,
   prerenderPathsResponse,
+  stripAssertedResponseHeaders,
   stripUntrustedVoidHeaders,
 } from './worker.ts';
 export { createClientAssetTags, createManifestLoader } from './assets.ts';

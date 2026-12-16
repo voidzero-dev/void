@@ -672,36 +672,67 @@ describe('Void header boundary', () => {
   };
   const forged = {
     'Void-Access-Email': 'ceo@example.com',
+    'Void-Future': 'forged',
     'X-Void-Original-URL': 'https://app.test/admin',
     'X-Void-Auth-Session': 'stolen',
-    'X-Void-Pages': '1',
+    'X-Void-Auth-Project': 'secret',
+    'X-VoidPages': '1',
   };
   const names = Object.keys(forged);
   const request = () => new Request('https://app.test/app', { headers: forged });
 
-  it('deletes client Void- headers before app code when no platform dispatch stripped them', async () => {
+  it('deletes client asserted headers before app code when no platform dispatch stripped them', async () => {
     const response = await seen(names)(request(), {}, context);
     expect(await response.json()).toEqual({
       'Void-Access-Email': null,
+      'Void-Future': null,
       'X-Void-Original-URL': null,
       'X-Void-Auth-Session': null,
-      'X-Void-Pages': '1',
+      // Credentials are taken by their readers before anything strips them, in a later phase.
+      'X-Void-Auth-Project': 'secret',
+      'X-VoidPages': '1',
     });
   });
 
-  it('trusts what a dispatch with the header boundary binding forwards', async () => {
-    const response = await seen(names)(request(), { __VOID_HEADER_BOUNDARY: '1' }, context);
+  it('trusts what a dispatch that strips asserted headers forwards', async () => {
+    const response = await seen(names)(request(), { __VOID_ACCESS_IDENTITY: '2' }, context);
     expect(await response.json()).toEqual(forged);
   });
 
-  it('keeps Access identity from an older dispatch that only strips Void-Access-', async () => {
+  it('keeps what an older dispatch strips and sets itself', async () => {
     const response = await seen(names)(request(), { __VOID_ACCESS_IDENTITY: '1' }, context);
     expect(await response.json()).toEqual({
       'Void-Access-Email': 'ceo@example.com',
-      'X-Void-Original-URL': null,
+      'Void-Future': null,
+      'X-Void-Original-URL': 'https://app.test/admin',
       'X-Void-Auth-Session': null,
-      'X-Void-Pages': '1',
+      'X-Void-Auth-Project': 'secret',
+      'X-VoidPages': '1',
     });
+  });
+
+  const answering = () => {
+    const app = new Hono<{ Bindings: RuntimeEnvironment }>();
+    app.get('/app', (c) =>
+      c.text('ok', 200, { 'Void-Future': 'app', 'X-Void-No-Match': '1', 'X-Void-Routing': 'kept' }),
+    );
+    return worker({ app });
+  };
+
+  it('deletes asserted response headers when no dispatch reads them', async () => {
+    const response = await answering()(new Request('https://app.test/app'), {}, context);
+    expect(response.headers.has('Void-Future')).toBe(false);
+    expect(response.headers.has('X-Void-No-Match')).toBe(false);
+    expect(response.headers.get('X-Void-Routing')).toBe('kept');
+  });
+
+  it.each(['1', '2'])('leaves response signals for dispatch under binding %s', async (value) => {
+    const response = await answering()(
+      new Request('https://app.test/app'),
+      { __VOID_ACCESS_IDENTITY: value },
+      context,
+    );
+    expect(response.headers.get('X-Void-No-Match')).toBe('1');
   });
 });
 
