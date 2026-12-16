@@ -38,10 +38,7 @@ export type SecurityCandidate = Readonly<{
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-/**
- * The SQL side of `findLiveInput`: the stored bundle, or a scan row with its snapshot key.
- * Unlike `findLiveInput`, a static or SPA site counts only once a scan kept its snapshot.
- */
+/** The SQL side of `findLiveInput`: the stored bundle, or a scan row with its snapshot key. */
 const storedCode = sql`(${deployments.bundle_stored} OR EXISTS (SELECT 1 FROM security_scans s WHERE s.project_id = ${projects.id} AND s.deployment_id = ${deployments.id} AND s.input_r2_key IS NOT NULL))`;
 
 function conditions(

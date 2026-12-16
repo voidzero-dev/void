@@ -17,7 +17,7 @@ import {
   teardownEnv,
 } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
-import { saveSecurityPolicy, setProjectRule } from './security-fixtures.ts';
+import { saveSecurityPolicy, setProjectRule, setProjectType } from './security-fixtures.ts';
 
 const CF = '@cf/zai-org/glm-5.3';
 /** glm-5.3 at 600k in + 60k out: $1.104. */
@@ -215,5 +215,31 @@ describe('scheduler on real SQL', () => {
       status: 'skipped',
       status_reason: 'project_policy',
     });
+  });
+
+  it('ends a queued scan of a static or SPA site, gate scans and local checks too', async () => {
+    await savePolicy({ limits: { ...defaultSecurityPolicy().limits, concurrency: 5 } });
+    const site = await setup();
+    await setProjectType(env, site.id, 'static');
+    await setProjectRule(env, site.id, 'always');
+    const spa = await setup();
+    await setProjectType(env, spa.id, 'spa');
+    const local = await setup();
+    await setProjectType(env, local.id, 'static');
+    // Queued before static sites were left out; the gate scan still held its staged input.
+    await queueScan('ss_site', site.id, { trigger: 'gate', input_prefix: 'deployment-inputs/x/' });
+    await queueScan('ss_spa', spa.id, { trigger: 'rescan' });
+    await queueScan('ss_local', local.id, { trigger: 'local', deployment_id: null });
+    const { deps, starts } = queueDeps();
+    expect((await runSecurityScanQueue(deps)).started).toEqual([]);
+    expect(starts).toEqual([]);
+    for (const id of ['ss_site', 'ss_spa', 'ss_local']) {
+      expect(await scan(id)).toMatchObject({
+        status: 'skipped',
+        status_reason: 'no_source',
+        input_prefix: null,
+        reserved_nano_usd: 0,
+      });
+    }
   });
 });
