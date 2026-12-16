@@ -279,6 +279,35 @@ describe('Access sign-in on a Void platform, with no auth.ts (production)', () =
     });
   });
 
+  it('gives a user named after the email the name Access sends later, in the same browser', async () => {
+    const jar = new CookieJar();
+    expect(await me(jar, dispatched('later@example.test'))).toEqual({
+      email: 'later@example.test',
+      name: 'later',
+    });
+    expect(await me(jar, dispatched('later@example.test', 'Later Name'))).toEqual({
+      email: 'later@example.test',
+      name: 'Later Name',
+    });
+  });
+
+  it('keeps a name the person chose over the name Access sends', async () => {
+    const jar = new CookieJar();
+    await me(jar, dispatched('chooser@example.test'));
+    // Public for a while: the Access session continues, and the person picks a name.
+    const updated = await fetch(`${app.server.base}/api/auth/update-user`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: app.server.base, ...jar.header() },
+      body: JSON.stringify({ name: 'Chosen Name' }),
+    });
+    expect(updated.status).toBe(200);
+    jar.apply(updated);
+    expect(await me(jar, dispatched('chooser@example.test', 'Token Name'))).toEqual({
+      email: 'chooser@example.test',
+      name: 'Chosen Name',
+    });
+  });
+
   it("signs nobody in for another project's identity or one without an email", async () => {
     const jar = new CookieJar();
     expect(
@@ -402,6 +431,28 @@ describe('Access sign-in on a Void platform, with no auth.ts (production)', () =
 
     expect((await me(owner))?.email).toBe('verified@example.test');
     expect((await signIn('verified@example.test')).status).toBe(200);
+  });
+
+  it('takes over an unverified account whose password session is still open in the same browser', async () => {
+    // Signed up while the project was public, and still signed in when it becomes protected.
+    const jar = new CookieJar().apply(await signUp('stayed@example.test'));
+    expect((await me(jar))?.email).toBe('stayed@example.test');
+
+    // The first protected visit, with that session's cookie.
+    const session = await fetch(`${app.server.base}/api/auth/get-session`, {
+      headers: { ...dispatched('stayed@example.test'), ...jar.header() },
+    });
+    jar.apply(session);
+    expect(await session.json()).toMatchObject({
+      user: { email: 'stayed@example.test', emailVerified: true },
+    });
+
+    // The browser stays signed in through Access, and the password is gone, not just refused
+    // while the takeover holds.
+    expect((await me(jar, dispatched('stayed@example.test')))?.email).toBe('stayed@example.test');
+    const signedIn = await signIn('stayed@example.test');
+    expect(signedIn.status).toBe(401);
+    expect(await signedIn.json()).toMatchObject({ code: 'INVALID_EMAIL_OR_PASSWORD' });
   });
 
   it('keeps a session Access started after the project goes public', async () => {

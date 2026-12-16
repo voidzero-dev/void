@@ -71,6 +71,7 @@ function isAllowedAuthPath(pathname: string, basePath: string): boolean {
 
 type SessionAction =
   | { kind: 'keep' }
+  | { kind: 'refresh'; user: User }
   | { kind: 'hide' }
   | { kind: 'drop' }
   | { kind: 'start'; identity: CloudflareAccessIdentity }
@@ -79,30 +80,44 @@ type SessionAction =
 /** Which session a request without a matching one may begin, if any. */
 type SessionStart = 'session' | 'connection' | null;
 
+/** The person a request is from: the verified identity, or on the dev server the dev user. */
+function requestIdentity(
+  access: AccessCheck,
+  devIdentity: CloudflareAccessIdentity | null,
+): CloudflareAccessIdentity | null {
+  return access.status === 'verified'
+    ? access.identity
+    : access.status === 'missing'
+      ? devIdentity
+      : null;
+}
+
 /**
  * A session is kept only while its requests carry a verified identity for the
  * same person (or, on the dev server, while a request without one belongs
- * to the dev user). A verified identity for someone else starts their session in
- * its place, when the request may start one; on a WebSocket upgrade, the
- * connection gets that person without saving a session. When the token couldn't be
- * checked, the request is signed out but the session is kept, so an outage of
- * the certs endpoint doesn't end everyone's session. Anything else ends it.
+ * to the dev user), and while that person's account kept it (see `accessAccount`).
+ * A verified identity for someone else starts their session in its place, when the
+ * request may start one; on a WebSocket upgrade, the connection gets that person
+ * without saving a session. When the token couldn't be checked, the request is
+ * signed out but the session is kept, so an outage of the certs endpoint doesn't
+ * end everyone's session. Anything else ends it.
  */
 function decideSession(input: {
   access: AccessCheck;
-  devIdentity: CloudflareAccessIdentity | null;
-  sessionEmail: string | null;
+  identity: CloudflareAccessIdentity | null;
+  account: AccessAccount | null;
+  session: ReturnedSession | null;
   start: SessionStart;
 }): SessionAction {
-  const { access } = input;
-  const identity =
-    access.status === 'verified'
-      ? access.identity
-      : access.status === 'missing'
-        ? input.devIdentity
-        : null;
-  if (identity && input.sessionEmail === identity.email) {
-    return { kind: 'keep' };
+  const { identity, account, session } = input;
+  if (identity && !account) {
+    // The account couldn't be set up, so nobody signs in.
+    return session ? { kind: 'drop' } : { kind: 'keep' };
+  }
+  if (identity && account && !account.sessionsEnded && session?.user.id === account.user.id) {
+    return account.user === session.user
+      ? { kind: 'keep' }
+      : { kind: 'refresh', user: account.user };
   }
   if (identity && input.start === 'session') {
     return { kind: 'start', identity };
@@ -110,31 +125,23 @@ function decideSession(input: {
   if (identity && input.start === 'connection') {
     return { kind: 'connect', identity };
   }
-  if (input.sessionEmail === null) {
+  if (!session) {
     return { kind: 'keep' };
   }
-  return access.status === 'unavailable' ? { kind: 'hide' } : { kind: 'drop' };
+  return input.access.status === 'unavailable' ? { kind: 'hide' } : { kind: 'drop' };
 }
 
-/** The user's email and session token from `/get-session`'s result. */
-function readReturnedSession(returned: unknown): { email: string; token: string | null } | null {
-  if (typeof returned !== 'object' || returned === null || !('user' in returned)) {
+type ReturnedSession = { user: User; session: Session };
+
+/** `/get-session`'s result, when it found a session. */
+function readReturnedSession(returned: unknown): ReturnedSession | null {
+  if (typeof returned !== 'object' || returned === null) {
     return null;
   }
-  const user = returned.user;
-  const email =
-    typeof user === 'object' && user !== null && 'email' in user
-      ? nonEmptyString(user.email)?.toLowerCase()
-      : null;
-  if (!email) {
-    return null;
-  }
-  const session = 'session' in returned ? returned.session : null;
-  const token =
-    typeof session === 'object' && session !== null && 'token' in session
-      ? nonEmptyString(session.token)
-      : null;
-  return { email, token };
+  const { user, session } = returned as Partial<ReturnedSession>;
+  return user && session && nonEmptyString(user.email) && nonEmptyString(session.token)
+    ? { user, session }
+    : null;
 }
 
 function emailLocalPart(email: string): string {
@@ -262,24 +269,39 @@ async function recordAccessSession(context: AccessAuthContext, session: Session)
 }
 
 /**
- * Finds or creates the identity's user. With `takeOver`, an existing user whose email isn't
- * verified is taken over (see `adoptUnverifiedUser`). A user still named after their email takes
- * the token's name.
+ * The identity's user, after bringing it up to date: `sessionsEnded` when that ended the user's
+ * sessions, so the current one can't continue.
  */
-async function upsertUser(
+type AccessAccount = { user: User; sessionsEnded: boolean };
+
+/**
+ * Finds or creates the identity's user, on every lookup with an identity, whether or not the
+ * request already has a session for that email. `sessionUser` is that session's user, when it
+ * has one, and saves a query: an account with nothing to change costs none.
+ *
+ * - With `takeOver`, an existing user whose email isn't verified is taken over (see
+ *   `adoptUnverifiedUser`), which ends its sessions.
+ * - A user still named after their email takes the token's name. Void names a user that way only
+ *   when Access gave no name; any other name is one the person chose, and stays.
+ *
+ * Returns `null` when the account couldn't be set up.
+ */
+async function accessAccount(
   ctx: AuthMiddlewareContext,
   identity: CloudflareAccessIdentity,
+  sessionUser: User | null,
   takeOver: boolean,
-) {
+): Promise<AccessAccount | null> {
   const adapter = ctx.context.internalAdapter;
   const fallbackName = emailLocalPart(identity.email);
-  let user = (await adapter.findUserByEmail(identity.email))?.user ?? null;
+  let user = sessionUser ?? (await adapter.findUserByEmail(identity.email))?.user ?? null;
   if (!user) {
     try {
-      return await adapter.createUser(
+      const created = await adapter.createUser(
         { email: identity.email, name: identity.name ?? fallbackName, emailVerified: true },
         { method: 'cloudflare-access' },
       );
+      return { user: created, sessionsEnded: false };
     } catch {
       // Another request created the same user first, perhaps a password sign-up.
       user = (await adapter.findUserByEmail(identity.email))?.user ?? null;
@@ -288,12 +310,15 @@ async function upsertUser(
       }
     }
   }
+  let sessionsEnded = false;
   if (takeOver && !user.emailVerified) {
     try {
-      user = await adoptUnverifiedUser(ctx, user);
-      if (!user) {
+      const adopted = await adoptUnverifiedUser(ctx, user);
+      if (!adopted) {
         return null;
       }
+      user = adopted;
+      sessionsEnded = true;
     } catch (error) {
       // Signing in now would hand the person an account someone else may still get into.
       ctx.context.logger.error('Failed to take over an unverified account', error);
@@ -303,7 +328,7 @@ async function upsertUser(
   if (identity.name && identity.name !== user.name && user.name === fallbackName) {
     user = await adapter.updateUser(user.id, { name: identity.name });
   }
-  return user;
+  return { user, sessionsEnded };
 }
 
 /**
@@ -375,28 +400,40 @@ export function accessSessionPlugin(options: {
                 : request.headers.get('upgrade')?.toLowerCase() === 'websocket'
                   ? 'connection'
                   : 'session';
-            const action = decideSession({
-              access: await source(headers),
-              devIdentity,
-              sessionEmail: current?.email ?? null,
-              start,
-            });
+            const access = await source(headers);
+            const identity = requestIdentity(access, devIdentity);
+            // The session this request already started, when Void looks it up again.
+            const account: AccessAccount | null = !identity
+              ? null
+              : started?.email === identity.email
+                ? { user: started.user, sessionsEnded: false }
+                : await accessAccount(
+                    ctx,
+                    identity,
+                    current?.user.email.toLowerCase() === identity.email ? current.user : null,
+                    takeOver,
+                  );
+            const action = decideSession({ access, identity, account, session: current, start });
             if (action.kind === 'keep') {
               return;
             }
             let state = null;
-            if (action.kind !== 'hide') {
+            if (action.kind === 'refresh' && current) {
+              // Re-set the cookie too, so session data cached in it shows the change.
+              state = { user: action.user, session: current.session };
+              await setSessionCookie(ctx, state);
+            } else if (action.kind !== 'hide') {
               // Whether it's dropped or replaced, the current session ends here.
-              if (current?.token) {
+              if (current) {
                 try {
-                  await ctx.context.internalAdapter.deleteSession(current.token);
+                  await ctx.context.internalAdapter.deleteSession(current.session.token);
                 } catch (error) {
                   ctx.context.logger.error('Failed to delete a session', error);
                 }
               }
               if (action.kind === 'start') {
                 if (started?.email !== action.identity.email) {
-                  const user = await upsertUser(ctx, action.identity, takeOver);
+                  const user = account?.user ?? null;
                   const session = user
                     ? await ctx.context.internalAdapter.createSession(user.id)
                     : null;
@@ -417,7 +454,7 @@ export function accessSessionPlugin(options: {
                 }
               }
               if (action.kind === 'connect') {
-                const user = await upsertUser(ctx, action.identity, takeOver);
+                const user = account?.user ?? null;
                 state = user && { user, session: connectionSession(ctx, user) };
               }
               // A connection's session sets no cookie, so clear the cookie of one that ended here.
