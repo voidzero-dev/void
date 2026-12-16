@@ -347,6 +347,10 @@ export class VoidSocket<P extends keyof WebSocketRouteMap & string> {
     value: Parameters<ListenerMap<ServerEventOf<P>>[K]>[0],
   ): void {
     for (const listener of this.listeners[type]) {
+      // A previous listener may have closed the socket and already reported the new status.
+      if (type === 'status' && value !== this.current) {
+        break;
+      }
       listener(value as never);
     }
   }
@@ -397,7 +401,9 @@ export class VoidSocket<P extends keyof WebSocketRouteMap & string> {
         }
         this.policy.healthy();
         this.policy.opened();
-        this.emit('open', undefined);
+        if (this.policy.state === 'open') {
+          this.emit('open', undefined);
+        }
       }),
     );
 

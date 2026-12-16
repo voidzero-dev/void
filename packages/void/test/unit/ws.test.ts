@@ -402,6 +402,7 @@ describe('typed websocket client', () => {
             socket.close();
           }
         });
+        const laterStatuses = watch(socket);
         open();
         MockWebSocket.instances[0].emit('close', { code: 1012, reason: 'restart', wasClean: true });
         vi.advanceTimersByTime(10 * 60_000);
@@ -414,6 +415,28 @@ describe('typed websocket client', () => {
           'connecting',
           'closed',
         ]);
+        expect(laterStatuses.map(({ state }) => state)).toEqual([
+          'connecting',
+          'open',
+          'retrying',
+          'closed',
+        ]);
+      });
+
+      it('stops announcing open when a status listener closes the socket', () => {
+        const socket = connect('/notifications');
+        socket.on('status', ({ state }) => {
+          if (state === 'open') {
+            socket.close();
+          }
+        });
+        const statuses = watch(socket);
+        const onOpen = vi.fn();
+        socket.on('open', onOpen);
+        open();
+
+        expect(statuses.map(({ state }) => state)).toEqual(['connecting', 'closed']);
+        expect(onOpen).not.toHaveBeenCalled();
       });
 
       it('does not repeat a status when only the tab changes', () => {
