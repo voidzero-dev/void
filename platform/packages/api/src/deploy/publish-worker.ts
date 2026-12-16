@@ -401,9 +401,9 @@ export async function publishWorkerDeployment(input: {
   //
   // Without the lock, another deployment can take over this cutover and go live
   // while an upload is still in flight, so the upload lands after it. This
-  // deployment checks it still owns the cutover before each host. Once it
-  // finds it does not, it moves no more hosts and puts the moved ones back
-  // on the committed release under the lock: compensation stands down for a
+  // deployment checks it still owns the cutover before each batch of hosts.
+  // Once it finds it does not, it moves no more hosts and puts the moved ones
+  // back on the committed release under the lock: compensation stands down for a
   // deployment that lost ownership, so nothing else would.
   const restoreHostsIfSuperseded = async (error: unknown): Promise<never> => {
     await context
@@ -466,13 +466,14 @@ export async function publishWorkerDeployment(input: {
     }
     await assertDeploymentCanProceed(context.get('db'), deployment.id, projectId);
   };
-  // Host moves and the routing switch's provider writes may run past the run's
-  // deadline, into time the application upload cannot spend. A large upload
-  // otherwise left the hosts too little time to start.
+  // Host moves may run past the run's deadline, into time the application
+  // upload cannot spend. A large upload otherwise left the hosts too little
+  // time to start.
   const cutoverDeadline =
     input.deadline === undefined ? undefined : input.deadline + DEPLOYMENT_CUTOVER_MS;
   input.currentStep = 'durable_objects';
   markPhase('durable_objects');
+  const hostsStartedAt = Date.now();
   try {
     // Only release uploads need the unlocked pass. Idle scripts are small,
     // and carry no deployment identity: publish them inside the cutover fence
@@ -495,6 +496,10 @@ export async function publishWorkerDeployment(input: {
   } catch (error) {
     await restoreHostsIfSuperseded(error);
   }
+  // The routing switch's provider writes must leave compensation as long as
+  // the host moves took, to move them back before the invocation ends.
+  const routingDeadline =
+    cutoverDeadline === undefined ? undefined : cutoverDeadline - (Date.now() - hostsStartedAt);
   input.currentStep = 'routing_switch';
   markPhase('routing_switch');
   await withProjectCutoverFence(deployment.id, async (txDb, currentOwner) => {
@@ -535,7 +540,7 @@ export async function publishWorkerDeployment(input: {
       deployment.id,
       manifest,
       undefined,
-      cutoverDeadline,
+      routingDeadline,
     );
     await putTrackedRouting(projectRouteKey(project), routingJson);
     input.routingSwitched = true;

@@ -38,6 +38,7 @@ import { materializeDurableSnapshots } from '../../src/operator/durable-snapshot
 import { decryptPlatformCredential, encryptPlatformCredential } from '../../src/project-secrets.ts';
 import {
   DURABLE_SNAPSHOT_COPY_CONCURRENCY,
+  HOST_MOVES_AT_ONCE,
   durableObjectWorkerName,
   deleteManagedDurableObject,
   loadStoredWorkerModules,
@@ -45,6 +46,8 @@ import {
   storeDurableObjectSnapshot,
 } from '../../src/provisioning/durable-objects.ts';
 import { SNAPSHOT_PUT_ATTEMPTS, untilAborted } from '../../src/provisioning/durable-snapshot.ts';
+// oxlint-disable-next-line import/no-namespace -- The test stands in for the Workflows API.
+import * as workflows from '../../src/provisioning/workflows.ts';
 import {
   advanceProxyTokenRotation,
   requestProxyTokenRotation,
@@ -53,6 +56,7 @@ import {
   deploymentOperations,
   deployments,
   projects,
+  resources,
   securityScans,
   users,
 } from '../../src/schema.ts';
@@ -2819,15 +2823,19 @@ describe('managed native Durable Objects', () => {
     expect(currentRelease(worker)).toBe(second.id);
   });
 
-  it('keeps time to move back every host it has moved', async () => {
-    const counter = { ...binding, bindingName: 'COUNTER', className: 'CounterDurableObject' };
-    const first = await deploy('one', [binding, counter]);
-    const second = await deploy('two', [binding, counter]);
+  it('keeps time to move back every batch of hosts it has moved', async () => {
+    const classes = Array.from({ length: HOST_MOVES_AT_ONCE + 1 }, (_, index) => ({
+      ...binding,
+      bindingName: `CLASS_${index}`,
+      className: `Class${index}DurableObject`,
+    }));
+    const first = await deploy('one', classes);
+    const second = await deploy('two', classes);
     const workers = await Promise.all(
-      [binding, counter].map((value) => durableObjectWorkerName(project.id, value.className)),
+      classes.map((value) => durableObjectWorkerName(project.id, value.className)),
     );
     const deadline = Date.now() + 300_000;
-    // The first host takes 100 seconds to move. Moving the second may then use
+    // The first batch takes 100 seconds to move. Moving the next may then use
     // only half of what is left once 100 seconds to move the first back are
     // kept: 50 seconds, less than one attempt.
     const now = Date.now.bind(Date);
@@ -2846,16 +2854,16 @@ describe('managed native Durable Objects', () => {
         deadline,
       ),
     ).rejects.toThrow(DURABLE_OBJECT_UPLOAD_OUT_OF_TIME);
-    expect(workers.map(currentRelease).sort((a, b) => String(a).localeCompare(String(b)))).toEqual(
-      [first.id, second.id].sort((a, b) => String(a).localeCompare(String(b))),
-    );
+    const releases = workers.map(currentRelease);
+    expect(releases.filter((value) => value === first.id)).toHaveLength(HOST_MOVES_AT_ONCE);
+    expect(releases.filter((value) => value === second.id)).toHaveLength(1);
   });
 
   // How long the run leaves for its uploads.
   const uploadWindowMs = DEPLOYMENT_INVOCATION_MS - DEPLOYMENT_COMPENSATION_RESERVE_MS;
 
   /** Starts a queued deployment of release `two`, and returns how to run it. */
-  async function queuedDeploy() {
+  async function queuedDeploy(customBindings = [binding]) {
     const queuedEnv = {
       ...env,
       DEPLOYMENTS_QUEUE: { send: vi.fn(async () => {}) },
@@ -2868,7 +2876,7 @@ describe('managed native Durable Objects', () => {
           'Content-Type': 'application/json',
           'x-void-deploy-idempotency-key': crypto.randomUUID(),
         },
-        body: JSON.stringify(deployBody('two')),
+        body: JSON.stringify(deployBody('two', customBindings)),
       }),
       queuedEnv,
     );
@@ -2910,6 +2918,125 @@ describe('managed native Durable Objects', () => {
     expect((await getDeployment(env.db, queued.id))?.status).toBe('live');
     expect(currentRelease(worker)).toBe(queued.id);
     expect(currentRelease(worker)).not.toBe(first.id);
+  });
+
+  it('releases every custom Durable Object host after an application upload that used most of the run', async () => {
+    // Each class has its own host. One after another, the second host had to
+    // keep time to move the first back as well as its own, so it ran out of
+    // time once the first took 100 seconds. Hosts now move at once.
+    const counter = { ...binding, bindingName: 'COUNTER', className: 'CounterDurableObject' };
+    const first = await deploy('one', [binding, counter]);
+    const workers = await Promise.all(
+      [binding, counter].map((value) => durableObjectWorkerName(project.id, value.className)),
+    );
+    const queued = await queuedDeploy([binding, counter]);
+    // Each host upload waits until both have started, or half a second, and
+    // then the move has taken 100 seconds.
+    let arrived = 0;
+    let moved = false;
+    let bothStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      bothStarted = resolve;
+    });
+    const stubbed = globalThis.fetch;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      const name = /\/scripts\/([^/?]+)$/.exec(url)?.[1];
+      if (init?.method === 'PUT' && name && workers.includes(name)) {
+        if (++arrived === workers.length) {
+          bothStarted();
+        }
+        await Promise.race([
+          started,
+          new Promise((resolve) => {
+            realSetTimeout(resolve, 500);
+          }),
+        ]);
+        moved = true;
+      }
+      return stubbed(input, init);
+    });
+    const now = Date.now.bind(Date);
+    vi.spyOn(Date, 'now').mockImplementation(
+      () =>
+        now() +
+        (provider.state.hostScripts.has(queued.candidate) ? uploadWindowMs - 30_000 : 0) +
+        (moved ? 100_000 : 0),
+    );
+
+    await queued.run();
+
+    expect((await getDeploymentOperation(env.db, queued.id))?.events.at(-1)?.event).toMatchObject({
+      event: 'done',
+      deployment: queued.id,
+    });
+    expect(workers.map(currentRelease)).toEqual([queued.id, queued.id]);
+    expect(currentRelease(workers[0])).not.toBe(first.id);
+  });
+
+  it('leaves the routing switch time after a host move that ends past the run deadline, and keeps time to move it back', async () => {
+    await deploy();
+    const worker = await durableObjectWorkerName(project.id, binding.className);
+    // A Workflow whose settings the routing switch writes at cutover.
+    await env.db.insert(resources).values({
+      id: 'res_report_workflow',
+      project_id: project.id,
+      type: 'workflow',
+      cf_id: 'void-wf-report',
+      binding_name: 'ReportWorkflow',
+      metadata: { configurable: true },
+    });
+    vi.spyOn(workflows, 'prepareManagedWorkflows').mockResolvedValue([]);
+    const settingsWrites: Array<{ at: number; deadline: number | undefined }> = [];
+    vi.spyOn(workflows, 'prepareWorkflowSettingsChange').mockImplementation(
+      async (_env, _projectId, _resource, _settings, deadline) => {
+        // As the Workflows API client does: no request once the deadline passed.
+        if (deadline !== undefined && deadline <= Date.now()) {
+          throw new Error('The deployment reached its time limit managing Workflows.');
+        }
+        return {
+          scheduleDelta: 0,
+          apply: async () => {
+            settingsWrites.push({ at: Date.now(), deadline });
+          },
+        };
+      },
+    );
+    const queued = await queuedDeploy();
+    // The application upload ends 50 seconds before the run's deadline, and the
+    // host move takes 70 seconds, so it ends 20 seconds past it.
+    let moving = false;
+    const stubbed = globalThis.fetch;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (init?.method === 'PUT' && url.endsWith(`/scripts/${worker}`)) {
+        moving = true;
+      }
+      return stubbed(input, init);
+    });
+    const now = Date.now.bind(Date);
+    vi.spyOn(Date, 'now').mockImplementation(
+      () =>
+        now() +
+        (provider.state.hostScripts.has(queued.candidate) ? uploadWindowMs - 50_000 : 0) +
+        (moving ? 70_000 : 0),
+    );
+    const runStartedAt = Date.now();
+
+    await queued.run();
+
+    expect((await getDeployment(env.db, queued.id))?.status).toBe('live');
+    expect(currentRelease(worker)).toBe(queued.id);
+    expect(settingsWrites).toHaveLength(1);
+    const [write] = settingsWrites;
+    expect(write.at).toBeGreaterThan(runStartedAt + uploadWindowMs);
+    // The Workflow step gets half of what the routing switch has left, and the
+    // routing switch ends 70 seconds before the cutover deadline, so that a
+    // failure there leaves compensation as long as the move took.
+    const routingDeadline = 2 * write.deadline! - write.at;
+    expect(routingDeadline).toBeLessThanOrEqual(
+      runStartedAt + uploadWindowMs + DEPLOYMENT_CUTOVER_MS - 70_000 + 1000,
+    );
   });
 
   it.each([

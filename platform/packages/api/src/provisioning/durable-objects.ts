@@ -133,6 +133,14 @@ async function readBindings(
 const BINDING_READ_DELAYS_MS = [250, 500, 1000];
 
 /**
+ * How many custom Durable Object hosts move at once. Each upload holds one of
+ * the 6 connections a Worker may have waiting for headers until its body ends,
+ * and its body waits on a pack read that needs another. Four leave two for
+ * those reads and the polls that confirm each move.
+ */
+export const HOST_MOVES_AT_ONCE = 4;
+
+/**
  * Read a host's bindings again while `ready` rejects them. A script that was
  * just created can read back as missing or empty for a second or two. No wait
  * starts that would end past `deadline`.
@@ -212,9 +220,9 @@ async function upload(
   replay?: { deadline: number; pack?: { reading: boolean } },
 ): Promise<void> {
   // A release sends the application's modules again in one attempt, so it
-  // gets as long as the application upload had, but never past the end of a
-  // queued deployment run's uploads. A stalled one is still cut by the idle
-  // and response limits.
+  // gets as long as the application upload had, but never past the deadline
+  // its host move was given. A stalled one is still cut by the idle and
+  // response limits.
   const deadline = workerUploadDeadline(
     replay?.deadline ?? runDeadline,
     DURABLE_OBJECT_UPLOAD_OUT_OF_TIME,
@@ -1084,8 +1092,8 @@ async function restoreObject(
  * (its cutover deadline), the uploads that undo this pass included. The
  * recorded undo gets no deadline: compensation runs it in the time this pass
  * leaves.
- * `beforeHost` runs before each host move; a caller moving hosts outside the
- * lock throws from it to stop once it no longer owns the operation.
+ * `beforeHost` runs before each batch of host moves; a caller moving hosts
+ * outside the lock throws from it to stop once it no longer owns the operation.
  * `onlyFrom` limits the pass to hosts that still run that release. A host on
  * any other release belongs to whoever moved it there.
  */
@@ -1104,10 +1112,9 @@ export async function reconcileManagedDurableObjects(
   const desired = new Set(
     manifest?.durableObjects?.bindings.map((binding) => binding.className) ?? [],
   );
-  // Undoing a move replays a release onto the host again, which takes about as
-  // long as the move did. So each upload may use half of what is left before
-  // `deadline` once the hosts this pass already moved are paid for.
-  let movedMs = 0;
+  // Check every host before moving any, so one that does not match stops the
+  // pass before it changes anything.
+  const moves: Array<{ resource: Resource; previous: string | null; next: string | null }> = [];
   for (const resource of projectResources ?? (await getProjectResources(db, projectId))) {
     if (resource.type !== 'durable-object') {
       continue;
@@ -1134,29 +1141,48 @@ export async function reconcileManagedDurableObjects(
     }
     const previous = release(current);
     const next = desired.has(resource.binding_name) ? deploymentId : null;
-    if (previous === next) {
-      continue;
+    if (previous !== next) {
+      moves.push({ resource, previous, next });
     }
+  }
+  // Undoing a move replays a release onto the host again, which takes about as
+  // long as the move did. So each batch may use half of what is left before
+  // `deadline` once the batches this pass already moved are paid for. Hosts in
+  // a batch move at once: each move reads its release pack once, so a batch
+  // takes about as long as one move, and so does undoing it.
+  let movedMs = 0;
+  for (let index = 0; index < moves.length; index += HOST_MOVES_AT_ONCE) {
+    const batch = moves.slice(index, index + HOST_MOVES_AT_ONCE);
     await beforeHost?.();
-    recordUndo?.(() => restoreObject(env, projectId, resource, previous));
     const started = Date.now();
-    await restoreObject(
-      env,
-      projectId,
-      resource,
-      next,
-      deadline === undefined ? undefined : started + (deadline - started - movedMs) / 2,
+    const hostDeadline =
+      deadline === undefined ? undefined : started + (deadline - started - movedMs) / 2;
+    const outcomes = await Promise.allSettled(
+      batch.map(async ({ resource, previous, next }) => {
+        recordUndo?.(() => restoreObject(env, projectId, resource, previous));
+        await restoreObject(env, projectId, resource, next, hostDeadline);
+      }),
     );
     movedMs += Date.now() - started;
-    const [deployment] = next
-      ? await db.select().from(deployments).where(eq(deployments.id, next))
-      : [];
-    await db
-      .update(resources)
-      .set({
-        metadata: { ...resource.metadata, proxyTokenGen: deployment?.proxy_token_gen ?? null },
-      })
-      .where(eq(resources.id, resource.id));
+    for (const [position, outcome] of outcomes.entries()) {
+      if (outcome.status === 'rejected') {
+        continue;
+      }
+      const { resource, next } = batch[position];
+      const [deployment] = next
+        ? await db.select().from(deployments).where(eq(deployments.id, next))
+        : [];
+      await db
+        .update(resources)
+        .set({
+          metadata: { ...resource.metadata, proxyTokenGen: deployment?.proxy_token_gen ?? null },
+        })
+        .where(eq(resources.id, resource.id));
+    }
+    const failed = outcomes.find((outcome) => outcome.status === 'rejected');
+    if (failed) {
+      throw failed.reason;
+    }
   }
 }
 

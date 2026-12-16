@@ -30,14 +30,16 @@ export const DEPLOYMENT_EXECUTION_LEASE_MS = 18 * 60 * 1000;
 // invocation does: the run's `deadline`. The other 10 minutes cover the
 // 8-minute application upload budget and the steps before it.
 export const DEPLOYMENT_COMPENSATION_RESERVE_MS = 5 * 60 * 1000;
-// The cutover's provider writes may run this long past the run's `deadline`,
-// out of the reserve above. These are the custom Durable Object host moves,
-// each of which replays the release from its pack (design doc 0098), and the
-// Workflow settings. The application upload can therefore never spend their
-// time. Each move keeps half of what is left to undo it, so this fits one that
-// starts at the deadline: about 35 seconds to read its snapshot and set up its
-// assets, and one upload attempt (`WORKER_UPLOAD_MIN_ATTEMPT_MS`), twice. The
-// last 90 seconds of the invocation restore routing, queues and cron.
+// Custom Durable Object host moves may run this long past the run's
+// `deadline`, out of the reserve above, so the application upload can never
+// spend their time. Hosts move four at a time, each replaying the release from
+// its pack (design doc 0098), so a batch takes about as long as one move. Each
+// batch keeps half of what is left to undo it. This fits one batch that starts
+// at the deadline: about 35 seconds to read the snapshot and set up assets, and
+// one upload attempt (`WORKER_UPLOAD_MIN_ATTEMPT_MS`), twice. The routing
+// switch's provider writes end as long before this as the moves took, so a
+// failure there leaves compensation that long to restore routing, queues and
+// cron and then move the hosts back. The last 90 seconds are slack.
 export const DEPLOYMENT_CUTOVER_MS = 210 * 1000;
 const MAX_PROGRESS_EVENTS = 1000;
 
