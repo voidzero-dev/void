@@ -100,15 +100,28 @@ describe('Sandbox runtime', () => {
       },
     );
   });
-  it('rejects managed WebSockets before attempting an unserializable RPC response', async () => {
+  it('sends managed WebSockets through the controller fetch, not an unserializable RPC response', async () => {
     const invoke = vi.fn();
-    await envContext.run({ __VOID_SANDBOX: { getSandbox: async () => ({ invoke }) } }, async () => {
-      const client = await getSandbox();
-      await expect(
-        client.fetch(5173, new Request('http://sandbox', { headers: { Upgrade: 'websocket' } })),
-      ).rejects.toThrow('native Cloudflare deployment');
-      expect(invoke).not.toHaveBeenCalled();
-    });
+    const upgraded = new Response('upgraded');
+    const fetch = vi.fn().mockResolvedValue(upgraded);
+    await envContext.run(
+      { __VOID_SANDBOX: { getSandbox: async () => ({ invoke }), fetch } },
+      async () => {
+        const client = await getSandbox('Workspace');
+        const response = await client.fetch(
+          5173,
+          new Request('http://sandbox/socket', {
+            headers: { Upgrade: 'websocket', 'x-void-sandbox-id': 'other' },
+          }),
+        );
+        expect(response).toBe(upgraded);
+      },
+    );
+    expect(invoke).not.toHaveBeenCalled();
+    const [request] = fetch.mock.calls[0] as [Request];
+    expect(request.url).toBe('http://sandbox/socket');
+    expect(request.headers.get('x-void-sandbox-id')).toBe('workspace');
+    expect(request.headers.get('x-void-sandbox-port')).toBe('5173');
   });
   it('uses managed capabilities and native execution results', async () => {
     const c = capability();

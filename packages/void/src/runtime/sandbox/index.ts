@@ -2,7 +2,12 @@ import type { Files } from '@cloudflare/sandbox';
 import { getRawRuntimeEnv } from '../env/raw.ts';
 import { requireRuntimeBinding } from '../env/runtime.ts';
 import { UsageLimit } from '../limits/index.ts';
-import { SandboxContainer, SANDBOX_PORT_HEADER, validateSandboxOptions } from './container.ts';
+import {
+  SandboxContainer,
+  SANDBOX_ID_HEADER,
+  SANDBOX_PORT_HEADER,
+  validateSandboxOptions,
+} from './container.ts';
 import type {
   SandboxCapability,
   SandboxOptions,
@@ -110,7 +115,7 @@ function encodeOptions(value: unknown): EncodedSandboxOptions {
 
 function client(
   capability: SandboxCapability,
-  nativeFetch?: (request: Request) => Promise<Response>,
+  nativeFetch: (request: Request) => Promise<Response>,
 ): SandboxClient {
   const call = async (operation: string, args: Array<unknown>): Promise<unknown> => {
     try {
@@ -203,14 +208,13 @@ function client(
       if (!Number.isInteger(port) || port < 1 || port > 65_535) {
         throw new TypeError('Invalid Sandbox TCP port.');
       }
-      if (!nativeFetch) {
-        throw new SandboxUnavailableError(
-          'Sandbox WebSockets require a native Cloudflare deployment.',
-        );
-      }
       const headers = new Headers(request.headers);
       headers.set(SANDBOX_PORT_HEADER, String(port));
-      return nativeFetch(new Request(request, { headers }));
+      try {
+        return await nativeFetch(new Request(request, { headers }));
+      } catch (error) {
+        rethrowSandboxError(error);
+      }
     },
     running: async () => (await call('running', [])) as boolean,
     destroy: async () => {
@@ -249,14 +253,22 @@ export async function getSandbox(
   }
   const env = getRawRuntimeEnv();
   const service = env[SANDBOX_SERVICE_BINDING] as
-    | { getSandbox(id: string, options: SandboxOptions): Promise<SandboxCapability> }
+    | {
+        getSandbox(id: string, options: SandboxOptions): Promise<SandboxCapability>;
+        fetch(request: Request): Promise<Response>;
+      }
     | undefined;
   if (service) {
     if (binding !== sandboxBindingName) {
       throw new SandboxUnavailableError(`Managed Sandbox binding ${binding} is unavailable.`);
     }
     try {
-      return client(await service.getSandbox(id, sandboxOptions));
+      const capability = await service.getSandbox(id, sandboxOptions);
+      return client(capability, (request) => {
+        const headers = new Headers(request.headers);
+        headers.set(SANDBOX_ID_HEADER, id);
+        return service.fetch(new Request(request, { headers }));
+      });
     } catch (error) {
       rethrowSandboxError(error);
     }
