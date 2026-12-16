@@ -229,7 +229,7 @@ async function newestScan(
 
 /**
  * Where a new scan reads the code: a snapshot, the held staged deploy input, or the bundle
- * (both `null`, as for a static or SPA site, which has only assets).
+ * (both `null`). `assetsOnly` marks a static or SPA site, wherever its input is.
  */
 type LiveInput = Readonly<{ r2Key: string | null; inputPrefix: string | null; assetsOnly?: true }>;
 
@@ -244,6 +244,15 @@ export async function findLiveInput(
   projectId: string,
   deploymentId: string,
 ): Promise<LiveInput | null> {
+  const [deployment] = await db
+    .select({ stored: deployments.bundle_stored, manifest: deployments.manifest })
+    .from(deployments)
+    .where(and(eq(deployments.id, deploymentId), eq(deployments.project_id, projectId)))
+    .limit(1);
+  // Static or SPA: told by the deployment, not by where its input is kept.
+  const assetsOnly =
+    !deployment?.stored && securityManifestHasNoWorker(readSecurityManifest(deployment?.manifest));
+  const site = assetsOnly ? ({ assetsOnly: true } as const) : {};
   const rows = await db
     .select({ key: securityScans.input_r2_key })
     .from(securityScans)
@@ -261,7 +270,7 @@ export async function findLiveInput(
   for (const key of keys) {
     try {
       if (await env.STATIC_ASSETS_R2.head(`${key}modules.json`)) {
-        return { r2Key: key, inputPrefix: null };
+        return { r2Key: key, inputPrefix: null, ...site };
       }
     } catch {
       // An unreadable bucket is the same as no snapshot.
@@ -287,19 +296,9 @@ export async function findLiveInput(
     )
     .limit(1);
   if (staged?.prefix) {
-    return { r2Key: null, inputPrefix: staged.prefix };
+    return { r2Key: null, inputPrefix: staged.prefix, ...site };
   }
-  const [deployment] = await db
-    .select({ stored: deployments.bundle_stored, manifest: deployments.manifest })
-    .from(deployments)
-    .where(and(eq(deployments.id, deploymentId), eq(deployments.project_id, projectId)))
-    .limit(1);
-  if (deployment?.stored) {
-    return { r2Key: null, inputPrefix: null };
-  }
-  return securityManifestHasNoWorker(readSecurityManifest(deployment?.manifest))
-    ? { r2Key: null, inputPrefix: null, assetsOnly: true }
-    : null;
+  return deployment?.stored || assetsOnly ? { r2Key: null, inputPrefix: null, ...site } : null;
 }
 
 // --- Judging ---

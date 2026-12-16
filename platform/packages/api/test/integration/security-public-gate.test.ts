@@ -229,6 +229,51 @@ describe('public gate (I6)', () => {
     );
   });
 
+  it('a static site whose open request holds its staged input scans its assets again', async () => {
+    const s = await setup();
+    await env.db
+      .update(deployments)
+      .set({ manifest: JSON.stringify({ version: 3, type: 'static', bindings: {} }) })
+      .where(eq(deployments.id, s.deployment.id));
+    // A queued static deploy keeps a staged input with no modules.
+    const prefix = await stageDeploymentInput(env, s.project.id, s.deployment.id, {});
+    await insertRunningScan(env, 'ss_deploy', s.project.id, s.deployment.id, {
+      input_prefix: prefix,
+    });
+    expect((await ask(s)).publicRequest?.state).toBe('waiting_scan');
+    // The deploy scan then ends as it did before static sites were read.
+    await env.db
+      .update(securityScans)
+      .set({ status: 'failed', status_reason: 'input_missing', failure_cause: 'project' })
+      .where(eq(securityScans.id, 'ss_deploy'));
+    expect((await recheckPublicRequest(s.platform, env.db, s.project.id))?.state).toBe(
+      'held_no_result',
+    );
+    expect((await ask(s)).publicRequest?.state).toBe('waiting_scan');
+    const [retry] = (await gateScans(s)).filter((scan) => scan.status === 'queued');
+    expect(retry).toMatchObject({ trigger: 'gate', input_prefix: prefix });
+    await env.db
+      .update(securityScans)
+      .set({
+        status: 'running',
+        attempt: 1,
+        engine: 'void_loop',
+        model_used: '@cf/test/model',
+        lease_until: new Date(Date.now() + 60 * 60_000).toISOString(),
+        started_at: new Date().toISOString(),
+      })
+      .where(eq(securityScans.id, retry.id));
+    expect(await prepareSecurityScanInput(s.platform, env.db, retry.id, 1)).not.toBeNull();
+    expect(await gateScans(s)).toContainEqual(
+      expect.objectContaining({
+        id: retry.id,
+        status: 'running',
+        input_prefix: null,
+        input_r2_key: securityScanInputPrefix(s.project.id, s.deployment.id),
+      }),
+    );
+  });
+
   it('a failed scan is no pass: asking again queues one new gate scan (I10)', async () => {
     const s = await setup();
     const key = await keepInput(s);
