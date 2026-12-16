@@ -35,7 +35,7 @@ type SQLiteTriggerCallbacks<TTable extends SQLiteTable, TEvent extends SQLiteTri
 };
 
 /** A column of the watched table. */
-export type SQLiteTriggerColumn<TTable extends SQLiteTable> =
+type SQLiteTriggerColumn<TTable extends SQLiteTable> =
   TTable['_']['columns'][keyof TTable['_']['columns']];
 
 export type SQLiteTriggerConfig<TTable extends SQLiteTable> = {

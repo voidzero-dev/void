@@ -5,14 +5,23 @@ on:
     tags:
       - 'v*'
 
+# Keep production stable while checking deployment history and publishing.
+concurrency:
+  group: platform-deploy-production
+  cancel-in-progress: false
+
 permissions: {}
 
 jobs:
-  validate-release:
-    name: Validate release tag
+  publish:
     runs-on: ubuntu-latest
+    environment: Release
     permissions:
       contents: read
+      actions: read
+      checks: read
+      deployments: read
+      id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -22,63 +31,21 @@ jobs:
           node-version-file: .node-version
           run-install: false
           cache: false
-      - name: Validate package versions and release channel
-        run: node .github/scripts/release-policy.ts
-
-  ci:
-    needs: validate-release
-    uses: ./.github/workflows/ci.yml
-    permissions:
-      contents: read
-      # ci.yml's build job requests an OIDC token for remote cache uploads, so its caller must
-      # grant it, though release runs only download.
-      id-token: write
-
-  platform-ci:
-    needs: validate-release
-    uses: ./.github/workflows/platform-ci.yml
-    with:
-      require-schema-compat: true
-    permissions:
-      contents: read
-      deployments: read
-
-  prepublish-test:
-    name: Prepublish Test
-    needs: validate-release
-    uses: ./.github/workflows/prepublish-test.yml
-    with:
-      suite: full
-      include_macos: true
-    permissions:
-      contents: read
-      pull-requests: read
-
-  publish:
-    needs: [ci, platform-ci, prepublish-test]
-    runs-on: ubuntu-latest
-    environment: Release
-    permissions:
-      contents: read
-      id-token: write
-    env:
-      VOID_PLATFORM_SOURCE_REVISION: ${{ github.sha }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: voidzero-dev/setup-vp@3496cbd4e491436c9ab28d631857a07692cf5a74 # v1.23.0
-        with:
-          node-version-file: .node-version
-          cache: true
           registry-url: https://registry.npmjs.org
-      - name: Validate release versions and channel
-        id: release
-        run: node .github/scripts/release-policy.ts
-      - run: vp run build
-
-      - run: npm install -g npm@11
-      - name: Publish public packages
+      - name: Verify release, CI, production deployment and live version
+        id: candidate
+        run: node .github/scripts/release-gate.ts publish
         env:
-          RELEASE_NPM_TAG: ${{ steps.release.outputs.npm-tag }}
-        run: vp pm publish -r --access public --tag "$RELEASE_NPM_TAG" --no-git-checks
+          GH_TOKEN: ${{ github.token }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.candidate.outputs.run }}
+          artifact-ids: ${{ steps.candidate.outputs.artifact }}
+          path: ${{ runner.temp }}/packages
+          merge-multiple: true
+      - run: npm install -g npm@11
+      - name: Publish the tested tarballs
+        env:
+          RELEASE_DIGEST: ${{ steps.candidate.outputs.digest }}
+        run: node .github/scripts/release-archives.mjs publish "$RUNNER_TEMP/packages"

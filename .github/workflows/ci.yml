@@ -62,15 +62,17 @@ jobs:
         os: [ubuntu-latest]
         shard: [unit, '1/2', '2/2']
         # Windows uses one integration worker per runner to reduce browser socket pressure.
-        # Run four shards in parallel to keep the same number of integration workers overall.
+        # Spread the slow Windows browser builds across six independent runners.
         include: >-
           ${{ ((github.event_name == 'push' || contains(github.event.pull_request.labels.*.name, 'test: windows')) && !inputs.skip_windows) &&
             fromJSON('[
               {"os":"windows-latest","shard":"unit"},
-              {"os":"windows-latest","shard":"1/4"},
-              {"os":"windows-latest","shard":"2/4"},
-              {"os":"windows-latest","shard":"3/4"},
-              {"os":"windows-latest","shard":"4/4"}
+              {"os":"windows-latest","shard":"1/6"},
+              {"os":"windows-latest","shard":"2/6"},
+              {"os":"windows-latest","shard":"3/6"},
+              {"os":"windows-latest","shard":"4/6"},
+              {"os":"windows-latest","shard":"5/6"},
+              {"os":"windows-latest","shard":"6/6"}
             ]') || fromJSON('[]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

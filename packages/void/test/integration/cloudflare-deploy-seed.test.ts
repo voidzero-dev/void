@@ -247,7 +247,9 @@ it('migrates an authored Wrangler config before deploying its Worker', async () 
     const output = await deploy(root, api);
     expect(output).toContain('Migrated project configuration to void.config.ts');
     expect(output).toContain('Could not verify existing Cloudflare Worker "legacy-worker"');
+    // The pre-build access check, then the existing-Worker check; both read the deployments.
     expect(requests).toEqual([
+      `GET /client/v4/accounts/${account}/workers/scripts/legacy-worker/deployments`,
       `GET /client/v4/accounts/${account}/workers/scripts/legacy-worker/deployments`,
     ]);
     expect(readFileSync(join(root, '.void/config-migration/wrangler.jsonc'), 'utf8')).toBe(
@@ -298,8 +300,9 @@ it('uses the managed fallback only while the seed from a failed deploy is unchan
   rmSync(join(root, 'durable-objects'), { recursive: true });
 
   await withProvider(async (api, requests) => {
+    // The deploy runs with CLOUDFLARE_API_TOKEN set, which browser sign-in can't replace.
     expect(await deploy(root, api, { accountId: '' })).toContain(
-      'Cloudflare authentication is required',
+      'The Cloudflare credentials in CLOUDFLARE_API_TOKEN were rejected',
     );
     expect(readConfig(root).cloudflare?.name).toBe('account-failure');
     expect(existsSync(join(root, 'void.lock.json'))).toBe(false);

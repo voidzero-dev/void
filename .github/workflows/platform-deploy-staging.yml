@@ -7,6 +7,7 @@ on:
     # Same filter as platform-ci.yml: workers bundle the SDK, so SDK-only
     # changes must redeploy staging too.
     paths:
+      - '.github/release.json'
       - 'platform/**'
       - 'packages/**'
       - 'package.json'
@@ -44,6 +45,7 @@ jobs:
       deployments: read
 
   deploy:
+    name: Deploy staging against ${{ needs.ci.outputs.baseline }}
     if: ${{ vars.VOID_PLATFORM_DEPLOY_ENABLED == 'true' && github.ref == 'refs/heads/main' }}
     needs: ci
     runs-on: blacksmith-4vcpu-ubuntu-2404

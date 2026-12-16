@@ -26,6 +26,10 @@ import {
   defineSharedPagePrefetchHmrTest,
   defineSharedIslandTests,
 } from '../../../../test/pages-island-contract.ts';
+import {
+  registerSharedLiveStatusDevTest,
+  writeLiveStatusFixture,
+} from '../../../../test/pages-live-contract.ts';
 import { PAGES_PROTOCOL_VERSION } from '../../../edge/src/pages-protocol.ts';
 import { decodePageData, deserializePageData } from '../../../void/src/pages/serialize.ts';
 
@@ -259,6 +263,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
 }`,
   );
   writeHeadOverrideFixture(REACT_PAGES_ROOT, 'react');
+  writeLiveStatusFixture(REACT_PAGES_ROOT, 'react');
   writeFileSync(
     join(REACT_PAGES_ROOT, 'pages/shallow.server.ts'),
     `
@@ -1648,6 +1653,7 @@ describe('react-pages client (dev)', () => {
   });
 
   registerSharedDevSsrTest({ getBase: () => DEV_BASE, framework: 'React' });
+  registerSharedLiveStatusDevTest({ getBase: () => DEV_BASE, getBrowser: () => browser });
 
   it('dev: head tags, pages protocol, form handling, API coexistence', async () => {
     const rootHtml = await (await fetch(`${DEV_BASE}/`)).text();

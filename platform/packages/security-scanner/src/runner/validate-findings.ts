@@ -357,7 +357,7 @@ const INPUT_PREFIXES = ['/scan/input/', 'input/', './'];
  * forms the model sees in tool output and drops them; refuses `..`, absolute paths,
  * backslashes, empty segments and control characters.
  */
-export function readPath(value: unknown, path: string): string {
+function readPath(value: unknown, path: string): string {
   let text = readText(value, path, REPORT_LIMITS.path);
   for (const prefix of INPUT_PREFIXES) {
     if (text.startsWith(prefix)) {

@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { base64ToBytes } from '../../shared/base64.ts';
+import { KV_METADATA_HEADER } from './kv-metadata.ts';
 import { R2_OBJECT_HEADER, parseR2Conditional, parseR2HttpMetadata } from './r2-conditions.ts';
 
 type BindingRequest = { binding: string };
@@ -139,36 +140,31 @@ export function createBindingHandler(env: Record<string, unknown>): Hono {
   app.post('/kv/get', async (c) => {
     const request = await readBindingRequest<
       KVNamespace,
-      { binding: string; key: string; type?: string }
+      { binding: string; key: string; type?: string; withMetadata?: boolean }
     >(c, env, requireKey);
     if (request instanceof Response) {
       return request;
     }
     const { body, binding: kv } = request;
-    const type = body.type ?? 'text';
-    if (type === 'json') {
-      const val = await kv.get(body.key, 'json');
-      return c.json(val);
+    const type =
+      body.type === 'json' || body.type === 'arrayBuffer' || body.type === 'stream'
+        ? body.type
+        : 'text';
+    let value: unknown;
+    if (body.withMetadata) {
+      const result = await kv.getWithMetadata(body.key, type as 'text');
+      value = result.value;
+      // Header values must be ASCII, and metadata can hold any text.
+      c.header(KV_METADATA_HEADER, encodeURIComponent(JSON.stringify(result.metadata)));
+    } else {
+      value = await kv.get(body.key, type as 'text');
     }
-    if (type === 'arrayBuffer') {
-      const val = await kv.get(body.key, 'arrayBuffer');
-      if (val === null) {
-        return c.json(null);
-      }
-      return new Response(val, {
-        headers: { 'content-type': 'application/octet-stream' },
+    if (value !== null && (type === 'arrayBuffer' || type === 'stream')) {
+      return c.body(value as ArrayBuffer | ReadableStream, 200, {
+        'content-type': 'application/octet-stream',
       });
     }
-    if (type === 'stream') {
-      const val = await kv.get(body.key, 'stream');
-      if (val === null) {
-        return c.json(null);
-      }
-      return new Response(val, {
-        headers: { 'content-type': 'application/octet-stream' },
-      });
-    }
-    return c.json(await kv.get(body.key, 'text'));
+    return c.json(value);
   });
 
   app.post('/kv/put', async (c) => {
@@ -181,6 +177,7 @@ export function createBindingHandler(env: Record<string, unknown>): Hono {
         base64?: boolean;
         expiration?: number;
         expiration_ttl?: number;
+        metadata?: unknown;
       }
     >(c, env, requireKey);
     if (request instanceof Response) {
@@ -194,6 +191,10 @@ export function createBindingHandler(env: Record<string, unknown>): Hono {
     if (body.expiration_ttl) {
       opts.expirationTtl = body.expiration_ttl;
     }
+    const hasMetadata = body.metadata !== undefined;
+    if (hasMetadata) {
+      opts.metadata = body.metadata;
+    }
 
     let value: string | ArrayBuffer;
     if (body.base64 && typeof body.value === 'string') {
@@ -203,7 +204,7 @@ export function createBindingHandler(env: Record<string, unknown>): Hono {
     }
 
     await kv.put(body.key, value, opts);
-    return c.json({ success: true });
+    return c.json({ success: true, ...(hasMetadata && { storedMetadata: true }) });
   });
 
   app.post('/kv/delete', async (c) => {

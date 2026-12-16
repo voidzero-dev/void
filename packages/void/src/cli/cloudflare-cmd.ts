@@ -56,6 +56,9 @@ function formatSession(root: string, session: CloudflareAuthSession): string {
   if (session.authType) {
     lines.push(`Authentication: ${session.authType}`);
   }
+  if (session.profile) {
+    lines.push(`cf profile: ${session.profile}`);
+  }
   const overrides = cloudflareCredentialOverrides();
   if (overrides.length > 0) {
     lines.push(`Environment credentials: ${overrides.join(', ')}`);

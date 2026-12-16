@@ -30,6 +30,22 @@ function session(root: string) {
   return auth;
 }
 
+/**
+ * The cf profile that holds Void's session for this project: CLOUDFLARE_AUTH_PROFILE when set,
+ * otherwise whatever cf binds to the project root, otherwise the default profile.
+ */
+export function resolveCfProfile(root: string): string {
+  return createCfProfileStore({ logger }).resolve({ cwd: root });
+}
+
+/**
+ * Revoke and delete a named profile's stored token, as `cf auth logout` does for the default one.
+ * The profile and its directory bindings stay, so the next login signs the same profile in again.
+ */
+export async function logoutCfProfile(root: string, profile: string): Promise<void> {
+  await session(root).logout(profile);
+}
+
 /** Borrow only the profile just verified by cf, including its encrypted store. */
 export function readCfSessionCredential(
   root: string,

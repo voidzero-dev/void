@@ -1,6 +1,6 @@
 {
   "name": "void",
-  "version": "1.15.1",
+  "version": "1.16.0",
   "description": "Full-stack framework and deployment CLI for Cloudflare Workers, powered by Vite.",
   "homepage": "https://void.cloud",
   "bugs": {
@@ -13,7 +13,7 @@
     "directory": "packages/void"
   },
   "bin": {
-    "void": "dist/cli/cli.mjs"
+    "void": "workspace-cli.mjs"
   },
   "files": [
     "dist",
@@ -393,6 +393,11 @@
     "./deploy": {
       "types": "./dist/deploy.d.mts",
       "import": "./dist/deploy.mjs"
+    }
+  },
+  "publishConfig": {
+    "bin": {
+      "void": "dist/cli/cli.mjs"
     }
   },
   "scripts": {

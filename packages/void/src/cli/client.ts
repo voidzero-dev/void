@@ -67,7 +67,7 @@ function readCliVersion(): string | null {
 const VOID_CLI_VERSION = readCliVersion();
 
 /** The oldest Void platform release this CLI supports. */
-export const MIN_PLATFORM_VERSION = '1.15.0';
+export const MIN_PLATFORM_VERSION = '1.16.0';
 
 const RELEASE_VERSION = /^(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/;
 
@@ -446,7 +446,7 @@ export type ProjectDeployCredentialResponse = {
   revokedAt: string | null;
 };
 
-export type ProjectZeroTrustState = {
+type ProjectZeroTrustState = {
   project_id: string;
   desired_protected: boolean;
   effective_protected: boolean;
@@ -602,7 +602,7 @@ export type BuildSummary = {
   completed_at: string | null;
 };
 
-export type BuildLogRow = {
+type BuildLogRow = {
   seq: number;
   line: string;
   stream: 'stdout' | 'stderr';
@@ -627,7 +627,7 @@ export type EmailUsageResponse = {
   suspended: boolean;
 };
 
-export type EmailLogEntry = {
+type EmailLogEntry = {
   timestamp: number;
   direction: 'sent' | 'received';
   operationId: string;
@@ -704,7 +704,7 @@ export type EmailDomainResponse = {
   error?: string | null;
 };
 
-export type EmailReadiness = {
+type EmailReadiness = {
   inbound: {
     status: 'pending' | 'ready' | 'disabled' | 'drifted';
     reason?: string | null;

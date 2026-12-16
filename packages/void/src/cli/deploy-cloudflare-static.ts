@@ -51,7 +51,7 @@ import {
   createCfActivationRunner,
   recordCloudflareActivation,
   reportCloudflareActivationFailure,
-  formatCloudflareActivationError,
+  describeCloudflareActivationError,
 } from './deploy-cloudflare-helpers.ts';
 import {
   generateDeployWrapperIfNeeded,
@@ -444,7 +444,14 @@ export async function runCloudflareStaticDeploy(
     readinessAccessOrigin: options.readinessAccessOrigin,
     reporter,
   });
-  if (!connection || !(await confirmCloudflareDeployAuthentication(connection, configPath))) {
+  if (
+    !connection ||
+    !(await confirmCloudflareDeployAuthentication(
+      connection,
+      configPath,
+      readWranglerTopLevelString(connection.rootConfig, 'name') ?? deriveWorkerName(root),
+    ))
+  ) {
     return exit(1);
   }
   const {
@@ -656,6 +663,7 @@ export async function runCloudflareStaticDeploy(
     return exit(1);
   }
   const activationRunner = createCfActivationRunner({
+    root,
     cfOutput,
     accountId,
     apiBaseUrl,
@@ -740,7 +748,7 @@ export async function runCloudflareStaticDeploy(
     }
     await reportCloudflareActivationFailure(
       reporter,
-      formatCloudflareActivationError(execution),
+      await describeCloudflareActivationError(execution, { accountId, configPath, runWrangler }),
       execution,
     );
     return exit(1);

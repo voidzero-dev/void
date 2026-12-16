@@ -11,7 +11,7 @@ import { PRECOMPRESSED_ASSET_DIR, precompressAssets } from './precompress-assets
 import { readProjectPaths } from './project-paths.ts';
 
 /** Imports that require CF bindings and are not available in Node.js mode. */
-export const CF_ONLY_IMPORTS: Array<string> = [
+const CF_ONLY_IMPORTS: Array<string> = [
   'void/db',
   'void/kv',
   'void/auth',

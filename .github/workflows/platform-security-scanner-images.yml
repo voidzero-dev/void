@@ -39,6 +39,12 @@ jobs:
         run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
       - name: Build, push and pin both images
         run: node platform/scripts/publish-security-scanner-images.ts --push
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: scanner-pins-${{ github.sha }}
+          path: platform/packages/api/src/security/scanner-images.json
+          if-no-files-found: error
+          retention-days: 7
       - name: Show the digests to commit
         run: |
           {

@@ -52,7 +52,7 @@ function withoutActionKey(fetchUrl: string, pageUrl: string): string {
     : fetchUrl;
 }
 
-export type PageComponentModule<Component = unknown> = {
+type PageComponentModule<Component = unknown> = {
   default: Component;
   /** A page's client-side prefetch, called when Void prefetches the page or starts a visit to it. */
   prefetch?: unknown;
@@ -61,7 +61,7 @@ export type PageComponentModule<Component = unknown> = {
 };
 
 /** A page and the params its URL pattern captured. */
-export type PageRouteMatch = { id: string; params: Record<string, string> };
+type PageRouteMatch = { id: string; params: Record<string, string> };
 
 export type PageData = PageObject;
 

@@ -15,6 +15,10 @@ on:
       - '.github/scripts/schema-compat-tests.ts'
       - '.github/scripts/postgres-concurrency-tests.ts'
   workflow_call:
+    outputs:
+      baseline:
+        description: Last successful production SHA tested against the new schema
+        value: ${{ jobs.schema-compat.outputs.baseline }}
     inputs:
       require-schema-compat:
         description: Run the production schema-compatibility guard. The production deploy sets this for every trigger.
@@ -92,13 +96,18 @@ jobs:
       - run: vp run check:sdk
 
   test:
+    name: test (${{ matrix.project }}${{ matrix.shard && format(', {0}', matrix.shard) || '' }})
     runs-on: ${{ github.repository == 'voidzero-dev/void' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-latest' }}
     permissions:
       contents: read
     strategy:
       fail-fast: false
       matrix:
-        project: [platform-unit, platform-api-integration]
+        include:
+          - project: platform-unit
+          - { project: platform-api-integration, shard: '1/3' }
+          - { project: platform-api-integration, shard: '2/3' }
+          - { project: platform-api-integration, shard: '3/3' }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -115,7 +124,10 @@ jobs:
         run: vp exec playwright install --with-deps chromium
       - run: vp run build
       - run: vp run --filter './platform/packages/**' build
-      - run: vp test run --project '${{ matrix.project }}*'
+      - run: vp test run --project 'platform-unit*'
+        if: matrix.project == 'platform-unit'
+      - run: vp test run --project 'platform-api-integration*' --shard=${{ matrix.shard }}
+        if: matrix.project == 'platform-api-integration'
 
   postgres-concurrency:
     runs-on: ${{ github.repository == 'voidzero-dev/void' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-latest' }}
@@ -163,6 +175,8 @@ jobs:
   # The prod branch can already be the candidate, so never use it as the baseline.
   # Keep both checkouts side by side so each revision only needs one install.
   schema-compat:
+    outputs:
+      baseline: ${{ steps.baseline.outputs.sha }}
     if: >-
       ${{ inputs.require-schema-compat || (github.event_name == 'pull_request'
       && (github.repository == 'voidzero-dev/void' || vars.VOID_PLATFORM_PRODUCTION_REF != '')) }}

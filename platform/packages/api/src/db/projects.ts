@@ -80,7 +80,7 @@ export async function getProjectByEmailAlias(db: Db, alias: string): Promise<Pro
 }
 
 /** How long a deleted project's slug and email alias stay held for its former owner. */
-export const HELD_PROJECT_NAME_DAYS = 30;
+const HELD_PROJECT_NAME_DAYS = 30;
 
 /**
  * Hold a deleting project's slug and email alias for its former owner. Runs in the

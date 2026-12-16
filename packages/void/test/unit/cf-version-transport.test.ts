@@ -676,6 +676,7 @@ serialIt.runIf(process.platform !== 'win32')(
     syncBuiltinESMExports();
     try {
       const command = createCfCommand({
+        root: tmpdir(),
         accountId: 'account-id',
         apiBaseUrl: 'http://127.0.0.1:1',
         env: () => ({ PATH: process.env.PATH }),

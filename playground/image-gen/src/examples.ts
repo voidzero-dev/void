@@ -1,4 +1,4 @@
-export interface Control {
+interface Control {
   name: string;
   label: string;
   value: string;

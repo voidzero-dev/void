@@ -19,7 +19,7 @@ export type SqliteTriggerDefinition = {
   sql: string;
 };
 
-export type SqliteTriggerChangeKind =
+type SqliteTriggerChangeKind =
   | 'new'
   | 'changed'
   | 'removed'
