@@ -29,6 +29,11 @@ export {
 } from './pages-protocol.ts';
 export { redirectToHttps } from './https.ts';
 export {
+  ACCESS_IDENTITY_DISPATCH_STRIPS,
+  isAssertedVoidHeader,
+  stripAtVoidEdge,
+} from './void-header-strip.ts';
+export {
   VoidHeader,
   type VoidHeaderDirection,
   type VoidHeaderLevel,

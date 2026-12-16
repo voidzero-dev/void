@@ -4,9 +4,9 @@
  *
  * The level is visible in the name:
  *
- * - `asserted` (`Void-*`): set only by a Void hop after it verifies the fact. Today dispatch deletes
- *   client copies of `Void-Access-*` and `X-Void-Original-URL`. Record 0103's later phases strip
- *   every asserted header at every Void edge.
+ * - `asserted` (`Void-*`): set only by a Void hop after it verifies the fact. `stripAtVoidEdge`
+ *   deletes the prefix and every name an asserted header has had, at dispatch and, where no dispatch
+ *   stands in front, at the Void runtime's entry and exit.
  * - `credential` (`X-Void-Auth-*`): carries a secret, which each component in `readBy` checks.
  *   Later phases make each reader take it (compare in constant time, then delete) before anything
  *   strips it, so app code never sees it.

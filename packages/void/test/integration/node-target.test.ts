@@ -129,6 +129,15 @@ describe('playground/node-app build + production', () => {
     expect(data).toEqual({ message: 'Hello from Node.js!' });
   });
 
+  // Nothing strips asserted headers in front of a Node server, so the server does, both ways.
+  it('production server deletes asserted headers before app code and after it', async () => {
+    const response = await fetch(`${PROD_BASE}/api/headers`, {
+      headers: { 'void-access-email': 'ceo@example.com', 'x-voidpages': '1' },
+    });
+    expect(await response.json()).toEqual({ accessEmail: null, pages: '1' });
+    expect(response.headers.has('void-future')).toBe(false);
+  });
+
   it('production server serves pages with SSR HTML', async () => {
     const response = await fetch(`${PROD_BASE}/`);
     expect(response.status).toBe(200);
