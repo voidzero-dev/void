@@ -33,6 +33,7 @@ import {
   nextWorkerCutoverGeneration,
   recordWorkerSecretUpdateState,
   deployPlatformWorker,
+  platformWorkerApiReadRunner,
   verifyPlatformWorkerCutoverVersions,
 } from './platform-installer-workers.ts';
 import { platformWorkersDevUrl } from './platform-plan.ts';
@@ -200,7 +201,11 @@ export async function enableInstallationServices(input: {
         state.workerCutoverGeneration,
         enabledConfigs,
         plan.account.id,
-        runPinnedPlatformWrangler,
+        platformWorkerApiReadRunner(
+          plan.account.id,
+          (path) => dependencies.client.request(path),
+          runPinnedPlatformWrangler,
+        ),
         workerKeys,
       );
     }

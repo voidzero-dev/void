@@ -461,14 +461,18 @@ function snapshotPlatformWorkerUploadInputs(
   return snapshot;
 }
 
-function platformWorkerApiReadRunner(
+/** Read Worker deployments and versions through the API client instead of launching processes. */
+export function platformWorkerApiReadRunner(
   accountId: string,
-  workerName: string,
   readCloudflare: ReadCloudflare,
   fallback: typeof runPlatformWrangler,
 ): typeof runPlatformWrangler {
-  const base = `/accounts/${encodeURIComponent(accountId)}/workers/scripts/${encodeURIComponent(workerName)}`;
   return async (operation, account, cwd, capture) => {
+    const workerName = 'workerName' in operation ? operation.workerName : undefined;
+    if (!workerName) {
+      return fallback(operation, account, cwd, capture);
+    }
+    const base = `/accounts/${encodeURIComponent(accountId)}/workers/scripts/${encodeURIComponent(workerName)}`;
     try {
       if (operation.type === 'deployments.status' || operation.type === 'deployments.list') {
         const response = await readCloudflare(`${base}/deployments`);
@@ -511,7 +515,7 @@ export async function deployPlatformWorker(
   const workerName = String(config.name);
   const accountId = String(config.account_id);
   const readRunner = options.readCloudflare
-    ? platformWorkerApiReadRunner(accountId, workerName, options.readCloudflare, options.runner)
+    ? platformWorkerApiReadRunner(accountId, options.readCloudflare, options.runner)
     : options.runner;
   let activatedVersionId: string | null = null;
   let activatedDeploymentId: string | null = null;
@@ -1043,12 +1047,7 @@ export async function uploadPlatformWorkerForReview(
   const directory = mkdtempSync(join(tmpdir(), 'void-platform-review-'));
   const workerName = String(config.name);
   const accountId = String(config.account_id);
-  const readRunner = platformWorkerApiReadRunner(
-    accountId,
-    workerName,
-    options.readCloudflare,
-    options.runner,
-  );
+  const readRunner = platformWorkerApiReadRunner(accountId, options.readCloudflare, options.runner);
   try {
     const { wranglerConfig } = isolatePlatformWorkerCustomDomains(config);
     const configPath = join(directory, 'wrangler.json');

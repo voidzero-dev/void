@@ -1185,19 +1185,19 @@ it('counts the Cloudflare work of a fresh install and an upgrade', async () => {
   expect(install).toEqual({
     uploads: 10,
     activations: 5,
-    providerReads: 30,
-    processLaunches: 110,
+    providerReads: 0,
+    processLaunches: 50,
     peakParallelUploads: 1,
-    apiCalls: 214,
+    apiCalls: 244,
     checkpointWrites: 42,
   });
   expect(upgrade).toEqual({
     uploads: 9,
     activations: 9,
-    providerReads: 30,
-    processLaunches: 116,
+    providerReads: 0,
+    processLaunches: 56,
     peakParallelUploads: 1,
-    apiCalls: 240,
+    apiCalls: 270,
     checkpointWrites: 23,
   });
 });
