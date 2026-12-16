@@ -378,8 +378,11 @@ export class VoidSocket<P extends keyof WebSocketRouteMap & string> {
       if (this.opening) {
         throw error;
       }
+      const failure = error instanceof Error ? error : new Error(String(error));
+      // No socket opened, so `retrying` reports this failure as an abnormal close.
+      this.lastClose = { code: 1006, reason: failure.message, wasClean: false };
       this.emit('error', error);
-      this.policy.lost(error instanceof Error ? error : new Error(String(error)));
+      this.policy.lost(failure);
       return;
     }
     this.socket = socket;
@@ -394,12 +397,13 @@ export class VoidSocket<P extends keyof WebSocketRouteMap & string> {
     socket.addEventListener(
       'open',
       current(() => {
-        this.policy.healthy();
-        this.policy.opened();
+        // Flush first: a status or open listener that sends or closes comes after what was queued.
         const queued = this.buffer.splice(0);
         for (const item of queued) {
           socket.send(JSON.stringify(item));
         }
+        this.policy.healthy();
+        this.policy.opened();
         this.emit('open', undefined);
       }),
     );

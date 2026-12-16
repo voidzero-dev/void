@@ -121,8 +121,10 @@ describe.each(['dev', 'preview'] as const)('realtime clients reconnecting in %s'
     socket.on('status', (status) => statuses.push(status));
     const messages: Array<unknown> = [];
     socket.on('message', (message) => messages.push(message));
+    const errors: Array<unknown> = [];
+    socket.on('error', (error) => errors.push(error));
     onTestFinished(() => socket.close());
-    return { room, socket, opens, closes, statuses, messages };
+    return { room, socket, opens, closes, statuses, messages, errors };
   }
 
   // Every viewer of a deployed app drops at once. Before, each came back exactly one delay later.
@@ -251,7 +253,7 @@ describe.each(['dev', 'preview'] as const)('realtime clients reconnecting in %s'
     const network = stubWindow();
     const proxy = await startProxy(new URL(base));
     onTestFinished(() => proxy.close());
-    const { socket, statuses, closes, messages } = openRoom({ baseURL: proxy.url });
+    const { socket, statuses, closes, messages, errors } = openRoom({ baseURL: proxy.url });
     await vi.waitFor(() => expect(statuses.at(-1)).toEqual({ state: 'open' }), { timeout: 10_000 });
 
     // A healthy socket answers the wake ping, and the pong never reaches message listeners.
@@ -260,6 +262,9 @@ describe.each(['dev', 'preview'] as const)('realtime clients reconnecting in %s'
       setTimeout(resolve, 1000);
     });
     expect(closes).toEqual([]);
+    // An unfiltered pong would fail JSON.parse and reach error listeners instead.
+    expect(messages).toEqual([]);
+    expect(errors).toEqual([]);
 
     // The laptop slept: the socket still looks open, but nothing gets through.
     proxy.stall();
@@ -341,6 +346,7 @@ type TestSocket = {
   close(code?: number, reason?: string): void;
   on(type: 'status', handler: (status: VoidSocketStatus) => void): () => void;
   on(type: 'message', handler: (message: unknown) => void): () => void;
+  on(type: 'error', handler: (error: unknown) => void): () => void;
   on(type: 'open', handler: () => void): () => void;
   on(type: 'close', handler: (event: VoidSocketCloseEvent) => void): () => void;
 };

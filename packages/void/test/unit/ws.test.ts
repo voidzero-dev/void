@@ -371,6 +371,49 @@ describe('typed websocket client', () => {
     };
 
     describe('status', () => {
+      it('flushes queued sends before a listener hears the socket open', () => {
+        const socket = connect('/notifications');
+        socket.send({ type: 'notifications.ack', id: 'queued' });
+        socket.on('status', (status) => {
+          if (status.state === 'open') {
+            socket.send({ type: 'notifications.ack', id: 'on open' });
+          }
+        });
+        const first = open();
+        expect(first.sent).toEqual([
+          JSON.stringify({ type: 'notifications.ack', id: 'queued' }),
+          JSON.stringify({ type: 'notifications.ack', id: 'on open' }),
+        ]);
+      });
+
+      it('does not repeat a status when only the tab changes', () => {
+        const socket = connect('/notifications', { releaseHiddenAfter: false });
+        const statuses = watch(socket);
+        open();
+        setVisibility('hidden');
+        setVisibility('visible');
+        network.dispatchEvent(new Event('online'));
+        MockWebSocket.instances[0].emit('message', { data: 'void:pong' });
+        expect(statuses).toEqual([{ state: 'connecting' }, { state: 'open' }]);
+      });
+
+      it('reports a failed reconnect as an abnormal close while retrying', () => {
+        const createWebSocket = vi.fn(
+          (url: string) => new MockWebSocket(url) as unknown as WebSocketLike,
+        );
+        const socket = connect('/notifications', { reconnectDelayMs: 50, createWebSocket });
+        open();
+        createWebSocket.mockImplementationOnce(() => {
+          throw new Error('Token unavailable');
+        });
+        MockWebSocket.instances[0].emit('close', { code: 1012, reason: 'restart', wasClean: true });
+        vi.advanceTimersByTime(50);
+        expect(socket.status).toMatchObject({
+          state: 'retrying',
+          close: { code: 1006, reason: 'Token unavailable', wasClean: false },
+        });
+      });
+
       it('reports connecting, open, retrying with retryAt and the close, then refused with its code', () => {
         vi.spyOn(Math, 'random').mockReturnValue(0.5);
         const socket = connect('/notifications', { reconnectDelayMs: 1000 });
@@ -459,12 +502,16 @@ describe('typed websocket client', () => {
         socket.on('close', (event) => closes.push(event));
         const messages: Array<unknown> = [];
         socket.on('message', (event) => messages.push(event));
+        // An unfiltered pong would fail JSON.parse and reach error listeners instead.
+        const errors: Array<unknown> = [];
+        socket.on('error', (error) => errors.push(error));
         const first = open();
 
         network.dispatchEvent(new Event('online'));
         expect(first.sent).toEqual(['void:ping']);
         first.emit('message', { data: 'void:pong' });
         expect(messages).toEqual([]);
+        expect(errors).toEqual([]);
 
         setVisibility('hidden');
         setVisibility('visible');
@@ -473,6 +520,40 @@ describe('typed websocket client', () => {
         expect(closes).toEqual([]);
         vi.advanceTimersByTime(1);
         expect(closes).toEqual([{ code: 1006, reason: 'heartbeat timeout', wasClean: false }]);
+        expect(socket.status).toMatchObject({ state: 'retrying' });
+      });
+
+      it('stops waiting for a pong when the app closes the socket', () => {
+        const socket = connect('/notifications');
+        const closes: Array<unknown> = [];
+        socket.on('close', (event) => closes.push(event));
+        open();
+        network.dispatchEvent(new Event('online'));
+        socket.close(1000, 'done');
+        vi.advanceTimersByTime(60_000);
+        expect(closes).toEqual([{ code: 1000, reason: 'done', wasClean: true }]);
+        expect(socket.status).toEqual({ state: 'closed' });
+      });
+
+      it('ignores a pong that arrives on a socket it already dropped', () => {
+        const socket = connect('/notifications', { reconnectDelayMs: 60_000 });
+        const statuses = watch(socket);
+        const messages: Array<unknown> = [];
+        socket.on('message', (event) => messages.push(event));
+        const errors: Array<unknown> = [];
+        socket.on('error', (error) => errors.push(error));
+        const first = open();
+        network.dispatchEvent(new Event('online'));
+        vi.advanceTimersByTime(10_000);
+        const after = statuses.length;
+
+        first.emit('message', { data: 'void:pong' });
+        first.emit('message', {
+          data: JSON.stringify({ type: 'notifications.item', title: 'late' }),
+        });
+        expect(messages).toEqual([]);
+        expect(errors).toEqual([]);
+        expect(statuses).toHaveLength(after);
         expect(socket.status).toMatchObject({ state: 'retrying' });
       });
 
