@@ -69,7 +69,9 @@ export const GET = defineHandler(async (c) => {
 });
 ```
 
-On a managed platform, an open WebSocket counts as Sandbox activity, so the container is not stopped for inactivity while the socket is open. The inactivity timeout starts again when the socket closes. Managed deployments made before the platform supported Sandbox WebSockets reject upgrades; redeploy the app to use them.
+On a managed platform, Void's idle check counts an open WebSocket as Sandbox activity, so it doesn't stop the container while the socket is open. The inactivity timeout starts again when the socket closes. On native deployments, `inactivityTimeoutMs` sets Cloudflare's [container inactivity timeout](https://developers.cloudflare.com/durable-objects/api/container/), which starts when the Sandbox's Durable Object becomes inactive.
+
+Managed WebSockets need an upgraded platform and a fresh deployment. Upgrade the platform with `void platform upgrade`, then redeploy the app. Until then, a platform that hasn't been upgraded answers WebSocket upgrades with a plain `404 Not found` response, and deployments made before the upgrade reject them with `SandboxUnavailableError`.
 
 `getSandbox()` options include `inactivityTimeoutMs` (default ten minutes, maximum six hours), `enableInternet` (default `false`), and string `labels`. Internet access and labels take effect on the next container start. `binding` selects a custom native binding; managed platforms use the configured binding.
 
