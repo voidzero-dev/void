@@ -7,25 +7,50 @@ import type { VoidHeaderSpec } from './void-headers.ts';
 
 export const PlatformHeader = {
   // Credentials.
+  /** `x-void-internal` from the proxy to the API's verify-owner route: an HMAC under `JWT_SECRET`. */
+  OwnerAuth: {
+    name: 'x-void-internal',
+    next: 'X-Void-Auth-Owner',
+    level: 'credential',
+    direction: 'request',
+    readBy: ['api'],
+    public: false,
+  },
+  /**
+   * `x-void-internal` from the proxy and the email gateway to the API's email routes: an HMAC under
+   * `EMAIL_SIGNING_SECRET`. A later phase binds it to the route and time.
+   */
+  EmailAuth: {
+    name: 'x-void-internal',
+    next: 'X-Void-Auth-Email',
+    level: 'credential',
+    direction: 'request',
+    readBy: ['api'],
+    public: false,
+  },
   /** The proxy's HMAC to the API, bound to route and project. */
   ProxyAuth: {
-    name: 'X-Void-Proxy-Internal',
+    name: 'x-void-proxy-internal',
     next: 'X-Void-Auth-Proxy',
     level: 'credential',
     direction: 'request',
+    readBy: ['api'],
     public: false,
   },
+  /** The installer's health probe token. A later phase scopes it to health checks. */
   ProbeAuth: {
     name: 'X-Void-Platform-Probe',
     next: 'X-Void-Auth-Probe',
     level: 'credential',
     direction: 'request',
+    readBy: ['dispatch', 'proxy', 'api'],
     public: false,
   },
   SetupAuth: {
     name: 'X-Void-Auth-Setup',
     level: 'credential',
     direction: 'request',
+    readBy: ['api'],
     public: false,
   },
   AppAccessAuth: {
@@ -33,6 +58,7 @@ export const PlatformHeader = {
     next: 'X-Void-Auth-App-Access',
     level: 'credential',
     direction: 'request',
+    readBy: ['api'],
     public: false,
   },
   GitHubIngressProof: {
@@ -40,6 +66,7 @@ export const PlatformHeader = {
     next: 'X-Void-Auth-GitHub-Ingress',
     level: 'credential',
     direction: 'request',
+    readBy: ['api'],
     public: false,
   },
   /** Folded into `X-Void-Auth-GitHub-Ingress` as `t=…,v1=…`. */
@@ -48,6 +75,7 @@ export const PlatformHeader = {
     next: null,
     level: 'credential',
     direction: 'request',
+    readBy: ['api'],
     public: false,
   },
   /** A second name for the build agent's credential, which it also sends as `Authorization`. */
@@ -56,6 +84,7 @@ export const PlatformHeader = {
     next: null,
     level: 'credential',
     direction: 'request',
+    readBy: ['api'],
     public: false,
   },
   // Protocol: diagnostics.
@@ -74,13 +103,13 @@ export const PlatformHeader = {
     public: false,
   },
   DeployIdempotencyKey: {
-    name: 'X-Void-Deploy-Idempotency-Key',
+    name: 'x-void-deploy-idempotency-key',
     level: 'protocol',
     direction: 'request',
     public: true,
   },
   DeploymentId: {
-    name: 'X-Void-Deployment-Id',
+    name: 'x-void-deployment-id',
     level: 'protocol',
     direction: 'response',
     public: false,
@@ -134,33 +163,33 @@ export const PlatformHeader = {
   },
   // Protocol: the security scanner and its model proxy.
   ScanSession: {
-    name: 'X-Void-Scan-Session',
+    name: 'x-void-scan-session',
     level: 'protocol',
     direction: 'request',
     public: false,
   },
-  ScanStop: { name: 'X-Void-Scan-Stop', level: 'protocol', direction: 'response', public: false },
+  ScanStop: { name: 'x-void-scan-stop', level: 'protocol', direction: 'response', public: false },
   ScanBudgetLeft: {
-    name: 'X-Void-Scan-Budget-Left',
+    name: 'x-void-scan-budget-left',
     level: 'protocol',
     direction: 'response',
     public: false,
   },
   ScanWrapUp: {
-    name: 'X-Void-Scan-Wrap-Up',
+    name: 'x-void-scan-wrap-up',
     level: 'protocol',
     direction: 'response',
     public: false,
   },
-  Copy: { name: 'X-Void-Copy', level: 'protocol', direction: 'both', public: false },
-  CopyGuard: { name: 'X-Void-Copy-Guard', level: 'protocol', direction: 'request', public: false },
+  Copy: { name: 'x-void-copy', level: 'protocol', direction: 'both', public: false },
+  CopyGuard: { name: 'x-void-copy-guard', level: 'protocol', direction: 'request', public: false },
   CopyBlocked: {
-    name: 'X-Void-Copy-Blocked',
+    name: 'x-void-copy-blocked',
     level: 'protocol',
     direction: 'response',
     public: false,
   },
-  CopyStub: { name: 'X-Void-Copy-Stub', level: 'protocol', direction: 'response', public: false },
+  CopyStub: { name: 'x-void-copy-stub', level: 'protocol', direction: 'response', public: false },
   // Protocol: outbound security webhooks. Customers verify these names; Void never reads them.
   WebhookEvent: { name: 'X-Void-Event', level: 'protocol', direction: 'request', public: true },
   WebhookDelivery: {
