@@ -25,7 +25,10 @@ import {
   createPlatformInstallationSecrets,
   installPlatform,
 } from '../../src/cli/platform-installer.ts';
-import { createPlatformInstallPlan } from '../../src/cli/platform-plan.ts';
+import {
+  createPlatformInstallPlan,
+  revalidatePlatformInstallAction,
+} from '../../src/cli/platform-plan.ts';
 import {
   listInstallationManifests,
   readInstallationRecoverySecrets,
@@ -177,9 +180,48 @@ async function createFakeCloudflare() {
     });
   };
 
+  // Cloudflare refuses an upload that binds a Worker that does not exist yet.
+  const missingBoundWorker = (operation: CloudflareOperation) => {
+    const config = configOf(operation)!;
+    const services = (config.services ?? []) as Array<{ service: string }>;
+    const tails = (config.tail_consumers ?? []) as Array<{ service: string }>;
+    const namespaces = (config.dispatch_namespaces ?? []) as Array<{
+      outbound?: { service: string };
+    }>;
+    return [
+      ...services.map((binding) => binding.service),
+      ...tails.map((binding) => binding.service),
+      ...namespaces.flatMap((binding) => (binding.outbound ? [binding.outbound.service] : [])),
+    ].find((name) => !workers.has(name));
+  };
+  let checkpointWrites = 0;
+  let uploadsInFlight = 0;
+  let peakUploads = 0;
   wrangler.run = async (args, opts) => {
+    if (args.type !== 'worker.deploy' && args.type !== 'versions.upload') {
+      return runProvider(args, opts);
+    }
+    uploadsInFlight++;
+    peakUploads = Math.max(peakUploads, uploadsInFlight);
+    try {
+      // Long enough for overlapping uploads to be observed.
+      await new Promise((resolve) => {
+        setTimeout(resolve, 5);
+      });
+      return await runProvider(args, opts);
+    } finally {
+      uploadsInFlight--;
+    }
+  };
+  const runProvider: RunWrangler = async (args, opts) => {
     const worker = workerOf(args);
     commands.push({ args, worker });
+    if (args.type === 'worker.deploy' || args.type === 'versions.upload') {
+      const missing = missingBoundWorker(args);
+      if (missing) {
+        return failed(`binding references missing Worker ${missing}`);
+      }
+    }
     if ('secretsFilePath' in args && args.secretsFilePath) {
       secretUploads.push({
         secrets: JSON.parse(readFileSync(args.secretsFilePath, 'utf8')),
@@ -333,13 +375,26 @@ async function createFakeCloudflare() {
       }
     },
     putKvValue: async (_account: string, namespace: string, key: string, value: string) => {
+      if (key === PLATFORM_REMOTE_INSTALLATION_MANIFEST_KEY) {
+        checkpointWrites++;
+      }
       kv.set(`${namespace}/${key}`, value);
     },
     putR2Object: async (_account: string, bucket: string, key: string, value: string) => {
       r2.set(`${bucket}/${key}`, value);
     },
-    // Worker reads fall back to the provider process, which this fake models.
-    request: async (path: string): Promise<never> => {
+    // The Workers API reads the installer sends through its own client.
+    request: async <T>(path: string): Promise<T> => {
+      const match =
+        /^\/accounts\/account\/workers\/scripts\/([^/]+)\/(deployments|versions\/(.+))$/.exec(path);
+      const entry = match ? workers.get(decodeURIComponent(match[1])) : undefined;
+      if (entry && match![2] === 'deployments') {
+        return { deployments: entry.deployments } as T;
+      }
+      const version = entry && match![3] ? entry.versions.get(decodeURIComponent(match![3])) : null;
+      if (version) {
+        return version as T;
+      }
       throw new Error(`No Cloudflare API read expected: ${path}`);
     },
   };
@@ -367,9 +422,24 @@ async function createFakeCloudflare() {
     listWorkerNames: async () => [...workers.keys()],
     listWorkerRoutes: async () => [],
   };
+  // Count every API call the installer makes, including its plan checks.
+  const apiCalls = new Map<string, number>();
+  for (const counted of [client, planningClient] as Array<Record<string, unknown>>) {
+    for (const [name, value] of Object.entries(counted)) {
+      if (typeof value === 'function') {
+        counted[name] = (...args: Array<unknown>) => {
+          apiCalls.set(name, (apiCalls.get(name) ?? 0) + 1);
+          return (value as (...values: Array<unknown>) => unknown)(...args);
+        };
+      }
+    }
+  }
   return {
+    apiCalls,
     client,
     commands,
+    peakUploads: () => peakUploads,
+    checkpointWrites: () => checkpointWrites,
     loseSchedulerActivationResponse: () => {
       loseSchedulerActivationResponse = true;
     },
@@ -470,7 +540,8 @@ async function runInstall(
         previousSchemaDigest: '',
         schemaDigest: '',
       }),
-      revalidateBeforeWorkerDeploy: async () => {},
+      revalidateBeforeWorkerDeploy: (manifest, action) =>
+        revalidatePlatformInstallAction(cloud.planningClient, plan, manifest, action),
       verifyHealth: options.verifyHealth ?? (async () => {}),
       ...(options.bootstrapEmail ? { bootstrapEmail: options.bootstrapEmail } : {}),
     },
@@ -1058,4 +1129,75 @@ it('does not use a restored generation as authority to enable traffic', async ()
     ),
   ).rejects.toThrow('missing a complete immutable-version checkpoint');
   expect(runner).not.toHaveBeenCalled();
+});
+
+// What a run costs on Cloudflare: Worker uploads, provider commands (each
+// launches the operation process and the Cloudflare CLI), and API calls.
+function cloudflareWork(
+  cloud: Awaited<ReturnType<typeof createFakeCloudflare>>,
+  since: { commands: number; apiCalls: Map<string, number>; checkpointWrites: number },
+) {
+  const commands = cloud.commands.slice(since.commands);
+  const count = (types: ReadonlyArray<string>) =>
+    commands.filter((command) => types.includes(command.args.type)).length;
+  let apiCalls = 0;
+  for (const [name, calls] of cloud.apiCalls) {
+    apiCalls += calls - (since.apiCalls.get(name) ?? 0);
+  }
+  return {
+    uploads: count(['worker.deploy', 'versions.upload']),
+    activations: count(['versions.deploy']),
+    providerReads: count(['deployments.list', 'deployments.status', 'versions.view']),
+    processLaunches: commands.length * 2,
+    peakParallelUploads: cloud.peakUploads(),
+    apiCalls,
+    checkpointWrites: cloud.checkpointWrites() - since.checkpointWrites,
+  };
+}
+
+function cloudflareWorkMark(cloud: Awaited<ReturnType<typeof createFakeCloudflare>>) {
+  return {
+    commands: cloud.commands.length,
+    apiCalls: new Map(cloud.apiCalls),
+    checkpointWrites: cloud.checkpointWrites(),
+  };
+}
+
+it('counts the Cloudflare work of a fresh install and an upgrade', async () => {
+  const cloud = await createFakeCloudflare();
+  const runtime = resolvePlatformRuntime();
+
+  const installed = await runInstall(cloud, null, {
+    runtime: {
+      ...runtime,
+      manifestSha256: '0'.repeat(64),
+      manifest: { ...runtime.manifest, platformVersion: '1.15.0' },
+    },
+  });
+  expect(installed.manifest.status).toBe('installed');
+  const install = cloudflareWork(cloud, { commands: 0, apiCalls: new Map(), checkpointWrites: 0 });
+
+  const mark = cloudflareWorkMark(cloud);
+  const upgraded = await runInstall(cloud, installed.manifest);
+  expect(upgraded.manifest.status).toBe('installed');
+  const upgrade = cloudflareWork(cloud, mark);
+
+  expect(install).toEqual({
+    uploads: 10,
+    activations: 5,
+    providerReads: 30,
+    processLaunches: 110,
+    peakParallelUploads: 1,
+    apiCalls: 214,
+    checkpointWrites: 42,
+  });
+  expect(upgrade).toEqual({
+    uploads: 9,
+    activations: 9,
+    providerReads: 30,
+    processLaunches: 116,
+    peakParallelUploads: 1,
+    apiCalls: 240,
+    checkpointWrites: 23,
+  });
 });
