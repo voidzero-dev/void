@@ -1,6 +1,6 @@
 import { and, eq, gt, isNull } from 'drizzle-orm';
 import type { MiddlewareHandler } from 'hono';
-import type { ProjectCredentialScope } from '../auth/deploy-token.ts';
+import { PROJECT_SECRETS_AUDIENCE } from '../auth/deploy-token.ts';
 import { verifyJwt } from '../auth/jwt.ts';
 import { activeOAuthApproval, OAuthError } from '../auth/oauth.ts';
 import { validateHumanSession } from '../auth/sessions.ts';
@@ -133,7 +133,12 @@ export const authMiddleware: MiddlewareHandler<ApiEnv> = async (context, next) =
   // (minted for remote builds). Verify the signature/expiry without pinning the
   // audience, then accept only these two audiences.
   const payload = await verifyJwt(token, context.env.JWT_SECRET);
-  if (!payload || !['api', 'deploy', 'oauth-deploy', 'oauth-preview'].includes(payload.aud)) {
+  if (
+    !payload ||
+    !['api', 'deploy', PROJECT_SECRETS_AUDIENCE, 'oauth-deploy', 'oauth-preview'].includes(
+      payload.aud,
+    )
+  ) {
     return context.json(
       {
         error: 'invalid or expired token',
@@ -271,7 +276,10 @@ export const authMiddleware: MiddlewareHandler<ApiEnv> = async (context, next) =
     context.set('humanSession', { id: payload.sid, audience: 'api' });
   }
 
-  if (payload.aud === 'deploy') {
+  // A secrets token is a CI credential like a deploy token, with its own
+  // audience and allowlist. Runtimes that predate it reject the audience, so a
+  // platform rollback can't turn it into a deploy token.
+  if (payload.aud === 'deploy' || payload.aud === PROJECT_SECRETS_AUDIENCE) {
     // Every deploy token names its project and is bound to either one build
     // (remote builds) or one revocable CI credential. A token with neither
     // would skip both the build-state and the revocation checks below.
@@ -291,15 +299,10 @@ export const authMiddleware: MiddlewareHandler<ApiEnv> = async (context, next) =
     // Undefined for CI credential tokens, which are checked for revocation below.
     context.set('deployBuild', payload.build);
     context.set('deployTokenExpiresAt', payload.exp);
-    let credentialScopes: ReadonlyArray<ProjectCredentialScope> = [];
     if (payload.credential) {
       const credential = await context
         .get('db')
-        .select({
-          id: projectDeployCredentials.id,
-          name: projectDeployCredentials.name,
-          scopes: projectDeployCredentials.scopes,
-        })
+        .select({ id: projectDeployCredentials.id, name: projectDeployCredentials.name })
         .from(projectDeployCredentials)
         .innerJoin(projects, eq(projects.id, projectDeployCredentials.project_id))
         .where(
@@ -326,13 +329,12 @@ export const authMiddleware: MiddlewareHandler<ApiEnv> = async (context, next) =
       }
       context.set('deployCredential', payload.credential);
       context.set('deployCredentialIdentity', { id: credential.id, name: credential.name });
-      credentialScopes = credential.scopes;
     }
     // Default-deny: a deploy token may only reach the handful of endpoints the
     // real `void deploy` flow needs, and only for its own project; a secrets
     // token only the secret endpoints. The deploy.ts cross-project guard
     // remains as defense-in-depth.
-    const secretsToken = credentialScopes.includes('secrets');
+    const secretsToken = payload.aud === PROJECT_SECRETS_AUDIENCE;
     const projectScope = payload.project;
     const allowed = (allowlist: ReadonlyArray<DeployAllowEntry>) =>
       isDeployTokenAllowed(allowlist, context.req.method, context.req.path, projectScope);

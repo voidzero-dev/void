@@ -29,6 +29,13 @@ export const PROJECT_CREDENTIAL_MAX_DAYS = 90;
 export const PROJECT_CREDENTIAL_SCOPES = ['secrets'] as const;
 export type ProjectCredentialScope = (typeof PROJECT_CREDENTIAL_SCOPES)[number];
 
+/**
+ * The JWT audience of a secrets credential. Its own audience, rather than
+ * `deploy`, means a runtime that predates secrets credentials rejects the
+ * token outright instead of treating it as a deploy credential.
+ */
+export const PROJECT_SECRETS_AUDIENCE = 'project-secrets';
+
 /** Hard ceiling on a deploy token's lifetime — even an "unlimited" (0) build
  * timeout can't mint an unbounded-life token. */
 export const DEPLOY_TOKEN_HARD_MAX_MINUTES = 60;
@@ -91,6 +98,7 @@ export async function signProjectCredentialToken(
     userId: string;
     login: string;
     expiresAt: Date;
+    scopes: ReadonlyArray<ProjectCredentialScope>;
   },
   secret: string,
 ): Promise<string> {
@@ -102,7 +110,7 @@ export async function signProjectCredentialToken(
     {
       sub: input.userId,
       login: input.login,
-      aud: 'deploy',
+      aud: input.scopes.includes('secrets') ? PROJECT_SECRETS_AUDIENCE : 'deploy',
       project: input.projectId,
       credential: input.credentialId,
     },

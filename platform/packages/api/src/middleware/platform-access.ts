@@ -1,6 +1,7 @@
 import type { MiddlewareHandler } from 'hono';
 import { platformAccessVerifier } from '../auth/access.ts';
 import { readAuthSettings } from '../auth/configuration.ts';
+import { PROJECT_SECRETS_AUDIENCE } from '../auth/deploy-token.ts';
 import { verifyJwt } from '../auth/jwt.ts';
 import type { ApiEnv } from '../env.ts';
 import { isProjectId } from '../id.ts';
@@ -116,7 +117,10 @@ export const platformAccessProtection: MiddlewareHandler<ApiEnv> = async (contex
       const payload = authorization?.startsWith('Bearer ')
         ? await verifyJwt(authorization.slice(7), context.env.JWT_SECRET)
         : null;
-      if (payload?.project && ['deploy', 'oauth-deploy', 'oauth-preview'].includes(payload.aud)) {
+      if (
+        payload?.project &&
+        ['deploy', PROJECT_SECRETS_AUDIENCE, 'oauth-deploy', 'oauth-preview'].includes(payload.aud)
+      ) {
         // Normal API middleware still enforces the exact project/build/endpoint scope.
         // oxlint-disable-next-line typescript/return-await -- Downstream route failures must reach the normal HTTP error handler.
         return next();

@@ -161,7 +161,7 @@ app.post('/:projectId/tokens', async (context) => {
   const expiresAt = new Date(Date.now() + days * 24 * 60 * 60 * 1000);
   const user = context.get('user');
   const token = await signProjectCredentialToken(
-    { credentialId: id, projectId, userId: user.id, login: user.login, expiresAt },
+    { credentialId: id, projectId, userId: user.id, login: user.login, expiresAt, scopes },
     context.env.JWT_SECRET,
   );
   const row = await context.get('db').transaction(async (tx) => {
@@ -211,16 +211,6 @@ app.post('/:projectId/tokens/:credentialId/renew', async (context) => {
   const user = context.get('user');
   const replacementId = crypto.randomUUID();
   const expiresAt = new Date(Date.now() + days * 24 * 60 * 60 * 1000);
-  const token = await signProjectCredentialToken(
-    {
-      credentialId: replacementId,
-      projectId,
-      userId: user.id,
-      login: user.login,
-      expiresAt,
-    },
-    context.env.JWT_SECRET,
-  );
   const result = await context.get('db').transaction(async (transaction) => {
     const project = await lockOwnedProject(transaction, projectId, user.id);
     if (project === 'forbidden') {
@@ -275,6 +265,18 @@ app.post('/:projectId/tokens/:credentialId/renew', async (context) => {
   if (!result) {
     return credentialNotFound(context);
   }
+  // Signed once the replacement exists, so it carries the renewed credential's scopes.
+  const token = await signProjectCredentialToken(
+    {
+      credentialId: replacementId,
+      projectId,
+      userId: user.id,
+      login: user.login,
+      expiresAt,
+      scopes: result.scopes,
+    },
+    context.env.JWT_SECRET,
+  );
   return context.json({ ...publicCredential(result), token });
 });
 

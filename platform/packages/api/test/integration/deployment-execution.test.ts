@@ -1346,7 +1346,14 @@ describe('durable execution claim and revocation', () => {
       expires_at: expiresAt.toISOString(),
     });
     const jwt = await signProjectCredentialToken(
-      { credentialId, projectId: project.id, userId: user.id, login: user.login, expiresAt },
+      {
+        credentialId,
+        projectId: project.id,
+        userId: user.id,
+        login: user.login,
+        expiresAt,
+        scopes: [],
+      },
       env.JWT_SECRET,
     );
     const id = await admit(crypto.randomUUID(), jwt);

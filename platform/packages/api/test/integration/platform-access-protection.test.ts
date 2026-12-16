@@ -516,6 +516,38 @@ describe('Access-protected platform requests', () => {
     expect((await request('/projects', serviceAccess, replacementToken)).status).toBe(403);
   });
 
+  it('lets a secrets token write secrets behind the same Access service token as deploys', async () => {
+    const humanAccess = await assertion();
+    const serviceAccess = await assertion({ service: true });
+    const project = await createTestProject(env.db, user.id, 'secrets-ci-project');
+    const issued = await request(`/projects/${project.id}/tokens`, humanAccess, humanToken, {
+      name: 'secrets-sync',
+      scopes: ['secrets'],
+    });
+    expect(issued.status).toBe(201);
+    const { token } = await issued.json<{ token: string }>();
+
+    const put = await app.fetch(
+      new Request(`${origin}/projects/${project.id}/secrets/API_TOKEN`, {
+        method: 'PUT',
+        headers: {
+          'Cf-Access-Jwt-Assertion': serviceAccess,
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ value: 'from-the-store' }),
+      }),
+      { ...env, PROXY_URL: proxy },
+    );
+    expect(put.status).toBe(200);
+    expect((await request(`/projects/${project.id}/secrets`, serviceAccess, token)).status).toBe(
+      200,
+    );
+    expect((await request(`/projects/${project.id}/resources`, serviceAccess, token)).status).toBe(
+      403,
+    );
+  });
+
   it('creates an account automatically after Access approval and independent GitHub login', async () => {
     const access = await assertion({ subject: 'new-employee' });
     const verifier = 'b'.repeat(64);

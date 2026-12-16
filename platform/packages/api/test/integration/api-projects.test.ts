@@ -1076,6 +1076,7 @@ describe('POST /projects/:id/prerender-token', () => {
           userId: user.id,
           login: user.login,
           expiresAt,
+          scopes: [],
         },
         env.JWT_SECRET,
       );

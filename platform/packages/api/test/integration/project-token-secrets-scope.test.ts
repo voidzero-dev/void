@@ -194,6 +194,16 @@ it('refuses a secrets token on the deploy endpoints and points at a deploy token
   mockCfApi();
   const secrets = await createToken(owner.jwt, project.id, { scopes: ['secrets'] });
   const deploy = await createToken(owner.jwt, project.id, {});
+  // Runtimes before secrets tokens accept only the `deploy` audience for CI
+  // credentials, so after a platform rollback a secrets token is rejected
+  // rather than treated as a deploy token.
+  const audience = (token: string) =>
+    (
+      JSON.parse(atob(token.split('.')[1].replaceAll('-', '+').replaceAll('_', '/'))) as {
+        aud: string;
+      }
+    ).aud;
+  expect([audience(secrets.token), audience(deploy.token)]).toEqual(['project-secrets', 'deploy']);
   const upload = {
     modules: [{ name: 'index.js', size: 18, sha256: 'a'.repeat(64) }],
   };
