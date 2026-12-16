@@ -136,6 +136,31 @@ socket.send({ type: 'chat.message', text: 'hello' });
 
 `connect()` resolves relative URLs against the current origin and automatically uses `ws:` or `wss:`. It also buffers messages until the socket opens and reconnects by default.
 
+### Reconnecting
+
+When the connection drops, `connect()` waits a random time up to `reconnectDelayMs` (default `1000`) and reconnects. Each failure in a row doubles that limit, up to 30 seconds. The random wait spreads clients out, so every open tab doesn't reconnect at the same moment after a deploy. When the browser comes back online or the tab becomes visible again, `connect()` reconnects at once instead of waiting.
+
+```ts
+const socket = connect('/chat/[room]', {
+  params: { room: 'general' },
+  reconnectDelayMs: 500, // first retry within half a second
+  maxReconnectAttempts: 10, // give up after 10 failures in a row
+});
+```
+
+Set `reconnect: false` to handle drops yourself.
+
+A room turns a client away for good by closing its connection with a code from 4000 to 4999. `connect()` doesn't reconnect after one of those codes, because the room would refuse it again:
+
+```ts
+// In a room hook or action: this client shouldn't come back.
+ctx.connection.close(4001, 'session revoked');
+```
+
+Close with any other code, such as `1012` for a restart, and the client reconnects. A `Response` from `onBeforeConnect` reaches the browser only as a failed connection without its status, so the client keeps retrying with backoff.
+
+Earlier versions retried every `reconnectDelayMs` without a random wait, and reconnected after a 4000–4999 close too. If your app relies on reconnecting after one of those codes, close with a code outside that range.
+
 ### Custom sockets
 
 `connect()` uses the global `WebSocket` by default. Supply `createWebSocket` to choose another implementation. For example, a Node client can send authentication headers when opening a socket. Browsers do not support custom headers on that request.
@@ -158,7 +183,7 @@ const socket = connect('/notifications', {
 
 `connect()` calls `createWebSocket` with the resolved `ws:` or `wss:` URL on every connect and reconnect, so read short-lived tokens inside it. The socket it returns must implement the standard WebSocket API.
 
-If the factory throws on the first call, `connect()` throws. During reconnects, the socket reports the error to `socket.on('error', handler)` and retries using the configured delay and attempt limit.
+If the factory throws on the first call, `connect()` throws. During reconnects, the socket reports the error to `socket.on('error', handler)` and retries with the same backoff and attempt limit.
 
 ## Typed messages
 
@@ -230,7 +255,7 @@ const room = getRoom('/relay/[accountId]', { params: { accountId } });
 const { closed } = await room.actions.revokeSession(session.id, 4001);
 ```
 
-The account ID selects the same room the browser joined with `connect()`, including any custom room `key`. The result tells you how many of that session’s connections were closed.
+The account ID selects the same room the browser joined with `connect()`, including any custom room `key`. The result tells you how many of that session’s connections were closed. A code from 4000 to 4999, such as `4001`, also tells `connect()` not to [reconnect](#reconnecting).
 
 Use the session ID from `getSession()` or your own records at both ends. A client can choose any ID in a URL or message. Trusting that ID could disconnect someone else.
 
