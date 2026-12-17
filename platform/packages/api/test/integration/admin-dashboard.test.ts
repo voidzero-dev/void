@@ -486,6 +486,63 @@ describe('auth middleware', () => {
     expect(security).toHaveBeenCalledTimes(1);
   });
 
+  test('does not overwrite Live Tail when an earlier log history request finishes', async () => {
+    const admin = await createTestUser(env.db, 'tail-admin', 'github', undefined, 'free', 'admin');
+    const project = await createTestProject(env.db, admin.id, 'tail-project');
+    const deployment = await createTestDeployment(env.db, project.id, 'live');
+    const browser = await chromium.launch();
+    let releaseHistory!: () => void;
+    const history = new Promise<void>((resolve) => {
+      releaseHistory = resolve;
+    });
+    try {
+      const page = await browser.newPage();
+      page.setDefaultTimeout(8000);
+      await page
+        .context()
+        .addCookies([{ name: 'admin_token', value: admin.adminJwt, url: 'http://localhost' }]);
+      await routeAdminToApp(page, { ...env, DEV_AUTH_BYPASS: 'true' });
+      let polls = 0;
+      await page.route('**/admin/fate', async (route) => {
+        const { operations } = route.request().postDataJSON() as {
+          operations: Array<{ id: string; name: string; args: { since: string; limit: number } }>;
+        };
+        const [operation] = operations;
+        if (operation.name !== 'deploymentLogs') {
+          return route.fallback();
+        }
+        const { since, limit } = operation.args;
+        const live = since === '1m';
+        if (!live) {
+          await history;
+        }
+        const data = {
+          id: JSON.stringify([deployment.id, since, limit]),
+          runtimeLogs: 'full',
+          data: [{ timestamp: 1, outcome: live ? `live-${++polls}` : 'history' }],
+        };
+        await route.fulfill({
+          json: { version: 1, results: [{ id: operation.id, ok: true, data }] },
+        });
+      });
+      const started = page.waitForRequest(
+        (request) => !!request.postData()?.includes('"deploymentLogs"'),
+      );
+      await page.goto(`http://localhost/admin/deployments/${deployment.id}`);
+      await started;
+      await page.getByRole('button', { name: 'Live Tail' }).click();
+      const logs = page.locator('#log-entries');
+      await logs.getByText('live-1').waitFor();
+      releaseHistory();
+      await logs.getByText('live-2').waitFor();
+      expect(await logs.textContent()).toContain('live-1');
+      expect(await logs.textContent()).not.toContain('history');
+    } finally {
+      releaseHistory();
+      await browser.close();
+    }
+  }, 20_000);
+
   test('keeps runtime-log client fields when navigating away and back', async () => {
     const admin = await createTestUser(
       env.db,

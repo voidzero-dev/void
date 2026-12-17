@@ -111,7 +111,7 @@ export function DeploymentDetailPage({ path, platformName, username }: AdminPage
       {manifest && <DeploymentManifestCard manifest={manifest} manifestJson={manifestJson} />}
 
       {deployment.status === 'live' && project && (
-        <DeploymentLogs deploymentId={deployment.id} deploymentRef={ref} />
+        <DeploymentLogs key={deployment.id} deploymentId={deployment.id} deploymentRef={ref} />
       )}
     </Layout>
   );
