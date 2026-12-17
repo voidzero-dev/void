@@ -9,6 +9,8 @@ import {
   it,
   vi,
 } from 'vite-plus/test';
+import { settleExpiredDeployment } from '../../src/deployment-recovery.ts';
+import type { ApiEnv } from '../../src/env.ts';
 import app from '../../src/index.ts';
 import {
   retrySandboxControllerCleanup,
@@ -1443,4 +1445,174 @@ describe('project Sandbox controller', () => {
       cf.state.hostScripts.get(`user-${project.slug}-${deployed!.deployment}`)!.bindings,
     ).toContainEqual(expect.objectContaining({ name: '__VOID_SANDBOX', service: controller }));
   });
+
+  const IMAGE_C = SANDBOX_IMAGE_V1.replace(/a{64}$/, 'c'.repeat(64));
+  const isWorkerDelete = (slug: string, url: string, init: RequestInit | undefined) =>
+    init?.method === 'DELETE' &&
+    url.includes('/workers/dispatch/namespaces/') &&
+    new URL(url).pathname.split('/').at(-1)!.startsWith(`user-${slug}-`);
+  /** Fails the slug route publish once, after the project's controller moved to `image`. */
+  const failRouteAfterSwitch = (
+    cf: ReturnType<typeof mockCfApi>,
+    slug: string,
+    controller: string,
+    image: string,
+  ) => {
+    const state = { failed: false };
+    const put = env.ROUTING.put.bind(env.ROUTING);
+    vi.spyOn(env.ROUTING, 'put').mockImplementation((async (
+      key: string,
+      value: string | ArrayBuffer | ArrayBufferView | ReadableStream,
+      options?: KVNamespacePutOptions,
+    ) => {
+      if (key === slug && !state.failed && controllerImage(cf, controller) === image) {
+        state.failed = true;
+        throw new Error('forced routing failure');
+      }
+      return put(key, value as never, options);
+    }) as typeof env.ROUTING.put);
+    return state;
+  };
+
+  it("keeps the next deploy's image when a deploy that failed at cutover cleans up late", async () => {
+    const user = await createTestUser(env.db, 'sb-late-user', 'github', undefined, 'solo');
+    const project = await createTestProject(env.db, user.id, 'sb-late-cleanup');
+    const cf = mockCfApi();
+    const live = await deployedBy(project.id, user.jwt);
+    const controller = sandboxControllerWorkerName(project.id, live);
+    const route = failRouteAfterSwitch(cf, project.slug, controller, IMAGE_B);
+    // The failed deploy's Worker delete, after it released the deploy slot,
+    // is delayed until the next deploy has set up its Sandbox controller.
+    let next: Promise<Array<unknown>> | undefined;
+    let nextUploading!: () => void;
+    const nextUpload = new Promise<void>((resolve) => {
+      nextUploading = resolve;
+    });
+    const images = watchControllerImages(cf, controller, async (url, init) => {
+      if (next && isWorkerUpload(project.slug, url, init)) {
+        nextUploading();
+      } else if (route.failed && !next && isWorkerDelete(project.slug, url, init)) {
+        next = deploy(project.id, user.jwt, buildSandboxManifest({ image: IMAGE_C })).then(
+          readAllEvents,
+        );
+        await nextUpload;
+      }
+      return undefined;
+    });
+
+    const events = await readAllEvents(
+      await deploy(project.id, user.jwt, buildSandboxManifest({ image: IMAGE_B })),
+    );
+    expect(getDoneEvent(events)).toBeUndefined();
+    expect(next).toBeDefined();
+    const done = getDoneEvent(await next!);
+    expect(done).toBeDefined();
+    // Compensation put the live image back before releasing the slot, and its
+    // late cleanup deleted only its own Worker and candidate.
+    expect(images).toEqual([SANDBOX_IMAGE_V1, IMAGE_B, SANDBOX_IMAGE_V1, IMAGE_C]);
+    const [row] = await env.db.select().from(projects).where(eq(projects.id, project.id));
+    expect(row.active_deployment_id).toBe(done!.deployment);
+  }, 30_000);
+
+  it("keeps the next deploy's image when a reaped deploy's recovery runs late", async () => {
+    const user = await createTestUser(env.db, 'sb-late-recovery', 'github', undefined, 'solo');
+    const project = await createTestProject(env.db, user.id, 'sb-late-recovery');
+    const cf = mockCfApi();
+    const live = await deployedBy(project.id, user.jwt);
+    const controller = sandboxControllerWorkerName(project.id, live);
+    // The stale deploy stops after its Sandbox controller step. Its recovery
+    // runs while the next deploy prerenders.
+    let reachedUpload!: () => void;
+    const uploading = new Promise<void>((resolve) => {
+      reachedUpload = resolve;
+    });
+    let releaseUpload!: (response: Response) => void;
+    const released = new Promise<Response>((resolve) => {
+      releaseUpload = resolve;
+    });
+    let stale: string | undefined;
+    let recovered = false;
+    const images = watchControllerImages(cf, controller, async (url, init) => {
+      if (!isWorkerUpload(project.slug, url, init)) {
+        return undefined;
+      }
+      if (!stale) {
+        stale = new URL(url).pathname.split('/').at(-1)!.slice(`user-${project.slug}-`.length);
+        reachedUpload();
+        return released;
+      }
+      if (!recovered) {
+        recovered = true;
+        await settleExpiredDeployment(env as unknown as ApiEnv['Bindings'], env.db, stale);
+      }
+      return undefined;
+    });
+    const staleEvents = readAllEvents(
+      await deploy(project.id, user.jwt, buildSandboxManifest({ image: IMAGE_B })),
+    );
+    await uploading;
+    const age = () =>
+      env.db
+        .update(deployments)
+        .set({ updated_at: sql`now() - interval '11 minutes'` })
+        .where(eq(deployments.id, stale!));
+    await age();
+    expect((await deploy(project.id, user.jwt)).status).toBe(409);
+    await age();
+
+    await deployedBy(project.id, user.jwt, buildSandboxManifest({ image: IMAGE_C }));
+    expect(recovered).toBe(true);
+    expect(images).toEqual([SANDBOX_IMAGE_V1, IMAGE_C]);
+    expect(cf.state.hostScripts.has(sandboxControllerWorkerName(project.id, stale!))).toBe(false);
+
+    releaseUpload(new Response(null, { status: 503 }));
+    await staleEvents;
+  }, 30_000);
+
+  it('keeps a deploy compensating until the live image is back after a failed restore', async () => {
+    const user = await createTestUser(env.db, 'sb-restore-user', 'github', undefined, 'solo');
+    const project = await createTestProject(env.db, user.id, 'sb-restore-retry');
+    const cf = mockCfApi();
+    const live = await deployedBy(project.id, user.jwt);
+    const controller = sandboxControllerWorkerName(project.id, live);
+    const route = failRouteAfterSwitch(cf, project.slug, controller, IMAGE_B);
+    let restoreFailed = false;
+    const images = watchControllerImages(cf, controller, async (url, init) => {
+      if (
+        route.failed &&
+        !restoreFailed &&
+        init?.method === 'PUT' &&
+        new URL(url).pathname.endsWith(`/scripts/${controller}`)
+      ) {
+        restoreFailed = true;
+        return new Response('unavailable', { status: 503 });
+      }
+      return undefined;
+    });
+
+    const events = await readAllEvents(
+      await deploy(project.id, user.jwt, buildSandboxManifest({ image: IMAGE_B })),
+    );
+    expect(getDoneEvent(events)).toBeUndefined();
+    expect(restoreFailed).toBe(true);
+    const status = async () =>
+      (
+        await env.db
+          .select({ status: deployments.status })
+          .from(deployments)
+          .where(
+            and(
+              eq(deployments.project_id, project.id),
+              sql`${deployments.manifest} LIKE ${`%${IMAGE_B}%`}`,
+            ),
+          )
+      )[0].status;
+    // The restore didn't land, so the deployment stays pending for recovery.
+    expect(await status()).toBe('compensating');
+
+    // The next deploy recovers it first, which puts the live image back.
+    await deployedBy(project.id, user.jwt, buildSandboxManifest({ image: IMAGE_C }));
+    expect(images).toEqual([SANDBOX_IMAGE_V1, IMAGE_B, SANDBOX_IMAGE_V1, IMAGE_C]);
+    expect(await status()).toBe('failed');
+  }, 30_000);
 });
