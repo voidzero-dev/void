@@ -3,12 +3,16 @@
  * process blocks the Vitest worker, and every other test in it, until the child exits.
  *
  * Each function resolves to what its synchronous counterpart returns, and rejects where it
- * throws, so a test asserts on the same `status`, `stdout` and `stderr`. Node's promisified
+ * throws, so a test asserts on the same `status`, `stdout` and `stderr`. That holds for failures
+ * too: a `timeout` (ETIMEDOUT), output past `maxBuffer` (ENOBUFS, 1 MiB by default), a command
+ * that cannot start, and the child's stderr passed on by `execFileAsync` and `execAsync` when
+ * `stdio` is not set. Node's promisified
  * `execFile` differs: it resolves to `{ stdout, stderr }`, reports the exit code as `code`
  * instead of `status`, and has no `input` option.
  */
 import { spawn } from 'node:child_process';
 import type {
+  ChildProcess,
   ExecFileSyncOptions,
   ExecFileSyncOptionsWithBufferEncoding,
   ExecFileSyncOptionsWithStringEncoding,
@@ -64,16 +68,55 @@ export function spawnAsync(
   const args: ReadonlyArray<string> = Array.isArray(argsOrOptions) ? argsOrOptions : [];
   const options: ChildProcessOptions =
     (Array.isArray(argsOrOptions) ? maybeOptions : (argsOrOptions as SpawnSyncOptions)) ?? {};
-  const { input, encoding, timeout, killSignal, maxBuffer: _maxBuffer, ...spawnOptions } = options;
+  const {
+    input,
+    encoding,
+    timeout,
+    killSignal,
+    maxBuffer = 1024 * 1024,
+    ...spawnOptions
+  } = options;
+  // A child that never started: `spawnSync` returns the error with no output.
+  const notStarted = (error: Error) =>
+    ({ pid: 0, output: null, status: null, signal: null, error }) as unknown as SpawnSyncReturns<
+      string | Buffer
+    >;
+
+  let child: ChildProcess;
+  try {
+    child = spawn(command, args, { ...spawnOptions, stdio: options.stdio ?? 'pipe' });
+  } catch (error) {
+    // On Windows, `spawn` throws EINVAL for a `.cmd` or `.bat` file without `shell`.
+    return Promise.resolve(notStarted(error as Error));
+  }
 
   return new Promise((resolve) => {
-    const child = spawn(command, args, { ...spawnOptions, stdio: options.stdio ?? 'pipe' });
     const stdout: Array<Buffer> = [];
     const stderr: Array<Buffer> = [];
     let error: Error | undefined;
     let settled = false;
-    child.stdout?.on('data', (chunk: Buffer) => stdout.push(chunk));
-    child.stderr?.on('data', (chunk: Buffer) => stderr.push(chunk));
+
+    // Like `spawnSync` on a timeout or a full buffer: stop the child and stop reading its output.
+    // A grandchild that inherited stdout or stderr can hold the pipes open after the child exits,
+    // and `close` waits for the pipes.
+    const stop = (code: 'ETIMEDOUT' | 'ENOBUFS') => {
+      error ??= Object.assign(new Error(`spawnSync ${command} ${code}`), { code });
+      child.kill(killSignal ?? 'SIGTERM');
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+    };
+    const collect = (chunks: Array<Buffer>) => {
+      let length = 0;
+      return (chunk: Buffer) => {
+        chunks.push(chunk);
+        length += chunk.length;
+        if (length > maxBuffer) {
+          stop('ENOBUFS');
+        }
+      };
+    };
+    child.stdout?.on('data', collect(stdout));
+    child.stderr?.on('data', collect(stderr));
     // Like `spawnSync`, close stdin after writing the input so the child sees end-of-file.
     child.stdin?.on('error', () => {});
     child.stdin?.end(input);
@@ -81,12 +124,7 @@ export function spawnAsync(
     const timer =
       timeout === undefined || timeout <= 0
         ? undefined
-        : setTimeout(() => {
-            error = Object.assign(new Error(`spawnSync ${command} ETIMEDOUT`), {
-              code: 'ETIMEDOUT',
-            });
-            child.kill(killSignal ?? 'SIGTERM');
-          }, timeout);
+        : setTimeout(() => stop('ETIMEDOUT'), timeout);
 
     const finish = (status: number | null, signal: NodeJS.Signals | null) => {
       if (settled) {
@@ -115,11 +153,14 @@ export function spawnAsync(
     };
 
     child.on('error', (spawnError) => {
-      error ??= spawnError;
       // A child that never started emits no `close`.
       if (child.pid === undefined) {
-        finish(null, null);
+        settled = true;
+        clearTimeout(timer);
+        resolve(notStarted(spawnError));
+        return;
       }
+      error ??= spawnError;
     });
     child.on('close', finish);
   });
@@ -164,6 +205,10 @@ export async function execFileAsync(
   const options =
     (Array.isArray(argsOrOptions) ? maybeOptions : (argsOrOptions as ExecFileSyncOptions)) ?? {};
   const result = await spawnAsync(file, args, options);
+  // Like `execFileSync` and `execSync`, pass the child's stderr on unless `stdio` is set.
+  if (!options.stdio && result.stderr) {
+    process.stderr.write(result.stderr);
+  }
   if (result.error) {
     throw Object.assign(result.error, result);
   }
