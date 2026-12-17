@@ -1,4 +1,8 @@
 import { describe, it, expect, vi, afterEach } from 'vite-plus/test';
+
+vi.mock('cloudflare:workers', () => ({ env: {} }));
+
+import { createKV } from '../../../src/runtime/kv/index.ts';
 import { createBindingHandler } from '../../../src/runtime/remote/binding-handler.ts';
 import { ProxyClient } from '../../../src/runtime/remote/client.ts';
 import { ProxyKVNamespace } from '../../../src/runtime/remote/kv.ts';
@@ -126,6 +130,34 @@ describe('ProxyKVNamespace', () => {
       const call = vi.mocked(globalThis.fetch).mock.calls[0] as [string, RequestInit];
       const body = JSON.parse(String(call[1].body));
       expect(body.type).toBe('json');
+    });
+
+    it('reads many keys through void/kv, with missing keys as null', async () => {
+      const authors = createKV(connectNamespace() as unknown as KVNamespace).map<{
+        name: string;
+      }>('authors');
+      await authors.put('alice', { name: 'Alice' });
+      await authors.put('bob', { name: 'Bob' });
+
+      expect(await authors.get(['alice', 'missing', 'bob'])).toEqual(
+        new Map([
+          ['alice', { name: 'Alice' }],
+          ['missing', null],
+          ['bob', { name: 'Bob' }],
+        ]),
+      );
+    });
+
+    it('reads many keys as JSON', async () => {
+      const kv = connectNamespace();
+      await kv.put('count', '12');
+
+      expect(await kv.get<number>(['count', 'missing'], 'json')).toEqual(
+        new Map([
+          ['count', 12],
+          ['missing', null],
+        ]),
+      );
     });
   });
 

@@ -3,7 +3,7 @@ import { describe, it, expect, vi, beforeEach } from 'vite-plus/test';
 vi.mock('cloudflare:workers', () => ({ env: {} }));
 
 import { createKV } from '../../src/runtime/kv/index.ts';
-import type { KVClient } from '../../src/runtime/kv/index.ts';
+import type { KVClient, KVMap } from '../../src/runtime/kv/index.ts';
 
 function createMockKVNamespace() {
   const ns = {
@@ -42,7 +42,8 @@ describe('createKV', () => {
       },
     } as unknown as KVNamespace;
     const client = createKV(namespace);
-    for (const kv of [client, client.map<string>('strings')]) {
+    const stores: Array<KVMap<string>> = [client, client.map<string>('strings')];
+    for (const kv of stores) {
       await kv.put('key', value, { metadata: { source: 'test' } });
       expect(await kv.get('key')).toBe(value);
       expect(await kv.getWithMetadata('key')).toEqual({ value, metadata: { source: 'test' } });

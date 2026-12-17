@@ -22,10 +22,29 @@ export class ProxyKVNamespace {
   async get(key: string, options: { type: 'arrayBuffer' }): Promise<ArrayBuffer | null>;
   async get(key: string, options: { type: 'stream' }): Promise<ReadableStream | null>;
   async get(
-    key: string,
+    keys: Array<string>,
+    options?: 'text' | { type: 'text' },
+  ): Promise<Map<string, string | null>>;
+  async get<T = unknown>(
+    keys: Array<string>,
+    options: 'json' | { type: 'json' },
+  ): Promise<Map<string, T | null>>;
+  async get(
+    key: string | Array<string>,
     options?: { type?: string } | string,
   ): Promise<string | ArrayBuffer | ReadableStream | unknown | null> {
     const type = typeof options === 'string' ? options : (options?.type ?? 'text');
+    if (typeof key === 'string') {
+      return this.readKey(key, type);
+    }
+    // The proxy reads one key per request, so a many-key read sends one request per key.
+    const values = await Promise.all(
+      key.map(async (k) => [k, await this.readKey(k, type)] as const),
+    );
+    return new Map(values);
+  }
+
+  private async readKey(key: string, type: string): Promise<unknown> {
     return readValue(
       await this.client.fetch('/kv/get', {
         binding: this.binding,
