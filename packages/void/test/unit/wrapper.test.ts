@@ -971,25 +971,29 @@ describe('generateWrapper with migrations', { timeout: migrationTestTimeout }, (
     workerDir: string,
     optionalRequires: Array<string> = [],
   ) {
-    for (const file of await readdir(workerDir)) {
-      if (!file.startsWith('__void_migration_handler')) {
-        continue;
-      }
-      const code = await readFile(join(workerDir, file), 'utf8');
-      const { module } = parseSync(file, code);
-      const imports = [
-        ...module.staticImports.map((entry) => entry.moduleRequest.value),
-        ...module.staticExports.flatMap((entry) =>
-          entry.entries.flatMap((item) => (item.moduleRequest ? [item.moduleRequest.value] : [])),
-        ),
-      ];
-      expect(imports.filter((id) => !/^(node:|cloudflare:|\.\/)/.test(id))).toEqual([]);
-      const required = Array.from(
-        code.matchAll(/\b__require\(\s*["']([^"']+)["']\s*\)/g),
-        (match) => match[1],
-      );
-      expect(required.filter((id) => !isBuiltin(id) && !optionalRequires.includes(id))).toEqual([]);
-    }
+    const handlers = (await readdir(workerDir)).filter((file) =>
+      file.startsWith('__void_migration_handler'),
+    );
+    await Promise.all(
+      handlers.map(async (file) => {
+        const code = await readFile(join(workerDir, file), 'utf8');
+        const { module } = parseSync(file, code);
+        const imports = [
+          ...module.staticImports.map((entry) => entry.moduleRequest.value),
+          ...module.staticExports.flatMap((entry) =>
+            entry.entries.flatMap((item) => (item.moduleRequest ? [item.moduleRequest.value] : [])),
+          ),
+        ];
+        expect(imports.filter((id) => !/^(node:|cloudflare:|\.\/)/.test(id))).toEqual([]);
+        const required = Array.from(
+          code.matchAll(/\b__require\(\s*["']([^"']+)["']\s*\)/g),
+          (match) => match[1],
+        );
+        expect(required.filter((id) => !isBuiltin(id) && !optionalRequires.includes(id))).toEqual(
+          [],
+        );
+      }),
+    );
   }
 
   it('runs MySQL migrations from the wrapped Worker in workerd', async () => {

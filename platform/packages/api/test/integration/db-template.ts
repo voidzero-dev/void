@@ -36,9 +36,12 @@ async function getTemplateHash(): Promise<string> {
   const hash = createHash('sha256');
   hash.update(TEMPLATE_VERSION);
 
-  for (const file of await walkFiles(MIGRATIONS_DIR)) {
+  // Read the files concurrently, then hash them in their sorted order.
+  const files = await walkFiles(MIGRATIONS_DIR);
+  const contents = await Promise.all(files.map((file) => readFile(file)));
+  for (const [index, file] of files.entries()) {
     hash.update(relative(MIGRATIONS_DIR, file));
-    hash.update(await readFile(file));
+    hash.update(contents[index]);
   }
 
   return hash.digest('hex').slice(0, 16);
