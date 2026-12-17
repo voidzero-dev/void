@@ -1,4 +1,7 @@
+import { CLOUDFLARE_API_BASE_URL } from '@void/deploy-cloudflare/api';
 import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { deleteDispatchScript } from '../cf-api.ts';
+import { platformCloudflareApi } from '../cloudflare-client.ts';
 import { DEFAULT_DISPATCH_NAMESPACE, SANDBOX_CONTROLLER_COMPATIBILITY_DATE } from '../constants.ts';
 import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
@@ -7,7 +10,12 @@ import type { SandboxConcurrencyCounter } from '../sandbox-concurrency-counter.t
 import { getSandboxControllerSource } from '../sandbox-controller-source.ts';
 import { deployments, projects } from '../schema.ts';
 import type { DeployManifest } from '../types.ts';
-import { CF_API_BASE, cfFetch, CloudflareApiError } from './cloudflare-api.ts';
+import {
+  CF_API_BASE,
+  cfFetch,
+  CloudflareApiError,
+  isCloudflareNotFound,
+} from './cloudflare-api.ts';
 import {
   deleteContainerApplicationIdempotent,
   findContainerApplication,
@@ -508,17 +516,33 @@ async function bindWorkerToSandboxController(
       { type: 'application/json' },
     ),
   );
-  const response = await fetch(`${scriptUrl}/settings`, {
-    method: 'PATCH',
-    headers: { Authorization: `Bearer ${env.CF_API_TOKEN}` },
-    body: form,
-    signal: AbortSignal.timeout(60_000),
-  });
-  if (!response.ok) {
-    throw new Error(
-      `Sandbox controller binding update failed (HTTP ${response.status}): ${await response.text()}`,
+  await platformCloudflareApi(env.CF_API_TOKEN)
+    .requestResponse('PATCH', `${cloudflarePath(scriptUrl)}/settings`, { form })
+    .then(
+      (response) => response.body?.cancel(),
+      (error: unknown) => {
+        throwCloudflareFailure('Sandbox controller binding update failed', error);
+      },
     );
+}
+
+/**
+ * Rethrows a failed Cloudflare call as an error naming what the platform was doing, with the
+ * status and Cloudflare's messages. Anything but a `CloudflareApiError` is rethrown unchanged.
+ */
+function throwCloudflareFailure(what: string, error: unknown): never {
+  if (!(error instanceof CloudflareApiError)) {
+    throw error;
   }
+  const detail =
+    error.messages.length > 0
+      ? error.messages.map((entry) => entry.message).join(', ')
+      : error.message;
+  throw new Error(`${what} (HTTP ${error.status}). ${detail}`, { cause: error });
+}
+
+function cloudflarePath(url: string): string {
+  return url.slice(CLOUDFLARE_API_BASE_URL.length);
 }
 
 export async function assertManagedSandboxEntitlement(
@@ -551,7 +575,7 @@ async function readSettings(
   try {
     return await cfFetch<WorkerSettings>(`${workerUrl(accountId, workerName)}/settings`, apiToken);
   } catch (error) {
-    if (error instanceof CloudflareApiError && error.status === 404) {
+    if (isCloudflareNotFound(error)) {
       return undefined;
     }
     throw error;
@@ -719,22 +743,25 @@ export async function provisionSandboxController(input: {
       new Blob([source], { type: 'application/javascript+module' }),
       'index.js',
     );
-    const response = await fetch(workerUrl(accountId, workerName), {
-      method: 'PUT',
-      headers: {
-        Authorization: `Bearer ${apiToken}`,
-        ...(create ? { 'If-None-Match': '*' } : {}),
-      },
-      body: form,
-      // Covers the error body read too. A timed-out upload may still land; the
-      // next attempt finds it through its settings.
-      signal: AbortSignal.timeout(60_000),
-    });
-    if (!response.ok && response.status !== 409 && response.status !== 412) {
-      throw new Error(
-        `Sandbox controller upload failed (HTTP ${response.status}): ${await response.text()}`,
+    // A timed-out upload may still land; the next attempt finds it through its settings.
+    await platformCloudflareApi(apiToken)
+      .requestResponse('PUT', cloudflarePath(workerUrl(accountId, workerName)), {
+        form,
+        ...(create ? { headers: { 'If-None-Match': '*' } } : {}),
+      })
+      .then(
+        (response) => response.body?.cancel(),
+        (error: unknown) => {
+          // Another deploy created it first; the settings read below checks it.
+          if (
+            error instanceof CloudflareApiError &&
+            (error.status === 409 || error.status === 412)
+          ) {
+            return;
+          }
+          throwCloudflareFailure('Sandbox controller upload failed', error);
+        },
       );
-    }
     settings = await readSettings(accountId, apiToken, workerName);
     if (!settings) {
       throw new Error('Sandbox controller was not visible after upload. Retry the deployment.');
@@ -959,27 +986,20 @@ export async function deleteSandboxController(
   // deletion, Cloudflare refusing a controller that a Worker still binds keeps
   // a deployment that can still serve working. Project deletion deletes those
   // Workers next, so it forces the delete past their bindings.
-  const force = project?.status === 'deleting' ? '?force=true' : '';
-  const response = await fetch(`${workerUrl(accountId, workerName)}${force}`, {
-    method: 'DELETE',
-    headers: { Authorization: `Bearer ${apiToken}` },
-    signal: AbortSignal.timeout(30_000),
-  });
-  if (!response.ok && response.status !== 404) {
-    const detail = await response
-      .json()
-      .then((value) => {
-        const body = value as { errors?: Array<{ message?: string }> };
-        return body.errors
-          ?.map((error) => error.message)
-          .filter(Boolean)
-          .join(', ');
-      })
-      .catch(() => undefined);
-    throw new Error(
-      `Sandbox controller deletion failed (HTTP ${response.status}).${detail ? ` ${detail}` : ''}`,
+  await platformCloudflareApi(apiToken)
+    .requestResponse(
+      'DELETE',
+      cloudflarePath(workerUrl(accountId, workerName)),
+      project?.status === 'deleting' ? { query: { force: true } } : {},
+    )
+    .then(
+      (response) => response.body?.cancel(),
+      (error: unknown) => {
+        if (!isCloudflareNotFound(error)) {
+          throwCloudflareFailure('Sandbox controller deletion failed', error);
+        }
+      },
     );
-  }
   await setCleanupComplete(db, deploymentId, cleanupComplete);
 }
 
@@ -1013,14 +1033,12 @@ async function deleteDeploymentWorker(
   env: Pick<ApiEnv['Bindings'], 'CF_ACCOUNT_ID' | 'CF_API_TOKEN' | 'DISPATCH_NAMESPACE'>,
   workerName: string,
 ): Promise<void> {
-  const response = await fetch(deploymentWorkerUrl(env, workerName), {
-    method: 'DELETE',
-    headers: { Authorization: `Bearer ${env.CF_API_TOKEN}` },
-    signal: AbortSignal.timeout(30_000),
-  });
-  if (!response.ok && response.status !== 404) {
-    throw new Error(`Deployment Worker deletion failed (HTTP ${response.status}).`);
-  }
+  await deleteDispatchScript(
+    platformCloudflareApi(env.CF_API_TOKEN),
+    env.CF_ACCOUNT_ID,
+    env.DISPATCH_NAMESPACE ?? DEFAULT_DISPATCH_NAMESPACE,
+    workerName,
+  );
 }
 
 async function setCleanupComplete(db: Db, deploymentId: string, complete: boolean): Promise<void> {

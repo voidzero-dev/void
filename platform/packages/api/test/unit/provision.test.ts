@@ -1,7 +1,17 @@
+import { CloudflareApiError } from '@void/deploy-cloudflare/api';
 import { describe, it, expect, vi, beforeEach } from 'vite-plus/test';
 import type { Db } from '../../src/db.ts';
 import { provisionBindings } from '../../src/provisioning/provision.ts';
 import type { DeployManifest, Resource } from '../../src/types.ts';
+
+/** A create Cloudflare refused because the name is taken, as the shared client reports it. */
+function alreadyExists(message: string, code: number): CloudflareApiError {
+  return new CloudflareApiError(`Cloudflare API error: ${message}`, {
+    status: 400,
+    codes: [code],
+    messages: [{ code, message }],
+  });
+}
 
 vi.mock('../../src/provisioning/cloudflare-api', () => ({
   ensureFlagshipApp: vi.fn().mockResolvedValue({ id: 'created-app', created: true }),
@@ -162,7 +172,9 @@ describe('provisionBindings', () => {
     // createCfResource hits "already exists" → lookupCfResource adopts a
     // pre-existing object we do NOT own. Even if the row INSERT then fails, we
     // must not delete someone else's resource.
-    vi.mocked(createD1Database).mockRejectedValueOnce(new Error('database already exists'));
+    vi.mocked(createD1Database).mockRejectedValueOnce(
+      alreadyExists('A database with that name already exists', 7502),
+    );
     vi.mocked(createResource).mockRejectedValueOnce(new Error('insert failed (FK violation)'));
 
     await expect(
@@ -654,7 +666,9 @@ describe('ensureResource — already exists fallback', () => {
             { type: 'd1', binding_name: 'DB', cf_id: 'existing-d1-id' } as Resource,
           ]);
         } else if (state === 'adopted') {
-          vi.mocked(createD1Database).mockRejectedValueOnce(new Error('already exists'));
+          vi.mocked(createD1Database).mockRejectedValueOnce(
+            alreadyExists('A database with that name already exists', 7502),
+          );
         }
         await provisionBindings(
           mockDb,
@@ -690,7 +704,7 @@ describe('ensureResource — already exists fallback', () => {
 
   it("falls back to lookup when D1 create returns 'already exists'", async () => {
     vi.mocked(createD1Database).mockRejectedValueOnce(
-      new Error('Cloudflare API error: A database with that name already exists'),
+      alreadyExists('A database with that name already exists', 7502),
     );
 
     const manifest: DeployManifest = { version: 1, bindings: { d1: ['DB'] } };
@@ -713,7 +727,7 @@ describe('ensureResource — already exists fallback', () => {
 
   it("falls back to lookup when KV create returns 'already exists'", async () => {
     vi.mocked(createKVNamespace).mockRejectedValueOnce(
-      new Error('Cloudflare API error: A namespace with that title already exists'),
+      alreadyExists('A namespace with that title already exists', 10_014),
     );
 
     const manifest: DeployManifest = { version: 1, bindings: { kv: ['KV'] } };
@@ -734,7 +748,7 @@ describe('ensureResource — already exists fallback', () => {
 
   it("falls back to lookup when queue create returns 'already exists'", async () => {
     vi.mocked(createQueue).mockRejectedValueOnce(
-      new Error('Cloudflare API error: A queue with that name already exists'),
+      alreadyExists('A queue with that name already exists', 11_009),
     );
 
     const manifest: DeployManifest = {

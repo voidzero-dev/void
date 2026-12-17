@@ -1,3 +1,4 @@
+import { apiPath } from '@void/deploy-cloudflare/api';
 import {
   matchesPlatformProjectIngressBindings,
   platformProjectIngressBindings,
@@ -8,9 +9,10 @@ import {
   PLATFORM_PROJECT_INGRESS_SOURCE,
 } from '@void/platform';
 import type { PlatformApplicationProject } from '@void/platform';
+import { platformCloudflareApi } from './cloudflare-client.ts';
 import type { ProjectCleanupJobInput } from './db.ts';
 import type { ApiEnv } from './env.ts';
-import { cfFetch, CF_API_BASE, CloudflareApiError } from './provisioning/cloudflare-api.ts';
+import { cfFetch, CF_API_BASE, isCloudflareNotFound } from './provisioning/cloudflare-api.ts';
 
 /** All application policy remains in the shared dispatcher, including suspension and maintenance. */
 export const PROJECT_INGRESS_SOURCE = PLATFORM_PROJECT_INGRESS_SOURCE;
@@ -35,6 +37,7 @@ export async function ensureProjectIngress(
     return;
   }
   const url = `${CF_API_BASE}/${env.CF_ACCOUNT_ID}/workers/scripts/${name}`;
+  const scriptPath = apiPath`/accounts/${env.CF_ACCOUNT_ID}/workers/scripts/${name}`;
   const bindings = platformProjectIngressBindings(
     project.id,
     installationId,
@@ -54,7 +57,7 @@ export async function ensureProjectIngress(
       );
     }
   } catch (error) {
-    if (!(error instanceof CloudflareApiError && error.status === 404)) {
+    if (!isCloudflareNotFound(error)) {
       throw error;
     }
   }
@@ -72,17 +75,10 @@ export async function ensureProjectIngress(
           new Blob([PROJECT_INGRESS_SOURCE], { type: 'application/javascript+module' }),
           'index.js',
         );
-        const response = await fetch(url, {
-          method: 'PUT',
-          headers: { Authorization: `Bearer ${env.CF_API_TOKEN}`, 'If-None-Match': '*' },
-          body: form,
+        await platformCloudflareApi(env.CF_API_TOKEN).request('PUT', scriptPath, {
+          form,
+          headers: { 'If-None-Match': '*' },
         });
-        const body = await response.json<{ success?: boolean }>();
-        if (!response.ok || body.success !== true) {
-          throw new Error(
-            `Could not provision workers.dev ingress ${name} (HTTP ${response.status}).`,
-          );
-        }
       }
       await env.ROUTING.put(aliasKey, JSON.stringify(project));
       await cfFetch(`${url}/subdomain`, env.CF_API_TOKEN, {
@@ -170,7 +166,7 @@ export async function deleteProjectIngress(
   ).then(
     (settings) => settings.bindings ?? [],
     (error: unknown) => {
-      if (error instanceof CloudflareApiError && error.status === 404) {
+      if (isCloudflareNotFound(error)) {
         return null;
       }
       throw error;
@@ -201,16 +197,19 @@ export async function deleteProjectIngress(
       )
     ) {
       // Nothing binds to an ingress, so a plain DELETE (never `force`) suffices.
-      const response = await fetch(url, {
-        method: 'DELETE',
-        headers: { Authorization: `Bearer ${env.CF_API_TOKEN}` },
-      });
-      if (!response.ok && response.status !== 404) {
-        throw new Error(
-          `Ingress Worker delete returned HTTP ${response.status}: ${await response.text()}`,
+      await platformCloudflareApi(env.CF_API_TOKEN)
+        .requestResponse(
+          'DELETE',
+          apiPath`/accounts/${env.CF_ACCOUNT_ID}/workers/scripts/${ingress.name}`,
+        )
+        .then(
+          (response) => response.body?.cancel(),
+          (error: unknown) => {
+            if (!isCloudflareNotFound(error)) {
+              throw error;
+            }
+          },
         );
-      }
-      void response.body?.cancel().catch(() => {});
     } else {
       console.warn(
         `[project-ingress] kept Worker ${ingress.name}: its bindings differ from the expected ingress for project ${ingress.projectId} of this installation`,

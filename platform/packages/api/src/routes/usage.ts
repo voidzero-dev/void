@@ -1,5 +1,7 @@
+import { CLOUDFLARE_API_DEADLINE_MS, CloudflareApiError } from '@void/deploy-cloudflare/api';
 import { and, eq, gt, isNull, lt, or } from 'drizzle-orm';
 import { Hono } from 'hono';
+import { platformCloudflareApi } from '../cloudflare-client.ts';
 import { DEFAULT_RATE_LIMIT_SECONDS } from '../cloudflare-read-budget-store.ts';
 import {
   PlatformBusyError,
@@ -761,6 +763,36 @@ async function graphqlRateLimitKindOf(response: Response): Promise<GraphqlErrorK
  *   limit), throw `PlatformBusyError`.
  * Any other status comes back unread.
  */
+export type CloudflareGraphqlInit = Readonly<{
+  /** A user-triggered read: a 429 is recorded and becomes `PlatformBusyError`. */
+  budget?: ReadBudget;
+  signal?: AbortSignal;
+  fetch?: typeof fetch;
+}>;
+
+/**
+ * POST one query to Cloudflare's GraphQL Analytics API. GraphQL answers with its own JSON,
+ * not a v4 envelope, so the 2xx response comes back for the caller to parse; any other status
+ * throws a `CloudflareApiError`. The deadline also bounds the caller's body read.
+ */
+export function postCloudflareGraphql(
+  apiToken: string,
+  query: string,
+  init: CloudflareGraphqlInit = {},
+): Promise<Response> {
+  const deadline = AbortSignal.timeout(CLOUDFLARE_API_DEADLINE_MS);
+  const { budget } = init;
+  return platformCloudflareApi(apiToken, init.fetch ? { fetch: init.fetch } : {}).requestResponse(
+    'POST',
+    '/graphql',
+    {
+      json: { query },
+      signal: init.signal ? AbortSignal.any([init.signal, deadline]) : deadline,
+      ...(budget ? { inspectResponse: (response) => checkGraphqlResponse(budget, response) } : {}),
+    },
+  );
+}
+
 async function checkGraphqlResponse(budget: ReadBudget, response: Response): Promise<Response> {
   if (response.status !== 429) {
     return response;
@@ -853,21 +885,15 @@ async function queryProjectAiUsage(
 
   // A user read takes one GraphQL unit. UsageCounter passes no budget and stays uncapped.
   await budget?.spend(1, 'graphql');
-  let response = await fetch('https://api.cloudflare.com/client/v4/graphql', {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${apiToken}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({ query }),
-  });
-  if (budget) {
-    response = await checkGraphqlResponse(budget, response);
-  }
-
-  if (!response.ok) {
+  let response: Response;
+  try {
+    response = await postCloudflareGraphql(apiToken, query, { budget });
+  } catch (error) {
+    if (!(error instanceof CloudflareApiError)) {
+      throw error;
+    }
     if (failOnError) {
-      throw new Error(`AI usage query failed with HTTP ${response.status}`);
+      throw new Error(`AI usage query failed with HTTP ${error.status}`, { cause: error });
     }
     return { neurons: 0 };
   }
@@ -970,20 +996,14 @@ ${nodes.join('\n')}
 }`;
 
   await budget?.spend(1, 'graphql');
-  let response = await fetch('https://api.cloudflare.com/client/v4/graphql', {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${apiToken}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({ query }),
-    signal,
-  });
-  if (budget) {
-    response = await checkGraphqlResponse(budget, response);
-  }
-  if (!response.ok) {
-    throw new Error(`AI usage query failed with HTTP ${response.status}`);
+  let response: Response;
+  try {
+    response = await postCloudflareGraphql(apiToken, query, { budget, signal });
+  } catch (error) {
+    if (error instanceof CloudflareApiError) {
+      throw new Error(`AI usage query failed with HTTP ${error.status}`, { cause: error });
+    }
+    throw error;
   }
 
   let result: AiUsageBatchResponse | null;

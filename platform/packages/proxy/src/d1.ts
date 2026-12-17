@@ -1,10 +1,10 @@
+import { apiPath } from '@void/deploy-cloudflare/api';
 import { Hono } from 'hono';
 import { asString } from './body.ts';
+import { proxyCloudflareApi, restFallbackFailure } from './cloudflare-rest.ts';
 import { dispatchToWorker } from './dispatch.ts';
 import { resolveResource } from './resolve.ts';
 import type { ProxyEnv } from './types.ts';
-
-const CF_API = 'https://api.cloudflare.com/client/v4';
 
 const d1 = new Hono<ProxyEnv>();
 
@@ -32,29 +32,20 @@ d1.post('/query', async (context) => {
     return context.json({ error: `unknown binding "${binding}"` }, 404);
   }
 
-  const cfRes = await fetch(
-    `${CF_API}/accounts/${context.env.CF_ACCOUNT_ID}/d1/database/${dbId}/query`,
-    {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${context.env.CF_API_TOKEN}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ sql, params: body.params ?? [] }),
-    },
-  );
-
-  if (!cfRes.ok) {
-    return context.json({ error: 'D1 query failed', status: cfRes.status }, 502);
+  let result: ReadonlyArray<{
+    results?: ReadonlyArray<Record<string, unknown>>;
+    meta?: Record<string, unknown>;
+  }> | null;
+  try {
+    result = await proxyCloudflareApi(context.env).request(
+      'POST',
+      apiPath`/accounts/${context.env.CF_ACCOUNT_ID}/d1/database/${dbId}/query`,
+      { json: { sql, params: body.params ?? [] } },
+    );
+  } catch (error) {
+    return restFallbackFailure(context, 'D1 query', error);
   }
-
-  const cfData = await cfRes.json<{
-    result?: ReadonlyArray<{
-      results?: ReadonlyArray<Record<string, unknown>>;
-      meta?: Record<string, unknown>;
-    }>;
-  }>();
-  const queryResult = cfData.result?.[0];
+  const queryResult = result?.[0];
 
   if (!queryResult) {
     return context.json({ error: 'unexpected D1 response' }, 502);

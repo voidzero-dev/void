@@ -191,6 +191,8 @@ describe('Cloudflare API deadlines', () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async (_url: string, init: RequestInit) => {
+        // Like fetch, reject at once for a signal that is already aborted.
+        init.signal?.throwIfAborted();
         return new Promise<Response>((_resolve, reject) => {
           init.signal?.addEventListener('abort', () => reject(init.signal!.reason), { once: true });
         });

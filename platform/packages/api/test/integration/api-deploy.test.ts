@@ -3,6 +3,7 @@ import {
   createDeployArtifact,
   createDeployUploadPayload,
 } from '@void/deploy-core';
+import { CLOUDFLARE_API_DEADLINE_MS } from '@void/deploy-cloudflare/api';
 import { SHARED_CACHE_POLICY_VERSION } from '@void/isr/core';
 import { createDefaultPlanCatalog } from '@void/platform/plans';
 import { desc, eq, inArray, sql } from 'drizzle-orm';
@@ -2190,7 +2191,8 @@ describe('POST /projects/:id/deploy', () => {
       bindings?: Array<{ type: string; name: string; queue_name?: string; queue_id?: string }>;
     };
 
-    // queue_name is the deterministic name (for CF producer binding), queue_id is the UUID
+    // queue_name is the deterministic name Cloudflare binds the producer to. The queue's ID is
+    // only for its consumer, and Cloudflare's queue binding has no field for it.
     const expectedQueueName = `${project.id}-emails`.toLowerCase().replaceAll('_', '-');
     const queueBindings = (metadata.bindings ?? []).filter((b) => b.type === 'queue');
     expect(queueBindings).toEqual([
@@ -2198,7 +2200,6 @@ describe('POST /projects/:id/deploy', () => {
         type: 'queue',
         name: 'QUEUE_EMAILS',
         queue_name: expectedQueueName,
-        queue_id: 'a1b2c3d4-e5f6-7890-abcd-ef1234567890',
       },
     ]);
   });
@@ -2563,8 +2564,12 @@ describe('POST /projects/:id/deploy', () => {
       }
       return mocked(input, init);
     });
-    const timeout = AbortSignal.timeout.bind(AbortSignal);
-    vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => timeout(ms === 30_000 ? 20 : ms));
+    // Shorten the Cloudflare client's 60 second request deadline so the hung DELETE times out.
+    const realSetTimeout = globalThis.setTimeout;
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+      handler: () => void,
+      ms?: number,
+    ) => realSetTimeout(handler, ms === CLOUDFLARE_API_DEADLINE_MS ? 20 : ms)) as typeof setTimeout);
 
     const res = await app.fetch(
       await buildDeployRequest(env, project.id, user.jwt, {
@@ -2725,6 +2730,56 @@ describe('POST /projects/:id/deploy', () => {
           return url.includes(`user-${project.slug}-`);
         });
         expect(targetedNewWorker).toBe(true);
+      },
+    );
+
+    it(
+      'queues the candidate Worker for cleanup when Cloudflare rate-limits its DELETE',
+      { timeout: 15_000 },
+      async () => {
+        const user = await createTestUser(env.db);
+        const project = await createTestProject(env.db, user.id, 'cleanup-rate-limited-test');
+        const deletedScripts: Array<string> = [];
+        mockCfApi({
+          uploadWorker: () => new Response('Assets have already been uploaded.'),
+          deleteWorker: (url: string) => {
+            deletedScripts.push(url);
+            return Response.json(
+              {
+                success: false,
+                errors: [
+                  { code: 971, message: 'Please wait and consider throttling your request speed' },
+                ],
+              },
+              { status: 429 },
+            );
+          },
+        });
+
+        const res = await app.fetch(
+          await buildDeployRequest(env, project.id, user.jwt, {
+            assets: { 'index.html': '<h1>hi</h1>' },
+          }),
+          env,
+        );
+        await res.text();
+
+        const candidate = deletedScripts
+          .map((url) => /\/namespaces\/([^/]+)\/scripts\/([^/?#]+)/.exec(url))
+          .find((match) => match?.[2]?.startsWith(`user-${project.slug}-`));
+        expect(candidate).toBeDefined();
+        const [, namespace, script] = candidate!;
+        const jobs = await env.db
+          .select()
+          .from(projectCleanupJobs)
+          .where(eq(projectCleanupJobs.project_id, project.id));
+        expect(jobs).toContainEqual(
+          expect.objectContaining({
+            kind: 'worker',
+            target: `worker:${project.id}:${namespace}:${script}`,
+            payload: { namespace, name: script },
+          }),
+        );
       },
     );
 

@@ -1,3 +1,4 @@
+import { isCloudflareAlreadyExists } from '@void/deploy-cloudflare/api';
 import { createDeployIntent, isR2LocationHint } from '@void/deploy-core';
 import { ACCESS_IDENTITY_BINDING } from '@void/edge';
 import { ACCESS_IDENTITY_DISPATCH_STRIPS } from '@void/edge/void-header-strip';
@@ -230,7 +231,7 @@ async function ensureResource<Kind extends EnsuredResourceKind>(
       resource,
     ));
   } catch (err) {
-    if (driver.lookup && isAlreadyExistsError(err)) {
+    if (driver.lookup && isCloudflareAlreadyExists(err)) {
       cfId = await driver.lookup(provisioning, resourceName);
       await driver.reconcile?.(provisioning, cfId, resource);
     } else {
@@ -256,12 +257,4 @@ async function ensureResource<Kind extends EnsuredResourceKind>(
     throw err;
   }
   return driver.binding(row, resource, provisioning);
-}
-
-function isAlreadyExistsError(err: unknown): boolean {
-  if (!(err instanceof Error)) {
-    return false;
-  }
-  const msg = err.message.toLowerCase();
-  return msg.includes('already exists') || msg.includes('already been created');
 }

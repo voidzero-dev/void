@@ -1,3 +1,4 @@
+import { CloudflareApiError } from '@void/deploy-cloudflare/api';
 import { platformProjectWorkersDevHostname, platformWorkersDevAliasKey } from '@void/platform';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import type { ApiEnv } from '../../src/env.ts';
@@ -88,6 +89,29 @@ describe('project workers.dev ingress', () => {
       platformWorkersDevAliasKey(platformProjectWorkersDevHostname(project, workersDev)),
       JSON.stringify(project),
     );
+  });
+  it('reports an HTML error page from the edge as a Cloudflare API error with its status', async () => {
+    const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/settings')) {
+        return Response.json(
+          { success: false, errors: [{ code: 10_007, message: 'missing' }] },
+          { status: 404 },
+        );
+      }
+      expect(init?.body).toBeInstanceOf(FormData);
+      return new Response('<html><title>502 Bad Gateway</title></html>', {
+        status: 502,
+        headers: { 'Content-Type': 'text/html' },
+      });
+    });
+    vi.stubGlobal('fetch', fetcher);
+    const bindings = env();
+    const error = await ensureProjectIngress(bindings, project, activeProject).catch(
+      (caught: unknown) => caught,
+    );
+    expect(error).toBeInstanceOf(CloudflareApiError);
+    expect(error).toMatchObject({ status: 502 });
+    expect(bindings.ROUTING.put).not.toHaveBeenCalled();
   });
   it('never uploads over a Worker with different ownership or bindings', async () => {
     const fetcher = vi.fn(async () => Response.json({ success: true, result: { bindings: [] } }));

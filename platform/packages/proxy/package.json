@@ -8,6 +8,7 @@
     "typecheck": "tsrs --noEmit"
   },
   "dependencies": {
+    "@void/deploy-cloudflare": "workspace:*",
     "@void/deploy-core": "workspace:*",
     "@void/edge": "workspace:*",
     "@void/platform": "workspace:*",
