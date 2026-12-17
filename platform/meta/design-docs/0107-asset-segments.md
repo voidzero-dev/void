@@ -93,10 +93,13 @@ digest is the SHA-256 of those bytes.
 
 Dispatch never reads the R2 object. The executor also writes KV shards `manifest:{d}:{n}` of about
 512 files each, `{"v":1,"segments":[...],"files":{path:[segment,offset,size,hash]}}`, placed by
-FNV-1a of the path modulo the shard count, and a header `manifest:{d}` = `{"v":2,"shards":N}`. The
-routing record carries `assetShards: N`, so the hot path skips the header. Dispatch keeps parsed
-shards in a per-isolate LRU, since shard keys never change, and serves an asset with one ranged
-GET. Legacy `manifest:{id}` maps are still read as before, without the isolate cache.
+FNV-1a of the path modulo the shard count, and a header `manifest:{d}` = `{"v":2,"shards":N}`,
+written after its shards. Dispatch keeps each deployment's shard count and its parsed shards in
+per-isolate caches, since neither key ever changes, and serves an asset with one ranged GET.
+
+The routing record does not carry the shard count. About ten callers rebuild routing JSON
+(suspension, Zero Trust, rollback, recovery, domains), and each would have to thread the count
+through. Reading the immutable header once per isolate costs one cached KV read per deployment. Legacy `manifest:{id}` maps are still read as before, without the isolate cache.
 
 A Durable Object snapshot stores the index digest instead of the full manifest. Its restore reads
 the index, checks the digest, and reads the bytes through the segment reader.
