@@ -4257,6 +4257,23 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
     expect(readdirSync(staged)).toEqual(['index.html']);
   });
 
+  it('refuses a symlink in the static output, which Wrangler would follow', async () => {
+    const root = makeProject({
+      'package.json': JSON.stringify({ name: 'spaapp' }),
+      'void.json': JSON.stringify({ inference: { appType: 'spa' } }),
+      'wrangler.jsonc': JSON.stringify({ account_id: 'acc123' }),
+      'dist/index.html': '<!doctype html><div id="app"></div>',
+      '.env': 'SECRET=1',
+    });
+    symlinkSync('../.env', join(root, 'dist/creds'));
+    const { deps, trace } = harness();
+
+    await expect(
+      runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps),
+    ).rejects.toThrow('deploy: Refusing to upload symlink as an asset: /creds');
+    expect(trace).not.toContain('wrangler:deploy');
+  });
+
   it.each([
     { name: 'a SPA', dependencies: {} },
     { name: 'a static Astro build', dependencies: { astro: '5.0.0' } },

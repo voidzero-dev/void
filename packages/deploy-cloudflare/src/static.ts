@@ -1,4 +1,12 @@
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  cpSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { isRecord } from '@void/deploy-core';
 import type { AssetConfig, HeaderRule, RedirectRule } from '@void/deploy-core';
 import { createScanner, parse, parseTree, SyntaxKind } from 'jsonc-parser';
@@ -50,6 +58,8 @@ export function renderCloudflareStaticEntry(options: {
  * directory would apply every rule twice and can reject valid Void fallbacks as redirect loops.
  * `headers` becomes the staged `_headers` for rules Cloudflare applies to asset responses itself.
  * `exclude` leaves out other files, given each path relative to the source with forward slashes.
+ * A symlink is refused: Wrangler follows it, so a link such as `creds -> ../.env` would publish
+ * the file it points to under the link's name.
  *
  * The destination is replaced, so the caller must keep the source and the destination apart:
  * neither may contain the other.
@@ -76,7 +86,14 @@ export function stageCloudflareStaticAssets(options: {
       if (absolute === sourceDirectory) {
         return true;
       }
-      return !reserved.has(absolute) && !options.exclude?.(relative(sourceDirectory, absolute));
+      const name = relative(sourceDirectory, absolute);
+      if (reserved.has(absolute) || options.exclude?.(name)) {
+        return false;
+      }
+      if (lstatSync(absolute).isSymbolicLink()) {
+        throw new Error(`deploy: Refusing to upload symlink as an asset: /${name}`);
+      }
+      return true;
     },
   });
   if (options.headers !== undefined) {
