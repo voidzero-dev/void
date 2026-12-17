@@ -19,6 +19,7 @@ import { helpCommand } from './commands/help.ts';
 import { infoCommand } from './commands/info.ts';
 import { initCommand } from './commands/init.ts';
 import { migrateCommand } from './commands/migrate.ts';
+import { platformCommand } from './commands/platform.ts';
 import { prepareCommand } from './commands/prepare.ts';
 import { projectCommand } from './commands/project.ts';
 import { secretCommand } from './commands/secret.ts';
@@ -33,6 +34,7 @@ export const voidCommand: CliCommand = defineCommand({
     deploy: deployCommand,
     auth: authCommand,
     account: accountCommand,
+    platform: platformCommand,
     cloudflare: cloudflareCommand,
     project: projectCommand,
     secret: secretCommand,

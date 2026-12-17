@@ -72,11 +72,6 @@ describe('platform config auth arguments', () => {
       subcommand: 'config',
       action: '',
     });
-    expect(parsePlatformArgs(['auth', 'login'])).toMatchObject({
-      subcommand: 'operator',
-      group: 'auth',
-      action: 'login',
-    });
     expect(
       parsePlatformArgs([
         'config',

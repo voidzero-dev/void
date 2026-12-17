@@ -130,23 +130,15 @@ describe('platform config plans', () => {
     expect(output).toContain('Short project slugs: allowed → not allowed');
   });
 
-  it('routes plan configuration independently from authentication and operator account assignment', () => {
+  it('routes plan configuration independently from authentication', () => {
     expect(parsePlatformArgs(['config', 'plans'])).toMatchObject({
       configGroup: 'plans',
       action: '',
     });
-    expect(parsePlatformArgs(['config'])).toEqual({
-      subcommand: 'config',
-      configGroup: '',
-      plan: false,
-      yes: false,
-    });
+    expect(() => parsePlatformArgs(['config'])).toThrow(
+      'platform: Usage: void platform config <auth|plans>.',
+    );
     expect(parsePlatformArgs(['config', 'auth'])).not.toHaveProperty('configGroup');
-    expect(parsePlatformArgs(['user', 'plan', 'user-1', 'company'])).toMatchObject({
-      group: 'user',
-      action: 'plan',
-      body: { plan: 'company' },
-    });
   });
   it.each([
     ['plans', 'remove'],
