@@ -1,6 +1,3 @@
-import type { ChildProcess } from 'node:child_process';
-import { setTimeout as delay } from 'node:timers/promises';
-import crossSpawn from 'cross-spawn';
 /**
  * Runs a test server and stops its whole process tree once the test process that started it is
  * gone. Start it through `spawnTestServer()` in `integration-helpers.ts`:
@@ -15,7 +12,10 @@ import crossSpawn from 'cross-spawn';
  * SIGTERM, SIGINT or SIGHUP, and when the server exits. This process exits once the group is
  * empty, with the server's exit code or signal.
  */
-import { execFileAsync } from './child-process.ts';
+import type { ChildProcess } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
+import { setTimeout as delay } from 'node:timers/promises';
+import crossSpawn from 'cross-spawn';
 
 /** Time the server's processes get to exit after SIGTERM before they are killed. */
 const STOP_GRACE_MS = 3000;
@@ -50,7 +50,7 @@ function groupRunning(): boolean {
   }
 }
 
-async function signalGroup(signal: 'SIGTERM' | 'SIGKILL'): Promise<void> {
+function signalGroup(signal: 'SIGTERM' | 'SIGKILL'): void {
   if (server.pid === undefined) {
     return;
   }
@@ -58,9 +58,7 @@ async function signalGroup(signal: 'SIGTERM' | 'SIGKILL'): Promise<void> {
     if (isWindows) {
       // Windows has no process groups or SIGTERM: end the tree while the server still roots it.
       if (!serverExited()) {
-        await execFileAsync('taskkill', ['/pid', String(server.pid), '/T', '/F'], {
-          stdio: 'ignore',
-        });
+        execFileSync('taskkill', ['/pid', String(server.pid), '/T', '/F'], { stdio: 'ignore' });
       }
     } else {
       process.kill(-server.pid, signal);
@@ -84,9 +82,9 @@ let stopping: Promise<void> | undefined;
 /** Stops every process of the server's group, also the ones that ignore SIGTERM. */
 function stopGroup(): Promise<void> {
   stopping ??= (async () => {
-    await signalGroup('SIGTERM');
+    signalGroup('SIGTERM');
     if (!(await groupStopped(STOP_GRACE_MS))) {
-      await signalGroup('SIGKILL');
+      signalGroup('SIGKILL');
       await groupStopped(STOP_GRACE_MS);
     }
   })();
