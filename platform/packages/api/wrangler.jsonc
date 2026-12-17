@@ -33,6 +33,10 @@
   },
   "limits": {
     "cpu_ms": 300000,
+    // WORKER_SUBREQUEST_LIMIT in src/concurrency.ts. A deploy reads each asset
+    // Cloudflare asks for from R2 and uploads it in at most one request, so
+    // DEPLOY_ASSET_LIMIT (100,000) assets need up to 200,000 subrequests.
+    "subrequests": 250000,
   },
   "hyperdrive": [
     {

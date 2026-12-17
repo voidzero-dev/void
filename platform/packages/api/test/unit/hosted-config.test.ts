@@ -1,7 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { DEPLOY_ASSET_LIMIT } from '@void/deploy-core';
 import { expect, it } from 'vite-plus/test';
 import { parseJsoncObject } from '../../../../../packages/void/src/cli/generated-wrangler-config.ts';
+import { WORKER_SUBREQUEST_LIMIT } from '../../src/concurrency.ts';
 
 type KvBinding = { binding: string; id: string };
 type WorkerConfig = { kv_namespaces?: Array<KvBinding> };
@@ -58,4 +60,12 @@ it('binds the security scan scheduler and AI, in its own SQLite migration', () =
     tag: 'security-audits-v1',
     new_sqlite_classes: ['SecurityScanScheduler'],
   });
+});
+
+// A deploy reads each asset Cloudflare asks for from R2 and uploads it in at
+// most one request, all in one invocation.
+it('lets one invocation deploy the most assets a deployment may list', () => {
+  const limits = (config as unknown as { limits: { subrequests?: number } }).limits;
+  expect(limits.subrequests).toBe(WORKER_SUBREQUEST_LIMIT);
+  expect(WORKER_SUBREQUEST_LIMIT).toBeGreaterThanOrEqual(2 * DEPLOY_ASSET_LIMIT);
 });

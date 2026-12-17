@@ -9,12 +9,12 @@
 export const R2_CONCURRENCY = 6;
 
 /**
- * Subrequests one Worker invocation may make on Workers Paid, which Workers
- * for Platforms requires. Every R2 binding call counts, and the platform does
- * not raise the default.
+ * Subrequests one API Worker invocation may make: `limits.subrequests` in its
+ * wrangler.jsonc, raised from the Workers Paid default of 10,000 so a deploy
+ * of `DEPLOY_ASSET_LIMIT` assets fits. Every R2 binding call counts.
  * https://developers.cloudflare.com/workers/platform/limits/#subrequests
  */
-export const WORKER_SUBREQUEST_LIMIT = 10_000;
+export const WORKER_SUBREQUEST_LIMIT = 250_000;
 
 /** Raised by an {@link R2CallBudget} bucket instead of a call over its limit. */
 export class R2CallBudgetExhausted extends Error {
