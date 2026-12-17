@@ -177,9 +177,7 @@ On native Cloudflare deployments, a Worker has no API token, so `deleteSandboxSn
 
 ## Native and managed deployments
 
-The runtime API is the same on both. These behave differently:
-
-Idle stops, state, WebSockets and snapshots work the same on both. These differ:
+The runtime API, idle stops, state, WebSockets and snapshots work the same on both. These differ:
 
 |                         | Native Cloudflare                            | Managed platform                                           |
 | ----------------------- | -------------------------------------------- | ---------------------------------------------------------- |
