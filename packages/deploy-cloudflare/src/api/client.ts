@@ -216,13 +216,14 @@ export function createCloudflareApi(init: CloudflareApiInit): CloudflareApi {
       ? AbortSignal.any([options.signal, deadline.signal])
       : deadline.signal;
     try {
-      signal.throwIfAborted();
       const headers = new Headers({
         ...init.headers,
         ...(init.userAgent ? { 'User-Agent': init.userAgent } : {}),
         ...(await (options.auth ?? init.auth)()),
         ...options.headers,
       });
+      // After auth, which may await a token refresh, so an abort during it sends nothing.
+      signal.throwIfAborted();
       let body: BodyInit | undefined;
       if (options.json !== undefined) {
         headers.set('Content-Type', 'application/json');

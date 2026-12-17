@@ -56,6 +56,20 @@ function readMessages(body: unknown): Array<CloudflareApiMessage> {
   return messages;
 }
 
+/** Read every error code, including those of entries that carry no message. */
+function readCodes(body: unknown): Array<number> {
+  if (!isRecord(body) || !Array.isArray(body.errors)) {
+    return [];
+  }
+  const codes: Array<number> = [];
+  for (const entry of body.errors) {
+    if (isRecord(entry) && typeof entry.code === 'number' && entry.code !== 0) {
+      codes.push(entry.code);
+    }
+  }
+  return codes;
+}
+
 /**
  * Build the error for a failed response from its text. A body that is not an envelope (an
  * HTML page from Cloudflare's edge, a plain-text 429) or a failure without messages names
@@ -73,7 +87,7 @@ export function cloudflareResponseError(
     // Not JSON; reported below with the start of the body.
   }
   const messages = readMessages(body);
-  const codes = messages.flatMap((entry) => (entry.code ? [entry.code] : []));
+  const codes = readCodes(body);
   const retryAfterMs = readRetryAfterMs(response);
   if (messages.length > 0) {
     // Callers match on this text, so it keeps the messages only; the codes are on the error.

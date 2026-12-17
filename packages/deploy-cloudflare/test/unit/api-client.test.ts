@@ -121,6 +121,20 @@ describe('createCloudflareApi', () => {
     expect(missing.message).toBe('Cloudflare API error: workers.api.error.script_not_found');
   });
 
+  it('keeps the codes of errors that carry no message', async () => {
+    const cloudflare = fakeCloudflare([
+      Response.json(
+        { success: false, errors: [{ code: 10_000 }, { code: 7003, message: 'no route' }] },
+        { status: 400 },
+      ),
+    ]);
+    const api = createCloudflareApi({ auth: cloudflareBearerAuth('t'), fetch: cloudflare.fetch });
+    await expect(api.request('GET', '/x')).rejects.toMatchObject({
+      codes: [10_000, 7003],
+      message: 'Cloudflare API error: no route',
+    });
+  });
+
   it('treats a 2xx body that is not a successful envelope as a failure', async () => {
     const cloudflare = fakeCloudflare([new Response('ok', { status: 200 })]);
     const api = createCloudflareApi({ auth: cloudflareBearerAuth('t'), fetch: cloudflare.fetch });
