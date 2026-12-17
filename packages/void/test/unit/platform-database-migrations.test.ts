@@ -30,6 +30,7 @@ describe('platform database migrations', { timeout: 20_000 }, () => {
     { version: '1.14.0', lastMigration: 70, policyMode: 'selected' },
     { version: '1.15.0', lastMigration: 71, policyMode: 'public' },
     { version: '1.15.1', lastMigration: 71, policyMode: 'selected' },
+    { version: '1.17.1', lastMigration: 76, policyMode: 'selected' },
   ])(
     'upgrades a $version database at migration $lastMigration',
     async ({ version, lastMigration, policyMode }) => {
