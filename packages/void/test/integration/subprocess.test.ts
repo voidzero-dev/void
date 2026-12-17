@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
+import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -282,8 +283,9 @@ describe.skipIf(process.platform === 'win32')(
           stdio: 'ignore',
         });
         started.push(child);
-        // Wait without the event loop, as an `exit` listener does.
-        for (let waited = 0; !(await pathExists(done)) && waited < 5000; waited += 10) {
+        // Wait without the event loop, as an `exit` listener does. An awaited check here would
+        // let Node collect the child, so this stays synchronous.
+        for (let waited = 0; !existsSync(done) && waited < 5000; waited += 10) {
           sleepSync(10);
         }
         sleepSync(100);
