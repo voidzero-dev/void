@@ -45,7 +45,11 @@ const control = {
     platform.replaced.push(['commit', replaces ?? null]);
     platform.commits.push(snapshot?.id ?? null);
     // Over the storage limit, the platform refuses the snapshot and deletes it.
-    if (snapshot && !platform.overLimit) platform.snapshots.set(snapshot.id, reservation);
+    if (snapshot && !platform.overLimit) {
+      platform.snapshots.set(snapshot.id, reservation);
+      // The platform marks the snapshot this one replaces for deletion.
+      if (replaces) platform.snapshots.delete(replaces);
+    }
     // As when the reply is lost after the platform recorded the commit.
     if (platform.dropReply) {
       platform.dropReply = false;
@@ -304,14 +308,44 @@ export default { async fetch(request, env) {
     // leaves it out of the quotas and deletes it when the new one commits.
     await call('/idle/resume');
     const after = (await call('/platform')) as {
-      deleted: Array<string>;
+      snapshots: Array<string>;
       replaced: Array<[string, string | null]>;
     };
     expect(after.replaced.slice(-2)).toEqual([
       ['reserve', idle],
       ['commit', idle],
     ]);
-    expect(after.deleted).toContain(idle);
+    expect(after.snapshots).not.toContain(idle);
+  });
+
+  it('keeps the new idle snapshot, and replaces the old one, when its commit reply was lost', async () => {
+    await call('/idle-run/lost');
+    await call('/idle/lost');
+    const { snapshots } = (await call('/platform')) as { snapshots: Array<string> };
+    const previous = snapshots.at(-1)!;
+    expect(await call('/idle-run/lost')).toEqual({ starts: [null, previous], running: true });
+    await call('/drop-reply');
+    await call('/idle/lost');
+    const after = (await call('/platform')) as {
+      snapshots: Array<string>;
+      commits: Array<string | null>;
+      replaced: Array<[string, string | null]>;
+      taken: number;
+    };
+    const idle = 'snap-' + after.taken;
+    // The retried commit names the same snapshot it replaces.
+    expect(after.commits.slice(-2)).toEqual([idle, idle]);
+    expect(after.replaced.slice(-3)).toEqual([
+      ['reserve', previous],
+      ['commit', previous],
+      ['commit', previous],
+    ]);
+    expect(after.snapshots).toContain(idle);
+    expect(after.snapshots).not.toContain(previous);
+    expect(await call('/idle-run/lost')).toEqual({
+      starts: [null, previous, idle],
+      running: true,
+    });
   });
 
   it('discards the idle snapshot when the app destroys the sandbox', async () => {
@@ -350,14 +384,13 @@ export default { async fetch(request, env) {
       await call('/idle/rebuilt');
       const after = (await call('/platform')) as {
         snapshots: Array<string>;
-        deleted: Array<string>;
         replaced: Array<[string, string | null]>;
       };
       expect(after.replaced.slice(-2)).toEqual([
         ['reserve', stale],
         ['commit', stale],
       ]);
-      expect(after.deleted).toContain(stale);
+      expect(after.snapshots).not.toContain(stale);
       expect(await call('/idle-run/rebuilt')).toEqual({
         starts: [null, null, after.snapshots.at(-1)],
         running: true,
