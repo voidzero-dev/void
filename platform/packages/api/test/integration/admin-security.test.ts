@@ -195,21 +195,20 @@ describe('admin security pages', () => {
           .select()
           .from(projectAuditEvents)
           .where(eq(projectAuditEvents.project_id, project.id))
-          // Events can share a timestamp and their IDs are random.
-          .orderBy(projectAuditEvents.action)
+          .orderBy(projectAuditEvents.created_at, projectAuditEvents.seq)
       ).map((event) => ({
         action: event.action,
         actor: [event.actor_kind, event.actor_user_id, event.actor_role],
         details: event.details,
       })),
     ).toEqual([
+      { action: 'protection_on', actor: ['user', owner, 'owner'], details: {} },
+      { action: 'protection_off', actor: ['installation_admin', 'admin-user', null], details: {} },
       {
         action: 'cap_changed',
         actor: ['installation_admin', 'admin-user', null],
         details: { capKind: 'ceiling', oldCents: null, newCents: 5000 },
       },
-      { action: 'protection_off', actor: ['installation_admin', 'admin-user', null], details: {} },
-      { action: 'protection_on', actor: ['user', owner, 'owner'], details: {} },
     ]);
   });
 
