@@ -1,4 +1,7 @@
-import { platformAuthenticationRecoveryMessage } from '@void/platform';
+import {
+  parsePlatformAuthenticationSetup,
+  platformAuthenticationRecoveryMessage,
+} from '@void/platform';
 import type { PlatformAuthenticationRecovery } from '@void/platform';
 import { eq, sql } from 'drizzle-orm';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
@@ -14,7 +17,12 @@ import {
   vi,
 } from 'vite-plus/test';
 import {
+  initializeInstalledPlatformAuthentication,
+  resumeInstalledPlatformAuthentication,
+} from '../../../../../packages/void/src/cli/platform-auth-bootstrap.ts';
+import {
   commitAuthenticationRecovery,
+  parseAuthenticationRecoveryInput,
   recoverAuthenticationCredential,
 } from '../../../../../packages/void/src/cli/platform-auth-recovery-core.ts';
 import { authenticationSetupRequestHash } from '../../../../../packages/void/src/cli/platform-install-auth.ts';
@@ -427,6 +435,8 @@ describe('provider-independent first administrator setup', () => {
       mode: 'restricted',
     });
     expect((await env.db.select().from(platformAuthSettings))[0]?.sessions_required).toBe(true);
+    // New installations start with 7-day sessions (design record 0101, decision 5).
+    expect((await env.db.select().from(platformAuthSettings))[0]?.session_seconds).toBe(604_800);
     expect(await env.db.select().from(users)).toHaveLength(2);
     expect(
       (await env.db.select().from(platformHumanSessions)).every(
@@ -500,6 +510,97 @@ describe('provider-independent first administrator setup', () => {
     ).rejects.toThrow('configuration changed');
   });
 
+  it.each([
+    ['keeps the saved signup policy', undefined],
+    ['switches signup to restricted', { mode: 'restricted' }],
+  ])('recovers through a replacement login with a group and %s', async (_label, admission) => {
+    expect((await initialize()).status).toBe(200);
+    // An older company policy trusts the original OIDC login, which has no group, and its issuer
+    // is gone, so no administrator can sign in to change the policy.
+    const company = { mode: 'company', connections: ['company'], access: false } as const;
+    await env.db
+      .update(platformLoginConnections)
+      .set({ enabled: true, active_revision: 1 })
+      .where(eq(platformLoginConnections.id, 'company'));
+    await env.db
+      .update(platformAuthSettings)
+      .set({ admission: company })
+      .where(eq(platformAuthSettings.singleton, true));
+    const administrator = await createTestUser(
+      env.db,
+      'sso-admin',
+      'github',
+      undefined,
+      'custom',
+      'admin',
+    );
+    const replacementIssuer = 'https://new-identity.example.com';
+    const [original] = await env.db.select().from(platformLoginRevisions);
+    await env.db.insert(platformLoginConnections).values({ id: 'replacement', kind: 'oidc' });
+    await env.db.insert(platformLoginRevisions).values({
+      connection_id: 'replacement',
+      revision: 1,
+      configuration: {
+        id: 'replacement',
+        kind: 'oidc',
+        label: 'New SSO',
+        issuer: replacementIssuer,
+        clientId: 'new-client',
+        allowedDomains: [],
+        requiredGroups: ['administrators'],
+      },
+      secret: original.secret,
+    });
+    const recovery: PlatformAuthenticationRecovery = {
+      installationId,
+      administratorUserId: administrator.id,
+      connectionId: 'replacement',
+      revision: 1,
+      generation: 1,
+      testId: 'test.replacement-recovery',
+      expiresAt: new Date(Date.now() + 600_000).toISOString(),
+      signature: 'verified-by-the-browser-recovery-flow',
+    };
+    await env.db.insert(platformLoginTests).values({
+      id: recovery.testId,
+      user_id: administrator.id,
+      connection_id: 'replacement',
+      revision: 1,
+      issuer: replacementIssuer,
+      subject: 'admin-subject',
+      login: 'sso-admin',
+      expires_at: recovery.expiresAt,
+    });
+
+    const file = { administratorUserId: administrator.id, admission };
+    for (const other of [{ mode: 'public' }, { mode: 'restricted', connections: ['company'] }]) {
+      expect(() =>
+        parseAuthenticationRecoveryInput({ ...file, admission: other }, 'replacement'),
+      ).toThrow('Recovery can only change signup to restricted');
+    }
+    const { restrictSignup } = parseAuthenticationRecoveryInput(file, 'replacement');
+    await commitAuthenticationRecovery(recoveryDatabase(), {
+      recovery,
+      identity: { issuer: replacementIssuer, subject: 'admin-subject' },
+      restrictSignup,
+    });
+    expect(
+      (await env.db.select().from(platformLoginConnections)).find(
+        (connection) => connection.id === 'replacement',
+      ),
+    ).toMatchObject({ enabled: true, active_revision: 1 });
+    expect((await env.db.select().from(platformAuthSettings))[0]?.admission).toEqual(
+      admission ?? company,
+    );
+    const [event] = await env.db
+      .select()
+      .from(operatorEvents)
+      .where(eq(operatorEvents.action, 'auth.recovery.confirm'));
+    const target = JSON.parse(event.target);
+    expect(target.connectionId).toBe('replacement');
+    expect(target.admission).toEqual(admission);
+  });
+
   it('rejects recovery that would make a company-trusted Google revision unrestricted', async () => {
     const restrictedGoogle = {
       id: 'google',
@@ -564,7 +665,9 @@ describe('provider-independent first administrator setup', () => {
         recovery,
         identity: { issuer: 'https://accounts.google.com', subject: 'workspace-subject' },
       }),
-    ).rejects.toThrow('Unrestricted social login');
+    ).rejects.toThrow(
+      'platform: Unrestricted social login does not establish company membership. To recover without changing the login, add "admission": {"mode": "restricted"} to --file.',
+    );
     expect((await env.db.select().from(platformLoginConnections))[0]).toMatchObject({
       enabled: false,
       active_revision: null,
@@ -576,6 +679,20 @@ describe('provider-independent first administrator setup', () => {
       sessions_required: true,
     });
     expect(await env.db.select().from(platformLoginTests)).toHaveLength(1);
+
+    // Closing signup instead lets the administrator back in without trusting the open login.
+    await commitAuthenticationRecovery(recoveryDatabase(), {
+      recovery,
+      identity: { issuer: 'https://accounts.google.com', subject: 'workspace-subject' },
+      restrictSignup: true,
+    });
+    expect((await env.db.select().from(platformLoginConnections))[0]).toMatchObject({
+      enabled: true,
+      active_revision: 2,
+    });
+    expect((await env.db.select().from(platformAuthSettings))[0]?.admission).toEqual({
+      mode: 'restricted',
+    });
   });
 
   it.each(['wrong-signature', 'wrong-installation', 'expired', 'ordinary-user', 'suspended-admin'])(
@@ -849,7 +966,7 @@ describe('provider-independent first administrator setup', () => {
       role: 'admin',
       provider: 'oidc:company',
       provider_id: 'administrator-subject',
-      plan: 'custom',
+      plan: 'standard',
     });
     expect((await env.db.select().from(platformLoginConnections))[0]).toMatchObject({
       enabled: true,
@@ -961,6 +1078,96 @@ describe('provider-independent first administrator setup', () => {
     expect((await initialize({ resetPending: true })).status).toBe(200);
     expect((await form('/auth/bootstrap', { code: oldCode })).status).toBe(403);
     expect((await form('/auth/bootstrap', { code })).status).toBe(302);
+  });
+
+  it('replays a completed setup that trusted an OIDC login without a group', async () => {
+    const company = { mode: 'company', connections: ['company'], access: false } as const;
+    expect((await initialize({ admission: company })).status).toBe(400);
+    expect((await initialize()).status).toBe(200);
+    // Earlier releases accepted company signup through any OIDC login and recorded the hash of
+    // the setup once the first administrator signed in.
+    const completed = { ...parsePlatformAuthenticationSetup(await input()), admission: company };
+    await env.db
+      .update(platformAuthBootstrap)
+      .set({
+        request_hash: await hashLoginProof(JSON.stringify(completed)),
+        consumed_at: new Date().toISOString(),
+      })
+      .where(eq(platformAuthBootstrap.singleton, true));
+    await env.db
+      .update(platformAuthSettings)
+      .set({ admission: company })
+      .where(eq(platformAuthSettings.singleton, true));
+
+    const replay = await initialize({ admission: company });
+    expect(replay.status).toBe(200);
+    expect(await replay.json()).toMatchObject({ setupPending: false });
+  });
+
+  /** What an earlier release stored for a pending setup that trusted an OIDC login without a group. */
+  async function savePendingGrouplessSetup(expiresAt: string) {
+    const company = { mode: 'company', connections: ['company'], access: false } as const;
+    expect((await initialize()).status).toBe(200);
+    const pending = { ...parsePlatformAuthenticationSetup(await input()), admission: company };
+    await env.db
+      .update(platformAuthBootstrap)
+      .set({ request_hash: await hashLoginProof(JSON.stringify(pending)), expires_at: expiresAt })
+      .where(eq(platformAuthBootstrap.singleton, true));
+    await env.db
+      .update(platformAuthSettings)
+      .set({ admission: company })
+      .where(eq(platformAuthSettings.singleton, true));
+    return JSON.stringify(pending);
+  }
+  function resumeFromCli(setupJson: string) {
+    const replacements: Array<{ authenticationSetupJson: string; authBootstrapCode: string }> = [];
+    const fetcher = ((url: string, init?: RequestInit) =>
+      app.fetch(new Request(url, init), bindings())) as typeof fetch;
+    return {
+      replacements,
+      result: resumeInstalledPlatformAuthentication(
+        {
+          apiUrl: origin,
+          installationId,
+          setupToken: 'setup-authority-fixture',
+          setupJson,
+          checkpoint: (replacement) => replacements.push(replacement),
+        },
+        (apiUrl, id, token, json) =>
+          initializeInstalledPlatformAuthentication(apiUrl, id, token, json, { fetcher }),
+      ),
+    };
+  }
+
+  it('renews an expired setup code without judging unchanged signup settings again', async () => {
+    const setupJson = await savePendingGrouplessSetup(new Date(Date.now() - 1000).toISOString());
+    const { replacements, result } = resumeFromCli(setupJson);
+    expect(await result).toMatchObject({ setupPending: true });
+    expect(replacements).toHaveLength(1);
+    expect((await env.db.select().from(platformAuthSettings))[0]?.admission).toEqual({
+      mode: 'company',
+      connections: ['company'],
+      access: false,
+    });
+
+    const start = await form('/auth/bootstrap', { code: replacements[0].authBootstrapCode });
+    expect(start.status).toBe(302);
+    expect(new URL(start.headers.get('Location')!).origin).toBe(issuer);
+  });
+
+  it('still judges a pending setup whose replacement changes the signup policy', async () => {
+    expect((await initialize()).status).toBe(200);
+    const changed = await initialize({
+      admission: { mode: 'company', connections: ['company'], access: false },
+      resetPending: true,
+    });
+    expect(changed.status).toBe(400);
+    expect(await changed.text()).toContain(
+      'Company admission through OIDC login company requires a required group.',
+    );
+    expect((await env.db.select().from(platformAuthSettings))[0]?.admission).toEqual({
+      mode: 'restricted',
+    });
   });
 
   it('governs a completed setup replay by current protection, not the stale proposal', async () => {

@@ -1,3 +1,5 @@
+import type { PlatformLoginConfiguration } from '@void/platform';
+import type { PlatformOidcIdentity } from './identity-types.ts';
 /**
  * Login failures whose cause is known. A code is a short fixed name, never a
  * provider response body, token, or secret, so it is safe to log and to show
@@ -15,6 +17,35 @@ export type LoginFailureCode =
   | 'google_domain_not_allowed'
   | 'oidc_group_not_allowed'
   | 'login_secret_unreadable';
+
+/**
+ * A login method's own rule: Google Workspace domains or required groups. Admission applies it at
+ * login so a refused account also loses its sessions; tests and setup apply it directly.
+ */
+export function loginRestrictionFailure(
+  configuration: PlatformLoginConfiguration,
+  identity: PlatformOidcIdentity,
+): LoginFailure | null {
+  if (
+    configuration.allowedDomains.length &&
+    (!identity.hostedDomain || !configuration.allowedDomains.includes(identity.hostedDomain))
+  ) {
+    return new LoginFailure(
+      'google_domain_not_allowed',
+      'This Google account does not belong to an allowed Workspace domain.',
+    );
+  }
+  if (
+    configuration.requiredGroups.length &&
+    !configuration.requiredGroups.some((group) => identity.groups.includes(group))
+  ) {
+    return new LoginFailure(
+      'oidc_group_not_allowed',
+      'This identity does not belong to an allowed group.',
+    );
+  }
+  return null;
+}
 
 export class LoginFailure extends Error {
   constructor(

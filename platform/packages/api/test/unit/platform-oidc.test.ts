@@ -1,6 +1,7 @@
 import { parsePlatformLoginConfiguration } from '@void/platform';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { beforeAll, describe, expect, it, vi } from 'vite-plus/test';
+import { loginRestrictionFailure } from '../../src/auth/login-failure.ts';
 import { assertPublicIdentityUrl, PlatformOidcProvider } from '../../src/auth/oidc.ts';
 
 let key: CryptoKey;
@@ -80,8 +81,13 @@ function fixture(
   });
   const provider = new PlatformOidcProvider(configuration, request);
   return {
+    configuration,
     provider,
     request,
+    /** Exchanges the code, then applies the connection's group and domain restrictions. */
+    async restriction() {
+      return loginRestrictionFailure(configuration, await this.exchange());
+    },
     async start() {
       const result = await provider.authorize(redirectUri, 'browser-bound-state');
       nonce = result.nonce;
@@ -188,19 +194,21 @@ describe('platform OIDC', () => {
     });
   });
 
-  it('enforces configured groups and asks for the group scope', async () => {
+  it('reports configured groups for the restriction check and asks for the group scope', async () => {
     const server = fixture({
       configuration: { requiredGroups: ['employees'] },
       claims: { groups: ['contractors'] },
     });
     expect(new URL((await server.start()).url).searchParams.get('scope')).toContain('groups');
-    await expect(server.exchange()).rejects.toThrow('allowed group');
+    expect((await server.exchange()).groups).toEqual(['contractors']);
+    await server.start();
+    expect((await server.restriction())?.message).toContain('allowed group');
     const accepted = fixture({
       configuration: { requiredGroups: ['employees'] },
       claims: { groups: ['employees'] },
     });
     await accepted.start();
-    expect((await accepted.exchange()).groups).toEqual(['employees']);
+    expect(await accepted.restriction()).toBeNull();
   });
 
   it('checks Google hd rather than an email suffix or the authorization hint', async () => {
@@ -212,10 +220,12 @@ describe('platform OIDC', () => {
     };
     const server = fixture({ configuration: config });
     expect(new URL((await server.start()).url).searchParams.get('hd')).toBe('example.com');
-    await expect(server.exchange()).rejects.toThrow('Workspace domain');
-    const accepted = fixture({ configuration: config, claims: { hd: 'example.com' } });
+    expect((await server.restriction())?.message).toContain('Workspace domain');
+    const accepted = fixture({ configuration: config, claims: { hd: 'Example.com' } });
     await accepted.start();
-    expect((await accepted.exchange()).subject).toBe('person-123');
+    const identity = await accepted.exchange();
+    expect(identity).toMatchObject({ subject: 'person-123', hostedDomain: 'example.com' });
+    expect(loginRestrictionFailure(accepted.configuration, identity)).toBeNull();
   });
 
   it('sends client credentials unescaped in the form body when the provider supports it', async () => {
@@ -267,7 +277,7 @@ describe('platform OIDC', () => {
       claims: { groups: ['contractors'] },
     });
     await groups.start();
-    await expect(groups.exchange()).rejects.toMatchObject({ code: 'oidc_group_not_allowed' });
+    expect(await groups.restriction()).toMatchObject({ code: 'oidc_group_not_allowed' });
 
     const domain = fixture({
       configuration: {
@@ -278,7 +288,7 @@ describe('platform OIDC', () => {
       },
     });
     await domain.start();
-    await expect(domain.exchange()).rejects.toMatchObject({ code: 'google_domain_not_allowed' });
+    expect(await domain.restriction()).toMatchObject({ code: 'google_domain_not_allowed' });
   });
 
   it('rejects issuer confusion and cross-origin metadata endpoints', async () => {

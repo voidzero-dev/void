@@ -5,6 +5,7 @@
  * (M26) always runs on `@cf`. The model proxy checks the same rules on every call.
  */
 import {
+  currentSecurityModelId,
   getSecurityModel,
   isSecurityModelId,
   isSecurityModelPriced,
@@ -35,6 +36,11 @@ export type SecurityProjectModelSettings = Readonly<{
   /** The scan's trigger; `fallback` runs on the `@cf` default. */
   trigger?: SecurityScanTrigger;
 }>;
+
+/** The saved project pick, with a renamed model read as the model that replaced it. */
+export function securityProjectPick(model: string | null): string | null {
+  return model === null ? null : (currentSecurityModelId(model) ?? model);
+}
 
 function usable(policy: SecurityPolicy, id: SecurityModelId): boolean {
   return !policy.blockedModels.includes(id) && isSecurityModelPriced(id);
@@ -74,7 +80,7 @@ export function resolveSecurityScanModel(
     const used = securityCfDefaultModel(policy);
     return used === null ? null : { requested: used, used, engine: getSecurityModel(used).engine };
   }
-  const requested = project.model ?? policy.defaultModel;
+  const requested = securityProjectPick(project.model) ?? policy.defaultModel;
   let used: SecurityModelId | null =
     isSecurityModelId(requested) && usable(policy, requested) ? requested : policy.defaultModel;
   if (!usable(policy, used) || !thirdPartyAllowed(policy, project, used)) {
@@ -95,7 +101,7 @@ export function securityPickProblem(
   project: SecurityProjectModelSettings,
   used: SecurityModelId | null,
 ): SecurityPickProblem | null {
-  const pick = project.model;
+  const pick = securityProjectPick(project.model);
   if (pick === null || pick === used) {
     return null;
   }

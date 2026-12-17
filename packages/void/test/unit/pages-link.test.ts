@@ -7,8 +7,10 @@ import {
   isLinkActive,
   isLinkPending,
   linkStatusAttributes,
+  matchResolvedLink,
 } from '../../src/pages/client.ts';
 import type { NavigationMethod, VoidRouter } from '../../src/pages/client.ts';
+import { navigationPendingPath } from '../../src/pages/link.ts';
 import {
   handleLinkClick,
   LINK_VISIBLE_PREFETCH_DELAY,
@@ -411,6 +413,70 @@ describe('public link status', () => {
         pending: true,
       },
     );
+  });
+});
+
+describe('root-relative link matching', () => {
+  const origin = 'https://app.test';
+  const hrefs = [
+    '/',
+    '/posts',
+    '/posts/',
+    '/posts//1',
+    '/posts/./1',
+    '/posts/../about',
+    '/posts/..',
+    '/caf%C3%A9',
+    '/café',
+    '/a%2Fb',
+    '/posts?page=2',
+    '/posts#top',
+    '/posts/1?page=2#top',
+    '/~user/a:b@c',
+    '//other.test/posts',
+  ];
+  const currents = ['/', '/posts', '/posts/1?page=2', '/café', '/about'];
+
+  it('matches root-relative hrefs like the same URL written in full', () => {
+    for (const current of currents) {
+      const router = createSsrRouter(current, {}, origin);
+      for (const destination of hrefs) {
+        const location = new URL(destination, origin);
+        for (const state of ['loading', 'idle'] as const) {
+          const navigation = { state, location, method: 'GET' } as const;
+          for (const href of hrefs) {
+            for (const activeMatch of ['exact', 'prefix'] as const) {
+              const expected = getLinkStatus(router, navigation, new URL(href, origin).href, {
+                activeMatch,
+              });
+              expect(
+                getLinkStatus(router, navigation, href, { activeMatch }),
+                `${href} on ${current} during ${state} ${destination}`,
+              ).toEqual(expected);
+            }
+          }
+        }
+      }
+    }
+  });
+
+  it('exposes the destination path a pending link needs', () => {
+    const router = createSsrRouter('/posts', {}, origin);
+    for (const href of hrefs.filter((href) => !href.startsWith('//'))) {
+      const navigation = {
+        state: 'loading',
+        location: new URL(href, origin),
+        method: 'GET',
+      } as const;
+      const match = matchResolvedLink(router, resolveLink({ href }));
+      expect(match.pendingPath, href).toBe(navigationPendingPath(navigation));
+      expect(match.pending(navigation), href).toBe(true);
+    }
+    expect(matchResolvedLink(router, resolveLink({ href: '//other.test/posts' })).pendingPath).toBe(
+      undefined,
+    );
+    expect(matchResolvedLink(null, resolveLink({ href: '/posts' })).pendingPath).toBe(undefined);
+    expect(navigationPendingPath(idleNavigationState())).toBe(undefined);
   });
 });
 

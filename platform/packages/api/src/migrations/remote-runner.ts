@@ -1,4 +1,5 @@
 import { tokenizeSql } from '@void/deploy-core';
+import { readCloudflareEnvelope } from '../provisioning/cloudflare-api.ts';
 
 const CF_API_BASE = 'https://api.cloudflare.com/client/v4/accounts';
 
@@ -197,13 +198,13 @@ const D1_REQUEST_TIMEOUT_MS = 30_000;
  * on the same lock, burning pg pool connections. Aborting fast with a clear
  * error lets the transaction unwind and releases the lock.
  *
- * The timer MUST remain active until `response.json()` completes.
+ * The timer MUST remain active until the body has been read.
  * `fetch()` resolves on HEADERS, not full body, so clearing the timeout at
  * header receipt leaves the body parse unguarded. A D1 that sends headers
  * and then stalls the chunked body (or sends a truncated stream) would make
- * `response.json()` hang forever, holding the row lock and pg pool connection
+ * the body read hang forever, holding the row lock and pg pool connection
  * for the duration. Keeping the controller active across the parse lets
- * abort propagate into the body stream and reject `json()`.
+ * abort propagate into the body stream and reject the read.
  *
  * `checkResponse` sees the response before its body is read. A
  * user-triggered read passes the read budget's `checkResponse`, so a
@@ -220,11 +221,7 @@ export async function queryD1(
   const url = `${CF_API_BASE}/${accountId}/d1/database/${databaseId}/query`;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
-  let json: {
-    success: boolean;
-    errors: ReadonlyArray<{ code: number; message: string }>;
-    result: ReadonlyArray<D1QueryResponse & { success?: boolean; error?: string }>;
-  };
+  let result: ReadonlyArray<D1QueryResponse & { success?: boolean; error?: string }>;
   try {
     const response = await fetch(url, {
       method: 'POST',
@@ -235,7 +232,11 @@ export async function queryD1(
       body: JSON.stringify(query),
       signal: controller.signal,
     });
-    json = await (checkResponse ? await checkResponse(response) : response).json<typeof json>();
+    ({ result } = await readCloudflareEnvelope<typeof result>(
+      checkResponse ? await checkResponse(response) : response,
+      'POST',
+      url,
+    ));
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') {
       const preview = query.sql.length > 80 ? `${query.sql.slice(0, 80)}…` : query.sql;
@@ -247,18 +248,13 @@ export async function queryD1(
     clearTimeout(timer);
   }
 
-  if (!json.success) {
-    const message = json.errors.map((error) => error.message).join(', ');
-    throw new Error(`D1 migration failed: ${message}`);
-  }
-
-  const failed = json.result.find((entry) => entry.success === false);
+  const failed = result.find((entry) => entry.success === false);
   if (failed) {
     throw new Error('D1 migration failed: ' + (failed.error ?? 'statement failed'));
   }
 
   // D1 query API returns an array of results (one per statement).
-  const first = json.result[0];
+  const first = result[0];
   if (!first) {
     return { results: [] };
   }

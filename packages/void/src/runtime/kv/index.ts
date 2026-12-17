@@ -1,13 +1,13 @@
 export type PutOptions = {
-  ttl?: number;
-  expiration?: number;
-  metadata?: Record<string, unknown>;
+  ttl?: number | undefined;
+  expiration?: number | undefined;
+  metadata?: Record<string, unknown> | undefined;
 };
 
 export type ListOptions = {
-  prefix?: string;
-  limit?: number;
-  cursor?: string;
+  prefix?: string | undefined;
+  limit?: number | undefined;
+  cursor?: string | undefined;
 };
 
 export type ListKey<M = unknown> = {
@@ -24,6 +24,8 @@ export type ListResult<M = unknown> = {
 
 export type KVMap<T> = {
   get(key: string): Promise<T | null>;
+  /** Read many keys at once. Missing keys map to `null`. */
+  get(keys: ReadonlyArray<string>): Promise<Map<string, T | null>>;
   put(key: string, value: T, options?: PutOptions): Promise<void>;
   delete(key: string): Promise<void>;
   list<M = unknown>(options?: Omit<ListOptions, 'prefix'>): Promise<ListResult<M>>;
@@ -32,6 +34,8 @@ export type KVMap<T> = {
 
 export type KVClient = {
   get<T = string>(key: string): Promise<T | null>;
+  /** Read many keys at once. Missing keys map to `null`. */
+  get<T = string>(keys: ReadonlyArray<string>): Promise<Map<string, T | null>>;
   put(key: string, value: unknown, options?: PutOptions): Promise<void>;
   delete(key: string): Promise<void>;
   list<M = unknown>(options?: ListOptions): Promise<ListResult<M>>;
@@ -70,6 +74,43 @@ function toPutOptions(options: PutOptions | undefined): KVNamespacePutOptions {
   return opts;
 }
 
+/** Cloudflare KV reads at most 100 keys in one `get` call. */
+const KEYS_PER_KV_GET = 100;
+
+/**
+ * Read one key, or many keys in 100-key `get` calls. `storedKey` maps a caller's key to
+ * the key in the namespace, and results are keyed by the caller's key.
+ */
+function createGet(getNS: () => KVNamespace, storedKey: (key: string) => string): KVClient['get'] {
+  async function get<T>(key: string): Promise<T | null>;
+  async function get<T>(keys: ReadonlyArray<string>): Promise<Map<string, T | null>>;
+  async function get<T>(
+    keyOrKeys: string | ReadonlyArray<string>,
+  ): Promise<T | null | Map<string, T | null>> {
+    if (typeof keyOrKeys === 'string') {
+      return parseValue<T>(await getNS().get(storedKey(keyOrKeys)));
+    }
+    const keys = [...new Set(keyOrKeys)];
+    const batches: Array<Promise<Map<string, string | null>>> = [];
+    for (let i = 0; i < keys.length; i += KEYS_PER_KV_GET) {
+      batches.push(getNS().get(keys.slice(i, i + KEYS_PER_KV_GET).map(storedKey), 'text'));
+    }
+    const stored = new Map<string, string | null>();
+    const results = await Promise.all(batches);
+    for (const result of results) {
+      for (const [key, raw] of result) {
+        stored.set(key, raw);
+      }
+    }
+    const values = new Map<string, T | null>();
+    for (const key of keys) {
+      values.set(key, parseValue<T>(stored.get(storedKey(key)) ?? null));
+    }
+    return values;
+  }
+  return get;
+}
+
 function getListCursor<M>(
   result: KVNamespaceListResult<M> & Partial<{ cursor: string }>,
 ): string | undefined {
@@ -80,10 +121,7 @@ function createKVMap<T>(getNS: () => KVNamespace, prefix: string): KVMap<T> {
   const prefixed = (key: string) => `${prefix}:${key}`;
 
   return {
-    async get(key) {
-      const raw = await getNS().get(prefixed(key));
-      return parseValue<T>(raw);
-    },
+    get: createGet(getNS, prefixed),
 
     async put(key, value, options) {
       await getNS().put(prefixed(key), serializeValue(value), toPutOptions(options));
@@ -123,10 +161,7 @@ function createKVMap<T>(getNS: () => KVNamespace, prefix: string): KVMap<T> {
 
 function createKVClient(getNS: () => KVNamespace): KVClient {
   return {
-    async get<T = unknown>(key: string): Promise<T | null> {
-      const raw = await getNS().get(key);
-      return parseValue<T>(raw);
-    },
+    get: createGet(getNS, (key) => key),
 
     async put(key, value, options) {
       await getNS().put(key, serializeValue(value), toPutOptions(options));

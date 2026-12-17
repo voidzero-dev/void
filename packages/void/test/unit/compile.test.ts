@@ -28,6 +28,7 @@ import {
   createManifestLoader,
   createSsrFallback,
   createAssetNotFound,
+  serveNodeRequest,
 } from '../../src/runtime/routing/index.ts';
 import type { RoutingContext, RoutingRuntime } from '../../src/runtime/routing/index.ts';
 
@@ -83,7 +84,7 @@ describe('compileRouteTable', () => {
 
     expect(code).not.toContain('getRuntimeEnv');
     expect(code).not.toContain(`import { withRuntimeEnv }`);
-    expect(code).toContain('const withRuntimeEnv = (_env, fn) => fn();');
+    expect(code).toContain('const withRuntimeEnv = (_env, fn) => __withNodeRequest(fn);');
   });
 
   it.each([true, false])('adds a tracked SSR fallback (managed dispatch %s)', (managedDispatch) => {
@@ -934,7 +935,7 @@ describe('compileWorkerEntry', () => {
     expect(code).toContain('__setLiveBindingName("VOID_LIVE_abcd1234");');
   });
 
-  it('turns on live dev error messages only in the dev entry', () => {
+  it('turns on live dev error messages in the dev entry and the stream id check in builds', () => {
     const options = {
       hasQueues: false,
       assetsDir: 'assets',
@@ -948,9 +949,14 @@ describe('compileWorkerEntry', () => {
     const devCode = compileWorkerEntry({ ...options, dev: true });
     expect(devCode).toContain('import { __setLiveBindingName, __setLiveDev } from "void/live";');
     expect(devCode).toContain('__setLiveDev(true);');
+    expect(devCode).not.toContain('__checkLiveStreamIds');
 
     const prodCode = compileWorkerEntry(options);
     expect(prodCode).toContain('__setLiveBindingName("VOID_LIVE");');
+    expect(prodCode).toContain(
+      'import { __setLiveBindingName, __checkLiveStreamIds } from "void/live";',
+    );
+    expect(prodCode).toContain('__checkLiveStreamIds();');
     expect(prodCode).not.toContain('__setLiveDev');
     expect(compileWorkerEntry({ ...options, dev: false })).not.toContain('__setLiveDev');
     expect(compileWorkerEntry({ ...options, live: false, dev: true })).not.toContain(
@@ -1032,7 +1038,7 @@ describe('compileWorkerEntry', () => {
     expect(code).toContain('__processQueue');
     expect(code).toContain('batch.queue');
     expect(code).toContain('m.timestamp.toISOString()');
-    expect(code).toContain('withRuntimeEnv(env, () => __processQueue(payload, userEnv))');
+    expect(code).toContain('withRuntimeEnv(env, () => __processQueue(payload, userEnv), ctx)');
   });
 
   it('omits queue() export when hasQueues=false', () => {
@@ -1294,9 +1300,14 @@ describe('compileNodeApp', () => {
         .replace('import.meta.voidClientDirectory', '"client"')
         .replace('export default app;', 'return app;');
       // oxlint-disable-next-line typescript/no-unsafe-call -- Execute the generated fixture with its test bindings.
-      const app: Hono = new Function('Hono', 'innerApp', 'fileURLToPath', 'serveStatic', code)(
+      const app: Hono = new Function(
+        'Hono',
+        'fileURLToPath',
+        'serveStatic',
+        '__voidServeNode',
+        code,
+      )(
         Hono,
-        innerApp,
         () => String.raw`C:\client`,
         (options: Parameters<typeof serveStatic>[0]) =>
           serveStatic({
@@ -1305,6 +1316,8 @@ describe('compileNodeApp', () => {
             isDir: (path) => files.has(win32.join(lookup(path), 'index.html')),
             getContent: async (path) => files.get(lookup(path)) ?? null,
           }),
+        (request: Request, env: Record<string, unknown>) =>
+          serveNodeRequest(innerApp, request, env, undefined),
       );
       for (const [path, body] of [
         ['/', 'home'],
@@ -1333,7 +1346,7 @@ describe('compileNodeApp', () => {
     );
     expect(code).toContain('export default app');
     expect(code).toContain(
-      'import innerApp, { __voidCollectPrerenderPaths, __voidRenderStaticNotFound } from "virtual:void-routes"',
+      'import { __voidCollectPrerenderPaths, __voidRenderStaticNotFound, __voidServeNode } from "virtual:void-routes"',
     );
     expect(code).toContain('app.post("/__void/prerender-paths"');
     // Only the prerender runner passes the marker as the Hono env.

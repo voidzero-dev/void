@@ -11,6 +11,11 @@ export function checkGenericFieldHelpers<T>(
   return form.errors[field];
 }
 
+/** A helper written against the shared contract, before a form had a result. */
+function acceptSharedForm<T>(form: FormState<T, 'setters'>): void {
+  void form;
+}
+
 declare module 'void/routes' {
   interface PageActionMap {
     '/__form-options/notes': { actions: { create: { body: { title: string } } } };
@@ -18,7 +23,79 @@ declare module 'void/routes' {
     '/__form-options/nested': {
       body: { profile: { name: string }; contacts: Array<{ email: string }> };
     };
+    '/__form-results/report': { body: { reason: string }; result: { remaining: number } };
+    '/__form-results/named': {
+      actions: { send: { body: { reason: string }; result: number } };
+    };
   }
+}
+
+declare function resetDraft(options?: { initial?: boolean }, ...fields: Array<string>): void;
+
+export function checkExistingCallbacks(): void {
+  // An action that answers with a page keeps main's zero-argument callback.
+  useForm('/__form-options/notes?create', { title: '' }, { onSuccess: resetDraft });
+  useForm(
+    '/__form-results/report',
+    { reason: '' },
+    {
+      // @ts-expect-error A action with a result hands the callback that result, not a reset helper.
+      onSuccess: resetDraft,
+    },
+  );
+}
+
+export function checkActionResults(): void {
+  const report = useForm(
+    '/__form-results/report',
+    { reason: '' },
+    {
+      onSuccess: (result) => {
+        const remaining: number | undefined = result?.remaining;
+        void remaining;
+      },
+    },
+  );
+  const remaining: number | undefined = report.result?.remaining;
+  void remaining;
+
+  // A form with a result is still a form: helpers that ignore the result keep working.
+  acceptSharedForm(report);
+
+  useForm(
+    '/__form-results/report',
+    { reason: '' },
+    {
+      onSuccess: (result) => {
+        // @ts-expect-error A redirect or an older server leaves the callback without a result.
+        const wrong: number = result.remaining;
+        void wrong;
+      },
+    },
+  );
+
+  useForm(
+    '/__form-results/named?send',
+    { reason: '' },
+    {
+      onSuccess: (result) => {
+        const sent: number | undefined = result;
+        void sent;
+      },
+    },
+  );
+
+  const notes = useForm('/__form-options/notes?create', { title: '' });
+  const noResult: undefined = notes.result;
+  void noResult;
+  useForm(
+    '/__form-options/notes?create',
+    { title: '' },
+    {
+      // @ts-expect-error An action that reloads the page has no result.
+      onSuccess: (result: { title: string }) => {},
+    },
+  );
 }
 
 export function checkNestedErrorPaths(): void {

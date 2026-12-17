@@ -1172,6 +1172,44 @@ describe('proxy worker', () => {
       expect(env.AI.run).not.toHaveBeenCalled();
     });
 
+    it.each(['text/event-stream', 'application/json', 'image/png'])(
+      'groups a burst of %s bytes behind the first AI delivery check',
+      async (contentType) => {
+        const api = createMockApi();
+        const source = new ReadableStream<Uint8Array>({
+          start(controller) {
+            for (let i = 0; i < 128; i++) {
+              controller.enqueue(Uint8Array.of(i));
+            }
+            controller.close();
+          },
+        });
+        const env = createEnv(
+          {
+            run: vi.fn(
+              async () => new Response(source, { headers: { 'content-type': contentType } }),
+            ),
+          },
+          undefined,
+          api,
+        );
+        const response = await worker.fetch(
+          post(
+            '/ai/run',
+            { model: 'test-model', inputs: {}, projectId: 'proj_000000000001' },
+            { authorization: `Bearer ${validToken}` },
+          ),
+          env,
+        );
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        expect(bytes).toEqual(Uint8Array.from({ length: 128 }, (_, i) => i));
+        const checks = api.fetch.mock.calls.filter(([url]) =>
+          String(url).includes('/internal/verify-owner/'),
+        );
+        expect(checks.length).toBeLessThanOrEqual(3);
+      },
+    );
+
     it('allows a non-owner whose live role has deploy access', async () => {
       const collaboratorToken = await signJwt(
         { sub: 'user_2', login: 'collaborator', aud: 'api' },
@@ -1214,59 +1252,121 @@ describe('proxy worker', () => {
       expect(env.AI.run).not.toHaveBeenCalled();
     });
 
-    it('passes the actual proxy origin and revalidates every R2 download chunk', async () => {
-      let ownerValid = true;
-      const ownerChecks: Array<unknown> = [];
-      const api = createMockApi(async (input, init) => {
-        const url = typeof input === 'string' ? input : input.url;
-        if (url.includes('/internal/verify-owner/')) {
-          ownerChecks.push(JSON.parse(init?.body as string));
-          return ownerValid
-            ? Response.json({ ok: true })
-            : Response.json({ error: 'revoked' }, { status: 403 });
-        }
-        if (url.includes('/internal/resolve-worker/')) {
-          return Response.json({ error: 'not found' }, { status: 404 });
-        }
-        if (url.includes('/internal/resolve-resource/')) {
+    it.each([
+      [559_174, 8192, 2],
+      [2_100_013, 129_013, 4],
+    ])(
+      'bounds access checks for a fragmented %i-byte R2 download',
+      async (length, fragment, expected) => {
+        let checks = 0;
+        const api = createMockApi(async (input) => {
+          const url = typeof input === 'string' ? input : input.url;
+          if (url.includes('/internal/verify-owner/')) {
+            checks++;
+            return Response.json({ ok: true });
+          }
+          if (url.includes('/internal/resolve-worker/')) {
+            return new Response(null, { status: 404 });
+          }
           return Response.json({ cf_id: 'bucket' });
-        }
-        throw new Error(`unexpected API request: ${url}`);
-      });
-      let chunk = 0;
-      vi.stubGlobal(
-        'fetch',
-        vi.fn(
+        });
+        const bytes = new Uint8Array(length).map((_, index) => index % 251);
+        const source = new ReadableStream<Uint8Array>({
+          start(controller) {
+            for (let i = 0; i < bytes.length; i += fragment) {
+              controller.enqueue(bytes.subarray(i, i + fragment));
+            }
+            controller.close();
+          },
+        });
+        vi.stubGlobal(
+          'fetch',
           async () =>
-            new Response(
-              new ReadableStream<Uint8Array>({
-                pull(controller) {
-                  controller.enqueue(new Uint8Array([++chunk]));
+            new Response(source, {
+              headers: {
+                'content-length': String(bytes.length),
+                'content-type': 'application/json',
+              },
+            }),
+        );
+        const response = await worker.fetch(
+          post(
+            '/r2/get',
+            { binding: 'FILES', key: 'report.json', projectId: 'proj_000000000001' },
+            { authorization: `Bearer ${validToken}` },
+          ),
+          createEnv(undefined, undefined, api),
+        );
+        const received = new Uint8Array(await response.arrayBuffer());
+        expect(received.length).toBe(bytes.length);
+        expect(received.every((byte, i) => byte === bytes[i])).toBe(true);
+        expect(checks).toBe(expected); // Request admission and one check per delivered block.
+      },
+    );
+
+    it.each([1, 1024 * 1024])(
+      'passes the proxy origin and revalidates each %i-byte R2 delivery',
+      async (size) => {
+        let ownerValid = true;
+        const ownerChecks: Array<unknown> = [];
+        const api = createMockApi(async (input, init) => {
+          const url = typeof input === 'string' ? input : input.url;
+          if (url.includes('/internal/verify-owner/')) {
+            ownerChecks.push(JSON.parse(init?.body as string));
+            return ownerValid
+              ? Response.json({ ok: true })
+              : Response.json({ error: 'revoked' }, { status: 403 });
+          }
+          if (url.includes('/internal/resolve-worker/')) {
+            return Response.json({ error: 'not found' }, { status: 404 });
+          }
+          if (url.includes('/internal/resolve-resource/')) {
+            return Response.json({ cf_id: 'bucket' });
+          }
+          throw new Error(`unexpected API request: ${url}`);
+        });
+        let chunk = 0;
+        vi.stubGlobal(
+          'fetch',
+          vi.fn(
+            async () =>
+              new Response(
+                new ReadableStream<Uint8Array>({
+                  pull(controller) {
+                    controller.enqueue(new Uint8Array(size === 1 ? 1 : size / 2).fill(++chunk));
+                  },
+                }),
+                {
+                  headers: {
+                    'content-type': 'application/octet-stream',
+                    ...(size > 1 ? { etag: '"object"' } : {}),
+                  },
                 },
-              }),
-              { headers: { 'content-type': 'application/octet-stream' } },
-            ),
-        ),
-      );
-      const response = await worker.fetch(
-        post(
-          '/r2/get',
-          { binding: 'FILES', key: 'large.bin', projectId: 'proj_000000000001' },
-          { authorization: `Bearer ${validToken}` },
-        ),
-        createEnv(undefined, undefined, api),
-      );
-      const reader = response.body!.getReader();
-      expect((await reader.read()).value).toEqual(new Uint8Array([1]));
-      ownerValid = false;
-      await expect(reader.read()).rejects.toThrow('revoked');
-      expect(ownerChecks.length).toBeGreaterThanOrEqual(3);
-      expect(
-        ownerChecks.every(
-          (body) => isRecord(body) && body.proxyOrigin === 'https://proxy.void.cloud',
-        ),
-      ).toBe(true);
-    });
+              ),
+          ),
+        );
+        const response = await worker.fetch(
+          post(
+            '/r2/get',
+            { binding: 'FILES', key: 'large.bin', projectId: 'proj_000000000001' },
+            { authorization: `Bearer ${validToken}` },
+          ),
+          createEnv(undefined, undefined, api),
+        );
+        const reader = response.body!.getReader();
+        const first = await reader.read();
+        expect(first.value?.length).toBe(size);
+        expect(first.value?.[0]).toBe(1);
+        ownerValid = false;
+        await expect(reader.read()).rejects.toThrow('revoked');
+        expect(ownerChecks.length).toBeGreaterThanOrEqual(3);
+        expect(
+          ownerChecks.every(
+            (body) => isRecord(body) && body.proxyOrigin === 'https://proxy.void.cloud',
+          ),
+        ).toBe(true);
+      },
+    );
 
     it('HMAC path bypasses ownership check (service binding is trusted)', async () => {
       // Even for a project not in user_1's ownership, HMAC path should work

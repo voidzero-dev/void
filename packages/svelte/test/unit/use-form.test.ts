@@ -17,10 +17,11 @@ type TestForm = {
   readonly hasChanges: boolean;
   readonly pending: boolean;
   readonly wasSuccessful: boolean;
+  readonly result: unknown;
   setError(field: string, message: string): void;
   clearErrors(...fields: Array<string>): void;
   reset(): void;
-  post(): Promise<void>;
+  post(options?: { data?: Record<string, unknown> | undefined }): Promise<void>;
 };
 
 type TestIslandForm = {
@@ -369,6 +370,16 @@ describe('useIslandForm overlapping submits', () => {
 });
 
 describe('useForm edits made during a submit', () => {
+  it('sends the form data when data is set to undefined', async () => {
+    const { form, visits, sent } = mountOverlappingForm();
+    form.data.title = 'Sent';
+    const submit = form.post({ data: undefined });
+    visits[0].resolve({});
+    await submit;
+
+    expect(sent).toEqual([{ title: 'Sent', profile: { name: '' } }]);
+  });
+
   it('sends and saves the values from when the submit started', async () => {
     const { form, visits, sent } = mountOverlappingForm();
     form.data.title = 'Sent';
@@ -474,4 +485,29 @@ it('preserves a separate literal dotted error when editing or clearing its prefi
   form.setError('email', 'Invalid email');
   form.clearErrors('email');
   expect({ ...form.errors }).toEqual({ 'email.work': 'Work email is required' });
+});
+
+describe('useForm action results', () => {
+  it('reports the result of a reload: false action', async () => {
+    const router = {
+      visit: async (_target: string, options: { _onActionResult?: (result: unknown) => void }) => {
+        options._onActionResult?.({ remaining: 2 });
+        return undefined;
+      },
+    } as unknown as VoidRouter;
+    const form = mountForm({}, router);
+
+    await form.post();
+
+    expect(form.result).toEqual({ remaining: 2 });
+    expect(form.wasSuccessful).toBe(true);
+  });
+
+  it('leaves the result undefined when the action reloads the page', async () => {
+    const form = mountForm({});
+
+    await form.post();
+
+    expect(form.result).toBeUndefined();
+  });
 });

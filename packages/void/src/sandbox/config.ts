@@ -4,7 +4,7 @@ import type { DurableObjectMigrationStep } from '@void/deploy-core';
 import { isAbsolute, join } from 'pathslash';
 import type { VoidConfig } from '../config.ts';
 
-export const DEFAULT_SANDBOX_BINDING = 'SANDBOX';
+const DEFAULT_SANDBOX_BINDING = 'SANDBOX';
 export const DEFAULT_SANDBOX_CLASS_NAME = 'SandboxV1';
 const DEFAULT_SANDBOX_CONTAINER_NAME = 'void-sandbox-v1';
 export const SANDBOX_MIGRATION_TAG = 'void-sandbox-v2';
@@ -18,13 +18,13 @@ export type SandboxInstanceType =
   | 'standard-4';
 
 export type SandboxConfig = {
-  binding?: string;
-  className?: string;
-  containerName?: string;
-  image?: string;
-  imageBuildContext?: string;
-  platformImage?: string;
-  instanceType?: SandboxInstanceType;
+  binding?: string | undefined;
+  className?: string | undefined;
+  containerName?: string | undefined;
+  image?: string | undefined;
+  imageBuildContext?: string | undefined;
+  platformImage?: string | undefined;
+  instanceType?: SandboxInstanceType | undefined;
 };
 
 export type ResolvedSandboxConfig = {

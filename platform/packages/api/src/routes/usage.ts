@@ -478,20 +478,11 @@ export async function sumAiUsageForWindows(
   for (let start = 0; start < tasks.length; start += AI_USAGE_BATCH_SIZE) {
     batches.push(tasks.slice(start, start + AI_USAGE_BATCH_SIZE));
   }
-  // The whole sum fails on the first error, so start no more requests after it.
-  let failed = false;
-  await uploadPool(batches, AI_USAGE_BATCH_CONCURRENCY, async (batch) => {
-    if (failed) {
-      return;
-    }
-    try {
-      const neurons = await queryAiUsageBatch(accountId, apiToken, gatewayId, batch, budget);
-      for (const [position, task] of batch.entries()) {
-        totals[task.index] += neurons[position];
-      }
-    } catch (error) {
-      failed = true;
-      throw error;
+  // The whole sum fails on the first error, which also ends the request in flight.
+  await uploadPool(batches, AI_USAGE_BATCH_CONCURRENCY, async (batch, _index, signal) => {
+    const neurons = await queryAiUsageBatch(accountId, apiToken, gatewayId, batch, budget, signal);
+    for (const [position, task] of batch.entries()) {
+      totals[task.index] += neurons[position];
     }
   });
   return totals;
@@ -504,7 +495,7 @@ async function queryTopProjectTraffic(
   since: Date,
   limit: number,
   budget?: ReadBudget,
-): Promise<ReadonlyArray<TopProjectTrafficEntry>> {
+): Promise<ReadonlyArray<TopProjectTrafficEntry> | null> {
   if (limit <= 0) {
     return [];
   }
@@ -528,7 +519,7 @@ async function queryTopProjectTraffic(
   const response = await budgetedAnalyticsQuery(accountId, apiToken, query, budget);
 
   if (!response.ok) {
-    return [];
+    return null;
   }
 
   const json = await response.json<{ data: ReadonlyArray<TopProjectTrafficRow> }>();
@@ -955,6 +946,7 @@ async function queryAiUsageBatch(
   gatewayId: string,
   batch: ReadonlyArray<AiUsageTask>,
   budget: ReadBudget | undefined,
+  signal: AbortSignal,
 ): Promise<Array<number>> {
   const nodes = batch.map(
     ({ usageTag, interval }, position) => `      t${position}: aiGatewayRequestsAdaptiveGroups(
@@ -985,6 +977,7 @@ ${nodes.join('\n')}
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({ query }),
+    signal,
   });
   if (budget) {
     response = await checkGraphqlResponse(budget, response);
@@ -1046,7 +1039,6 @@ export {
   analyticsStringLiteral,
   formatAnalyticsDate,
   getRequestsDataset,
-  queryProjectUsage,
   queryBatchProjectUsageWindows,
   queryTopProjectTraffic,
   queryProjectRequestOverview,

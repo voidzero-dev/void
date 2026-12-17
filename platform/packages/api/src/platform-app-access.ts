@@ -10,6 +10,7 @@ import { sql } from 'drizzle-orm';
 import type { Context } from 'hono';
 import type { Db } from './db.ts';
 import type { ApiEnv } from './env.ts';
+import { hasInstallerProbe } from './platform-probe.ts';
 import { getPlatformSetting, setPlatformSetting } from './platform-settings.ts';
 import { users } from './schema.ts';
 import { ZeroTrustCloudflareError } from './zero-trust/cloudflare.ts';
@@ -179,10 +180,8 @@ async function verifyAppAccessProof(
   context: Context<ApiEnv>,
   prefix: string,
 ): Promise<string | null> {
-  const token = context.env.PLATFORM_HEALTH_PROBE_TOKEN;
   if (
-    !token ||
-    context.req.header('X-Void-Platform-Probe') !== token ||
+    !hasInstallerProbe(context.req.raw, context.env) ||
     !context.env.PLATFORM_INSTALLATION_ID ||
     !context.env.PLATFORM_APP_ACCESS
   ) {

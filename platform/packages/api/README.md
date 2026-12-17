@@ -421,19 +421,29 @@ because the disable claims the same lock.
 The browser uses `POST /admin/fate` for administrator page data. It runs under the
 existing admin-cookie and same-origin middleware, while the CLI/operator API
 stays on `/operator/v1`. First loads hydrate a request-scoped Fate snapshot into
-the React adapter. Page-object navigations send a small shell and read from the
-session-scoped Fate cache, refreshing cached pages in the background. Recently
-visited page shells are also reused immediately and revalidated in the
-background. The dashboard defers the Analytics Engine top-projects view so it
-does not delay the initial page. Existing audited form actions remain HTML POST
-endpoints and reload the page after writes, which also creates a fresh cache
-instance.
+the React adapter. Navigations reuse the page shell and read from the current
+admin session's Fate cache. The freshness windows in `src/admin/fate/views.ts`
+range from five seconds for build and deployment data to a minute for the plan
+catalog and CLI versions. A visit after that window shows cached data while
+Fate refreshes it. Form submissions reload the page with a fresh cache.
+
+Hovering or focusing a link can fetch its shell and data before navigation.
+Only add read-only destinations to `src/admin/react/prefetch.ts`. Some GETs
+start operations or run external checks. Traffic analytics stay deferred until
+the dashboard renders. If analytics or a project's security details fail to
+load, the rest of the page remains available.
 
 The Fate schema and loaders live in `src/admin/fate/`. The generated client is
 `src/admin/fate/client.generated.ts`; rebuild it through
 `scripts/build-admin-client.mjs` when changing Fate roots or types. Keep page
-loaders restricted to their matching `/admin/*` paths, and never add admin
-queries to the CLI API.
+loaders restricted to their matching `/admin/*` paths. Pass the full Fate
+resolver input to sources to preserve request limits and field errors.
+
+Fate 3 uses native HTTP protocol 4. Deploy the API Worker and its bundled admin
+assets together. When changing protocol versions, update the `?fate=4` cache
+key on the client script and the hand-written request fixtures. Refresh open
+admin tabs after an upgrade or rollback. The dashboard keeps its cache in
+memory and has no offline write queue to migrate.
 
 `src/admin/fate/client.ts` registers the client schema before requests or
 hydration, in both server rendering and the browser. It owns deployment-log
@@ -448,8 +458,8 @@ Notable sections:
 
 - user search, plan changes, suspension controls
 - project and deployment inspection
-- deployment log viewing
-- per-project Builds section (ongoing build highlighted) plus a build detail page with a client-side polling live-log tail for container builds (mirrors the deployment live-tail; not a WebSocket), or a GitHub Actions link for `github_actions` builds. The tail polls `GET /admin/builds/:id/logs?since=N`, which fronts the `BuildManager`/`BuildManagerLarge` DO's read-only `GET /logs?since=N` (DO chosen by `instance_type` via `buildManagerNamespace`).
+- deployment log history and Live Tail. Switching between them cancels the previous read.
+- per-project builds. The container build page polls the Fate `buildLogs` query and refreshes build details on status changes without resetting the log cursor. GitHub Actions builds link to their external logs.
 - per-project email page (linked from the project detail view): usage, caps, inbound/outbound suspension, destinations
 - signup restrictions and allowlists
 - project Zero Trust page (saved state; the "Check with Cloudflare" link adds `?check=1` for a live Access check) with configure, reconcile, and disable, plus a Zero Trust section on the project detail page (saved state only) with protect, make public, and reconcile
@@ -546,6 +556,8 @@ Manifest version 4 declares local SQLite-backed classes. Clients supply class an
 Cutover, rollback, and recovery reconcile class code under the project lock. Removed classes become inactive and retain storage; only project deletion force-deletes their owned Workers. Deployment retention removes release bundles without removing these project resources. A project can create at most 32 distinct custom classes.
 
 Release modules and encrypted binding metadata are stored under the deployment's private `worker-bundles/` R2 prefix. Snapshot ciphertext is bound to the project and deployment; module hashes are checked before replay. Keep encryption key versions available for every retained snapshot. Publication reads the retained application Worker's current proxy token, and token rotation patches active class Workers before revoking the old generation. Rollback changes code, never stored data.
+
+A queued deployment moves the class Workers to the release after the application upload, four at a time, each from the release's module pack. The moves have their own deadline, 3.5 minutes past the run's upload deadline, so a long application upload can't leave them too little time. See [release module packs](../../meta/design-docs/0098-durable-object-release-packs.md#time-for-host-moves-in-a-queued-run).
 
 ## Connected apps
 

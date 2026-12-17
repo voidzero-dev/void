@@ -16,7 +16,9 @@ import type { ComponentType } from 'react';
 import { createRoot, hydrateRoot } from 'react-dom/client';
 import {
   createRouterFacade,
+  createHrefCache,
   createRouterPageReader,
+  currentRouterUrl,
   createPageNavigationEngine,
   idleNavigationState,
   isAbortError,
@@ -41,16 +43,10 @@ import type { CacheForResult, LinkPrefetchValue } from 'void/pages-prefetch';
 import type { PageObject } from 'void/pages-protocol';
 import type { RouteUrlInput } from 'void/routes';
 import { setActionRouter } from './action.ts';
-import {
-  ErrorsContext,
-  NavigationContext,
-  RouterNavigationContext,
-  ParamsContext,
-  RouterContext,
-  SharedContext,
-} from './context.ts';
+import { ErrorsContext, ParamsContext, RouterContext, SharedContext } from './context.ts';
 import { DEFERRED_SHELL_DIGEST } from './deferred-shell.ts';
 import { PageErrorBoundary } from './PageErrorBoundary.tsx';
+import { RouterNavigationProvider } from './use-navigation.ts';
 
 // oxlint-disable-next-line no-explicit-any -- component props are narrowed by generated route types
 type ComponentModule = { default: ComponentType<any> };
@@ -58,28 +54,35 @@ type ReactPageData = PageObject;
 type ReactComponent = ComponentModule['default'];
 
 export type ReactPagesConfig = Readonly<{
-  boundaryManifest?: BoundaryManifest;
-  dev?: boolean;
-  hotPageModule?: (id: string) => ComponentModule | undefined;
+  boundaryManifest?: BoundaryManifest | undefined;
+  dev?: boolean | undefined;
+  hotPageModule?: ((id: string) => ComponentModule | undefined) | undefined;
   components: Record<string, () => Promise<ComponentModule>>;
   layoutTree: Record<string, Array<string>>;
-  routeMeta: Record<string, { island?: boolean; prerender?: boolean; clientProps?: boolean }>;
+  routeMeta: Record<
+    string,
+    {
+      island?: boolean | undefined;
+      prerender?: boolean | undefined;
+      clientProps?: boolean | undefined;
+    }
+  >;
   /** Page id for a decoded pathname. */
   matchRoute(path: string): string | null;
   /** Like `matchRoute`, with the page's params. */
   /** Loads the prefetch context modules whose factories build each page's `prefetch` context. */
-  prefetchContext?: () => Promise<ReadonlyArray<{ default?: unknown }>>;
-  routingRules?: ReadonlyArray<ClientRoutingRule>;
+  prefetchContext?: (() => Promise<ReadonlyArray<{ default?: unknown }>>) | undefined;
+  routingRules?: ReadonlyArray<ClientRoutingRule> | undefined;
   staticPageData: boolean;
   staticPageDataFastPath: boolean;
   viewTransitions: boolean;
   prefetchHoverDelay: number;
   prefetchDefaultCacheFor: CacheForResult;
-  prefetchDefaultStrategy?: LinkPrefetchValue;
-  cacheVisitedPageData?: boolean;
-  scrollRestoration?: boolean;
+  prefetchDefaultStrategy?: LinkPrefetchValue | undefined;
+  cacheVisitedPageData?: boolean | undefined;
+  scrollRestoration?: boolean | undefined;
   /** Show this fallback for client visits whose destination remains pending at the next paint. */
-  navigationFallback?: ComponentType<{ initialPageData: PageObject }>;
+  navigationFallback?: ComponentType<{ initialPageData: PageObject }> | undefined;
 }>;
 
 export type ReactPagesClient = Readonly<{
@@ -121,7 +124,8 @@ type AppAction =
   | { type: 'reveal'; resource: ReactPageResource }
   | { type: 'finish'; resource: ReactPageResource; location: string }
   | { type: 'fail'; resource: ReactPageResource; location: string }
-  | { type: 'abandon'; resource: ReactPageResource; location: string };
+  | { type: 'abandon'; resource: ReactPageResource; location: string }
+  | { type: 'url'; location: string };
 
 const deferredState = new WeakMap<object, DeferredResourceState>();
 const viewTransitionWaiters = new Map<number, () => void>();
@@ -307,16 +311,23 @@ function appReducer(state: AppState, action: AppAction): AppState {
         routeUrl: action.location,
         navigation: idleNavigationState(),
       };
+    case 'url':
+      return { ...state, routeUrl: action.location };
   }
 }
 
 function createRouter(engine: PageNavigationEngine<ReactComponent>): VoidRouter {
   const readPage = createRouterPageReader();
+  const resolveHref = createHrefCache();
   const router: VoidRouter = {
+    prefetchScope: engine.prefetchScope,
     _hoverDelay: engine._hoverDelay,
     _prefetchDefaultStrategy: engine._prefetchDefaultStrategy,
     get url() {
       return new URL(currentUrl(), window.location.origin);
+    },
+    _currentHref() {
+      return resolveHref(currentUrl(), window.location.origin);
     },
     get path() {
       return this.url.pathname;
@@ -387,13 +398,24 @@ const RouteResource = React.memo(function RouteResource({
       throw new Error('pages: Missing router context for the page outlet.');
     }
     const pageUrl = encodedPageUrl(pageDataUrl);
+    const pagePath = pageUrl.split('?')[0];
     return createRouterFacade(
       outerRouter,
       () => {
-        const outerUrl = outerRouter.url;
+        const outerUrl = currentRouterUrl(outerRouter);
         const outerPath = outerUrl.pathname + outerUrl.search;
         if (outerPath === pageUrl) {
           return outerPath + outerUrl.hash;
+        }
+        // The bar belongs to this page once its commit has run, since a shallow visit or a
+        // failed action moves the query without new page data. A revealing resource has not
+        // committed yet, so it keeps reporting the URL its data came from.
+        if (
+          committedResources.has(resource.id) &&
+          staticPagePath(outerUrl.pathname) === staticPagePath(pagePath)
+        ) {
+          // Keep the page's own path, which static hosts may spell with .html or a slash.
+          return pagePath + outerUrl.search + outerUrl.hash;
         }
         // Keep the query of a visit that loaded static page data. The outer URL keeps the hash
         // current after a same-page hash visit; during a reveal it still names the old page.
@@ -407,8 +429,18 @@ const RouteResource = React.memo(function RouteResource({
       },
       () => routeParams,
       () => routeQuery,
+      () => result?.prefetchSignal,
     );
-  }, [outerRouter, pageDataUrl, resource.fetchUrl, resource.hash, routeParams, routeQuery]);
+  }, [
+    outerRouter,
+    pageDataUrl,
+    resource.id,
+    resource.fetchUrl,
+    resource.hash,
+    routeParams,
+    routeQuery,
+    result,
+  ]);
 
   // Hooks above run on every render, so a resource with no result keeps the hook count.
   if (!result || !pageData) {
@@ -633,25 +665,15 @@ function App({
       const resolveOnData =
         prepared.options.resolveOn === 'data' || prepared.options._resolveOnShell;
       if (prepared.immediate) {
-        const navigation = navigationForResource(prepared);
-        navigationStore.set(navigation);
-
-        activePendingNavigationId = prepared.id;
-        dispatch({ type: 'begin', resource: prepared, navigation });
-
+        // A hash or shallow visit renders nothing, so it must not take the pending slot from a
+        // visit that is still loading. The URL follows a write that succeeded, and the
+        // navigation state stays with whatever visit is actually loading.
+        if (prepared.clientOnlyUrl) {
+          dispatch({ type: 'url', location: prepared.clientOnlyUrl });
+        }
         return prepared.shell.then(
-          (result) => {
-            if (activePendingNavigationId === prepared.id) {
-              activePendingNavigationId = null;
-            }
-            dispatch({ type: 'finish', resource: prepared, location: currentUrl() });
-            return result?.pageData;
-          },
+          (result) => result?.pageData,
           (error: unknown) => {
-            if (activePendingNavigationId === prepared.id) {
-              activePendingNavigationId = null;
-            }
-            dispatch({ type: 'fail', resource: prepared, location: currentUrl() });
             throw error;
           },
         );
@@ -828,26 +850,22 @@ function App({
     RouterContext.Provider,
     { value: routerValue },
     React.createElement(
-      NavigationContext.Provider,
+      RouterNavigationProvider,
       { value: navigationValue },
       React.createElement(
-        RouterNavigationContext.Provider,
-        { value: navigationValue },
-        React.createElement(
-          Suspense,
-          {
-            fallback:
-              NavigationFallback && state.pendingId !== null
-                ? React.createElement(NavigationFallback, { initialPageData })
-                : null,
-          },
-          React.createElement(RouteResource, {
-            resource: state.resource,
-            onCommit: finishNavigation,
-            config,
-            onFailure: onRouteFailure,
-          }),
-        ),
+        Suspense,
+        {
+          fallback:
+            NavigationFallback && state.pendingId !== null
+              ? React.createElement(NavigationFallback, { initialPageData })
+              : null,
+        },
+        React.createElement(RouteResource, {
+          resource: state.resource,
+          onCommit: finishNavigation,
+          config,
+          onFailure: onRouteFailure,
+        }),
       ),
     ),
   );
@@ -902,9 +920,7 @@ export async function startReactPages(config: ReactPagesConfig): Promise<ReactPa
     dev: config.dev,
     hotPageModule: config.hotPageModule,
   }).catch((error: unknown) => {
-    if (config.boundaryManifest && Object.keys(config.boundaryManifest.plans).length) {
-      showTerminalPageError(undefined, { error, dev: config.dev });
-    }
+    showTerminalPageError(undefined, { error, dev: config.dev });
     throw error;
   });
   const router = createRouter(engine);
@@ -927,35 +943,39 @@ export async function startReactPages(config: ReactPagesConfig): Promise<ReactPa
     navigationFallback: config.navigationFallback,
   });
   startTransition(() => {
-    const rootOptions =
-      config.boundaryManifest && Object.keys(config.boundaryManifest.plans).length
-        ? {
-            onRecoverableError,
-            onUncaughtError: (error: unknown) => {
-              const resource = terminalResource;
-              if (resource) {
-                resource.dispose();
-                engine.flush(resource.fetchUrl);
-                engine.flush(resource.resolvedUrl ?? resource.fetchUrl);
-              }
-              for (const settler of pendingVisitSettlers.values()) {
-                settler.reject(error);
-              }
-              pendingVisitSettlers.clear();
-              for (const resolve of viewTransitionWaiters.values()) {
-                resolve();
-              }
-              viewTransitionWaiters.clear();
-              activePendingNavigationId = null;
-              showTerminalPageError(
-                resource
-                  ? (resource.resolvedUrl ?? resource.fetchUrl + resource.hash)
-                  : currentUrl(),
-                { error, dev: config.dev },
-              );
-            },
-          }
-        : { onRecoverableError };
+    // Without these, a render failure no boundary catches leaves the page blank, with or
+    // without _error files.
+    const rootOptions = {
+      onRecoverableError,
+      // Void's boundaries report what they catch through reportError(). React would
+      // log it a second time.
+      onCaughtError: (error: unknown, info: { errorBoundary?: unknown }) => {
+        if (!(info.errorBoundary instanceof PageErrorBoundary)) {
+          console.error(error);
+        }
+      },
+      onUncaughtError: (error: unknown) => {
+        const resource = terminalResource;
+        if (resource) {
+          resource.dispose();
+          engine.flush(resource.fetchUrl);
+          engine.flush(resource.resolvedUrl ?? resource.fetchUrl);
+        }
+        for (const settler of pendingVisitSettlers.values()) {
+          settler.reject(error);
+        }
+        pendingVisitSettlers.clear();
+        for (const resolve of viewTransitionWaiters.values()) {
+          resolve();
+        }
+        viewTransitionWaiters.clear();
+        activePendingNavigationId = null;
+        showTerminalPageError(
+          resource ? (resource.resolvedUrl ?? resource.fetchUrl + resource.hash) : currentUrl(),
+          { error, dev: config.dev },
+        );
+      },
+    };
     if (!isSsr) {
       createRoot(appEl, rootOptions).render(appRoot);
     } else {

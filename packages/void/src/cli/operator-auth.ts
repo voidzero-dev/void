@@ -41,9 +41,7 @@ export function resolveOperatorOrigin(connection = ''): string {
 }
 
 export function readOperatorToken(origin: string): string {
-  const token =
-    process.env.VOID_OPERATOR_TOKEN ||
-    readKeyringPassword(OPERATOR_KEYRING_SERVICE, platformCredentialAccount(origin));
+  const token = process.env.VOID_OPERATOR_TOKEN || readSavedOperatorToken(origin);
   if (!token) {
     throw new OperatorClientError(
       'No operator session. Run `void platform auth login` or set VOID_OPERATOR_TOKEN with an explicit origin.',
@@ -51,6 +49,20 @@ export function readOperatorToken(origin: string): string {
     );
   }
   return token;
+}
+
+function readSavedOperatorToken(origin: string): string | null {
+  try {
+    return readKeyringPassword(OPERATOR_KEYRING_SERVICE, platformCredentialAccount(origin));
+  } catch (error) {
+    throw Object.assign(
+      new OperatorClientError(
+        "The system keychain is locked or unavailable, so the operator session can't be read. Unlock or set up a system keychain, or set VOID_OPERATOR_TOKEN with an explicit origin.",
+        'keychain_unavailable',
+      ),
+      { cause: error },
+    );
+  }
 }
 
 export function saveOperatorToken(origin: string, token: string): void {
@@ -63,14 +75,22 @@ export function saveOperatorToken(origin: string, token: string): void {
 }
 
 export function removeOperatorToken(origin: string): void {
-  const account = platformCredentialAccount(origin);
-  if (
-    readKeyringPassword(OPERATOR_KEYRING_SERVICE, account) &&
-    !deleteKeyringPassword(OPERATOR_KEYRING_SERVICE, account)
-  ) {
-    throw new OperatorClientError(
-      'The operator session was revoked, but its local keychain entry could not be removed.',
-      'keychain_unavailable',
+  try {
+    deleteKeyringPassword(OPERATOR_KEYRING_SERVICE, platformCredentialAccount(origin));
+  } catch (error) {
+    // The revoked session came from VOID_OPERATOR_TOKEN, but a separately saved one may remain.
+    if (process.env.VOID_OPERATOR_TOKEN) {
+      process.stderr.write(
+        `Could not check the system keychain for a saved operator session for ${origin}: ${error instanceof Error ? error.message : String(error)}\n`,
+      );
+      return;
+    }
+    throw Object.assign(
+      new OperatorClientError(
+        'The operator session was revoked, but its local keychain entry could not be removed.',
+        'keychain_unavailable',
+      ),
+      { cause: error },
     );
   }
 }

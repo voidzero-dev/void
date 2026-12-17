@@ -1,5 +1,6 @@
 import type { DrizzleD1Database } from 'drizzle-orm/d1';
 import { getRuntimeRequestResource, requireRuntimeBinding } from '../env/runtime.ts';
+import { getRequestScope } from '../request-scope.ts';
 
 export type DbSessionStart = D1SessionConstraint | { bookmark: D1SessionBookmark };
 
@@ -26,23 +27,38 @@ export interface DbRequestSession {
 
 export interface DbSessionAccess {
   getSession(): D1Database;
+  /** A client on this request's session: one per request where Void shares a session, else a new one. */
+  getClient<T>(create: () => T): T;
   setSession(start: DbSessionStart): void;
   getBookmark<TSchema extends Record<string, unknown>>(
     client?: DrizzleD1Database<TSchema>,
   ): D1SessionBookmark | null;
 }
 
+/**
+ * Only requests Void handles end to end share one D1 session, since only they carry its
+ * bookmarks. A framework's request has a scope too, but reads as if it had none.
+ */
+function inSharedSession<T>(key: object, initialize: () => T, outsideScope: () => T): T {
+  return getRequestScope()?.sharesD1Session
+    ? getRuntimeRequestResource(key, initialize)
+    : outsideScope();
+}
+
 /** @internal Shared by the published D1 client and schema-aware generated clients. */
 export function createD1SessionAccess(bindingName: string): DbSessionAccess {
   const key = {};
+  const clientKey = {};
 
   function state(helper: 'setSession' | 'getBookmark'): DbRequestSession {
-    return getRuntimeRequestResource(
+    return inSharedSession(
       key,
       () => ({ start: 'first-unconstrained' }),
       () => {
         throw new Error(
-          `db: ${helper}() requires Void's request scope. In framework-owned handlers, use createDb(binding, { session }) and getBookmark(client).`,
+          getRequestScope()
+            ? `db: ${helper}() isn't available in a framework's handlers, where Void carries no D1 bookmark. Use createDb(binding, { session }) and getBookmark(client).`
+            : `db: ${helper}() requires Void's request scope. In framework-owned handlers, use createDb(binding, { session }) and getBookmark(client).`,
         );
       },
     );
@@ -50,7 +66,7 @@ export function createD1SessionAccess(bindingName: string): DbSessionAccess {
 
   return {
     getSession() {
-      const current = getRuntimeRequestResource<DbRequestSession>(
+      const current = inSharedSession<DbRequestSession>(
         key,
         () => ({ start: 'first-unconstrained' }),
         // Outside Void's request scope, sessions are not shared between operations.
@@ -61,6 +77,10 @@ export function createD1SessionAccess(bindingName: string): DbSessionAccess {
       return (current.session ??= requireRuntimeBinding<D1Database>(bindingName).withSession(
         typeof current.start === 'object' ? current.start.bookmark : current.start,
       )) as unknown as D1Database;
+    },
+
+    getClient(create) {
+      return inSharedSession(clientKey, create, create);
     },
 
     setSession(start) {

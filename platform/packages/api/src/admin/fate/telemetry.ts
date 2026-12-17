@@ -1,5 +1,5 @@
 import { dataView, FateRequestError, resolveSourceById } from '@nkzw/fate/server';
-import type { Entity, SourceDefinition, SourceRegistry } from '@nkzw/fate/server';
+import type { Entity, SourceDefinition, SourceInput, SourceRegistry } from '@nkzw/fate/server';
 import type { Context } from 'hono';
 import { isTerminalBuildStatus } from '../../build-status.ts';
 import { getBuild } from '../../db.ts';
@@ -13,19 +13,20 @@ type BuildLogRecord = Awaited<ReturnType<typeof buildLogs>> & { id: string };
 type BuildStatusRecord = { id: string; status: string; terminal: boolean };
 type DeploymentLogRecord = Awaited<ReturnType<typeof deploymentLogs>> & { id: string };
 
-export const buildLogsDataView = dataView<BuildLogRecord>('AdminBuildLogs')({
+const buildLogsDataView = dataView<BuildLogRecord>('AdminBuildLogs')({
   id: true,
   lines: true,
   lastSeq: true,
+  status: true,
   terminal: true,
   logsComplete: true,
 });
-export const buildStatusDataView = dataView<BuildStatusRecord>('AdminBuildStatus')({
+const buildStatusDataView = dataView<BuildStatusRecord>('AdminBuildStatus')({
   id: true,
   status: true,
   terminal: true,
 });
-export const deploymentLogsDataView = dataView<DeploymentLogRecord>('AdminDeploymentLogs')({
+const deploymentLogsDataView = dataView<DeploymentLogRecord>('AdminDeploymentLogs')({
   id: true,
   data: true,
   runtimeLogs: true,
@@ -147,55 +148,31 @@ export const telemetryRoot = {
 
 export const telemetryQueries = {
   buildLogs: {
-    resolve: ({
-      ctx,
-      input,
-      select,
-    }: {
-      ctx: AdminContext;
-      input: { args?: Record<string, unknown> };
-      select: Array<string>;
-    }) =>
+    resolve: ({ ctx, input }: { ctx: AdminContext; input: SourceInput }) =>
       resolveSourceById({
         ctx,
         id: JSON.stringify([requiredId(args(input).id), args(input).since]),
-        input: { select },
+        input,
         registry: telemetryRegistry,
         source: buildLogSource,
       }),
   },
   buildStatus: {
-    resolve: ({
-      ctx,
-      input,
-      select,
-    }: {
-      ctx: AdminContext;
-      input: { args?: Record<string, unknown> };
-      select: Array<string>;
-    }) =>
+    resolve: ({ ctx, input }: { ctx: AdminContext; input: SourceInput }) =>
       resolveSourceById({
         ctx,
         id: requiredId(args(input).id),
-        input: { select },
+        input,
         registry: telemetryRegistry,
         source: buildStatusSource,
       }),
   },
   deploymentLogs: {
-    resolve: ({
-      ctx,
-      input,
-      select,
-    }: {
-      ctx: AdminContext;
-      input: { args?: Record<string, unknown> };
-      select: Array<string>;
-    }) =>
+    resolve: ({ ctx, input }: { ctx: AdminContext; input: SourceInput }) =>
       resolveSourceById({
         ctx,
         id: JSON.stringify([requiredId(args(input).id), args(input).since, args(input).limit]),
-        input: { select },
+        input,
         registry: telemetryRegistry,
         source: deploymentLogSource,
       }),

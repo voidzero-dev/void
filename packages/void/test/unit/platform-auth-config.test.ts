@@ -2,6 +2,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import { multiselect, select } from '../../src/cli/interactive-prompts.ts';
 import { OperatorClient } from '../../src/cli/operator-client.ts';
 import { parsePlatformArgs } from '../../src/cli/platform-args.ts';
 import {
@@ -15,6 +16,11 @@ vi.mock('../../src/cli/operator-auth.ts', () => ({
   readOperatorToken: () => 'operator-fixture',
 }));
 vi.mock('../../src/cli/auth.ts', () => ({ openBrowser: vi.fn() }));
+vi.mock('../../src/cli/interactive-prompts.ts', async (original) => ({
+  ...(await original<typeof import('../../src/cli/interactive-prompts.ts')>()),
+  multiselect: vi.fn(),
+  select: vi.fn(),
+}));
 let directory: string;
 let calls: Array<{ url: string; body?: Record<string, unknown> }>;
 const configuration = {
@@ -107,6 +113,11 @@ describe('platform config auth arguments', () => {
       ['auth', 'disable', 'company', '--id', 'other'],
       ['auth', 'add', 'oidc', '--client-secret-env', 'bad=name'],
       ['auth', 'list', '--json', '--json'],
+      ['auth', 'session'],
+      ['auth', 'session', '--lifetime', '2w'],
+      ['auth', 'session', '--lifetime', '0d'],
+      ['auth', 'session', 'company', '--lifetime', '7d'],
+      ['auth', 'admission', '--lifetime', '7d'],
     ].map((args) => ({ args })),
   )('rejects invalid or unsafe arguments %j', ({ args }) => {
     expect(() => parsePlatformConfigArgs(args)).toThrow();
@@ -114,6 +125,21 @@ describe('platform config auth arguments', () => {
 });
 
 describe('platform config auth execution', () => {
+  it('sets the session lifetime from a duration', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    await runPlatformAuthConfig(
+      parsePlatformConfigArgs(['auth', 'session', '--lifetime', '7d', '--yes', '--json']),
+    );
+    const changes = calls.filter((call) => call.body);
+    expect(changes.map((call) => call.url)).toEqual([
+      'https://api.example.com/operator/v1/config/auth/session',
+      'https://api.example.com/operator/v1/config/auth/session',
+    ]);
+    expect(changes[0]?.body).toEqual({ revision: 1, sessionSeconds: 604_800, dryRun: true });
+    expect(changes[1]?.body).toEqual({ revision: 1, sessionSeconds: 604_800 });
+    expect(parsePlatformConfigArgs(['auth', 'session', '--lifetime', '30m']).lifetime).toBe(1800);
+    expect(parsePlatformConfigArgs(['auth', 'session', '--lifetime', '12h']).lifetime).toBe(43_200);
+  });
   it('submits a normalized signup policy without requiring a login-method positional argument', async () => {
     const file = join(directory, 'signup.json');
     await writeFile(
@@ -224,5 +250,100 @@ describe('platform config auth execution', () => {
       }),
     ).rejects.toThrow('different platform');
     expect(calls).toHaveLength(0);
+  });
+});
+
+describe('interactive company signup choice', () => {
+  const oidc = { ...configuration, allowedDomains: [], requiredGroups: [] };
+  const google = {
+    id: 'google',
+    kind: 'google',
+    label: 'Google',
+    clientId: 'google-client',
+    issuer: 'https://accounts.google.com',
+    allowedDomains: ['example.com'],
+    requiredGroups: [],
+  };
+  let tty: boolean;
+  beforeEach(() => {
+    tty = process.stdin.isTTY;
+    Object.defineProperty(process.stdin, 'isTTY', { value: true, configurable: true });
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.mocked(select).mockResolvedValue('company');
+    vi.mocked(multiselect).mockImplementation(async (choice) =>
+      (choice as { options: Array<{ value: string }> }).options.map((option) => option.value),
+    );
+  });
+  afterEach(() => {
+    Object.defineProperty(process.stdin, 'isTTY', { value: tty, configurable: true });
+  });
+
+  function listMethods(configurations: Array<Record<string, unknown>>) {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        calls.push({
+          url: input.toString(),
+          body: init?.body
+            ? (JSON.parse(init.body as string) as Record<string, unknown>)
+            : undefined,
+        });
+        return init?.method === 'GET'
+          ? Response.json({
+              initialized: true,
+              revision: 1,
+              admission: { mode: 'restricted' },
+              protection: false,
+              methods: configurations.map(({ active, ...entry }) => ({
+                id: entry.id,
+                label: entry.label,
+                enabled: true,
+                revision: 1,
+                configuration: entry,
+                activeConfiguration: active ?? entry,
+              })),
+            })
+          : Response.json({ applied: true });
+      }),
+    );
+  }
+
+  it('offers only logins that restrict membership', async () => {
+    listMethods([oidc, google]);
+    await runPlatformAuthConfig(parsePlatformConfigArgs(['auth', 'admission', '--yes']));
+    expect(
+      vi
+        .mocked(multiselect)
+        .mock.calls.map(([choice]) =>
+          (choice as { options: Array<{ value: string }> }).options.map((option) => option.value),
+        ),
+    ).toEqual([['google']]);
+    expect(calls.at(-1)?.body).toEqual({
+      revision: 1,
+      admission: { mode: 'company', connections: ['google'], access: false },
+    });
+  });
+
+  it('judges the enabled revision, not a pending edit', async () => {
+    listMethods([{ ...oidc, requiredGroups: ['employees'], active: oidc }, google]);
+    await runPlatformAuthConfig(parsePlatformConfigArgs(['auth', 'admission', '--yes']));
+    expect(
+      vi
+        .mocked(multiselect)
+        .mock.calls.map(([choice]) =>
+          (choice as { options: Array<{ value: string }> }).options.map((option) => option.value),
+        ),
+    ).toEqual([['google']]);
+  });
+
+  it('refuses company signup when the only login is OIDC without a required group', async () => {
+    listMethods([oidc]);
+    await expect(
+      runPlatformAuthConfig(parsePlatformConfigArgs(['auth', 'admission', '--yes'])),
+    ).rejects.toThrow(
+      new Error('platform: Configure a company-restricted login or Access protection first.'),
+    );
+    expect(multiselect).not.toHaveBeenCalled();
+    expect(calls.filter((call) => call.body)).toEqual([]);
   });
 });

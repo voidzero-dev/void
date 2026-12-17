@@ -13,13 +13,19 @@ import {
 import { getDeploymentOperation, processDeploymentBatch } from '../../src/deployment-execution.ts';
 import type { ApiEnv } from '../../src/env.ts';
 import app from '../../src/index.ts';
-import { deployments, securityPublicRequests, securityScans } from '../../src/schema.ts';
+import {
+  deploymentOperations,
+  deployments,
+  securityPublicRequests,
+  securityScans,
+} from '../../src/schema.ts';
 import {
   enqueueSecurityScanInTx,
   finishSecurityScanEnqueue,
   SECURITY_SCAN_COPY_MAX_BYTES,
   securityScanInputPrefix,
 } from '../../src/security/enqueue.ts';
+import { prepareSecurityScanInputFiles } from '../../src/security/input/prepare.ts';
 import { blobWorkerModule } from '../../src/worker-upload.ts';
 import {
   clearTables,
@@ -32,12 +38,15 @@ import {
 } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
 import {
+  insertRunningScan,
   saveSecurityPolicy,
   securityBindings,
   securityOff,
   seedProtectedProject,
   setProjectRule,
+  setProjectType,
 } from './security-fixtures.ts';
+import { stageDeploymentInput } from './security-input-fixtures.ts';
 
 let env: TestEnv;
 let onEnv: TestEnv;
@@ -277,6 +286,56 @@ describe('enqueue in the go-live transaction (I1)', () => {
     });
   });
 
+  it('a static site gets one skipped row: it has no source code to scan', async () => {
+    await savePolicy('selected', true);
+    const { project, user } = await setup();
+    await setProjectRule(env, project.id, 'always');
+    await seedProtectedProject(env, project.id);
+    const worker = await createTestDeployment(env.db, project.id, 'live');
+    await env.db.insert(securityPublicRequests).values({
+      id: 'spr_static',
+      project_id: project.id,
+      requested_by_user_id: user.id,
+      requested_via: 'project',
+      target_deployment_id: worker.id,
+      state: 'waiting_scan',
+    });
+    const gate = await enqueue(project.id, worker.id);
+    expect(gate).toMatchObject({ status: 'pending_input', trigger: 'gate' });
+    const request = async () =>
+      (
+        await env.db
+          .select()
+          .from(securityPublicRequests)
+          .where(eq(securityPublicRequests.id, 'spr_static'))
+      )[0];
+    const { revision } = await request();
+    // The project now deploys a static site: the Worker's waiting gate scan is replaced, and
+    // the open request follows the live deployment without a gate scan of its own.
+    await setProjectType(env, project.id, 'static');
+    const site = await createTestDeployment(env.db, project.id);
+    expect(await enqueue(project.id, site.id)).toBeNull();
+    const [replaced, skipped] = await scans(project.id);
+    expect(skipped).toMatchObject({
+      deployment_id: site.id,
+      status: 'skipped',
+      status_reason: 'no_source',
+      trigger: 'deploy',
+      public_request_id: null,
+      input_prefix: null,
+      first_queued_at: null,
+    });
+    expect(replaced).toMatchObject({ status: 'superseded', superseded_by_scan_id: skipped.id });
+    expect(await request()).toMatchObject({
+      target_deployment_id: site.id,
+      revision: revision + 1,
+    });
+    // A second call (the compensation path) owes nothing.
+    expect(await enqueue(project.id, site.id)).toBeNull();
+    expect(await scans(project.id)).toHaveLength(2);
+    expect(pokes).toBe(0);
+  });
+
   it('writes no row under Off, even for a project with the Always rule', async () => {
     await savePolicy('disabled');
     const { project } = await setup();
@@ -324,14 +383,16 @@ describe('real deploys', () => {
   const hash = 'a'.repeat(32);
   const bytes = new TextEncoder().encode('<h1>scan me</h1>');
 
-  function spaPayload() {
+  function sitePayload(type: 'spa' | 'static') {
     return {
       manifest: {
         version: 3,
         assetManifestVersion: 2,
         bindings: {},
-        type: 'spa',
-        assetConfig: { not_found_handling: 'single-page-application' },
+        type,
+        ...(type === 'spa'
+          ? { assetConfig: { not_found_handling: 'single-page-application' } }
+          : {}),
       },
       assetManifest: {
         '/index.html': { blake3: hash, md5: 'b'.repeat(32), size: bytes.byteLength },
@@ -342,13 +403,21 @@ describe('real deploys', () => {
     };
   }
 
-  async function deployQueued(base: TestEnv) {
+  /** A site deploy sent to the API: through the deployments queue, or inline without it. */
+  async function deploySite(
+    base: TestEnv,
+    options: { type?: 'spa' | 'static'; queued?: boolean; rule?: 'always' } = {},
+  ) {
+    const { type = 'spa', queued = true } = options;
     const { user, project } = await setup();
+    if (options.rule) {
+      await setProjectRule(env, project.id, options.rule);
+    }
     await env.STATIC_ASSETS_R2.put(`assets/${project.id}/${hash}`, bytes.buffer);
     const bindings = {
       ...base,
       SECURITY_SCAN_SCHEDULER: onEnv.SECURITY_SCAN_SCHEDULER,
-      DEPLOYMENTS_QUEUE: { send: vi.fn(async () => {}) },
+      ...(queued ? { DEPLOYMENTS_QUEUE: { send: vi.fn(async () => {}) } } : {}),
     } as unknown as ApiEnv['Bindings'];
     const admitted = await app.fetch(
       new Request(`https://api.test/projects/${project.id}/deploy`, {
@@ -358,38 +427,137 @@ describe('real deploys', () => {
           'content-type': 'application/json',
           'x-void-deploy-idempotency-key': crypto.randomUUID(),
         },
-        body: JSON.stringify(spaPayload()),
+        body: JSON.stringify(sitePayload(type)),
       }),
       bindings,
     );
-    await admitted.body?.cancel();
-    const id = admitted.headers.get('x-void-deployment-id')!;
-    await processDeploymentBatch(
-      {
-        queue: 'void-deployments',
-        messages: [{ body: { deploymentId: id }, ack: vi.fn(), retry: vi.fn() }],
-      } as unknown as MessageBatch<unknown>,
-      bindings,
-    );
-    expect(await env.db.select().from(deployments)).toMatchObject([{ id, status: 'live' }]);
-    return { project, id, operation: await getDeploymentOperation(env.db, id) };
+    if (queued) {
+      await admitted.body?.cancel();
+      await processDeploymentBatch(
+        {
+          queue: 'void-deployments',
+          messages: [
+            {
+              body: { deploymentId: admitted.headers.get('x-void-deployment-id')! },
+              ack: vi.fn(),
+              retry: vi.fn(),
+            },
+          ],
+        } as unknown as MessageBatch<unknown>,
+        bindings,
+      );
+    } else {
+      await admitted.text();
+    }
+    const [deployment] = await env.db.select().from(deployments);
+    expect(deployment).toMatchObject({ project_id: project.id, status: 'live' });
+    const id = deployment.id;
+    return { user, project, id, operation: await getDeploymentOperation(env.db, id) };
   }
-
-  it('a queued deploy goes live, queues its scan and holds its staged input', async () => {
-    await savePolicy('all');
-    const { project, id, operation } = await deployQueued(onEnv);
-    expect(await scans(project.id)).toMatchObject([
-      { deployment_id: id, status: 'queued', input_prefix: operation.input_prefix },
-    ]);
-    expect(pokes).toBe(1);
-    expect(operation).toMatchObject({ status: 'terminal', inputs_deleted: false });
-  });
 
   it('nothing changes with the capability off (I13)', async () => {
     await savePolicy('all');
-    const { project, operation } = await deployQueued(securityOff(env));
+    const { project, operation } = await deploySite(securityOff(env));
     expect(operation).toMatchObject({ inputs_deleted: true });
     expect(await scans(project.id)).toEqual([]);
     expect(pokes).toBe(0);
+  });
+
+  it.each([
+    ['a queued SPA', 'spa', true, 'all'],
+    ['a queued static', 'static', true, 'selected'],
+    ['an inline static', 'static', false, 'selected'],
+  ] as const)(
+    '%s deploy is not scanned: it has no source code',
+    async (_name, type, queued, mode) => {
+      await savePolicy(mode);
+      // An Always rule saved earlier does not bring a static site back in.
+      const { project, id, operation } = await deploySite(onEnv, { type, queued, rule: 'always' });
+      expect(await scans(project.id)).toMatchObject([
+        {
+          deployment_id: id,
+          status: 'skipped',
+          status_reason: 'no_source',
+          trigger: 'deploy',
+          input_prefix: null,
+          input_r2_key: null,
+        },
+      ]);
+      expect(pokes).toBe(0);
+      // Nothing holds the staged input of a queued deploy.
+      expect(operation?.inputs_deleted ?? !queued).toBe(true);
+    },
+  );
+
+  it('refuses a rescan of a static site and says why', async () => {
+    await savePolicy('all');
+    const { user, project } = await deploySite(onEnv, { type: 'static' });
+    const headers = { Authorization: `Bearer ${user.jwt}`, 'content-type': 'application/json' };
+    const refused = await app.fetch(
+      new Request(`https://api.test/projects/${project.id}/security/scans`, {
+        method: 'POST',
+        headers,
+        body: '{}',
+      }),
+      onEnv,
+    );
+    expect({ status: refused.status, body: await refused.json() }).toMatchObject({
+      status: 409,
+      body: {
+        error: 'security_not_in_scope',
+        message: `${project.slug} is not scanned: a static or SPA site has no source code to scan.`,
+      },
+    });
+    const status = await app.fetch(
+      new Request(`https://api.test/projects/${project.id}/security`, { headers }),
+      onEnv,
+    );
+    expect(await status.json()).toMatchObject({
+      policy: { applies: false, reason: 'a static or SPA site has no source code to scan' },
+      lastScan: { status: 'skipped', statusReason: 'no_source' },
+    });
+  });
+});
+
+describe('a scan whose Worker input is missing', () => {
+  const gone = 'the staged deploy input is gone';
+  const none = 'the deployment has no stored Worker input';
+  it.each([
+    ['a Worker deploy whose staged input is gone', { type: 'void', workerMain: 'index.js' }, gone],
+    ['a Worker app with the legacy static field', { static: 'ssg', type: 'void' }, none],
+    ['no manifest', null, none],
+  ])('still fails it (input_missing): %s', async (_name, manifest, reason) => {
+    await savePolicy('all');
+    const { project } = await setup();
+    const deployment = await createTestDeployment(env.db, project.id);
+    await env.db
+      .update(deployments)
+      .set({ manifest: manifest && JSON.stringify(manifest), bundle_stored: false })
+      .where(eq(deployments.id, deployment.id));
+    let inputPrefix: string | null = null;
+    if (reason === gone) {
+      inputPrefix = await stageDeploymentInput(env, project.id, deployment.id, {
+        'index.js': 'export default {}',
+      });
+      await env.db
+        .update(deploymentOperations)
+        .set({ inputs_deleted: true, payload: { body: {}, modules: [] } })
+        .where(eq(deploymentOperations.id, deployment.id));
+    }
+    await insertRunningScan(env, 'scan_missing', project.id, deployment.id, {
+      input_prefix: inputPrefix,
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(await prepareSecurityScanInputFiles(onEnv, env.db, 'scan_missing', 1)).toBeNull();
+    expect(warn).toHaveBeenCalledWith('[security-scan] scan input missing', {
+      scanId: 'scan_missing',
+      reason,
+    });
+    expect(await scan('scan_missing')).toMatchObject({
+      status: 'failed',
+      status_reason: 'input_missing',
+      failure_cause: 'project',
+      input_r2_key: null,
+    });
   });
 });

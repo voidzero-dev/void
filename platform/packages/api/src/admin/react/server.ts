@@ -58,12 +58,13 @@ export async function renderAdminPage(
   }
   const stream = await renderReactPage({
     pageObj,
+    request: new Request(context.req.url, { headers: context.req.header() }),
     components: adminComponents,
     layoutTree: adminLayoutTree,
     assetTags: {
       css: '<link rel="stylesheet" href="/admin/style.css">',
       preloads: '',
-      body: '<script src="/admin/client.js" defer></script>',
+      body: '<script src="/admin/client.js?fate=4" defer></script>',
     },
   });
   return new Response(stream, {

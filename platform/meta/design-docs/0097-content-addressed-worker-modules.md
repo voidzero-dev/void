@@ -86,10 +86,13 @@ type Request = { modules: Array<{ name; size; sha256; md5 }>; store: true };
 type Response = { id: string; uploads: Record<string, { url; headers }> }; // keyed by sha256
 ```
 
-To decide which modules are missing, the platform lists `worker-modules/{projectId}/`.
-That costs one call per 1,000 keys and returns sizes and ETags, so it is cheaper than one
-HEAD per module. The response presigns only missing hashes, once per hash, even when two module
-names share the same bytes. The CLI uploads those and then finalizes with
+To decide which modules are missing, the platform lists `worker-modules/{projectId}/`,
+starting each listing just before the first requested hash it has not yet seen. Listings
+return sizes and ETags for up to 1,000 keys, so this costs at most one call per requested
+hash and never more than one call per 1,000 keys of the store. It is never dearer than a
+HEAD per module, and a store that grows with old uploads barely slows it down. The
+response presigns only missing hashes, once per hash, even when two module names share the
+same bytes. The CLI uploads those and then finalizes with
 `workerInput: { id, modules, store: true }`. The admitted input points each module's `key`
 at `worker-modules/{projectId}/{sha256}`. The executor streams every module from
 `DeploymentInput.modules[i].key`, and the security scan reads staged input the same way.
@@ -97,8 +100,10 @@ Before it runs, the queued executor confirms each module and its size with one l
 store keys are confirmed by one listing of the store instead of the upload prefix. The
 `id` prefix still holds the input receipt, so idempotency and input cleanup do not change.
 
-Admission repeats the store listing **inside** the admission transaction, after the
-project row is locked with `FOR UPDATE`. The static deploy path already does its last R2
+Admission repeats that lookup **inside** the admission transaction, after the
+project row is locked with `FOR UPDATE`. It must stay short: a Hyperdrive connection left
+idle in a transaction for about 10 s is closed, which a listing of the whole store reached
+at around 9,000 keys. The static deploy path already does its last R2
 existence check under this lock. The garbage collector takes the same lock, so a module
 that is present when admission commits stays present while the operation runs. If a
 module disappeared between the URL request and admission, admission returns `409
@@ -113,6 +118,24 @@ Compatibility:
 | new | old      | No discovery flag. The CLI uses today's protocol: one URL for each module index.                                      |
 | old | new      | The request has no `store`, so the platform answers with today's response. The snapshot promotes only missing hashes. |
 | new | new      | The CLI uploads only missing hashes. The snapshot copies nothing.                                                     |
+
+### Original sources
+
+Worker source maps leave out `sourcesContent`, which Cloudflare does not need to remap
+stacks and which was most of a large app's upload. The build keeps that text as the
+deployment's original sources instead: one file beside the Worker directory listing, for
+each map, its `sources` and their text. It is a deliberate artifact of the deployment, not a
+copy for one reader. Security scans read it today, and later checks such as build
+verification can compare it with the repository or the bundle. A store CLI sends it as
+`originalSources: { size, sha256, md5 }` in the URL request and
+`workerInput.originalSources: { size, sha256 }` at finalize. It goes to the store like a
+module but is not one. It does not count toward Cloudflare's Worker size, the input digest
+leaves it out, and the executor never uploads it. Admission checks it with the modules, and
+its hash is in the deployment's `modules.json`, so an unchanged rebuild does not upload it
+again. The admitted input names it as `originalSources: { key, digest, size }`, which the
+collector also counts as a reference. The security scan copies it into its snapshot as
+`original-sources.json` and reads each map's text from it, so findings name the original
+files. Old deployments and inline inputs keep their text in the maps.
 
 ## Snapshot version 2
 
@@ -144,8 +167,12 @@ deletes the prefix only for `bundle_stored` deployments. It must now delete it f
 evicted Worker deployment. `deleteWorkerBundle` costs one listing when the prefix is empty.
 
 A new collector, `collectWorkerModules`, runs after retention cleanup on each successful
-Worker deploy. It holds the project row lock (`FOR UPDATE`), like
-`withProjectAssetGcFence`:
+Worker deploy, before the asset orphan sweep, so a run that ends during that sweep has
+still collected. It first lists `worker-modules/{projectId}/` outside any transaction and
+keeps the keys uploaded more than an hour ago as candidates, using the window of
+`PENDING_UPLOAD_PROTECTION_SECONDS`. The window covers modules uploaded but not yet
+admitted, because a URL lives for 30 minutes. Then it holds the project row lock
+(`FOR UPDATE`), like `withProjectAssetGcFence`:
 
 1. **Referenced hashes.** The collector reads the `modules.json` of every deployment that
    is retained, `bundle_stored`, active, or not yet terminal. A missing file means a v1
@@ -153,10 +180,12 @@ Worker deploy. It holds the project row lock (`FOR UPDATE`), like
    in the payload of every `deployment_operations` row with `inputs_deleted = false`.
    That covers queued and running operations, and inputs that a waiting security scan
    holds.
-2. **Unreferenced objects.** It lists `worker-modules/{projectId}/` and deletes keys that
-   are not referenced and were uploaded more than an hour ago, using the window of
-   `PENDING_UPLOAD_PROTECTION_SECONDS`. The window covers modules uploaded but not yet
-   admitted, because a URL lives for 30 minutes.
+2. **Unreferenced objects.** It deletes the candidates that are not referenced. Before
+   each batch it locks the project row again, so a connection lost since, which released
+   the lock, fails that query and deletes nothing more. A stale listing only names
+   candidates: anything admitted since the listing is referenced by the time the lock is
+   held. A module deleted and uploaded again during the collection can be deleted with its
+   old listing entry; admission then reports it missing and the CLI uploads it once more.
 
 Project teardown deletes the store prefix with the project's other R2 prefixes, in
 `deleteProjectAssets`. A presigned PUT issued before teardown can still land afterwards, which is the same

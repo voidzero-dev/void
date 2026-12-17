@@ -1,7 +1,7 @@
 import { resolveEffectiveLayoutEntries } from './layout-resolution.ts';
 import type { PageBoundaryDefinition, PageScanResult } from './types.ts';
 
-export type BoundaryPlan = {
+type BoundaryPlan = {
   id: string;
   componentId: string;
   filePath: string;
@@ -10,17 +10,17 @@ export type BoundaryPlan = {
   source: string;
   layouts: Array<string>;
 };
-export type PageBoundaryPlans = {
-  notFound?: string;
-  notFoundErrors?: Array<string>;
+type PageBoundaryPlans = {
+  notFound?: string | undefined;
+  notFoundErrors?: Array<string> | undefined;
   errors: Array<string>;
   catches: Array<{ depth: number; plan: string }>;
 };
 export type BoundaryManifest = {
   plans: Record<string, BoundaryPlan>;
   pages: Record<string, PageBoundaryPlans>;
-  root?: string;
-  rootErrors?: Array<string>;
+  root?: string | undefined;
+  rootErrors?: Array<string> | undefined;
 };
 /** What the client manifest carries; the server companion stays out of it. */
 const planFields = ({ kind, directory, componentId, filePath }: PageBoundaryDefinition) => ({

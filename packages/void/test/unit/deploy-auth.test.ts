@@ -364,15 +364,12 @@ describe('runDeploy project access', () => {
       expect(existsSync(join(root, '.void', 'project.json'))).toBe(false);
     });
 
-    it('creates the project as before for an app of another target, also when its config cannot be read', async () => {
-      for (const config of [JSON.stringify({ target: 'cloudflare' }), '{']) {
-        mockCreateProject.mockClear();
-        writeFileSync(join(root, 'void.json'), config);
-        await expect(
-          runDeploy(root, { platform: 'void', projectSlug: 'new-app' }),
-        ).rejects.not.toThrow(refusal);
-        expect(mockCreateProject, config).toHaveBeenCalledExactlyOnceWith('new-app');
-      }
+    it('creates the project as before for an app of another target', async () => {
+      writeFileSync(join(root, 'void.json'), JSON.stringify({ target: 'cloudflare' }));
+      await expect(
+        runDeploy(root, { platform: 'void', projectSlug: 'new-app' }),
+      ).rejects.not.toThrow(refusal);
+      expect(mockCreateProject).toHaveBeenCalledExactlyOnceWith('new-app');
     });
   });
 

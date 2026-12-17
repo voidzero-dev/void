@@ -15,8 +15,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join, extname, relative, toSlash } from 'pathslash';
 import { build } from 'vite';
 import { findEnvFile } from '../codegen/env-types.ts';
-import { getDatabaseDialect, readConfig } from '../config.ts';
-import type { DatabaseDialect } from '../config.ts';
+import { readConfig } from '../config.ts';
 import type { MigrationPlanBundle } from '../migrations/plan.ts';
 import { voidDbBundlerPlugin } from '../plugin-drizzle.ts';
 import { readProjectPaths } from '../project-paths.ts';
@@ -128,7 +127,7 @@ export async function generateWrapper(
     const tmpDir = join(root, '.void', 'handlers');
     mkdirSync(tmpDir, { recursive: true });
     const config = readConfig(root);
-    const handlersSource = generateHandlersSource(root, features, getDatabaseDialect(config));
+    const handlersSource = generateHandlersSource(root, features);
     const handlersEntry = join(tmpDir, 'handlers.ts');
     writeFileSync(handlersEntry, handlersSource);
 
@@ -236,6 +235,10 @@ export async function generateWrapper(
   if (features.isr) {
     await bundleFrameworkIsr(root, workerDir);
   }
+  // The wrapper is the runtime's entry: it takes the credentials and strips them from every
+  // request before the framework sees it (record 0103). Platform binding calls carry the project
+  // token even when the app has no jobs, queues or migrations.
+  await bundleRuntimeEntry(root, workerDir);
 
   const isrBuildId = features.isr
     ? await hashWorkerFiles(
@@ -336,6 +339,37 @@ async function bundleFrameworkIsr(root: string, workerDir: string): Promise<void
         output: {
           entryFileNames: '__void_isr.mjs',
           chunkFileNames: '__void_isr-[hash].mjs',
+        },
+      },
+    },
+  });
+  for (const file of readdirSync(outDir)) {
+    copyFileSync(join(outDir, file), join(workerDir, file));
+  }
+}
+
+/** The runtime's entry, which the Void Worker shares, as `__void_runtime_entry.mjs`. */
+async function bundleRuntimeEntry(root: string, workerDir: string): Promise<void> {
+  const entry = fileURLToPath(import.meta.resolve('#self/runtime/void-header-boundary'));
+  const tmpDir = join(root, '.void', 'runtime-entry');
+  const outDir = join(tmpDir, 'out');
+  mkdirSync(tmpDir, { recursive: true });
+  await build({
+    root: tmpDir,
+    logLevel: 'silent',
+    ssr: { noExternal: true },
+    build: {
+      outDir,
+      emptyOutDir: true,
+      minify: false,
+      ssr: entry,
+      target: 'esnext',
+      rollupOptions: {
+        input: entry,
+        external: [/^cloudflare:/, /^node:/],
+        output: {
+          entryFileNames: '__void_runtime_entry.mjs',
+          chunkFileNames: '__void_runtime_entry-[hash].mjs',
         },
       },
     },
@@ -646,7 +680,7 @@ export async function bundleEntry(root: string, entry: string): Promise<WrapperR
 /** Clean up the temporary directories created while generating a deploy wrapper. */
 export function cleanupWrapper(root: string): void {
   const voidDir = join(root, '.void');
-  for (const directory of ['handlers', 'migration-handler', 'isr', 'bundle']) {
+  for (const directory of ['handlers', 'migration-handler', 'isr', 'runtime-entry', 'bundle']) {
     rmSync(join(voidDir, directory), { recursive: true, force: true });
   }
 }
@@ -688,6 +722,7 @@ function generateWrapperSource(
   if (features.queues.length > 0) {
     lines.push(`import { handleQueue, handleQueueRelay } from "./${handlersModule}";`);
   }
+  lines.push('import { enterVoidRuntime } from "./__void_runtime_entry.mjs";');
   if (migrations && migrations.length > 0) {
     lines.push(
       `import { createMigrationHandler } from "./__void_migration_handler.mjs";`,
@@ -696,140 +731,128 @@ function generateWrapperSource(
     );
   }
 
-  lines.push('');
+  lines.push(
+    '',
+    'async function wrappedFetch(request, env, ctx) {',
+    '  const url = new URL(request.url);',
+    // Asserted headers stay: behind a platform dispatch strips them, and on native Cloudflare a
+    // framework Worker receives them unchanged.
+    '  const __entry = enterVoidRuntime(request, env ?? {}, { stripAsserted: false });',
+    '  request = __entry.request;',
+    '  const __project = __entry.credentials.has("project");',
+  );
+  if (features.isr) {
+    lines.push(
+      '  env.__VOID_ISR_DEPLOYMENT_ID ??= __voidIsrDeploymentId(env);',
+      '  env.__VOID_ISR_HOST = url.hostname;',
+    );
+  }
 
-  // Wrap fetch if any intercepted routes are needed
-  const needsFetchWrap =
+  // Readiness probe — platform polls this to confirm the worker is live
+  // after WfP upload. Handled here (before original.fetch) so the user's
+  // framework handler doesn't route it to env.ASSETS, which returns CF's
+  // "Assets have not yet been deployed" stub during asset propagation
+  // and would trip the platform's probe.
+  if (
     features.readiness ||
     features.crons.length > 0 ||
     features.queues.length > 0 ||
-    (migrations && migrations.length > 0) ||
-    !!features.isr;
-
-  if (needsFetchWrap) {
+    features.hasMigrations
+  ) {
     lines.push(
-      'async function wrappedFetch(request, env, ctx) {',
-      '  const url = new URL(request.url);',
+      '  if (request.method === "GET" && url.pathname === "/__void/ready") {',
+      // An entry without a `fetch` handler (e.g. a framework build whose
+      // entry is a bare function) would fail every app request, so it must
+      // not pass the probe and get promoted.
+      '    if (typeof original?.fetch !== "function") {',
+      '      return Response.json({ ready: false, error: "worker entry has no fetch handler" }, { status: 503, headers: { "cache-control": "no-store" } });',
+      '    }',
+      `    return Response.json({ ready: true${features.versionMetadataBinding ? `, versionId: env[${JSON.stringify(features.versionMetadataBinding)}]?.id` : ''} }${features.versionMetadataBinding ? ', { headers: { "cache-control": "no-store" } }' : ''});`,
+      '  }',
     );
-    if (features.isr) {
-      lines.push(
-        '  env.__VOID_ISR_DEPLOYMENT_ID ??= __voidIsrDeploymentId(env);',
-        '  env.__VOID_ISR_HOST = url.hostname;',
-      );
-    }
-
-    // Readiness probe — platform polls this to confirm the worker is live
-    // after WfP upload. Handled here (before original.fetch) so the user's
-    // framework handler doesn't route it to env.ASSETS, which returns CF's
-    // "Assets have not yet been deployed" stub during asset propagation
-    // and would trip the platform's probe.
-    if (
-      features.readiness ||
-      features.crons.length > 0 ||
-      features.queues.length > 0 ||
-      features.hasMigrations
-    ) {
-      lines.push(
-        '  if (request.method === "GET" && url.pathname === "/__void/ready") {',
-        // An entry without a `fetch` handler (e.g. a framework build whose
-        // entry is a bare function) would fail every app request, so it must
-        // not pass the probe and get promoted.
-        '    if (typeof original?.fetch !== "function") {',
-        '      return Response.json({ ready: false, error: "worker entry has no fetch handler" }, { status: 503, headers: { "cache-control": "no-store" } });',
-        '    }',
-        `    return Response.json({ ready: true${features.versionMetadataBinding ? `, versionId: env[${JSON.stringify(features.versionMetadataBinding)}]?.id` : ''} }${features.versionMetadataBinding ? ', { headers: { "cache-control": "no-store" } }' : ''});`,
-        '  }',
-      );
-    }
-
-    if (features.queues.length > 0) {
-      lines.push(
-        '  if (request.method === "POST" && url.pathname === "/__void/queue") {',
-        '    const expected = env?.__VOID_PROXY_TOKEN;',
-        '    if (!expected || request.headers.get("x-void-internal") !== expected) {',
-        '      return Response.json({ error: "unauthorized" }, { status: 401 });',
-        '    }',
-        '    try {',
-        '      return Response.json(await handleQueueRelay(await request.json(), env, ctx));',
-        '    } catch {',
-        '      return Response.json({ error: "Invalid queue payload" }, { status: 400 });',
-        '    }',
-        '  }',
-      );
-    }
-
-    if (migrations && migrations.length > 0) {
-      lines.push(
-        '  if (request.method === "POST" && url.pathname === "/__void/migrate") {',
-        '    const handler = createMigrationHandler(env, __migrations);',
-        '    return handler(request);',
-        '  }',
-        '  if (request.method === "GET" && url.pathname === "/__void/migrate/capabilities") {',
-        '    const handler = createMigrationHandler(env, __migrations, undefined, __migrationPlanBundle);',
-        '    return handler(request);',
-        '  }',
-        '  if (request.method === "POST" && url.pathname === "/__void/migrate/app") {',
-        '    const handler = createMigrationHandler(env, __migrations, undefined, __migrationPlanBundle);',
-        '    return handler(request);',
-        '  }',
-        '  if (request.method === "GET" && url.pathname.startsWith("/__void/migrate/app/attempt/")) {',
-        '    const handler = createMigrationHandler(env, __migrations, undefined, __migrationPlanBundle);',
-        '    return handler(request);',
-        '  }',
-      );
-    }
-
-    // Cron handler
-    if (features.crons.length > 0) {
-      lines.push(
-        '  if (request.method === "POST" && url.pathname === "/__void/scheduled") {',
-        '    const __token = request.headers.get("x-void-internal");',
-        '    const __expected = env?.__VOID_PROXY_TOKEN || env?.CRON_SECRET;',
-        '    if (!__expected || __token !== __expected) {',
-        "      return new Response(JSON.stringify({ error: 'unauthorized' }), {",
-        '        status: 401,',
-        '        headers: { "Content-Type": "application/json" },',
-        '      });',
-        '    }',
-        '    try {',
-        '      const { cron, scheduledTime } = await request.json();',
-        '      const controller = { cron, scheduledTime, noRetry() {} };',
-        '      await handleScheduled(controller, env, ctx);',
-        '      return new Response(JSON.stringify({ ok: true }), {',
-        '        headers: { "Content-Type": "application/json" },',
-        '      });',
-        '    } catch (err) {',
-        '      return new Response(JSON.stringify({ error: String(err) }), {',
-        '        status: 500,',
-        '        headers: { "Content-Type": "application/json" },',
-        '      });',
-        '    }',
-        '  }',
-      );
-    }
-
-    if (features.isr) {
-      lines.push(
-        '  if (env.ISR_CACHE && request.headers.get("upgrade")?.toLowerCase() !== "websocket") {',
-        '    const cached = await handleFrameworkIsr(request, env, ctx, { ...__voidIsrPolicy, deploymentId: __voidIsrDeploymentId(env) }, (req) => original.fetch(req, env, ctx));',
-        '    if (cached) return cached;',
-        '  }',
-      );
-    }
-    lines.push('  return original.fetch(request, env, ctx);', '}', '');
   }
 
+  if (features.queues.length > 0) {
+    lines.push(
+      '  if (request.method === "POST" && url.pathname === "/__void/queue") {',
+      '    if (!__project) {',
+      '      return Response.json({ error: "unauthorized" }, { status: 401 });',
+      '    }',
+      '    try {',
+      '      return Response.json(await handleQueueRelay(await request.json(), env, ctx));',
+      '    } catch {',
+      '      return Response.json({ error: "Invalid queue payload" }, { status: 400 });',
+      '    }',
+      '  }',
+    );
+  }
+
+  if (migrations && migrations.length > 0) {
+    lines.push(
+      '  if (request.method === "POST" && url.pathname === "/__void/migrate") {',
+      '    const handler = createMigrationHandler(env, __migrations);',
+      '    return handler(request, __project);',
+      '  }',
+      '  if (request.method === "GET" && url.pathname === "/__void/migrate/capabilities") {',
+      '    const handler = createMigrationHandler(env, __migrations, undefined, __migrationPlanBundle);',
+      '    return handler(request, __project);',
+      '  }',
+      '  if (request.method === "POST" && url.pathname === "/__void/migrate/app") {',
+      '    const handler = createMigrationHandler(env, __migrations, undefined, __migrationPlanBundle);',
+      '    return handler(request, __project);',
+      '  }',
+      '  if (request.method === "GET" && url.pathname.startsWith("/__void/migrate/app/attempt/")) {',
+      '    const handler = createMigrationHandler(env, __migrations, undefined, __migrationPlanBundle);',
+      '    return handler(request, __project);',
+      '  }',
+    );
+  }
+
+  // Cron handler
+  if (features.crons.length > 0) {
+    lines.push(
+      '  if (request.method === "POST" && url.pathname === "/__void/scheduled") {',
+      // The project token when the platform set one, else `CRON_SECRET` on native Cloudflare.
+      '    if (!(env?.__VOID_PROXY_TOKEN ? __project : __entry.credentials.has("cron"))) {',
+      "      return new Response(JSON.stringify({ error: 'unauthorized' }), {",
+      '        status: 401,',
+      '        headers: { "Content-Type": "application/json" },',
+      '      });',
+      '    }',
+      '    try {',
+      '      const { cron, scheduledTime } = await request.json();',
+      '      const controller = { cron, scheduledTime, noRetry() {} };',
+      '      await handleScheduled(controller, env, ctx);',
+      '      return new Response(JSON.stringify({ ok: true }), {',
+      '        headers: { "Content-Type": "application/json" },',
+      '      });',
+      '    } catch (err) {',
+      '      return new Response(JSON.stringify({ error: String(err) }), {',
+      '        status: 500,',
+      '        headers: { "Content-Type": "application/json" },',
+      '      });',
+      '    }',
+      '  }',
+    );
+  }
+
+  if (features.isr) {
+    lines.push(
+      '  if (env.ISR_CACHE && request.headers.get("upgrade")?.toLowerCase() !== "websocket") {',
+      '    const cached = await handleFrameworkIsr(request, env, ctx, { ...__voidIsrPolicy, deploymentId: __voidIsrDeploymentId(env) }, (req) => original.fetch(req, env, ctx));',
+      '    if (cached) return cached;',
+      '  }',
+    );
+  }
   lines.push(
+    '  return original.fetch(request, env, ctx);',
+    '}',
+    '',
     'export default {',
     // Keep the entry's own handlers, such as email or tail; Void's handlers below take precedence.
     '  ...original,',
+    '  fetch: wrappedFetch,',
   );
-
-  if (needsFetchWrap) {
-    lines.push('  fetch: wrappedFetch,');
-  } else {
-    lines.push('  fetch: original.fetch,');
-  }
 
   if (features.crons.length > 0) {
     lines.push(
@@ -852,21 +875,13 @@ function generateWrapperSource(
   return lines.join('\n');
 }
 
-function generateHandlersSource(
-  root: string,
-  features: WrapperFeatures,
-  dialect: DatabaseDialect,
-): string {
+function generateHandlersSource(root: string, features: WrapperFeatures): string {
   const lines: Array<string> = [];
   const paths = readProjectPaths(root);
-  // PostgreSQL and MySQL jobs run each event in Void's request scope, as a Void app's do, so
-  // void/db keeps one pool for the event instead of opening one for each query. D1 jobs keep
-  // their reads on the primary: in a request scope, void/db reads D1 through a replica-capable
-  // session.
-  const scoped = dialect !== 'sqlite';
-  if (scoped) {
-    lines.push(`import { withRuntimeEnv } from ${JSON.stringify(envModuleFile)};`);
-  }
+  // Each cron run and queue batch runs as one request, as a Void app's do, so request-scoped state
+  // starts fresh for each and void/db keeps one PostgreSQL or MySQL pool for the event instead of
+  // opening one for each query. D1 reads stay on the primary, as in the framework's requests.
+  lines.push(`import { withFrameworkRequest } from ${JSON.stringify(envModuleFile)};`);
   // The app's entry loads env.ts when the Worker starts, and the copy of `void/env` that
   // registers it publishes its `_prepareEnv`. Jobs bundle their own copy apart from the app, so
   // they prepare the env through that one, and their reads serve the values it resolved.
@@ -881,12 +896,7 @@ function generateHandlersSource(
       lines.push(`import cronHandler${i} from "${absPath}";`);
     }
 
-    lines.push(
-      '',
-      scoped
-        ? 'async function __runScheduled(controller, env, ctx) {'
-        : 'export async function handleScheduled(controller, env, ctx) {',
-    );
+    lines.push('', 'async function __runScheduled(controller, env, ctx) {');
     if (prepareEnv) {
       lines.push(prepareEnv);
     }
@@ -912,14 +922,10 @@ function generateHandlersSource(
       '  const errors = results.filter(result => result.status === "rejected").map(result => result.reason);',
       '  if (errors.length) throw new AggregateError(errors, "Scheduled jobs failed");',
       '}',
+      'export function handleScheduled(controller, env, ctx) {',
+      '  return withFrameworkRequest(env, () => __runScheduled(controller, env, ctx), ctx);',
+      '}',
     );
-    if (scoped) {
-      lines.push(
-        'export function handleScheduled(controller, env, ctx) {',
-        '  return withRuntimeEnv(env, () => __runScheduled(controller, env, ctx));',
-        '}',
-      );
-    }
   }
 
   // Queue handlers
@@ -939,9 +945,7 @@ function generateHandlersSource(
         cloudflareNames && queueNames.map((name) => cloudflareQueueName(name, cloudflareNames)),
       ),
       '',
-      scoped
-        ? 'async function __runQueue(batch, env, ctx) {'
-        : 'export async function handleQueue(batch, env, ctx) {',
+      'async function __runQueue(batch, env, ctx) {',
     );
     if (prepareEnv) {
       lines.push(prepareEnv);
@@ -969,15 +973,13 @@ function generateHandlersSource(
         `      return;`,
       );
     }
-    lines.push('  }', '}');
-    if (scoped) {
-      lines.push(
-        'export function handleQueue(batch, env, ctx) {',
-        '  return withRuntimeEnv(env, () => __runQueue(batch, env, ctx));',
-        '}',
-      );
-    }
-    lines.push(`
+    lines.push(
+      '  }',
+      '}',
+      'export function handleQueue(batch, env, ctx) {',
+      '  return withFrameworkRequest(env, () => __runQueue(batch, env, ctx), ctx);',
+      '}',
+      `
 export async function handleQueueRelay(payload, env, ctx) {
   if (!payload || typeof payload.queue !== "string" || !Array.isArray(payload.messages) ||
     payload.messages.some(m => !m || typeof m.id !== "string" || typeof m.timestamp !== "string" || !Number.isFinite(Date.parse(m.timestamp)))) {
@@ -1005,7 +1007,8 @@ export async function handleQueueRelay(payload, env, ctx) {
     ok = false;
   }
   return { ok, ...(decisions.size ? { decisions: Object.fromEntries(decisions) } : {}) };
-}`);
+}`,
+    );
   }
 
   return lines.join('\n');

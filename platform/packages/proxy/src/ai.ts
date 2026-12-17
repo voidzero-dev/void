@@ -2,7 +2,14 @@ import { isRecord } from '@void/deploy-core';
 import type { AiLoggingMode } from '@void/platform/ai-logging';
 import { deriveAiUsageTag } from '@voidcloud/api/proxy-token';
 import { Hono } from 'hono';
-import { applyAiLoggingHeaders, bindingAiLogging, readAiLoggingMode } from './ai-logging.ts';
+import {
+  aiLoggingRefusalResponse,
+  applyAiLoggingHeaders,
+  bindingAiLogging,
+  readAiLoggingMode,
+  readProjectAiLoggingMode,
+} from './ai-logging.ts';
+import type { AiLoggingRefusal } from './ai-logging.ts';
 import { asRecord, asString } from './body.ts';
 import type { ProxyEnv } from './types.ts';
 
@@ -11,6 +18,11 @@ const PROVIDER_AUTH_DEFAULTS = new Map([
   ['google-ai-studio', { header: 'x-goog-api-key', prefix: '' }],
 ]);
 const VOID_FILE_MARKER = '__voidFile';
+// A provider name, built-in or `custom-*`, is one word-and-hyphen segment
+// of the gateway URL. Anything else could point the app's provider
+// key at another gateway or endpoint in the installation's account.
+const GATEWAY_PROVIDER = /^[a-z0-9][\w-]*$/i;
+const PROVIDER_METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'];
 
 type SerializedFileInput = Readonly<{
   [VOID_FILE_MARKER]: true;
@@ -64,28 +76,39 @@ function base64ToBytes(base64: string): Uint8Array<ArrayBuffer> {
 }
 
 function gatewayEndpointUrl(baseUrl: string, endpoint: string): string {
-  const normalizedBase = baseUrl.endsWith('/') ? baseUrl.slice(0, -1) : baseUrl;
-  const normalizedEndpoint = endpoint.startsWith('/') ? endpoint.slice(1) : endpoint;
-  return `${normalizedBase}/${normalizedEndpoint}`;
+  return `${baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`}${endpoint}`;
 }
 
-function isUnsafeProviderPath(path: string): boolean {
-  if (/^(?:[a-z][a-z0-9+.-]*:)?\/\//i.test(path) || path.includes('\\')) {
-    return true;
-  }
+const PROVIDER_ROOT = 'https://gateway.invalid/provider/';
 
+/**
+ * `path` resolved relative to the provider, or null when it isn't a relative
+ * path that stays under it. Only the parsed URL can say where a request goes:
+ * parsing drops tab, LF and CR and resolves `..`, `%2e` and `\` segments.
+ * Resolution doesn't depend on the base, so a fixed root stands in for the
+ * gateway, and the normalized result can't climb out of the real base URL.
+ */
+function providerEndpoint(path: string): string | null {
+  // An absolute or protocol-relative URL, a backslash or a malformed escape
+  // is not a relative path, wherever it would resolve. An encoded slash or
+  // backslash would hide a `..` from this check from any gateway that
+  // decodes it before routing; provider APIs use real slashes.
   const pathname = path.split(/[?#]/, 1)[0] ?? '';
-  for (const segment of pathname.split('/')) {
-    try {
-      if (decodeURIComponent(segment) === '..') {
-        return true;
-      }
-    } catch {
-      return true;
-    }
+  if (
+    /^(?:[a-z][a-z0-9+.-]*:)?\/\//i.test(path) ||
+    path.includes('\\') ||
+    /%2f|%5c/i.test(pathname)
+  ) {
+    return null;
   }
-
-  return false;
+  try {
+    decodeURIComponent(pathname);
+  } catch {
+    return null;
+  }
+  // Appending keeps the root's origin; the path can only add to it.
+  const url = new URL(`${PROVIDER_ROOT}${path.startsWith('/') ? path.slice(1) : path}`);
+  return url.href.startsWith(PROVIDER_ROOT) ? url.href.slice(PROVIDER_ROOT.length) : null;
 }
 
 function providerBody(value: unknown): SerializedProviderBody {
@@ -227,6 +250,35 @@ interface GatewayOptions {
   };
   extraHeaders?: Record<string, unknown>;
   sessionOptions?: Record<string, unknown>;
+}
+
+/**
+ * Gateway options for a project's AI binding call: the project's logging setting, the platform
+ * gateway and the project's usage tag. `/ai/run`, `/ai/toMarkdown` and the `WorkersAi` binding
+ * share it, so `void/ai` and an app's own binding meter and log the same way.
+ */
+export async function projectGatewayOptions(
+  env: Pick<ProxyEnv['Bindings'], 'ROUTING' | 'JWT_SECRET' | 'AI_GATEWAY_ID'>,
+  projectId: string,
+  value: unknown,
+): Promise<
+  | Readonly<{ ok: true; options: GatewayOptions }>
+  | Readonly<{ ok: false; refusal: AiLoggingRefusal }>
+> {
+  const logging = await readProjectAiLoggingMode(env, projectId);
+  if (!logging.ok) {
+    return logging;
+  }
+  return {
+    ok: true,
+    options: gatewayOptions(
+      value,
+      projectId,
+      await deriveAiUsageTag(env.JWT_SECRET, projectId),
+      env.AI_GATEWAY_ID ?? DEFAULT_GATEWAY_ID,
+      logging.mode,
+    ),
+  };
 }
 
 /** Options for an AI binding call that goes through the project-tagged platform gateway. */
@@ -450,17 +502,11 @@ ai.post('/run', async (context) => {
     return context.json({ error: 'model required' }, 400);
   }
 
-  const logging = await readAiLoggingMode(context);
-  if (!logging.ok) {
-    return logging.response;
+  const gateway = await projectGatewayOptions(context.env, projectId, body.options);
+  if (!gateway.ok) {
+    return aiLoggingRefusalResponse(context, gateway.refusal);
   }
-  const options = gatewayOptions(
-    body.options,
-    projectId,
-    await deriveAiUsageTag(context.env.JWT_SECRET, projectId),
-    context.env.AI_GATEWAY_ID ?? DEFAULT_GATEWAY_ID,
-    logging.mode,
-  );
+  const { options } = gateway;
 
   try {
     const result = await context.env.AI.run(model, body.inputs, {
@@ -483,7 +529,7 @@ ai.post('/provider', async (context) => {
   const projectId = context.get('projectId');
   const provider = asString(body.provider);
   const path = asString(body.path);
-  const method = asString(body.method) ?? 'POST';
+  const method = (asString(body.method) ?? 'POST').toUpperCase();
   const providerKey = asString(body.providerKey);
   const apiKeyHeader = asString(body.apiKeyHeader);
   const apiKeyPrefix = asString(body.apiKeyPrefix);
@@ -491,13 +537,20 @@ ai.post('/provider', async (context) => {
   if (!provider) {
     return context.json({ error: 'provider required' }, 400);
   }
+  if (!GATEWAY_PROVIDER.test(provider)) {
+    return context.json({ error: 'provider must be an AI Gateway provider name' }, 400);
+  }
+  if (!PROVIDER_METHODS.includes(method)) {
+    return context.json({ error: `method must be one of ${PROVIDER_METHODS.join(', ')}` }, 400);
+  }
   if (!path) {
     return context.json({ error: 'path required' }, 400);
   }
   if (!providerKey) {
     return context.json({ error: 'providerKey required' }, 400);
   }
-  if (isUnsafeProviderPath(path)) {
+  const endpoint = providerEndpoint(path);
+  if (endpoint === null) {
     return context.json({ error: 'path must be relative' }, 400);
   }
 
@@ -520,7 +573,7 @@ ai.post('/provider', async (context) => {
       contentType: requestBody.contentType,
     });
     applyAiLoggingHeaders(headers, logging.mode);
-    const response = await fetch(gatewayEndpointUrl(baseUrl, path), {
+    const response = await fetch(gatewayEndpointUrl(baseUrl, endpoint), {
       method,
       headers,
       body: requestBody.body,
@@ -566,17 +619,11 @@ ai.post('/models', async (context) => {
 ai.post('/toMarkdown', async (context) => {
   const body = context.get('body');
   const projectId = context.get('projectId');
-  const logging = await readAiLoggingMode(context);
-  if (!logging.ok) {
-    return logging.response;
+  const gateway = await projectGatewayOptions(context.env, projectId, body.options);
+  if (!gateway.ok) {
+    return aiLoggingRefusalResponse(context, gateway.refusal);
   }
-  const options = gatewayOptions(
-    body.options,
-    projectId,
-    await deriveAiUsageTag(context.env.JWT_SECRET, projectId),
-    context.env.AI_GATEWAY_ID ?? DEFAULT_GATEWAY_ID,
-    logging.mode,
-  );
+  const { options } = gateway;
   try {
     const result = await context.env.AI.toMarkdown(body.inputs, options);
     return context.json(result);

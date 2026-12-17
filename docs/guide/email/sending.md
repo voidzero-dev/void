@@ -202,7 +202,9 @@ if (result.ok) {
 }
 ```
 
-For 30 days, repeating a key with the same payload returns its recorded outcome without another provider submission. Reusing it with a different payload returns `IDEMPOTENCY_CONFLICT`. A lost response or interrupted provider request can return `OUTCOME_UNKNOWN`; check `void email logs` or repeat the same key. A new key creates a new send and can produce a duplicate. Native Cloudflare binding sends do not support platform idempotency keys.
+For 30 days, repeating a key with the same payload returns its recorded outcome without another provider submission. Reusing it with a different payload returns `IDEMPOTENCY_CONFLICT`. A lost response or interrupted provider request can return `OUTCOME_UNKNOWN`; check `void email logs` or repeat the same key. A new key creates a new send and can produce a duplicate.
+
+Idempotency keys need a Void platform. On your own Cloudflare account, the `SEND_EMAIL` binding cannot deduplicate, so a send with `idempotencyKey` returns `PLATFORM_REQUIRED` and nothing is sent. Remove the key there, or deploy to a Void platform.
 
 | Code                     | Meaning                                                        |
 | ------------------------ | -------------------------------------------------------------- |
@@ -213,6 +215,7 @@ For 30 days, repeating a key with the same payload returns its recorded outcome 
 | `MIME_ERROR`             | The message is invalid or exceeds a size limit.                |
 | `QUOTA_EXCEEDED`         | A platform or provider quota has been reached.                 |
 | `IDEMPOTENCY_CONFLICT`   | The key was already used for another payload.                  |
+| `PLATFORM_REQUIRED`      | `idempotencyKey` was used outside a Void platform; not sent.   |
 | `OUTCOME_UNKNOWN`        | The send may have reached the provider; do not blindly resend. |
 | `UPSTREAM_ERROR`         | The provider or platform refused the request.                  |
 

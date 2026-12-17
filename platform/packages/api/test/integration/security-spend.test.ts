@@ -22,6 +22,7 @@ import {
   handleSecurityModelRequest,
   loadSecurityModelScan,
   SECURITY_STOP_HEADER,
+  SECURITY_WRAP_UP_HEADER,
 } from '../../src/security/model-proxy.ts';
 import type { SecurityModelProxyDeps } from '../../src/security/model-proxy.ts';
 import { changeSecurityPolicy, readSecurityPolicyLenient } from '../../src/security/policy.ts';
@@ -38,7 +39,7 @@ import type { TestEnv } from './helpers.ts';
 import { liveProject, saveSecurityPolicy } from './security-fixtures.ts';
 
 const CF = '@cf/zai-org/glm-5.3';
-const DEEPSEEK = '@cf/deepseek-ai/deepseek-v4.1-flash-1017';
+const DEEPSEEK = '@cf/deepseek-ai/deepseek-v4.1-flash-1214';
 const OPUS = 'anthropic/claude-opus-5.5';
 const NOV = '2026-11-01';
 const NOW = Date.parse('2026-11-18T12:00:00.000Z');
@@ -188,13 +189,20 @@ describe('per-scan model holds on real SQL', () => {
     await expect(holdSecurityModelCall(env.db, december)).resolves.toMatchObject({
       reason: 'spend',
     });
-    await settleSecurityModelCall(env.db, {
+    const settled = await settleSecurityModelCall(env.db, {
       ...input,
       month: NOV,
       holdNano: 120,
       actualNano: 40,
       inputTokens: 150,
       outputTokens: 10,
+    });
+    // The row after the call, for the model proxy's wrap-up check.
+    expect(settled.scan).toEqual({
+      meteredNano: 40,
+      reservedNano: 100,
+      tokensIn: 150,
+      tokensOut: 10,
     });
     expect(await scanRow(input.scanId)).toMatchObject({
       metered_nano_usd: 40,
@@ -436,6 +444,42 @@ describe('model proxy on real SQL', () => {
     expect(stopped.status).toBe(429);
     expect(stopped.headers.get(SECURITY_STOP_HEADER)).toBe('budget');
     expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  test('asks Engine B to wrap up when the spend limit or the wall clock fits about one more call', async () => {
+    const p = await project('spend-wrap-up');
+    await scan(p.id, p.deploymentId, 'ss_1', { reserved_nano_usd: 2 * USD });
+    await savePolicy({});
+    let estimate = 0;
+    const proxy = deps({
+      ai: {
+        run: async () => ({ response: 'ok', usage: { prompt_tokens: 100, completion_tokens: 10 } }),
+      } as unknown as Ai,
+      hold: (input) => {
+        estimate = input.estimateNano;
+        return holdSecurityModelCall(env.db, input);
+      },
+    });
+    const wrapUp = async (scanId: string) => {
+      const response = await handleSecurityModelRequest(proxy, scanId, 1, chat());
+      expect(response.status).toBe(200);
+      return response.headers.get(SECURITY_WRAP_UP_HEADER);
+    };
+    expect(await wrapUp('ss_1')).toBeNull();
+    // The next call still fits, the one after it may not.
+    const { metered_nano_usd: metered } = await scanRow('ss_1');
+    await env.db
+      .update(securityScans)
+      .set({ reserved_nano_usd: metered + 2 * estimate })
+      .where(eq(securityScans.id, 'ss_1'));
+    expect(await wrapUp('ss_1')).toBe('spend');
+    // Claimed 10:00 with a lease to 13:00 (2 x 1 h 27.5 min + 5 min): its wall clock ended 11:27:30.
+    const q = await project('spend-wrap-up-time');
+    await scan(q.id, q.deploymentId, 'ss_2', {
+      reserved_nano_usd: 2 * USD,
+      started_at: '2026-11-18T10:00:00.000Z',
+    });
+    expect(await wrapUp('ss_2')).toBe('time');
   });
 
   test.each([

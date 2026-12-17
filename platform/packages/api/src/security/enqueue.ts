@@ -18,8 +18,10 @@ import { errorMessage } from '../zero-trust/errors.ts';
 import { installationZeroTrustProtects, readSecurityPolicyLenient } from './policy.ts';
 import {
   readSecurityProjectPolicyOverride,
+  SECURITY_NO_SOURCE_SKIP_REASON,
   SECURITY_NOT_SELECTED_SKIP_REASON,
   SECURITY_PROJECT_POLICY_SKIP_REASON,
+  securityProjectHasNoSource,
 } from './project-policy.ts';
 import {
   SECURITY_PUBLIC_REQUEST_OPEN_STATES,
@@ -53,6 +55,11 @@ const COPY_TIMEOUT_MS = 30_000;
 
 export function securityScanInputPrefix(projectId: string, deploymentId: string): string {
   return `security-scans/${projectId}/${deploymentId}/`;
+}
+
+/** Where a snapshot keeps the deployment's original sources, written before `modules.json`. */
+export function securityScanOriginalSourcesKey(prefix: string): string {
+  return `${prefix}original-sources.json`;
 }
 
 export function securityScanProjectPrefix(projectId: string): string {
@@ -179,6 +186,7 @@ async function enqueueInSavepoint(
     .select({
       slug: projects.slug,
       status: projects.status,
+      type: projects.type,
       suspended: users.suspended_reason,
       ztStatus: projectZeroTrust.status,
       desired: projectZeroTrust.desired_protected,
@@ -249,7 +257,10 @@ async function enqueueInSavepoint(
     )
     .limit(1);
   // An open public request makes every live deploy its gate scan (§5.5, D46), whatever
-  // the mode or project rule, and follows the new live deployment.
+  // the mode or project rule, and follows the new live deployment. A static or SPA site
+  // (`projects.type`, set by this cutover) has no source code: its row is skipped
+  // (`no_source`), holds no input, and is no gate scan.
+  const noSource = securityProjectHasNoSource(project.type);
   if (openRequest) {
     await tx
       .update(securityPublicRequests)
@@ -260,19 +271,22 @@ async function enqueueInSavepoint(
       })
       .where(eq(securityPublicRequests.id, openRequest.id));
   }
-  const trigger: SecurityScanTrigger = openRequest ? 'gate' : input.trigger;
+  const gateScan = openRequest !== undefined && !noSource;
+  const trigger: SecurityScanTrigger = gateScan ? 'gate' : input.trigger;
   const override = await readSecurityProjectPolicyOverride(tx, projectId);
   // A skipped row keeps a copy of the code (after the commit), so a later gate scan, rescan
   // or backfill can read this deployment. Under `selected`, an `inherit` project is skipped.
-  const skipReason = openRequest
-    ? null
-    : override === 'never'
-      ? SECURITY_PROJECT_POLICY_SKIP_REASON
-      : policy.mode === 'selected' && override !== 'always'
-        ? SECURITY_NOT_SELECTED_SKIP_REASON
-        : policy.mode === 'public' && isProtected && override !== 'always'
-          ? 'protected'
-          : null;
+  const skipReason = noSource
+    ? SECURITY_NO_SOURCE_SKIP_REASON
+    : openRequest
+      ? null
+      : override === 'never'
+        ? SECURITY_PROJECT_POLICY_SKIP_REASON
+        : policy.mode === 'selected' && override !== 'always'
+          ? SECURITY_NOT_SELECTED_SKIP_REASON
+          : policy.mode === 'public' && isProtected && override !== 'always'
+            ? 'protected'
+            : null;
   const skipped = skipReason !== null;
   const [operation] = await tx
     .select({ prefix: deploymentOperations.input_prefix })
@@ -285,7 +299,7 @@ async function enqueueInSavepoint(
       ),
     )
     .limit(1);
-  const inputPrefix = operation?.prefix ?? null;
+  const inputPrefix = noSource ? null : (operation?.prefix ?? null);
   const scanId = generateId('scan');
   // Coalesce (§6.2): the new row replaces a waiting scan and keeps its place in the
   // queue. A running scan and a local check (M32) are never replaced.
@@ -317,13 +331,17 @@ async function enqueueInSavepoint(
     status,
     status_reason: skipReason,
     trigger,
-    public_request_id: openRequest?.id ?? null,
+    public_request_id: gateScan ? openRequest.id : null,
     input_prefix: inputPrefix,
     policy_mode_at_enqueue: policy.mode,
     public_at_enqueue: !isProtected,
     first_queued_at: skipped ? null : (firstQueuedAt ?? sql`now()`),
     finished_at: skipped ? sql`now()` : null,
   });
+  // Nothing is owed after the commit: no copy, no queue.
+  if (noSource) {
+    return null;
+  }
   return { scanId, projectId, deploymentId, status, trigger, inputPrefix };
 }
 
@@ -331,12 +349,14 @@ async function enqueueInSavepoint(
  * After the commit: copy Worker modules nothing else keeps (inline `workerFiles`, and a
  * skipped row so a later gate, rescan or exposure catch-up scan can read them), then
  * move the row to `queued` and poke. A failed copy ends the row `failed (input_missing)`. Never throws.
+ * `originalSources` (a store deploy's) goes with the modules, so a later scan reads the files.
  */
 export async function finishSecurityScanEnqueue(
   env: Pick<ApiEnv['Bindings'], 'STATIC_ASSETS_R2' | 'SECURITY_SCAN_SCHEDULER'>,
   db: DbOrTx,
   scan: SecurityScanEnqueued | null,
   modules: ReadonlyArray<WorkerModule> = [],
+  originalSources?: WorkerModule,
 ): Promise<void> {
   if (!scan) {
     return;
@@ -345,7 +365,7 @@ export async function finishSecurityScanEnqueue(
   try {
     const copy =
       modules.length > 0 && (scan.status === 'skipped' || scan.inputPrefix === null)
-        ? await copySecurityScanModules(env.STATIC_ASSETS_R2, scan, modules)
+        ? await copySecurityScanModules(env.STATIC_ASSETS_R2, scan, modules, originalSources)
         : null;
     if (scan.status === 'skipped') {
       if (copy?.ok) {
@@ -426,14 +446,18 @@ export async function pokeSecurityScanScheduler(
 
 type CopyResult = Readonly<{ ok: true; key: string }> | Readonly<{ ok: false; reason: string }>;
 
-/** `modules/{i}`, then `modules.json` last (a copy without it is incomplete); 50 MB, 30 s. */
+/**
+ * `modules/{i}` and the original sources, then `modules.json` last (a copy without it is
+ * incomplete); 50 MB together, 30 s.
+ */
 async function copySecurityScanModules(
   r2: R2Bucket,
   scan: SecurityScanEnqueued,
   modules: ReadonlyArray<WorkerModule>,
+  originalSources: WorkerModule | undefined,
 ): Promise<CopyResult> {
   const prefix = securityScanInputPrefix(scan.projectId, scan.deploymentId);
-  const total = modules.reduce((sum, module) => sum + module.size, 0);
+  const total = modules.reduce((sum, module) => sum + module.size, originalSources?.size ?? 0);
   if (total > SECURITY_SCAN_COPY_MAX_BYTES) {
     console.warn('[security-scan] Worker modules too large to copy for the scan', {
       scanId: scan.scanId,
@@ -455,6 +479,12 @@ async function copySecurityScanModules(
       const key = `${prefix}modules/${index}`;
       await r2.put(key, withKnownLength(await module.open(), module.size));
       entries.push({ name: module.name, type: module.type, size: module.size, key });
+    }
+    if (originalSources && !stopped) {
+      await r2.put(
+        securityScanOriginalSourcesKey(prefix),
+        withKnownLength(await originalSources.open(), originalSources.size),
+      );
     }
     if (stopped) {
       return { ok: false, reason: 'timeout' };

@@ -7,6 +7,7 @@ import { R2_CONCURRENCY, abortable, uploadPool } from './concurrency.ts';
 import { isrObjectPrefix } from './isr-store.ts';
 import { recentAssetDeploymentsKey } from './routing-records.ts';
 import type { AssetConfig } from './types.ts';
+import { consumeStream } from './worker-upload.ts';
 
 class AssetUploadError extends Error {
   constructor(
@@ -91,7 +92,7 @@ const ASSET_BUCKET_UPLOAD_RETRY_DELAY_MS = 1000;
 const MAX_UPLOAD_RETRIES = 5; // 5 retries + 1 initial = 6 total tries (matching Wrangler)
 const UPLOAD_CONCURRENCY = 3;
 /** Maximum concurrent static-asset storage operations per deploy. */
-export const STATIC_ASSET_UPLOAD_CONCURRENCY = 4;
+const STATIC_ASSET_UPLOAD_CONCURRENCY = 4;
 const GATEWAY_BACKOFF_BASE_MS = 5000;
 const MAX_GATEWAY_ERRORS = 5; // start counting attempts after this many 524s (4 free retries)
 
@@ -240,10 +241,52 @@ export function assetReadTimer() {
 export type AssetReadTimer = ReturnType<typeof assetReadTimer>;
 
 /**
+ * Upload slots for asset buckets. A bucket holds its files in memory only
+ * while it holds a slot, so the slots bound the asset bytes an isolate holds.
+ * Uploads that run at the same time, such as the hosts of one batch of custom
+ * Durable Object moves, share one set, so together they hold at most
+ * UPLOAD_CONCURRENCY buckets. On a CF gateway error (524) every user of the
+ * set drops to one slot.
+ */
+export type AssetUploadSlots = Readonly<{
+  acquire(): Promise<void>;
+  release(): void;
+  /** Drop to one slot, and let waiters recheck. */
+  throttle(): void;
+}>;
+
+export function assetUploadSlots(): AssetUploadSlots {
+  let concurrency = UPLOAD_CONCURRENCY;
+  let active = 0;
+  const waiters: Array<() => void> = [];
+  return {
+    async acquire() {
+      while (active >= concurrency) {
+        await new Promise<void>((resolve) => {
+          waiters.push(resolve);
+        });
+      }
+      active++;
+    },
+    release() {
+      active--;
+      waiters.shift()?.();
+    },
+    throttle() {
+      concurrency = 1;
+      while (waiters.length > 0) {
+        waiters.shift()?.();
+      }
+    },
+  };
+}
+
+/**
  * Step 2: Upload asset file contents for each bucket.
  *
- * Buckets are uploaded concurrently (up to UPLOAD_CONCURRENCY). A bucket's
- * files are loaded only once it holds an upload slot, and are dropped once it
+ * Buckets are uploaded concurrently, each holding one of `slots` (up to
+ * UPLOAD_CONCURRENCY, shared with any other upload given the same slots). A
+ * bucket's files are loaded only once it holds a slot, and are dropped once it
  * is sent or before it waits to retry, so memory holds at most
  * UPLOAD_CONCURRENCY buckets rather than every asset. On CF gateway
  * errors (524), concurrency drops to 1 and gateway-specific backoff applies.
@@ -254,16 +297,19 @@ export async function uploadAssetBuckets(
   accountId: string,
   jwt: string,
   buckets: ReadonlyArray<ReadonlyArray<string>>,
-  load: (hash: string) => Promise<AssetEntry | undefined>,
+  /** Stops reading once `signal` aborts: its bucket failed, or a read in any bucket did. */
+  load: (hash: string, signal: AbortSignal) => Promise<AssetEntry | undefined>,
   {
     retryDelayMs = ASSET_BUCKET_UPLOAD_RETRY_DELAY_MS,
     gatewayDelayMs = GATEWAY_BACKOFF_BASE_MS,
     readTimer = assetReadTimer(),
+    slots = assetUploadSlots(),
   }: {
     retryDelayMs?: number;
     gatewayDelayMs?: number;
     /** Times the loader's store reads; pack and in-memory hits are not reads. */
     readTimer?: AssetReadTimer;
+    slots?: AssetUploadSlots;
   } = {},
 ): Promise<string> {
   if (!buckets.some((bucket) => bucket.length > 0)) {
@@ -276,28 +322,6 @@ export async function uploadAssetBuckets(
   const startedAt = Date.now();
   let uploadedFiles = 0;
   let uploadedBytes = 0;
-
-  // Adaptive concurrency — shared across bucket tasks, drops to 1 on 524
-  let concurrency = UPLOAD_CONCURRENCY;
-  let activeCount = 0;
-  const waiters: Array<() => void> = [];
-
-  async function acquireSlot(): Promise<void> {
-    while (activeCount >= concurrency) {
-      await new Promise<void>((resolve) => {
-        waiters.push(resolve);
-      });
-    }
-    activeCount++;
-  }
-
-  function releaseSlot(): void {
-    activeCount--;
-    const next = waiters.shift();
-    if (next) {
-      next();
-    }
-  }
 
   async function uploadBucket(bucket: ReadonlyArray<string>, bucketIndex: number): Promise<void> {
     console.log(
@@ -315,7 +339,7 @@ export async function uploadAssetBuckets(
         return;
       }
 
-      await acquireSlot();
+      await slots.acquire();
       try {
         reads.signal.throwIfAborted();
         const readStartedAt = Date.now();
@@ -365,7 +389,7 @@ export async function uploadAssetBuckets(
           break;
         }
       } finally {
-        releaseSlot();
+        slots.release();
       }
       // Drop the files while waiting, so a bucket holds them only with a slot;
       // the retry reads them again.
@@ -383,10 +407,7 @@ export async function uploadAssetBuckets(
 
       if (lastErr instanceof AssetUploadError && lastErr.status === 524) {
         // Gateway error — throttle concurrency + additional backoff
-        concurrency = 1;
-        while (waiters.length > 0) {
-          waiters.shift()?.();
-        }
+        slots.throttle();
 
         await new Promise((resolve) => {
           setTimeout(resolve, Math.pow(2, bucketGatewayErrors) * gatewayDelayMs);
@@ -510,15 +531,16 @@ type AssetUploadPart = Readonly<{
 async function resolveAssetUploadParts(
   bucket: ReadonlyArray<string>,
   bucketIndex: number,
-  load: (hash: string) => Promise<AssetEntry | undefined>,
+  load: (hash: string, signal: AbortSignal) => Promise<AssetEntry | undefined>,
   signal: AbortSignal,
 ): Promise<ReadonlyArray<AssetUploadPart>> {
   const parts: Array<AssetUploadPart> = [];
   await uploadPool(
     bucket,
     R2_CONCURRENCY,
-    async (hash, index) => {
-      const entry = await load(hash);
+    async (hash, index, reads) => {
+      // A load that ignores its signal is not waited on once the pool stops.
+      const entry = await abortable(load(hash, reads), reads);
       if (!entry) {
         throw new AssetHashMissError(
           `[assets] bucket ${bucketIndex}: hash ${hash} requested by CF but not found. ` +
@@ -631,11 +653,16 @@ export function computeAssetHash(content: ArrayBuffer, filePath: string): string
   return digestToAssetHash(hasher.finalize());
 }
 
-/** Verify large R2 objects without retaining the body or a whole base64 copy. */
+/**
+ * Verify large R2 objects without retaining the body or a whole base64 copy.
+ * The read stops, and the body is cancelled, after two minutes or once
+ * `signal` aborts.
+ */
 export async function computeAssetStreamHashes(
   body: ReadableStream<Uint8Array>,
   paths: ReadonlyArray<string>,
   maxBytes: number,
+  signal?: AbortSignal,
 ): Promise<{ size: number; hashes: ReadonlyArray<string> }> {
   const hashers = new Map(
     [...new Set(paths.map((path) => extname(path).slice(1)))].map((extension) => [
@@ -643,16 +670,13 @@ export async function computeAssetStreamHashes(
       createHasher(),
     ]),
   );
-  const reader = body.getReader();
   let tail = new Uint8Array(0);
   let size = 0;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => {
-      reject(new Error('Asset verification exceeded its two-minute deadline.'));
-      void reader.cancel().catch(() => {});
-    }, 2 * 60_000);
-  });
+  const timeout = new AbortController();
+  const timer = setTimeout(
+    () => timeout.abort(new Error('Asset verification exceeded its two-minute deadline.')),
+    2 * 60_000,
+  );
   const update = (bytes: Uint8Array) => {
     for (const encoded of base64Chunks(bytes)) {
       for (const hasher of hashers.values()) {
@@ -661,43 +685,39 @@ export async function computeAssetStreamHashes(
     }
   };
   try {
-    for (;;) {
-      const { value, done } = await Promise.race([reader.read(), timeout]);
-      if (done) {
-        break;
-      }
-      size += value.byteLength;
-      if (size > maxBytes) {
-        throw new Error('Asset body exceeded its recorded size.');
-      }
-      // Only a two-byte remainder crosses reads; do not copy a large R2 chunk.
-      let offset = 0;
-      if (tail.length > 0) {
-        const count = Math.min(3 - tail.length, value.length);
-        const joined = new Uint8Array(tail.length + count);
-        joined.set(tail);
-        joined.set(value.subarray(0, count), tail.length);
-        offset = count;
-        if (joined.length < 3) {
-          tail = joined;
-          continue;
+    await consumeStream(
+      body,
+      signal ? AbortSignal.any([signal, timeout.signal]) : timeout.signal,
+      (value) => {
+        size += value.byteLength;
+        if (size > maxBytes) {
+          throw new Error('Asset body exceeded its recorded size.');
         }
-        update(joined);
-        tail = new Uint8Array(0);
-      }
-      const aligned = offset + Math.floor((value.length - offset) / 3) * 3;
-      update(value.subarray(offset, aligned));
-      tail = value.slice(aligned);
-    }
+        // Only a two-byte remainder crosses reads; do not copy a large R2 chunk.
+        let offset = 0;
+        if (tail.length > 0) {
+          const count = Math.min(3 - tail.length, value.length);
+          const joined = new Uint8Array(tail.length + count);
+          joined.set(tail);
+          joined.set(value.subarray(0, count), tail.length);
+          offset = count;
+          if (joined.length < 3) {
+            tail = joined;
+            return;
+          }
+          update(joined);
+          tail = new Uint8Array(0);
+        }
+        const aligned = offset + Math.floor((value.length - offset) / 3) * 3;
+        update(value.subarray(offset, aligned));
+        tail = value.slice(aligned);
+      },
+    );
     if (tail.length > 0) {
       update(tail);
     }
-  } catch (error) {
-    void reader.cancel().catch(() => {});
-    throw error;
   } finally {
     clearTimeout(timer);
-    reader.releaseLock();
   }
   return {
     size,

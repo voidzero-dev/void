@@ -4,9 +4,9 @@ import { isRecord } from '@void/deploy-core';
 export type UsageLimitData = {
   code: 'usage_limit';
   resource: 'ai' | 'browser' | 'sandbox' | 'requests' | 'execution';
-  reason: 'monthly_quota' | 'rate_limit' | 'concurrency' | 'runtime_budget' | 'cpu';
+  reason: 'monthly_quota' | 'rate_limit' | 'concurrency' | 'runtime_budget' | 'cpu' | 'snapshots';
   message: string;
-  retryAt?: string;
+  retryAt?: string | undefined;
 };
 
 export function readUsageLimit(value: unknown): UsageLimitData | null {
@@ -26,7 +26,8 @@ export function readUsageLimit(value: unknown): UsageLimitData | null {
       reason !== 'rate_limit' &&
       reason !== 'concurrency' &&
       reason !== 'runtime_budget' &&
-      reason !== 'cpu')
+      reason !== 'cpu' &&
+      reason !== 'snapshots')
   ) {
     return null;
   }

@@ -18,17 +18,19 @@ type NitroInstance = {
     dev: boolean;
     rootDir: string;
     buildDir: string;
-    exportConditions?: Array<string>;
+    exportConditions?: Array<string> | undefined;
     plugins: Array<string>;
     virtual: Record<string, string | (() => string | Promise<string>)>;
-    rollupConfig?: { plugins?: unknown };
-    buildPlugins?: Array<unknown>;
-    noExternals?: boolean | Array<string | RegExp>;
-    cloudflare?: {
-      nodeCompat?: boolean;
-      wrangler?: { compatibility_flags?: Array<string> };
-    };
-    devServer?: { runner?: string };
+    rollupConfig?: { plugins?: unknown } | undefined;
+    buildPlugins?: Array<unknown> | undefined;
+    noExternals?: boolean | Array<string | RegExp> | undefined;
+    cloudflare?:
+      | {
+          nodeCompat?: boolean | undefined;
+          wrangler?: { compatibility_flags?: Array<string> | undefined } | undefined;
+        }
+      | undefined;
+    devServer?: { runner?: string | undefined } | undefined;
   };
 };
 
@@ -46,24 +48,39 @@ function nitroModuleId(path: string): string {
 }
 
 /**
- * A Nitro runtime plugin that runs each request in Void's request scope, as the Class A wrapper
- * does, so void/db keeps one PostgreSQL or MySQL client per request instead of one per query.
+ * A Nitro runtime plugin that runs each request as one request, as the Class A wrapper does, so
+ * request-scoped state works and void/db keeps one PostgreSQL or MySQL client per request instead
+ * of one per query.
  */
 function requestScopePluginSource(): string {
-  return `import { getRuntimeEnv, withRuntimeEnv } from ${JSON.stringify(envModuleFile)};
+  return `import { getRuntimeEnv, withFrameworkRequest } from ${JSON.stringify(envModuleFile)};
+
+// The request's own waitUntil, which Nitro's Cloudflare entry keeps alive with the Worker's ctx.
+// Node servers may have none; their process keeps the work running.
+const waitUntilHost = (value) => (typeof value?.waitUntil === "function" ? value : undefined);
 
 export default function voidRequestScope(nitroApp) {
   // Nitro's Cloudflare entry and dev plugins keep the env here; a dev plugin may first set a
   // promise of it.
   if (nitroApp.h3App) {
     const handler = nitroApp.h3App.handler;
+    // Nitro 2 passes its fetch context, waitUntil included, on the Node request shim.
     nitroApp.h3App.handler = async (event) =>
-      withRuntimeEnv(await globalThis.__env__, () => handler.call(nitroApp.h3App, event));
+      withFrameworkRequest(
+        await globalThis.__env__,
+        () => handler.call(nitroApp.h3App, event),
+        waitUntilHost(event?.node?.req?.__unenv__),
+      );
   } else {
-    // Nitro 3 exposes fetch directly instead of the H3 v1 handler.
+    // Nitro 3 exposes fetch directly instead of the H3 v1 handler, and srvx puts waitUntil on
+    // the request.
     const fetch = nitroApp.fetch;
     nitroApp.fetch = async (...args) =>
-      withRuntimeEnv((await globalThis.__env__) ?? getRuntimeEnv(), () => fetch.apply(nitroApp, args));
+      withFrameworkRequest(
+        (await globalThis.__env__) ?? getRuntimeEnv(),
+        () => fetch.apply(nitroApp, args),
+        waitUntilHost(args[0]),
+      );
   }
 }
 `;
@@ -148,14 +165,27 @@ const voidNitroModule = {
       options.cloudflare ??= {};
       options.cloudflare.nodeCompat ??= true;
     }
-    // D1 apps keep Nitro's requests as they are: in a request scope, void/db reads D1 through
-    // a replica-capable session instead of the primary.
-    if (dialect !== 'sqlite') {
-      options.virtual[REQUEST_SCOPE_PLUGIN] = requestScopePluginSource();
-      options.plugins.push(REQUEST_SCOPE_PLUGIN);
-      if (workerd) {
-        plugins.push(nativeAsyncHooksPlugin);
-      }
+    // Each request runs as one request, so request-scoped state works and void/db keeps one
+    // PostgreSQL or MySQL client per request. D1 reads stay on the primary.
+    options.virtual[REQUEST_SCOPE_PLUGIN] = requestScopePluginSource();
+    options.plugins.push(REQUEST_SCOPE_PLUGIN);
+    if (workerd) {
+      plugins.push(nativeAsyncHooksPlugin);
+    }
+    // Deploys give every Worker nodejs_als, which workerd's own `node:async_hooks` needs when
+    // nodejs_compat is off. The dev runner reads only this overlay and the app's Wrangler file.
+    const devFlags = options.cloudflare?.wrangler?.compatibility_flags ?? [];
+    if (
+      miniflareDev &&
+      options.cloudflare?.nodeCompat !== true &&
+      !nodeCompat(devFlags) &&
+      !devFlags.includes('nodejs_als')
+    ) {
+      options.cloudflare ??= {};
+      options.cloudflare.wrangler = {
+        ...options.cloudflare.wrangler,
+        compatibility_flags: [...devFlags, 'nodejs_als'],
+      };
     }
     if (options.buildPlugins) {
       if (workerd && options.noExternals !== true) {

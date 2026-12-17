@@ -1,16 +1,16 @@
 import { createComponent, createEffect, ErrorBoundary, lazy, Suspense } from 'solid-js';
 import type { Component, JSX } from 'solid-js';
-import { clientPageError, showTerminalPageError } from 'void/pages-client';
+import { reportPageError, showTerminalPageError } from 'void/pages-client';
 import type { ClientPageBoundary, ErrorPageProps } from 'void/pages-client';
 
 type Props = {
-  boundaries?: Array<ClientPageBoundary>;
-  terminal?: boolean;
-  url?: string;
-  server?: boolean;
+  boundaries?: Array<ClientPageBoundary> | undefined;
+  terminal?: boolean | undefined;
+  url?: string | undefined;
+  server?: boolean | undefined;
   generation: number;
   onFailure: () => void;
-  dev?: boolean;
+  dev?: boolean | undefined;
   children?: JSX.Element;
 };
 function noop(): void {}
@@ -39,6 +39,7 @@ export function PageErrorBoundary(props: Props): JSX.Element {
         throw error;
       }
       const Fallback = lazy(boundary.load as () => Promise<{ default: Component<ErrorPageProps> }>);
+      const pageError = reportPageError(error, props.dev);
       resetBoundary = reset;
       props.onFailure();
       return createComponent(PageErrorBoundary, {
@@ -52,7 +53,7 @@ export function PageErrorBoundary(props: Props): JSX.Element {
           return createComponent(Suspense, {
             fallback: null,
             get children() {
-              return createComponent(Fallback, { error: clientPageError(error, props.dev) });
+              return createComponent(Fallback, { error: pageError });
             },
           });
         },

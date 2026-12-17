@@ -6,6 +6,7 @@ import {
   createWebSocketTombstoneDurableObject,
 } from '../../src/runtime/ws/server.ts';
 import type { StandardSchemaV1 } from '../../src/standard-schema.ts';
+import { fakeWebSocketState } from '../helpers/websocket-state.ts';
 
 vi.mock('cloudflare:workers', () => ({ DurableObject: class {} }));
 
@@ -13,7 +14,7 @@ const schema: StandardSchemaV1 = {
   '~standard': { version: 1, vendor: 'test', validate: (value) => ({ value }) },
 };
 const route = { pattern: '/chat', params: [], className: 'ChatWs', bindingName: 'CHAT_WS' };
-const state = { storage: {}, getWebSockets: () => [] } as unknown as DurableObjectState;
+const state = fakeWebSocketState();
 
 function socket(readyState = 2) {
   const close = vi.fn();
@@ -120,3 +121,43 @@ it('also completes close handshakes for removed WebSocket routes', async () => {
   await new DurableObject(state, {}).webSocketClose(webSocket, 1000, 'done', true);
   expect(close).toHaveBeenCalledWith(1000, 'done');
 });
+
+// workerd keeps a closing socket in getWebSockets(), and send() throws on it: readyState 3 for
+// the socket in onClose, 2 for one the room closed itself.
+it.each([3, 2])(
+  'broadcasts from onClose to every other socket while a socket in readyState %i is still listed',
+  async (readyState) => {
+    const closing = roomSocket('closing', readyState);
+    closing.send.mockImplementation(() => {
+      throw new TypeError("Can't call WebSocket send() after close().");
+    });
+    const open = roomSocket('open', 1);
+    const DurableObject = createWebSocketDurableObject(
+      defineRoom({
+        messages: { client: schema, server: schema },
+        async onClose(ctx) {
+          await ctx.room.broadcast({ type: 'left' });
+        },
+      }),
+      route,
+    );
+    const roomState = fakeWebSocketState({
+      getWebSockets: () => [closing.webSocket, open.webSocket],
+    });
+
+    await new DurableObject(roomState, {}).webSocketClose(closing.webSocket, 1000, 'bye', true);
+
+    expect(open.send.mock.calls).toEqual([['{"type":"left"}']]);
+  },
+);
+
+function roomSocket(id: string, readyState: number) {
+  const send = vi.fn<(message: string) => void>();
+  const webSocket = {
+    readyState,
+    send,
+    close: vi.fn(),
+    deserializeAttachment: () => ({ id, roomId: 'room', params: {}, user: null }),
+  } as unknown as WebSocket;
+  return { webSocket, send };
+}

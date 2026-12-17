@@ -938,9 +938,10 @@ describe('generateWrapper with migrations', { timeout: migrationTestTimeout }, (
 
   /** workerd loads only relative, `node:` and `cloudflare:` imports, and the shims serve built-ins. */
   function expectSelfContainedHandler(workerDir: string, optionalRequires: Array<string> = []) {
-    for (const file of readdirSync(workerDir).filter((name) =>
-      name.startsWith('__void_migration_handler'),
-    )) {
+    for (const file of readdirSync(workerDir)) {
+      if (!file.startsWith('__void_migration_handler')) {
+        continue;
+      }
       const code = readFileSync(join(workerDir, file), 'utf8');
       const { module } = parseSync(file, code);
       const imports = [
@@ -1239,25 +1240,38 @@ export default async function () {
   });
 
   // In a request scope, void/db reads D1 through a replica-capable session instead of the primary.
-  it('keeps D1 cron and queue jobs outside the request scope', async () => {
+  // A framework app's jobs run as one request, as its HTTP requests do. Void carries no D1
+  // bookmarks for them, so void/db shares no D1 session and reads the primary.
+  it('runs D1 cron and queue jobs as one request that reads D1 from the primary', async () => {
     const { workerDir, projectRoot } = createMigrationFixture();
     writeFileSync(join(projectRoot, 'db', 'schema.ts'), 'export {};\n');
-    mkdirSync(join(projectRoot, 'crons'));
-    writeFileSync(join(projectRoot, 'crons', 'daily.ts'), 'export default async () => {};');
-    mkdirSync(join(projectRoot, 'queues'));
-    writeFileSync(join(projectRoot, 'queues', 'emails.ts'), 'export default async () => {};');
+    const jobs = writeReadEnvJobs(
+      projectRoot,
+      `import { requestLocal } from 'void/handler';
+import { setSession } from 'void/db';
 
-    await generateWrapper(workerDir, 'index.mjs', projectRoot, {
-      ...base,
-      crons: [{ name: 'daily', filePath: 'daily.ts', crons: ['0 0 * * *'] }],
-      queues: [{ name: 'emails', filePath: 'emails.ts', bindingName: 'QUEUE_EMAILS' }],
-    });
+const runs = requestLocal(() => 0);
 
-    const handlers = readFileSync(join(projectRoot, '.void', 'handlers', 'handlers.ts'), 'utf8');
-    expect(handlers).toContain('export async function handleScheduled(controller, env, ctx) {');
-    expect(handlers).toContain('export async function handleQueue(batch, env, ctx) {');
-    expect(handlers).not.toContain('withRuntimeEnv');
+export default async function () {
+  runs.set(runs.get() + 1);
+  await Promise.resolve();
+  if (runs.get() !== 1) throw new Error('lost the request local');
+  try {
+    setSession('first-primary');
+  } catch (error) {
+    if (String(error).includes("isn't available in a framework's handlers")) return;
+    throw error;
+  }
+  throw new Error('shared a D1 session');
+}
+`,
+    );
+
+    await generateWrapper(workerDir, 'index.mjs', projectRoot, { ...base, ...jobs });
+
+    await expectReadEnvJobsToPass(workerDir, { compatibilityFlags: ['nodejs_als'] });
     // Nor do the jobs of an app without env.ts prepare an env.
+    const handlers = readFileSync(join(projectRoot, '.void', 'handlers', 'handlers.ts'), 'utf8');
     expect(handlers).not.toContain('prepare');
   });
 

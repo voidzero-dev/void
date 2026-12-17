@@ -1,26 +1,67 @@
 /** Shape of a single page's head metadata. */
 export type HeadDescriptor = {
-  title?: string;
-  meta?: Array<{ name?: string; property?: string; content?: string; charset?: string }>;
-  link?: Array<{ rel: string; href: string; [key: string]: string | undefined }>;
-  script?: Array<{ src?: string; innerHTML?: string; [key: string]: string | undefined }>;
-  htmlAttrs?: Record<string, string>;
-  bodyAttrs?: Record<string, string>;
+  title?: string | undefined;
+  meta?:
+    | Array<{
+        name?: string | undefined;
+        property?: string | undefined;
+        content?: string | undefined;
+        charset?: string | undefined;
+      }>
+    | undefined;
+  link?: Array<{ rel: string; href: string; [key: string]: string | undefined }> | undefined;
+  script?:
+    | Array<{
+        src?: string | undefined;
+        innerHTML?: string | undefined;
+        [key: string]: string | undefined;
+      }>
+    | undefined;
+  htmlAttrs?: Record<string, string> | undefined;
+  bodyAttrs?: Record<string, string> | undefined;
 };
 
 /** Head metadata with title template support, for config, middleware and pages. */
 export type HeadConfig = HeadDescriptor & {
   /**
-   * Title template — `%s` is replaced with the page title. A page or
+   * Title template — `%s` is replaced with the title the page supplies. A
+   * default `title` from config or middleware is used as written. A page or
    * middleware value replaces the one from a lower layer; an empty string
    * drops the template.
    */
-  titleTemplate?: string;
+  titleTemplate?: string | undefined;
 };
 
 /** Replace the first `%s` in a title template; an empty or missing template keeps the title. */
-export function applyTitleTemplate(template: string | undefined, title: string): string {
+function applyTitleTemplate(template: string | undefined, title: string): string {
   return template ? template.replace('%s', () => title) : title;
+}
+
+/**
+ * The title the server renders and the client shows, so both follow one rule:
+ *
+ * - `page`, a title the page supplies (from `head()` or `useHead()`), is wrapped by `template`.
+ * - Without one, `fallback` is used as written: a default from config or middleware, or the
+ *   page's title the server already resolved. A site name set as both the default title and the
+ *   template's suffix isn't doubled.
+ * - Each of `wrappers`, the `useHead({ titleTemplate })` calls without a `title`, then wraps the
+ *   result in order, outside the page's own template.
+ */
+export function resolvePageTitle({
+  page,
+  fallback,
+  template,
+  wrappers = [],
+}: {
+  page?: string | undefined;
+  fallback?: string | undefined;
+  template?: string | undefined;
+  wrappers?: ReadonlyArray<string> | undefined;
+}): string | undefined {
+  const title = page === undefined ? fallback : applyTitleTemplate(template, page);
+  return title === undefined
+    ? undefined
+    : wrappers.reduce((wrapped, wrapper) => applyTitleTemplate(wrapper, wrapped), title);
 }
 
 /** The title template from the page, else middleware, else config; `""` drops the ones below. */
@@ -38,8 +79,9 @@ export function resolveTitleTemplate(
 /**
  * Merge head descriptors with precedence: page > middleware > config.
  *
- * - `title`: page wins; `titleTemplate` from the page, else middleware, else config, wraps it
- *   (`%s` replaced). An empty template drops the ones below it.
+ * - `title`: page wins, wrapped by `titleTemplate` from the page, else middleware, else config.
+ *   An empty template drops the ones below it. Without a page title, the middleware or config
+ *   title is used as written.
  * - `meta`: page overrides entries with same `name`/`property`; others appended
  * - `link`/`script`: concatenated (config first, then middleware, then page)
  * - `htmlAttrs`/`bodyAttrs`: shallow merge, page wins conflicts
@@ -56,12 +98,13 @@ export function resolveHead(
   const layers = [configHead, middlewareHead, pageHead];
   const result: HeadDescriptor = {};
 
-  const title = pageHead?.title ?? middlewareHead?.title ?? configHead?.title;
+  const title = resolvePageTitle({
+    page: pageHead?.title,
+    fallback: middlewareHead?.title ?? configHead?.title,
+    template: resolveTitleTemplate(configHead, middlewareHead, pageHead),
+  });
   if (title !== undefined) {
-    result.title = applyTitleTemplate(
-      resolveTitleTemplate(configHead, middlewareHead, pageHead),
-      title,
-    );
+    result.title = title;
   }
 
   // Meta entries dedupe by charset/property/name; later layers win but keep

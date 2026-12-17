@@ -175,6 +175,19 @@ describe('HTTPS redirects', () => {
     expect(await response.json()).toEqual({ ok: true });
   });
 
+  // Dispatch strips asserted headers first; the probe is not one, so it still answers.
+  it('answers the installer health probe alongside a forged asserted header', async () => {
+    const response = await app.fetch(
+      new Request('https://test.void.app/health', {
+        headers: { 'X-Void-Platform-Probe': 'probe-token', 'Void-Future': 'forged' },
+      }),
+      createEnv(false, true, 'probe-token'),
+      createCtx(),
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ ok: true });
+  });
+
   it('preserves the legacy HTTP admin health probe', async () => {
     const response = await app.fetch(
       new Request('http://test.void.app/health', {
@@ -323,6 +336,47 @@ describe('internal route blocking', () => {
       createCtx(),
     );
     expect(response.status).toBe(404);
+  });
+
+  // The project Worker routes on Hono's getPath: one decodeURI pass that keeps
+  // `%25` and reserved escapes such as `%2F` encoded.
+  it.each([
+    '/%5F%5Fvoid/queue',
+    '/%5f%5fvoid/queue',
+    '/__%76%6F%69%64/migrate',
+    '/_%5Fv%6fid/ready',
+    '/%5F%5Fvoid',
+    '/__void',
+    '/%5F%5Fqueue',
+    '/%5F%5Fscheduled',
+    '/foo/%2e%2e/%5F%5Fvoid/queue',
+  ])('blocks the encoded internal path %s with 404', async (path) => {
+    const env = createEnv();
+    const response = await app.fetch(
+      new Request('https://my-app.void.app' + path, { method: 'POST' }),
+      env,
+      createCtx(),
+    );
+    expect(response.status).toBe(404);
+    expect(env.DISPATCH.get).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    // Decoded once, these are `/%5F%5Fvoid/queue`, which the Worker routes as a page.
+    '/%255F%255Fvoid/queue',
+    // `%2F` stays encoded, so the Worker sees one `__void%2Fqueue` segment.
+    '/__void%2Fqueue',
+    '/%5F%5Fvoid%2Fqueue',
+    // Routes are case-sensitive in the Worker.
+    '/__VOID/queue',
+  ])('passes %s, which the Worker does not treat as internal', async (path) => {
+    const env = createEnv();
+    const response = await app.fetch(
+      new Request('https://my-app.void.app' + path, { method: 'POST' }),
+      env,
+      createCtx(),
+    );
+    expect(await response.text()).toBe('worker');
   });
 
   it('does not block /__nuxt_content paths (framework assets)', async () => {

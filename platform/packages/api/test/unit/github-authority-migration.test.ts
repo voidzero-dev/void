@@ -49,7 +49,10 @@ it('keeps only GitHub connections and memberships that current authority rules a
   expect(target?.idx).toBe(52);
   const db = new PGlite();
   try {
-    for (const entry of journal.filter((candidate) => candidate.idx < 52)) {
+    for (const entry of journal) {
+      if (entry.idx >= 52) {
+        break;
+      }
       await db.exec(readFileSync(resolve(root, `${entry.tag}.sql`), 'utf8'));
     }
     await db.exec(`
@@ -98,10 +101,13 @@ it('keeps only GitHub connections and memberships that current authority rules a
         ('b-non-member', 'p-org-non-member', 'other', 'github_actions', 'deploying', NULL);
     `);
 
-    for (const statement of readFileSync(resolve(root, `${MIGRATION}.sql`), 'utf8')
-      .split('--> statement-breakpoint')
-      .map((value) => value.trim())
-      .filter(Boolean)) {
+    for (let statement of readFileSync(resolve(root, `${MIGRATION}.sql`), 'utf8').split(
+      '--> statement-breakpoint',
+    )) {
+      statement = statement.trim();
+      if (!statement) {
+        continue;
+      }
       await db.query(statement);
     }
 

@@ -6,6 +6,7 @@ import type {
 } from '@void/platform';
 import { sql } from 'drizzle-orm';
 import {
+  bigint,
   boolean,
   check,
   index,
@@ -21,6 +22,11 @@ import {
 import type { PlatformOidcIdentity, CompanyIdentity } from './auth/identity-types.ts';
 import type { OAuthScope, OAuthRequestData, OAuthSession } from './auth/oauth-types.ts';
 import type { PlatformWorkerName, PlatformEnv } from './operator/platform-workers.ts';
+import type {
+  ProjectAuditAction,
+  ProjectAuditActor,
+  ProjectAuditDetails,
+} from './project-audit.ts';
 import type { PlanId } from './tiers.ts';
 import type {
   InvitationEmailDeliveryStatus,
@@ -171,7 +177,8 @@ export const platformAuthSettings = pgTable(
     revision: integer('revision').notNull().default(1),
     admission: jsonb('admission').notNull().$type<PlatformAdmissionPolicy>(),
     protection: jsonb('protection').$type<PlatformAccessProtection>(),
-    session_seconds: integer('session_seconds').notNull().default(2_592_000),
+    // Every new settings row starts at 7 days, whichever path creates it.
+    session_seconds: integer('session_seconds').notNull().default(604_800),
     sessions_required: boolean('sessions_required').notNull().default(false),
     created_at: timestamp('created_at', { mode: 'string', withTimezone: true })
       .notNull()
@@ -251,6 +258,8 @@ export const platformLoginIdentities = pgTable(
       .references(() => platformLoginConnections.id),
     issuer: text('issuer').notNull(),
     subject: text('subject').notNull(),
+    /** The provider username last seen at this login, so GitHub grants match every linked GitHub login. */
+    login: text('login'),
     last_authenticated_at: timestamp('last_authenticated_at', {
       mode: 'string',
       withTimezone: true,
@@ -396,6 +405,9 @@ export const projects = pgTable(
     preview_expires_at: timestamp('preview_expires_at', { mode: 'string', withTimezone: true }),
     type: text('mode').notNull().default('void').$type<'void' | 'spa' | 'static' | 'framework'>(),
     active_deployment_id: text('active_deployment_id'),
+    // The deployment whose Sandbox controller Worker serves every deployment of
+    // this project. Set once, by the first Sandbox deploy, until project deletion.
+    sandbox_controller_deployment_id: text('sandbox_controller_deployment_id'),
     websocket_version: integer('websocket_version').notNull().default(0),
     // Highest proxy token generation issued for this project. 0 = legacy token.
     proxy_token_gen: integer('proxy_token_gen').notNull().default(0),
@@ -426,6 +438,16 @@ export const projects = pgTable(
     ),
   ],
 );
+
+// A deleted project's slug and email alias, held for its former owner until
+// `held_until` so the next person to claim the name does not inherit its traffic,
+// OAuth callbacks or mail. No foreign keys: the hold outlives the project, and
+// deleting the former owner's account does not release it early.
+export const heldProjectNames = pgTable('held_project_names', {
+  name: text('name').primaryKey(),
+  former_owner_id: text('former_owner_id').notNull(),
+  held_until: timestamp('held_until', { mode: 'string', withTimezone: true }).notNull(),
+});
 
 export const projectAiLogging = pgTable(
   'project_ai_logging',
@@ -605,6 +627,43 @@ export const projectAccessEvents = pgTable(
   ],
 );
 
+/**
+ * A project's history: who changed its team, secrets, protection or existence.
+ * `project_id` has no foreign key and `project_slug` is a snapshot, so the
+ * history outlives the project. Secret events name the secret, never its value.
+ */
+export const projectAuditEvents = pgTable(
+  'project_audit_events',
+  {
+    id: text('id').primaryKey(),
+    project_id: text('project_id').notNull(),
+    project_slug: text('project_slug').notNull(),
+    actor_kind: text('actor_kind').notNull().$type<ProjectAuditActor['kind']>(),
+    actor_user_id: text('actor_user_id'),
+    actor_role: text('actor_role'),
+    action: text('action').notNull().$type<ProjectAuditAction>(),
+    subject_user_id: text('subject_user_id'),
+    details: jsonb('details').$type<ProjectAuditDetails>().notNull().default({}),
+    created_at: timestamp('created_at', { mode: 'string', withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    seq: bigint('seq', { mode: 'number' })
+      .notNull()
+      .generatedAlwaysAsIdentity({ name: 'project_audit_events_seq' }),
+  },
+  (table) => [
+    index('idx_project_audit_events_project_created').on(
+      table.project_id,
+      table.created_at,
+      table.seq,
+    ),
+    check(
+      'project_audit_events_actor_kind_check',
+      sql`${table.actor_kind} IN ('user', 'installation_admin', 'system')`,
+    ),
+  ],
+);
+
 // ---------------------------------------------------------------------------
 // Project Cloudflare Access state. The desired/effective split is deliberate:
 // publication is a multi-system operation and dispatch must keep enforcing the
@@ -682,10 +741,12 @@ export const deployments = pgTable(
     commit_url: text('commit_url'),
     git_ref: text('git_ref'),
     cli_version: text('cli_version'),
+    // 3: managed Sandbox controller with live admission. 4: the controller also reports
+    // whether each Sandbox starts with internet access, so the outbound policy can refuse it.
     admission_protocol: integer('admission_protocol')
       .notNull()
       .default(0)
-      .$default(() => 3),
+      .$default(() => 4),
     error_message: text('error_message'),
     asset_hashes: text('asset_hashes'),
     created_at: timestamp('created_at', { mode: 'string' }).notNull().defaultNow(),
@@ -780,6 +841,8 @@ export const projectCleanupJobs = pgTable(
         | 'custom-hostname'
         | 'project-ingress'
         | 'proxy-token-rotation'
+        | 'artifacts-namespace'
+        | 'artifacts-tokens'
       >(),
     payload: jsonb('payload').notNull().$type<Record<string, string>>(),
     attempts: integer('attempts').notNull().default(0),
@@ -860,6 +923,7 @@ export const resources = pgTable(
         | 'durable-object'
         | 'workflow'
         | 'flagship'
+        | 'artifacts'
       >(),
     cf_id: text('cf_id').notNull(),
     binding_name: text('binding_name').notNull(),
@@ -904,6 +968,24 @@ export const domains = pgTable(
     created_at: timestamp('created_at', { mode: 'string' }).notNull().defaultNow(),
   },
   (table) => [index('idx_domains_project_id').on(table.project_id, table.created_at)],
+);
+
+// A project's claim on a custom hostname in a zone listed in the
+// `domains.verifiedZones` setting. Void creates the hostname only after the
+// project publishes `token` at `_void-challenge.<hostname>`, or a platform
+// administrator approves the claim. The claim stays valid for that project.
+export const domainChallenges = pgTable(
+  'domain_challenges',
+  {
+    project_id: text('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'cascade' }),
+    hostname: text('hostname').notNull(),
+    token: text('token').notNull(),
+    approved_by: text('approved_by'),
+    created_at: timestamp('created_at', { mode: 'string' }).notNull().defaultNow(),
+  },
+  (table) => [primaryKey({ columns: [table.project_id, table.hostname] })],
 );
 
 // ---------------------------------------------------------------------------
@@ -1192,6 +1274,34 @@ export const sandboxDrainCheckpoints = pgTable('sandbox_drain_checkpoints', {
   updated_at: timestamp('updated_at', { mode: 'string' }).notNull().defaultNow(),
   completed_at: timestamp('completed_at', { mode: 'string' }),
 });
+
+// ---------------------------------------------------------------------------
+// sandbox_snapshots (container snapshots a managed project took)
+// ---------------------------------------------------------------------------
+/**
+ * One row per snapshot reservation. Snapshot ids are bearer handles to the
+ * platform's account, so a restore is allowed only for a `ready` row of the
+ * same project whose image matches the deployment's.
+ */
+export const sandboxSnapshots = pgTable(
+  'sandbox_snapshots',
+  {
+    id: text('id').primaryKey(),
+    /** Cloudflare's snapshot id, once the snapshot is taken. */
+    snapshot_id: text('snapshot_id').unique(),
+    project_id: text('project_id').notNull(),
+    deployment_id: text('deployment_id').notNull(),
+    user_id: text('user_id').notNull(),
+    image: text('image').notNull(),
+    name: text('name'),
+    size: bigint('size', { mode: 'number' }),
+    state: text('state').notNull().$type<'pending' | 'ready' | 'deleting'>(),
+    created_at: timestamp('created_at', { mode: 'string' }).notNull().defaultNow(),
+    /** Cloudflare expires a snapshot 30 days after it's taken or last restored. */
+    expires_at: timestamp('expires_at', { mode: 'string' }),
+  },
+  (table) => [index('sandbox_snapshots_project').on(table.project_id, table.state)],
+);
 
 // ---------------------------------------------------------------------------
 // platform_events (audit log for admin platform rollbacks)

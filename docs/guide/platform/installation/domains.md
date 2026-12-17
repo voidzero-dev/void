@@ -7,16 +7,18 @@ outline: deep
 
 ## Adding a Domain
 
-When your domain is ready, run:
+To give deployed apps addresses such as `my-app.example.app`, choose an application domain. If Void needs to create the zone or DNS records, have your [management token](/guide/platform/installation/setup) ready.
+
+Preview the DNS and routing changes, then apply them. Select the installation when prompted.
 
 ```sh
 void platform domain set example.app --plan
 void platform domain set example.app
 ```
 
-The command selects your installed platform (or offers a picker), finds or creates its zone, sets up DNS and routing, and verifies HTTPS before publishing the new application URLs. Set the management token as described in [installation setup](/guide/platform/installation/setup) when creating DNS or a zone. Grant the existing runtime token **Cache Purge: Purge** on the new zone; Void checks that permission through the running platform without asking you to paste its token again.
+Once the zone exists, the installed platform’s runtime token needs **Cache Purge: Purge** on it. Void checks that permission through the running platform.
 
-If nameservers, certificates, or project Zero Trust protection are pending, follow the printed guidance and rerun the same command. Void preserves each project's public or protected setting before making the new URLs available. Your workers.dev app URLs continue working during and after setup. Projects, deployments, secrets, and the platform API URL stay the same, so developers do not reconnect and configured login callbacks do not change. DNS and configuration changes may take time to propagate.
+Void verifies HTTPS and project protection before publishing the new app URLs. If nameservers, certificates or Zero Trust are still pending, follow the printed instructions and rerun the command. The existing `workers.dev` URLs keep working. Developers can keep their saved connections and login callbacks because the platform API URL stays the same.
 
 Use `--installation <id>` to select an installation explicitly, `--zone example.com` for an app domain such as `apps.example.com`, or `--dedicated-zone` for catch-all routing on a dedicated zone. Nested domains still need the wildcard certificate described below. This command adds the first domain; replacing an existing application domain is not currently supported. It uses the installed runtime and does not require `--runtime` or an app redeploy.
 
@@ -76,6 +78,24 @@ The runtime token needs **SSL and Certificates: Edit** on the application zone. 
 2. Open **SSL/TLS > Custom Hostnames**, enable Cloudflare for SaaS, and set `cname.<application domain>` as the fallback origin.
 
 A project owner then runs `void domain add <hostname>`. Publish the traffic CNAME pointing to `cname.<application domain>` and any ownership TXT record the CLI shows. Run `void domain status <hostname>` to see which check is pending. Once the hostname and certificate are active, the platform routes traffic to the deployed project.
+
+### Require a TXT Record in Company Zones {#verified-zones}
+
+A CNAME to `cname.<application domain>` is enough for Cloudflare to accept a custom hostname. In your company's own zones, that means anyone who can change a project's settings could claim a hostname left over from an old service, or one covered by a wildcard CNAME. List those zones as verified:
+
+```sh
+void platform custom-domains verified-zones-set corp.example,example.com
+```
+
+Now when someone runs `void domain add wiki.corp.example`, Void creates nothing yet and prints a TXT record to publish, such as `_void-challenge.wiki.corp.example` with a value that starts with `void-challenge_`. Each project gets its own value for each hostname. Once the record is public, they run `void domain add` again and setup continues as usual. The zone itself and every hostname under it need the record. Other hostnames work as before.
+
+If the record can't be published, a platform administrator can approve the hostname for that project instead. The project then runs `void domain add` again:
+
+```sh
+void platform custom-domains approve <project-id> wiki.corp.example
+```
+
+Add `--plan` to either command to preview it. Run `void platform custom-domains verified-zones` to see the list, and `verified-zones-set none` to clear it. No zones are listed until you set them, including after an upgrade. Domains added before a zone was listed keep working and are not checked again.
 
 ## Optional Dashboard
 

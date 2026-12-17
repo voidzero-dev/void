@@ -458,6 +458,7 @@ export function getGitCommit(root: string): string | null {
 export function validateDeployMigrations(
   migrationsDir: string,
   rawMigrations: Array<{ name: string; sql: string }>,
+  dialect: DatabaseDialect,
   sourceRelative?: (path: string) => string,
 ): Array<MigrationFile> | undefined {
   try {
@@ -470,7 +471,7 @@ export function validateDeployMigrations(
     return undefined;
   }
   try {
-    return validateMigrations(rawMigrations);
+    return validateMigrations(rawMigrations, dialect);
   } catch (err: unknown) {
     log.error(getErrorMessage(err));
     process.exit(1);

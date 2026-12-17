@@ -42,7 +42,7 @@ type BrowserRunQuickActions = Readonly<{
  * older workerd builds returned nothing. Both are handled at runtime — the
  * proxy reads `result?.messageId` optionally and falls back to `""`.
  */
-export type SendEmailBinding = Readonly<{
+type SendEmailBinding = Readonly<{
   send(message: unknown): Promise<{ messageId?: string } | void>;
 }>;
 export type Env = Readonly<{

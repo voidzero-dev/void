@@ -22,6 +22,8 @@ export {
   GOOGLE_OIDC_ISSUER,
   PLATFORM_LOGIN_KINDS,
   PLATFORM_AUTH_SETUP_PROOF_PREFIX,
+  companyLoginsWithoutMembership,
+  establishesCompanyMembership,
   parsePlatformAccessProtection,
   parsePlatformAdmissionPolicy,
   parsePlatformAuthenticationSetup,
@@ -35,6 +37,7 @@ export {
   validatePlatformAdmissionPolicy,
   type PlatformAccessProtection,
   type PlatformAdmissionPolicy,
+  type PlatformAdmissionSettings,
   type PlatformAuthenticationSetup,
   type PlatformLoginConfiguration,
   type PlatformLoginDescriptor,
@@ -61,8 +64,14 @@ export {
   type PlatformDeploymentManifest,
   type PlatformDeploymentManifestInput,
   type PlatformResourceNames,
+  type PlatformNetworkSettings,
   type PlatformRuntimeLogs,
 } from './manifest.ts';
+export {
+  parsePlatformOutboundDenyEntry,
+  platformOutboundDenied,
+  type PlatformOutboundPolicy,
+} from './network.ts';
 export {
   PLATFORM_DISABLED_KEY,
   PLATFORM_DISABLED_VALUE,
@@ -101,6 +110,7 @@ export {
   type PlatformAuthenticationDiscovery,
 } from './discovery.ts';
 export {
+  PLATFORM_API_SUBREQUEST_LIMIT,
   createPlatformWorkerConfigs,
   type PlatformProvisionedResourceIds,
   type PlatformWorkerConfigSet,

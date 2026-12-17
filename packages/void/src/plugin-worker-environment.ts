@@ -1,9 +1,9 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { builtinModules, createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { dirname, join } from 'pathslash';
+import { dirname, isAbsolute, join } from 'pathslash';
 import { convertPathToPattern } from 'tinyglobby';
-import type { Plugin } from 'vite';
+import type { DevEnvironment, Plugin } from 'vite';
 import { ensureWranglerCompat } from './cli/wrangler.ts';
 import type { WranglerCompat } from './cli/wrangler.ts';
 import { isNodeTarget } from './config.ts';
@@ -120,6 +120,170 @@ export function createHonoCompressionPlugin(): Plugin {
   };
 }
 
+/**
+ * A protocol import such as `node:fs`, `cloudflare:workers` or `virtual:id`, which no file provides.
+ * Two or more characters before the colon, so a Windows path such as `C:/app/x.ts` is not one.
+ */
+const PROTOCOL_IMPORT = /^[a-z][\w+.-]+:/i;
+
+/**
+ * Find the `package.json` of the package a bare import names, looking in each `node_modules` from
+ * the importer up, as Node does. Returns `null` when the package is missing, and `undefined` for
+ * an import that names a file rather than a package.
+ */
+function findPackageJson(id: string, importer: string, root: string): string | null | undefined {
+  if (id.startsWith('.') || id.startsWith('#') || isAbsolute(id)) {
+    return undefined;
+  }
+  const name = id
+    .split('/')
+    .slice(0, id.startsWith('@') ? 2 : 1)
+    .join('/');
+  // A virtual importer such as `\0virtual:void-islands-renderer` resolves from the root.
+  let directory = isAbsolute(importer) ? dirname(importer) : root;
+  for (;;) {
+    const packageJson = join(directory, 'node_modules', name, 'package.json');
+    if (existsSync(packageJson)) {
+      return packageJson;
+    }
+    const parent = dirname(directory);
+    if (parent === directory) {
+      return null;
+    }
+    directory = parent;
+  }
+}
+
+/**
+ * Recover a dev Worker import that did not resolve when its importer was transformed: a package
+ * an install removed for a moment, or a file another editor writes after the file importing it.
+ *
+ * In a server environment, Vite leaves an import it cannot resolve in the transformed code for the
+ * runtime to load, and caches that transform. The module runner then caches the failed import as
+ * well. Nothing invalidates either once the import resolves, because no watched file changed, so
+ * the Worker fails every request until the dev server restarts. Rejecting the import at transform
+ * time instead would break an optional `await import('pg')` that only runs when the package is
+ * installed, including in Void's own runtime.
+ *
+ * So each unresolved import is resolved again before the next request reaches the Worker. Once it
+ * resolves, its importer is invalidated as if it had been saved. Vite invalidates the modules that
+ * import it up to the Worker entry, so the runner evaluates them again for that request.
+ *
+ * Vite's resolver also caches a failed lookup until its watcher reports a file change, and the
+ * watcher ignores `node_modules`. So when a missing package's `package.json` is back on disk, the
+ * environment's plugins are told it was created, as the watcher would have done.
+ */
+export function createUnresolvedImportRecoveryPlugin(): Plugin {
+  // Unresolved imports by environment, importer, then specifier. Each environment has its own
+  // module graph, such as a framework's RSC and SSR environments, so each checks only its own.
+  const unresolved = new Map<string, Map<string, Set<string>>>();
+  let recovering: Promise<void> | undefined;
+
+  async function recover(environment: DevEnvironment): Promise<void> {
+    const imports = unresolved.get(environment.name);
+    if (!imports) {
+      return;
+    }
+    for (const [importer, ids] of imports) {
+      const importerModule = environment.moduleGraph.getModuleById(importer);
+      if (!importerModule) {
+        imports.delete(importer);
+        continue;
+      }
+      for (const id of ids) {
+        const packageJson = findPackageJson(id, importer, environment.config.root);
+        if (packageJson === null) {
+          // A bare import whose package is still missing.
+          continue;
+        }
+        if (packageJson) {
+          await environment.pluginContainer.watchChange(packageJson, { event: 'create' });
+        }
+        if (await environment.pluginContainer.resolveId(id, importer)) {
+          ids.delete(id);
+          environment.moduleGraph.invalidateModule(importerModule);
+        }
+      }
+      if (ids.size === 0) {
+        imports.delete(importer);
+      }
+    }
+    if (imports.size === 0) {
+      unresolved.delete(environment.name);
+    }
+  }
+
+  return {
+    name: 'void:unresolved-import-recovery',
+    apply: 'serve',
+    enforce: 'post',
+    applyToEnvironment(environment) {
+      return environment.config.resolve.conditions.includes('workerd');
+    },
+    transform: {
+      // Each transform re-records its importer's unresolved imports, so an import that was fixed
+      // or deleted since is forgotten.
+      order: 'pre',
+      handler(_code, id) {
+        unresolved.get(this.environment.name)?.delete(id);
+      },
+    },
+    resolveId: {
+      // Resolution stops at the first plugin that returns an id, so this runs only for an import
+      // that no other resolver found. It records the import and leaves it unresolved.
+      order: 'post',
+      handler(id, importer, options) {
+        const { scan } = options as { scan?: boolean };
+        if (
+          !importer ||
+          scan ||
+          this.environment.mode !== 'dev' ||
+          id.startsWith('\0') ||
+          PROTOCOL_IMPORT.test(id)
+        ) {
+          return;
+        }
+        let imports = unresolved.get(this.environment.name);
+        if (!imports) {
+          imports = new Map();
+          unresolved.set(this.environment.name, imports);
+        }
+        imports.set(importer, (imports.get(importer) ?? new Set()).add(id));
+      },
+    },
+    configureServer: {
+      // The Cloudflare plugin's own middleware sends Worker requests to workerd as it is added,
+      // so this one is added first.
+      order: 'pre',
+      handler(server) {
+        const { logger } = server.config;
+        const environments = Object.values(server.environments).filter((environment) =>
+          environment.config.resolve.conditions.includes('workerd'),
+        );
+        server.middlewares.use((_req, _res, next) => {
+          if (unresolved.size === 0) {
+            next();
+            return;
+          }
+          recovering ??= Promise.all(environments.map(recover))
+            .then(() => undefined)
+            .finally(() => {
+              recovering = undefined;
+            });
+          // A failed check must not fail the request, which may be for an asset or the Vite client.
+          recovering.then(
+            () => next(),
+            (error: unknown) => {
+              logger.error(`[void] Could not recheck unresolved Worker imports: ${String(error)}`);
+              next();
+            },
+          );
+        });
+      },
+    },
+  };
+}
+
 export function createDefaultWorkerEnvironmentPlugin(): Plugin {
   return {
     name: 'void:default-worker-environment',
@@ -228,13 +392,15 @@ const ROUTING_RUNTIME_DEPS = [
   'void > hono/utils/url',
 ];
 
-// Void's request auth context, which void/auth, void/live and WebSocket routes load.
-const AUTH_CONTEXT_DEPS = ['void > hono/http-exception'];
+// Void's request auth context, which void/auth, void/live and WebSocket routes load, and the
+// token verification that void/auth/cloudflare-access adds to it.
+const AUTH_CONTEXT_DEPS = ['void > hono/http-exception', 'void > jose'];
 
 // void/schema-* re-exports the dialect's Drizzle schema builders. App schemas and the generated
-// auth schema import it.
+// auth schema import it. void/schema-d1's sqliteTrigger also brands triggers with
+// drizzle-orm/entity.
 const DATABASE_SCHEMA_DEPS: Record<DatabaseDialect, Array<string>> = {
-  sqlite: ['void > drizzle-orm/sqlite-core'],
+  sqlite: ['void > drizzle-orm/sqlite-core', 'void > drizzle-orm/entity'],
   postgresql: ['void > drizzle-orm/pg-core'],
   mysql: ['void > drizzle-orm/mysql-core'],
 };

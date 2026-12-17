@@ -1,3 +1,4 @@
+import { isRecord } from '@void/deploy-core';
 import type { R2LocationHint } from '@void/deploy-core';
 
 export const CF_API_BASE = 'https://api.cloudflare.com/client/v4/accounts';
@@ -10,9 +11,9 @@ type CfApiResult<T> = Readonly<{
   result: T;
   result_info?: {
     cursor?: string | null;
-    per_page?: number;
-    total_count?: number;
-    total_pages?: number;
+    per_page?: number | null;
+    total_count?: number | null;
+    total_pages?: number | null;
   };
 }>;
 
@@ -28,12 +29,94 @@ export class CloudflareApiError extends Error {
   readonly status: number;
   /** The envelope's numeric error codes (empty for hand-built errors). */
   readonly codes: ReadonlyArray<number>;
-  constructor(message: string, status: number, codes: ReadonlyArray<number> = []) {
+  /**
+   * The method and path, such as `POST /client/v4/zones/<id>/purge_cache`. Kept out of
+   * the message because some routes show it to tenants and the path holds platform IDs.
+   */
+  readonly request: string | undefined;
+  constructor(
+    message: string,
+    status: number,
+    codes: ReadonlyArray<number> = [],
+    request?: string,
+  ) {
     super(message);
     this.name = 'CloudflareApiError';
     this.status = status;
     this.codes = codes;
+    this.request = request;
   }
+}
+
+/**
+ * Whether an HTTP status refuses the request outright. A timeout (408) or rate limit
+ * (429) leaves a write's outcome open, and a 5xx may have applied it.
+ */
+export function isDefinitiveRefusalStatus(status: number): boolean {
+  return status >= 400 && status < 500 && status !== 408 && status !== 429;
+}
+
+/**
+ * Whether Cloudflare itself refused the request. Only a parsed envelope with error codes
+ * proves that: an HTML or plain-text 4xx may come from a proxy or the edge in front of
+ * the API, so the write's outcome stays open.
+ */
+export function isDefinitiveCloudflareRefusal(error: unknown): error is CloudflareApiError {
+  return (
+    error instanceof CloudflareApiError &&
+    error.codes.length > 0 &&
+    isDefinitiveRefusalStatus(error.status)
+  );
+}
+
+const BODY_SNIPPET_LENGTH = 200;
+
+/**
+ * Reads a Cloudflare v4 envelope, the one place every client parses one. A body that
+ * is not an envelope (an HTML page from Cloudflare's edge, a plain-text 429) or a
+ * failure without error messages becomes a `CloudflareApiError` naming the status and
+ * the start of the body, so the operator can see what failed. Every error carries the
+ * request it answers.
+ */
+export async function readCloudflareEnvelope<T>(
+  response: Response,
+  method: string,
+  url: string,
+): Promise<CfApiResult<T>> {
+  const text = await response.text();
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    // Not JSON; reported below with the start of the body.
+  }
+  const envelope = isRecord(body) && typeof body.success === 'boolean' ? body : null;
+  if (envelope?.success === true && response.ok) {
+    return envelope as CfApiResult<T>;
+  }
+  const errors = (Array.isArray(envelope?.errors) ? envelope.errors : []).filter(isRecord);
+  const codes = errors.flatMap((error) => (typeof error.code === 'number' ? [error.code] : []));
+  const messages = errors.flatMap((error) =>
+    typeof error.message === 'string' ? [error.message] : [],
+  );
+  const request = `${method} ${new URL(url).pathname}`;
+  if (messages.length > 0) {
+    throw new CloudflareApiError(
+      `Cloudflare API error: ${messages.join(', ')}`,
+      response.status,
+      codes,
+      request,
+    );
+  }
+  const snippet = text.replaceAll(/\s+/g, ' ').trim();
+  const shortened =
+    snippet.length > BODY_SNIPPET_LENGTH ? `${snippet.slice(0, BODY_SNIPPET_LENGTH)}…` : snippet;
+  throw new CloudflareApiError(
+    `Cloudflare API error: HTTP ${response.status}` + (shortened ? `: ${shortened}` : ''),
+    response.status,
+    codes,
+    request,
+  );
 }
 
 export class InvalidHyperdriveConnectionStringError extends Error {
@@ -45,7 +128,8 @@ export class InvalidHyperdriveConnectionStringError extends Error {
 
 export type CfFetchOptions = Readonly<{
   /**
-   * Sees the raw response before its body is parsed; a throw stops the call.
+   * Sees the raw response before its body is parsed and returns the one to parse; a throw
+   * stops the call.
    * Capped reads pass the read budget's `checkResponse`, so a 429 with any
    * body (plain text, empty) is recorded with its `Retry-After`.
    */
@@ -96,19 +180,10 @@ async function cfFetchEnvelope<T>(
       signal,
       headers,
     });
-    await options.checkResponse?.(response);
+    const checked = (await options.checkResponse?.(response)) ?? response;
     // Keep the same deadline through the body read: receiving headers does
     // not prove a stalled provider response has completed. Never replay writes.
-    const json = await response.json<CfApiResult<T>>();
-    if (!json.success) {
-      const message = json.errors.map((error) => error.message).join(', ');
-      throw new CloudflareApiError(
-        `Cloudflare API error: ${message}`,
-        response.status,
-        json.errors.map((error) => error.code),
-      );
-    }
-    return json;
+    return await readCloudflareEnvelope<T>(checked, method, url);
   } catch (error) {
     if (deadline.signal.aborted && !init?.signal?.aborted) {
       throw deadline.signal.reason;
@@ -281,9 +356,9 @@ async function findByExactName<T>(
     const done =
       result.length === 0 ||
       signature === previous ||
-      (info?.total_pages !== undefined
+      (typeof info?.total_pages === 'number'
         ? page >= info.total_pages
-        : info?.total_count !== undefined
+        : typeof info?.total_count === 'number'
           ? seen >= info.total_count
           : result.length < pageSize);
     if (done) {
@@ -934,4 +1009,206 @@ export async function purgeZoneCache(
       body: JSON.stringify({ files: batch }),
     });
   }
+}
+
+// --- Artifacts ---
+
+/** Runs a Cloudflare delete, treating an object that is already gone as deleted. */
+export async function ignoreMissingCloudflareObject(operation: () => Promise<void>): Promise<void> {
+  try {
+    await operation();
+  } catch (error) {
+    if (error instanceof CloudflareApiError && error.status === 404) {
+      return;
+    }
+    throw error;
+  }
+}
+
+/**
+ * Cloudflare calls one step of an Artifacts cleanup job makes at most. Every call uses the
+ * runtime token's 1,200 calls per 5 minutes, which deploys share, so a namespace with thousands
+ * of repositories is worked through over many scheduled runs instead of in one burst.
+ */
+export const ARTIFACTS_CALLS_PER_STEP = 100;
+
+/** Repositories one revocation step lists at a time; each costs at least one token list. */
+const ARTIFACTS_REPOS_PER_TOKEN_PASS = 20;
+const ARTIFACTS_TOKENS_PER_PAGE = 100;
+
+/** How far one Artifacts cleanup step got. */
+export type ArtifactsCleanupStep =
+  | Readonly<{ state: 'done' }>
+  /** Resume from this repository list cursor; `''` starts the list again. */
+  | Readonly<{ state: 'continue'; cursor: string }>
+  /** Cloudflare is still deleting the namespace's repositories, so it cannot go yet. */
+  | Readonly<{ state: 'wait' }>;
+
+function artifactsNamespaceUrl(accountId: string, namespace: string): string {
+  return `${CF_API_BASE}/${accountId}/artifacts/namespaces/${encodeURIComponent(namespace)}`;
+}
+
+/** One page of repository names, or null when the namespace does not exist. */
+async function listArtifactsRepoPage(
+  accountId: string,
+  apiToken: string,
+  namespace: string,
+  cursor: string,
+  limit: number,
+): Promise<Readonly<{ names: ReadonlyArray<string>; cursor: string }> | null> {
+  const query = new URLSearchParams({ limit: String(limit), ...(cursor ? { cursor } : {}) });
+  let page: CfApiResult<ReadonlyArray<{ name: string }> | null>;
+  try {
+    page = await cfFetchEnvelope<ReadonlyArray<{ name: string }> | null>(
+      `${artifactsNamespaceUrl(accountId, namespace)}/repos?${query}`,
+      apiToken,
+    );
+  } catch (error) {
+    // Artifacts creates a namespace with its first repository, so one never used is missing.
+    if (error instanceof CloudflareApiError && error.status === 404) {
+      return null;
+    }
+    throw error;
+  }
+  const repos = page.result ?? [];
+  return {
+    names: repos.map((repo) => repo.name),
+    cursor: repos.length > 0 ? (page.result_info?.cursor ?? '') : '',
+  };
+}
+
+/**
+ * Deletes a project's namespace in steps: each repository, then the namespace. Cloudflare
+ * deletes repositories asynchronously and refuses a namespace that still holds one (409), which
+ * the step reports as `wait`.
+ */
+export async function deleteArtifactsNamespaceStep(
+  accountId: string,
+  apiToken: string,
+  namespace: string,
+  cursor: string,
+): Promise<ArtifactsCleanupStep> {
+  const base = artifactsNamespaceUrl(accountId, namespace);
+  let calls = 0;
+  let next = cursor;
+  for (;;) {
+    // One call lists the page, and one stays for deleting the namespace after the last page.
+    const page = await listArtifactsRepoPage(
+      accountId,
+      apiToken,
+      namespace,
+      next,
+      ARTIFACTS_CALLS_PER_STEP - calls - 2,
+    );
+    calls += 1;
+    if (!page) {
+      return { state: 'done' };
+    }
+    for (const name of page.names) {
+      await ignoreMissingCloudflareObject(async () => {
+        await cfFetch<unknown>(`${base}/repos/${encodeURIComponent(name)}`, apiToken, {
+          method: 'DELETE',
+        });
+      });
+      calls += 1;
+    }
+    if (page.cursor) {
+      next = page.cursor;
+      // The next page needs a list call, a delete and the namespace delete.
+      if (calls + 3 > ARTIFACTS_CALLS_PER_STEP) {
+        return { state: 'continue', cursor: next };
+      }
+      continue;
+    }
+    try {
+      await ignoreMissingCloudflareObject(async () => {
+        await cfFetch<unknown>(
+          base,
+          apiToken,
+          { method: 'DELETE' },
+          {
+            // A deleted namespace answers 204 with no envelope.
+            checkResponse: async (response) =>
+              response.status === 204
+                ? Response.json({ success: true, errors: [], result: null })
+                : response,
+          },
+        );
+      });
+    } catch (error) {
+      if (error instanceof CloudflareApiError && error.status === 409) {
+        return { state: 'wait' };
+      }
+      throw error;
+    }
+    return { state: 'done' };
+  }
+}
+
+/**
+ * Revokes every active Git token in a project's namespace in steps. A revoked token leaves the
+ * active list, so a repository whose tokens a step did not finish shows only the rest next time.
+ */
+export async function revokeArtifactsTokensStep(
+  accountId: string,
+  apiToken: string,
+  namespace: string,
+  cursor: string,
+): Promise<ArtifactsCleanupStep> {
+  const base = artifactsNamespaceUrl(accountId, namespace);
+  let calls = 0;
+  let next = cursor;
+  while (calls + 1 + ARTIFACTS_REPOS_PER_TOKEN_PASS < ARTIFACTS_CALLS_PER_STEP) {
+    const page = await listArtifactsRepoPage(
+      accountId,
+      apiToken,
+      namespace,
+      next,
+      ARTIFACTS_REPOS_PER_TOKEN_PASS,
+    );
+    calls += 1;
+    if (!page) {
+      return { state: 'done' };
+    }
+    for (const name of page.names) {
+      const tokensUrl = `${base}/repos/${encodeURIComponent(name)}/tokens?${new URLSearchParams({
+        state: 'active',
+        per_page: String(ARTIFACTS_TOKENS_PER_PAGE),
+        page: '1',
+      })}`;
+      let active: ReadonlyArray<{ id: string }>;
+      do {
+        if (calls >= ARTIFACTS_CALLS_PER_STEP) {
+          // List this page again; repositories already done cost one call each.
+          return { state: 'continue', cursor: next };
+        }
+        calls += 1;
+        try {
+          active = (await cfFetch<ReadonlyArray<{ id: string }> | null>(tokensUrl, apiToken)) ?? [];
+        } catch (error) {
+          // Deleted after the repository list was read.
+          if (error instanceof CloudflareApiError && error.status === 404) {
+            break;
+          }
+          throw error;
+        }
+        for (const token of active) {
+          if (calls >= ARTIFACTS_CALLS_PER_STEP) {
+            return { state: 'continue', cursor: next };
+          }
+          await ignoreMissingCloudflareObject(async () => {
+            await cfFetch<unknown>(`${base}/tokens/${encodeURIComponent(token.id)}`, apiToken, {
+              method: 'DELETE',
+            });
+          });
+          calls += 1;
+        }
+      } while (active.length === ARTIFACTS_TOKENS_PER_PAGE);
+    }
+    if (!page.cursor) {
+      return { state: 'done' };
+    }
+    next = page.cursor;
+  }
+  return { state: 'continue', cursor: next };
 }

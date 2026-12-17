@@ -3,13 +3,13 @@ import type { FormEvent, FormHTMLAttributes, ReactElement, ReactNode } from 'rea
 import { formErrorMessage, formRetryMessage, formSubmissionBlocked } from 'void/pages-client';
 import type { FormModel, FormMethod, VoidActionError } from 'void/pages-client';
 
-export type FormProps = Omit<
+type FormProps = Omit<
   FormHTMLAttributes<HTMLFormElement>,
   'action' | 'onSubmit' | 'method' | 'onError'
 > & {
   form: FormModel<[FormData]>;
-  method?: FormMethod;
-  renderError?: (error: VoidActionError) => ReactNode;
+  method?: FormMethod | undefined;
+  renderError?: ((error: VoidActionError) => ReactNode) | undefined;
 };
 
 export function Form({

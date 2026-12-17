@@ -138,6 +138,8 @@ export function codexConfig(input: {
     approval_policy: 'never',
     sandbox_mode: 'read-only',
     web_search: 'disabled',
+    // An unattended scan has no one to answer a question.
+    tools: { experimental_request_user_input: { enabled: false } },
     project_doc_max_bytes: 0,
     project_root_markers: [],
     check_for_update_on_startup: false,

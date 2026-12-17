@@ -1,6 +1,6 @@
 {
   "name": "@void/react",
-  "version": "1.14.0",
+  "version": "1.18.0",
   "description": "React pages, server rendering, forms, and navigation for Void.",
   "homepage": "https://void.cloud",
   "bugs": {
@@ -32,6 +32,10 @@
     "./pages-server": {
       "types": "./dist/runtime/pages-server.d.mts",
       "import": "./dist/runtime/pages-server.mjs"
+    },
+    "./pages-render": {
+      "types": "./dist/runtime/lazy-render.d.mts",
+      "import": "./dist/runtime/lazy-render.mjs"
     }
   },
   "publishConfig": {

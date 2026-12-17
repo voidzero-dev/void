@@ -37,6 +37,8 @@ Wrap a handler with [`defineScheduled()`](../reference/api/handlers.md#definesch
 
 Jobs sharing a cron expression each run once per invocation. Void waits for all matching jobs and reports any failures. Files and directories starting with `_` are ignored.
 
+Each run is one [request](./request-state.md#what-counts-as-a-request): request locals start fresh for every run.
+
 ## Local development
 
 To try the heartbeat without waiting for the next hour, start the dev server and copy the `curl` command it prints. It includes your port and trigger token. Local schedules run only when you trigger them, in both native Void apps and supported frameworks.
@@ -52,6 +54,6 @@ The dev server returns `{ "ok": true }` after the job runs. If it returns `404`,
 
 ## Deployment behavior
 
-To trigger a framework job manually on a direct Cloudflare deployment, set `CRON_SECRET` and send its value in the `x-void-internal` header of a POST to `/__void/scheduled`.
+To trigger a framework job manually on a direct Cloudflare deployment, set `CRON_SECRET` and send its value in the `x-void-internal` header of a POST to `/__void/scheduled`. Void checks the header and deletes it before your framework sees the request.
 
-On a Void platform, each project can use up to 100 different cron expressions and 1,000 schedules (each expression a job exports counts as one schedule). Jobs that share an expression count once toward the expression limit. When you deploy to your own Cloudflare account, Cloudflare's [Cron Trigger limits](https://developers.cloudflare.com/workers/platform/limits/) apply instead.
+On a Void platform, each project can use up to 100 different cron expressions and 1,000 schedules (each expression a job exports counts as one schedule). Jobs that share an expression count once toward the expression limit. Each run is held to the plan's CPU and subrequest limits, like a request. Void doesn't retry a job after dispatch. The same scheduled run can still arrive more than once, so make your handler idempotent. When you deploy to your own Cloudflare account, Cloudflare's [Cron Trigger limits](https://developers.cloudflare.com/workers/platform/limits/) apply instead.

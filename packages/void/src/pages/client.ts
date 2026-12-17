@@ -9,6 +9,7 @@ import type {
 } from 'void/routes';
 import { toUrlString } from '../runtime/routing/route-url.ts';
 import { interpolateRouteParams } from '../runtime/routing/route-url.ts';
+import { withoutUnsetOptions } from '../shared/unset-options.ts';
 import { withPageQuery } from './action-key.ts';
 import {
   VoidActionError,
@@ -30,9 +31,21 @@ import type {
 } from './navigation-engine.ts';
 import type { LinkPrefetchValue } from './prefetch.ts';
 import { deserializePageData, ISLAND_FRONTMATTER_ID } from './serialize.ts';
-import { isSameOrigin, pageUrlQuery } from './url.ts';
+import {
+  createHrefCache,
+  currentRouterHref,
+  currentRouterUrl,
+  isSameOrigin,
+  pageUrlQuery,
+} from './url.ts';
 
 export { getValidationErrors, isModifiedEvent, mergeDataIntoHref } from './adapter-helpers.ts';
+export {
+  createNavigationStore,
+  createStaticNavigationStore,
+  type NavigationStore,
+  type RouterNavigationStore,
+} from './navigation-store.ts';
 export {
   getLinkStatus,
   handleLinkClick,
@@ -76,8 +89,9 @@ export {
   parseFormResetArgs,
   type FormResetOptions,
 } from './form-reset.ts';
-export { interpolateRouteParams };
+export { interpolateRouteParams, withoutUnsetOptions };
 export { toUrlString };
+export { createHrefCache, currentRouterUrl };
 export {
   createPageNavigationEngine,
   hasFiles,
@@ -91,6 +105,7 @@ export type {
   PrefetchOptions,
   VisitOptions,
 } from './navigation-engine.ts';
+export { pageNonce } from './page-nonce.ts';
 export { latestHotPageModule } from './page-hot.ts';
 export type { ClientRoutingRule } from './routing-rules.ts';
 export {
@@ -123,6 +138,8 @@ export type VoidRouter = {
   /** How Links without a `prefetch` prop prefetch. Absent during SSR. */
   _prefetchDefaultStrategy?: LinkPrefetchValue;
   readonly url: URL;
+  /** Lets Links share one parsed URL instead of each copying `url`. */
+  _currentHref?(): string;
   readonly path: string;
   /** Raw query string values of the current URL, unparsed. */
   readonly query: URLSearchParams;
@@ -146,6 +163,10 @@ export type VoidRouter = {
    * `cacheFor`. Always false during SSR.
    */
   isPrefetched(href: string): boolean;
+  /** The rendered visit's page prefetch, including a consumed one-shot prefetch. */
+  readonly prefetchSignal?: AbortSignal;
+  /** Stable identity shared by this router's facades and prefetch context factories. */
+  readonly prefetchScope?: object;
 };
 
 export type VoidRouterAdapter = PageNavigationAdapter & {
@@ -159,8 +180,15 @@ export type VoidRouterAdapter = PageNavigationAdapter & {
 
 export type VoidRouterConfig = Omit<PageNavigationEngineConfig, 'adapter'> & {
   adapter: VoidRouterAdapter;
-  onRouteChange?(url: string): void;
-  onNavigationChange?(navigation: NavigationState): void;
+  onRouteChange?: VoidRouterCallbacks['onRouteChange'] | undefined;
+  onNavigationChange?: VoidRouterCallbacks['onNavigationChange'] | undefined;
+};
+
+// Method types keep the bivariant parameter check the callbacks had as optional methods, while
+// the properties also accept `undefined`.
+type VoidRouterCallbacks = {
+  onRouteChange(url: string): void;
+  onNavigationChange(navigation: NavigationState): void;
 };
 
 function currentUrl(): string {
@@ -257,9 +285,15 @@ export function createRouterFacade(
   getCurrentUrl: () => string,
   getCurrentParams: () => Record<string, string> = () => router.params,
   getCurrentQuery: () => Record<string, unknown> = () => readPageQuery(router),
+  getPrefetchSignal: () => AbortSignal | undefined = () => router.prefetchSignal,
 ): VoidRouter {
   const readPage = createRouterPageReader();
+  const resolveHref = createHrefCache();
   return {
+    prefetchScope: router.prefetchScope,
+    get prefetchSignal() {
+      return getPrefetchSignal();
+    },
     get _hoverDelay() {
       return router._hoverDelay;
     },
@@ -274,6 +308,10 @@ export function createRouterFacade(
 
     get url() {
       return new URL(getCurrentUrl() || '/', router.url);
+    },
+
+    _currentHref() {
+      return resolveHref(getCurrentUrl() || '/', currentRouterHref(router));
     },
 
     get path() {
@@ -333,10 +371,14 @@ export function createSsrRouter(
   pageQuery: Record<string, unknown> = pageUrlQuery(url),
 ): VoidRouter {
   const readPage = createRouterPageReader();
+  const resolveHref = createHrefCache();
   const router = {
     _hoverDelay: 75,
     get url() {
       return new URL(url || '/', requestUrl ?? getUrlBase());
+    },
+    _currentHref() {
+      return resolveHref(url || '/', requestUrl ?? getUrlBase());
     },
     get path() {
       return this.url.pathname;
@@ -390,17 +432,17 @@ export function refreshPage(
     preserveState: true,
     preserveScroll: true,
     replace: true,
-    ...options,
+    ...withoutUnsetOptions(options),
     _refresh: true,
   });
 }
 
-export async function submitAction(
+export async function submitAction<TResult = unknown>(
   router: VoidRouter,
   url: string,
   options: VisitOptions,
-  errorOptions?: { throwOnError?: boolean },
-): Promise<ActionResult> {
+  errorOptions?: { throwOnError?: boolean | undefined },
+): Promise<ActionResult<PageData | undefined, TResult>> {
   // An action on the page it runs on re-renders that page, so its loader sees the
   // page query and the URL, scroll and history entry stay as they are.
   const page = withPageQuery(url, window.location);
@@ -408,8 +450,16 @@ export async function submitAction(
     url = page.url;
     options = { ...options, _preservedQuery: page.preserved };
   }
+  // A "reload: false" action answers with its result alone. Asking for it costs
+  // nothing on servers that re-render instead: they ignore the request.
+  let published: { result: TResult } | undefined;
   try {
-    const pageData = await router.visit(url, options);
+    const pageData = await router.visit(url, {
+      ...options,
+      _onActionResult: (result) => {
+        published = { result: result as TResult };
+      },
+    });
     if (
       typeof pageData === 'object' &&
       pageData !== null &&
@@ -426,7 +476,7 @@ export async function submitAction(
         }),
       };
     }
-    return { ok: true, pageData: pageData as PageData };
+    return { ok: true, pageData: pageData as PageData, ...published };
   } catch (error) {
     if (
       isCallSiteActionError(error) ||
@@ -443,10 +493,10 @@ type ActionMethod = 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 type HasParams<U extends string> = [ResolveActionParams<U>] extends [never] ? false : true;
 
 type ActionOptions<U extends string> = {
-  data?: ResolveActionBody<U>;
-  method?: ActionMethod;
-  preserveScroll?: boolean;
-} & (HasParams<U> extends true ? { params: ResolveActionParams<U> } : { params?: never });
+  data?: ResolveActionBody<U> | undefined;
+  method?: ActionMethod | undefined;
+  preserveScroll?: boolean | undefined;
+} & (HasParams<U> extends true ? { params: ResolveActionParams<U> } : { params?: undefined });
 
 export type ActionClient = {
   setActionRouter(this: void, router: VoidRouter): void;
@@ -485,17 +535,12 @@ export function createActionClient(
       url,
       options?.params as Record<string, string> | undefined,
     );
-    let published: { result: ResolveActionResult<U> } | undefined;
-    const reply = await submitAction(_router, resolvedUrl, {
+    return submitAction<ResolveActionResult<U>>(_router, resolvedUrl, {
       method,
       data,
       preserveScroll: options?.preserveScroll,
       ...defaults,
-      _onActionResult: (result) => {
-        published = { result: result as ResolveActionResult<U> };
-      },
     });
-    return reply.ok && published ? { ...reply, ...published } : reply;
   }
 
   return { action, setActionRouter };
@@ -518,7 +563,7 @@ export async function createVoidRouter(config: VoidRouterConfig): Promise<{
   let activeNavigationId: number | null = null;
   // The page in the address bar, and the page on screen. They differ while a visit has
   // rendered but not committed, and after its commit fails.
-  type RenderedPage = Pick<PageNavigationResult, 'pageData' | 'component' | 'layouts'>;
+  type RenderedPage = PageNavigationResult;
   let committedPage: RenderedPage = {
     pageData: engine.initialPageData,
     component: engine.initialComponent,
@@ -543,6 +588,16 @@ export async function createVoidRouter(config: VoidRouterConfig): Promise<{
   };
 
   async function applyNavigationResource(resource: ReturnType<typeof engine.prepareVisit>) {
+    // A hash or shallow visit renders nothing, so it leaves a loading visit alone: the pending
+    // indicator, its view transition and its commit all belong to that visit.
+    if (resource.immediate) {
+      await resource.shell;
+      if (resource.clientOnlyUrl) {
+        setRouteState(resource.clientOnlyUrl);
+      }
+      return undefined;
+    }
+
     activeNavigationId = resource.id;
     setNavigation(navigationStateFor(resource.fetchUrl + resource.hash, resource.method));
     try {
@@ -614,6 +669,7 @@ export async function createVoidRouter(config: VoidRouterConfig): Promise<{
     } finally {
       // A same-page hash visit can settle before this one, so no visit may be active.
       const ownsNavigation = activeNavigationId === resource.id;
+      const routeUrl = currentUrl();
       if (ownsNavigation || activeNavigationId === null) {
         let restored = false;
         if (failedRender && renderedPage !== committedPage) {
@@ -635,14 +691,14 @@ export async function createVoidRouter(config: VoidRouterConfig): Promise<{
         if (ownsNavigation && activeNavigationId === resource.id) {
           activeNavigationId = null;
           setRouteState(
-            currentUrl(),
+            routeUrl,
             restored ? (committedPage.pageData.params ?? {}) : undefined,
             restored ? committedPage.pageData.query : undefined,
           );
           setNavigation(idleNavigationState());
         } else if (restored && activeNavigationId === null) {
           setRouteState(
-            currentUrl(),
+            routeUrl,
             committedPage.pageData.params ?? {},
             committedPage.pageData.query,
           );
@@ -652,12 +708,21 @@ export async function createVoidRouter(config: VoidRouterConfig): Promise<{
   }
 
   const readPage = createRouterPageReader();
+  const resolveHref = createHrefCache();
   const router: VoidRouter = {
+    get prefetchSignal() {
+      return renderedPage.prefetchSignal;
+    },
+    prefetchScope: engine.prefetchScope,
     _hoverDelay: engine._hoverDelay,
     _prefetchDefaultStrategy: engine._prefetchDefaultStrategy,
 
     get url() {
       return toUrl(routeUrl);
+    },
+
+    _currentHref() {
+      return resolveHref(routeUrl || '/', getUrlBase());
     },
 
     get path() {
@@ -812,7 +877,7 @@ export {
 export type { PageError, ErrorPageProps } from './types.ts';
 export {
   pageBoundarySlots,
-  clientPageError,
+  reportPageError,
   showTerminalPageError,
   type ClientPageBoundary,
 } from './boundary-client.ts';

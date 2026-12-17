@@ -74,8 +74,10 @@ protection change is finished; if one is refused, the owner or a project
 administrator can run `void project zero-trust reconcile` before you retry.
 These commands do not apply to direct Cloudflare deployments.
 
-When the platform scans before a project goes public, `public` does not make the
-project public at once. The project stays protected, and the command prints why
+When the platform requires an installation administrator to approve public
+projects, `public` opens a request instead, and the project stays protected until
+an administrator approves it. When the platform scans before a project goes public,
+`public` does not make the project public at once either. The project stays protected, and the command prints why
 and what to do next. It exits successfully, because the request was saved.
 `status` shows the open request and the last bypass:
 
@@ -135,7 +137,7 @@ Your severity override persists across scans. Lowering a high or critical findin
 
 ### Check local changes or scan a deployment
 
-Run `check` from the app directory to review code before deploying. Run `scan` to review the full live deployment.
+Run `check` from the app directory to review code before deploying. Run `scan` to review the live deployment. While a large app is still reviewed in parts, `scan` without `--client-assets` reviews its next part, up to 25 files. A static or SPA site has no source code, so both commands refuse it.
 
 ```sh
 void project security check
@@ -298,7 +300,9 @@ Counts are estimates and are marked with `≈`. The numbers refresh at most once
 void project analytics --by path,ua --path /docs/guide --traffic all
 ```
 
-The user agent is the raw `User-Agent` header, up to 512 bytes. Views with no stored user agent, such as views from before your platform kept them, show `(not recorded)`. On a platform with minimal runtime logs, `--by` shows no rows. A response holds about 96 KB of rows, so with many long paths or user agents the list can stop before `--limit`; the CLI says so, and `--json` sets `truncated: true`. Narrow it with `--path` or `--host`.
+`--by ua` uses up to 512 bytes of the `User-Agent` header. A missing value appears as `(not recorded)`. Platforms with minimal runtime logs return no rows for `--by`.
+
+If the CLI reports a truncated list, narrow it with `--path` or `--host`. Results are limited to about 96 KB and can stop before `--limit`. In JSON output, check `truncated`.
 
 On a busy platform the report includes the age of the cached data. In a script, read `stale.cachedAt` for the timestamp and wait `stale.retryAfterSeconds` before requesting fresh data. If there is no cached report, the CLI tells you when to retry.
 
@@ -317,7 +321,9 @@ When the project's saved deploy target is Cloudflare, the command reads your Clo
 | `--project`  | Read another project             | Not available                                                           |
 | Needs        | A hosted project                 | A custom domain or zone route; a login or token that can read analytics |
 
-The counts cover every page on those hosts, also paths that another Worker serves. An app served only on `workers.dev` has no zone analytics. With domains in several zones, `--by` adds up each zone's top 1,000 rows, so a row outside one zone's top 1,000 can be missing or undercounted; the CLI says so, and `--json` sets `partial: true`. An API token needs **Zone → Analytics → Read** and **Zone → Zone → Read**. See [Direct Cloudflare deploys](/guide/analytics#direct-cloudflare-deploys).
+Zone counts cover the whole host, including paths served by other Workers. For an app served only on `workers.dev`, add a custom domain to use zone analytics. The token needs **Zone → Analytics → Read** and **Zone → Zone → Read**. [Direct Cloudflare deploys](/guide/analytics#direct-cloudflare-deploys)
+
+When an app spans several zones, `--by` combines the top 1,000 rows from each. Rows outside a zone’s top 1,000 can be missing or undercounted. The CLI flags a partial report. In JSON output, check `partial`.
 
 ## `void project rollback [deployId]` {#void-project-rollback-deployid}
 
@@ -367,6 +373,8 @@ This command is hosted-only. Direct Cloudflare deploys are local operations and 
 ## `void project delete [name]` {#void-project-delete-name}
 
 Permanently delete a hosted Void project and all its resources (databases, KV namespaces, R2 buckets, deployments). Requires typing the project slug to confirm; `--force` (`-f`) skips the prompt.
+
+After deletion, the slug and any email alias are [held for 30 days](../../guide/platform/administration/projects.md#deleted-project-names): only you or a platform administrator can reuse them.
 
 If `[name]` is omitted, uses the linked project.
 

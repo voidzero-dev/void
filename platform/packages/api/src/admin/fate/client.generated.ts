@@ -64,21 +64,27 @@ export type GeneratedClientRoots = typeof roots;
 const hydrationScope = "{\"moduleName\":\"./server.ts\",\"roots\":{\"authEdit\":{\"kind\":\"query\",\"procedure\":\"authEdit\",\"router\":\"adminAuthEdit\",\"type\":\"AdminAuthEdit\"},\"authNew\":{\"kind\":\"query\",\"procedure\":\"authNew\",\"router\":\"adminAuthNew\",\"type\":\"AdminAuthNew\"},\"authSettings\":{\"kind\":\"query\",\"procedure\":\"authSettings\",\"router\":\"adminAuthSettings\",\"type\":\"AdminAuthSettings\"},\"buildDetail\":{\"kind\":\"query\",\"procedure\":\"buildDetail\",\"router\":\"adminBuildDetail\",\"type\":\"AdminBuildDetail\"},\"buildLogs\":{\"kind\":\"query\",\"procedure\":\"buildLogs\",\"router\":\"adminBuildLogs\",\"type\":\"AdminBuildLogs\"},\"buildStatus\":{\"kind\":\"query\",\"procedure\":\"buildStatus\",\"router\":\"adminBuildStatus\",\"type\":\"AdminBuildStatus\"},\"cliVersions\":{\"kind\":\"query\",\"procedure\":\"cliVersions\",\"router\":\"adminCliVersions\",\"type\":\"AdminCliVersions\"},\"dashboard\":{\"kind\":\"query\",\"procedure\":\"dashboard\",\"router\":\"adminDashboard\",\"type\":\"AdminDashboard\"},\"deploymentDetail\":{\"kind\":\"query\",\"procedure\":\"deploymentDetail\",\"router\":\"adminDeploymentDetail\",\"type\":\"AdminDeploymentDetail\"},\"deploymentLogs\":{\"kind\":\"query\",\"procedure\":\"deploymentLogs\",\"router\":\"adminDeploymentLogs\",\"type\":\"AdminDeploymentLogs\"},\"deploymentsPage\":{\"kind\":\"query\",\"procedure\":\"deploymentsPage\",\"router\":\"adminDeploymentsPage\",\"type\":\"AdminDeploymentsPage\"},\"emailProject\":{\"kind\":\"query\",\"procedure\":\"emailProject\",\"router\":\"adminEmailProject\",\"type\":\"AdminEmailProject\"},\"emailSettings\":{\"kind\":\"query\",\"procedure\":\"emailSettings\",\"router\":\"adminEmailSettings\",\"type\":\"AdminEmailSettings\"},\"health\":{\"kind\":\"query\",\"procedure\":\"health\",\"router\":\"adminHealth\",\"type\":\"AdminHealth\"},\"invitations\":{\"kind\":\"query\",\"procedure\":\"invitations\",\"router\":\"adminInvitations\",\"type\":\"AdminInvitations\"},\"plans\":{\"kind\":\"query\",\"procedure\":\"plans\",\"router\":\"adminPlans\",\"type\":\"AdminPlans\"},\"projectDetail\":{\"kind\":\"query\",\"procedure\":\"projectDetail\",\"router\":\"adminProjectDetail\",\"type\":\"AdminProjectDetail\"},\"projectsPage\":{\"kind\":\"query\",\"procedure\":\"projectsPage\",\"router\":\"adminProjectsPage\",\"type\":\"AdminProjectsPage\"},\"security\":{\"kind\":\"query\",\"procedure\":\"security\",\"router\":\"adminSecurity\",\"type\":\"AdminSecurity\"},\"signupControl\":{\"kind\":\"query\",\"procedure\":\"signupControl\",\"router\":\"adminSignup\",\"type\":\"AdminSignup\"},\"userDetail\":{\"kind\":\"query\",\"procedure\":\"userDetail\",\"router\":\"adminUserDetail\",\"type\":\"AdminUserDetail\"},\"usersPage\":{\"kind\":\"query\",\"procedure\":\"usersPage\",\"router\":\"adminUsersPage\",\"type\":\"AdminUsersPage\"},\"zeroTrust\":{\"kind\":\"query\",\"procedure\":\"zeroTrust\",\"router\":\"adminZeroTrust\",\"type\":\"AdminZeroTrust\"}},\"types\":[{\"type\":\"AdminAuthEdit\"},{\"type\":\"AdminAuthNew\"},{\"type\":\"AdminAuthSettings\"},{\"type\":\"AdminBuildDetail\"},{\"type\":\"AdminBuildLogs\"},{\"type\":\"AdminBuildStatus\"},{\"type\":\"AdminCliVersions\"},{\"fields\":{\"topProjects\":{\"listOf\":\"AdminTopProject\"}},\"type\":\"AdminDashboard\"},{\"type\":\"AdminDeploymentDetail\"},{\"type\":\"AdminDeploymentLogs\"},{\"type\":\"AdminDeploymentsPage\"},{\"type\":\"AdminEmailProject\"},{\"type\":\"AdminEmailSettings\"},{\"type\":\"AdminHealth\"},{\"type\":\"AdminInvitations\"},{\"type\":\"AdminPlans\"},{\"type\":\"AdminProjectDetail\"},{\"type\":\"AdminProjectsPage\"},{\"type\":\"AdminSecurity\"},{\"type\":\"AdminSignup\"},{\"type\":\"AdminTopProject\"},{\"type\":\"AdminUserDetail\"},{\"type\":\"AdminUsersPage\"},{\"type\":\"AdminZeroTrust\"}]}" as const;
 
 export const createFateClient = (options: {
-  fetch?: typeof fetch;
-  headers?: HeadersInit | (() => HeadersInit | Promise<HeadersInit>);
-  liveRetryMs?: number;
-  liveUrl?: string | URL;
-  onLiveError?: (error: unknown) => void;
-  persistence?: import("@nkzw/fate").Persistence;
+  durableMutations?: ReadonlyArray<keyof GeneratedClientMutations> | undefined;
+  fetch?: typeof fetch | undefined;
+  headers?: HeadersInit | (() => HeadersInit | Promise<HeadersInit>) | undefined;
+  liveRetryMs?: number | undefined;
+  liveUrl?: string | URL | undefined;
+  onFieldError?: ((error: import('react-fate').FieldError) => void) | undefined;
+  onLiveError?: ((error: unknown) => void) | undefined;
+  persistence?: import('react-fate').Persistence | undefined;
+  requestMode?: import('react-fate').RequestMode | undefined;
   url: string | URL;
 }) =>
   createClient<[GeneratedClientRoots, GeneratedClientMutations], typeof hydrationScope>({
     hydrationScope,
     mutations,
+    onFieldError: options.onFieldError,
     onLiveError: options.onLiveError,
     persistence: options.persistence,
+    requestMode: options.requestMode,
     roots,
     transport: createHTTPTransport<FateAPI>({
+      durableMutations: options.durableMutations,
       fetch: options.fetch,
       headers: options.headers,
       live: false,
@@ -173,6 +179,7 @@ type GeneratedCreateFateClient = typeof createFateClient;
 declare module 'react-fate/client' {
   interface ClientMutations extends GeneratedClientMutations {}
   interface ClientRoots extends GeneratedClientRoots {}
+  interface ClientTypes extends Record<"AdminAuthEdit" | "AdminAuthNew" | "AdminAuthSettings" | "AdminBuildDetail" | "AdminBuildLogs" | "AdminBuildStatus" | "AdminCliVersions" | "AdminDashboard" | "AdminDeploymentDetail" | "AdminDeploymentLogs" | "AdminDeploymentsPage" | "AdminEmailProject" | "AdminEmailSettings" | "AdminHealth" | "AdminInvitations" | "AdminPlans" | "AdminProjectDetail" | "AdminProjectsPage" | "AdminSecurity" | "AdminSignup" | "AdminTopProject" | "AdminUserDetail" | "AdminUsersPage" | "AdminZeroTrust", true> {}
 
   export function createFateClient(
     ...args: Parameters<GeneratedCreateFateClient>

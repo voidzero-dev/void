@@ -20,13 +20,13 @@ export type SseClient<Events extends SseEventMap = SseEventMap> = {
 };
 
 export type ConnectEventStreamOptions = {
-  withCredentials?: boolean;
+  withCredentials?: boolean | undefined;
   /**
    * @deprecated Has no effect. Register each event with `client.on(name, handler)`.
    * Removed in the next major version.
    */
-  events?: Array<string>;
-  parse?: 'json' | 'text' | ((data: string) => unknown);
+  events?: Array<string> | undefined;
+  parse?: 'json' | 'text' | ((data: string) => unknown) | undefined;
 };
 
 type EventSourceLike = {

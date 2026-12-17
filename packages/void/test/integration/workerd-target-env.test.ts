@@ -270,11 +270,15 @@ describe('target workerd with server values in env.ts', () => {
 
     it('answers 500 while a required value is not set, and says which', async () => {
       const server = await start({ WORKERD_SECRET_LOG_LEVEL: 'debug' });
-      for (const path of ['/api/env', '/__void/ready', '/hello.txt']) {
+      for (const path of ['/api/env', '/__void/ready', '/']) {
         const response = await fetch(`${server.base}${path}`);
         expect(response.status, path).toBe(500);
         await response.text();
       }
+      // workerd serves a file of `public/` without the Worker, as Cloudflare does.
+      const file = await fetch(`${server.base}/hello.txt`);
+      expect(file.status).toBe(200);
+      await file.text();
       // At startup from workerd, then from the app for each request.
       expect(server.output()).toContain(
         'secrets_store_secrets: WORKERD_SECRET_API_TOKEN is not set; "API_TOKEN" is not found',
@@ -438,7 +442,7 @@ describe('target workerd with a secret that only the Worker config requires', ()
       const server = await start({});
       // Cloudflare deploys no Worker without a secret that its config requires. Nothing stops
       // workerd, so the app must not run: its handlers would read `undefined`.
-      for (const path of ['/__void/ready', '/api/key', '/hello.txt', '/__void/ready']) {
+      for (const path of ['/__void/ready', '/api/key', '/', '/__void/ready']) {
         const response = await fetch(`${server.base}${path}`);
         expect(response.status, path).toBe(500);
         await response.text();

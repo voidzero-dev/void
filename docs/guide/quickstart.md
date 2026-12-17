@@ -5,7 +5,7 @@ outline: deep
 
 # Quickstart
 
-Let’s build a small app with a `/api/hello` route, call it from the browser, and deploy it. If you already have a Vite app, you can [start there](#adding-to-an-existing-vite-app).
+Let’s build a small app with an `/api/hello` route, call it from the browser, and deploy it. If you already have a Vite app, [add Void to it](#adding-to-an-existing-vite-app).
 
 ## Create an app
 
@@ -43,7 +43,7 @@ vpx void init
 
 Choose your UI framework, a starter, and a deployment target. For this example, choose D1 if you want a database you can run locally. You can connect your Cloudflare account now or skip deployment setup until the app is running.
 
-By default, setup installs Vite+ for the project and keeps your package manager and lockfile. With pnpm, `pnpm create void my-app` can create the directory and configure build permissions in one step.
+Setup keeps your package manager and lockfile. With pnpm, `pnpm create void my-app` can create the directory and configure build permissions in one step.
 
 If `pnpm add` reports `ERR_PNPM_IGNORED_BUILDS`, continue with `pnpm void init`. It writes the required permissions to `pnpm-workspace.yaml`.
 
@@ -97,7 +97,7 @@ const { message } = await fetch('/api/hello');
 
 Hover over `message` in your editor. TypeScript knows it’s a string because that’s what the handler returns. Try renaming it to `greeting` in the handler. TypeScript will point you to the client code that still reads `message`.
 
-Database starters also include `db/schema.ts`. Its Drizzle schema defines your tables and query types; Void runs a local database and provisions one when you deploy.
+If you selected D1, `db/schema.ts` defines the tables for your [database](./database.md). You can try the route above with or without a database.
 
 ## Deploy
 
@@ -153,7 +153,7 @@ vpx void deploy --platform cloudflare
 
 :::
 
-Void opens your browser to sign in when needed, builds the app, provisions resources, applies migrations, and prints the deployed URL. Later deploys use the saved target. See [Deployment](./deployment.md) for team platforms, CI, and rollback.
+Void opens your browser if you need to sign in, builds the app, and prints the deployed URL. Open `/api/hello` at that URL to see the same greeting in production. To save a target for later deploys, use `void connect`. See [Deployment](./deployment.md) for resource provisioning, migrations, team platforms and CI.
 
 ## Adding to an existing Vite app
 

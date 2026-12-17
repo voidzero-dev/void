@@ -126,7 +126,8 @@ function sandboxTarget(row: DeploymentSandboxProjection): ManifestTarget | null 
     !row.bindingName ||
     row.classNameType !== 'string' ||
     !row.className ||
-    (row.containerNameType !== null && row.containerNameType !== 'string')
+    row.containerNameType !== 'string' ||
+    !row.containerName
   ) {
     throw new Error('sandbox metadata is invalid');
   }
@@ -137,7 +138,7 @@ function sandboxTarget(row: DeploymentSandboxProjection): ManifestTarget | null 
     applicationName: perDeployContainerApplicationName(
       row.projectId,
       row.deploymentId,
-      row.containerName ?? 'void-sandbox',
+      row.containerName,
     ),
     bindingName: row.bindingName,
     className: row.className,
@@ -253,6 +254,41 @@ async function verifyApplication(
   }
 }
 
+/**
+ * Settle an active deployment. Returns true once it is terminal; otherwise
+ * reports why it holds the page, including a settlement that failed.
+ */
+async function settleActiveDeployment(
+  env: ApiEnv['Bindings'],
+  db: Db,
+  row: DeploymentSandboxProjection,
+  dryRun: boolean,
+  result: PageResult,
+  waiting: string,
+): Promise<boolean> {
+  let message = waiting;
+  if (!dryRun) {
+    try {
+      const settlement = await settleDeploymentForSandboxDrain(env, db, row.deploymentId);
+      if (settlement.state === 'terminal') {
+        return true;
+      }
+      if (settlement.state === 'cancel_requested') {
+        result.cancelRequested.push(row.deploymentId);
+      }
+    } catch (error) {
+      message = `Deployment ${row.deploymentId} could not settle before the Sandbox drain: ${error instanceof Error ? error.message : String(error)}`;
+    }
+  }
+  result.blockers.push({
+    kind: 'active_deployment',
+    deploymentId: row.deploymentId,
+    projectId: row.projectId,
+    message,
+  });
+  return false;
+}
+
 async function deploymentPage(
   db: Db,
   env: ApiEnv['Bindings'],
@@ -265,21 +301,14 @@ async function deploymentPage(
   for (const row of pageRows) {
     if (row.rollbackLease || !row.manifestPresent) {
       if (row.active) {
-        if (!dryRun) {
-          const settlement = await settleDeploymentForSandboxDrain(env, db, row.deploymentId);
-          if (settlement.state === 'cancel_requested') {
-            result.cancelRequested.push(row.deploymentId);
-          }
-          if (settlement.state === 'terminal') {
-            continue;
-          }
-        }
-        result.blockers.push({
-          kind: 'active_deployment',
-          deploymentId: row.deploymentId,
-          projectId: row.projectId,
-          message: `Deployment ${row.deploymentId} must settle before the Sandbox drain can advance.`,
-        });
+        await settleActiveDeployment(
+          env,
+          db,
+          row,
+          dryRun,
+          result,
+          `Deployment ${row.deploymentId} must settle before the Sandbox drain can advance.`,
+        );
       }
       continue;
     }
@@ -306,22 +335,18 @@ async function deploymentPage(
     if (!target) {
       continue;
     }
-    if (row.active) {
-      const settlement = dryRun
-        ? undefined
-        : await settleDeploymentForSandboxDrain(env, db, row.deploymentId);
-      if (settlement?.state === 'cancel_requested') {
-        result.cancelRequested.push(row.deploymentId);
-      }
-      if (settlement?.state !== 'terminal') {
-        result.blockers.push({
-          kind: 'active_deployment',
-          deploymentId: row.deploymentId,
-          projectId: row.projectId,
-          message: `Sandbox deployment ${row.deploymentId} must settle before the drain can advance.`,
-        });
-        continue;
-      }
+    if (
+      row.active &&
+      !(await settleActiveDeployment(
+        env,
+        db,
+        row,
+        dryRun,
+        result,
+        `Sandbox deployment ${row.deploymentId} must settle before the drain can advance.`,
+      ))
+    ) {
+      continue;
     }
     let application: ContainerApplicationInfo | undefined;
     try {

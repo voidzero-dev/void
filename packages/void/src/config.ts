@@ -8,11 +8,15 @@ import { loadVoidConfig } from './config-loader.ts';
 import type { VoidConfigLoadOptions } from './config-loader.ts';
 import type { HeadConfig } from './pages/head.ts';
 import { validateSourceDir } from './project-paths.ts';
+import { cspConfigProblems } from './runtime/csp/policy.ts';
+import type { CspConfig } from './runtime/csp/policy.ts';
 import { MimeError, parseAddress } from './runtime/email/mime.ts';
 import type { SandboxConfig, SandboxInstanceType } from './sandbox/config.ts';
 
 /** Redirect destination — string (302) or object with explicit status. */
-export type RedirectDestination = string | { to: string; status?: 301 | 302 | 303 | 307 | 308 };
+export type RedirectDestination =
+  | string
+  | { to: string; status?: 301 | 302 | 303 | 307 | 308 | undefined };
 
 /** Supported database dialects (internal representation). */
 export type DatabaseDialect = 'sqlite' | 'postgresql' | 'mysql';
@@ -25,21 +29,21 @@ export type MySqlAuthDateType = 'timestamp' | 'datetime';
 /** Object form of `database`, for options next to the dialect. */
 export type DatabaseConfig = {
   /** Database backend. Defaults to `"sqlite"` (D1). */
-  dialect?: 'sqlite' | 'pg' | 'mysql';
+  dialect?: 'sqlite' | 'pg' | 'mysql' | undefined;
   /** Column naming for keys without an explicit column name, as in Drizzle's `casing` option. */
-  casing?: DatabaseCasing;
+  casing?: DatabaseCasing | undefined;
   /** Enable or disable D1 read replication during deployment. Omit to preserve existing settings. */
-  readReplication?: boolean;
+  readReplication?: boolean | undefined;
   /** MySQL column type for generated auth dates. Defaults to "timestamp" for existing projects. */
-  authDateType?: MySqlAuthDateType;
+  authDateType?: MySqlAuthDateType | undefined;
 };
 
 /** Curated Worker fields accepted by the `worker` config field. */
 export type WranglerConfig = {
-  compatibility_date?: string;
-  compatibility_flags?: Array<string>;
-  vars?: Record<string, string>;
-  limits?: { cpu_ms?: number };
+  compatibility_date?: string | undefined;
+  compatibility_flags?: Array<string> | undefined;
+  vars?: Record<string, string> | undefined;
+  limits?: { cpu_ms?: number | undefined } | undefined;
 };
 
 /**
@@ -51,20 +55,20 @@ export type NotFoundHandling = 'single-page-application' | '404-page' | 'none';
 /** Routing configuration — headers, redirects, rewrites, fallbacks, revalidation, prerendering. */
 export type RoutingConfig = {
   /** Use trailing-slash Pages URLs and directory indexes for prerendered HTML. */
-  trailingSlash?: boolean;
+  trailingSlash?: boolean | undefined;
   /** Redirect HTTP to HTTPS with a 308. Requires the Cloudflare target. Omitted means off. */
-  alwaysUseHttps?: boolean;
+  alwaysUseHttps?: boolean | undefined;
   /** Disable ISR and edge prerendering, including per-page policies. Static output is unaffected. */
-  isr?: boolean;
+  isr?: boolean | undefined;
   /** Type-check URL strings in links, navigation, and rewrites against the app's routes. Omitted means off. */
-  typedRoutes?: boolean;
-  revalidate?: number | Record<string, number>;
-  revalidateQueryAllowlist?: Record<string, Array<string>>;
-  prerender?: Array<string>;
-  headers?: Record<string, Array<string>>;
-  redirects?: Record<string, RedirectDestination>;
-  rewrites?: Record<string, RewriteDestination>;
-  fallbacks?: Record<string, RewriteDestination>;
+  typedRoutes?: boolean | undefined;
+  revalidate?: number | Record<string, number> | undefined;
+  revalidateQueryAllowlist?: Record<string, Array<string>> | undefined;
+  prerender?: Array<string> | undefined;
+  headers?: Record<string, Array<string>> | undefined;
+  redirects?: Record<string, RedirectDestination> | undefined;
+  rewrites?: Record<string, RewriteDestination> | undefined;
+  fallbacks?: Record<string, RewriteDestination> | undefined;
   /**
    * Override the inferred `not_found_handling` for the asset layer.
    *
@@ -78,34 +82,36 @@ export type RoutingConfig = {
    * Only `not_found_handling` is affected — `run_worker_first` is unchanged, so
    * API routes, auth, and `/__void/*` still reach the worker first.
    */
-  notFound?: NotFoundHandling;
+  notFound?: NotFoundHandling | undefined;
 };
 
 /** Inference configuration — bindings, scanDirs, build, outputDir, appType. */
 export type InferenceConfig = {
-  bindings?: {
-    db?: boolean | string;
-    kv?: boolean | string;
-    storage?: boolean | string;
-    ai?: boolean | string;
-    email?: boolean;
-    /** `false` to force disable Browser Run even when the app renders `void/image`. */
-    browser?: boolean | string;
-  };
-  scanDirs?: ReadonlyArray<string>;
-  build?: string;
-  outputDir?: string;
-  appType?: 'spa' | 'static' | 'void' | 'framework';
+  bindings?:
+    | {
+        db?: boolean | string | undefined;
+        kv?: boolean | string | undefined;
+        storage?: boolean | string | undefined;
+        ai?: boolean | string | undefined;
+        email?: boolean | undefined;
+        /** `false` to force disable Browser Run even when the app renders `void/image`. */
+        browser?: boolean | string | undefined;
+      }
+    | undefined;
+  scanDirs?: ReadonlyArray<string> | undefined;
+  build?: string | undefined;
+  outputDir?: string | undefined;
+  appType?: 'spa' | 'static' | 'void' | 'framework' | undefined;
 };
 
 /** Auth configuration — high-level provider selection for Better Auth defaults. */
 export type AuthConfig = {
-  providers?: Array<VoidAuthProvider>;
+  providers?: Array<VoidAuthProvider> | undefined;
 };
 
 /** AI configuration — the Cloudflare AI Gateway used by `ai.provider().fetch()` on self-hosted deploys (Workers AI `ai.run`/`ai.image` use the `env.AI` binding directly). */
 export type AiConfig = {
-  gateway?: string;
+  gateway?: string | undefined;
 };
 
 /**
@@ -115,96 +121,141 @@ export type AiConfig = {
  * sets Email Routing and Email Sending up on.
  */
 export type EmailConfig = {
-  from?: string;
+  from?: string | undefined;
 };
 
 /** Deployment choices owned by Void rather than passed to the Worker config. */
 export type DeployConfig = {
-  cloudflare?: { mode?: 'staged' | 'atomic'; readinessAttempts?: number };
+  cloudflare?:
+    | { mode?: 'staged' | 'atomic' | undefined; readinessAttempts?: number | undefined }
+    | undefined;
 };
 
 /** Cloudflare Worker configuration passed through to the native deploy artifact. */
 type CloudflareField<T> = T & Record<string, unknown>;
 
 export type CloudflareConfig = Record<string, unknown> & {
-  account_id?: string;
-  name?: string;
-  main?: string;
-  compatibility_date?: string;
-  compatibility_flags?: Array<string>;
-  workers_dev?: boolean;
-  preview_urls?: boolean;
-  vars?: Record<string, unknown>;
-  routes?: Array<
-    string | CloudflareField<{ pattern: string; zone_name?: string; zone_id?: string }>
-  >;
-  route?: string | CloudflareField<{ pattern: string; zone_name?: string; zone_id?: string }>;
-  d1_databases?: Array<
-    CloudflareField<{
-      binding: string;
-      database_name?: string;
-      database_id?: string;
-      preview_database_id?: string;
-      migrations_dir?: string;
-      migrations_table?: string;
-    }>
-  >;
-  kv_namespaces?: Array<CloudflareField<{ binding: string; id?: string; preview_id?: string }>>;
-  r2_buckets?: Array<
-    CloudflareField<{ binding: string; bucket_name?: string; preview_bucket_name?: string }>
-  >;
-  hyperdrive?: Array<CloudflareField<{ binding: string; id?: string }>>;
-  queues?: CloudflareField<{
-    producers?: Array<CloudflareField<{ binding: string; queue: string }>>;
-    consumers?: Array<
-      CloudflareField<{
-        queue: string;
-        max_batch_size?: number;
-        max_batch_timeout?: number;
-        max_retries?: number;
-        dead_letter_queue?: string;
+  account_id?: string | undefined;
+  name?: string | undefined;
+  main?: string | undefined;
+  compatibility_date?: string | undefined;
+  compatibility_flags?: Array<string> | undefined;
+  workers_dev?: boolean | undefined;
+  preview_urls?: boolean | undefined;
+  vars?: Record<string, unknown> | undefined;
+  routes?:
+    | Array<
+        | string
+        | CloudflareField<{
+            pattern: string;
+            zone_name?: string | undefined;
+            zone_id?: string | undefined;
+          }>
+      >
+    | undefined;
+  route?:
+    | string
+    | CloudflareField<{
+        pattern: string;
+        zone_name?: string | undefined;
+        zone_id?: string | undefined;
       }>
-    >;
-  }>;
-  assets?: CloudflareField<{
-    directory?: string;
-    binding?: string;
-    not_found_handling?: NotFoundHandling;
-    html_handling?: AssetConfig['html_handling'];
-    run_worker_first?: boolean | Array<string>;
-  }>;
-  triggers?: CloudflareField<{ crons?: Array<string> }>;
-  send_email?: Array<
-    CloudflareField<{
-      name: string;
-      destination_address?: string;
-      allowed_destination_addresses?: Array<string>;
-      allowed_sender_addresses?: Array<string>;
-    }>
-  >;
-  addresses?: Array<string>;
+    | undefined;
+  d1_databases?:
+    | Array<
+        CloudflareField<{
+          binding: string;
+          database_name?: string | undefined;
+          database_id?: string | undefined;
+          preview_database_id?: string | undefined;
+          migrations_dir?: string | undefined;
+          migrations_table?: string | undefined;
+        }>
+      >
+    | undefined;
+  kv_namespaces?:
+    | Array<
+        CloudflareField<{
+          binding: string;
+          id?: string | undefined;
+          preview_id?: string | undefined;
+        }>
+      >
+    | undefined;
+  r2_buckets?:
+    | Array<
+        CloudflareField<{
+          binding: string;
+          bucket_name?: string | undefined;
+          preview_bucket_name?: string | undefined;
+        }>
+      >
+    | undefined;
+  hyperdrive?: Array<CloudflareField<{ binding: string; id?: string | undefined }>> | undefined;
+  queues?:
+    | CloudflareField<{
+        producers?: Array<CloudflareField<{ binding: string; queue: string }>> | undefined;
+        consumers?:
+          | Array<
+              CloudflareField<{
+                queue: string;
+                max_batch_size?: number | undefined;
+                max_batch_timeout?: number | undefined;
+                max_retries?: number | undefined;
+                dead_letter_queue?: string | undefined;
+              }>
+            >
+          | undefined;
+      }>
+    | undefined;
+  assets?:
+    | CloudflareField<{
+        directory?: string | undefined;
+        binding?: string | undefined;
+        not_found_handling?: NotFoundHandling | undefined;
+        html_handling?: AssetConfig['html_handling'];
+        run_worker_first?: boolean | Array<string> | undefined;
+      }>
+    | undefined;
+  triggers?: CloudflareField<{ crons?: Array<string> | undefined }> | undefined;
+  send_email?:
+    | Array<
+        CloudflareField<{
+          name: string;
+          destination_address?: string | undefined;
+          allowed_destination_addresses?: Array<string> | undefined;
+          allowed_sender_addresses?: Array<string> | undefined;
+        }>
+      >
+    | undefined;
+  addresses?: Array<string> | undefined;
 };
 
 /** Shape of the Void project config. All fields optional. */
 export type VoidConfig = {
-  storage?: StorageConfig;
-  sourceDir?: string;
-  target?: 'cloudflare' | 'node' | 'bun' | 'deno' | 'workerd';
-  output?: 'server' | 'static';
+  storage?: StorageConfig | undefined;
+  sourceDir?: string | undefined;
+  target?: 'cloudflare' | 'node' | 'bun' | 'deno' | 'workerd' | undefined;
+  output?: 'server' | 'static' | undefined;
   /** Write Brotli and gzip copies of built client assets and serve them. Applies to Node.js and Bun targets. Omitted means on; `false` turns it off. */
-  precompress?: boolean;
-  auth?: AuthConfig;
-  head?: HeadConfig;
-  routing?: RoutingConfig;
-  inference?: InferenceConfig;
-  sandbox?: boolean | SandboxConfig;
-  remote?: boolean;
-  worker?: WranglerConfig;
-  cloudflare?: CloudflareConfig;
-  deploy?: DeployConfig;
-  database?: 'pg' | 'mysql' | DatabaseConfig;
-  ai?: AiConfig;
-  email?: EmailConfig;
+  precompress?: boolean | undefined;
+  auth?: AuthConfig | undefined;
+  head?: HeadConfig | undefined;
+  /**
+   * A Content Security Policy for every page Void renders. `true` sends the baseline;
+   * an object adjusts it. Omitted or `false` sends no policy.
+   */
+  csp?: boolean | CspConfig | undefined;
+  routing?: RoutingConfig | undefined;
+  inference?: InferenceConfig | undefined;
+  sandbox?: boolean | SandboxConfig | undefined;
+  remote?: boolean | undefined;
+  worker?: WranglerConfig | undefined;
+  cloudflare?: CloudflareConfig | undefined;
+  deploy?: DeployConfig | undefined;
+  database?: 'pg' | 'mysql' | DatabaseConfig | undefined;
+  ai?: AiConfig | undefined;
+  email?: EmailConfig | undefined;
 };
 
 const CONFIG_FILE = 'void.json';
@@ -232,7 +283,14 @@ const VALID_DATABASE_VALUES = new Set(['pg', 'mysql']);
 const VALID_DATABASE_DIALECTS = new Set(['sqlite', 'pg', 'mysql']);
 const VALID_DATABASE_CASINGS = new Set(['snake_case', 'camelCase']);
 /** Cloudflare's hard maximum for Workers CPU time per request (5 minutes). */
-const MAX_WORKER_CPU_MS = 300_000;
+export const MAX_WORKER_CPU_MS = 300_000;
+
+/** A Worker CPU limit Cloudflare accepts: whole milliseconds, from 1 up to five minutes. */
+export function isWorkerCpuMs(value: unknown): value is number {
+  return (
+    typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= MAX_WORKER_CPU_MS
+  );
+}
 const VALID_SANDBOX_INSTANCE_TYPES = new Set<SandboxInstanceType>([
   'lite',
   'basic',
@@ -550,6 +608,11 @@ function validateConfigObject(obj: unknown): VoidConfig {
         seen.add(provider);
       }
     }
+  }
+
+  const cspProblems = cspConfigProblems(obj.csp);
+  if (cspProblems.length > 0) {
+    throw new Error(`config: ${cspProblems.join(' ')} (${CONFIG_FILE})`);
   }
 
   if (obj.head !== undefined) {
@@ -923,12 +986,7 @@ function validateConfigObject(obj: unknown): VoidConfig {
         }
       }
       if (limits.cpu_ms !== undefined) {
-        if (
-          typeof limits.cpu_ms !== 'number' ||
-          !Number.isInteger(limits.cpu_ms) ||
-          limits.cpu_ms < 1 ||
-          limits.cpu_ms > MAX_WORKER_CPU_MS
-        ) {
+        if (!isWorkerCpuMs(limits.cpu_ms)) {
           throw new Error(
             `config: "worker.limits.cpu_ms" in ${CONFIG_FILE} must be an integer between 1 and ${MAX_WORKER_CPU_MS}.`,
           );

@@ -21,20 +21,59 @@ import {
   searchWithoutActionKey,
   searchWithoutPreservedQuery,
 } from '../../pages/action-key.ts';
+import { logPageError } from '../../pages/page-error-log.ts';
 import { pagesRedirectResponse } from '../../pages/redirect.ts';
 import { installRequestKindDefaults } from '../../pages/request-kind.ts';
-import { SHARED_CACHE_HEADERS, authDependentRequests } from '../auth/response.ts';
+import {
+  SHARED_CACHE_HEADERS,
+  authDependentRequests,
+  requestSessionCookies,
+  withSessionCookie,
+} from '../auth/response.ts';
 import { VoidAssetRewriteError } from '../handler/index.ts';
 import type { CloudContext } from '../handler/index.ts';
 import { convertReturnValue } from '../handler/response.ts';
+import { getRequestScope, openRequest } from '../request-scope.ts';
 import { ASSET_EXTENSIONS } from './assets.ts';
+import { markRouteResponse, markRuleCachePolicy } from './cache-policy-source.ts';
 import { markRouteHandler } from './pages.ts';
 import { toUrlString } from './route-url.ts';
 import { stripSegmentParams } from './segment-params.ts';
 import type { SegmentParams } from './segment-params.ts';
 import { isUnchangedStaticAsset, markStaticAsset } from './static-asset-marker.ts';
+import {
+  enterVoidRuntime,
+  recordRuntimeCredentials,
+  stripUntrustedVoidResponseHeaders,
+} from './void-header-boundary.ts';
 import { intentionalNotFoundRequests } from './worker.ts';
 export { createErrorRenderer } from './errors.ts';
+
+/**
+ * @internal Run `fn` as a Node target's request, unless one is open. Node targets have no
+ * Worker entry around the app, so the app opens each request, including prerender path
+ * discovery, which runs outside the routed app.
+ */
+export function withNodeRequest<T>(fn: () => T): T {
+  return getRequestScope() ? fn() : openRequest(fn, true);
+}
+
+/**
+ * @internal A Node target's request, from the built server or the dev server: the runtime's entry
+ * (record 0103), then `app` inside a request scope that records the credentials it proved.
+ */
+export function serveNodeRequest(
+  app: { fetch(request: Request, env: Record<string, unknown>): Response | Promise<Response> },
+  request: Request,
+  env: Record<string, unknown>,
+  devAuth: string | undefined,
+): Promise<Response> {
+  const entry = enterVoidRuntime(request, env, { devAuth, stripAsserted: true });
+  return withNodeRequest(async () => {
+    recordRuntimeCredentials(entry.credentials);
+    return stripUntrustedVoidResponseHeaders(await app.fetch(entry.request, env), env);
+  });
+}
 // Generated routes take Hono from here. Importing it by file path instead gives a dev Worker a
 // second copy beside the one this runtime imports, loaded as one request for each Hono file.
 export { Hono } from 'hono';
@@ -58,6 +97,7 @@ export type RoutingContext = Context & {
   rewrite: (path: string | RouteDestination) => Promise<Response>;
   originalUrl: () => URL | null;
   isRewritten: () => boolean;
+  isPageRequest: () => boolean;
   isClientNavigation: () => boolean;
   isPrefetch: () => boolean;
 };
@@ -71,6 +111,8 @@ export type RoutingRuntime = {
   routingMiddleware: (rules: Array<RoutingRule>) => MiddlewareHandler;
   headerMiddleware: (rules: Array<RoutingHeaderRule>, phase?: 'auth-error') => MiddlewareHandler;
   applyFallback: (context: Context, rules: Array<RoutingRule>) => Promise<Response | undefined>;
+  /** Whether `applyFallback` would answer this request with one of `rules`. */
+  answersWithFallback: (context: Context, rules: Array<RoutingRule>) => boolean;
   markNoMatch: (request: Request, response: Response) => Response;
   onError: (handler: ErrorHandler) => void;
   directoryMiddleware: (
@@ -91,7 +133,7 @@ const defaultDirectoryError: ErrorHandler = (error, c) => {
     const response = error.getResponse();
     return c.newResponse(response.body, response);
   }
-  console.error(error);
+  logPageError(c.req.raw, 500, error);
   return c.text('Internal Server Error', 500);
 };
 
@@ -275,9 +317,17 @@ export function createRoutingRuntime(
       status: response.status,
       statusText: response.statusText,
       headers,
+      // workerd only builds a 101 that carries its socket.
+      webSocket: response.webSocket,
     });
   };
   const dispatch = async (request: Request, c: Context, trace: string): Promise<Response> => {
+    // The rewritten request sends a session this request resolved or started, as the browser
+    // will next, so every lookup there finds it, including direct Better Auth API calls.
+    const session = requestSessionCookies.get(c.req.raw);
+    if (session) {
+      request.headers.set('cookie', withSessionCookie(request.headers.get('cookie'), session));
+    }
     const response = annotate(
       await (options.nodeTarget
         ? app.fetch(request, c.env)
@@ -318,12 +368,8 @@ export function createRoutingRuntime(
         : `[void] failed to compile route pattern ${JSON.stringify(pattern)}: ${detail}`,
     );
   };
-  const applyRules = async (
-    c: Context,
-    rules: Array<RoutingRule>,
-    fallback: boolean,
-  ): Promise<Response | undefined> => {
-    const url = new URL(c.req.url);
+  // The first rule for this URL. Every matching rule answers, with a rewrite or a redirect.
+  const matchRule = (rules: Array<RoutingRule>, url: URL, report: boolean) => {
     for (const rule of rules) {
       if (rule.host && rule.host !== url.hostname) {
         continue;
@@ -331,13 +377,27 @@ export function createRoutingRuntime(
       try {
         compilePattern(rule.source);
       } catch (error) {
-        warn(rule.source, error, 'routing');
+        if (report) {
+          warn(rule.source, error, 'routing');
+        }
         continue;
       }
       const params = matchPatternCaptures(rule.source, url.pathname);
-      if (!params) {
-        continue;
+      if (params) {
+        return { rule, params };
       }
+    }
+    return undefined;
+  };
+  const applyRules = async (
+    c: Context,
+    rules: Array<RoutingRule>,
+    fallback: boolean,
+  ): Promise<Response | undefined> => {
+    const url = new URL(c.req.url);
+    const match = matchRule(rules, url, true);
+    if (match) {
+      const { rule, params } = match;
       const destination = substituteParams(rule.destination, params);
       if (rule.status === 200) {
         const q = destination.indexOf('?');
@@ -595,12 +655,14 @@ export function createRoutingRuntime(
       if (middlewareDiagnostic) {
         return c.text(middlewareDiagnostic, 500, { 'Cache-Control': 'no-store' });
       }
-      await requestContext.run(
-        options.nodeTarget
-          ? { request: c.req.raw }
-          : { request: c.req.raw, executionCtx: c.executionCtx },
-        next,
-      );
+      const run = () =>
+        requestContext.run(
+          options.nodeTarget
+            ? { request: c.req.raw }
+            : { request: c.req.raw, executionCtx: c.executionCtx },
+          next,
+        );
+      await (options.nodeTarget ? withNodeRequest(run) : run());
     },
     routingMiddleware: (rules) => async (c, next) => {
       if (originalUrls.has(c.req.raw)) {
@@ -680,6 +742,9 @@ export function createRoutingRuntime(
           continue;
         }
         c.header(name, value, { append: key === 'set-cookie' });
+        if (key === 'cache-control' && !asset) {
+          markRuleCachePolicy(c);
+        }
       }
       if (asset) {
         // A configured Cache-Control is the file's policy from here on, so auth
@@ -689,6 +754,8 @@ export function createRoutingRuntime(
     },
     applyFallback: (c, rules) =>
       fallbackHandled.has(c.req.raw) ? Promise.resolve(undefined) : applyRules(c, rules, true),
+    answersWithFallback: (c, rules) =>
+      !fallbackHandled.has(c.req.raw) && matchRule(rules, new URL(c.req.url), false) !== undefined,
     markNoMatch,
   };
 }
@@ -789,9 +856,14 @@ export function createHttpRouteHandler(
   load: () => Promise<Record<string, (c: CloudContext) => unknown>>,
   method: string,
 ): (c: Context) => Promise<Response> {
-  return markRouteHandler(async (c: Context) =>
-    convertReturnValue(await (await load())[method](c as CloudContext)),
-  );
+  return markRouteHandler(async (c: Context) => {
+    // Hono merges a Cache-Control that middleware set before `next()` into the
+    // handler's response, so it isn't the handler's own. Reading `c.res` here
+    // would create Hono's response early and let middleware headers win.
+    const inherited = c.newResponse(null).headers.has('cache-control');
+    const response = convertReturnValue(await (await load())[method](c as CloudContext));
+    return markRouteResponse(c, response, inherited);
+  });
 }
 
 export {
@@ -801,7 +873,7 @@ export {
   createPageMutationHandler,
   createPagesFallback,
   renderDirectoryNotFound,
-  createNamedActionMarker,
+  createPageRouteMarker,
   markRouteHandler,
 } from './pages.ts';
 
@@ -825,6 +897,7 @@ export {
   loadServerEnvFirst,
   prerenderPathsResponse,
 } from './worker.ts';
+export { hasRuntimeCredential } from './void-header-boundary.ts';
 export { createClientAssetTags, createManifestLoader } from './assets.ts';
 export { createSsrFallback, createAssetNotFound } from './pages.ts';
 export { buildPrerenderPath } from './prerender-path.ts';

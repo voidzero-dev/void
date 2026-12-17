@@ -56,6 +56,25 @@ Record the candidate commit, artifact digest, nonsecret resource identifiers,
 results and times outside this reusable checklist. Keep credentials in the
 secret manager. This document records a procedure, not a completed signoff.
 
+## Sandbox acceptance
+
+Before release, deploy a Sandbox app on a disposable platform installation with Containers access and on native Cloudflare. Miniflare stubs the container and pumps RPC streams itself, so these are the facts only Cloudflare can show. Record each result, and update the [Sandbox guide](../../docs/guide/sandboxes.md) where one differs from what it says.
+
+- **WebSockets through dispatch.** `sandbox.fetch()` with a WebSocket upgrade reaches the app as a `101` through the dispatch Worker, and a real container's inactivity timeout doesn't stop a Sandbox while the relay holds an open socket.
+- **Unread output.** Start a process that writes output forever and never read it. If Workers RPC pulls a transferred stream only as the app reads it, read output can count as use: set `OUTPUT_IS_ACTIVITY` in `sandbox/container.ts` and update the guide. If RPC pumps it eagerly, keep the shipped behavior, where only holds count.
+- **Default image.** Record `node --version` and the tools in `cloudflare/debian-trixie`. Native keeps its Node.js 26 image until that image provides the version the guide promises.
+- **Snapshots.** Restore a snapshot in a Sandbox of another container application of the same account, and record whether it works. Delete a container application and record whether its snapshots remain. Restore a snapshot under a different image and check the error. Time a snapshot and a restore at 1 GB and 10 GB.
+- **`snapshotOnIdle`.** Check that an idle snapshot at those sizes finishes within the alarm, before Cloudflare's inactivity backstop stops the container, and whether that backstop can stop a container while its snapshot is taken. Run a command during a snapshot and record whether exec works then. Take an idle snapshot of a container restored from another snapshot, then delete the older one: record whether the new one is its child, since `409 SNAPSHOT_HAS_CHILDREN` would block replacing idle snapshots. Restore a snapshot of another image and record how the failure shows: whether `start()` throws, and whether `running` is false once exec or `setInactivityTimeout` rejects. The idle fallback starts without the snapshot when the container isn't running after a failed boot. It stays documented as experimental until this passes.
+- **One controller per project.** Upgrade a platform with a running Sandbox from the previous release and deploy once. The new release's controller source differs, so that deploy updates the promoted controller: expect its Durable Objects to keep their storage and running containers, with their processes and WebSockets, to restart. Record what happens. Then redeploy with the same image: the Sandbox keeps its process, files and WebSocket. Change the image and confirm containers restart.
+- **Apps deployed before the upgrade.** Before upgrading, deploy a Sandbox app with the previous release's SDK. After the upgrade, call `getSandbox()` from that deployment through its original binding, deploy once, then roll back to the pre-upgrade deployment and call it again.
+- **Image change while a Sandbox runs.** Start a Sandbox with a running process and an open WebSocket, then deploy a different Sandbox image. While the deploy prerenders, the running Sandbox keeps its process and WebSocket, and the deploy's own `getSandbox()` calls reach a separate, empty Sandbox. At cutover running containers restart on the new image, the deployment's Worker reaches the project's controller through the rebound `__VOID_SANDBOX` binding with no code upload, and the candidate controller and its container application are gone. Record whether Cloudflare deletes a container application while containers started during prerender still run.
+- **Interrupted deploy.** Start a deploy that changes the Sandbox image and stop its runner after upload. Running Sandboxes keep the live image throughout, and once recovery marks the deploy failed, its candidate controller and container application are gone.
+- **Transfer, then delete.** Transfer a project with a running Sandbox to another owner, then delete the project before any other deploy. Deletion removes the controller and its container application, and neither owner's Sandbox concurrency stays held.
+- **Snapshot restore.** Restore a snapshot after the upgrade and after a redeploy, in the same Sandbox and in another one.
+- **Deploy time.** Time a Sandbox app's first deploy and an unchanged redeploy, against the previous release.
+- **Outbound connections.** `connect()` from `cloudflare:sockets` in a managed Sandbox app, with the outbound network policy off and on.
+- **WebSocket throughput.** Send 100 MB over a `sandbox.fetch()` WebSocket, and confirm a receiver more than 16 MiB behind is closed with `1013`.
+
 ## Email acceptance
 
 Before enabling production email, verify the native and platform paths with live Cloudflare resources and disposable accounts:
@@ -68,6 +87,16 @@ Before enabling production email, verify the native and platform paths with live
 - Confirm that provider acceptance, forwarding and reply outcomes, blocked actions, lost responses, and crashes around attempt recording remain visible without replaying a successful recipient.
 - Exercise scoped tokens, routing and Sending permissions, plan refusals, real MIME and recipient limits, and original-event failure behavior against Cloudflare.
 - Confirm native Workers Free routing and verified sends, plus the paid Sending opt-in. Apps without email must emit no paid binding or entitlement probe.
+
+## Artifacts
+
+Before advertising Artifacts on a release that changes it, verify on a disposable platform with `void platform upgrade --artifacts`:
+
+- Deploy an app with two `cloudflare.artifacts` bindings into the dispatch namespace. This is the first live proof that a dispatch-namespace upload accepts an `artifacts` binding to a namespace that does not exist yet; the unit and integration suites only check the upload metadata.
+- From the deployed app, create, fork and delete a repository, mint read and write tokens, clone and push with Git, and revoke a token. Confirm a second project cannot see the first project's repositories.
+- Transfer the project to another owner and confirm every token issued before the transfer stops working after the cleanup job runs.
+- Delete the project. Confirm its repositories and namespaces are gone, and that the cleanup job retried until Cloudflare finished deleting the repositories.
+- Confirm an app without Artifacts gets no binding, and that a runtime token without Artifacts Write fails the upgrade preflight with the permission named.
 
 ## AI Gateway logging
 

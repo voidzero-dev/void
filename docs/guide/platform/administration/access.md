@@ -72,6 +72,14 @@ For `--yes`, also pin `expectedIdentity` with the exact `issuer` and `subject` i
 the file. A successful browser login is still required. Use `--plan` to preview
 the affected administrator and connection before starting recovery.
 
+Recovery refuses a replacement for a method that a company signup rule trusts if
+the replacement drops the restriction the method had, such as the group of an
+OIDC login. If you cannot keep the restriction, close signup in the same step by
+adding
+`"admission": {"mode": "restricted"}` to the file. After recovery, only invited
+or allowlisted people can join until you change the signup rule. Recovery cannot
+open signup.
+
 ## Giving People Access
 
 Open **Settings** in the administrator UI, or run `void platform config auth`,
@@ -118,6 +126,37 @@ individually approved users** to create accounts automatically for people who
 meet your configured company rules while still allowing explicit invitations
 and allowlist grants. Company protection at the platform edge still applies
 before anyone reaches a login page.
+
+A company rule trusts a login method only when that method limits who can sign
+in: Cloudflare Access protection, a Cloudflare Access login, Google restricted to
+your Workspace domains, or an OIDC login with a required group. GitHub,
+unrestricted Google and OIDC without a group cannot qualify. OIDC accepts any
+HTTPS issuer, including public ones where anyone can create an account, so the
+group is what limits it to your company. Use a group that your identity
+provider's administrators control, not one people can join themselves. For
+example, to trust a `company` OIDC login, require its `employees` group:
+
+```sh
+void platform config auth configure company
+void platform config auth enable company
+```
+
+Enter `employees` when asked for allowed groups. Enabling the change asks you to
+sign in once to test it.
+
+Void refuses a company policy that trusts an unrestricted method, unless the
+policy also admits everyone approved by Access protection, whatever login they
+use. If your platform saved such a policy before this check existed, people who
+already have accounts keep signing in through that method. New accounts through
+it are refused unless you invited or allowlisted them, or Access company signup
+admits them. **People → Access** shows a notice naming the method, with a link
+to its settings where you add the group.
+
+Void checks such a policy again only when admission changes: when you save a
+different signup rule, or when a method the rule trusts loses its group or
+Workspace domains. Upgrades, renewing a setup code, recovery and other changes
+keep working. To fix the policy, add a group as shown above, or save a signup
+rule that no longer trusts that method.
 
 With invited/allowlisted signup selected, let a teammate join with GitHub by adding their login to the allowlist:
 
@@ -168,7 +207,78 @@ void platform invitation list
 Invitation history remains available after an involved account is removed. The stored actor ID
 remains visible when that account's login no longer exists.
 
-`void platform signup open` allows anyone to sign up. Everyone who signs up can deploy apps on your application domain, so check how those apps [share cookies](/guide/platform/installation/domains#adding-a-domain) before opening signup. Use `void platform signup restrict` to require an allowlist match again. Disallowing an entry affects future signup; it does not suspend an existing account.
+`void platform signup open` allows anyone to sign up. Everyone who signs up can deploy apps on your application domain, so check how those apps [share cookies](/guide/platform/installation/domains#adding-a-domain) before opening signup. Use `void platform signup restrict` to require an allowlist match again.
+
+### Removing someone's access
+
+With invited/allowlisted or company signup, the same rules decide who keeps
+access, not just who can join. Void checks the account again each time someone
+signs in, through whichever login they use. The account keeps signing in while
+anything still admits it:
+
+| What admits the account   | What it matches                                                                                                  |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| Email entry or invitation | The email saved on the account                                                                                   |
+| GitHub entry              | The account’s GitHub username, or that of any GitHub login linked to it                                          |
+| Identity entry            | Any login linked to the account                                                                                  |
+| Company login             | A linked login of a method the policy trusts, while it passes that method’s required groups or Workspace domains |
+| Access company signup     | Every account, while Access protection is on                                                                     |
+
+So someone approved by GitHub username keeps access when they sign in through a
+linked Google login. A GitHub login linked before this release has no saved
+username until it is next used.
+
+A company login vouches only for the sign-in it carries. If the account has no
+other grant, signing in through another login is refused with a prompt to use
+the company login, and nothing is revoked. Someone who leaves the required
+groups is refused at their next sign-in through the company login. When nothing
+admits the account any more, Void refuses the login and ends all of the account's sessions, including CLI
+logins and connected-app access. Project deploy tokens the account created are
+revoked too.
+
+Before you save a policy change or remove a grant that would refuse existing
+accounts, the Access page names them and asks you to confirm. If the affected
+accounts change before you save, Void asks you to review the updated list. The
+`void platform signup restrict`, `disallow` and `config auth admission` previews
+list them too. Accounts the saved rules already refuse, such as ones that joined
+while signup was open, stay listed at the top of the Access page and in
+`void platform signup show` until a grant admits them or they are removed.
+Accounts linked to a trusted company login aren't listed, because only their
+next sign-in shows whether they are still in its required groups.
+
+The check runs when the person signs in, so sessions they already have keep
+working until they sign in again or the sessions expire. To end them right
+away, sign the user out everywhere with
+[`void platform user sign-out <id>`](../../../reference/cli/platform-users.md) or
+**Sessions** on their page in the admin dashboard. Signing out leaves the
+project deploy tokens they created working. To cut someone off completely,
+[suspend the account](../../../reference/cli/platform-users.md), which also
+refuses those tokens, or have a project owner revoke each token with
+[`void project token revoke`](../../../reference/cli/project.md).
+Administrators are not checked again. Change an administrator's role in
+**People** first.
+
+### Session length
+
+Login sessions on new installations last 7 days. A GitHub-only installation
+gets the same 7 days once you initialize its authentication settings with
+`void platform config auth initialize`. An installation that already had
+authentication settings keeps its stored length, which is 30 days unless you
+changed it. Change it with:
+
+```sh
+void platform config auth session --lifetime 12h
+```
+
+The lifetime is from 5 minutes to 30 days and applies to sessions started after
+the change. Users can end all of their own sessions with
+`void account logout --everywhere`, or **Sign out everywhere** under
+**Account** in the optional dashboard.
+
+On a platform upgraded from a release before sign-in sessions, logins made
+before the upgrade have no session to end. They keep working until you enable
+or disable a login method under **Authentication**, or turn on Access
+protection. After that, only logins with a session work.
 
 ## Connected apps
 

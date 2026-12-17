@@ -6,7 +6,7 @@ import { PAGES_PROTOCOL_VERSION } from '@void/edge';
 import type { V4WorkerOptionsShape } from 'miniflare';
 import { dirname, join, relative } from 'pathslash';
 import pc from 'picocolors';
-import { getApiUrl, getProxyUrl, getToken } from './cli/auth.ts';
+import { getApiUrl, getPluginToken, getProxyUrl } from './cli/auth.ts';
 import { ensurePlatformProxyAccess } from './cli/cf-access.ts';
 import { readProjectIdField } from './cli/project.ts';
 import { ensureWranglerCompat } from './cli/wrangler.ts';
@@ -21,13 +21,12 @@ import {
   renderBoundary404,
 } from './prerender-render.ts';
 import type { PrerenderResult } from './prerender-render.ts';
-import { WRANGLER_JSON_FILES } from './shared/wrangler-config-files.ts';
-export type { PrerenderResult } from './prerender-render.ts';
-import { renderDefaultErrorPage } from './runtime/routing/error-pages/index.ts';
+import { renderDefaultNotFoundPage } from './runtime/routing/error-pages/index.ts';
 import { scopedAccessCredentials } from './shared/cf-access.ts';
 import { collectFiles } from './shared/collect-files.ts';
 import { stripInternalEnvKeys } from './shared/env.ts';
 import { buildEnv } from './shared/untrusted-env.ts';
+import { WRANGLER_JSON_FILES } from './shared/wrangler-config-files.ts';
 
 const PRERENDER_PATHS_ENDPOINT = '/__void/prerender-paths';
 const prerenderRenderUrl = new URL(
@@ -231,7 +230,7 @@ async function createCloudflarePrerenderRunner(options: {
   // Managed deploy passes a dedicated, short-lived prerender token explicitly.
   // Self-hosted `vite build` keeps the existing linked-project credential
   // fallback because it has no parent deploy orchestrator to mint one.
-  const voidToken = voidProjectId ? (options.voidToken ?? getToken(root)) : null;
+  const voidToken = voidProjectId ? (options.voidToken ?? getPluginToken(root)) : null;
   const voidProxyUrl = voidToken && voidProjectId ? getProxyUrl(root) : undefined;
 
   if (voidProxyUrl) {
@@ -388,7 +387,7 @@ function ensureStatic404(clientDir: string): void {
     return;
   }
   mkdirSync(clientDir, { recursive: true });
-  writeFileSync(file, renderDefaultErrorPage(404));
+  writeFileSync(file, renderDefaultNotFoundPage());
 }
 
 /**

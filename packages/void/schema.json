@@ -87,17 +87,46 @@
       },
       "additionalProperties": false
     },
+    "csp": {
+      "description": "A Content Security Policy for every page Void renders. true sends the baseline; an object adjusts it. Omitted or false sends no policy.",
+      "oneOf": [
+        { "type": "boolean" },
+        {
+          "type": "object",
+          "properties": {
+            "directives": {
+              "type": "object",
+              "description": "CSP directives in Hono secureHeaders' camelCase form, such as scriptSrc. Each one you list replaces the baseline directive.",
+              "propertyNames": { "pattern": "^[a-z][A-Za-z]*$" },
+              "additionalProperties": {
+                "type": "array",
+                "items": { "type": "string", "pattern": "^[^\\s;,]+$" }
+              }
+            },
+            "reportOnly": {
+              "type": "boolean",
+              "description": "Send the policy as Content-Security-Policy-Report-Only. Defaults to false."
+            },
+            "report": {
+              "description": "Where browsers send reports: true = /_void/csp-report (default), a path or URL, or false for none.",
+              "oneOf": [{ "type": "boolean" }, { "type": "string", "pattern": "^[^\\s;,]+$" }]
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
     "head": {
       "type": "object",
       "description": "Default <head> tags for all pages. Page-level head() exports override these defaults.",
       "properties": {
         "title": {
           "type": "string",
-          "description": "Default page title"
+          "description": "Default page title, used as written when a page sets none"
         },
         "titleTemplate": {
           "type": "string",
-          "description": "Title template — %s is replaced with the page title. Example: \"%s | My Site\""
+          "description": "Title template — %s is replaced with a title the page sets; the default title is used as written. Example: \"%s | My Site\""
         },
         "meta": {
           "type": "array",

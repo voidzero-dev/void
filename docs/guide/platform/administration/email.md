@@ -13,6 +13,8 @@ Shared inbound mail uses one exact routing rule per receiving project and enable
 
 A project owner can set a permanent, shorter address with [`void email alias <name>`](../../../reference/cli/email.md#void-email-alias). Receiving mail at both the slug and alias uses two routing rules. Resolve conflicting rules and check the domain's rule limit before adding an alias.
 
+When a project is deleted, its slug and alias stay [held for its former owner](./projects.md#deleted-project-names) for 30 days, so mail meant for the old project does not reach a new one.
+
 If recipient creation is interrupted, inspect its retained intent:
 
 ```sh

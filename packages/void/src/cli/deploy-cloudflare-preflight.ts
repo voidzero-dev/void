@@ -300,10 +300,10 @@ export async function preflightCloudflareWorker(input: {
   }).filter((workflow) => isLocalWorkflow(workflow, workerName));
   const required = requestedWorkflowLimits(localWorkflows);
   const checkWorkflowPlan = !workflowSettingsFit(required);
-  const authenticateEarly = checkWorkflowPlan || flagshipAppId !== undefined;
+  const authenticateEarly = checkWorkflowPlan || flagshipAppId !== undefined || needsEmail;
   if (authenticateEarly) {
     if (
-      !(await confirmCloudflareDeployAuthentication(connection, configPath)) ||
+      !(await confirmCloudflareDeployAuthentication(connection, configPath, workerName)) ||
       !assertUploaderStillPinned()
     ) {
       return exit(1);
@@ -445,7 +445,7 @@ export async function preflightCloudflareWorker(input: {
   if (
     authenticateEarly
       ? !assertUploaderStillPinned()
-      : !(await confirmCloudflareDeployAuthentication(connection, configPath))
+      : !(await confirmCloudflareDeployAuthentication(connection, configPath, workerName))
   ) {
     return exit(1);
   }
@@ -769,6 +769,7 @@ export async function preflightCloudflareWorker(input: {
       aiBindingName: source.aiBindingName,
       inferredBrowserBinding: source.inferredBrowserBinding,
       expectedCrons,
+      expectedQueues: source.expectedQueues,
       expectedContainers: reconstructExpectedContainers(
         voidConfig,
         root,

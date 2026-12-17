@@ -73,6 +73,7 @@ export default defineConfig({
       'src/runtime/handler/index.ts',
       'src/runtime/handler/response.ts',
       'src/runtime/routing/index.ts',
+      'src/runtime/csp/middleware.ts',
       'src/runtime/handler/validator.ts',
       'src/routes-stub.ts',
       'src/runtime/client/index.ts',
@@ -90,6 +91,7 @@ export default defineConfig({
       'src/runtime/live/client.ts',
       'src/runtime/auth/index.ts',
       'src/runtime/auth/client.ts',
+      'src/runtime/auth/cloudflare-access.ts',
       'src/runtime/ws/index.ts',
       'src/runtime/ws/room.ts',
       'src/runtime/auth/client-react.ts',
@@ -137,6 +139,7 @@ export default defineConfig({
       'src/runtime/sandbox/container.ts',
       'src/runtime/remote/index.ts',
       'src/runtime/remote/binding-handler.ts',
+      'src/runtime/routing/void-header-boundary.ts',
       'src/runtime/db/migrations/d1-handler.ts',
       'src/runtime/db/migrations/postgres-handler.ts',
       'src/runtime/db/migrations/mysql-handler.ts',
@@ -146,6 +149,8 @@ export default defineConfig({
       'src/nitro.ts',
       'src/pages/index.ts',
       'src/pages/protocol.ts',
+      // Imported by the server build's rewritten `import()` calls, so it stays small.
+      'src/pages/render-imports.ts',
       'src/pages/head.ts',
       'src/pages/prefetch.ts',
       'src/pages/client.ts',
@@ -153,6 +158,8 @@ export default defineConfig({
       'src/pages/islands-plugin.ts',
       'src/cli/cli.ts',
       'src/drizzle/d1-push-config.ts',
+      // Loads the schema's triggers in a child, as drizzle-kit loads its tables.
+      'src/drizzle/sqlite-trigger-probe.ts',
       // Runs `db execute --json` and `deploy --json` with stdout kept for the result.
       'src/cli/json-command-process.ts',
       // Stable entry that deploy spawns as an isolated child.
@@ -198,6 +205,7 @@ export default defineConfig({
       // Ship the standalone @cloudflare/autoconfig converter without the project migration CLI
       // and its dependencies.
       // Import only vite-plus/package.json to embed the tested starter toolchain.
+      // Import only @astrojs/cloudflare/package.json to embed the tested Astro adapter release.
       // Bundle dependency-free ci-info so the CLI interactivity gate (isWranglerNonInteractiveOrCI)
       // adds no runtime dependency.
       onlyBundle: [...packageJson.inlinedDependencies, ...packageJson.manifestOnlyDependencies],

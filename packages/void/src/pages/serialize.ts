@@ -2,6 +2,9 @@ import { parse, stringify, unflatten } from 'devalue';
 import type { Context } from 'hono';
 import { escapeScriptJson } from './script-json.ts';
 
+/** Logs a page failure as one structured line with its error id, for adapters' server renderers. */
+export { logPageError } from './page-error-log.ts';
+
 type AppRequest = Context['req'];
 let appSetups: WeakMap<AppRequest, Promise<unknown>> | undefined;
 
@@ -53,14 +56,16 @@ export function deserializePageData<T = unknown>(text: string): T {
 
 const APP_STATE_ID = '__VOID_APP_STATE__';
 
-export function appStateScript(hooks?: { dehydrate?: () => unknown }): string {
+export function appStateScript(hooks?: { dehydrate?: (() => unknown) | undefined }): string {
   const state = hooks?.dehydrate ? hooks.dehydrate() : undefined;
   return state === undefined
     ? ''
     : `\n  <script type="application/json" id="${APP_STATE_ID}">${escapeScriptJson(stringify(state))}</script>`;
 }
 
-export function hydrateAppState(hooks?: { hydrate?: (state: unknown) => void }): void {
+export function hydrateAppState(hooks?: {
+  hydrate?: ((state: unknown) => void) | undefined;
+}): void {
   if (typeof hooks?.hydrate === 'function') {
     const state = document.getElementById(APP_STATE_ID)?.textContent;
     if (state) {

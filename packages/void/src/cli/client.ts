@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { canonicalJson, isFlagValue } from '@void/deploy-core';
+import { DEPLOY_UPLOAD_URLS_BATCH_LIMIT, canonicalJson, isFlagValue } from '@void/deploy-core';
 import type { FlagValue } from '@void/deploy-core';
 import type { SecurityPackageClaims } from '@void/platform/security-lockfile';
 import { join } from 'pathslash';
@@ -44,6 +44,7 @@ import type {
 import type {
   DeployAssetUploadRequest,
   DeployEvent,
+  DeployOriginalSources,
   DeployUploadPayload,
   DeployWorkerModule,
   DeployWorkerStoreModule,
@@ -66,7 +67,7 @@ function readCliVersion(): string | null {
 const VOID_CLI_VERSION = readCliVersion();
 
 /** The oldest Void platform release this CLI supports. */
-export const MIN_PLATFORM_VERSION = '1.14.0';
+export const MIN_PLATFORM_VERSION = '1.18.0';
 
 const RELEASE_VERSION = /^(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/;
 
@@ -445,7 +446,7 @@ export type ProjectDeployCredentialResponse = {
   revokedAt: string | null;
 };
 
-export type ProjectZeroTrustState = {
+type ProjectZeroTrustState = {
   project_id: string;
   desired_protected: boolean;
   effective_protected: boolean;
@@ -453,6 +454,14 @@ export type ProjectZeroTrustState = {
   last_error: string | null;
   updated_at: string;
 };
+
+/** `/capabilities` flags that a `cloudflare` key's platform entry can require. */
+export type PlatformCapability =
+  | 'artifacts'
+  | 'browserRun'
+  | 'images'
+  | 'workersAi'
+  | 'workerSettings';
 
 /** `GET /projects/:id/zero-trust`. */
 export type ProjectZeroTrustResponse = {
@@ -466,6 +475,8 @@ export type ProjectZeroTrustResponse = {
     | 'disabling'
     | 'error';
   protectNewProjects: boolean;
+  /** `admin`: going public waits for a platform administrator. Absent on older platforms. */
+  publicApproval?: 'project' | 'admin';
   /** Present on platforms with security audits (the gate and the open public request). */
   publicGate?: boolean;
   publicRequest?: SecurityPublicRequest | null;
@@ -596,7 +607,7 @@ export type BuildSummary = {
   completed_at: string | null;
 };
 
-export type BuildLogRow = {
+type BuildLogRow = {
   seq: number;
   line: string;
   stream: 'stdout' | 'stderr';
@@ -621,7 +632,7 @@ export type EmailUsageResponse = {
   suspended: boolean;
 };
 
-export type EmailLogEntry = {
+type EmailLogEntry = {
   timestamp: number;
   direction: 'sent' | 'received';
   operationId: string;
@@ -698,7 +709,7 @@ export type EmailDomainResponse = {
   error?: string | null;
 };
 
-export type EmailReadiness = {
+type EmailReadiness = {
   inbound: {
     status: 'pending' | 'ready' | 'disabled' | 'drifted';
     reason?: string | null;
@@ -879,6 +890,7 @@ function parseDeployEvent(value: unknown): SequencedDeployEvent {
 type RollbackRequest = { deploymentId: string; allowDestructive?: Array<string> };
 
 export class PlatformClient {
+  private capabilitiesRequest: Promise<Record<string, unknown> | null> | undefined;
   private readonly baseUrl: string;
   private readonly authHeaders: Record<string, string>;
   private readonly accessHeaders: Record<string, string>;
@@ -949,16 +961,40 @@ export class PlatformClient {
     return probe.kind === 'version' && probe.workerModuleStore;
   }
 
+  /**
+   * The platform's `/capabilities`, fetched once per client so a deploy's checks share one
+   * request; `null` from a platform that predates the route.
+   */
+  private capabilities(): Promise<Record<string, unknown> | null> {
+    this.capabilitiesRequest ??= (async () => {
+      const response = await this.request(`${this.baseUrl}/capabilities`, {
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (response.status === 404) {
+        await response.body?.cancel();
+        return null;
+      }
+      if (!response.ok) {
+        await throwPlatformApiError('Failed to check platform capabilities', response, 'deploy');
+      }
+      return await response.json<Record<string, unknown> | null>();
+    })();
+    return this.capabilitiesRequest;
+  }
+
+  /**
+   * Stop before the build when the platform lacks a capability, since an older platform would
+   * refuse the manifest only after the upload starts.
+   */
+  async requireCapability(capability: PlatformCapability, unavailable: string): Promise<void> {
+    if ((await this.capabilities())?.[capability] !== true) {
+      throw new Error(unavailable);
+    }
+  }
+
   /** Older servers otherwise ignore the execution mode and apply SQL anyway. */
   async requireMigrationSkipSupport(): Promise<void> {
-    const response = await this.request(`${this.baseUrl}/capabilities`, {
-      signal: AbortSignal.timeout(15_000),
-    });
-    if (!response.ok && response.status !== 404) {
-      await throwPlatformApiError('Failed to check migration capabilities', response, 'deploy');
-    }
-    const capabilities = response.ok ? await response.json<{ skipMigrations?: unknown }>() : null;
-    if (capabilities?.skipMigrations !== true) {
+    if ((await this.capabilities())?.skipMigrations !== true) {
       throw new Error(
         'deploy: This Void platform does not support --skip-migrations. Ask its administrator to upgrade with `void platform upgrade`.',
       );
@@ -967,68 +1003,26 @@ export class PlatformClient {
 
   /** Platforms that predate the flag ignore the setting and keep replication on. */
   async requireD1ReadReplicationSupport(): Promise<void> {
-    const response = await this.request(`${this.baseUrl}/capabilities`, {
-      signal: AbortSignal.timeout(15_000),
-    });
-    if (!response.ok && response.status !== 404) {
-      await throwPlatformApiError(
-        'Failed to check D1 read replication support',
-        response,
-        'deploy',
-      );
-    }
-    const capabilities = response.ok
-      ? await response.json<{ d1ReadReplication?: unknown }>()
-      : null;
-    if (capabilities?.d1ReadReplication !== true) {
+    if ((await this.capabilities())?.d1ReadReplication !== true) {
       throw new Error(
         'deploy: This Void platform cannot apply `database.readReplication` from void.config.ts. Ask its administrator to upgrade with `void platform upgrade`.',
       );
     }
   }
 
-  /** Older platforms reject the manifest of an app with a Browser Run binding after the upload starts. */
-  async requireBrowserRunSupport(): Promise<void> {
-    const response = await this.request(`${this.baseUrl}/capabilities`, {
-      signal: AbortSignal.timeout(15_000),
-    });
-    if (!response.ok && response.status !== 404) {
-      await throwPlatformApiError('Failed to check Browser Run support', response, 'deploy');
-    }
-    const capabilities = response.ok ? await response.json<{ browserRun?: unknown }>() : null;
-    if (capabilities?.browserRun !== true) {
+  /** Older platforms accept a deploy and drop its original sources, which its maps no longer hold. */
+  async requireOriginalSourcesSupport(): Promise<void> {
+    if ((await this.capabilities())?.originalSources !== true) {
       throw new Error(
-        'deploy: This Void platform does not support Browser Run, which void/image renders with. Ask its administrator to upgrade with `void platform upgrade`, or set `inference.bindings.browser: false` in void.config.ts if the app renders only with a third-party renderer.',
+        "deploy: This Void platform cannot keep the deployment's original sources, which Worker source maps no longer carry. Ask its administrator to upgrade with `void platform upgrade`.",
       );
     }
   }
 
   async requireFlagsSupport(): Promise<void> {
-    const response = await this.request(`${this.baseUrl}/capabilities`, {
-      signal: AbortSignal.timeout(15_000),
-    });
-    if (!response.ok && response.status !== 404) {
-      await throwPlatformApiError('Failed to check feature flag support', response, 'deploy');
-    }
-    const capabilities = response.ok ? await response.json<{ flagship?: unknown }>() : null;
-    if (capabilities?.flagship !== true) {
+    if ((await this.capabilities())?.flagship !== true) {
       throw new Error(
         'deploy: Feature flags are unavailable on this Void platform. Choose a platform with feature flags enabled or configure flags for a direct Cloudflare deployment. See https://void.cloud/guide/flags.',
-      );
-    }
-  }
-
-  async requireImagesSupport(): Promise<void> {
-    const response = await this.request(`${this.baseUrl}/capabilities`, {
-      signal: AbortSignal.timeout(15_000),
-    });
-    if (!response.ok && response.status !== 404) {
-      await throwPlatformApiError('Failed to check Cloudflare Images support', response, 'deploy');
-    }
-    const capabilities = response.ok ? await response.json<{ images?: unknown }>() : null;
-    if (capabilities?.images !== true) {
-      throw new Error(
-        'deploy: This Void platform does not enable Cloudflare Images, which `cloudflare.images` in void.config.ts binds. Ask its administrator to enable Images, or deploy with `void deploy --platform cloudflare`.',
       );
     }
   }
@@ -1173,6 +1167,13 @@ export class PlatformClient {
     return this.json(`${this.baseUrl}/me`, 'Failed to fetch user info');
   }
 
+  /** Ends every login session of the signed-in account, including this one. */
+  async signOutEverywhere(): Promise<void> {
+    await this.call(`${this.baseUrl}/me/sessions/revoke`, 'Failed to sign out everywhere', {
+      method: 'POST',
+    });
+  }
+
   async listProjects(): Promise<Array<ProjectResponse>> {
     return this.json(`${this.baseUrl}/projects`, 'Failed to list projects');
   }
@@ -1267,10 +1268,19 @@ export class PlatformClient {
     projectId: string,
     options: { signal?: AbortSignal } = {},
   ): Promise<ProjectSecurityStatus> {
-    return this.security(`${projectId}/security`, 'Failed to read project security', {
+    const status = await this.security<
+      Omit<ProjectSecurityStatus, 'publicApproval'> & {
+        publicApproval?: ProjectSecurityStatus['publicApproval'];
+      }
+    >(`${projectId}/security`, 'Failed to read project security', {
       permission: 'read',
       ...(options.signal !== undefined && { signal: options.signal }),
     });
+    // Older platforms have no public approval, so project members move requests on.
+    return {
+      ...status,
+      publicApproval: status.publicApproval === undefined ? 'project' : status.publicApproval,
+    };
   }
 
   async listProjectSecurityFindings(
@@ -1710,7 +1720,24 @@ export class PlatformClient {
     }
   }
 
+  /**
+   * Requests one presigned R2 PUT per asset, keyed by BLAKE3. The platform
+   * presigns at most `DEPLOY_UPLOAD_URLS_BATCH_LIMIT` assets per request, so a
+   * larger upload is sent as several requests.
+   */
   async requestUploadUrls(
+    projectId: string,
+    assets: Array<DeployAssetUploadRequest>,
+  ): Promise<Record<string, { url: string; headers: Record<string, string> }>> {
+    const urls: Record<string, { url: string; headers: Record<string, string> }> = {};
+    for (let start = 0; start < assets.length; start += DEPLOY_UPLOAD_URLS_BATCH_LIMIT) {
+      const batch = assets.slice(start, start + DEPLOY_UPLOAD_URLS_BATCH_LIMIT);
+      Object.assign(urls, await this.requestUploadUrlBatch(projectId, batch));
+    }
+    return urls;
+  }
+
+  private async requestUploadUrlBatch(
     projectId: string,
     assets: Array<DeployAssetUploadRequest>,
   ): Promise<Record<string, { url: string; headers: Record<string, string> }>> {
@@ -1782,13 +1809,20 @@ export class PlatformClient {
   async requestWorkerStoreUploadUrls(
     projectId: string,
     modules: Array<DeployWorkerStoreModule>,
+    originalSources?: DeployOriginalSources & { md5: string },
   ): Promise<DeployWorkerStoreUploadResponse> {
-    const res = await this.postWorkerUploadRequest(projectId, { modules, store: true });
+    const res = await this.postWorkerUploadRequest(projectId, {
+      modules,
+      store: true,
+      ...(originalSources && { originalSources }),
+    });
 
     // Each URL is signed for one hash, so an entry for a hash the CLI did not
     // ask for, or one without a URL, must not start.
     const json = await res.json<Partial<DeployWorkerStoreUploadResponse> | null>();
-    const requested = new Set(modules.map((module) => module.sha256));
+    const requested = new Set(
+      [...modules, ...(originalSources ? [originalSources] : [])].map((module) => module.sha256),
+    );
     const uploads = json?.uploads;
     if (
       typeof json?.id !== 'string' ||

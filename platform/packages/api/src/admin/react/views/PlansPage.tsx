@@ -18,7 +18,7 @@ import { Link } from '@void/react';
 import { useEffect, useState } from 'react';
 import { useRequest, useView } from 'react-fate';
 import type { AiLoggingMode, PlanAiLoggingSettings } from '../../../ai-logging-policy.ts';
-import { PlansView, plansRequest } from '../../fate/views.ts';
+import { PlansView, plansRequest, pageMode } from '../../fate/views.ts';
 import type { AdminPlanPreview, AdminPlanProgress } from '../../plans.ts';
 import type { AdminPageProps } from '../page-utils.ts';
 import { FormCheckbox, FormNumberInput, FormSelector, FormTextInput } from './FormControls.tsx';
@@ -38,6 +38,7 @@ const fields: Array<{ title: string; keys: Array<EditablePlanLimit> }> = [
       'aiNeuronsPerMonth',
     ],
   },
+  { title: 'Projects', keys: ['maxProjects', 'resourcesPerProject'] },
   {
     title: 'Deployments and builds',
     keys: ['deploysPerDay', 'retainedDeployments', 'concurrentBuilds', 'buildTimeoutMinutes'],
@@ -46,7 +47,15 @@ const fields: Array<{ title: string; keys: Array<EditablePlanLimit> }> = [
     title: 'Workflows',
     keys: ['workflowsPerProject', 'workflowSchedulesPerProject', 'workflowMaxConcurrentInstances'],
   },
-  { title: 'Sandbox', keys: ['sandboxRuntimeSecondsPerMonth', 'sandboxMaxConcurrentInstances'] },
+  {
+    title: 'Sandbox',
+    keys: [
+      'sandboxRuntimeSecondsPerMonth',
+      'sandboxMaxConcurrentInstances',
+      'sandboxMaxSnapshots',
+      'sandboxMaxSnapshotBytes',
+    ],
+  },
   {
     title: 'Browser Run',
     keys: ['browserRuntimeSecondsPerMonth', 'browserRequestsPer10Seconds'],
@@ -65,12 +74,16 @@ const labels: Record<EditablePlanLimit, string> = {
   buildTimeoutMinutes: 'Build timeout (minutes)',
   sandboxRuntimeSecondsPerMonth: 'Sandbox runtime per billing month (seconds)',
   sandboxMaxConcurrentInstances: 'Concurrent Sandbox instances',
+  sandboxMaxSnapshots: 'Sandbox snapshots per project',
+  sandboxMaxSnapshotBytes: 'Sandbox snapshot storage per project (bytes)',
   workflowsPerProject: 'Workflow definitions per project',
   workflowSchedulesPerProject: 'Recurring Workflow schedules per project',
   workflowMaxConcurrentInstances: 'Concurrent Workflow instances per project',
   browserRuntimeSecondsPerMonth: 'Browser Run time per billing month (seconds)',
   imageTransformationsPerMonth: 'Image transformations per billing month',
   browserRequestsPer10Seconds: 'Browser Run requests per app in 10 seconds',
+  maxProjects: 'Projects per account',
+  resourcesPerProject: 'D1, KV, R2 and Queue resources per project',
 };
 function limit(value: number, key?: EditablePlanLimit) {
   return value === 0
@@ -100,7 +113,7 @@ function securityCapLabel(cap: SecurityPlanCap): string {
       : formatPlanSecurityCap(cap);
 }
 function usePlans(path: string) {
-  const { plans: ref } = useRequest(plansRequest(path), { mode: 'stale-while-revalidate' });
+  const { plans: ref } = useRequest(plansRequest(path), { mode: pageMode.catalog });
   const data = useView(PlansView, ref);
   if (!data) {
     throw new Error('Plans are unavailable.');
@@ -700,6 +713,7 @@ export function PlanProgressPage({
   const [counts, setCounts] = useState({ accounts: initial.accounts, projects: initial.projects });
   const [running, setRunning] = useState(false);
   useEffect(() => {
+    // oxlint-disable-next-line react/set-state-in-effect -- Reset the counters and resume form when switching polling sessions.
     setState(initial);
     setCounts({ accounts: initial.accounts, projects: initial.projects });
     setRunning(!initial.complete && !initial.error);

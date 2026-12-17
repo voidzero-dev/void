@@ -1,26 +1,37 @@
 import { PLATFORM_DISABLED_KEY, PLATFORM_DISABLED_VALUE } from '@void/platform';
+import type { PlanLimits } from '@void/platform/plans';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { and, eq, sql } from 'drizzle-orm';
+import type { SandboxSnapshot } from 'void/_sandbox-container';
 import { getPlatformCapabilities } from './capabilities.ts';
 import { createDb } from './db.ts';
 import type { ApiEnv } from './env.ts';
 import { resolvePlanLimits } from './plans.ts';
+import type { SandboxControllerIdentity } from './provisioning/sandbox-controller.ts';
 import { sandboxBlockKey } from './routing.ts';
 import type { SandboxControlResult } from './sandbox-concurrency-counter.ts';
 import { readSandboxDrainCheckpoint } from './sandbox-drain.ts';
+import {
+  downloadSandboxHelper,
+  isVerifiedSandboxHelper,
+  SANDBOX_HELPER_LAYER,
+} from './sandbox-helper.ts';
+import {
+  authorizeSandboxSnapshot,
+  commitSandboxSnapshot,
+  deleteSandboxSnapshot,
+  isSandboxSnapshot,
+  reserveSandboxSnapshot,
+} from './sandbox-snapshots.ts';
+import type { SandboxSnapshotReservation } from './sandbox-snapshots.ts';
 import { deployments, projects, users } from './schema.ts';
 import { REASON_SANDBOX_RUNTIME_EXCEEDED } from './suspension.ts';
-
-type SandboxControllerIdentity = Readonly<{
-  projectId: string;
-  deploymentId: string;
-  userId: string;
-  slug: string;
-}>;
 
 const unavailable: SandboxControlResult = { ok: false, reason: 'unavailable' };
 const validIdentifier = (value: unknown): value is string =>
   typeof value === 'string' && value.length > 0 && value.length <= 128;
+const validImage = (value: unknown): value is string =>
+  typeof value === 'string' && value.length > 0 && value.length <= 512;
 
 /**
  * This entrypoint has no HTTP route. Only a platform-owned controller receives
@@ -54,7 +65,7 @@ export class SandboxControl extends WorkerEntrypoint<
   private async authorize(
     identity: SandboxControllerIdentity,
   ): Promise<
-    | { ok: true; limit: number; slug: string }
+    | { ok: true; limits: PlanLimits; slug: string }
     | { ok: false; reason: 'runtime_budget' | 'unavailable' }
   > {
     if (
@@ -71,8 +82,11 @@ export class SandboxControl extends WorkerEntrypoint<
       return { ok: false, reason: 'unavailable' };
     }
     // One database snapshot resolves authority; routing KV is not an ownership
-    // or plan cache. Fresh prerender/cutover candidates may run under their
-    // deployment fence, but failed, abandoned and retained deployments cannot.
+    // or plan cache. The controller serves the project's live deployment, or a
+    // fresh prerender/cutover candidate under its deployment fence, when that
+    // deployment uses it. `identity.deploymentId` names the controller: the
+    // deployment that created it. Failed, abandoned and retained deployments
+    // never authorize.
     const [authority] = await db
       .select({
         project: projects,
@@ -88,7 +102,15 @@ export class SandboxControl extends WorkerEntrypoint<
       .from(projects)
       .innerJoin(deployments, eq(deployments.project_id, projects.id))
       .innerJoin(users, eq(users.id, projects.user_id))
-      .where(and(eq(projects.id, identity.projectId), eq(deployments.id, identity.deploymentId)))
+      .where(
+        and(
+          eq(projects.id, identity.projectId),
+          sql`((${deployments.status} = 'live' AND ${deployments.id} = ${projects.active_deployment_id})
+            OR ${deployments.status} IN ('prerendering', 'cutover'))`,
+          sql`COALESCE(${deployments.manifest}::jsonb #>> '{sandbox,runtime,controller}', ${deployments.id}) = ${identity.deploymentId}`,
+        ),
+      )
+      .orderBy(sql`${deployments.id} = ${projects.active_deployment_id} DESC`)
       .limit(1);
     if (!authority) {
       return { ok: false, reason: 'unavailable' };
@@ -129,20 +151,37 @@ export class SandboxControl extends WorkerEntrypoint<
     }
     return {
       ok: true,
-      limit: (await resolvePlanLimits(db, owner.plan)).sandboxMaxConcurrentInstances,
+      limits: await resolvePlanLimits(db, owner.plan),
       slug: project.slug,
     };
+  }
+
+  /**
+   * The outbound network policy can't filter a container's traffic, so it
+   * turns off Sandbox internet access. A controller from before admission
+   * protocol 4 doesn't say whether its Sandbox has internet access.
+   */
+  private internetRefusal(internet: boolean | undefined): SandboxControlResult | null {
+    if (this.env.PLATFORM_OUTBOUND_POLICY !== 'on' || internet === false) {
+      return null;
+    }
+    return { ok: false, reason: internet === true ? 'internet_disabled' : 'redeploy' };
   }
 
   private async admit(
     action: 'reserve' | 'started' | 'heartbeat',
     instance: string,
     generation: string,
+    internet: boolean | undefined,
   ): Promise<SandboxControlResult> {
     const identity = this.identity();
     // oxlint-disable-next-line quality/no-known-value-widening -- Validate RPC arguments at runtime even when TypeScript callers see strings.
     if (!identity || !validIdentifier(instance) || !validIdentifier(generation)) {
       return unavailable;
+    }
+    const refusal = this.internetRefusal(internet);
+    if (refusal) {
+      return refusal;
     }
     const authority = await this.authorize(identity);
     if (!authority.ok) {
@@ -150,25 +189,175 @@ export class SandboxControl extends WorkerEntrypoint<
     }
     const counter = this.counter(identity);
     const id = this.instanceId(identity, instance);
+    const limit = authority.limits.sandboxMaxConcurrentInstances;
     return action === 'reserve'
-      ? counter.reserve(id, generation, authority.limit, {
+      ? counter.reserve(id, generation, limit, {
           projectId: identity.projectId,
           userId: identity.userId,
           slug: authority.slug,
         })
-      : counter[action](id, generation, authority.limit);
+      : counter[action](id, generation, limit);
   }
 
-  reserve(instance: string, generation: string): Promise<SandboxControlResult> {
-    return this.admit('reserve', instance, generation);
+  /** `internet` is whether the Sandbox starts with internet access; older controllers omit it. */
+  reserve(instance: string, generation: string, internet?: boolean): Promise<SandboxControlResult> {
+    return this.admit('reserve', instance, generation, internet);
   }
 
-  started(instance: string, generation: string): Promise<SandboxControlResult> {
-    return this.admit('started', instance, generation);
+  /**
+   * Starts metering a reserved run. When the controller's `reserve` was
+   * admitted within the reuse window (`reused`), the run starts without a
+   * second authority check; the counter still requires that reservation, and
+   * the next heartbeat checks authority again. `internet` is checked on
+   * every call. The arguments stay positional because controllers already
+   * deployed call `started(instance, generation, reused)`.
+   */
+  async started(
+    instance: string,
+    generation: string,
+    reused = false,
+    internet?: boolean,
+  ): Promise<SandboxControlResult> {
+    if (reused !== true) {
+      return this.admit('started', instance, generation, internet);
+    }
+    const identity = this.identity();
+    // oxlint-disable-next-line quality/no-known-value-widening -- Validate RPC arguments at runtime even when TypeScript callers see strings.
+    if (!identity || !validIdentifier(instance) || !validIdentifier(generation)) {
+      return unavailable;
+    }
+    const refusal = this.internetRefusal(internet);
+    if (refusal) {
+      return refusal;
+    }
+    // `reserve` just checked the plan's concurrency limit (0 means no limit).
+    return this.counter(identity).started(this.instanceId(identity, instance), generation, 0);
   }
 
-  heartbeat(instance: string, generation: string): Promise<SandboxControlResult> {
-    return this.admit('heartbeat', instance, generation);
+  heartbeat(
+    instance: string,
+    generation: string,
+    internet?: boolean,
+  ): Promise<SandboxControlResult> {
+    return this.admit('heartbeat', instance, generation, internet);
+  }
+
+  /**
+   * The verified Sandbox helper binary for Node-image sandboxes. The platform
+   * downloads it once per layer digest and keeps it in routing KV, so
+   * container starts don't depend on Docker Hub. A stored copy that doesn't
+   * match the pinned digest is replaced.
+   */
+  async sandboxHelper(): Promise<Uint8Array<ArrayBuffer>> {
+    if (!this.identity()) {
+      throw new Error('Invalid Sandbox controller identity.');
+    }
+    const key = `sandbox-helper:${SANDBOX_HELPER_LAYER}`;
+    // The key names immutable bytes, so edge caches may keep them.
+    const stored = await this.env.ROUTING.get(key, { type: 'arrayBuffer', cacheTtl: 86_400 });
+    if (stored && (await isVerifiedSandboxHelper(new Uint8Array(stored)))) {
+      return new Uint8Array(stored);
+    }
+    const helper = await downloadSandboxHelper();
+    await this.env.ROUTING.put(key, helper);
+    return helper;
+  }
+
+  /**
+   * Reserves a snapshot record within the project's snapshot count. Taking a
+   * snapshot needs the same authority as starting a run. An idle snapshot
+   * names the one it `replaces`, which doesn't count.
+   */
+  async reserveSnapshot(image: string, replaces?: string): Promise<SandboxSnapshotReservation> {
+    const identity = this.identity();
+    if (
+      !identity ||
+      // oxlint-disable-next-line quality/no-known-value-widening -- Validate RPC arguments at runtime even when TypeScript callers see strings.
+      !validImage(image) ||
+      // oxlint-disable-next-line quality/no-known-value-widening -- Validate RPC arguments at runtime even when TypeScript callers see strings.
+      (replaces !== undefined && !validIdentifier(replaces))
+    ) {
+      return { ok: false, reason: 'unavailable' };
+    }
+    const authority = await this.authorize(identity);
+    if (!authority.ok) {
+      return authority;
+    }
+    const db = createDb(this.env.HYPERDRIVE.connectionString);
+    return reserveSandboxSnapshot(
+      db,
+      identity,
+      image,
+      authority.limits.sandboxMaxSnapshots,
+      replaces,
+    );
+  }
+
+  /**
+   * Records the snapshot taken for a reservation (or drops the reservation
+   * when it failed), within the project's snapshot storage. The snapshot it
+   * `replaces` doesn't count, and is marked for deletion. A repeated commit
+   * returns the first one's outcome.
+   */
+  async commitSnapshot(
+    reservation: string,
+    snapshot: SandboxSnapshot | null,
+    replaces?: string,
+  ): Promise<SandboxControlResult> {
+    const identity = this.identity();
+    if (
+      !identity ||
+      // oxlint-disable-next-line quality/no-known-value-widening -- Validate RPC arguments at runtime even when TypeScript callers see strings.
+      !validIdentifier(reservation) ||
+      (snapshot !== null && !isSandboxSnapshot(snapshot)) ||
+      // oxlint-disable-next-line quality/no-known-value-widening -- Validate RPC arguments at runtime even when TypeScript callers see strings.
+      (replaces !== undefined && !validIdentifier(replaces))
+    ) {
+      return unavailable;
+    }
+    const db = createDb(this.env.HYPERDRIVE.connectionString);
+    // The reservation was authorized; a commit only needs the owner's plan.
+    const [owner] = await db
+      .select({ plan: users.plan })
+      .from(projects)
+      .innerJoin(users, eq(users.id, projects.user_id))
+      .where(eq(projects.id, identity.projectId))
+      .limit(1);
+    if (!owner) {
+      return unavailable;
+    }
+    const { sandboxMaxSnapshotBytes } = await resolvePlanLimits(db, owner.plan);
+    return commitSandboxSnapshot(
+      db,
+      this.env,
+      identity,
+      reservation,
+      snapshot,
+      sandboxMaxSnapshotBytes,
+      replaces,
+    );
+  }
+
+  /** Whether this project may restore the snapshot into a sandbox of this image. */
+  async authorizeSnapshot(id: string, image: string): Promise<SandboxControlResult> {
+    const identity = this.identity();
+    // oxlint-disable-next-line quality/no-known-value-widening -- Validate RPC arguments at runtime even when TypeScript callers see strings.
+    if (!identity || !validIdentifier(id) || !validImage(image)) {
+      return unavailable;
+    }
+    const db = createDb(this.env.HYPERDRIVE.connectionString);
+    return authorizeSandboxSnapshot(db, identity, id, image);
+  }
+
+  /** Deletes one of this project's snapshots. */
+  async deleteSnapshot(id: string): Promise<SandboxControlResult> {
+    const identity = this.identity();
+    // oxlint-disable-next-line quality/no-known-value-widening -- Validate RPC arguments at runtime even when TypeScript callers see strings.
+    if (!identity || !validIdentifier(id)) {
+      return unavailable;
+    }
+    const db = createDb(this.env.HYPERDRIVE.connectionString);
+    return deleteSandboxSnapshot(db, this.env, identity, id);
   }
 
   async stopped(instance: string, generation: string): Promise<void> {

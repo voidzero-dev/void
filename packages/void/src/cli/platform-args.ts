@@ -1,11 +1,13 @@
 import {
   normalizeApplicationDomain,
   normalizePlatformDashboardUrl,
+  parsePlatformOutboundDenyEntry,
   PLATFORM_LOGIN_KINDS,
 } from '@void/platform';
 import type { PlatformLoginKind, PlatformAppAccess } from '@void/platform';
 import { operatorGroups, parseOperatorArgs } from './operator-args.ts';
 import type { OperatorArgs } from './operator-args.ts';
+import { getErrorMessage } from './output.ts';
 import { parsePlatformConfigArgs } from './platform-config-args.ts';
 import type { PlatformConfigArgs } from './platform-config-args.ts';
 import { parsePlatformPlansArgs } from './platform-plans-args.ts';
@@ -90,6 +92,7 @@ export type PlatformArgs =
       customDomains?: true;
       securityAudits?: true;
       images?: true;
+      artifacts?: true;
       account: string;
       applicationDomain: string;
       controlPlaneDomain: string;
@@ -116,8 +119,13 @@ export type PlatformArgs =
       customDomains?: true;
       securityAudits?: true;
       images?: true;
+      artifacts?: true;
       /** upgrade only: omitted keeps the recorded value; `full` clears it. */
       runtimeLogs?: PlatformRuntimeLogsChoice;
+      /** upgrade only: omitted keeps the recorded outbound network policy. */
+      outbound?: 'on' | 'off';
+      /** upgrade only: replaces the operator's outbound deny list and turns the policy on. */
+      outboundDeny?: ReadonlyArray<string>;
       storageLocation?: PlatformStorageLocation;
       selector: string;
       plan: boolean;
@@ -142,13 +150,23 @@ export type PlatformArgs =
       yes: boolean;
     };
 
-export type PlatformRuntimeLogsChoice = 'full' | 'minimal';
+type PlatformRuntimeLogsChoice = 'full' | 'minimal';
 
 function parseRuntimeLogs(value: string): PlatformRuntimeLogsChoice {
   if (value !== 'full' && value !== 'minimal') {
     throw new Error('platform: --runtime-logs must be full or minimal.');
   }
   return value;
+}
+
+function parseOutboundDeny(value: string): ReadonlyArray<string> {
+  try {
+    return value
+      .split(',')
+      .flatMap((entry) => (entry.trim() ? [parsePlatformOutboundDenyEntry(entry)] : []));
+  } catch (error) {
+    throw new Error(`platform: ${getErrorMessage(error)}`, { cause: error });
+  }
 }
 
 function readValue(rest: Array<string>, index: number, flag: string): [string, number] {
@@ -201,6 +219,9 @@ function parseLifecycleSelector(
   let customDomains = false;
   let securityAudits = false;
   let images = false;
+  let artifacts = false;
+  let outbound: 'on' | 'off' | undefined;
+  let outboundDeny: ReadonlyArray<string> | undefined;
   for (let index = 0; index < rest.length; index++) {
     const arg = rest[index];
     if (arg === '--runtime') {
@@ -226,6 +247,8 @@ function parseLifecycleSelector(
       securityAudits = true;
     } else if (arg === '--images' && (subcommand === 'upgrade' || subcommand === 'repair')) {
       images = true;
+    } else if (arg === '--artifacts' && (subcommand === 'upgrade' || subcommand === 'repair')) {
+      artifacts = true;
     } else if (arg === '--storage-location' && subcommand === 'upgrade') {
       const [value, next] = readValue(rest, index, arg);
       storageLocation = parsePlatformStorageLocation(value);
@@ -237,6 +260,18 @@ function parseLifecycleSelector(
     } else if (arg === '--runtime-logs' && subcommand === 'upgrade') {
       const [value, next] = readValue(rest, index, arg);
       runtimeLogs = parseRuntimeLogs(value);
+      index = next;
+    } else if (arg === '--outbound' && subcommand === 'upgrade') {
+      const [value, next] = readValue(rest, index, arg);
+      if (value !== 'on' && value !== 'off') {
+        throw new Error('platform: --outbound must be on or off.');
+      }
+      outbound = value;
+      index = next;
+    } else if (arg === '--outbound-deny' && subcommand === 'upgrade') {
+      // An empty list clears the operator's entries; the platform's own hostnames stay denied.
+      const [value, next] = rest[index + 1] === '' ? ['', index + 1] : readValue(rest, index, arg);
+      outboundDeny = parseOutboundDeny(value);
       index = next;
     } else if (arg === '--auth-config' && subcommand === 'repair') {
       const [value, next] = readValue(rest, index, arg);
@@ -254,6 +289,9 @@ function parseLifecycleSelector(
   if (subcommand === 'rollback' && !runtime) {
     throw new Error('platform: rollback requires --runtime <earlier-runtime-directory>.');
   }
+  if (outbound === 'off' && outboundDeny !== undefined) {
+    throw new Error('platform: --outbound-deny cannot be combined with --outbound off.');
+  }
   return {
     ...parsed,
     runtime,
@@ -264,7 +302,10 @@ function parseLifecycleSelector(
     ...(customDomains ? { customDomains: true as const } : {}),
     ...(securityAudits ? { securityAudits: true as const } : {}),
     ...(images ? { images: true as const } : {}),
+    ...(artifacts ? { artifacts: true as const } : {}),
     ...(runtimeLogs !== undefined ? { runtimeLogs } : {}),
+    ...(outbound !== undefined ? { outbound } : {}),
+    ...(outboundDeny !== undefined ? { outboundDeny } : {}),
     ...(storageLocation !== undefined ? { storageLocation } : {}),
   };
 }
@@ -388,7 +429,10 @@ export function parsePlatformArgs(args: Array<string>): PlatformArgs {
       customDomains,
       securityAudits,
       images,
+      artifacts,
       runtimeLogs,
+      outbound,
+      outboundDeny,
       storageLocation,
     } = parseLifecycleSelector(rest, subcommand);
     return subcommand === 'rollback'
@@ -405,7 +449,10 @@ export function parsePlatformArgs(args: Array<string>): PlatformArgs {
           ...(customDomains ? { customDomains } : {}),
           ...(securityAudits ? { securityAudits } : {}),
           ...(images ? { images } : {}),
+          ...(artifacts ? { artifacts } : {}),
           ...(runtimeLogs !== undefined ? { runtimeLogs } : {}),
+          ...(outbound !== undefined ? { outbound } : {}),
+          ...(outboundDeny !== undefined ? { outboundDeny } : {}),
           ...(storageLocation !== undefined ? { storageLocation } : {}),
         };
   }
@@ -454,6 +501,7 @@ export function parsePlatformArgs(args: Array<string>): PlatformArgs {
     let customDomains = false;
     let securityAudits = false;
     let images = false;
+    let artifacts = false;
     for (let i = 0; i < rest.length; i++) {
       const arg = rest[i];
       if (valueFlags.has(arg)) {
@@ -486,6 +534,8 @@ export function parsePlatformArgs(args: Array<string>): PlatformArgs {
         securityAudits = true;
       } else if (arg === '--images') {
         images = true;
+      } else if (arg === '--artifacts') {
+        artifacts = true;
       } else {
         throw new Error(`platform: Unexpected argument '${arg}'.`);
       }
@@ -550,6 +600,7 @@ export function parsePlatformArgs(args: Array<string>): PlatformArgs {
       ...(customDomains ? { customDomains: true as const } : {}),
       ...(securityAudits ? { securityAudits: true as const } : {}),
       ...(images ? { images: true as const } : {}),
+      ...(artifacts ? { artifacts: true as const } : {}),
       ...(hyperdrive !== undefined ? { hyperdrive } : {}),
       ...(loginMethods
         ? { loginMethods: [...new Set(loginMethods)] as Array<PlatformLoginKind> }

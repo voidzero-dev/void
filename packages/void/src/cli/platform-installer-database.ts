@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import {
   parsePlatformInstallationManifest,
   recordInstallationStep,
@@ -11,7 +10,8 @@ import type {
   PlatformRuntimeManifest,
 } from '@void/platform/installer';
 import { platformDatabaseSchemaDigest } from '@void/platform/installer';
-import { join } from 'pathslash';
+import { missingPlanLimitDefaults } from '@void/platform/plans';
+import type { PlanLimits } from '@void/platform/plans';
 import type { Pool } from 'pg';
 import { projectPlatformAiLoggingConnection } from './platform-ai-logging-projection.ts';
 import { verifyPlatformDatabaseArtifacts } from './platform-installer-runtime.ts';
@@ -26,6 +26,7 @@ import type {
 } from './platform-installer-types.ts';
 import type { PlatformInstallPlan } from './platform-plan.ts';
 import { writeInstallationManifest } from './platform-registry.ts';
+import type { PendingProjectCleanup } from './platform-teardown.ts';
 import {
   fencePlatformProjectZeroTrustConnection,
   liftPlatformProjectZeroTrustFenceConnection,
@@ -181,12 +182,28 @@ export function platformDatabaseClientUrl(databaseUrl: string): string {
   return url.toString();
 }
 
+/**
+ * pg reports a dropped connection as an 'error' event on the pool for an idle
+ * client and on the client itself while checked out. Node exits on an
+ * unhandled 'error', so every pool listens on both. The query in flight
+ * already rejects with the error, and a later query on the dead client fails,
+ * so the step that used the connection still reports it.
+ */
+export async function createPlatformDatabasePool(databaseUrl: string): Promise<Pool> {
+  const { Pool } = await import('pg');
+  const pool = new Pool({ connectionString: platformDatabaseClientUrl(databaseUrl), max: 1 });
+  pool.on('error', () => {});
+  pool.on('connect', (client) => {
+    client.on('error', () => {});
+  });
+  return pool;
+}
+
 async function withPlatformDatabasePool<T>(
   databaseUrl: string,
   run: (pool: Pool) => Promise<T>,
 ): Promise<T> {
-  const { Pool } = await import('pg');
-  const pool = new Pool({ connectionString: platformDatabaseClientUrl(databaseUrl), max: 1 });
+  const pool = await createPlatformDatabasePool(databaseUrl);
   try {
     return await run(pool);
   } finally {
@@ -222,11 +239,7 @@ export async function acquirePlatformDatabaseLifecycleLock(
   installationId: string,
   ownershipNonce: string,
 ): Promise<PlatformDatabaseLifecycleLock> {
-  const { Pool } = await import('pg');
-  const pool = new Pool({ connectionString: platformDatabaseClientUrl(databaseUrl), max: 1 });
-  // pg emits 'error' on the pool for an idle client and on a checked-out client
-  // when the server drops its socket. Without listeners Node exits the process.
-  pool.on('error', () => {});
+  const pool = await createPlatformDatabasePool(databaseUrl);
   const client = await pool.connect();
   // The lock holds this client for the whole lifecycle command, which can stay
   // idle for minutes while Workers deploy. Keep the first error and fail the
@@ -347,6 +360,20 @@ export function readPlatformProjectSlugs(
   );
 }
 
+/** Read pending project cleanup jobs for a --purge-resources plan. */
+export function readPendingProjectCleanup(
+  databaseUrl: string,
+  installationId: string,
+  ownershipNonce: string,
+): Promise<ReadonlyArray<PendingProjectCleanup>> {
+  return readClaimedPlatformDatabase(
+    databaseUrl,
+    installationId,
+    ownershipNonce,
+    readPendingProjectCleanupConnection,
+  );
+}
+
 /** Read the first administrator setup row and whether any user exists. */
 export async function readPlatformAdministratorSetupConnection(
   client: QueryConnection,
@@ -391,6 +418,25 @@ export async function readPlatformProjectSlugsConnection(
     'SELECT "slug" FROM "projects" ORDER BY "slug"',
   );
   return rows.rows.map((row) => row.slug);
+}
+
+/**
+ * Cleanup jobs that deleted projects left for the running platform, by kind.
+ * Only the platform Worker runs them, so --purge-resources waits for them.
+ */
+export async function readPendingProjectCleanupConnection(
+  client: QueryConnection,
+): Promise<ReadonlyArray<PendingProjectCleanup>> {
+  const table = await client.query<{ present: boolean }>(
+    `SELECT to_regclass('public.project_cleanup_jobs') IS NOT NULL AS "present"`,
+  );
+  if (table.rows[0]?.present !== true) {
+    return [];
+  }
+  const rows = await client.query<{ kind: string; jobs: number; last_error: string | null }>(
+    'SELECT "kind", count(*)::int AS "jobs", max("last_error") AS "last_error" FROM "project_cleanup_jobs" GROUP BY "kind" ORDER BY "kind"',
+  );
+  return rows.rows.map((row) => ({ kind: row.kind, jobs: row.jobs, lastError: row.last_error }));
 }
 
 type PlatformDatabaseMigrationRow = Readonly<{
@@ -498,7 +544,7 @@ export async function preparePlatformDatabaseConnection(
   sourcePlatformVersion: string | null,
   hasPriorWorkers: boolean,
 ): Promise<PlatformDatabaseMigrationResult> {
-  verifyPlatformDatabaseArtifacts(runtimeDirectory, database);
+  const verified = verifyPlatformDatabaseArtifacts(runtimeDirectory, database);
   const before = await inspectPlatformDatabaseUpgrade(
     client,
     database,
@@ -529,20 +575,19 @@ export async function preparePlatformDatabaseConnection(
         'platform: PostgreSQL migration history changed while preparing this upgrade.',
       );
     }
-    for (const migration of rechecked.pendingMigrations) {
-      const sql = readFileSync(join(runtimeDirectory, 'drizzle', `${migration.tag}.sql`), 'utf8');
-      for (const statement of sql
-        .split('--> statement-breakpoint')
-        .map((value) => value.trim())
-        .filter(Boolean)) {
-        await client.query(statement);
-      }
-      await client.query(
-        `INSERT INTO "drizzle"."__drizzle_migrations" ("hash", "created_at")
-         VALUES ($1, $2)`,
-        [migration.sha256, migration.timestampMillis],
-      );
+    // Pending migrations are always the unapplied suffix of the packaged list.
+    const pending = verified.slice(verified.length - rechecked.pendingMigrations.length);
+    // Send each migration as one multi-statement query instead of one round trip
+    // per statement. The open transaction keeps every migration atomic.
+    for (const { sql } of pending) {
+      const statements = sql.split('--> statement-breakpoint').map((statement) => statement.trim());
+      await client.query(statements.join(';\n'));
     }
+    await client.query(
+      `INSERT INTO "drizzle"."__drizzle_migrations" ("hash", "created_at")
+       VALUES ${pending.map((_, index) => `($${index * 2 + 1}, $${index * 2 + 2})`).join(', ')}`,
+      pending.flatMap(({ migration }) => [migration.sha256, migration.timestampMillis]),
+    );
     await client.query('COMMIT');
   } catch (error) {
     await client.query('ROLLBACK').catch(() => ({ rows: [] }));
@@ -709,6 +754,7 @@ export async function acquirePlatformDatabaseLifecycleLockConnection(
   release.readAdministratorSetup = () => readPlatformAdministratorSetupConnection(client);
   release.readProjectZeroTrust = () => readPlatformProjectZeroTrustStateConnection(client);
   release.readProjects = () => readPlatformProjectSlugsConnection(client);
+  release.readPendingCleanup = () => readPendingProjectCleanupConnection(client);
   release.readConnectionSlots = () => readPlatformDatabaseConnectionSlotsConnection(client);
   release.publishAiLogging = (kv, onProgress) =>
     projectPlatformAiLoggingConnection(client, kv, { onProgress });
@@ -767,6 +813,8 @@ export async function acquirePlatformDatabaseLifecycleLockConnection(
     preparePlatformSandboxDrainConnection(client, requiredAdmissionProtocol);
   release.assertFlagsRollbackSafe = () => assertFlagsRollbackSafe(client);
   release.assertWorkflowRollbackSafe = () => assertWorkflowRollbackSafe(client);
+  release.assertProjectLimitsRollbackSafe = (flags) =>
+    assertProjectLimitsRollbackSafe(client, flags);
   release.verifyDatabase = (runtimeDirectory, database) =>
     verifyPlatformDatabaseConnection(client, runtimeDirectory, database);
   return release;
@@ -1034,13 +1082,18 @@ async function readRequiredPlatformSafetyProtocols(
 
 export function assertPlatformRuntimeSafety(
   runtime: Pick<PlatformRuntimeManifest, 'platformVersion' | 'safetyProtocols'>,
-  installed: Readonly<{ sandboxDrain: 0 | 1 | 2 | 3 }>,
+  installed: PlatformRuntimeManifest['safetyProtocols'],
   database: Readonly<{ sandboxDrain: 0 | 1 | 2 | 3 }> = { sandboxDrain: 0 },
 ): void {
   const requiredSandboxDrain = Math.max(installed.sandboxDrain, database.sandboxDrain);
   if ((runtime.safetyProtocols?.sandboxDrain ?? 0) < requiredSandboxDrain) {
     throw new Error(
       `platform: Void Platform ${runtime.platformVersion} predates the required sandbox-drain safety protocol. Refusing to upload or activate a runtime that could reopen sandbox creation after drain.`,
+    );
+  }
+  if ((runtime.safetyProtocols?.headerStrip ?? 0) < installed.headerStrip) {
+    throw new Error(
+      `platform: Void Platform ${runtime.platformVersion} predates dispatch stripping forged Void- headers, which deployed projects now rely on. Refusing to upload or activate it; roll forward instead.`,
     );
   }
 }
@@ -1127,6 +1180,67 @@ export async function assertFlagsRollbackSafe(client: QueryConnection): Promise<
       'platform: This installation has feature flag resources or pending cleanup jobs. Choose a runtime that supports feature flags.',
     );
   }
+}
+
+/** Runtime manifest flags whose plan limits block a rollback to a runtime without them. */
+export type PlanLimitRuntimeFlag = 'projectLimits' | 'sandboxSnapshotLimits';
+export const PLAN_LIMIT_RUNTIME_FLAGS: ReadonlyArray<PlanLimitRuntimeFlag> = [
+  'projectLimits',
+  'sandboxSnapshotLimits',
+];
+
+/**
+ * The plan limits each runtime manifest flag adds. A runtime without the flag rejects
+ * a saved catalog that contains one of its limits.
+ */
+const ROLLBACK_BLOCKING_LIMITS: Readonly<
+  Record<PlanLimitRuntimeFlag, ReadonlyArray<keyof PlanLimits>>
+> = {
+  projectLimits: ['maxProjects', 'resourcesPerProject'],
+  sandboxSnapshotLimits: ['sandboxMaxSnapshots', 'sandboxMaxSnapshotBytes'],
+};
+
+/**
+ * Older runtimes require exactly their own plan limit keys, so a catalog that saves a
+ * limit added under one of `flags` makes every plan read fail there. The catalog omits
+ * a limit at its plan's default, so only limits an operator changed block the
+ * rollback, and the error names each one with the default that clears it.
+ */
+export async function assertProjectLimitsRollbackSafe(
+  client: QueryConnection,
+  flags: ReadonlyArray<PlanLimitRuntimeFlag>,
+): Promise<void> {
+  const blocking = flags.flatMap((flag) => ROLLBACK_BLOCKING_LIMITS[flag]);
+  const result = await client.query<{
+    id: string;
+    builtin: boolean;
+    limits: Record<string, unknown>;
+  }>(
+    `SELECT plan->>'id' AS id, coalesce(plan->'builtin' = 'true'::jsonb, false) AS builtin,
+       plan->'limits' AS limits
+     FROM platform_settings, LATERAL jsonb_array_elements(value->'plans') plan
+     WHERE key='plans:catalog' AND (plan->'limits') ?| $1::text[]
+     ORDER BY plan->>'id'`,
+    [blocking],
+  );
+  if (result.rows.length === 0) {
+    return;
+  }
+  const plans = result.rows.map((plan) => {
+    const defaults = missingPlanLimitDefaults({
+      id: plan.id,
+      ...(plan.builtin && { builtin: true }),
+    });
+    const limits = blocking.flatMap((key) =>
+      Object.hasOwn(plan.limits, key)
+        ? [`${key} is ${String(plan.limits[key])}, default ${defaults[key]}`]
+        : [],
+    );
+    return `${plan.id} (${limits.join('; ')})`;
+  });
+  throw new Error(
+    `platform: The rollback runtime cannot read the project, resource or Sandbox snapshot limits saved on these plans: ${plans.join(', ')}. Choose a rollback runtime that supports them, or first set each limit back to its default with \`void platform config plans set <plan-id> --file <file>\`, or reset a built-in plan with \`void platform config plans reset <plan-id>\`.`,
+  );
 }
 
 /** Older runtimes cannot run an existing Workflow, clean up its owner, or parse a catalog saved with Workflow limits. */

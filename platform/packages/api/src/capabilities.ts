@@ -16,6 +16,7 @@ const HOSTED_CAPABILITIES: PlatformCapabilities = {
   securityAudits: true,
   flagship: false,
   images: false,
+  artifacts: false,
 };
 
 const CAPABILITY_NAMES = Object.keys(HOSTED_CAPABILITIES) as Array<keyof PlatformCapabilities>;
@@ -59,8 +60,10 @@ export function securityAuditsEnabled(env: Pick<ApiEnv['Bindings'], 'PLATFORM_CA
 
 /** The standard 501 body of a route whose capability is off. */
 const CAPABILITY_LABELS: Partial<Record<keyof PlatformCapabilities, string>> = {
+  ai: 'Workers AI',
   flagship: 'feature flags',
   images: 'Cloudflare Images',
+  artifacts: 'Cloudflare Artifacts',
 };
 
 export function capabilityUnavailable(

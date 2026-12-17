@@ -1,5 +1,6 @@
 import type { Context } from 'hono';
 import type { ApiEnv } from './env.ts';
+import { hasInstallerProbe } from './platform-probe.ts';
 import {
   parseZeroTrustApplicationTarget,
   ZeroTrustConfigurationError,
@@ -9,10 +10,8 @@ import { activatePlatformApplication } from './zero-trust/installation.ts';
 
 /** Final installer handoff; only the service may publish application routing. */
 export async function platformDomainActivation(context: Context<ApiEnv>): Promise<Response> {
-  const token = context.env.PLATFORM_HEALTH_PROBE_TOKEN;
   if (
-    !token ||
-    context.req.header('X-Void-Platform-Probe') !== token ||
+    !hasInstallerProbe(context.req.raw, context.env) ||
     !context.env.PLATFORM_APPLICATION ||
     !context.env.PLATFORM_INSTALLATION_ID
   ) {

@@ -9,7 +9,7 @@ import { decodePagePath, isSameOrigin } from './url.ts';
  * the page id, its public pattern (`/people/[username]`), and one capture per
  * parameter segment in pattern order, still percent-encoded.
  */
-export type RouteMatch = Readonly<{
+type RouteMatch = Readonly<{
   id: string;
   pattern: string;
   captures: ReadonlyArray<string | undefined>;
@@ -42,7 +42,7 @@ export type MatchPageOptions = {
    * URL on one of them matches like a path. Other absolute URLs return null,
    * except the current page's origin in the browser.
    */
-  origins?: ReadonlyArray<string>;
+  origins?: ReadonlyArray<string> | undefined;
 };
 
 type PageMatcherRegistration = {
@@ -108,7 +108,7 @@ function paramNames(pattern: string): ReadonlyArray<string | undefined> {
  * The pattern and decoded params of a manifest match. Params are decoded the way
  * the server decodes them for a loader: `%2F` in a segment becomes `/`.
  */
-export function toPageMatch(match: RouteMatch): PageMatch {
+function toPageMatch(match: RouteMatch): PageMatch {
   const params: Record<string, string> = {};
   const names = paramNames(match.pattern);
   for (let index = 0; index < names.length; index++) {
@@ -125,7 +125,7 @@ export function toPageMatch(match: RouteMatch): PageMatch {
  * The page `routing` rules and the page matcher pick for a URL, or null for a
  * redirect or a path no page serves.
  */
-export function matchPageUrl(
+function matchPageUrl(
   url: URL,
   match: RouteMatcher,
   rules: ReadonlyArray<ClientRoutingRule>,

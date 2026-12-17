@@ -3141,7 +3141,7 @@ describe('GET /projects/:id/domains/:domainId with a Cloudflare 429 that is not 
     });
   }
 
-  it('leaves the uncapped reconcile path with a plain-text 429 as before', async () => {
+  it('reports a plain-text 429 on the uncapped reconcile path as an API error', async () => {
     const user = await createTestUser(env.db);
     const project = await createTestProject(env.db, user.id, 'cron-text-429');
     await env.db.insert(domains).values({
@@ -3159,6 +3159,6 @@ describe('GET /projects/:id/domains/:domainId with a Cloudflare 429 that is not 
 
     await expect(
       tryActivateDomain(makeBindings(env), env.db, domain, project as unknown as Project),
-    ).rejects.toBeInstanceOf(SyntaxError);
+    ).rejects.toMatchObject({ name: 'CloudflareApiError', status: 429 });
   });
 });

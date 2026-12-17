@@ -3,6 +3,7 @@
 /// <reference types="node" />
 import { execSync, spawn } from 'node:child_process';
 import type { ChildProcessWithoutNullStreams, SpawnOptions } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import {
   cpSync,
@@ -16,6 +17,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { request as httpRequest } from 'node:http';
 import { createServer } from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { basename, join, relative } from 'node:path/posix';
@@ -197,6 +199,37 @@ export type StartedServer = {
  * `Local: http://127.0.0.1:<port>/`, and the Node, Bun and Deno servers print
  * `Listening on http://…:<port>`.
  */
+/**
+ * Send a WebSocket upgrade request and resolve with the status of a non-upgrade response.
+ * Rejects if the server upgrades the connection or drops it.
+ */
+export function requestWebSocketUpgrade(
+  url: string,
+  headers: Record<string, string> = {},
+): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const request = httpRequest(url, {
+      headers: {
+        Connection: 'Upgrade',
+        Upgrade: 'websocket',
+        'Sec-WebSocket-Version': '13',
+        'Sec-WebSocket-Key': randomBytes(16).toString('base64'),
+        ...headers,
+      },
+    });
+    request.on('response', (response) => {
+      response.resume();
+      resolve(response.statusCode ?? 0);
+    });
+    request.on('upgrade', (_response, socket) => {
+      socket.destroy();
+      reject(new Error(`Expected ${url} not to upgrade`));
+    });
+    request.on('error', reject);
+    request.end();
+  });
+}
+
 export async function startServer(
   spawnServer: (port: number) => ReturnType<typeof spawn>,
   timeoutMs: number,
@@ -398,7 +431,10 @@ export async function killChild(child: ReturnType<typeof spawn>): Promise<void> 
     while (descendants.some(isAlive) && Date.now() < patience) {
       await delay(25);
     }
-    for (const pid of descendants.filter(isAlive)) {
+    for (const pid of descendants) {
+      if (!isAlive(pid)) {
+        continue;
+      }
       try {
         process.kill(pid, 'SIGKILL');
       } catch {

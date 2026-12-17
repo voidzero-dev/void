@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 // oxlint-disable-next-line import/no-namespace -- The test replaces or spies on members of the module object.
 import * as dbModule from '../../src/db.ts';
+import { describeLimitExceeded } from '../../src/routing-limits.ts';
 import {
   applyRoutingSuspension,
   buildRoutingJson,
@@ -68,7 +69,9 @@ function createRoutingDb(ownerId?: string): Parameters<typeof setProjectsRouting
   if (ownerId) {
     vi.spyOn(dbModule, 'getProject').mockResolvedValue({
       id: 'proj_a',
+      slug: 'slug-a',
       user_id: ownerId,
+      preview_client_id: null,
     } as Awaited<ReturnType<typeof dbModule.getProject>>);
   }
   return {
@@ -207,6 +210,22 @@ describe('computeDispatchLimits', () => {
     return { ...PLAN_LIMITS.free, ...overrides };
   }
 
+  it('applies a subrequest override, clamped to the plan value', () => {
+    expect(computeDispatchLimits(PLAN_LIMITS.pro, { subRequests: 20 })).toMatchObject({
+      subRequests: 20,
+    });
+    // Rollback replays an older manifest under a smaller plan: clamp, never reject.
+    expect(computeDispatchLimits(PLAN_LIMITS.pro, { subRequests: 5000 })).toMatchObject({
+      subRequests: 1000,
+    });
+    expect(
+      computeDispatchLimits(planWith({ subRequestsPerInvocation: 0 }), { subRequests: 5000 }),
+    ).toMatchObject({ subRequests: 5000 });
+    expect(computeDispatchLimits(PLAN_LIMITS.pro, { subRequests: 0 })).toMatchObject({
+      subRequests: 1000,
+    });
+  });
+
   it('matches the historical inline expression for every plan when the manifest has no limits', () => {
     for (const planLimits of Object.values(PLAN_LIMITS)) {
       const legacy =
@@ -285,6 +304,40 @@ describe('computeDispatchLimits', () => {
       cpuMs: 10,
       subRequests: 77,
     });
+  });
+});
+
+describe('describeLimitExceeded', () => {
+  const cpu = new Error('Worker exceeded CPU time limit.');
+  const subrequests = new Error('Too many subrequests.');
+  const limits = { cpuMs: 10, subRequests: 50 };
+
+  it("names the plan's CPU limit when the plan decided it", () => {
+    expect(describeLimitExceeded(cpu, limits, undefined)).toBe(
+      "exceeded the plan's 10 ms CPU limit per invocation",
+    );
+  });
+
+  it("names the app's worker.limits.cpu_ms when that decided the CPU limit", () => {
+    expect(describeLimitExceeded(cpu, { ...limits, cpuMs: 5 }, { cpuMs: 5 })).toBe(
+      'exceeded the 5 ms CPU limit set by worker.limits.cpu_ms',
+    );
+    // A request above the plan's ceiling is clamped, so the plan decided it.
+    expect(describeLimitExceeded(cpu, limits, { cpuMs: 30 })).toBe(
+      "exceeded the plan's 10 ms CPU limit per invocation",
+    );
+  });
+
+  it("names the plan's subrequest limit", () => {
+    expect(describeLimitExceeded(subrequests, limits, { cpuMs: 5 })).toBe(
+      "exceeded the plan's 50 subrequest limit per invocation",
+    );
+  });
+
+  it('leaves other failures and unlimited Workers alone', () => {
+    expect(describeLimitExceeded(new Error('fetch failed'), limits, undefined)).toBeNull();
+    expect(describeLimitExceeded(cpu, null, undefined)).toBeNull();
+    expect(describeLimitExceeded(subrequests, { cpuMs: 10 }, undefined)).toBeNull();
   });
 });
 
@@ -481,7 +534,7 @@ describe('applyRoutingSuspension', () => {
 });
 
 describe('setProjectsRoutingSuspension', () => {
-  it('uses the authoritative private namespace when an input snapshot omits preview identity', async () => {
+  it('suspends a preview project under its preview route key from the locked row', async () => {
     const { store, kv } = createKvStore({
       'preview:preview-app': JSON.stringify({ projectId: 'proj_a', privatePreview: true }),
     });

@@ -1,14 +1,8 @@
+import { DEPLOY_UPLOAD_URLS_BATCH_LIMIT } from '@void/deploy-core';
 import { platformProjectHostname, readPlatformApplication } from '@void/platform';
 import type { ApiEnv } from '../env.ts';
 import type { Project } from '../types.ts';
 import { isCfAssetPlainText } from './migrations.ts';
-
-// Cap on the number of presign requests in a single batch. Presigning is
-// CPU-light (one HMAC chain per call) but unbounded fanout still costs
-// memory and lets a malformed CLI burn server CPU without bound. 5000 is
-// well above the largest realistic dist/ asset count. Asset manifests on the
-// JSON-mode deploy share the same cap for symmetry.
-export const MAX_UPLOAD_URLS_BATCH = 5000;
 
 export const DEFAULT_TAIL_SERVICE_NAME = 'void-tail';
 
@@ -239,7 +233,11 @@ export type WorkerInput = Readonly<{
   id: string;
   modules: ReadonlyArray<WorkerUploadModule>;
   store?: true;
+  /** The deployment's original sources, a store object outside the Worker. */
+  originalSources?: WorkerOriginalSources;
 }>;
+
+type WorkerOriginalSources = Readonly<{ size: number; sha256: string }>;
 
 export type WorkerUploadProblem = Readonly<{
   status: 400 | 413;
@@ -260,10 +258,14 @@ export function workerUploadModulesProblem(
   value: unknown,
   label: string,
 ): WorkerUploadProblem | null {
-  if (!Array.isArray(value) || value.length === 0 || value.length > MAX_UPLOAD_URLS_BATCH) {
+  if (
+    !Array.isArray(value) ||
+    value.length === 0 ||
+    value.length > DEPLOY_UPLOAD_URLS_BATCH_LIMIT
+  ) {
     return {
       status: 400,
-      message: `${label} must be an array of 1 to ${MAX_UPLOAD_URLS_BATCH} modules`,
+      message: `${label} must be an array of 1 to ${DEPLOY_UPLOAD_URLS_BATCH_LIMIT} modules`,
     };
   }
   const names = new Set<string>();
@@ -311,12 +313,36 @@ export function workerUploadModulesProblem(
   return null;
 }
 
+/** Explain why a store request's `originalSources` cannot be accepted, or return null. */
+export function originalSourcesProblem(
+  value: unknown,
+  label: string,
+  { md5 }: Readonly<{ md5: boolean }>,
+): WorkerUploadProblem | null {
+  const fields = (typeof value === 'object' && value !== null ? value : {}) as Record<
+    string,
+    unknown
+  >;
+  const { size, sha256 } = fields;
+  if (
+    typeof size !== 'number' ||
+    !Number.isSafeInteger(size) ||
+    size < 0 ||
+    typeof sha256 !== 'string' ||
+    !SHA256_HEX_REGEX.test(sha256) ||
+    (md5 && (typeof fields.md5 !== 'string' || !HEX_32_REGEX.test(fields.md5)))
+  ) {
+    return { status: 400, message: `${label} must be { size, sha256${md5 ? ', md5' : ''} }` };
+  }
+  return null;
+}
+
 /** Explain why a deploy body's `workerInput` cannot be accepted, or return null. */
 export function workerInputProblem(value: unknown): WorkerUploadProblem | null {
   if (value === null || value === undefined || typeof value !== 'object' || Array.isArray(value)) {
     return { status: 400, message: 'workerInput must be an object with id and modules' };
   }
-  const { id, modules, store } = value as Record<string, unknown>;
+  const { id, modules, store, originalSources } = value as Record<string, unknown>;
   if (typeof id !== 'string' || !UUID_REGEX.test(id)) {
     return {
       status: 400,
@@ -325,6 +351,17 @@ export function workerInputProblem(value: unknown): WorkerUploadProblem | null {
   }
   if (store !== undefined && store !== true) {
     return { status: 400, message: 'workerInput.store must be true when present' };
+  }
+  if (originalSources !== undefined) {
+    if (store !== true) {
+      return { status: 400, message: 'workerInput.originalSources needs store: true' };
+    }
+    const problem = originalSourcesProblem(originalSources, 'workerInput.originalSources', {
+      md5: false,
+    });
+    if (problem) {
+      return problem;
+    }
   }
   return workerUploadModulesProblem(modules, 'workerInput.modules');
 }

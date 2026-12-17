@@ -1,4 +1,4 @@
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import {
   afterAll,
   afterEach,
@@ -23,6 +23,11 @@ import {
 import * as dbModule from '../../src/db.ts';
 import type { ApiEnv } from '../../src/env.ts';
 import { app } from '../../src/index.ts';
+import { getProjectQueueName } from '../../src/naming.ts';
+import {
+  provisionSandboxController,
+  sandboxControllerWorkerName,
+} from '../../src/provisioning/sandbox-controller.ts';
 import { deriveProxyInternalAuth, PROXY_INTERNAL_AUTH_HEADER } from '../../src/proxy-token.ts';
 import {
   builds,
@@ -35,6 +40,7 @@ import {
   projectDeployCredentials,
   projectInvitations,
   projectMembers,
+  projectAuditEvents,
   projectOwnershipPeriods,
   projects,
   resources,
@@ -46,6 +52,7 @@ import {
   clearTables,
   createOperatorToken,
   createTestDeployment,
+  createTestPreviewProject,
   createTestProject,
   createTestUser,
   mockCfApi,
@@ -555,6 +562,25 @@ describe('operator tenant mutations', () => {
     expect(
       await env.db.select().from(projectMembers).where(eq(projectMembers.project_id, project.id)),
     ).toMatchObject([{ user_id: owner.id, role: 'admin', added_by_user_id: operatorAdminId }]);
+    const transferEntries = () =>
+      env.db
+        .select()
+        .from(projectAuditEvents)
+        .where(
+          and(
+            eq(projectAuditEvents.project_id, project.id),
+            eq(projectAuditEvents.action, 'owner_changed'),
+          ),
+        );
+    // The audit log names the administrator, the new owner and the previous one.
+    expect(await transferEntries()).toMatchObject([
+      {
+        actor_kind: 'installation_admin',
+        actor_user_id: operatorAdminId,
+        subject_user_id: target.id,
+        details: { previousOwnerUserId: owner.id },
+      },
+    ]);
     expect(
       await env.db
         .select()
@@ -631,6 +657,8 @@ describe('operator tenant mutations', () => {
         .where(eq(projectOwnershipPeriods.project_id, project.id)),
     ).toHaveLength(2);
     expect(counterCalls.map((call) => call.path)).toEqual(['/detach-project', '/attach-project']);
+    // A retry that changes nothing records nothing.
+    expect(await transferEntries()).toHaveLength(1);
   });
 
   test('converges plan, suspension, and restore changes interleaved with a transfer', async () => {
@@ -826,6 +854,22 @@ describe('operator tenant mutations', () => {
     }
   });
 
+  test('previews the preview route key for a preview project ownership transfer', async () => {
+    const owner = await createTestUser(env.db, 'preview-transfer-owner');
+    const target = await createTestUser(env.db, 'preview-transfer-target');
+    const project = await createTestPreviewProject(env.db, owner.id, 'preview-transfer');
+
+    const response = await req(`/projects/${project.id}/owner`, {
+      userId: target.id,
+      dryRun: true,
+    });
+
+    expect(response.status).toBe(200);
+    expect((await response.json<{ routingUpdates: Array<string> }>()).routingUpdates).toEqual([
+      `preview:${project.slug}`,
+    ]);
+  });
+
   test('previews a live managed Sandbox controller as an ownership transfer blocker', async () => {
     const owner = await createTestUser(env.db, 'sandbox-preview-owner');
     const target = await createTestUser(env.db, 'sandbox-preview-target');
@@ -845,6 +889,202 @@ describe('operator tenant mutations', () => {
     expect(await response.json()).toMatchObject({
       blockers: [{ kind: 'sandbox_controller', id: deployment.id, status: 'live' }],
     });
+  });
+
+  test("doesn't block transfer on the project's own Sandbox controller", async () => {
+    const owner = await createTestUser(env.db, 'sandbox-project-owner');
+    const target = await createTestUser(env.db, 'sandbox-project-target');
+    const project = await createTestProject(env.db, owner.id, 'sandbox-project-controller');
+    const origin = await createTestDeployment(env.db, project.id, 'live');
+    const bound = await createTestDeployment(env.db, project.id, 'live');
+    await env.db
+      .update(deployments)
+      .set({ manifest: JSON.stringify({ sandbox: { runtime: { protocol: 2 } } }) })
+      .where(eq(deployments.id, origin.id));
+    await env.db
+      .update(deployments)
+      .set({
+        manifest: JSON.stringify({ sandbox: { runtime: { protocol: 2, controller: origin.id } } }),
+      })
+      .where(eq(deployments.id, bound.id));
+    await env.db
+      .update(projects)
+      .set({ sandbox_controller_deployment_id: origin.id, active_deployment_id: bound.id })
+      .where(eq(projects.id, project.id));
+
+    const response = await req(`/projects/${project.id}/owner`, {
+      userId: target.id,
+      dryRun: true,
+    });
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ blockers: [] });
+  });
+
+  test("moves the project's Sandbox controller to the new owner, so the project can still be deleted", async () => {
+    skipOrphanSweepDelay();
+    const owner = await createTestUser(env.db, 'sandbox-rebind-owner');
+    const target = await createTestUser(env.db, 'sandbox-rebind-target');
+    const project = await createTestProject(env.db, owner.id, 'sandbox-rebind');
+    const origin = await createTestDeployment(env.db, project.id, 'live');
+    const sandbox = {
+      bindingName: 'SANDBOX',
+      className: 'Sandbox',
+      containerName: 'void-sandbox',
+      image: 'registry.cloudflare.com/account/sandbox@sha256:' + 'a'.repeat(64),
+    };
+    await env.db
+      .update(deployments)
+      .set({
+        manifest: JSON.stringify({
+          type: 'worker',
+          sandbox: { ...sandbox, runtime: { protocol: 2, controller: origin.id } },
+        }),
+      })
+      .where(eq(deployments.id, origin.id));
+    await env.db
+      .update(projects)
+      .set({ sandbox_controller_deployment_id: origin.id, active_deployment_id: origin.id })
+      .where(eq(projects.id, project.id));
+    const cf = mockCfApi();
+    const controller = sandboxControllerWorkerName(project.id, origin.id);
+    await provisionSandboxController({
+      accountId: env.CF_ACCOUNT_ID,
+      apiToken: env.CF_API_TOKEN,
+      apiService: 'void-api',
+      counters: env.SANDBOX_CONCURRENCY_COUNTER,
+      identity: {
+        projectId: project.id,
+        deploymentId: origin.id,
+        userId: owner.id,
+        slug: project.slug,
+      },
+      sandbox,
+    });
+    const revoked: Array<[string, string, string]> = [];
+    const SANDBOX_CONCURRENCY_COUNTER = {
+      idFromName: (name: string) => name,
+      get: (name: string) => ({
+        revokeDeployment: async (projectId: string, deploymentId: string) => {
+          revoked.push([name, projectId, deploymentId]);
+        },
+      }),
+    } as never;
+
+    const response = await req(
+      `/projects/${project.id}/owner`,
+      { userId: target.id },
+      { USAGE_COUNTER: captureUsageCounter([]), SANDBOX_CONCURRENCY_COUNTER },
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      convergence: { sandboxControllerComplete: true },
+    });
+    expect(
+      cf.state.hostScripts
+        .get(controller)
+        ?.bindings.find((binding) => binding.name === '__VOID_USER_ID')?.text,
+    ).toBe(target.id);
+    expect(revoked).toEqual([[`account:${owner.id}`, project.id, origin.id]]);
+
+    // Deleting the project before any other deploy removes the controller.
+    const deleted = await app.fetch(
+      new Request(`http://localhost/projects/${project.id}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${target.jwt}` },
+      }),
+      env,
+    );
+    expect(deleted.status).toBe(200);
+    expect(cf.state.hostScripts.has(controller)).toBe(false);
+  });
+
+  test('deletes a project whose Sandbox controller kept the previous owner after a failed transfer', async () => {
+    skipOrphanSweepDelay();
+    const owner = await createTestUser(env.db, 'sandbox-stuck-owner');
+    const target = await createTestUser(env.db, 'sandbox-stuck-target');
+    const project = await createTestProject(env.db, owner.id, 'sandbox-stuck');
+    const origin = await createTestDeployment(env.db, project.id, 'live');
+    const sandbox = {
+      bindingName: 'SANDBOX',
+      className: 'Sandbox',
+      containerName: 'void-sandbox',
+      image: 'registry.cloudflare.com/account/sandbox@sha256:' + 'a'.repeat(64),
+    };
+    await env.db
+      .update(deployments)
+      .set({
+        manifest: JSON.stringify({
+          type: 'worker',
+          sandbox: { ...sandbox, runtime: { protocol: 2, controller: origin.id } },
+        }),
+      })
+      .where(eq(deployments.id, origin.id));
+    await env.db
+      .update(projects)
+      .set({ sandbox_controller_deployment_id: origin.id, active_deployment_id: origin.id })
+      .where(eq(projects.id, project.id));
+    const cf = mockCfApi();
+    const controller = sandboxControllerWorkerName(project.id, origin.id);
+    await provisionSandboxController({
+      accountId: env.CF_ACCOUNT_ID,
+      apiToken: env.CF_API_TOKEN,
+      apiService: 'void-api',
+      counters: env.SANDBOX_CONCURRENCY_COUNTER,
+      identity: {
+        projectId: project.id,
+        deploymentId: origin.id,
+        userId: owner.id,
+        slug: project.slug,
+      },
+      sandbox,
+    });
+    const revoked: Array<[string, string, string]> = [];
+    const SANDBOX_CONCURRENCY_COUNTER = {
+      idFromName: (name: string) => name,
+      get: (name: string) => ({
+        revokeDeployment: async (projectId: string, deploymentId: string) => {
+          revoked.push([name, projectId, deploymentId]);
+        },
+      }),
+    } as never;
+    // The transfer's rebind fails, so the controller still names the previous owner.
+    const upstream = globalThis.fetch;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (init?.method === 'PUT' && url.endsWith(`/scripts/${controller}`)) {
+        return new Response('unavailable', { status: 503 });
+      }
+      return upstream(input, init);
+    });
+    const response = await req(
+      `/projects/${project.id}/owner`,
+      { userId: target.id },
+      { USAGE_COUNTER: captureUsageCounter([]), SANDBOX_CONCURRENCY_COUNTER },
+    );
+    expect(await response.json()).toMatchObject({
+      error: 'partial_failure',
+      details: { convergence: { sandboxControllerComplete: false } },
+    });
+    vi.stubGlobal('fetch', upstream);
+
+    const deleted = await app.fetch(
+      new Request(`http://localhost/projects/${project.id}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${target.jwt}` },
+      }),
+      { ...env, SANDBOX_CONCURRENCY_COUNTER },
+    );
+    expect(deleted.status).toBe(200);
+    expect(cf.state.hostScripts.has(controller)).toBe(false);
+    // Runs may be counted against either owner, so both are released.
+    expect(revoked).toEqual(
+      expect.arrayContaining([
+        [`account:${owner.id}`, project.id, origin.id],
+        [`account:${target.id}`, project.id, origin.id],
+      ]),
+    );
   });
 
   test('blocks transfer until a managed Sandbox controller finishes cleanup', async () => {
@@ -1119,6 +1359,32 @@ describe('operator tenant mutations', () => {
     expect((await req(`/users/${user.id}/plan`, { plan: 'pro' })).status).toBe(200);
 
     expect(await env.ROUTING.get(`project-suspended:${project.id}`)).toBeNull();
+  });
+
+  test("moves the project's queue relays to the new plan's limits", async () => {
+    const user = await createTestUser(env.db, 'queue-plan-user');
+    const project = await createTestProject(env.db, user.id, 'queue-plan-project');
+    const deployment = await createTestDeployment(env.db, project.id);
+    await env.db
+      .update(deployments)
+      .set({ manifest: JSON.stringify({ version: 3, bindings: {}, queues: [{ name: 'emails' }] }) })
+      .where(eq(deployments.id, deployment.id));
+    await env.db
+      .update(projects)
+      .set({ active_deployment_id: deployment.id })
+      .where(eq(projects.id, project.id));
+    const workerName = `user-${project.slug}-${deployment.id}`;
+    await env.ROUTING.put(project.slug, JSON.stringify({ workerName, projectId: project.id }));
+    // Written before queue entries carried limits.
+    const queueKey = `queue:${getProjectQueueName(project.id, 'emails')}`;
+    const legacy = { workerName, projectId: project.id, queueName: 'emails', proxyToken: 'token' };
+    await env.ROUTING.put(queueKey, JSON.stringify(legacy));
+
+    expect((await req(`/users/${user.id}/plan`, { plan: 'pro' })).status).toBe(200);
+
+    const limits = { cpuMs: 50, subRequests: 1000 };
+    expect(JSON.parse((await env.ROUTING.get(project.slug))!).limits).toEqual(limits);
+    expect(JSON.parse((await env.ROUTING.get(queueKey))!)).toEqual({ ...legacy, limits });
   });
 
   test('queues proxy token rotations for a suspended administrator when routing fails', async () => {
@@ -1819,4 +2085,87 @@ describe('operator signup access and invitations', () => {
     ).toBe(400);
     expect(await env.db.select().from(invitations)).toHaveLength(1);
   });
+});
+
+/** An account on a plan allowing one project, which already owns one. */
+async function targetAtProjectLimit() {
+  const { createDefaultPlanCatalog } = await import('@void/platform/plans');
+  const { writePlanCatalog } = await import('../../src/plans.ts');
+  const catalog = createDefaultPlanCatalog('free');
+  const pro = catalog.plans.find((plan) => plan.id === 'pro')!;
+  await writePlanCatalog(
+    env.db,
+    {
+      ...catalog,
+      plans: [
+        ...catalog.plans,
+        { ...pro, id: 'team', name: 'Team', limits: { ...pro.limits, maxProjects: 1 } },
+      ],
+    },
+    { images: false },
+  );
+  const owner = await createTestUser(env.db, 'limit-owner');
+  const target = await createTestUser(env.db, 'limit-target', 'github', undefined, 'team');
+  await createTestProject(env.db, target.id, 'target-project');
+  return { owner, target };
+}
+
+test("refuses an ownership transfer that would put the new owner over their plan's project limit", async () => {
+  const { owner, target } = await targetAtProjectLimit();
+  const project = await createTestProject(env.db, owner.id, 'moving-project');
+  const refusal = {
+    error: 'project_limit',
+    message:
+      "limit-target's plan allows 1 projects, and they already own that many. Move them to a plan with a higher limit first.",
+  };
+
+  // The dry run lists the limit with the other blockers, so a preview still renders.
+  const dryRun = await req(`/projects/${project.id}/owner`, { userId: target.id, dryRun: true });
+  expect(dryRun.status).toBe(200);
+  expect((await dryRun.json<{ blockers: unknown }>()).blockers).toEqual([
+    { kind: 'project_limit', id: target.id, status: 'at_limit', message: refusal.message },
+  ]);
+  const response = await req(`/projects/${project.id}/owner`, { userId: target.id });
+  expect(response.status).toBe(409);
+  expect(await response.json()).toMatchObject(refusal);
+  expect(
+    (await env.db.select().from(projects).where(eq(projects.id, project.id)))[0],
+  ).toMatchObject({ user_id: owner.id });
+});
+
+test("moves a preview at the new owner's project limit, since previews have their own", async () => {
+  const { owner, target } = await targetAtProjectLimit();
+  const preview = await createTestPreviewProject(env.db, owner.id, 'preview-limit');
+
+  const dryRun = await req(`/projects/${preview.id}/owner`, { userId: target.id, dryRun: true });
+  expect(dryRun.status, await dryRun.clone().text()).toBe(200);
+  expect((await dryRun.json<{ blockers: unknown }>()).blockers).toEqual([]);
+  const response = await req(`/projects/${preview.id}/owner`, { userId: target.id });
+  expect(response.status, await response.clone().text()).toBe(200);
+  expect(
+    (await env.db.select().from(projects).where(eq(projects.id, preview.id)))[0],
+  ).toMatchObject({ user_id: target.id });
+});
+
+test('refuses to move a preview to an owner who already has ten previews', async () => {
+  const owner = await createTestUser(env.db, 'preview-owner');
+  const target = await createTestUser(env.db, 'preview-target');
+  for (let index = 0; index < 10; index++) {
+    await createTestPreviewProject(env.db, target.id, `preview-full-${index}`);
+  }
+  const preview = await createTestPreviewProject(env.db, owner.id, 'preview-moving');
+  const message =
+    'preview-target already has 10 private previews, the most an account can have. Ask them to remove one first.';
+
+  const dryRun = await req(`/projects/${preview.id}/owner`, { userId: target.id, dryRun: true });
+  expect(dryRun.status).toBe(200);
+  expect((await dryRun.json<{ blockers: unknown }>()).blockers).toEqual([
+    { kind: 'project_limit', id: target.id, status: 'at_limit', message },
+  ]);
+  const response = await req(`/projects/${preview.id}/owner`, { userId: target.id });
+  expect(response.status).toBe(409);
+  expect(await response.json()).toMatchObject({ error: 'project_limit', message });
+  expect(
+    (await env.db.select().from(projects).where(eq(projects.id, preview.id)))[0],
+  ).toMatchObject({ user_id: owner.id });
 });

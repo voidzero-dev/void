@@ -7,7 +7,13 @@ import { parseTask } from '../../../security-scanner/src/runner/task.ts';
 import { securityBatchCaps } from '../../src/security/input/backlog.ts';
 import { buildSecurityScanInput } from '../../src/security/input/build.ts';
 import type { SecurityInputPlan } from '../../src/security/input/build.ts';
-import { bundleSources, SECURITY_BUILT_PREFIX, sha256Hex } from '../../src/security/input/t2.ts';
+import {
+  bundleSources,
+  SECURITY_BUILT_PREFIX,
+  securityModuleFile,
+  sha256Hex,
+  withOriginalSources,
+} from '../../src/security/input/t2.ts';
 import type { SecurityModuleFile } from '../../src/security/input/t2.ts';
 import { tarStream } from '../../src/security/input/tar.ts';
 
@@ -123,6 +129,43 @@ function changedSince(modules: Array<SecurityModuleFile>) {
 }
 
 const MIB = 1024 * 1024;
+
+describe('withOriginalSources', () => {
+  /** REACT as a build now ships it: maps without text, the text in the original sources file. */
+  function strippedReact() {
+    const maps: Record<string, unknown> = {};
+    const files = REACT.map((file) => {
+      if (!file.name.endsWith('.map')) {
+        return file;
+      }
+      const { sourcesContent, ...rest } = JSON.parse(file.text) as Record<string, unknown>;
+      maps[file.name] = { sources: rest.sources, sourcesContent };
+      return securityModuleFile(file.name, file.sha256, JSON.stringify(rest));
+    });
+    return { files, originalSources: JSON.stringify({ version: 1, maps }) };
+  }
+
+  it('maps a bundle to the same paths and text as maps that carry their sources', () => {
+    const { files, originalSources } = strippedReact();
+    expect(bundleSources(files, 'index.js').noSourceMaps).toBe(2);
+    const full = bundleSources(REACT, 'index.js');
+    const scanned = bundleSources(withOriginalSources(files, originalSources), 'index.js');
+    expect(scanned.noSourceMaps).toBe(0);
+    expect(scanned.files).toEqual(full.files);
+  });
+
+  it('keeps text a map carries itself and ignores an unreadable file', () => {
+    const own = REACT.map((file) => securityModuleFile(file.name, file.sha256, file.text));
+    const other = JSON.stringify({
+      version: 1,
+      maps: { 'index.js.map': { sources: ['other.ts'], sourcesContent: ['other'] } },
+    });
+    expect(withOriginalSources(own, other)).toEqual(own);
+    const { files } = strippedReact();
+    expect(withOriginalSources(files, 'not json')).toEqual(files);
+    expect(withOriginalSources(files, '{"version":1,"maps":{"__proto__":{}}}')).toEqual(files);
+  });
+});
 
 describe('buildSecurityScanInput', () => {
   it('builds a first full scan the runner unpacks', async () => {
@@ -363,20 +406,40 @@ describe('buildSecurityScanInput in parts', () => {
     expect(built.notes).toEqual(expect.arrayContaining(['no-usable-base', 'in-parts']));
   });
 
-  it('keeps an in-parts backlog through a whole-app rescan and a sweep', () => {
+  it('keeps an in-parts backlog through a whole-app sweep; a rescan takes the next batch', () => {
     const backlog = names.slice(25);
-    for (const trigger of ['rescan', 'sweep'] as const) {
-      const built = buildSecurityScanInput(
-        plan({ ...app(files), scan: { trigger }, tier: FULL(trigger), backlog }),
-      );
-      expect(built.task.changed_files).toEqual([]);
-      expect(built.batched).toBe(false);
-      expect(built.backlog).toEqual(backlog);
-      expect(built.filesScanned).toBe(60);
-      expect(built.notes).not.toContain('in-parts');
-      // Files kept in the backlog keep their hashes, for the next diff's built-only check.
-      expect([...built.sourceIndex.keys()].sort()).toEqual([...names].sort());
-    }
+    const sweep = buildSecurityScanInput(
+      plan({ ...app(files), scan: { trigger: 'sweep' }, tier: FULL('sweep'), backlog }),
+    );
+    expect(sweep.task.changed_files).toEqual([]);
+    expect(sweep.batched).toBe(false);
+    expect(sweep.backlog).toEqual(backlog);
+    expect(sweep.filesScanned).toBe(60);
+    expect(sweep.notes).not.toContain('in-parts');
+    // Files kept in the backlog keep their hashes, for the next diff's built-only check.
+    expect([...sweep.sourceIndex.keys()].sort()).toEqual([...names].sort());
+
+    // A rescan reviews the next batch from the backlog only: reviewed files stay out of it.
+    const rescan = buildSecurityScanInput(
+      plan({
+        ...app(files),
+        scan: { trigger: 'rescan' },
+        tier: FULL('rescan'),
+        backlog,
+        baseIsLive: true,
+      }),
+    );
+    expect(rescan.batched).toBe(true);
+    expect(rescan.notes).toContain('in-parts');
+    expect(rescan.task.changed_files).toEqual(backlog.slice(0, 25));
+    expect(rescan.backlog).toEqual(backlog.slice(25));
+    // On a newer deployment than the base covered, a rescan reads the whole app.
+    const newer = buildSecurityScanInput(
+      plan({ ...app(files), scan: { trigger: 'rescan' }, tier: FULL('rescan'), backlog }),
+    );
+    expect(newer.batched).toBe(false);
+    expect(newer.backlog).toEqual(backlog);
+    expect(newer.filesScanned).toBe(60);
 
     // With no backlog, a rescan reads the whole app and leaves none.
     const whole = buildSecurityScanInput(

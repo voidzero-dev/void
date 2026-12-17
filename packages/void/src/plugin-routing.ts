@@ -2,7 +2,8 @@ import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } 
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
-import { basename, dirname, join, relative, resolve } from 'pathslash';
+import { basename, dirname, join, relative } from 'pathslash';
+import pc from 'picocolors';
 import {
   createRunnableDevEnvironment,
   isRunnableDevEnvironment,
@@ -14,18 +15,14 @@ import type { ApplicationAnalysis } from './application-analysis.ts';
 import { completeApplicationAnalysis } from './application-routing.ts';
 import { hasApiRoutes, hasDocumentRoutes, resolveAssetRoutingPolicy } from './asset-routing.ts';
 import type { AssetRoutingPolicy } from './asset-routing.ts';
-import {
-  isAssetBypassRule,
-  isGeneratedAssetHeaders,
-  resolveAssetWorkerBypass,
-} from './asset-worker-bypass.ts';
+import { isGeneratedAssetHeaders, resolveAssetWorkerBypass } from './asset-worker-bypass.ts';
 import {
   AUTH_CONFIG_ENVIRONMENT,
   loadVoidAuthConfig,
   viteAuthConfigImporter,
 } from './auth/config.ts';
-import { resolveDistDir, resolveWorkerDirName } from './cli/build-output-dir.ts';
 import { lintRoutingPhases, mergeRoutingRules } from './cli/headers.ts';
+import type { AssetConfig } from './cli/types.ts';
 import { stampClientAssetCachePolicy } from './client-asset-manifest.ts';
 import type { ClientAsset } from './client-asset-manifest.ts';
 import { removeAuthTypesIfPresent, syncAuthTypesFile } from './codegen/auth-types.ts';
@@ -62,6 +59,8 @@ import type { RouteEnvironment } from './router/parse-filename.ts';
 import type { ScanResult } from './router/scan.ts';
 import type { VoidAuthRuntimeOptions } from './runtime/auth/better-auth-shared.ts';
 import { writeFileAtomic } from './shared/atomic-write.ts';
+import { cloudflareAssetIgnore } from './shared/cloudflare-asset-ignore.ts';
+import { collectFiles } from './shared/collect-files.ts';
 import { DIRECTORY_MIDDLEWARE_FILES } from './shared/convention-files.ts';
 import { CLOUDFLARE_DEPLOY_BUILD_ENV, loadLocalEnv } from './shared/env.ts';
 import { invalidateSourceAnalysis } from './shared/source-analysis-cache.ts';
@@ -91,6 +90,12 @@ const RESOLVE_ID_FILTER =
 const LOAD_ID_FILTER =
   /^virtual:void-(routes|client-worker(?::(react|vue|svelte|solid))?|client-browser(?::(react|vue|svelte|solid))?)$/;
 
+type RoutingPluginApi = {
+  finalizeCloudflareAssets(clientDir: string, assetsDir: string, assets: AssetConfig): void;
+  /** Whether the build of this plugin's environment compiled ISR into the Worker entry. */
+  emitsIsr(): boolean;
+};
+
 type RoutingPluginOptions = {
   getApplicationAnalysis: (environment: RouteEnvironment, refresh?: boolean) => ApplicationAnalysis;
   isAuthEnabled: () => boolean;
@@ -107,6 +112,8 @@ type RoutingPluginOptions = {
   standaloneWorkerd?: boolean;
   devTriggerToken?: string;
   headConfig?: import('./pages/head.ts').HeadConfig;
+  /** `csp` from void.config.ts. */
+  csp?: boolean | import('./runtime/csp/policy.ts').CspConfig;
   prerenderPaths?: Array<string>;
   remoteMode?: boolean;
   bindingNames?: { d1?: string; kv?: string; r2?: string };
@@ -130,13 +137,24 @@ type RoutingPluginOptions = {
   /** Data-preserving exports for removed WebSocket Durable Object routes. */
   websocketTombstones?: Array<string>;
   onDevAssetRoutingPolicyChange?: (policy: AssetRoutingPolicy) => boolean;
-  /**
-   * Let Cloudflare serve fingerprinted build files without the Worker when the
-   * app allows it (see `asset-worker-bypass.ts`). Only the native Cloudflare
-   * app build sets this.
-   */
-  assetWorkerBypass?: boolean;
 };
+
+/**
+ * The email `getAccessIdentity()` returns on the dev server. Only the dev route module reads it,
+ * so a production build or a Void platform never sees it.
+ */
+function readDevAccessEmail(): string | undefined {
+  const value = process.env.VOID_DEV_ACCESS_EMAIL?.trim();
+  if (!value) {
+    return undefined;
+  }
+  if (!/^[!-?A-~]+@[!-?A-~]+$/.test(value)) {
+    throw new Error(
+      `VOID_DEV_ACCESS_EMAIL must be an email address, such as dev@example.com. Received ${JSON.stringify(value)}.`,
+    );
+  }
+  return value;
+}
 
 function resolveAuthClientFramework(config: import('vite').ResolvedConfig) {
   return (['react', 'vue', 'svelte', 'solid'] as const).find((framework) =>
@@ -183,13 +201,7 @@ function usesPlatformDataBindings(analysis: ApplicationAnalysis): boolean {
 export function routingPlugin(
   root: string,
   options: RoutingPluginOptions,
-): Plugin & {
-  api: {
-    finalizeCloudflareAssets(clientDir: string, assetsDir: string): void;
-    /** Whether the build of this plugin's environment compiled ISR into the Worker entry. */
-    emitsIsr(): boolean;
-  };
-} {
+): Plugin<RoutingPluginApi> & { api: RoutingPluginApi } {
   let scan: ScanResult | null = null;
   let directoryMiddleware: ScanResult['directoryMiddleware'];
   let routeEnvironment: RouteEnvironment = 'prod';
@@ -334,6 +346,7 @@ export function routingPlugin(
     };
   }
   const runtimeEmailPath = resolveFile('#self/email');
+  let cspBuildWarned = false;
   const compileOptions: CompileOptions = {
     trailingSlash: options.routing?.trailingSlash,
     runtimeEnvPath: resolveFile('#self/_env'),
@@ -352,6 +365,7 @@ export function routingPlugin(
     managedDispatch: false,
     explicitPrerenderPaths: options.prerenderPaths,
     bindingNames: options.bindingNames,
+    csp: options.csp || undefined,
   };
 
   // Vite's default until `configResolved` reads the real value; null when `publicDir: false`.
@@ -544,6 +558,61 @@ export function routingPlugin(
     };
   }
 
+  /** The Markdown copy button's hash, only for an app with `csp` and Markdown pages. */
+  function markdownCspHashes(): Array<string> | undefined {
+    if (
+      !compileOptions.csp ||
+      !scan?.pages.pages.some((page) => page.componentPath.endsWith('.md'))
+    ) {
+      return undefined;
+    }
+    const mdPlugin = resolvedConfig?.plugins?.find((plugin) => plugin.name === 'void-md') as
+      | VoidMdPlugin
+      | undefined;
+    return mdPlugin?.api?.cspScriptHashes;
+  }
+
+  /**
+   * What `void build` says about `csp`: pages that can't be cached under a nonce, and
+   * middleware that sends Hono's own policy beside it.
+   */
+  function warnCspBuild(): void {
+    if (!compileOptions.csp || compileOptions.dev || cspBuildWarned) {
+      return;
+    }
+    cspBuildWarned = true;
+    const logger = resolvedConfig?.logger ?? console;
+    const { pages, middleware } = completedScan();
+    const routing = readConfig(root).routing;
+    const configured = routing?.revalidate;
+    const live =
+      // Node.js, Bun and Deno have no ISR, so nothing there is cached to begin with.
+      options.target || routing?.isr === false
+        ? []
+        : [
+            ...pages.pages
+              .filter((page) => {
+                const ttl = page.revalidate ?? (typeof configured === 'number' ? configured : 0);
+                return page.shouldPrerender || ttl > 0;
+              })
+              .map((page) => page.pattern),
+            ...(configured && typeof configured === 'object' ? Object.keys(configured) : []),
+          ];
+    if (live.length > 0) {
+      logger.warn(
+        `[void] csp: a nonce changes on every request, so these pages render on every request instead of from the ISR cache: ${[...new Set(live)].join(', ')}. https://void.cloud/guide/pages-routing/content-security-policy#cached-and-static-pages`,
+      );
+    }
+    for (const entry of middleware) {
+      const file = join(middlewareDir, entry.filePath);
+      if (existsSync(file) && /\bcontentSecurityPolicy\b/.test(readFileSync(file, 'utf8'))) {
+        logger.warn(
+          `[void] csp: ${relative(root, file)} sets secureHeaders' contentSecurityPolicy while csp is set in void.config.ts. Use one. https://void.cloud/guide/pages-routing/content-security-policy#use-hono-s-secureheaders-instead`,
+        );
+      }
+    }
+  }
+
   function completedScan(): ScanResult {
     if (!scan) {
       throw new Error('Expected route analysis to complete before generating routes.');
@@ -573,48 +642,52 @@ export function routingPlugin(
 
   // Immutable files stamped into the current client build's manifest.
   let clientAssets: Array<ClientAsset> = [];
+  let emittedFiles: Set<string> | undefined;
 
-  /**
-   * The generated `_headers` text when this build can skip the Worker for its
-   * hashed files, and the new `wrangler.json` text when it changes; null when
-   * there is no built Worker config. Reads only, so a read failure leaves the
-   * output unchanged.
-   */
-  function planAssetWorkerBypass(
+  // A negative rule also bypasses the Worker on a miss. Only include files
+  // present in both the current public directory and the deployable output.
+  function* copiedPublicFiles(clientDir: string) {
+    const dir = publicDir;
+    if (!emittedFiles || !dir || !existsSync(dir)) {
+      return;
+    }
+    const ignored = cloudflareAssetIgnore(clientDir);
+    // Give root files like favicon.ico priority over large nested directories.
+    const files = collectFiles(dir).map((source) => relative(dir, source));
+    files.sort(
+      (a, b) => Number(a.includes('/')) - Number(b.includes('/')) || (a < b ? -1 : a > b ? 1 : 0),
+    );
+    for (const file of files) {
+      if (
+        !emittedFiles.has(file) &&
+        !ignored.ignores(file) &&
+        statSync(join(clientDir, file), { throwIfNoEntry: false })?.isFile()
+      ) {
+        yield file;
+      }
+    }
+  }
+
+  // The bridge passes a fresh asset policy before it writes either Cloudflare output.
+  function finalizeCloudflareAssets(
     clientDir: string,
     assetsDir: string,
-    userHeaders: boolean,
-  ): { headers: string | null; wranglerPath: string; wranglerText: string | null } | null {
-    if (!scan || !resolvedConfig || compileOptions.managedDispatch) {
-      return null;
-    }
-    let wranglerPath: string;
-    let wrangler: { assets?: Record<string, unknown> };
-    try {
-      const distDir = resolveDistDir(root);
-      wranglerPath = join(distDir, resolveWorkerDirName(distDir), 'wrangler.json');
-      wrangler = JSON.parse(readFileSync(wranglerPath, 'utf8')) as {
-        assets?: Record<string, unknown>;
-      };
-    } catch {
-      return null;
-    }
-    const assets = wrangler?.assets;
+    assets: AssetConfig,
+  ): void {
     if (
-      !assets ||
-      typeof assets !== 'object' ||
-      typeof assets.directory !== 'string' ||
-      resolve(dirname(wranglerPath), assets.directory) !== clientDir
+      !scan ||
+      options.target ||
+      resolvedConfig?.command !== 'build' ||
+      compileOptions.managedDispatch
     ) {
-      return null;
+      return;
+    }
+    const headersPath = join(clientDir, '_headers');
+    const generatedHeaders = existsSync(headersPath);
+    if (generatedHeaders && !isGeneratedAssetHeaders(readFileSync(headersPath, 'utf8'))) {
+      return;
     }
     const { pages } = scan.pages;
-    // A client-only watch rebuild finds what an earlier bypass wrote instead of
-    // the Worker build's rule, which is always `['/**']` for a Pages app.
-    const workerBuildRule =
-      pages.length > 0 || isAssetBypassRule(assets.run_worker_first, assetsDir)
-        ? ['/**']
-        : assets.run_worker_first;
     const routePatterns = [...scan.routes, ...(scan.websockets ?? [])].map(
       (route) => route.pattern,
     );
@@ -623,8 +696,8 @@ export function routingPlugin(
     const needsWorker = (page: (typeof pages)[number]) =>
       page.serverPath !== null || !page.shouldPrerender || page.params.length > 0 || page.catchAll;
     const revalidate = options.routing?.revalidate;
-    const facts = {
-      runWorkerFirst: workerBuildRule,
+    const plan = resolveAssetWorkerBypass({
+      runWorkerFirst: assets.run_worker_first,
       notFoundHandling: assets.not_found_handling,
       base: resolvedConfig.base,
       hasMiddleware: scan.middleware.length > 0,
@@ -645,50 +718,21 @@ export function routingPlugin(
       ],
       assetsDir,
       clientAssets,
+      publicFiles:
+        typeof revalidate === 'number' && revalidate > 0 ? undefined : copiedPublicFiles(clientDir),
       serverPatterns:
         output === 'static' && pages.length > 0 && !ssr
           ? [...routePatterns, ...pages.filter(needsWorker).map((page) => page.pattern)]
           : undefined,
-    };
-    const bypass = userHeaders ? null : resolveAssetWorkerBypass(facts);
-    const runWorkerFirst = bypass?.runWorkerFirst ?? workerBuildRule;
-    return {
-      headers: bypass?.headers ?? null,
-      wranglerPath,
-      wranglerText: isDeepStrictEqual(runWorkerFirst, assets.run_worker_first)
-        ? null
-        : JSON.stringify({ ...wrangler, assets: { ...assets, run_worker_first: runWorkerFirst } }),
-    };
-  }
-
-  // The Cloudflare bridge calls this after both compatible outputs exist.
-  function finalizeCloudflareAssets(clientDir: string, assetsDir: string): void {
-    if (!options.assetWorkerBypass || options.target || resolvedConfig?.command !== 'build') {
-      return;
-    }
-    const headersPath = join(clientDir, '_headers');
-    let generatedHeaders = false;
-    let userHeaders = false;
-    if (existsSync(headersPath)) {
-      try {
-        generatedHeaders = isGeneratedAssetHeaders(readFileSync(headersPath, 'utf8'));
-      } catch {
-        return;
-      }
-      // A user-authored `_headers` keeps the Worker in front, as before.
-      userHeaders = !generatedHeaders;
-    }
-    const plan = planAssetWorkerBypass(clientDir, assetsDir, userHeaders);
-    // `_headers` first: on its own it changes nothing, as the Worker sets
-    // the same policy for these files. Write errors fail the build.
+    });
     if (plan?.headers) {
       writeFileSync(headersPath, plan.headers);
     } else if (generatedHeaders) {
       // A `_headers` left by an earlier build must not outlive the bypass.
       rmSync(headersPath);
     }
-    if (plan?.wranglerText) {
-      writeFileSync(plan.wranglerPath, plan.wranglerText);
+    if (plan) {
+      assets.run_worker_first = plan.runWorkerFirst;
     }
   }
 
@@ -726,6 +770,7 @@ export function routingPlugin(
           resolvedConfig?.command === 'build' &&
           !compileOptions.managedDispatch,
         hasQueues: queues.length > 0,
+        workerExports: paths.workerExports,
         remote,
         assetsDir: resolvedConfig?.build.assetsDir,
         webSocketClasses: [
@@ -774,6 +819,7 @@ export function routingPlugin(
       versionMetadataBinding: options.getVersionMetadataBinding?.(),
       remote,
       webSocketClasses: options.websocketTombstones,
+      workerExports: paths.workerExports,
       runtimeEnvPath: compileOptions.runtimeEnvPath,
       runtimeEmailPath,
       envSchemaModule: getEnvSchemaModule(),
@@ -804,6 +850,7 @@ export function routingPlugin(
       // `vite preview` reports `command: 'serve'` but runs the built bundle,
       // so it never compiles the route table as dev.
       compileOptions.dev = config.command === 'serve' && !previewing;
+      compileOptions.devAccessEmail = compileOptions.dev ? readDevAccessEmail() : undefined;
       const clientOptimizer = config.environments?.client?.optimizeDeps;
       if (compileOptions.dev && options.isAuthEnabled() && clientOptimizer) {
         const specifier = `better-auth/${authClientFramework ?? 'client'}`;
@@ -929,6 +976,12 @@ export function routingPlugin(
           stampIsrBuildId(bundle, isrRevalidate === undefined ? '' : (clientBuildId?.() ?? ''));
         }
         if (this.environment.name === 'client') {
+          emittedFiles =
+            this.environment.config.build.copyPublicDir &&
+            !options.target &&
+            !compileOptions.managedDispatch
+              ? new Set(Object.keys(bundle))
+              : undefined;
           clientAssets = manifest
             ? stampClientAssetCachePolicy(
                 bundle,
@@ -949,6 +1002,7 @@ export function routingPlugin(
           this.addWatchFile(routesDir);
         }
         await rescan(watchBuild);
+        warnCspBuild();
         if (!compileOptions.dev) {
           const misplacedMiddleware = completedScan().pages.misplacedMiddleware ?? [];
           if (this.meta.watchMode && existsSync(pagesDir)) {
@@ -1106,6 +1160,7 @@ export function routingPlugin(
         if (!scan) {
           await regenerateInOrder(() => rescan());
         }
+        compileOptions.cspScriptHashes = markdownCspHashes();
         return compileRouteTable(
           { ...completedScan(), directoryMiddleware },
           routesDir,
@@ -1131,6 +1186,24 @@ export function routingPlugin(
     },
 
     async configureServer(devServer) {
+      const csp = compileOptions.csp;
+      if (csp) {
+        // Under Vite's URLs, so the policy's mode is in view while you click through reports.
+        const printUrls = devServer.printUrls.bind(devServer);
+        devServer.printUrls = () => {
+          printUrls();
+          const own = csp === true ? {} : csp;
+          const reports =
+            own.report === false
+              ? 'no reports'
+              : typeof own.report === 'string'
+                ? `reports → ${own.report}`
+                : 'reports → terminal';
+          devServer.config.logger.info(
+            `  ${pc.green('➜')}  ${pc.bold('CSP')}:     ${own.reportOnly ? 'report-only' : 'enforced'} · nonce on · ${reports}`,
+          );
+        };
+      }
       const authEnvironment = devServer.environments[AUTH_CONFIG_ENVIRONMENT];
       authConfigEnvironment =
         authEnvironment && isRunnableDevEnvironment(authEnvironment) ? authEnvironment : undefined;
@@ -1152,6 +1225,11 @@ export function routingPlugin(
       const handleFileChange = async (path: string, event: 'add' | 'change' | 'unlink') => {
         const normalizedPath = normalizePath(path);
         invalidateSourceAnalysis(normalizedPath);
+        // workerd discovers the named entrypoints when the Worker starts.
+        if (!options.target && paths.workerExportCandidates.includes(normalizedPath)) {
+          await devServer.restart();
+          return;
+        }
         const authConfigChanged = isPotentialAuthConfigPath(normalizedPath);
         if (authConfigChanged) {
           authConfigStale = true;

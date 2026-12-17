@@ -24,11 +24,21 @@ export type SessionSpec = {
   check?: (report: ScanReport) => string | null;
   /** Extra tools for this session; only engines with `sessionTools` get them. */
   tools?: ReadonlyArray<SessionTool>;
+  /**
+   * Engine B: the share of the scan's caps (`x-void-scan-budget-left`) at or below which the
+   * session gets the last-turn note, so the rest stays for later sessions.
+   */
+  wrapUpAt?: number;
+  /** Engine B: the share the proxy last sent before this session started. */
+  budgetLeft?: number;
   signal?: AbortSignal;
 };
 
 /** Why the proxy or the engine stopped a session before `submit_findings` (spec §8.4). */
 export type StopReason = 'turns' | 'session_calls' | 'scan_calls' | 'tokens' | 'budget';
+
+/** The per-scan cap the proxy said the next call or two could meet (`x-void-scan-wrap-up`). */
+export type WrapUpReason = 'spend' | 'calls' | 'tokens' | 'time';
 
 export type SessionStats = {
   turns: number;
@@ -40,6 +50,10 @@ export type SessionStats = {
    * saw no code, so its report cannot clear any (phases.ts `readNothing`).
    */
   reads: number;
+  /** Engine B only: the first wrap-up the proxy sent in this session (phases.ts starts no more). */
+  wrapUp?: WrapUpReason;
+  /** Engine B only: the last `x-void-scan-budget-left` share the proxy sent in this session. */
+  budgetLeft?: number;
 };
 
 export type SessionOutcome = { stats: SessionStats } & (

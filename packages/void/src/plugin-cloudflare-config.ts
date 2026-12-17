@@ -62,15 +62,14 @@ type AuxiliaryConfig =
       context: { entryWorkerConfig: WorkerConfig },
     ) => Partial<WorkerConfig> | void);
 export type AuxiliaryWorkerConfig = (
-  | { configPath: string; config?: AuxiliaryConfig }
-  | { configPath?: string; config: AuxiliaryConfig }
+  | { configPath: string; config?: AuxiliaryConfig | undefined }
+  | { configPath?: string | undefined; config: AuxiliaryConfig }
 ) & {
   viteEnvironment?: PluginConfig['viteEnvironment'];
-  devOnly?: boolean | (() => boolean);
+  devOnly?: boolean | (() => boolean) | undefined;
 };
 
 /** Match the old plugin's patch semantics, including its array concatenation. */
-// oxlint-disable-next-line quality/no-object-parameters -- The merge preserves the provider's enumerable configuration fields.
 export function mergeCloudflareConfig(patch: object, fallback: object): WorkerConfigFields {
   // oxlint-disable-next-line quality/no-known-value-widening -- The merge preserves arbitrary fallback keys and adds arbitrary patch keys.
   const result: WorkerConfigFields = { ...fallback };
@@ -205,6 +204,20 @@ export function restoreLocalContainerBindings(worker: CloudflareConfig['worker']
       env[name] = { type: 'durable-object', worker: worker.name, exportName: className };
     }
   }
+}
+
+/**
+ * Leave a Durable Object class's container out of the dev server, so it starts without building
+ * the image. The class and its binding stay, and other containers are unaffected.
+ */
+export function removeLocalContainer(config: CloudflareConfig, className: string): void {
+  const declaration = config.worker.exports?.[className];
+  if (!declaration || !('container' in declaration)) {
+    return;
+  }
+  const name = declaration.container;
+  delete declaration.container;
+  config.containers = config.containers?.filter((container) => container.name !== name);
 }
 
 /** Match the local migration target while leaving other D1 bindings scoped to their Worker. */

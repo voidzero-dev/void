@@ -92,7 +92,7 @@ describe('playground/workerd-app build', () => {
     expect(existsSync(join(output, 'worker/index.js'))).toBe(true);
     expect(existsSync(join(output, 'worker/wrangler.json'))).toBe(false);
     expect(existsSync(join(output, 'worker/.vite'))).toBe(false);
-    // Nor a source map, which workerd does not read and which holds the source of the app.
+    // Nor a source map, which workerd does not read and which can hold the source of the app.
     expect(
       readdirSync(join(output, 'worker'), { recursive: true, encoding: 'utf8' }).filter((name) =>
         name.endsWith('.map'),

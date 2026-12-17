@@ -501,7 +501,7 @@ export function writeWorkerdOutput(
   rmSync(join(outputDir, 'wrangler.json'), { force: true });
   rmSync(workerDir, { recursive: true, force: true });
   // The config is replaced by the derived one, and Vite's manifest is not a Worker module. Nor
-  // is a source map: workerd reads none, and each holds the source of the app. They stay in the
+  // is a source map: workerd reads none, and each can hold the source of the app. They stay in the
   // build that this reads.
   copyFiles(source.workerDir, workerDir, new Set(['wrangler.json', '.vite']), isSourceMap);
 

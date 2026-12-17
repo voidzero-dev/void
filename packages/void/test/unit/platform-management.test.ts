@@ -985,6 +985,26 @@ describe('platform lifecycle management', () => {
     ).toBe('');
   });
 
+  it('requires the runtime token before enabling Artifacts so its access can be checked', () => {
+    const updatePlan = {
+      actions: [{ action: 'update', key: 'api-worker', kind: 'worker' }],
+    };
+    expect(
+      resolvePlatformRuntimeTokenToPreflight(
+        updatePlan,
+        { cloudflareApiToken: 'runtime-token', workerSecretUpdates: {} },
+        { enablingArtifacts: true },
+      ),
+    ).toBe('runtime-token');
+    expect(() =>
+      resolvePlatformRuntimeTokenToPreflight(
+        updatePlan,
+        { cloudflareApiToken: '', workerSecretUpdates: {} },
+        { enablingArtifacts: true },
+      ),
+    ).toThrow('Account → Artifacts → Write');
+  });
+
   it('prompts for an installation when a lifecycle selector is omitted', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'void-platform-management-selection-test-'));
     directories.push(directory);
@@ -1445,6 +1465,25 @@ describe('platform lifecycle management', () => {
     expect(readInstallationRecoverySecrets(result)).toEqual({
       databaseUrl: 'postgres://recovery',
     });
+  });
+
+  it('reports a failure after the recorded uninstall as itself', async () => {
+    const manifest = installedManifest();
+    persistInstallation(manifest, directories);
+    const fake = client(manifest);
+    const failure = Object.assign(new Error('write EPIPE'), { code: 'EPIPE' });
+    vi.mocked(printSuccess).mockImplementationOnce(() => {
+      throw failure;
+    });
+
+    await expect(
+      uninstallPlatform(fake, manifest, uninstallArgs, uninstallDependencies),
+    ).rejects.toBe(failure);
+
+    expect(
+      fake.remoteWrites.map((value) => (JSON.parse(value) as { status?: unknown }).status).at(-1),
+    ).toBe('uninstalled');
+    expect(listInstallationManifests()[0]?.status).toBe('uninstalled');
   });
 
   it('retains observed traffic attachments when disabling', async () => {

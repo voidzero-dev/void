@@ -13,7 +13,7 @@ import {
   createCfActivationRunner,
   recordCloudflareActivation,
   reportCloudflareActivationFailure,
-  formatCloudflareActivationError,
+  describeCloudflareActivationError,
 } from './deploy-cloudflare-helpers.ts';
 import type { CloudflareMigration } from './deploy-cloudflare-migrate.ts';
 import type { CloudflareDeploySource, CloudflarePreflight } from './deploy-cloudflare-preflight.ts';
@@ -87,6 +87,7 @@ export async function publishCloudflareWorker(input: {
     return exit(1);
   }
   const activationRunner = createCfActivationRunner({
+    root,
     cfOutput,
     accountId,
     apiBaseUrl,
@@ -164,7 +165,11 @@ export async function publishCloudflareWorker(input: {
       reporter,
       needsSandbox && execution.containersUnavailable
         ? formatCloudflareSandboxUnavailable()
-        : formatCloudflareActivationError(execution),
+        : await describeCloudflareActivationError(execution, {
+            accountId,
+            configPath,
+            runWrangler,
+          }),
       execution,
     );
     return exit(1);

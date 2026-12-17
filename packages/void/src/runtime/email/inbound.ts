@@ -178,7 +178,7 @@ export interface EmailEnvelope {
    * Exact custom domain selected by the gateway. Custom-domain recipients
    * have no project-slug prefix; replies default to the received address.
    */
-  viaDomain?: string;
+  viaDomain?: string | undefined;
 }
 
 /** Handler intents, validated and admitted by the gateway before delivery. */
@@ -194,7 +194,7 @@ export interface CreateMessageProxyOptions {
    * Project slug the platform prefixes recipients with
    * (`<slug>+<tag>@<domain>`). When set, `message.to` drops the `<slug>+`.
    */
-  slug?: string;
+  slug?: string | undefined;
 }
 
 /** Remove a leading `<slug>+` (case-insensitive) from the local part. */
@@ -666,12 +666,12 @@ export interface ReplyEmailOptions {
    * default is the address the message was delivered to, `message.to` —
    * a real address on your own zone.
    */
-  from?: Address;
+  from?: Address | undefined;
   /**
    * Defaults to the original `message.from` envelope address. A reply is a
    * single-recipient message — for fan-out, build a fresh `sendEmail()` call.
    */
-  to?: Address;
+  to?: Address | undefined;
   /**
    * Defaults to `Re: <original-subject>` (no double-prefix). The original is
    * remote-sender controlled, so the default is best-effort: control
@@ -679,17 +679,17 @@ export interface ReplyEmailOptions {
    * ASCII one too long to fold, falls back to a bare `Re:`. Pass `subject`
    * to control it exactly.
    */
-  subject?: string;
-  text?: string;
-  html?: string;
+  subject?: string | undefined;
+  text?: string | undefined;
+  html?: string | undefined;
   /**
    * Custom headers; threading headers (`In-Reply-To`, `References`) are
    * added automatically, best-effort: an inbound id too long for a header
    * line is dropped, and a `References` chain over 8 KiB keeps only its
    * newest ids.
    */
-  headers?: Record<string, string>;
-  attachments?: Array<Attachment>;
+  headers?: Record<string, string> | undefined;
+  attachments?: Array<Attachment> | undefined;
 }
 
 /**

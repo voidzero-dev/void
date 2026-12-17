@@ -10,11 +10,11 @@ import type { PrefetchConfig } from './plugin-pages.ts';
 export type VoidVueOptions = Readonly<{
   vue?: Parameters<typeof vue>[0];
   /** Project-relative path to a module that default-exports Vue app setup. */
-  appSetup?: string;
-  viewTransitions?: boolean;
-  prefetch?: PrefetchConfig;
-  scrollRestoration?: boolean;
-  deployRecovery?: boolean;
+  appSetup?: string | undefined;
+  viewTransitions?: boolean | undefined;
+  prefetch?: PrefetchConfig | undefined;
+  scrollRestoration?: boolean | undefined;
+  deployRecovery?: boolean | undefined;
 }>;
 
 export function voidVue(options?: VoidVueOptions): Array<Plugin> {

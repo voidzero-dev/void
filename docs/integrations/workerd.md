@@ -121,7 +121,7 @@ WORKERD_SECRET_STRIPE_KEY=sk_live_example npx workerd serve --experimental .void
 
 The build prints these variables and marks the required ones. It writes no value to its output.
 
-workerd starts even when a required value is not set. Your Worker then returns `500` for every request, including `/__void/ready`, and the output of workerd names the missing value.
+workerd starts even when a required value is not set. Your Worker then returns `500` for every request it handles, including `/__void/ready`, and the output of workerd names the missing value.
 
 A value that is optional or has a default can stay unset. For each one, workerd prints a line at startup such as `secrets_store_secrets: WORKERD_SECRET_PORT is not set; "PORT" is not found`.
 

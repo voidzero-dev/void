@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import type { Plugin, PreviewServer, ViteBuilder, ViteDevServer } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { nodeTargetPlugin } from '../../src/plugin-node-target.ts';
+import { serveNodeRequest } from '../../src/runtime/routing/index.ts';
 import { getHookHandler } from '../helpers/vite-hooks.ts';
 
 type Middleware = (req: IncomingMessage, res: ServerResponse, next: () => void) => void;
@@ -64,7 +65,10 @@ describe('nodeTargetPlugin request bridge', () => {
     };
     const server = {
       middlewares: { use: (fn: Middleware) => (middleware = fn) },
-      ssrLoadModule: async () => ({ default: app }),
+      ssrLoadModule: async () => ({
+        __voidServeNode: (request: Request, env: Record<string, unknown>) =>
+          serveNodeRequest(app, request, env, undefined),
+      }),
     } as unknown as ViteDevServer;
     await getHookHandler(servePlugin().configureServer).call({} as never, server);
 

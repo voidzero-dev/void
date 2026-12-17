@@ -3,6 +3,12 @@ import {
   parsePlatformAdmissionPolicy,
   validatePlatformAdmissionPolicy,
 } from '@void/platform';
+import type {
+  PlatformAccessProtection,
+  PlatformAdmissionPolicy,
+  PlatformAdmissionSettings,
+  PlatformLoginConfiguration,
+} from '@void/platform';
 import { and, eq, gt, isNull, ne, sql } from 'drizzle-orm';
 import { createOAuthAccount, getUserByOAuthAccount } from '../db.ts';
 import type { Db } from '../db.ts';
@@ -25,7 +31,14 @@ import {
   readLoginConnection,
   readLoginRevision,
 } from './configuration.ts';
-import { revokeConnectionSessions, validateHumanSession } from './sessions.ts';
+import { accountsRefusedAtNextSignIn } from './identities.ts';
+import type { AdmissionState, SignupReview } from './identities.ts';
+import {
+  revokeConnectionSessions,
+  SESSION_SECONDS_MAX,
+  SESSION_SECONDS_MIN,
+  validateHumanSession,
+} from './sessions.ts';
 import type { CompanyIdentity } from './sessions.ts';
 
 export type AuthenticationActor = Readonly<{
@@ -41,6 +54,7 @@ export async function updateAuthenticationAdmission(
   input: {
     revision: number;
     admission: unknown;
+    review?: SignupReview & Pick<AdmissionState, 'allowlist'>;
   },
   dryRun = false,
 ): Promise<void> {
@@ -54,28 +68,106 @@ export async function updateAuthenticationAdmission(
         'revision_conflict',
       );
     }
-    let admission;
-    try {
-      admission = parsePlatformAdmissionPolicy(input.admission);
-      validatePlatformAdmissionPolicy(
-        admission,
-        (await readEnabledLoginConnections(transaction)).map((row) => row.configuration),
-        parsePlatformAccessProtection(settings.protection),
-      );
-    } catch (error) {
-      throw new AuthenticationConfigurationError(
-        error instanceof Error ? error.message : 'Invalid signup policy.',
-        'invalid_argument',
-        400,
-      );
-    }
+    const enabled = (await readEnabledLoginConnections(transaction)).map(
+      (row) => row.configuration,
+    );
+    const current = storedAdmission(settings, enabled);
+    const admission = validateAdmission(input.admission, enabled, current.protection, current);
     if (!dryRun) {
+      // Sign-in takes this same settings lock. Nobody can join between the check and the write.
+      if (input.review) {
+        const state = {
+          admission: current.policy,
+          protection: current.protection,
+          configurations: enabled,
+          allowlist: input.review.allowlist,
+        };
+        await input.review.check(
+          await accountsRefusedAtNextSignIn(transaction, { ...state, admission }, state, Infinity),
+        );
+      }
       await transaction
         .update(platformAuthSettings)
         .set({ admission, revision: sql`${platformAuthSettings.revision} + 1` })
         .where(eq(platformAuthSettings.singleton, true));
     }
   });
+}
+
+/** Applies to sessions started afterwards; existing sessions keep their expiry. */
+export async function updateAuthenticationSessionLifetime(
+  db: Db,
+  actor: AuthenticationActor,
+  input: { revision: number; sessionSeconds: unknown },
+  dryRun = false,
+): Promise<number> {
+  const seconds = input.sessionSeconds;
+  if (
+    typeof seconds !== 'number' ||
+    !Number.isSafeInteger(seconds) ||
+    seconds < SESSION_SECONDS_MIN ||
+    seconds > SESSION_SECONDS_MAX
+  ) {
+    throw new AuthenticationConfigurationError(
+      'The session lifetime must be from 5 minutes to 30 days.',
+      'invalid_argument',
+      400,
+    );
+  }
+  await db.transaction(async (transaction) => {
+    await guardAuthenticationLifecycleMutation(transaction);
+    const settings = await lockAuthSettings(transaction);
+    await requireActor(transaction, actor, true);
+    if (!settings || settings.revision !== input.revision) {
+      throw new AuthenticationConfigurationError(
+        'Authentication settings changed. Reload before changing the session lifetime.',
+        'revision_conflict',
+      );
+    }
+    if (!dryRun) {
+      await transaction
+        .update(platformAuthSettings)
+        .set({ session_seconds: seconds, revision: sql`${platformAuthSettings.revision} + 1` })
+        .where(eq(platformAuthSettings.singleton, true));
+    }
+  });
+  return seconds;
+}
+
+/**
+ * Check a signup policy against the login methods and protection a change would leave, compared
+ * with what is stored (see `validatePlatformAdmissionPolicy`). Failures name what the administrator
+ * must fix, so they are invalid input rather than server errors.
+ */
+export function validateAdmission(
+  admission: unknown,
+  connections: ReadonlyArray<PlatformLoginConfiguration>,
+  protection: PlatformAccessProtection | null,
+  stored: PlatformAdmissionSettings | null,
+): PlatformAdmissionPolicy {
+  try {
+    const policy = parsePlatformAdmissionPolicy(admission);
+    validatePlatformAdmissionPolicy(policy, connections, protection, stored);
+    return policy;
+  } catch (error) {
+    throw new AuthenticationConfigurationError(
+      error instanceof Error ? error.message : 'Invalid signup policy.',
+      'invalid_argument',
+      400,
+    );
+  }
+}
+
+/** The stored admission settings, with the login configurations they apply to. */
+export function storedAdmission(
+  settings: { admission: unknown; protection: unknown },
+  connections: ReadonlyArray<PlatformLoginConfiguration>,
+): PlatformAdmissionSettings {
+  return {
+    policy: parsePlatformAdmissionPolicy(settings.admission),
+    connections,
+    protection: parsePlatformAccessProtection(settings.protection),
+  };
 }
 
 async function requireActor(db: Db, actor: AuthenticationActor, admin: boolean): Promise<void> {
@@ -286,6 +378,7 @@ export async function linkTestedIdentity(
         connection_id: connection.id,
         issuer: test.issuer,
         subject: test.subject,
+        login: test.login || null,
       });
     }
   });
@@ -353,10 +446,14 @@ export async function enableLoginConnection(
         );
       }
     }
-    validatePlatformAdmissionPolicy(
-      parsePlatformAdmissionPolicy(settings.admission),
+    validateAdmission(
+      settings.admission,
       [...alternative.map((row) => row.configuration), revision.configuration],
       parsePlatformAccessProtection(settings.protection),
+      storedAdmission(
+        settings,
+        enabled.map((row) => row.configuration),
+      ),
     );
     if (dryRun) {
       return;
@@ -396,9 +493,8 @@ export async function disableLoginConnection(
     if (!connection.enabled) {
       return;
     }
-    const remaining = (await readEnabledLoginConnections(transaction)).filter(
-      (row) => row.connection.id !== connection.id,
-    );
+    const enabled = await readEnabledLoginConnections(transaction);
+    const remaining = enabled.filter((row) => row.connection.id !== connection.id);
     if (remaining.length === 0) {
       throw new AuthenticationConfigurationError(
         'The last login method cannot be disabled.',
@@ -411,10 +507,14 @@ export async function disableLoginConnection(
         'alternative_login_required',
       );
     }
-    validatePlatformAdmissionPolicy(
-      parsePlatformAdmissionPolicy(settings.admission),
+    validateAdmission(
+      settings.admission,
       remaining.map((row) => row.configuration),
       parsePlatformAccessProtection(settings.protection),
+      storedAdmission(
+        settings,
+        enabled.map((row) => row.configuration),
+      ),
     );
     if (dryRun) {
       return;

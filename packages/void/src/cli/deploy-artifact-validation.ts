@@ -12,7 +12,7 @@ import type {
   ApprovedCloudflareKvBinding,
 } from '@void/deploy-cloudflare';
 import { dirname, resolve } from 'pathslash';
-import type { RoutingConfig } from '../config.ts';
+import type { CloudflareConfig, RoutingConfig } from '../config.ts';
 import {
   deployPointerPath,
   desiredIdentityBindings,
@@ -182,6 +182,7 @@ export function verifyGeneratedDeployConfig(
     expectedMigrations?: Array<Record<string, unknown>>;
     /** Cron schedules the build should emit, derived from the source before the build. */
     expectedCrons?: Array<string>;
+    expectedQueues?: CloudflareConfig['queues'];
     preparedConfigPath?: string;
   },
 ): DeployVerification {
@@ -537,8 +538,12 @@ export function verifyGeneratedDeployConfig(
       }
     }
   }
-  // Every emitted queue must be one Void derived from source.
-  if (expected.desired) {
+  // Existing Workers can produce and consume different queues. Pin both groups and their settings.
+  if (expected.expectedQueues) {
+    if (!deepEqual(generated.queues, expected.expectedQueues)) {
+      return { ok: false, reason: 'generated queue bindings differ from cloudflare.queues.' };
+    }
+  } else if (expected.desired) {
     const desiredQueues = new Set(expected.desired.queues);
     const emittedProducers = collectEmittedQueueGroupNames(generated.queues, 'producers');
     const emittedConsumers = collectEmittedQueueGroupNames(generated.queues, 'consumers');

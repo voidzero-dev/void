@@ -2,13 +2,25 @@ import { getUser } from '../auth/index.ts';
 import type { AuthUser } from '../auth/index.ts';
 import { getRawRuntimeEnv } from '../env/raw.ts';
 import type { CloudContext, CloudEnv } from '../handler/index.ts';
-import { connectionInstanceName, internalUrl, topicDigest, topicInstanceName } from './names.ts';
+import {
+  LIVE_TOPIC_MAX_PARTS,
+  LIVE_TOPIC_PART_SIZE,
+  connectionInstanceName,
+  internalUrl,
+  topicDigest,
+  topicInstanceName,
+} from './names.ts';
 
 type MaybePromise<T> = T | Promise<T>;
 
 export type LiveControlRequest = {
   connectionId: string;
   operations: Array<LiveControlOperation>;
+  /**
+   * The `generation` from the `ready` event of the stream these operations are for. The server
+   * refuses the request with `CONNECTION_CLOSED` once that stream has closed.
+   */
+  generation?: number;
 };
 
 type ParsedControlOperation =
@@ -26,6 +38,7 @@ type ParsedControlOperation =
 type ParsedLiveControlRequest = {
   connectionId: string;
   operations: Array<ParsedControlOperation>;
+  generation: number | undefined;
 };
 
 export type LiveControlOperation =
@@ -34,6 +47,8 @@ export type LiveControlOperation =
       id: string;
       topic: string;
       lastEventId?: string;
+      /** The last `cursor` this subscription saw, so the result can say whether it missed events. */
+      resume?: string;
     }
   | {
       kind: 'unsubscribe';
@@ -50,6 +65,7 @@ export type LiveControlErrorCode =
   | 'OWNER_MISMATCH'
   | 'SUBSCRIPTION_LIMIT'
   | 'TOPIC_FULL'
+  | 'REVOKED'
   | 'PAYLOAD_TOO_LARGE'
   | 'INTERNAL_ERROR';
 
@@ -64,6 +80,10 @@ export type LiveControlOperationResult =
       kind: 'subscribe' | 'unsubscribe';
       id: string;
       topic?: string;
+      /** The topic's position when the subscription started. */
+      cursor?: string;
+      /** With `resume`: whether the topic published since that cursor, or can't tell. */
+      missed?: boolean;
     }
   | {
       ok: false;
@@ -83,21 +103,31 @@ export type LiveControlResponse =
       error: LiveControlError;
     };
 
+/** The data of the `ready` event a stream sends once it's connected. */
+export type LiveReadyEvent = {
+  /** The most operations one control request may carry. */
+  maxOperationsPerControlRequest: number;
+  /** Which of the connection's streams this is. Control requests send it back as `generation`. */
+  generation: number;
+};
+
 export type LiveClientEvent<Data = unknown> = {
   subscriptionId: string;
   topic: string;
   type?: string;
   eventId?: string;
+  /** The topic's position after this event. Void sends it back as `resume` after a reconnect. */
+  cursor?: string;
   data: Data;
 };
 
 export type LivePublishOptions = {
-  type?: string;
-  eventId?: string;
+  type?: string | undefined;
+  eventId?: string | undefined;
 };
 
 export type LiveConnectOptions = {
-  owner?: string | null;
+  owner?: string | null | undefined;
   user?: unknown;
 };
 
@@ -123,12 +153,14 @@ export type LiveSubscribeHookContext = LiveHookContext & {
 
 export type LiveStreamOptions = {
   id: string;
-  allowAnonymousControl?: boolean;
-  identifyConnection?: (ctx: LiveHookContext) => MaybePromise<string | null | undefined>;
-  onConnect?: (ctx: LiveConnectHookContext) => MaybePromise<Response | void>;
+  allowAnonymousControl?: boolean | undefined;
+  identifyConnection?:
+    | ((ctx: LiveHookContext) => MaybePromise<string | null | undefined>)
+    | undefined;
+  onConnect?: ((ctx: LiveConnectHookContext) => MaybePromise<Response | void>) | undefined;
   /** Decides who can read each topic. Without it, any connection that passes the owner check can subscribe to any topic. Return a Response to reject. */
-  onSubscribe?: (ctx: LiveSubscribeHookContext) => MaybePromise<Response | void>;
-  limits?: Partial<LiveLimits>;
+  onSubscribe?: ((ctx: LiveSubscribeHookContext) => MaybePromise<Response | void>) | undefined;
+  limits?: { [Limit in keyof LiveLimits]?: LiveLimits[Limit] | undefined } | undefined;
 };
 
 export type LiveLimits = {
@@ -144,23 +176,37 @@ export type LiveStream = {
   connect(ctx: CloudContext, options?: LiveConnectOptions): Promise<Response>;
   control(ctx: CloudContext, options?: LiveControlOptions): Promise<Response>;
   publish(topic: string, data: unknown, options?: LivePublishOptions): Promise<void>;
-  withEnv(env: unknown): Pick<LiveStream, 'publish'>;
+  /**
+   * Ends every subscription `owner` has to `topic`, in every tab. A publish that starts after
+   * this resolves doesn't reach them. A later subscribe runs `onSubscribe` again.
+   */
+  revoke(topic: string, owner: string): Promise<void>;
+  withEnv(env: unknown): Pick<LiveStream, 'publish' | 'revoke'>;
 };
 
 let liveBindingName = 'VOID_LIVE';
 // Only the worker entry compiled by the Vite dev server turns this on. Builds
 // never call the setter, so production clients get a fixed internal error.
 let liveDev = false;
-const registeredStreamIds = new Set<string>();
+// The dev server, a Vite plugin in Node and test runners evaluate an edited module
+// again while this module keeps its state, so a repeated stream id replaces the
+// earlier stream there. Each stream keeps its hooks in its own closure, and the
+// edited module's importers are evaluated again too. A built Worker evaluates each
+// module once, so its entry turns on the check: there a repeat is a second definition.
+// Middleware and WebSocket routes load before the entry turns the check on, so the ids
+// stay recorded until then.
+const definedStreamIds = new Set<string>();
+let repeatedStreamId: string | undefined;
+let checkStreamIds = false;
 const DEFAULT_LIMITS: LiveLimits = {
   maxSubscriptionsPerConnection: 256,
-  maxSubscriptionsPerTopic: 256,
+  maxSubscriptionsPerTopic: LIVE_TOPIC_PART_SIZE * LIVE_TOPIC_MAX_PARTS,
   maxOperationsPerControlRequest: 100,
   maxQueuedEventsPerConnection: 100,
   maxEncodedEventSize: 64 * 1024,
   deliveryAttemptTimeoutMs: 1500,
 };
-const MAX_SUBSCRIPTIONS_PER_TOPIC = 256;
+const MAX_SUBSCRIPTIONS_PER_TOPIC = LIVE_TOPIC_PART_SIZE * LIVE_TOPIC_MAX_PARTS;
 
 export function __setLiveBindingName(name: string): void {
   liveBindingName = assertBindingName(name);
@@ -174,21 +220,40 @@ export function __setLiveDev(dev: boolean): void {
   liveDev = dev === true;
 }
 
+/**
+ * Called by the built Worker entry. Throws if a stream id was already defined twice, and makes
+ * a later repeat throw.
+ */
+export function __checkLiveStreamIds(): void {
+  checkStreamIds = true;
+  if (repeatedStreamId !== undefined) {
+    throw duplicateStreamIdError(repeatedStreamId);
+  }
+}
+
+function duplicateStreamIdError(streamId: string): Error {
+  return new Error(`live: stream id "${streamId}" is defined twice in this Worker.`);
+}
+
 export function defineLiveStream(options: LiveStreamOptions): LiveStream {
   const streamId = assertStreamId(options.id);
   const limits = resolveLiveLimits(options.limits);
-  if (registeredStreamIds.has(streamId)) {
-    throw new Error(`live: duplicate stream id "${streamId}".`);
+  if (definedStreamIds.has(streamId)) {
+    if (checkStreamIds) {
+      throw duplicateStreamIdError(streamId);
+    }
+    repeatedStreamId ??= streamId;
   }
-  registeredStreamIds.add(streamId);
+  definedStreamIds.add(streamId);
 
   async function resolveOwner(
     ctx: CloudContext,
     request: Request,
     connectOptions: LiveConnectOptions | undefined,
   ): Promise<{ owner: string | null; user: unknown | null }> {
-    const hasExplicitUser = connectOptions && 'user' in connectOptions;
-    const resolvedUser = hasExplicitUser ? connectOptions.user : (getContextUser(ctx) ?? getUser());
+    // `null` means no user; `undefined` is the same as leaving `user` out.
+    const resolvedUser =
+      connectOptions?.user !== undefined ? connectOptions.user : (getContextUser(ctx) ?? getUser());
     const hookContext: LiveHookContext = {
       request,
       env: ctx.env,
@@ -196,7 +261,7 @@ export function defineLiveStream(options: LiveStreamOptions): LiveStream {
       owner: connectOptions?.owner ?? null,
     };
     const identified =
-      connectOptions && 'owner' in connectOptions
+      connectOptions?.owner !== undefined
         ? connectOptions.owner
         : await options.identifyConnection?.(hookContext);
     const owner = identified ?? defaultOwner(resolvedUser);
@@ -219,8 +284,7 @@ export function defineLiveStream(options: LiveStreamOptions): LiveStream {
     assertOptionalString('eventId', publishOptions.eventId);
     assertJsonSerializable(data);
     const topicKey = await topicDigest(streamId, topic);
-    const id = binding.idFromName(topicInstanceName(streamId, topicKey));
-    const response = await binding.get(id).fetch(internalUrl('/publish'), {
+    const response = await topicRoot(binding, streamId, topicKey).fetch(internalUrl('/publish'), {
       method: 'POST',
       body: JSON.stringify({
         streamId,
@@ -239,6 +303,20 @@ export function defineLiveStream(options: LiveStreamOptions): LiveStream {
         throw new Error(`${parsed.error.code}: ${parsed.error.message}`);
       }
       throw new Error(body || response.statusText);
+    }
+  }
+
+  async function revokeWithEnv(env: unknown, topic: string, owner: string): Promise<void> {
+    const binding = getLiveBinding(env);
+    assertTopic(topic);
+    assertBoundedString('owner', owner, 1, 512);
+    const topicKey = await topicDigest(streamId, topic);
+    const response = await topicRoot(binding, streamId, topicKey).fetch(internalUrl('/revoke'), {
+      method: 'POST',
+      body: JSON.stringify({ streamId, topicKey, owner, revokedAt: Date.now() }),
+    });
+    if (!response.ok) {
+      throw new Error((await response.text()) || response.statusText);
     }
   }
 
@@ -272,6 +350,8 @@ export function defineLiveStream(options: LiveStreamOptions): LiveStream {
     async control(ctx, controlOptions) {
       try {
         const request = ctx.req.raw;
+        // Taken before any onSubscribe check, so a revoke that lands later still wins.
+        const authorizedAt = Date.now();
         const body = await readControlRequest(request, limits);
         const { owner, user } = await resolveOwner(ctx, request, controlOptions);
         const authorized: Array<{ operation: LiveControlOperation; index: number }> = [];
@@ -317,7 +397,9 @@ export function defineLiveStream(options: LiveStreamOptions): LiveStream {
               connectionId: body.connectionId,
               owner,
               operations: authorized.map((entry) => entry.operation),
+              generation: body.generation,
               limits,
+              authorizedAt,
             }),
           });
           const controlResponse = await response.json<LiveControlResponse>();
@@ -365,14 +447,37 @@ export function defineLiveStream(options: LiveStreamOptions): LiveStream {
       return publishWithEnv(env, topic, data, publishOptions);
     },
 
+    revoke(topic, owner) {
+      let env: unknown;
+      try {
+        env = getRawRuntimeEnv();
+      } catch {
+        throw new Error(
+          'live: revoke() was called outside a Void server runtime context. Pass an explicit env with stream.withEnv(env).revoke(...).',
+        );
+      }
+      return revokeWithEnv(env, topic, owner);
+    },
+
     withEnv(env) {
       return {
         publish(topic, data, publishOptions) {
           return publishWithEnv(env, topic, data, publishOptions);
         },
+        revoke(topic, owner) {
+          return revokeWithEnv(env, topic, owner);
+        },
       };
     },
   };
+}
+
+function topicRoot(
+  binding: DurableObjectNamespace,
+  streamId: string,
+  topicKey: string,
+): DurableObjectStub {
+  return binding.get(binding.idFromName(topicInstanceName(streamId, topicKey)));
 }
 
 function defaultOwner(user: unknown): string | null {
@@ -428,8 +533,15 @@ async function readControlRequest(
       400,
     );
   }
+  const { generation } = record;
+  if (
+    generation !== undefined &&
+    (typeof generation !== 'number' || !Number.isSafeInteger(generation) || generation <= 0)
+  ) {
+    throw new LiveResponseError('BAD_REQUEST', 'live: generation must be a positive integer.', 400);
+  }
   const operations = record.operations.map(parseOperation);
-  return { connectionId, operations };
+  return { connectionId, operations, generation };
 }
 
 function parseOperation(value: unknown, index: number): ParsedControlOperation {
@@ -453,6 +565,13 @@ function parseOperation(value: unknown, index: number): ParsedControlOperation {
         return invalidOperation(index, 'subscribe', id, 'BAD_REQUEST');
       }
     }
+    let resume: string | undefined;
+    if (record.resume !== undefined) {
+      resume = parseBoundedString(record.resume, 1, 128) ?? undefined;
+      if (resume === undefined) {
+        return invalidOperation(index, 'subscribe', id, 'BAD_REQUEST');
+      }
+    }
     return {
       ok: true,
       index,
@@ -461,6 +580,7 @@ function parseOperation(value: unknown, index: number): ParsedControlOperation {
         id,
         topic,
         ...(lastEventId !== undefined && { lastEventId }),
+        ...(resume !== undefined && { resume }),
       },
     };
   }

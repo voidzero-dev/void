@@ -5,14 +5,14 @@
  * can import them via `import type { SendEmailOptions } from "void/email"`.
  */
 
-export type Address = string | { email: string; name?: string };
+export type Address = string | { email: string; name?: string | undefined };
 
 export interface Attachment {
   filename: string;
   content: string | Uint8Array | ArrayBuffer | Blob;
-  contentType?: string;
-  contentId?: string;
-  disposition?: 'attachment' | 'inline';
+  contentType?: string | undefined;
+  contentId?: string | undefined;
+  disposition?: 'attachment' | 'inline' | undefined;
 }
 
 export interface SendEmailOptions {
@@ -23,19 +23,19 @@ export interface SendEmailOptions {
    * Without either, `sendEmail` returns `INVALID_FROM` if a transport is available
    * or `BINDING_MISSING` if none is configured. It never falls back to a baked-in domain.
    */
-  from?: Address;
+  from?: Address | undefined;
   to: Address | Array<Address>;
   subject: string;
-  text?: string;
-  html?: string;
-  replyTo?: Address;
-  cc?: Address | Array<Address>;
-  bcc?: Address | Array<Address>;
+  text?: string | undefined;
+  html?: string | undefined;
+  replyTo?: Address | undefined;
+  cc?: Address | Array<Address> | undefined;
+  bcc?: Address | Array<Address> | undefined;
   /** Custom headers. Reserved names such as `From`, `Date` and the threading headers are ignored. */
-  headers?: Record<string, string>;
-  attachments?: Array<Attachment>;
+  headers?: Record<string, string> | undefined;
+  attachments?: Array<Attachment> | undefined;
   /** An iCalendar invitation or cancellation with a matching METHOD property. */
-  calendar?: { method: 'REQUEST' | 'CANCEL'; content: string };
+  calendar?: { method: 'REQUEST' | 'CANCEL'; content: string } | undefined;
   /**
    * Threads this email under an earlier message, such as a reply sent from a
    * queue job after the inbound handler returned. `inReplyTo` is the parent's
@@ -44,16 +44,19 @@ export interface SendEmailOptions {
    * such as one with a control character, is left out. If `references`
    * cannot be sent, it falls back to `inReplyTo`. The email still sends.
    */
-  threading?: {
-    inReplyTo?: string;
-    references?: string;
-  };
+  threading?:
+    | {
+        inReplyTo?: string | undefined;
+        references?: string | undefined;
+      }
+    | undefined;
   /**
    * Deduplicates a platform send for 30 days. Reuse the same key and message
    * when checking an uncertain attempt; a changed message is a conflict.
-   * Native Cloudflare bindings do not provide this guarantee.
+   * Only a Void platform can deduplicate: a native Cloudflare deploy returns
+   * `PLATFORM_REQUIRED` without sending.
    */
-  idempotencyKey?: string;
+  idempotencyKey?: string | undefined;
   /**
    * @deprecated During `void dev` it skips the local inbox, and the send
    * returns `BINDING_MISSING`, so it never delivers there. While a
@@ -62,7 +65,7 @@ export interface SendEmailOptions {
    * environment. A deployed app ignores it. Remove it, and deploy the app to
    * test real delivery. Removed in the next major version.
    */
-  sendInDev?: boolean;
+  sendInDev?: boolean | undefined;
 }
 
 export type SendEmailErrorCode =
@@ -73,6 +76,7 @@ export type SendEmailErrorCode =
   | 'MIME_ERROR'
   | 'QUOTA_EXCEEDED'
   | 'IDEMPOTENCY_CONFLICT'
+  | 'PLATFORM_REQUIRED'
   | 'OUTCOME_UNKNOWN'
   | 'UPSTREAM_ERROR';
 

@@ -48,7 +48,7 @@ const bindingTypes: Array<[path: string, name: string, type: string]> = [
   [
     'k2',
     'binding',
-    '{ send(records: Array<{ content: ArrayBuffer; headers?: Record<string, string> }> | Array<{ content: Uint8Array; headers?: Record<string, string> }>): Promise<{ success: true } | { success: false; error: { code: number; message: string; retryable: boolean } }> }',
+    '{ send(records: Array<{ content: ArrayBuffer; headers?: Record<string, string> | undefined }> | Array<{ content: Uint8Array; headers?: Record<string, string> | undefined }>): Promise<{ success: true } | { success: false; error: { code: number; message: string; retryable: boolean } }> }',
   ],
 ];
 const managedBindings = new Set(['DB', 'KV', 'STORAGE', 'AI', 'SANDBOX', 'ASSETS']);

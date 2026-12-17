@@ -57,7 +57,9 @@ Flags also accept strings, finite numbers, booleans, and arrays. For an object f
 
 ## Roll out the checkout
 
-On a Void platform with feature flags enabled, deploying the Worker sets up feature flags for your project. Then run `void flags set` in the same directory to create the flag with the existing checkout as its live default.
+Your Void platform must support feature flags. Platforms created with `void platform install` have them disabled. On a platform without flag support, importing `void/flags` stops a source deploy before the build. If the whole site is prerendered, you can still build locally and publish it with `void deploy --platform void --dir dist/client`.
+
+On a platform with flags enabled, deploy to set up your project’s flags. Then create `new-checkout` with the existing checkout as its live default.
 
 ```sh
 void deploy
@@ -98,8 +100,6 @@ VOID_REMOTE=1 vite dev
 ```
 
 You can also set `remote: true` in `void.config.ts`. Void uses a native `FLAGS` binding first when available. Otherwise it asks the linked platform, or uses the fallback if that platform doesn't support flags. [Remote development](./remote-dev.md)
-
-Platforms set up with `void platform install` have feature flags disabled. If you deploy to a Void platform without feature flags, a source deploy stops before the build when your app imports `void/flags`. For a fully prerendered site, build locally and publish the static output with `void deploy --platform void --dir dist/client`.
 
 ## Deploy directly to Cloudflare
 

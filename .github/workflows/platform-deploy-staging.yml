@@ -7,6 +7,7 @@ on:
     # Same filter as platform-ci.yml: workers bundle the SDK, so SDK-only
     # changes must redeploy staging too.
     paths:
+      - '.github/release.json'
       - 'platform/**'
       - 'packages/**'
       - 'package.json'
@@ -14,12 +15,6 @@ on:
       - 'pnpm-workspace.yaml'
       - 'vite.config.ts'
       - '.github/workflows/platform-*.yml'
-
-concurrency:
-  # One running deploy plus at most one pending. Never interrupt a deploy
-  # between the api migration and the workers that depend on it.
-  group: platform-deploy-staging
-  cancel-in-progress: false
 
 permissions: {}
 
@@ -43,43 +38,25 @@ jobs:
       contents: read
       deployments: read
 
-  deploy:
-    if: ${{ vars.VOID_PLATFORM_DEPLOY_ENABLED == 'true' && github.ref == 'refs/heads/main' }}
+  rollout:
     needs: ci
-    runs-on: blacksmith-4vcpu-ubuntu-2404
-    environment: Staging
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: voidzero-dev/setup-vp@1b32467adbe183473499fd9d5d372c3ed9641754 # v1.18.0
-        with:
-          cache: true
-          node-version-file: .node-version
-      - name: Build the staging platform
-        run: vp run build
-      - name: Deploy the first-party staging platform
-        run: vp run --filter @voidcloud/platform deploy:staging
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
-          STAGING_DATABASE_URL: ${{ secrets.STAGING_DATABASE_URL }}
-          EMAIL_SIGNING_SECRET: ${{ secrets.EMAIL_SIGNING_SECRET }}
-
-  smoke-test:
-    if: ${{ vars.VOID_PLATFORM_DEPLOY_ENABLED == 'true' && github.ref == 'refs/heads/main' }}
-    needs: deploy
-    uses: ./.github/workflows/platform-smoke-test.yml
-    # GitHub checks every called job's permissions, even skipped ones. The security
-    # audit job, which never runs from here, reads Actions runs.
+    # Only the deployment and its smoke test share staging. Older CI runs may
+    # finish later, so don't let a late arrival evict a newer waiting rollout.
+    concurrency:
+      group: platform-deploy-staging
+      queue: max
+      cancel-in-progress: false
+    uses: ./.github/workflows/platform-rollout-staging.yml
+    with:
+      baseline: ${{ needs.ci.outputs.baseline }}
     permissions:
       actions: read
       contents: read
-    # Pass only the smoke-test credentials. The called job resolves their values
-    # from Staging; omitting this mapping leaves them empty on reusable runs.
     secrets:
+      CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+      CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+      STAGING_DATABASE_URL: ${{ secrets.STAGING_DATABASE_URL }}
+      EMAIL_SIGNING_SECRET: ${{ secrets.EMAIL_SIGNING_SECRET }}
       CF_ACCESS_CLIENT_ID_STAGING: ${{ secrets.CF_ACCESS_CLIENT_ID_STAGING }}
       CF_ACCESS_CLIENT_SECRET_STAGING: ${{ secrets.CF_ACCESS_CLIENT_SECRET_STAGING }}
       VOID_TOKEN_STAGING: ${{ secrets.VOID_TOKEN_STAGING }}

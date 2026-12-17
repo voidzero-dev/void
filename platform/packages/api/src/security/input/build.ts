@@ -57,7 +57,7 @@ export function securityDeployConfigText(manifest: DeployManifest | null): strin
 }
 /** Dropped code above this share of the bundle's source bytes makes the scan `partial`. */
 const SECURITY_DROPPED_PARTIAL_SHARE = 0.05;
-/** Full scans of a whole app that run in parts when it is large. */
+/** Full scans of a whole app that run in parts when it is large (a rescan too, `firstScan`). */
 const BATCHED_REASONS: ReadonlySet<SecurityFullReason> = new Set(['first_scan', 'no_usable_base']);
 /** The note of a rescan that asked for the client asset pass (M31); a fallback keeps it. */
 export const SECURITY_CLIENT_ASSETS_NOTE = 'client-assets';
@@ -159,6 +159,10 @@ export type SecurityInputPlan = Readonly<{
   >;
   unsearchedAssets?: number;
   backlog: ReadonlyArray<string>;
+  /** No succeeded scan yet: a rescan (or its fallback) runs in parts like a first scan. */
+  firstScan?: boolean;
+  /** The base scan covered this scan's deployment: a rescan may continue its backlog. */
+  baseIsLive?: boolean;
   /** One batch (`securityBatchCaps`, smaller after misses); default `securityBatchCaps(0)`. */
   batch?: SecurityBatchCaps;
   /** Files of findings resolved `fixed` that a gate scan must re-check (edge #85). */
@@ -713,10 +717,11 @@ export function buildSecurityScanInput(plan: SecurityInputPlan): SecurityBuiltIn
     }
     emptyFocus = tier !== 'full' && focus.length === 0;
   }
-  // A large first scan reviews one batch of the project's own files; the rest waits in the
-  // backlog. A rescan or sweep reviews the whole app but keeps the backlog as it is, so one
-  // whole-app pass cannot clear files no batch reviewed. Unverified packages and client
-  // sources stay in the input for traces only.
+  // A large first scan (or a rescan before any scan succeeded) reviews one batch of the
+  // project's own files; the rest waits in the backlog. A rescan of an app still in parts
+  // reviews the next batch of its backlog. Any other rescan or sweep reviews the whole app but
+  // keeps the backlog as it is, so one whole-app pass cannot clear files no batch reviewed.
+  // Unverified packages and client sources stay in the input for traces only.
   let batched = false;
   const keptWaiting = new Set<string>();
   if (tier === 'full' && fullReason !== null) {
@@ -727,15 +732,22 @@ export function buildSecurityScanInput(plan: SecurityInputPlan): SecurityBuiltIn
       }
     }
     const waiting = usableBacklog.filter((path) => own.has(path));
-    if (fullReason === 'sweep' || fullReason === 'rescan') {
+    // A rescan with the client asset pass stays whole-app: a batch holds no client sources.
+    const rescan = fullReason === 'rescan' && plan.clientAssets !== true;
+    // Only on the deployment the base covered: anything changed since then was never reviewed.
+    const continues = rescan && plan.baseIsLive === true && waiting.length > 0;
+    const inParts =
+      BATCHED_REASONS.has(fullReason) || (rescan && plan.firstScan === true) || continues;
+    if (!inParts && (fullReason === 'sweep' || fullReason === 'rescan')) {
       unscanned.push(...waiting);
       for (const path of waiting) {
         keptWaiting.add(path);
       }
-    } else if (BATCHED_REASONS.has(fullReason)) {
-      const diff = [...own].map(([path, bytes]) => ({ path, bytes }));
+    } else if (inParts) {
+      // Continuing takes only backlog files: the rest of the app was already reviewed.
+      const diff = continues ? [] : [...own].map(([path, bytes]) => ({ path, bytes }));
       const selected = selectSecurityFocus({ backlog: waiting, diff, available: own, ...caps });
-      if (selected.backlog.length > 0) {
+      if (selected.backlog.length > 0 || continues) {
         batched = true;
         focus = selected.focus;
         unscanned.push(...selected.backlog);

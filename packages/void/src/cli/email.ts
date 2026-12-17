@@ -10,6 +10,7 @@ import { scanEmailHandlersSync } from '../router/email.ts';
 import { getToken, openBrowser } from './auth.ts';
 import { PlatformApiError, PlatformClient } from './client.ts';
 import type { EmailDomainResponse, EmailOperationResponse, EmailSharedInbound } from './client.ts';
+import { writeClipboard } from './clipboard.ts';
 import {
   createDeployWranglerRunner,
   deriveWorkerName,
@@ -340,27 +341,12 @@ function readClipboard(): string | null {
   }
 }
 
-/** `pbcopy </dev/null` and the platform equivalents — best-effort, never throws. */
+/** Best-effort: a failure here must not fail the add. */
 function clearClipboard(): void {
-  const platform = process.platform;
-  try {
-    if (platform === 'darwin') {
-      execSync('pbcopy', { input: '' });
-    } else if (platform === 'win32') {
-      execSync('clip', { input: '' });
-    } else {
-      try {
-        execSync('xclip -selection clipboard', { input: '' });
-      } catch {
-        execSync('wl-copy', { input: '' });
-      }
-    }
-  } catch {
-    // Best-effort: a failure here must not fail the add.
-  }
+  writeClipboard('');
 }
 
-export type CfTokenVerification = 'active' | 'inactive' | 'unknown';
+type CfTokenVerification = 'active' | 'inactive' | 'unknown';
 
 /**
  * Local active check. 'unknown' means the check could not run (network or CF error); the

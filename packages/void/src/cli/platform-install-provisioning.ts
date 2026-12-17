@@ -236,11 +236,14 @@ export async function provisionInstallationServices(input: {
   const sandboxDrainState = sandboxDrainPreparation?.state ?? 'complete';
   if (
     targetSandboxDrainProtocol >= 1 &&
-    (state.manifest.safetyProtocols?.sandboxDrain ?? 0) < targetSandboxDrainProtocol
+    state.manifest.safetyProtocols.sandboxDrain < targetSandboxDrainProtocol
   ) {
     state.manifest = {
       ...state.manifest,
-      safetyProtocols: { sandboxDrain: targetSandboxDrainProtocol },
+      safetyProtocols: {
+        ...state.manifest.safetyProtocols,
+        sandboxDrain: targetSandboxDrainProtocol,
+      },
       updatedAt: now(),
     };
     writeInstallationManifest(state.manifest);

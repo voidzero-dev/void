@@ -322,7 +322,10 @@ function purgeResourcesTargets(manifest: PlatformInstallationManifest): Array<Ta
   );
   // An application can admit the service token, so delete applications first.
   for (const kind of ['application', 'service-token'] as const) {
-    for (const entry of access.filter((candidate) => candidate.kind === kind)) {
+    for (const entry of access) {
+      if (entry.kind !== kind) {
+        continue;
+      }
       targets.push({ phase: 'access', access: entry });
     }
   }
@@ -344,8 +347,11 @@ function purgeResourcesTargets(manifest: PlatformInstallationManifest): Array<Ta
     targets.push({ phase: 'ingress', workersDev });
   }
   for (const resource of workers
-    .filter((worker) => !isPlatformTailWorker(manifest, worker))
+    .slice()
     .sort((left, right) => rank(left) - rank(right) || left.key.localeCompare(right.key))) {
+    if (isPlatformTailWorker(manifest, resource)) {
+      continue;
+    }
     targets.push({ phase: 'workers', resource });
   }
   for (const resource of queues) {
@@ -356,7 +362,10 @@ function purgeResourcesTargets(manifest: PlatformInstallationManifest): Array<Ta
       targets.push({ phase: 'dispatch', resource });
     }
   }
-  for (const resource of workers.filter((worker) => isPlatformTailWorker(manifest, worker))) {
+  for (const resource of workers) {
+    if (!isPlatformTailWorker(manifest, resource)) {
+      continue;
+    }
     targets.push({ phase: 'tail', resource });
   }
   for (const kind of ['hyperdrive', 'kv-namespace'] as const) {
@@ -637,18 +646,33 @@ export async function checkPurgeResourcesCredentials(
 
 const LISTED_PROJECTS = 20;
 
+/** The refusal when --purge-resources cannot read what it checks, such as the project list. */
+function purgeResourcesDatabaseRefusal(subject: string): (reason: string) => string {
+  return (reason) =>
+    `platform: Refusing --purge-resources because the ${subject} could not be read from the platform database: ${reason}\nMake the installation database reachable (export VOID_PLATFORM_DATABASE_URL if this machine has not recorded it), then retry.`;
+}
+
+/** Cleanup jobs of one kind that deleted projects left for the running platform. */
+export type PendingProjectCleanup = Readonly<{
+  kind: string;
+  jobs: number;
+  /** One recorded failure among these jobs; null while none has failed. */
+  lastError: string | null;
+}>;
+
 /**
  * Projects own Workers, storage, and domains that only the running platform
- * can delete. --purge-resources deletes the platform, so it refuses before any
- * change while a project remains.
+ * can delete, and a deleted project can leave cleanup jobs that only it runs.
+ * --purge-resources deletes the platform, so it refuses before any change
+ * while a project or one of those jobs remains.
  */
-export async function assertNoPlatformProjects(
-  read: (() => Promise<ReadonlyArray<string>>) | undefined,
+export async function assertPlatformProjectsGone(
+  readProjects: (() => Promise<ReadonlyArray<string>>) | undefined,
+  readPendingCleanup: (() => Promise<ReadonlyArray<PendingProjectCleanup>>) | undefined,
 ): Promise<void> {
   const slugs = await readPlatformDatabase(
-    read,
-    (reason) =>
-      `platform: Refusing --purge-resources because the project list could not be read from the platform database: ${reason}\nMake the installation database reachable (export VOID_PLATFORM_DATABASE_URL if this machine has not recorded it), then retry.`,
+    readProjects,
+    purgeResourcesDatabaseRefusal('project list'),
   );
   if (slugs.length) {
     throw new Error(
@@ -660,6 +684,23 @@ export async function assertNoPlatformProjects(
         ...(slugs.length > LISTED_PROJECTS
           ? [`  …and ${slugs.length - LISTED_PROJECTS} more`]
           : []),
+      ].join('\n'),
+    );
+  }
+  const pending = await readPlatformDatabase(
+    readPendingCleanup,
+    purgeResourcesDatabaseRefusal('pending project cleanup list'),
+  );
+  if (pending.length) {
+    throw new Error(
+      [
+        'platform: Refusing --purge-resources while the platform is still deleting resources of deleted projects:',
+        ...pending.map(
+          (cleanup) =>
+            `  ${cleanup.kind}: ${cleanup.jobs === 1 ? '1 job' : `${cleanup.jobs} jobs`}${cleanup.lastError ? ` (last error: ${cleanup.lastError})` : ''}`,
+        ),
+        'The running platform finishes these on its own, usually within minutes; emptying a large Artifacts namespace can take an hour or more. --purge-resources deletes the platform, which would leave those resources behind.',
+        'Retry once they finish. To uninstall without waiting, delete those Cloudflare resources yourself, remove their rows from the "project_cleanup_jobs" table, then retry.',
       ].join('\n'),
     );
   }

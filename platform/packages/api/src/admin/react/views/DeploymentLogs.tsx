@@ -3,7 +3,7 @@
 import { Button } from '@astryxdesign/core/Button';
 import { Selector } from '@astryxdesign/core/Selector';
 import { isRecord } from '@void/deploy-core';
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useFateClient, useView } from 'react-fate';
 import type { ViewRef } from 'react-fate';
 import {
@@ -184,71 +184,65 @@ export function DeploymentLogs({
   ) => fate.mutations.deploymentLogs.configure({ input: { id: String(settings.id), ...patch } });
   const [entries, setEntries] = useState<Array<LogEntry> | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [tailing, setTailing] = useState(false);
+  const [mode, setMode] = useState<'history' | 'tail' | 'paused'>('history');
+  const [reload, setReload] = useState(0);
   const [minimal, setMinimal] = useState(false);
-
-  const fetchEntries = useCallback(
-    async (range: string, limit: number): Promise<Array<LogEntry> | null> => {
-      const { deploymentLogs: ref } = await fate.request(
-        deploymentLogsRequest(deploymentId, range, limit),
-        { mode: 'network-only' },
-      );
-      if (!ref) {
-        return null;
-      }
-      const { data } = await fate.readView(DeploymentLogsView, ref);
-      setMinimal(data.runtimeLogs === 'minimal');
-      return data.data;
-    },
-    [deploymentId, fate],
-  );
-
-  const loadLogs = useCallback(async () => {
-    setEntries(null);
-    setError(null);
-    try {
-      const loaded = await fetchEntries(since, count);
-      if (!loaded) {
-        throw new Error('Deployment logs are unavailable.');
-      }
-      setEntries(loaded);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    }
-  }, [fetchEntries, since, count]);
+  const tailing = mode === 'tail';
 
   useEffect(() => {
-    // oxlint-disable-next-line react/set-state-in-effect -- Restart loading when the external log query changes.
-    void loadLogs();
-  }, [loadLogs]);
-
-  useEffect(() => {
-    if (!tailing) {
+    if (mode === 'paused') {
       return;
     }
-    let active = true;
+    const controller = new AbortController();
+    const { signal } = controller;
     const seen = new Map<string, number>();
-    const poll = async () => {
+    let pending = false;
+    const load = async () => {
+      if (pending) {
+        return;
+      }
+      pending = true;
       try {
-        const latest = await fetchEntries('1m', 50);
-        if (!latest || !active) {
+        const { deploymentLogs: ref } = await fate.request(
+          deploymentLogsRequest(deploymentId, tailing ? '1m' : since, tailing ? 50 : count),
+          { mode: 'network-only', signal },
+        );
+        if (!ref) {
+          throw new Error('Deployment logs are unavailable.');
+        }
+        const { data } = await fate.readView(DeploymentLogsView, ref);
+        if (signal.aborted) {
           return;
         }
-        const fresh = takeFreshTailEntries(latest, seen);
+        setMinimal(data.runtimeLogs === 'minimal');
+        if (!tailing) {
+          setEntries(data.data);
+          return;
+        }
+        const fresh = takeFreshTailEntries(data.data, seen);
         if (fresh.length > 0) {
           setEntries((current) => [...fresh, ...(current ?? [])]);
         }
-      } catch {
-        // The next tail poll can recover.
+      } catch (cause) {
+        // A later tail poll can recover. History has no automatic retry.
+        if (!signal.aborted && !tailing) {
+          setError(cause instanceof Error ? cause.message : String(cause));
+        }
+      } finally {
+        pending = false;
       }
     };
-    void poll();
-    const timer = setInterval(() => void poll(), 3000);
+
+    // oxlint-disable-next-line react/set-state-in-effect -- Reset the rows when replacing the external log query.
+    setEntries(tailing ? [] : null);
+    setError(null);
+    void load();
+    const timer = tailing ? setInterval(() => void load(), 3000) : undefined;
     return () => {
-      active = false;
+      controller.abort();
       clearInterval(timer);
     };
-  }, [fetchEntries, tailing]);
+  }, [count, deploymentId, fate, mode, reload, since, tailing]);
 
   const query = filter.toLowerCase().trim();
   const visible = (entries ?? []).filter(
@@ -275,17 +269,27 @@ export function DeploymentLogs({
           label="Time"
           value={since}
           onChange={(value: string) => {
+            setMode('history');
             void configure({ logRange: value });
           }}
           options={['1h', '6h', '24h', '7d']}
           width={100}
         />
-        <Button type="button" id="load-logs-btn" label="Load" onClick={() => void loadLogs()} />
+        <Button
+          type="button"
+          id="load-logs-btn"
+          label="Load"
+          onClick={() => {
+            setMode('history');
+            setReload((value) => value + 1);
+          }}
+        />
         <Selector
           id="log-count"
           label="Count"
           value={String(count)}
           onChange={(value: string) => {
+            setMode('history');
             void configure({ logLimit: Number(value) });
           }}
           options={[100, 200, 300, 400, 500].map(String)}
@@ -311,12 +315,7 @@ export function DeploymentLogs({
           style={{ marginLeft: 'auto' }}
           label={tailing ? 'Stop Tail' : 'Live Tail'}
           variant={tailing ? 'destructive' : 'secondary'}
-          onClick={() => {
-            if (!tailing) {
-              setEntries([]);
-            }
-            setTailing(!tailing);
-          }}
+          onClick={() => setMode(tailing ? 'paused' : 'tail')}
         />
       </div>
       {minimal && (

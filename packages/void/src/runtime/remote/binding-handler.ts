@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { base64ToBytes } from '../../shared/base64.ts';
+import { KV_METADATA_HEADER } from './kv-metadata.ts';
 import { R2_OBJECT_HEADER, parseR2Conditional, parseR2HttpMetadata } from './r2-conditions.ts';
 
 type BindingRequest = { binding: string };
@@ -54,21 +55,13 @@ function r2DeleteKeys(body: { key?: string; keys?: Array<string> }): Array<strin
  * Deployed user workers expose this so the proxy can dispatch D1/KV/R2 operations
  * via Workers for Platforms instead of the Cloudflare REST API (~1-5ms vs ~50-200ms).
  *
- * Authenticated via `x-void-internal` header against `env.__VOID_PROXY_TOKEN`.
+ * The caller admits only requests that proved the project token (`__VOID_PROXY_TOKEN`) at the
+ * runtime's entry, which deleted the header before app code ran (record 0103).
  * Response formats match the proxy's REST API responses, so ProxyClient
  * handles both paths.
  */
 export function createBindingHandler(env: Record<string, unknown>): Hono {
   const app = new Hono();
-
-  app.use('*', async (c, next) => {
-    const token = c.req.header('x-void-internal');
-    const expected = env.__VOID_PROXY_TOKEN as string | undefined;
-    if (!token || !expected || token !== expected) {
-      return c.json({ error: 'unauthorized' }, 403);
-    }
-    await next();
-  });
 
   // --- D1 ---
 
@@ -96,7 +89,11 @@ export function createBindingHandler(env: Record<string, unknown>): Hono {
       }
       case 'run': {
         const result = await stmt.run();
-        return c.json({ success: true, meta: result.meta });
+        return c.json({
+          results: result.results,
+          success: true,
+          meta: result.meta,
+        });
       }
       case 'all':
       default: {
@@ -139,36 +136,31 @@ export function createBindingHandler(env: Record<string, unknown>): Hono {
   app.post('/kv/get', async (c) => {
     const request = await readBindingRequest<
       KVNamespace,
-      { binding: string; key: string; type?: string }
+      { binding: string; key: string; type?: string; withMetadata?: boolean }
     >(c, env, requireKey);
     if (request instanceof Response) {
       return request;
     }
     const { body, binding: kv } = request;
-    const type = body.type ?? 'text';
-    if (type === 'json') {
-      const val = await kv.get(body.key, 'json');
-      return c.json(val);
+    const type =
+      body.type === 'json' || body.type === 'arrayBuffer' || body.type === 'stream'
+        ? body.type
+        : 'text';
+    let value: unknown;
+    if (body.withMetadata) {
+      const result = await kv.getWithMetadata(body.key, type as 'text');
+      value = result.value;
+      // Header values must be ASCII, and metadata can hold any text.
+      c.header(KV_METADATA_HEADER, encodeURIComponent(JSON.stringify(result.metadata)));
+    } else {
+      value = await kv.get(body.key, type as 'text');
     }
-    if (type === 'arrayBuffer') {
-      const val = await kv.get(body.key, 'arrayBuffer');
-      if (val === null) {
-        return c.json(null);
-      }
-      return new Response(val, {
-        headers: { 'content-type': 'application/octet-stream' },
+    if (value !== null && (type === 'arrayBuffer' || type === 'stream')) {
+      return c.body(value as ArrayBuffer | ReadableStream, 200, {
+        'content-type': 'application/octet-stream',
       });
     }
-    if (type === 'stream') {
-      const val = await kv.get(body.key, 'stream');
-      if (val === null) {
-        return c.json(null);
-      }
-      return new Response(val, {
-        headers: { 'content-type': 'application/octet-stream' },
-      });
-    }
-    return c.json(await kv.get(body.key, 'text'));
+    return c.json(value);
   });
 
   app.post('/kv/put', async (c) => {
@@ -181,6 +173,7 @@ export function createBindingHandler(env: Record<string, unknown>): Hono {
         base64?: boolean;
         expiration?: number;
         expiration_ttl?: number;
+        metadata?: unknown;
       }
     >(c, env, requireKey);
     if (request instanceof Response) {
@@ -194,6 +187,10 @@ export function createBindingHandler(env: Record<string, unknown>): Hono {
     if (body.expiration_ttl) {
       opts.expirationTtl = body.expiration_ttl;
     }
+    const hasMetadata = body.metadata !== undefined;
+    if (hasMetadata) {
+      opts.metadata = body.metadata;
+    }
 
     let value: string | ArrayBuffer;
     if (body.base64 && typeof body.value === 'string') {
@@ -203,7 +200,7 @@ export function createBindingHandler(env: Record<string, unknown>): Hono {
     }
 
     await kv.put(body.key, value, opts);
-    return c.json({ success: true });
+    return c.json({ success: true, ...(hasMetadata && { storedMetadata: true }) });
   });
 
   app.post('/kv/delete', async (c) => {

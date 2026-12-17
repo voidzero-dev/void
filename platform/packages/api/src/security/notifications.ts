@@ -25,6 +25,7 @@ import type { PlatformEmailEnv } from '../email.ts';
 import { generateId } from '../id.ts';
 import { projectRoleForUser } from '../project-access.ts';
 import { deployments, projects, projectZeroTrust, users } from '../schema.ts';
+import { readPublicApprovalMode } from '../zero-trust/configuration.ts';
 import {
   formatSecurityUsd,
   securityBudgetResetLabel,
@@ -374,7 +375,10 @@ export async function runSecurityNotifications(
   // A findings group is delivered as one; every other row on its own.
   const groups: Array<Array<Row>> = [];
   const byProject = new Map<string, Array<Row>>();
-  for (const row of due.filter((entry) => !stale.includes(entry))) {
+  for (const row of due) {
+    if (stale.includes(row)) {
+      continue;
+    }
     const projectId = row.kind === 'findings' ? row.project_id : null;
     const group = projectId === null ? undefined : byProject.get(projectId);
     if (group) {
@@ -992,6 +996,7 @@ async function deliverPublicHeld({ db, env, row }: DeliveryInput): Promise<Deliv
     blockerCount: request.blockers,
     noResultReason: noResult ? noResultReason(scan) : null,
     unreadFiles: noResult && request.held_reason === SECURITY_GATE_UNREAD_FILES,
+    publicApproval: await readPublicApprovalMode(db),
   });
 }
 
@@ -1391,5 +1396,3 @@ export async function hasPendingSecurityNotifications(db: Db): Promise<boolean> 
     .limit(1);
   return row !== undefined;
 }
-
-export type { SecurityNotificationKind };

@@ -35,10 +35,8 @@ In vinext apps, `middleware.ts` and `proxy.ts` also apply to files in `public/`.
 - **Environment variables:** TanStack Start, React Router, and vinext support validated values from [`void/env`](#environment-variables).
 - **Auth:** Use Better Auth’s integration for your framework.
 - **[Cron jobs](../../guide/jobs.md):** scheduled handlers via the `crons/` directory.
-- **[Queue consumers](../../guide/queues.md):** typed producers and consumers via the `queues/` directory.
+- **[Queue consumers](../../guide/queues.md):** define typed consumers in `queues/`. To run one locally, [send a batch to the dev server](../../guide/queues.md#local-development).
 - **Revalidation and prerendering:** configure them with [`routing.revalidate`](../../guide/edge/revalidation.md) and [`routing.prerender`](../../guide/edge/prerendering.md) in `void.config.ts`.
-
-To test a queue consumer in vinext, start the dev server and use the [manual queue trigger](../../guide/queues.md#local-development) with the port it prints and the token in `.void/dev-trigger-token`. Calling `send()` in dev or preview accepts the message without running the local consumer. Keep `queues/` and `env.ts` as they were at build time when using preview.
 
 For framework apps, Void revalidation caches public HTML document responses with both `void deploy` and `void deploy --platform cloudflare`. Client data requests continue to use the framework's own behavior. A response with `Set-Cookie` or `Cache-Control: private`, `no-store`, or `no-cache` is never shared.
 

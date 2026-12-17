@@ -6,7 +6,7 @@ type TsconfigHook = (config: Tsconfig) => Tsconfig | void;
 
 export type VoidSvelteKitTsconfigOptions = {
   /** Project root. Defaults to process.cwd(). */
-  root?: string;
+  root?: string | undefined;
 };
 
 /**

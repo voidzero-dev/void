@@ -30,6 +30,15 @@ function writeCompatConfig(root: string): void {
 }
 
 describe('inferProjectBindings', () => {
+  it('infers bindings used only in named Worker exports', () => {
+    const root = createTempRoot();
+    writeFileSync(
+      join(root, 'worker.exports.ts'),
+      "import { kv } from 'void/kv'; export class Greeting { hello() { return kv.get('message'); } }",
+    );
+    expect(inferProjectBindings(root).needsKV).toBe(true);
+  });
+
   it('infers namespace auth use across the project without mistaking fetch aliases for auth', () => {
     const root = createTempRoot();
     const file = join(root, 'src/client.ts');
@@ -188,6 +197,18 @@ describe('inferProjectBindings', () => {
       needsD1: true,
       needsLive: true,
     });
+  });
+
+  it('ignores nested node_modules during binding inference', () => {
+    const root = createTempRoot();
+    const fixture = join(root, 'src', 'fixtures', 'example');
+    const dependency = join(fixture, 'node_modules', 'dependency');
+
+    mkdirSync(dependency, { recursive: true });
+    writeFileSync(join(fixture, 'app.ts'), "import { kv } from 'void/kv';");
+    writeFileSync(join(dependency, 'index.ts'), "import { db } from 'void/db';");
+
+    expect(inferProjectBindings(root)).toMatchObject({ needsKV: true, needsD1: false });
   });
 
   it('keeps unrelated hidden directories out of .well-known inference', () => {

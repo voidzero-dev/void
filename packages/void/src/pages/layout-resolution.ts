@@ -1,4 +1,4 @@
-import type { LayoutDefinition, NamedLayoutDefinition } from './types.ts';
+import type { LayoutDefinition, NamedLayoutDefinition, PageScanResult } from './types.ts';
 
 type ResolvedLayoutEntry = {
   id: string;
@@ -126,7 +126,11 @@ export function resolveEffectiveLayoutEntries(
 
 /** Resolve effective layout chain accounting for named layout selection */
 export function resolveEffectiveLayoutChain(
-  page: { componentId: string; componentPath?: string; layout?: string | false },
+  page: {
+    componentId: string;
+    componentPath?: string | undefined;
+    layout?: string | false | undefined;
+  },
   layouts: Array<LayoutDefinition>,
   namedLayouts: Array<NamedLayoutDefinition>,
 ): Array<LayoutDefinition | NamedLayoutDefinition> {
@@ -141,4 +145,27 @@ export function resolveLayoutIds(
   namedLayouts: Array<NamedLayoutDefinition>,
 ): Array<string> {
   return resolveEffectiveLayoutEntries(page, layouts, namedLayouts).map((layout) => layout.id);
+}
+
+/**
+ * The root layout, when every page the Pages client renders is inside it. The client build adds
+ * it as an entry of its own, so Rolldown counts what it imports as loaded up front (`$initial`)
+ * rather than splitting it by which pages share each module. The client entry still imports it
+ * dynamically, so a layout that throws as it loads reaches the adapter's error recovery.
+ *
+ * A page with `layout = false`, an exclusive named layout or a named layout that replaces the root
+ * doesn't render it, so it stays an ordinary lazy import and its styles stay off that page. An
+ * island root layout (`layout.island.*`) only wraps island pages, which don't load the Pages
+ * client.
+ */
+export function clientEntryRootLayout(scan: PageScanResult): LayoutDefinition | undefined {
+  const root = scan.layouts.find((layout) => layout.directory === '');
+  if (!root || root.island) {
+    return undefined;
+  }
+  const rootId = toLayoutId(root);
+  const everyPage = scan.pages.every(
+    (page) => page.island || resolveLayoutIds(page, scan.layouts, scan.namedLayouts)[0] === rootId,
+  );
+  return everyPage ? root : undefined;
 }

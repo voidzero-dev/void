@@ -10,6 +10,7 @@ import {
   isStale,
   jsonEdgeKey,
   listIsrHosts,
+  markPagesJsonCachePolicy,
   markSharedCachePolicy,
   normalizeIsrPath,
   packIsrValue,
@@ -19,8 +20,15 @@ import {
   writeIsrCache,
 } from '@void/isr/runtime';
 import type { IsrCacheEnv, IsrCacheMetadata, RenderFn } from '@void/isr/runtime';
+import { Hono } from 'hono';
+import type { Context } from 'hono';
+import { matchedRoutes } from 'hono/route';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { PAGES_PROTOCOL_VERSION } from '../../../edge/src/pages-protocol.ts';
+import { serializePageData } from '../../src/pages/serialize.ts';
+import { createRoutingRuntime } from '../../src/runtime/routing/index.ts';
+import { createPageGetHandler, createPageRouteMarker } from '../../src/runtime/routing/pages.ts';
+import { createCspApp } from '../fixtures/csp-page-app.ts';
 
 // Collapsed self-host deployment id (baked as a compile-time literal on the real
 // worker). Every key in this suite is scoped by the shared v3 protocol.
@@ -823,6 +831,247 @@ describe('handleIsr', () => {
     expect(await edge.store.get(key)!.text()).toBe('<html>current-public-body</html>');
   });
 
+  describe('CSP nonce', () => {
+    // Page data would fill the Pages JSON variant of a stored page.
+    const PAGE_DATA = '{"component":"Post","props":{}}';
+
+    // A real secureHeaders render, or a Report-Only policy an app writes itself.
+    function nonceRender(header: 'secureHeaders' | 'Content-Security-Policy-Report-Only') {
+      if (header === 'secureHeaders') {
+        const { app } = createCspApp();
+        // The fixture leaves out the secure-headers types, which name this key.
+        app.get('*', (c) => {
+          c.header('x-void-page-data', PAGE_DATA);
+          return c.html(`<script nonce="${c.get('secureHeadersNonce' as never)}">1</script>`);
+        });
+        return vi.fn(async (request: Request) => app.fetch(request));
+      }
+      return vi.fn(async () => {
+        const nonce = crypto.randomUUID();
+        return new Response(`<script nonce="${nonce}">1</script>`, {
+          headers: {
+            'content-type': 'text/html',
+            [header]: `script-src 'nonce-${nonce}'`,
+            'x-void-page-data': PAGE_DATA,
+          },
+        });
+      });
+    }
+
+    it.each(['secureHeaders', 'Content-Security-Policy-Report-Only'] as const)(
+      'renders a nonce page from %s live on every request and never stores it',
+      async (header) => {
+        const { store, kv, delete: kvDelete } = createKvMock();
+        const env = makeEnv(kv);
+        const render = nonceRender(header);
+        const seen: Array<string> = [];
+        for (let i = 0; i < 2; i++) {
+          const { ctx, flush } = createCtx();
+          const response = (await handleIsr(htmlRequest(), env, ctx, OPTS, render))!;
+          const nonce = /'nonce-([^']+)'/.exec(
+            response.headers.get('Content-Security-Policy') ??
+              response.headers.get('Content-Security-Policy-Report-Only') ??
+              '',
+          )?.[1];
+          expect(nonce).toBeDefined();
+          expect(await response.text()).toBe(`<script nonce="${nonce}">1</script>`);
+          seen.push(nonce!);
+          await flush();
+        }
+        expect(render).toHaveBeenCalledTimes(2);
+        expect(seen[0]).not.toBe(seen[1]);
+        expect([...store.keys()].filter((k) => k.startsWith(isrPrefix(DPL)))).toEqual([]);
+        expect(edge.store.size).toBe(0);
+        // Nothing was cached, so a render needs no KV delete either.
+        expect(kvDelete).not.toHaveBeenCalled();
+      },
+    );
+
+    it('still caches a page whose policy uses hashes instead of a nonce', async () => {
+      const { kv } = createKvMock();
+      const env = makeEnv(kv);
+      const { render } = createRender(
+        () =>
+          new Response('<html>hashed</html>', {
+            headers: {
+              'content-type': 'text/html',
+              'Content-Security-Policy': "script-src 'self' 'sha256-abc'",
+            },
+          }),
+      );
+      const { ctx, flush } = createCtx();
+      await handleIsr(htmlRequest(), env, ctx, OPTS, render);
+      await flush();
+      expect(await readIsrCache(env, HOST, '/blog/post')).not.toBeNull();
+      expect(edge.store.has(htmlEdgeKey(HOST, '/blog/post', DPL))).toBe(true);
+    });
+
+    it('evicts a cached page and its JSON variant once a refresh sends a nonce', async () => {
+      const { kv, store } = createKvMock();
+      const env = makeEnv(kv);
+      seedEntry(store, '/blog/post', {
+        body: '<html>v1</html>',
+        createdAt: BASE - 20_000,
+        ttl: 10,
+      });
+      const jsonKey = jsonEdgeKey(HOST, '/blog/post', DPL);
+      const json = Response.json({ component: 'Post', props: {} });
+      markPagesJsonCachePolicy(json.headers);
+      edge.store.set(jsonKey, json);
+      const render = nonceRender('Content-Security-Policy-Report-Only');
+
+      const { ctx, flush } = createCtx();
+      const stale = await handleIsr(htmlRequest(), env, ctx, OPTS, render);
+      expect(stale!.headers.get('x-isr-cache')).toBe('STALE');
+      expect(await stale!.text()).toBe('<html>v1</html>');
+      await flush();
+      expect(await readIsrCache(env, HOST, '/blog/post')).toBeNull();
+      expect(edge.store.has(jsonKey)).toBe(false);
+
+      vi.setSystemTime(BASE + 86_400_000);
+      const next = await handleIsr(htmlRequest(), env, createCtx().ctx, OPTS, render);
+      expect(await next!.text()).toContain('<script nonce=');
+      expect(render).toHaveBeenCalledTimes(2);
+    });
+
+    it('renders a navigation live instead of serving a JSON entry from an older writer', async () => {
+      const { kv } = createKvMock();
+      // Writers before this policy stamped JSON entries like every other entry,
+      // including ones filled by a page with a nonce.
+      const json = Response.json({ component: 'Post', props: { v: 1 } });
+      markSharedCachePolicy(json.headers);
+      edge.store.set(jsonEdgeKey(HOST, '/blog/post', DPL), json);
+      const { render, spy } = createRender(() =>
+        Response.json(
+          { component: 'Post', props: { v: 2 } },
+          { headers: { 'X-VoidPages': 'true' } },
+        ),
+      );
+      const response = await handleIsr(
+        htmlRequest('/blog/post', {
+          'X-VoidPages': 'true',
+          'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
+        }),
+        makeEnv(kv),
+        createCtx().ctx,
+        OPTS,
+        render,
+      );
+      expect(await response!.json()).toEqual({ component: 'Post', props: { v: 2 } });
+      expect(spy).toHaveBeenCalledOnce();
+    });
+
+    it('answers navigations from cached HTML when its JSON entry is missing', async () => {
+      const { kv } = createKvMock();
+      const page = '{"component":"Post","props":{"v":1},"url":"/blog/post"}';
+      edge.store.set(
+        htmlEdgeKey(HOST, '/blog/post', DPL),
+        currentSharedCacheResponse(
+          new Response(
+            `<html><script id="__VOID_PAGE_DATA__" type="application/json">${page}</script></html>`,
+            {
+              headers: {
+                'content-type': 'text/html',
+                'Cache-Control': 'public, s-maxage=60, max-age=0, must-revalidate',
+              },
+            },
+          ),
+        ),
+      );
+      const { render, spy } = createRender(() => new Response('SHOULD-NOT-RENDER'));
+      for (let i = 0; i < 2; i++) {
+        const response = await handleIsr(
+          htmlRequest('/blog/post', {
+            'X-VoidPages': 'true',
+            'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
+          }),
+          makeEnv(kv),
+          createCtx().ctx,
+          OPTS,
+          render,
+        );
+        expect(response!.headers.get('X-VoidPages')).toBe('true');
+        expect(await response!.json()).toEqual(JSON.parse(page));
+      }
+      expect(spy).not.toHaveBeenCalled();
+      // Answered from the HTML, not written back.
+      expect(edge.store.has(jsonEdgeKey(HOST, '/blog/post', DPL))).toBe(false);
+    });
+
+    it('lets a purge during a navigation take effect for the next one', async () => {
+      const { kv } = createKvMock();
+      const htmlKey = htmlEdgeKey(HOST, '/blog/post', DPL);
+      const pageA = '{"component":"Post","props":{"v":"A"},"url":"/blog/post"}';
+      const pageB = { component: 'Post', props: { v: 'B' }, url: '/blog/post' };
+      edge.store.set(
+        htmlKey,
+        currentSharedCacheResponse(
+          new Response(
+            `<html><script id="__VOID_PAGE_DATA__" type="application/json">${pageA}</script></html>`,
+            { headers: { 'content-type': 'text/html' } },
+          ),
+        ),
+      );
+      // A publish purges the page right after this navigation reads the HTML.
+      const match = edge.match.getMockImplementation()!;
+      edge.match.mockImplementation(async (key) => {
+        const response = await match(key);
+        if (key === htmlKey) {
+          edge.store.clear();
+        }
+        return response;
+      });
+      const { render, spy } = createRender(() =>
+        Response.json(pageB, { headers: { 'X-VoidPages': 'true' } }),
+      );
+      const navigate = async () =>
+        (await handleIsr(
+          htmlRequest('/blog/post', {
+            'X-VoidPages': 'true',
+            'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
+          }),
+          makeEnv(kv),
+          createCtx().ctx,
+          OPTS,
+          render,
+        ))!;
+      expect(await (await navigate()).json()).toEqual(JSON.parse(pageA));
+      expect(await (await navigate()).json()).toEqual(pageB);
+      expect(spy).toHaveBeenCalledOnce();
+    });
+
+    it('renders live instead of serving a KV or edge entry stored with a nonce', async () => {
+      const { kv, store } = createKvMock();
+      const env = makeEnv(kv);
+      const headers = {
+        'content-type': 'text/html',
+        'Content-Security-Policy': "script-src 'self' 'nonce-stored'",
+      };
+      seedEntry(store, '/blog/post', {
+        headers,
+        body: '<script nonce="stored">1</script>',
+        createdAt: BASE,
+      });
+      const { render, spy } = createRender(
+        () => new Response('<html>live</html>', { headers: { 'content-type': 'text/html' } }),
+      );
+      const kvRun = createCtx();
+      const fromKv = await handleIsr(htmlRequest(), env, kvRun.ctx, OPTS, render);
+      expect(await fromKv!.text()).toBe('<html>live</html>');
+      expect(fromKv!.headers.get('x-isr-cache')).toBe('MISS');
+
+      store.clear();
+      edge.store.set(
+        htmlEdgeKey(HOST, '/blog/post', DPL),
+        currentSharedCacheResponse(new Response('<script nonce="stored">1</script>', { headers })),
+      );
+      const edgeRun = createCtx();
+      const fromEdge = await handleIsr(htmlRequest(), env, edgeRun.ctx, OPTS, render);
+      expect(await fromEdge!.text()).toBe('<html>live</html>');
+      expect(spy).toHaveBeenCalledTimes(2);
+    });
+  });
+
   it.each([undefined, '0', String(Number(PAGES_PROTOCOL_VERSION) + 1)])(
     'lets the backend negotiate serialization version %s even with a warm JSON cache',
     async (version) => {
@@ -975,6 +1224,46 @@ describe('handleIsr', () => {
     expect(edge.store.has(htmlEdgeKey(HOST, '/blog/post', DPL))).toBe(true);
     expect(edge.store.has(jsonEdgeKey(HOST, '/blog/post', DPL))).toBe(false);
   });
+
+  it.each([
+    ['asked how the page was requested', (c: Context) => c.isClientNavigation(), false],
+    ['only asked whether it renders a page', (c: Context) => c.isPageRequest(), true],
+  ])(
+    'stores a JSON variant for a document whose global middleware %s',
+    async (_, read, jsonVariant) => {
+      // A page app as the routing compiler generates it, with a framework
+      // renderer that embeds the page data in the HTML.
+      const app = new Hono();
+      const routing = createRoutingRuntime(app, { nodeTarget: true });
+      app.use(routing.contextMiddleware);
+      app.use(createPageRouteMarker(matchedRoutes, { notFoundPage: false }));
+      app.use(async (c, next) => {
+        read(c);
+        await next();
+      });
+      app.get(
+        '/blog/post',
+        createPageGetHandler({
+          componentId: 'Blog',
+          load: async () => ({ loader: () => ({ title: 'Post' }) }),
+          render: async (page) =>
+            `<html><script id="__VOID_PAGE_DATA__" type="application/json">${serializePageData(page)}</script></html>`,
+          assets: async () => ({ css: '', body: '', preloads: '' }),
+          headConfig: undefined,
+          renderOptions: { renderMode: 'server' },
+        }),
+      );
+      const { kv } = createKvMock();
+      const { ctx, flush } = createCtx();
+      const response = await handleIsr(htmlRequest(), makeEnv(kv), ctx, OPTS, async (request) =>
+        app.fetch(request),
+      );
+      await flush();
+      expect(response!.status).toBe(200);
+      expect(edge.store.has(htmlEdgeKey(HOST, '/blog/post', DPL))).toBe(true);
+      expect(edge.store.has(jsonEdgeKey(HOST, '/blog/post', DPL))).toBe(jsonVariant);
+    },
+  );
 
   it('bypasses a cached JSON variant that belongs to another build', async () => {
     const { kv } = createKvMock();
@@ -1358,6 +1647,29 @@ describe('handleIsr', () => {
     expect(
       await handleIsr(
         htmlRequest('/blog/post', { 'Cf-Access-Jwt-Assertion': 'signed-access-assertion' }),
+        makeEnv(kv),
+        ctx,
+        OPTS,
+        render,
+      ),
+    ).toBeNull();
+
+    expect(edge.match).not.toHaveBeenCalled();
+    expect(getWithMetadata).not.toHaveBeenCalled();
+    expect(edge.put).not.toHaveBeenCalled();
+    expect(put).not.toHaveBeenCalled();
+    expect(spy).not.toHaveBeenCalled();
+    expect(tasks).toHaveLength(0);
+  });
+
+  it('bypasses all shared ISR work for a request with a platform Access identity', async () => {
+    const { kv, getWithMetadata, put } = createKvMock();
+    const { render, spy } = createRender(() => new Response('private profile'));
+    const { ctx, tasks } = createCtx();
+
+    expect(
+      await handleIsr(
+        htmlRequest('/blog/post', { 'Void-Access-Sub': 'person-id' }),
         makeEnv(kv),
         ctx,
         OPTS,

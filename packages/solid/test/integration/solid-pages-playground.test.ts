@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Browser, Page } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
@@ -25,17 +25,81 @@ import {
   defineSharedPagePrefetchHmrTest,
   defineSharedIslandTests,
 } from '../../../../test/pages-island-contract.ts';
+import {
+  registerSharedLiveStatusDevTest,
+  writeLiveStatusFixture,
+} from '../../../../test/pages-live-contract.ts';
 
 declare global {
   interface Window {
     __boundClickData?: string;
     __boundClickEventType?: string;
+    __formResultReads?: Array<unknown>;
   }
 }
 
 type StampedElement = HTMLElement & { __stamp?: number };
 
 const ROOT = join(import.meta.dirname, '..', '..', '..', '..');
+
+/**
+ * A page whose form submits to a `reload: false` action, for the ordering of the result and the
+ * success flags. Written into the isolated copy: the playground source stays what users run.
+ */
+const FORM_RESULT_PAGE = {
+  'index.server.ts': `import { object, string } from 'valibot';
+import { defineHandler, definePageAction } from 'void';
+
+export const loader = defineHandler(() => ({}));
+
+export const actions = {
+  report: definePageAction(
+    defineHandler.withValidator({ body: object({ reason: string() }) })((_c, { body }) => ({
+      remaining: 2,
+      reason: body.reason,
+    })),
+    { reload: false },
+  ),
+};
+`,
+  'index.tsx': `import { createEffect } from 'solid-js';
+import { Form, useForm } from '@void/solid';
+
+declare global {
+  interface Window {
+    __formResultReads?: Array<unknown>;
+  }
+}
+
+export default function FormResultPage() {
+  const form = useForm('/form-result?report', { reason: 'spam' });
+
+  // Whatever a reader of the success flag sees is what the router published for this submit.
+  createEffect(() => {
+    if (form.wasSuccessful) {
+      window.__formResultReads = [...(window.__formResultReads ?? []), form.result];
+    }
+  });
+
+  return (
+    <Form form={form}>
+      <output data-testid="form-result">{JSON.stringify(form.result)}</output>
+      <button type="submit" disabled={form.pending}>
+        Report
+      </button>
+    </Form>
+  );
+}
+`,
+};
+
+function writeFormResultFixture(root: string): void {
+  const dir = join(root, 'pages/form-result');
+  mkdirSync(dir);
+  for (const [file, source] of Object.entries(FORM_RESULT_PAGE)) {
+    writeFileSync(join(dir, file), source);
+  }
+}
 // Both server groups build and serve one isolated copy of the playground, never its source.
 let fixture: IsolatedPlayground;
 let DEV_BASE: string;
@@ -46,6 +110,8 @@ let browser: Browser;
 beforeAll(async () => {
   fixture = createIsolatedPlayground(ROOT, 'playground/solid-pages');
   writeHeadOverrideFixture(fixture.root, 'solid');
+  writeLiveStatusFixture(fixture.root, 'solid');
+  writeFormResultFixture(fixture.root);
   browser = await launchPagesBrowser();
 });
 
@@ -201,6 +267,22 @@ function registerClientTests(getBase: () => string, coverage: 'smoke' | 'full') 
       await page.context().close();
     }
   });
+
+  it('publishes a page action result before the success flags flip', async () => {
+    const page = await newPage();
+    try {
+      await page.goto(BASE + '/form-result');
+      await waitForHydration(page);
+      await page.click('button[type="submit"]');
+      await page.waitForFunction(() => (window.__formResultReads?.length ?? 0) > 0);
+
+      expect(await page.evaluate(() => window.__formResultReads)).toEqual([
+        { remaining: 2, reason: 'spam' },
+      ]);
+    } finally {
+      await page.context().close();
+    }
+  });
 }
 
 describe('solid-pages client (dev)', () => {
@@ -235,6 +317,7 @@ describe('solid-pages client (dev)', () => {
   });
 
   registerSharedDevSsrTest({ getBase: () => DEV_BASE, framework: 'Solid' });
+  registerSharedLiveStatusDevTest({ getBase: () => DEV_BASE, getBrowser: () => browser });
 
   defineClientTests(() => DEV_BASE, 'smoke');
   defineSharedIslandTests(

@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
@@ -156,6 +157,44 @@ it('sets the user for one run', async () => {
   });
 });
 
+it('typechecks and serves a built Pages app through void/testing in vp test', async () => {
+  const { root, cleanup } = createIsolatedPlayground(repository, 'playground/react-pages');
+  try {
+    writeTest(
+      root,
+      `import { expect, it } from 'vite-plus/test';
+import { createTestApp, type TestApp, type TestAppLog, type TestAppOptions } from 'void/testing';
+
+it('serves the home page and the health route', async () => {
+  const options: TestAppOptions = { vars: { TEST_MODE: true } };
+  await using app: TestApp = await createTestApp(options);
+  const page: Response = await app.fetch('/');
+  const logs: ReadonlyArray<TestAppLog> = app.logs;
+  expect(page.status, JSON.stringify(logs)).toBe(200);
+  expect(await page.text()).toContain('This is the React Pages playground.');
+  expect(await (await app.fetch('/api/health')).json()).toEqual({ status: 'ok' });
+  expect(app.env.TEST_MODE).toBe(true);
+});
+`,
+    );
+    execFileSync('vp', ['build'], { cwd: root, env: appTestEnv, stdio: 'pipe' });
+    writeFileSync(
+      join(root, 'tsconfig.test.json'),
+      JSON.stringify({ extends: './tsconfig.json', include: ['tests/app.test.ts'] }),
+    );
+    execFileSync(
+      process.execPath,
+      [join(repository, 'node_modules/tsrs/bin/tsrs'), '--project', 'tsconfig.test.json'],
+      { cwd: root, env: appTestEnv, stdio: 'pipe' },
+    );
+    const { code, output } = await runAppTests(root);
+    expect(code, output).toBe(0);
+    expect(output).toContain('1 passed');
+  } finally {
+    cleanup();
+  }
+}, 60_000);
+
 describe('vp test with rooms in a Void app', () => {
   let playground: IsolatedPlayground;
 
@@ -185,9 +224,8 @@ it('relays a chat message to everyone in the room', async () => {
   );
 });
 
-// onClose broadcasts to every socket, including the one closing, and workerd throws on send()
-// to it. Expected to fail until broadcast() skips closed sockets.
-it.fails('tells the room when a member leaves', async () => {
+// onClose broadcasts while workerd still lists the closing socket, and send() throws on it.
+it('tells the room when a member leaves', async () => {
   const room = t.room('/ws/chat/[room]', { params: { room: 'lobby' } });
   const ada = await room.connect();
   const grace = await room.connect();
@@ -212,7 +250,7 @@ it.fails('tells the room when a member leaves', async () => {
 
     expect(code, output).toBe(0);
     // CI forces color, which splits the summary with escape codes.
-    expect(stripVTControlCharacters(output)).toMatch(/1 passed \| 1 expected fail/);
+    expect(stripVTControlCharacters(output)).toMatch(/2 passed/);
   }, 120_000);
 });
 

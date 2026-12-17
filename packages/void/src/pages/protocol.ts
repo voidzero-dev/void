@@ -15,18 +15,19 @@ import { executeComposedHandler, getHandlerComposition } from '../runtime/handle
 import type { HandlerLeaf, LoaderValidationOptions } from '../runtime/handler/composition.ts';
 import type { CloudBindings, CloudContext } from '../runtime/handler/index.ts';
 import { isConvertedResponse } from '../runtime/handler/response.ts';
+import type { ClientAssetTags } from '../runtime/routing/assets.ts';
 import { isPrerender } from '../runtime/routing/prerender-context.ts';
+import { isPlainObject } from '../shared/plain-object.ts';
 import type { StandardSchemaV1 } from '../standard-schema.ts';
 import { hasActionKey, pageActionTargetId, searchWithoutActionKey } from './action-key.ts';
 import { pagesBuildId } from './build-id.ts';
 import { DEFERRED, separateDeferred } from './defer.ts';
 import type { ResolvedDeferredGroup } from './defer.ts';
-import { isPlainObject } from './form-value-equality.ts';
 import {
   absolutizeHead,
-  applyTitleTemplate,
   nonceAttr,
   resolveHead,
+  resolvePageTitle,
   resolveTitleTemplate,
   renderBodyAttrs,
   renderHeadToString,
@@ -35,15 +36,19 @@ import {
 import type { HeadConfig } from './head.ts';
 import { requestNonce } from './nonce.ts';
 import { withLoaderNotFoundDecision } from './not-found-context.ts';
+import { logPageError } from './page-error-log.ts';
+import { requestPageErrorId } from './page-error.ts';
+import { setPageNonce } from './page-nonce.ts';
+import { recordPageRenderModules } from './render-imports.ts';
 import {
   hasDocumentProps,
-  installRequestKind,
-  installRequestKindDefaults,
+  isPageDataRequest,
   resolvesDeferredInline,
+  withLoaderRequestKind,
 } from './request-kind.ts';
 import { escapeScriptJson } from './script-json.ts';
 import { serializePageData } from './serialize.ts';
-import type { DevCssAsset, PageRenderMode } from './types.ts';
+import type { DevCssAsset, PageError, PageRenderMode } from './types.ts';
 import { decodePagePath } from './url.ts';
 import { ValidationError } from './validation-error.ts';
 
@@ -59,32 +64,32 @@ export function safeJsonStringify(value: unknown): string {
 
 export type PageObject = {
   /** Build-only server document; never bootstraps an interactive Pages root. */
-  documentOnly?: boolean;
+  documentOnly?: boolean | undefined;
   /**
    * The loader asked how the page was requested, so these props are the full page
    * load's. A client navigation fetches its own page data instead of reusing them.
    */
-  documentProps?: true;
+  documentProps?: true | undefined;
   component: string;
   props: Record<string, unknown>;
   params: Record<string, string>;
   /** The loader's validated query when the page opts into sharing it. */
-  query?: Record<string, unknown>;
+  query?: Record<string, unknown> | undefined;
   shared: Record<string, unknown>;
   url: string;
   errors: Record<string, string> | null;
   /** The resolved head, with the `titleTemplate` its title used for client-side titles. */
-  head?: HeadConfig;
+  head?: HeadConfig | undefined;
   /**
    * The head without the page's own `head()`: site and middleware defaults. Sent when
    * it differs from `head` in apps with `clientProps` pages, which render without a
    * request and reset the head to it.
    */
-  defaultHead?: HeadConfig;
-  deferred?: Array<string>;
-  deferredKeys?: Record<string, string>;
+  defaultHead?: HeadConfig | undefined;
+  deferred?: Array<string> | undefined;
+  deferredKeys?: Record<string, string> | undefined;
   /** Error message per failed deferred group in a prefetch payload. */
-  deferredErrors?: Record<string, string>;
+  deferredErrors?: Record<string, string> | undefined;
 };
 
 export type PageRenderResult = string | ReadableStream<Uint8Array>;
@@ -107,40 +112,49 @@ type PageHandler = ((c: CloudContext) => unknown | Promise<unknown>) | undefined
 type PageHeadHandler =
   | ((c: CloudContext, props: Record<string, unknown>) => HeadConfig | undefined)
   | undefined;
-type BoundaryHeadHandler = (
-  c: CloudContext,
-  props: { error: { status: number; message: string } },
-) => HeadConfig | undefined;
+type BoundaryHeadHandler = (c: CloudContext, props: { error: PageError }) => HeadConfig | undefined;
 type PageRequestContext = Context | CloudContext;
 type PageRenderOptions = {
-  renderMode?: PageRenderMode;
+  renderMode?: PageRenderMode | undefined;
   /** Dev server build: rejected deferred props keep their raw error message. */
-  dev?: boolean;
+  dev?: boolean | undefined;
   /**
    * Whether the page publishes the query its loader validated. Off unless the
    * page sets `export const exposeQuery = true`, since a schema's output can be
    * data the loader never chose to send.
    */
-  exposeQuery?: boolean;
-  querySchema?: StandardSchemaV1;
+  exposeQuery?: boolean | undefined;
+  querySchema?: StandardSchemaV1 | undefined;
   /** Send `defaultHead` with the page, for client navigations that render without a request. */
-  defaultHead?: boolean;
-  boundaries?: {
-    notFound?: string;
-    notFoundErrors?: Array<string>;
-    errors: Array<string>;
-    /** Loads a boundary's `.server` companion, by plan id. Added at runtime, never serialized. */
-    loadHeads?: Readonly<Record<string, () => Promise<{ head?: BoundaryHeadHandler }>>>;
-  };
+  defaultHead?: boolean | undefined;
+  boundaries?:
+    | {
+        notFound?: string | undefined;
+        notFoundErrors?: Array<string> | undefined;
+        errors: Array<string>;
+        /** Loads a boundary's `.server` companion, by plan id. Added at runtime, never serialized. */
+        loadHeads?:
+          | Readonly<Record<string, () => Promise<{ head?: BoundaryHeadHandler | undefined }>>>
+          | undefined;
+      }
+    | undefined;
 };
 type AssetTags = {
   css: string;
   preloads: string;
   body: string;
-  devCss?: Array<DevCssAsset>;
-  devCssNonce?: string;
+  devCss?: Array<DevCssAsset> | undefined;
+  devCssNonce?: string | undefined;
   /** The request's CSP nonce from Hono's `secureHeaders`, for inline tags a renderer adds. */
-  nonce?: string;
+  nonce?: string | undefined;
+  importedCss?: ClientAssetTags['importedCss'] | undefined;
+  /**
+   * Stylesheet tags for the lazy components the render has loaded so far, once they finish
+   * loading and rendering, leaving out what `css` and earlier calls include. A renderer adds them
+   * to the head after it renders. One whose render can fail partway passes `stopped`, which
+   * resolves on failure and ends the wait.
+   */
+  renderedCss?: ((stopped?: Promise<unknown>) => Promise<string>) | undefined;
 };
 type RenderPage = (
   pageObj: PageObject,
@@ -158,12 +172,8 @@ type GetAssetTags = (
   nonce: string | undefined,
 ) => Promise<AssetTags>;
 
-function isPagesRequest(c: CloudContext): boolean {
-  return c.req.header('x-voidpages') === 'true';
-}
-
 function needsPageReload(c: CloudContext): boolean {
-  if (!isPagesRequest(c)) {
+  if (!isPageDataRequest(c)) {
     return false;
   }
   // A tab that outlived its deployment holds chunks that are gone. Its next GET
@@ -314,21 +324,35 @@ function adjustDevCssCsp(c: CloudContext, headers: Headers, nonce: string | unde
   return headers;
 }
 
-function prepareAssetTags(assetTags: AssetTags, nonce: string | undefined): AssetTags {
-  if (!assetTags.devCss || assetTags.devCss.length === 0) {
-    return { ...assetTags, nonce };
-  }
-  const styleNonce = nonce ?? crypto.randomUUID().replaceAll('-', '');
-  return {
-    ...assetTags,
-    css: [assetTags.css, serializeDevCssAssets(assetTags.devCss, styleNonce)]
-      .filter(Boolean)
-      .join('\n'),
+function prepareAssetTags(
+  assetTags: AssetTags,
+  nonce: string | undefined,
+  readRenderModules: (stopped?: Promise<unknown>) => Promise<Array<string>>,
+): AssetTags {
+  const prepared: AssetTags = { ...assetTags, nonce };
+  const styleNonce = assetTags.devCss ? (nonce ?? crypto.randomUUID().replaceAll('-', '')) : '';
+  const withDevCss = (css: string, devCss: Array<DevCssAsset> | undefined): string => {
+    if (!devCss?.length) {
+      return css;
+    }
     // A policy can list the app's nonce for scripts only, so the style directive
     // still gets checked. One that already allows the nonce stays unchanged.
-    devCssNonce: styleNonce,
-    nonce,
+    prepared.devCssNonce = styleNonce;
+    return [css, serializeDevCssAssets(devCss, styleNonce)].filter(Boolean).join('\n');
   };
+  prepared.css = withDevCss(assetTags.css, assetTags.devCss);
+  const { importedCss } = assetTags;
+  if (importedCss) {
+    prepared.renderedCss = async (stopped) => {
+      const modules = await readRenderModules(stopped);
+      if (modules.length === 0) {
+        return '';
+      }
+      const added = await importedCss(modules);
+      return withDevCss(added.css, added.devCss);
+    };
+  }
+  return prepared;
 }
 
 function attachRenderErrorAssetTags(error: unknown, assetTags: AssetTags): never {
@@ -385,9 +409,14 @@ async function renderPageHtml(
   getAssetTags: GetAssetTags,
 ): Promise<{ html: PageRenderResult; assetTags: AssetTags }> {
   const nonce = requestNonce(c);
+  if (nonce) {
+    setPageNonce(nonce);
+  }
+  const readRenderModules = recordPageRenderModules();
   const assetTags = prepareAssetTags(
     await getAssetTags(c.req.raw, c.env, componentId, nonce),
     nonce,
+    readRenderModules,
   );
   // Keep the request origin in render context, rather than serialized navigation URLs.
   const html =
@@ -523,9 +552,8 @@ async function runLoader(
   if (!handler) {
     return render({});
   }
-  installRequestKind(c);
-  try {
-    return await runPageHandler(handler, c, async (leaf) => {
+  return withLoaderRequestKind(c, () =>
+    runPageHandler(handler, c, async (leaf) => {
       let result: unknown;
       let validatedQuery: ValidatedPageQuery | undefined;
       let queryUrl: string | undefined;
@@ -583,12 +611,8 @@ async function runLoader(
         throw error;
       }
       return render(props, validatedQuery);
-    });
-  } finally {
-    // Middleware around the page, such as after `await next()`, answers as it
-    // does elsewhere and cannot make every Pages response vary on Purpose.
-    installRequestKindDefaults(c);
-  }
+    }),
+  );
 }
 
 function isRecoverableHttpException(error: unknown): error is HTTPException {
@@ -613,8 +637,19 @@ export function isPageResponseError(error: unknown): error is Pick<HTTPException
   );
 }
 
-/** Recover HTTP failures outside the loader leaf without executing application code again. */
-export async function recoverPageHttpException(
+/** Failures of boundary rendering itself, which another recovery attempt would repeat. */
+const unrenderableBoundaries = new WeakSet<Error>();
+function boundaryRenderFailure(cause: unknown): Error {
+  const error = new Error('Unable to render Pages error boundary', { cause });
+  unrenderableBoundaries.add(error);
+  return error;
+}
+
+/**
+ * Recover failures outside the loader leaf, such as a middleware throw, without executing
+ * application code again. An error that carries its own response keeps it.
+ */
+export async function recoverPageFailure(
   error: unknown,
   c: PageRequestContext,
   renderFn: RenderPage,
@@ -622,7 +657,11 @@ export async function recoverPageHttpException(
   configHead?: HeadConfig,
   options?: PageRenderOptions,
 ): Promise<Response | undefined> {
-  if (!isRecoverableHttpException(error) || c.finalized) {
+  if (
+    (isPageResponseError(error) && !isRecoverableHttpException(error)) ||
+    (error instanceof Error && unrenderableBoundaries.has(error)) ||
+    c.finalized
+  ) {
     return undefined;
   }
   const context = asCloudContext(c);
@@ -654,7 +693,7 @@ async function boundaryPageHead(
     const titleTemplate = resolveTitleTemplate(configHead, middlewareHead, declared);
     return {
       ...resolved,
-      title: applyTitleTemplate(titleTemplate, defaultTitle),
+      title: resolvePageTitle({ page: defaultTitle, template: titleTemplate }),
       ...(titleTemplate && { titleTemplate }),
     };
   };
@@ -671,7 +710,7 @@ async function boundaryPageHead(
         return head;
       }
     } catch (failure) {
-      console.error(failure);
+      logPageError(c.req.raw, props.error.status, failure, 'error page head failed');
     }
   }
   return build(undefined);
@@ -723,8 +762,11 @@ async function renderPageFailure(
     message = error.message;
   }
   if (error && !notFound && !recoverHttpError) {
-    console.error(error);
+    logPageError(c.req.raw, status, error);
   }
+  const id = requestPageErrorId(c.req.raw);
+  let stack = options?.dev && error instanceof Error ? error.stack : undefined;
+  let lastFailure: unknown;
   const shared = (c.get('shared') as Record<string, unknown> | undefined) ?? {};
   const middlewareHead = c.get('headDefaults');
   let head: HeadConfig | undefined;
@@ -733,7 +775,7 @@ async function renderPageFailure(
     head = resolveRequestHead(c, configHead, middlewareHead, undefined);
     serializePageData({ shared, head });
   } catch (cause) {
-    throw new Error('Unable to render Pages error boundary', { cause });
+    throw boundaryRenderFailure(cause);
   }
   const url = requestPathWithSearch(c);
   let query: Record<string, unknown> | undefined;
@@ -754,7 +796,9 @@ async function renderPageFailure(
       continue;
     }
     attempted.add(component);
-    const props = { error: { status, message } };
+    const props = {
+      error: { status, message, id, origin: 'server', ...(stack && { stack }) } satisfies PageError,
+    };
     const page: PageObject = {
       component,
       props,
@@ -780,7 +824,7 @@ async function renderPageFailure(
     };
     try {
       let response: Response;
-      if (isPagesRequest(c) && options?.renderMode !== 'island') {
+      if (isPageDataRequest(c) && options?.renderMode !== 'island') {
         response = pageJsonResponse(c, page);
       } else {
         const { html, assetTags } = await renderPageHtml(
@@ -826,13 +870,15 @@ async function renderPageFailure(
       }
       return new Response(c.req.method === 'HEAD' ? null : response.body, { status, headers });
     } catch (failure) {
-      console.error(failure);
+      logPageError(c.req.raw, 500, failure, 'error page failed');
+      lastFailure = failure;
       status = 500;
       message =
         options?.dev && failure instanceof Error ? failure.message : 'Internal Server Error';
+      stack = options?.dev && failure instanceof Error ? failure.stack : undefined;
     }
   }
-  throw new Error('Unable to render Pages error boundary');
+  throw boundaryRenderFailure(lastFailure);
 }
 
 /**
@@ -938,7 +984,7 @@ function renderedResponse(
  * Anything else is logged and, outside dev, replaced with a generic message so
  * internal details (SQL, hostnames, URLs) do not reach the page.
  */
-function deferredErrorMessage(err: unknown, dev: boolean): string {
+function deferredErrorMessage(c: CloudContext, err: unknown, dev: boolean): string {
   const message = err instanceof Error ? err.message : String(err);
   if (
     err &&
@@ -948,7 +994,7 @@ function deferredErrorMessage(err: unknown, dev: boolean): string {
   ) {
     return message;
   }
-  console.error(err);
+  logPageError(c.req.raw, 500, err, 'deferred prop failed');
   return dev ? message : 'Internal Server Error';
 }
 
@@ -971,7 +1017,7 @@ function streamDeferredResponse(
   const pendingChunks = entries.map(([group, { resolver }]) =>
     resolver(c)
       .then((data) => formatResolved(group, data))
-      .catch((err: unknown) => formatRejected(group, deferredErrorMessage(err, dev))),
+      .catch((err: unknown) => formatRejected(group, deferredErrorMessage(c, err, dev))),
   );
 
   (async () => {
@@ -1135,7 +1181,7 @@ async function runPageGet(
         }
 
         // Island pages always render HTML — no Inertia JSON navigation
-        if (renderMode !== 'island' && isPagesRequest(c)) {
+        if (renderMode !== 'island' && isPageDataRequest(c)) {
           // Prefetch and prerender requests: resolve all deferred props inline
           // (plain JSON, no streaming).
           if (resolvesDeferredInline(c) && hasDeferred) {
@@ -1157,7 +1203,11 @@ async function runPageGet(
                     }
                   }
                 } catch (err) {
-                  (deferredErrors ??= {})[group] = deferredErrorMessage(err, options?.dev === true);
+                  (deferredErrors ??= {})[group] = deferredErrorMessage(
+                    c,
+                    err,
+                    options?.dev === true,
+                  );
                   for (const key of keys) {
                     delete resolvedProps[key];
                   }
@@ -1310,7 +1360,7 @@ async function runPageMutation(
     mutationHandler &&
     '__pageActionResult' in mutationHandler &&
     mutationHandler.__pageActionResult === true &&
-    isPagesRequest(c) &&
+    isPageDataRequest(c) &&
     !needsPageReload(c) &&
     requestedTargetId === pageActionTargetId(new URL(c.req.url))
   ) {
@@ -1359,7 +1409,7 @@ async function runPageMutation(
         async (props, validatedQuery) => {
           const pageObj = buildMutationPageObj(stripDeferred(props), errors, validatedQuery);
           varyPagesResponse(c);
-          if (isPagesRequest(c)) {
+          if (isPageDataRequest(c)) {
             return pageJsonResponse(c, pageObj);
           }
           const { html, assetTags } = await renderPageHtml(

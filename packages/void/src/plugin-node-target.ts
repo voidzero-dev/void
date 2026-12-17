@@ -11,7 +11,7 @@ import { PRECOMPRESSED_ASSET_DIR, precompressAssets } from './precompress-assets
 import { readProjectPaths } from './project-paths.ts';
 
 /** Imports that require CF bindings and are not available in Node.js mode. */
-export const CF_ONLY_IMPORTS: Array<string> = [
+const CF_ONLY_IMPORTS: Array<string> = [
   'void/db',
   'void/kv',
   'void/auth',
@@ -295,13 +295,13 @@ export function nodeTargetPlugin(
         honoMiddleware(
           async () => {
             const mod = (await server.ssrLoadModule('virtual:void-routes')) as {
-              default: {
-                fetch(request: Request, env: { ASSETS: typeof assets }): Promise<Response>;
-              };
+              __voidServeNode(request: Request, env: { ASSETS: typeof assets }): Promise<Response>;
               __voidIsDirectoryDenial?: HonoApp['__voidIsDirectoryDenial'];
             };
             return {
-              fetch: (request: Request) => mod.default.fetch(request, { ASSETS: assets }),
+              // Nothing stands in front of the dev server, so it enters the runtime as the built
+              // Node server and Workers do (record 0103).
+              fetch: (request: Request) => mod.__voidServeNode(request, { ASSETS: assets }),
               __voidIsDirectoryDenial: mod.__voidIsDirectoryDenial,
             };
           },

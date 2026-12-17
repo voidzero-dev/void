@@ -843,7 +843,7 @@ describe('writeWorkerdOutput', () => {
     write(join(build.clientDir, 'assets/pages-client-abc.js.map'), '{}');
     writeWorkerdOutput(build.root, build);
 
-    // workerd reads no source map, and each holds the source of the app.
+    // workerd reads no source map, and each can hold the source of the app.
     expect(files(join(build.output, 'worker'))).toEqual(['assets/chunk-abc.js', 'index.js']);
     expect(files(build.workerDir)).toEqual(
       expect.arrayContaining(['assets/chunk-abc.js.map', 'index.js.map']),

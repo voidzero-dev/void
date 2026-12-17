@@ -6,7 +6,7 @@
 import { SECURITY_ERRORS } from '../../packages/platform/src/security-policy.ts';
 import { STAGING_API } from './kitchen-sink-staging-env-setup.ts';
 
-export const PRODUCTION_API = 'https://api.void.cloud';
+const PRODUCTION_API = 'https://api.void.cloud';
 /** The route the fixture plants; the scan must report a finding in it. */
 export const PLANTED_FILE = 'routes/api/users/search.ts';
 const OPERATOR_SESSION_LIFE_MS = 60 * 60 * 1000; // What the server gives.
@@ -743,7 +743,7 @@ function likelyCauses(detail: ScanDetail, read: Findings): Array<string> {
     // The scanner adds the note when at least one module has no usable map.
     causes.push(
       planted === 'absent'
-        ? `At least one Worker module had no source map (coverage note ${NO_SOURCE_MAPS}) and the scan input had no ${PLANTED_FILE}, so the scan saw the planted route only as bundled code${seen}. Check that the Worker build emits .map modules.`
+        ? `At least one Worker module had no source map (coverage note ${NO_SOURCE_MAPS}) and the scan input had no ${PLANTED_FILE}, so the scan saw the planted route only as bundled code${seen}. Check that the Worker build emits .map modules and an original sources file beside the Worker directory, which the CLI uploads with them.`
         : `At least one Worker module had no source map (coverage note ${NO_SOURCE_MAPS})${seen}. Whether the scan input had ${PLANTED_FILE} is unknown, because its file list was unreadable or partial.`,
     );
   } else if (planted === 'absent' && input !== null) {

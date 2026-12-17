@@ -1,14 +1,20 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { CloudflareWorkerInspectionError } from '@void/deploy-cloudflare';
+import {
+  CloudflareWorkerInspectionError,
+  cloudflareCommandDiagnostic,
+  isWorkerNotFound,
+} from '@void/deploy-cloudflare';
 import type { CloudflareCommandResult, ExistingCloudflareWorker } from '@void/deploy-cloudflare';
 import { isCI as ciInfoIsCI } from 'ci-info';
+import { chooseCloudflareAccount } from './cloudflare-account-picker.ts';
 import {
   CloudflareAuthenticationError,
   cloudflareCredentialOverrides,
   ensureCloudflareAuthentication,
   parseCloudflareAuthSession,
 } from './cloudflare-auth.ts';
+import type { CloudflareAuthSession } from './cloudflare-auth.ts';
 import {
   describeCloudflareChildFailure,
   formatCloudflareChildFailure,
@@ -24,7 +30,6 @@ import {
   SelfHostFirstDeployError,
   SelfHostSecretListError,
 } from './env-validation.ts';
-import { isCancel, select } from './interactive-prompts.ts';
 import { getErrorMessage } from './output.ts';
 import { writeProvisionedWranglerConfig } from './wrangler.ts';
 
@@ -145,37 +150,122 @@ export async function chooseCloudflareDeployAccount(options: {
     runWrangler: (operation, capture) => options.runWrangler(operation, { capture }),
     configPath: existsSync(options.configPath) ? options.configPath : undefined,
   });
-  const accounts = session.accounts;
-  let account = accounts[0];
-  if (accounts.length > 1) {
-    if (!process.stdin.isTTY || !process.stdout.isTTY) {
-      throw new Error(
-        'Multiple Cloudflare accounts are available. Set CLOUDFLARE_ACCOUNT_ID in CI, or run `void init` interactively to choose one.',
-      );
-    }
-    const accountId = await select({
-      message: 'Choose a Cloudflare account:',
-      initialValue: account.id,
-      options: accounts.map((candidate) => ({
-        value: candidate.id,
-        label: candidate.name,
-        hint: candidate.id,
-      })),
-    });
-    if (isCancel(accountId) || typeof accountId === 'symbol') {
-      throw new Error('Cloudflare account selection was cancelled.');
-    }
-    account = accounts.find((candidate) => candidate.id === accountId) ?? account;
-  }
-  if (options.persist !== false) {
-    writeProvisionedWranglerConfig(
-      options.root,
-      { accountId: account.id },
-      { configPath: options.configPath },
-    );
-  }
-  log.step(`Configured Cloudflare account: ${account.name}`);
+  const account = await chooseCloudflareAccount({
+    session,
+    interactive: Boolean(process.stdin.isTTY && process.stdout.isTTY),
+    multipleAccountsMessage:
+      'Multiple Cloudflare accounts are available. Set CLOUDFLARE_ACCOUNT_ID in CI, or run `void init` interactively to choose one.',
+    cancelledMessage: 'Cloudflare account selection was cancelled.',
+    save: (chosen) => {
+      if (options.persist !== false) {
+        writeProvisionedWranglerConfig(
+          options.root,
+          { accountId: chosen.id },
+          { configPath: options.configPath },
+        );
+      }
+    },
+  });
   return account.id;
+}
+
+/**
+ * Cloudflare refused the credential for this account: code 9109, or code 10000 with its
+ * "Authentication error" message. Only Cloudflare's code and message count, never other text in
+ * the diagnostic such as a request path or Worker name, and code 10000 alone isn't enough.
+ */
+export function isCloudflareAccessDenied(errorCode: number | undefined, text: string): boolean {
+  return (
+    errorCode === 9109 ||
+    // cf prints the code first. The operation runner expands [10000] to [code: 10000].
+    (errorCode === 10_000 &&
+      (/\[(?:code: )?10000\] Authentication error\b/i.test(text) ||
+        /\bAuthentication error \[code: 10000\]/i.test(text)))
+  );
+}
+
+/** Name the account, the identity Cloudflare refused when known, and how to switch. */
+export function formatCloudflareAccountAccessDenied(
+  accountId: string,
+  session?: CloudflareAuthSession | null,
+): string {
+  const account = session?.accounts.find((entry) => entry.id === accountId);
+  const target = account ? `${account.name} (${accountId})` : accountId;
+  const [credential] = cloudflareCredentialOverrides();
+  const profile = session?.profile && session.profile !== 'default' ? session.profile : undefined;
+  const user = session?.email ? ` as ${session.email}` : '';
+  let identity: string | undefined;
+  let fix: string;
+  if (credential?.endsWith('_API_KEY')) {
+    identity = `Void is using the Global API Key in ${credential}${user}.`;
+    fix = `Set ${credential} and its email to a key for a user who can access Workers in account ${accountId}, or unset them and set a CLOUDFLARE_API_TOKEN for that account, then retry.`;
+  } else if (credential) {
+    identity = `Void is using the token in ${credential}.`;
+    fix = `Set ${credential} to a token that can access Workers in account ${accountId}, then retry.`;
+  } else {
+    // cf can bind a named profile to the project directory; login re-authenticates that profile.
+    identity = profile
+      ? `Void is signed in to Cloudflare${user} through the cf profile "${profile}", which this project uses.`
+      : user
+        ? `Void is signed in to Cloudflare${user}.`
+        : undefined;
+    fix = `Run \`void cloudflare login\` in this project and sign in${profile ? ` to the "${profile}" profile` : ''} as a user who can access Workers in account ${accountId}, or set a CLOUDFLARE_API_TOKEN for that account, then retry.`;
+  }
+  return [
+    `Cloudflare refused access to Workers in account ${target}.`,
+    ...(identity ? [identity] : []),
+    fix,
+  ].join(' ');
+}
+
+/** The session behind a refused Cloudflare call, so its error can name the user and account. */
+export async function readCloudflareDeploySession(
+  runWrangler: DeployWranglerRun,
+  configPath: string,
+): Promise<CloudflareAuthSession | null> {
+  const identity = await runWrangler(
+    { type: 'auth.whoami', configPath: existsSync(configPath) ? configPath : undefined },
+    { capture: true },
+  );
+  return isCleanCloudflareExit(identity) ? parseCloudflareAuthSession(identity.data) : null;
+}
+
+/**
+ * Read the Worker's deployments in the deployment account before anything is built or created.
+ * A session can list an account and still be refused its Workers, which would otherwise only
+ * surface after provisioning, at the activation snapshot. Returns false after logging a refusal;
+ * any other failure is left to the later steps that report it.
+ */
+export async function confirmCloudflareWorkerAccess(options: {
+  accountId: string;
+  configPath: string;
+  workerName: string;
+  runWrangler: DeployWranglerRun;
+}): Promise<boolean> {
+  const read = await options.runWrangler(
+    {
+      type: 'deployments.status',
+      configPath: existsSync(options.configPath) ? options.configPath : undefined,
+      workerName: options.workerName,
+    },
+    { capture: true },
+  );
+  if (isCleanCloudflareExit(read) || isWorkerNotFound(read) || read.signal || read.error) {
+    return true;
+  }
+  const diagnostic =
+    cloudflareCommandDiagnostic({ status: read.status, stdout: '', stderr: read.stderr }) ?? '';
+  if (!isCloudflareAccessDenied(read.errorCode, diagnostic)) {
+    return true;
+  }
+  const session = await readCloudflareDeploySession(options.runWrangler, options.configPath);
+  log.error(
+    [
+      `deploy: ${formatCloudflareAccountAccessDenied(options.accountId, session)} Nothing was built or created.`,
+      ...(diagnostic ? ['', diagnostic] : []),
+    ].join('\n'),
+  );
+  return false;
 }
 
 /** Non-interactive when CI is detected or stdin/stdout is not a TTY. */

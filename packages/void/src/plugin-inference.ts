@@ -27,7 +27,7 @@ import { scanWorkflowModules } from './workflows/scan.ts';
 const SOURCE_GLOB = `**/*.{${ROUTE_EXTENSIONS.join(',')},astro}`;
 
 /** Framework class determines integration depth. */
-export type FrameworkClass = 'a' | 'b' | 'c';
+type FrameworkClass = 'a' | 'b' | 'c';
 
 export type DetectedFramework = {
   name: string;
@@ -197,7 +197,7 @@ export function inferProjectBindings(
     return globSync(patterns, {
       cwd: dirPath,
       absolute: true,
-      ignore: [join(prefix, '**/node_modules/**'), DECLARATION_GLOB],
+      ignore: ['**/node_modules/**', DECLARATION_GLOB],
     });
   };
   const addFile = (file: string): void => {
@@ -243,6 +243,9 @@ export function inferProjectBindings(
     }
   }
 
+  if (!scanDirs && paths.workerExports) {
+    addFile(paths.workerExports);
+  }
   const ssrEntry = getSsrServerEntryPath(root, paths);
   if (ssrEntry) {
     addFile(ssrEntry);

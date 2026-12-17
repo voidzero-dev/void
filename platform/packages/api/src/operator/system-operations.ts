@@ -15,6 +15,7 @@ import type { Db } from '../db.ts';
 import { isDevBypass } from '../env.ts';
 import type { ApiEnv } from '../env.ts';
 import { getRequestsDataset, queryTopProjectTraffic } from '../routes/usage.ts';
+import { resolveProjectDispatchLimits } from '../routing.ts';
 import { OperatorError } from './common.ts';
 
 /** Derive the base cloud domain from the API request hostname.
@@ -108,8 +109,7 @@ export async function getTopProjectsLastHour(db: Db, env: ApiEnv['Bindings']) {
     return [];
   }
 
-  // One unit from the shared Cloudflare read budget. Like an Analytics Engine
-  // error, a busy platform shows no top projects instead of failing the overview.
+  // Distinguish unavailable analytics from an hour with no traffic.
   let topTraffic: Awaited<ReturnType<typeof queryTopProjectTraffic>>;
   try {
     topTraffic = await queryTopProjectTraffic(
@@ -122,9 +122,12 @@ export async function getTopProjectsLastHour(db: Db, env: ApiEnv['Bindings']) {
     );
   } catch (error) {
     if (error instanceof PlatformBusyError) {
-      return [];
+      return null;
     }
     throw error;
+  }
+  if (topTraffic === null) {
+    return null;
   }
   if (topTraffic.length === 0) {
     return [];
@@ -227,7 +230,7 @@ export async function systemOverview(db: Db, env: ApiEnv['Bindings']) {
     systemOverviewBase(db, env),
     getTopProjectsLastHour(db, env),
   ]);
-  return { ...base, topProjects };
+  return { ...base, topProjects: topProjects ?? [] };
 }
 
 export async function systemOverviewBase(db: Db, env: ApiEnv['Bindings']) {
@@ -256,6 +259,7 @@ export async function cliVersionStats(db: Db) {
 }
 
 export async function backfillPlatformQueueTokens(
+  db: Db,
   env: ApiEnv['Bindings'],
   dryRun = false,
   cursor?: unknown,
@@ -268,6 +272,7 @@ export async function backfillPlatformQueueTokens(
     apiToken: env.CF_API_TOKEN,
     dispatchNamespace: env.DISPATCH_NAMESPACE ?? DEFAULT_DISPATCH_NAMESPACE,
     jwtSecret: env.JWT_SECRET,
+    resolveLimits: (projectId) => resolveProjectDispatchLimits(db, projectId),
     dryRun,
     cursor,
   });

@@ -128,6 +128,9 @@ export async function renderPage(pageObj, assetTags, requestUrl) {
       stores: null,
     },
   });
+  // Svelte renders synchronously, so a lazy component renders its pending state here, but the
+  // import it started still adds its CSS.
+  const renderedCss = (await assetTags.renderedCss?.()) ?? "";
 
   const pageData = serializePageData(pageObj);
   const headHtml = pageObj.head ? renderHeadToString(pageObj.head, assetTags.nonce) : "";
@@ -136,7 +139,7 @@ export async function renderPage(pageObj, assetTags, requestUrl) {
 
   return \`<!doctype html>
 <html\${htmlAttrs}>
-<head>\${headHtml}\${head}\${assetTags.css}\${assetTags.preloads}</head>
+<head>\${headHtml}\${head}\${assetTags.css}\${renderedCss}\${assetTags.preloads}</head>
 <body\${bodyAttrs}>
   \${pageObj.documentOnly ? "" : '<script id="__VOID_PAGE_DATA__" type="application/json">' + pageData + '</script>'}
   <div id="app">\${html}</div>
@@ -222,7 +225,7 @@ const { router, initialPageData, initialComponent, initialLayouts, start, commit
     onNavigationChange(navigation) {
       navigationStore.set(navigation);
     },
-  }).catch(error => { if (Object.keys(boundaryManifest.plans).length) showTerminalPageError(undefined, { error, dev: import.meta.env.DEV }); throw error; });
+  }).catch(error => { showTerminalPageError(undefined, { error, dev: import.meta.env.DEV }); throw error; });
 
 const reactiveRouter = createRouterFacade(router, () => routeUrl, () => routeParams, () => routeQuery);
 

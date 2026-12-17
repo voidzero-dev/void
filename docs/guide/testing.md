@@ -1,21 +1,95 @@
 ---
-description: 'Run tests with Vitest and Vite+, use local D1, KV and R2 bindings, and test email with the built-in harnesses.'
+description: 'Test a built Worker over HTTP, run functions against local D1, KV and R2, and test rooms and email with Vitest.'
 outline: deep
 ---
 
 # Testing
 
-Void apps use [Vitest](https://vitest.dev/). With Vite+, run your tests with:
+Void apps use [Vitest](https://vitest.dev/) through Vite+. Run your tests with:
 
 ```sh
 vp test
 ```
 
-Import `it`, `expect`, and other test APIs from `vite-plus/test`. If you chose Vite instead of Vite+, install `vitest` as a dev dependency and use `vitest` for both the imports and command.
+Import `it`, `expect`, and other test APIs from `vite-plus/test`. If you added Void to an existing project that uses plain Vite, install `vitest` as a dev dependency and use `vitest` for both the imports and command.
 
 Vitest uses your `vite.config.ts`. Imports such as `void/*` and `@schema` work without extra test configuration.
 
 Put tests in `tests/` or beside the code they test in `src/`. Keep them out of [convention directories](../reference/structure.md) such as `routes/` and `pages/`, where Void would treat them as app routes.
+
+Use [`createTestEnv()`](#bindings) to call functions in Node.js with local bindings or a test user. Use [`createTestApp()`](#built-app) to send HTTP requests through the built Worker's middleware, routes, pages and assets.
+
+## Test a built app {#built-app}
+
+Build the app before running the tests. `createTestApp()` serves the default Worker from `.cloudflare/output/` in a local Workers runtime. Run the build again after changing the app, even in watch mode.
+
+```sh
+vp build
+vp test run
+```
+
+This works with Void Pages (React, Vue, Svelte and Solid), TanStack Start, React Router and vinext. You can test [prerendered Pages](./ssg.md) with `output: 'static'` alongside dynamic routes. Static sites without a Worker, Node.js, Bun and Deno targets, SvelteKit, Nuxt, Analog and Astro are unsupported.
+
+For example, in an app with email and password sign-up enabled, protect a profile route with [`requireAuth()`](./auth.md).
+
+```ts
+// routes/api/profile.ts
+import { defineHandler } from 'void';
+import { requireAuth } from 'void/auth';
+
+export const GET = defineHandler((c) => ({ email: requireAuth(c).email }));
+```
+
+Check that the route rejects a signed-out visitor. Then sign up through Better Auth and send the session cookie with the next request.
+
+```ts
+// tests/profile.test.ts
+import { afterAll, beforeAll, beforeEach, expect, it } from 'vite-plus/test';
+import { createTestApp, type TestApp } from 'void/testing';
+
+let app: TestApp;
+beforeAll(async () => {
+  app = await createTestApp();
+});
+beforeEach(() => app.reset());
+afterAll(() => app.dispose());
+
+it('requires a session', async () => {
+  expect((await app.fetch('/api/profile')).status).toBe(401);
+});
+
+it('returns the signed-in email', async () => {
+  const signUp = await app.fetch('/api/auth/sign-up/email', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', origin: app.url.origin },
+    body: JSON.stringify({
+      name: 'Ada',
+      email: 'ada@example.com',
+      password: 'correct horse battery',
+    }),
+  });
+  expect(signUp.status, JSON.stringify(app.logs)).toBe(200);
+  const cookie = signUp.headers
+    .getSetCookie()
+    .map((value) => value.split(';')[0])
+    .join('; ');
+  const profile = await app.fetch('/api/profile', { headers: { cookie } });
+  expect(await profile.json()).toEqual({ email: 'ada@example.com' });
+});
+```
+
+If a request returns `500`, check `app.logs` for runtime messages and uncaught errors. Each entry has a `level` and a `message`.
+
+### Test data and configuration
+
+- `createTestApp()` uses the current directory. Pass `root` to select another project. In a D1 app, it applies your migrations and creates the Better Auth tables when auth is enabled. Void supplies a test-only `BETTER_AUTH_SECRET` unless you pass one.
+- Your auth config reads the same vars as the Worker, so the Better Auth tables include any fields it adds. If a var changes those tables, give it the same value in the environment of `vp build`. The build fixes the columns Better Auth uses, so a mismatch makes auth requests fail, such as sign-up with `422`.
+- Pass required values with `createTestApp({ vars: { API_KEY: 'test', LIMIT: 3, ENABLED: true } })`. Strings, finite numbers and booleans can override vars and secrets. Resource bindings such as D1 and KV cannot be replaced. The Worker reads no values from `.env`, `.dev.vars` or the shell, so secrets you don't pass stay unset.
+- For PostgreSQL or MySQL, pass a test database URL in `vars.DATABASE_URL`. Void doesn't migrate or reset that database, so create its tables, including the Better Auth tables, before the tests run. Void omits Hyperdrive bindings without a local connection string. If you configured one, unset `CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_<BINDING>` in the shell before testing. Void stops startup or reset if that variable would override the configured connection.
+- Use a local queue producer such as `app.env.QUEUE_INBOX` for `queues/inbox.ts`. As in preview, Void skips names reserved by your env schema.
+- Use `app.env` to seed or inspect bindings and `app.url` to connect a browser or WebSocket client. Read both inside the test. After use, `app.reset()` starts a fresh Worker, replaces the bindings, reapplies migrations and clears the logs. The URL can change. The first reset does nothing if you haven't used `fetch`, `env` or `url`.
+- Only the app's default Worker runs. Calls to other Workers through service bindings fail, including auxiliary Workers. Sandboxes aren't available, so `getSandbox()` fails with a missing binding error.
+- Bindings run locally where possible. Calls to remote-only bindings such as Workers AI fail with a stub error. The Worker runs outside Node.js, so `vi.mock()` cannot replace its imports. To intercept the Worker's outbound HTTP requests, mock `globalThis.fetch` in Node.js with `vi.spyOn(globalThis, 'fetch')` or MSW.
 
 ## Bindings {#bindings}
 
@@ -55,9 +129,11 @@ it('adds a user', async () => {
 });
 ```
 
-`createTestEnv()` creates the D1, KV and R2 bindings that your app uses under your configured binding names, plus any that a Wrangler config declares. It applies `db/migrations/*.sql` to D1 and, when auth is enabled, creates the Better Auth tables as `vp dev` does. Bindings live in memory, so each test file starts empty. `t.reset()` empties them in place: it deletes every row, keeps the migrated schema, and sets AUTOINCREMENT IDs back to where your migrations left them. If a test changed the schema, or your migrations add triggers, the reset rebuilds the database from your migrations. The binding objects in `t.env` stay the same. Await any binding work a test starts, such as a multipart upload, before the reset: work still running can write to a binding after it was emptied.
+`createTestEnv()` provides the app’s D1, KV and R2 bindings under their configured names, including bindings declared in Wrangler config. It applies `db/migrations/*.sql` and creates Better Auth tables when auth is enabled. Each test file gets its own in-memory resources.
 
-Each `t.run()` call runs like one request. Inside it, `void/db`, `void/kv` and `void/storage` reach the test bindings, and `setSession()` and `getBookmark()` work. Use `t.env` to reach the bindings directly, for example `t.env.DB` to prepare rows.
+Call `t.reset()` between tests to clear KV and R2 and restore D1 to its state just after migrations, including seed rows and AUTOINCREMENT counters. The bindings in `t.env` keep their identity. Await pending writes and multipart uploads before resetting so they finish in the test that started them.
+
+Wrap calls to `void/db`, `void/kv` and `void/storage` in `t.run()`. Each call gets its own request context, including support for `setSession()` and `getBookmark()`. To prepare a fixture directly, use the underlying binding in `t.env`, such as `t.env.DB`.
 
 Pass `user` to make `getUser()` return a signed-in user for one call, or `session` for `getSession()`. This doesn't run Better Auth.
 
@@ -129,9 +205,53 @@ it('counts visits', async () => {
 });
 ```
 
+### Request state {#request-state}
+
+Each `t.run()` is one request, so [request locals](./request-state.md) start fresh in every call. With the [request cache](./request-state.md#a-request-cache) from the guide:
+
+```ts
+// src/request-cache.test.ts
+import { expect, it, vi } from 'vite-plus/test';
+import { createTestEnv } from 'void/testing';
+import { cached } from './request-cache';
+
+it('loads a key once per request', async () => {
+  const t = await createTestEnv();
+  const load = vi.fn(async () => ({ name: 'Ada' }));
+  await t.run(async () => {
+    await cached('author:ada', load);
+    await cached('author:ada', load);
+  });
+  await t.run(() => cached('author:ada', load));
+  expect(load).toHaveBeenCalledTimes(2);
+  await t.dispose();
+});
+```
+
+### Background work {#background-work}
+
+`t.run()` resolves once your function and the work it passed to [`waitUntil()`](./server-routing.md#background-work) finish, so you can assert what that work did. It rejects with the first failure.
+
+Work that a room or Durable Object starts in the test's local Worker goes to that object's own `waitUntil`, so `t.run()` doesn't wait for it.
+
+```ts
+// src/posts.test.ts
+import { expect, it } from 'vite-plus/test';
+import { createTestEnv } from 'void/testing';
+import { listAudits } from './audit';
+import { updatePost } from './posts';
+
+it('records an audit event for each update', async () => {
+  const t = await createTestEnv();
+  await t.run(() => updatePost('12', 'Hello'));
+  expect(await t.run(() => listAudits())).toEqual([{ event: 'post.updated', id: '12' }]);
+  await t.dispose();
+});
+```
+
 ## Rooms {#rooms}
 
-`t.room()` connects to a room from `routes/` the way a browser would. Pass `rooms: true` to `createTestEnv()`: it builds the app's rooms and runs them as they run in `vp dev`, sharing the env's database. The build is cached in `node_modules/.cache/void`, so only the first test file after you change a room, a file it imports, an env file or your Vite config waits for it. Adding a file that an `import.meta.glob()` pattern matches or editing `tsconfig.json` doesn't rebuild it; delete `node_modules/.cache/void` after those changes.
+To test a chat broadcast, connect two users to the same room, send a message from one and inspect what the other received. Pass `rooms: true` to `createTestEnv()` to run the room in a local Worker with the test database.
 
 For example, with the chat room from the [WebSockets guide](./websockets.md#defineroom) and the `ada` user from above:
 
@@ -167,14 +287,16 @@ it('turns away signed-out users', async () => {
 - Address a room by its route pattern and `params`, as with [`getRoom()`](./websockets.md#server-side-actions). The same params reach the same room.
 - `connect()` runs `onBeforeConnect` and `onConnect`. `user` and `session` set what `getUser()` and `getSession()` return in the room; in an app without auth, `connect()` rejects them. `response` is set when `onBeforeConnect` turns the connection away. When a hook throws, `connect()` rejects with its error.
 - `send()` resolves once the room has handled the event and its replies have arrived. It rejects when `onMessage` throws.
-- `received` lists the events the room sent to the connection, including broadcasts. `closed` holds the code and reason once either side closes the connection.
+- `received` lists the events the room sent to the connection, including broadcasts. [Binary messages](./websockets.md#binary-messages) arrive as a `Uint8Array`, and `send()` takes one. `closed` holds the code and reason once either side closes the connection.
 - `close()` closes from the client side and waits for `onClose`.
 - `room.actions` calls the room's actions the way `getRoom()` does: without a signed-in user, with arguments and results copied.
 - `t.reset()` empties every room's storage and closes open connections with code `1012`, without running `onClose`.
 
-Room code runs in the Workers runtime, not in the test's process. `vi.mock()`, spies and fake timers don't reach it, and the debugger and coverage don't see it. To mock a module that a room imports, test the module on its own.
+The room runs in a separate Worker. Use `received`, `response` and `closed` to observe it from the test. For assertions that need `vi.mock()`, spies, fake timers, debugger access or test-process coverage, test the imported module on its own.
 
-Rooms see your `env.ts` values, your D1, KV and R2 bindings, and `vars` that are strings, numbers or booleans. Pass the values a room reads in `vars`; reading an `env.ts` value with no default and no var throws. Other bindings, such as queues, aren't available to them. The build uses the `resolve` and `define` settings from your Vite config but not its plugins, so a room that depends on a Vite plugin to compile won't build. Middleware doesn't run, so the test sets the user.
+Rooms can read D1, KV, R2 and `env.ts` values. Supply required values without defaults through `vars`, using strings, numbers or booleans. Other bindings, including queues, are unavailable. The build uses the Vite config’s `resolve` and `define` settings. Rooms that need a Vite plugin to compile require a different test setup. Set the user in `connect()` because middleware does not run.
+
+Test files reuse the room build until a room, an imported file, an env file or the Vite config changes. If you edit `tsconfig.json` or add a file matched by `import.meta.glob()`, delete `node_modules/.cache/void/testing` to rebuild.
 
 ## Email {#email}
 

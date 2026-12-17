@@ -1,14 +1,22 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join, toSlash } from 'pathslash';
 
+/** Whether `dir` is the root of an installed Void package. */
+export function isVoidPackageDir(dir: string): boolean {
+  try {
+    const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as { name?: unknown };
+    return pkg.name === 'void';
+  } catch {
+    // Missing, unreadable or malformed: not a Void package.
+    return false;
+  }
+}
+
 export function getPackageDir(): string {
   let dir = toSlash(import.meta.dirname);
   for (let i = 0; i < 5; i++) {
-    if (existsSync(join(dir, 'package.json'))) {
-      const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as { name?: unknown };
-      if (pkg.name === 'void') {
-        return dir;
-      }
+    if (isVoidPackageDir(dir)) {
+      return dir;
     }
     dir = join(dir, '..');
   }
@@ -23,6 +31,17 @@ export function getOwnVersion(): string {
     throw new Error('The installed Void package is missing its version.');
   }
   return manifest.version;
+}
+
+export function getVoidPeerDependencyRange(name: string): string {
+  const manifest = JSON.parse(readFileSync(join(getPackageDir(), 'package.json'), 'utf8')) as {
+    peerDependencies?: Record<string, unknown>;
+  };
+  const range = manifest.peerDependencies?.[name];
+  if (typeof range !== 'string') {
+    throw new Error(`The installed Void package is missing its ${name} peer dependency.`);
+  }
+  return range;
 }
 
 // Agent configs: project-local skillsDir and how to detect presence in the project root.

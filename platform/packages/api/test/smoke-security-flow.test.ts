@@ -21,7 +21,7 @@ const other = (id: string, status: string, trigger = 'deploy') => ({
   trigger,
   projectId: `p-${id}`,
   project: `app-${id}`,
-  model: '@cf/deepseek-ai/deepseek-v4.1-flash-1017',
+  model: '@cf/deepseek-ai/deepseek-v4.1-flash-1214',
 });
 const cancel = (id: string) => `POST /operator/v1/security/scans/${id}/cancel {}`;
 type Handler = (body: Record<string, unknown>) => unknown;
@@ -261,10 +261,10 @@ describe('security smoke flow', () => {
       calls.indexOf('POST /operator/v1/security/policy {"mode":"disabled","expectedRevision":8}'),
     );
     expect(log).toContain(
-      "Scan old of project app-old (deploy, @cf/deepseek-ai/deepseek-v4.1-flash-1017) is already running; this run's scan may wait for it.",
+      "Scan old of project app-old (deploy, @cf/deepseek-ai/deepseek-v4.1-flash-1214) is already running; this run's scan may wait for it.",
     );
     expect(log).toContain(
-      'Canceled Scan ks of project app-ks (deploy, @cf/deepseek-ai/deepseek-v4.1-flash-1017): it exists only because this run turned scanning on.',
+      'Canceled Scan ks of project app-ks (deploy, @cf/deepseek-ai/deepseek-v4.1-flash-1214): it exists only because this run turned scanning on.',
     );
   });
 
@@ -784,7 +784,7 @@ describe('security smoke diagnosis', () => {
     expect(log).toContain('Canceled scan ss_1: it cannot report the planted bug.');
     expect(block(log)).toContain('  sessions: unknown (no runner status for this scan)');
     expect(log).toContain(
-      `Security smoke failed: Scan ss_1 cannot report the planted bug: its input has no ${PLANTED_FILE}. Likely cause: At least one Worker module had no source map (coverage note no-source-maps) and the scan input had no ${PLANTED_FILE}, so the scan saw the planted route only as bundled code (e.g. _worker/assets/search-B1.js, _worker/index.js). Check that the Worker build emits .map modules.`,
+      `Security smoke failed: Scan ss_1 cannot report the planted bug: its input has no ${PLANTED_FILE}. Likely cause: At least one Worker module had no source map (coverage note no-source-maps) and the scan input had no ${PLANTED_FILE}, so the scan saw the planted route only as bundled code (e.g. _worker/assets/search-B1.js, _worker/index.js). Check that the Worker build emits .map modules and an original sources file beside the Worker directory, which the CLI uploads with them.`,
     );
   });
 

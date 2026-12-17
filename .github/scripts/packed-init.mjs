@@ -10,7 +10,7 @@ function quote(value) {
 /** Drive a real terminal using the OS PTY utility, without a native npm dependency. */
 export function runPty(
   argv,
-  { cwd, env, prompts, timeoutMs = 240_000, onOutput = (data) => process.stdout.write(data) },
+  { cwd, env, prompts, timeoutMs = 240_000, onOutput = (data) => void process.stdout.write(data) },
 ) {
   assert(
     ['darwin', 'linux'].includes(process.platform),
@@ -118,17 +118,10 @@ export function runPty(
   });
 }
 
-export async function initializePackedProject(
-  directory,
-  framework,
-  manager,
-  version,
-  toolchain = 'vite',
-) {
+async function initializePackedProject(directory, framework, manager, version) {
   const frameworks = ['react', 'vue', 'svelte', 'solid'];
   assert(frameworks.includes(framework), 'Unknown Pages framework');
   assert(['npm', 'pnpm'].includes(manager), 'Unknown package manager');
-  assert(['vite', 'vite-plus'].includes(toolchain), 'Unknown toolchain');
   assert(
     /^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?(?:\+[A-Za-z0-9.-]+)?$/.test(version),
     'Invalid package version',
@@ -153,10 +146,6 @@ export async function initializePackedProject(
     env,
     prompts: [
       { text: 'Initialize a git repository?', response: '\r' },
-      {
-        text: 'Choose a Pages scaffold toolchain:',
-        response: toolchain === 'vite-plus' ? '\r' : '\u001b[B\r',
-      },
       {
         text: 'Choose a Pages framework to scaffold:',
         response: '\u001b[B'.repeat(frameworks.indexOf(framework)) + '\r',

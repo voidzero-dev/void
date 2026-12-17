@@ -1,7 +1,7 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { writeProjectBrowserRateOverride } from '../browser-rate.ts';
 import { generateId } from '../id.ts';
-import { getProjectQueueName } from '../naming.ts';
+import { queueRouteKey } from '../routing-records.ts';
 import {
   projects,
   deployments,
@@ -15,8 +15,40 @@ import type { Resource } from '../types.ts';
 import { terminateBuildsForProject } from './builds.ts';
 import type { TerminatedBuild } from './builds.ts';
 import type { Db, DbOrTx } from './client.ts';
+import { holdDeletedProjectNames } from './projects.ts';
 
 // --- Resources ---
+
+/**
+ * Queues the revocation of every active Git token in the project's Artifacts namespaces, so a
+ * previous owner's tokens stop working after a transfer. Call inside the transfer's transaction.
+ * Each transfer gets its own jobs, keyed by its ownership period, because a job already running
+ * may have passed repositories where tokens were minted since.
+ */
+export async function requestArtifactsTokenRevocation(
+  tx: DbOrTx,
+  projectId: string,
+  ownershipPeriodId: string,
+): Promise<void> {
+  const namespaces = await tx
+    .select({ namespace: resources.cf_id })
+    .from(resources)
+    .where(and(eq(resources.project_id, projectId), eq(resources.type, 'artifacts')));
+  if (namespaces.length === 0) {
+    return;
+  }
+  await tx
+    .insert(projectCleanupJobs)
+    .values(
+      namespaces.map(({ namespace }) => ({
+        target: `artifacts-tokens:${projectId}:${namespace}:${ownershipPeriodId}`,
+        project_id: projectId,
+        kind: 'artifacts-tokens' as const,
+        payload: { namespace },
+      })),
+    )
+    .onConflictDoNothing();
+}
 
 export async function createResource(
   db: Db,
@@ -70,6 +102,16 @@ export function cleanupJobsForResource(
   if (resource.type === 'container') {
     return [];
   }
+  if (resource.type === 'artifacts') {
+    return [
+      {
+        target: `artifacts-namespace:${projectId}:${resource.cf_id}`,
+        project_id: projectId,
+        kind: 'artifacts-namespace',
+        payload: { namespace: resource.cf_id },
+      },
+    ];
+  }
   const jobs: Array<ProjectCleanupJobInput> = [
     {
       target: `cf-resource:${projectId}:${resource.type}:${resource.cf_id}`,
@@ -85,7 +127,7 @@ export function cleanupJobsForResource(
     },
   ];
   if (resource.type === 'queue') {
-    const key = `queue:${getProjectQueueName(projectId, resource.binding_name)}`;
+    const key = queueRouteKey(projectId, resource.binding_name);
     jobs.push({
       target: `routing-key:${projectId}:${key}`,
       project_id: projectId,
@@ -140,7 +182,11 @@ export async function deleteProjectCascade(
     // lock is caught by terminateBuildsForProject; one that lost the race blocks
     // until this tx commits, then finds the project (and its ON DELETE CASCADE
     // github_connections row) gone and creates nothing.
-    await tx.execute(sql`SELECT id FROM ${projects} WHERE id = ${projectId} FOR UPDATE`);
+    const [project] = await tx
+      .select()
+      .from(projects)
+      .where(eq(projects.id, projectId))
+      .for('update');
     // Terminalize + capture in-flight builds BEFORE deleting their rows. The build
     // row is the only durable handle the reaper/cancel path uses to stop a running
     // container DO; once the row is gone the DO (or a GitHub Actions runner) would
@@ -175,6 +221,10 @@ export async function deleteProjectCascade(
     await tx.delete(builds).where(eq(builds.project_id, projectId));
     await tx.delete(deployments).where(eq(deployments.project_id, projectId));
     await writeProjectBrowserRateOverride(tx, projectId, null);
+    // A concurrent teardown may have removed the row and held its names already.
+    if (project) {
+      await holdDeletedProjectNames(tx, project);
+    }
     await tx.delete(projects).where(eq(projects.id, projectId));
     return { cancelledBuilds: cancelled, deletedResources };
   });

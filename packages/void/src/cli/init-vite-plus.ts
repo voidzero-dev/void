@@ -1,12 +1,15 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'pathslash';
-import { parseDocument } from 'yaml';
+import { isNode, parseDocument } from 'yaml';
+import type { Document } from 'yaml';
 import { getPackageDependencies, readPackageJson } from '../shared/package-json.ts';
 import { PACKAGE_MANAGERS, VITE_PLUS_CORE } from '../shared/package-managers.ts';
 import type { ConfigEdit, PackageManager } from '../shared/package-managers.ts';
 import { SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES } from './template.ts';
 
 type JsonObject = Record<string, unknown>;
+
+const VITE_PLUS_CORE_PREFIX = 'npm:@voidzero-dev/vite-plus-core@';
 
 /**
  * Resolve a project's catalog reference before invoking npx outside its
@@ -75,7 +78,12 @@ export function configureVitePlusScaffold(
     ...edit,
     value: edit.value === VITE_PLUS_CORE ? core : edit.value,
   }));
-  for (const file of new Set(edits.map((edit) => edit.file))) {
+  const seen = new Set<string>();
+  for (const { file } of edits) {
+    if (seen.has(file)) {
+      continue;
+    }
+    seen.add(file);
     const fileEdits = edits.filter((edit) => edit.file === file);
     if (file === 'package.json') {
       // The caller writes package.json.
@@ -86,6 +94,64 @@ export function configureVitePlusScaffold(
       editYaml(root, file, fileEdits);
     }
   }
+}
+
+/**
+ * The plain Vite version that the project's overrides or resolutions pin for
+ * every package. npm rejects a direct `vite` dependency with another spec.
+ */
+export function readVitePin(
+  root: string,
+  packageManager: PackageManager,
+  pkg: JsonObject,
+): string | undefined {
+  const pins = PACKAGE_MANAGERS[packageManager].viteOverride.filter(
+    ({ path }) => path[0] === 'overrides' || path[0] === 'resolutions',
+  );
+  const documents = new Map<string, Document>();
+  for (const { file, path } of pins) {
+    let document = documents.get(file);
+    if (file !== 'package.json' && !document) {
+      document = readYamlDocument(root, file);
+      documents.set(file, document);
+    }
+    // pnpm also reads overrides from the `pnpm` field of package.json.
+    const found = [
+      readSetting(path, pkg, document),
+      ...(document ? [readSetting(['pnpm', ...path], pkg, undefined)] : []),
+    ];
+    for (let pin of found) {
+      // npm's nested form pins the package itself under ".".
+      if (pin && typeof pin === 'object' && !Array.isArray(pin)) {
+        pin = (pin as JsonObject)['.'];
+      }
+      if (typeof pin === 'string' && pin !== '$vite' && !pin.startsWith(VITE_PLUS_CORE_PREFIX)) {
+        return pin;
+      }
+    }
+  }
+  return undefined;
+}
+
+/** A setting from package.json, or from a YAML document beside it. */
+function readSetting(
+  path: ReadonlyArray<string>,
+  pkg: JsonObject,
+  document: Document | undefined,
+): JsonObject[string] {
+  let value: JsonObject[string] = pkg;
+  if (document) {
+    const node = document.getIn(path);
+    value = isNode(node) ? node.toJSON() : node;
+  } else {
+    for (const key of path) {
+      value =
+        value && typeof value === 'object' && !Array.isArray(value)
+          ? (value as JsonObject)[key]
+          : undefined;
+    }
+  }
+  return value;
 }
 
 type ResolvedEdit = Omit<ConfigEdit, 'value'> & { value: string | null };
@@ -108,12 +174,7 @@ function editJson(
 }
 
 function editYaml(root: string, name: string, edits: ReadonlyArray<ResolvedEdit>): void {
-  const path = join(root, name);
-  const before = existsSync(path) ? readFileSync(path, 'utf8') : '';
-  const document = parseDocument(before);
-  if (document.errors.length) {
-    throw new Error(`Could not parse ${name}: ${document.errors[0].message}`);
-  }
+  const document = readYamlDocument(root, name);
   for (const edit of edits) {
     if (edit.value !== null) {
       document.setIn(edit.path, edit.value);
@@ -121,5 +182,14 @@ function editYaml(root: string, name: string, edits: ReadonlyArray<ResolvedEdit>
       document.deleteIn(edit.path);
     }
   }
-  writeFileSync(path, document.toString());
+  writeFileSync(join(root, name), document.toString());
+}
+
+function readYamlDocument(root: string, name: string): Document {
+  const path = join(root, name);
+  const document = parseDocument(existsSync(path) ? readFileSync(path, 'utf8') : '');
+  if (document.errors.length) {
+    throw new Error(`Could not parse ${name}: ${document.errors[0].message}`);
+  }
+  return document;
 }

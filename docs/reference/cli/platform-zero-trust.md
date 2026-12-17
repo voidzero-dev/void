@@ -11,11 +11,13 @@ Configure the installation-wide Cloudflare Access policy and project overrides:
 
 ```sh
 void platform zero-trust status [--check]
+void platform zero-trust requests [--page <n>] [--limit <n>]
 printf '%s' "$ACCESS_API_TOKEN" | void platform zero-trust configure \
   --identity-providers <id[,id...]> \
   --policies <id[,id...]> \
   [--existing-projects <protected|public>] \
-  [--protect-new-projects] \
+  [--protect-new-projects | --public-new-projects] \
+  [--public-approval <admin|project>] \
   --token-stdin \
   --yes
 void platform zero-trust reconcile
@@ -46,8 +48,18 @@ When [scan before public](./platform-security.md#public-gate) is on, `project-pu
 Mutations support `--plan`, `--yes`, and `--timeout`; use `--plan` instead of
 `--yes` to inspect this change without applying it. The Access management token
 is accepted only on standard input. Zero Trust uses the Cloudflare account that
-hosts the platform. Omit `--protect-new-projects` to make new projects public
-by default. `--existing-projects` is required when you enable Zero Trust and
+hosts the platform. `--protect-new-projects` protects new projects and `--public-new-projects` makes
+them public. Omit both to keep the saved choice; the first configuration protects
+new projects. A platform older than the CLI needs one of them, and `configure`
+says so before changing anything; `--public-apps` always makes new projects public. `--public-approval admin` lets only installation administrators make
+a protected project public; a project owner or administrator opens a request
+instead. `status` counts the requests waiting for approval, and `requests` lists them a
+page at a time, oldest first (`--limit` defaults to 20, up to 100). Approve one with
+`project-public` or reject it with `project-protect`. Omit `--public-approval` to
+keep the saved choice; the first configuration uses `admin`. A platform older than
+the CLI cannot save it, so `configure` stops before changing anything and asks you
+to run `void platform upgrade` first. See
+[Approve Public Projects](../../guide/platform/administration/zero-trust.md#approve-public-projects). `--existing-projects` is required when you enable Zero Trust and
 rejected once it is enabled; later configuration changes keep each project's
 protection. `status` reports saved state; `--check` also compares it with
 Cloudflare Access. Large changes run in steps: `configure`, `reconcile`, and

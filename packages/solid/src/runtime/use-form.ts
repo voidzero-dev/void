@@ -12,6 +12,7 @@ import {
   omitFormErrors,
   parseFormResetArgs,
   submitAction,
+  withoutUnsetOptions,
 } from 'void/pages-client';
 import type {
   FormResetOptions,
@@ -19,10 +20,15 @@ import type {
   FormSubmitOptions,
   VoidActionError,
 } from 'void/pages-client';
-import type { ActionUrl, ResolveActionBody, ActionFormOptions } from 'void/routes';
+import type {
+  ActionFormOptions,
+  ActionUrl,
+  ResolveActionBody,
+  ResolveActionResult,
+} from 'void/routes';
 import { RouterContext, ErrorsContext } from './context.ts';
 
-type FormReturn<TData> = FormState<TData, 'setters'> &
+type FormReturn<TData, TResult = undefined> = FormState<TData, 'setters', TResult> &
   Readonly<{
     setData: <K extends keyof TData & string>(field: K, value: TData[K]) => void;
     post(opts?: FormSubmitOptions): Promise<void>;
@@ -36,13 +42,13 @@ export function useForm<U extends ActionUrl & string>(
   url: U,
   defaults: ResolveActionBody<U>,
   options?: ActionFormOptions<U>,
-): FormReturn<ResolveActionBody<U>>;
+): FormReturn<ResolveActionBody<U>, ResolveActionResult<U>>;
 
 export function useForm(
   url: string,
   defaults: Record<string, unknown>,
   options?: { params?: Record<string, string>; resetOnSuccess?: boolean; throwOnError?: boolean },
-): FormReturn<Record<string, unknown>> {
+): FormReturn<Record<string, unknown>, unknown> {
   const router = useContext(RouterContext);
   // ErrorsContext provides the errors signal accessor — a reactive function
   // that returns the current global errors object. This allows useForm to
@@ -82,6 +88,7 @@ export function useForm(
   const [error, setActionError] = createSignal<VoidActionError | null>(null);
   const [wasSuccessful, setWasSuccessful] = createSignal(false);
   const [recentlySuccessful, setRecentlySuccessful] = createSignal(false);
+  const [result, setResult] = createSignal<unknown>(undefined);
 
   const [defaults_, setDefaults] = createSignal<Record<string, unknown>>(initialDefaults);
   let successTimeout: ReturnType<typeof setTimeout> | null = null;
@@ -143,6 +150,7 @@ export function useForm(
     setPending(true);
     setWasSuccessful(false);
     setRecentlySuccessful(false);
+    setResult(undefined);
     if (successTimeout) {
       clearTimeout(successTimeout);
     }
@@ -156,13 +164,13 @@ export function useForm(
 
       // Params are filled in on submit, so a param that would change the
       // request path (such as "..") fails this submit, not the page render.
-      const result = await submitAction(
+      const reply = await submitAction(
         router,
         interpolateRouteParams(url, options?.params),
         {
           method,
           data: submittedData,
-          ...opts,
+          ...withoutUnsetOptions(opts),
         },
         options,
       );
@@ -171,18 +179,20 @@ export function useForm(
         return;
       }
 
-      if (!result.ok) {
-        const validationErrors = isCallSiteActionError(result.error)
-          ? getValidationErrors(result.error.body)
+      if (!reply.ok) {
+        const validationErrors = isCallSiteActionError(reply.error)
+          ? getValidationErrors(reply.error.body)
           : null;
         if (validationErrors) {
           replaceErrors(validationErrors);
         } else {
-          setActionError(result.error);
+          setActionError(reply.error);
         }
         return;
       }
 
+      // The result first: an effect tracking the success flags reads it in the same update.
+      setResult(reply.result);
       setWasSuccessful(true);
       setRecentlySuccessful(true);
       if (options?.resetOnSuccess) {
@@ -230,6 +240,9 @@ export function useForm(
     },
     get recentlySuccessful() {
       return recentlySuccessful();
+    },
+    get result() {
+      return result();
     },
     reset,
     setError: setFieldError,

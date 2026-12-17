@@ -1,5 +1,6 @@
-import { isClientManifest } from '@void/edge';
+import { isClientManifest, PAGES_BUILD_META } from '@void/edge';
 import type { ClientManifest } from '@void/edge';
+import { pagesBuildId } from '../../pages/build-id.ts';
 import { nonceAttr } from '../../pages/head.ts';
 import type { DevCssAsset } from '../../pages/types.ts';
 import type { RuntimeEnvironment } from './worker.ts';
@@ -42,6 +43,13 @@ export type ClientAssetTags = {
   preloads: string;
   body: string;
   devCss?: Array<DevCssAsset>;
+  /**
+   * The stylesheets of the client modules a page render used, given as paths from the app root
+   * (their manifest keys), leaving out any these tags or an earlier call already include.
+   */
+  importedCss?: (
+    modules: Array<string>,
+  ) => Promise<{ css: string; devCss?: Array<DevCssAsset> | undefined }>;
 };
 export type ManifestLoader = (
   request: Request,
@@ -109,6 +117,8 @@ window.$RefreshSig$ = () => (type) => type;
 window.__vite_plugin_react_preamble_installed__ = true;
 `;
 const escapeAttribute = (value: string): string => String(value).replaceAll('"', '&quot;');
+const stylesheets = (files: Iterable<string>): string =>
+  [...files].map((file) => `<link rel="stylesheet" href="/${escapeAttribute(file)}">`).join('\n');
 function collectManifestFiles(
   manifest: ClientManifest,
   roots: Array<string>,
@@ -183,7 +193,8 @@ export function createClientAssetTags(
       }
       const preloads = [script('/@vite/client'), script('/@id/virtual:void/binding-hint')];
       if (nonce) {
-        // Vite's client reads it to add the nonce to the styles it injects.
+        // Vite's client reads it to add the nonce to the styles it injects, and useNonce() to
+        // return it in the browser.
         preloads.unshift(`<meta property="csp-nonce"${attr}>`);
       }
       if (options.kind === 'ssr' && options.reactRefresh) {
@@ -194,12 +205,30 @@ export function createClientAssetTags(
         body += '\n' + script(options.extraEntryUrl);
       }
       const tags: ClientAssetTags = { css: '', preloads: preloads.join('\n'), body };
-      if (options.devCss && options.kind !== 'ssr') {
-        tags.devCss = await options.devCss(request, env, {
-          kind: options.kind,
+      const devCss = options.devCss;
+      if (devCss && options.kind !== 'ssr') {
+        const kind = options.kind;
+        const devCssAssets = await devCss(request, env, {
+          kind,
           componentId,
           rootPhases: options.devRootPhases?.[componentId] || [[options.entryUrl]],
         });
+        tags.devCss = devCssAssets;
+        if (kind === 'pages') {
+          const sent = new Set(devCssAssets.map((asset) => asset.url));
+          tags.importedCss = async (modules) => {
+            // The dev server serves the app root's files from `/`, and resolves `../` paths.
+            const urls = modules.map((module) =>
+              module.startsWith('../') ? module : '/' + module,
+            );
+            const assets = await devCss(request, env, { kind, componentId, rootPhases: [urls] });
+            const added = assets.filter((asset) => !sent.has(asset.url));
+            for (const asset of added) {
+              sent.add(asset.url);
+            }
+            return { css: '', devCss: added };
+          };
+        }
       }
       return tags;
     }
@@ -258,14 +287,29 @@ export function createClientAssetTags(
     if (hasExtra) {
       body += '\n' + script('/' + extraFile);
     }
-    return {
-      css: [...css]
-        .map((file) => `<link rel="stylesheet" href="/${escapeAttribute(file)}">`)
-        .join('\n'),
-      preloads: [...preloads]
-        .map((file) => `<link rel="modulepreload" href="/${escapeAttribute(file)}"${attr}>`)
-        .join('\n'),
-      body,
-    };
+    const preloadTags = [
+      // Vite's preload helper and useNonce() read it in the browser.
+      ...(nonce ? [`<meta property="csp-nonce"${attr}>`] : []),
+      ...[...preloads].map(
+        (file) => `<link rel="modulepreload" href="/${escapeAttribute(file)}"${attr}>`,
+      ),
+    ];
+    // The Pages client reads its build from the page, so no chunk carries the id.
+    const build = options.kind === 'pages' ? pagesBuildId() : '';
+    if (build !== '') {
+      preloadTags.unshift(`<meta name="${PAGES_BUILD_META}" content="${escapeAttribute(build)}">`);
+    }
+    const tags: ClientAssetTags = { css: stylesheets(css), preloads: preloadTags.join('\n'), body };
+    if (options.kind === 'pages') {
+      // A lazy component's chunk is a dynamic import, so the route's walk above never reaches it.
+      tags.importedCss = async (modules) => {
+        const added = [...collectRouteCss(manifest, modules)].filter((file) => !css.has(file));
+        for (const file of added) {
+          css.add(file);
+        }
+        return { css: stylesheets(added) };
+      };
+    }
+    return tags;
   };
 }

@@ -89,7 +89,13 @@ export const SECURITY_PUBLIC_REQUEST_OPEN_STATES = [
   'held_findings',
   'held_no_result',
   'needs_deploy',
+  // `zeroTrust.publicApproval: admin`: nothing else holds it; a platform administrator decides.
+  'waiting_approval',
 ] as const;
+/** The open states as an SQL list, for raw queries: `state IN (${SECURITY_PUBLIC_REQUEST_OPEN_STATES_SQL})`. */
+export const SECURITY_PUBLIC_REQUEST_OPEN_STATES_SQL = sql.raw(
+  SECURITY_PUBLIC_REQUEST_OPEN_STATES.map((state) => `'${state}'`).join(', '),
+);
 export const SECURITY_PUBLIC_REQUEST_STATES = [
   ...SECURITY_PUBLIC_REQUEST_OPEN_STATES,
   'passed',
@@ -298,6 +304,9 @@ export const securityPublicRequests = pgTable(
       .notNull()
       .default(sql`'{}'::text[]`),
     cancel_cause: text('cancel_cause').$type<'protect' | 'gate_off' | 'policy_off'>(),
+    /** A platform administrator approved it (`zeroTrust.publicApproval: admin`). */
+    approved_by_user_id: text('approved_by_user_id'),
+    approved_at: at('approved_at'),
     closed_by_user_id: text('closed_by_user_id'),
     closed_at: at('closed_at'),
     revision: integer('revision').notNull().default(1),

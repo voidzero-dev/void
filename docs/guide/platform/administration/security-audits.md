@@ -40,7 +40,11 @@ void platform security policy public
 | All projects           | Every project                                                   |
 | Selected projects only | Only projects whose rule is `always`                            |
 
-The new mode takes effect at each project’s next deployment. Its first scan reviews the whole deployment. A large app is reviewed in parts of up to 25 files, and each later scan, including scans before going public, continues with the files left. Later scans cover changes since the last successful scan. Use `--plan` to preview how many projects a policy affects. To review existing deployments now, [scan live apps](#scan-live-apps).
+Use `--plan` to see how many projects the policy covers. The policy applies on each project’s next deploy. To start sooner, [scan the live apps](#scan-live-apps).
+
+For a first scan, the entire deployment is eligible for review. A large app can take several scans, with up to 25 files reviewed at a time. Subsequent scans cover changes since the last successful scan and pick up files still waiting, including during a scan before going public.
+
+A static or SPA site has no source code, so it is never scanned: not at deploy, not by a rescan, sweep, backfill or local check, and not before it goes public. Its rule cannot be set to `always`.
 
 A platform admin can give one project its own rule, from the project's **Security** section in the administrator UI or with `void platform security policy --project <project-id> <inherit|always|never>`:
 
@@ -66,7 +70,7 @@ New projects start as `inherit`, so they are not scanned under this mode until y
 
 ## What is scanned
 
-A scan starts when a deploy goes live. Rollbacks, failed deploys, and `preview-*` projects are not scanned. A newer deploy replaces a scan that is still queued. A redeploy with no code change is recorded as "no changes" and costs nothing.
+A scan starts when a deploy goes live. Rollbacks, failed deploys, static and SPA sites, and `preview-*` projects are not scanned. A newer deploy replaces a scan that is still queued. A redeploy with no code change is recorded as "no changes" and costs nothing.
 
 Open a scan to see which files it reviewed. For example, `Changes since dpl_7c20 · source diff · 14 files · complete` means it reviewed 14 changed files since that deployment. For large changes you can also see which files are still waiting.
 
@@ -94,11 +98,13 @@ Anyone with deploy access can run a check on a project covered by the scan polic
 
 | Model                                                | Run by     |
 | ---------------------------------------------------- | ---------- |
-| `@cf/deepseek-ai/deepseek-v4.1-flash-1017` (default) | Cloudflare |
+| `@cf/deepseek-ai/deepseek-v4.1-flash-1214` (default) | Cloudflare |
 | `@cf/zai-org/glm-5.3`                                | Cloudflare |
-| `openai/gpt-6.1-terra`, `openai/gpt-6.1-sol`         | OpenAI     |
+| `openai/gpt-6.1-terra`, `openai/gpt-6.2-sol`         | OpenAI     |
 | `anthropic/claude-sonnet-5.5`                        | Anthropic  |
 | `anthropic/claude-opus-5.5`                          | Anthropic  |
+
+`@cf/deepseek-ai/deepseek-v4.1-flash-1214` replaces `@cf/deepseek-ai/deepseek-v4.1-flash-1017`, and `openai/gpt-6.2-sol` replaces `openai/gpt-6.1-sol`. A platform default, blocked model or project pick saved under an old ID now means its replacement. A scan that was already running when you upgraded finishes on its old model.
 
 Before you choose OpenAI or Anthropic, decide whether the provider may receive the project’s changed code, related files, and past findings and comments. Providers may retain request data for a limited time or refuse a scan. A refusal appears in the scan result.
 
@@ -170,12 +176,12 @@ These scans review more than a deploy scan. Each costs money and counts toward t
 
 | To                                                      | Run                                                                           | Who                                                 |
 | ------------------------------------------------------- | ----------------------------------------------------------------------------- | --------------------------------------------------- |
-| Scan one project's live deployment in full now          | `void project security scan`, or `void platform security rescan <project-id>` | Project owner or admin, or a platform administrator |
+| Scan one project's live deployment now                  | `void project security scan`, or `void platform security rescan <project-id>` | Project owner or admin, or a platform administrator |
 | Scan live apps deployed before security audits were on  | `void platform security backfill`                                             | Platform administrators                             |
 | Review every live app in full on a schedule             | `void platform security sweeps on --every-days 30`                            | Platform administrators                             |
 | Scan again on Cloudflare when a third-party model fails | `void platform security fallback on`                                          | Platform administrators                             |
 
-Before confirming a full scan, check its model and [spend limit](#scan-spend-limit). Use `--client-assets` to include client code from deployed source maps. Backfill covers up to 50 projects at a time; run it again for the rest. If the platform no longer has a deployment’s code, deploy the project again to scan it.
+Before confirming a rescan, check its model and [spend limit](#scan-spend-limit). Use `--client-assets` to include client code from deployed source maps. While a large app is still reviewed in parts (no successful scan yet, or files left in the backlog of the scan of its live deployment), a rescan without `--client-assets` reviews its next part, up to 25 files, instead of the whole app. Backfill covers up to 50 projects at a time; run it again for the rest. If the platform no longer has a deployment’s code, deploy the project again to scan it.
 
 Scheduled sweeps and fallback scans are off by default. Fallback retries a failed third-party scan once with the default Cloudflare model. See [Findings and scans](/reference/cli/platform-security#findings-scans).
 
@@ -210,7 +216,7 @@ Use `--scan-usd` to set how much one scan can spend, even if you haven't set a m
 void platform security limits --scan-usd 2.50
 ```
 
-Before the scan starts, the CLI shows this limit as its estimated cost. Void reserves that amount against any monthly caps. If the next model call would exceed the remaining budget, the scan stops as incomplete. It keeps the findings it has already confirmed, so a stop before the first report keeps none. The final cost can exceed the limit if a call costs more than estimated.
+Before the scan starts, the CLI shows this limit as its estimated cost. Void reserves that amount against any monthly caps. A scan runs until it is done or reaches this limit or another per-scan limit (calls, input or output tokens, or time). With a Cloudflare model, the search for issues asks for its report when about 40% of the closest limit is left, which leaves room to verify what it found. A large call can still use that room. With low saved limits a scan may confirm nothing. If the next model call would exceed the remaining budget, the scan stops as incomplete. It keeps the findings it has already confirmed, so a stop before the first report keeps none. The final cost can exceed the limit if a call costs more than estimated.
 
 Choose a limit from $0.01 to $12, or pass `--scan-usd auto` to price the configured input and output allowances. The automatic limit counts up to 1.2 million input tokens. For Anthropic models, both the automatic limit and each call estimate use the 5-minute cache-write rate (1.25 times the input list price). With the default token settings, the Opus scan limit is $8.40.
 
@@ -234,7 +240,9 @@ void platform security limits --scan-input-tokens 10000000 --scan-calls 500 --sc
 | Many scans failed for a platform reason, at most once a day            | Platform administrators                            |
 | Weekly summary, when turned on with `void platform security digest on` | Platform administrators                            |
 
-Emails carry titles, severity, and file paths, never code. A scan that finishes after the mode was set to Off sends no email. Without an [email domain](./email.md) the same information is in the CLI and on the project page, and bypasses still show in the admin pages. To send these events to your own system, set `void platform security webhook <https-url>`: a signed body with ids and counts only, sent even without an email domain. See [Alerts, summary, and webhook](/reference/cli/platform-security#alerts).
+Notification emails include titles, severity and file paths. Source code stays out of the email. Turning the mode Off also suppresses email from scans still finishing.
+
+Without an [email domain](./email.md), read the findings in the CLI or on the project page and see bypasses in the admin pages. To receive events in your own system, configure a [signed webhook](/reference/cli/platform-security#alerts) with `void platform security webhook <https-url>`. It delivers IDs and counts independently of email.
 
 ## Scan before a project goes public {#scan-before-public}
 
@@ -246,7 +254,7 @@ void platform security public-gate on
 
 The gate needs a scan mode of Public, All or Selected, a recent probe pass, and platform Zero Trust on and not public-only. While it is on, platform Zero Trust cannot be disabled or switched to public-only. Turning the gate off, or setting the mode to Off, cancels open requests; those projects stay protected.
 
-When someone runs `void project zero-trust public`, the project **stays protected** and the request waits for a scan. Deploys keep working. A large app goes public only after every part is reviewed; Void queues the next part each time one finishes.
+When someone runs `void project zero-trust public`, the project **stays protected** and the request waits for a scan. Deploys keep working. A large app goes public only after every part is reviewed; Void queues the next part each time one finishes. With [public approval](./zero-trust.md#approve-public-projects) set to `admin`, a clean scan also waits for an installation administrator to approve the request.
 
 | State            | Meaning                                                                                    | What to do                                  |
 | ---------------- | ------------------------------------------------------------------------------------------ | ------------------------------------------- |
@@ -256,9 +264,9 @@ When someone runs `void project zero-trust public`, the project **stays protecte
 | Files not read   | The scan could not read some project files (too large, not text, or a path it cannot send) | Fix them and deploy again, or bypass        |
 | Needs a deploy   | The live code cannot prove it, or a fix needs a newer deploy                               | Deploy again, or bypass                     |
 
-If you resolve a finding as false positive or accepted risk, the pending request can continue immediately. If you mark it **fixed**, deploy the fix so Void can verify it. A clean scan of a newer Worker deployment qualifies even if the code is unchanged. A static site needs a changed deployment.
+If you resolve a finding as false positive or accepted risk, the pending request can continue immediately. If you mark it **fixed**, deploy the fix so Void can verify it. A clean scan of a newer Worker deployment qualifies even if the code is unchanged.
 
-The gate covers only the change from protected to public for an existing project. Projects that start public, and `preview-*` projects, are not covered. A later finding never makes a public project private again.
+The gate covers only the change from protected to public for an existing project. Projects that start public, and `preview-*` projects, are not covered. A static or SPA site is not scanned, so it goes public at once, or once an installation administrator approves it when public approval is `admin`. A later finding never makes a public project private again.
 
 ### Bypass the scan
 
@@ -269,7 +277,7 @@ void project zero-trust bypass --reason "Scanner down since 09:00; launch today.
 void platform security bypass <project-id> --reason "Scanner down since 09:00; launch today."
 ```
 
-A bypass never skips an open urgent finding: it is refused and nothing is recorded. Every bypass is recorded with its reason and emailed to every platform administrator; list them with `void platform security bypasses`. Later findings follow the normal flow.
+A bypass never skips an open urgent finding: it is refused and nothing is recorded. With [public approval](./zero-trust.md#approve-public-projects) set to `admin`, only installation administrators can bypass, resolve an urgent finding as false-positive or accepted-risk, or lower its severity. Every bypass is recorded with its reason and emailed to every platform administrator; list them with `void platform security bypasses`. Later findings follow the normal flow.
 
 ## What users see
 

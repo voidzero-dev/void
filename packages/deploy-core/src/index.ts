@@ -9,11 +9,13 @@ export {
 } from './storage.ts';
 
 export {
+  ARTIFACTS_MANIFEST_VERSION,
   BROWSER_MANIFEST_VERSION,
   DURABLE_OBJECTS_MANIFEST_VERSION,
   FLAGS_MANIFEST_VERSION,
   IMAGES_MANIFEST_VERSION,
   STORAGE_MANIFEST_VERSION,
+  WORKER_SETTINGS_MANIFEST_VERSION,
   WORKFLOWS_MANIFEST_VERSION,
   SUPPORTED_MANIFEST_VERSIONS,
 } from './manifest-version.ts';
@@ -57,17 +59,22 @@ export type RedirectRule = {
   destination: string;
   status: number;
   /** Lowercase literal hostname. Path-only rules omit this field. */
-  host?: string;
+  host?: string | undefined;
 };
 
 export type AssetConfig = {
-  not_found_handling?: 'none' | 'single-page-application' | '404-page';
-  html_handling?: 'auto-trailing-slash' | 'force-trailing-slash' | 'drop-trailing-slash' | 'none';
+  not_found_handling?: 'none' | 'single-page-application' | '404-page' | undefined;
+  html_handling?:
+    | 'auto-trailing-slash'
+    | 'force-trailing-slash'
+    | 'drop-trailing-slash'
+    | 'none'
+    | undefined;
   /**
    * Cloudflare Workers Assets routing. Managed dispatch also keeps matching
    * worker-first paths out of its shared static asset caches so middleware runs.
    */
-  run_worker_first?: boolean | Array<string>;
+  run_worker_first?: boolean | Array<string> | undefined;
 };
 
 export type WebSocketRouteMeta = {
@@ -253,7 +260,11 @@ export type SandboxManifestMeta = {
   maxInstances?: number;
   migrations?: ReadonlyArray<SandboxMigrationMeta>;
   /** Written by the managed platform, never accepted from deployment clients. */
-  runtime?: { protocol: 1 | 2 };
+  runtime?: {
+    protocol: 1 | 2;
+    /** The deployment whose controller Worker serves the project. Absent: its own. */
+    controller?: string;
+  };
   /** Managed transport implemented by the application's bundled Void runtime. */
   controllerProtocol?: 1 | 2;
 };
@@ -270,6 +281,9 @@ export type LiveManifestMeta = {
   classes: ReadonlyArray<string>;
   migrations?: ReadonlyArray<LiveMigrationMeta>;
 };
+
+/** Smart Placement for the app Worker, as in Wrangler's `placement`. */
+export type WorkerPlacement = { mode: 'smart' | 'off'; hint?: string };
 
 export type DurableObjectManifestMeta = {
   bindings: ReadonlyArray<{ bindingName: string; className: string; storage: 'sqlite' }>;
@@ -299,8 +313,17 @@ export type DeployManifest = {
     browser?: string;
     /** Cloudflare Images binding name. Requires manifest version 9 or later. */
     images?: string;
+    /** Workers AI binding name, bound to the platform proxy. Requires manifest version 10 or later. */
+    workersAi?: string;
+    /** Worker version metadata binding name. Requires manifest version 10 or later. */
+    versionMetadata?: string;
     /** Provisions the FLAGS binding on a manifest v8 Worker. */
     flagship?: true;
+    /**
+     * Cloudflare Artifacts binding names. Each is bound to its own namespace for the project.
+     * Requires manifest version 11 or later.
+     */
+    artifacts?: Array<string>;
   };
   migrations?: {
     dialect: 'sqlite' | 'postgresql' | 'mysql';
@@ -329,7 +352,10 @@ export type DeployManifest = {
   workerMain?: string;
   compatibilityDate?: string;
   compatibilityFlags?: Array<string>;
-  limits?: { cpuMs?: number };
+  /** `subRequests` requires manifest version 10 or later. */
+  limits?: { cpuMs?: number; subRequests?: number };
+  /** Smart Placement. Requires manifest version 10 or later. */
+  placement?: WorkerPlacement;
   hashedAssetsPrefix?: string;
   headerRules?: Array<HeaderRule>;
   redirectRules?: Array<RedirectRule>;
@@ -412,6 +438,7 @@ export type {
   DeployArtifact,
   DeployAssetManifestEntry,
   DeployAssetUploadRequest,
+  DeployOriginalSources,
   DeploySourceMetadata,
   DeployUploadPayload,
   DeployWorkerInput,
@@ -424,6 +451,8 @@ export type {
 } from './artifact.ts';
 export {
   DEPLOY_ARTIFACT_VERSION,
+  DEPLOY_ASSET_LIMIT,
+  DEPLOY_UPLOAD_URLS_BATCH_LIMIT,
   createDeployArtifact,
   createDeployUploadPayload,
 } from './artifact.ts';
@@ -438,6 +467,8 @@ export type {
 export { canonicalJson } from './canonical-json.ts';
 export { deployArtifactDigest } from './artifact-digest.ts';
 export { isRecord } from './is-record.ts';
+export { isDestructiveSql } from './destructive-sql.ts';
+export type { DestructiveSqlDialect } from './destructive-sql.ts';
 export { tokenizeSql, type SqlSegment } from './sql-tokenize.ts';
 export {
   canonicalSql,

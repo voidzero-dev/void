@@ -1,4 +1,3 @@
-import { readFile } from 'node:fs/promises';
 import { eq } from 'drizzle-orm';
 import { chromium } from 'playwright';
 import {
@@ -19,6 +18,7 @@ import { app } from '../../src/index.ts';
 import { readPlanCatalog } from '../../src/plans.ts';
 import { getPlatformSetting } from '../../src/platform-settings.ts';
 import { operatorEvents, users } from '../../src/schema.ts';
+import { routeAdminToApp } from './admin-browser.ts';
 import {
   clearTables,
   createTestProject,
@@ -446,7 +446,7 @@ describe('administrator plan dashboard', () => {
           method: 'POST',
           headers: { Cookie: cookie, Origin: origin, 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            version: 1,
+            version: 4,
             operations: [
               {
                 id: 'plans',
@@ -487,42 +487,13 @@ describe('administrator plan dashboard', () => {
       const errors: Array<string> = [];
       const syncs: Array<AdminPlanProgress> = [];
       page.on('pageerror', (error) => errors.push(error.message));
-      const client = await readFile(
-        new URL('../../dist/admin-assets/admin/client.js', import.meta.url),
-      );
-      const css = await readFile(
-        new URL('../../dist/admin-assets/admin/style.css', import.meta.url),
-      );
-      await page.route('**/*', async (route) => {
-        const request = route.request();
-        const url = new URL(request.url());
-        if (url.origin !== origin) {
-          return route.abort();
-        }
-        if (url.pathname === '/admin/client.js' || url.pathname === '/admin/style.css') {
-          return route.fulfill({
-            contentType: url.pathname.endsWith('.js') ? 'application/javascript' : 'text/css',
-            body: url.pathname.endsWith('.js') ? client : css,
-          });
-        }
-        const response = await app.fetch(
-          new Request(request.url(), {
-            method: request.method(),
-            headers: await request.allHeaders(),
-            ...(['GET', 'HEAD'].includes(request.method())
-              ? {}
-              : { body: request.postData() ?? '' }),
-          }),
-          env,
-        );
-        if (url.pathname === `${home}/sync` && response.ok) {
-          syncs.push(await response.clone().json<AdminPlanProgress>());
-        }
-        await route.fulfill({
-          status: response.status,
-          headers: Object.fromEntries(response.headers),
-          body: (Buffer as BufferConstructor).from(await response.arrayBuffer()),
-        });
+      await routeAdminToApp(page, env, {
+        origin,
+        onResponse: async (url, response) => {
+          if (url.pathname === `${home}/sync` && response.ok) {
+            syncs.push(await response.clone().json<AdminPlanProgress>());
+          }
+        },
       });
       await page.goto(`${origin}${home}`);
       await page.locator('[data-hydrated="true"]').waitFor();

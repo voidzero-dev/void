@@ -146,6 +146,16 @@ async function openStream(base: string, connectionId: string): Promise<Stream> {
   return { text: () => text, close: () => controller.abort() };
 }
 
+/** The events that a stream has sent so far, without its comments and its `ready` event. */
+function events(stream: Stream): Array<unknown> {
+  const prefix = 'event: message\ndata: ';
+  // The text after the last blank line is an event that has not arrived in full.
+  const frames = stream.text().split('\n\n').slice(0, -1);
+  return frames.flatMap((frame) =>
+    frame.startsWith(prefix) ? [JSON.parse(frame.slice(prefix.length)) as unknown] : [],
+  );
+}
+
 describe('target workerd with WebSocket routes and live event streams', () => {
   let playground: IsolatedPlayground;
 
@@ -265,21 +275,25 @@ describe('target workerd with WebSocket routes and live event streams', () => {
         });
         expect(await published.json()).toEqual({ published: 'news' });
 
-        const event = `data: ${JSON.stringify({
-          subscriptionId: 'one',
-          topic: 'news',
-          type: 'updated',
-          eventId: 'news',
-          data: { greeting: GREETING },
-        })}\n\n`;
-        const text = await eventually(
-          async () => streams.news.text(),
-          (sent) => sent.includes(event),
+        const sent = await eventually(
+          async () => events(streams.news),
+          (list) => list.length > 0,
           5000,
         );
-        expect(text).toContain(event);
-        // The stream of the other topic is open, and has nothing but its first comment.
-        expect(streams.other.text()).toBe(': connected\n\n');
+        expect(sent).toEqual([
+          {
+            subscriptionId: 'one',
+            topic: 'news',
+            type: 'updated',
+            eventId: 'news',
+            // The place in the topic from which a client resumes. Each run has another one.
+            cursor: expect.any(String),
+            data: { greeting: GREETING },
+          },
+        ]);
+        // The stream of the other topic is open, and has no event.
+        expect(streams.other.text()).toMatch(/^: connected\n\nevent: ready\n/);
+        expect(events(streams.other)).toEqual([]);
       } finally {
         streams.news.close();
         streams.other.close();

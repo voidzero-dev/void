@@ -1,7 +1,8 @@
 import type { RouteUrl } from 'void/routes';
+import { isPlainObject } from '../shared/plain-object.ts';
 import type { VoidActionError } from './action-result.ts';
 import type { FormResetOptions } from './form-reset.ts';
-import { isEqualFormValue, isPlainObject } from './form-value-equality.ts';
+import { isEqualFormValue } from './form-value-equality.ts';
 import type { VisitOptions } from './navigation-engine.ts';
 
 export type FormMethod = 'post' | 'put' | 'patch' | 'delete';
@@ -11,10 +12,10 @@ export type FormModel<Args extends Array<unknown> = []> = Pick<FormStatus, 'pend
 
 /** Router options a `useForm()` submission accepts in adapters whose submit methods take options. */
 export type FormSubmitOptions = Omit<VisitOptions, 'method' | 'data'> & {
-  data?: Record<string, unknown>;
+  data?: Record<string, unknown> | undefined;
 };
 /** Submission state that `useForm()` and `useIslandForm()` report in every adapter. */
-export type FormStatus = {
+type FormStatus = {
   readonly error: VoidActionError | null;
   readonly pending: boolean;
   readonly hasChanges: boolean;
@@ -88,9 +89,11 @@ type FormFields<TData, TErrors, TEditing extends FormEditing> = [TEditing] exten
  * The `useForm()` contract every adapter shares. Field names are typed from the action body.
  * Adapters add their submit methods.
  */
-export type FormState<TData, TEditing extends FormEditing> = FormStatus &
+export type FormState<TData, TEditing extends FormEditing, TResult = unknown> = FormStatus &
   FormFields<TData, FormErrors<TData>, TEditing> &
   Readonly<{
+    /** The last successful submission's result, or undefined when the action refreshed the page. */
+    readonly result: TResult | undefined;
     reset(options: FormResetOptions, ...fields: ReadonlyArray<keyof TData & string>): void;
     reset(...fields: ReadonlyArray<keyof TData & string>): void;
     setError(field: FormFieldPath<TData>, message: string): void;

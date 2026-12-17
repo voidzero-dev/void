@@ -27,6 +27,8 @@ export {
 type VoidMdPluginApi = {
   clientEntryId?: string;
   getClientScripts?(): Map<string, unknown>;
+  /** `'sha256-…'` sources for the inline scripts Markdown pages carry. */
+  cspScriptHashes?: Array<string>;
 };
 
 export type VoidMdPlugin = {
@@ -340,7 +342,7 @@ export function collectIslandStyles(
 }
 
 type IslandBuildContext = {
-  environment?: { config: { consumer: string } };
+  environment?: { config: { consumer: string } } | undefined;
   getModuleInfo(id: string): ModuleImports | null;
 };
 
@@ -431,7 +433,7 @@ export type IslandClientEntryOptions = {
   needsRuntime: boolean;
   isDev: boolean;
   /** Imports for the style blocks of a Vue or Svelte component. */
-  styleBlockImports?: (file: string, content: string) => Array<string>;
+  styleBlockImports?: ((file: string, content: string) => Array<string>) | undefined;
   /** Source that defines `async function hydrateIsland(el, mod, props, frontmatter)`. */
   hydrateIsland: string;
 };

@@ -16,8 +16,10 @@ import { matchSegmentPattern } from './pattern.ts';
 export {
   extractPageDataFromHtml,
   isFrameworkDocumentRequest,
+  hasCurrentPagesJsonCachePolicy,
   hasCurrentSharedCachePolicy,
   hasSharedCacheOptOut,
+  isSharedCacheableResponse,
   isrCacheResponse,
   isStale,
   normalizePageDataForJsonCache,
@@ -29,11 +31,13 @@ export {
   shouldBypassIsr,
   SHARED_CACHE_POLICY_HEADER,
   SHARED_CACHE_POLICY_VERSION,
+  markPagesJsonCachePolicy,
   markSharedCachePolicy,
   unpackIsrValue,
+  usesCspNonce,
 } from '@void/isr/core';
 export { isrCacheKey } from '@void/isr';
-export type { IsrCacheEntry, IsrCacheMetadata } from '@void/isr/core';
+export type { IsrCacheEntry } from '@void/isr/core';
 
 /**
  * Read an ISR cache entry from the strongly consistent shared store.

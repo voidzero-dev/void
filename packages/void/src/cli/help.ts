@@ -133,7 +133,6 @@ const HELP_TREE = {
       { command: '--no-install', description: 'Skip installing dependencies after setup' },
       { command: '--git', description: 'Initialize a Git repository without prompting' },
       { command: '--no-git', description: 'Skip Git repository initialization' },
-      { command: '--toolchain <name>', description: 'Scaffold with vite-plus or vite' },
       { command: '--framework <name>', description: 'Scaffold with react, vue, svelte, or solid' },
       {
         command: '--starter <name>',
@@ -148,7 +147,7 @@ const HELP_TREE = {
     examples: [
       { command: 'void init', description: 'Scaffold or configure the current project' },
       {
-        command: 'void init --toolchain vite-plus --framework react --starter sqlite --deploy none',
+        command: 'void init --framework react --starter sqlite --deploy none',
         description: 'Scaffold without prompts',
       },
       { command: 'void init --github', description: 'Scaffold the GitHub Actions deploy workflow' },
@@ -272,7 +271,16 @@ const HELP_TREE = {
         'Sign in again, then verify and link another login method to your existing account.',
         'void account link [connection-id]',
       ),
-      logout: basicSubcommand('Log out and remove credentials.', 'void account logout'),
+      logout: {
+        summary: 'Log out and remove credentials.',
+        usage: ['void account logout [--everywhere]'],
+        options: [
+          {
+            command: '--everywhere',
+            description: 'Also end every other session: browsers, CLIs and connected apps',
+          },
+        ],
+      },
       whoami: basicSubcommand('Show the logged-in username.', 'void account whoami'),
       token: basicSubcommand('Copy auth token to clipboard.', 'void account token'),
     },
@@ -454,6 +462,10 @@ const HELP_TREE = {
                 description: 'Choose invited, company-approved, or public signup',
               },
               {
+                command: 'session --lifetime <duration>',
+                description: 'Set how long new login sessions last, such as 7d or 12h',
+              },
+              {
                 command: 'protection <enable|disable|show>',
                 description: 'Create or connect Access protection independently from login',
               },
@@ -588,6 +600,11 @@ const HELP_TREE = {
           {
             command: '--images',
             description: 'Let projects bind Cloudflare Images, metered by plan',
+          },
+          {
+            command: '--artifacts',
+            description:
+              'Give each project its own Cloudflare Artifacts namespace. Needs Account → Artifacts → Write on the runtime token',
           },
           { command: '--control-plane-domain <domain>', description: 'Optional API hostname' },
           {
@@ -857,7 +874,7 @@ const HELP_TREE = {
           ['scans', 'Show scan history (--limit, up to 100)'],
           [
             'scan',
-            'Run a full scan of the live deployment (asks first; it costs money; --client-assets)',
+            'Scan the live deployment, or its next part while it is reviewed in parts (asks first; it costs money; --client-assets)',
           ],
           [
             'check [<check-id>]',
@@ -1737,7 +1754,7 @@ function lifecycleHelp(
   return {
     summary,
     usage: [
-      `void platform ${command} [id] [--plan]${command === 'disable' ? '' : ' [--runtime <path>]'}${command === 'upgrade' || command === 'repair' ? ' [--dashboard-url <origin>] [--custom-domains] [--security-audits] [--images]' : ''}${command === 'upgrade' ? ' [--control-plane-domain <hostname>] [--runtime-logs <full|minimal>] [--storage-location <hint|automatic>]' : ''}${command === 'repair' ? ' [--auth-config <path>]' : ''} [--yes]`,
+      `void platform ${command} [id] [--plan]${command === 'disable' ? '' : ' [--runtime <path>]'}${command === 'upgrade' || command === 'repair' ? ' [--dashboard-url <origin>] [--custom-domains] [--security-audits] [--images] [--artifacts]' : ''}${command === 'upgrade' ? ' [--control-plane-domain <hostname>] [--runtime-logs <full|minimal>] [--outbound <on|off>] [--outbound-deny <list>] [--storage-location <hint|automatic>]' : ''}${command === 'repair' ? ' [--auth-config <path>]' : ''} [--yes]`,
     ],
     options: [
       { command: '--plan', description: 'Print the exact plan without making changes' },
@@ -1769,6 +1786,11 @@ function lifecycleHelp(
               command: '--images',
               description: 'Let projects bind Cloudflare Images; omission keeps the saved setting',
             },
+            {
+              command: '--artifacts',
+              description:
+                'Give each project its own Cloudflare Artifacts namespace; omission keeps the saved setting',
+            },
           ]
         : []),
       ...(command === 'upgrade'
@@ -1782,6 +1804,16 @@ function lifecycleHelp(
               command: '--runtime-logs <full|minimal>',
               description:
                 'minimal keeps request URLs, console and exception messages out of runtime logs; omission keeps the saved setting',
+            },
+            {
+              command: '--outbound <on|off>',
+              description:
+                'Send project fetch() subrequests through the outbound network policy and turn off Sandbox internet access; omission keeps the saved setting',
+            },
+            {
+              command: '--outbound-deny <list>',
+              description:
+                'Comma-separated hostnames, IP addresses and CIDR ranges the policy refuses; turns the policy on, "" clears the list',
             },
             {
               command: '--storage-location <hint|automatic>',

@@ -12,7 +12,7 @@ import {
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { toSlash } from 'pathslash';
 import { createServer, normalizePath } from 'vite';
@@ -21,6 +21,7 @@ import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { bundleEntry } from '../../src/cli/wrapper.ts';
 import {
   findTanStackStartPackage,
+  generateClassATriggerWrapper,
   getOriginalFrameworkEntry,
   hasVinextMiddleware,
 } from '../../src/plugin-framework-entry.ts';
@@ -29,6 +30,20 @@ import { frameworkTriggersDispatchPath } from '../../src/plugin-framework-trigge
 vi.mock('../../src/plugin-cloudflare.ts', () => import('../helpers/cloudflare-vite-plugin.ts'));
 
 const roots: Array<string> = [];
+const workerEnvImports = `import { env as workerEnv } from "cloudflare:workers";
+import { withFrameworkRequest } from ${JSON.stringify(fileURLToPath(import.meta.resolve('void/_env')))};
+`;
+
+// Node needs a file URL for the Windows paths emitted in generated imports.
+const WINDOWS_PATH_HOOK = String.raw`import { registerHooks } from 'node:module';
+import { pathToFileURL } from 'node:url';
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    const windowsPath = /^[A-Za-z]:[\\/]/.test(specifier);
+    return nextResolve(windowsPath ? pathToFileURL(specifier).href : specifier, context);
+  },
+});
+`;
 
 function createTanStackRoot(
   voidConfig?: Record<string, unknown>,
@@ -51,7 +66,6 @@ function createTanStackRoot(
   return root;
 }
 
-/** The generated wrappers import Void's runtime env module by package name, as an app does. */
 function linkVoidPackage(root: string): void {
   mkdirSync(join(root, 'node_modules'), { recursive: true });
   symlinkSync(
@@ -106,6 +120,10 @@ describe('Class A framework custom entry', () => {
           'export const marker = "custom entry";\n' +
           'export default { fetch() { return new Response(marker); }, scheduled() { return "scheduled"; } };\n',
       );
+      const workers = join(root, 'workers.mjs');
+      writeFileSync(workers, 'export const env = {};');
+      // The build wrapper imports void/_env by name, as an installed app resolves it.
+      linkVoidPackage(root);
       vi.spyOn(process, 'cwd').mockReturnValue(root);
       const { voidPlugin } = await import('../../src/index.ts');
       const plugins = voidPlugin();
@@ -125,6 +143,7 @@ describe('Class A framework custom entry', () => {
         root,
         configFile: false,
         logLevel: 'silent',
+        resolve: { alias: { 'cloudflare:workers': workers } },
         optimizeDeps: { noDiscovery: true },
         // No watcher: macOS can report server.mjs, written just before startup, as
         // changed, and the reload would give the second import a new Counter.
@@ -305,8 +324,9 @@ describe('Class A framework build wrapper', () => {
 });
 
 describe('Class A framework dev wrapper', () => {
-  it('serves an ordinary request without loading a broken cron dependency', async () => {
+  it('scopes imported Worker bindings and keeps cron imports lazy', async () => {
     const root = createTanStackRoot();
+    linkVoidPackage(root);
     mkdirSync(join(root, 'crons'), { recursive: true });
     mkdirSync(join(root, 'helpers'), { recursive: true });
     writeFileSync(join(root, 'helpers/explode.ts'), 'throw new Error("cron dependency loaded");');
@@ -322,7 +342,12 @@ describe('Class A framework dev wrapper', () => {
     );
     writeFileSync(
       join(packageRoot, 'server-entry.js'),
-      'export default { fetch: async () => new Response("ordinary page") };',
+      `import { getRuntimeBinding } from "void/_env";
+export default { async fetch(_request, env) {
+  await Promise.resolve();
+  return new Response(getRuntimeBinding("MARKER") + " " + env.MARKER);
+} };
+`,
     );
 
     vi.spyOn(process, 'cwd').mockReturnValue(root);
@@ -330,14 +355,25 @@ describe('Class A framework dev wrapper', () => {
     voidPlugin();
 
     const runner = join(root, 'run.mjs');
+    const workerEnv =
+      'data:text/javascript,' + encodeURIComponent('export const env = { MARKER: "imported" };');
     writeFileSync(
       runner,
-      `import worker from ${JSON.stringify(pathToFileURL(join(root, '.void/tanstack-start-trigger-wrapper.ts')).href)};\n` +
-        'const response = await worker.fetch(new Request("https://example.test/"), {}, {});\n' +
-        'process.stdout.write(await response.text());\n',
+      WINDOWS_PATH_HOOK +
+        `registerHooks({
+  resolve(specifier, context, nextResolve) {
+    return specifier === "cloudflare:workers"
+      ? { url: ${JSON.stringify(workerEnv)}, shortCircuit: true }
+      : nextResolve(specifier, context);
+  },
+});
+const { default: worker } = await import(${JSON.stringify(pathToFileURL(join(root, '.void/tanstack-start-trigger-wrapper.ts')).href)});
+const response = await worker.fetch(new Request("https://example.test/"), { MARKER: "passed" }, {});
+process.stdout.write(await response.text());
+`,
     );
     expect(execFileSync(process.execPath, [runner], { cwd: root, encoding: 'utf8' })).toBe(
-      'ordinary page',
+      'imported passed',
     );
   });
 });
@@ -411,50 +447,57 @@ describe('Class A framework request scope', () => {
     return { dev, build: build.slice(0, build.indexOf('import { createAssetFallback')) };
   }
 
-  // A request scope would move D1 reads from the primary to a replica-capable session.
   it.each([
     ['without a database', undefined],
     ['with D1', 'export {};\n'],
-  ])('keeps the framework fetch unscoped for an app %s', async (_name, schema) => {
-    const root = createTanStackRoot();
-    if (schema) {
-      mkdirSync(join(root, 'db'));
-      writeFileSync(join(root, 'db/schema.ts'), schema);
-    }
-
-    const { dev, build } = await generateWrappers(root);
-
-    expect(dev).toBe(`// @ts-nocheck — Auto-generated by Void in dev. Do NOT edit.
-import original from "@tanstack/react-start/server-entry";
-export * from "@tanstack/react-start/server-entry";
-
-export default {
-  ...original,
-  async fetch(request, env, ctx) {
-    if (request.method === "POST") {
-      const pathname = new URL(request.url).pathname;
-      if (pathname === "/__void/scheduled" || pathname === "/__void/queue") {
-        const { handleDevTrigger } = await import(${JSON.stringify(frameworkTriggersDispatchPath(root))});
-        const response = await handleDevTrigger(request, env, ctx);
-        if (response) return response;
+  ])(
+    'runs each request of an app %s in the request scope, with the imported bindings in dev',
+    async (_name, schema) => {
+      const root = createTanStackRoot();
+      if (schema) {
+        mkdirSync(join(root, 'db'));
+        writeFileSync(join(root, 'db/schema.ts'), schema);
       }
-    }
-    return original.fetch(request, env, ctx);
+
+      const { dev, build } = await generateWrappers(root);
+
+      expect(dev).toBe(`// @ts-nocheck — Auto-generated by Void in dev. Do NOT edit.
+import original from "@tanstack/react-start/server-entry";
+export * from "@tanstack/react-start/server-entry";
+${workerEnvImports}
+export default {
+  ...original,
+  fetch(request, env, ctx) {
+    return withFrameworkRequest(workerEnv, async () => {
+      if (request.method === "POST") {
+        const pathname = new URL(request.url).pathname;
+        if (pathname === "/__void/scheduled" || pathname === "/__void/queue") {
+          const { handleDevTrigger } = await import(${JSON.stringify(frameworkTriggersDispatchPath(root))});
+          const response = await handleDevTrigger(request, env, ctx);
+          if (response) return response;
+        }
+      }
+      return original.fetch(request, env, ctx);
+    }, ctx);
   },
 };
 `);
-    expect(build).toBe(`// @ts-nocheck — Auto-generated by Void for vite build. Do NOT edit.
+      expect(build).toBe(`// @ts-nocheck — Auto-generated by Void for vite build. Do NOT edit.
 import original from "@tanstack/react-start/server-entry";
 export * from "@tanstack/react-start/server-entry";
+import { withFrameworkRequest } from "void/_env";
 
 export default {
   ...original,
-  async fetch(request, env, ctx) {
-    return serveWithAssets(request, env, await original.fetch(request, env, ctx));
+  fetch(request, env, ctx) {
+    return withFrameworkRequest(env, async () => {
+      return serveWithAssets(request, env, await original.fetch(request, env, ctx));
+    }, ctx);
   },
 };
 `);
-  });
+    },
+  );
 
   it.each(['pg', 'mysql'])(
     'runs the framework fetch in the request scope with %s',
@@ -466,12 +509,12 @@ export default {
       expect(dev).toBe(`// @ts-nocheck — Auto-generated by Void in dev. Do NOT edit.
 import original from "@tanstack/react-start/server-entry";
 export * from "@tanstack/react-start/server-entry";
-import { withRuntimeEnv } from "void/_env";
+import { withFrameworkRequest } from "void/_env";
 
 export default {
   ...original,
   fetch(request, env, ctx) {
-    return withRuntimeEnv(env, async () => {
+    return withFrameworkRequest(env, async () => {
       if (request.method === "POST") {
         const pathname = new URL(request.url).pathname;
         if (pathname === "/__void/scheduled" || pathname === "/__void/queue") {
@@ -481,24 +524,42 @@ export default {
         }
       }
       return original.fetch(request, env, ctx);
-    });
+    }, ctx);
   },
 };
 `);
       expect(build).toBe(`// @ts-nocheck — Auto-generated by Void for vite build. Do NOT edit.
 import original from "@tanstack/react-start/server-entry";
 export * from "@tanstack/react-start/server-entry";
-import { withRuntimeEnv } from "void/_env";
+import { withFrameworkRequest } from "void/_env";
 
 export default {
   ...original,
   fetch(request, env, ctx) {
-    return withRuntimeEnv(env, async () => {
+    return withFrameworkRequest(env, async () => {
       return serveWithAssets(request, env, await original.fetch(request, env, ctx));
-    });
+    }, ctx);
   },
 };
 `);
+    },
+  );
+
+  it.each(['react-router', 'vinext-app', 'vinext-pages'] as const)(
+    'runs each request of a %s D1 app in the request scope, with the imported bindings in dev',
+    (framework) => {
+      const root = createTanStackRoot();
+      const wrapper = (isBuild: boolean) =>
+        readFileSync(
+          generateClassATriggerWrapper(root, framework, 'entry', isBuild, 'sqlite'),
+          'utf8',
+        );
+      const dev = wrapper(false);
+      expect(dev).toContain(workerEnvImports);
+      expect(dev).toContain('    return withFrameworkRequest(workerEnv, async () => {\n');
+      const build = wrapper(true);
+      expect(build).not.toContain('workerEnv');
+      expect(build).toContain('    return withFrameworkRequest(env, async () => {\n');
     },
   );
 
@@ -625,21 +686,6 @@ export default defineEnv({
     { path: '/TOKEN', expected: '200 {"TOKEN":"SK_TOKEN"}' },
   ];
 
-  /**
-   * The wrappers import env.ts and the routing runtime by absolute path, which Vite resolves.
-   * Node reads a Windows path (`C:/…` or `C:\…`) as a URL with the scheme `c:` and rejects it
-   * with ERR_UNSUPPORTED_ESM_URL_SCHEME, so the runner gives Node a file URL for it.
-   */
-  const WINDOWS_PATH_HOOK = String.raw`import { registerHooks } from 'node:module';
-import { pathToFileURL } from 'node:url';
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    const windowsPath = /^[A-Za-z]:[\\/]/.test(specifier);
-    return nextResolve(windowsPath ? pathToFileURL(specifier).href : specifier, context);
-  },
-});
-`;
-
   /** Answer each request in a Node process, with a new env object for each, as dev can. */
   function fetchInNode(
     root: string,
@@ -707,36 +753,41 @@ import original from "@tanstack/react-start/server-entry";
 export * from "@tanstack/react-start/server-entry";
 `;
     expect(dev).toBe(`// @ts-nocheck — Auto-generated by Void in dev. Do NOT edit.
-${imports}
+${imports}${workerEnvImports}
 export default {
   ...original,
-  async fetch(request, env, ctx) {
-    await _prepareEnv(env);
-    if (request.method === "POST") {
-      const pathname = new URL(request.url).pathname;
-      if (pathname === "/__void/scheduled" || pathname === "/__void/queue") {
-        const { handleDevTrigger } = await import(${JSON.stringify(frameworkTriggersDispatchPath(root))});
-        const response = await handleDevTrigger(request, env, ctx);
-        if (response) return response;
+  fetch(request, env, ctx) {
+    return withFrameworkRequest(workerEnv, async () => {
+      await _prepareEnv(env);
+      if (request.method === "POST") {
+        const pathname = new URL(request.url).pathname;
+        if (pathname === "/__void/scheduled" || pathname === "/__void/queue") {
+          const { handleDevTrigger } = await import(${JSON.stringify(frameworkTriggersDispatchPath(root))});
+          const response = await handleDevTrigger(request, env, ctx);
+          if (response) return response;
+        }
       }
-    }
-    return original.fetch(request, env, ctx);
+      return original.fetch(request, env, ctx);
+    }, ctx);
   },
 };
 `);
     expect(build).toContain(`// @ts-nocheck — Auto-generated by Void for vite build. Do NOT edit.
-${imports}
+${imports}import { withFrameworkRequest } from "void/_env";
+
 export default {
   ...original,
-  async fetch(request, env, ctx) {
-    await _prepareEnv(env);
-    return serveWithAssets(request, env, await original.fetch(request, env, ctx));
+  fetch(request, env, ctx) {
+    return withFrameworkRequest(env, async () => {
+      await _prepareEnv(env);
+      return serveWithAssets(request, env, await original.fetch(request, env, ctx));
+    }, ctx);
   },
 };
 `);
   });
 
-  // Reads in Node need a request scope, which a PostgreSQL app's wrapper opens.
+  // Reads in Node need a request scope, which the wrapper opens.
   it.each(['dev', 'build'] as const)(
     'serves env.ts values in the PostgreSQL %s wrapper and fails only the requests that read an invalid one',
     async (mode) => {
@@ -751,8 +802,6 @@ export default {
     },
   );
 
-  // A D1 app's framework fetch runs outside a request scope, so its reads use the
-  // `cloudflare:workers` env rather than the env object that the wrapper prepared.
   it('serves env.ts values to a D1 app built for workerd', async () => {
     const app = await createApp();
     expect(

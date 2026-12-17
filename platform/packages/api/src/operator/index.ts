@@ -7,6 +7,7 @@ import { operatorAudit, operatorAuditRoutes } from './audit.ts';
 import { authenticationConfigRoutes } from './auth-config.ts';
 import { authenticatedSessionRoutes, operatorAuth, operatorSessionRoutes } from './auth.ts';
 import { OperatorError } from './common.ts';
+import { customDomainOperatorRoutes } from './custom-domain-routes.ts';
 import { emailOperatorRoutes } from './email-routes.ts';
 import { operationsRoutes } from './operations-routes.ts';
 import { planOperatorRoutes } from './plans-routes.ts';
@@ -73,6 +74,7 @@ operatorApi.route('/', operationsRoutes);
 operatorApi.route('/', authenticationConfigRoutes);
 operatorApi.route('/', planOperatorRoutes);
 operatorApi.route('/', emailOperatorRoutes);
+operatorApi.route('/', customDomainOperatorRoutes);
 operatorApi.route('/', zeroTrustOperatorRoutes);
 operatorApi.route('/', securityOperatorRoutes);
 operatorApi.notFound((context) =>

@@ -142,11 +142,10 @@ describe('Zero Trust custom domain removal', () => {
         status: 'active' as const,
       })),
     );
-    for (const key of [project.slug, ...hostnames.map((hostname) => `domain:${hostname}`)]) {
-      await env.ROUTING.put(
-        key,
-        JSON.stringify({ workerName: 'user-domain-removal', projectId: project.id }),
-      );
+    const route = JSON.stringify({ workerName: 'user-domain-removal', projectId: project.id });
+    await env.ROUTING.put(project.slug, route);
+    for (const hostname of hostnames) {
+      await env.ROUTING.put(`domain:${hostname}`, route);
     }
     await configurePlatformZeroTrust(bindings(), env.db, {
       apiToken: 'access-management-token',

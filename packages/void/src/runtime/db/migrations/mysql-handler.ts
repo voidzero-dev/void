@@ -9,9 +9,10 @@ export function createMigrationHandler(
   migrations: Array<MigrationEntry>,
   runAuthMigrations?: () => Promise<void>,
 ) {
-  return async (request: Request): Promise<Response> => {
-    const token = request.headers.get('x-void-internal');
-    if (!token || token !== (env as Record<string, string>).__VOID_PROXY_TOKEN) {
+  // The caller passes whether the request proved the project token at the runtime's entry
+  // (record 0103), which deleted the header before app code ran.
+  return async (request: Request, authorized: boolean): Promise<Response> => {
+    if (!authorized) {
       return Response.json(
         { ok: false, error: 'unauthorized', migrations: [] } satisfies MigrationResponse,
         { status: 401 },

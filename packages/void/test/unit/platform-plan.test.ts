@@ -23,7 +23,7 @@ import {
   createPlatformInstallPlan,
   formatPlatformInstallPlan,
   platformProvisionIntentHash,
-  revalidatePlatformInstallAction,
+  revalidatePlatformInstallActions,
 } from '../../src/cli/platform-plan.ts';
 import type { PlatformInstallPlan } from '../../src/cli/platform-plan.ts';
 import { ownershipMarker } from '../helpers/platform-installation.ts';
@@ -255,7 +255,7 @@ describe('platform installation planning', () => {
       name: 'void-example-deployments-legacy',
     });
     await expect(
-      revalidatePlatformInstallAction(api, recovered, manifest, queue),
+      revalidatePlatformInstallActions(api, recovered, manifest, [queue]),
     ).resolves.toBeUndefined();
     const unsupported = await createPlatformInstallPlan(api, input, manifest, {
       deploymentExecution: false,
@@ -376,6 +376,68 @@ describe('platform installation planning', () => {
         )
       ).deployment.runtimeLogs,
     ).toBe('minimal');
+  });
+
+  it('changes the outbound network policy only on upgrade and keeps it otherwise', async () => {
+    const existing = await createPlatformInstallPlan(client(), input, null);
+    expect(existing.deployment).not.toHaveProperty('network');
+    const recordedOff = manifestFor(existing);
+    // Upgrading an existing installation without the flags keeps the policy off.
+    const upgraded = await createPlatformInstallPlan(client(), input, recordedOff, {
+      allowNetworkChange: true,
+    });
+    expect(upgraded.deployment).toEqual(existing.deployment);
+    expect(formatPlatformInstallPlan(upgraded, recordedOff.deployment)).not.toContain('Outbound');
+
+    const on = await createPlatformInstallPlan(
+      client(),
+      { ...input, outboundDeny: ['intranet.example.com'] },
+      recordedOff,
+      { allowNetworkChange: true },
+    );
+    expect(on.deployment).toMatchObject({
+      network: { outbound: { deny: ['intranet.example.com'] } },
+      schemaVersion: 10,
+    });
+    expect(on.actions).toEqual(existing.actions);
+    const sandboxWarning =
+      'Sandboxes have no internet access while the policy is on. Sandboxes started before a platform release enforced this stop within about 30 seconds';
+    const turnedOn = stripVTControlCharacters(
+      formatPlatformInstallPlan(on, recordedOff.deployment),
+    );
+    expect(turnedOn).toContain('Outbound policy: On, denying intranet.example.com (was off)');
+    expect(turnedOn).toContain(sandboxWarning);
+    const recordedOn = manifestFor(on);
+    // Omitted keeps the recorded policy, and `--outbound on` keeps its list.
+    const kept = await createPlatformInstallPlan(client(), input, recordedOn);
+    expect(kept.deployment).toEqual(on.deployment);
+    // An installation that turned the policy on before Sandboxes were refused
+    // internet access learns about it on its next upgrade.
+    expect(
+      stripVTControlCharacters(formatPlatformInstallPlan(kept, recordedOn.deployment)),
+    ).toContain(sandboxWarning);
+    expect(
+      (
+        await createPlatformInstallPlan(client(), { ...input, outbound: 'on' }, recordedOn, {
+          allowNetworkChange: true,
+        })
+      ).deployment.network,
+    ).toEqual(on.deployment.network);
+    const off = await createPlatformInstallPlan(
+      client(),
+      { ...input, outbound: 'off' },
+      recordedOn,
+      { allowNetworkChange: true },
+    );
+    expect(off.deployment).toEqual(existing.deployment);
+    expect(
+      stripVTControlCharacters(formatPlatformInstallPlan(off, recordedOn.deployment)),
+    ).toContain('Outbound policy: Off (was on)');
+    expect(formatPlatformInstallPlan(off, recordedOn.deployment)).not.toContain('Sandboxes');
+    // Repair and install resumes refuse a change.
+    await expect(
+      createPlatformInstallPlan(client(), { ...input, outbound: 'on' }, recordedOff),
+    ).rejects.toThrow('--resume inputs do not match');
   });
 
   it('retains an existing advertised origin and rejects malformed configuration before provider reads', async () => {
@@ -561,6 +623,30 @@ describe('platform installation planning', () => {
     );
     expect(later.deployment.capabilities.images).toBe(true);
     expect(later.deployment.schemaVersion).toBe(9);
+  });
+
+  it('turns Artifacts on for an existing installation and keeps it on', async () => {
+    const existing = manifestFor(
+      await createPlatformInstallPlan(client(), input, null),
+      '2026-09-17T00:00:00.000Z',
+    );
+    expect(existing.deployment.capabilities.artifacts).toBe(false);
+
+    const enabled = await createPlatformInstallPlan(
+      client(),
+      { ...input, artifacts: true },
+      existing,
+    );
+    expect(enabled.deployment.capabilities.artifacts).toBe(true);
+    expect(enabled.deployment.schemaVersion).toBe(11);
+
+    const later = await createPlatformInstallPlan(
+      client(),
+      input,
+      manifestFor(enabled, '2026-09-18T00:00:00.000Z'),
+    );
+    expect(later.deployment.capabilities.artifacts).toBe(true);
+    expect(later.deployment.schemaVersion).toBe(11);
   });
 
   it('canonicalizes a trailing-dot sender domain before fresh-install resume checks', async () => {
@@ -1878,9 +1964,9 @@ describe('platform installation planning', () => {
     const action = original.actions.find((entry) => entry.key === 'api-worker')!;
     liveMarker = undefined;
 
-    await expect(revalidatePlatformInstallAction(fake, original, manifest, action)).rejects.toThrow(
-      "no longer has this installation's ownership marker",
-    );
+    await expect(
+      revalidatePlatformInstallActions(fake, original, manifest, [action]),
+    ).rejects.toThrow("no longer has this installation's ownership marker");
   });
 
   it('revalidates a stable upgrade Worker without rebuilding the platform plan', async () => {
@@ -1919,7 +2005,7 @@ describe('platform installation planning', () => {
     });
 
     await expect(
-      revalidatePlatformInstallAction(fake, stablePlan, manifest, action, {
+      revalidatePlatformInstallActions(fake, stablePlan, manifest, [action], {
         stableWorkerUpdate: true,
       }),
     ).resolves.toBeUndefined();
@@ -1927,14 +2013,14 @@ describe('platform installation planning', () => {
 
     marker = 'another installation';
     await expect(
-      revalidatePlatformInstallAction(fake, stablePlan, manifest, action, {
+      revalidatePlatformInstallActions(fake, stablePlan, manifest, [action], {
         stableWorkerUpdate: true,
       }),
     ).rejects.toThrow("no longer has this installation's ownership marker");
     expect(listAccounts).not.toHaveBeenCalled();
 
     await expect(
-      revalidatePlatformInstallAction(fake, initial, manifest, action, {
+      revalidatePlatformInstallActions(fake, initial, manifest, [action], {
         stableWorkerUpdate: true,
       }),
     ).rejects.toThrow('full planning was called');
@@ -2067,7 +2153,7 @@ describe('platform installation planning', () => {
     const action = plan.actions.find((entry) => entry.key === 'api-worker')!;
 
     await expect(
-      revalidatePlatformInstallAction(client(), plan, manifest, action, {
+      revalidatePlatformInstallActions(client(), plan, manifest, [action], {
         repairMissing: true,
       }),
     ).resolves.toBeUndefined();

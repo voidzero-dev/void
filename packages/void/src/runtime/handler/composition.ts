@@ -14,6 +14,12 @@ export type HandlerLeaf = (c: CloudContext, validation?: LoaderValidationOptions
 export type HandlerComposition = { middlewares: Array<Middleware>; leaf: HandlerLeaf };
 
 const compositionKey = '__voidHandlerComposition';
+const ranMiddlewareKey = '__voidRanHandlerMiddleware';
+
+/** True once `defineHandler(middleware, handler)` middleware ran for this request. */
+export function ranHandlerMiddleware(c: CloudContext): boolean {
+  return c.get(ranMiddlewareKey as never) === true;
+}
 
 export function getHandlerComposition(handler: unknown): HandlerComposition | undefined {
   return (handler as { [compositionKey]?: HandlerComposition } | undefined)?.[compositionKey];
@@ -45,6 +51,9 @@ export async function executeComposedHandler(
   middlewares: Array<Middleware>,
   endpoint: () => Promise<Response>,
 ): Promise<Response> {
+  if (middlewares.length > 0) {
+    c.set(ranMiddlewareKey as never, true as never);
+  }
   let index = 0;
   const dispatch = async (): Promise<void> => {
     if (index < middlewares.length) {
