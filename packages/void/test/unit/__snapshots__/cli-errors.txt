@@ -1,0 +1,1627 @@
+=== void auth --json (exit 1)
+--- stderr
+■ auth: Usage: void auth <login|status|logout> [--platform cloudflare|void].
+
+=== void auth bogus-command (exit 1)
+--- stdout
+■ auth: Usage: void auth <login|status|logout> [--platform cloudflare|void].
+
+=== void auth bogus-command --json (exit 1)
+--- stderr
+■ auth: Usage: void auth <login|status|logout> [--platform cloudflare|void].
+
+=== void account --json (exit 1)
+--- stderr
+■ account: Usage: void account <login|link|logout|whoami|token>.
+
+=== void account bogus-command (exit 1)
+--- stdout
+■ account: Usage: void account <login|link|logout|whoami|token>.
+
+=== void account bogus-command --json (exit 1)
+--- stderr
+■ account: Usage: void account <login|link|logout|whoami|token>.
+
+=== void cloudflare --json (exit 1)
+--- stderr
+■ cloudflare: Usage: void cloudflare <login|status|logout>.
+
+=== void cloudflare bogus-command (exit 1)
+--- stdout
+■ cloudflare: Usage: void cloudflare <login|status|logout>.
+
+=== void cloudflare bogus-command --json (exit 1)
+--- stderr
+■ cloudflare: Usage: void cloudflare <login|status|logout>.
+
+=== void platform --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown operator command group."}
+
+=== void platform bogus-command (exit 1)
+--- stderr
+platform: Usage: void platform <config|auth|user|project|deployment|build|signup|invitation|email|system|worker|list|use|status|discover|install|domain|upgrade|rollback|repair|disable|enable|uninstall>.
+
+=== void platform bogus-command --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Usage: void platform <config|auth|user|project|deployment|build|signup|invitation|email|system|worker|list|use|status|discover|install|domain|upgrade|rollback|repair|disable|enable|uninstall>."}
+
+=== void project --json (exit 1)
+--- stderr
+■ project: Usage: void project <status|link|list|team|token|zero-trust|security|
+  logs|analytics|requests|rollback|preview|cancel|delete|purge-cache>.
+
+=== void project bogus-command (exit 1)
+--- stdout
+■ project: Usage: void project <status|link|list|team|token|zero-trust|security|
+  logs|analytics|requests|rollback|preview|cancel|delete|purge-cache>.
+
+=== void project bogus-command --json (exit 1)
+--- stderr
+■ project: Usage: void project <status|link|list|team|token|zero-trust|security|
+  logs|analytics|requests|rollback|preview|cancel|delete|purge-cache>.
+
+=== void flags --json (exit 1)
+--- stderr
+■ flags: Use `void flags set <key> <value> [--replace-definition]` with a flag 
+  key of 1–64 letters, digits, underscores or hyphens.
+
+=== void flags bogus-command (exit 1)
+--- stdout
+■ flags: Use `void flags set <key> <value> [--replace-definition]` with a flag 
+  key of 1–64 letters, digits, underscores or hyphens.
+
+=== void flags bogus-command --json (exit 1)
+--- stderr
+■ flags: Use `void flags set <key> <value> [--replace-definition]` with a flag 
+  key of 1–64 letters, digits, underscores or hyphens.
+
+=== void secret --json (exit 1)
+--- stderr
+■ Unknown option '--json'. To specify a positional argument starting with a '-',
+   place it at the end of the command after '--', as in '-- "--json"
+
+=== void secret bogus-command (exit 1)
+--- stdout
+■ secret: Usage: void secret <list|put|delete|sync> ...
+
+=== void secret bogus-command --json (exit 1)
+--- stderr
+■ Unknown option '--json'. To specify a positional argument starting with a '-',
+   place it at the end of the command after '--', as in '-- "--json"
+
+=== void domain --json (exit 1)
+--- stderr
+■ domain: Usage: void domain <add|delete|list|status> [hostname] [--project 
+  <name>].
+
+=== void domain bogus-command (exit 1)
+--- stdout
+■ domain: Usage: void domain <add|delete|list|status> [hostname] [--project 
+  <name>].
+
+=== void domain bogus-command --json (exit 1)
+--- stderr
+■ domain: Usage: void domain <add|delete|list|status> [hostname] [--project 
+  <name>].
+
+=== void email --json (exit 1)
+--- stderr
+■ email: Usage: void email 
+  <usage|logs|destinations|allow|disallow|alias|domain|status|setup> [args] 
+  [--project <name>] [--limit <n>] [--platform cloudflare].
+
+=== void email bogus-command (exit 1)
+--- stdout
+■ email: Usage: void email 
+  <usage|logs|destinations|allow|disallow|alias|domain|status|setup> [args] 
+  [--project <name>] [--limit <n>] [--platform cloudflare].
+
+=== void email bogus-command --json (exit 1)
+--- stderr
+■ email: Usage: void email 
+  <usage|logs|destinations|allow|disallow|alias|domain|status|setup> [args] 
+  [--project <name>] [--limit <n>] [--platform cloudflare].
+
+=== void github --json (exit 1)
+--- stderr
+■ github: Usage: void github 
+  <install|installations|connect|update|status|disconnect|link|join>.
+
+=== void github bogus-command (exit 1)
+--- stdout
+■ github: Usage: void github 
+  <install|installations|connect|update|status|disconnect|link|join>.
+
+=== void github bogus-command --json (exit 1)
+--- stderr
+■ github: Usage: void github 
+  <install|installations|connect|update|status|disconnect|link|join>.
+
+=== void build --json (exit 1)
+--- stderr
+■ build: Usage: void build logs [build] [--follow] [--output <file>] [--project 
+  <slug>].
+
+=== void build bogus-command (exit 1)
+--- stdout
+■ build: Usage: void build logs [build] [--follow] [--output <file>] [--project 
+  <slug>].
+
+=== void build bogus-command --json (exit 1)
+--- stderr
+■ build: Usage: void build logs [build] [--follow] [--output <file>] [--project 
+  <slug>].
+
+=== void db --json (exit 1)
+--- stderr
+■ db: Usage: void db <push|generate|status|reset|seed|execute|migrate|studio|exp
+  ort|connect|set-url|restore|rename-migrations>.
+
+=== void db bogus-command (exit 1)
+--- stdout
+■ db: Usage: void db <push|generate|status|reset|seed|execute|migrate|studio|exp
+  ort|connect|set-url|restore|rename-migrations>.
+
+=== void db bogus-command --json (exit 1)
+--- stderr
+■ db: Usage: void db <push|generate|status|reset|seed|execute|migrate|studio|exp
+  ort|connect|set-url|restore|rename-migrations>.
+
+=== void env --json (exit 1)
+--- stderr
+■ env: Usage: void env <check|types>.
+
+=== void env bogus-command (exit 1)
+--- stdout
+■ env: Usage: void env <check|types>.
+
+=== void env bogus-command --json (exit 1)
+--- stderr
+■ env: Usage: void env <check|types>.
+
+=== void gen --json (exit 1)
+--- stderr
+■ gen: Usage: void gen <model|migration|route|middleware|ssr|cron|queue>.
+
+=== void gen bogus-command (exit 1)
+--- stdout
+■ gen: Usage: void gen <model|migration|route|middleware|ssr|cron|queue>.
+
+=== void gen bogus-command --json (exit 1)
+--- stderr
+■ gen: Usage: void gen <model|migration|route|middleware|ssr|cron|queue>.
+
+=== void connect --bogus-option (exit 1)
+--- stdout
+■ Unknown option '--bogus-option'. To specify a positional argument starting 
+  with a '-', place it at the end of the command after '--', as in '-- 
+  "--bogus-option"
+
+=== void connect --bogus-option --json (exit 1)
+--- stdout
+■ Unknown option '--bogus-option'. To specify a positional argument starting 
+  with a '-', place it at the end of the command after '--', as in '-- 
+  "--bogus-option"
+
+=== void init --bogus-option (exit 1)
+--- stdout
+■ init: Unknown option '--bogus-option'.
+
+=== void init --bogus-option --json (exit 1)
+--- stdout
+■ init: Unknown option '--bogus-option'.
+
+=== void migrate --bogus-option (exit 1)
+--- stdout
+■ migrate: This command takes no arguments.
+
+=== void migrate --bogus-option --json (exit 1)
+--- stdout
+■ migrate: This command takes no arguments.
+
+=== void deploy --bogus-option (exit 1)
+--- stdout
+■ deploy: Unknown option '--bogus-option'.
+
+=== void deploy --bogus-option --json (exit 1)
+--- stderr
+■ deploy: Unknown option '--bogus-option'.
+
+=== void auth login --bogus-option --json (exit 1)
+--- stderr
+■ auth: Unexpected argument '--bogus-option'.
+
+=== void auth status --bogus-option --json (exit 1)
+--- stderr
+■ auth: Unexpected argument '--bogus-option'.
+
+=== void auth logout --bogus-option --json (exit 1)
+--- stderr
+■ auth: Unexpected argument '--bogus-option'.
+
+=== void account login --bogus-option --json (exit 1)
+--- stderr
+■ account: Unexpected argument '--bogus-option'.
+
+=== void account link --bogus-option --json (exit 1)
+--- stderr
+■ account: Usage: void account link [connection-id].
+
+=== void account logout --bogus-option --json (exit 1)
+--- stderr
+■ account: Usage: void account logout [--everywhere].
+
+=== void account whoami --bogus-option --json (exit 1)
+--- stderr
+■ account: Unexpected argument '--bogus-option'.
+
+=== void account token --bogus-option --json (exit 1)
+--- stderr
+■ account: Unexpected argument '--bogus-option'.
+
+=== void cloudflare login --bogus-option --json (exit 1)
+--- stderr
+■ cloudflare: Unexpected argument '--bogus-option'.
+
+=== void cloudflare status --bogus-option --json (exit 1)
+--- stderr
+■ cloudflare: Unexpected argument '--bogus-option'.
+
+=== void cloudflare logout --bogus-option --json (exit 1)
+--- stderr
+■ cloudflare: Unexpected argument '--bogus-option'.
+
+=== void platform auth login --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform auth logout --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform auth status --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform auth token --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform user list --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform user show --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform user role --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform user plan --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform user suspend --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform user sign-out --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform user restore --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform user delete --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform project list --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform project show --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform project audit-log --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform project delete --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform project normalize --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform project ai-logging --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform project browser-rate --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform project owner --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform zero-trust status --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform zero-trust requests --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform zero-trust configure --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform zero-trust reconcile --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform zero-trust disable --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform zero-trust project-status --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform zero-trust project-protect --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform zero-trust project-public --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform zero-trust project-reconcile --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform security status --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform security probe --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform security policy --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform security models --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform security limits --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform security budget --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform security findings --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform security show --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform security resolve --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform security reopen --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform security comment --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform security model --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform security scans --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform security rescan --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform security backfill --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform security sweeps --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform security fallback --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform security digest --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform security webhook --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform security cancel --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform security public-gate --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform security public-requests --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform security bypass --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform security bypasses --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform deployment list --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform deployment show --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform deployment cancel --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform deployment migrate-assets --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform deployment logs --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform build show --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform build logs --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform signup show --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform signup restrict --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform signup open --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform signup allow --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform signup disallow --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform signup remove --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform invitation list --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform invitation send --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform invitation revoke --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform system overview --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform system health --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform system cli-versions --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform system asset-migrations --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform system events --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform system backfill-queue-tokens --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform system materialize-durable-snapshots --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform system sandbox-drain --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform system rotate-proxy-tokens --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform custom-domains verified-zones --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform custom-domains verified-zones-set --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform custom-domains approve --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform email policy --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform email policy-set --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform email settings --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform email settings-set --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform email limit --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform email logs --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform email attempts --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform email attempt-resolve --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform email operation-resolve --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform email shared-recipients --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform email shared-recipient-resolve --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform email domains --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform email domain-add --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform email domain-status --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform email domain-sync --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform email domain-rotate-secret --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform email domain-remove --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform worker list --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform worker show --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform worker rollback --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform worker rollback-all --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform worker events --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --bogus-option requires a value."}
+
+=== void platform config plans --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown config plans flag --bogus-option."}
+
+=== void platform config auth --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown config auth flag --bogus-option."}
+
+=== void platform domain set --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unexpected argument '--bogus-option'."}
+
+=== void platform list --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unexpected argument '--bogus-option'."}
+
+=== void platform use --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown flag '--bogus-option'."}
+
+=== void platform status --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown flag '--bogus-option'."}
+
+=== void platform discover --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Usage: void platform discover [--account <id>] [--installation <id-or-name>]."}
+
+=== void platform install --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unexpected argument '--bogus-option'."}
+
+=== void platform upgrade --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown flag '--bogus-option'."}
+
+=== void platform rollback --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown flag '--bogus-option'."}
+
+=== void platform repair --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown flag '--bogus-option'."}
+
+=== void platform disable --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown flag '--bogus-option'."}
+
+=== void platform enable --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown flag '--bogus-option'."}
+
+=== void platform uninstall --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown flag '--bogus-option'."}
+
+=== void project status --bogus-option --json (exit 1)
+--- stderr
+■ project: Unknown flag '--bogus-option'.
+
+=== void project link --bogus-option --json (exit 1)
+--- stderr
+■ project: Unknown flag '--bogus-option'.
+
+=== void project list --bogus-option --json (exit 1)
+--- stderr
+■ project: Unexpected argument '--bogus-option'.
+
+=== void project token --bogus-option --json (exit 1)
+--- stderr
+■ project: Usage: void project token <create|list|renew|revoke>.
+
+=== void project team list --bogus-option --json (exit 1)
+--- stderr
+■ project: Unknown flag '--bogus-option'.
+
+=== void project team invite --bogus-option --json (exit 1)
+--- stderr
+■ project: Unknown flag '--bogus-option'.
+
+=== void project team invitations --bogus-option --json (exit 1)
+--- stderr
+■ project: Unknown flag '--bogus-option'.
+
+=== void project team role --bogus-option --json (exit 1)
+--- stderr
+■ project: Unknown flag '--bogus-option'.
+
+=== void project team remove --bogus-option --json (exit 1)
+--- stderr
+■ project: Unknown flag '--bogus-option'.
+
+=== void project team revoke --bogus-option --json (exit 1)
+--- stderr
+■ project: Unknown flag '--bogus-option'.
+
+=== void project team leave --bogus-option --json (exit 1)
+--- stderr
+■ project: Unknown flag '--bogus-option'.
+
+=== void project team pending --bogus-option --json (exit 1)
+--- stderr
+■ project: Unknown flag '--bogus-option'.
+
+=== void project team accept --bogus-option --json (exit 1)
+--- stderr
+■ project: Unknown flag '--bogus-option'.
+
+=== void project team decline --bogus-option --json (exit 1)
+--- stderr
+■ project: Unknown flag '--bogus-option'.
+
+=== void project zero-trust status --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Unexpected argument '--bogus-option'."}
+
+=== void project zero-trust protect --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Unexpected argument '--bogus-option'."}
+
+=== void project zero-trust public --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Unexpected argument '--bogus-option'."}
+
+=== void project zero-trust bypass --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Unexpected argument '--bogus-option'."}
+
+=== void project zero-trust reconcile --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Unexpected argument '--bogus-option'."}
+
+=== void project security --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Usage: void project security <status|list|show|comment|resolve|reopen|severity|scans|scan|check|model|budget|open> [--project <slug>] [--json]."}
+
+=== void project logs --bogus-option --json (exit 1)
+--- stderr
+■ project: Unexpected argument '--bogus-option'.
+
+=== void project analytics --bogus-option --json (exit 1)
+--- stderr
+■ project: Unknown flag '--bogus-option'.
+
+=== void project requests --bogus-option --json (exit 1)
+--- stderr
+■ project: Unexpected argument '--bogus-option'.
+
+=== void project rollback --bogus-option --json (exit 1)
+--- stderr
+■ project: Unknown flag '--bogus-option'.
+
+=== void project preview --bogus-option --json (exit 1)
+--- stderr
+■ project: Usage: void project preview delete <name> [--platform cloudflare].
+
+=== void project cancel --bogus-option --json (exit 1)
+--- stderr
+■ project: Unknown flag '--bogus-option'.
+
+=== void project delete --bogus-option --json (exit 1)
+--- stderr
+■ project: Unknown flag '--bogus-option'.
+
+=== void project purge-cache --bogus-option --json (exit 1)
+--- stderr
+■ project: Unexpected argument '--bogus-option'.
+
+=== void flags set --bogus-option --json (exit 1)
+--- stderr
+■ flags: Choose a deployment destination with `void init` first.
+
+=== void secret list --bogus-option --json (exit 1)
+--- stderr
+■ Unknown option '--bogus-option'. To specify a positional argument starting 
+  with a '-', place it at the end of the command after '--', as in '-- 
+  "--bogus-option"
+
+=== void secret put --bogus-option --json (exit 1)
+--- stderr
+■ Unknown option '--bogus-option'. To specify a positional argument starting 
+  with a '-', place it at the end of the command after '--', as in '-- 
+  "--bogus-option"
+
+=== void secret delete --bogus-option --json (exit 1)
+--- stderr
+■ Unknown option '--bogus-option'. To specify a positional argument starting 
+  with a '-', place it at the end of the command after '--', as in '-- 
+  "--bogus-option"
+
+=== void secret sync --bogus-option --json (exit 1)
+--- stderr
+■ Unknown option '--bogus-option'. To specify a positional argument starting 
+  with a '-', place it at the end of the command after '--', as in '-- 
+  "--bogus-option"
+
+=== void domain add --bogus-option --json (exit 1)
+--- stderr
+■ domain: Unknown flag '--bogus-option'.
+
+=== void domain delete --bogus-option --json (exit 1)
+--- stderr
+■ domain: Unknown flag '--bogus-option'.
+
+=== void domain list --bogus-option --json (exit 1)
+--- stderr
+■ domain: Unknown flag '--bogus-option'.
+
+=== void domain status --bogus-option --json (exit 1)
+--- stderr
+■ domain: Unknown flag '--bogus-option'.
+
+=== void email usage --bogus-option --json (exit 1)
+--- stderr
+■ email: `void email usage` takes exactly one positional argument (got 2: 
+  "--bogus-option", "--json").
+
+=== void email logs --bogus-option --json (exit 1)
+--- stderr
+■ email: `void email logs` takes exactly one positional argument (got 2: 
+  "--bogus-option", "--json").
+
+=== void email destinations --bogus-option --json (exit 1)
+--- stderr
+■ email: `void email destinations` takes exactly one positional argument (got 2:
+   "--bogus-option", "--json").
+
+=== void email allow --bogus-option --json (exit 1)
+--- stderr
+■ email: `void email allow` takes exactly one positional argument (got 2: 
+  "--bogus-option", "--json").
+
+=== void email disallow --bogus-option --json (exit 1)
+--- stderr
+■ email: `void email disallow` takes exactly one positional argument (got 2: 
+  "--bogus-option", "--json").
+
+=== void email alias --bogus-option --json (exit 1)
+--- stderr
+■ email: `void email alias` takes exactly one positional argument (got 2: 
+  "--bogus-option", "--json").
+
+=== void email domain add --bogus-option --json (exit 1)
+--- stderr
+■ email: `void email domain add` takes exactly one domain argument (got 2: 
+  "--bogus-option", "--json").
+
+=== void email domain status --bogus-option --json (exit 1)
+--- stderr
+■ email: `void email domain status` takes exactly one domain argument (got 2: 
+  "--bogus-option", "--json").
+
+=== void email domain list --bogus-option --json (exit 1)
+--- stderr
+■ email: `void email domain list` takes no domain argument.
+
+=== void email domain rotate-secret --bogus-option --json (exit 1)
+--- stderr
+■ email: `void email domain rotate-secret` takes exactly one domain argument 
+  (got 2: "--bogus-option", "--json").
+
+=== void email domain sync --bogus-option --json (exit 1)
+--- stderr
+■ email: `void email domain sync` takes exactly one domain argument (got 2: 
+  "--bogus-option", "--json").
+
+=== void email domain remove --bogus-option --json (exit 1)
+--- stderr
+■ email: `void email domain remove` takes exactly one domain argument (got 2: 
+  "--bogus-option", "--json").
+
+=== void email status --bogus-option --json (exit 1)
+--- stderr
+■ email: `void email status` takes exactly one positional argument (got 2: 
+  "--bogus-option", "--json").
+
+=== void email setup --bogus-option --json (exit 1)
+--- stderr
+■ email: `void email setup` takes exactly one positional argument (got 2: 
+  "--bogus-option", "--json").
+
+=== void github install --bogus-option --json (exit 1)
+--- stderr
+■ github: Unexpected argument '--bogus-option'.
+
+=== void github installations --bogus-option --json (exit 1)
+--- stderr
+■ github: Unexpected argument '--bogus-option'.
+
+=== void github link --bogus-option --json (exit 1)
+--- stderr
+■ github: Unexpected argument '--bogus-option'.
+
+=== void github join --bogus-option --json (exit 1)
+--- stderr
+■ github: Unexpected argument '--bogus-option'.
+
+=== void github connect --bogus-option --json (exit 1)
+--- stderr
+■ github: Unexpected argument '--bogus-option'.
+
+=== void github update --bogus-option --json (exit 1)
+--- stderr
+■ github: Unexpected argument '--bogus-option'.
+
+=== void github status --bogus-option --json (exit 1)
+--- stderr
+■ github: Unexpected argument '--bogus-option'.
+
+=== void github disconnect --bogus-option --json (exit 1)
+--- stderr
+■ github: Unexpected argument '--bogus-option'.
+
+=== void build logs --bogus-option --json (exit 1)
+--- stderr
+■ build: Unexpected argument '--bogus-option'.
+
+=== void db push --bogus-option --json (exit 1)
+--- stderr
+■ Unknown option '--bogus-option'. To specify a positional argument starting 
+  with a '-', place it at the end of the command after '--', as in '-- 
+  "--bogus-option"
+
+=== void db generate --bogus-option --json (exit 1)
+--- stderr
+■ Unknown option '--bogus-option'. To specify a positional argument starting 
+  with a '-', place it at the end of the command after '--', as in '-- 
+  "--bogus-option"
+
+=== void db status --bogus-option --json (exit 1)
+--- stderr
+■ Unknown option '--bogus-option'. To specify a positional argument starting 
+  with a '-', place it at the end of the command after '--', as in '-- 
+  "--bogus-option"
+
+=== void db reset --bogus-option --json (exit 1)
+--- stderr
+■ Unknown option '--bogus-option'. To specify a positional argument starting 
+  with a '-', place it at the end of the command after '--', as in '-- 
+  "--bogus-option"
+
+=== void db seed --bogus-option --json (exit 1)
+--- stderr
+■ Unknown option '--bogus-option'. To specify a positional argument starting 
+  with a '-', place it at the end of the command after '--', as in '-- 
+  "--bogus-option"
+
+=== void db execute --bogus-option --json (exit 1)
+--- stderr
+■ Unknown option '--bogus-option'. To specify a positional argument starting 
+  with a '-', place it at the end of the command after '--', as in '-- 
+  "--bogus-option"
+
+=== void db migrate --bogus-option --json (exit 1)
+--- stderr
+■ Unknown option '--bogus-option'. To specify a positional argument starting 
+  with a '-', place it at the end of the command after '--', as in '-- 
+  "--bogus-option"
+
+=== void db studio --bogus-option --json (exit 1)
+--- stderr
+■ Unknown option '--bogus-option'. To specify a positional argument starting 
+  with a '-', place it at the end of the command after '--', as in '-- 
+  "--bogus-option"
+
+=== void db export --bogus-option --json (exit 1)
+--- stderr
+■ Unknown option '--bogus-option'. To specify a positional argument starting 
+  with a '-', place it at the end of the command after '--', as in '-- 
+  "--bogus-option"
+
+=== void db connect --bogus-option --json (exit 1)
+--- stderr
+■ Unknown option '--bogus-option'. To specify a positional argument starting 
+  with a '-', place it at the end of the command after '--', as in '-- 
+  "--bogus-option"
+
+=== void db set-url --bogus-option --json (exit 1)
+--- stderr
+■ Unknown option '--bogus-option'. To specify a positional argument starting 
+  with a '-', place it at the end of the command after '--', as in '-- 
+  "--bogus-option"
+
+=== void db restore --bogus-option --json (exit 1)
+--- stderr
+■ Unknown option '--bogus-option'. To specify a positional argument starting 
+  with a '-', place it at the end of the command after '--', as in '-- 
+  "--bogus-option"
+
+=== void db rename-migrations --bogus-option --json (exit 1)
+--- stderr
+■ Unknown option '--bogus-option'. To specify a positional argument starting 
+  with a '-', place it at the end of the command after '--', as in '-- 
+  "--bogus-option"
+
+=== void env check --bogus-option --json (exit 1)
+--- stderr
+■ Unknown option '--bogus-option'. To specify a positional argument starting 
+  with a '-', place it at the end of the command after '--', as in '-- 
+  "--bogus-option"
+
+=== void env types --bogus-option --json (exit 1)
+--- stderr
+■ env: Unexpected argument '--bogus-option'.
+
+=== void gen model --bogus-option --json (exit 1)
+--- stderr
+■ gen: Model name must be lowercase alphanumeric with underscores and no leading
+   digits.
+
+=== void gen migration --bogus-option --json (exit 1)
+--- stderr
+■ gen: Unexpected argument '--json'.
+
+=== void gen route --bogus-option --json (exit 1)
+--- stderr
+■ Unknown option '--bogus-option'. To specify a positional argument starting 
+  with a '-', place it at the end of the command after '--', as in '-- 
+  "--bogus-option"
+
+=== void gen middleware --bogus-option --json (exit 1)
+--- stderr
+■ gen: Unexpected argument '--json'.
+
+=== void gen ssr --bogus-option --json (exit 1)
+--- stderr
+■ Unknown option '--bogus-option'. To specify a positional argument starting 
+  with a '-', place it at the end of the command after '--', as in '-- 
+  "--bogus-option"
+
+=== void gen cron --bogus-option --json (exit 1)
+--- stderr
+■ gen: Unexpected argument '--json'.
+
+=== void gen queue --bogus-option --json (exit 1)
+--- stderr
+■ gen: Unexpected argument '--json'.
+
+=== void info --bogus-option (exit 1)
+--- stdout
+■ Unknown option '--bogus-option'. To specify a positional argument starting 
+  with a '-', place it at the end of the command after '--', as in '-- 
+  "--bogus-option"
+
+=== void info --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"Unknown option '--bogus-option'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--bogus-option\""}
+
+=== void prepare --bogus-option (exit 1)
+--- stdout
+■ Unknown option '--bogus-option'. To specify a positional argument starting 
+  with a '-', place it at the end of the command after '--', as in '-- 
+  "--bogus-option"
+
+=== void prepare --bogus-option --json (exit 1)
+--- stdout
+■ Unknown option '--bogus-option'. To specify a positional argument starting 
+  with a '-', place it at the end of the command after '--', as in '-- 
+  "--bogus-option"
+
+=== void deploy --dir (exit 1)
+--- stdout
+■ deploy: --dir requires a directory path.
+
+=== void deploy --dir --json (exit 1)
+--- stderr
+■ deploy: --dir requires a directory path.
+
+=== void deploy --platform nope (exit 1)
+--- stdout
+■ deploy: --platform must be 'cloudflare' or 'void'.
+
+=== void deploy --platform nope --json (exit 1)
+--- stderr
+■ deploy: --platform must be 'cloudflare' or 'void'.
+
+=== void deploy --project a --project b (exit 1)
+--- stdout
+■ deploy: --project can only be specified once.
+
+=== void deploy --project a --project b --json (exit 1)
+--- stderr
+■ deploy: --project can only be specified once.
+
+=== void deploy extra (exit 1)
+--- stdout
+■ deploy: Unexpected argument 'extra'.
+
+=== void deploy extra --json (exit 1)
+--- stderr
+■ deploy: Unexpected argument 'extra'.
+
+=== void deploy --preview pr-1 (exit 1)
+--- stdout
+■ deploy: --preview requires --platform cloudflare.
+
+=== void deploy --preview pr-1 --json (exit 1)
+--- stderr
+■ deploy: --preview requires --platform cloudflare.
+
+=== void deploy --json (exit 1)
+--- stderr
+■ deploy: --json is available only with --preview.
+
+=== void connect --platform nope (exit 1)
+--- stdout
+■ connect: --platform must be cloudflare or void.
+
+=== void connect --platform nope --json (exit 1)
+--- stdout
+■ Unknown option '--json'. To specify a positional argument starting with a '-',
+   place it at the end of the command after '--', as in '-- "--json"
+
+=== void connect a b (exit 1)
+--- stdout
+■ connect: Expected at most one platform URL.
+
+=== void connect a b --json (exit 1)
+--- stdout
+■ Unknown option '--json'. To specify a positional argument starting with a '-',
+   place it at the end of the command after '--', as in '-- "--json"
+
+=== void auth login --platform (exit 1)
+--- stdout
+■ auth: --platform must be cloudflare or void.
+
+=== void auth login --platform --json (exit 1)
+--- stderr
+■ auth: --platform must be cloudflare or void.
+
+=== void auth login --platform void --platform void (exit 1)
+--- stdout
+■ auth: --platform may be supplied only once.
+
+=== void auth login --platform void --platform void --json (exit 1)
+--- stderr
+■ auth: --platform may be supplied only once.
+
+=== void account link Bad! (exit 1)
+--- stdout
+■ account: Usage: void account link [connection-id].
+
+=== void account link Bad! --json (exit 1)
+--- stderr
+■ account: Usage: void account link [connection-id].
+
+=== void account logout --nope (exit 1)
+--- stdout
+■ account: Usage: void account logout [--everywhere].
+
+=== void account logout --nope --json (exit 1)
+--- stderr
+■ account: Usage: void account logout [--everywhere].
+
+=== void account whoami extra (exit 1)
+--- stdout
+■ account: Unexpected argument 'extra'.
+
+=== void account whoami extra --json (exit 1)
+--- stderr
+■ account: Unexpected argument 'extra'.
+
+=== void build logs -o (exit 1)
+--- stdout
+■ build: --output requires a value.
+
+=== void build logs -o --json (exit 1)
+--- stderr
+■ build: --output requires a value.
+
+=== void build logs a b (exit 1)
+--- stdout
+■ build: Unexpected argument 'b'.
+
+=== void build logs a b --json (exit 1)
+--- stderr
+■ build: Unexpected argument 'b'.
+
+=== void secret put (exit 1)
+--- stdout
+■ secret: Usage: void secret put <name> [--project <name>].
+
+=== void secret put --json (exit 1)
+--- stderr
+■ Unknown option '--json'. To specify a positional argument starting with a '-',
+   place it at the end of the command after '--', as in '-- "--json"
+
+=== void secret put NAME= (exit 1)
+--- stdout
+■ secret: Usage: void secret put <name> [--project <name>].
+
+=== void secret put NAME= --json (exit 1)
+--- stderr
+■ Unknown option '--json'. To specify a positional argument starting with a '-',
+   place it at the end of the command after '--', as in '-- "--json"
+
+=== void secret list --yes (exit 1)
+--- stdout
+■ secret: `void secret list` does not support --yes.
+
+=== void secret list --yes --json (exit 1)
+--- stderr
+■ Unknown option '--json'. To specify a positional argument starting with a '-',
+   place it at the end of the command after '--', as in '-- "--json"
+
+=== void secret list --project a --project b (exit 1)
+--- stdout
+■ secret: --project can only be specified once.
+
+=== void secret list --project a --project b --json (exit 1)
+--- stderr
+■ Unknown option '--json'. To specify a positional argument starting with a '-',
+   place it at the end of the command after '--', as in '-- "--json"
+
+=== void flags set (exit 1)
+--- stdout
+■ flags: Use `void flags set <key> <value> [--replace-definition]` with a flag 
+  key of 1–64 letters, digits, underscores or hyphens.
+
+=== void flags set --json (exit 1)
+--- stderr
+■ flags: Use `void flags set <key> <value> [--replace-definition]` with a flag 
+  key of 1–64 letters, digits, underscores or hyphens.
+
+=== void flags set key (exit 1)
+--- stdout
+■ flags: Use `void flags set <key> <value> [--replace-definition]` with a flag 
+  key of 1–64 letters, digits, underscores or hyphens.
+
+=== void flags set key --json (exit 1)
+--- stderr
+■ flags: Choose a deployment destination with `void init` first.
+
+=== void flags set key value extra (exit 1)
+--- stdout
+■ flags: Use `void flags set <key> <value> [--replace-definition]` with a flag 
+  key of 1–64 letters, digits, underscores or hyphens.
+
+=== void flags set key value extra --json (exit 1)
+--- stderr
+■ flags: Use `void flags set <key> <value> [--replace-definition]` with a flag 
+  key of 1–64 letters, digits, underscores or hyphens.
+
+=== void flags set bad key! value (exit 1)
+--- stdout
+■ flags: Use `void flags set <key> <value> [--replace-definition]` with a flag 
+  key of 1–64 letters, digits, underscores or hyphens.
+
+=== void flags set bad key! value --json (exit 1)
+--- stderr
+■ flags: Use `void flags set <key> <value> [--replace-definition]` with a flag 
+  key of 1–64 letters, digits, underscores or hyphens.
+
+=== void flags set key {nope (exit 1)
+--- stdout
+■ flags: Expected a valid JSON flag value.
+
+=== void flags set key {nope --json (exit 1)
+--- stderr
+■ flags: Use `void flags set <key> <value> [--replace-definition]` with a flag 
+  key of 1–64 letters, digits, underscores or hyphens.
+
+=== void domain add (exit 1)
+--- stdout
+■ domain: Usage: void domain add <hostname> [--project <name>].
+
+=== void domain add --json (exit 1)
+--- stderr
+■ domain: Unknown flag '--json'.
+
+=== void domain add --project (exit 1)
+--- stdout
+■ domain: Unknown flag '--project'.
+
+=== void domain add --project --json (exit 1)
+--- stderr
+■ domain: Usage: void domain add <hostname> [--project <name>].
+
+=== void env check extra (exit 1)
+--- stdout
+■ env: Unexpected argument 'extra'.
+
+=== void env check extra --json (exit 1)
+--- stderr
+■ Unknown option '--json'. To specify a positional argument starting with a '-',
+   place it at the end of the command after '--', as in '-- "--json"
+
+=== void env types extra (exit 1)
+--- stdout
+■ env: Unexpected argument 'extra'.
+
+=== void env types extra --json (exit 1)
+--- stderr
+■ env: Unexpected argument 'extra'.
+
+=== void info extra (exit 1)
+--- stdout
+■ info: Unexpected argument 'extra'.
+
+=== void info extra --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"info: Unexpected argument 'extra'."}
+
+=== void info extra --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"info: Unexpected argument 'extra'."}
+
+=== void prepare extra (exit 1)
+--- stdout
+■ prepare: Unexpected argument 'extra'.
+
+=== void prepare extra --json (exit 1)
+--- stdout
+■ Unknown option '--json'. To specify a positional argument starting with a '-',
+   place it at the end of the command after '--', as in '-- "--json"
+
+=== void migrate extra (exit 1)
+--- stdout
+■ migrate: This command takes no arguments.
+
+=== void migrate extra --json (exit 1)
+--- stdout
+■ migrate: This command takes no arguments.
+
+=== void init --framework nope (exit 1)
+--- stdout
+■ init: --framework must be one of react, vue, svelte, solid.
+
+=== void init --framework nope --json (exit 1)
+--- stdout
+■ init: Unknown option '--json'.
+
+=== void init --deploy nope (exit 1)
+--- stdout
+■ init: --deploy must be one of cloudflare, void, none.
+
+=== void init --deploy nope --json (exit 1)
+--- stdout
+■ init: Unknown option '--json'.
+
+=== void platform install --app-access nope (exit 1)
+--- stderr
+platform: --app-access accepts public, platform, or custom.
+
+=== void platform install --app-access nope --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unexpected argument '--json'."}
+
+=== void platform install --dedicated-zone --no-dedicated-zone (exit 1)
+--- stderr
+platform: Choose either --dedicated-zone or --no-dedicated-zone.
+
+=== void platform install --dedicated-zone --no-dedicated-zone --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unexpected argument '--json'."}
+
+=== void platform upgrade --outbound maybe (exit 1)
+--- stderr
+platform: --outbound must be on or off.
+
+=== void platform upgrade --outbound maybe --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --outbound must be on or off."}
+
+=== void platform rollback (exit 1)
+--- stderr
+platform: rollback requires --runtime <earlier-runtime-directory>.
+
+=== void platform rollback --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown flag '--json'."}
+
+=== void platform domain set (exit 1)
+--- stderr
+platform: domain set requires an application domain.
+
+=== void platform domain set --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unexpected argument '--json'."}
+
+=== void platform domain set example.com --plan --yes (exit 1)
+--- stderr
+platform: Use either --plan or --yes.
+
+=== void platform domain set example.com --plan --yes --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unexpected argument '--json'."}
+
+=== void platform discover extra (exit 1)
+--- stderr
+platform: Usage: void platform discover [--account <id>] [--installation <id-or-name>].
+
+=== void platform discover extra --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Usage: void platform discover [--account <id>] [--installation <id-or-name>]."}
+
+=== void platform use a b (exit 1)
+--- stderr
+platform: Unexpected argument 'b'.
+
+=== void platform use a b --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unexpected argument 'b'."}
+
+=== void platform status --plan (exit 1)
+--- stderr
+platform: Unknown flag '--plan'.
+
+=== void platform status --plan --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown flag '--json'."}
+
+=== void platform user list --limit 0 --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --limit must be an integer from 1 to 100."}
+
+=== void platform user list --json --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Duplicate flag '--json'."}
+
+=== void platform user show --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Usage: void platform user show <id>."}
+
+=== void platform config plans set --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: set requires a plan ID."}
+
+=== void platform config auth show --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: show requires a method."}
+
+=== void project status a b (exit 1)
+--- stdout
+■ project: Unexpected argument 'b'.
+
+=== void project status a b --json (exit 1)
+--- stderr
+■ project: Unexpected argument 'b'.
+
+=== void project team invite --json (exit 1)
+--- stderr
+■ project: Unknown flag '--json'.
+
+=== void project token create --expires-in 0 --json (exit 1)
+--- stderr
+■ project: --expires-in must be an integer from 1 to 90 days.
+
+=== void project security list --state bad --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Invalid --state 'bad'. Use one of open|resolved|all."}
+
+=== void project zero-trust bypass --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: A reason is required. Say why, for example: --reason \"Launch today; scanner is down. Will re-check.\""}
+
+=== void project logs --level loud (exit 1)
+--- stdout
+■ project: Invalid --level 'loud'. Use one of error|warn|info|log|debug|all.
+
+=== void project logs --level loud --json (exit 1)
+--- stderr
+■ project: Invalid --level 'loud'. Use one of error|warn|info|log|debug|all.
+
+=== void project analytics --range 1y (exit 1)
+--- stdout
+■ project: Invalid --range '1y'. Use one of 24h|7d|30d|90d.
+
+=== void project analytics --range 1y --json (exit 1)
+--- stderr
+■ project: Invalid --range '1y'. Use one of 24h|7d|30d|90d.
+
+=== void db execute (exit 1)
+--- stdout
+■ db: Usage: void db execute <sql> or void db execute --file <path>.
+
+=== void db execute --json (exit 1)
+--- stderr
+■ db: Usage: void db execute <sql> or void db execute --file <path>.
+
+=== void db restore (exit 1)
+--- stdout
+■ db: Usage: void db restore --bookmark <bookmark> or void db restore 
+  --timestamp <iso-time>.
+
+=== void db restore --json (exit 1)
+--- stderr
+■ db: `void db restore` does not support --json.
+
+=== void db export --table (exit 1)
+--- stdout
+■ Option '--table <value>' argument missing
+
+=== void db export --table --json (exit 1)
+--- stderr
+■ Option '--table' argument is ambiguous.
+  Did you forget to specify the option argument for '--table'?
+  To specify an option argument starting with a dash use '--table=-XYZ'.
+
+=== void email domain add (exit 1)
+--- stdout
+■ email: Usage: void email domain add <domain> [--project <name>].
+
+=== void email domain add --json (exit 1)
+--- stdout
+■ Not logged in. Run `void account login` first.
+
+=== void email logs --limit x (exit 1)
+--- stdout
+■ email: --limit must be a positive integer (got 'x').
+
+=== void email logs --limit x --json (exit 1)
+--- stderr
+■ email: --limit must be a positive integer (got 'x').
+
+=== void gen model (exit 1)
+--- stdout
+■ gen: Usage: void gen model <name> [columns...].
+
+=== void gen model --json (exit 1)
+--- stderr
+■ gen: Model name must be lowercase alphanumeric with underscores and no leading
+   digits.
+
+=== void gen route x --methods (exit 1)
+--- stdout
+■ Option '--methods <value>' argument missing
+
+=== void gen route x --methods --json (exit 1)
+--- stderr
+■ Option '--methods' argument is ambiguous.
+  Did you forget to specify the option argument for '--methods'?
+  To specify an option argument starting with a dash use '--methods=-XYZ'.
+
+=== void github connect --executor nope (exit 1)
+--- stdout
+■ github: invalid --executor (expected container|github_actions).
+
+=== void github connect --executor nope --json (exit 1)
+--- stderr
+■ github: invalid --executor (expected container|github_actions).
