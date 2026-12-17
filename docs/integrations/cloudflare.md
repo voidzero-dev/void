@@ -84,6 +84,49 @@ Commit `void.lock.json` when Void records resource IDs or Durable Object migrati
 
 Declare environment variables in `env.ts`, put local values in `.env`, and set production server values with `void secret put`. See [Environment Variables](../guide/env-vars.md).
 
+## Keep your Worker entrypoint
+
+You can deploy an existing module Worker to your own Cloudflare account and keep its router. Set `cloudflare.main` to the file that exports your default handler object with `fetch`. Void keeps the object's other handlers, including `scheduled`, and re-exports named classes for Durable Objects and RPC.
+
+Use this setup when there is no detected framework or Void backend. If your app already uses files like `src/env.ts` or `src/routes/` for its own purposes, point `sourceDir` at a separate directory for Void conventions.
+
+```ts
+// void.config.ts
+import { defineConfig } from 'void/config';
+
+export default defineConfig({
+  sourceDir: 'server',
+  cloudflare: {
+    name: 'my-worker',
+    main: 'src/index.ts',
+    version_metadata: { binding: 'VERSION' },
+    compatibility_date: '2026-02-24',
+  },
+  inference: { build: 'vp build --config vite.worker.ts' },
+});
+```
+
+Copy your existing Worker settings into `cloudflare`, including bindings, routes, schedules and the full Durable Object migration history. Keep a single source of configuration. If you deploy containers, keep the step that supplies the image digest before deploying.
+
+```ts
+// vite.worker.ts
+import { voidPlugin } from 'void';
+
+export default { plugins: [voidPlugin()] };
+```
+
+Run your existing frontend build first if your Worker imports its output. Void bundles `Text` and `Data` module rules as strings and ArrayBuffers. It leaves the `ASSETS` name available for your own binding, such as an R2 bucket.
+
+Your Worker handles every request, including the deployment check. Register `GET /__void/ready` behind your usual access checks. For example, in a Hono app, add this route after your authentication middleware and before any catch-all route.
+
+```ts
+app.get('/__void/ready', (c) =>
+  c.json({ ready: true, versionId: c.env.VERSION.id }, 200, { 'Cache-Control': 'no-store' }),
+);
+```
+
+Run `void deploy --platform cloudflare` with the explicit configuration above. The [interactive linking flow](#deploy-an-existing-worker) has separate restrictions for existing resources. If you use [Cloudflare Access](#cloudflare-access), the readiness request needs an identity your Worker accepts. Keep your application smoke tests to verify the routes and bindings your users rely on.
+
 ## Named Worker exports
 
 To let another Worker call your app over RPC, export a class from `worker.exports.ts` in your app's source directory (the project root by default).
