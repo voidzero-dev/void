@@ -1,5 +1,4 @@
 import { readFileSync, writeFileSync } from 'node:fs';
-import { setGlobalProxyFromEnv } from 'node:http';
 /**
  * Run typed Cloudflare operations in-process against the REST API, reporting each one the way
  * the `cf` operation child does, so deploy logic reads one result shape whichever runs it.
@@ -26,7 +25,11 @@ import {
   cloudflareOperationTimeoutMs,
   remainingCloudflareTimeMs,
 } from './cloudflare-operation-timeout.ts';
-import { readCloudflareCredentials, runCloudflareAuthOperation } from './cloudflare-session.ts';
+import {
+  readCloudflareCredentials,
+  runCloudflareAuthOperation,
+  applyCloudflareProxyEnvironment,
+} from './cloudflare-session.ts';
 import { normalizeD1SqlLineEndings } from './d1-sql-line-endings.ts';
 import { Buffer } from './node-buffer.ts';
 import { resolvePinnedApiBaseUrl } from './provision.ts';
@@ -95,23 +98,6 @@ const NOT_FOUND_CODES: ReadonlySet<number> = new Set([10_006, 10_007, 10_090]);
 
 const AUTHENTICATION_REQUIRED =
   'Cloudflare authentication is required. Set CLOUDFLARE_API_TOKEN in CI, or run `void cloudflare login` in an interactive terminal.';
-
-let proxyConfigured = false;
-
-/**
- * Send API requests through `HTTP(S)_PROXY`, as the `cf` child did. Node's fetch ignores those
- * variables until told to read them, and the setting is process-wide.
- */
-function applyProxyEnvironment(): void {
-  if (proxyConfigured) {
-    return;
-  }
-  proxyConfigured = true;
-  const env = process.env;
-  if (env.HTTP_PROXY || env.HTTPS_PROXY || env.http_proxy || env.https_proxy) {
-    setGlobalProxyFromEnv();
-  }
-}
 
 function succeeded(data?: unknown): CloudflareCommandResult {
   return { status: 0, stdout: '', stderr: '', ...(data === undefined ? {} : { data }) };
@@ -211,7 +197,7 @@ class CloudflareOperationScope {
       }
       auth = credentials.auth;
     }
-    applyProxyEnvironment();
+    applyCloudflareProxyEnvironment();
     const api = createCloudflareApi({
       auth,
       baseUrl: (this.execution.apiBaseUrl ?? resolvePinnedApiBaseUrl()).replace(/\/+$/, ''),

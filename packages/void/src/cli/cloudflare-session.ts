@@ -1,3 +1,4 @@
+import { setGlobalProxyFromEnv } from 'node:http';
 import { getCloudflareAuthUseKeyringFromEnv } from '@cloudflare/workers-auth';
 import {
   createCfAuth,
@@ -89,7 +90,26 @@ async function refusePrompt(): Promise<never> {
   throw new Error('Cloudflare sign-in cannot prompt here.');
 }
 
+let proxyConfigured = false;
+
+/**
+ * Send Cloudflare requests through `HTTP(S)_PROXY`, as the `cf` CLI did. Node's fetch ignores
+ * those variables until told to read them, and the setting is process-wide. Every Cloudflare
+ * request (sign-in, token refresh, API calls) starts in this module, so it is applied here.
+ */
+export function applyCloudflareProxyEnvironment(): void {
+  if (proxyConfigured) {
+    return;
+  }
+  proxyConfigured = true;
+  const env = process.env;
+  if (env.HTTP_PROXY || env.HTTPS_PROXY || env.http_proxy || env.https_proxy) {
+    setGlobalProxyFromEnv();
+  }
+}
+
 function cfAuth(root: string, logger: CloudflareAuthLogger = silentLogger) {
+  applyCloudflareProxyEnvironment();
   // Void keeps browser sign-ins in the encrypted store unless the user opts out.
   process.env.CLOUDFLARE_AUTH_USE_KEYRING ??= 'true';
   const auth = createCfAuth({
@@ -182,6 +202,7 @@ export function cloudflareApiForCredentials(
   credentials: CloudflareCredentials,
   init: CloudflareProjectApiInit = {},
 ): CloudflareApi {
+  applyCloudflareProxyEnvironment();
   return createCloudflareApi({
     auth: credentials.auth,
     baseUrl: (init.apiBaseUrl ?? resolvePinnedApiBaseUrl()).replace(/\/+$/, ''),

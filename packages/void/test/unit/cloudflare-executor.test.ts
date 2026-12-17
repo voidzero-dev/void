@@ -1433,12 +1433,8 @@ describe('tail', () => {
   }, 30_000);
 });
 
-it('sends API requests through the configured HTTP proxy', async () => {
-  // The proxy setting is process-wide, so the executor runs in its own Node process here.
-  const { root, configPath } = project({
-    d1_databases: [{ binding: 'DB', database_id: 'test-database' }],
-  });
-  const api = await startApi(() => ok([{ results: [], success: true }]));
+/** A local HTTP proxy that counts the requests tunnelled through it. */
+async function startCountingProxy(): Promise<{ url: string; count: () => number }> {
   let proxied = 0;
   // Node's fetch tunnels every proxied request through CONNECT, plain HTTP included.
   const proxy = createServer();
@@ -1454,11 +1450,52 @@ it('sends API requests through the configured HTTP proxy', async () => {
     });
     upstream.on('error', () => socket.destroy());
   });
-  const proxyUrl = await listen(proxy);
+  return { url: await listen(proxy), count: () => proxied };
+}
+
+/**
+ * Run a module in its own Node process with HTTP_PROXY set, because the proxy setting is
+ * process-wide, and return what it printed.
+ */
+async function runWithProxy(
+  root: string,
+  source: string,
+  proxyUrl: string,
+  env: Record<string, string> = {},
+): Promise<string> {
   const script = join(root, 'run.mjs');
+  writeFileSync(script, source);
+  return await new Promise<string>((resolve, reject) => {
+    execFile(
+      process.execPath,
+      [script],
+      {
+        cwd: root,
+        timeout: 20_000,
+        env: {
+          ...process.env,
+          ...env,
+          HTTP_PROXY: proxyUrl,
+          HTTPS_PROXY: '',
+          NO_PROXY: '',
+          no_proxy: '',
+        },
+      },
+      (error, stdout, stderr) =>
+        error ? reject(new Error(`${error.message}\n${stdout}\n${stderr}`)) : resolve(stdout),
+    );
+  });
+}
+
+it('sends API requests through the configured HTTP proxy', async () => {
+  const { root, configPath } = project({
+    d1_databases: [{ binding: 'DB', database_id: 'test-database' }],
+  });
+  const api = await startApi(() => ok([{ results: [], success: true }]));
+  const proxy = await startCountingProxy();
   const executor = pathToFileURL(join(import.meta.dirname, '../../src/cli/cloudflare-executor.ts'));
-  writeFileSync(
-    script,
+  const output = await runWithProxy(
+    root,
     `import { executeCloudflareOperation } from ${JSON.stringify(executor.href)};
 const result = await executeCloudflareOperation(
   { type: 'd1.execute', database: 'DB', sql: 'SELECT 1', configPath: ${JSON.stringify(configPath)} },
@@ -1467,21 +1504,38 @@ const result = await executeCloudflareOperation(
 );
 process.stdout.write(JSON.stringify(result));
 `,
+    proxy.url,
   );
-  const output = await new Promise<string>((resolve, reject) => {
-    execFile(
-      process.execPath,
-      [script],
-      {
-        cwd: root,
-        timeout: 20_000,
-        env: { ...process.env, HTTP_PROXY: proxyUrl, HTTPS_PROXY: '', NO_PROXY: '', no_proxy: '' },
-      },
-      (error, stdout, stderr) =>
-        error ? reject(new Error(`${error.message}\n${stdout}\n${stderr}`)) : resolve(stdout),
-    );
-  });
   expect(JSON.parse(output)).toMatchObject({ status: 0 });
   expect(api.calls).toHaveLength(1);
-  expect(proxied).toBe(1);
+  expect(proxy.count()).toBe(1);
+}, 30_000);
+
+it('sends status requests through the configured HTTP proxy before any operation runs', async () => {
+  const { root } = project();
+  const api = await startApi(({ path }) => {
+    if (path === '/user') {
+      return ok({ email: 'operator@example.com' });
+    }
+    if (path === '/user/tokens/verify') {
+      return ok({ status: 'active' });
+    }
+    return path.startsWith('/accounts') || path.startsWith('/memberships') ? ok([]) : undefined;
+  });
+  const proxy = await startCountingProxy();
+  const sessionModule = pathToFileURL(
+    join(import.meta.dirname, '../../src/cli/cloudflare-session.ts'),
+  );
+  const output = await runWithProxy(
+    root,
+    `import { readCloudflareWhoami } from ${JSON.stringify(sessionModule.href)};
+const whoami = await readCloudflareWhoami(${JSON.stringify(root)}, { apiBaseUrl: ${JSON.stringify(api.base)} });
+process.stdout.write(JSON.stringify(whoami));
+`,
+    proxy.url,
+    { CLOUDFLARE_API_TOKEN: 'synthetic-token' },
+  );
+  expect(JSON.parse(output)).toMatchObject({ loggedIn: true });
+  expect(api.calls.length).toBeGreaterThan(0);
+  expect(proxy.count()).toBe(api.calls.length);
 }, 30_000);
