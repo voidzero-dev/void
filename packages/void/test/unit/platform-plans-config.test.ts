@@ -5,8 +5,8 @@ import { createDefaultPlanCatalog, PLAN_LIMITS } from '@void/platform/plans';
 import { confirm, outro, select, text } from '@voidzero-dev/vite-plus-prompts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { pc } from '../../src/cli/output.ts';
-import { parsePlatformArgs } from '../../src/cli/platform-args.ts';
-import { parsePlatformPlansArgs } from '../../src/cli/platform-plans-args.ts';
+import { parsePlatformArgs } from '../../src/cli/platform-argv.ts';
+import { parsePlatformPlansArgs } from '../../src/cli/platform-argv.ts';
 import { runPlatformPlansConfig } from '../../src/cli/platform-plans-config.ts';
 
 vi.mock('../../src/cli/operator-auth.ts', () => ({

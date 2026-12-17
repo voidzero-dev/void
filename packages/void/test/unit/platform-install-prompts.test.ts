@@ -6,7 +6,7 @@ import { createPlatformDeploymentManifest } from '@void/platform';
 import { CANCEL_SYMBOL, intro } from '@voidzero-dev/vite-plus-prompts';
 import { assert, afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { pc } from '../../src/cli/output.ts';
-import { parsePlatformArgs } from '../../src/cli/platform-args.ts';
+import { parsePlatformArgs } from '../../src/cli/platform-argv.ts';
 import { PlatformCloudflareClient } from '../../src/cli/platform-cloudflare.ts';
 import { loadPlatformRuntime } from '../../src/cli/platform-installer.ts';
 import { runPlatformLifecycleCommand } from '../../src/cli/platform-lifecycle.ts';

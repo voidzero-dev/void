@@ -9,7 +9,6 @@ import {
 } from '@void/platform';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { platformOperatorCommands } from '../../src/cli/commands/platform-operator.ts';
-import { parseOperatorArgs } from '../../src/cli/operator-args.ts';
 import {
   OPERATOR_KEYRING_SERVICE,
   readOperatorToken,
@@ -18,6 +17,7 @@ import {
 } from '../../src/cli/operator-auth.ts';
 import { OperatorClient } from '../../src/cli/operator-client.ts';
 import { followOperatorLogs, humanLines, runOperatorCommand } from '../../src/cli/operator-cmd.ts';
+import { parseOperatorArgs } from '../../src/cli/platform-argv.ts';
 import {
   getActivePlatformConnection,
   savePlatformConnection,

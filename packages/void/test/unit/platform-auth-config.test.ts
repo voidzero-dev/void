@@ -4,12 +4,12 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { multiselect, select } from '../../src/cli/interactive-prompts.ts';
 import { OperatorClient } from '../../src/cli/operator-client.ts';
-import { parsePlatformArgs } from '../../src/cli/platform-args.ts';
+import { parsePlatformArgs } from '../../src/cli/platform-argv.ts';
+import { parsePlatformConfigArgs } from '../../src/cli/platform-argv.ts';
 import {
   runPlatformAuthConfig,
   waitForPlatformLoginTest,
 } from '../../src/cli/platform-auth-config.ts';
-import { parsePlatformConfigArgs } from '../../src/cli/platform-config-args.ts';
 
 vi.mock('../../src/cli/operator-auth.ts', () => ({
   resolveOperatorOrigin: () => 'https://api.example.com',

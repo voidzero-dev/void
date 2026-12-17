@@ -1,8 +1,6 @@
 import { parsePlatformPlanId } from '@void/platform/plans';
 import { parsePlanSecurityCapInput } from '@void/platform/security-policy';
 import type { CliInput } from './cli-command.ts';
-import { parseCliArgs } from './cli-run.ts';
-import { voidCommand } from './commands.ts';
 
 type PlatformPlanAction =
   | 'show'
@@ -59,11 +57,6 @@ export function toPlatformPlansArgs(input: CliInput): PlatformPlansArgs {
     plan: flag('plan'),
     yes: flag('yes'),
   };
-}
-
-/** Parses the arguments after `void platform config`, starting with `plans`, as `void` would. */
-export function parsePlatformPlansArgs(args: ReadonlyArray<string>): PlatformPlansArgs {
-  return toPlatformPlansArgs(parseCliArgs(voidCommand, ['platform', 'config', ...args]));
 }
 
 /** `--security-cap 50`, `--security-cap 12.50`, `none` (no cap) or `inherit` (policy default). */

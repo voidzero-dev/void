@@ -7,12 +7,12 @@ import {
 import type { PlatformInstallationManifest } from '@void/platform';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { platformAccessNonce } from '../../src/cli/platform-access-provision.ts';
+import { parsePlatformConfigArgs } from '../../src/cli/platform-argv.ts';
 import {
   runPlatformProtectionConfig,
   verifyProtectionWorkerOrigins,
 } from '../../src/cli/platform-auth-protection.ts';
 import type { PlatformCloudflareClient } from '../../src/cli/platform-cloudflare.ts';
-import { parsePlatformConfigArgs } from '../../src/cli/platform-config-args.ts';
 import { writePendingInstallationSecrets } from '../../src/cli/platform-registry.ts';
 import { platformAccessFixture } from '../fixtures/platform-access.ts';
 

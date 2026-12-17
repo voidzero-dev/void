@@ -1,7 +1,5 @@
 import { parsePlatformLoginId } from '@void/platform';
 import type { CliInput } from './cli-command.ts';
-import { parseCliArgs } from './cli-run.ts';
-import { voidCommand } from './commands.ts';
 import { OPERATOR_MAX_TIMEOUT_MS } from './operator-client.ts';
 import { applySecurityArgs } from './operator-security-args.ts';
 
@@ -331,9 +329,4 @@ export function toOperatorArgs(input: CliInput): OperatorArgs {
     parsed.body.outboundOnly = true;
   }
   return parsed;
-}
-
-/** Parses `void platform <group> <command> ...` from the arguments after `platform`. */
-export function parseOperatorArgs(args: Array<string>): OperatorArgs {
-  return toOperatorArgs(parseCliArgs(voidCommand, ['platform', ...args]));
 }

@@ -1,7 +1,5 @@
 import { PLATFORM_LOGIN_KINDS, parsePlatformLoginId } from '@void/platform';
 import type { CliInput } from './cli-command.ts';
-import { parseCliArgs } from './cli-run.ts';
-import { voidCommand } from './commands.ts';
 
 type PlatformAuthAction =
   | 'list'
@@ -80,11 +78,6 @@ export function toPlatformConfigArgs(input: CliInput): PlatformConfigArgs {
     plan: flag('plan'),
     yes: flag('yes'),
   };
-}
-
-/** Parses the arguments after `void platform config`, starting with `auth`, as `void` would. */
-export function parsePlatformConfigArgs(args: ReadonlyArray<string>): PlatformConfigArgs {
-  return toPlatformConfigArgs(parseCliArgs(voidCommand, ['platform', 'config', ...args]));
 }
 
 const LIFETIME_UNITS = { m: 60, h: 60 * 60, d: 24 * 60 * 60 } as const;

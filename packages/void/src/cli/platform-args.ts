@@ -6,8 +6,6 @@ import {
 } from '@void/platform';
 import type { PlatformLoginKind, PlatformAppAccess } from '@void/platform';
 import type { CliInput } from './cli-command.ts';
-import { parseCliArgs } from './cli-run.ts';
-import { voidCommand } from './commands.ts';
 import { getErrorMessage } from './output.ts';
 import { toPlatformConfigArgs } from './platform-config-args.ts';
 import type { PlatformConfigArgs } from './platform-config-args.ts';
@@ -312,9 +310,4 @@ function toPlatformInstallArgs(input: CliInput): Extract<PlatformArgs, { subcomm
     yes: flag('yes'),
     zone: string('zone') ?? '',
   };
-}
-
-/** Parses the arguments after `void platform`, as `void` would. */
-export function parsePlatformArgs(args: ReadonlyArray<string>): PlatformArgs {
-  return toPlatformArgs(parseCliArgs(voidCommand, ['platform', ...args]));
 }
