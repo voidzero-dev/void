@@ -1,10 +1,10 @@
 {
   "agent_sdk": {
     "repository": "ghcr.io/voidzero-dev/void-security-scanner-engine-a",
-    "digest": "sha256:0a49279e50820f56b796e35e39200fdb781217634afebcf7e823d0ebda8eb7ca"
+    "digest": "sha256:6889f8a01d2c1c5fc1592ac004ebae15be12adad9df9a3fe4079b1f5360c65d6"
   },
   "codex_sdk": {
     "repository": "ghcr.io/voidzero-dev/void-security-scanner-engine-c",
-    "digest": "sha256:be4238445c714d393c427e5029c1f6c2f8c289cdfaaa9105cbae412cedfd21ec"
+    "digest": "sha256:1255878b96c6eb3a9e9189aafd63fbadedb3104ecb2d1c1e73994b23be0ed3fe"
   }
 }
