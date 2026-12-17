@@ -58,7 +58,7 @@ const tokenCommand = defineCommand({
       run: runProject,
     }),
     renew: defineCommand({
-      description: 'Issue a new token for a credential',
+      description: 'Replace a credential with a new token; the old one stops working',
       args: ['<credential-id>'],
       options: {
         ...projectOption,
@@ -214,7 +214,7 @@ const securityCommand = defineCommand({
   summary: 'Review security audit findings, scans, model and budget for a Void platform project.',
   subcommands: {
     status: defineCommand({
-      description: 'Urgent findings, policy, model, budget and last scan',
+      description: 'Show urgent findings, policy, model, budget and last scan',
       options: projectJsonOptions,
       run: runProject,
     }),
