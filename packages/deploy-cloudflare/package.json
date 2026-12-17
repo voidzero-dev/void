@@ -21,6 +21,10 @@
       "types": "./dist/index.d.mts",
       "import": "./dist/index.mjs"
     },
+    "./api": {
+      "types": "./dist/api.d.mts",
+      "import": "./dist/api.mjs"
+    },
     "./flags": {
       "types": "./dist/flags.d.mts",
       "import": "./dist/flags.mjs"
