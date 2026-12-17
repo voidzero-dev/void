@@ -670,11 +670,12 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
    * next idle stop replaces it, and `getSandbox()` calls that pass other
    * options in between don't lose it.
    */
-  async #startSnapshot(): Promise<{ id: string; idle: boolean } | undefined> {
+  async #startSnapshot(withoutIdle: boolean): Promise<{ id: string; idle: boolean } | undefined> {
     const explicit = this.#options.snapshot;
-    const idle = this.#options.snapshotOnIdle
-      ? await this.ctx.storage.get<SandboxIdleSnapshot>(IDLE_SNAPSHOT_KEY)
-      : undefined;
+    const idle =
+      this.#options.snapshotOnIdle && !withoutIdle
+        ? await this.ctx.storage.get<SandboxIdleSnapshot>(IDLE_SNAPSHOT_KEY)
+        : undefined;
     if (idle && idle.seed === explicit && (await this.allowSnapshot(idle.id))) {
       return { id: idle.id, idle: true };
     }
@@ -705,8 +706,8 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
       throw new Error('Sandbox startup was cancelled.');
     }
   }
-  async #start(epoch: number): Promise<void> {
-    const snapshot = this.container.running ? undefined : await this.#startSnapshot();
+  async #start(epoch: number, withoutIdle = false): Promise<void> {
+    const snapshot = this.container.running ? undefined : await this.#startSnapshot(withoutIdle);
     if (epoch !== this.#epoch) {
       throw new Error('Sandbox startup was cancelled.');
     }
@@ -719,9 +720,8 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
     try {
       await this.#boot(epoch, snapshot?.id);
     } catch (error) {
-      // Only a container that didn't come up from the snapshot means the
-      // snapshot didn't restore. Any other failure, such as initialization
-      // timing out, keeps the snapshot for the next start to retry.
+      // A container that came up restored the snapshot. Any other failure,
+      // such as initialization timing out, keeps it for the next start.
       if (!snapshot || epoch !== this.#epoch || this.container.running) {
         throw error;
       }
@@ -732,14 +732,12 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
         console.error('[void/sandbox] snapshot did not restore', error);
         throw new Error('VOID_SANDBOX_snapshot_unavailable', { cause: error });
       }
-      // An idle snapshot that no longer restores, for example after an image
-      // change, gives way to the `snapshot` option or the image.
+      // The container may not have come up for a reason of its own, such as
+      // no capacity. Only a start without the idle snapshot shows whether the
+      // snapshot was at fault: if that start fails too, the snapshot is kept.
       console.warn('[void/sandbox] idle snapshot did not restore; starting without it', error);
+      await this.#start(epoch, true);
       await this.#dropIdleSnapshot();
-      if (this.container.running) {
-        await this.container.destroy();
-      }
-      await this.#start(epoch);
     }
   }
   private async setup(epoch: number): Promise<void> {

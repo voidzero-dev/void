@@ -261,6 +261,25 @@ describe.each(['native', 'managed'] as const)('%s Sandbox lifecycle', (target) =
     expect(await call(`/has/flaky/${snapshot}`)).toBe(target === 'managed');
   });
 
+  it('keeps the idle snapshot when no container starts, with it or without it', async () => {
+    await call('/idle-run/outage');
+    const { snapshot } = (await call('/idle/outage')) as { snapshot: string };
+    await call('/down/outage/on');
+    try {
+      expect(await call('/idle-run/outage')).toMatchObject({
+        error: expect.any(String),
+        starts: [null, snapshot, null],
+        running: false,
+      });
+    } finally {
+      await call('/down/outage/off');
+    }
+    expect(await call('/idle-run/outage')).toEqual({
+      starts: [null, snapshot, null, snapshot],
+      running: true,
+    });
+  });
+
   it('keeps running when the app uses the sandbox while its idle snapshot is taken', async () => {
     const { running, taken } = (await call('/idle-busy/busy-idle')) as {
       running: boolean;
@@ -304,7 +323,7 @@ beforeAll(async () => {
 // A container outlives a restart of its Durable Object, so whether it runs
 // is kept here rather than on the object.
 export const platform = {
-  snapshots: new Map(), taken: 0, broken: new Set(), running: new Set(), failInit: new Set(),
+  snapshots: new Map(), taken: 0, broken: new Set(), running: new Set(), failInit: new Set(), down: new Set(),
 };
 const exited = (code) => ({
   pid: 1, stdin: null, stdout: null, stderr: null, exitCode: Promise.resolve(code),
@@ -326,7 +345,8 @@ export function stubbed(Base, envFor = (env) => env) {
       start: (options) => {
         this.#booted = options.containerSnapshot?.id;
         this.starts.push(this.#booted ?? null);
-        this.#native.running = !platform.broken.has(this.#booted);
+        // A sandbox whose containers can't start at all, as in an outage.
+        this.#native.running = !platform.broken.has(this.#booted) && !platform.down.has(this.ctx.id.name);
       },
       // Stopping a container drops its TCP connections.
       destroy: async () => {
@@ -445,6 +465,7 @@ export function stubbed(Base, envFor = (env) => env) {
     writtenKeys() { return Object.keys(this.writes); }
     snapshotsTaken() { return platform.taken; }
     failInitialization() { platform.failInit.add(this.ctx.id.name); }
+    setDown(down) { platform.down[down ? 'add' : 'delete'](this.ctx.id.name); }
     closesSeen() { return this.closes; }
     breakSnapshot(id) { platform.broken.add(id); }
     // As a redeploy or runtime restart does: memory, and every hold, is lost.
@@ -622,6 +643,7 @@ export async function handle(request, env) {
     return Response.json(null);
   }
   if (route === 'fail-init') return Response.json((await probe.failInitialization()) ?? null);
+  if (route === 'down') return Response.json((await probe.setDown(value === 'on')) ?? null);
   if (route === 'idle-busy') {
     const sandbox = await getSandbox(id, { inactivityTimeoutMs: 1, snapshotOnIdle: true });
     await sandbox.run(['true']);
@@ -702,6 +724,7 @@ export class SandboxService extends Service {
   writtenKeys(id) { return this.env.SANDBOX.getByName(id).writtenKeys(); }
   snapshotsTaken(id) { return this.env.SANDBOX.getByName(id).snapshotsTaken(); }
   failInitialization(id) { return this.env.SANDBOX.getByName(id).failInitialization(); }
+  setDown(id, down) { return this.env.SANDBOX.getByName(id).setDown(down); }
 }
 `,
   );
