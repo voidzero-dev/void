@@ -2,7 +2,7 @@ import { bytesToBase64 } from '../../shared/base64.ts';
 import type { ProxyClient } from './client.ts';
 import { KV_METADATA_HEADER } from './kv-metadata.ts';
 
-/** How many single-key reads a many-key `get` sends to the proxy at once. */
+/** How many single-key reads many-key `get` calls on one namespace send to the proxy at once. */
 export const PROXY_KV_READS_IN_FLIGHT = 10;
 
 /**
@@ -10,6 +10,11 @@ export const PROXY_KV_READS_IN_FLIGHT = 10;
  * Used during local development when `remote: true` is set in void.config.ts.
  */
 export class ProxyKVNamespace {
+  /** Many-key reads in flight, shared by every batch the KV client splits a read into. */
+  private manyKeyReads = 0;
+  /** Reads waiting for one in flight to finish and hand over its slot. */
+  private waitingReads: Array<() => void> = [];
+
   constructor(
     private client: ProxyClient,
     private binding: string,
@@ -40,20 +45,36 @@ export class ProxyKVNamespace {
     if (typeof key === 'string') {
       return this.readKey(key, type);
     }
-    // The proxy reads one key per request, so a many-key read sends one request per key,
-    // at most PROXY_KV_READS_IN_FLIGHT at a time. Results keep the caller's key order.
-    const values = new Map<string, unknown>(key.map((k) => [k, null]));
-    const keys = [...values.keys()];
-    let next = 0;
-    await Promise.all(
-      Array.from({ length: Math.min(keys.length, PROXY_KV_READS_IN_FLIGHT) }, async () => {
-        while (next < keys.length) {
-          const k = keys[next++];
-          values.set(k, await this.readKey(k, type));
-        }
-      }),
+    // The proxy reads one key per request, so a many-key read sends one request per key.
+    const values = await Promise.all(
+      key.map(async (k) => [k, await this.readKeyInTurn(k, type)] as const),
     );
-    return values;
+    return new Map(values);
+  }
+
+  /**
+   * Read one key once fewer than PROXY_KV_READS_IN_FLIGHT many-key reads are in flight on this
+   * namespace. The KV client splits a large read into parallel 100-key batches, so the limit
+   * lives here rather than in one call.
+   */
+  private async readKeyInTurn(key: string, type: string): Promise<unknown> {
+    if (this.manyKeyReads < PROXY_KV_READS_IN_FLIGHT) {
+      this.manyKeyReads++;
+    } else {
+      await new Promise<void>((resolve) => {
+        this.waitingReads.push(resolve);
+      });
+    }
+    try {
+      return await this.readKey(key, type);
+    } finally {
+      const next = this.waitingReads.shift();
+      if (next) {
+        next();
+      } else {
+        this.manyKeyReads--;
+      }
+    }
   }
 
   private async readKey(key: string, type: string): Promise<unknown> {

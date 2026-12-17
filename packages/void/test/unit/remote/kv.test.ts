@@ -148,7 +148,7 @@ describe('ProxyKVNamespace', () => {
       );
     });
 
-    it('limits how many proxy requests a many-key read has in flight', async () => {
+    it('limits proxy requests in flight across every batch of a void/kv many-key read', async () => {
       let inFlight = 0;
       let mostInFlight = 0;
       globalThis.fetch = vi.fn(async (_input, init) => {
@@ -161,15 +161,17 @@ describe('ProxyKVNamespace', () => {
         const { key } = JSON.parse(String(init?.body)) as { key: string };
         return Response.json(key.endsWith('7') ? null : `value of ${key}`);
       }) as typeof fetch;
-      const keys = Array.from({ length: 50 }, (_, i) => `k${i}`);
+      // Three 100-key batches from the KV client, which read in parallel.
+      const keys = Array.from({ length: 250 }, (_, i) => `k${i}`);
+      const proxy = new ProxyKVNamespace(createClient(), 'KV');
 
-      const values = await new ProxyKVNamespace(createClient(), 'KV').get(keys);
+      const values = await createKV(proxy as unknown as KVNamespace).get<string>(keys);
 
       expect(mostInFlight).toBe(PROXY_KV_READS_IN_FLIGHT);
       expect([...values.keys()]).toEqual(keys);
       expect(values.get('k0')).toBe('value of k0');
       expect(values.get('k17')).toBeNull();
-      expect(values.get('k49')).toBe('value of k49');
+      expect(values.get('k249')).toBe('value of k249');
     });
 
     it('reads many keys as JSON', async () => {
