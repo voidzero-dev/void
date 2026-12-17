@@ -5,6 +5,7 @@ import {
 } from '@void/platform/ai-logging';
 import { getPlatformRuntimeDirectory, readPlatformRuntimeManifest } from '@void/platform/installer';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import { pgQueryConnection } from '../../../../test/postgres.ts';
 import {
   projectPlatformAiLoggingConnection,
   publishInstallationAiLogging,
@@ -92,7 +93,7 @@ function changeBeforeLock(client: QueryConnection, change: string) {
 beforeAll(async () => {
   database = new PGlite();
   await database.waitReady;
-  connection = database as unknown as QueryConnection;
+  connection = pgQueryConnection(database);
   const runtime = readPlatformRuntimeManifest();
   await preparePlatformDatabaseConnection(
     connection,
@@ -119,7 +120,7 @@ describe('installer AI logging projection', () => {
     try {
       const { kv, calls } = memoryKv();
       await expect(
-        projectPlatformAiLoggingConnection(empty as unknown as QueryConnection, kv),
+        projectPlatformAiLoggingConnection(pgQueryConnection(empty), kv),
       ).resolves.toEqual({ skipped: true });
       expect(calls).toEqual([]);
     } finally {

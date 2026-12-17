@@ -19,3 +19,22 @@ export function emptyPostgresDataDir(): Promise<Blob> {
 export async function createTestPostgres(): Promise<PGlite> {
   return PGlite.create({ loadDataDir: await emptyPostgresDataDir() });
 }
+
+/**
+ * A PGlite database as the installer's `pg` connection sees PostgreSQL: `pg`
+ * sends a query without values over the simple protocol, which runs several
+ * statements. This returns the last statement's result.
+ */
+export function pgQueryConnection(database: PGlite) {
+  return {
+    query: async <Row extends Record<string, unknown>>(
+      sql: string,
+      values?: ReadonlyArray<unknown>,
+    ): Promise<{ rows: ReadonlyArray<Row> }> =>
+      values
+        ? database.query<Row>(sql, [...values])
+        : (((await database.exec(sql)).at(-1) as { rows: Array<Row> } | undefined) ?? {
+            rows: [],
+          }),
+  };
+}

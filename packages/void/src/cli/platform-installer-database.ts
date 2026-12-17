@@ -541,24 +541,18 @@ export async function preparePlatformDatabaseConnection(
       );
     }
     // Pending migrations are always the unapplied suffix of the packaged list.
-    const applied = verified.length - rechecked.pendingMigrations.length;
-    for (const [position, { migration, sql }] of verified.entries()) {
-      if (position < applied) {
-        continue;
-      }
-      for (let statement of sql.split('--> statement-breakpoint')) {
-        statement = statement.trim();
-        if (!statement) {
-          continue;
-        }
-        await client.query(statement);
-      }
-      await client.query(
-        `INSERT INTO "drizzle"."__drizzle_migrations" ("hash", "created_at")
-         VALUES ($1, $2)`,
-        [migration.sha256, migration.timestampMillis],
-      );
+    const pending = verified.slice(verified.length - rechecked.pendingMigrations.length);
+    // Send each migration as one multi-statement query instead of one round trip
+    // per statement. The open transaction keeps every migration atomic.
+    for (const { sql } of pending) {
+      const statements = sql.split('--> statement-breakpoint').map((statement) => statement.trim());
+      await client.query(statements.join(';\n'));
     }
+    await client.query(
+      `INSERT INTO "drizzle"."__drizzle_migrations" ("hash", "created_at")
+       VALUES ${pending.map((_, index) => `($${index * 2 + 1}, $${index * 2 + 2})`).join(', ')}`,
+      pending.flatMap(({ migration }) => [migration.sha256, migration.timestampMillis]),
+    );
     await client.query('COMMIT');
   } catch (error) {
     await client.query('ROLLBACK').catch(() => ({ rows: [] }));
