@@ -135,6 +135,7 @@ export async function renderPage(pageObj, assetTags, requestUrl) {
 
   // Use createComponent to match the client's hydration tree structure
   const html = await renderToStringAsync(() => createComponent(ServerApp, {}), { nonce: assetTags.nonce });
+  const renderedCss = (await assetTags.renderedCss?.()) ?? "";
 
   const pageData = serializePageData(pageObj);
   const headHtml = pageObj.head ? renderHeadToString(pageObj.head, assetTags.nonce) : "";
@@ -143,7 +144,7 @@ export async function renderPage(pageObj, assetTags, requestUrl) {
 
   return \`<!doctype html>
 <html\${htmlAttrs}>
-<head>\${headHtml}\${assetTags.css}\${assetTags.preloads}\${pageObj.documentOnly ? "" : generateHydrationScript({ nonce: assetTags.nonce })}</head>
+<head>\${headHtml}\${assetTags.css}\${renderedCss}\${assetTags.preloads}\${pageObj.documentOnly ? "" : generateHydrationScript({ nonce: assetTags.nonce })}</head>
 <body\${bodyAttrs}>
   \${pageObj.documentOnly ? "" : '<script id="__VOID_PAGE_DATA__" type="application/json">' + pageData + '</script>'}
   <div id="app">\${html}</div>

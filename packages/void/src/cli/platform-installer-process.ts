@@ -49,7 +49,7 @@ export async function runPlatformWranglerAtApiBase(
   cwd: string,
   capture: boolean,
   apiBaseUrl: string = resolvePinnedApiBaseUrl(),
-  parallelWorkerUpload = false,
+  parallelWorkerUpload?: 'versions.upload' | 'worker.deploy',
   apiToken?: string,
 ): Promise<CloudflareCommandResult> {
   const startedAt = performance.now();
@@ -300,12 +300,21 @@ export async function runPlatformWranglerForConditionalCreate(
   workerName: string,
   upstreamApiBaseUrl: string,
   apiToken?: string,
+  parallelWorkerUpload = false,
 ): Promise<CloudflareCommandResult> {
   return withConditionalPlatformWorkerCreate(
     accountId,
     workerName,
     (apiBaseUrl) =>
-      runPlatformWranglerAtApiBase(operation, accountId, cwd, capture, apiBaseUrl, false, apiToken),
+      runPlatformWranglerAtApiBase(
+        operation,
+        accountId,
+        cwd,
+        capture,
+        apiBaseUrl,
+        parallelWorkerUpload ? 'worker.deploy' : undefined,
+        apiToken,
+      ),
     upstreamApiBaseUrl,
   );
 }

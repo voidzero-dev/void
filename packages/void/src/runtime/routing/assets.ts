@@ -43,6 +43,13 @@ export type ClientAssetTags = {
   preloads: string;
   body: string;
   devCss?: Array<DevCssAsset>;
+  /**
+   * The stylesheets of the client modules a page render used, given as paths from the app root
+   * (their manifest keys), leaving out any these tags or an earlier call already include.
+   */
+  importedCss?: (
+    modules: Array<string>,
+  ) => Promise<{ css: string; devCss?: Array<DevCssAsset> | undefined }>;
 };
 export type ManifestLoader = (
   request: Request,
@@ -110,6 +117,8 @@ window.$RefreshSig$ = () => (type) => type;
 window.__vite_plugin_react_preamble_installed__ = true;
 `;
 const escapeAttribute = (value: string): string => String(value).replaceAll('"', '&quot;');
+const stylesheets = (files: Iterable<string>): string =>
+  [...files].map((file) => `<link rel="stylesheet" href="/${escapeAttribute(file)}">`).join('\n');
 function collectManifestFiles(
   manifest: ClientManifest,
   roots: Array<string>,
@@ -196,12 +205,30 @@ export function createClientAssetTags(
         body += '\n' + script(options.extraEntryUrl);
       }
       const tags: ClientAssetTags = { css: '', preloads: preloads.join('\n'), body };
-      if (options.devCss && options.kind !== 'ssr') {
-        tags.devCss = await options.devCss(request, env, {
-          kind: options.kind,
+      const devCss = options.devCss;
+      if (devCss && options.kind !== 'ssr') {
+        const kind = options.kind;
+        const devCssAssets = await devCss(request, env, {
+          kind,
           componentId,
           rootPhases: options.devRootPhases?.[componentId] || [[options.entryUrl]],
         });
+        tags.devCss = devCssAssets;
+        if (kind === 'pages') {
+          const sent = new Set(devCssAssets.map((asset) => asset.url));
+          tags.importedCss = async (modules) => {
+            // The dev server serves the app root's files from `/`, and resolves `../` paths.
+            const urls = modules.map((module) =>
+              module.startsWith('../') ? module : '/' + module,
+            );
+            const assets = await devCss(request, env, { kind, componentId, rootPhases: [urls] });
+            const added = assets.filter((asset) => !sent.has(asset.url));
+            for (const asset of added) {
+              sent.add(asset.url);
+            }
+            return { css: '', devCss: added };
+          };
+        }
       }
       return tags;
     }
@@ -272,12 +299,17 @@ export function createClientAssetTags(
     if (build !== '') {
       preloadTags.unshift(`<meta name="${PAGES_BUILD_META}" content="${escapeAttribute(build)}">`);
     }
-    return {
-      css: [...css]
-        .map((file) => `<link rel="stylesheet" href="/${escapeAttribute(file)}">`)
-        .join('\n'),
-      preloads: preloadTags.join('\n'),
-      body,
-    };
+    const tags: ClientAssetTags = { css: stylesheets(css), preloads: preloadTags.join('\n'), body };
+    if (options.kind === 'pages') {
+      // A lazy component's chunk is a dynamic import, so the route's walk above never reaches it.
+      tags.importedCss = async (modules) => {
+        const added = [...collectRouteCss(manifest, modules)].filter((file) => !css.has(file));
+        for (const file of added) {
+          css.add(file);
+        }
+        return { css: stylesheets(added) };
+      };
+    }
+    return tags;
   };
 }

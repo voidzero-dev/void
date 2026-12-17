@@ -41,7 +41,13 @@ type ComponentModule = { default: ComponentType<any> };
 
 export type ReactPagesServerConfig = Readonly<{
   pageObj: PageObject;
-  assetTags: { css: string; preloads: string; body: string; nonce?: string | undefined };
+  assetTags: {
+    css: string;
+    preloads: string;
+    body: string;
+    nonce?: string | undefined;
+    renderedCss?: ((stopped?: Promise<unknown>) => Promise<string>) | undefined;
+  };
   components: Record<string, () => Promise<ComponentModule>>;
   layoutTree: Record<string, Array<string>>;
   requestUrl?: string | undefined;
@@ -129,6 +135,11 @@ export async function renderReactPage({
   let shellError: { error: unknown } | undefined;
   let shellSent = false;
   const deferredAbort = pageObj.deferredKeys ? new AbortController() : undefined;
+  // A lazy component in a boundary that fails never renders, so the head stops waiting for it.
+  let failRender: (() => void) | undefined;
+  const renderFailed = new Promise<void>((resolve) => {
+    failRender = resolve;
+  });
   const appStream = await renderToReadableStream(element, {
     // React outlines finished boundaries once the flushed HTML passes this size and reveals
     // them with $RC after a paint plus ~300ms. By default keep them inline, so only boundaries
@@ -137,6 +148,7 @@ export async function renderReactPage({
     nonce: reactNonceOption(assetTags.nonce),
     signal: deferredAbort?.signal,
     onError(error) {
+      failRender?.();
       if (error === DEFERRED_SHELL_CANCEL_REASON) {
         return DEFERRED_SHELL_DIGEST;
       }
@@ -152,6 +164,11 @@ export async function renderReactPage({
     throw shellError.error;
   }
   shellSent = true;
+  // Lazy components the shell reached finish loading and render before the head is sent, along
+  // with the lazy components they render in turn. Their markup then goes out with the shell and
+  // their CSS goes in the head. This comes before the abort below, which would end their
+  // boundaries too.
+  const renderedCss = (await assetTags.renderedCss?.(renderFailed)) ?? '';
   // Void streams deferred values separately. Let React finish its fallback
   // boundaries with an identifiable digest instead of truncating its stream.
   deferredAbort?.abort(DEFERRED_SHELL_CANCEL_REASON);
@@ -163,7 +180,7 @@ export async function renderReactPage({
   return concatStreams([
     textStream(`<!doctype html>
 <html${htmlAttrs}>
-<head>${headHtml}${preambleScript}${assetTags.css}${assetTags.preloads}</head>
+<head>${headHtml}${preambleScript}${assetTags.css}${renderedCss}${assetTags.preloads}</head>
 <body${bodyAttrs}>
   ${pageObj.documentOnly ? '' : `<script id="__VOID_PAGE_DATA__" type="application/json">${pageData}</script>`}
   <div id="app">`),

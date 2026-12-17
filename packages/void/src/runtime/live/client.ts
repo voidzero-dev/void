@@ -3,7 +3,7 @@ import { LiveClientConnection } from './client-connection.ts';
 import type { EventSourceConstructor, LiveConnectionState } from './client-connection.ts';
 import { LiveClientSubscriptions, LiveSubscriptionError } from './client-subscriptions.ts';
 import type { LiveSubscribeOptions, SendLiveControl } from './client-subscriptions.ts';
-import type { LiveControlResponse } from './index.ts';
+import type { LiveControlRequest, LiveControlResponse } from './index.ts';
 
 export {
   LiveSubscriptionError,
@@ -84,7 +84,7 @@ export function connectLiveStream(
     );
   }
 
-  const sendControl: SendLiveControl = async (operations) => {
+  const sendControl: SendLiveControl = async (operations, stream) => {
     const headers = new Headers(
       typeof options.headers === 'function' ? await options.headers() : options.headers,
     );
@@ -93,7 +93,12 @@ export function connectLiveStream(
       method: 'POST',
       headers,
       credentials: options.withCredentials ? 'include' : 'same-origin',
-      body: JSON.stringify({ connectionId, operations }),
+      body: JSON.stringify({
+        connectionId,
+        operations,
+        generation: stream?.generation,
+      } satisfies LiveControlRequest),
+      signal: stream?.signal,
     });
     const result = await response.json<LiveControlResponse>();
     if (!response.ok || !result.accepted) {

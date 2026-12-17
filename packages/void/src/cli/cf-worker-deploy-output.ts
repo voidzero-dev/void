@@ -5,7 +5,7 @@ import { dirname, join } from 'pathslash';
 import { toNativeCloudflareConfig } from '../plugin-cloudflare-config.ts';
 import { stageContainerImages, stageNativeBuildOutput } from './cf-build-output.ts';
 import type { CfBuildOutput } from './cf-build-output.ts';
-import { record } from './cf-config-migrate.ts';
+import { codeUpdateStrategy, record } from './cf-config-migrate.ts';
 import { normalizeContainerImagePaths } from './deploy-binding-snapshot.ts';
 import { readGeneratedWranglerConfigFile } from './generated-wrangler-config.ts';
 import type { ComplianceRegion } from './provision.ts';
@@ -115,6 +115,7 @@ export async function prepareNativeWorkerDeploy(
     return {
       output: {
         ...output,
+        codeUpdateStrategy: codeUpdateStrategy(raw),
         ...(worker.assetsDir && { assetsDirectory: getWorkerAssetsDir(output.directory) }),
         verifySettings,
         dispose,

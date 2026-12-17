@@ -207,6 +207,20 @@ export function restoreLocalContainerBindings(worker: CloudflareConfig['worker']
   }
 }
 
+/**
+ * Leave a Durable Object class's container out of the dev server, so it starts without building
+ * the image. The class and its binding stay, and other containers are unaffected.
+ */
+export function removeLocalContainer(config: CloudflareConfig, className: string): void {
+  const declaration = config.worker.exports?.[className];
+  if (!declaration || !('container' in declaration)) {
+    return;
+  }
+  const name = declaration.container;
+  delete declaration.container;
+  config.containers = config.containers?.filter((container) => container.name !== name);
+}
+
 /** Match the local migration target while leaving other D1 bindings scoped to their Worker. */
 export function restoreLocalD1Binding(
   worker: Pick<CloudflareConfig['worker'], 'env'>,

@@ -621,7 +621,7 @@ export function workerUploadBody(
 }
 
 /** What an idle upload was waiting on: a storage read or Cloudflare. */
-export type UploadStall = 'storage' | 'cloudflare';
+type UploadStall = 'storage' | 'cloudflare';
 
 /** Which limit ended an upload: no progress, no answer, or the overall deadline. */
 export type UploadTimeout = 'idle' | 'response' | 'deadline';

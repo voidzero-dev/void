@@ -9,7 +9,7 @@ Use a Cloudflare Sandbox to run commands, work with files, and connect to server
 
 ## Requirements
 
-Cloudflare deployments require [Workers Paid](https://dash.cloudflare.com/?to=/:account/workers/plans) and Containers access. Run Docker for local development and direct deployments that build an image. A team platform's runtime token needs Account / Containers: Edit and Account / Cloudchamber: Edit.
+Cloudflare deployments require [Workers Paid](https://dash.cloudflare.com/?to=/:account/workers/plans) and Containers access. Direct deployments that build an image need Docker. Locally, `void dev` runs without Docker, but sandboxes need it; see [Local development](#local-development). A team platform's runtime token needs Account / Containers: Edit and Account / Cloudchamber: Edit.
 
 ## Run a command
 
@@ -28,6 +28,24 @@ export const POST = defineHandler(async (c) => {
 ```
 
 Importing from `void/sandbox` enables the required resources. Local development, direct Cloudflare deployments, and team platforms share the same runtime API.
+
+## Local development
+
+Sandboxes run in a container that `void dev` builds with Docker. Start Docker before the dev server to use them.
+
+Without Docker, `void dev` still starts, and the rest of the app works as usual, so you can work on other routes and run its tests. The dev server prints this at startup:
+
+```txt
+[void] Docker isn't running, so sandboxes are unavailable. Start Docker and restart the dev server to use them.
+```
+
+Each `getSandbox()` call then rejects with `SandboxUnavailableError`:
+
+```txt
+SandboxUnavailableError: Docker isn't running, so sandboxes are unavailable in the dev server. Start Docker and restart the dev server.
+```
+
+Start Docker and restart the dev server to use sandboxes again.
 
 ## Runtime API
 

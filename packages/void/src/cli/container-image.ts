@@ -39,6 +39,14 @@ function docker(
   });
 }
 
+/**
+ * Whether the Docker daemon answers `docker info`, the check the Cloudflare plugin makes before it
+ * builds container images. A CLI that is missing, fails, or doesn't answer in time counts as no.
+ */
+export async function isDockerReachable(): Promise<boolean> {
+  return (await docker(['info'], { quiet: true, timeoutMs: DAEMON_TIMEOUT_MS })) === 0;
+}
+
 /** Say why `docker build` produced no image. */
 async function describeBuildFailure(build: DockerResult, dockerfile: string): Promise<string> {
   if (build instanceof Error) {
