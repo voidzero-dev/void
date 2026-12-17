@@ -11,7 +11,6 @@ import {
 } from '@astryxdesign/core/Table';
 import { useToast } from '@astryxdesign/core/Toast';
 import {
-  editablePlanLimitKeys,
   PLAN_EDITABLE_LIMIT_KEYS,
   PLAN_LIMIT_FIELDS,
   PLAN_LIMIT_GROUPS,
@@ -231,13 +230,20 @@ export function PlansPage({ path, platformName, username }: AdminPageProps) {
 
 export function PlanEditPage({ path, platformName, username }: AdminPageProps) {
   usePlanConfirmation(path);
-  const { catalog, accounts, aiLogging, securityCaps, securityAudits, images, selectedPlanId } =
-    usePlans(path);
+  const {
+    catalog,
+    accounts,
+    aiLogging,
+    securityCaps,
+    securityAudits,
+    editableLimits,
+    selectedPlanId,
+  } = usePlans(path);
   const plan = catalog.plans.find((p) => p.id === selectedPlanId);
   const securityCap = plan ? planSecurityCap(securityCaps, plan.id) : 'inherit';
   const pending = catalog.reconciliation && !catalog.reconciliation.complete;
   const count = accounts.find((a) => a.planId === plan?.id)?.count ?? 0;
-  const shownFields = limitGroups(editablePlanLimitKeys({ images }));
+  const shownFields = limitGroups(editableLimits);
   return (
     <Layout
       platformName={platformName}
