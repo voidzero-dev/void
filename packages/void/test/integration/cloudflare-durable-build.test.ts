@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { readBuildOutput } from '@cloudflare/build-output-utils';
 import { parseRootWranglerConfig } from '@void/deploy-cloudflare';
@@ -53,11 +53,11 @@ describe('real Cloudflare Durable Object configuration merge', () => {
   ])(
     'emits $name identities and ordered migrations exactly once through the actual provider plugin',
     async (options) => {
-      const fixture = createIsolatedPlayground(repository, 'playground/ssr');
+      const fixture = await createIsolatedPlayground(repository, 'playground/ssr');
       const root = fixture.root;
-      const write = (path: string, source: string) => {
-        mkdirSync(join(root, path, '..'), { recursive: true });
-        writeFileSync(join(root, path), source);
+      const write = async (path: string, source: string) => {
+        await mkdir(join(root, path, '..'), { recursive: true });
+        await writeFile(join(root, path), source);
       };
       try {
         const nightly = {
@@ -68,21 +68,21 @@ describe('real Cloudflare Durable Object configuration merge', () => {
         const daily = { type: 'workflow', name: 'authored-daily', limits: { steps: 2000 } };
         if (options.name === 'native') {
           for (const file of ['nightly', 'daily', 'welcome']) {
-            write(
+            await write(
               'workflows/' + file + '.ts',
               "import { defineWorkflow } from 'void/workflows'; export default defineWorkflow({ async run() {} });",
             );
           }
         }
         if (options.websocket) {
-          write(
+          await write(
             'routes/chat.ws.ts',
             `import { defineWebSocket } from 'void/ws';
 export default defineWebSocket({ onConnect({ connection }) { connection.send('connected'); } });\n`,
           );
         }
         if (options.live) {
-          write(
+          await write(
             'routes/api/live.ts',
             `import { defineHandler } from 'void';
 import { defineLiveStream } from 'void/live';
@@ -91,7 +91,7 @@ export const GET = defineHandler(c => stream.connect(c, { owner: 'local', user: 
           );
         }
         if (options.authoredHistory) {
-          write(
+          await write(
             'durable-objects/history.ts',
             'native' in options && options.native
               ? `import { DurableObject } from 'cloudflare:workers';
@@ -102,7 +102,7 @@ export default defineDurableObject({ class: History });\n`
 export default defineDurableState({ initialState: { count: 0 }, methods: { increment(c) { return ++c.state.count; } } });\n`,
           );
         }
-        write(
+        await write(
           'void.config.ts',
           renderVoidConfig({
             ...readConfig(root),
@@ -138,7 +138,7 @@ export default defineDurableState({ initialState: { count: 0 }, methods: { incre
             },
           }),
         );
-        const authored = readFileSync(join(root, 'void.config.ts'), 'utf8');
+        const authored = await readFile(join(root, 'void.config.ts'), 'utf8');
         const config = readConfig(root);
         const analysis = analyzeApplicationSync(root, { config });
         const configPath = materializeCloudflareConfig(root);
@@ -188,7 +188,7 @@ export default defineDurableState({ initialState: { count: 0 }, methods: { incre
           expectedDurableObjectBindings: durable.bindings,
           expectedMigrations: durable.migrations,
         };
-        const build = () => {
+        const build = async () => {
           const result = spawn.sync('vp', ['build'], {
             cwd: root,
             encoding: 'utf8',
@@ -203,7 +203,7 @@ export default defineDurableState({ initialState: { count: 0 }, methods: { incre
             },
           });
           expect(result.status, `${result.stdout ?? ''}${result.stderr ?? ''}`).toBe(0);
-          return JSON.parse(readFileSync(join(root, 'dist/ssr/wrangler.json'), 'utf8')) as {
+          return JSON.parse(await readFile(join(root, 'dist/ssr/wrangler.json'), 'utf8')) as {
             compatibility_flags?: Array<string>;
             durable_objects: { bindings: Array<{ name: string }> };
             migrations: Array<unknown>;
@@ -213,7 +213,7 @@ export default defineDurableState({ initialState: { count: 0 }, methods: { incre
             workflows?: Array<unknown>;
           };
         };
-        const emitted = build();
+        const emitted = await build();
         if (options.name === 'native') {
           expect(
             (await readBuildOutput(root)).workers.default.config.exports?.DailyWorkflow,
@@ -254,11 +254,11 @@ export default defineDurableState({ initialState: { count: 0 }, methods: { incre
         ).toBe(emitted.durable_objects.bindings.length);
         expect(emitted.migrations).toEqual(durable.migrations);
         expect(verifyGeneratedDeployConfig(root, expected)).toEqual({ ok: true });
-        expect(readFileSync(join(root, 'void.config.ts'), 'utf8')).toBe(authored);
+        expect(await readFile(join(root, 'void.config.ts'), 'utf8')).toBe(authored);
         if (options.authoredHistory) {
           expect(emitted.durable_objects.bindings).toContainEqual(external);
           expect(emitted.migrations.slice(0, history.length)).toEqual(history);
-          const repeated = build();
+          const repeated = await build();
           expect(repeated.durable_objects).toEqual(emitted.durable_objects);
           expect(repeated.migrations).toEqual(emitted.migrations);
           expect(repeated.compatibility_flags).toEqual(emitted.compatibility_flags);

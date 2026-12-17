@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vite-plus/test';
 import { spawnAsync } from '../../../../test/child-process.ts';
@@ -13,17 +13,17 @@ const roots: Array<string> = [];
 // change the inputs of the workspace build and of other test files.
 let playground: IsolatedPlayground;
 
-beforeAll(() => {
-  playground = createIsolatedPlayground(workspaceRoot, 'playground/kitchen-sink');
+beforeAll(async () => {
+  playground = await createIsolatedPlayground(workspaceRoot, 'playground/kitchen-sink');
 });
 
 afterAll(() => {
   playground?.cleanup();
 });
 
-afterEach(() => {
+afterEach(async () => {
   for (const root of roots.splice(0)) {
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 });
 
@@ -38,18 +38,18 @@ describe('generated env types in a consumer project', () => {
   ])('types schema keys and ASSETS on both env and handler c.env%s', async (_, wranglerTypes) => {
     // This nested fixture resolves the workspace's installed void package just
     // as a consumer does, while keeping its source out of the playground routes.
-    const root = mkdtempSync(join(playground.root, '.tmp-env-types-'));
+    const root = await mkdtemp(join(playground.root, '.tmp-env-types-'));
     roots.push(root);
     const envFile = join(root, 'env.ts');
     const outDir = join(root, '.void');
-    mkdirSync(outDir);
-    writeFileSync(
+    await mkdir(outDir);
+    await writeFile(
       envFile,
       'import { defineEnv, string } from "void/env";\n' +
         'export default defineEnv({ API_SECRET: string() });\n',
     );
-    writeFileSync(join(outDir, 'env.d.ts'), generateEnvTypes(envFile, outDir).dts);
-    writeFileSync(
+    await writeFile(join(outDir, 'env.d.ts'), generateEnvTypes(envFile, outDir).dts);
+    await writeFile(
       join(outDir, 'bindings.d.ts'),
       generateBindingTypes({
         cloudflare: {
@@ -59,7 +59,7 @@ describe('generated env types in a consumer project', () => {
         },
       })!,
     );
-    writeFileSync(
+    await writeFile(
       join(root, 'handler.ts'),
       'import { defineHandler } from "void";\n' +
         'import type { CloudBindings } from "void";\n' +
@@ -92,7 +92,7 @@ describe('generated env types in a consumer project', () => {
         'export const fetchAsset = (bindings: Cloudflare.Env) => bindings.ASSETS.fetch("https://app.test/");\n' +
         wranglerTypes,
     );
-    writeFileSync(
+    await writeFile(
       join(root, 'tsconfig.json'),
       JSON.stringify({
         compilerOptions: {

@@ -17,10 +17,10 @@ vi.mock('@cloudflare/vite-plugin', () => ({
   ]),
 }));
 
-afterEach(() => {
+afterEach(async () => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
-  removeVoidProjects();
+  await removeVoidProjects();
 });
 
 const preview = { ...SERVE, isPreview: true };
@@ -85,7 +85,7 @@ it.each(phases)(
   'forwards the remote bindings setting for $phase',
   async ({ env, duringBuild, remoteBindings, native, remote, expected, warns }) => {
     const dependencies = native ? {} : { '@tanstack/react-start': '*' };
-    const root = createVoidProject(
+    const root = await createVoidProject(
       {},
       {
         'package.json': JSON.stringify({ type: 'module', dependencies }),

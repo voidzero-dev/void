@@ -1,9 +1,10 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRunnableDevEnvironment, createServer } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { execFileAsync } from '../../../../test/child-process.ts';
+import { pathExists } from '../../../../test/path-exists.ts';
 import {
   AUTH_CONFIG_ENVIRONMENT,
   devAuthConfigImporter,
@@ -13,16 +14,16 @@ import {
 
 const tempDirs: Array<string> = [];
 
-function createTempDir(): string {
-  const dir = mkdtempSync(join(tmpdir(), 'void-auth-config-'));
+async function createTempDir(): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), 'void-auth-config-'));
   tempDirs.push(dir);
   return dir;
 }
 
 describe('loadVoidAuthConfig', () => {
-  afterEach(() => {
+  afterEach(async () => {
     while (tempDirs.length > 0) {
-      rmSync(tempDirs.pop()!, { recursive: true, force: true });
+      await rm(tempDirs.pop()!, { recursive: true, force: true });
     }
   });
 
@@ -33,9 +34,9 @@ describe('loadVoidAuthConfig', () => {
   });
 
   it('reads the default export', async () => {
-    const dir = createTempDir();
+    const dir = await createTempDir();
     const path = join(dir, 'auth.ts');
-    writeFileSync(path, "export default { marker: 'default' };");
+    await writeFile(path, "export default { marker: 'default' };");
     expect(await loadVoidAuthConfig(path, projectAuthConfigImporter(dir))).toEqual({
       marker: 'default',
     });
@@ -43,9 +44,9 @@ describe('loadVoidAuthConfig', () => {
 
   // The Worker imports only the default export.
   it.each(['auth', 'config'])('rejects a config with only an `%s` export', async (name) => {
-    const dir = createTempDir();
+    const dir = await createTempDir();
     const path = join(dir, 'auth.ts');
-    writeFileSync(path, `export const ${name} = { marker: 'named' };`);
+    await writeFile(path, `export const ${name} = { marker: 'named' };`);
     await expect(loadVoidAuthConfig(path, projectAuthConfigImporter(dir))).rejects.toThrow(
       `${path} has no default export. Export the auth config with \`export default defineAuth(...)\`.`,
     );
@@ -55,12 +56,12 @@ describe('loadVoidAuthConfig', () => {
   // `void prepare` boots no Vite: it never evaluates vite.config, whose plugins write files
   // when constructed. `@fields` comes from tsconfig `paths`, `@schema` from Void's own alias.
   it('resolves extensionless, tsconfig paths and @schema imports in void prepare without vite.config', async () => {
-    const root = createTempDir();
-    mkdirSync(join(root, 'lib'));
-    mkdirSync(join(root, 'fields'));
-    mkdirSync(join(root, 'db'));
+    const root = await createTempDir();
+    await mkdir(join(root, 'lib'));
+    await mkdir(join(root, 'fields'));
+    await mkdir(join(root, 'db'));
     const marker = join(root, 'vite-config-loaded');
-    writeFileSync(
+    await writeFile(
       join(root, 'vite.config.ts'),
       [
         "import { writeFileSync } from 'node:fs';",
@@ -68,11 +69,11 @@ describe('loadVoidAuthConfig', () => {
         'export default {};',
       ].join('\n'),
     );
-    writeFileSync(
+    await writeFile(
       join(root, 'tsconfig.json'),
       JSON.stringify({ compilerOptions: { paths: { '@fields/*': ['./fields/*'] } } }),
     );
-    writeFileSync(
+    await writeFile(
       join(root, 'auth.ts'),
       [
         "import type { VoidAuthConfig } from 'void/auth';",
@@ -82,15 +83,15 @@ describe('loadVoidAuthConfig', () => {
         'export default { user: { additionalFields: { nickname, pronouns, website } } } satisfies VoidAuthConfig;',
       ].join('\n'),
     );
-    writeFileSync(
+    await writeFile(
       join(root, 'lib', 'nickname.ts'),
       "export const nickname = { type: 'string', required: false } as const;",
     );
-    writeFileSync(
+    await writeFile(
       join(root, 'fields', 'pronouns.ts'),
       "export const pronouns = { type: 'string', required: false } as const;",
     );
-    writeFileSync(
+    await writeFile(
       join(root, 'db', 'schema.ts'),
       "export const website = { type: 'string', required: false } as const;",
     );
@@ -107,11 +108,11 @@ describe('loadVoidAuthConfig', () => {
       { stdio: 'pipe' },
     );
 
-    const schema = readFileSync(join(root, '.void', 'better-auth-schema.ts'), 'utf8');
+    const schema = await readFile(join(root, '.void', 'better-auth-schema.ts'), 'utf8');
     expect(schema).toContain('nickname');
     expect(schema).toContain('pronouns');
     expect(schema).toContain('website');
-    expect(existsSync(marker)).toBe(false);
+    expect(await pathExists(marker)).toBe(false);
   }, 30_000);
 
   it('evaluates the config through the module importer it is given', async () => {
@@ -121,9 +122,9 @@ describe('loadVoidAuthConfig', () => {
   });
 
   it("imports through the dev server's auth config environment, or with its aliases", async () => {
-    const dir = createTempDir();
+    const dir = await createTempDir();
     const path = join(dir, 'auth.ts');
-    writeFileSync(path, "export default { marker: 'first' };");
+    await writeFile(path, "export default { marker: 'first' };");
     const server = await createServer({
       root: dir,
       configFile: false,
@@ -143,9 +144,9 @@ describe('loadVoidAuthConfig', () => {
     } finally {
       await server.close();
     }
-    mkdirSync(join(dir, 'fields'));
-    writeFileSync(join(dir, 'fields', 'marker.ts'), "export const marker = 'alias';");
-    writeFileSync(path, "import { marker } from '@fields/marker';\nexport default { marker };");
+    await mkdir(join(dir, 'fields'));
+    await writeFile(join(dir, 'fields', 'marker.ts'), "export const marker = 'alias';");
+    await writeFile(path, "import { marker } from '@fields/marker';\nexport default { marker };");
     const plain = await createServer({
       root: dir,
       configFile: false,

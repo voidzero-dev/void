@@ -15,7 +15,7 @@ import { captureOutput, linkedProject } from '../helpers/cli-command.ts';
 import { withPlatformDiscovery } from '../helpers/platform-discovery.ts';
 import { scanSummary, securityStatus } from '../helpers/security-status.ts';
 
-const linked = () => linkedProject({ slug: 'acme-web' });
+const linked = async () => await linkedProject({ slug: 'acme-web' });
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -120,7 +120,7 @@ const finding = (id: string, extra: Record<string, unknown> = {}) => ({
 
 describe('void project security', () => {
   it('prints the status, one JSON document with --json, and names an old platform', async () => {
-    const root = linked();
+    const root = await linked();
     route({ [`GET ${S}`]: () => Response.json(status) });
     const out = captureOutput();
     await run(root, ['security', 'status']);
@@ -139,7 +139,7 @@ describe('void project security', () => {
   });
 
   it('lists findings without leads and shows one in full', async () => {
-    const root = linked();
+    const root = await linked();
     route({
       [`GET ${F}`]: () =>
         Response.json({
@@ -160,7 +160,7 @@ describe('void project security', () => {
   });
 
   it('resolves with the revision it read, keeps going after a refusal, then fails', async () => {
-    const root = linked();
+    const root = await linked();
     const calls = route({
       [`GET ${F}/F-1`]: () => Response.json({ finding: finding('F-1', { revision: 4 }) }),
       [`GET ${F}/F-2`]: () => Response.json({ finding: finding('F-2') }),
@@ -192,7 +192,7 @@ describe('void project security', () => {
   });
 
   it('sets the budget and accepts a provider notice only with the version the platform names', async () => {
-    const root = linked();
+    const root = await linked();
     let puts = 0;
     const calls = route({
       [`PUT ${S}/budget`]: () => Response.json({ ok: true, budget: status.budget }),
@@ -217,7 +217,7 @@ describe('void project security', () => {
   });
 
   it('previews a scan, needs --yes without a terminal, then queues it', async () => {
-    const root = linked();
+    const root = await linked();
     let posts = 0;
     const calls = route({
       [`POST ${S}/scans`]: () =>
@@ -243,7 +243,7 @@ describe('void project security', () => {
   });
 
   it('shows the model choices and names them when a pick is refused', async () => {
-    const root = linked();
+    const root = await linked();
     const choices = {
       choices: [
         { id: '@cf/deepseek-ai/deepseek-v4.1-flash-1214', thirdParty: false },

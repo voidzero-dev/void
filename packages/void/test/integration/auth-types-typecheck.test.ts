@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vite-plus/test';
 import { spawnAsync } from '../../../../test/child-process.ts';
@@ -12,17 +12,17 @@ const roots: Array<string> = [];
 // change the inputs of the workspace build and of other test files.
 let playground: IsolatedPlayground;
 
-beforeAll(() => {
-  playground = createIsolatedPlayground(workspaceRoot, 'playground/kitchen-sink');
+beforeAll(async () => {
+  playground = await createIsolatedPlayground(workspaceRoot, 'playground/kitchen-sink');
 });
 
 afterAll(() => {
   playground?.cleanup();
 });
 
-afterEach(() => {
+afterEach(async () => {
   for (const root of roots.splice(0)) {
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 });
 
@@ -37,15 +37,15 @@ async function typecheck(
   paths: Record<string, Array<string>>,
   authFileName = 'auth.ts',
 ) {
-  const root = mkdtempSync(join(playground.root, '.tmp-auth-types-'));
+  const root = await mkdtemp(join(playground.root, '.tmp-auth-types-'));
   roots.push(root);
   const authFile = join(root, authFileName);
   const outDir = join(root, '.void');
-  mkdirSync(outDir);
-  writeFileSync(authFile, authSource);
-  writeFileSync(join(outDir, 'auth.d.ts'), generateAuthTypes(authFile, outDir).dts);
-  writeFileSync(join(root, 'handler.ts'), handlerSource);
-  writeFileSync(
+  await mkdir(outDir);
+  await writeFile(authFile, authSource);
+  await writeFile(join(outDir, 'auth.d.ts'), generateAuthTypes(authFile, outDir).dts);
+  await writeFile(join(root, 'handler.ts'), handlerSource);
+  await writeFile(
     join(root, 'tsconfig.json'),
     JSON.stringify({
       compilerOptions: {

@@ -1,5 +1,6 @@
 import { once } from 'node:events';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -86,12 +87,12 @@ describe('generated worker WebSocket middleware', () => {
     const httpRoutePath = join(routesDir, 'chat.ts');
     const middlewarePath = join(middlewareDir, '01.auth.ts');
     const runtimeEnvPath = join(temporary, 'runtime-env.ts');
-    mkdirSync(join(routesDir, 'chat'), { recursive: true });
-    mkdirSync(join(routesDir, 'upgrade-only'), { recursive: true });
-    mkdirSync(join(temporary, 'pages', 'upgrade-only'), { recursive: true });
-    mkdirSync(middlewareDir, { recursive: true });
+    await mkdir(join(routesDir, 'chat'), { recursive: true });
+    await mkdir(join(routesDir, 'upgrade-only'), { recursive: true });
+    await mkdir(join(temporary, 'pages', 'upgrade-only'), { recursive: true });
+    await mkdir(middlewareDir, { recursive: true });
 
-    writeFileSync(
+    await writeFile(
       websocketPath,
       `const schema = { "~standard": { version: 1, vendor: "test", validate: value => ({ value }) } };
 export default {
@@ -108,12 +109,12 @@ export default {
   },
 };\n`,
     );
-    writeFileSync(
+    await writeFile(
       httpRoutePath,
       'export function GET(c) { c.header("x-http-handler", "GET"); return c.text("HTTP route"); }\n',
     );
     for (const mode of ['socket', 'room'] as const) {
-      writeFileSync(
+      await writeFile(
         join(routesDir, `${mode}.ws.ts`),
         `const schema = { "~standard": { version: 1, vendor: "test", validate: value => ({ value }) } };
 export default {
@@ -127,7 +128,7 @@ export default {
 };\n`,
       );
     }
-    writeFileSync(
+    await writeFile(
       join(routesDir, 'upgrade-only', '[id].ws.ts'),
       `const schema = { "~standard": { version: 1, vendor: "test", validate: value => ({ value }) } };
 export default { __kind: "socket", messages: { client: schema, server: schema } };\n`,
@@ -143,21 +144,21 @@ export default { __kind: "socket", messages: { client: schema, server: schema } 
   c.header('x-directory-guard', 'passed');
 };`;
     for (const dir of ['chat', 'upgrade-only']) {
-      writeFileSync(join(routesDir, dir, '_middleware.ts'), directoryGuard);
+      await writeFile(join(routesDir, dir, '_middleware.ts'), directoryGuard);
     }
-    writeFileSync(
+    await writeFile(
       join(routesDir, 'chat', 'check.ts'),
       'export const GET = (c) => c.text("nested HTTP");',
     );
-    writeFileSync(
+    await writeFile(
       join(temporary, 'pages', 'upgrade-only', 'overlap.tsx'),
       'export default () => null;',
     );
-    writeFileSync(
+    await writeFile(
       join(temporary, 'pages', 'upgrade-only', 'overlap.server.ts'),
       'export const actions = { save: () => undefined };',
     );
-    writeFileSync(
+    await writeFile(
       middlewarePath,
       `export default async function auth(c, next) {
   if (c.req.raw.headers.get("authorization") !== "Bearer allowed") {
@@ -171,7 +172,7 @@ export default { __kind: "socket", messages: { client: schema, server: schema } 
   return next();
 }\n`,
     );
-    writeFileSync(runtimeEnvPath, 'export function withRuntimeEnv(_env, fn) { return fn(); }\n');
+    await writeFile(runtimeEnvPath, 'export function withRuntimeEnv(_env, fn) { return fn(); }\n');
 
     const scan: ScanResult = {
       routes: [
@@ -229,7 +230,7 @@ export default { __kind: "socket", messages: { client: schema, server: schema } 
       ...(scan.websockets ?? []),
     ]);
 
-    writeFileSync(
+    await writeFile(
       routeTablePath,
       compileRouteTable(
         scan,
@@ -264,7 +265,7 @@ export default { __kind: "socket", messages: { client: schema, server: schema } 
         },
       ),
     );
-    writeFileSync(
+    await writeFile(
       workerPath,
       compileWorkerEntry({
         webSocketClasses: ['ChatWs', 'SocketWs', 'RoomWs', 'UpgradeOnlyWs'],
@@ -325,7 +326,7 @@ export default { __kind: "socket", messages: { client: schema, server: schema } 
 
   afterAll(async () => {
     await miniflare?.dispose();
-    rmSync(temporary, { force: true, recursive: true });
+    await rm(temporary, { force: true, recursive: true });
   });
 
   it('authorizes upgrades before Durable Object dispatch and preserves the WebSocket response', async () => {
@@ -511,9 +512,9 @@ export default { __kind: "socket", messages: { client: schema, server: schema } 
 describe('rejected WebSocket upgrades in Vite', () => {
   let fixture: IsolatedPlayground;
 
-  beforeAll(() => {
-    fixture = createIsolatedPlayground(root, 'playground/websockets');
-    writeFileSync(
+  beforeAll(async () => {
+    fixture = await createIsolatedPlayground(root, 'playground/websockets');
+    await writeFile(
       join(fixture.root, 'routes', 'rejected.ws.ts'),
       `import * as v from 'valibot';
 import { defineWebSocket } from 'void/ws';

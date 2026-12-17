@@ -1,17 +1,17 @@
 import { once } from 'node:events';
+import { readFileSync } from 'node:fs';
 import {
-  copyFileSync,
-  cpSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs';
+  copyFile,
+  cp,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { createRequire, isBuiltin } from 'node:module';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -21,6 +21,7 @@ import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { createServer as createPgServer } from 'pglite-server';
 import { parseSync } from 'vite';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vite-plus/test';
+import { pathExists } from '../../../../test/path-exists.ts';
 import { createTestPostgres, emptyPostgresDataDir } from '../../../../test/postgres.ts';
 import {
   bundleEntry,
@@ -62,16 +63,16 @@ async function loadWrappedWorker(root: string): Promise<FixtureWorker> {
 
 describe('repeated wrapper generation', () => {
   const roots: Array<string> = [];
-  afterEach(() => {
+  afterEach(async () => {
     for (const root of roots.splice(0)) {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('reports the served framework version through its authored metadata binding', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-wrapper-version-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-wrapper-version-'));
     roots.push(root);
-    writeFileSync(
+    await writeFile(
       join(root, 'index.mjs'),
       'export default { fetch() { throw new Error("app reached"); } };',
     );
@@ -96,14 +97,14 @@ describe('repeated wrapper generation', () => {
   });
 
   it('rejects a non-callable framework queue handler for native and relayed batches', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-wrapper-queue-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-wrapper-queue-'));
     roots.push(root);
-    writeFileSync(
+    await writeFile(
       join(root, 'index.mjs'),
       'export default { fetch() { return new Response(); } };',
     );
-    mkdirSync(join(root, 'queues'));
-    writeFileSync(join(root, 'queues', 'mail.ts'), 'export default {};');
+    await mkdir(join(root, 'queues'));
+    await writeFile(join(root, 'queues', 'mail.ts'), 'export default {};');
     await generateWrapper(root, 'index.mjs', root, {
       ...base,
       queues: [{ name: 'mail', filePath: 'mail.ts', bindingName: 'QUEUE_MAIL' }],
@@ -127,13 +128,13 @@ describe('repeated wrapper generation', () => {
   });
 
   it('preserves the real application across repeated skip-build preparation', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-repeat-wrapper-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-repeat-wrapper-'));
     roots.push(root);
     const original = 'export default { fetch() { return new Response("application"); } };';
-    writeFileSync(join(root, 'index.mjs'), original);
+    await writeFile(join(root, 'index.mjs'), original);
     await generateWrapper(root, 'index.mjs', root, { ...base, readiness: true });
     await generateWrapper(root, 'index.mjs', root, { ...base, readiness: true });
-    expect(readFileSync(join(root, '__original.mjs'), 'utf8')).toBe(original);
+    expect(await readFile(join(root, '__original.mjs'), 'utf8')).toBe(original);
     const worker = await loadWrappedWorker(root);
     expect(await (await worker.fetch(new Request('https://app/'), {}, {})).text()).toBe(
       'application',
@@ -142,9 +143,9 @@ describe('repeated wrapper generation', () => {
   });
 
   it('keeps the named exports of the wrapped entry', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-wrapper-exports-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-wrapper-exports-'));
     roots.push(root);
-    writeFileSync(
+    await writeFile(
       join(root, 'index.mjs'),
       'export class Counter {}\nexport default { fetch() { return new Response("app"); } };',
     );
@@ -156,9 +157,9 @@ describe('repeated wrapper generation', () => {
   });
 
   it("keeps the entry's own default handlers", async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-wrapper-handlers-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-wrapper-handlers-'));
     roots.push(root);
-    writeFileSync(
+    await writeFile(
       join(root, 'index.mjs'),
       'export default { fetch() { return new Response("app"); }, scheduled() { return "cron"; }, email() { return "mail"; } };',
     );
@@ -170,9 +171,9 @@ describe('repeated wrapper generation', () => {
   });
 
   it('fails readiness when the wrapped entry has no fetch handler', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-wrapper-no-fetch-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-wrapper-no-fetch-'));
     roots.push(root);
-    writeFileSync(
+    await writeFile(
       join(root, 'index.mjs'),
       'export default function handler() { return new Response("bare"); }',
     );
@@ -187,9 +188,9 @@ describe('repeated wrapper generation', () => {
   });
 
   it('serves cached framework HTML while leaving client data requests live', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-framework-isr-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-framework-isr-'));
     roots.push(root);
-    writeFileSync(
+    await writeFile(
       join(root, 'index.mjs'),
       `export default {
       fetch(request, env) {
@@ -250,9 +251,9 @@ describe('repeated wrapper generation', () => {
       expect(await data.json()).toEqual({ live: 2 });
       expect(env.renders).toBe(2);
 
-      const nextRoot = mkdtempSync(join(tmpdir(), 'void-framework-isr-'));
+      const nextRoot = await mkdtemp(join(tmpdir(), 'void-framework-isr-'));
       roots.push(nextRoot);
-      writeFileSync(join(nextRoot, 'index.mjs'), readFileSync(join(root, '__original.mjs')));
+      await writeFile(join(nextRoot, 'index.mjs'), await readFile(join(root, '__original.mjs')));
       await generateWrapper(nextRoot, 'index.mjs', nextRoot, { ...base, isr: { revalidate: 1 } });
       const nextWorker = await loadWrappedWorker(nextRoot);
       const nextEnv = { ISR_CACHE: env.ISR_CACHE, renders: 0 };
@@ -272,23 +273,23 @@ describe('repeated wrapper generation', () => {
       versionMetadataBinding: '__VOID_VERSION_METADATA',
     };
     const wrap = async (source: string, chunk = 'export const page = "a";') => {
-      const root = mkdtempSync(join(tmpdir(), 'void-framework-isr-id-'));
+      const root = await mkdtemp(join(tmpdir(), 'void-framework-isr-id-'));
       roots.push(root);
-      writeFileSync(join(root, 'index.mjs'), source);
-      mkdirSync(join(root, 'chunks'));
-      writeFileSync(join(root, 'chunks', 'page.mjs'), chunk);
+      await writeFile(join(root, 'index.mjs'), source);
+      await mkdir(join(root, 'chunks'));
+      await writeFile(join(root, 'chunks', 'page.mjs'), chunk);
       await generateWrapper(root, 'index.mjs', root, features);
       return root;
     };
     const app = 'export default { fetch() { return new Response("<html>a</html>"); } };';
     const first = await wrap(app);
-    const wrapper = readFileSync(join(first, 'index.mjs'), 'utf8');
-    expect(readFileSync(join(await wrap(app), 'index.mjs'), 'utf8')).toBe(wrapper);
+    const wrapper = await readFile(join(first, 'index.mjs'), 'utf8');
+    expect(await readFile(join(await wrap(app), 'index.mjs'), 'utf8')).toBe(wrapper);
     expect(
-      readFileSync(join(await wrap(app.replace('a</html>', 'b</html>')), 'index.mjs'), 'utf8'),
+      await readFile(join(await wrap(app.replace('a</html>', 'b</html>')), 'index.mjs'), 'utf8'),
     ).not.toBe(wrapper);
     expect(
-      readFileSync(join(await wrap(app, 'export const page = "b";'), 'index.mjs'), 'utf8'),
+      await readFile(join(await wrap(app, 'export const page = "b";'), 'index.mjs'), 'utf8'),
     ).not.toBe(wrapper);
 
     const worker = await loadWrappedWorker(first);
@@ -301,47 +302,47 @@ describe('repeated wrapper generation', () => {
   });
 
   it('keeps the entry intact when compiling handlers fails', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-failed-wrapper-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-failed-wrapper-'));
     roots.push(root);
     const original = 'export default { fetch() { return new Response("application"); } };';
-    writeFileSync(join(root, 'index.mjs'), original);
+    await writeFile(join(root, 'index.mjs'), original);
     await expect(
       generateWrapper(root, 'index.mjs', root, {
         ...base,
         crons: [{ name: 'missing', filePath: 'missing.ts', crons: ['* * * * *'] }],
       }),
     ).rejects.toThrow();
-    expect(readFileSync(join(root, 'index.mjs'), 'utf8')).toBe(original);
+    expect(await readFile(join(root, 'index.mjs'), 'utf8')).toBe(original);
     await generateWrapper(root, 'index.mjs', root, { ...base, readiness: true });
-    expect(readFileSync(join(root, '__original.mjs'), 'utf8')).toBe(original);
+    expect(await readFile(join(root, '__original.mjs'), 'utf8')).toBe(original);
   });
 
   it('recognizes legacy wrappers and refreshes the original after a new build', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-legacy-wrapper-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-legacy-wrapper-'));
     roots.push(root);
     const original = 'export default { fetch() { return new Response("first"); } };';
-    writeFileSync(join(root, 'index.mjs'), original);
+    await writeFile(join(root, 'index.mjs'), original);
     await generateWrapper(root, 'index.mjs', root, { ...base, readiness: true });
-    const legacy = readFileSync(join(root, 'index.mjs'), 'utf8').replace(
+    const legacy = (await readFile(join(root, 'index.mjs'), 'utf8')).replace(
       /^\/\/ Generated[^\n]*\n/,
       '',
     );
-    writeFileSync(join(root, 'index.mjs'), legacy);
+    await writeFile(join(root, 'index.mjs'), legacy);
     await generateWrapper(root, 'index.mjs', root, { ...base, readiness: true });
-    expect(readFileSync(join(root, '__original.mjs'), 'utf8')).toBe(original);
+    expect(await readFile(join(root, '__original.mjs'), 'utf8')).toBe(original);
     const rebuilt = original.replace('first', 'second');
-    writeFileSync(join(root, 'index.mjs'), rebuilt);
+    await writeFile(join(root, 'index.mjs'), rebuilt);
     await generateWrapper(root, 'index.mjs', root, { ...base, readiness: true });
-    expect(readFileSync(join(root, '__original.mjs'), 'utf8')).toBe(rebuilt);
+    expect(await readFile(join(root, '__original.mjs'), 'utf8')).toBe(rebuilt);
   });
 
   it('requires a rebuild if an older repeated deploy already destroyed the original', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-corrupt-wrapper-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-corrupt-wrapper-'));
     roots.push(root);
     const wrapper =
       'import original from "./__original.mjs";\nexport default { fetch: original.fetch };';
-    writeFileSync(join(root, 'index.mjs'), wrapper);
-    writeFileSync(join(root, '__original.mjs'), wrapper);
+    await writeFile(join(root, 'index.mjs'), wrapper);
+    await writeFile(join(root, '__original.mjs'), wrapper);
     await expect(
       generateWrapper(root, 'index.mjs', root, { ...base, readiness: true }),
     ).rejects.toThrow('Rebuild');
@@ -398,16 +399,16 @@ describe('selectBundledEntryFilename', () => {
 
 describe('bundleEntry', () => {
   const roots: Array<string> = [];
-  afterEach(() => {
+  afterEach(async () => {
     for (const root of roots.splice(0)) {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('resolves dependencies with Worker conditions in a production build', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-bundle-entry-conditions-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-bundle-entry-conditions-'));
     roots.push(root);
-    writeFileSync(join(root, 'package.json'), JSON.stringify({ type: 'module' }));
+    await writeFile(join(root, 'package.json'), JSON.stringify({ type: 'module' }));
     const packages = {
       dual: {
         exports: { workerd: './worker.js', browser: './browser.js', default: './node.js' },
@@ -424,15 +425,15 @@ describe('bundleEntry', () => {
     };
     for (const [name, { exports, files }] of Object.entries(packages)) {
       const dir = join(root, 'node_modules', name);
-      mkdirSync(dir, { recursive: true });
-      writeFileSync(join(dir, 'package.json'), JSON.stringify({ name, type: 'module', exports }));
+      await mkdir(dir, { recursive: true });
+      await writeFile(join(dir, 'package.json'), JSON.stringify({ name, type: 'module', exports }));
       for (const [file, value] of Object.entries(files)) {
-        writeFileSync(join(dir, file), `export const value = '${value}';\n`);
+        await writeFile(join(dir, file), `export const value = '${value}';\n`);
       }
     }
     const entry = join(root, 'build', '_worker.js');
-    mkdirSync(dirname(entry));
-    writeFileSync(
+    await mkdir(dirname(entry));
+    await writeFile(
       entry,
       "import { value as target } from 'dual'; import { value as mode } from 'modes';\n" +
         'export default { fetch() { return new Response(target + mode) } };\n',
@@ -440,7 +441,7 @@ describe('bundleEntry', () => {
 
     const { outputDir, entryFilename } = await bundleEntry(root, entry);
 
-    const bundle = readFileSync(join(outputDir, entryFilename), 'utf8');
+    const bundle = await readFile(join(outputDir, entryFilename), 'utf8');
     expect(bundle).toContain('dual-workerd');
     expect(bundle).not.toContain('dual-browser');
     expect(bundle).toContain('modes-production');
@@ -451,32 +452,32 @@ describe('bundleEntry', () => {
 describe('cleanupWrapper', () => {
   const roots: Array<string> = [];
 
-  afterEach(() => {
+  afterEach(async () => {
     for (const root of roots.splice(0, roots.length)) {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
-  it('preserves the linked project config needed by remote commands', () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-wrapper-cleanup-'));
+  it('preserves the linked project config needed by remote commands', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-wrapper-cleanup-'));
     roots.push(root);
 
     const voidDir = join(root, '.void');
     const projectFile = join(voidDir, 'project.json');
     const temporaryDirectories = ['handlers', 'migration-handler', 'isr', 'bundle'];
     for (const directory of temporaryDirectories) {
-      mkdirSync(join(voidDir, directory), { recursive: true });
-      writeFileSync(join(voidDir, directory, 'generated.js'), 'export default {};');
+      await mkdir(join(voidDir, directory), { recursive: true });
+      await writeFile(join(voidDir, directory, 'generated.js'), 'export default {};');
     }
-    writeFileSync(projectFile, JSON.stringify({ projectId: 'proj_123', slug: 'speakers' }));
-    writeFileSync(join(voidDir, 'dev-trigger-token'), 'stable-token');
+    await writeFile(projectFile, JSON.stringify({ projectId: 'proj_123', slug: 'speakers' }));
+    await writeFile(join(voidDir, 'dev-trigger-token'), 'stable-token');
 
     cleanupWrapper(root);
 
-    expect(existsSync(projectFile)).toBe(true);
-    expect(readFileSync(join(voidDir, 'dev-trigger-token'), 'utf8')).toBe('stable-token');
+    expect(await pathExists(projectFile)).toBe(true);
+    expect(await readFile(join(voidDir, 'dev-trigger-token'), 'utf8')).toBe('stable-token');
     for (const directory of temporaryDirectories) {
-      expect(existsSync(join(voidDir, directory))).toBe(false);
+      expect(await pathExists(join(voidDir, directory))).toBe(false);
     }
   });
 });
@@ -484,22 +485,22 @@ describe('cleanupWrapper', () => {
 describe('generated wrapper queue dispatch', () => {
   const roots: Array<string> = [];
 
-  afterEach(() => {
+  afterEach(async () => {
     for (const root of roots.splice(0, roots.length)) {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
     vi.restoreAllMocks();
   });
 
   async function createRelayWorker() {
-    const root = mkdtempSync(join(tmpdir(), 'void-queue-relay-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-queue-relay-'));
     roots.push(root);
-    mkdirSync(join(root, 'queues'));
-    writeFileSync(
+    await mkdir(join(root, 'queues'));
+    await writeFile(
       join(root, 'index.mjs'),
       'export default { fetch() { return Response.json({ app: true }); } };',
     );
-    writeFileSync(
+    await writeFile(
       join(root, 'queues/emails.ts'),
       `export default function(batch, env) {
       env.calls.push(batch.messages[0].timestamp.getTime());
@@ -575,20 +576,20 @@ describe('generated wrapper queue dispatch', () => {
   });
 
   it('uses exact or unique longest suffix matches and rejects unknown queues', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-wrapper-queues-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-wrapper-queues-'));
     const workerDir = join(root, 'server');
     roots.push(root);
-    mkdirSync(workerDir, { recursive: true });
-    mkdirSync(join(root, 'queues'), { recursive: true });
-    writeFileSync(
+    await mkdir(workerDir, { recursive: true });
+    await mkdir(join(root, 'queues'), { recursive: true });
+    await writeFile(
       join(workerDir, 'index.mjs'),
       'export default { fetch() { return new Response("ok"); } };',
     );
-    writeFileSync(
+    await writeFile(
       join(root, 'queues/emails.ts'),
       'export default async function(_batch, env) { env.calls.push("emails"); }',
     );
-    writeFileSync(
+    await writeFile(
       join(root, 'queues/order-emails.ts'),
       'export default async function(_batch, env) { env.calls.push("order-emails"); }',
     );
@@ -645,17 +646,17 @@ describe('generated wrapper queue dispatch', () => {
   });
 
   it('matches the Cloudflare queue names a deploy chose exactly', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-wrapper-queue-names-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-wrapper-queue-names-'));
     const workerDir = join(root, 'server');
     roots.push(root);
-    mkdirSync(workerDir, { recursive: true });
-    mkdirSync(join(root, 'queues'), { recursive: true });
-    writeFileSync(
+    await mkdir(workerDir, { recursive: true });
+    await mkdir(join(root, 'queues'), { recursive: true });
+    await writeFile(
       join(workerDir, 'index.mjs'),
       'export default { fetch() { return new Response("ok"); } };',
     );
     for (const name of ['jobs', 'staging-jobs']) {
-      writeFileSync(
+      await writeFile(
         join(root, `queues/${name}.ts`),
         `export default async function(_batch, env) { env.calls.push("${name}"); }`,
       );
@@ -697,16 +698,16 @@ describe('generated wrapper queue dispatch', () => {
   });
 
   it('passes native queue messages, dates, and acknowledgment methods through unchanged', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-native-queue-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-native-queue-'));
     roots.push(root);
     const workerDir = join(root, 'server');
-    mkdirSync(workerDir, { recursive: true });
-    mkdirSync(join(root, 'queues'));
-    writeFileSync(
+    await mkdir(workerDir, { recursive: true });
+    await mkdir(join(root, 'queues'));
+    await writeFile(
       join(workerDir, 'index.mjs'),
       'export default { fetch() { return new Response("app"); } };',
     );
-    writeFileSync(
+    await writeFile(
       join(root, 'queues/emails.ts'),
       `export default async function(batch, env) {
       env.received = batch;
@@ -752,34 +753,34 @@ describe('generateWrapper with migrations', { timeout: migrationTestTimeout }, (
   beforeAll(async () => {
     await emptyPostgresDataDir();
   }, 30_000);
-  afterEach(() => {
+  afterEach(async () => {
     for (const root of roots.splice(0)) {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
-  function createMigrationFixture(migration?: { name: string; sql: string }): {
+  async function createMigrationFixture(migration?: { name: string; sql: string }): Promise<{
     workerDir: string;
     projectRoot: string;
-  } {
-    const root = mkdtempSync(join(tmpdir(), 'void-wrapper-migrations-'));
+  }> {
+    const root = await mkdtemp(join(tmpdir(), 'void-wrapper-migrations-'));
     roots.push(root);
     const workerDir = join(root, 'server');
     const projectRoot = join(root, 'project');
-    mkdirSync(workerDir, { recursive: true });
-    writeFileSync(
+    await mkdir(workerDir, { recursive: true });
+    await writeFile(
       join(workerDir, 'index.mjs'),
       'export default { fetch() { return new Response("ok"); } };',
     );
-    mkdirSync(join(projectRoot, 'db', 'migrations'), { recursive: true });
+    await mkdir(join(projectRoot, 'db', 'migrations'), { recursive: true });
     if (migration) {
-      writeFileSync(join(projectRoot, 'db', 'migrations', migration.name), migration.sql);
+      await writeFile(join(projectRoot, 'db', 'migrations', migration.name), migration.sql);
     }
     return { workerDir, projectRoot };
   }
 
   it('embeds SQLite migrations, a self-contained handler and the readiness probe', async () => {
-    const { workerDir, projectRoot } = createMigrationFixture({
+    const { workerDir, projectRoot } = await createMigrationFixture({
       name: '001_create_users.sql',
       sql: 'CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT);',
     });
@@ -790,12 +791,12 @@ describe('generateWrapper with migrations', { timeout: migrationTestTimeout }, (
       migrationDialect: 'sqlite',
     });
 
-    const wrapper = readFileSync(join(workerDir, 'index.mjs'), 'utf8');
+    const wrapper = await readFile(join(workerDir, 'index.mjs'), 'utf8');
     expect(wrapper).toContain('__migrations');
     expect(wrapper).toContain('001_create_users.sql');
     expect(wrapper).toContain('CREATE TABLE users');
 
-    const handler = readFileSync(join(workerDir, '__void_migration_handler.mjs'), 'utf8');
+    const handler = await readFile(join(workerDir, '__void_migration_handler.mjs'), 'utf8');
     expect(handler).not.toMatch(/from\s+["']\.\.\//);
     expect(handler).not.toContain('../migrations/canonical-json');
     expect(handler).not.toContain('../canonical-json-');
@@ -809,7 +810,7 @@ describe('generateWrapper with migrations', { timeout: migrationTestTimeout }, (
   });
 
   it('uses PG migration handler when dialect is postgresql', async () => {
-    const { workerDir, projectRoot } = createMigrationFixture({
+    const { workerDir, projectRoot } = await createMigrationFixture({
       name: '001_test.sql',
       sql: 'CREATE TABLE test (id SERIAL PRIMARY KEY);',
     });
@@ -820,12 +821,12 @@ describe('generateWrapper with migrations', { timeout: migrationTestTimeout }, (
       migrationDialect: 'postgresql',
     });
 
-    const handler = readFileSync(join(workerDir, '__void_migration_handler.mjs'), 'utf8');
+    const handler = await readFile(join(workerDir, '__void_migration_handler.mjs'), 'utf8');
     expect(handler).not.toContain('import("pg")');
     expect(
-      readdirSync(workerDir).some((file) => file.startsWith('__void_migration_handler-')),
+      (await readdir(workerDir)).some((file) => file.startsWith('__void_migration_handler-')),
     ).toBe(true);
-    const bundled = readdirSync(workerDir)
+    const bundled = (await readdir(workerDir))
       .map((file) => readFileSync(join(workerDir, file), 'utf8'))
       .join('\n');
     expect(bundled).not.toContain('PGPASSFILE');
@@ -856,7 +857,7 @@ describe('generateWrapper with migrations', { timeout: migrationTestTimeout }, (
     } = {},
   ): Promise<unknown> {
     // Upload every module, as the platform does; the wrapper imports the handler statically.
-    const modules = readdirSync(workerDir)
+    const modules = (await readdir(workerDir))
       .filter((file) => file.endsWith('.mjs'))
       .sort((a, b) => Number(b === 'index.mjs') - Number(a === 'index.mjs'))
       .map((file) => ({ type: 'ESModule' as const, path: join(workerDir, file) }));
@@ -915,9 +916,12 @@ describe('generateWrapper with migrations', { timeout: migrationTestTimeout }, (
    * npm, Yarn and Bun hoist dependencies into the app's node_modules, where the build finds them.
    * Copy each package there (copies, not symlinks, so this also runs on Windows).
    */
-  function hoistIntoApp(projectRoot: string, packages: Record<string, string>): void {
+  async function hoistIntoApp(
+    projectRoot: string,
+    packages: Record<string, string>,
+  ): Promise<void> {
     for (const [name, source] of Object.entries(packages)) {
-      cpSync(realpathSync(source), join(projectRoot, 'node_modules', name), {
+      await cp(await realpath(source), join(projectRoot, 'node_modules', name), {
         recursive: true,
         filter: (path) => !path.endsWith(`${sep}node_modules`),
       });
@@ -925,24 +929,27 @@ describe('generateWrapper with migrations', { timeout: migrationTestTimeout }, (
   }
 
   /** The dependencies of `packageName`, as they sit next to its installed copy. */
-  function dependencyDirs(packageName: string): Record<string, string> {
+  async function dependencyDirs(packageName: string): Promise<Record<string, string>> {
     const packageJson = createRequire(import.meta.url).resolve(`${packageName}/package.json`);
-    const { dependencies } = JSON.parse(readFileSync(packageJson, 'utf8')) as {
+    const { dependencies } = JSON.parse(await readFile(packageJson, 'utf8')) as {
       dependencies: Record<string, string>;
     };
-    const installDir = dirname(dirname(realpathSync(packageJson)));
+    const installDir = dirname(dirname(await realpath(packageJson)));
     return Object.fromEntries(
       Object.keys(dependencies).map((name) => [name, join(installDir, name)]),
     );
   }
 
   /** workerd loads only relative, `node:` and `cloudflare:` imports, and the shims serve built-ins. */
-  function expectSelfContainedHandler(workerDir: string, optionalRequires: Array<string> = []) {
-    for (const file of readdirSync(workerDir)) {
+  async function expectSelfContainedHandler(
+    workerDir: string,
+    optionalRequires: Array<string> = [],
+  ) {
+    for (const file of await readdir(workerDir)) {
       if (!file.startsWith('__void_migration_handler')) {
         continue;
       }
-      const code = readFileSync(join(workerDir, file), 'utf8');
+      const code = await readFile(join(workerDir, file), 'utf8');
       const { module } = parseSync(file, code);
       const imports = [
         ...module.staticImports.map((entry) => entry.moduleRequest.value),
@@ -960,7 +967,7 @@ describe('generateWrapper with migrations', { timeout: migrationTestTimeout }, (
   }
 
   it('runs MySQL migrations from the wrapped Worker in workerd', async () => {
-    const { workerDir, projectRoot } = createMigrationFixture({
+    const { workerDir, projectRoot } = await createMigrationFixture({
       name: '001_test.sql',
       sql: 'CREATE TABLE test (id INT);',
     });
@@ -979,11 +986,11 @@ describe('generateWrapper with migrations', { timeout: migrationTestTimeout }, (
   // npm, Yarn and Bun hoist mysql2's dependencies into the app's node_modules. The build finds
   // them there, so anything it does not bundle stays a require that workerd cannot load.
   it('bundles the mysql2 dependencies that sit in the app node_modules', async () => {
-    const { workerDir, projectRoot } = createMigrationFixture({
+    const { workerDir, projectRoot } = await createMigrationFixture({
       name: '001_test.sql',
       sql: 'CREATE TABLE test (id INT);',
     });
-    hoistIntoApp(projectRoot, dependencyDirs('mysql2'));
+    await hoistIntoApp(projectRoot, await dependencyDirs('mysql2'));
     await generateWrapper(workerDir, 'index.mjs', projectRoot, {
       ...base,
       hasMigrations: true,
@@ -995,15 +1002,15 @@ describe('generateWrapper with migrations', { timeout: migrationTestTimeout }, (
       migrations: [{ name: '001_test.sql', applied: true, durationMs: expect.any(Number) }],
     });
     // mysql2 requires its optional `cardinal` inside try/catch.
-    expectSelfContainedHandler(workerDir, ['cardinal']);
+    await expectSelfContainedHandler(workerDir, ['cardinal']);
   });
 
   it('bundles the pg dependencies that sit in the app node_modules', async () => {
-    const { workerDir, projectRoot } = createMigrationFixture({
+    const { workerDir, projectRoot } = await createMigrationFixture({
       name: '001_test.sql',
       sql: 'CREATE TABLE test (id SERIAL PRIMARY KEY);',
     });
-    hoistIntoApp(projectRoot, dependencyDirs('pg'));
+    await hoistIntoApp(projectRoot, await dependencyDirs('pg'));
     await generateWrapper(workerDir, 'index.mjs', projectRoot, {
       ...base,
       hasMigrations: true,
@@ -1034,15 +1041,15 @@ describe('generateWrapper with migrations', { timeout: migrationTestTimeout }, (
       server.close();
       await pglite.close();
     }
-    expectSelfContainedHandler(workerDir);
+    await expectSelfContainedHandler(workerDir);
   });
 
   it('bundles @void/deploy-core when it sits in the app node_modules', async () => {
-    const { workerDir, projectRoot } = createMigrationFixture({
+    const { workerDir, projectRoot } = await createMigrationFixture({
       name: '001_users.sql',
       sql: 'CREATE TABLE users (id INTEGER PRIMARY KEY);',
     });
-    hoistIntoApp(projectRoot, {
+    await hoistIntoApp(projectRoot, {
       '@void/deploy-core': join(import.meta.dirname, '..', '..', '..', 'deploy-core'),
     });
     await generateWrapper(workerDir, 'index.mjs', projectRoot, {
@@ -1058,7 +1065,7 @@ describe('generateWrapper with migrations', { timeout: migrationTestTimeout }, (
         { d1Databases: ['DB'] },
       ),
     ).toMatchObject({ ok: true, confirmedApplied: ['001_users.sql'] });
-    expectSelfContainedHandler(workerDir);
+    await expectSelfContainedHandler(workerDir);
   });
 
   /**
@@ -1071,8 +1078,8 @@ describe('generateWrapper with migrations', { timeout: migrationTestTimeout }, (
     users: Array<{ id: number; name: string }>,
     options: { schemaImport: string; schemaFolder?: boolean; queue?: boolean },
   ): Promise<string> {
-    const { workerDir, projectRoot } = createMigrationFixture();
-    writeFileSync(join(projectRoot, 'void.json'), JSON.stringify({ database }));
+    const { workerDir, projectRoot } = await createMigrationFixture();
+    await writeFile(join(projectRoot, 'void.json'), JSON.stringify({ database }));
     const [table, id] = database === 'pg' ? ['pgTable', 'serial'] : ['mysqlTable', 'int'];
     const schema = `import { ${table}, ${id}, text } from 'void/schema-${database}';
 export const users = ${table}('users', { id: ${id}('id').primaryKey(), name: text('name').notNull() });
@@ -1080,14 +1087,14 @@ export const users = ${table}('users', { id: ${id}('id').primaryKey(), name: tex
     // A schema folder's files are also importable one by one, as `@schema/<file>`.
     let fileImport = '';
     if (options.schemaFolder) {
-      mkdirSync(join(projectRoot, 'db', 'schema'));
-      writeFileSync(join(projectRoot, 'db', 'schema', 'users.ts'), schema);
-      writeFileSync(join(projectRoot, 'db', 'schema', 'index.ts'), "export * from './users';\n");
+      await mkdir(join(projectRoot, 'db', 'schema'));
+      await writeFile(join(projectRoot, 'db', 'schema', 'users.ts'), schema);
+      await writeFile(join(projectRoot, 'db', 'schema', 'index.ts'), "export * from './users';\n");
       fileImport = `import { users as usersFile } from '@schema/users';
 if (usersFile !== users) throw new Error('@schema/users is another module');
 `;
     } else {
-      writeFileSync(join(projectRoot, 'db', 'schema.ts'), schema);
+      await writeFile(join(projectRoot, 'db', 'schema.ts'), schema);
     }
     const job = `import { users } from ${JSON.stringify(options.schemaImport)};
 import { db } from 'void/db';
@@ -1100,15 +1107,15 @@ export default async function () {
   if (found !== ${JSON.stringify(JSON.stringify([users, users, users]))}) throw new Error(found);
 }
 `;
-    mkdirSync(join(projectRoot, 'crons'));
-    writeFileSync(join(projectRoot, 'crons', 'users.ts'), job);
+    await mkdir(join(projectRoot, 'crons'));
+    await writeFile(join(projectRoot, 'crons', 'users.ts'), job);
     if (options.queue) {
-      mkdirSync(join(projectRoot, 'queues'));
-      writeFileSync(join(projectRoot, 'queues', 'users.ts'), job);
+      await mkdir(join(projectRoot, 'queues'));
+      await writeFile(join(projectRoot, 'queues', 'users.ts'), job);
     }
     // The schema imports Void's SQL helpers by package name, as an app does.
-    mkdirSync(join(projectRoot, 'node_modules'));
-    symlinkSync(
+    await mkdir(join(projectRoot, 'node_modules'));
+    await symlink(
       join(import.meta.dirname, '..', '..'),
       join(projectRoot, 'node_modules', 'void'),
       process.platform === 'win32' ? 'junction' : 'dir',
@@ -1243,9 +1250,9 @@ export default async function () {
   // A framework app's jobs run as one request, as its HTTP requests do. Void carries no D1
   // bookmarks for them, so void/db shares no D1 session and reads the primary.
   it('runs D1 cron and queue jobs as one request that reads D1 from the primary', async () => {
-    const { workerDir, projectRoot } = createMigrationFixture();
-    writeFileSync(join(projectRoot, 'db', 'schema.ts'), 'export {};\n');
-    const jobs = writeReadEnvJobs(
+    const { workerDir, projectRoot } = await createMigrationFixture();
+    await writeFile(join(projectRoot, 'db', 'schema.ts'), 'export {};\n');
+    const jobs = await writeReadEnvJobs(
       projectRoot,
       `import { requestLocal } from 'void/handler';
 import { setSession } from 'void/db';
@@ -1271,18 +1278,21 @@ export default async function () {
 
     await expectReadEnvJobsToPass(workerDir, { compatibilityFlags: ['nodejs_als'] });
     // Nor do the jobs of an app without env.ts prepare an env.
-    const handlers = readFileSync(join(projectRoot, '.void', 'handlers', 'handlers.ts'), 'utf8');
+    const handlers = await readFile(join(projectRoot, '.void', 'handlers', 'handlers.ts'), 'utf8');
     expect(handlers).not.toContain('prepare');
   });
 
   /** Write `source` as a cron job and a queue consumer, both named `read-env`, that read `void/env`. */
-  function writeReadEnvJobs(projectRoot: string, source: string): Partial<WrapperFeatures> {
-    mkdirSync(join(projectRoot, 'crons'));
-    writeFileSync(join(projectRoot, 'crons', 'read-env.ts'), source);
-    mkdirSync(join(projectRoot, 'queues'));
-    writeFileSync(join(projectRoot, 'queues', 'read-env.ts'), source);
-    mkdirSync(join(projectRoot, 'node_modules'));
-    symlinkSync(
+  async function writeReadEnvJobs(
+    projectRoot: string,
+    source: string,
+  ): Promise<Partial<WrapperFeatures>> {
+    await mkdir(join(projectRoot, 'crons'));
+    await writeFile(join(projectRoot, 'crons', 'read-env.ts'), source);
+    await mkdir(join(projectRoot, 'queues'));
+    await writeFile(join(projectRoot, 'queues', 'read-env.ts'), source);
+    await mkdir(join(projectRoot, 'node_modules'));
+    await symlink(
       join(import.meta.dirname, '..', '..'),
       join(projectRoot, 'node_modules', 'void'),
       process.platform === 'win32' ? 'junction' : 'dir',
@@ -1328,9 +1338,9 @@ export default async function () {
   ])(
     'gives $database cron and queue jobs server values from void/env in workerd',
     async ({ config, compatibilityFlags }) => {
-      const { workerDir, projectRoot } = createMigrationFixture();
-      writeFileSync(join(projectRoot, 'void.json'), JSON.stringify(config));
-      const jobs = writeReadEnvJobs(
+      const { workerDir, projectRoot } = await createMigrationFixture();
+      await writeFile(join(projectRoot, 'void.json'), JSON.stringify(config));
+      const jobs = await writeReadEnvJobs(
         projectRoot,
         `import { env } from 'void/env';
 
@@ -1357,9 +1367,9 @@ export default async function () {
   ])(
     'gives $database cron and queue jobs the env.ts values that the app prepared',
     async ({ config, compatibilityFlags }) => {
-      const { workerDir, projectRoot } = createMigrationFixture();
-      writeFileSync(join(projectRoot, 'void.json'), JSON.stringify(config));
-      const jobs = writeReadEnvJobs(
+      const { workerDir, projectRoot } = await createMigrationFixture();
+      await writeFile(join(projectRoot, 'void.json'), JSON.stringify(config));
+      const jobs = await writeReadEnvJobs(
         projectRoot,
         `import { env } from 'void/env';
 
@@ -1370,7 +1380,7 @@ export default async function () {
 }
 `,
       );
-      writeFileSync(
+      await writeFile(
         join(projectRoot, 'env.ts'),
         `import { defineEnv, number } from 'void/env';
 
@@ -1386,7 +1396,7 @@ const upper = {
 export default defineEnv({ SCHEMA_DEFAULT: number().default(48213), TOKEN: upper });
 `,
       );
-      writeFileSync(
+      await writeFile(
         join(projectRoot, 'app.ts'),
         `import './env.ts';
 import { _prepareEnv } from 'void/env';
@@ -1400,7 +1410,7 @@ export default {
 `,
       );
       const app = await bundleEntry(projectRoot, join(projectRoot, 'app.ts'));
-      copyFileSync(join(app.outputDir, app.entryFilename), join(workerDir, 'index.mjs'));
+      await copyFile(join(app.outputDir, app.entryFilename), join(workerDir, 'index.mjs'));
 
       await generateWrapper(workerDir, 'index.mjs', projectRoot, { ...base, ...jobs });
 
@@ -1412,16 +1422,16 @@ export default {
   );
 
   it('does not generate migration handler when hasMigrations is false', async () => {
-    const { workerDir, projectRoot } = createMigrationFixture();
-    mkdirSync(join(projectRoot, 'crons'), { recursive: true });
-    writeFileSync(join(projectRoot, 'crons', 'daily.ts'), 'export default async () => {};');
+    const { workerDir, projectRoot } = await createMigrationFixture();
+    await mkdir(join(projectRoot, 'crons'), { recursive: true });
+    await writeFile(join(projectRoot, 'crons', 'daily.ts'), 'export default async () => {};');
 
     await generateWrapper(workerDir, 'index.mjs', projectRoot, {
       ...base,
       crons: [{ name: 'daily', filePath: 'daily.ts', crons: ['0 0 * * *'] }],
     });
 
-    const wrapper = readFileSync(join(workerDir, 'index.mjs'), 'utf8');
+    const wrapper = await readFile(join(workerDir, 'index.mjs'), 'utf8');
     expect(wrapper).not.toContain('/__void/migrate');
     expect(wrapper).toContain('/__void/scheduled');
   });

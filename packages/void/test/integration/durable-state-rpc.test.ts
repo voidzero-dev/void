@@ -1,4 +1,5 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
+import { rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
@@ -18,7 +19,7 @@ describe('Durable State through the generated Worker and actual RPC', () => {
     const definition = join(temporary, 'counter.ts');
     const routes = join(temporary, 'routes.ts');
     const entry = join(temporary, 'entry.ts');
-    writeFileSync(
+    await writeFile(
       definition,
       `
 import { defineDurableState } from ${JSON.stringify(join(root, 'packages/void/src/runtime/durable/index.ts'))};
@@ -34,7 +35,7 @@ export default defineDurableState({
 });
 `,
     );
-    writeFileSync(
+    await writeFile(
       routes,
       `
 import Counter from ${JSON.stringify(definition)};
@@ -61,7 +62,7 @@ export default { async fetch(request) {
 }};
 `,
     );
-    writeFileSync(
+    await writeFile(
       entry,
       compileWorkerEntry({
         runtimeEnvPath: join(root, 'packages/void/src/runtime/env/runtime.ts'),
@@ -108,7 +109,7 @@ export default { async fetch(request) {
 
   afterAll(async () => {
     await runtime?.dispose();
-    rmSync(temporary, { recursive: true, force: true });
+    await rm(temporary, { recursive: true, force: true });
   });
 
   it('invokes declared methods through real stubs, persists and isolates instances', async () => {

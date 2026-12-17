@@ -1,4 +1,5 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { realpathSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -16,21 +17,21 @@ const VOID_DEV_ACCESS_EMAIL = 'Developer@Example.test';
  * A Void app with Void auth and, unless `ownAuth`, no `auth.ts`: nothing about Access anywhere.
  * The vars are the ones a Void platform deploys with a project's Worker.
  */
-function createApp({ ownAuth = false }: { ownAuth?: boolean } = {}): string {
-  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'void-platform-access-')));
-  const write = (path: string, source: string) => {
+async function createApp({ ownAuth = false }: { ownAuth?: boolean } = {}): Promise<string> {
+  const root = realpathSync.native(await mkdtemp(join(tmpdir(), 'void-platform-access-')));
+  const write = async (path: string, source: string) => {
     const file = join(root, path);
-    mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file, source);
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, source);
   };
-  mkdirSync(join(root, 'node_modules'));
-  symlinkSync(packageRoot, join(root, 'node_modules/void'), 'junction');
-  write('package.json', JSON.stringify({ type: 'module', name: 'platform-access-fixture' }));
-  write(
+  await mkdir(join(root, 'node_modules'));
+  await symlink(packageRoot, join(root, 'node_modules/void'), 'junction');
+  await write('package.json', JSON.stringify({ type: 'module', name: 'platform-access-fixture' }));
+  await write(
     'vite.config.mjs',
     "import { voidPlugin } from 'void'; export default { plugins: [voidPlugin()] };",
   );
-  write(
+  await write(
     'void.config.ts',
     `export default ${JSON.stringify({
       worker: {
@@ -44,9 +45,9 @@ function createApp({ ownAuth = false }: { ownAuth?: boolean } = {}): string {
       },
     })};`,
   );
-  write('routes/index.ts', 'export const GET = () => new Response("ok");\n');
+  await write('routes/index.ts', 'export const GET = () => new Response("ok");\n');
   // The guide's example, as a route: `requireAuth()` returns the person Access signed in.
-  write(
+  await write(
     'routes/me.ts',
     `import { defineHandler } from 'void';
 import { requireAuth } from 'void/auth';
@@ -59,7 +60,7 @@ export const GET = defineHandler((c) => {
   );
   if (ownAuth) {
     // Auth of its own: the defaults, with email and password sign-in.
-    write(
+    await write(
       'auth.ts',
       `import { defineAuth } from 'void/auth';
 
@@ -68,7 +69,7 @@ export default defineAuth(({ defaults }) => defaults);
     );
   }
   // Stands in for a verification email the person followed.
-  write(
+  await write(
     'routes/verify-email.ts',
     `import { env } from 'cloudflare:workers';
 export const POST = async (c) => {
@@ -81,7 +82,7 @@ export const POST = async (c) => {
   // A room that refuses a connection without a user. `?whoami` answers with the room's user instead.
   const anything =
     "{ '~standard': { version: 1, vendor: 'fixture', validate: (value) => ({ value }) } }";
-  write(
+  await write(
     'routes/socket.ws.ts',
     `import { defineWebSocket } from 'void/ws';
 export default defineWebSocket({
@@ -224,7 +225,7 @@ function startApp(
 ) {
   const state: { root: string; server: StartedServer } = {} as never;
   beforeAll(async () => {
-    state.root = createApp(fixture);
+    state.root = await createApp(fixture);
     if (mode === 'production') {
       await build(state.root);
     }
@@ -235,7 +236,7 @@ function startApp(
       await killChild(state.server.child);
     }
     if (state.root) {
-      rmSync(state.root, { recursive: true, force: true });
+      await rm(state.root, { recursive: true, force: true });
     }
   });
   return state;
@@ -521,7 +522,7 @@ describe('an Access user getting back in once the project is public (production)
       await killChild(state.server.child);
     }
     if (state.root) {
-      rmSync(state.root, { recursive: true, force: true });
+      await rm(state.root, { recursive: true, force: true });
     }
   });
 
@@ -542,7 +543,7 @@ describe('an Access user getting back in once the project is public (production)
   }
 
   it('resets the password Access never gave them, then signs in to the same account', async () => {
-    const root = createApp();
+    const root = await createApp();
     state.root = root;
     await build(root);
     state.server = await serve(root, 'production');
@@ -555,18 +556,18 @@ describe('an Access user getting back in once the project is public (production)
 
     // Before the project goes public, the app sets up password reset, as the guide says. The
     // fixture's sender keeps each reset token where the test can read it, in place of an email.
-    const write = (path: string, source: string) => {
-      mkdirSync(dirname(join(root, path)), { recursive: true });
-      writeFileSync(join(root, path), source);
+    const write = async (path: string, source: string) => {
+      await mkdir(dirname(join(root, path)), { recursive: true });
+      await writeFile(join(root, path), source);
     };
-    write('fixture-outbox.ts', 'export const outbox = new Map<string, string>();\n');
-    write(
+    await write('fixture-outbox.ts', 'export const outbox = new Map<string, string>();\n');
+    await write(
       'routes/outbox.ts',
       `import { outbox } from '../fixture-outbox.ts';
 export const GET = (c) => Response.json({ token: outbox.get(c.req.query('email')) ?? null });
 `,
     );
-    write(
+    await write(
       'auth.ts',
       `import { defineAuth } from 'void/auth';
 import { outbox } from './fixture-outbox.ts';

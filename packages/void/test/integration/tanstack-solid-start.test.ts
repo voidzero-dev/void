@@ -1,5 +1,5 @@
 import type { ChildProcess } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import {
@@ -19,7 +19,7 @@ describe('playground/tanstack-solid-start dev', () => {
   let child: ChildProcess;
 
   beforeAll(async () => {
-    fixture = createIsolatedPlayground(ROOT, PLAYGROUND);
+    fixture = await createIsolatedPlayground(ROOT, PLAYGROUND);
     // Another process can answer on the port before this server starts,
     // so only this app's page counts as ready.
     const server = await startServer(
@@ -67,15 +67,15 @@ describe('playground/tanstack-solid-start dev with a leftover React dependency',
   let base: string;
 
   beforeAll(async () => {
-    fixture = createIsolatedPlayground(ROOT, PLAYGROUND);
+    fixture = await createIsolatedPlayground(ROOT, PLAYGROUND);
     // An app moved from React to Solid can keep the React package in package.json. The React
     // server entry cannot render Solid routes, and this fixture does not even install it.
     const packagePath = join(fixture.root, 'package.json');
-    const packageJson = JSON.parse(readFileSync(packagePath, 'utf8')) as {
+    const packageJson = JSON.parse(await readFile(packagePath, 'utf8')) as {
       dependencies: Record<string, string>;
     };
     packageJson.dependencies['@tanstack/react-start'] = '*';
-    writeFileSync(packagePath, `${JSON.stringify(packageJson, null, 2)}\n`);
+    await writeFile(packagePath, `${JSON.stringify(packageJson, null, 2)}\n`);
     const server = await startServer(
       (port) => {
         child = spawnFixtureServer(fixture.root, 'dev', port);
@@ -99,7 +99,7 @@ describe('playground/tanstack-solid-start dev with a leftover React dependency',
     expect(response.status).toBe(200);
     expect(await response.text()).toContain('TanStack Solid Start + Void');
     expect(
-      readFileSync(join(fixture.root, '.void/tanstack-start-trigger-wrapper.ts'), 'utf8'),
+      await readFile(join(fixture.root, '.void/tanstack-start-trigger-wrapper.ts'), 'utf8'),
     ).toContain('import original from "@tanstack/solid-start/server-entry";');
   });
 });

@@ -1,4 +1,5 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { realpathSync } from 'node:fs';
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,29 +10,29 @@ import { voidPlugin } from '../../src/index.ts';
 const repoRoot = fileURLToPath(new URL('../../../..', import.meta.url));
 const roots: Array<string> = [];
 
-afterEach(() => {
+afterEach(async () => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   for (const root of roots.splice(0, roots.length)) {
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 });
 
 describe('void dev better-auth module', () => {
   it('loads one OAuth state module for the worker runtime and app code', async () => {
-    const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'void-better-auth-')));
+    const root = realpathSync.native(await mkdtemp(join(tmpdir(), 'void-better-auth-')));
     roots.push(root);
     // The package export is `dist/index.mjs`.
     const betterAuthEntry = fileURLToPath(import.meta.resolve('better-auth'));
-    const betterAuthRoot = realpathSync(dirname(dirname(betterAuthEntry)));
-    mkdirSync(join(root, 'node_modules', 'void'), { recursive: true });
-    symlinkSync(betterAuthRoot, join(root, 'node_modules', 'better-auth'), 'dir');
-    writeFileSync(
+    const betterAuthRoot = await realpath(dirname(dirname(betterAuthEntry)));
+    await mkdir(join(root, 'node_modules', 'void'), { recursive: true });
+    await symlink(betterAuthRoot, join(root, 'node_modules', 'better-auth'), 'dir');
+    await writeFile(
       join(root, 'package.json'),
       JSON.stringify({ type: 'module', dependencies: { 'better-auth': '*', void: '*' } }),
     );
     // Auth apps enable nodejs_compat because Better Auth hashes passwords with node:crypto.
-    writeFileSync(
+    await writeFile(
       join(root, 'void.json'),
       JSON.stringify({
         worker: { compatibility_date: '2026-02-24', compatibility_flags: ['nodejs_compat'] },
@@ -40,7 +41,7 @@ describe('void dev better-auth module', () => {
     // An installed `void` is excluded from dependency optimization, so its import of
     // better-auth stays on the package source. This probe is that file: the relative path
     // is the module the runtime reaches, and the route imports the public subpath a plugin uses.
-    writeFileSync(
+    await writeFile(
       join(root, 'node_modules', 'void', 'package.json'),
       JSON.stringify({
         name: 'void',
@@ -48,12 +49,12 @@ describe('void dev better-auth module', () => {
         exports: { './oauth-probe': './oauth-probe.mjs' },
       }),
     );
-    writeFileSync(
+    await writeFile(
       join(root, 'node_modules', 'void', 'oauth-probe.mjs'),
       "export { getOAuthState } from '../better-auth/dist/api/state/oauth.mjs';\n",
     );
-    mkdirSync(join(root, 'routes', 'api'), { recursive: true });
-    writeFileSync(
+    await mkdir(join(root, 'routes', 'api'), { recursive: true });
+    await writeFile(
       join(root, 'routes', 'api', 'oauth-state.ts'),
       [
         "import { getOAuthState as fromApp } from 'better-auth/api';",

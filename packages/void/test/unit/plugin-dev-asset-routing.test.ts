@@ -1,4 +1,5 @@
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { normalizePath } from 'vite';
@@ -32,10 +33,10 @@ function createProjectRoot(): string {
   return root;
 }
 
-function createPagesProjectRoot(): string {
+async function createPagesProjectRoot(): Promise<string> {
   const root = createProjectRoot();
-  mkdirSync(join(root, 'pages'), { recursive: true });
-  writeFileSync(
+  await mkdir(join(root, 'pages'), { recursive: true });
+  await writeFile(
     join(root, 'pages', 'index.tsx'),
     'export default function Page() { return null; }',
   );
@@ -49,9 +50,9 @@ function createApiOnlyProjectRoot(): string {
   return root;
 }
 
-function createConfiguredEdgeRulesProjectRoot(): string {
+async function createConfiguredEdgeRulesProjectRoot(): Promise<string> {
   const root = createApiOnlyProjectRoot();
-  writeFileSync(
+  await writeFile(
     join(root, 'void.json'),
     JSON.stringify({
       worker: { compatibility_date: '2026-02-24' },
@@ -100,10 +101,10 @@ function createNodeProjectRoot(): string {
   return root;
 }
 
-function useDatabase(root: string, database: 'pg' | 'mysql'): string {
+async function useDatabase(root: string, database: 'pg' | 'mysql'): Promise<string> {
   const configPath = join(root, 'void.json');
-  const config = JSON.parse(readFileSync(configPath, 'utf8')) as Record<string, unknown>;
-  writeFileSync(configPath, JSON.stringify({ ...config, database }));
+  const config = JSON.parse(await readFile(configPath, 'utf8')) as Record<string, unknown>;
+  await writeFile(configPath, JSON.stringify({ ...config, database }));
   return root;
 }
 
@@ -117,10 +118,10 @@ function createDevOnlyApiProjectRoot(): string {
   return root;
 }
 
-function createBindingProjectRoot(): string {
+async function createBindingProjectRoot(): Promise<string> {
   const root = createProjectRoot();
-  mkdirSync(join(root, 'routes/api'), { recursive: true });
-  writeFileSync(
+  await mkdir(join(root, 'routes/api'), { recursive: true });
+  await writeFile(
     join(root, 'routes/api/bindings.ts'),
     `
 import { db } from "void/db";
@@ -136,15 +137,15 @@ export async function GET() {
   return root;
 }
 
-function createAiProjectRoot(platform: 'cloudflare' | 'void'): string {
+async function createAiProjectRoot(platform: 'cloudflare' | 'void'): Promise<string> {
   const root = createProjectRoot();
-  mkdirSync(join(root, 'routes/api'), { recursive: true });
-  writeFileSync(
+  await mkdir(join(root, 'routes/api'), { recursive: true });
+  await writeFile(
     join(root, 'routes/api/ai.ts'),
     'import { ai } from "void/ai"; export const GET = () => ai.run("model", {});',
   );
-  mkdirSync(join(root, '.void'), { recursive: true });
-  writeFileSync(
+  await mkdir(join(root, '.void'), { recursive: true });
+  await writeFile(
     join(root, '.void/project.json'),
     JSON.stringify({
       platform,
@@ -158,14 +159,17 @@ function createAiProjectRoot(platform: 'cloudflare' | 'void'): string {
   return root;
 }
 
-function saveDeploymentPlatform(root: string, platform: 'cloudflare' | 'void'): void {
-  mkdirSync(join(root, '.void'), { recursive: true });
-  writeFileSync(join(root, '.void/project.json'), JSON.stringify({ platform }));
+async function saveDeploymentPlatform(
+  root: string,
+  platform: 'cloudflare' | 'void',
+): Promise<void> {
+  await mkdir(join(root, '.void'), { recursive: true });
+  await writeFile(join(root, '.void/project.json'), JSON.stringify({ platform }));
 }
 
-function createCustomBindingProjectRoot(): string {
-  const root = createBindingProjectRoot();
-  writeFileSync(
+async function createCustomBindingProjectRoot(): Promise<string> {
+  const root = await createBindingProjectRoot();
+  await writeFile(
     join(root, 'void.json'),
     JSON.stringify({
       inference: { bindings: { db: 'myapp_db', kv: 'myapp_kv', storage: 'myapp_storage' } },
@@ -197,16 +201,16 @@ function createAuthOnlyProjectRoot(): string {
   return root;
 }
 
-function createDocumentRouteProjectRoot(): string {
+async function createDocumentRouteProjectRoot(): Promise<string> {
   const root = createProjectRoot();
-  mkdirSync(join(root, 'routes'), { recursive: true });
-  writeFileSync(join(root, 'routes/hello.ts'), "export const GET = () => new Response('hello');");
+  await mkdir(join(root, 'routes'), { recursive: true });
+  await writeFile(join(root, 'routes/hello.ts'), "export const GET = () => new Response('hello');");
   return root;
 }
 
-afterEach(() => {
+afterEach(async () => {
   while (tempDirs.length > 0) {
-    rmSync(tempDirs.pop()!, { recursive: true, force: true });
+    await rm(tempDirs.pop()!, { recursive: true, force: true });
   }
   vi.restoreAllMocks();
   vi.resetModules();
@@ -296,7 +300,11 @@ describe('voidPlugin dev asset routing', () => {
     for (const [createRoot, database, environment, drivers] of cases) {
       vi.restoreAllMocks();
       await expect(
-        resolveRuntimeOptimizerConfig(useDatabase(createRoot(), database), 'ssr', environment),
+        resolveRuntimeOptimizerConfig(
+          await useDatabase(createRoot(), database),
+          'ssr',
+          environment,
+        ),
         `${createRoot.name} ${database}`,
       ).resolves.toEqual({
         optimizeDeps: drivers
@@ -312,9 +320,9 @@ describe('voidPlugin dev asset routing', () => {
   it('scans the SSR entry for dependencies of the Worker', async () => {
     const root = createApiOnlyProjectRoot();
     const ssrEntry = join(root, 'src/main.ssr.tsx');
-    mkdirSync(join(root, 'src'), { recursive: true });
-    writeFileSync(ssrEntry, 'export function render() { return new Response(null); }');
-    writeFileSync(join(root, 'src/main.client.tsx'), 'export {};');
+    await mkdir(join(root, 'src'), { recursive: true });
+    await writeFile(ssrEntry, 'export function render() { return new Response(null); }');
+    await writeFile(join(root, 'src/main.client.tsx'), 'export {};');
 
     await expect(
       resolveRuntimeOptimizerConfig(root, 'void_worker', workerd),
@@ -325,7 +333,7 @@ describe('voidPlugin dev asset routing', () => {
 
   it('leaves client dependency optimization unchanged', async () => {
     await expect(
-      resolveRuntimeOptimizerConfig(createPagesProjectRoot(), 'client'),
+      resolveRuntimeOptimizerConfig(await createPagesProjectRoot(), 'client'),
     ).resolves.toBeUndefined();
   });
 
@@ -375,7 +383,7 @@ describe('voidPlugin dev asset routing', () => {
   }
 
   it('keeps page requests on the worker while letting Vite internals bypass it', async () => {
-    const root = createPagesProjectRoot();
+    const root = await createPagesProjectRoot();
     const assets = await resolveVoidPluginAssets(root);
 
     expect(assets?.run_worker_first).toEqual([
@@ -445,7 +453,7 @@ describe('voidPlugin dev asset routing', () => {
   });
 
   it('runs configured edge rules before existing assets in native production builds', async () => {
-    const root = createConfiguredEdgeRulesProjectRoot();
+    const root = await createConfiguredEdgeRulesProjectRoot();
     const assets = await resolveVoidPluginAssets(
       root,
       {},
@@ -467,7 +475,7 @@ describe('voidPlugin dev asset routing', () => {
       vi.stubEnv('VOID_DEPLOY_PROJECT_ID', 'managed-project');
     }
     const root = createApiOnlyProjectRoot();
-    writeFileSync(join(root, 'void.json'), JSON.stringify({ routing: { alwaysUseHttps: true } }));
+    await writeFile(join(root, 'void.json'), JSON.stringify({ routing: { alwaysUseHttps: true } }));
     const assets = await resolveVoidPluginAssets(
       root,
       {},
@@ -480,9 +488,9 @@ describe('voidPlugin dev asset routing', () => {
 
   it('runs merged public routing files before existing assets in native production builds', async () => {
     const root = createApiOnlyProjectRoot();
-    mkdirSync(join(root, 'public'), { recursive: true });
-    writeFileSync(join(root, 'public/_headers'), '/asset.txt\n  X-Edge: yes\n');
-    writeFileSync(join(root, 'public/_redirects'), '/old.txt /new.txt 302\n');
+    await mkdir(join(root, 'public'), { recursive: true });
+    await writeFile(join(root, 'public/_headers'), '/asset.txt\n  X-Edge: yes\n');
+    await writeFile(join(root, 'public/_redirects'), '/old.txt /new.txt 302\n');
 
     const assets = await resolveVoidPluginAssets(
       root,
@@ -495,7 +503,7 @@ describe('voidPlugin dev asset routing', () => {
 
   it('preserves native fallback ordering ahead of the SPA shell', async () => {
     const root = createApiOnlyProjectRoot();
-    writeFileSync(
+    await writeFile(
       join(root, 'void.json'),
       JSON.stringify({
         worker: { compatibility_date: '2026-02-24' },
@@ -516,7 +524,7 @@ describe('voidPlugin dev asset routing', () => {
   it('lets managed production dispatch keep the inferred asset-first policy', async () => {
     vi.stubEnv('VOID_DEPLOY_PROJECT_ID', 'managed-project');
     const assets = await resolveVoidPluginAssets(
-      createConfiguredEdgeRulesProjectRoot(),
+      await createConfiguredEdgeRulesProjectRoot(),
       {},
       { command: 'build', mode: 'production' },
     );
@@ -527,7 +535,7 @@ describe('voidPlugin dev asset routing', () => {
   it('ignores an ambient managed project marker during native development', async () => {
     vi.stubEnv('VOID_DEPLOY_PROJECT_ID', 'managed-project');
     const assets = await resolveVoidPluginAssets(
-      createConfiguredEdgeRulesProjectRoot(),
+      await createConfiguredEdgeRulesProjectRoot(),
       {},
       { command: 'serve', mode: 'development' },
     );
@@ -536,7 +544,7 @@ describe('voidPlugin dev asset routing', () => {
   });
 
   it('does not return existing D1 or R2 bindings when adding inferred defaults', async () => {
-    const root = createBindingProjectRoot();
+    const root = await createBindingProjectRoot();
     const config = await resolveCloudflareConfig(root, {
       d1_databases: [{ binding: 'myapp_db', database_name: 'prod', database_id: 'real-id' }],
       r2_buckets: [{ binding: 'myapp_storage', bucket_name: 'prod' }],
@@ -549,7 +557,7 @@ describe('voidPlugin dev asset routing', () => {
   });
 
   it('uses custom inference binding names for generated D1 and R2 bindings', async () => {
-    const root = createCustomBindingProjectRoot();
+    const root = await createCustomBindingProjectRoot();
     const config = await resolveCloudflareConfig(root);
 
     expect(config.d1_databases).toEqual([
@@ -564,7 +572,7 @@ describe('voidPlugin dev asset routing', () => {
     vi.stubEnv('CLOUDFLARE_CF_AUTH', undefined);
     vi.stubEnv('CLOUDFLARE_AUTH_USE_KEYRING', 'false');
     vi.stubEnv('VOID_TOKEN', 'void-token-that-must-not-be-used');
-    const config = await resolveCloudflareConfig(createAiProjectRoot('cloudflare'));
+    const config = await resolveCloudflareConfig(await createAiProjectRoot('cloudflare'));
 
     expect(config.ai).toEqual({ binding: 'AI', remote: true });
     expect(config.vars).not.toMatchObject({
@@ -585,7 +593,7 @@ describe('voidPlugin dev asset routing', () => {
     async (_label, configEnv) => {
       vi.stubEnv('CLOUDFLARE_CF_AUTH', undefined);
       vi.stubEnv('CLOUDFLARE_AUTH_USE_KEYRING', undefined);
-      await resolveCloudflareConfig(createAiProjectRoot('cloudflare'), {}, configEnv);
+      await resolveCloudflareConfig(await createAiProjectRoot('cloudflare'), {}, configEnv);
 
       expect(process.env.CLOUDFLARE_CF_AUTH).toBe('true');
       expect(process.env.CLOUDFLARE_AUTH_USE_KEYRING).toBe('true');
@@ -594,8 +602,8 @@ describe('voidPlugin dev asset routing', () => {
 
   it('passes schema-declared shell values to the dev Worker without copying unrelated shell values', async () => {
     const root = createProjectRoot();
-    writeFileSync(join(root, 'env.ts'), 'export default {};\n');
-    writeFileSync(
+    await writeFile(join(root, 'env.ts'), 'export default {};\n');
+    await writeFile(
       join(root, '.env'),
       'VOID_TEST_TOKEN=from-file\nVOID_TEST_FILE_ONLY=local\nVOID_TEST_UNDECLARED=from-file\n',
     );
@@ -639,7 +647,7 @@ describe('voidPlugin dev asset routing', () => {
     ['Node target', createNodeProjectRoot],
   ] as const)('stops a %s app on a reserved .env name', async (_label, createRoot) => {
     const root = createRoot();
-    writeFileSync(join(root, '.env'), 'API_KEY=k\n__VOID_PROXY_TOKEN=local\n');
+    await writeFile(join(root, '.env'), 'API_KEY=k\n__VOID_PROXY_TOKEN=local\n');
     vi.spyOn(process, 'cwd').mockReturnValue(root);
 
     const { voidPlugin } = await import('../../src/index.ts');
@@ -657,7 +665,7 @@ describe('voidPlugin dev asset routing', () => {
   it('enables remote mode on an explicit Workers AI binding during direct development', async () => {
     vi.stubEnv('CLOUDFLARE_CF_AUTH', undefined);
     vi.stubEnv('CLOUDFLARE_AUTH_USE_KEYRING', 'false');
-    const config = await resolveCloudflareConfig(createAiProjectRoot('cloudflare'), {
+    const config = await resolveCloudflareConfig(await createAiProjectRoot('cloudflare'), {
       ai: { binding: 'AI', staging: true },
     });
 
@@ -668,7 +676,7 @@ describe('voidPlugin dev asset routing', () => {
     vi.stubEnv('CLOUDFLARE_CF_AUTH', undefined);
     vi.stubEnv('CLOUDFLARE_AUTH_USE_KEYRING', undefined);
     vi.stubEnv('VOID_TOKEN', 'managed-token');
-    const root = createAiProjectRoot('void');
+    const root = await createAiProjectRoot('void');
     vi.stubEnv('VOID_API_URL', 'https://platform.example.test');
     vi.stubEnv('VOID_PLATFORM_REGISTRY_DIR', join(root, 'registry'));
     savePlatformConnection({
@@ -680,7 +688,7 @@ describe('voidPlugin dev asset routing', () => {
       kind: 'connected',
       proxyUrl: 'https://proxy.example.test',
     });
-    writeFileSync(
+    await writeFile(
       join(root, '.void/project.json'),
       JSON.stringify({
         platform: 'void',
@@ -705,7 +713,7 @@ describe('voidPlugin dev asset routing', () => {
     vi.stubEnv('CLOUDFLARE_CF_AUTH', undefined);
     vi.stubEnv('CLOUDFLARE_AUTH_USE_KEYRING', 'false');
     const root = createApiOnlyProjectRoot();
-    saveDeploymentPlatform(root, 'cloudflare');
+    await saveDeploymentPlatform(root, 'cloudflare');
     const config = await resolveCloudflareConfig(root);
 
     expect(config.ai).toBeUndefined();
@@ -715,7 +723,7 @@ describe('voidPlugin dev asset routing', () => {
 
   it('passes worker.limits.cpu_ms from void.json into the generated worker config', async () => {
     const root = createProjectRoot();
-    writeFileSync(
+    await writeFile(
       join(root, 'void.json'),
       JSON.stringify({
         worker: { compatibility_date: '2026-02-24', limits: { cpu_ms: 120_000 } },
@@ -736,7 +744,7 @@ describe('voidPlugin dev asset routing', () => {
   });
 
   it('routes document routes through the worker before SPA fallback HTML', async () => {
-    const root = createDocumentRouteProjectRoot();
+    const root = await createDocumentRouteProjectRoot();
     const assets = await resolveVoidPluginAssets(root);
 
     expect(assets?.not_found_handling).toBe('none');

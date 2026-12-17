@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
@@ -45,8 +45,8 @@ vi.mock('@napi-rs/keyring', () => ({
 
 const directories: Array<string> = [];
 
-beforeEach(() => {
-  state.home = mkdtempSync(join(tmpdir(), 'void-auth-legacy-home-'));
+beforeEach(async () => {
+  state.home = await mkdtemp(join(tmpdir(), 'void-auth-legacy-home-'));
   directories.push(state.home);
   state.passwords.clear();
   state.keyringUnavailable = false;
@@ -54,13 +54,13 @@ beforeEach(() => {
   vi.resetModules();
 });
 
-afterEach(() => {
+afterEach(async () => {
   delete process.env.VOID_API_URL;
   delete process.env.VOID_PLATFORM_REGISTRY_DIR;
   delete process.env.VOID_PROXY_URL;
   delete process.env.VOID_TOKEN;
   for (const directory of directories.splice(0)) {
-    rmSync(directory, { force: true, recursive: true });
+    await rm(directory, { force: true, recursive: true });
   }
 });
 
@@ -95,7 +95,7 @@ describe('retired unscoped credentials', () => {
   it.each([{ account: 'token' }, { account: 'stagingToken' }])(
     'ignores the $account keychain destination until explicitly connected',
     async ({ account }) => {
-      const root = mkdtempSync(join(tmpdir(), 'void-auth-retired-project-'));
+      const root = await mkdtemp(join(tmpdir(), 'void-auth-retired-project-'));
       directories.push(root);
       state.passwords.set(`dev.void.cli:${account}`, 'retired-token');
       const { getAccountCredential, getApiUrl, getToken } = await import('../../src/cli/auth.ts');
@@ -112,24 +112,24 @@ describe('retired unscoped credentials', () => {
     { account: 'stagingToken', apiUrl: 'https://api.staging.void.cloud' },
     { account: 'token', apiUrl: 'https://legacy-platform.example.test' },
   ])('ignores the old file credential and $apiUrl selection', async ({ account, apiUrl }) => {
-    const root = mkdtempSync(join(tmpdir(), 'void-auth-retired-project-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-auth-retired-project-'));
     directories.push(root);
     const configDirectory = join(state.home, '.void');
-    mkdirSync(configDirectory, { recursive: true });
+    await mkdir(configDirectory, { recursive: true });
     const configPath = join(configDirectory, 'config.json');
     const config = { api: apiUrl, [account]: 'retired-token' };
-    writeFileSync(configPath, JSON.stringify(config));
+    await writeFile(configPath, JSON.stringify(config));
     const { getAccountCredential, getApiUrl, getToken } = await import('../../src/cli/auth.ts');
 
     expect(() => getAccountCredential()).toThrow('void connect');
     expect(() => getApiUrl(root)).toThrow('void connect');
     expect(getToken(root)).toBeNull();
-    expect(JSON.parse(readFileSync(configPath, 'utf8'))).toEqual(config);
+    expect(JSON.parse(await readFile(configPath, 'utf8'))).toEqual(config);
     expect(state.passwords.size).toBe(0);
   });
 
   it('uses and removes only the modern credential for the selected origin', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-auth-retired-project-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-auth-retired-project-'));
     directories.push(root);
     const apiUrl = 'https://api.staging.void.cloud';
     process.env.VOID_API_URL = apiUrl;
@@ -149,7 +149,7 @@ describe('retired unscoped credentials', () => {
   });
 
   it('rejects token-only CI on clean runners', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-auth-legacy-ci-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-auth-legacy-ci-'));
     directories.push(root);
     process.env.VOID_TOKEN = 'ci-token';
     const { getApiUrl, getProxyUrl, getSiteDomain, getToken } =
@@ -165,12 +165,12 @@ describe('retired unscoped credentials', () => {
     const apiUrl = 'https://platform.example.test';
     process.env.VOID_API_URL = apiUrl;
     await connect(apiUrl);
-    mkdirSync(join(state.home, '.void'));
+    await mkdir(join(state.home, '.void'));
     const configPath = join(state.home, '.void', 'config.json');
     const config = {
       tokens: { [apiUrl]: 'origin-file-token', 'https://other.example.test': 'other-token' },
     };
-    writeFileSync(configPath, JSON.stringify(config));
+    await writeFile(configPath, JSON.stringify(config));
     state.keyringUnavailable = true;
     const { getAccountCredential, readPlatformToken, removeToken } =
       await import('../../src/cli/auth.ts');
@@ -180,9 +180,9 @@ describe('retired unscoped credentials', () => {
     expect(() => readPlatformToken('https://unknown.example.test')).toThrow(
       "auth: The system keychain is locked or unavailable, so your saved login can't be read.",
     );
-    expect(JSON.parse(readFileSync(configPath, 'utf8'))).toEqual(config);
+    expect(JSON.parse(await readFile(configPath, 'utf8'))).toEqual(config);
     expect(removeToken()).toBe(true);
-    expect(JSON.parse(readFileSync(configPath, 'utf8'))).toEqual({
+    expect(JSON.parse(await readFile(configPath, 'utf8'))).toEqual({
       tokens: { 'https://other.example.test': 'other-token' },
     });
   });
@@ -190,9 +190,9 @@ describe('retired unscoped credentials', () => {
   it('reads and migrates an origin-scoped config token without project context', async () => {
     const origin = 'https://platform.example.test';
     const configDirectory = join(state.home, '.void');
-    mkdirSync(configDirectory, { recursive: true });
+    await mkdir(configDirectory, { recursive: true });
     const configPath = join(configDirectory, 'config.json');
-    writeFileSync(configPath, JSON.stringify({ tokens: { [origin]: 'origin-file-token' } }));
+    await writeFile(configPath, JSON.stringify({ tokens: { [origin]: 'origin-file-token' } }));
     const { readPlatformToken } = await import('../../src/cli/auth.ts');
     const { platformCredentialAccount } = await import('../../src/cli/platform-registry.ts');
 
@@ -200,16 +200,16 @@ describe('retired unscoped credentials', () => {
     expect(state.passwords.get(`dev.void.cli:${platformCredentialAccount(origin)}`)).toBe(
       'origin-file-token',
     );
-    expect(JSON.parse(readFileSync(configPath, 'utf8'))).toEqual({});
+    expect(JSON.parse(await readFile(configPath, 'utf8'))).toEqual({});
     expect(readPlatformToken(origin)).toBe('origin-file-token');
   });
 
   it('lets an explicit platform connection supersede a legacy hosted selection', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-auth-platform-selection-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-auth-platform-selection-'));
     directories.push(root);
     const configDirectory = join(state.home, '.void');
-    mkdirSync(configDirectory, { recursive: true });
-    writeFileSync(
+    await mkdir(configDirectory, { recursive: true });
+    await writeFile(
       join(configDirectory, 'config.json'),
       JSON.stringify({ api: 'https://api.void.cloud', token: 'legacy-token' }),
     );
@@ -246,7 +246,7 @@ describe('retired unscoped credentials', () => {
 
 describe('environment token destinations', () => {
   async function connectedProject(withProject: boolean) {
-    const root = mkdtempSync(join(tmpdir(), 'void-auth-origin-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-auth-origin-'));
     directories.push(root);
     const origin = 'https://other-platform.example.test';
     const { savePlatformConnection, platformCredentialAccount } =
@@ -265,8 +265,8 @@ describe('environment token destinations', () => {
       'other-platform-saved-token',
     );
     if (withProject) {
-      mkdirSync(join(root, '.void'));
-      writeFileSync(
+      await mkdir(join(root, '.void'));
+      await writeFile(
         join(root, '.void', 'project.json'),
         JSON.stringify({
           projectId: 'project',
@@ -328,10 +328,10 @@ describe('environment token destinations', () => {
   });
 
   it('does not send an unscoped production token to a staging project', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-auth-staging-origin-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-auth-staging-origin-'));
     directories.push(root);
-    mkdirSync(join(root, '.void'));
-    writeFileSync(
+    await mkdir(join(root, '.void'));
+    await writeFile(
       join(root, '.void', 'project.json'),
       JSON.stringify({ voidInternalStaging: true }),
     );

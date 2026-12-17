@@ -1,4 +1,5 @@
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { createServer } from 'vite';
 import { describe, expect, it, vi } from 'vite-plus/test';
@@ -19,7 +20,10 @@ async function withServer(
     root: string,
   ) => Promise<void>,
 ): Promise<void> {
-  const root = createPackageFixtureDir(join(import.meta.dirname, '../..'), 'directory-middleware-');
+  const root = await createPackageFixtureDir(
+    join(import.meta.dirname, '../..'),
+    'directory-middleware-',
+  );
   const write = (file: string, source: string) => {
     const path = join(root, file);
     mkdirSync(dirname(path), { recursive: true });
@@ -50,7 +54,7 @@ async function withServer(
     }
   } finally {
     cwd.mockRestore();
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 }
 
@@ -58,21 +62,21 @@ const textRoute = 'export const GET = c => c.text("route");';
 const notFoundGuard = 'export default c => c.text("directory denial", 404, {"x-denied": "yes"});';
 
 it('applies and removes directory middleware in a running watch build', async () => {
-  const { root, cleanup } = createIsolatedPlayground(
+  const { root, cleanup } = await createIsolatedPlayground(
     join(import.meta.dirname, '../../../..'),
     'playground/node-static',
   );
   const routes = join(root, 'routes/admin');
   const guard = join(routes, '_middleware.ts');
   try {
-    mkdirSync(routes, { recursive: true });
-    rmSync(join(root, 'pages'), { recursive: true });
-    writeFileSync(join(root, 'void.config.ts'), 'export default { target: "node" };');
-    writeFileSync(
+    await mkdir(routes, { recursive: true });
+    await rm(join(root, 'pages'), { recursive: true });
+    await writeFile(join(root, 'void.config.ts'), 'export default { target: "node" };');
+    await writeFile(
       join(root, 'vite.config.ts'),
       "import { voidPlugin } from 'void'; export default { plugins: [voidPlugin()] };",
     );
-    writeFileSync(join(routes, 'index.ts'), textRoute);
+    await writeFile(join(routes, 'index.ts'), textRoute);
     const child = spawnTestServer('vp', ['build', '--watch', '--configLoader', 'native'], {
       cwd: root,
       env: { ...process.env, NO_COLOR: '1' },
@@ -96,10 +100,10 @@ it('applies and removes directory middleware in a running watch build', async ()
     try {
       await verifyBuild(0, 'route');
       let offset = output().length;
-      writeFileSync(guard, 'export default c => c.text("guard");');
+      await writeFile(guard, 'export default c => c.text("guard");');
       await verifyBuild(offset, 'guard');
       offset = output().length;
-      rmSync(guard);
+      await rm(guard);
       await verifyBuild(offset, 'route');
     } finally {
       await killChild(child);
@@ -459,32 +463,32 @@ export default async (c, next) => {
         const read = () => load('/admin/record');
         const rescan = { timeout: 10_000 };
         expect((await read()).status).toBe(401);
-        writeFileSync(
+        await writeFile(
           join(root, 'app/routes/unrelated.ts'),
           'export const HEAD = () => new Response();',
         );
         const duplicate = join(root, 'app/routes/admin/_middleware.mjs');
-        writeFileSync(duplicate, 'export default (c, next) => next();');
+        await writeFile(duplicate, 'export default (c, next) => next();');
         await vi.waitFor(async () => {
           const response = await read();
           expect(response.status).toBe(500);
           expect(await response.text()).toContain('_middleware.mjs');
         }, rescan);
-        rmSync(duplicate);
-        writeFileSync(join(root, 'app/routes/unrelated.ts'), textRoute);
+        await rm(duplicate);
+        await writeFile(join(root, 'app/routes/unrelated.ts'), textRoute);
         await vi.waitFor(async () => expect((await read()).status).toBe(401), rescan);
         const guard = join(root, 'app/routes/admin/_middleware.ts');
         for (const source of ['export const value = 1;', 'export default 4;']) {
-          writeFileSync(guard, source);
+          await writeFile(guard, source);
           await vi.waitFor(async () => {
             const response = await read();
             expect(response.status).toBe(500);
             expect(await response.text()).toContain('_middleware.ts');
           }, rescan);
-          writeFileSync(guard, 'export default c => c.text("fixed", 403);');
+          await writeFile(guard, 'export default c => c.text("fixed", 403);');
           await vi.waitFor(async () => expect((await read()).status).toBe(403), rescan);
         }
-        rmSync(guard);
+        await rm(guard);
         await vi.waitFor(async () => expect(await (await read()).text()).toBe('route'), rescan);
       },
     );

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -211,14 +211,14 @@ beforeEach(() => {
   process.env.VOID_PLATFORM_RECOVERY_KEY = Buffer.alloc(32, 7).toString('base64');
 });
 
-afterEach(() => {
+afterEach(async () => {
   delete process.env.VOID_PLATFORM_RECOVERY_KEY;
   delete process.env.VOID_PLATFORM_REGISTRY_DIR;
   delete process.env.CF_ACCESS_CLIENT_ID;
   delete process.env.CF_ACCESS_CLIENT_SECRET;
   delete process.env.VOID_ACCESS_CREDENTIALS;
   for (const directory of directories.splice(0)) {
-    rmSync(directory, { force: true, recursive: true });
+    await rm(directory, { force: true, recursive: true });
   }
 });
 
@@ -290,8 +290,8 @@ function examplePlan(
   );
 }
 
-function setupRegistryDirectory(): string {
-  const directory = mkdtempSync(join(tmpdir(), 'void-platform-installer-test-'));
+async function setupRegistryDirectory(): Promise<string> {
+  const directory = await mkdtemp(join(tmpdir(), 'void-platform-installer-test-'));
   directories.push(directory);
   process.env.VOID_PLATFORM_REGISTRY_DIR = directory;
   return directory;
@@ -418,7 +418,7 @@ describe('platform installer', () => {
   ])(
     'installs $kind with Access protection=$protection and initializes auth after deploying the API',
     async ({ kind, protection }) => {
-      setupRegistryDirectory();
+      await setupRegistryDirectory();
       const plan = await createPlatformInstallPlan(
         planningClient(),
         {
@@ -663,7 +663,7 @@ describe('platform installer', () => {
   ])(
     'installs core Workers without a zone and probes the dispatch hostname (draft: $fromDraft, dashboard: $dashboardUrl)',
     async ({ fromDraft, dashboardUrl }) => {
-      setupRegistryDirectory();
+      await setupRegistryDirectory();
       const forbidden = async (): Promise<never> => {
         throw new Error('no zone or DNS access allowed');
       };
@@ -802,7 +802,7 @@ describe('platform installer', () => {
   );
 
   it('lifts a left-over uninstall fence before traffic opens', async () => {
-    setupRegistryDirectory();
+    await setupRegistryDirectory();
     const plan = await createPlatformInstallPlan(
       planningClient(),
       {
@@ -863,7 +863,7 @@ describe('platform installer', () => {
   });
 
   it('publishes AI logging settings after migrations, before the Workers upload, and again after it', async () => {
-    setupRegistryDirectory();
+    await setupRegistryDirectory();
     const plan = await createPlatformInstallPlan(
       planningClient(),
       {
@@ -963,7 +963,7 @@ describe('platform installer', () => {
   });
 
   it('keeps traffic disabled and the verified Worker set when shared email bootstrap blocks', async () => {
-    const directory = setupRegistryDirectory();
+    const directory = await setupRegistryDirectory();
     const plan = await createPlatformInstallPlan(
       planningClient(),
       {
@@ -1047,7 +1047,7 @@ describe('platform installer', () => {
   });
 
   it('refuses minimal runtime logs on a runtime that cannot honour them', async () => {
-    setupRegistryDirectory();
+    await setupRegistryDirectory();
     const plan = await examplePlan(null, { runtimeLogs: 'minimal' });
     const current = resolvePlatformRuntime(getPlatformRuntimeDirectory());
     // The built runtime declares support; only the copy below drops it.
@@ -1304,7 +1304,7 @@ describe('platform installer', () => {
   });
 
   it('does not let an email-disable plan bypass an unresolved email secret update', async () => {
-    setupRegistryDirectory();
+    await setupRegistryDirectory();
     const currentDeployment = createPlatformDeploymentManifest({
       application: { baseDomain: 'apps.example.com', zoneName: 'example.com' },
       capabilities: { email: true },
@@ -2252,14 +2252,14 @@ describe('platform installer', () => {
     expect(config.migrations).toBe(migrations);
   });
 
-  it('reuses a Worker upload digest only for identical code, assets, and bindings', () => {
-    const directory = mkdtempSync(join(tmpdir(), 'void-platform-worker-fingerprint-'));
+  it('reuses a Worker upload digest only for identical code, assets, and bindings', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'void-platform-worker-fingerprint-'));
     try {
       const main = join(directory, 'worker.js');
       const assets = join(directory, 'assets');
-      mkdirSync(assets);
-      writeFileSync(main, 'export default { fetch() { return new Response("one"); } };');
-      writeFileSync(join(assets, 'index.html'), '<h1>one</h1>');
+      await mkdir(assets);
+      await writeFile(main, 'export default { fetch() { return new Response("one"); } };');
+      await writeFile(join(assets, 'index.html'), '<h1>one</h1>');
       const config = {
         main,
         name: 'void-test-api',
@@ -2271,22 +2271,22 @@ describe('platform installer', () => {
       expect(platformWorkerUploadFingerprint(config)).toBe(original);
       expect(platformWorkerUploadFingerprint(config, ['example.com/*'])).not.toBe(original);
       const sourceMap = join(directory, 'worker.js.map');
-      writeFileSync(sourceMap, '{"sources":["worker.ts"]}');
+      await writeFile(sourceMap, '{"sources":["worker.ts"]}');
       expect(platformWorkerUploadFingerprint(config)).toBe(original);
-      rmSync(sourceMap);
+      await rm(sourceMap);
       expect(
         platformWorkerUploadFingerprint({ ...config, vars: { PLATFORM_VERSION: 'two' } }),
       ).not.toBe(original);
-      writeFileSync(main, 'export default { fetch() { return new Response("two"); } };');
+      await writeFile(main, 'export default { fetch() { return new Response("two"); } };');
       expect(platformWorkerUploadFingerprint(config)).not.toBe(original);
-      writeFileSync(main, 'export default { fetch() { return new Response("one"); } };');
-      writeFileSync(join(assets, 'index.html'), '<h1>two</h1>');
+      await writeFile(main, 'export default { fetch() { return new Response("one"); } };');
+      await writeFile(join(assets, 'index.html'), '<h1>two</h1>');
       expect(platformWorkerUploadFingerprint(config)).not.toBe(original);
       expect(
         platformWorkerUploadFingerprint({ ...config, main: join(directory, 'missing.js') }),
       ).toBeNull();
     } finally {
-      rmSync(directory, { recursive: true, force: true });
+      await rm(directory, { recursive: true, force: true });
     }
   });
 
@@ -3783,7 +3783,7 @@ describe('platform installer', () => {
   });
 
   it('stores a restored complete project-secret keyring in encrypted recovery state', async () => {
-    const directory = setupRegistryDirectory();
+    const directory = await setupRegistryDirectory();
     const plan = await examplePlan(null, {
       emailSenderDomain: 'mail.example.com',
       emailSharedZoneId: 'mail-zone',
@@ -3841,7 +3841,10 @@ describe('platform installer', () => {
       projectSecretKey: v1,
       projectSecretKeysJson: JSON.stringify({ v1, v2 }),
     });
-    const envelope = readFileSync(join(directory, 'account', `${manifest.id}.secrets.enc`), 'utf8');
+    const envelope = await readFile(
+      join(directory, 'account', `${manifest.id}.secrets.enc`),
+      'utf8',
+    );
     expect(envelope).not.toContain(v1);
     expect(envelope).not.toContain(v2);
     expect(envelope).not.toContain(TEST_PLATFORM_EMAIL_SIGNING_SECRET);
@@ -3904,8 +3907,8 @@ describe('platform installer', () => {
     expect(platformWorkerSecretPayload('api', resumed, 'account', 'zone', true)).toBeNull();
   });
 
-  it('resumes encrypted per-Worker credential updates without replaying the baseline', () => {
-    setupRegistryDirectory();
+  it('resumes encrypted per-Worker credential updates without replaying the baseline', async () => {
+    await setupRegistryDirectory();
     const deployment = createPlatformDeploymentManifest({
       application: { baseDomain: 'apps.example.com', zoneName: 'example.com' },
       displayName: 'Example',
@@ -4237,7 +4240,7 @@ describe('platform installer', () => {
   });
 
   it('does not checkpoint failure when another host owns the lifecycle lock', async () => {
-    const directory = setupRegistryDirectory();
+    const directory = await setupRegistryDirectory();
     const plan = await examplePlan();
     await expect(
       installPlatform(plan, freshSecrets(), null, {
@@ -4256,7 +4259,7 @@ describe('platform installer', () => {
   });
 
   it('validates a resume only after reading the authoritative database checkpoint', async () => {
-    setupRegistryDirectory();
+    await setupRegistryDirectory();
     const deployment = createPlatformDeploymentManifest({
       application: { baseDomain: 'apps.example.com', zoneName: 'example.com' },
       displayName: 'Example',
@@ -4343,7 +4346,7 @@ describe('platform installer', () => {
     failAppAccess?: boolean;
     failHealthToken?: boolean;
   }) {
-    const directory = setupRegistryDirectory();
+    const directory = await setupRegistryDirectory();
     const plan = await createPlatformInstallPlan(
       planningClient(),
       { ...EXAMPLE_PLAN_INPUT, appAccess },
@@ -4566,7 +4569,7 @@ describe('platform installer', () => {
       );
       expect(listInstallationManifests(directory)).toHaveLength(1);
       expect(
-        readdirSync(join(directory, 'account')).some((name) => name.endsWith('.secrets')),
+        (await readdir(join(directory, 'account'))).some((name) => name.endsWith('.secrets')),
       ).toBe(false);
     },
   );
@@ -4598,7 +4601,7 @@ describe('platform installer', () => {
   });
 
   it('closes the routing gate before an ambiguous fresh Worker upload', async () => {
-    const directory = setupRegistryDirectory();
+    const directory = await setupRegistryDirectory();
     const plan = await examplePlan();
     let disabled = false;
 
@@ -4629,7 +4632,7 @@ describe('platform installer', () => {
   });
 
   it('rejects a database URL Hyperdrive cannot use before claiming the database', async () => {
-    const directory = setupRegistryDirectory();
+    const directory = await setupRegistryDirectory();
     const plan = await examplePlan();
     expect(plan.actions.find((action) => action.key === 'hyperdrive')?.action).toBe('create');
     let claims = 0;
@@ -4678,7 +4681,7 @@ describe('platform installer', () => {
   ])(
     'rejects a private certificate authority for a Void-created Hyperdrive before claiming the database: %s',
     async (databaseUrl) => {
-      const directory = setupRegistryDirectory();
+      const directory = await setupRegistryDirectory();
       const plan = await examplePlan();
       expect(plan.actions.find((action) => action.key === 'hyperdrive')?.action).toBe('create');
       const secrets = (url: string) => freshSecrets({ databaseUrl: url });
@@ -4756,7 +4759,7 @@ describe('platform installer', () => {
   );
 
   it('accepts a private certificate authority for an externally managed Hyperdrive', async () => {
-    setupRegistryDirectory();
+    await setupRegistryDirectory();
     const databaseUrl =
       'postgres://user:password@db.example.com/void?sslmode=verify-full&sslrootcert=/etc/ssl/private-ca.pem';
     const plan = await createPlatformInstallPlan(
@@ -4803,7 +4806,7 @@ describe('platform installer', () => {
   });
 
   it('rechecks the Workers VPC service before claiming the database on apply', async () => {
-    setupRegistryDirectory();
+    await setupRegistryDirectory();
     const databaseUrl = 'postgresql://iam_owner@127.0.0.1/void?sslmode=disable';
     const plan = await createPlatformInstallPlan(
       {
@@ -4861,7 +4864,7 @@ describe('platform installer', () => {
   });
 
   it('resumes a claimed verify-full database URL by creating Hyperdrive with its TLS mode', async () => {
-    const directory = setupRegistryDirectory();
+    const directory = await setupRegistryDirectory();
     const databaseUrl = 'postgresql://user:password@db.example.com:5432/void?sslmode=verify-full';
     const deployment = createPlatformDeploymentManifest({
       application: { baseDomain: 'apps.example.com', zoneName: 'example.com' },
@@ -4955,7 +4958,7 @@ describe('platform installer', () => {
   });
 
   it('keeps a cutover unresolved when the current Worker rollback is incomplete', async () => {
-    const directory = setupRegistryDirectory();
+    const directory = await setupRegistryDirectory();
     const plan = await examplePlan();
     let deployments = 0;
     let previousRollbackRan = false;
@@ -5041,7 +5044,7 @@ describe('platform installer', () => {
   });
 
   it('stops after a newly-created zone until nameservers become active', async () => {
-    setupRegistryDirectory();
+    await setupRegistryDirectory();
     const plan = await createPlatformInstallPlan(
       { ...planningClient(), findZone: async () => null },
       {
@@ -5104,7 +5107,7 @@ describe('platform installer', () => {
   });
 
   async function installedPlatform() {
-    const directory = setupRegistryDirectory();
+    const directory = await setupRegistryDirectory();
     const secrets = freshSecrets();
     const client = creatingClient();
     const installed = await installPlatform(await examplePlan(), secrets, null, {

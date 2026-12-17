@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
@@ -23,16 +23,16 @@ vi.mock('../../src/cli/client', async (importOriginal) => ({
 
 const roots: Array<string> = [];
 
-afterEach(() => {
+afterEach(async () => {
   vi.restoreAllMocks();
   for (const root of roots.splice(0)) {
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 });
 
 describe('void project delete', () => {
   it('reports the deletion once', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-root-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-root-'));
     roots.push(root);
     const { runDeleteCommand } = await import('../../src/cli/delete.ts');
 

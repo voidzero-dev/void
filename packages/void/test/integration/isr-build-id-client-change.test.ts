@@ -1,4 +1,5 @@
-import { readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { readFile, readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import spawn from 'cross-spawn';
 import { describe, expect, it, onTestFinished } from 'vite-plus/test';
@@ -35,14 +36,14 @@ function viteBuild(cwd: string, env: NodeJS.ProcessEnv = {}): Promise<void> {
  * The fallback ISR namespace baked into the built Worker. The minifier inlines it where the
  * entry falls back from the version metadata binding.
  */
-function isrBuildId(root: string): string {
+async function isrBuildId(root: string): Promise<string> {
   const dir = join(root, 'dist/ssr');
   const ids = new Set<string>();
-  for (const entry of readdirSync(dir, { recursive: true, withFileTypes: true })) {
+  for (const entry of await readdir(dir, { recursive: true, withFileTypes: true })) {
     if (!entry.isFile() || !entry.name.endsWith('.js')) {
       continue;
     }
-    const code = readFileSync(join(entry.parentPath, entry.name), 'utf8');
+    const code = await readFile(join(entry.parentPath, entry.name), 'utf8');
     for (const match of code.matchAll(
       /__VOID_VERSION_METADATA\??\.id\s*\?\?\s*["'`]([0-9a-f]{64})["'`]/g,
     )) {
@@ -54,8 +55,8 @@ function isrBuildId(root: string): string {
 }
 
 /** The client output, which a change only the browser sees renames. */
-function clientFiles(root: string): Array<string> {
-  return readdirSync(join(root, 'dist/client'), { recursive: true, encoding: 'utf8' })
+async function clientFiles(root: string): Promise<Array<string>> {
+  return (await readdir(join(root, 'dist/client'), { recursive: true, encoding: 'utf8' }))
     .filter((file) => file.endsWith('.js') || file.endsWith('.css'))
     .sort();
 }
@@ -137,14 +138,14 @@ const cases: Array<{
 
 describe('fallback ISR build id', () => {
   it.each(cases)('changes after a client-only change in $name', async ({ playground, setup }) => {
-    const app = createIsolatedPlayground(ROOT, playground);
+    const app = await createIsolatedPlayground(ROOT, playground);
     onTestFinished(() => app.cleanup());
     const write = setup(app.root);
     const build = async (variant: string) => {
       const env = write(variant);
-      rmSync(join(app.root, 'dist'), { recursive: true, force: true });
+      await rm(join(app.root, 'dist'), { recursive: true, force: true });
       await viteBuild(app.root, env ?? {});
-      return { id: isrBuildId(app.root), client: clientFiles(app.root) };
+      return { id: await isrBuildId(app.root), client: await clientFiles(app.root) };
     };
 
     const first = await build('red');

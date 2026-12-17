@@ -1,4 +1,5 @@
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
+import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
@@ -21,24 +22,24 @@ type DockerStub = {
 };
 
 const roots: Array<string> = [];
-afterEach(() => {
+afterEach(async () => {
   vi.useRealTimers();
   vi.unstubAllEnvs();
   for (const root of roots.splice(0)) {
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 });
 
 /** Install a Docker CLI stand-in that records its arguments and ends each command as given. */
-function stubDocker(outcomes: { build: Outcome; info?: Outcome }): DockerStub {
-  const root = mkdtempSync(join(tmpdir(), 'void-container-image-'));
+async function stubDocker(outcomes: { build: Outcome; info?: Outcome }): Promise<DockerStub> {
+  const root = await mkdtemp(join(tmpdir(), 'void-container-image-'));
   roots.push(root);
   const log = join(root, 'docker.log');
   const pidFile = join(root, 'docker.pid');
   const binary = join(root, 'docker-stub');
-  writeFileSync(log, '');
-  writeFileSync(pidFile, '');
-  writeFileSync(
+  await writeFile(log, '');
+  await writeFile(pidFile, '');
+  await writeFile(
     binary,
     '#!/usr/bin/env node\n' +
       'const { appendFileSync } = require("node:fs");\n' +
@@ -51,7 +52,7 @@ function stubDocker(outcomes: { build: Outcome; info?: Outcome }): DockerStub {
       '// Stay until a signal ends the process. A failed test leaves it no longer than this.\n' +
       'setTimeout(() => {}, 30000);\n',
   );
-  chmodSync(binary, 0o755);
+  await chmod(binary, 0o755);
   vi.stubEnv('WRANGLER_DOCKER_BIN', binary);
   return {
     root,
@@ -99,7 +100,7 @@ async function hung(docker: DockerStub): Promise<number> {
 // The stand-in is an executable script, which Windows does not launch by path.
 describe.skipIf(process.platform === 'win32')('buildContainerImage', () => {
   it('builds without checking the Docker daemon and removes the local tag on dispose', async () => {
-    const docker = stubDocker({ build: 0, info: 0 });
+    const docker = await stubDocker({ build: 0, info: 0 });
 
     const image = await buildContainerImage(docker.dockerfile);
     expect(docker.calls()).toEqual([buildArgs(docker.dockerfile, docker.root)]);
@@ -112,7 +113,7 @@ describe.skipIf(process.platform === 'win32')('buildContainerImage', () => {
   });
 
   it('reports a failed build as a build failure while Docker is running', async () => {
-    const docker = stubDocker({ build: 1, info: 0 });
+    const docker = await stubDocker({ build: 1, info: 0 });
 
     await expect(buildContainerImage(docker.dockerfile)).rejects.toThrow(
       `Sandbox image preparation failed: \`docker build\` exited with code 1 for ${docker.dockerfile}. See the Docker output above.`,
@@ -121,14 +122,14 @@ describe.skipIf(process.platform === 'win32')('buildContainerImage', () => {
   });
 
   it('asks to start Docker when the daemon does not answer', async () => {
-    const docker = stubDocker({ build: 1, info: 1 });
+    const docker = await stubDocker({ build: 1, info: 1 });
 
     await expect(buildContainerImage(docker.dockerfile)).rejects.toThrow(START_DOCKER);
     expect(docker.calls()).toEqual([buildArgs(docker.dockerfile, docker.root), ['info']]);
   });
 
   it('reports the failed build when `docker info` does not finish in time', async () => {
-    const docker = stubDocker({ build: 1, info: 'hang' });
+    const docker = await stubDocker({ build: 1, info: 'hang' });
     // The deadline is a `setTimeout` in container-image.ts. Reach it without the real wait.
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 
@@ -145,7 +146,7 @@ describe.skipIf(process.platform === 'win32')('buildContainerImage', () => {
   });
 
   it('names the signal that stopped the build, without asking the daemon', async () => {
-    const docker = stubDocker({ build: 'SIGTERM' });
+    const docker = await stubDocker({ build: 'SIGTERM' });
 
     await expect(buildContainerImage(docker.dockerfile)).rejects.toThrow(
       `Sandbox image preparation failed: \`docker build\` was stopped by SIGTERM for ${docker.dockerfile}.`,
@@ -154,7 +155,7 @@ describe.skipIf(process.platform === 'win32')('buildContainerImage', () => {
   });
 
   it('names the cause when the Docker CLI is missing', async () => {
-    const docker = stubDocker({ build: 0 });
+    const docker = await stubDocker({ build: 0 });
     const missing = join(docker.root, 'missing-docker');
     vi.stubEnv('WRANGLER_DOCKER_BIN', missing);
 

@@ -18,7 +18,7 @@ describe('playground/vinext-pages dev', () => {
   let child: ChildProcess;
 
   beforeAll(async () => {
-    fixture = createIsolatedPlayground(ROOT, PLAYGROUND);
+    fixture = await createIsolatedPlayground(ROOT, PLAYGROUND);
     const server = await startServer((port) => {
       child = spawnFixtureServer(fixture.root, 'dev', port);
       return child;

@@ -1,4 +1,5 @@
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -6,6 +7,7 @@ import type { CloudflareOperation } from '@void/deploy-cloudflare';
 import type { SpinnerResult } from '@voidzero-dev/vite-plus-prompts';
 import { afterAll, describe, expect, it, vi } from 'vite-plus/test';
 import { spawnAsync } from '../../../../test/child-process.ts';
+import { pathExists } from '../../../../test/path-exists.ts';
 import { cloudflareOperationTimeoutMs } from '../../src/cli/cloudflare-operation-timeout.ts';
 import { createCloudflareProcessRunner } from '../../src/cli/cloudflare-process.ts';
 import { withDeployEstimate } from '../../src/cli/deploy-progress.ts';
@@ -55,8 +57,8 @@ vi.mock('../../src/cli/preset.ts', async (importOriginal) => ({
   resolveCloudflareOperationArgv: () => [process.execPath, child],
 }));
 
-afterAll(() => {
-  rmSync(directory, { recursive: true, force: true });
+afterAll(async () => {
+  await rm(directory, { recursive: true, force: true });
 });
 
 const upload: CloudflareOperation = { type: 'versions.upload', workerName: 'app' };
@@ -92,7 +94,7 @@ describe('Cloudflare operation child', () => {
     await new Promise((resolve) => {
       setTimeout(resolve, 2000);
     });
-    expect(existsSync(marker)).toBe(false);
+    expect(await pathExists(marker)).toBe(false);
   }, 20_000);
 
   it('asks the user to verify a write when its reply times out after commit', async () => {
@@ -108,7 +110,9 @@ describe('Cloudflare operation child', () => {
         },
         { capture: true },
       );
-      await vi.waitFor(() => expect(existsSync(committed)).toBe(true), { timeout: 5000 });
+      await vi.waitFor(async () => expect(await pathExists(committed)).toBe(true), {
+        timeout: 5000,
+      });
       vi.advanceTimersByTime(30 * 60_000);
       const result = await pending;
       expect(result.status).not.toBe(0);
@@ -199,7 +203,7 @@ describe('Cloudflare operation child', () => {
     async () => {
       // Two operations run at once, so neither listener can mistake the other for the CLI's own handler.
       const script = join(directory, 'interrupted.mjs');
-      writeFileSync(
+      await writeFile(
         script,
         `
 import { spawn } from 'node:child_process';

@@ -1,4 +1,4 @@
-import { rmSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { describe, expect, it } from 'vite-plus/test';
 import { openDeployLog } from '../../src/cli/log-file.ts';
 import {
@@ -367,7 +367,7 @@ describe('buildDeployLogSummary', () => {
       expect(out).toContain('Errors');
       expect(out).toContain('err=Error: boom');
     } finally {
-      rmSync(path, { force: true });
+      await rm(path, { force: true });
     }
   });
 });

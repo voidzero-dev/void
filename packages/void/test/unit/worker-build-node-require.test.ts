@@ -1,12 +1,5 @@
-import {
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  readdirSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createBuilder } from 'vite';
@@ -15,10 +8,10 @@ import { afterEach, expect, it, vi } from 'vite-plus/test';
 import { voidPlugin } from '../../src/index.ts';
 
 const roots: Array<string> = [];
-afterEach(() => {
+afterEach(async () => {
   vi.restoreAllMocks();
   for (const root of roots.splice(0)) {
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 });
 
@@ -42,21 +35,21 @@ const skipCloudflareRequireConversion: Plugin = {
 
 it('serves the Node built-ins that CommonJS requires in a MySQL Worker build from imports', async () => {
   // Windows runners report a short-name temp path, which Vite refuses to serve.
-  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'void-worker-require-')));
+  const root = realpathSync.native(await mkdtemp(join(tmpdir(), 'void-worker-require-')));
   roots.push(root);
-  writeFileSync(join(root, 'package.json'), JSON.stringify({ type: 'module' }));
-  writeFileSync(
+  await writeFile(join(root, 'package.json'), JSON.stringify({ type: 'module' }));
+  await writeFile(
     join(root, 'void.json'),
     JSON.stringify({ database: 'mysql', worker: { compatibility_date: '2026-02-24' } }),
   );
   // mysql2 requires node:buffer like this.
-  mkdirSync(join(root, 'lib'));
-  writeFileSync(
+  await mkdir(join(root, 'lib'));
+  await writeFile(
     join(root, 'lib/size.cjs'),
     "exports.size = (text) => require('node:buffer').Buffer.byteLength(text);\n",
   );
-  mkdirSync(join(root, 'routes/api'), { recursive: true });
-  writeFileSync(
+  await mkdir(join(root, 'routes/api'), { recursive: true });
+  await writeFile(
     join(root, 'routes/api/size.ts'),
     "import { size } from '../../lib/size.cjs';\nexport const GET = () => Response.json({ size: size('void') });\n",
   );
@@ -74,7 +67,7 @@ it('serves the Node built-ins that CommonJS requires in a MySQL Worker build fro
   await builder.buildApp();
 
   const output = join(root, 'dist/ssr');
-  const code = readdirSync(output, { recursive: true })
+  const code = (await readdir(output, { recursive: true }))
     .map(String)
     .filter((file) => file.endsWith('.js'))
     .map((file) => readFileSync(join(output, file), 'utf8'))

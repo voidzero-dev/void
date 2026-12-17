@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { inspect } from 'node:util';
 import { describe, it, expect, vi, beforeEach } from 'vite-plus/test';
@@ -57,37 +57,37 @@ describe('storage.locationHint', () => {
 
 const tmpDir = packageFixturePath(import.meta.dirname, '.tmp-config-test');
 
-function setup(content?: string) {
-  rmSync(tmpDir, { recursive: true, force: true });
-  mkdirSync(tmpDir, { recursive: true });
+async function setup(content?: string) {
+  await rm(tmpDir, { recursive: true, force: true });
+  await mkdir(tmpDir, { recursive: true });
   if (content !== undefined) {
-    writeFileSync(join(tmpDir, 'void.json'), content);
+    await writeFile(join(tmpDir, 'void.json'), content);
   }
 }
 
-function cleanup() {
-  rmSync(tmpDir, { recursive: true, force: true });
+async function cleanup() {
+  await rm(tmpDir, { recursive: true, force: true });
 }
 
 describe('routing.trailingSlash', () => {
-  it.each([true, false, undefined])('preserves %s', (trailingSlash) => {
-    setup(JSON.stringify({ routing: { trailingSlash } }));
+  it.each([true, false, undefined])('preserves %s', async (trailingSlash) => {
+    await setup(JSON.stringify({ routing: { trailingSlash } }));
     try {
       expect(readConfig(tmpDir).routing?.trailingSlash).toBe(trailingSlash);
     } finally {
-      rmSync(tmpDir, { recursive: true, force: true });
+      await rm(tmpDir, { recursive: true, force: true });
     }
   });
-  it.each(['true', 1, null, {}])('rejects non-boolean %s', (trailingSlash) => {
-    setup(JSON.stringify({ routing: { trailingSlash } }));
+  it.each(['true', 1, null, {}])('rejects non-boolean %s', async (trailingSlash) => {
+    await setup(JSON.stringify({ routing: { trailingSlash } }));
     try {
       expect(() => readConfig(tmpDir)).toThrow('routing.trailingSlash');
     } finally {
-      rmSync(tmpDir, { recursive: true, force: true });
+      await rm(tmpDir, { recursive: true, force: true });
     }
   });
-  it('rejects conflicting Cloudflare HTML handling', () => {
-    setup(
+  it('rejects conflicting Cloudflare HTML handling', async () => {
+    await setup(
       JSON.stringify({
         routing: { trailingSlash: true },
         cloudflare: { assets: { html_handling: 'drop-trailing-slash' } },
@@ -96,7 +96,7 @@ describe('routing.trailingSlash', () => {
     try {
       expect(() => readConfig(tmpDir)).toThrow('conflicts');
     } finally {
-      rmSync(tmpDir, { recursive: true, force: true });
+      await rm(tmpDir, { recursive: true, force: true });
     }
   });
 });
@@ -135,97 +135,100 @@ describe('precompress', () => {
 });
 
 describe('routing.alwaysUseHttps', () => {
-  it.each([true, false, undefined])('preserves %s without applying a default', (alwaysUseHttps) => {
-    setup(JSON.stringify({ routing: { alwaysUseHttps } }));
-    try {
-      expect(readConfig(tmpDir).routing?.alwaysUseHttps).toBe(alwaysUseHttps);
-    } finally {
-      cleanup();
-    }
-  });
-  it.each(['true', 1, null, {}])('rejects non-boolean %s', (alwaysUseHttps) => {
-    setup(JSON.stringify({ routing: { alwaysUseHttps } }));
+  it.each([true, false, undefined])(
+    'preserves %s without applying a default',
+    async (alwaysUseHttps) => {
+      await setup(JSON.stringify({ routing: { alwaysUseHttps } }));
+      try {
+        expect(readConfig(tmpDir).routing?.alwaysUseHttps).toBe(alwaysUseHttps);
+      } finally {
+        await cleanup();
+      }
+    },
+  );
+  it.each(['true', 1, null, {}])('rejects non-boolean %s', async (alwaysUseHttps) => {
+    await setup(JSON.stringify({ routing: { alwaysUseHttps } }));
     try {
       expect(() => readConfig(tmpDir)).toThrow('routing.alwaysUseHttps');
     } finally {
-      cleanup();
+      await cleanup();
     }
   });
-  it.each(['node', 'bun', 'deno'])('rejects true with target %s', (target) => {
-    setup(JSON.stringify({ target, routing: { alwaysUseHttps: true } }));
+  it.each(['node', 'bun', 'deno'])('rejects true with target %s', async (target) => {
+    await setup(JSON.stringify({ target, routing: { alwaysUseHttps: true } }));
     try {
       expect(() => readConfig(tmpDir)).toThrow(
         `"routing.alwaysUseHttps" in void.json requires target: "cloudflare". It is not available with target: "${target}".`,
       );
     } finally {
-      cleanup();
+      await cleanup();
     }
   });
   it.each([
     { target: 'node', routing: { alwaysUseHttps: false } },
     { target: 'cloudflare', routing: { alwaysUseHttps: true } },
-  ])('accepts %j', (config) => {
-    setup(JSON.stringify(config));
+  ])('accepts %j', async (config) => {
+    await setup(JSON.stringify(config));
     try {
       expect(readConfig(tmpDir).routing?.alwaysUseHttps).toBe(config.routing.alwaysUseHttps);
     } finally {
-      cleanup();
+      await cleanup();
     }
   });
 });
 
 describe('routing.typedRoutes', () => {
-  it.each([true, false, undefined])('preserves %s', (typedRoutes) => {
-    setup(JSON.stringify({ routing: { typedRoutes } }));
+  it.each([true, false, undefined])('preserves %s', async (typedRoutes) => {
+    await setup(JSON.stringify({ routing: { typedRoutes } }));
     try {
       expect(readConfig(tmpDir).routing?.typedRoutes).toBe(typedRoutes);
     } finally {
-      cleanup();
+      await cleanup();
     }
   });
-  it.each(['true', 1, null, {}])('rejects non-boolean %s', (typedRoutes) => {
-    setup(JSON.stringify({ routing: { typedRoutes } }));
+  it.each(['true', 1, null, {}])('rejects non-boolean %s', async (typedRoutes) => {
+    await setup(JSON.stringify({ routing: { typedRoutes } }));
     try {
       expect(() => readConfig(tmpDir)).toThrow(
         '"routing.typedRoutes" in void.json must be a boolean.',
       );
     } finally {
-      cleanup();
+      await cleanup();
     }
   });
 });
 
 describe('readConfig', () => {
-  it('loads and re-reads a typed Void config', () => {
-    setup();
+  it('loads and re-reads a typed Void config', async () => {
+    await setup();
     const path = join(tmpDir, 'void.config.ts');
-    writeFileSync(
+    await writeFile(
       path,
       `import { defineConfig } from 'void/config';\nexport default defineConfig({ worker: { compatibility_date: '2026-02-24' } } satisfies import('void/config').VoidConfig);\n`,
     );
     expect(readConfig(tmpDir).worker?.compatibility_date).toBe('2026-02-24');
-    writeFileSync(path, `export default { worker: { compatibility_date: '2026-02-25' } };\n`);
+    await writeFile(path, `export default { worker: { compatibility_date: '2026-02-25' } };\n`);
     expect(readConfig(tmpDir).worker?.compatibility_date).toBe('2026-02-25');
-    cleanup();
+    await cleanup();
   });
 
-  it('rejects ambiguous typed and JSON config files', () => {
-    setup('{}');
-    writeFileSync(join(tmpDir, 'void.config.ts'), 'export default {};\n');
+  it('rejects ambiguous typed and JSON config files', async () => {
+    await setup('{}');
+    await writeFile(join(tmpDir, 'void.config.ts'), 'export default {};\n');
     expect(() => readConfig(tmpDir)).toThrow('Found both void.config.ts and void.json');
-    cleanup();
+    await cleanup();
   });
 
-  it('validates typed config values at runtime', () => {
-    setup();
-    writeFileSync(join(tmpDir, 'void.config.ts'), 'export default { routing: { isr: 1 } };\n');
+  it('validates typed config values at runtime', async () => {
+    await setup();
+    await writeFile(join(tmpDir, 'void.config.ts'), 'export default { routing: { isr: 1 } };\n');
     expect(() => readConfig(tmpDir)).toThrow('"routing.isr" in void.config.ts must be a boolean');
-    cleanup();
+    await cleanup();
   });
 
-  it('prints only void.config.ts when a typed config is invalid', () => {
-    setup();
-    writeFileSync(join(tmpDir, 'void.config.ts'), 'export default { routing: { isr: 1 } };\n');
+  it('prints only void.config.ts when a typed config is invalid', async () => {
+    await setup();
+    await writeFile(join(tmpDir, 'void.config.ts'), 'export default { routing: { isr: 1 } };\n');
     let error: unknown;
     try {
       readConfig(tmpDir);
@@ -235,70 +238,72 @@ describe('readConfig', () => {
     // inspect() is what prints the `[cause]` line under an uncaught error.
     expect(inspect(error)).toContain('"routing.isr" in void.config.ts must be a boolean');
     expect(inspect(error)).not.toContain('void.json');
-    cleanup();
+    await cleanup();
   });
 
-  it('accepts an explicit Cloudflare deploy mode', () => {
-    setup(JSON.stringify({ deploy: { cloudflare: { mode: 'atomic' } } }));
+  it('accepts an explicit Cloudflare deploy mode', async () => {
+    await setup(JSON.stringify({ deploy: { cloudflare: { mode: 'atomic' } } }));
     expect(readConfig(tmpDir).deploy?.cloudflare?.mode).toBe('atomic');
-    cleanup();
+    await cleanup();
   });
 
-  it('reads the deploy mode from void.config.ts', () => {
-    setup();
-    writeFileSync(
+  it('reads the deploy mode from void.config.ts', async () => {
+    await setup();
+    await writeFile(
       join(tmpDir, 'void.config.ts'),
       "export default { deploy: { cloudflare: { mode: 'atomic' } } };\n",
     );
     expect(readConfig(tmpDir).deploy?.cloudflare?.mode).toBe('atomic');
-    cleanup();
+    await cleanup();
   });
 
-  it.each(['auto', true, null])('rejects invalid Cloudflare deploy mode: %j', (mode) => {
-    setup(JSON.stringify({ deploy: { cloudflare: { mode } } }));
+  it.each(['auto', true, null])('rejects invalid Cloudflare deploy mode: %j', async (mode) => {
+    await setup(JSON.stringify({ deploy: { cloudflare: { mode } } }));
     expect(() => readConfig(tmpDir)).toThrow('"deploy.cloudflare.mode" in void.json');
-    cleanup();
+    await cleanup();
   });
 
-  it('accepts deploy.cloudflare.readinessAttempts', () => {
-    setup(JSON.stringify({ deploy: { cloudflare: { mode: 'staged', readinessAttempts: 24 } } }));
+  it('accepts deploy.cloudflare.readinessAttempts', async () => {
+    await setup(
+      JSON.stringify({ deploy: { cloudflare: { mode: 'staged', readinessAttempts: 24 } } }),
+    );
     expect(readConfig(tmpDir).deploy?.cloudflare).toEqual({
       mode: 'staged',
       readinessAttempts: 24,
     });
-    cleanup();
+    await cleanup();
   });
 
   it.each([0, -1, 1.5, '12', null])(
     'rejects invalid deploy.cloudflare.readinessAttempts: %j',
-    (readinessAttempts) => {
-      setup(JSON.stringify({ deploy: { cloudflare: { readinessAttempts } } }));
+    async (readinessAttempts) => {
+      await setup(JSON.stringify({ deploy: { cloudflare: { readinessAttempts } } }));
       expect(() => readConfig(tmpDir)).toThrow(
         '"deploy.cloudflare.readinessAttempts" in void.json must be a positive integer',
       );
-      cleanup();
+      await cleanup();
     },
   );
 
-  it.each([true, false])('accepts routing.isr: %s', (isr) => {
-    setup(JSON.stringify({ routing: { isr } }));
+  it.each([true, false])('accepts routing.isr: %s', async (isr) => {
+    await setup(JSON.stringify({ routing: { isr } }));
     expect(readConfig(tmpDir).routing?.isr).toBe(isr);
-    cleanup();
+    await cleanup();
   });
-  it.each([0, 'false', null, {}])('rejects invalid routing.isr: %j', (isr) => {
-    setup(JSON.stringify({ routing: { isr } }));
+  it.each([0, 'false', null, {}])('rejects invalid routing.isr: %j', async (isr) => {
+    await setup(JSON.stringify({ routing: { isr } }));
     expect(() => readConfig(tmpDir)).toThrow('"routing.isr" in void.json must be a boolean');
-    cleanup();
+    await cleanup();
   });
-  it('returns empty config when no file exists', () => {
-    setup();
+  it('returns empty config when no file exists', async () => {
+    await setup();
     const config = readConfig(tmpDir);
     expect(config).toEqual({});
-    cleanup();
+    await cleanup();
   });
 
-  it('reads a valid config with all fields', () => {
-    setup(
+  it('reads a valid config with all fields', async () => {
+    await setup(
       JSON.stringify({
         inference: {
           bindings: { db: true, kv: false },
@@ -341,91 +346,91 @@ describe('readConfig', () => {
       image: './Dockerfile.sandbox',
       instanceType: 'lite',
     });
-    cleanup();
+    await cleanup();
   });
 
-  it('throws on non-string worker vars', () => {
-    setup(JSON.stringify({ worker: { vars: { PORT: 3000 } } }));
+  it('throws on non-string worker vars', async () => {
+    await setup(JSON.stringify({ worker: { vars: { PORT: 3000 } } }));
     expect(() => readConfig(tmpDir)).toThrow('"worker.vars.PORT"');
-    cleanup();
+    await cleanup();
   });
 
-  it('accepts empty object', () => {
-    setup('{}');
+  it('accepts empty object', async () => {
+    await setup('{}');
     const config = readConfig(tmpDir);
     expect(config).toEqual({});
-    cleanup();
+    await cleanup();
   });
 
-  it('accepts top-level auth providers', () => {
-    setup(JSON.stringify({ auth: { providers: ['email', 'github', 'discord'] } }));
+  it('accepts top-level auth providers', async () => {
+    await setup(JSON.stringify({ auth: { providers: ['email', 'github', 'discord'] } }));
     const config = readConfig(tmpDir);
     expect(config.auth?.providers).toEqual(['email', 'github', 'discord']);
-    cleanup();
+    await cleanup();
   });
 
-  it('accepts an empty top-level auth object', () => {
-    setup(JSON.stringify({ auth: {} }));
+  it('accepts an empty top-level auth object', async () => {
+    await setup(JSON.stringify({ auth: {} }));
     const config = readConfig(tmpDir);
     expect(config.auth).toEqual({});
-    cleanup();
+    await cleanup();
   });
 
-  it('ignores $schema field', () => {
-    setup(JSON.stringify({ $schema: 'https://unpkg.com/void/schema.json' }));
+  it('ignores $schema field', async () => {
+    await setup(JSON.stringify({ $schema: 'https://unpkg.com/void/schema.json' }));
     const config = readConfig(tmpDir);
     expect(config).toEqual({});
-    cleanup();
+    await cleanup();
   });
 
-  it('throws on invalid JSON', () => {
-    setup('{not json}');
+  it('throws on invalid JSON', async () => {
+    await setup('{not json}');
     expect(() => readConfig(tmpDir)).toThrow('Invalid JSON');
-    cleanup();
+    await cleanup();
   });
 
-  it('throws if root is not an object', () => {
-    setup('"hello"');
+  it('throws if root is not an object', async () => {
+    await setup('"hello"');
     expect(() => readConfig(tmpDir)).toThrow('must be a JSON object');
-    cleanup();
+    await cleanup();
   });
 
-  it('rejects inference.auth arrays', () => {
-    setup(JSON.stringify({ inference: { auth: ['github', 'twitter'] } }));
+  it('rejects inference.auth arrays', async () => {
+    await setup(JSON.stringify({ inference: { auth: ['github', 'twitter'] } }));
     expect(() => readConfig(tmpDir)).toThrow(
       '"inference.auth" in void.json is no longer supported',
     );
-    cleanup();
+    await cleanup();
   });
 
-  it('rejects unknown top-level auth providers', () => {
-    setup(JSON.stringify({ auth: { providers: ['email', 'patreon'] } }));
+  it('rejects unknown top-level auth providers', async () => {
+    await setup(JSON.stringify({ auth: { providers: ['email', 'patreon'] } }));
     expect(() => readConfig(tmpDir)).toThrow('"auth.providers" value \'patreon\'');
-    cleanup();
+    await cleanup();
   });
 
-  it('rejects duplicate top-level auth providers', () => {
-    setup(JSON.stringify({ auth: { providers: ['github', 'github'] } }));
+  it('rejects duplicate top-level auth providers', async () => {
+    await setup(JSON.stringify({ auth: { providers: ['github', 'github'] } }));
     expect(() => readConfig(tmpDir)).toThrow(
       '"auth.providers" in void.json must not contain duplicates',
     );
-    cleanup();
+    await cleanup();
   });
 
-  it('throws on invalid bindings type', () => {
-    setup(JSON.stringify({ inference: { bindings: 'db' } }));
+  it('throws on invalid bindings type', async () => {
+    await setup(JSON.stringify({ inference: { bindings: 'db' } }));
     expect(() => readConfig(tmpDir)).toThrow('"inference.bindings"');
-    cleanup();
+    await cleanup();
   });
 
-  it('throws on unknown binding key', () => {
-    setup(JSON.stringify({ inference: { bindings: { db: true, queue: true } } }));
+  it('throws on unknown binding key', async () => {
+    await setup(JSON.stringify({ inference: { bindings: { db: true, queue: true } } }));
     expect(() => readConfig(tmpDir)).toThrow("Unknown binding 'queue'");
-    cleanup();
+    await cleanup();
   });
 
-  it('accepts string binding names for db/kv/storage/ai', () => {
-    setup(
+  it('accepts string binding names for db/kv/storage/ai', async () => {
+    await setup(
       JSON.stringify({
         inference: {
           bindings: { db: 'MY_DB', kv: 'MY_KV', storage: 'MY_R2', ai: 'MY_AI' },
@@ -437,21 +442,21 @@ describe('readConfig', () => {
     expect(config.inference?.bindings?.kv).toBe('MY_KV');
     expect(config.inference?.bindings?.storage).toBe('MY_R2');
     expect(config.inference?.bindings?.ai).toBe('MY_AI');
-    cleanup();
+    await cleanup();
   });
 
-  it('throws on invalid ai binding value', () => {
-    setup(JSON.stringify({ inference: { bindings: { ai: 42 } } }));
+  it('throws on invalid ai binding value', async () => {
+    await setup(JSON.stringify({ inference: { bindings: { ai: 42 } } }));
     expect(() => readConfig(tmpDir)).toThrow('must be a boolean or a string');
-    cleanup();
+    await cleanup();
   });
 
-  it('accepts sandbox boolean and object config', () => {
-    setup(JSON.stringify({ sandbox: true }));
+  it('accepts sandbox boolean and object config', async () => {
+    await setup(JSON.stringify({ sandbox: true }));
     expect(readConfig(tmpDir).sandbox).toBe(true);
-    cleanup();
+    await cleanup();
 
-    setup(
+    await setup(
       JSON.stringify({
         sandbox: {
           binding: 'CODE',
@@ -475,7 +480,7 @@ describe('readConfig', () => {
         'registry.cloudflare.com/account/code-sandbox@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
       instanceType: 'standard-1',
     });
-    cleanup();
+    await cleanup();
   });
 
   it('preserves registry sandbox images when resolving config', () => {
@@ -509,20 +514,20 @@ describe('readConfig', () => {
     ).toThrow('digest-pinned');
   });
 
-  it('uses a packaged native Dockerfile and the managed Node image by default', () => {
+  it('uses a packaged native Dockerfile and the managed Node image by default', async () => {
     const config = resolveSandboxConfig({ sandbox: true }, tmpDir);
 
     expect(config.image).toMatch(/sandbox\.Dockerfile$/);
     // Docker reads this path during `vp dev` and native deploys, so it must name the file the
     // package publishes at its root.
-    expect(readFileSync(config.image, 'utf8')).toBe(
-      readFileSync(join(import.meta.dirname, '..', '..', 'sandbox.Dockerfile'), 'utf8'),
+    expect(await readFile(config.image, 'utf8')).toBe(
+      await readFile(join(import.meta.dirname, '..', '..', 'sandbox.Dockerfile'), 'utf8'),
     );
     expect(config.platformImage).toBe('cloudflare/debian-trixie');
   });
 
-  it('reads sandbox basic instanceType', () => {
-    setup(
+  it('reads sandbox basic instanceType', async () => {
+    await setup(
       JSON.stringify({
         sandbox: {
           image: './Dockerfile.sandbox',
@@ -534,298 +539,298 @@ describe('readConfig', () => {
       image: './Dockerfile.sandbox',
       instanceType: 'basic',
     });
-    cleanup();
+    await cleanup();
   });
 
-  it('throws on invalid sandbox config', () => {
-    setup(JSON.stringify({ sandbox: { instanceType: 'huge' } }));
+  it('throws on invalid sandbox config', async () => {
+    await setup(JSON.stringify({ sandbox: { instanceType: 'huge' } }));
     expect(() => readConfig(tmpDir)).toThrow('"sandbox.instanceType"');
-    cleanup();
+    await cleanup();
 
-    setup(JSON.stringify({ sandbox: { maxInstances: 0 } }));
+    await setup(JSON.stringify({ sandbox: { maxInstances: 0 } }));
     expect(() => readConfig(tmpDir)).toThrow('sandbox.maxInstances');
-    cleanup();
+    await cleanup();
   });
 
-  it('throws on invalid appType', () => {
-    setup(JSON.stringify({ inference: { appType: 'serverless' } }));
+  it('throws on invalid appType', async () => {
+    await setup(JSON.stringify({ inference: { appType: 'serverless' } }));
     expect(() => readConfig(tmpDir)).toThrow('must be one of: spa, static, void');
-    cleanup();
+    await cleanup();
   });
 
-  it('throws on non-string outputDir', () => {
-    setup(JSON.stringify({ inference: { outputDir: 42 } }));
+  it('throws on non-string outputDir', async () => {
+    await setup(JSON.stringify({ inference: { outputDir: 42 } }));
     expect(() => readConfig(tmpDir)).toThrow('must be a string');
-    cleanup();
+    await cleanup();
   });
 
-  it('throws on header pattern not starting with /', () => {
-    setup(
+  it('throws on header pattern not starting with /', async () => {
+    await setup(
       JSON.stringify({
         routing: { headers: { 'assets/*': ['Cache-Control: no-cache'] } },
       }),
     );
     expect(() => readConfig(tmpDir)).toThrow('must start with "/"');
-    cleanup();
+    await cleanup();
   });
 
-  it('throws on non-array header values', () => {
-    setup(JSON.stringify({ routing: { headers: { '/*': 'X-Frame-Options: DENY' } } }));
+  it('throws on non-array header values', async () => {
+    await setup(JSON.stringify({ routing: { headers: { '/*': 'X-Frame-Options: DENY' } } }));
     expect(() => readConfig(tmpDir)).toThrow('must be an array of strings');
-    cleanup();
+    await cleanup();
   });
 
-  it('throws on invalid worker type', () => {
-    setup(JSON.stringify({ worker: 'yes' }));
+  it('throws on invalid worker type', async () => {
+    await setup(JSON.stringify({ worker: 'yes' }));
     expect(() => readConfig(tmpDir)).toThrow('"worker"');
-    cleanup();
+    await cleanup();
   });
 
-  it('throws on invalid compatibility_date format', () => {
-    setup(JSON.stringify({ worker: { compatibility_date: 'not-a-date' } }));
+  it('throws on invalid compatibility_date format', async () => {
+    await setup(JSON.stringify({ worker: { compatibility_date: 'not-a-date' } }));
     expect(() => readConfig(tmpDir)).toThrow('YYYY-MM-DD format');
-    cleanup();
+    await cleanup();
   });
 
-  it('accepts valid worker.limits.cpu_ms', () => {
-    setup(JSON.stringify({ worker: { limits: { cpu_ms: 50 } } }));
+  it('accepts valid worker.limits.cpu_ms', async () => {
+    await setup(JSON.stringify({ worker: { limits: { cpu_ms: 50 } } }));
     const config = readConfig(tmpDir);
     expect(config.worker?.limits).toEqual({ cpu_ms: 50 });
-    cleanup();
+    await cleanup();
   });
 
-  it('accepts worker.limits.cpu_ms boundary values (1 and 300000)', () => {
-    setup(JSON.stringify({ worker: { limits: { cpu_ms: 1 } } }));
+  it('accepts worker.limits.cpu_ms boundary values (1 and 300000)', async () => {
+    await setup(JSON.stringify({ worker: { limits: { cpu_ms: 1 } } }));
     expect(readConfig(tmpDir).worker?.limits?.cpu_ms).toBe(1);
-    setup(JSON.stringify({ worker: { limits: { cpu_ms: 300_000 } } }));
+    await setup(JSON.stringify({ worker: { limits: { cpu_ms: 300_000 } } }));
     expect(readConfig(tmpDir).worker?.limits?.cpu_ms).toBe(300_000);
-    cleanup();
+    await cleanup();
   });
 
-  it('throws on non-object worker.limits', () => {
-    setup(JSON.stringify({ worker: { limits: 50 } }));
+  it('throws on non-object worker.limits', async () => {
+    await setup(JSON.stringify({ worker: { limits: 50 } }));
     expect(() => readConfig(tmpDir)).toThrow('"worker.limits" in void.json must be an object');
-    cleanup();
+    await cleanup();
   });
 
-  it('throws on unknown key inside worker.limits', () => {
-    setup(JSON.stringify({ worker: { limits: { cpuMs: 50 } } }));
+  it('throws on unknown key inside worker.limits', async () => {
+    await setup(JSON.stringify({ worker: { limits: { cpuMs: 50 } } }));
     expect(() => readConfig(tmpDir)).toThrow("Unknown key 'worker.limits.cpuMs'");
-    cleanup();
+    await cleanup();
   });
 
-  it.each([0, -5, 50.5, 300_001])('throws on invalid worker.limits.cpu_ms: %s', (cpuMs) => {
-    setup(JSON.stringify({ worker: { limits: { cpu_ms: cpuMs } } }));
+  it.each([0, -5, 50.5, 300_001])('throws on invalid worker.limits.cpu_ms: %s', async (cpuMs) => {
+    await setup(JSON.stringify({ worker: { limits: { cpu_ms: cpuMs } } }));
     expect(() => readConfig(tmpDir)).toThrow('"worker.limits.cpu_ms"');
-    cleanup();
+    await cleanup();
   });
 
-  it('accepts routing.revalidate as a number', () => {
-    setup(JSON.stringify({ routing: { revalidate: 60 } }));
+  it('accepts routing.revalidate as a number', async () => {
+    await setup(JSON.stringify({ routing: { revalidate: 60 } }));
     const config = readConfig(tmpDir);
     expect(config.routing?.revalidate).toBe(60);
-    cleanup();
+    await cleanup();
   });
 
-  it('accepts routing.revalidate as zero', () => {
-    setup(JSON.stringify({ routing: { revalidate: 0 } }));
+  it('accepts routing.revalidate as zero', async () => {
+    await setup(JSON.stringify({ routing: { revalidate: 0 } }));
     const config = readConfig(tmpDir);
     expect(config.routing?.revalidate).toBe(0);
-    cleanup();
+    await cleanup();
   });
 
-  it('accepts routing.revalidate as a path map', () => {
-    setup(
+  it('accepts routing.revalidate as a path map', async () => {
+    await setup(
       JSON.stringify({
         routing: { revalidate: { '/': 60, '/docs/*': 31_536_000, '*': 30 } },
       }),
     );
     const config = readConfig(tmpDir);
     expect(config.routing?.revalidate).toEqual({ '/': 60, '/docs/*': 31_536_000, '*': 30 });
-    cleanup();
+    await cleanup();
   });
 
-  it('throws on negative routing.revalidate number', () => {
-    setup(JSON.stringify({ routing: { revalidate: -1 } }));
+  it('throws on negative routing.revalidate number', async () => {
+    await setup(JSON.stringify({ routing: { revalidate: -1 } }));
     expect(() => readConfig(tmpDir)).toThrow('"routing.revalidate"');
-    cleanup();
+    await cleanup();
   });
 
-  it('throws on string routing.revalidate', () => {
-    setup(JSON.stringify({ routing: { revalidate: '60' } }));
+  it('throws on string routing.revalidate', async () => {
+    await setup(JSON.stringify({ routing: { revalidate: '60' } }));
     expect(() => readConfig(tmpDir)).toThrow('"routing.revalidate"');
-    cleanup();
+    await cleanup();
   });
 
-  it('throws on non-numeric routing.revalidate path map value', () => {
-    setup(JSON.stringify({ routing: { revalidate: { '/': '60' } } }));
+  it('throws on non-numeric routing.revalidate path map value', async () => {
+    await setup(JSON.stringify({ routing: { revalidate: { '/': '60' } } }));
     expect(() => readConfig(tmpDir)).toThrow('"routing.revalidate"');
-    cleanup();
+    await cleanup();
   });
 
-  it('throws on negative routing.revalidate path map value', () => {
-    setup(JSON.stringify({ routing: { revalidate: { '/': -10 } } }));
+  it('throws on negative routing.revalidate path map value', async () => {
+    await setup(JSON.stringify({ routing: { revalidate: { '/': -10 } } }));
     expect(() => readConfig(tmpDir)).toThrow('"routing.revalidate"');
-    cleanup();
+    await cleanup();
   });
 
-  it('throws on routing.revalidate path map key not starting with / or *', () => {
-    setup(JSON.stringify({ routing: { revalidate: { docs: 60 } } }));
+  it('throws on routing.revalidate path map key not starting with / or *', async () => {
+    await setup(JSON.stringify({ routing: { revalidate: { docs: 60 } } }));
     expect(() => readConfig(tmpDir)).toThrow('"routing.revalidate"');
-    cleanup();
+    await cleanup();
   });
 
   // `routing.notFound` is written straight into `assets.not_found_handling`, so a typo
   // must fail here instead of when Cloudflare rejects the deployed config.
   it.each(['404-page', 'single-page-application', 'none'])(
     'accepts routing.notFound: %j',
-    (notFound) => {
-      setup(JSON.stringify({ routing: { notFound } }));
+    async (notFound) => {
+      await setup(JSON.stringify({ routing: { notFound } }));
       expect(readConfig(tmpDir).routing?.notFound).toBe(notFound);
-      cleanup();
+      await cleanup();
     },
   );
 
-  it('leaves routing.notFound undefined when omitted', () => {
-    setup(JSON.stringify({ routing: { revalidate: 60 } }));
+  it('leaves routing.notFound undefined when omitted', async () => {
+    await setup(JSON.stringify({ routing: { revalidate: 60 } }));
     expect(readConfig(tmpDir).routing?.notFound).toBeUndefined();
-    cleanup();
+    await cleanup();
   });
 
-  it('throws on an unknown routing.notFound value', () => {
-    setup(JSON.stringify({ routing: { notFound: '404' } }));
+  it('throws on an unknown routing.notFound value', async () => {
+    await setup(JSON.stringify({ routing: { notFound: '404' } }));
     expect(() => readConfig(tmpDir)).toThrow('"routing.notFound"');
-    cleanup();
+    await cleanup();
   });
 
-  it('throws on a non-string routing.notFound', () => {
-    setup(JSON.stringify({ routing: { notFound: true } }));
+  it('throws on a non-string routing.notFound', async () => {
+    await setup(JSON.stringify({ routing: { notFound: true } }));
     expect(() => readConfig(tmpDir)).toThrow('"routing.notFound"');
-    cleanup();
+    await cleanup();
   });
 
-  it('throws on invalid routing type', () => {
-    setup(JSON.stringify({ routing: 'invalid' }));
+  it('throws on invalid routing type', async () => {
+    await setup(JSON.stringify({ routing: 'invalid' }));
     expect(() => readConfig(tmpDir)).toThrow('"routing" in void.json must be an object');
-    cleanup();
+    await cleanup();
   });
 
-  it('accepts empty routing object', () => {
-    setup(JSON.stringify({ routing: {} }));
+  it('accepts empty routing object', async () => {
+    await setup(JSON.stringify({ routing: {} }));
     const config = readConfig(tmpDir);
     expect(config.routing).toEqual({});
-    cleanup();
+    await cleanup();
   });
 
-  it('accepts build command string', () => {
-    setup(JSON.stringify({ inference: { build: 'nuxt build' } }));
+  it('accepts build command string', async () => {
+    await setup(JSON.stringify({ inference: { build: 'nuxt build' } }));
     const config = readConfig(tmpDir);
     expect(config.inference?.build).toBe('nuxt build');
-    cleanup();
+    await cleanup();
   });
 
-  it('throws on non-string build', () => {
-    setup(JSON.stringify({ inference: { build: true } }));
+  it('throws on non-string build', async () => {
+    await setup(JSON.stringify({ inference: { build: true } }));
     expect(() => readConfig(tmpDir)).toThrow('"inference.build" in void.json must be a string');
-    cleanup();
+    await cleanup();
   });
 
-  it('accepts routing.prerender paths', () => {
-    setup(JSON.stringify({ routing: { prerender: ['/', '/about', '/docs/intro'] } }));
+  it('accepts routing.prerender paths', async () => {
+    await setup(JSON.stringify({ routing: { prerender: ['/', '/about', '/docs/intro'] } }));
     const config = readConfig(tmpDir);
     expect(config.routing?.prerender).toEqual(['/', '/about', '/docs/intro']);
-    cleanup();
+    await cleanup();
   });
 
-  it('throws on non-array routing.prerender', () => {
-    setup(JSON.stringify({ routing: { prerender: '/about' } }));
+  it('throws on non-array routing.prerender', async () => {
+    await setup(JSON.stringify({ routing: { prerender: '/about' } }));
     expect(() => readConfig(tmpDir)).toThrow('"routing.prerender" in void.json must be an array');
-    cleanup();
+    await cleanup();
   });
 
-  it('throws on routing.prerender path not starting with /', () => {
-    setup(JSON.stringify({ routing: { prerender: ['about'] } }));
+  it('throws on routing.prerender path not starting with /', async () => {
+    await setup(JSON.stringify({ routing: { prerender: ['about'] } }));
     expect(() => readConfig(tmpDir)).toThrow('must start with "/"');
-    cleanup();
+    await cleanup();
   });
 
-  it('accepts scanDirs as array of strings', () => {
-    setup(JSON.stringify({ inference: { scanDirs: ['src', 'lib', 'server'] } }));
+  it('accepts scanDirs as array of strings', async () => {
+    await setup(JSON.stringify({ inference: { scanDirs: ['src', 'lib', 'server'] } }));
     const config = readConfig(tmpDir);
     expect(config.inference?.scanDirs).toEqual(['src', 'lib', 'server']);
-    cleanup();
+    await cleanup();
   });
 
-  it('throws on non-array scanDirs', () => {
-    setup(JSON.stringify({ inference: { scanDirs: 'src' } }));
+  it('throws on non-array scanDirs', async () => {
+    await setup(JSON.stringify({ inference: { scanDirs: 'src' } }));
     expect(() => readConfig(tmpDir)).toThrow('"inference.scanDirs" in void.json must be an array');
-    cleanup();
+    await cleanup();
   });
 
-  it('throws on absolute path in scanDirs', () => {
-    setup(JSON.stringify({ inference: { scanDirs: ['/etc/passwd'] } }));
+  it('throws on absolute path in scanDirs', async () => {
+    await setup(JSON.stringify({ inference: { scanDirs: ['/etc/passwd'] } }));
     expect(() => readConfig(tmpDir)).toThrow('must be a relative directory');
-    cleanup();
+    await cleanup();
   });
 
-  it('throws on parent traversal in scanDirs', () => {
-    setup(JSON.stringify({ inference: { scanDirs: ['../secrets'] } }));
+  it('throws on parent traversal in scanDirs', async () => {
+    await setup(JSON.stringify({ inference: { scanDirs: ['../secrets'] } }));
     expect(() => readConfig(tmpDir)).toThrow('must be a relative directory');
-    cleanup();
+    await cleanup();
   });
 });
 
 describe('top-level ai config validation', () => {
-  it('accepts an ai.gateway string', () => {
-    setup(JSON.stringify({ ai: { gateway: 'my-gateway' } }));
+  it('accepts an ai.gateway string', async () => {
+    await setup(JSON.stringify({ ai: { gateway: 'my-gateway' } }));
     const config = readConfig(tmpDir);
     expect(config.ai?.gateway).toBe('my-gateway');
-    cleanup();
+    await cleanup();
   });
 
-  it('accepts an empty top-level ai object', () => {
-    setup(JSON.stringify({ ai: {} }));
+  it('accepts an empty top-level ai object', async () => {
+    await setup(JSON.stringify({ ai: {} }));
     const config = readConfig(tmpDir);
     expect(config.ai).toEqual({});
-    cleanup();
+    await cleanup();
   });
 
-  it('throws when ai is not an object (string)', () => {
-    setup(JSON.stringify({ ai: 'my-gateway' }));
+  it('throws when ai is not an object (string)', async () => {
+    await setup(JSON.stringify({ ai: 'my-gateway' }));
     expect(() => readConfig(tmpDir)).toThrow('"ai" in void.json must be an object');
-    cleanup();
+    await cleanup();
   });
 
-  it('throws when ai is an array', () => {
-    setup(JSON.stringify({ ai: ['my-gateway'] }));
+  it('throws when ai is an array', async () => {
+    await setup(JSON.stringify({ ai: ['my-gateway'] }));
     expect(() => readConfig(tmpDir)).toThrow('"ai" in void.json must be an object');
-    cleanup();
+    await cleanup();
   });
 
-  it('throws when ai.gateway is not a string', () => {
-    setup(JSON.stringify({ ai: { gateway: 123 } }));
+  it('throws when ai.gateway is not a string', async () => {
+    await setup(JSON.stringify({ ai: { gateway: 123 } }));
     expect(() => readConfig(tmpDir)).toThrow(
       '"ai.gateway" in void.json must be a non-empty string',
     );
-    cleanup();
+    await cleanup();
   });
 
-  it('throws when ai.gateway is an empty string', () => {
-    setup(JSON.stringify({ ai: { gateway: '' } }));
+  it('throws when ai.gateway is an empty string', async () => {
+    await setup(JSON.stringify({ ai: { gateway: '' } }));
     expect(() => readConfig(tmpDir)).toThrow(
       '"ai.gateway" in void.json must be a non-empty string',
     );
-    cleanup();
+    await cleanup();
   });
 
-  it('rejects an unknown ai.* key', () => {
-    setup(JSON.stringify({ ai: { gateway: 'gw', provider: 'openai' } }));
+  it('rejects an unknown ai.* key', async () => {
+    await setup(JSON.stringify({ ai: { gateway: 'gw', provider: 'openai' } }));
     expect(() => readConfig(tmpDir)).toThrow("Unknown key 'ai.provider'");
-    cleanup();
+    await cleanup();
   });
 
-  it('allows ai.gateway and inference.bindings.ai to coexist', () => {
-    setup(
+  it('allows ai.gateway and inference.bindings.ai to coexist', async () => {
+    await setup(
       JSON.stringify({
         ai: { gateway: 'my-gw' },
         inference: { bindings: { ai: true } },
@@ -834,15 +839,15 @@ describe('top-level ai config validation', () => {
     const config = readConfig(tmpDir);
     expect(config.ai?.gateway).toBe('my-gw');
     expect(config.inference?.bindings?.ai).toBe(true);
-    cleanup();
+    await cleanup();
   });
 });
 
 describe('readConfig migration errors', () => {
-  it('throws when auth is not an object', () => {
-    setup(JSON.stringify({ auth: ['github'] }));
+  it('throws when auth is not an object', async () => {
+    await setup(JSON.stringify({ auth: ['github'] }));
     expect(() => readConfig(tmpDir)).toThrow('"auth" in void.json must be an object');
-    cleanup();
+    await cleanup();
   });
 
   it.each([
@@ -857,27 +862,27 @@ describe('readConfig migration errors', () => {
     ['appType', 'spa', '"appType" has moved to "inference.appType"'],
     ['outputDir', 'dist', '"outputDir" has moved to "inference.outputDir"'],
     ['revalidate', 60, '"revalidate" has moved to "routing.revalidate"'],
-  ])('throws a migration error for the old %s key', (key, value, message) => {
-    setup(JSON.stringify({ [key]: value }));
+  ])('throws a migration error for the old %s key', async (key, value, message) => {
+    await setup(JSON.stringify({ [key]: value }));
     expect(() => readConfig(tmpDir)).toThrow(message);
-    cleanup();
+    await cleanup();
   });
 });
 
 describe('readConfig target', () => {
-  it('accepts valid target values', () => {
+  it('accepts valid target values', async () => {
     for (const target of ['cloudflare', 'node', 'bun', 'deno']) {
-      setup(JSON.stringify({ target }));
+      await setup(JSON.stringify({ target }));
       const config = readConfig(tmpDir);
       expect(config.target).toBe(target);
-      cleanup();
+      await cleanup();
     }
   });
 
-  it('rejects invalid target value', () => {
-    setup(JSON.stringify({ target: 'lambda' }));
+  it('rejects invalid target value', async () => {
+    await setup(JSON.stringify({ target: 'lambda' }));
     expect(() => readConfig(tmpDir)).toThrow('"target" in void.json must be one of');
-    cleanup();
+    await cleanup();
   });
 
   it('isNodeTarget recognizes node, bun and deno', () => {
@@ -890,22 +895,24 @@ describe('readConfig target', () => {
 });
 
 describe('readConfig redirects', () => {
-  it('accepts redirects with string destinations', () => {
-    setup(JSON.stringify({ routing: { redirects: { '/old': '/new' } } }));
+  it('accepts redirects with string destinations', async () => {
+    await setup(JSON.stringify({ routing: { redirects: { '/old': '/new' } } }));
     const config = readConfig(tmpDir);
     expect(config.routing?.redirects).toEqual({ '/old': '/new' });
-    cleanup();
+    await cleanup();
   });
 
-  it('accepts redirects with object destinations', () => {
-    setup(JSON.stringify({ routing: { redirects: { '/old': { to: '/new', status: 301 } } } }));
+  it('accepts redirects with object destinations', async () => {
+    await setup(
+      JSON.stringify({ routing: { redirects: { '/old': { to: '/new', status: 301 } } } }),
+    );
     const config = readConfig(tmpDir);
     expect(config.routing?.redirects).toEqual({ '/old': { to: '/new', status: 301 } });
-    cleanup();
+    await cleanup();
   });
 
-  it('accepts mixed string and object destinations', () => {
-    setup(
+  it('accepts mixed string and object destinations', async () => {
+    await setup(
       JSON.stringify({
         routing: {
           redirects: {
@@ -920,56 +927,64 @@ describe('readConfig redirects', () => {
       '/a': '/b',
       '/c': { to: '/d', status: 308 },
     });
-    cleanup();
+    await cleanup();
   });
 
-  it('throws on redirect source not starting with /', () => {
-    setup(JSON.stringify({ routing: { redirects: { old: '/new' } } }));
+  it('throws on redirect source not starting with /', async () => {
+    await setup(JSON.stringify({ routing: { redirects: { old: '/new' } } }));
     expect(() => readConfig(tmpDir)).toThrow('must start with "/"');
-    cleanup();
+    await cleanup();
   });
 
-  it('throws on invalid redirects type', () => {
-    setup(JSON.stringify({ routing: { redirects: ['/old', '/new'] } }));
+  it('throws on invalid redirects type', async () => {
+    await setup(JSON.stringify({ routing: { redirects: ['/old', '/new'] } }));
     expect(() => readConfig(tmpDir)).toThrow('"routing.redirects" in void.json must be an object');
-    cleanup();
+    await cleanup();
   });
 
-  it('throws on invalid destination type', () => {
-    setup(JSON.stringify({ routing: { redirects: { '/old': 42 } } }));
+  it('throws on invalid destination type', async () => {
+    await setup(JSON.stringify({ routing: { redirects: { '/old': 42 } } }));
     expect(() => readConfig(tmpDir)).toThrow('must be a string or an object');
-    cleanup();
+    await cleanup();
   });
 
-  it("throws on missing 'to' in object destination", () => {
-    setup(JSON.stringify({ routing: { redirects: { '/old': { status: 301 } } } }));
+  it("throws on missing 'to' in object destination", async () => {
+    await setup(JSON.stringify({ routing: { redirects: { '/old': { status: 301 } } } }));
     expect(() => readConfig(tmpDir)).toThrow('must have a "to" string');
-    cleanup();
+    await cleanup();
   });
 
-  it('throws on invalid status code', () => {
-    setup(JSON.stringify({ routing: { redirects: { '/old': { to: '/new', status: 200 } } } }));
+  it('throws on invalid status code', async () => {
+    await setup(
+      JSON.stringify({ routing: { redirects: { '/old': { to: '/new', status: 200 } } } }),
+    );
     expect(() => readConfig(tmpDir)).toThrow('must be 301, 302, 303, 307, or 308');
-    cleanup();
+    await cleanup();
   });
 
-  it('accepts status 303', () => {
-    setup(JSON.stringify({ routing: { redirects: { '/old': { to: '/new', status: 303 } } } }));
+  it('accepts status 303', async () => {
+    await setup(
+      JSON.stringify({ routing: { redirects: { '/old': { to: '/new', status: 303 } } } }),
+    );
     const config = readConfig(tmpDir);
     expect(config.routing?.redirects).toEqual({ '/old': { to: '/new', status: 303 } });
-    cleanup();
+    await cleanup();
   });
 
-  it('schema.json redirect status enum matches VALID_REDIRECT_STATUSES', () => {
-    const schema = JSON.parse(readFileSync(join(import.meta.dirname, '../../schema.json'), 'utf8'));
+  it('schema.json redirect status enum matches VALID_REDIRECT_STATUSES', async () => {
+    const schema = JSON.parse(
+      await readFile(join(import.meta.dirname, '../../schema.json'), 'utf8'),
+    );
     const schemaEnum: Array<number> =
       schema.properties.routing.properties.redirects.patternProperties['^(/|https://)'].oneOf[1]
         .properties.status.enum;
     expect(new Set(schemaEnum)).toEqual(VALID_REDIRECT_STATUSES);
   });
 
-  it('schema.json revalidate key pattern matches runtime validation', () => {
-    const schema = JSON.parse(readFileSync(join(import.meta.dirname, '../../schema.json'), 'utf8'));
+  it('schema.json revalidate key pattern matches runtime validation', async () => {
+    const schema = JSON.parse(
+      await readFile(join(import.meta.dirname, '../../schema.json'), 'utf8'),
+    );
     const forms = schema.properties.routing.properties.revalidate.oneOf as Array<{
       type?: string;
       patternProperties?: Record<string, unknown>;
@@ -985,8 +1000,10 @@ describe('readConfig redirects', () => {
     }
   });
 
-  it('schema.json sourceDir pattern matches runtime validation', () => {
-    const schema = JSON.parse(readFileSync(join(import.meta.dirname, '../../schema.json'), 'utf8'));
+  it('schema.json sourceDir pattern matches runtime validation', async () => {
+    const schema = JSON.parse(
+      await readFile(join(import.meta.dirname, '../../schema.json'), 'utf8'),
+    );
     const sourceDirPattern = new RegExp(schema.properties.sourceDir.pattern);
 
     for (const value of ['src', 'app/server', './src', 's']) {
@@ -1009,8 +1026,10 @@ describe('readConfig redirects', () => {
     }
   });
 
-  it('schema.json rewrite/fallback dest pattern rejects protocol-relative "//"', () => {
-    const schema = JSON.parse(readFileSync(join(import.meta.dirname, '../../schema.json'), 'utf8'));
+  it('schema.json rewrite/fallback dest pattern rejects protocol-relative "//"', async () => {
+    const schema = JSON.parse(
+      await readFile(join(import.meta.dirname, '../../schema.json'), 'utf8'),
+    );
     for (const field of ['rewrites', 'fallbacks']) {
       const destPattern = new RegExp(
         schema.properties.routing.properties[field].patternProperties['^(/|https://)'].pattern,
@@ -1024,8 +1043,10 @@ describe('readConfig redirects', () => {
     }
   });
 
-  it('schema.json worker.limits.cpu_ms bounds match runtime validation', () => {
-    const schema = JSON.parse(readFileSync(join(import.meta.dirname, '../../schema.json'), 'utf8'));
+  it('schema.json worker.limits.cpu_ms bounds match runtime validation', async () => {
+    const schema = JSON.parse(
+      await readFile(join(import.meta.dirname, '../../schema.json'), 'utf8'),
+    );
     const limits = schema.properties.worker.properties.limits;
     expect(limits.type).toBe('object');
     expect(limits.additionalProperties).toBe(false);
@@ -1035,9 +1056,9 @@ describe('readConfig redirects', () => {
     expect(limits.properties.cpu_ms.maximum).toBe(300_000);
   });
 
-  it('publishes schema.json as a package file and subpath export', () => {
+  it('publishes schema.json as a package file and subpath export', async () => {
     const packageJson = JSON.parse(
-      readFileSync(join(import.meta.dirname, '../../package.json'), 'utf8'),
+      await readFile(join(import.meta.dirname, '../../package.json'), 'utf8'),
     );
 
     expect(packageJson.files).toContain('schema.json');
@@ -1046,18 +1067,18 @@ describe('readConfig redirects', () => {
 });
 
 describe('routing.rewrites and routing.fallbacks validation', () => {
-  it('accepts static rewrites without wildcards', () => {
-    setup(JSON.stringify({ routing: { rewrites: { '/docs': '/en/docs' } } }));
+  it('accepts static rewrites without wildcards', async () => {
+    await setup(JSON.stringify({ routing: { rewrites: { '/docs': '/en/docs' } } }));
     const config = readConfig(tmpDir);
     expect(config.routing?.rewrites).toEqual({ '/docs': '/en/docs' });
-    cleanup();
+    await cleanup();
   });
 
-  it('accepts valid fallbacks', () => {
-    setup(JSON.stringify({ routing: { fallbacks: { '/*': '/index.html' } } }));
+  it('accepts valid fallbacks', async () => {
+    await setup(JSON.stringify({ routing: { fallbacks: { '/*': '/index.html' } } }));
     const config = readConfig(tmpDir);
     expect(config.routing?.fallbacks).toEqual({ '/*': '/index.html' });
-    cleanup();
+    await cleanup();
   });
 
   describe.each(['rewrites', 'fallbacks'])('routing.%s', (field) => {
@@ -1068,10 +1089,10 @@ describe('routing.rewrites and routing.fallbacks validation', () => {
       [{ '/docs': 'en/docs' }, 'must start with "/"'],
       [{ '/docs': '/en/docs?lang=en' }, 'must not contain "?"'],
       [{ '/docs': '//evil.com/x' }, 'must not start with "//"'],
-    ])('rejects %j', (rules, message) => {
-      setup(JSON.stringify({ routing: { [field]: rules } }));
+    ])('rejects %j', async (rules, message) => {
+      await setup(JSON.stringify({ routing: { [field]: rules } }));
       expect(() => readConfig(tmpDir)).toThrow(message);
-      cleanup();
+      await cleanup();
     });
   });
 });
@@ -1079,37 +1100,37 @@ describe('routing.rewrites and routing.fallbacks validation', () => {
 describe('routing.redirects protocol-relative guard', () => {
   // Redirects legitimately support external destinations ("https://..."), so
   // the guard only applies when the destination is an internal path ("/..").
-  it('throws on string destination starting with "//"', () => {
-    setup(JSON.stringify({ routing: { redirects: { '/old': '//evil.com/new' } } }));
+  it('throws on string destination starting with "//"', async () => {
+    await setup(JSON.stringify({ routing: { redirects: { '/old': '//evil.com/new' } } }));
     expect(() => readConfig(tmpDir)).toThrow('must not start with "//"');
-    cleanup();
+    await cleanup();
   });
 
-  it('throws on object destination with `to` starting with "//"', () => {
-    setup(
+  it('throws on object destination with `to` starting with "//"', async () => {
+    await setup(
       JSON.stringify({
         routing: { redirects: { '/old': { to: '//evil.com/new', status: 301 } } },
       }),
     );
     expect(() => readConfig(tmpDir)).toThrow('must not start with "//"');
-    cleanup();
+    await cleanup();
   });
 
-  it('still accepts explicit "https://" external destinations', () => {
-    setup(
+  it('still accepts explicit "https://" external destinations', async () => {
+    await setup(
       JSON.stringify({
         routing: { redirects: { '/old': 'https://example.com/new' } },
       }),
     );
     const config = readConfig(tmpDir);
     expect(config.routing?.redirects).toEqual({ '/old': 'https://example.com/new' });
-    cleanup();
+    await cleanup();
   });
 });
 
 describe('routing rules: host-prefixed sources', () => {
-  it('accepts a redirect with https:// prefixed source and emits host on rule', () => {
-    setup(
+  it('accepts a redirect with https:// prefixed source and emits host on rule', async () => {
+    await setup(
       JSON.stringify({
         routing: { redirects: { 'https://www.foo.com/*': 'https://foo.com/:splat' } },
       }),
@@ -1125,20 +1146,22 @@ describe('routing rules: host-prefixed sources', () => {
         origin: 'void.config.ts#routing.redirects',
       },
     ]);
-    cleanup();
+    await cleanup();
   });
 
-  it('lowercases mixed-case host on redirect source', () => {
-    setup(JSON.stringify({ routing: { redirects: { 'https://WWW.FOO.COM/about': '/new' } } }));
+  it('lowercases mixed-case host on redirect source', async () => {
+    await setup(
+      JSON.stringify({ routing: { redirects: { 'https://WWW.FOO.COM/about': '/new' } } }),
+    );
     const config = readConfig(tmpDir);
     const rules = convertRedirectsConfig(config.routing?.redirects);
     expect(rules?.[0].host).toBe('www.foo.com');
     expect(rules?.[0].source).toBe('/about');
-    cleanup();
+    await cleanup();
   });
 
-  it('accepts a rewrite with https:// prefixed source', () => {
-    setup(
+  it('accepts a rewrite with https:// prefixed source', async () => {
+    await setup(
       JSON.stringify({ routing: { rewrites: { 'https://app.foo.com/api/*': '/api/:splat' } } }),
     );
     const config = readConfig(tmpDir);
@@ -1150,11 +1173,13 @@ describe('routing rules: host-prefixed sources', () => {
       force: true,
       host: 'app.foo.com',
     });
-    cleanup();
+    await cleanup();
   });
 
-  it('accepts a fallback with https:// prefixed source', () => {
-    setup(JSON.stringify({ routing: { fallbacks: { 'https://app.foo.com/*': '/index.html' } } }));
+  it('accepts a fallback with https:// prefixed source', async () => {
+    await setup(
+      JSON.stringify({ routing: { fallbacks: { 'https://app.foo.com/*': '/index.html' } } }),
+    );
     const config = readConfig(tmpDir);
     const rules = convertFallbacksConfig(config.routing?.fallbacks);
     expect(rules?.[0]).toMatchObject({
@@ -1164,53 +1189,53 @@ describe('routing rules: host-prefixed sources', () => {
       force: false,
       host: 'app.foo.com',
     });
-    cleanup();
+    await cleanup();
   });
 
-  it('omits host when source is path-only', () => {
-    setup(JSON.stringify({ routing: { redirects: { '/old': '/new' } } }));
+  it('omits host when source is path-only', async () => {
+    await setup(JSON.stringify({ routing: { redirects: { '/old': '/new' } } }));
     const config = readConfig(tmpDir);
     const rules = convertRedirectsConfig(config.routing?.redirects);
     expect(rules?.[0]).not.toHaveProperty('host');
-    cleanup();
+    await cleanup();
   });
 
-  it('rejects http:// source on redirect', () => {
-    setup(JSON.stringify({ routing: { redirects: { 'http://www.foo.com/*': '/x' } } }));
+  it('rejects http:// source on redirect', async () => {
+    await setup(JSON.stringify({ routing: { redirects: { 'http://www.foo.com/*': '/x' } } }));
     expect(() => readConfig(tmpDir)).toThrow(/http:\/\//);
-    cleanup();
+    await cleanup();
   });
 
-  it('rejects protocol-relative // source on redirect', () => {
-    setup(JSON.stringify({ routing: { redirects: { '//www.foo.com/*': '/x' } } }));
+  it('rejects protocol-relative // source on redirect', async () => {
+    await setup(JSON.stringify({ routing: { redirects: { '//www.foo.com/*': '/x' } } }));
     expect(() => readConfig(tmpDir)).toThrow(/protocol-relative/);
-    cleanup();
+    await cleanup();
   });
 
-  it('rejects non-literal host (wildcard)', () => {
-    setup(JSON.stringify({ routing: { redirects: { 'https://*.foo.com/*': '/x' } } }));
+  it('rejects non-literal host (wildcard)', async () => {
+    await setup(JSON.stringify({ routing: { redirects: { 'https://*.foo.com/*': '/x' } } }));
     expect(() => readConfig(tmpDir)).toThrow(/literal hostname/);
-    cleanup();
+    await cleanup();
   });
 
-  it('rejects host with port', () => {
-    setup(JSON.stringify({ routing: { redirects: { 'https://www.foo.com:8080/*': '/x' } } }));
+  it('rejects host with port', async () => {
+    await setup(JSON.stringify({ routing: { redirects: { 'https://www.foo.com:8080/*': '/x' } } }));
     expect(() => readConfig(tmpDir)).toThrow(/literal hostname/);
-    cleanup();
+    await cleanup();
   });
 
-  it('rejects host with userinfo', () => {
-    setup(JSON.stringify({ routing: { redirects: { 'https://user@www.foo.com/*': '/x' } } }));
+  it('rejects host with userinfo', async () => {
+    await setup(JSON.stringify({ routing: { redirects: { 'https://user@www.foo.com/*': '/x' } } }));
     expect(() => readConfig(tmpDir)).toThrow(/literal hostname/);
-    cleanup();
+    await cleanup();
   });
 
-  it('treats https://host (no path) as https://host/', () => {
-    setup(JSON.stringify({ routing: { redirects: { 'https://www.foo.com': '/x' } } }));
+  it('treats https://host (no path) as https://host/', async () => {
+    await setup(JSON.stringify({ routing: { redirects: { 'https://www.foo.com': '/x' } } }));
     const config = readConfig(tmpDir);
     const rules = convertRedirectsConfig(config.routing?.redirects);
     expect(rules?.[0]).toMatchObject({ source: '/', host: 'www.foo.com' });
-    cleanup();
+    await cleanup();
   });
 });
 
@@ -1224,17 +1249,17 @@ describe('duplicate "*" wildcards in rule sources', () => {
     ['fallback source', { fallbacks: { '/*/*': '/index.html' } }],
     ['header pattern', { headers: { '/assets/*/img/*': ['Cache-Control: no-cache'] } }],
     ['revalidateQueryAllowlist pattern', { revalidateQueryAllowlist: { '/a/*/b/*': ['q'] } }],
-  ])('rejects a %s with two "*"', (_kind, routing) => {
-    setup(JSON.stringify({ routing }));
+  ])('rejects a %s with two "*"', async (_kind, routing) => {
+    await setup(JSON.stringify({ routing }));
     expect(() => readConfig(tmpDir)).toThrow('must contain at most one "*" wildcard');
-    cleanup();
+    await cleanup();
   });
 
-  it('accepts a source with exactly one "*"', () => {
-    setup(JSON.stringify({ routing: { rewrites: { '/docs/*': '/en/docs/:splat' } } }));
+  it('accepts a source with exactly one "*"', async () => {
+    await setup(JSON.stringify({ routing: { rewrites: { '/docs/*': '/en/docs/:splat' } } }));
     const config = readConfig(tmpDir);
     expect(config.routing?.rewrites).toEqual({ '/docs/*': '/en/docs/:splat' });
-    cleanup();
+    await cleanup();
   });
 
   // `countSplats` only counts anonymous `*` wildcards. The `*` that terminates
@@ -1267,10 +1292,10 @@ describe('duplicate "*" wildcards in rule sources', () => {
     });
   });
 
-  it('accepts a rewrite combining ":name*" and "*"', () => {
+  it('accepts a rewrite combining ":name*" and "*"', async () => {
     // `:id*` → `(?<id>.*)` and `*` → `(?<splat>.*)` are distinct named groups.
     // The validator must not reject this pattern as a duplicate-splat pattern.
-    setup(
+    await setup(
       JSON.stringify({
         routing: { rewrites: { '/users/:id*/files/*': '/v2/:id/files/:splat' } },
       }),
@@ -1279,41 +1304,41 @@ describe('duplicate "*" wildcards in rule sources', () => {
     expect(config.routing?.rewrites).toEqual({
       '/users/:id*/files/*': '/v2/:id/files/:splat',
     });
-    cleanup();
+    await cleanup();
   });
 
-  it('rejects a redirect with two ":name" tokens sharing an identifier', () => {
+  it('rejects a redirect with two ":name" tokens sharing an identifier', async () => {
     // `/:id/:id` would compile to `(?<id>...)/(?<id>...)`, which throws
     // `SyntaxError: Duplicate capture group name` at request time. The
     // validator must reject this at config-read time.
-    setup(JSON.stringify({ routing: { redirects: { '/:id/:id': '/x' } } }));
+    await setup(JSON.stringify({ routing: { redirects: { '/:id/:id': '/x' } } }));
     expect(() => readConfig(tmpDir)).toThrow(/duplicate capture group name/);
-    cleanup();
+    await cleanup();
   });
 
-  it('rejects a rewrite with ":splat" colliding with a bare "*"', () => {
+  it('rejects a rewrite with ":splat" colliding with a bare "*"', async () => {
     // The bare `*` emits `(?<splat>.*)`; an explicit `:splat` token also
     // emits a `<splat>` group. Both compile to a duplicate group name.
-    setup(JSON.stringify({ routing: { rewrites: { '/:splat/*': '/x' } } }));
+    await setup(JSON.stringify({ routing: { rewrites: { '/:splat/*': '/x' } } }));
     expect(() => readConfig(tmpDir)).toThrow(/duplicate capture group name/);
-    cleanup();
+    await cleanup();
   });
 
-  it('rejects a fallback with two ":name*" tokens sharing an identifier', () => {
+  it('rejects a fallback with two ":name*" tokens sharing an identifier', async () => {
     // `/:rest{splat-suffix}/:rest{splat-suffix}` would emit two `<rest>` groups.
-    setup(
+    await setup(
       JSON.stringify({
         routing: { fallbacks: { '/api/:rest*/v2/:rest*': '/index.html' } },
       }),
     );
     expect(() => readConfig(tmpDir)).toThrow(/duplicate capture group name/);
-    cleanup();
+    await cleanup();
   });
 });
 
 describe('routing.revalidateQueryAllowlist validation', () => {
-  it('accepts path-pattern arrays', () => {
-    setup(
+  it('accepts path-pattern arrays', async () => {
+    await setup(
       JSON.stringify({
         routing: {
           revalidateQueryAllowlist: {
@@ -1330,27 +1355,27 @@ describe('routing.revalidateQueryAllowlist validation', () => {
       '/products/*': ['variant'],
       '*': [],
     });
-    cleanup();
+    await cleanup();
   });
 
-  it('throws when allowlist is not an object', () => {
-    setup(JSON.stringify({ routing: { revalidateQueryAllowlist: ['/search'] } }));
+  it('throws when allowlist is not an object', async () => {
+    await setup(JSON.stringify({ routing: { revalidateQueryAllowlist: ['/search'] } }));
     expect(() => readConfig(tmpDir)).toThrow(
       '"routing.revalidateQueryAllowlist" in void.json must be an object',
     );
-    cleanup();
+    await cleanup();
   });
 
-  it('throws when pattern does not start with /', () => {
-    setup(JSON.stringify({ routing: { revalidateQueryAllowlist: { search: ['q'] } } }));
+  it('throws when pattern does not start with /', async () => {
+    await setup(JSON.stringify({ routing: { revalidateQueryAllowlist: { search: ['q'] } } }));
     expect(() => readConfig(tmpDir)).toThrow('must start with "/" or be "*"');
-    cleanup();
+    await cleanup();
   });
 
-  it('throws when params are not string arrays', () => {
-    setup(JSON.stringify({ routing: { revalidateQueryAllowlist: { '/search': ['q', 1] } } }));
+  it('throws when params are not string arrays', async () => {
+    await setup(JSON.stringify({ routing: { revalidateQueryAllowlist: { '/search': ['q', 1] } } }));
     expect(() => readConfig(tmpDir)).toThrow('must be an array of strings');
-    cleanup();
+    await cleanup();
   });
 });
 
@@ -1633,31 +1658,31 @@ describe('lintDestinationSplats', () => {
 });
 
 describe('database config', () => {
-  it('defaults to sqlite when omitted', () => {
-    setup('{}');
+  it('defaults to sqlite when omitted', async () => {
+    await setup('{}');
     const config = readConfig(tmpDir);
     expect(getDatabaseDialect(config)).toBe('sqlite');
-    cleanup();
+    await cleanup();
   });
 
-  it('accepts pg', () => {
-    setup(JSON.stringify({ database: 'pg' }));
+  it('accepts pg', async () => {
+    await setup(JSON.stringify({ database: 'pg' }));
     const config = readConfig(tmpDir);
     expect(getDatabaseDialect(config)).toBe('postgresql');
-    cleanup();
+    await cleanup();
   });
 
-  it('accepts mysql', () => {
-    setup(JSON.stringify({ database: 'mysql' }));
+  it('accepts mysql', async () => {
+    await setup(JSON.stringify({ database: 'mysql' }));
     const config = readConfig(tmpDir);
     expect(getDatabaseDialect(config)).toBe('mysql');
-    cleanup();
+    await cleanup();
   });
 
-  it('has no casing in the string form', () => {
-    setup(JSON.stringify({ database: 'pg' }));
+  it('has no casing in the string form', async () => {
+    await setup(JSON.stringify({ database: 'pg' }));
     expect(getDatabaseCasing(readConfig(tmpDir))).toBeUndefined();
-    cleanup();
+    await cleanup();
   });
 
   it.each([
@@ -1672,13 +1697,13 @@ describe('database config', () => {
     [{ readReplication: true }, 'sqlite', undefined],
     [{ readReplication: false }, 'sqlite', undefined],
     [{ dialect: 'sqlite', readReplication: true }, 'sqlite', undefined],
-  ])('accepts the object form %j', (database, dialect, casing) => {
-    setup(JSON.stringify({ database }));
+  ])('accepts the object form %j', async (database, dialect, casing) => {
+    await setup(JSON.stringify({ database }));
     const config = readConfig(tmpDir);
     expect(config.database).toEqual(database);
     expect(getDatabaseDialect(config)).toBe(dialect);
     expect(getDatabaseCasing(config)).toBe(casing);
-    cleanup();
+    await cleanup();
   });
 
   it.each([
@@ -1703,10 +1728,10 @@ describe('database config', () => {
       { dialect: 'pg', url: 'x' },
       "Unknown key 'database.url' in void.json. Valid: dialect, casing, readReplication, authDateType.",
     ],
-  ])('rejects %j', (database, message) => {
-    setup(JSON.stringify({ database }));
+  ])('rejects %j', async (database, message) => {
+    await setup(JSON.stringify({ database }));
     expect(() => readConfig(tmpDir)).toThrow(message);
-    cleanup();
+    await cleanup();
   });
 
   it('writes the string form unless a casing is set', () => {
@@ -1720,8 +1745,10 @@ describe('database config', () => {
     });
   });
 
-  it('schema.json database matches runtime validation', () => {
-    const schema = JSON.parse(readFileSync(join(import.meta.dirname, '../../schema.json'), 'utf8'));
+  it('schema.json database matches runtime validation', async () => {
+    const schema = JSON.parse(
+      await readFile(join(import.meta.dirname, '../../schema.json'), 'utf8'),
+    );
     const [shorthand, object] = schema.properties.database.oneOf;
     expect(shorthand.enum).toEqual(['pg', 'mysql']);
     expect(Object.keys(object.properties)).toEqual([
@@ -1774,48 +1801,48 @@ describe('resolveBindingNames', () => {
 });
 
 describe('top-level email config validation', () => {
-  it('accepts a bare email.from address', () => {
-    setup(JSON.stringify({ email: { from: 'noreply@mail.acme.com' } }));
+  it('accepts a bare email.from address', async () => {
+    await setup(JSON.stringify({ email: { from: 'noreply@mail.acme.com' } }));
     expect(readConfig(tmpDir).email?.from).toBe('noreply@mail.acme.com');
-    cleanup();
+    await cleanup();
   });
 
-  it('accepts email.from with a display name', () => {
-    setup(JSON.stringify({ email: { from: 'Acme <noreply@mail.acme.com>' } }));
+  it('accepts email.from with a display name', async () => {
+    await setup(JSON.stringify({ email: { from: 'Acme <noreply@mail.acme.com>' } }));
     expect(readConfig(tmpDir).email?.from).toBe('Acme <noreply@mail.acme.com>');
-    cleanup();
+    await cleanup();
   });
 
-  it('accepts email.from with a quoted display name', () => {
-    setup(JSON.stringify({ email: { from: '"Acme, Inc." <noreply@mail.acme.com>' } }));
+  it('accepts email.from with a quoted display name', async () => {
+    await setup(JSON.stringify({ email: { from: '"Acme, Inc." <noreply@mail.acme.com>' } }));
     expect(readConfig(tmpDir).email?.from).toBe('"Acme, Inc." <noreply@mail.acme.com>');
-    cleanup();
+    await cleanup();
   });
 
-  it('accepts an empty top-level email object', () => {
-    setup(JSON.stringify({ email: {} }));
+  it('accepts an empty top-level email object', async () => {
+    await setup(JSON.stringify({ email: {} }));
     expect(readConfig(tmpDir).email).toEqual({});
-    cleanup();
+    await cleanup();
   });
 
-  it('throws when email is not an object', () => {
-    setup(JSON.stringify({ email: 'noreply@mail.acme.com' }));
+  it('throws when email is not an object', async () => {
+    await setup(JSON.stringify({ email: 'noreply@mail.acme.com' }));
     expect(() => readConfig(tmpDir)).toThrow('"email" in void.json must be an object');
-    setup(JSON.stringify({ email: ['noreply@mail.acme.com'] }));
+    await setup(JSON.stringify({ email: ['noreply@mail.acme.com'] }));
     expect(() => readConfig(tmpDir)).toThrow('"email" in void.json must be an object');
-    cleanup();
+    await cleanup();
   });
 
-  it('throws when email.from is not a non-empty string', () => {
-    setup(JSON.stringify({ email: { from: 123 } }));
+  it('throws when email.from is not a non-empty string', async () => {
+    await setup(JSON.stringify({ email: { from: 123 } }));
     expect(() => readConfig(tmpDir)).toThrow(
       '"email.from" in void.json must be a non-empty string',
     );
-    setup(JSON.stringify({ email: { from: '' } }));
+    await setup(JSON.stringify({ email: { from: '' } }));
     expect(() => readConfig(tmpDir)).toThrow(
       '"email.from" in void.json must be a non-empty string',
     );
-    cleanup();
+    await cleanup();
   });
 
   // The same shapes `sendEmail()` refuses for `from`: no `@`, two addresses,
@@ -1830,22 +1857,24 @@ describe('top-level email config validation', () => {
     'noreply@mail.acme.com\r\nBcc: x@evil.example',
     'a@x.dev<b@evil.dev>',
     '"Acme <noreply@mail.acme.com>',
-  ])('rejects email.from %j', (from) => {
-    setup(JSON.stringify({ email: { from } }));
+  ])('rejects email.from %j', async (from) => {
+    await setup(JSON.stringify({ email: { from } }));
     expect(() => readConfig(tmpDir)).toThrow(
       '"email.from" in void.json must be a single email address, optionally with a display name',
     );
-    cleanup();
+    await cleanup();
   });
 
-  it('rejects an unknown email.* key', () => {
-    setup(JSON.stringify({ email: { from: 'noreply@mail.acme.com', domain: 'mail.acme.com' } }));
+  it('rejects an unknown email.* key', async () => {
+    await setup(
+      JSON.stringify({ email: { from: 'noreply@mail.acme.com', domain: 'mail.acme.com' } }),
+    );
     expect(() => readConfig(tmpDir)).toThrow("Unknown key 'email.domain'");
-    cleanup();
+    await cleanup();
   });
 
-  it('allows email.from and inference.bindings.email to coexist', () => {
-    setup(
+  it('allows email.from and inference.bindings.email to coexist', async () => {
+    await setup(
       JSON.stringify({
         email: { from: 'noreply@mail.acme.com' },
         inference: { bindings: { email: true } },
@@ -1854,6 +1883,6 @@ describe('top-level email config validation', () => {
     const config = readConfig(tmpDir);
     expect(config.email?.from).toBe('noreply@mail.acme.com');
     expect(config.inference?.bindings?.email).toBe(true);
-    cleanup();
+    await cleanup();
   });
 });

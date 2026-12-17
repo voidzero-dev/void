@@ -1,4 +1,5 @@
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { rmSync } from 'node:fs';
+import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vite-plus/test';
@@ -8,15 +9,15 @@ import {
   syncAuthTypesFile,
 } from '../../src/codegen/auth-types.ts';
 
-function withTempProject(setup: (root: string) => void): {
+async function withTempProject(setup: (root: string) => Promise<void> | void): Promise<{
   root: string;
   outDir: string;
   cleanup: () => void;
-} {
-  const root = mkdtempSync(join(tmpdir(), 'void-auth-codegen-'));
-  setup(root);
+}> {
+  const root = await mkdtemp(join(tmpdir(), 'void-auth-codegen-'));
+  await setup(root);
   const outDir = join(root, '.void');
-  mkdirSync(outDir, { recursive: true });
+  await mkdir(outDir, { recursive: true });
   return {
     root,
     outDir,
@@ -25,9 +26,9 @@ function withTempProject(setup: (root: string) => void): {
 }
 
 describe('syncAuthTypesFile', () => {
-  it('writes auth.d.ts when a config path is provided and removes it when null', () => {
-    const { root, outDir, cleanup } = withTempProject((r) => {
-      writeFileSync(join(r, 'auth.ts'), 'export default {};\n');
+  it('writes auth.d.ts when a config path is provided and removes it when null', async () => {
+    const { root, outDir, cleanup } = await withTempProject(async (r) => {
+      await writeFile(join(r, 'auth.ts'), 'export default {};\n');
     });
     try {
       expect(syncAuthTypesFile(join(root, 'auth.ts'), outDir)).toBe(true);
@@ -41,9 +42,9 @@ describe('syncAuthTypesFile', () => {
 });
 
 describe('generateAuthTypes', () => {
-  it('emits a module that fills the void/auth VoidAuthTypes registry', () => {
-    const { root, outDir, cleanup } = withTempProject((r) => {
-      writeFileSync(join(r, 'auth.ts'), 'export default {};');
+  it('emits a module that fills the void/auth VoidAuthTypes registry', async () => {
+    const { root, outDir, cleanup } = await withTempProject(async (r) => {
+      await writeFile(join(r, 'auth.ts'), 'export default {};');
     });
     try {
       const { dts } = generateAuthTypes(join(root, 'auth.ts'), outDir);

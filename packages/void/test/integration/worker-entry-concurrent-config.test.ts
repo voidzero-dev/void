@@ -1,5 +1,5 @@
 import type { ChildProcess } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFile, writeFile } from 'node:fs/promises';
 import { request } from 'node:http';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vite-plus/test';
@@ -52,9 +52,9 @@ describe('worker entry shared between Void plugin instances', () => {
   // and share .void/entry.ts. Here a second plugin instance is created after this server scanned
   // its routes and before the Cloudflare plugin reads the Worker's exports.
   it('keeps WebSocket Durable Object exports when another instance loads the config', async () => {
-    fixture = createIsolatedPlayground(ROOT, 'playground/websockets');
+    fixture = await createIsolatedPlayground(ROOT, 'playground/websockets');
     const configPath = join(fixture.root, 'vite.config.ts');
-    const config = readFileSync(configPath, 'utf8').replace(
+    const config = (await readFile(configPath, 'utf8')).replace(
       'plugins: [voidPlugin(), voidReact()],',
       `plugins: [
     voidPlugin(),
@@ -66,7 +66,7 @@ describe('worker entry shared between Void plugin instances', () => {
   ],`,
     );
     expect(config).toContain('test:another-config-load');
-    writeFileSync(configPath, config);
+    await writeFile(configPath, config);
 
     const server = await startServer((port) => {
       child = spawnFixtureServer(fixture!.root, 'dev', port);
@@ -75,7 +75,7 @@ describe('worker entry shared between Void plugin instances', () => {
 
     expect(await upgradeStatus(`${server.base}/ws/notifications`)).toBe(101);
     expect(server.output()).not.toContain('no such Durable Object class is exported');
-    expect(readFileSync(join(fixture.root, '.void', 'entry.ts'), 'utf8')).toContain(
+    expect(await readFile(join(fixture.root, '.void', 'entry.ts'), 'utf8')).toContain(
       'WsNotificationsWs',
     );
   }, 60_000);

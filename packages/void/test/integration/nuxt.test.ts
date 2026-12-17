@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type spawn from 'cross-spawn';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
@@ -10,13 +10,14 @@ import {
   startServer,
 } from '../../../../test/integration-helpers.ts';
 import type { IsolatedPlayground } from '../../../../test/integration-helpers.ts';
+import { pathExists } from '../../../../test/path-exists.ts';
 
 const ROOT = join(import.meta.dirname, '..', '..', '..', '..');
 let DEV_BASE: string;
 
-function removeWranglerConfig(root: string) {
-  rmSync(join(root, 'wrangler.jsonc'), { force: true });
-  rmSync(join(root, 'wrangler.json'), { force: true });
+async function removeWranglerConfig(root: string) {
+  await rm(join(root, 'wrangler.jsonc'), { force: true });
+  await rm(join(root, 'wrangler.json'), { force: true });
 }
 
 describe(
@@ -28,16 +29,16 @@ describe(
 
     beforeAll(
       async () => {
-        fixture = createIsolatedPlayground(ROOT, 'playground/nuxt');
-        writeFileSync(
+        fixture = await createIsolatedPlayground(ROOT, 'playground/nuxt');
+        await writeFile(
           join(fixture.root, 'server/api/flags.get.ts'),
           "import { defineFlags } from 'void/flags';\n" +
             'const flags = defineFlags({ checkout: false });\n' +
             "export default defineEventHandler(async () => ({ value: await flags.getBoolean('checkout') }));\n",
         );
         // Dev must generate the inferred binding config itself in a fresh fixture.
-        rmSync(join(fixture.root, '.void-wrangler.jsonc'), { force: true });
-        removeWranglerConfig(fixture.root);
+        await rm(join(fixture.root, '.void-wrangler.jsonc'), { force: true });
+        await removeWranglerConfig(fixture.root);
 
         // Nuxt has no strict port option: if its port is taken, it moves to a random port
         // without saying so, and this start times out instead of retrying. It also prints no
@@ -76,9 +77,9 @@ describe(
       }
     });
 
-    it('syncs the generated Cloudflare config with bindings from void.config.ts', () => {
+    it('syncs the generated Cloudflare config with bindings from void.config.ts', async () => {
       const wranglerConfig = JSON.parse(
-        readFileSync(join(fixture.root, '.void-wrangler.jsonc'), 'utf8'),
+        await readFile(join(fixture.root, '.void-wrangler.jsonc'), 'utf8'),
       ) as {
         d1_databases?: Array<{ binding: string }>;
         kv_namespaces?: Array<{ binding: string }>;
@@ -86,7 +87,7 @@ describe(
 
       expect(wranglerConfig.d1_databases?.some((b) => b.binding === 'DB')).toBe(true);
       expect(wranglerConfig.kv_namespaces?.some((b) => b.binding === 'KV')).toBe(true);
-      expect(existsSync(join(fixture.root, 'wrangler.jsonc'))).toBe(false);
+      expect(await pathExists(join(fixture.root, 'wrangler.jsonc'))).toBe(false);
     });
 
     it('renders home page with SSR', async () => {
@@ -104,14 +105,14 @@ describe(
 
     it('does not serve the dev-trigger token', async () => {
       const pg = fixture.root;
-      const token = readFileSync(join(pg, '.void/dev-trigger-token'), 'utf8').trim();
+      const token = (await readFile(join(pg, '.void/dev-trigger-token'), 'utf8')).trim();
 
       const tokenFile = await fetch(`${DEV_BASE}/_nuxt/.void/dev-trigger-token`);
       expect(tokenFile.status).toBe(404);
       expect(await tokenFile.text()).not.toContain(token);
 
       // Nitro's dev bundle inlines the trigger dispatch module.
-      expect(existsSync(join(pg, '.nuxt/dev/index.mjs'))).toBe(true);
+      expect(await pathExists(join(pg, '.nuxt/dev/index.mjs'))).toBe(true);
       const fsPath = pg.replaceAll('\\', '/').replace(/^\/+/, '');
       const bundle = await fetch(`${DEV_BASE}/_nuxt/@fs/${fsPath}/.nuxt/dev/index.mjs`);
       expect(await bundle.text()).not.toContain(token);

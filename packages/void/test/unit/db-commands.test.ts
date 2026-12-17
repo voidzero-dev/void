@@ -1,17 +1,11 @@
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  readdirSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { toSlash } from 'pathslash';
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vite-plus/test';
 import type { MockInstance } from 'vite-plus/test';
+import { pathExists } from '../../../../test/path-exists.ts';
 
 const mockExecFileSync = vi.hoisted(() =>
   vi.fn<(...args: Array<unknown>) => string | Buffer | undefined>(),
@@ -191,7 +185,7 @@ vi.mock('@voidzero-dev/vite-plus-prompts', () => ({
 
 const rootsToClean: Array<string> = [];
 
-function createRenameProjectRoot(options: {
+async function createRenameProjectRoot(options: {
   files: Record<string, string>;
   journalEntries?: Array<{
     idx: number;
@@ -201,20 +195,20 @@ function createRenameProjectRoot(options: {
     breakpoints: boolean;
   }>;
   withJournal?: boolean;
-}): string {
-  const root = mkdtempSync(join(tmpdir(), 'void-rename-test-'));
+}): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), 'void-rename-test-'));
   rootsToClean.push(root);
 
   const migrationsDir = join(root, 'db', 'migrations');
-  mkdirSync(migrationsDir, { recursive: true });
+  await mkdir(migrationsDir, { recursive: true });
 
   for (const [name, sql] of Object.entries(options.files)) {
-    writeFileSync(join(migrationsDir, name), sql);
+    await writeFile(join(migrationsDir, name), sql);
   }
 
   const withJournal = options.withJournal ?? true;
   if (withJournal) {
-    mkdirSync(join(migrationsDir, 'meta'), { recursive: true });
+    await mkdir(join(migrationsDir, 'meta'), { recursive: true });
     const entries =
       options.journalEntries ??
       Object.keys(options.files).map((name, idx) => ({
@@ -224,14 +218,14 @@ function createRenameProjectRoot(options: {
         tag: name.replace(/\.sql$/, ''),
         breakpoints: true,
       }));
-    writeFileSync(
+    await writeFile(
       join(migrationsDir, 'meta', '_journal.json'),
       JSON.stringify({ version: '7', dialect: 'sqlite', entries }, null, 2) + '\n',
     );
   }
 
   // Minimal void.json so readConfig / getDatabaseDialect default cleanly.
-  writeFileSync(join(root, 'void.json'), JSON.stringify({}));
+  await writeFile(join(root, 'void.json'), JSON.stringify({}));
 
   return root;
 }
@@ -247,12 +241,12 @@ function captureD1PushConfig() {
   return () => config;
 }
 
-function createDrizzleProjectRoot(): string {
-  const root = mkdtempSync(join(tmpdir(), 'void db subprocess test-'));
+async function createDrizzleProjectRoot(): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), 'void db subprocess test-'));
   rootsToClean.push(root);
-  mkdirSync(join(root, 'db'), { recursive: true });
-  writeFileSync(join(root, 'db', 'schema.ts'), 'export const users = {};\n');
-  writeFileSync(join(root, 'void.json'), JSON.stringify({}));
+  await mkdir(join(root, 'db'), { recursive: true });
+  await writeFile(join(root, 'db', 'schema.ts'), 'export const users = {};\n');
+  await writeFile(join(root, 'void.json'), JSON.stringify({}));
   return root;
 }
 
@@ -268,17 +262,17 @@ describe('void db drizzle-kit subprocesses', () => {
     runDbCommand = (await import('../../src/cli/db.ts')).runDbCommand;
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     vi.restoreAllMocks();
     mockExecFileSync.mockReset();
     mockGetMiniflareDatabasePath.mockReset();
     for (const root of rootsToClean.splice(0, rootsToClean.length)) {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('passes drizzle-kit arguments without shell interpolation', async () => {
-    const root = createDrizzleProjectRoot();
+    const root = await createDrizzleProjectRoot();
 
     await runDbCommand(root, { action: 'generate' });
 
@@ -295,17 +289,17 @@ describe('void db drizzle-kit subprocesses', () => {
   });
 
   it('includes generated Better Auth tables in migration generation', async () => {
-    const root = createDrizzleProjectRoot();
-    writeFileSync(
+    const root = await createDrizzleProjectRoot();
+    await writeFile(
       join(root, 'void.json'),
       JSON.stringify({ auth: { providers: ['email'] } }, null, 2),
     );
 
     await runDbCommand(root, { action: 'generate' });
 
-    const config = JSON.parse(readFileSync(join(root, '.void', 'drizzle.config.json'), 'utf8'));
+    const config = JSON.parse(await readFile(join(root, '.void', 'drizzle.config.json'), 'utf8'));
     expect(config.schema).toEqual(['./db/schema.ts', './.void/better-auth-schema.ts']);
-    const authSchema = readFileSync(join(root, '.void', 'better-auth-schema.ts'), 'utf8');
+    const authSchema = await readFile(join(root, '.void', 'better-auth-schema.ts'), 'utf8');
     expect(authSchema).toContain('export const userTable = sqliteTable("user"');
     expect(authSchema).toContain('export const sessionTable = sqliteTable("session"');
     expect(authSchema).toContain('export const accountTable = sqliteTable("account"');
@@ -313,9 +307,9 @@ describe('void db drizzle-kit subprocesses', () => {
   });
 
   it('stops before Drizzle Kit when the auth config has a syntax error', async () => {
-    const root = createDrizzleProjectRoot();
-    writeFileSync(join(root, 'void.json'), JSON.stringify({ auth: { providers: ['email'] } }));
-    writeFileSync(
+    const root = await createDrizzleProjectRoot();
+    await writeFile(join(root, 'void.json'), JSON.stringify({ auth: { providers: ['email'] } }));
+    await writeFile(
       join(root, 'auth.ts'),
       [
         "import { defineAuth } from 'void/auth';",
@@ -329,12 +323,12 @@ describe('void db drizzle-kit subprocesses', () => {
     const generate = runDbCommand(root, { action: 'generate' });
     await expect(generate).rejects.toThrow('Expected `,` or `)` but found `;`');
     await expect(generate).rejects.toThrow('auth.ts:4:3');
-    expect(existsSync(join(root, '.void', 'drizzle.config.json'))).toBe(false);
+    expect(await pathExists(join(root, '.void', 'drizzle.config.json'))).toBe(false);
     expect(mockExecFileSync).not.toHaveBeenCalled();
   });
 
   it('rejects invalid generated SQLite SQL and restores migration artifacts', async () => {
-    const root = createDrizzleProjectRoot();
+    const root = await createDrizzleProjectRoot();
     const migrations = join(root, 'db', 'migrations');
     mockExecFileSync.mockImplementation(() => {
       mkdirSync(join(migrations, 'meta'), { recursive: true });
@@ -344,34 +338,37 @@ describe('void db drizzle-kit subprocesses', () => {
 
     await expect(runDbCommand(root, { action: 'generate' })).rejects.toThrow('process.exit:1');
     expect(mockLog.error).toHaveBeenCalledWith(expect.stringContaining('0000.sql'));
-    expect(existsSync(migrations)).toBe(false);
+    expect(await pathExists(migrations)).toBe(false);
   });
 
   it('generates Better Auth migrations for an auth-only project', async () => {
-    const root = createDrizzleProjectRoot();
-    rmSync(join(root, 'db', 'schema.ts'));
-    writeFileSync(
+    const root = await createDrizzleProjectRoot();
+    await rm(join(root, 'db', 'schema.ts'));
+    await writeFile(
       join(root, 'void.json'),
       JSON.stringify({ auth: { providers: ['email'] } }, null, 2),
     );
 
     await runDbCommand(root, { action: 'generate' });
 
-    const config = JSON.parse(readFileSync(join(root, '.void', 'drizzle.config.json'), 'utf8'));
+    const config = JSON.parse(await readFile(join(root, '.void', 'drizzle.config.json'), 'utf8'));
     expect(config.schema).toBe('./.void/better-auth-schema.ts');
     expect(mockExecFileSync).toHaveBeenCalledOnce();
   });
 
   it('resolves function-based Better Auth schemas with local env values', async () => {
-    const root = createDrizzleProjectRoot();
+    const root = await createDrizzleProjectRoot();
     const voidStubDir = join(root, 'node_modules', 'void');
-    mkdirSync(voidStubDir, { recursive: true });
-    writeFileSync(
+    await mkdir(voidStubDir, { recursive: true });
+    await writeFile(
       join(voidStubDir, 'package.json'),
       JSON.stringify({ type: 'module', exports: { './auth': './auth.js' } }),
     );
-    writeFileSync(join(voidStubDir, 'auth.js'), 'export const defineAuth = (config) => config;\n');
-    writeFileSync(
+    await writeFile(
+      join(voidStubDir, 'auth.js'),
+      'export const defineAuth = (config) => config;\n',
+    );
+    await writeFile(
       join(root, 'auth.js'),
       [
         'import { defineAuth } from "void/auth";',
@@ -382,17 +379,17 @@ describe('void db drizzle-kit subprocesses', () => {
         '',
       ].join('\n'),
     );
-    writeFileSync(join(root, '.env'), 'AUTH_USER_TABLE=development_users\n');
+    await writeFile(join(root, '.env'), 'AUTH_USER_TABLE=development_users\n');
 
     await runDbCommand(root, { action: 'generate' });
 
-    const authSchema = readFileSync(join(root, '.void', 'better-auth-schema.ts'), 'utf8');
+    const authSchema = await readFile(join(root, '.void', 'better-auth-schema.ts'), 'utf8');
     expect(authSchema).toContain('sqliteTable("development_users"');
   });
 
   it('uses the framework emulator store for SQLite push in SvelteKit apps', async () => {
-    const root = createDrizzleProjectRoot();
-    writeFileSync(
+    const root = await createDrizzleProjectRoot();
+    await writeFile(
       join(root, 'package.json'),
       JSON.stringify({ dependencies: { '@sveltejs/kit': '*' } }),
     );
@@ -407,8 +404,8 @@ describe('void db drizzle-kit subprocesses', () => {
   });
 
   it('includes generated Better Auth tables in SQLite push', async () => {
-    const root = createDrizzleProjectRoot();
-    writeFileSync(
+    const root = await createDrizzleProjectRoot();
+    await writeFile(
       join(root, 'void.json'),
       JSON.stringify({ auth: { providers: ['email'] } }, null, 2),
     );
@@ -421,7 +418,7 @@ describe('void db drizzle-kit subprocesses', () => {
     expect(mockExecFileSync).toHaveBeenCalledOnce();
     const [, args] = mockExecFileSync.mock.calls[0];
     expect(args).toContain('push');
-    expect(readFileSync(join(root, '.void', 'better-auth-schema.ts'), 'utf8')).toContain(
+    expect(await readFile(join(root, '.void', 'better-auth-schema.ts'), 'utf8')).toContain(
       'sqliteTable("user"',
     );
   });
@@ -429,16 +426,16 @@ describe('void db drizzle-kit subprocesses', () => {
   it.each([false, true])(
     'pushes a SvelteKit schema with a HEAD endpoint (inferred auth: %s)',
     async (auth) => {
-      const root = createDrizzleProjectRoot();
-      writeFileSync(
+      const root = await createDrizzleProjectRoot();
+      await writeFile(
         join(root, 'package.json'),
         JSON.stringify({ dependencies: { '@sveltejs/kit': '*' } }),
       );
-      writeFileSync(join(root, 'void.json'), JSON.stringify({ sourceDir: 'src' }));
-      mkdirSync(join(root, 'src/db'), { recursive: true });
-      writeFileSync(join(root, 'src/db/schema.ts'), 'export const users = {};');
-      mkdirSync(join(root, 'src/routes/health'), { recursive: true });
-      writeFileSync(
+      await writeFile(join(root, 'void.json'), JSON.stringify({ sourceDir: 'src' }));
+      await mkdir(join(root, 'src/db'), { recursive: true });
+      await writeFile(join(root, 'src/db/schema.ts'), 'export const users = {};');
+      await mkdir(join(root, 'src/routes/health'), { recursive: true });
+      await writeFile(
         join(root, 'src/routes/health/+server.ts'),
         [
           ...(auth ? ["import { getUser } from 'void/auth';"] : []),
@@ -458,12 +455,12 @@ describe('void db drizzle-kit subprocesses', () => {
   );
 
   it('includes generated Better Auth tables in PostgreSQL push', async () => {
-    const root = createDrizzleProjectRoot();
-    writeFileSync(
+    const root = await createDrizzleProjectRoot();
+    await writeFile(
       join(root, 'void.json'),
       JSON.stringify({ database: { dialect: 'pg' }, auth: { providers: ['email'] } }, null, 2),
     );
-    writeFileSync(join(root, '.env'), 'DATABASE_URL=postgres://user:secret@localhost:5432/app\n');
+    await writeFile(join(root, '.env'), 'DATABASE_URL=postgres://user:secret@localhost:5432/app\n');
 
     let seenSchema: unknown;
     mockExecFileSync.mockImplementation((_command, args) => {
@@ -480,16 +477,16 @@ describe('void db drizzle-kit subprocesses', () => {
   });
 
   it('refreshes database aliases and removes stale auth files on push', async () => {
-    const root = createDrizzleProjectRoot();
+    const root = await createDrizzleProjectRoot();
     const outDir = join(root, '.void');
-    mkdirSync(outDir);
-    writeFileSync(join(outDir, 'routes.d.ts'), 'export {};');
+    await mkdir(outDir);
+    await writeFile(join(outDir, 'routes.d.ts'), 'export {};');
     const staleFiles = ['auth.d.ts', 'better-auth-db.ts', 'better-auth-schema.ts'];
     for (const file of staleFiles) {
-      writeFileSync(join(outDir, file), '');
+      await writeFile(join(outDir, file), '');
     }
     const tsconfig = join(outDir, 'tsconfig.json');
-    writeFileSync(
+    await writeFile(
       tsconfig,
       JSON.stringify({
         files: ['routes.d.ts', 'auth.d.ts'],
@@ -498,13 +495,13 @@ describe('void db drizzle-kit subprocesses', () => {
         },
       }),
     );
-    rmSync(join(root, 'db/schema.ts'));
-    mkdirSync(join(root, 'db/schema'));
-    writeFileSync(join(root, 'db/schema/index.ts'), 'export const users = {};');
+    await rm(join(root, 'db/schema.ts'));
+    await mkdir(join(root, 'db/schema'));
+    await writeFile(join(root, 'db/schema/index.ts'), 'export const users = {};');
 
     await runDbCommand(root, { action: 'push' });
 
-    expect(JSON.parse(readFileSync(tsconfig, 'utf8'))).toEqual({
+    expect(JSON.parse(await readFile(tsconfig, 'utf8'))).toEqual({
       files: ['routes.d.ts'],
       compilerOptions: {
         paths: {
@@ -515,13 +512,13 @@ describe('void db drizzle-kit subprocesses', () => {
       },
     });
     for (const file of staleFiles) {
-      expect(existsSync(join(outDir, file))).toBe(false);
+      expect(await pathExists(join(outDir, file))).toBe(false);
     }
   });
 
   it('stops before running drizzle-kit push when auth.ts fails to load', async () => {
-    const root = createDrizzleProjectRoot();
-    writeFileSync(
+    const root = await createDrizzleProjectRoot();
+    await writeFile(
       join(root, 'auth.ts'),
       "import type { VoidAuthConfig } from 'void/auth';\nthrow new Error('broken auth config');\nexport default {} satisfies VoidAuthConfig;\n",
     );
@@ -543,7 +540,7 @@ describe('void db reset', () => {
     runDbCommand = (await import('../../src/cli/db.ts')).runDbCommand;
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     vi.restoreAllMocks();
     mockRunMigrations.mockReset();
     mockGetMiniflareDatabasePath.mockReset();
@@ -551,18 +548,18 @@ describe('void db reset', () => {
     mockGetAppliedMigrations.mockReset();
     mockWriteJournal.mockReset();
     for (const root of rootsToClean.splice(0, rootsToClean.length)) {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('SQLite: catches genuine drift before rmSync (dbPath file survives)', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-reset-sqlite-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-reset-sqlite-'));
     rootsToClean.push(root);
 
     const migrationsDir = join(root, 'db', 'migrations');
-    mkdirSync(join(migrationsDir, 'meta'), { recursive: true });
+    await mkdir(join(migrationsDir, 'meta'), { recursive: true });
     // The journal names a .sql file that is not on disk.
-    writeFileSync(
+    await writeFile(
       join(migrationsDir, 'meta', '_journal.json'),
       JSON.stringify({
         version: '7',
@@ -579,26 +576,26 @@ describe('void db reset', () => {
       }),
     );
 
-    writeFileSync(join(root, 'void.json'), JSON.stringify({}));
+    await writeFile(join(root, 'void.json'), JSON.stringify({}));
 
     const fakeDbPath = join(root, '.void', 'fake.sqlite');
-    mkdirSync(join(root, '.void'), { recursive: true });
-    writeFileSync(fakeDbPath, 'sentinel');
+    await mkdir(join(root, '.void'), { recursive: true });
+    await writeFile(fakeDbPath, 'sentinel');
     mockGetMiniflareDatabasePath.mockReturnValue(fakeDbPath);
     mockRunMigrations.mockRejectedValue(new Error('runMigrations should not be called'));
 
     await expect(runDbCommand(root, { action: 'reset' })).rejects.toThrow();
 
-    expect(existsSync(fakeDbPath)).toBe(true);
+    expect(await pathExists(fakeDbPath)).toBe(true);
     expect(mockRunMigrations).not.toHaveBeenCalled();
   });
 
   it('PostgreSQL: asks before dropping every table in a non-local DATABASE_URL', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-reset-pg-remote-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-reset-pg-remote-'));
     rootsToClean.push(root);
-    mkdirSync(join(root, 'db', 'migrations'), { recursive: true });
-    writeFileSync(join(root, 'void.json'), JSON.stringify({ database: 'pg' }));
-    writeFileSync(
+    await mkdir(join(root, 'db', 'migrations'), { recursive: true });
+    await writeFile(join(root, 'void.json'), JSON.stringify({ database: 'pg' }));
+    await writeFile(
       join(root, '.env'),
       'DATABASE_URL="postgresql://user:secret@db.example.com:5432/prod"\n',
     );
@@ -611,7 +608,7 @@ describe('void db reset', () => {
       expect(message).toContain('--yes');
       expect(message).not.toContain('secret');
 
-      writeFileSync(
+      await writeFile(
         join(root, '.env'),
         'DATABASE_URL="postgresql://user:secret@localhost/prod?host=db.example.com"\n',
       );
@@ -621,7 +618,7 @@ describe('void db reset', () => {
       Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: true });
       mockConfirm.mockResolvedValue(false);
       // Seed checks its file before the prompt.
-      writeFileSync(join(root, 'db', 'seed.sql'), '');
+      await writeFile(join(root, 'db', 'seed.sql'), '');
       await expect(runDbCommand(root, { action: 'seed' })).rejects.toThrow('process.exit:0');
       expect(mockConfirm).toHaveBeenCalledOnce();
 
@@ -632,15 +629,15 @@ describe('void db reset', () => {
   });
 
   it('MySQL: drops every table and re-applies migrations', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-reset-mysql-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-reset-mysql-'));
     rootsToClean.push(root);
-    mkdirSync(join(root, 'db', 'migrations'), { recursive: true });
-    writeFileSync(
+    await mkdir(join(root, 'db', 'migrations'), { recursive: true });
+    await writeFile(
       join(root, 'db', 'migrations', '0000_init.sql'),
       'CREATE TABLE `users` (id INT);',
     );
-    writeFileSync(join(root, 'void.json'), JSON.stringify({ database: 'mysql' }));
-    writeFileSync(join(root, '.env'), 'DATABASE_URL="mysql://root@127.0.0.1:3306/app"\n');
+    await writeFile(join(root, 'void.json'), JSON.stringify({ database: 'mysql' }));
+    await writeFile(join(root, '.env'), 'DATABASE_URL="mysql://root@127.0.0.1:3306/app"\n');
     mysqlQueries.length = 0;
 
     await runDbCommand(root, { action: 'reset' });
@@ -675,18 +672,18 @@ describe('void db export', () => {
     runDbCommand = (await import('../../src/cli/db.ts')).runDbCommand;
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     vi.restoreAllMocks();
     for (const root of rootsToClean.splice(0, rootsToClean.length)) {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('MySQL: exports every table with foreign key checks off', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-export-mysql-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-export-mysql-'));
     rootsToClean.push(root);
-    writeFileSync(join(root, 'void.json'), JSON.stringify({ database: 'mysql' }));
-    writeFileSync(join(root, '.env'), 'DATABASE_URL="mysql://root@127.0.0.1:3306/app"\n');
+    await writeFile(join(root, 'void.json'), JSON.stringify({ database: 'mysql' }));
+    await writeFile(join(root, '.env'), 'DATABASE_URL="mysql://root@127.0.0.1:3306/app"\n');
     mysqlQueries.length = 0;
     let stdout = '';
     vi.spyOn(process.stdout, 'write').mockImplementation((chunk: string | Uint8Array) => {
@@ -705,10 +702,10 @@ describe('void db export', () => {
   });
 
   it('MySQL: skips only Void bookkeeping tables and reads values as MySQL text', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-export-mysql-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-export-mysql-'));
     rootsToClean.push(root);
-    writeFileSync(join(root, 'void.json'), JSON.stringify({ database: 'mysql' }));
-    writeFileSync(join(root, '.env'), 'DATABASE_URL="mysql://root@127.0.0.1:3306/app"\n');
+    await writeFile(join(root, 'void.json'), JSON.stringify({ database: 'mysql' }));
+    await writeFile(join(root, '.env'), 'DATABASE_URL="mysql://root@127.0.0.1:3306/app"\n');
     mysqlQueries.length = 0;
     mysqlConnectOptions.length = 0;
     let stdout = '';
@@ -736,26 +733,26 @@ describe('void db export', () => {
   });
 
   it('PostgreSQL: writes an absolute --output path as given', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-export-pg-'));
-    const elsewhere = mkdtempSync(join(tmpdir(), 'void-export-out-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-export-pg-'));
+    const elsewhere = await mkdtemp(join(tmpdir(), 'void-export-out-'));
     rootsToClean.push(root, elsewhere);
-    writeFileSync(join(root, 'void.json'), JSON.stringify({ database: 'pg' }));
-    writeFileSync(join(root, '.env'), 'DATABASE_URL="postgresql://u:p@127.0.0.1:5432/app"\n');
+    await writeFile(join(root, 'void.json'), JSON.stringify({ database: 'pg' }));
+    await writeFile(join(root, '.env'), 'DATABASE_URL="postgresql://u:p@127.0.0.1:5432/app"\n');
     const output = join(elsewhere, 'dump.sql');
 
     await runDbCommand(root, { action: 'export', output });
 
-    expect(existsSync(output)).toBe(true);
+    expect(await pathExists(output)).toBe(true);
   });
 });
 
 /** A project whose local D1 database is a real SQLite file, opened by the unmocked runner. */
 async function createLocalSqliteProject(): Promise<string> {
-  const root = mkdtempSync(join(tmpdir(), 'void-execute-sqlite-'));
+  const root = await mkdtemp(join(tmpdir(), 'void-execute-sqlite-'));
   rootsToClean.push(root);
-  writeFileSync(join(root, 'void.json'), JSON.stringify({}));
+  await writeFile(join(root, 'void.json'), JSON.stringify({}));
   const dbPath = join(root, '.void', 'local.sqlite');
-  mkdirSync(join(root, '.void'), { recursive: true });
+  await mkdir(join(root, '.void'), { recursive: true });
   mockGetMiniflareDatabasePath.mockReturnValue(dbPath);
   const { openSqliteDatabase } = await import('../../src/migrations/runner.ts');
   const db = await openSqliteDatabase(dbPath);
@@ -776,12 +773,12 @@ describe('void db execute', () => {
     runDbCommand = (await import('../../src/cli/db.ts')).runDbCommand;
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     vi.restoreAllMocks();
     mockGetMiniflareDatabasePath.mockReset();
     mockOpenSqliteDatabase.mockReset();
     for (const root of rootsToClean.splice(0, rootsToClean.length)) {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
@@ -795,12 +792,12 @@ describe('void db execute', () => {
   }
 
   it('reads an absolute --file path as given', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-execute-abs-'));
-    const elsewhere = mkdtempSync(join(tmpdir(), 'void-execute-sql-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-execute-abs-'));
+    const elsewhere = await mkdtemp(join(tmpdir(), 'void-execute-sql-'));
     rootsToClean.push(root, elsewhere);
-    writeFileSync(join(root, 'void.json'), JSON.stringify({ database: 'mysql' }));
-    writeFileSync(join(root, '.env'), 'DATABASE_URL="mysql://root@127.0.0.1:3306/app"\n');
-    writeFileSync(join(elsewhere, 'query.sql'), 'UPDATE users SET id = id;');
+    await writeFile(join(root, 'void.json'), JSON.stringify({ database: 'mysql' }));
+    await writeFile(join(root, '.env'), 'DATABASE_URL="mysql://root@127.0.0.1:3306/app"\n');
+    await writeFile(join(elsewhere, 'query.sql'), 'UPDATE users SET id = id;');
     mysqlQueries.length = 0;
 
     await runDbCommand(root, { action: 'execute', file: join(elsewhere, 'query.sql') });
@@ -809,12 +806,12 @@ describe('void db execute', () => {
   });
 
   it('PostgreSQL: reads an absolute --file path as given', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-execute-abs-'));
-    const elsewhere = mkdtempSync(join(tmpdir(), 'void-execute-sql-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-execute-abs-'));
+    const elsewhere = await mkdtemp(join(tmpdir(), 'void-execute-sql-'));
     rootsToClean.push(root, elsewhere);
-    writeFileSync(join(root, 'void.json'), JSON.stringify({ database: 'pg' }));
-    writeFileSync(join(root, '.env'), 'DATABASE_URL="postgresql://u:p@127.0.0.1:5432/app"\n');
-    writeFileSync(join(elsewhere, 'query.sql'), 'UPDATE users SET id = id;');
+    await writeFile(join(root, 'void.json'), JSON.stringify({ database: 'pg' }));
+    await writeFile(join(root, '.env'), 'DATABASE_URL="postgresql://u:p@127.0.0.1:5432/app"\n');
+    await writeFile(join(elsewhere, 'query.sql'), 'UPDATE users SET id = id;');
 
     await runDbCommand(root, { action: 'execute', file: join(elsewhere, 'query.sql') });
 
@@ -1238,7 +1235,7 @@ describe('void db status', () => {
     runDbCommand = (await import('../../src/cli/db.ts')).runDbCommand;
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     vi.restoreAllMocks();
     mockRunMigrations.mockReset();
     mockGetMiniflareDatabasePath.mockReset();
@@ -1246,19 +1243,19 @@ describe('void db status', () => {
     mockGetAppliedMigrations.mockReset();
     mockWriteJournal.mockReset();
     for (const root of rootsToClean.splice(0, rootsToClean.length)) {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('SQLite: corrupted _journal.json exits cleanly via log.error (not uncaught throw)', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-status-corrupt-journal-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-status-corrupt-journal-'));
     rootsToClean.push(root);
 
     const migrationsDir = join(root, 'db', 'migrations');
-    mkdirSync(join(migrationsDir, 'meta'), { recursive: true });
-    writeFileSync(join(migrationsDir, '0001_a.sql'), '-- a\n');
-    writeFileSync(join(migrationsDir, 'meta', '_journal.json'), '{invalid');
-    writeFileSync(join(root, 'void.json'), JSON.stringify({}));
+    await mkdir(join(migrationsDir, 'meta'), { recursive: true });
+    await writeFile(join(migrationsDir, '0001_a.sql'), '-- a\n');
+    await writeFile(join(migrationsDir, 'meta', '_journal.json'), '{invalid');
+    await writeFile(join(root, 'void.json'), JSON.stringify({}));
 
     await expect(runDbCommand(root, { action: 'status' })).rejects.toThrow('process.exit:1');
 
@@ -1268,9 +1265,9 @@ describe('void db status', () => {
   });
 
   it('PostgreSQL: reports an unreachable local database instead of pending migrations', async () => {
-    const root = createRenameProjectRoot({ files: { '0000_init.sql': 'SELECT 1;' } });
-    writeFileSync(join(root, 'void.json'), JSON.stringify({ database: 'pg' }));
-    writeFileSync(join(root, '.env'), 'DATABASE_URL="postgresql://u:p@127.0.0.1:5432/app"\n');
+    const root = await createRenameProjectRoot({ files: { '0000_init.sql': 'SELECT 1;' } });
+    await writeFile(join(root, 'void.json'), JSON.stringify({ database: 'pg' }));
+    await writeFile(join(root, '.env'), 'DATABASE_URL="postgresql://u:p@127.0.0.1:5432/app"\n');
     mockPgQuery.mockRejectedValueOnce(
       Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:5432'), { code: 'ECONNREFUSED' }),
     );
@@ -1282,8 +1279,8 @@ describe('void db status', () => {
   });
 
   it('PostgreSQL: reports a missing DATABASE_URL instead of pending migrations', async () => {
-    const root = createRenameProjectRoot({ files: { '0000_init.sql': 'SELECT 1;' } });
-    writeFileSync(join(root, 'void.json'), JSON.stringify({ database: 'pg' }));
+    const root = await createRenameProjectRoot({ files: { '0000_init.sql': 'SELECT 1;' } });
+    await writeFile(join(root, 'void.json'), JSON.stringify({ database: 'pg' }));
 
     await expect(runDbCommand(root, { action: 'status' })).rejects.toThrow('process.exit:1');
 
@@ -1295,10 +1292,10 @@ describe('void db status', () => {
 
   it('counts remote pending files, not tracked names, in the status summary', async () => {
     // Another branch applied 0001 and 0002 remotely, which are not on disk here.
-    const root = createRenameProjectRoot({
+    const root = await createRenameProjectRoot({
       files: { '0000_a.sql': 'SELECT 1;', '0003_d.sql': 'SELECT 1;' },
     });
-    writeFileSync(join(root, 'void.json'), JSON.stringify({ database: 'pg' }));
+    await writeFile(join(root, 'void.json'), JSON.stringify({ database: 'pg' }));
     mockReadDeploymentPlatform.mockReturnValueOnce('cloudflare');
     mockPgQuery.mockResolvedValueOnce({
       rows: [{ name: '0000_a.sql' }, { name: '0001_b.sql' }, { name: '0002_c.sql' }],
@@ -1340,7 +1337,7 @@ describe('void db rename-migrations', () => {
     runDbCommand = (await import('../../src/cli/db.ts')).runDbCommand;
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     vi.restoreAllMocks();
     mockOpenSqliteDatabase.mockReset();
     mockGetAppliedMigrations.mockReset();
@@ -1352,12 +1349,12 @@ describe('void db rename-migrations', () => {
     mockReadDeploymentPlatform.mockReset();
     mockMySqlQuery.mockReset();
     for (const root of rootsToClean.splice(0, rootsToClean.length)) {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('renames .sql files, journal tags and snapshots together (sqlite)', async () => {
-    const root = createRenameProjectRoot({
+    const root = await createRenameProjectRoot({
       files: {
         '0001_a.sql': '-- a\n',
         '0002_b.sql': '-- b\n',
@@ -1367,19 +1364,17 @@ describe('void db rename-migrations', () => {
     const metaDir = join(migrationsDir, 'meta');
     const snapshotContentsA = '{"id":"snap-a","prevId":null}';
     const snapshotContentsB = '{"id":"snap-b","prevId":"snap-a"}';
-    writeFileSync(join(metaDir, '0001_snapshot.json'), snapshotContentsA);
-    writeFileSync(join(metaDir, '0002_snapshot.json'), snapshotContentsB);
+    await writeFile(join(metaDir, '0001_snapshot.json'), snapshotContentsA);
+    await writeFile(join(metaDir, '0002_snapshot.json'), snapshotContentsB);
 
     await runDbCommand(root, { action: 'rename-migrations' });
 
-    const files = readdirSync(migrationsDir)
-      .filter((f) => f.endsWith('.sql'))
-      .sort();
+    const files = (await readdir(migrationsDir)).filter((f) => f.endsWith('.sql')).sort();
     expect(files).toHaveLength(2);
     expect(files[0]).toMatch(/^\d{14}_a\.sql$/);
     expect(files[1]).toMatch(/^\d{14}_b\.sql$/);
 
-    const journal = JSON.parse(readFileSync(join(metaDir, '_journal.json'), 'utf8')) as {
+    const journal = JSON.parse(await readFile(join(metaDir, '_journal.json'), 'utf8')) as {
       entries: Array<{ tag: string; idx: number; when: number }>;
       version: string;
       dialect: string;
@@ -1396,10 +1391,14 @@ describe('void db rename-migrations', () => {
 
     // Drizzle-kit names a snapshot after the tag's part before the first underscore.
     const [prefixA, prefixB] = tagsOnDisk.map((tag) => tag.split('_')[0]);
-    const snapshots = readdirSync(metaDir).filter((f) => f.endsWith('_snapshot.json'));
+    const snapshots = (await readdir(metaDir)).filter((f) => f.endsWith('_snapshot.json'));
     expect(snapshots.sort()).toEqual([`${prefixA}_snapshot.json`, `${prefixB}_snapshot.json`]);
-    expect(readFileSync(join(metaDir, `${prefixA}_snapshot.json`), 'utf8')).toBe(snapshotContentsA);
-    expect(readFileSync(join(metaDir, `${prefixB}_snapshot.json`), 'utf8')).toBe(snapshotContentsB);
+    expect(await readFile(join(metaDir, `${prefixA}_snapshot.json`), 'utf8')).toBe(
+      snapshotContentsA,
+    );
+    expect(await readFile(join(metaDir, `${prefixB}_snapshot.json`), 'utf8')).toBe(
+      snapshotContentsB,
+    );
 
     const { collectMigrations } = await import('../../src/migrations/collect.ts');
     const { assertJournalCoherence } = await import('../../src/migrations/validate.ts');
@@ -1409,7 +1408,7 @@ describe('void db rename-migrations', () => {
   });
 
   it('renames legacy bare projects without a journal (no _journal.json, no snapshots)', async () => {
-    const root = createRenameProjectRoot({
+    const root = await createRenameProjectRoot({
       files: {
         '0001_a.sql': '-- a\n',
         '0002_b.sql': '-- b\n',
@@ -1419,11 +1418,11 @@ describe('void db rename-migrations', () => {
 
     const migrationsDir = join(root, 'db', 'migrations');
     const journalPathOnDisk = join(migrationsDir, 'meta', '_journal.json');
-    expect(existsSync(journalPathOnDisk)).toBe(false);
+    expect(await pathExists(journalPathOnDisk)).toBe(false);
 
     const Database = (await import('better-sqlite3')).default;
     const dbPath = join(root, '.void', 'legacy.sqlite');
-    mkdirSync(join(root, '.void'), { recursive: true });
+    await mkdir(join(root, '.void'), { recursive: true });
     const db = new Database(dbPath);
     db.exec(
       'CREATE TABLE _void_migrations (name TEXT PRIMARY KEY, applied_at TEXT NOT NULL);' +
@@ -1435,17 +1434,15 @@ describe('void db rename-migrations', () => {
 
     await runDbCommand(root, { action: 'rename-migrations' });
 
-    const files = readdirSync(migrationsDir)
-      .filter((f) => f.endsWith('.sql'))
-      .sort();
+    const files = (await readdir(migrationsDir)).filter((f) => f.endsWith('.sql')).sort();
     expect(files).toHaveLength(2);
     expect(files[0]).toMatch(/^\d{14}_a\.sql$/);
     expect(files[1]).toMatch(/^\d{14}_b\.sql$/);
 
-    expect(existsSync(journalPathOnDisk)).toBe(false);
+    expect(await pathExists(journalPathOnDisk)).toBe(false);
     const metaDir = join(migrationsDir, 'meta');
-    if (existsSync(metaDir)) {
-      expect(readdirSync(metaDir)).toEqual([]);
+    if (await pathExists(metaDir)) {
+      expect(await readdir(metaDir)).toEqual([]);
     }
 
     const verify = new Database(dbPath);
@@ -1459,7 +1456,7 @@ describe('void db rename-migrations', () => {
   }, 15_000);
 
   it('restores journal on rollback when sqlite tracking update fails', async () => {
-    const root = createRenameProjectRoot({
+    const root = await createRenameProjectRoot({
       files: {
         '0001_a.sql': '-- a\n',
         '0002_b.sql': '-- b\n',
@@ -1467,15 +1464,15 @@ describe('void db rename-migrations', () => {
     });
 
     const migrationsDir = join(root, 'db', 'migrations');
-    writeFileSync(join(migrationsDir, 'meta', '0001_snapshot.json'), '{"id":"snap-a"}');
-    writeFileSync(join(migrationsDir, 'meta', '0002_snapshot.json'), '{"id":"snap-b"}');
+    await writeFile(join(migrationsDir, 'meta', '0001_snapshot.json'), '{"id":"snap-a"}');
+    await writeFile(join(migrationsDir, 'meta', '0002_snapshot.json'), '{"id":"snap-b"}');
     const journalPathOnDisk = join(migrationsDir, 'meta', '_journal.json');
-    const originalJournalBytes = readFileSync(journalPathOnDisk);
+    const originalJournalBytes = await readFile(journalPathOnDisk);
 
     // The SQLite tracking branch runs only when the database file exists.
     const fakeDbPath = join(root, '.void', 'fake.sqlite');
-    mkdirSync(join(root, '.void'), { recursive: true });
-    writeFileSync(fakeDbPath, '');
+    await mkdir(join(root, '.void'), { recursive: true });
+    await writeFile(fakeDbPath, '');
     mockGetMiniflareDatabasePath.mockReturnValue(fakeDbPath);
 
     mockOpenSqliteDatabase.mockImplementation(() => {
@@ -1486,38 +1483,34 @@ describe('void db rename-migrations', () => {
       'process.exit:1',
     );
 
-    const files = readdirSync(migrationsDir)
-      .filter((f) => f.endsWith('.sql'))
-      .sort();
+    const files = (await readdir(migrationsDir)).filter((f) => f.endsWith('.sql')).sort();
     expect(files).toEqual(['0001_a.sql', '0002_b.sql']);
 
-    const afterBytes = readFileSync(journalPathOnDisk);
+    const afterBytes = await readFile(journalPathOnDisk);
     expect(afterBytes.equals(originalJournalBytes)).toBe(true);
   });
 
   it('renames bare-legacy placeholder journal projects (empty entries, no snapshots)', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-rename-placeholder-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-rename-placeholder-'));
     rootsToClean.push(root);
 
     const migrationsDir = join(root, 'db', 'migrations');
-    mkdirSync(join(migrationsDir, 'meta'), { recursive: true });
-    writeFileSync(join(migrationsDir, '0000_foo.sql'), '-- foo\n');
-    writeFileSync(join(migrationsDir, '0001_bar.sql'), '-- bar\n');
+    await mkdir(join(migrationsDir, 'meta'), { recursive: true });
+    await writeFile(join(migrationsDir, '0000_foo.sql'), '-- foo\n');
+    await writeFile(join(migrationsDir, '0001_bar.sql'), '-- bar\n');
     // An empty placeholder journal counts as bare legacy, so the snapshot check is skipped.
-    writeFileSync(
+    await writeFile(
       join(migrationsDir, 'meta', '_journal.json'),
       JSON.stringify({ version: '7', dialect: 'sqlite', entries: [] }, null, 2) + '\n',
     );
-    writeFileSync(join(root, 'void.json'), JSON.stringify({}));
+    await writeFile(join(root, 'void.json'), JSON.stringify({}));
 
-    expect(readdirSync(join(migrationsDir, 'meta'))).toEqual(['_journal.json']);
-    expect(existsSync(join(migrationsDir, 'migrations.js'))).toBe(false);
+    expect(await readdir(join(migrationsDir, 'meta'))).toEqual(['_journal.json']);
+    expect(await pathExists(join(migrationsDir, 'migrations.js'))).toBe(false);
 
     await runDbCommand(root, { action: 'rename-migrations' });
 
-    const sqlFiles = readdirSync(migrationsDir)
-      .filter((f) => f.endsWith('.sql'))
-      .sort();
+    const sqlFiles = (await readdir(migrationsDir)).filter((f) => f.endsWith('.sql')).sort();
     expect(sqlFiles).toHaveLength(2);
     expect(sqlFiles[0]).toMatch(/^\d{14}_foo\.sql$/);
     expect(sqlFiles[1]).toMatch(/^\d{14}_bar\.sql$/);
@@ -1529,7 +1522,7 @@ describe('void db rename-migrations', () => {
 
   it('refuses to rename when db/migrations has journal/file drift (missing .sql)', async () => {
     // The journal lists 0002_second, which is not on disk.
-    const root = createRenameProjectRoot({
+    const root = await createRenameProjectRoot({
       files: {
         '0001_first.sql': '-- first\n',
       },
@@ -1552,17 +1545,15 @@ describe('void db rename-migrations', () => {
     });
     const migrationsDir = join(root, 'db', 'migrations');
     const journalPathOnDisk = join(migrationsDir, 'meta', '_journal.json');
-    const originalJournalBytes = readFileSync(journalPathOnDisk);
+    const originalJournalBytes = await readFile(journalPathOnDisk);
 
     await expect(runDbCommand(root, { action: 'rename-migrations' })).rejects.toThrow(
       'process.exit:1',
     );
 
-    const filesAfter = readdirSync(migrationsDir)
-      .filter((f) => f.endsWith('.sql'))
-      .sort();
+    const filesAfter = (await readdir(migrationsDir)).filter((f) => f.endsWith('.sql')).sort();
     expect(filesAfter).toEqual(['0001_first.sql']);
-    expect(readFileSync(journalPathOnDisk).equals(originalJournalBytes)).toBe(true);
+    expect((await readFile(journalPathOnDisk)).equals(originalJournalBytes)).toBe(true);
 
     const errorMessages = mockLog.error.mock.calls.map((call) => String(call[0])).join('\n');
     expect(errorMessages).toContain('Migration drift detected');
@@ -1571,7 +1562,7 @@ describe('void db rename-migrations', () => {
 
   it('refuses to rename when db/migrations/migrations.js is present (bundled mode)', async () => {
     // The journal is coherent, so only the bundled-mode guard can stop this rename.
-    const root = createRenameProjectRoot({
+    const root = await createRenameProjectRoot({
       files: {
         '0001_a.sql': '-- a\n',
         '0002_b.sql': '-- b\n',
@@ -1579,28 +1570,26 @@ describe('void db rename-migrations', () => {
     });
     const migrationsDir = join(root, 'db', 'migrations');
     const journalPathOnDisk = join(migrationsDir, 'meta', '_journal.json');
-    const originalJournalBytes = readFileSync(journalPathOnDisk);
+    const originalJournalBytes = await readFile(journalPathOnDisk);
     const bundledPath = join(migrationsDir, 'migrations.js');
-    writeFileSync(
+    await writeFile(
       bundledPath,
       "import m0000 from './0001_a.sql?raw';\n" +
         "import m0001 from './0002_b.sql?raw';\n" +
         'export default { migrations: { m0000, m0001 } };\n',
     );
-    const originalBundleBytes = readFileSync(bundledPath);
+    const originalBundleBytes = await readFile(bundledPath);
 
     await expect(runDbCommand(root, { action: 'rename-migrations' })).rejects.toThrow(
       'process.exit:1',
     );
 
-    const sqlFiles = readdirSync(migrationsDir)
-      .filter((f) => f.endsWith('.sql'))
-      .sort();
+    const sqlFiles = (await readdir(migrationsDir)).filter((f) => f.endsWith('.sql')).sort();
     expect(sqlFiles).toEqual(['0001_a.sql', '0002_b.sql']);
 
-    expect(readFileSync(journalPathOnDisk).equals(originalJournalBytes)).toBe(true);
-    expect(existsSync(bundledPath)).toBe(true);
-    expect(readFileSync(bundledPath).equals(originalBundleBytes)).toBe(true);
+    expect((await readFile(journalPathOnDisk)).equals(originalJournalBytes)).toBe(true);
+    expect(await pathExists(bundledPath)).toBe(true);
+    expect((await readFile(bundledPath)).equals(originalBundleBytes)).toBe(true);
 
     const errorMessages = mockLog.error.mock.calls.map((call) => String(call[0])).join('\n');
     expect(errorMessages).toMatch(/bundled migration format/);
@@ -1608,7 +1597,7 @@ describe('void db rename-migrations', () => {
   });
 
   it('rollback restores .sql names, snapshots and journal bytes when the journal rewrite fails', async () => {
-    const root = createRenameProjectRoot({
+    const root = await createRenameProjectRoot({
       files: {
         '0001_a.sql': '-- a\n',
         '0002_b.sql': '-- b\n',
@@ -1618,11 +1607,11 @@ describe('void db rename-migrations', () => {
     const migrationsDir = join(root, 'db', 'migrations');
     const snapshotContentsA = '{"id":"snap-a"}';
     const snapshotContentsB = '{"id":"snap-b"}';
-    writeFileSync(join(migrationsDir, 'meta', '0001_snapshot.json'), snapshotContentsA);
-    writeFileSync(join(migrationsDir, 'meta', '0002_snapshot.json'), snapshotContentsB);
+    await writeFile(join(migrationsDir, 'meta', '0001_snapshot.json'), snapshotContentsA);
+    await writeFile(join(migrationsDir, 'meta', '0002_snapshot.json'), snapshotContentsB);
 
     const journalPathOnDisk = join(migrationsDir, 'meta', '_journal.json');
-    const originalJournalBytes = readFileSync(journalPathOnDisk);
+    const originalJournalBytes = await readFile(journalPathOnDisk);
 
     mockWriteJournal.mockImplementation(() => {
       throw new Error('simulated writeJournal failure');
@@ -1632,18 +1621,16 @@ describe('void db rename-migrations', () => {
       'process.exit:1',
     );
 
-    const sqlFiles = readdirSync(migrationsDir)
-      .filter((f) => f.endsWith('.sql'))
-      .sort();
+    const sqlFiles = (await readdir(migrationsDir)).filter((f) => f.endsWith('.sql')).sort();
     expect(sqlFiles).toEqual(['0001_a.sql', '0002_b.sql']);
 
     const metaDir = join(migrationsDir, 'meta');
-    expect(readFileSync(join(metaDir, '0001_snapshot.json'), 'utf8')).toBe(snapshotContentsA);
-    expect(readFileSync(join(metaDir, '0002_snapshot.json'), 'utf8')).toBe(snapshotContentsB);
-    const allSnapshots = readdirSync(metaDir).filter((f) => f.endsWith('_snapshot.json'));
+    expect(await readFile(join(metaDir, '0001_snapshot.json'), 'utf8')).toBe(snapshotContentsA);
+    expect(await readFile(join(metaDir, '0002_snapshot.json'), 'utf8')).toBe(snapshotContentsB);
+    const allSnapshots = (await readdir(metaDir)).filter((f) => f.endsWith('_snapshot.json'));
     expect(allSnapshots.sort()).toEqual(['0001_snapshot.json', '0002_snapshot.json']);
 
-    expect(readFileSync(journalPathOnDisk).equals(originalJournalBytes)).toBe(true);
+    expect((await readFile(journalPathOnDisk)).equals(originalJournalBytes)).toBe(true);
   });
 
   it('refuses a missing snapshot before renaming remote records (linked project)', async () => {
@@ -1653,7 +1640,7 @@ describe('void db rename-migrations', () => {
       throw new Error('client.renameMigrations must not run before preflight');
     });
 
-    const root = createRenameProjectRoot({
+    const root = await createRenameProjectRoot({
       files: {
         '0000_foo.sql': '-- foo\n',
         '0001_bar.sql': '-- bar\n',
@@ -1663,10 +1650,10 @@ describe('void db rename-migrations', () => {
     const migrationsDir = join(root, 'db', 'migrations');
     const metaDir = join(migrationsDir, 'meta');
     // 0001_snapshot.json is missing.
-    writeFileSync(join(metaDir, '0000_snapshot.json'), '{"id":"snap-0000","prevId":null}');
+    await writeFile(join(metaDir, '0000_snapshot.json'), '{"id":"snap-0000","prevId":null}');
 
     const journalPathOnDisk = join(metaDir, '_journal.json');
-    const originalJournalBytes = readFileSync(journalPathOnDisk);
+    const originalJournalBytes = await readFile(journalPathOnDisk);
 
     await expect(runDbCommand(root, { action: 'rename-migrations' })).rejects.toThrow(
       'process.exit:1',
@@ -1674,12 +1661,10 @@ describe('void db rename-migrations', () => {
 
     expect(mockRenameMigrations).not.toHaveBeenCalled();
 
-    const filesAfter = readdirSync(migrationsDir)
-      .filter((f) => f.endsWith('.sql'))
-      .sort();
+    const filesAfter = (await readdir(migrationsDir)).filter((f) => f.endsWith('.sql')).sort();
     expect(filesAfter).toEqual(['0000_foo.sql', '0001_bar.sql']);
-    expect(readFileSync(journalPathOnDisk).equals(originalJournalBytes)).toBe(true);
-    expect(existsSync(join(metaDir, '0000_snapshot.json'))).toBe(true);
+    expect((await readFile(journalPathOnDisk)).equals(originalJournalBytes)).toBe(true);
+    expect(await pathExists(join(metaDir, '0000_snapshot.json'))).toBe(true);
 
     const errorMessages = mockLog.error.mock.calls.map((call) => String(call[0])).join('\n');
     expect(errorMessages).toContain('snapshot files are missing');
@@ -1691,7 +1676,7 @@ describe('void db rename-migrations', () => {
     // A project that moved from Void keeps its old link, so the hosted rename must not run either.
     mockGetToken.mockReturnValue('test-token');
     mockReadProjectConfig.mockReturnValue({ projectId: 'proj-under-test', slug: 'under-test' });
-    const root = createRenameProjectRoot({
+    const root = await createRenameProjectRoot({
       files: { '0001_a.sql': '-- a\n', '0002_b.sql': '-- b\n' },
       withJournal: false,
     });
@@ -1701,7 +1686,7 @@ describe('void db rename-migrations', () => {
       'process.exit:1',
     );
 
-    const files = readdirSync(migrationsDir).filter((f) => f.endsWith('.sql'));
+    const files = (await readdir(migrationsDir)).filter((f) => f.endsWith('.sql'));
     expect(files.sort()).toEqual(['0001_a.sql', '0002_b.sql']);
     expect(mockRenameMigrations).not.toHaveBeenCalled();
     const errorMessages = mockLog.error.mock.calls.map((call) => String(call[0])).join('\n');
@@ -1744,7 +1729,7 @@ describe('void db rename-migrations', () => {
       },
     },
   ])('refuses a fresh checkout of a direct Cloudflare app ($name)', async ({ write }) => {
-    const root = createRenameProjectRoot({
+    const root = await createRenameProjectRoot({
       files: { '0001_a.sql': '-- a\n', '0002_b.sql': '-- b\n' },
       withJournal: false,
     });
@@ -1754,7 +1739,7 @@ describe('void db rename-migrations', () => {
       'process.exit:1',
     );
 
-    const files = readdirSync(join(root, 'db', 'migrations')).filter((f) => f.endsWith('.sql'));
+    const files = (await readdir(join(root, 'db', 'migrations'))).filter((f) => f.endsWith('.sql'));
     expect(files.sort()).toEqual(['0001_a.sql', '0002_b.sql']);
     const errorMessages = mockLog.error.mock.calls.map((call) => String(call[0])).join('\n');
     expect(errorMessages).toContain('direct Cloudflare');
@@ -1762,20 +1747,23 @@ describe('void db rename-migrations', () => {
 
   // Deploy creates the Hyperdrive and replaces any id that is not a real one.
   it('renames a fresh checkout whose Hyperdrive id is a placeholder', async () => {
-    const root = createRenameProjectRoot({
+    const root = await createRenameProjectRoot({
       files: { '0001_a.sql': '-- a\n', '0002_b.sql': '-- b\n' },
       withJournal: false,
     });
-    writeFileSync(join(root, 'void.json'), JSON.stringify({ database: 'pg' }));
-    writeFileSync(join(root, '.env'), 'DATABASE_URL="postgresql://postgres@127.0.0.1:5432/app"\n');
-    writeFileSync(
+    await writeFile(join(root, 'void.json'), JSON.stringify({ database: 'pg' }));
+    await writeFile(
+      join(root, '.env'),
+      'DATABASE_URL="postgresql://postgres@127.0.0.1:5432/app"\n',
+    );
+    await writeFile(
       join(root, 'wrangler.jsonc'),
       JSON.stringify({ hyperdrive: [{ binding: 'HYPERDRIVE', id: 'local' }] }),
     );
 
     await runDbCommand(root, { action: 'rename-migrations' });
 
-    const files = readdirSync(join(root, 'db', 'migrations')).filter((f) => f.endsWith('.sql'));
+    const files = (await readdir(join(root, 'db', 'migrations'))).filter((f) => f.endsWith('.sql'));
     expect(files.sort()).toEqual([
       expect.stringMatching(/^\d{14}_a\.sql$/),
       expect.stringMatching(/^\d{14}_b\.sql$/),
@@ -1785,7 +1773,7 @@ describe('void db rename-migrations', () => {
 
   it('refuses a Void project that is not linked', async () => {
     mockReadDeploymentPlatform.mockReturnValue('void');
-    const root = createRenameProjectRoot({
+    const root = await createRenameProjectRoot({
       files: { '0001_a.sql': '-- a\n', '0002_b.sql': '-- b\n' },
       withJournal: false,
     });
@@ -1794,25 +1782,25 @@ describe('void db rename-migrations', () => {
       'process.exit:1',
     );
 
-    const files = readdirSync(join(root, 'db', 'migrations')).filter((f) => f.endsWith('.sql'));
+    const files = (await readdir(join(root, 'db', 'migrations'))).filter((f) => f.endsWith('.sql'));
     expect(files.sort()).toEqual(['0001_a.sql', '0002_b.sql']);
     const errorMessages = mockLog.error.mock.calls.map((call) => String(call[0])).join('\n');
     expect(errorMessages).toContain('`void project link`');
   });
 
-  function createMySqlRenameRoot(): string {
-    const root = createRenameProjectRoot({
+  async function createMySqlRenameRoot(): Promise<string> {
+    const root = await createRenameProjectRoot({
       files: { '0001_a.sql': '-- a\n', '0002_b.sql': '-- b\n' },
       withJournal: false,
     });
-    writeFileSync(join(root, 'void.json'), JSON.stringify({ database: 'mysql' }));
-    writeFileSync(join(root, '.env'), 'DATABASE_URL="mysql://root@127.0.0.1:3306/app"\n');
+    await writeFile(join(root, 'void.json'), JSON.stringify({ database: 'mysql' }));
+    await writeFile(join(root, '.env'), 'DATABASE_URL="mysql://root@127.0.0.1:3306/app"\n');
     mysqlQueries.length = 0;
     return root;
   }
 
   it('MySQL: commits the tracking renames in one transaction', async () => {
-    const root = createMySqlRenameRoot();
+    const root = await createMySqlRenameRoot();
 
     await runDbCommand(root, { action: 'rename-migrations' });
 
@@ -1827,7 +1815,7 @@ describe('void db rename-migrations', () => {
   });
 
   it('MySQL: rolls back every tracking rename when one fails', async () => {
-    const root = createMySqlRenameRoot();
+    const root = await createMySqlRenameRoot();
     let updates = 0;
     mockMySqlQuery.mockImplementation((sql) => {
       if (sql.startsWith('UPDATE') && ++updates === 2) {
@@ -1847,7 +1835,7 @@ describe('void db rename-migrations', () => {
       'UPDATE',
       'ROLLBACK',
     ]);
-    const files = readdirSync(join(root, 'db', 'migrations')).filter((f) => f.endsWith('.sql'));
+    const files = (await readdir(join(root, 'db', 'migrations'))).filter((f) => f.endsWith('.sql'));
     expect(files.sort()).toEqual(['0001_a.sql', '0002_b.sql']);
   });
 });

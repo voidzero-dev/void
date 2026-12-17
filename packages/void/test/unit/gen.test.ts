@@ -1,4 +1,5 @@
-import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
+import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { log, outro } from '@voidzero-dev/vite-plus-prompts';
@@ -6,6 +7,7 @@ import { toSlash } from 'pathslash';
 import { parseSync } from 'vite';
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vite-plus/test';
 import { packageFixturePath } from '../../../../test/fixture-dir.ts';
+import { pathExists } from '../../../../test/path-exists.ts';
 import { parseGenArgs } from '../../src/cli/gen-args.ts';
 import type { GenArgs } from '../../src/cli/gen-args.ts';
 import { runGenCommand, formatTimestamp, detectValidator } from '../../src/cli/gen.ts';
@@ -147,20 +149,20 @@ function simulateDrizzleCustom(
 
 const TMP = packageFixturePath(import.meta.dirname, '.tmp-gen-test');
 
-function read(path: string): string {
-  return readFileSync(join(TMP, path), 'utf8');
+async function read(path: string): Promise<string> {
+  return await readFile(join(TMP, path), 'utf8');
 }
 
-function writePkg(deps: Record<string, string>): void {
-  mkdirSync(TMP, { recursive: true });
-  writeFileSync(join(TMP, 'package.json'), JSON.stringify({ dependencies: deps }));
+async function writePkg(deps: Record<string, string>): Promise<void> {
+  await mkdir(TMP, { recursive: true });
+  await writeFile(join(TMP, 'package.json'), JSON.stringify({ dependencies: deps }));
 }
 
 /** `writeDrizzleConfig()` throws when there is no `db/schema.ts`. */
-function seedSchema(): void {
+async function seedSchema(): Promise<void> {
   const schemaPath = join(TMP, 'db', 'schema.ts');
-  mkdirSync(dirname(schemaPath), { recursive: true });
-  writeFileSync(
+  await mkdir(dirname(schemaPath), { recursive: true });
+  await writeFile(
     schemaPath,
     'import { sqliteTable, text } from "drizzle-orm/sqlite-core";\nexport const t = sqliteTable("t", { a: text("a") });\n',
   );
@@ -188,8 +190,8 @@ beforeEach(() => {
   spawnMockState.handler = null;
 });
 
-afterEach(() => {
-  rmSync(TMP, { recursive: true, force: true });
+afterEach(async () => {
+  await rm(TMP, { recursive: true, force: true });
   mockSelect.mockReset();
 });
 
@@ -197,36 +199,36 @@ describe('gen model', () => {
   it.each([undefined, 'export const existing = 1;\n\n'])(
     'can retry after project preparation fails with initial barrel %j',
     async (barrel) => {
-      writePkg({ zod: '^4.0.0' });
-      mkdirSync(join(TMP, 'db'), { recursive: true });
+      await writePkg({ zod: '^4.0.0' });
+      await mkdir(join(TMP, 'db'), { recursive: true });
       if (barrel !== undefined) {
-        writeFileSync(join(TMP, 'db/schema.ts'), barrel);
+        await writeFile(join(TMP, 'db/schema.ts'), barrel);
       }
-      mkdirSync(join(TMP, 'routes'), { recursive: true });
+      await mkdir(join(TMP, 'routes'), { recursive: true });
       const health = join(TMP, 'routes/health.ts');
-      writeFileSync(health, 'export const HEAD = () => null;');
+      await writeFile(health, 'export const HEAD = () => null;');
       const args = parseGenArgs(['model', 'posts', 'title:string']);
 
       await expect(runGenCommand(TMP, args)).rejects.toThrow(/HEAD/);
-      expect(existsSync(join(TMP, 'db/schema/posts.ts'))).toBe(false);
+      expect(await pathExists(join(TMP, 'db/schema/posts.ts'))).toBe(false);
       if (barrel === undefined) {
-        expect(existsSync(join(TMP, 'db/schema.ts'))).toBe(false);
+        expect(await pathExists(join(TMP, 'db/schema.ts'))).toBe(false);
       } else {
-        expect(read('db/schema.ts')).toBe(barrel);
+        expect(await read('db/schema.ts')).toBe(barrel);
       }
-      writeFileSync(health, 'export const GET = () => null;');
+      await writeFile(health, 'export const GET = () => null;');
       await runGenCommand(TMP, args);
-      expect(read('db/schema.ts')).toContain('export * from "./schema/posts";');
-      expect(read('routes/api/posts/index.ts')).toContain('title');
-      expect(read('routes/api/posts/[id].ts')).toContain('export const GET');
+      expect(await read('db/schema.ts')).toContain('export * from "./schema/posts";');
+      expect(await read('routes/api/posts/index.ts')).toContain('title');
+      expect(await read('routes/api/posts/[id].ts')).toContain('export const GET');
     },
   );
 
   it('preserves a concurrently scaffolded model when route creation fails', async () => {
-    writePkg({ zod: '^4.0.0' });
-    mkdirSync(join(TMP, 'routes/api'), { recursive: true });
+    await writePkg({ zod: '^4.0.0' });
+    await mkdir(join(TMP, 'routes/api'), { recursive: true });
     const blocker = join(TMP, 'routes/api/posts');
-    writeFileSync(blocker, 'Keep this file');
+    await writeFile(blocker, 'Keep this file');
     const posts = parseGenArgs(['model', 'posts']);
     const comments = parseGenArgs(['model', 'comments']);
     const results = await Promise.allSettled([
@@ -234,13 +236,13 @@ describe('gen model', () => {
       runGenCommand(TMP, comments),
     ]);
     expect(results.map(({ status }) => status)).toEqual(['rejected', 'fulfilled']);
-    expect(read('db/schema.ts')).toBe('export * from "./schema/comments";\n');
-    expect(read('db/schema/comments.ts')).toContain('export const comments');
-    expect(read('routes/api/posts')).toBe('Keep this file');
-    expect(existsSync(join(TMP, 'db/schema/posts.ts'))).toBe(false);
-    rmSync(blocker);
+    expect(await read('db/schema.ts')).toBe('export * from "./schema/comments";\n');
+    expect(await read('db/schema/comments.ts')).toContain('export const comments');
+    expect(await read('routes/api/posts')).toBe('Keep this file');
+    expect(await pathExists(join(TMP, 'db/schema/posts.ts'))).toBe(false);
+    await rm(blocker);
     await runGenCommand(TMP, posts);
-    expect(read('db/schema.ts')).toContain('export * from "./schema/posts";');
+    expect(await read('db/schema.ts')).toContain('export * from "./schema/posts";');
   });
 
   it.each([
@@ -253,18 +255,18 @@ describe('gen model', () => {
       const routePath = join(TMP, sourceDir, 'routes/api/posts/index.ts');
       const schema = 'export const posts = { title: "original" };\n';
       const route = '// Existing collection route\n';
-      mkdirSync(dirname(schemaPath), { recursive: true });
-      mkdirSync(join(TMP, 'node_modules'));
-      writeFileSync(schemaPath, schema);
-      writeFileSync(
+      await mkdir(dirname(schemaPath), { recursive: true });
+      await mkdir(join(TMP, 'node_modules'));
+      await writeFile(schemaPath, schema);
+      await writeFile(
         join(TMP, 'void.config.ts'),
         `export default ${JSON.stringify(sourceDir ? { sourceDir } : {})};\n`,
       );
       if (hasRoute) {
-        mkdirSync(dirname(routePath), { recursive: true });
-        writeFileSync(routePath, route);
+        await mkdir(dirname(routePath), { recursive: true });
+        await writeFile(routePath, route);
       }
-      const filesBefore = new Set(readdirSync(TMP, { encoding: 'utf8', recursive: true }));
+      const filesBefore = new Set(await readdir(TMP, { encoding: 'utf8', recursive: true }));
       mockSelect.mockResolvedValueOnce('none');
       vi.mocked(outro).mockClear();
 
@@ -280,10 +282,12 @@ describe('gen model', () => {
 
       expect(mockSelect).not.toHaveBeenCalled();
       expect(outro).not.toHaveBeenCalled();
-      expect(new Set(readdirSync(TMP, { encoding: 'utf8', recursive: true }))).toEqual(filesBefore);
-      expect(readFileSync(schemaPath, 'utf8')).toBe(schema);
+      expect(new Set(await readdir(TMP, { encoding: 'utf8', recursive: true }))).toEqual(
+        filesBefore,
+      );
+      expect(await readFile(schemaPath, 'utf8')).toBe(schema);
       if (hasRoute) {
-        expect(readFileSync(routePath, 'utf8')).toBe(route);
+        expect(await readFile(routePath, 'utf8')).toBe(route);
       }
     },
   );
@@ -295,7 +299,7 @@ describe('gen model', () => {
         `Model name '${name}' is reserved in TypeScript.`,
       );
       expect(mockSelect).not.toHaveBeenCalled();
-      expect(existsSync(join(TMP, 'db'))).toBe(false);
+      expect(await pathExists(join(TMP, 'db'))).toBe(false);
     },
   );
 
@@ -309,13 +313,16 @@ describe('gen model', () => {
   ])(
     'generates loadable $database schema and routes for the $name model',
     async ({ name, database, column }) => {
-      writePkg({ zod: '^4.0.0' });
-      writeFileSync(join(TMP, 'void.json'), JSON.stringify(database === 'd1' ? {} : { database }));
+      await writePkg({ zod: '^4.0.0' });
+      await writeFile(
+        join(TMP, 'void.json'),
+        JSON.stringify(database === 'd1' ? {} : { database }),
+      );
 
       await runGenCommand(TMP, parseGenArgs(['model', name, column]));
 
       const schemaPath = `db/schema/${name}.ts`;
-      const schema = parseSync(schemaPath, read(schemaPath), { showSemanticErrors: true });
+      const schema = parseSync(schemaPath, await read(schemaPath), { showSemanticErrors: true });
       expect(schema.errors).toEqual([]);
       const exports = schema.module.staticExports.flatMap(({ entries }) => entries);
       const imports = schema.module.staticImports.flatMap(({ entries }) =>
@@ -328,8 +335,8 @@ describe('gen model', () => {
 
       const indexPath = `routes/api/${name}/index.ts`;
       const idPath = `routes/api/${name}/[id].ts`;
-      const indexRoute = read(indexPath);
-      const idRoute = read(idPath);
+      const indexRoute = await read(indexPath);
+      const idRoute = await read(idPath);
       expect(parseSync(indexPath, indexRoute, { showSemanticErrors: true }).errors).toEqual([]);
       expect(parseSync(idPath, idRoute, { showSemanticErrors: true }).errors).toEqual([]);
       expect(indexRoute).toContain(`import { ${name} as modelTable } from "@schema"`);
@@ -347,7 +354,7 @@ describe('gen model', () => {
         voidPackageSpec: '*',
         adapterPackageSpec: '*',
       });
-      writePkg(template.dependencies);
+      await writePkg(template.dependencies);
       expect(template.files['pages/index.server.ts']).toContain('void/drizzle-zod');
       expect(detectValidator(TMP)).toBe('zod');
 
@@ -358,7 +365,7 @@ describe('gen model', () => {
       });
 
       expect(mockSelect).not.toHaveBeenCalled();
-      expect(read('routes/api/todos/index.ts')).toContain('import { z } from "zod";');
+      expect(await read('routes/api/todos/index.ts')).toContain('import { z } from "zod";');
     },
   );
 
@@ -373,7 +380,7 @@ describe('gen model', () => {
   });
 
   it('generates Drizzle table definition', async () => {
-    writePkg({ valibot: '^1.0.0' });
+    await writePkg({ valibot: '^1.0.0' });
     await runGenCommand(TMP, {
       subcommand: 'model',
       name: 'posts',
@@ -384,7 +391,7 @@ describe('gen model', () => {
       ],
     });
 
-    const schema = read('db/schema/posts.ts');
+    const schema = await read('db/schema/posts.ts');
     expect(schema).toContain('from "void/schema-d1"');
     expect(schema).toContain('import { sqliteTable');
     expect(schema).toContain('export const posts = sqliteTable("posts"');
@@ -397,7 +404,7 @@ describe('gen model', () => {
   });
 
   it('maps all column types correctly in schema', async () => {
-    writePkg({ valibot: '^1.0.0' });
+    await writePkg({ valibot: '^1.0.0' });
     await runGenCommand(TMP, {
       subcommand: 'model',
       name: 't',
@@ -410,7 +417,7 @@ describe('gen model', () => {
       ],
     });
 
-    const schema = read('db/schema/t.ts');
+    const schema = await read('db/schema/t.ts');
     expect(schema).toContain('a: text("a").notNull()');
     expect(schema).toContain('b: text("b").notNull()');
     expect(schema).toContain('c: integer("c").notNull()');
@@ -464,9 +471,9 @@ describe('gen model', () => {
   ])(
     'omits .notNull() only for nullable columns ($dialect)',
     async ({ database, required, nullable }) => {
-      writePkg({ valibot: '^1.0.0' });
+      await writePkg({ valibot: '^1.0.0' });
       if (database) {
-        writeFileSync(join(TMP, 'void.json'), JSON.stringify({ database }));
+        await writeFile(join(TMP, 'void.json'), JSON.stringify({ database }));
       }
       await runGenCommand(TMP, {
         subcommand: 'model',
@@ -481,7 +488,7 @@ describe('gen model', () => {
         ],
       });
 
-      const schema = read('db/schema/posts.ts');
+      const schema = await read('db/schema/posts.ts');
       for (const line of [...required, ...nullable]) {
         expect(schema).toContain(`  ${line}\n`);
       }
@@ -489,21 +496,21 @@ describe('gen model', () => {
   );
 
   it('creates barrel export in db/schema.ts', async () => {
-    writePkg({ valibot: '^1.0.0' });
+    await writePkg({ valibot: '^1.0.0' });
     await runGenCommand(TMP, {
       subcommand: 'model',
       name: 'posts',
       columns: [{ name: 'title', type: 'string', nullable: false }],
     });
 
-    const barrel = read('db/schema.ts');
+    const barrel = await read('db/schema.ts');
     expect(barrel).toContain('export * from "./schema/posts"');
   });
 
   it('appends to existing barrel export', async () => {
-    writePkg({ valibot: '^1.0.0' });
-    mkdirSync(join(TMP, 'db'), { recursive: true });
-    writeFileSync(join(TMP, 'db/schema.ts'), 'export * from "./schema/users";\n');
+    await writePkg({ valibot: '^1.0.0' });
+    await mkdir(join(TMP, 'db'), { recursive: true });
+    await writeFile(join(TMP, 'db/schema.ts'), 'export * from "./schema/users";\n');
 
     await runGenCommand(TMP, {
       subcommand: 'model',
@@ -511,13 +518,13 @@ describe('gen model', () => {
       columns: [],
     });
 
-    const barrel = read('db/schema.ts');
+    const barrel = await read('db/schema.ts');
     expect(barrel).toContain('export * from "./schema/users"');
     expect(barrel).toContain('export * from "./schema/posts"');
   });
 
   it('generates index route with GET and POST using Drizzle', async () => {
-    writePkg({ valibot: '^1.0.0' });
+    await writePkg({ valibot: '^1.0.0' });
     await runGenCommand(TMP, {
       subcommand: 'model',
       name: 'posts',
@@ -527,7 +534,7 @@ describe('gen model', () => {
       ],
     });
 
-    const route = read('routes/api/posts/index.ts');
+    const route = await read('routes/api/posts/index.ts');
     expect(route).toContain('import * as v from "valibot"');
     expect(route).toContain('import { defineHandler } from "void"');
     expect(route).toContain('import { db } from "void/db"');
@@ -541,35 +548,35 @@ describe('gen model', () => {
   });
 
   it('generates index route without validator when no columns', async () => {
-    writePkg({ valibot: '^1.0.0' });
+    await writePkg({ valibot: '^1.0.0' });
     await runGenCommand(TMP, {
       subcommand: 'model',
       name: 'events',
       columns: [],
     });
 
-    const route = read('routes/api/events/index.ts');
+    const route = await read('routes/api/events/index.ts');
     expect(route).not.toContain('valibot');
     expect(route).not.toContain('withValidator');
     expect(route).toContain('db.select().from(modelTable)');
     expect(route).toContain('db.insert(modelTable).values(body)');
 
     // [id] route is still generated even with no columns
-    const idRoute = read('routes/api/events/[id].ts');
+    const idRoute = await read('routes/api/events/[id].ts');
     expect(idRoute).toContain('params: v.object({ id: v.string() })');
     expect(idRoute).toContain('db.select().from(modelTable)');
     expect(idRoute).toContain('eq(modelTable.id');
   });
 
   it('generates [id] route with Drizzle query and 404 handling', async () => {
-    writePkg({ valibot: '^1.0.0' });
+    await writePkg({ valibot: '^1.0.0' });
     await runGenCommand(TMP, {
       subcommand: 'model',
       name: 'posts',
       columns: [{ name: 'title', type: 'string', nullable: false }],
     });
 
-    const route = read('routes/api/posts/[id].ts');
+    const route = await read('routes/api/posts/[id].ts');
     expect(route).toContain('import { db, eq } from "void/db"');
     expect(route).toContain('import * as v from "valibot"');
     expect(route).toContain('import { posts as modelTable } from "@schema"');
@@ -581,7 +588,7 @@ describe('gen model', () => {
   });
 
   it('uses correct valibot types for each column type', async () => {
-    writePkg({ valibot: '^1.0.0' });
+    await writePkg({ valibot: '^1.0.0' });
     await runGenCommand(TMP, {
       subcommand: 'model',
       name: 't',
@@ -595,7 +602,7 @@ describe('gen model', () => {
       ],
     });
 
-    const route = read('routes/api/t/index.ts');
+    const route = await read('routes/api/t/index.ts');
     expect(route).toContain('a: v.string()');
     expect(route).toContain('b: v.number()');
     expect(route).toContain('c: v.boolean()');
@@ -605,49 +612,49 @@ describe('gen model', () => {
   });
 
   it('sets up project tsconfig with @schema paths', async () => {
-    writePkg({ valibot: '^1.0.0' });
+    await writePkg({ valibot: '^1.0.0' });
     await runGenCommand(TMP, {
       subcommand: 'model',
       name: 'posts',
       columns: [{ name: 'title', type: 'string', nullable: false }],
     });
 
-    const tsconfig = JSON.parse(read('.void/tsconfig.json'));
+    const tsconfig = JSON.parse(await read('.void/tsconfig.json'));
     expect(tsconfig.compilerOptions.paths['@schema']).toBeDefined();
     expect(tsconfig.compilerOptions.paths['@schema/*']).toEqual(['../db/schema/*']);
   });
 
   it('writes .void/db.d.ts typed with the new schema', async () => {
-    writePkg({ valibot: '^1.0.0' });
+    await writePkg({ valibot: '^1.0.0' });
     await runGenCommand(TMP, {
       subcommand: 'model',
       name: 'posts',
       columns: [{ name: 'title', type: 'string', nullable: false }],
     });
 
-    const dbTypes = read('.void/db.d.ts');
+    const dbTypes = await read('.void/db.d.ts');
     expect(dbTypes).toContain('import type * as schema from "@schema";');
     expect(dbTypes).toContain('DrizzleD1Database<Schema>');
   });
 
   it('writes a PostgreSQL .void/db.d.ts for pg projects', async () => {
-    writePkg({ valibot: '^1.0.0' });
-    writeFileSync(join(TMP, 'void.json'), JSON.stringify({ database: 'pg' }));
+    await writePkg({ valibot: '^1.0.0' });
+    await writeFile(join(TMP, 'void.json'), JSON.stringify({ database: 'pg' }));
     await runGenCommand(TMP, {
       subcommand: 'model',
       name: 'posts',
       columns: [{ name: 'title', type: 'string', nullable: false }],
     });
 
-    expect(read('.void/db.d.ts')).toContain('NodePgDatabase<Schema>');
+    expect(await read('.void/db.d.ts')).toContain('NodePgDatabase<Schema>');
   });
 
   it('writes every file .void/tsconfig.json lists in a project with routes and queues', async () => {
-    writePkg({ valibot: '^1.0.0' });
-    mkdirSync(join(TMP, 'routes', 'api'), { recursive: true });
-    writeFileSync(join(TMP, 'routes', 'api', 'hello.ts'), 'export const GET = () => "hi";\n');
-    mkdirSync(join(TMP, 'queues'), { recursive: true });
-    writeFileSync(join(TMP, 'queues', 'emails.ts'), 'export default async () => {};\n');
+    await writePkg({ valibot: '^1.0.0' });
+    await mkdir(join(TMP, 'routes', 'api'), { recursive: true });
+    await writeFile(join(TMP, 'routes', 'api', 'hello.ts'), 'export const GET = () => "hi";\n');
+    await mkdir(join(TMP, 'queues'), { recursive: true });
+    await writeFile(join(TMP, 'queues', 'emails.ts'), 'export default async () => {};\n');
 
     await runGenCommand(TMP, {
       subcommand: 'model',
@@ -655,20 +662,20 @@ describe('gen model', () => {
       columns: [{ name: 'title', type: 'string', nullable: false }],
     });
 
-    const tsconfig = JSON.parse(read('.void/tsconfig.json')) as { files: Array<string> };
+    const tsconfig = JSON.parse(await read('.void/tsconfig.json')) as { files: Array<string> };
     expect(tsconfig.files).toEqual(
       expect.arrayContaining(['routes.d.ts', 'db.d.ts', 'queues.d.ts']),
     );
     for (const file of tsconfig.files) {
-      expect(existsSync(join(TMP, '.void', file)), file).toBe(true);
+      expect(await pathExists(join(TMP, '.void', file)), file).toBe(true);
     }
   });
 
   it('skips existing files without overwriting', async () => {
-    writePkg({ valibot: '^1.0.0' });
+    await writePkg({ valibot: '^1.0.0' });
     const routePath = join(TMP, 'routes/api/posts/index.ts');
-    mkdirSync(join(TMP, 'routes/api/posts'), { recursive: true });
-    writeFileSync(routePath, 'existing content');
+    await mkdir(join(TMP, 'routes/api/posts'), { recursive: true });
+    await writeFile(routePath, 'existing content');
 
     await runGenCommand(TMP, {
       subcommand: 'model',
@@ -676,11 +683,11 @@ describe('gen model', () => {
       columns: [],
     });
 
-    expect(readFileSync(routePath, 'utf8')).toBe('existing content');
+    expect(await readFile(routePath, 'utf8')).toBe('existing content');
   });
 
   it('generates zod routes when zod is in package.json', async () => {
-    writePkg({ zod: '^3.0.0' });
+    await writePkg({ zod: '^3.0.0' });
     await runGenCommand(TMP, {
       subcommand: 'model',
       name: 'posts',
@@ -693,7 +700,7 @@ describe('gen model', () => {
       ],
     });
 
-    const index = read('routes/api/posts/index.ts');
+    const index = await read('routes/api/posts/index.ts');
     expect(index).toContain('import { z } from "zod"');
     expect(index).toContain('title: z.string()');
     expect(index).toContain('count: z.number()');
@@ -704,14 +711,14 @@ describe('gen model', () => {
     expect(index).toContain('z.object(');
     expect(index).not.toContain('valibot');
 
-    const idRoute = read('routes/api/posts/[id].ts');
+    const idRoute = await read('routes/api/posts/[id].ts');
     expect(idRoute).toContain('import { z } from "zod"');
     expect(idRoute).toContain('z.object({ id: z.string() })');
     expect(idRoute).not.toContain('valibot');
   });
 
   it('generates arktype routes when arktype is in package.json', async () => {
-    writePkg({ arktype: '^2.0.0' });
+    await writePkg({ arktype: '^2.0.0' });
     await runGenCommand(TMP, {
       subcommand: 'model',
       name: 'posts',
@@ -724,7 +731,7 @@ describe('gen model', () => {
       ],
     });
 
-    const index = read('routes/api/posts/index.ts');
+    const index = await read('routes/api/posts/index.ts');
     expect(index).toContain('import { type } from "arktype"');
     expect(index).toContain('title: "string"');
     expect(index).toContain('count: "number"');
@@ -735,7 +742,7 @@ describe('gen model', () => {
     expect(index).not.toContain('valibot');
     expect(index).not.toContain('zod');
 
-    const idRoute = read('routes/api/posts/[id].ts');
+    const idRoute = await read('routes/api/posts/[id].ts');
     expect(idRoute).toContain('import { type } from "arktype"');
     expect(idRoute).toContain('type({ id: "string" })');
   });
@@ -751,7 +758,7 @@ describe('gen model', () => {
       ],
     });
 
-    const index = read('routes/api/posts/index.ts');
+    const index = await read('routes/api/posts/index.ts');
     expect(index).not.toContain('valibot');
     expect(index).not.toContain('zod');
     expect(index).not.toContain('arktype');
@@ -759,7 +766,7 @@ describe('gen model', () => {
     expect(index).toContain('c.req.json()');
     expect(index).toContain('db.insert(modelTable).values(');
 
-    const idRoute = read('routes/api/posts/[id].ts');
+    const idRoute = await read('routes/api/posts/[id].ts');
     expect(idRoute).not.toContain('valibot');
     expect(idRoute).not.toContain('withValidator');
     expect(idRoute).toContain('c.req.param("id")');
@@ -769,7 +776,7 @@ describe('gen model', () => {
   });
 
   it('prompts when no validator found in package.json', async () => {
-    writePkg({ react: '^19.0.0' });
+    await writePkg({ react: '^19.0.0' });
     mockSelect.mockResolvedValueOnce('zod');
     await runGenCommand(TMP, {
       subcommand: 'model',
@@ -778,7 +785,7 @@ describe('gen model', () => {
     });
 
     expect(mockSelect).toHaveBeenCalledOnce();
-    const index = read('routes/api/posts/index.ts');
+    const index = await read('routes/api/posts/index.ts');
     expect(index).toContain('import { z } from "zod"');
   });
 
@@ -801,26 +808,26 @@ describe('formatTimestamp', () => {
 });
 
 /** Writes a one-entry journal, its `.sql` file and, by default, its snapshot. */
-function seedJournalBackedProject({
+async function seedJournalBackedProject({
   dialect = 'sqlite',
   tag = '20200101000000_initial',
   snapshot = true,
 }: { dialect?: string; tag?: string; snapshot?: boolean } = {}) {
-  seedSchema();
+  await seedSchema();
   const migrationsDir = join(TMP, 'db', 'migrations');
   const metaDir = join(migrationsDir, 'meta');
-  mkdirSync(metaDir, { recursive: true });
+  await mkdir(metaDir, { recursive: true });
   const journal = {
     version: '7',
     dialect,
     entries: [{ idx: 0, version: '6', when: 1_700_000_000_000, tag, breakpoints: true }],
   };
   const journalPath = join(metaDir, '_journal.json');
-  writeFileSync(journalPath, JSON.stringify(journal, null, 2) + '\n');
-  writeFileSync(join(migrationsDir, `${tag}.sql`), '-- initial\n');
+  await writeFile(journalPath, JSON.stringify(journal, null, 2) + '\n');
+  await writeFile(join(migrationsDir, `${tag}.sql`), '-- initial\n');
   const snapshotPath = join(metaDir, `${tag.split('_')[0]}_snapshot.json`);
   if (snapshot) {
-    writeFileSync(
+    await writeFile(
       snapshotPath,
       JSON.stringify(
         {
@@ -842,32 +849,30 @@ function findGenerateCall() {
   return spawnMockState.calls.find((c) => c.args[1] === 'generate');
 }
 
-function listSql(dir: string): Array<string> {
-  return readdirSync(dir)
-    .filter((f) => f.endsWith('.sql'))
-    .sort();
+async function listSql(dir: string): Promise<Array<string>> {
+  return (await readdir(dir)).filter((f) => f.endsWith('.sql')).sort();
 }
 
 describe('gen migration', () => {
   it('generates timestamp-prefixed migration file (bare-legacy)', async () => {
     await runGenCommand(TMP, { subcommand: 'migration', name: 'add_avatar_to_users' });
 
-    const files = listSql(join(TMP, 'db', 'migrations'));
+    const files = await listSql(join(TMP, 'db', 'migrations'));
     expect(files).toHaveLength(1);
     expect(files[0]).toMatch(/^\d{14}_add_avatar_to_users\.sql$/);
 
-    const sql = readFileSync(join(TMP, 'db', 'migrations', files[0]), 'utf8');
+    const sql = await readFile(join(TMP, 'db', 'migrations', files[0]), 'utf8');
     expect(sql).toBe('-- add_avatar_to_users\n');
   });
 
   it('avoids same-second timestamp collisions (bare-legacy)', async () => {
-    mkdirSync(join(TMP, 'db', 'migrations'), { recursive: true });
+    await mkdir(join(TMP, 'db', 'migrations'), { recursive: true });
     const currentTs = formatTimestamp(new Date());
-    writeFileSync(join(TMP, `db/migrations/${currentTs}_existing.sql`), '');
+    await writeFile(join(TMP, `db/migrations/${currentTs}_existing.sql`), '');
 
     await runGenCommand(TMP, { subcommand: 'migration', name: 'new_one' });
 
-    const files = listSql(join(TMP, 'db', 'migrations'));
+    const files = await listSql(join(TMP, 'db', 'migrations'));
     expect(files).toHaveLength(2);
     const newFile = files.find((f) => f.includes('new_one'));
     expect(newFile).toBeDefined();
@@ -875,12 +880,12 @@ describe('gen migration', () => {
   });
 
   it('ignores seed.sql (bare-legacy)', async () => {
-    mkdirSync(join(TMP, 'db', 'migrations'), { recursive: true });
-    writeFileSync(join(TMP, 'db/migrations/seed.sql'), '');
+    await mkdir(join(TMP, 'db', 'migrations'), { recursive: true });
+    await writeFile(join(TMP, 'db/migrations/seed.sql'), '');
 
     await runGenCommand(TMP, { subcommand: 'migration', name: 'first' });
 
-    const files = readdirSync(join(TMP, 'db', 'migrations')).filter(
+    const files = (await readdir(join(TMP, 'db', 'migrations'))).filter(
       (f) => f.endsWith('.sql') && f !== 'seed.sql',
     );
     expect(files).toHaveLength(1);
@@ -889,13 +894,13 @@ describe('gen migration', () => {
 
   it('bare-legacy: leaves existing .sql files alone and skips the journal write', async () => {
     const migrationsDir = join(TMP, 'db', 'migrations');
-    mkdirSync(migrationsDir, { recursive: true });
-    writeFileSync(join(migrationsDir, '0001_create_users.sql'), '-- users\n');
-    writeFileSync(join(migrationsDir, '0002_add_email.sql'), '-- email\n');
+    await mkdir(migrationsDir, { recursive: true });
+    await writeFile(join(migrationsDir, '0001_create_users.sql'), '-- users\n');
+    await writeFile(join(migrationsDir, '0002_add_email.sql'), '-- email\n');
 
     await runGenCommand(TMP, { subcommand: 'migration', name: 'add_avatar' });
 
-    const files = listSql(migrationsDir);
+    const files = await listSql(migrationsDir);
     expect(files).toHaveLength(3);
     expect(files[0]).toBe('0001_create_users.sql');
     expect(files[1]).toBe('0002_add_email.sql');
@@ -903,8 +908,8 @@ describe('gen migration', () => {
 
     // A journal without matching snapshots would break the chain once the
     // project adopts drizzle-kit.
-    expect(existsSync(join(migrationsDir, 'meta', '_journal.json'))).toBe(false);
-    expect(existsSync(join(migrationsDir, 'meta'))).toBe(false);
+    expect(await pathExists(join(migrationsDir, 'meta', '_journal.json'))).toBe(false);
+    expect(await pathExists(join(migrationsDir, 'meta'))).toBe(false);
 
     expect(() =>
       assertJournalCoherence(migrationsDir, collectMigrations(migrationsDir)),
@@ -914,37 +919,37 @@ describe('gen migration', () => {
   it('allows migration on a journal with empty entries (playground placeholder)', async () => {
     // The kitchen-sink playground ships `entries: []`; it is treated like no journal.
     const migrationsDir = join(TMP, 'db', 'migrations');
-    mkdirSync(join(migrationsDir, 'meta'), { recursive: true });
+    await mkdir(join(migrationsDir, 'meta'), { recursive: true });
     const journalPath = join(migrationsDir, 'meta', '_journal.json');
     const placeholder =
       JSON.stringify({ version: '7', dialect: 'sqlite', entries: [] }, null, 2) + '\n';
-    writeFileSync(journalPath, placeholder);
+    await writeFile(journalPath, placeholder);
 
     await runGenCommand(TMP, { subcommand: 'migration', name: 'add_table' });
 
-    const files = listSql(migrationsDir);
+    const files = await listSql(migrationsDir);
     expect(files).toHaveLength(1);
     expect(files[0]).toMatch(/^\d{14}_add_table\.sql$/);
-    expect(readFileSync(journalPath, 'utf8')).toBe(placeholder);
+    expect(await readFile(journalPath, 'utf8')).toBe(placeholder);
   });
 
   it('refuses to scaffold when _journal.json is missing but meta/*_snapshot.json is present', async () => {
     const migrationsDir = join(TMP, 'db', 'migrations');
-    mkdirSync(join(migrationsDir, 'meta'), { recursive: true });
+    await mkdir(join(migrationsDir, 'meta'), { recursive: true });
     const snapshotPath = join(migrationsDir, 'meta', '0000_silent_the_anarchist_snapshot.json');
     const snapshotBytes = Buffer.from(JSON.stringify({ id: 'snap-0000', prevId: null }));
-    writeFileSync(snapshotPath, snapshotBytes);
+    await writeFile(snapshotPath, snapshotBytes);
 
     const errors = await expectExit({ subcommand: 'migration', name: 'add_column' });
 
-    expect(listSql(migrationsDir)).toEqual([]);
-    expect(readFileSync(snapshotPath).equals(snapshotBytes)).toBe(true);
+    expect(await listSql(migrationsDir)).toEqual([]);
+    expect((await readFile(snapshotPath)).equals(snapshotBytes)).toBe(true);
     expect(errors).toContain('partial drizzle-kit state');
     expect(errors).toContain('db/migrations/meta/0000_silent_the_anarchist_snapshot.json');
   });
 
   it('delegates a data migration to drizzle-kit generate --custom on a journal-backed project', async () => {
-    const { migrationsDir, journalPath, journal } = seedJournalBackedProject();
+    const { migrationsDir, journalPath, journal } = await seedJournalBackedProject();
 
     await runGenCommand(TMP, { subcommand: 'migration', name: 'backfill_users' });
 
@@ -956,29 +961,29 @@ describe('gen migration', () => {
     expect(generateCall!.args).toContain('--config');
     expect(generateCall!.options.cwd).toBe(TMP);
 
-    const sqlFiles = listSql(migrationsDir);
+    const sqlFiles = await listSql(migrationsDir);
     expect(sqlFiles).toHaveLength(2);
     expect(sqlFiles[0]).toBe('20200101000000_initial.sql');
     expect(sqlFiles[1]).toMatch(/^\d{14}_backfill_users\.sql$/);
 
-    const updatedJournal = JSON.parse(readFileSync(journalPath, 'utf8'));
+    const updatedJournal = JSON.parse(await readFile(journalPath, 'utf8'));
     expect(updatedJournal.entries).toHaveLength(2);
     expect(updatedJournal.entries[0]).toEqual(journal.entries[0]);
     expect(updatedJournal.entries[1].tag).toMatch(/_backfill_users$/);
 
-    const snapshotFiles = readdirSync(join(migrationsDir, 'meta')).filter((f) =>
+    const snapshotFiles = (await readdir(join(migrationsDir, 'meta'))).filter((f) =>
       f.endsWith('_snapshot.json'),
     );
     expect(snapshotFiles).toHaveLength(2);
     const newSnapshot = snapshotFiles.find((f) => f !== '20200101000000_snapshot.json')!;
     expect(
-      JSON.parse(readFileSync(join(migrationsDir, 'meta', newSnapshot), 'utf8')).tables,
+      JSON.parse(await readFile(join(migrationsDir, 'meta', newSnapshot), 'utf8')).tables,
     ).toEqual({ fresh: { name: 'fresh' } });
   });
 
   // cmd.exe would split `C:\Program Files\nodejs\node.exe` and paths with spaces.
   it('runs drizzle-kit without a shell on Windows', async () => {
-    seedJournalBackedProject();
+    await seedJournalBackedProject();
     const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
     Object.defineProperty(process, 'platform', { configurable: true, value: 'win32' });
     try {
@@ -991,8 +996,8 @@ describe('gen migration', () => {
   });
 
   it('refuses when the journal dialect disagrees with the void.json dialect', async () => {
-    const { migrationsDir, journalPath, journal } = seedJournalBackedProject();
-    writeFileSync(join(TMP, 'void.json'), JSON.stringify({ database: 'pg' }));
+    const { migrationsDir, journalPath, journal } = await seedJournalBackedProject();
+    await writeFile(join(TMP, 'void.json'), JSON.stringify({ database: 'pg' }));
 
     const errors = await expectExit({ subcommand: 'migration', name: 'backfill_users' });
 
@@ -1000,13 +1005,13 @@ describe('gen migration', () => {
     expect(errors).toContain('postgresql');
     expect(errors).toContain('_journal.json');
     expect(findGenerateCall()).toBeUndefined();
-    expect(listSql(migrationsDir)).toEqual(['20200101000000_initial.sql']);
-    expect(JSON.parse(readFileSync(journalPath, 'utf8'))).toEqual(journal);
+    expect(await listSql(migrationsDir)).toEqual(['20200101000000_initial.sql']);
+    expect(JSON.parse(await readFile(journalPath, 'utf8'))).toEqual(journal);
   });
 
   it('proceeds when the journal dialect matches the void.json dialect (postgresql)', async () => {
-    seedJournalBackedProject({ dialect: 'postgresql' });
-    writeFileSync(join(TMP, 'void.json'), JSON.stringify({ database: 'pg' }));
+    await seedJournalBackedProject({ dialect: 'postgresql' });
+    await writeFile(join(TMP, 'void.json'), JSON.stringify({ database: 'pg' }));
 
     await runGenCommand(TMP, { subcommand: 'migration', name: 'backfill_users' });
 
@@ -1017,9 +1022,9 @@ describe('gen migration', () => {
   });
 
   it('refuses when the journal dialect is unsupported', async () => {
-    const { journalPath, journal } = seedJournalBackedProject({ dialect: 'mariadb' });
+    const { journalPath, journal } = await seedJournalBackedProject({ dialect: 'mariadb' });
     // The dialect check runs before the void.json cross-check.
-    writeFileSync(join(TMP, 'void.json'), JSON.stringify({}));
+    await writeFile(join(TMP, 'void.json'), JSON.stringify({}));
 
     const errors = await expectExit({ subcommand: 'migration', name: 'backfill_users' });
 
@@ -1027,17 +1032,17 @@ describe('gen migration', () => {
     expect(errors).toContain('mariadb');
     expect(errors).toContain('_journal.json');
     expect(findGenerateCall()).toBeUndefined();
-    expect(JSON.parse(readFileSync(journalPath, 'utf8'))).toEqual(journal);
+    expect(JSON.parse(await readFile(journalPath, 'utf8'))).toEqual(journal);
   });
 
   it('refuses when the journal tag has no matching snapshot (even if unrelated snapshots exist)', async () => {
     // The previous snapshot is named by the last journal tag, not the newest file in meta/.
-    const { migrationsDir } = seedJournalBackedProject({
+    const { migrationsDir } = await seedJournalBackedProject({
       tag: '20260412171331_initial',
       snapshot: false,
     });
     const unrelatedPath = join(migrationsDir, 'meta', '99999999_other_snapshot.json');
-    writeFileSync(
+    await writeFile(
       unrelatedPath,
       JSON.stringify({ version: '6', dialect: 'sqlite', tables: {}, id: 'other' }, null, 2) + '\n',
     );
@@ -1047,19 +1052,19 @@ describe('gen migration', () => {
     expect(errors).toContain('20260412171331_initial');
     expect(errors).toContain('20260412171331_snapshot.json');
     expect(errors).toContain('missing under meta/');
-    expect(listSql(migrationsDir)).toEqual(['20260412171331_initial.sql']);
-    expect(existsSync(unrelatedPath)).toBe(true);
+    expect(await listSql(migrationsDir)).toEqual(['20260412171331_initial.sql']);
+    expect(await pathExists(unrelatedPath)).toBe(true);
   });
 
   it('surfaces partial-drizzle state before bundled-mode guard when migrations.js is present but _journal.json is missing', async () => {
     const migrationsDir = join(TMP, 'db', 'migrations');
-    mkdirSync(migrationsDir, { recursive: true });
-    writeFileSync(join(migrationsDir, 'migrations.js'), 'export default {};\n');
+    await mkdir(migrationsDir, { recursive: true });
+    await writeFile(join(migrationsDir, 'migrations.js'), 'export default {};\n');
 
     const errors = await expectExit({ subcommand: 'migration', name: 'should_refuse' });
 
-    expect(listSql(migrationsDir)).toEqual([]);
-    expect(existsSync(join(migrationsDir, 'migrations.js'))).toBe(true);
+    expect(await listSql(migrationsDir)).toEqual([]);
+    expect(await pathExists(join(migrationsDir, 'migrations.js'))).toBe(true);
     // Deleting only migrations.js would leave orphan .sql files, so the
     // bundled-mode advice must not be shown here.
     expect(errors).toContain('partial drizzle-kit state');
@@ -1068,20 +1073,20 @@ describe('gen migration', () => {
   });
 
   it('refuses to scaffold a migration when db/migrations/migrations.js exists (bundled mode)', async () => {
-    const { migrationsDir, journalPath } = seedJournalBackedProject();
-    const journalBefore = readFileSync(journalPath, 'utf8');
-    writeFileSync(join(migrationsDir, 'migrations.js'), 'export default {};\n');
+    const { migrationsDir, journalPath } = await seedJournalBackedProject();
+    const journalBefore = await readFile(journalPath, 'utf8');
+    await writeFile(join(migrationsDir, 'migrations.js'), 'export default {};\n');
 
     await expectExit({ subcommand: 'migration', name: 'should_refuse' });
 
-    expect(listSql(migrationsDir)).toEqual(['20200101000000_initial.sql']);
-    expect(readFileSync(journalPath, 'utf8')).toBe(journalBefore);
+    expect(await listSql(migrationsDir)).toEqual(['20200101000000_initial.sql']);
+    expect(await readFile(journalPath, 'utf8')).toBe(journalBefore);
   });
 
   it('rolls back any partial artifacts when drizzle-kit fails mid-run', async () => {
-    const { migrationsDir, journalPath, snapshotPath } = seedJournalBackedProject();
-    const journalBefore = readFileSync(journalPath, 'utf8');
-    const snapshotBefore = readFileSync(snapshotPath, 'utf8');
+    const { migrationsDir, journalPath, snapshotPath } = await seedJournalBackedProject();
+    const journalBefore = await readFile(journalPath, 'utf8');
+    const snapshotBefore = await readFile(snapshotPath, 'utf8');
     spawnMockState.handler = () => {
       writeFileSync(join(migrationsDir, '99999999_partial.sql'), '');
       writeFileSync(join(migrationsDir, 'meta', '99999999_snapshot.json'), '{}');
@@ -1091,13 +1096,13 @@ describe('gen migration', () => {
 
     await expectExit({ subcommand: 'migration', name: 'backfill' });
 
-    expect(listSql(migrationsDir)).toEqual(['20200101000000_initial.sql']);
-    const snapshotFiles = readdirSync(join(migrationsDir, 'meta')).filter((f) =>
+    expect(await listSql(migrationsDir)).toEqual(['20200101000000_initial.sql']);
+    const snapshotFiles = (await readdir(join(migrationsDir, 'meta'))).filter((f) =>
       f.endsWith('_snapshot.json'),
     );
     expect(snapshotFiles).toEqual(['20200101000000_snapshot.json']);
-    expect(readFileSync(journalPath, 'utf8')).toBe(journalBefore);
-    expect(readFileSync(snapshotPath, 'utf8')).toBe(snapshotBefore);
+    expect(await readFile(journalPath, 'utf8')).toBe(journalBefore);
+    expect(await readFile(snapshotPath, 'utf8')).toBe(snapshotBefore);
   });
 
   // Under Yarn PnP there is no node_modules, so drizzle-kit needs the PnP
@@ -1117,9 +1122,9 @@ describe('gen migration', () => {
     });
 
     it('injects --require .pnp.cjs into NODE_OPTIONS when .pnp.cjs exists', async () => {
-      seedJournalBackedProject();
+      await seedJournalBackedProject();
       const pnpCjsPath = join(TMP, '.pnp.cjs');
-      writeFileSync(pnpCjsPath, '// fake pnp shim\n');
+      await writeFile(pnpCjsPath, '// fake pnp shim\n');
 
       await runGenCommand(TMP, { subcommand: 'migration', name: 'backfill' });
 
@@ -1135,11 +1140,11 @@ describe('gen migration', () => {
     });
 
     it('also injects --experimental-loader file URL when .pnp.loader.mjs exists', async () => {
-      seedJournalBackedProject();
+      await seedJournalBackedProject();
       const pnpCjsPath = join(TMP, '.pnp.cjs');
       const pnpLoaderPath = join(TMP, '.pnp.loader.mjs');
-      writeFileSync(pnpCjsPath, '// fake pnp shim\n');
-      writeFileSync(pnpLoaderPath, '// fake pnp loader\n');
+      await writeFile(pnpCjsPath, '// fake pnp shim\n');
+      await writeFile(pnpLoaderPath, '// fake pnp loader\n');
 
       await runGenCommand(TMP, { subcommand: 'migration', name: 'backfill' });
 
@@ -1156,7 +1161,7 @@ describe('gen migration', () => {
     });
 
     it('leaves NODE_OPTIONS untouched when no PnP markers exist', async () => {
-      seedJournalBackedProject();
+      await seedJournalBackedProject();
 
       await runGenCommand(TMP, { subcommand: 'migration', name: 'backfill' });
 
@@ -1166,9 +1171,9 @@ describe('gen migration', () => {
     });
 
     it('preserves pre-existing NODE_OPTIONS when injecting the PnP --require flag', async () => {
-      seedJournalBackedProject();
+      await seedJournalBackedProject();
       const pnpCjsPath = join(TMP, '.pnp.cjs');
-      writeFileSync(pnpCjsPath, '// fake pnp shim\n');
+      await writeFile(pnpCjsPath, '// fake pnp shim\n');
       process.env.NODE_OPTIONS = '--max-old-space-size=4096';
 
       await runGenCommand(TMP, { subcommand: 'migration', name: 'backfill' });
@@ -1190,20 +1195,20 @@ describe('gen route', () => {
   it('generates routes/index.ts for the root route', async () => {
     await runGenCommand(TMP, parseGenArgs(['route', '/']));
 
-    const content = read('routes/index.ts');
+    const content = await read('routes/index.ts');
     expect(content).toContain('export const GET = defineHandler');
-    expect(existsSync(join(TMP, 'routes/.ts'))).toBe(false);
+    expect(await pathExists(join(TMP, 'routes/.ts'))).toBe(false);
   });
 
   it('keeps an existing route and prints no creation success when skipped', async () => {
     const path = join(TMP, 'routes/api/health.ts');
-    mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, '// Keep this route.');
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, '// Keep this route.');
     vi.mocked(outro).mockClear();
 
     await runGenCommand(TMP, { subcommand: 'route', path: 'api/health', methods: ['get'] });
 
-    expect(readFileSync(path, 'utf8')).toBe('// Keep this route.');
+    expect(await readFile(path, 'utf8')).toBe('// Keep this route.');
     expect(outro).not.toHaveBeenCalled();
   });
   it('generates route with default GET handler', async () => {
@@ -1213,7 +1218,7 @@ describe('gen route', () => {
       methods: ['get'],
     });
 
-    const content = read('routes/api/health.ts');
+    const content = await read('routes/api/health.ts');
     expect(content).toContain('import { defineHandler } from "void"');
     expect(content).toContain('export const GET = defineHandler');
     expect(content).toContain('"GET api/health"');
@@ -1227,7 +1232,7 @@ describe('gen route', () => {
       methods: ['get', 'post', 'delete'],
     });
 
-    const content = read('routes/api/users.ts');
+    const content = await read('routes/api/users.ts');
     expect(content).toContain('export const GET = defineHandler');
     expect(content).toContain('export const POST = defineHandler');
     expect(content).toContain('export const DELETE = defineHandler');
@@ -1241,7 +1246,7 @@ describe('gen route', () => {
   it('generates one handler per method in order of first occurrence', async () => {
     await runGenCommand(TMP, parseGenArgs(['route', 'api/items', '--methods', 'get,GET,post']));
 
-    const content = read('routes/api/items.ts');
+    const content = await read('routes/api/items.ts');
     const handlers = Array.from(
       content.matchAll(/^export const (\w+) = defineHandler/gm),
       (match) => match[1],
@@ -1256,7 +1261,7 @@ describe('gen route', () => {
       methods: ['put', 'patch'],
     });
 
-    const content = read('routes/api/items.ts');
+    const content = await read('routes/api/items.ts');
     expect(content).toContain('export const PUT = defineHandler');
     expect(content).toContain('export const PATCH = defineHandler');
     expect(content).not.toContain('export const GET');
@@ -1269,7 +1274,7 @@ describe('gen route', () => {
       methods: ['get'],
     });
 
-    expect(existsSync(join(TMP, 'routes/api/v2/users/profile.ts'))).toBe(true);
+    expect(await pathExists(join(TMP, 'routes/api/v2/users/profile.ts'))).toBe(true);
   });
 });
 
@@ -1277,7 +1282,7 @@ describe('gen middleware', () => {
   it('generates numbered middleware file', async () => {
     await runGenCommand(TMP, { subcommand: 'middleware', name: 'auth' });
 
-    const content = read('middleware/01.auth.ts');
+    const content = await read('middleware/01.auth.ts');
     expect(content).toContain('import { defineMiddleware } from "void"');
     expect(content).toContain('export default defineMiddleware');
     expect(content).toContain('await next()');
@@ -1285,14 +1290,14 @@ describe('gen middleware', () => {
   });
 
   it('auto-numbers after existing middleware with correct content', async () => {
-    mkdirSync(join(TMP, 'middleware'), { recursive: true });
-    writeFileSync(join(TMP, 'middleware/01.logger.ts'), '');
-    writeFileSync(join(TMP, 'middleware/02.cors.ts'), '');
+    await mkdir(join(TMP, 'middleware'), { recursive: true });
+    await writeFile(join(TMP, 'middleware/01.logger.ts'), '');
+    await writeFile(join(TMP, 'middleware/02.cors.ts'), '');
 
     await runGenCommand(TMP, { subcommand: 'middleware', name: 'auth' });
 
-    expect(existsSync(join(TMP, 'middleware/03.auth.ts'))).toBe(true);
-    const content = read('middleware/03.auth.ts');
+    expect(await pathExists(join(TMP, 'middleware/03.auth.ts'))).toBe(true);
+    const content = await read('middleware/03.auth.ts');
     expect(content).toContain('defineMiddleware');
     expect(content).toContain('await next()');
     expect(content).toContain('implement auth middleware');
@@ -1303,15 +1308,15 @@ describe('gen ssr', () => {
   it('generates React SSR files', async () => {
     await runGenCommand(TMP, { subcommand: 'ssr', framework: 'react' });
 
-    const ssr = read('src/main.ssr.tsx');
+    const ssr = await read('src/main.ssr.tsx');
     expect(ssr).toContain('import { renderToString } from "react-dom/server"');
     expect(ssr).toContain('import { defineRender } from "void"');
     expect(ssr).toContain('export default defineRender');
 
-    const client = read('src/main.client.tsx');
+    const client = await read('src/main.client.tsx');
     expect(client).toContain('import { hydrateRoot } from "react-dom/client"');
 
-    const app = read('src/App.tsx');
+    const app = await read('src/App.tsx');
     expect(app).toContain('import { useState } from "react"');
     expect(app).toContain('export default function App');
   });
@@ -1319,15 +1324,15 @@ describe('gen ssr', () => {
   it('generates Vue SSR files', async () => {
     await runGenCommand(TMP, { subcommand: 'ssr', framework: 'vue' });
 
-    const ssr = read('src/main.ssr.ts');
+    const ssr = await read('src/main.ssr.ts');
     expect(ssr).toContain('import { createSSRApp } from "vue"');
     expect(ssr).toContain('import { renderToString } from "vue/server-renderer"');
 
-    const client = read('src/main.client.ts');
+    const client = await read('src/main.client.ts');
     expect(client).toContain('import { createSSRApp } from "vue"');
     expect(client).toContain('app.mount("#app")');
 
-    const app = read('src/App.vue');
+    const app = await read('src/App.vue');
     expect(app).toContain('<script setup lang');
     expect(app).toContain('<template>');
   });
@@ -1335,64 +1340,64 @@ describe('gen ssr', () => {
   it('generates Svelte SSR files', async () => {
     await runGenCommand(TMP, { subcommand: 'ssr', framework: 'svelte' });
 
-    const ssr = read('src/main.ssr.ts');
+    const ssr = await read('src/main.ssr.ts');
     expect(ssr).toContain('import { render } from "svelte/server"');
 
-    const client = read('src/main.client.ts');
+    const client = await read('src/main.client.ts');
     expect(client).toContain('import { hydrate } from "svelte"');
 
-    const app = read('src/App.svelte');
+    const app = await read('src/App.svelte');
     expect(app).toContain('$state(0)');
   });
 
   it('generates Solid SSR files', async () => {
     await runGenCommand(TMP, { subcommand: 'ssr', framework: 'solid' });
 
-    const ssr = read('src/main.ssr.tsx');
+    const ssr = await read('src/main.ssr.tsx');
     expect(ssr).toContain('import { renderToString } from "solid-js/web"');
 
-    const client = read('src/main.client.tsx');
+    const client = await read('src/main.client.tsx');
     expect(client).toContain('import { hydrate } from "solid-js/web"');
 
-    const app = read('src/App.tsx');
+    const app = await read('src/App.tsx');
     expect(app).toContain('import { createSignal } from "solid-js"');
     expect(app).toContain('count()');
   });
 
   it('auto-detects React from package.json', async () => {
-    mkdirSync(TMP, { recursive: true });
-    writeFileSync(
+    await mkdir(TMP, { recursive: true });
+    await writeFile(
       join(TMP, 'package.json'),
       JSON.stringify({ dependencies: { react: '^19.0.0' } }),
     );
 
     await runGenCommand(TMP, { subcommand: 'ssr', framework: undefined });
 
-    expect(existsSync(join(TMP, 'src/main.ssr.tsx'))).toBe(true);
-    expect(read('src/main.ssr.tsx')).toContain('react-dom/server');
+    expect(await pathExists(join(TMP, 'src/main.ssr.tsx'))).toBe(true);
+    expect(await read('src/main.ssr.tsx')).toContain('react-dom/server');
   });
 
   it('auto-detects Vue from package.json devDependencies', async () => {
-    mkdirSync(TMP, { recursive: true });
-    writeFileSync(
+    await mkdir(TMP, { recursive: true });
+    await writeFile(
       join(TMP, 'package.json'),
       JSON.stringify({ devDependencies: { vue: '^3.0.0' } }),
     );
 
     await runGenCommand(TMP, { subcommand: 'ssr', framework: undefined });
 
-    expect(read('src/main.ssr.ts')).toContain('vue/server-renderer');
+    expect(await read('src/main.ssr.ts')).toContain('vue/server-renderer');
   });
 
   it('does not overwrite existing SSR files', async () => {
-    mkdirSync(join(TMP, 'src'), { recursive: true });
-    writeFileSync(join(TMP, 'src/App.tsx'), '// my custom App');
+    await mkdir(join(TMP, 'src'), { recursive: true });
+    await writeFile(join(TMP, 'src/App.tsx'), '// my custom App');
 
     await runGenCommand(TMP, { subcommand: 'ssr', framework: 'react' });
 
-    expect(readFileSync(join(TMP, 'src/App.tsx'), 'utf8')).toBe('// my custom App');
-    expect(existsSync(join(TMP, 'src/main.ssr.tsx'))).toBe(true);
-    expect(existsSync(join(TMP, 'src/main.client.tsx'))).toBe(true);
+    expect(await readFile(join(TMP, 'src/App.tsx'), 'utf8')).toBe('// my custom App');
+    expect(await pathExists(join(TMP, 'src/main.ssr.tsx'))).toBe(true);
+    expect(await pathExists(join(TMP, 'src/main.client.tsx'))).toBe(true);
   });
 
   it('exits when no package.json and no framework flag', async () => {
@@ -1400,8 +1405,8 @@ describe('gen ssr', () => {
   });
 
   it('exits when package.json has no supported framework', async () => {
-    mkdirSync(TMP, { recursive: true });
-    writeFileSync(
+    await mkdir(TMP, { recursive: true });
+    await writeFile(
       join(TMP, 'package.json'),
       JSON.stringify({ dependencies: { angular: '^17.0.0' } }),
     );
@@ -1412,10 +1417,10 @@ describe('gen ssr', () => {
 
 describe('gen cron', () => {
   it('generates cron job file with defineScheduled', async () => {
-    mkdirSync(TMP, { recursive: true });
+    await mkdir(TMP, { recursive: true });
     await runGenCommand(TMP, { subcommand: 'cron', name: 'hourly-sync' });
 
-    const content = read('crons/hourly-sync.ts');
+    const content = await read('crons/hourly-sync.ts');
     expect(content).toContain('import { defineScheduled } from "void"');
     expect(content).toContain('export const cron = "* * * * *"');
     expect(content).toContain('export default defineScheduled(');
@@ -1423,21 +1428,21 @@ describe('gen cron', () => {
   });
 
   it('does not overwrite existing file', async () => {
-    mkdirSync(join(TMP, 'crons'), { recursive: true });
-    writeFileSync(join(TMP, 'crons/sync.ts'), '// existing');
+    await mkdir(join(TMP, 'crons'), { recursive: true });
+    await writeFile(join(TMP, 'crons/sync.ts'), '// existing');
 
     await runGenCommand(TMP, { subcommand: 'cron', name: 'sync' });
 
-    expect(read('crons/sync.ts')).toBe('// existing');
+    expect(await read('crons/sync.ts')).toBe('// existing');
   });
 });
 
 describe('gen queue', () => {
   it('generates queue consumer file with defineQueue', async () => {
-    mkdirSync(TMP, { recursive: true });
+    await mkdir(TMP, { recursive: true });
     await runGenCommand(TMP, { subcommand: 'queue', name: 'emails' });
 
-    const content = read('queues/emails.ts');
+    const content = await read('queues/emails.ts');
     expect(content).toContain('import { defineQueue } from "void"');
     expect(content).toContain('type Message = {};');
     expect(content).toContain('// export const maxBatchSize = 10;');
@@ -1448,19 +1453,19 @@ describe('gen queue', () => {
   });
 
   it('does not overwrite existing file', async () => {
-    mkdirSync(join(TMP, 'queues'), { recursive: true });
-    writeFileSync(join(TMP, 'queues/emails.ts'), '// existing');
+    await mkdir(join(TMP, 'queues'), { recursive: true });
+    await writeFile(join(TMP, 'queues/emails.ts'), '// existing');
 
     await runGenCommand(TMP, { subcommand: 'queue', name: 'emails' });
 
-    expect(read('queues/emails.ts')).toBe('// existing');
+    expect(await read('queues/emails.ts')).toBe('// existing');
   });
 });
 
 describe('gen model (postgresql)', () => {
   it('generates pgTable definition', async () => {
-    writePkg({ valibot: '^1.0.0' });
-    writeFileSync(join(TMP, 'void.json'), JSON.stringify({ database: 'pg' }));
+    await writePkg({ valibot: '^1.0.0' });
+    await writeFile(join(TMP, 'void.json'), JSON.stringify({ database: 'pg' }));
 
     await runGenCommand(TMP, {
       subcommand: 'model',
@@ -1471,7 +1476,7 @@ describe('gen model (postgresql)', () => {
       ],
     });
 
-    const schema = read('db/schema/posts.ts');
+    const schema = await read('db/schema/posts.ts');
     expect(schema).toContain('pgTable');
     expect(schema).toContain('serial("id").primaryKey()');
     expect(schema).toContain('timestamp("created_at").notNull().defaultNow()');
@@ -1484,8 +1489,8 @@ describe('gen model (postgresql)', () => {
 
 describe('gen model (mysql)', () => {
   it('generates mysqlTable definitions with native MySQL columns', async () => {
-    writePkg({ valibot: '^1.0.0' });
-    writeFileSync(join(TMP, 'void.json'), JSON.stringify({ database: 'mysql' }));
+    await writePkg({ valibot: '^1.0.0' });
+    await writeFile(join(TMP, 'void.json'), JSON.stringify({ database: 'mysql' }));
 
     await runGenCommand(TMP, {
       subcommand: 'model',
@@ -1497,7 +1502,7 @@ describe('gen model (mysql)', () => {
       ],
     });
 
-    const schema = read('db/schema/products.ts');
+    const schema = await read('db/schema/products.ts');
     expect(schema).toContain('mysqlTable');
     expect(schema).toContain('from "void/schema-mysql"');
     expect(schema).toContain('int("id").autoincrement().primaryKey()');

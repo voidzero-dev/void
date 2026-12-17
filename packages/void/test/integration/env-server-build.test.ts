@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -12,10 +12,10 @@ const runtime = join(import.meta.dirname, '../../src/runtime');
 const publicEnvUrl = pathToFileURL(join(runtime, 'env/public.ts')).href;
 const runtimeEnvUrl = pathToFileURL(join(runtime, 'env/runtime.ts')).href;
 
-afterEach(() => {
+afterEach(async () => {
   vi.unstubAllEnvs();
   for (const root of roots.splice(0)) {
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 });
 
@@ -23,13 +23,13 @@ describe('production server environment', () => {
   it.each([undefined, 'https://build.example.com'])(
     'uses public build values at boot and during SSR (shell: %s)',
     async (shellValue) => {
-      const root = mkdtempSync(join(tmpdir(), 'void-env-server-build-'));
+      const root = await mkdtemp(join(tmpdir(), 'void-env-server-build-'));
       roots.push(root);
       vi.stubEnv('VITE_ORIGIN', shellValue);
       vi.stubEnv('SERVER_TOKEN', 'build-secret-must-not-be-bundled');
-      writeFileSync(join(root, 'package.json'), '{"type":"module"}');
-      writeFileSync(join(root, '.env'), 'VITE_ORIGIN=http://localhost:5173\n');
-      writeFileSync(
+      await writeFile(join(root, 'package.json'), '{"type":"module"}');
+      await writeFile(join(root, '.env'), 'VITE_ORIGIN=http://localhost:5173\n');
+      await writeFile(
         join(root, 'env.ts'),
         `import { defineEnv, string } from ${JSON.stringify(publicEnvUrl)};
 export default defineEnv({
@@ -37,7 +37,7 @@ export default defineEnv({
   SERVER_TOKEN: string(),
 });`,
       );
-      writeFileSync(
+      await writeFile(
         join(root, 'entry.ts'),
         `import './env.ts';
 import { env, _validateEnvOnce } from ${JSON.stringify(publicEnvUrl)};
@@ -67,7 +67,7 @@ export async function render(values) {
       });
 
       const entry = join(root, 'dist/entry.mjs');
-      expect(readFileSync(entry, 'utf8')).not.toContain('build-secret-must-not-be-bundled');
+      expect(await readFile(entry, 'utf8')).not.toContain('build-secret-must-not-be-bundled');
       const result = await spawnAsync(
         process.execPath,
         [

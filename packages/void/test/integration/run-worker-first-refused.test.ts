@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createBuilder } from 'vite';
 import { afterEach, expect, it, vi } from 'vite-plus/test';
@@ -8,29 +8,29 @@ import { voidPlugin } from '../../src/index.ts';
 const packageRoot = join(import.meta.dirname, '../..');
 const roots: Array<string> = [];
 
-afterEach(() => {
+afterEach(async () => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   for (const root of roots.splice(0)) {
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 });
 
 // Void sets `run_worker_first` from the app's routes. An authored list used to be dropped
 // silently on native builds and skipped on Void platforms, so the build now stops instead.
 it('refuses an authored run_worker_first in a Void-routed build', async () => {
-  const root = createPackageFixtureDir(packageRoot, 'void-native-run-worker-first-');
+  const root = await createPackageFixtureDir(packageRoot, 'void-native-run-worker-first-');
   roots.push(root);
-  writeFileSync(join(root, 'package.json'), JSON.stringify({ type: 'module' }));
-  writeFileSync(
+  await writeFile(join(root, 'package.json'), JSON.stringify({ type: 'module' }));
+  await writeFile(
     join(root, 'void.config.ts'),
     `export default ${JSON.stringify({
       worker: { compatibility_date: '2026-02-24' },
       cloudflare: { assets: { run_worker_first: ['/admin/*'] } },
     })};`,
   );
-  mkdirSync(join(root, 'routes'));
-  writeFileSync(join(root, 'routes/hello.ts'), "export const GET = (c) => c.text('hello');\n");
+  await mkdir(join(root, 'routes'));
+  await writeFile(join(root, 'routes/hello.ts'), "export const GET = (c) => c.text('hello');\n");
   vi.spyOn(process, 'cwd').mockReturnValue(root);
   // Other test files start Workers at the same time; leave the default inspector port to them.
   vi.stubEnv('VOID_INSPECTOR_PORT', 'false');

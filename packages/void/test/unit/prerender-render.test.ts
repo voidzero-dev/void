@@ -1,7 +1,9 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vite-plus/test';
+import { pathExists } from '../../../../test/path-exists.ts';
 import { deserializePageData, serializePageData } from '../../src/pages/serialize.ts';
 import {
   assertNoPrerenderFailures,
@@ -15,20 +17,20 @@ import { createAssetFallback } from '../../src/runtime/routing/worker.ts';
 const roots: Array<string> = [];
 const pageHtml = (pageData: unknown) =>
   `<script id="__VOID_PAGE_DATA__" type="application/json">${serializePageData(pageData)}</script>`;
-const fixture = () => {
-  const root = mkdtempSync(join(tmpdir(), 'void-render-pool-'));
+const fixture = async () => {
+  const root = await mkdtemp(join(tmpdir(), 'void-render-pool-'));
   roots.push(root);
   return root;
 };
-afterEach(() => {
+afterEach(async () => {
   for (const root of roots.splice(0)) {
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 });
 
 describe('prerender pool', () => {
   it('writes directory indexes and page data for trailing-slash paths', async () => {
-    const root = fixture();
+    const root = await fixture();
     const paths = ['/', '/posts/', '/posts/hello/', '/caf%C3%A9/'];
     const result = await renderPrerenderPaths(
       paths,
@@ -42,10 +44,10 @@ describe('prerender pool', () => {
       'posts/hello/index.html',
       'café/index.html',
     ]) {
-      expect(existsSync(join(root, file)), file).toBe(true);
+      expect(await pathExists(join(root, file)), file).toBe(true);
     }
     expect(
-      deserializePageData(readFileSync(join(root, '_void/pages/posts/index.json'), 'utf8')),
+      deserializePageData(await readFile(join(root, '_void/pages/posts/index.json'), 'utf8')),
     ).toEqual({
       path: '/posts/',
     });
@@ -55,7 +57,7 @@ describe('prerender pool', () => {
   it.each([301, 302, 303, 307, 308])(
     'skips HTTP %i redirects without emitting HTML or page data',
     async (status) => {
-      const root = fixture();
+      const root = await fixture();
       const result = await renderPrerenderPaths(['/old', '/new'], root, async (path) =>
         path === '/old'
           ? new Response(null, { status, headers: { Location: '/new' } })
@@ -64,16 +66,16 @@ describe('prerender pool', () => {
 
       expect(result).toEqual({ rendered: ['/new'], failed: [] });
       expect(() => assertNoPrerenderFailures(result.failed)).not.toThrow();
-      expect(existsSync(join(root, 'old.html'))).toBe(false);
-      expect(existsSync(join(root, '_void/pages/old.json'))).toBe(false);
-      expect(readFileSync(join(root, 'new.html'), 'utf8')).toBe(pageHtml({ path: '/new' }));
+      expect(await pathExists(join(root, 'old.html'))).toBe(false);
+      expect(await pathExists(join(root, '_void/pages/old.json'))).toBe(false);
+      expect(await readFile(join(root, 'new.html'), 'utf8')).toBe(pageHtml({ path: '/new' }));
     },
   );
 
   it.each([302, 304, 404, 500])(
     'still rejects HTTP %i without a redirect destination',
     async (status) => {
-      const root = fixture();
+      const root = await fixture();
       const result = await renderPrerenderPaths(
         ['/broken'],
         root,
@@ -85,12 +87,12 @@ describe('prerender pool', () => {
         failed: [{ path: '/broken', error: `HTTP ${status}` }],
       });
       expect(() => assertNoPrerenderFailures(result.failed)).toThrow(`/broken: HTTP ${status}`);
-      expect(existsSync(join(root, 'broken.html'))).toBe(false);
+      expect(await pathExists(join(root, 'broken.html'))).toBe(false);
     },
   );
 
   it('bounds overlapping renders, keeps result order, and writes page data from one render', async () => {
-    const root = fixture();
+    const root = await fixture();
     const paths = Array.from({ length: 12 }, (_, i) => `/page-${i}`);
     // Characters the embedded script escapes; the JSON file must keep the plain text.
     const escapedPage = { path: '/page-11', props: { title: '</script><b>a&b</b>\u2028' } };
@@ -120,17 +122,17 @@ describe('prerender pool', () => {
     expect(result.failed).toEqual([{ path: '/page-3', error: 'HTTP 503' }]);
     expect(dataRequests).toEqual([]);
     expect(
-      deserializePageData(readFileSync(join(root, '_void/pages/page-11.json'), 'utf8')),
+      deserializePageData(await readFile(join(root, '_void/pages/page-11.json'), 'utf8')),
     ).toEqual(escapedPage);
     expect(
-      deserializePageData(readFileSync(join(root, '_void/pages/page-10.json'), 'utf8')),
+      deserializePageData(await readFile(join(root, '_void/pages/page-10.json'), 'utf8')),
     ).toEqual({
       path: '/page-10',
     });
   });
 
   it('writes resolved page data for deferred pages and none for HTML without page data', async () => {
-    const root = fixture();
+    const root = await fixture();
     const dataRequests: Array<string> = [];
     const result = await renderPrerenderPaths(
       ['/deferred', '/island'],
@@ -146,7 +148,7 @@ describe('prerender pool', () => {
         if (path !== '/deferred') {
           return new Response('<h1>island</h1>');
         }
-        expect(existsSync(join(root, 'deferred.html'))).toBe(true);
+        expect(await pathExists(join(root, 'deferred.html'))).toBe(true);
         return Response.json(
           { component: 'deferred', props: { stats: 1 }, deferredKeys: { stats: 'stats' } },
           { headers: { 'X-VoidPages': 'true' } },
@@ -156,13 +158,13 @@ describe('prerender pool', () => {
     expect(result).toEqual({ rendered: ['/deferred', '/island'], failed: [] });
     expect(dataRequests).toEqual(['/deferred']);
     expect(
-      deserializePageData(readFileSync(join(root, '_void/pages/deferred.json'), 'utf8')),
+      deserializePageData(await readFile(join(root, '_void/pages/deferred.json'), 'utf8')),
     ).toEqual({
       component: 'deferred',
       props: { stats: 1 },
       deferredKeys: { stats: 'stats' },
     });
-    expect(existsSync(join(root, '_void/pages/island.json'))).toBe(false);
+    expect(await pathExists(join(root, '_void/pages/island.json'))).toBe(false);
   });
 
   it.each([
@@ -173,7 +175,7 @@ describe('prerender pool', () => {
   ])('preserves serial execution for colliding outputs %j', async (...paths) => {
     let active = 0;
     let peak = 0;
-    const root = fixture();
+    const root = await fixture();
     const result = await renderPrerenderPaths(paths, root, async (path) => {
       peak = Math.max(peak, ++active);
       await new Promise((resolve) => {
@@ -185,7 +187,7 @@ describe('prerender pool', () => {
     expect(peak).toBe(1);
     if (paths[0] === '/') {
       expect(result.rendered).toEqual(paths);
-      expect(readFileSync(join(root, 'index.html'), 'utf8')).toBe('/index');
+      expect(await readFile(join(root, 'index.html'), 'utf8')).toBe('/index');
     }
     if (paths[0] === '/a') {
       expect(result.rendered).toEqual(['/a']);
@@ -200,7 +202,7 @@ describe('prerender pool', () => {
   ])(
     'preserves generated-asset fallthrough semantics between %s and %s',
     async (generatedPath, fallbackPath) => {
-      const root = fixture();
+      const root = await fixture();
       const serveWithAssets = createAssetFallback();
       const assets = {
         async fetch(request: Request): Promise<Response> {
@@ -235,7 +237,9 @@ describe('prerender pool', () => {
       expect(result).toEqual({ rendered: [generatedPath, fallbackPath], failed: [] });
       // Files are written at the decoded path the asset host looks up.
       const fallbackFile = `${decodeURIComponent(fallbackPath.slice(1))}.html`;
-      expect(readFileSync(join(root, fallbackFile), 'utf8')).toBe(`generated by ${generatedPath}`);
+      expect(await readFile(join(root, fallbackFile), 'utf8')).toBe(
+        `generated by ${generatedPath}`,
+      );
     },
   );
 
@@ -254,7 +258,7 @@ describe('prerender pool', () => {
   ] as const)(
     'writes percent-encoded paths to the files %s static hosting reads',
     async (host, reservedFile) => {
-      const clientDir = fixture();
+      const clientDir = await fixture();
       const result = await renderPrerenderPaths(
         ['/router-url/a%20b', '/t/a%23b', '/caf%C3%A9'],
         clientDir,
@@ -269,9 +273,9 @@ describe('prerender pool', () => {
         ['/t/a%23b', reservedFile],
         ['/caf%C3%A9', 'café'],
       ]) {
-        expect(readFileSync(join(clientDir, `${file}.html`), 'utf8')).toBe(pageHtml({ path }));
+        expect(await readFile(join(clientDir, `${file}.html`), 'utf8')).toBe(pageHtml({ path }));
         expect(
-          deserializePageData(readFileSync(join(clientDir, `_void/pages/${file}.json`), 'utf8')),
+          deserializePageData(await readFile(join(clientDir, `_void/pages/${file}.json`), 'utf8')),
         ).toEqual({ path });
       }
     },
@@ -281,7 +285,7 @@ describe('prerender pool', () => {
   it.skipIf(process.platform === 'win32')(
     'writes encoded question marks to Cloudflare HTML and page-data filenames',
     async () => {
-      const clientDir = fixture();
+      const clientDir = await fixture();
       const path = '/t/a%23b%3Fc';
       const result = await renderPrerenderPaths(
         [path],
@@ -289,15 +293,15 @@ describe('prerender pool', () => {
         async () => new Response(pageHtml({ path })),
       );
       expect(result).toEqual({ rendered: [path], failed: [] });
-      expect(readFileSync(join(clientDir, 't/a#b?c.html'), 'utf8')).toBe(pageHtml({ path }));
+      expect(await readFile(join(clientDir, 't/a#b?c.html'), 'utf8')).toBe(pageHtml({ path }));
       expect(
-        deserializePageData(readFileSync(join(clientDir, '_void/pages/t/a#b?c.json'), 'utf8')),
+        deserializePageData(await readFile(join(clientDir, '_void/pages/t/a#b?c.json'), 'utf8')),
       ).toEqual({ path });
     },
   );
 
   it('refuses prerender paths that escape the output directory', async () => {
-    const root = fixture();
+    const root = await fixture();
     const clientDir = join(root, 'client');
     const fetched: Array<string> = [];
     const dataRequests: Array<string> = [];
@@ -326,13 +330,13 @@ describe('prerender pool', () => {
     expect(fetched).toEqual(['/ok']);
     expect(dataRequests).toEqual([]);
     expect(outputs).toContainEqual(['/blog/../../escape', 'blog/../../escape.html', error]);
-    expect(existsSync(join(root, 'escape.html'))).toBe(false);
-    expect(existsSync(join(clientDir, '_void/escape.json'))).toBe(false);
-    expect(existsSync(join(clientDir, 'data-escape.html'))).toBe(false);
-    expect(existsSync(join(clientDir, '_void/client/data-escape.json'))).toBe(false);
-    expect(readFileSync(join(clientDir, 'ok.html'), 'utf8')).toBe(pageHtml({ path: '/ok' }));
+    expect(await pathExists(join(root, 'escape.html'))).toBe(false);
+    expect(await pathExists(join(clientDir, '_void/escape.json'))).toBe(false);
+    expect(await pathExists(join(clientDir, 'data-escape.html'))).toBe(false);
+    expect(await pathExists(join(clientDir, '_void/client/data-escape.json'))).toBe(false);
+    expect(await readFile(join(clientDir, 'ok.html'), 'utf8')).toBe(pageHtml({ path: '/ok' }));
     expect(
-      deserializePageData(readFileSync(join(clientDir, '_void/pages/ok.json'), 'utf8')),
+      deserializePageData(await readFile(join(clientDir, '_void/pages/ok.json'), 'utf8')),
     ).toEqual({
       path: '/ok',
     });
@@ -371,7 +375,7 @@ describe('assertNoPrerenderFailures', () => {
 
 describe('boundary 404 document', () => {
   it('writes only a document and preserves an existing explicit 404', async () => {
-    const root = fixture();
+    const root = await fixture();
     await renderBoundary404(
       root,
       async () =>
@@ -380,25 +384,25 @@ describe('boundary 404 document', () => {
           headers: { 'Content-Type': 'text/html' },
         }),
     );
-    expect(readFileSync(join(root, '404.html'), 'utf8')).toContain('Custom missing page');
-    expect(existsSync(join(root, '_void'))).toBe(false);
+    expect(await readFile(join(root, '404.html'), 'utf8')).toContain('Custom missing page');
+    expect(await pathExists(join(root, '_void'))).toBe(false);
     await renderBoundary404(root, async () => {
       throw new Error('must not replace explicit document');
     });
   });
   it.each([200, 500])('rejects a failed artifact (HTTP %s)', async (status) => {
-    const root = fixture();
+    const root = await fixture();
     await expect(
       renderBoundary404(
         root,
         async () => new Response('failure', { status, headers: { 'Content-Type': 'text/html' } }),
       ),
     ).rejects.toThrow('not-found document');
-    expect(existsSync(join(root, '404.html'))).toBe(false);
+    expect(await pathExists(join(root, '404.html'))).toBe(false);
   });
   it('does nothing for apps without a root boundary', async () => {
-    const root = fixture();
+    const root = await fixture();
     await renderBoundary404(root, async () => new Response(null, { status: 204 }));
-    expect(existsSync(join(root, '404.html'))).toBe(false);
+    expect(await pathExists(join(root, '404.html'))).toBe(false);
   });
 });

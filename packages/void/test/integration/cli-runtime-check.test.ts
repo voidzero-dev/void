@@ -1,4 +1,5 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -13,17 +14,17 @@ const VERSION = (
 
 let root: string;
 
-beforeAll(() => {
-  root = mkdtempSync(join(tmpdir(), 'void-cli-runtime-'));
+beforeAll(async () => {
+  root = await mkdtemp(join(tmpdir(), 'void-cli-runtime-'));
 });
 
-afterAll(() => {
-  rmSync(root, { recursive: true, force: true });
+afterAll(async () => {
+  await rm(root, { recursive: true, force: true });
 });
 
 async function runVersion(preloadSource: string) {
   const preload = join(root, 'preload.mjs');
-  writeFileSync(preload, preloadSource);
+  await writeFile(preload, preloadSource);
   return await spawnAsync(
     process.execPath,
     ['--import', pathToFileURL(preload).href, CLI_ENTRY, '--version'],

@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -6,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Plugin, PreviewServer, ViteBuilder, ViteDevServer } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
+import { pathExists } from '../../../../test/path-exists.ts';
 import { nodeTargetPlugin } from '../../src/plugin-node-target.ts';
 import { getHookHandler } from '../helpers/vite-hooks.ts';
 
@@ -13,11 +15,11 @@ type Middleware = (req: IncomingMessage, res: ServerResponse, next: () => void) 
 
 const tempDirs: Array<string> = [];
 
-afterEach(() => {
+afterEach(async () => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   for (const dir of tempDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true });
   }
 });
 
@@ -79,10 +81,10 @@ describe('nodeTargetPlugin request bridge', () => {
   });
 
   it('keeps every Set-Cookie header in preview', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-node-target-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-node-target-'));
     tempDirs.push(root);
-    mkdirSync(join(root, 'dist', 'ssr'), { recursive: true });
-    writeFileSync(
+    await mkdir(join(root, 'dist', 'ssr'), { recursive: true });
+    await writeFile(
       join(root, 'dist', 'ssr', 'app.js'),
       `export default {
   fetch: async () => {
@@ -118,7 +120,7 @@ describe('nodeTargetPlugin build', () => {
     'writes server variants for precompress=$precompress and managed=$managed when expected',
     async ({ precompress, managed, expected }) => {
       vi.stubEnv('VOID_DEPLOY_BUILD', managed ? '1' : undefined);
-      const root = mkdtempSync(join(tmpdir(), 'void-node-target-'));
+      const root = await mkdtemp(join(tmpdir(), 'void-node-target-'));
       tempDirs.push(root);
       const assets = join(root, 'dist', 'client', 'assets');
       const plugin = nodeTargetPlugin('node', { precompress }).find((p) => p.buildApp);
@@ -135,14 +137,14 @@ describe('nodeTargetPlugin build', () => {
 
       await getHookHandler(plugin?.buildApp).call({} as never, builder);
 
-      expect(existsSync(join(root, 'dist/ssr/.void-precompressed/br/assets/entry.js'))).toBe(
+      expect(await pathExists(join(root, 'dist/ssr/.void-precompressed/br/assets/entry.js'))).toBe(
         expected,
       );
-      expect(existsSync(join(root, 'dist/ssr/.void-precompressed/gzip/assets/entry.js'))).toBe(
-        expected,
-      );
-      expect(existsSync(join(assets, 'entry.js.br'))).toBe(false);
-      expect(existsSync(join(assets, 'entry.js.gz'))).toBe(false);
+      expect(
+        await pathExists(join(root, 'dist/ssr/.void-precompressed/gzip/assets/entry.js')),
+      ).toBe(expected);
+      expect(await pathExists(join(assets, 'entry.js.br'))).toBe(false);
+      expect(await pathExists(join(assets, 'entry.js.gz'))).toBe(false);
     },
   );
 });

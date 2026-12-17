@@ -1,5 +1,5 @@
 import type { ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { getWorkerAssetsDir, getWorkerConfigPath } from '@cloudflare/build-output-utils';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
@@ -12,6 +12,7 @@ import {
   startServer,
 } from '../../../../test/integration-helpers.ts';
 import type { IsolatedPlayground } from '../../../../test/integration-helpers.ts';
+import { pathExists } from '../../../../test/path-exists.ts';
 import { GENERATED_ASSET_HEADERS_MARKER } from '../../src/asset-worker-bypass.ts';
 
 const ROOT = join(import.meta.dirname, '..', '..', '..', '..');
@@ -20,17 +21,17 @@ let DEV_BASE: string;
 let PREVIEW_BASE: string;
 
 // The dev and the build + preview groups share one copy, as they shared the source directory.
-beforeAll(() => {
-  fixture = createIsolatedPlayground(ROOT, 'playground/ssr');
+beforeAll(async () => {
+  fixture = await createIsolatedPlayground(ROOT, 'playground/ssr');
 });
 
 afterAll(() => {
   fixture?.cleanup();
 });
 
-function clientEntryFile(): string {
+async function clientEntryFile(): Promise<string> {
   const manifest = JSON.parse(
-    readFileSync(join(fixture.root, 'dist/client/.vite/manifest.json'), 'utf8'),
+    await readFile(join(fixture.root, 'dist/client/.vite/manifest.json'), 'utf8'),
   ) as Record<string, { file: string; isEntry?: boolean }>;
   return Object.values(manifest).find((entry) => entry.isEntry)!.file;
 }
@@ -87,9 +88,9 @@ describe('playground/ssr build + preview', () => {
   let child: ChildProcess;
 
   beforeAll(async () => {
-    mkdirSync(join(fixture.root, 'public'), { recursive: true });
-    writeFileSync(join(fixture.root, 'public/favicon.ico'), 'icon');
-    writeFileSync(join(fixture.root, 'public/about'), 'shadow');
+    await mkdir(join(fixture.root, 'public'), { recursive: true });
+    await writeFile(join(fixture.root, 'public/favicon.ico'), 'icon');
+    await writeFile(join(fixture.root, 'public/about'), 'shadow');
     await execFileAsync('vp', ['run', 'build'], { cwd: fixture.root, stdio: 'pipe' });
 
     const server = await startServer((port) => {
@@ -105,21 +106,21 @@ describe('playground/ssr build + preview', () => {
     }
   });
 
-  it('emits worker entry and client manifest', () => {
+  it('emits worker entry and client manifest', async () => {
     const workerEntry = join(fixture.root, 'dist/ssr/index.js');
     const clientManifest = join(fixture.root, 'dist/client/.vite/manifest.json');
 
-    expect(existsSync(workerEntry)).toBe(true);
-    expect(existsSync(clientManifest)).toBe(true);
-    expect(existsSync(join(fixture.root, 'cloudflare.config.ts'))).toBe(false);
+    expect(await pathExists(workerEntry)).toBe(true);
+    expect(await pathExists(clientManifest)).toBe(true);
+    expect(await pathExists(join(fixture.root, 'cloudflare.config.ts'))).toBe(false);
 
-    const code = readFileSync(workerEntry, 'utf8');
+    const code = await readFile(workerEntry, 'utf8');
     // String literals survive minification; function names may be mangled
     expect(code).toContain('/.vite/manifest.json');
     expect(code).toContain('src/main.client.tsx');
 
     const wranglerConfig = JSON.parse(
-      readFileSync(join(fixture.root, 'dist/ssr/wrangler.json'), 'utf8'),
+      await readFile(join(fixture.root, 'dist/ssr/wrangler.json'), 'utf8'),
     ) as {
       assets?: {
         not_found_handling?: string;
@@ -131,25 +132,25 @@ describe('playground/ssr build + preview', () => {
     const runWorkerFirst = wranglerConfig.assets?.run_worker_first as Array<string>;
     expect(runWorkerFirst).toContain('!/favicon.ico');
     expect(runWorkerFirst[0]).toBe('/**');
-    expect(runWorkerFirst).toContain(`!/${clientEntryFile()}`);
+    expect(runWorkerFirst).toContain(`!/${await clientEntryFile()}`);
     expect(wranglerConfig.assets?.not_found_handling).toBe('none');
     expect(wranglerConfig.kv_namespaces?.some((b) => b.binding === 'KV')).toBe(true);
 
-    const headers = readFileSync(join(fixture.root, 'dist/client/_headers'), 'utf8');
+    const headers = await readFile(join(fixture.root, 'dist/client/_headers'), 'utf8');
     expect(headers.split('\n')[0]).toBe(GENERATED_ASSET_HEADERS_MARKER);
     expect(headers).toContain(
-      `/${clientEntryFile()}\n  Cache-Control: public, max-age=31536000, immutable\n`,
+      `/${await clientEntryFile()}\n  Cache-Control: public, max-age=31536000, immutable\n`,
     );
     // Preview and direct deploy use the native asset routing and headers.
     const nativeRoot = fixture.root;
-    const native = JSON.parse(readFileSync(getWorkerConfigPath(nativeRoot), 'utf8'));
+    const native = JSON.parse(await readFile(getWorkerConfigPath(nativeRoot), 'utf8'));
     expect(native.assets.runWorkerFirst).toEqual(runWorkerFirst);
-    expect(readFileSync(join(getWorkerAssetsDir(nativeRoot), '_headers'), 'utf8')).toBe(headers);
+    expect(await readFile(join(getWorkerAssetsDir(nativeRoot), '_headers'), 'utf8')).toBe(headers);
   });
 
   it('preview serves the hashed client entry immutable with and without cookies', async () => {
     for (const headers of [{}, { cookie: 'a=b' }] as Array<Record<string, string>>) {
-      const response = await fetch(`${PREVIEW_BASE}/${clientEntryFile()}`, { headers });
+      const response = await fetch(`${PREVIEW_BASE}/${await clientEntryFile()}`, { headers });
       expect(response.status).toBe(200);
       expect(response.headers.get('cache-control')).toBe('public, max-age=31536000, immutable');
       await response.arrayBuffer();

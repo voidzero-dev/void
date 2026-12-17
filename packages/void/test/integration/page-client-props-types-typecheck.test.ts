@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -11,9 +11,9 @@ import type { ScanResult } from '../../src/router/scan.ts';
 const packages = join(import.meta.dirname, '..', '..', '..');
 const roots: Array<string> = [];
 
-afterEach(() => {
+afterEach(async () => {
   for (const root of roots.splice(0)) {
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 });
 
@@ -38,7 +38,7 @@ function page(pattern: string): PageDefinition {
 
 /** Type-checks `check.ts` against the routes generated for `servers` (page path to source). */
 async function typecheck(servers: Record<string, string>, check: Array<string>) {
-  const root = mkdtempSync(join(tmpdir(), 'void-page-client-props-types-'));
+  const root = await mkdtemp(join(tmpdir(), 'void-page-client-props-types-'));
   roots.push(root);
   const { dts } = generateRouteTypes(
     {
@@ -85,8 +85,8 @@ async function typecheck(servers: Record<string, string>, check: Array<string>) 
     files[`pages${path}.server.ts`] = source;
   }
   for (const [path, content] of Object.entries(files)) {
-    mkdirSync(dirname(join(root, path)), { recursive: true });
-    writeFileSync(join(root, path), content);
+    await mkdir(dirname(join(root, path)), { recursive: true });
+    await writeFile(join(root, path), content);
   }
   const tsrs = join(
     dirname(createRequire(import.meta.url).resolve('tsrs/package.json')),

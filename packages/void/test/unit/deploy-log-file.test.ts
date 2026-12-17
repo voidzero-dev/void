@@ -1,12 +1,4 @@
-import {
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from 'node:fs';
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
@@ -22,30 +14,30 @@ vi.mock('node:os', async (importOriginal) => {
 const { DEPLOY_LOGS_KEPT, openDeployLog } = await import('../../src/cli/log-file.ts');
 
 describe('openDeployLog', () => {
-  beforeEach(() => {
-    home.dir = mkdtempSync(join(tmpdir(), 'void-deploy-log-'));
+  beforeEach(async () => {
+    home.dir = await mkdtemp(join(tmpdir(), 'void-deploy-log-'));
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     vi.useRealTimers();
-    rmSync(home.dir, { recursive: true, force: true });
+    await rm(home.dir, { recursive: true, force: true });
   });
 
   it('keeps only the newest deploy logs and their build logs', async () => {
     const logs = join(home.dir, '.void', 'logs');
-    mkdirSync(logs, { recursive: true });
+    await mkdir(logs, { recursive: true });
     const old = (index: number) =>
       `deploy-2020-01-01T00-00-00-${String(index).padStart(3, '0')}Z-1-abc`;
     for (let index = 0; index < DEPLOY_LOGS_KEPT + 4; index++) {
-      writeFileSync(join(logs, `${old(index)}.jsonl`), '');
-      writeFileSync(join(logs, `${old(index)}.build.log`), '');
+      await writeFile(join(logs, `${old(index)}.jsonl`), '');
+      await writeFile(join(logs, `${old(index)}.build.log`), '');
     }
-    writeFileSync(join(logs, 'notes.txt'), '');
+    await writeFile(join(logs, 'notes.txt'), '');
 
     const logger = openDeployLog();
     await logger.close();
 
-    const names = readdirSync(logs);
+    const names = await readdir(logs);
     expect(names.filter((name) => name.endsWith('.jsonl'))).toHaveLength(DEPLOY_LOGS_KEPT);
     // The new log and the newest old ones stay; the five oldest go, build logs included.
     expect(names).toContain(logger.path!.split(/[\\/]/).at(-1));
@@ -74,8 +66,8 @@ describe('openDeployLog', () => {
     await first.close();
     await second.close();
 
-    const firstText = readFileSync(first.path!, 'utf8');
-    const secondText = readFileSync(second.path!, 'utf8');
+    const firstText = await readFile(first.path!, 'utf8');
+    const secondText = await readFile(second.path!, 'utf8');
     expect(firstText).toContain('first_only');
     expect(firstText).not.toContain('second_only');
     expect(secondText).toContain('second_only');
@@ -103,9 +95,9 @@ describe('openDeployLog', () => {
     expect(child.status).toBe(1);
 
     const logsDir = join(home.dir, '.void', 'logs');
-    const files = readdirSync(logsDir);
+    const files = await readdir(logsDir);
     expect(files).toHaveLength(1);
-    const lines = readFileSync(join(logsDir, files[0]), 'utf8').trimEnd().split('\n');
+    const lines = (await readFile(join(logsDir, files[0]), 'utf8')).trimEnd().split('\n');
     expect(lines).toHaveLength(101);
     expect(JSON.parse(lines[99])).toMatchObject({ msg: 'record', i: 99 });
     expect(JSON.parse(lines[100])).toMatchObject({ msg: 'deploy_end', exitCode: 1 });
@@ -124,7 +116,7 @@ describe('openDeployLog', () => {
       log.info('after_end');
       await log.close();
 
-      const records = readFileSync(log.path!, 'utf8')
+      const records = (await readFile(log.path!, 'utf8'))
         .trimEnd()
         .split('\n')
         .map((line) => JSON.parse(line) as Record<string, unknown>);
@@ -142,20 +134,20 @@ describe('openDeployLog', () => {
     async () => {
       const log = openDeployLog();
       await log.close();
-      expect(statSync(log.path!).mode & 0o777).toBe(0o600);
+      expect((await stat(log.path!)).mode & 0o777).toBe(0o600);
     },
   );
 
-  it('keeps working without a file when the log directory cannot be created', () => {
+  it('keeps working without a file when the log directory cannot be created', async () => {
     // A file where the directory should be makes mkdir fail.
-    rmSync(home.dir, { recursive: true, force: true });
-    writeFileSync(home.dir, '');
+    await rm(home.dir, { recursive: true, force: true });
+    await writeFile(home.dir, '');
     try {
       const log = openDeployLog();
       expect(log.path).toBeNull();
       expect(() => log.info('ignored')).not.toThrow();
     } finally {
-      rmSync(home.dir, { force: true });
+      await rm(home.dir, { force: true });
     }
   });
 });

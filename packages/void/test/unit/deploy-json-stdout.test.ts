@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -6,9 +6,9 @@ import { afterEach, expect, it } from 'vite-plus/test';
 import { spawnAsync } from '../../../../test/child-process.ts';
 
 const roots: Array<string> = [];
-afterEach(() => {
+afterEach(async () => {
   for (const root of roots.splice(0)) {
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 });
 
@@ -24,10 +24,10 @@ async function runVoid(root: string, args: Array<string>) {
 }
 
 it('keeps config output and failures off `void deploy --json` stdout', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'void-deploy-json-stdout-'));
+  const root = await mkdtemp(join(tmpdir(), 'void-deploy-json-stdout-'));
   roots.push(root);
-  writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'workerapp' }));
-  writeFileSync(
+  await writeFile(join(root, 'package.json'), JSON.stringify({ name: 'workerapp' }));
+  await writeFile(
     join(root, 'void.config.ts'),
     `import { writeSync } from 'node:fs';
 console.log('config log');
@@ -35,8 +35,8 @@ writeSync(1, 'config fd\\n');
 export default {};
 `,
   );
-  mkdirSync(join(root, 'routes'));
-  writeFileSync(join(root, 'routes/index.ts'), 'export const GET = () => "hi";\n');
+  await mkdir(join(root, 'routes'));
+  await writeFile(join(root, 'routes/index.ts'), 'export const GET = () => "hi";\n');
 
   // A Worker app is refused before any Cloudflare call, after void.config.ts ran.
   const refused = await runVoid(root, [
@@ -60,11 +60,11 @@ export default {};
 }, 60_000);
 
 it('fails `void deploy --json` when the deploy exits 0 without a record', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'void-deploy-json-stdout-'));
+  const root = await mkdtemp(join(tmpdir(), 'void-deploy-json-stdout-'));
   roots.push(root);
-  writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'staticapp' }));
+  await writeFile(join(root, 'package.json'), JSON.stringify({ name: 'staticapp' }));
   // Project code that ends the process early, as a signal handler calling process.exit(0) can.
-  writeFileSync(join(root, 'void.config.ts'), 'process.exit(0);\nexport default {};\n');
+  await writeFile(join(root, 'void.config.ts'), 'process.exit(0);\nexport default {};\n');
 
   const result = await runVoid(root, [
     'deploy',

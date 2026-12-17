@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { build } from 'vite';
@@ -26,22 +26,22 @@ describe.each(
   let modules: Array<string>;
 
   beforeAll(async () => {
-    playground = createIsolatedPlayground(repository, 'playground/websockets');
+    playground = await createIsolatedPlayground(repository, 'playground/websockets');
     const root = playground.root;
     for (const directory of ['routes', 'pages', 'middleware']) {
-      rmSync(join(root, directory), { recursive: true });
+      await rm(join(root, directory), { recursive: true });
     }
-    writeFileSync(join(root, 'void.config.ts'), 'export default {};');
-    writeFileSync(
+    await writeFile(join(root, 'void.config.ts'), 'export default {};');
+    await writeFile(
       join(root, 'tsconfig.json'),
       JSON.stringify({ compilerOptions: { jsx: 'react-jsx', jsxImportSource } }),
     );
     for (const { ext, mode } of variants) {
-      mkdirSync(join(root, 'routes', ext), { recursive: true });
+      await mkdir(join(root, 'routes', ext), { recursive: true });
       for (const env of ['dev', 'prod']) {
         const helper = mode === 'room' ? 'defineRoom' : 'defineWebSocket';
         const send = mode === 'room' ? 'ctx.room.broadcast' : 'ctx.socket.send';
-        writeFileSync(
+        await writeFile(
           join(root, 'routes', ext, `${mode}.${env}.ws.${ext}`),
           `import * as v from 'valibot';
 import { ${helper} } from 'void/ws';
@@ -65,7 +65,7 @@ export default ${helper}({
     const routeTable = join(root, 'generated-routes.ts');
     const worker = join(root, 'generated-worker.ts');
     const runtimeEnvPath = join(repository, 'packages/void/src/runtime/env/runtime.ts');
-    writeFileSync(
+    await writeFile(
       routeTable,
       compileRouteTable(
         scan,
@@ -85,7 +85,7 @@ export default ${helper}({
         },
       ),
     );
-    writeFileSync(
+    await writeFile(
       worker,
       compileWorkerEntry({
         runtimeEnvPath,

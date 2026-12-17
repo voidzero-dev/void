@@ -1,4 +1,4 @@
-import { rmSync, writeFileSync } from 'node:fs';
+import { rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { stripVTControlCharacters } from 'node:util';
@@ -110,12 +110,12 @@ async function answers(url: string, signal: AbortSignal): Promise<string> {
 }
 
 describe('void deploy to a Void platform (live)', () => {
-  beforeAll(() => {
+  beforeAll(async () => {
     if (!e2eEnabled()) {
       return;
     }
-    staticApp = createIsolatedPlayground(ROOT, 'playground/static-pages');
-    pagesApp = createIsolatedPlayground(ROOT, 'playground/react-pages');
+    staticApp = await createIsolatedPlayground(ROOT, 'playground/static-pages');
+    pagesApp = await createIsolatedPlayground(ROOT, 'playground/react-pages');
     console.log(`live platform deploy fixtures: ${staticApp.root}, ${pagesApp.root}`);
   });
 
@@ -205,7 +205,7 @@ describe('void deploy to a Void platform (live)', () => {
         return;
       }
       const broken = join(pagesApp.root, 'pages', 'zz-e2e-broken.tsx');
-      writeFileSync(
+      await writeFile(
         broken,
         "import missing from './does-not-exist';\nexport default function Broken() { return missing; }\n",
       );
@@ -217,7 +217,7 @@ describe('void deploy to a Void platform (live)', () => {
         expect(result.output).toContain('Build output saved to');
         expect(result.output).not.toContain('Checking for changes');
       } finally {
-        rmSync(broken, { force: true });
+        await rm(broken, { force: true });
       }
     },
     ONE_DEPLOY_TEST_MS,

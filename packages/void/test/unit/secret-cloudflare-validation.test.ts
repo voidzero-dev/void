@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { cancel, confirm, CANCEL_SYMBOL, password } from '@voidzero-dev/vite-plus-prompts';
@@ -38,12 +38,12 @@ const ttyDescriptors = terminalStreams.map((stream) =>
   Object.getOwnPropertyDescriptor(stream, 'isTTY'),
 );
 
-function project(): string {
-  const root = mkdtempSync(join(tmpdir(), 'void-cf-secret-validation-'));
+async function project(): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), 'void-cf-secret-validation-'));
   roots.push(root);
-  mkdirSync(join(root, '.void'), { recursive: true });
-  writeFileSync(join(root, '.void/project.json'), '{"platform":"cloudflare"}\n');
-  writeFileSync(join(root, 'env.ts'), 'export {};\n');
+  await mkdir(join(root, '.void'), { recursive: true });
+  await writeFile(join(root, '.void/project.json'), '{"platform":"cloudflare"}\n');
+  await writeFile(join(root, 'env.ts'), 'export {};\n');
   return root;
 }
 
@@ -61,7 +61,7 @@ beforeEach(() => {
   vi.mocked(password).mockReset();
 });
 
-afterEach(() => {
+afterEach(async () => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   for (const [index, stream] of terminalStreams.entries()) {
@@ -73,7 +73,7 @@ afterEach(() => {
     }
   }
   for (const root of roots.splice(0, roots.length)) {
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 });
 
@@ -87,7 +87,7 @@ describe('direct Cloudflare secret validation', () => {
       'VITE_API_URL is client-exposed',
     ],
   ])('rejects %s before invoking Wrangler', async (_label, name, value, message) => {
-    const root = project();
+    const root = await project();
     defineEnv({ API_TOKEN: string(), VITE_API_URL: string() });
 
     await expect(runSecretCommand(root, { action: 'put', name, value })).rejects.toThrow(message);
@@ -96,9 +96,9 @@ describe('direct Cloudflare secret validation', () => {
   });
 
   it('rejects invalid bulk values before invoking Wrangler', async () => {
-    const root = project();
+    const root = await project();
     const dotenv = join(root, 'production.env');
-    writeFileSync(dotenv, 'PORT=not-a-number\n');
+    await writeFile(dotenv, 'PORT=not-a-number\n');
     defineEnv({ PORT: number() });
 
     await expect(runSecretCommand(root, { action: 'sync', file: dotenv })).rejects.toThrow(
@@ -109,7 +109,7 @@ describe('direct Cloudflare secret validation', () => {
   });
 
   it('uploads a declared server value after it passes validation', async () => {
-    const root = project();
+    const root = await project();
     defineEnv({ API_TOKEN: string() });
 
     await runSecretCommand(root, { action: 'put', name: 'API_TOKEN', value: 'secret' });
@@ -121,9 +121,9 @@ describe('direct Cloudflare secret validation', () => {
     ['declined', false],
     ['cancelled', CANCEL_SYMBOL],
   ])('exits non-zero when sync confirmation is %s', async (_label, answer) => {
-    const root = project();
+    const root = await project();
     const dotenv = join(root, 'production.env');
-    writeFileSync(dotenv, 'API_TOKEN=secret\n');
+    await writeFile(dotenv, 'API_TOKEN=secret\n');
     defineEnv({ API_TOKEN: string() });
     vi.mocked(confirm).mockResolvedValueOnce(answer as never);
     const exit = vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
@@ -146,9 +146,9 @@ describe('direct Cloudflare secret validation', () => {
       } else {
         vi.spyOn(process[stream], 'isTTY', 'get').mockReturnValue(false);
       }
-      const root = project();
+      const root = await project();
       const dotenv = join(root, 'production.env');
-      writeFileSync(dotenv, 'API_TOKEN=secret\n');
+      await writeFile(dotenv, 'API_TOKEN=secret\n');
       defineEnv({ API_TOKEN: string() });
 
       await expect(runSecretCommand(root, { action: 'sync', file: dotenv })).rejects.toThrow(
@@ -164,9 +164,9 @@ describe('direct Cloudflare secret validation', () => {
     for (const stream of terminalStreams) {
       vi.spyOn(stream, 'isTTY', 'get').mockReturnValue(false);
     }
-    const root = project();
+    const root = await project();
     const dotenv = join(root, 'production.env');
-    writeFileSync(dotenv, 'API_TOKEN=secret\n');
+    await writeFile(dotenv, 'API_TOKEN=secret\n');
     defineEnv({ API_TOKEN: string() });
 
     await runSecretCommand(root, { action: 'sync', file: dotenv, yes: true });
@@ -176,7 +176,7 @@ describe('direct Cloudflare secret validation', () => {
   });
 
   it('exits non-zero when the put password prompt is cancelled', async () => {
-    const root = project();
+    const root = await project();
     defineEnv({ API_TOKEN: string() });
     vi.mocked(password).mockResolvedValueOnce(CANCEL_SYMBOL);
     const tty = Object.getOwnPropertyDescriptor(process.stdin, 'isTTY');

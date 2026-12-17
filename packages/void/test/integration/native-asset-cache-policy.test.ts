@@ -1,12 +1,5 @@
-import {
-  appendFileSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import { realpathSync } from 'node:fs';
+import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -65,7 +58,7 @@ let uncachedAsset: string;
 
 beforeAll(async () => {
   // Match Vite's native realpath before deriving input paths and manifest keys.
-  directory = realpathSync.native(mkdtempSync(join(tmpdir(), 'void-native-asset-policy-')));
+  directory = realpathSync.native(await mkdtemp(join(tmpdir(), 'void-native-asset-policy-')));
   const assets = join(directory, 'client');
   const output = join(directory, 'output');
   const clientRoot = join(directory, 'app');
@@ -74,9 +67,9 @@ beforeAll(async () => {
       analyzeApplicationSync(clientRoot, { config: {}, environment }),
     isAuthEnabled: () => false,
   };
-  mkdirSync(clientRoot);
-  writeFileSync(join(clientRoot, 'package.json'), '{"type":"module"}');
-  writeFileSync(
+  await mkdir(clientRoot);
+  await writeFile(join(clientRoot, 'package.json'), '{"type":"module"}');
+  await writeFile(
     join(clientRoot, 'client.js'),
     `
     import "./client.css";
@@ -86,23 +79,23 @@ beforeAll(async () => {
   `,
   );
   for (const name of ['host scoped', 'removed']) {
-    writeFileSync(join(clientRoot, name + '.svg'), `<svg><title>${name}</title></svg>`);
+    await writeFile(join(clientRoot, name + '.svg'), `<svg><title>${name}</title></svg>`);
   }
-  writeFileSync(
+  await writeFile(
     join(clientRoot, 'client.css'),
     '@font-face { font-family: test; src: url("./client café.woff2"); } body { color: red; }',
   );
-  writeFileSync(join(clientRoot, 'client café.woff2'), new Uint8Array(4097));
+  await writeFile(join(clientRoot, 'client café.woff2'), new Uint8Array(4097));
   for (const file of ['private', 'custom', 'uncached', 'app-settings']) {
-    writeFileSync(join(clientRoot, `${file}.js`), `window.${file.replace('-', '_')} = 1;`);
+    await writeFile(join(clientRoot, `${file}.js`), `window.${file.replace('-', '_')} = 1;`);
   }
-  mkdirSync(join(clientRoot, 'public'));
-  mkdirSync(join(clientRoot, 'public/static'));
-  writeFileSync(
+  await mkdir(join(clientRoot, 'public'));
+  await mkdir(join(clientRoot, 'public/static'));
+  await writeFile(
     join(clientRoot, 'public/static/copied-abc12345.svg'),
     '<svg xmlns="http://www.w3.org/2000/svg"/>',
   );
-  writeFileSync(
+  await writeFile(
     join(clientRoot, 'public/_headers'),
     [
       '/static/uncached-*',
@@ -153,7 +146,7 @@ beforeAll(async () => {
       },
     },
   });
-  const manifest = JSON.parse(readFileSync(join(assets, '.vite/manifest.json'), 'utf8'));
+  const manifest = JSON.parse(await readFile(join(assets, '.vite/manifest.json'), 'utf8'));
   clientAsset = manifest['client.js'].file;
   cssAsset = manifest['client.js'].css[0];
   fontAsset = manifest['client café.woff2'].file;
@@ -187,7 +180,7 @@ beforeAll(async () => {
     },
   });
   const stableManifest = JSON.parse(
-    readFileSync(join(stableOutput, '.vite/manifest.json'), 'utf8'),
+    await readFile(join(stableOutput, '.vite/manifest.json'), 'utf8'),
   ) as Manifest;
   // A single-input build can use a synthetic manifest key. Verify the emitted
   // entry and its stable filenames rather than assuming its source-path key.
@@ -200,39 +193,39 @@ beforeAll(async () => {
   });
   expect(stableEntry).not.toHaveProperty('immutableFiles');
   for (const file of [stableEntry.file, ...stableEntry.css!]) {
-    writeFileSync(join(assets, file), readFileSync(join(stableOutput, file)));
+    await writeFile(join(assets, file), await readFile(join(stableOutput, file)));
   }
-  writeFileSync(
+  await writeFile(
     join(assets, '.vite/manifest.json'),
     JSON.stringify({ ...manifest, stable: stableEntry }),
   );
-  mkdirSync(join(assets, 'api'));
-  writeFileSync(join(assets, 'api/data.json'), '{"static":"api"}');
-  mkdirSync(join(assets, 'api/files'));
-  writeFileSync(join(assets, 'api/files/open.json'), '{"static":"api miss"}');
-  writeFileSync(join(assets, 'api/files/hidden.json'), '{"static":"hidden"}');
-  writeFileSync(join(assets, 'api/files/hidden-empty.json'), '{"static":"hidden empty"}');
-  writeFileSync(join(assets, 'api/files/probe.json'), '{"static":"probe"}');
-  writeFileSync(join(assets, 'api/files/clone.json'), '{"static":"clone"}');
-  writeFileSync(join(assets, 'api/files/compressed.json'), '{"static":"compressed"}');
-  writeFileSync(join(assets, 'api/files/clone-original.json'), '{"static":"clone original"}');
-  writeFileSync(join(assets, 'api/files/pipe.json'), '{"static":"pipe"}');
-  writeFileSync(join(assets, 'rewrite-miss'), 'rewrite asset');
-  mkdirSync(join(assets, 'files'));
-  writeFileSync(join(assets, 'files/open.json'), '{"static":"open"}');
-  mkdirSync(join(assets, 'static'), { recursive: true });
+  await mkdir(join(assets, 'api'));
+  await writeFile(join(assets, 'api/data.json'), '{"static":"api"}');
+  await mkdir(join(assets, 'api/files'));
+  await writeFile(join(assets, 'api/files/open.json'), '{"static":"api miss"}');
+  await writeFile(join(assets, 'api/files/hidden.json'), '{"static":"hidden"}');
+  await writeFile(join(assets, 'api/files/hidden-empty.json'), '{"static":"hidden empty"}');
+  await writeFile(join(assets, 'api/files/probe.json'), '{"static":"probe"}');
+  await writeFile(join(assets, 'api/files/clone.json'), '{"static":"clone"}');
+  await writeFile(join(assets, 'api/files/compressed.json'), '{"static":"compressed"}');
+  await writeFile(join(assets, 'api/files/clone-original.json'), '{"static":"clone original"}');
+  await writeFile(join(assets, 'api/files/pipe.json'), '{"static":"pipe"}');
+  await writeFile(join(assets, 'rewrite-miss'), 'rewrite asset');
+  await mkdir(join(assets, 'files'));
+  await writeFile(join(assets, 'files/open.json'), '{"static":"open"}');
+  await mkdir(join(assets, 'static'), { recursive: true });
   for (const file of ['app-settings.json', 'client.js', 'page-abcdefgh.html']) {
-    writeFileSync(
+    await writeFile(
       join(assets, 'static', file),
       file.endsWith('.html') ? '<html>asset</html>' : 'export const value = 1;',
     );
   }
-  appendFileSync(
+  await appendFile(
     join(assets, '_headers'),
     `/${privateAsset}\n  Cache-Control: private, no-store\n/${customAsset}\n  Cache-Control: public, max-age=120\n`,
   );
   const entry = join(directory, 'worker.ts');
-  writeFileSync(
+  await writeFile(
     entry,
     `
     import { Hono } from ${JSON.stringify(fileURLToPath(import.meta.resolve('hono')))};
@@ -383,7 +376,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await runtime?.dispose();
   if (directory) {
-    rmSync(directory, { recursive: true, force: true });
+    await rm(directory, { recursive: true, force: true });
   }
 });
 
@@ -518,13 +511,13 @@ describe('native asset Worker bypass in real Workers', () => {
   let bypass: Miniflare | undefined;
 
   beforeAll(async () => {
-    bypassDirectory = mkdtempSync(join(tmpdir(), 'void-native-asset-bypass-'));
+    bypassDirectory = await mkdtemp(join(tmpdir(), 'void-native-asset-bypass-'));
     const assets = join(bypassDirectory, 'client');
-    mkdirSync(join(assets, 'static', 'nested'), { recursive: true });
+    await mkdir(join(assets, 'static', 'nested'), { recursive: true });
     for (const file of ['client-abcdefgh.js', 'client.js', 'nested/chunk-abcdefgh.js']) {
-      writeFileSync(join(assets, 'static', file), 'export const value = 1;');
+      await writeFile(join(assets, 'static', file), 'export const value = 1;');
     }
-    writeFileSync(join(assets, 'favicon.ico'), 'icon');
+    await writeFile(join(assets, 'favicon.ico'), 'icon');
     const chunks = ['static/client-abcdefgh.js', 'static/nested/chunk-abcdefgh.js'];
     const plan = resolveAssetWorkerBypass(
       bypassFacts({
@@ -533,7 +526,7 @@ describe('native asset Worker bypass in real Workers', () => {
         clientAssets: chunks.map((file) => ({ file, chunk: true })),
       }),
     )!;
-    writeFileSync(join(assets, '_headers'), plan.headers!);
+    await writeFile(join(assets, '_headers'), plan.headers!);
     const runWorkerFirst = plan.runWorkerFirst;
     expect(runWorkerFirst).toEqual([
       '/**',
@@ -565,7 +558,7 @@ describe('native asset Worker bypass in real Workers', () => {
   afterAll(async () => {
     await bypass?.dispose();
     if (bypassDirectory) {
-      rmSync(bypassDirectory, { recursive: true, force: true });
+      await rm(bypassDirectory, { recursive: true, force: true });
     }
   });
 
@@ -625,13 +618,13 @@ describe('native static edge Worker routing in real Workers', () => {
   async function deployStaticSite(name: string, routing?: RoutingConfig): Promise<StaticDeploy> {
     const root = join(staticDirectory, name);
     const outputDir = join(root, 'dist');
-    mkdirSync(join(outputDir, 'assets'), { recursive: true });
-    writeFileSync(join(outputDir, 'index.html'), '<h1>Home</h1>');
-    writeFileSync(join(outputDir, 'about.html'), '<h1>About</h1>');
-    writeFileSync(join(outputDir, '404.html'), '<h1>Not found</h1>');
-    writeFileSync(join(outputDir, 'assets/app-abcdefgh.js'), 'export const value = 1;');
-    writeFileSync(join(outputDir, 'assets/plain.js'), 'export const value = 2;');
-    writeFileSync(
+    await mkdir(join(outputDir, 'assets'), { recursive: true });
+    await writeFile(join(outputDir, 'index.html'), '<h1>Home</h1>');
+    await writeFile(join(outputDir, 'about.html'), '<h1>About</h1>');
+    await writeFile(join(outputDir, '404.html'), '<h1>Not found</h1>');
+    await writeFile(join(outputDir, 'assets/app-abcdefgh.js'), 'export const value = 1;');
+    await writeFile(join(outputDir, 'assets/plain.js'), 'export const value = 2;');
+    await writeFile(
       join(outputDir, '_headers'),
       `${GENERATED_ASSET_HEADERS_MARKER}\n/assets/app-abcdefgh.js\n  Cache-Control: ${immutable}\n`,
     );
@@ -647,7 +640,7 @@ describe('native static edge Worker routing in real Workers', () => {
       destinationDirectory: assets,
       headers: edgeRouting.assetHeaders,
     });
-    writeFileSync(
+    await writeFile(
       join(root, 'static-edge.mjs'),
       renderCloudflareStaticEntry({
         runtimeImport: join(import.meta.dirname, '../../../edge/src/index.ts'),
@@ -655,7 +648,7 @@ describe('native static edge Worker routing in real Workers', () => {
         versionMetadataBinding: 'VERSION',
       }),
     );
-    writeFileSync(
+    await writeFile(
       join(root, 'worker.mjs'),
       `import edge from './static-edge.mjs';
       export default { async fetch(request, env, context) {
@@ -717,7 +710,7 @@ describe('native static edge Worker routing in real Workers', () => {
   }
 
   beforeAll(async () => {
-    staticDirectory = mkdtempSync(join(tmpdir(), 'void-native-static-edge-'));
+    staticDirectory = await mkdtemp(join(tmpdir(), 'void-native-static-edge-'));
     const [plain, redirected] = await Promise.all([
       deployStaticSite('site'),
       deployStaticSite('https', { alwaysUseHttps: true }),
@@ -731,7 +724,7 @@ describe('native static edge Worker routing in real Workers', () => {
   afterAll(async () => {
     await Promise.all([site?.dispose(), spa?.dispose(), https?.dispose()]);
     if (staticDirectory) {
-      rmSync(staticDirectory, { recursive: true, force: true });
+      await rm(staticDirectory, { recursive: true, force: true });
     }
   });
 
@@ -798,21 +791,21 @@ describe('native output: "static" pages in real Workers', () => {
   let hybrid: Miniflare | undefined;
 
   beforeAll(async () => {
-    hybridDirectory = mkdtempSync(join(tmpdir(), 'void-native-static-pages-'));
+    hybridDirectory = await mkdtemp(join(tmpdir(), 'void-native-static-pages-'));
     const assets = join(hybridDirectory, 'client');
-    mkdirSync(join(assets, 'assets'), { recursive: true });
-    mkdirSync(join(assets, '_void', 'pages'), { recursive: true });
+    await mkdir(join(assets, 'assets'), { recursive: true });
+    await mkdir(join(assets, '_void', 'pages'), { recursive: true });
     // `output: "static"` prerenders every page, including the ones with a loader.
     for (const page of ['index', 'about', 'products', 'contact']) {
-      writeFileSync(join(assets, `${page}.html`), `<h1>${page} file</h1>`);
+      await writeFile(join(assets, `${page}.html`), `<h1>${page} file</h1>`);
     }
-    writeFileSync(join(assets, '_void/pages/about.json'), '{"component":"about"}');
-    writeFileSync(join(assets, 'vue.svg'), '<svg></svg>');
+    await writeFile(join(assets, '_void/pages/about.json'), '{"component":"about"}');
+    await writeFile(join(assets, 'vue.svg'), '<svg></svg>');
     // The `/proxy/*` route also answers `/proxy`, so this file must not.
-    writeFileSync(join(assets, 'proxy.html'), '<h1>proxy file</h1>');
-    writeFileSync(join(assets, 'assets/app-abcdefgh.js'), 'export const value = 1;');
-    writeFileSync(join(assets, 'assets/app-abcdefgh.css'), 'body { color: red; }');
-    writeFileSync(join(assets, 'assets/Café Sans-abcdefgh.woff2'), 'font bytes');
+    await writeFile(join(assets, 'proxy.html'), '<h1>proxy file</h1>');
+    await writeFile(join(assets, 'assets/app-abcdefgh.js'), 'export const value = 1;');
+    await writeFile(join(assets, 'assets/app-abcdefgh.css'), 'body { color: red; }');
+    await writeFile(join(assets, 'assets/Café Sans-abcdefgh.woff2'), 'font bytes');
     // `/items/tags/:tag` and `/api/hello` sit under the rules of `/items/:id` and
     // `/api/:name`. Miniflare rejects a list that names them too, as Cloudflare does.
     const serverPatterns = [
@@ -835,7 +828,7 @@ describe('native output: "static" pages in real Workers', () => {
         serverPatterns,
       }),
     )!;
-    writeFileSync(join(assets, '_headers'), plan.headers!);
+    await writeFile(join(assets, '_headers'), plan.headers!);
     hybrid = new Miniflare(
       convertV4MiniflareOptions({
         compatibilityDate: '2026-07-01',
@@ -867,7 +860,7 @@ describe('native output: "static" pages in real Workers', () => {
   afterAll(async () => {
     await hybrid?.dispose();
     if (hybridDirectory) {
-      rmSync(hybridDirectory, { recursive: true, force: true });
+      await rm(hybridDirectory, { recursive: true, force: true });
     }
   });
 

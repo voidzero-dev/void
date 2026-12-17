@@ -1,13 +1,6 @@
 import { spawn } from 'node:child_process';
-import {
-  closeSync,
-  existsSync,
-  mkdtempSync,
-  mkdirSync,
-  openSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import { closeSync, existsSync, openSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { Server } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -27,7 +20,7 @@ const requests: Array<{
 let reply: (path: string, body: Record<string, unknown>) => { status?: number; body: unknown };
 
 beforeEach(async () => {
-  directory = mkdtempSync(join(tmpdir(), 'void-operator-subprocess-'));
+  directory = await mkdtemp(join(tmpdir(), 'void-operator-subprocess-'));
   requests.length = 0;
   reply = (path, body) =>
     body.dryRun
@@ -66,7 +59,7 @@ afterEach(async () => {
   await new Promise<void>((resolve) => {
     server.close(() => resolve());
   });
-  rmSync(directory, { recursive: true, force: true });
+  await rm(directory, { recursive: true, force: true });
 });
 
 function run(
@@ -140,8 +133,8 @@ function runPty(args: Array<string>): Promise<{ output: string; code: number }> 
 
 describe('operator CLI (real subprocess and HTTP)', () => {
   it('ignores repository platform metadata and emits clean paginated JSON', async () => {
-    mkdirSync(join(directory, '.void'));
-    writeFileSync(
+    await mkdir(join(directory, '.void'));
+    await writeFile(
       join(directory, '.void', 'project.json'),
       JSON.stringify({
         apiUrl: 'https://untrusted.example',

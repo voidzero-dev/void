@@ -1,4 +1,5 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -59,16 +60,16 @@ describe('generated queue dispatch', () => {
     const routeTablePath = join(temporary, 'virtual-void-routes.ts');
     const workerPath = join(temporary, 'worker.ts');
     const runtimeEnvPath = join(temporary, 'runtime-env.ts');
-    mkdirSync(join(queuesDir, 'nested'), { recursive: true });
+    await mkdir(join(queuesDir, 'nested'), { recursive: true });
 
-    writeFileSync(join(queuesDir, 'emails.ts'), queueHandlerSource('emails'));
-    writeFileSync(join(queuesDir, 'order-emails.ts'), queueHandlerSource('order-emails'));
-    writeFileSync(join(queuesDir, 'nested/daily.ts'), queueHandlerSource('nested/daily'));
-    writeFileSync(
+    await writeFile(join(queuesDir, 'emails.ts'), queueHandlerSource('emails'));
+    await writeFile(join(queuesDir, 'order-emails.ts'), queueHandlerSource('order-emails'));
+    await writeFile(join(queuesDir, 'nested/daily.ts'), queueHandlerSource('nested/daily'));
+    await writeFile(
       join(queuesDir, 'nodefault.ts'),
       'export const handler = async () => {};\nexport const config = {};\n',
     );
-    writeFileSync(runtimeEnvPath, 'export function withRuntimeEnv(_env, fn) { return fn(); }\n');
+    await writeFile(runtimeEnvPath, 'export function withRuntimeEnv(_env, fn) { return fn(); }\n');
 
     const scan: ScanResult = {
       routes: [],
@@ -91,7 +92,7 @@ describe('generated queue dispatch', () => {
       pages: { pages: [], layouts: [], namedLayouts: [] },
     };
 
-    writeFileSync(
+    await writeFile(
       routeTablePath,
       compileRouteTable(scan, temporary, temporary, temporary, queuesDir, null, {
         runtimeEnvPath,
@@ -101,7 +102,7 @@ describe('generated queue dispatch', () => {
         auth: null,
       }),
     );
-    writeFileSync(
+    await writeFile(
       workerPath,
       `${compileWorkerEntry({ hasQueues: true, runtimeEnvPath })}
 export { __processQueue } from "virtual:void-routes";\n`,
@@ -158,8 +159,8 @@ export { __processQueue } from "virtual:void-routes";\n`,
     };
   }, 30_000);
 
-  afterAll(() => {
-    rmSync(temporary, { force: true, recursive: true });
+  afterAll(async () => {
+    await rm(temporary, { force: true, recursive: true });
   });
 
   afterEach(() => {

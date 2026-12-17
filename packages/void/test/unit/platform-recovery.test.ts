@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -31,13 +31,13 @@ import { ownershipMarker } from '../helpers/platform-installation.ts';
 
 const directories: Array<string> = [];
 
-afterEach(() => {
+afterEach(async () => {
   delete process.env.VOID_PLATFORM_REGISTRY_DIR;
   delete process.env.CF_ACCESS_CLIENT_ID;
   delete process.env.CF_ACCESS_CLIENT_SECRET;
   delete process.env.VOID_ACCESS_ORIGIN;
   for (const directory of directories.splice(0)) {
-    rmSync(directory, { force: true, recursive: true });
+    await rm(directory, { force: true, recursive: true });
   }
 });
 
@@ -159,8 +159,8 @@ function remoteManifest() {
   );
 }
 
-function useRegistryDir(): string {
-  const directory = mkdtempSync(join(tmpdir(), 'void-platform-recovery-test-'));
+async function useRegistryDir(): Promise<string> {
+  const directory = await mkdtemp(join(tmpdir(), 'void-platform-recovery-test-'));
   directories.push(directory);
   process.env.VOID_PLATFORM_REGISTRY_DIR = directory;
   return directory;
@@ -303,7 +303,7 @@ describe('platform recovery', () => {
   });
 
   it('recovers a fully verified remote ownership manifest', async () => {
-    const directory = useRegistryDir();
+    const directory = await useRegistryDir();
     const verified: Array<string> = [];
     const recovered = await recoverPlatformInstallations(client(), 'account', async (manifest) => {
       verified.push(manifest.id);
@@ -318,7 +318,7 @@ describe('platform recovery', () => {
   });
 
   it('recovers a Workers VPC Hyperdrive by origin identity even when caching is enabled', async () => {
-    const directory = useRegistryDir();
+    const directory = await useRegistryDir();
     const remote = remoteManifest();
     const resource = remote.resources.find((entry) => entry.key === 'hyperdrive')!;
     const manifest = recordInstallationResource(
@@ -379,7 +379,7 @@ describe('platform recovery', () => {
   });
 
   it('recovers a verified installation with a missing owned Worker so repair can recreate it', async () => {
-    const directory = useRegistryDir();
+    const directory = await useRegistryDir();
     const remote = remoteManifest();
     const missingWorker = remote.deployment.resources.apiWorker;
     const fake = client(remote);
@@ -419,7 +419,7 @@ describe('platform recovery', () => {
   });
 
   it('rejects discovery when a surviving Worker belongs to another installation', async () => {
-    const directory = useRegistryDir();
+    const directory = await useRegistryDir();
     const remote = remoteManifest();
     const fake = client(remote);
     const conflicting = {
@@ -445,7 +445,7 @@ describe('platform recovery', () => {
   });
 
   it('discovers a routing namespace created under a retry name', async () => {
-    const directory = useRegistryDir();
+    const directory = await useRegistryDir();
     const base = remoteManifest();
     const retryName = `${base.deployment.resources.routingKv}-retry-0123456789`;
     const manifest = {
@@ -468,7 +468,7 @@ describe('platform recovery', () => {
   });
 
   it('refuses ownership metadata from a different routing namespace', async () => {
-    const directory = useRegistryDir();
+    const directory = await useRegistryDir();
     const manifest = remoteManifest();
     const tampered = {
       ...manifest,
@@ -483,7 +483,7 @@ describe('platform recovery', () => {
   });
 
   it('recovers a disabled installation without probing its private endpoint', async () => {
-    useRegistryDir();
+    await useRegistryDir();
     const installed = remoteManifest();
     const disabled = {
       ...installed,
@@ -500,7 +500,7 @@ describe('platform recovery', () => {
   });
 
   it('recovers an interrupted uninstall without probing its removed endpoint', async () => {
-    useRegistryDir();
+    await useRegistryDir();
     const interrupted = { ...remoteManifest(), status: 'uninstalling' as const };
     let endpointChecks = 0;
 
@@ -518,7 +518,7 @@ describe('platform recovery', () => {
   });
 
   it('recovers an interrupted install before endpoints were checkpointed', async () => {
-    const directory = useRegistryDir();
+    const directory = await useRegistryDir();
     const interrupted = {
       ...remoteManifest(),
       endpoints: { apiUrl: null, dashboardUrl: null, proxyUrl: null },
@@ -541,7 +541,7 @@ describe('platform recovery', () => {
   });
 
   it('recovers a Worker deployed before its resource checkpoint', async () => {
-    useRegistryDir();
+    await useRegistryDir();
     const base = remoteManifest();
     const installationId = 'example-a1b2c3d4e5f6';
     const workerName = 'void-example-a1b2c3d4e5f6-api';
@@ -595,7 +595,7 @@ describe('platform recovery', () => {
   });
 
   it('keeps locally advanced lifecycle progress during discovery', async () => {
-    useRegistryDir();
+    await useRegistryDir();
     const remote = remoteManifest();
     const local = {
       ...remote,
@@ -611,7 +611,7 @@ describe('platform recovery', () => {
   });
 
   it('rejects a locally advanced manifest with a different proxy origin', async () => {
-    useRegistryDir();
+    await useRegistryDir();
     const remote = remoteManifest();
     const local = {
       ...remote,
@@ -629,7 +629,7 @@ describe('platform recovery', () => {
   });
 
   it('accepts a deterministic endpoint advancement from a local checkpoint', async () => {
-    useRegistryDir();
+    await useRegistryDir();
     const complete = remoteManifest();
     const remote = {
       ...complete,

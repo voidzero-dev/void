@@ -1,15 +1,8 @@
-import {
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  utimesSync,
-  writeFileSync,
-} from 'node:fs';
+import { mkdir, readFile, realpath, rm, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vite-plus/test';
 import { packageFixturePath } from '../../../../test/fixture-dir.ts';
+import { pathExists } from '../../../../test/path-exists.ts';
 import { acquireProvisionLock, WranglerQuarantineError } from '../../src/cli/provision.ts';
 import type { RunWrangler } from '../../src/cli/provision.ts';
 import {
@@ -42,9 +35,9 @@ describe('acquireProvisionLock — durable sidecar is a PRECONDITION for quarant
     const deadline = Date.now() + timeoutMs;
     try {
       for (;;) {
-        rmSync(probeDir, { recursive: true, force: true });
-        mkdirSync(probeDir, { recursive: true });
-        writeFileSync(probeCfg, JSON.stringify({ account_id: 'acct', name: 'drain' }));
+        await rm(probeDir, { recursive: true, force: true });
+        await mkdir(probeDir, { recursive: true });
+        await writeFile(probeCfg, JSON.stringify({ account_id: 'acct', name: 'drain' }));
         let guardHeld = false;
         try {
           await provisionCloudflareResources(probeDir, probeCfg, emptyDesired, {
@@ -68,7 +61,7 @@ describe('acquireProvisionLock — durable sidecar is a PRECONDITION for quarant
         });
       }
     } finally {
-      rmSync(probeDir, { recursive: true, force: true });
+      await rm(probeDir, { recursive: true, force: true });
     }
   }
 
@@ -80,11 +73,11 @@ describe('acquireProvisionLock — durable sidecar is a PRECONDITION for quarant
     setup(JSON.stringify({ name: 'app' }));
     const lock = await acquireProvisionLock(wranglerPath, { stale: 2000 });
     try {
-      mkdirSync(tmpBlocker);
+      await mkdir(tmpBlocker);
       expect(() => lock.quarantine({ pid: 99_999, reason: 'sidecar blocked' })).toThrow(
         /intentionally STILL HELD/,
       );
-      expect(existsSync(sidecar)).toBe(false);
+      expect(await pathExists(sidecar)).toBe(false);
       // The lock stays tracked, so its heartbeat keeps it fresh past proper-lockfile's
       // 2000ms stale floor.
       await new Promise((r) => {
@@ -94,11 +87,11 @@ describe('acquireProvisionLock — durable sidecar is a PRECONDITION for quarant
         /already being held/,
       );
     } finally {
-      rmSync(tmpBlocker, { recursive: true, force: true });
+      await rm(tmpBlocker, { recursive: true, force: true });
       // Still tracked → release works normally and frees the mutex.
       await lock.release();
     }
-    expect(existsSync(lockMutex)).toBe(false);
+    expect(await pathExists(lockMutex)).toBe(false);
   }, 15_000);
 
   it('provision level: a persistence failure surfaces BOTH errors, arms the retention watchdog, and resolves by confirming the child DEAD (mutex released cleanly)', async () => {
@@ -139,18 +132,18 @@ describe('acquireProvisionLock — durable sidecar is a PRECONDITION for quarant
     expect((thrown as AggregateError).message).toMatch(/intentionally still held/);
     expect((thrown as AggregateError).errors[0]).toBe(quarantineError);
     expect(String((thrown as AggregateError).errors[1])).toMatch(/could not persist/);
-    expect(existsSync(lockMutex)).toBe(true);
-    expect(existsSync(sidecar)).toBe(false);
+    expect(await pathExists(lockMutex)).toBe(true);
+    expect(await pathExists(sidecar)).toBe(false);
     // The watchdog confirms the recorded group dead and releases the mutex. The bound is
     // generous because its tick is a real timer.
     const deadline = Date.now() + 15_000;
-    while (existsSync(lockMutex) && Date.now() < deadline) {
+    while ((await pathExists(lockMutex)) && Date.now() < deadline) {
       await new Promise((r) => {
         setTimeout(r, 50);
       });
     }
-    expect(existsSync(lockMutex)).toBe(false);
-    expect(existsSync(sidecar)).toBe(false);
+    expect(await pathExists(lockMutex)).toBe(false);
+    expect(await pathExists(sidecar)).toBe(false);
     await drainRetentionWatchdog();
     const { run: okRun } = makeRunner([{ match: /^d1 list/, reply: () => ok('[]') }]);
     await expect(
@@ -193,32 +186,32 @@ describe('acquireProvisionLock — durable sidecar is a PRECONDITION for quarant
         thrown = error;
       }
       expect(thrown).toBeInstanceOf(AggregateError);
-      expect(existsSync(lockMutex)).toBe(true);
-      expect(existsSync(sidecar)).toBe(false);
+      expect(await pathExists(lockMutex)).toBe(true);
+      expect(await pathExists(sidecar)).toBe(false);
       // Once persistence works, the watchdog's next retry writes the sidecar and detaches
       // the lock. The bound is generous because the retry is a real backoff timer.
       failPersistence = false;
       const deadline = Date.now() + 15_000;
-      while (!existsSync(sidecar) && Date.now() < deadline) {
+      while (!(await pathExists(sidecar)) && Date.now() < deadline) {
         await new Promise((r) => {
           setTimeout(r, 50);
         });
       }
-      expect(existsSync(sidecar)).toBe(true);
-      const recorded = JSON.parse(readFileSync(sidecar, 'utf8')) as Record<string, unknown>;
+      expect(await pathExists(sidecar)).toBe(true);
+      const recorded = JSON.parse(await readFile(sidecar, 'utf8')) as Record<string, unknown>;
       expect(recorded.pid).toBe(live.pid);
-      expect(existsSync(lockMutex)).toBe(true); // retained, now safely detached
+      expect(await pathExists(lockMutex)).toBe(true); // retained, now safely detached
       // The retained mutex is guarded by the sidecar: an acquirer fails closed on the
       // live recorded group even with the mutex aged stale.
       const old = new Date(Date.now() - 3_600_000);
-      utimesSync(lockMutex, old, old);
+      await utimes(lockMutex, old, old);
       await expect(acquireProvisionLock(wranglerPath, { stale: 2000, retries: 0 })).rejects.toThrow(
         /QUARANTINED/,
       );
     } finally {
       reap(live);
-      rmSync(lockMutex, { recursive: true, force: true });
-      rmSync(sidecar, { force: true });
+      await rm(lockMutex, { recursive: true, force: true });
+      await rm(sidecar, { force: true });
     }
   }, 30_000);
 
@@ -226,12 +219,12 @@ describe('acquireProvisionLock — durable sidecar is a PRECONDITION for quarant
     // proper-lockfile's exit sweep removes every tracked mutex, so the watchdog must keep
     // the process alive until the child is confirmed dead.
     const WATCHDOG_EXIT_TMP = packageFixturePath(import.meta.dirname, '.tmp-watchdog-exit');
-    rmSync(WATCHDOG_EXIT_TMP, { recursive: true, force: true });
-    mkdirSync(WATCHDOG_EXIT_TMP, { recursive: true });
+    await rm(WATCHDOG_EXIT_TMP, { recursive: true, force: true });
+    await mkdir(WATCHDOG_EXIT_TMP, { recursive: true });
     const appRoot = join(WATCHDOG_EXIT_TMP, 'app');
     const probe = join(WATCHDOG_EXIT_TMP, 'probe.mjs');
     const provisionUrl = `file://${join(import.meta.dirname, '../../src/cli/provision.ts')}`;
-    writeFileSync(
+    await writeFile(
       probe,
       `import { mkdirSync, writeFileSync } from 'node:fs';\n` +
         `import { spawn } from 'node:child_process';\n` +
@@ -280,18 +273,18 @@ describe('acquireProvisionLock — durable sidecar is a PRECONDITION for quarant
       clearTimeout(killTimer);
       expect(signal).toBeNull();
       expect(code).toBe(0);
-      expect(readFileSync(join(appRoot, 'outcome.txt'), 'utf8')).toContain('REJECTED:');
+      expect(await readFile(join(appRoot, 'outcome.txt'), 'utf8')).toContain('REJECTED:');
       // The watchdog held the process open past the child's 700ms lifetime.
-      const exitState = JSON.parse(readFileSync(join(appRoot, 'exit.txt'), 'utf8')) as {
+      const exitState = JSON.parse(await readFile(join(appRoot, 'exit.txt'), 'utf8')) as {
         elapsed: number;
         childAlive: boolean;
       };
       expect(exitState.childAlive).toBe(false);
       expect(exitState.elapsed).toBeGreaterThanOrEqual(650);
       expect(stderr).toMatch(/RETAINED by this process/);
-      const cfgReal = realpathSync(join(appRoot, 'wrangler.jsonc'));
-      expect(existsSync(`${cfgReal}.void-provision.lock.lock`)).toBe(false);
-      expect(existsSync(`${cfgReal}.void-provision.lock.quarantine.json`)).toBe(false);
+      const cfgReal = await realpath(join(appRoot, 'wrangler.jsonc'));
+      expect(await pathExists(`${cfgReal}.void-provision.lock.lock`)).toBe(false);
+      expect(await pathExists(`${cfgReal}.void-provision.lock.quarantine.json`)).toBe(false);
     } finally {
       clearTimeout(killTimer);
       try {
@@ -299,7 +292,7 @@ describe('acquireProvisionLock — durable sidecar is a PRECONDITION for quarant
       } catch {
         // already gone
       }
-      rmSync(WATCHDOG_EXIT_TMP, { recursive: true, force: true });
+      await rm(WATCHDOG_EXIT_TMP, { recursive: true, force: true });
     }
   }, 20_000);
 });
@@ -327,7 +320,7 @@ describe('acquireProvisionLock — sidecar DIRECTORY durability failures propaga
         /could not persist quarantine metadata.*ENOSPC/s,
       );
       // The non-durable sidecar was rolled back.
-      expect(existsSync(sidecar)).toBe(false);
+      expect(await pathExists(sidecar)).toBe(false);
       // The lock stays tracked, so its heartbeat keeps it fresh past the 2000ms stale floor.
       await new Promise((r) => {
         setTimeout(r, 2300);
@@ -339,7 +332,7 @@ describe('acquireProvisionLock — sidecar DIRECTORY durability failures propaga
       // Still tracked → release works normally and frees the mutex.
       await lock.release();
     }
-    expect(existsSync(lockMutex)).toBe(false);
+    expect(await pathExists(lockMutex)).toBe(false);
   }, 15_000);
 
   it('a platform-unsupported code (EINVAL) is ignored — the quarantine still detaches behind the verified sidecar', async () => {
@@ -353,11 +346,11 @@ describe('acquireProvisionLock — sidecar DIRECTORY durability failures propaga
       },
     });
     lock.quarantine({ pid: 42_425, reason: 'einval' }); // must not throw
-    expect(existsSync(sidecar)).toBe(true);
-    expect(existsSync(lockMutex)).toBe(true); // retained (detached from the exit sweep)
+    expect(await pathExists(sidecar)).toBe(true);
+    expect(await pathExists(lockMutex)).toBe(true); // retained (detached from the exit sweep)
     await lock.release(); // no-op after a successful quarantine
-    expect(existsSync(lockMutex)).toBe(true);
-    rmSync(lockMutex, { recursive: true, force: true });
-    rmSync(sidecar, { force: true });
+    expect(await pathExists(lockMutex)).toBe(true);
+    await rm(lockMutex, { recursive: true, force: true });
+    await rm(sidecar, { force: true });
   });
 });

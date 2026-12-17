@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
@@ -57,29 +57,29 @@ afterAll(async () => {
   await state.pg?.close();
   state.pg = null;
 });
-afterEach(() => {
+afterEach(async () => {
   vi.restoreAllMocks();
   for (const root of roots.splice(0)) {
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 });
 
-function project(statements: Array<string>): string {
-  const root = mkdtempSync(join(tmpdir(), 'void-reset-pg-'));
+async function project(statements: Array<string>): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), 'void-reset-pg-'));
   roots.push(root);
-  mkdirSync(join(root, 'db', 'migrations'), { recursive: true });
-  writeFileSync(join(root, 'void.json'), JSON.stringify({ database: 'pg' }));
-  writeFileSync(join(root, '.env'), 'DATABASE_URL=postgres://unused:unused@localhost/isolated');
-  writeFileSync(join(root, 'db', 'migrations', '0000_init.sql'), statements.join(BREAKPOINT));
+  await mkdir(join(root, 'db', 'migrations'), { recursive: true });
+  await writeFile(join(root, 'void.json'), JSON.stringify({ database: 'pg' }));
+  await writeFile(join(root, '.env'), 'DATABASE_URL=postgres://unused:unused@localhost/isolated');
+  await writeFile(join(root, 'db', 'migrations', '0000_init.sql'), statements.join(BREAKPOINT));
   return root;
 }
 
 describe('void db reset on PostgreSQL', () => {
   it('refuses a nested migration folder before migrating or resetting PostgreSQL', async () => {
-    const root = project(['CREATE TABLE new_flat (id integer PRIMARY KEY);']);
+    const root = await project(['CREATE TABLE new_flat (id integer PRIMARY KEY);']);
     const folder = join(root, 'db', 'migrations', '20261127010000_create_users');
-    mkdirSync(folder);
-    writeFileSync(join(folder, 'migration.sql'), 'CREATE TABLE users (id integer PRIMARY KEY);');
+    await mkdir(folder);
+    await writeFile(join(folder, 'migration.sql'), 'CREATE TABLE users (id integer PRIMARY KEY);');
     await state.pg!.exec('CREATE TABLE keep_on_refusal (id integer PRIMARY KEY)');
 
     const message = "Unsupported nested migration folder '" + toSlash(folder) + "'";
@@ -94,7 +94,7 @@ describe('void db reset on PostgreSQL', () => {
     const pg = state.pg!;
     // Installed by hand, outside the migrations.
     await pg.exec('CREATE EXTENSION citext');
-    const root = project([
+    const root = await project([
       `CREATE TYPE "public"."mood" AS ENUM('happy', 'sad');`,
       'CREATE SEQUENCE "public"."order_no" START WITH 1000;',
       'CREATE DOMAIN "public"."score" AS integer CHECK (VALUE >= 0);',
@@ -124,7 +124,7 @@ describe('void db reset on PostgreSQL', () => {
 
   it('drops a type that has the name of a built-in type', async () => {
     const pg = state.pg!;
-    const root = project([
+    const root = await project([
       `CREATE TYPE "public"."interval" AS ENUM('month', 'year');`,
       'CREATE TABLE "plans" ("id" serial PRIMARY KEY NOT NULL, "every" "public"."interval" NOT NULL);',
     ]);
@@ -139,7 +139,7 @@ describe('void db reset on PostgreSQL', () => {
 
   it('stops before dropping anything when another schema uses a public type or sequence', async () => {
     const pg = state.pg!;
-    const root = project([
+    const root = await project([
       `CREATE TYPE "public"."mood" AS ENUM('happy', 'sad');`,
       'CREATE SEQUENCE "public"."order_no" START WITH 1000;',
       'CREATE TABLE "users" ("id" serial PRIMARY KEY NOT NULL, "mood" "mood" NOT NULL);',
@@ -185,7 +185,9 @@ describe('void db reset on PostgreSQL', () => {
 
   it('stops before dropping anything when another schema uses a public view', async () => {
     const pg = state.pg!;
-    const root = project([`CREATE VIEW "public"."app_info" AS (select 'v1'::text as version);`]);
+    const root = await project([
+      `CREATE VIEW "public"."app_info" AS (select 'v1'::text as version);`,
+    ]);
     await runDbCommand(root, { action: 'migrate' });
     // Made by hand, outside the migrations.
     await pg.exec(`

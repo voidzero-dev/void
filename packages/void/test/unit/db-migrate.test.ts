@@ -1,4 +1,5 @@
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
@@ -177,10 +178,10 @@ function createPgProjectRoot(migrations: Record<string, string>): string {
   return root;
 }
 
-function createMySqlProjectRoot(migrations: Record<string, string>): string {
+async function createMySqlProjectRoot(migrations: Record<string, string>): Promise<string> {
   const root = createProjectRoot(migrations);
-  writeFileSync(join(root, 'void.json'), JSON.stringify({ database: 'mysql' }, null, 2) + '\n');
-  writeFileSync(
+  await writeFile(join(root, 'void.json'), JSON.stringify({ database: 'mysql' }, null, 2) + '\n');
+  await writeFile(
     join(root, 'db', 'migrations', 'meta', '_journal.json'),
     JSON.stringify({
       version: '7',
@@ -198,9 +199,9 @@ function createMySqlProjectRoot(migrations: Record<string, string>): string {
 }
 
 /** Links the project to the test Void platform. */
-function linkVoidProject(root: string): void {
-  mkdirSync(join(root, '.void'), { recursive: true });
-  writeFileSync(
+async function linkVoidProject(root: string): Promise<void> {
+  await mkdir(join(root, '.void'), { recursive: true });
+  await writeFile(
     join(root, '.void', 'project.json'),
     JSON.stringify({ projectId: 'project_1', slug: 'app', platformUrl: PLATFORM_URL }, null, 2) +
       '\n',
@@ -283,10 +284,10 @@ describe('void db migrate', () => {
     runDbCommand = (await import('../../src/cli/db.ts')).runDbCommand;
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     vi.restoreAllMocks();
     for (const root of roots.splice(0, roots.length)) {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
     vi.unstubAllGlobals();
     delete process.env.DATABASE_URL;
@@ -296,7 +297,7 @@ describe('void db migrate', () => {
     const root = createProjectRoot({
       '001_create_users.sql': 'CREATE TABLE users (id integer primary key);',
     });
-    linkVoidProject(root);
+    await linkVoidProject(root);
     vi.mocked(getToken).mockReturnValueOnce('test-token');
     const urls = stubBusyPlatform(250);
 
@@ -315,7 +316,7 @@ describe('void db migrate', () => {
     const root = createProjectRoot({
       '001_create_users.sql': 'CREATE TABLE users (id integer primary key);',
     });
-    linkVoidProject(root);
+    await linkVoidProject(root);
     vi.mocked(getToken).mockReturnValueOnce('test-token');
     mockGetAppliedMigrations.mockResolvedValue([{ name: '001_create_users.sql', applied_at: '' }]);
     stubBusyPlatform(30);
@@ -376,9 +377,9 @@ describe('void db migrate', () => {
   it('rejects Drizzle Kit 1.0 folders for D1', async () => {
     const root = createProjectRoot({});
     const folder = join(root, 'db', 'migrations', '20261127010000_create_users');
-    mkdirSync(folder);
-    writeFileSync(join(folder, 'migration.sql'), 'CREATE TABLE users (id integer PRIMARY KEY);');
-    writeFileSync(join(folder, 'snapshot.json'), '{}');
+    await mkdir(folder);
+    await writeFile(join(folder, 'migration.sql'), 'CREATE TABLE users (id integer PRIMARY KEY);');
+    await writeFile(join(folder, 'snapshot.json'), '{}');
 
     await expect(runDbCommand(root, { action: 'migrate' })).rejects.toThrow(
       "db: Unsupported nested migration folder '" +
@@ -409,7 +410,7 @@ describe('void db migrate', () => {
     const root = createProjectRoot({
       '001_create_users.sql': 'CREATE TABLE users (id integer primary key);',
     });
-    writeFileSync(
+    await writeFile(
       join(root, 'wrangler.jsonc'),
       JSON.stringify({
         name: 'linked-worker',
@@ -424,8 +425,8 @@ describe('void db migrate', () => {
       }),
     );
     // Cloudflare's default folder holds SQL that Void never checked.
-    mkdirSync(join(root, 'migrations'));
-    writeFileSync(join(root, 'migrations', '0001_legacy.sql'), 'DROP TABLE users;');
+    await mkdir(join(root, 'migrations'));
+    await writeFile(join(root, 'migrations', '0001_legacy.sql'), 'DROP TABLE users;');
     selectCloudflare(root);
     mockReadCloudflareD1Migrations.mockResolvedValue([]);
 
@@ -456,7 +457,7 @@ describe('void db migrate', () => {
   });
 
   it('applies pending MySQL migrations directly for a Cloudflare target', async () => {
-    const root = createMySqlProjectRoot({
+    const root = await createMySqlProjectRoot({
       '001_create_users.sql': 'CREATE TABLE users (id varchar(255) primary key);',
     });
     selectCloudflare(root);
@@ -493,7 +494,7 @@ describe('void db migrate', () => {
   });
 
   it('reads direct Cloudflare MySQL migration status from DATABASE_URL', async () => {
-    const root = createMySqlProjectRoot({
+    const root = await createMySqlProjectRoot({
       '001_create_users.sql': 'CREATE TABLE users (id varchar(255) primary key);',
     });
     selectCloudflare(root);
@@ -527,14 +528,14 @@ describe('void db migrate', () => {
   });
 
   it('names journal drift under sourceDir', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-db-migrate-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-db-migrate-'));
     roots.push(root);
-    writeFileSync(join(root, 'void.json'), JSON.stringify({ sourceDir: 'src' }, null, 2) + '\n');
+    await writeFile(join(root, 'void.json'), JSON.stringify({ sourceDir: 'src' }, null, 2) + '\n');
     const migrationsDir = join(root, 'src', 'db', 'migrations');
-    mkdirSync(join(migrationsDir, 'meta'), { recursive: true });
-    writeFileSync(join(migrationsDir, '0000_init.sql'), 'CREATE TABLE a (id integer);');
-    writeFileSync(join(migrationsDir, '0001_orphan.sql'), 'CREATE TABLE b (id integer);');
-    writeFileSync(
+    await mkdir(join(migrationsDir, 'meta'), { recursive: true });
+    await writeFile(join(migrationsDir, '0000_init.sql'), 'CREATE TABLE a (id integer);');
+    await writeFile(join(migrationsDir, '0001_orphan.sql'), 'CREATE TABLE b (id integer);');
+    await writeFile(
       join(migrationsDir, 'meta', '_journal.json'),
       JSON.stringify({
         version: '7',
@@ -593,10 +594,10 @@ describe('void db restore', () => {
     runDbCommand = (await import('../../src/cli/db.ts')).runDbCommand;
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     vi.restoreAllMocks();
     for (const root of roots.splice(0, roots.length)) {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 

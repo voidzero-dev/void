@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { packageFixturePath } from '../../../../test/fixture-dir.ts';
@@ -109,11 +109,11 @@ vi.mock('../../src/cli/cloudflare-link', () => ({ maybeLinkCloudflareDeploy: asy
 
 const tmpDir = packageFixturePath(import.meta.dirname, '.tmp-deploy-managed-ignored-cloudflare');
 
-function makeProject(
+async function makeProject(
   config: Record<string, unknown>,
   sources: Record<string, string> = {},
-): string {
-  rmSync(tmpDir, { recursive: true, force: true });
+): Promise<string> {
+  await rm(tmpDir, { recursive: true, force: true });
   const files: Record<string, string> = {
     ...sources,
     'package.json': JSON.stringify({ name: 'myapp' }),
@@ -125,8 +125,8 @@ function makeProject(
   };
   for (const [rel, content] of Object.entries(files)) {
     const abs = join(tmpDir, rel);
-    mkdirSync(dirname(abs), { recursive: true });
-    writeFileSync(abs, content);
+    await mkdir(dirname(abs), { recursive: true });
+    await writeFile(abs, content);
   }
   return tmpDir;
 }
@@ -137,7 +137,7 @@ async function deployToManagedPlatform(
   sources?: Record<string, string>,
   options: { skipBuild?: boolean } = { skipBuild: true },
 ): Promise<string> {
-  const root = makeProject(config, sources);
+  const root = await makeProject(config, sources);
   // The first upload call stops an accepted deploy without a network.
   const error = await runDeploy(root, { projectSlug: 'my-app', ...options }).then(
     () => new Error('deploy finished'),
@@ -164,8 +164,8 @@ beforeEach(() => {
   mockPreflight.mockResolvedValue({ needed: ['/index.html'], total: 1, skipped: 0 });
 });
 
-afterEach(() => {
-  rmSync(tmpDir, { recursive: true, force: true });
+afterEach(async () => {
+  await rm(tmpDir, { recursive: true, force: true });
 });
 
 describe('managed `void deploy` with cloudflare settings it cannot honor', () => {
@@ -486,7 +486,7 @@ describe('managed `void deploy` with cloudflare settings it cannot honor', () =>
   });
 
   it('leaves direct Cloudflare deploys alone', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       cloudflare: {
         analytics_engine_datasets: [{ binding: 'TELEMETRY', dataset: 'myapp_telemetry' }],
       },

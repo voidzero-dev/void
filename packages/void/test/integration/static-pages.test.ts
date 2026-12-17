@@ -1,10 +1,11 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vite-plus/test';
 import { execFileAsync } from '../../../../test/child-process.ts';
 import { createIsolatedPlayground } from '../../../../test/integration-helpers.ts';
 import type { IsolatedPlayground } from '../../../../test/integration-helpers.ts';
+import { pathExists } from '../../../../test/path-exists.ts';
 import { GENERATED_ASSET_HEADERS_MARKER } from '../../src/asset-worker-bypass.ts';
 import type { ManifestOnlyDeployPayload, PlatformClient } from '../../src/cli/client.ts';
 import { runFullDeploy } from '../../src/cli/deploy-managed-full.ts';
@@ -20,20 +21,20 @@ const PLAYGROUND = 'playground/static-pages';
 let fixture: IsolatedPlayground;
 let DIST: string;
 
-function removeWranglerConfig(root: string) {
-  rmSync(join(root, 'wrangler.jsonc'), { force: true });
-  rmSync(join(root, 'wrangler.json'), { force: true });
+async function removeWranglerConfig(root: string) {
+  await rm(join(root, 'wrangler.jsonc'), { force: true });
+  await rm(join(root, 'wrangler.json'), { force: true });
 }
 
 vi.mock('../../src/cli/void-home.ts', () => import('../helpers/temp-void-home.ts'));
 isolateVoidHome();
 
 it('prerenders all 12 pages with a shared rate limit of three', async () => {
-  const { root, cleanup } = createIsolatedPlayground(ROOT, PLAYGROUND);
+  const { root, cleanup } = await createIsolatedPlayground(ROOT, PLAYGROUND);
   onTestFinished(cleanup);
-  removeWranglerConfig(root);
+  await removeWranglerConfig(root);
   const ratelimits = [{ name: 'LIMITER', namespace_id: '1001', simple: { limit: 3, period: 60 } }];
-  writeFileSync(
+  await writeFile(
     join(root, 'void.config.ts'),
     renderVoidConfig({
       ...readConfig(root),
@@ -51,15 +52,15 @@ it('prerenders all 12 pages with a shared rate limit of three', async () => {
   );
 
   const pages = Array.from({ length: 12 }, (_, index) => ({ slug: `article-${index + 1}` }));
-  rmSync(join(root, 'pages'), { recursive: true });
-  mkdirSync(join(root, 'pages'));
-  writeFileSync(join(root, 'pages/[slug].vue'), '<template><h1>Article</h1></template>');
-  writeFileSync(
+  await rm(join(root, 'pages'), { recursive: true });
+  await mkdir(join(root, 'pages'));
+  await writeFile(join(root, 'pages/[slug].vue'), '<template><h1>Article</h1></template>');
+  await writeFile(
     join(root, 'pages/[slug].server.ts'),
     `export function getPrerenderPaths() { return ${JSON.stringify(pages)}; }`,
   );
-  mkdirSync(join(root, 'middleware'), { recursive: true });
-  writeFileSync(
+  await mkdir(join(root, 'middleware'), { recursive: true });
+  await writeFile(
     join(root, 'middleware/01.rate-limit.ts'),
     `import { defineMiddleware } from 'void';
 export default defineMiddleware(async (c, next) => {
@@ -73,22 +74,22 @@ export default defineMiddleware(async (c, next) => {
   await execFileAsync('vp', ['build'], { cwd: root, stdio: 'pipe' });
 
   for (const { slug } of pages) {
-    expect(readFileSync(join(root, `dist/client/${slug}.html`), 'utf8')).toContain(
+    expect(await readFile(join(root, `dist/client/${slug}.html`), 'utf8')).toContain(
       '<h1>Article</h1>',
     );
   }
-  const wrangler = JSON.parse(readFileSync(join(root, 'dist/ssr/wrangler.json'), 'utf8')) as {
+  const wrangler = JSON.parse(await readFile(join(root, 'dist/ssr/wrangler.json'), 'utf8')) as {
     ratelimits?: unknown;
   };
   expect(wrangler.ratelimits).toEqual(ratelimits);
-  expect(existsSync(join(root, '.void/v3/ratelimit'))).toBe(false);
+  expect(await pathExists(join(root, '.void/v3/ratelimit'))).toBe(false);
 });
 
 it('deploys prerendered flag fallbacks as a static site when feature flags are available', async () => {
-  const { root, cleanup } = createIsolatedPlayground(ROOT, PLAYGROUND);
+  const { root, cleanup } = await createIsolatedPlayground(ROOT, PLAYGROUND);
   onTestFinished(cleanup);
-  removeWranglerConfig(root);
-  rmSync(join(root, 'pages/items'), { recursive: true });
+  await removeWranglerConfig(root);
+  await rm(join(root, 'pages/items'), { recursive: true });
   const origin = 'http://127.0.0.1:8715';
   vi.stubEnv('VOID_API_URL', origin);
   vi.stubEnv('VOID_PLATFORM_REGISTRY_DIR', join(root, 'registry'));
@@ -104,7 +105,7 @@ it('deploys prerendered flag fallbacks as a static site when feature flags are a
     kind: 'connected',
     proxyUrl: origin,
   });
-  writeFileSync(
+  await writeFile(
     join(root, 'pages/about.server.ts'),
     `import { defineHandler } from 'void';
 import { defineFlags } from 'void/flags';
@@ -152,16 +153,16 @@ export const loader = defineHandler(async () => ({
   expect(payload.workerFiles).toBeUndefined();
   expect(payload.assetManifest['/about.html']).toBeDefined();
   const page = deserializePageData<{ props: { content: string } }>(
-    readFileSync(join(root, 'dist/client/_void/pages/about.json'), 'utf8'),
+    await readFile(join(root, 'dist/client/_void/pages/about.json'), 'utf8'),
   );
   expect(page.props.content).toBe('declared fallback');
 });
 
 describe('playground/static-pages build (output: static)', () => {
   beforeAll(async () => {
-    fixture = createIsolatedPlayground(ROOT, PLAYGROUND);
+    fixture = await createIsolatedPlayground(ROOT, PLAYGROUND);
     DIST = join(fixture.root, 'dist');
-    removeWranglerConfig(fixture.root);
+    await removeWranglerConfig(fixture.root);
     await execFileAsync('vp', ['run', 'build'], { cwd: fixture.root, stdio: 'pipe' });
   });
 
@@ -169,16 +170,16 @@ describe('playground/static-pages build (output: static)', () => {
     fixture?.cleanup();
   });
 
-  it('emits worker entry and client manifest', () => {
+  it('emits worker entry and client manifest', async () => {
     const workerEntry = join(DIST, 'ssr/index.js');
     const clientManifest = join(DIST, 'client/.vite/manifest.json');
 
-    expect(existsSync(workerEntry)).toBe(true);
-    expect(existsSync(clientManifest)).toBe(true);
+    expect(await pathExists(workerEntry)).toBe(true);
+    expect(await pathExists(clientManifest)).toBe(true);
   });
 
   it('serves the generated 404 for missing static URLs with HTTP 404', async () => {
-    const html = readFileSync(join(DIST, 'client/404.html'), 'utf8');
+    const html = await readFile(join(DIST, 'client/404.html'), 'utf8');
     expect(html).toContain('<title>404: Not Found</title>');
     const runtime = new Miniflare(
       convertV4MiniflareOptions({
@@ -206,11 +207,11 @@ describe('playground/static-pages build (output: static)', () => {
     }
   });
 
-  it('prerenders index.html with production asset URLs', () => {
+  it('prerenders index.html with production asset URLs', async () => {
     const indexPath = join(DIST, 'client/index.html');
-    expect(existsSync(indexPath)).toBe(true);
+    expect(await pathExists(indexPath)).toBe(true);
 
-    const html = readFileSync(indexPath, 'utf8');
+    const html = await readFile(indexPath, 'utf8');
     expect(html).toContain('<!doctype html>');
     expect(html).toContain('data-testid="home-title"');
     expect(html).toContain('Home');
@@ -222,11 +223,11 @@ describe('playground/static-pages build (output: static)', () => {
     expect(html).not.toContain('/@id/');
   });
 
-  it('prerenders about.html with production asset URLs', () => {
+  it('prerenders about.html with production asset URLs', async () => {
     const aboutPath = join(DIST, 'client/about.html');
-    expect(existsSync(aboutPath)).toBe(true);
+    expect(await pathExists(aboutPath)).toBe(true);
 
-    const html = readFileSync(aboutPath, 'utf8');
+    const html = await readFile(aboutPath, 'utf8');
     expect(html).toContain('<!doctype html>');
     expect(html).toContain('data-testid="about-title"');
     expect(html).toContain('About');
@@ -238,17 +239,17 @@ describe('playground/static-pages build (output: static)', () => {
     expect(html).not.toContain('/@id/');
   });
 
-  it('emits static page data for prerendered routes', () => {
+  it('emits static page data for prerendered routes', async () => {
     const indexData = deserializePageData<{
       component: string;
       props: Record<string, unknown>;
       url: string;
-    }>(readFileSync(join(DIST, 'client/_void/pages/index.json'), 'utf8'));
+    }>(await readFile(join(DIST, 'client/_void/pages/index.json'), 'utf8'));
     const aboutData = deserializePageData<{
       component: string;
       props: Record<string, unknown>;
       url: string;
-    }>(readFileSync(join(DIST, 'client/_void/pages/about.json'), 'utf8'));
+    }>(await readFile(join(DIST, 'client/_void/pages/about.json'), 'utf8'));
 
     expect(indexData.component).toBe('index');
     expect(indexData.url).toBe('/');
@@ -258,31 +259,31 @@ describe('playground/static-pages build (output: static)', () => {
     expect(aboutData.props.content).toBe('About page content');
   });
 
-  it('keeps relative social preview URLs in prerendered head as written', () => {
-    const html = readFileSync(join(DIST, 'client/about.html'), 'utf8');
+  it('keeps relative social preview URLs in prerendered head as written', async () => {
+    const html = await readFile(join(DIST, 'client/about.html'), 'utf8');
     expect(html).toContain('<meta property="og:image" content="/og.jpg"');
     expect(html).not.toContain('http://localhost/og.jpg');
     const data = deserializePageData<{ head?: { meta?: Array<Record<string, string>> } }>(
-      readFileSync(join(DIST, 'client/_void/pages/about.json'), 'utf8'),
+      await readFile(join(DIST, 'client/_void/pages/about.json'), 'utf8'),
     );
     expect(data.head?.meta).toContainEqual({ property: 'og:image', content: '/og.jpg' });
   });
 
-  it('prerenders the document and the page data a loader tells apart', () => {
-    const html = readFileSync(join(DIST, 'client/request-kind.html'), 'utf8');
+  it('prerenders the document and the page data a loader tells apart', async () => {
+    const html = await readFile(join(DIST, 'client/request-kind.html'), 'utf8');
     expect(html).toContain('>document</p>');
     // The file serves client navigations and prefetches alike.
     const data = deserializePageData<{ props: { kind: string } }>(
-      readFileSync(join(DIST, 'client/_void/pages/request-kind.json'), 'utf8'),
+      await readFile(join(DIST, 'client/_void/pages/request-kind.json'), 'utf8'),
     );
     expect(data.props.kind).toBe('navigation');
   });
 
-  it('prerenders client-only pages as shells with static page data', () => {
+  it('prerenders client-only pages as shells with static page data', async () => {
     const clientOnlyPath = join(DIST, 'client/client-only.html');
-    expect(existsSync(clientOnlyPath)).toBe(true);
+    expect(await pathExists(clientOnlyPath)).toBe(true);
 
-    const html = readFileSync(clientOnlyPath, 'utf8');
+    const html = await readFile(clientOnlyPath, 'utf8');
     expect(html).toContain('<!doctype html>');
     expect(html).toContain('__VOID_PAGE_DATA__');
     expect(html).toContain('data-void-ssr="false"');
@@ -294,21 +295,21 @@ describe('playground/static-pages build (output: static)', () => {
       component: string;
       props: Record<string, unknown>;
       url: string;
-    }>(readFileSync(join(DIST, 'client/_void/pages/client-only.json'), 'utf8'));
+    }>(await readFile(join(DIST, 'client/_void/pages/client-only.json'), 'utf8'));
     expect(pageData.component).toBe('client-only');
     expect(pageData.url).toBe('/client-only');
     expect(pageData.props.title).toBe('Client-only Static Page');
     expect(pageData.props.marker).toBe('static-loader-props');
   });
 
-  it('prerenders dynamic pages with getPrerenderPaths', () => {
+  it('prerenders dynamic pages with getPrerenderPaths', async () => {
     // posts/[slug] exports getPrerenderPaths returning [{slug:"hello"},{slug:"world"}]
     const helloPath = join(DIST, 'client/posts/hello.html');
     const worldPath = join(DIST, 'client/posts/world.html');
-    expect(existsSync(helloPath)).toBe(true);
-    expect(existsSync(worldPath)).toBe(true);
+    expect(await pathExists(helloPath)).toBe(true);
+    expect(await pathExists(worldPath)).toBe(true);
 
-    const html = readFileSync(helloPath, 'utf8');
+    const html = await readFile(helloPath, 'utf8');
     expect(html).toContain('data-testid="post-title"');
     expect(html).toContain('Post hello');
   });
@@ -341,40 +342,40 @@ describe('playground/static-pages build (output: static)', () => {
     }
   });
 
-  it('prerenders dynamic pages with getPrerenderPaths using virtual modules', () => {
+  it('prerenders dynamic pages with getPrerenderPaths using virtual modules', async () => {
     const vuePath = join(DIST, 'client/tags/vue.html');
     const vitePath = join(DIST, 'client/tags/vite.html');
-    expect(existsSync(vuePath)).toBe(true);
-    expect(existsSync(vitePath)).toBe(true);
+    expect(await pathExists(vuePath)).toBe(true);
+    expect(await pathExists(vitePath)).toBe(true);
 
-    const html = readFileSync(vuePath, 'utf8');
+    const html = await readFile(vuePath, 'utf8');
     expect(html).toContain('data-testid="tag-title"');
     expect(html).toContain('Tag vue');
   });
 
-  it('prerenders catch-all pages with getPrerenderPaths', () => {
+  it('prerenders catch-all pages with getPrerenderPaths', async () => {
     // docs/[...slug] exports getPrerenderPaths returning single and multi-segment slugs
     const gettingStartedPath = join(DIST, 'client/docs/getting-started.html');
     const sidebarNestingPath = join(DIST, 'client/docs/guides/sidebar-nesting.html');
-    expect(existsSync(gettingStartedPath)).toBe(true);
-    expect(existsSync(sidebarNestingPath)).toBe(true);
+    expect(await pathExists(gettingStartedPath)).toBe(true);
+    expect(await pathExists(sidebarNestingPath)).toBe(true);
 
-    const html = readFileSync(gettingStartedPath, 'utf8');
+    const html = await readFile(gettingStartedPath, 'utf8');
     expect(html).toContain('data-testid="doc-title"');
     expect(html).toContain('Doc getting-started');
 
     // Filenames must not contain the raw catch-all pattern suffix
-    expect(existsSync(join(DIST, 'client/docs/getting-started{.+}.html'))).toBe(false);
-    expect(existsSync(join(DIST, 'client/docs/guides/sidebar-nesting{.+}.html'))).toBe(false);
+    expect(await pathExists(join(DIST, 'client/docs/getting-started{.+}.html'))).toBe(false);
+    expect(await pathExists(join(DIST, 'client/docs/guides/sidebar-nesting{.+}.html'))).toBe(false);
   });
 
-  it('does not prerender dynamic pages without getPrerenderPaths', () => {
+  it('does not prerender dynamic pages without getPrerenderPaths', async () => {
     // items/[id] has no getPrerenderPaths, so it should NOT be prerendered
-    expect(existsSync(join(DIST, 'client/items'))).toBe(false);
+    expect(await pathExists(join(DIST, 'client/items'))).toBe(false);
   });
 
-  it('wrangler.json has correct asset config', () => {
-    const wranglerConfig = JSON.parse(readFileSync(join(DIST, 'ssr/wrangler.json'), 'utf8')) as {
+  it('wrangler.json has correct asset config', async () => {
+    const wranglerConfig = JSON.parse(await readFile(join(DIST, 'ssr/wrangler.json'), 'utf8')) as {
       assets?: {
         directory?: string;
         not_found_handling?: string;
@@ -399,11 +400,11 @@ describe('playground/static-pages build (output: static)', () => {
   });
 
   it('serves a page without a server module from its prerendered file', async () => {
-    const wranglerConfig = JSON.parse(readFileSync(join(DIST, 'ssr/wrangler.json'), 'utf8')) as {
+    const wranglerConfig = JSON.parse(await readFile(join(DIST, 'ssr/wrangler.json'), 'utf8')) as {
       assets: { run_worker_first: Array<string> };
     };
     // Hashed files keep the immutable policy without the Worker.
-    const headers = readFileSync(join(DIST, 'client/_headers'), 'utf8');
+    const headers = await readFile(join(DIST, 'client/_headers'), 'utf8');
     expect(headers.startsWith(GENERATED_ASSET_HEADERS_MARKER)).toBe(true);
     expect(headers).toContain('/assets/');
     expect(headers).toContain('immutable');

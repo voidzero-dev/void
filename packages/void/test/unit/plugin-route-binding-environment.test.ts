@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ConfigEnv, UserConfig } from 'vite';
@@ -18,26 +18,26 @@ vi.mock('../../src/cli/auth.ts', async (importOriginal) => ({
 
 const roots: Array<string> = [];
 
-afterEach(() => {
+afterEach(async () => {
   vi.restoreAllMocks();
   for (const root of roots.splice(0)) {
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 });
 
-function createProject(ext: string, sourceDir = ''): string {
-  const root = mkdtempSync(join(tmpdir(), 'void-route-binding-env-'));
+async function createProject(ext: string, sourceDir = ''): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), 'void-route-binding-env-'));
   roots.push(root);
-  mkdirSync(join(root, sourceDir, 'routes', 'api'), { recursive: true });
-  writeFileSync(join(root, 'package.json'), JSON.stringify({ type: 'module' }));
-  writeFileSync(
+  await mkdir(join(root, sourceDir, 'routes', 'api'), { recursive: true });
+  await writeFile(join(root, 'package.json'), JSON.stringify({ type: 'module' }));
+  await writeFile(
     join(root, 'void.json'),
     JSON.stringify({
       sourceDir: sourceDir || undefined,
       worker: { compatibility_date: '2026-02-24' },
     }),
   );
-  writeFileSync(
+  await writeFile(
     join(root, sourceDir, 'routes', 'api', `debug.dev.${ext}`),
     `import { db } from 'void/db';
 import { kv } from 'void/kv';
@@ -79,16 +79,16 @@ describe('environment-specific route binding inference', () => {
   ])(
     'emits .well-known and helper bindings in .$ext under sourceDir=$sourceDir',
     async ({ ext, sourceDir }) => {
-      const root = createProject(ext, sourceDir);
+      const root = await createProject(ext, sourceDir);
       const routesDir = join(root, sourceDir, 'routes');
-      rmSync(join(routesDir, 'api', `debug.dev.${ext}`));
-      mkdirSync(join(routesDir, '.well-known'));
-      mkdirSync(join(routesDir, '_components'));
-      writeFileSync(
+      await rm(join(routesDir, 'api', `debug.dev.${ext}`));
+      await mkdir(join(routesDir, '.well-known'));
+      await mkdir(join(routesDir, '_components'));
+      await writeFile(
         join(routesDir, '.well-known', `status.prod.${ext}`),
         "import { kv } from 'void/kv'; export const GET = () => <p>{kv.get('status')}</p>;",
       );
-      writeFileSync(
+      await writeFile(
         join(routesDir, '_components', `Toolbar.prod.${ext}`),
         "import { storage } from 'void/storage'; export const Toolbar = () => <p>Toolbar</p>;",
       );
@@ -105,9 +105,9 @@ describe('environment-specific route binding inference', () => {
   it.each(['tsx', 'jsx'])(
     'emits JSX WebSocket bindings only in the selected environment for .ws.%s',
     async (ext) => {
-      const root = createProject(ext);
-      rmSync(join(root, 'routes', 'api', `debug.dev.${ext}`));
-      writeFileSync(
+      const root = await createProject(ext);
+      await rm(join(root, 'routes', 'api', `debug.dev.${ext}`));
+      await writeFile(
         join(root, 'routes', 'api', `debug.dev.ws.${ext}`),
         `import { kv } from 'void/kv';
 import { defineWebSocket } from 'void/ws';
@@ -129,7 +129,7 @@ export default defineWebSocket({ onMessage() { return <p>{kv.get('debug')}</p>; 
   it.each(['ts', 'tsx', 'jsx'])(
     'does not emit production bindings for a dev .%s route',
     async (ext) => {
-      const root = createProject(ext);
+      const root = await createProject(ext);
       const config = await generatedBindings(root, { command: 'build', mode: 'production' });
 
       expect(config.d1_databases).toBeUndefined();
@@ -142,7 +142,7 @@ export default defineWebSocket({ onMessage() { return <p>{kv.get('debug')}</p>; 
   it.each(['ts', 'tsx', 'jsx'])(
     'keeps the same bindings when serving the dev .%s route',
     async (ext) => {
-      const root = createProject(ext);
+      const root = await createProject(ext);
       const config = await generatedBindings(root, { command: 'serve', mode: 'development' });
 
       expect(config.d1_databases).toBeDefined();
@@ -154,8 +154,8 @@ export default defineWebSocket({ onMessage() { return <p>{kv.get('debug')}</p>; 
   it.each(['ts', 'tsx', 'jsx'])(
     'does not emit container or live bindings from a dev .%s route',
     async (ext) => {
-      const root = createProject(ext);
-      writeFileSync(
+      const root = await createProject(ext);
+      await writeFile(
         join(root, 'routes', 'api', `debug.dev.${ext}`),
         "import { getSandbox } from 'void/sandbox'; import { defineLiveStream } from 'void/live'; export const GET = () => ({ getSandbox, defineLiveStream });",
       );

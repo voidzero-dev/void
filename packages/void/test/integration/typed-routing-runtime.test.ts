@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
@@ -18,7 +18,7 @@ afterEach(async () => {
   await runtime?.dispose();
   runtime = undefined;
   if (directory) {
-    rmSync(directory, { recursive: true, force: true });
+    await rm(directory, { recursive: true, force: true });
   }
 });
 
@@ -26,21 +26,21 @@ describe('typed routing in generated Workers', () => {
   it.each([false, true])(
     'preserves middleware, rewrites, fallbacks and real page protocol in dev=%s',
     async (dev) => {
-      directory = mkdtempSync(join(tmpdir(), 'void-typed-routing-'));
+      directory = await mkdtemp(join(tmpdir(), 'void-typed-routing-'));
       const routes = join(directory, 'routes');
       const middleware = join(directory, 'middleware');
       const pages = join(directory, 'pages');
       const output = join(directory, 'output');
       const assets = join(directory, 'client');
       for (const path of [routes, middleware, pages, assets]) {
-        mkdirSync(path);
+        await mkdir(path);
       }
-      mkdirSync(join(assets, 'static'));
-      writeFileSync(join(assets, 'static/client-abcdefgh.js'), 'export const value = 1;');
-      mkdirSync(join(assets, '__void'));
-      writeFileSync(join(assets, '__void/download.txt'), 'asset');
-      mkdirSync(join(assets, '.vite'));
-      writeFileSync(
+      await mkdir(join(assets, 'static'));
+      await writeFile(join(assets, 'static/client-abcdefgh.js'), 'export const value = 1;');
+      await mkdir(join(assets, '__void'));
+      await writeFile(join(assets, '__void/download.txt'), 'asset');
+      await mkdir(join(assets, '.vite'));
+      await writeFile(
         join(assets, '.vite/manifest.json'),
         JSON.stringify({
           client: {
@@ -49,33 +49,33 @@ describe('typed routing in generated Workers', () => {
           },
         }),
       );
-      writeFileSync(
+      await writeFile(
         join(routes, 'hello.ts'),
         `export function GET(c) { return { path: c.req.path, original: c.originalUrl()?.pathname, rewritten: c.isRewritten(), public: c.env.PUBLIC, hidden: c.env.__VOID_PROXY_TOKEN }; }\n`,
       );
-      writeFileSync(
+      await writeFile(
         join(routes, 'move.ts'),
         `export function GET(c) { return c.rewrite('/hello'); }\n`,
       );
-      mkdirSync(join(routes, '[prefix]', 'kv'), { recursive: true });
-      writeFileSync(
+      await mkdir(join(routes, '[prefix]', 'kv'), { recursive: true });
+      await writeFile(
         join(routes, '[prefix]/kv/put.ts'),
         "export const POST = () => new Response('app');",
       );
-      mkdirSync(join(routes, 'typed'));
-      writeFileSync(
+      await mkdir(join(routes, 'typed'));
+      await writeFile(
         join(routes, 'typed/[id].ts'),
         `export function GET(c) { return { id: c.req.param('id'), tab: c.req.query('tab'), original: c.originalUrl()?.pathname }; }\n`,
       );
-      writeFileSync(
+      await writeFile(
         join(routes, 'typed-redirect.ts'),
         `export function GET(c) { return c.redirect({ pathname: '/typed/:id', params: { id: 'a/b' }, query: { tab: 'activity' }, hash: 'details' }, 307); }\n`,
       );
-      writeFileSync(
+      await writeFile(
         join(routes, 'typed-rewrite.ts'),
         `export function GET(c) { return c.rewrite({ pathname: '/typed/:id', params: { id: 'a/b' }, query: { tab: 'activity' } }); }\n`,
       );
-      writeFileSync(
+      await writeFile(
         join(routes, 'destructured.ts'),
         `const handlers = {
   GET: (c) => ({ method: 'GET', path: c.req.path }),
@@ -83,11 +83,11 @@ describe('typed routing in generated Workers', () => {
 };
 export const { GET, POST } = handlers;\n`,
       );
-      writeFileSync(
+      await writeFile(
         join(middleware, '01.headers.ts'),
         `export default async (c, next) => { await next(); c.header('x-user-middleware', 'ran'); };\n`,
       );
-      writeFileSync(
+      await writeFile(
         join(routes, 'quoted.ts'),
         `
 const get = () => ({ method: 'GET' });
@@ -96,22 +96,22 @@ const DELETE = () => new Response('should not be a route');
 export { get as "GET", post as "POST", DELETE as "helper" };
 `,
       );
-      writeFileSync(join(pages, 'quoted-page.tsx'), 'export default () => null;');
-      writeFileSync(
+      await writeFile(join(pages, 'quoted-page.tsx'), 'export default () => null;');
+      await writeFile(
         join(pages, 'quoted-page.server.ts'),
         `
 const mutate = () => new Response('quoted action');
 export { mutate as "action" };
 `,
       );
-      writeFileSync(
+      await writeFile(
         join(pages, 'index.server.ts'),
         `export const { loader, actions } = {
   loader: () => ({ title: 'real page loader' }),
   actions: { save: () => new Response('saved') },
 };\n`,
       );
-      writeFileSync(join(pages, 'index.tsx'), 'export default () => null;');
+      await writeFile(join(pages, 'index.tsx'), 'export default () => null;');
       const { scan } = await analyzeApplication(directory, { config: readConfig(directory) });
       scan.pages.pages.push({
         pattern: '/client-only',
@@ -128,7 +128,7 @@ export { mutate as "action" };
       });
       const routeTable = join(directory, 'generated-routes.ts');
       const entry = join(directory, 'generated-worker.ts');
-      writeFileSync(
+      await writeFile(
         routeTable,
         compileRouteTable(
           scan,
@@ -158,7 +158,7 @@ export { mutate as "action" };
           },
         ),
       );
-      writeFileSync(entry, compileWorkerEntry({ runtimeEnvPath: source('env/runtime.ts') }));
+      await writeFile(entry, compileWorkerEntry({ runtimeEnvPath: source('env/runtime.ts') }));
       const preambleScript = dev
         ? '<script type="module">window.__fixturePreamble = true</script>'
         : '';

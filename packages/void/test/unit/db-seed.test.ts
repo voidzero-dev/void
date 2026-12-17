@@ -1,11 +1,12 @@
 import { execFile } from 'node:child_process';
-import { existsSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { spawnAsync } from '../../../../test/child-process.ts';
 import { packageFixturePath } from '../../../../test/fixture-dir.ts';
+import { pathExists } from '../../../../test/path-exists.ts';
 // oxlint-disable-next-line import/no-namespace -- The test replaces or spies on members of the module object.
 import * as output from '../../src/cli/output.ts';
 import { createProjectTsconfig } from '../../src/codegen/project-tsconfig.ts';
@@ -52,9 +53,9 @@ vi.mock('@voidzero-dev/vite-plus-prompts', () => ({
 const runNode = promisify(execFile);
 const roots: Array<string> = [];
 
-afterAll(() => {
+afterAll(async () => {
   for (const root of roots) {
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 });
 
@@ -66,17 +67,17 @@ export const messages = sqliteTable("messages", {
 });
 `;
 
-function createProjectRoot(options: {
+async function createProjectRoot(options: {
   seedFile: { name: string; content: string };
   extraSeedFile?: { name: string; content: string };
   schema?: string;
   migration?: string;
   config?: Record<string, unknown>;
-}): string {
-  const root = mkdtempSync(packageFixturePath(import.meta.dirname, '.tmp-db-seed-'));
+}): Promise<string> {
+  const root = await mkdtemp(packageFixturePath(import.meta.dirname, '.tmp-db-seed-'));
   const migrationsDir = join(root, 'db', 'migrations');
-  mkdirSync(join(migrationsDir, 'meta'), { recursive: true });
-  writeFileSync(
+  await mkdir(join(migrationsDir, 'meta'), { recursive: true });
+  await writeFile(
     join(migrationsDir, '0000_messages.sql'),
     options.migration ??
       `CREATE TABLE messages (
@@ -86,10 +87,10 @@ function createProjectRoot(options: {
 `,
   );
   if (options.config) {
-    writeFileSync(join(root, 'void.json'), JSON.stringify(options.config));
+    await writeFile(join(root, 'void.json'), JSON.stringify(options.config));
   }
   // Keep the journal coherent with the migration file above.
-  writeFileSync(
+  await writeFile(
     join(migrationsDir, 'meta', '_journal.json'),
     JSON.stringify(
       {
@@ -109,12 +110,12 @@ function createProjectRoot(options: {
       2,
     ) + '\n',
   );
-  writeFileSync(join(root, 'db', options.seedFile.name), options.seedFile.content);
+  await writeFile(join(root, 'db', options.seedFile.name), options.seedFile.content);
   if (options.extraSeedFile) {
-    writeFileSync(join(root, 'db', options.extraSeedFile.name), options.extraSeedFile.content);
+    await writeFile(join(root, 'db', options.extraSeedFile.name), options.extraSeedFile.content);
   }
   if (options.schema) {
-    writeFileSync(join(root, 'db', 'schema.ts'), options.schema);
+    await writeFile(join(root, 'db', 'schema.ts'), options.schema);
   }
   roots.push(root);
   return root;
@@ -168,7 +169,7 @@ describe('void db seed', () => {
   });
 
   it('completes a seed that reads piped stdin and waits for beforeExit', async () => {
-    const root = createProjectRoot({
+    const root = await createProjectRoot({
       seedFile: {
         name: 'seed.mjs',
         content: `import { once } from 'node:events';
@@ -197,7 +198,7 @@ export default async function ({ db }) {
   }, 30_000);
 
   it('seeds from db/seed.sql by default', async () => {
-    const root = createProjectRoot({
+    const root = await createProjectRoot({
       seedFile: {
         name: 'seed.sql',
         content: "INSERT INTO messages (text) VALUES ('hello from sql');\n",
@@ -211,7 +212,7 @@ export default async function ({ db }) {
   });
 
   it('seeds from db/seed.ts by default and passes the schema context', async () => {
-    const root = createProjectRoot({
+    const root = await createProjectRoot({
       schema: `import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 
 export const messages = sqliteTable("messages", {
@@ -241,7 +242,7 @@ export const messages = sqliteTable("messages", {
   });
 
   it('seeds the columns that database.casing names', async () => {
-    const root = createProjectRoot({
+    const root = await createProjectRoot({
       config: { database: { casing: 'snake_case' } },
       migration: `CREATE TABLE messages (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -282,15 +283,15 @@ export const messages = sqliteTable("messages", {
   });
 
   it('suggests void prepare for a missing generated tsconfig before resetting data', async () => {
-    const root = createProjectRoot({
+    const root = await createProjectRoot({
       seedFile: { name: 'seed.sql', content: "INSERT INTO messages (text) VALUES ('keep me');" },
     });
     await runDbCommand(root, { action: 'seed' });
-    writeFileSync(
+    await writeFile(
       join(root, 'tsconfig.json'),
       JSON.stringify({ extends: './.void/tsconfig.json' }),
     );
-    writeFileSync(join(root, 'db', 'seed.ts'), 'export default async function seed() {}\n');
+    await writeFile(join(root, 'db', 'seed.ts'), 'export default async function seed() {}\n');
 
     await expect(runDbCommand(root, { action: 'seed', file: 'db/seed.ts' })).rejects.toThrow(
       /void prepare/,
@@ -299,10 +300,10 @@ export const messages = sqliteTable("messages", {
   });
 
   it('preserves errors for unrelated missing tsconfig bases', async () => {
-    const root = createProjectRoot({
+    const root = await createProjectRoot({
       seedFile: { name: 'seed.ts', content: 'export default async function seed() {}\n' },
     });
-    writeFileSync(join(root, 'tsconfig.json'), JSON.stringify({ extends: './missing.json' }));
+    await writeFile(join(root, 'tsconfig.json'), JSON.stringify({ extends: './missing.json' }));
 
     await expect(runDbCommand(root, { action: 'seed' })).rejects.toThrow(
       "File './missing.json' not found.",
@@ -310,7 +311,7 @@ export const messages = sqliteTable("messages", {
   });
 
   it('loads CommonJS JavaScript seeds', async () => {
-    const root = createProjectRoot({
+    const root = await createProjectRoot({
       seedFile: {
         name: 'seed.js',
         content: `module.exports = async function seed({ db }) {
@@ -320,19 +321,19 @@ export const messages = sqliteTable("messages", {
 `,
       },
     });
-    writeFileSync(join(root, 'package.json'), JSON.stringify({ type: 'commonjs' }));
+    await writeFile(join(root, 'package.json'), JSON.stringify({ type: 'commonjs' }));
     await runDbCommand(root, { action: 'seed' });
     expect(await readMessages(root)).toEqual([{ id: 1, text: 'from CommonJS' }]);
   });
 
   it('checks the seed file before it resets the database', async () => {
-    const root = createProjectRoot({
+    const root = await createProjectRoot({
       seedFile: {
         name: 'seed.sql',
         content: "INSERT INTO messages (text) VALUES ('kept');\n",
       },
     });
-    writeFileSync(join(root, 'db', 'no-export.ts'), 'export const value = 1;\n');
+    await writeFile(join(root, 'db', 'no-export.ts'), 'export const value = 1;\n');
     await runDbCommand(root, { action: 'seed' });
 
     await expect(runDbCommand(root, { action: 'seed', file: 'db/missing.sql' })).rejects.toThrow(
@@ -346,17 +347,17 @@ export const messages = sqliteTable("messages", {
   });
 
   it('asks about a non-local database before it imports the seed module', async () => {
-    const root = createProjectRoot({ seedFile: { name: 'seed.ts', content: '' } });
+    const root = await createProjectRoot({ seedFile: { name: 'seed.ts', content: '' } });
     const marker = join(root, 'seed-module-ran');
-    writeFileSync(
+    await writeFile(
       join(root, 'db', 'seed.ts'),
       `import { writeFileSync } from "node:fs";
 writeFileSync(${JSON.stringify(marker)}, "");
 export default async function seed() {}
 `,
     );
-    writeFileSync(join(root, 'void.json'), JSON.stringify({ database: 'pg' }));
-    writeFileSync(
+    await writeFile(join(root, 'void.json'), JSON.stringify({ database: 'pg' }));
+    await writeFile(
       join(root, '.env'),
       'DATABASE_URL="postgresql://user:secret@db.example.com:5432/prod"\n',
     );
@@ -365,13 +366,13 @@ export default async function seed() {}
     try {
       Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: false });
       await expect(runDbCommand(root, { action: 'seed' })).rejects.toThrow('process.exit:1');
-      expect(existsSync(marker)).toBe(false);
+      expect(await pathExists(marker)).toBe(false);
 
       Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: true });
       mockConfirm.mockResolvedValue(false);
       await expect(runDbCommand(root, { action: 'seed' })).rejects.toThrow('process.exit:0');
       expect(mockConfirm).toHaveBeenCalledOnce();
-      expect(existsSync(marker)).toBe(false);
+      expect(await pathExists(marker)).toBe(false);
       // Nothing reached the database.
       expect(pgQueries).toEqual([]);
 
@@ -379,14 +380,14 @@ export default async function seed() {}
       mockConfirm.mockResolvedValue(true);
       await runDbCommand(root, { action: 'seed' });
       expect(mockConfirm).toHaveBeenCalledTimes(2);
-      expect(existsSync(marker)).toBe(true);
+      expect(await pathExists(marker)).toBe(true);
     } finally {
       Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: stdinTty });
     }
   });
 
   it('fails when multiple default seed files exist', async () => {
-    const root = createProjectRoot({
+    const root = await createProjectRoot({
       seedFile: {
         name: 'seed.sql',
         content: "INSERT INTO messages (text) VALUES ('hello from sql');\n",
@@ -407,7 +408,7 @@ export default async function seed() {}
 // Each loader case owns its project and exercises Node in a fresh process.
 describe.concurrent('void db seed module loading in Node', () => {
   it('seeds when db/schema.ts re-exports an extensionless module', async () => {
-    const root = createProjectRoot({
+    const root = await createProjectRoot({
       schema: 'export * from "./schema/messages";\n',
       seedFile: {
         name: 'seed.ts',
@@ -417,8 +418,8 @@ describe.concurrent('void db seed module loading in Node', () => {
 `,
       },
     });
-    mkdirSync(join(root, 'db', 'schema'));
-    writeFileSync(
+    await mkdir(join(root, 'db', 'schema'));
+    await writeFile(
       join(root, 'db', 'schema', 'messages.ts'),
       `import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 
@@ -440,7 +441,7 @@ export const messages = sqliteTable("messages", {
   ])(
     'resolves tsconfig paths in a schema $layout with seed imports: $importSchema',
     async ({ layout, importSchema }) => {
-      const root = createProjectRoot({
+      const root = await createProjectRoot({
         migration: `CREATE TABLE users (id TEXT PRIMARY KEY);
 CREATE TABLE messages (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -460,17 +461,17 @@ export default defineSeed(async ({ db, schema }) => {
 `,
         },
       });
-      mkdirSync(join(root, '.void'));
-      mkdirSync(join(root, 'config'));
-      mkdirSync(join(root, 'fixtures'));
-      writeFileSync(
+      await mkdir(join(root, '.void'));
+      await mkdir(join(root, 'config'));
+      await mkdir(join(root, 'fixtures'));
+      await writeFile(
         join(root, '.void', 'better-auth-schema.ts'),
         `import { sqliteTable, text } from 'void/schema-d1';
 export const userTable = sqliteTable('users', { id: text().primaryKey() });
 `,
       );
-      writeFileSync(join(root, 'fixtures', 'message.ts'), "export const value = 'from alias';\n");
-      writeFileSync(
+      await writeFile(join(root, 'fixtures', 'message.ts'), "export const value = 'from alias';\n");
+      await writeFile(
         join(root, 'fixtures', 'message.d.ts'),
         'export declare const value: string;\n',
       );
@@ -482,11 +483,11 @@ export const userTable = sqliteTable('users', { id: text().primaryKey() });
           '@seed-data/*': ['./fixtures/*.d.ts', './missing/*', './fixtures/*'],
         },
       };
-      writeFileSync(
+      await writeFile(
         join(root, 'config', 'tsconfig.base.json'),
         JSON.stringify({ compilerOptions }),
       );
-      writeFileSync(
+      await writeFile(
         join(root, 'tsconfig.json'),
         `{
   // Support both root paths and paths inherited from another directory.
@@ -495,8 +496,8 @@ export const userTable = sqliteTable('users', { id: text().primaryKey() });
 `,
       );
       const schemaDir = layout === 'directory' ? join(root, 'db', 'schema') : join(root, 'db');
-      mkdirSync(schemaDir, { recursive: true });
-      writeFileSync(
+      await mkdir(schemaDir, { recursive: true });
+      await writeFile(
         join(schemaDir, layout === 'directory' ? 'index.ts' : 'schema.ts'),
         `import { integer, sqliteTable, text } from 'void/schema-d1';
 import { userTable } from '@auth-schema';
@@ -509,7 +510,7 @@ export const messages = sqliteTable('messages', {
 `,
       );
       // Loading CLI modules must not evaluate the app's Vite config.
-      writeFileSync(join(root, 'vite.config.ts'), "throw new Error('Vite config was loaded');\n");
+      await writeFile(join(root, 'vite.config.ts'), "throw new Error('Vite config was loaded');\n");
 
       await runSeedInNode(root);
       expect(await readMessages(root)).toEqual([{ id: 1, text: 'from alias' }]);
@@ -520,7 +521,7 @@ export const messages = sqliteTable('messages', {
   it.each(['ts', 'mjs', 'js'])(
     'keeps runtime helpers in %s seeds when extending generated declaration aliases',
     async (extension) => {
-      const root = createProjectRoot({
+      const root = await createProjectRoot({
         schema: `import { integer, sqliteTable, text } from 'void/schema-d1';
 export const messages = sqliteTable('messages', {
   id: integer().primaryKey({ autoIncrement: true }),
@@ -538,29 +539,29 @@ export default defineSeed(async ({ db }) => {
 `,
         },
       });
-      writeFileSync(join(root, 'package.json'), JSON.stringify({ type: 'module' }));
-      mkdirSync(join(root, 'node_modules'));
-      symlinkSync(
+      await writeFile(join(root, 'package.json'), JSON.stringify({ type: 'module' }));
+      await mkdir(join(root, 'node_modules'));
+      await symlink(
         join(import.meta.dirname, '../..'),
         join(root, 'node_modules', 'void'),
         process.platform === 'win32' ? 'junction' : 'dir',
       );
-      mkdirSync(join(root, '.void'));
+      await mkdir(join(root, '.void'));
       const config = createProjectTsconfig(root, true, true, true);
       config.compilerOptions!.paths!['void/seed'] = ['./seed.d.mts'];
       config.compilerOptions!.paths!['void/schema-d1'] = ['./schema.d.cts'];
-      writeFileSync(join(root, '.void', 'tsconfig.json'), JSON.stringify(config));
-      writeFileSync(
+      await writeFile(join(root, '.void', 'tsconfig.json'), JSON.stringify(config));
+      await writeFile(
         join(root, '.void', 'routes.d.ts'),
         'export declare function routeUrl(): string;\n',
       );
-      writeFileSync(join(root, '.void', 'db.d.ts'), 'export {};\n');
-      writeFileSync(
+      await writeFile(join(root, '.void', 'db.d.ts'), 'export {};\n');
+      await writeFile(
         join(root, '.void', 'seed.d.mts'),
         'export declare function defineSeed(): void;\n',
       );
-      writeFileSync(join(root, '.void', 'schema.d.cts'), 'export {};\n');
-      writeFileSync(
+      await writeFile(join(root, '.void', 'schema.d.cts'), 'export {};\n');
+      await writeFile(
         join(root, 'tsconfig.json'),
         JSON.stringify({ extends: './.void/tsconfig.json' }),
       );
@@ -577,7 +578,7 @@ export default defineSeed(async ({ db }) => {
   )(
     'resolves $importMode aliases in $extension seeds before matching packages',
     async ({ extension, importMode }) => {
-      const root = createProjectRoot({
+      const root = await createProjectRoot({
         seedFile: {
           name: `seed.${extension}`,
           content: `import { sql } from 'drizzle-orm';
@@ -589,8 +590,8 @@ export default async function seed({ db }) {
 `,
         },
       });
-      writeFileSync(join(root, 'package.json'), JSON.stringify({ type: 'module' }));
-      writeFileSync(
+      await writeFile(join(root, 'package.json'), JSON.stringify({ type: 'module' }));
+      await writeFile(
         join(root, 'tsconfig.json'),
         JSON.stringify({
           compilerOptions: {
@@ -603,8 +604,8 @@ export default async function seed({ db }) {
           },
         }),
       );
-      mkdirSync(join(root, 'fixtures'));
-      writeFileSync(
+      await mkdir(join(root, 'fixtures'));
+      await writeFile(
         join(root, 'fixtures', 'message.mjs'),
         `import { basename } from 'node:path';
 import { value as prefix } from 'seed-value';
@@ -612,22 +613,25 @@ export const value = prefix + (await import('seed-value')).value;
 if (basename(import.meta.url) !== 'message.mjs') throw new Error('Wrong module URL');
 `,
       );
-      writeFileSync(join(root, 'fixtures', 'value.js'), "export const value = 'local';\n");
-      writeFileSync(join(root, 'fixtures', 'value.d.ts'), 'export declare const value: string;\n');
-      writeFileSync(
+      await writeFile(join(root, 'fixtures', 'value.js'), "export const value = 'local';\n");
+      await writeFile(
+        join(root, 'fixtures', 'value.d.ts'),
+        'export declare const value: string;\n',
+      );
+      await writeFile(
         join(root, 'fixtures', 'not-a-driver.js'),
         "throw new Error('CLI database imports used seed aliases');\n",
       );
       for (const name of ['seed-fixture', 'seed-value']) {
         const directory = join(root, 'node_modules', name);
-        mkdirSync(directory, { recursive: true });
-        writeFileSync(
+        await mkdir(directory, { recursive: true });
+        await writeFile(
           join(directory, 'package.json'),
           JSON.stringify({ name, type: 'module', exports: './index.js' }),
         );
-        writeFileSync(join(directory, 'index.js'), "export const value = 'package';\n");
+        await writeFile(join(directory, 'index.js'), "export const value = 'package';\n");
       }
-      writeFileSync(
+      await writeFile(
         join(root, 'db', 'broken.mjs'),
         "import 'seed-fixture';\nexport const value = 1;\n",
       );
@@ -658,7 +662,7 @@ if (!require.resolve('seed-fixture').includes('node_modules')) throw new Error('
   );
 
   it('dynamically imports a generated schema barrel from an mjs seed', async () => {
-    const root = createProjectRoot({
+    const root = await createProjectRoot({
       schema: 'export * from "./schema/messages";',
       seedFile: {
         name: 'seed.mjs',
@@ -668,13 +672,13 @@ if (!require.resolve('seed-fixture').includes('node_modules')) throw new Error('
 }`,
       },
     });
-    mkdirSync(join(root, 'db/schema'));
-    writeFileSync(
+    await mkdir(join(root, 'db/schema'));
+    await writeFile(
       join(root, 'db/schema/messages.ts'),
       `import { sqliteTable, text } from 'drizzle-orm/sqlite-core';
 export const messages = sqliteTable('messages', { text: text().notNull() });`,
     );
-    writeFileSync(
+    await writeFile(
       join(root, 'tsconfig.json'),
       JSON.stringify({ compilerOptions: { paths: { '@schema': ['./db/schema.ts'] } } }),
     );
@@ -691,7 +695,7 @@ export const messages = sqliteTable('messages', { text: text().notNull() });`,
     'resolves a dynamic #internal import from %s',
     async (importer) => {
       const installed = importer !== 'local CommonJS helper';
-      const root = createProjectRoot({
+      const root = await createProjectRoot({
         seedFile: {
           name: installed ? 'seed.mjs' : 'seed.ts',
           content: `import { sql } from 'drizzle-orm';
@@ -702,11 +706,11 @@ export default async function ({ db }) {
 }`,
         },
       });
-      writeFileSync(
+      await writeFile(
         join(root, 'tsconfig.json'),
         JSON.stringify({ compilerOptions: { paths: { '#internal': ['./app.mjs'] } } }),
       );
-      writeFileSync(join(root, 'app.mjs'), "export default 'app';");
+      await writeFile(join(root, 'app.mjs'), "export default 'app';");
       const helper = "async () => (await import('#internal')).default";
       if (installed) {
         const linked = importer.startsWith('linked');
@@ -715,12 +719,12 @@ export default async function ({ db }) {
           root,
           linked ? 'packages/seed-package' : 'node_modules/seed-package',
         );
-        mkdirSync(directory, { recursive: true });
+        await mkdir(directory, { recursive: true });
         if (linked) {
-          mkdirSync(join(root, 'node_modules'));
-          symlinkSync(directory, join(root, 'node_modules/seed-package'), 'junction');
+          await mkdir(join(root, 'node_modules'));
+          await symlink(directory, join(root, 'node_modules/seed-package'), 'junction');
         }
-        writeFileSync(
+        await writeFile(
           join(directory, 'package.json'),
           JSON.stringify({
             type: 'module',
@@ -729,14 +733,14 @@ export default async function ({ db }) {
           }),
         );
         if (entry === 'index.ts') {
-          writeFileSync(join(directory, entry), "export { readValue } from './helper';");
-          writeFileSync(join(directory, 'helper.ts'), 'export const readValue = ' + helper);
+          await writeFile(join(directory, entry), "export { readValue } from './helper';");
+          await writeFile(join(directory, 'helper.ts'), 'export const readValue = ' + helper);
         } else {
-          writeFileSync(join(directory, entry), 'export const readValue = ' + helper);
+          await writeFile(join(directory, entry), 'export const readValue = ' + helper);
         }
-        writeFileSync(join(directory, 'internal.js'), "export default 'package';");
+        await writeFile(join(directory, 'internal.js'), "export default 'package';");
       } else {
-        writeFileSync(join(root, 'db/helper.cjs'), 'exports.readValue = ' + helper);
+        await writeFile(join(root, 'db/helper.cjs'), 'exports.readValue = ' + helper);
       }
       await runSeedInNode(root);
       expect(await readMessages(root)).toEqual([{ id: 1, text: installed ? 'package' : 'app' }]);
@@ -751,27 +755,27 @@ export default async function ({ db }) {
   ])(
     'loads a TypeScript enum via a dynamic alias from $name (external: $external)',
     async ({ name, external }) => {
-      const root = createProjectRoot({
+      const root = await createProjectRoot({
         seedFile: { name: 'seed.sql', content: '' },
         schema:
           "import { sqliteTable, text } from 'drizzle-orm/sqlite-core'; export const messages = sqliteTable('messages', {text: text().notNull()});",
       });
-      writeFileSync(join(root, 'package.json'), '{"type":"module"}');
-      writeFileSync(
+      await writeFile(join(root, 'package.json'), '{"type":"module"}');
+      await writeFile(
         join(root, 'tsconfig.json'),
         JSON.stringify({
           compilerOptions: { paths: { '@fixture': ['./fixture.ts'] } },
         }),
       );
-      writeFileSync(join(root, 'fixture.ts'), "export enum Label { Local = 'local' }");
+      await writeFile(join(root, 'fixture.ts'), "export enum Label { Local = 'local' }");
       const seedDir = external
-        ? mkdtempSync(join(root, '../.tmp-external-seed-'))
+        ? await mkdtemp(join(root, '../.tmp-external-seed-'))
         : join(root, 'db');
       if (external) {
         roots.push(seedDir);
       }
       const seedPath = join(seedDir, name);
-      writeFileSync(
+      await writeFile(
         seedPath,
         `export default async ({ db, schema }) => {
   const { Label } = await import('@fixture');
@@ -784,7 +788,7 @@ export default async function ({ db }) {
   );
 
   it('keeps ESM syntax in a JavaScript seed and its helpers in a CommonJS app', async () => {
-    const root = createProjectRoot({
+    const root = await createProjectRoot({
       seedFile: {
         name: 'seed.js',
         content: `import {value} from './helper.js';
@@ -792,13 +796,13 @@ import { sql } from 'drizzle-orm';
 export default async ({db})=>{ await db.run(sql\`INSERT INTO messages (text) VALUES (\${value})\`); };`,
       },
     });
-    writeFileSync(join(root, 'package.json'), '{"type":"commonjs"}');
-    writeFileSync(
+    await writeFile(join(root, 'package.json'), '{"type":"commonjs"}');
+    await writeFile(
       join(root, 'tsconfig.json'),
       JSON.stringify({ compilerOptions: { paths: { '@data': ['./data.json'] } } }),
     );
-    writeFileSync(join(root, 'data.json'), '{"text":"from json"}');
-    writeFileSync(
+    await writeFile(join(root, 'data.json'), '{"text":"from json"}');
+    await writeFile(
       join(root, 'db/helper.js'),
       "export const value = (await import('@data')).default.text;",
     );
@@ -807,7 +811,7 @@ export default async ({db})=>{ await db.run(sql\`INSERT INTO messages (text) VAL
   });
 
   it('loads seeds when the runtime has no module hooks', async () => {
-    const root = createProjectRoot({
+    const root = await createProjectRoot({
       seedFile: {
         name: 'seed.ts',
         content: `export default async ({ db, schema }) => {
@@ -816,7 +820,7 @@ export default async ({db})=>{ await db.run(sql\`INSERT INTO messages (text) VAL
       },
       schema: messagesSchema,
     });
-    writeFileSync(
+    await writeFile(
       join(root, 'tsconfig.json'),
       JSON.stringify({ compilerOptions: { paths: { '@schema': ['./db/schema.ts'] } } }),
     );
@@ -830,7 +834,7 @@ export default async ({db})=>{ await db.run(sql\`INSERT INTO messages (text) VAL
   });
 
   it('keeps package resolution for extensionless subpaths, .tsx helpers, and .json neighbours', async () => {
-    const root = createProjectRoot({
+    const root = await createProjectRoot({
       seedFile: {
         name: 'seed.ts',
         content: `import legacy from 'legacy/plugin/value';
@@ -842,30 +846,33 @@ export default async ({ db, schema }) => {
       },
       schema: messagesSchema,
     });
-    writeFileSync(
+    await writeFile(
       join(root, 'tsconfig.json'),
       JSON.stringify({
         compilerOptions: { baseUrl: '.', paths: { '@schema': ['./db/schema.ts'] } },
       }),
     );
-    mkdirSync(join(root, 'node_modules/legacy/plugin'), { recursive: true });
-    writeFileSync(join(root, 'node_modules/legacy/package.json'), '{"name":"legacy"}');
-    writeFileSync(join(root, 'node_modules/legacy/plugin/value.js'), "module.exports = 'legacy';");
-    mkdirSync(join(root, 'node_modules/named'), { recursive: true });
-    writeFileSync(
+    await mkdir(join(root, 'node_modules/legacy/plugin'), { recursive: true });
+    await writeFile(join(root, 'node_modules/legacy/package.json'), '{"name":"legacy"}');
+    await writeFile(
+      join(root, 'node_modules/legacy/plugin/value.js'),
+      "module.exports = 'legacy';",
+    );
+    await mkdir(join(root, 'node_modules/named'), { recursive: true });
+    await writeFile(
       join(root, 'node_modules/named/package.json'),
       '{"name":"named","type":"module","exports":"./index.js"}',
     );
-    writeFileSync(join(root, 'node_modules/named/index.js'), "export default 'package';");
+    await writeFile(join(root, 'node_modules/named/index.js'), "export default 'package';");
     // TypeScript never maps the baseUrl candidate `named` to this file.
-    writeFileSync(join(root, 'named.json'), '"json"');
-    writeFileSync(join(root, 'db/text.tsx'), "export const text: string = 'tsx';");
+    await writeFile(join(root, 'named.json'), '"json"');
+    await writeFile(join(root, 'db/text.tsx'), "export const text: string = 'tsx';");
     await runSeedInNode(root);
     expect(await readMessages(root)).toEqual([{ id: 1, text: 'legacy,package,tsx' }]);
   });
 
   it('keeps JSON and extensionless imports in TypeScript seeds', async () => {
-    const root = createProjectRoot({
+    const root = await createProjectRoot({
       seedFile: {
         name: 'seed.ts',
         content: `import fixture, { text } from './fixture.json';
@@ -880,29 +887,29 @@ export default async ({ db, schema }) => {
       },
       schema: messagesSchema,
     });
-    writeFileSync(
+    await writeFile(
       join(root, 'tsconfig.json'),
       JSON.stringify({ compilerOptions: { paths: { '@schema': ['./db/schema.ts'] } } }),
     );
     // Editors on Windows may save JSON with a byte order mark.
-    writeFileSync(join(root, 'db/fixture.json'), '\uFEFF{"text":"json"}');
-    writeFileSync(join(root, 'db/helper.ts'), "export const label = 'helper';");
+    await writeFile(join(root, 'db/fixture.json'), '\uFEFF{"text":"json"}');
+    await writeFile(join(root, 'db/helper.ts'), "export const label = 'helper';");
     // CommonJS that requires a module the seed has already imported.
-    writeFileSync(
+    await writeFile(
       join(root, 'db/data.cjs'),
       "module.exports = { label: require('./helper.ts').label, fixture: require('./fixture.json') };",
     );
     // A package whose ESM omits the extension of its own files, which jiti accepted.
-    mkdirSync(join(root, 'node_modules/extensionless-esm'), { recursive: true });
-    writeFileSync(
+    await mkdir(join(root, 'node_modules/extensionless-esm'), { recursive: true });
+    await writeFile(
       join(root, 'node_modules/extensionless-esm/package.json'),
       '{"name":"extensionless-esm","type":"module","exports":"./index.js"}',
     );
-    writeFileSync(
+    await writeFile(
       join(root, 'node_modules/extensionless-esm/index.js'),
       "export { value } from './value';",
     );
-    writeFileSync(
+    await writeFile(
       join(root, 'node_modules/extensionless-esm/value.js'),
       "export const value = 'package';",
     );
@@ -913,7 +920,7 @@ export default async ({ db, schema }) => {
   });
 
   it('keeps require and __dirname in ESM-syntax JavaScript seeds of a CommonJS app', async () => {
-    const root = createProjectRoot({
+    const root = await createProjectRoot({
       seedFile: {
         name: 'seed.js',
         content: `import { basename } from 'node:path';
@@ -924,12 +931,12 @@ export default async ({ db, schema }) => {
       },
       schema: messagesSchema,
     });
-    writeFileSync(join(root, 'package.json'), '{"type":"commonjs"}');
-    writeFileSync(
+    await writeFile(join(root, 'package.json'), '{"type":"commonjs"}');
+    await writeFile(
       join(root, 'tsconfig.json'),
       JSON.stringify({ compilerOptions: { paths: { '@schema': ['./db/schema.ts'] } } }),
     );
-    writeFileSync(join(root, 'db/fixture.json'), '{"text":"json"}');
+    await writeFile(join(root, 'db/fixture.json'), '{"text":"json"}');
     await runSeedInNode(root);
     expect(await readMessages(root)).toEqual([{ id: 1, text: 'json,db' }]);
   });

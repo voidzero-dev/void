@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vite-plus/test';
@@ -11,27 +11,27 @@ import {
 
 const roots: Array<string> = [];
 
-function createDir(): string {
-  const root = mkdtempSync(join(tmpdir(), 'void-runner-sqlite-'));
+async function createDir(): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), 'void-runner-sqlite-'));
   roots.push(root);
   return root;
 }
 
-function writeMigration(dir: string, name: string, sql: string): void {
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, name), sql, 'utf8');
+async function writeMigration(dir: string, name: string, sql: string): Promise<void> {
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, name), sql, 'utf8');
 }
 
-afterEach(() => {
+afterEach(async () => {
   for (const root of roots.splice(0, roots.length)) {
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 });
 
 describe('toBetterSqlite3Error', () => {
-  it('suggests vp rebuild for Vite+ projects when the native binding is missing', () => {
-    const root = createDir();
-    writeFileSync(
+  it('suggests vp rebuild for Vite+ projects when the native binding is missing', async () => {
+    const root = await createDir();
+    await writeFile(
       join(root, 'package.json'),
       JSON.stringify({ devDependencies: { 'vite-plus': '^0.1.0' } }),
       'utf8',
@@ -47,9 +47,9 @@ describe('toBetterSqlite3Error', () => {
     expect(error.message).not.toContain('run `pnpm rebuild better-sqlite3`');
   });
 
-  it('suggests vp rebuild for Vite+ projects when the native binding has a Node ABI mismatch', () => {
-    const root = createDir();
-    writeFileSync(
+  it('suggests vp rebuild for Vite+ projects when the native binding has a Node ABI mismatch', async () => {
+    const root = await createDir();
+    await writeFile(
       join(root, 'package.json'),
       JSON.stringify({ devDependencies: { 'vite-plus': '^0.1.0' } }),
       'utf8',
@@ -65,9 +65,9 @@ describe('toBetterSqlite3Error', () => {
     expect(error.message).toContain('run `vp rebuild`');
   });
 
-  it('keeps pnpm rebuild guidance for plain Vite projects', () => {
-    const root = createDir();
-    writeFileSync(
+  it('keeps pnpm rebuild guidance for plain Vite projects', async () => {
+    const root = await createDir();
+    await writeFile(
       join(root, 'package.json'),
       JSON.stringify({ devDependencies: { vite: '^7.0.0' } }),
       'utf8',
@@ -85,10 +85,10 @@ describe('toBetterSqlite3Error', () => {
 
 describe('runMigrations (local SQLite)', () => {
   it('applies a single-statement migration and writes the tracking row', async () => {
-    const root = createDir();
+    const root = await createDir();
     const migDir = join(root, 'migrations');
     const dbPath = join(root, 'test.sqlite');
-    writeMigration(migDir, '001_init.sql', 'CREATE TABLE users (id TEXT PRIMARY KEY)');
+    await writeMigration(migDir, '001_init.sql', 'CREATE TABLE users (id TEXT PRIMARY KEY)');
 
     const applied = await runMigrations(migDir, dbPath);
     expect(applied).toEqual(['001_init.sql']);
@@ -98,10 +98,10 @@ describe('runMigrations (local SQLite)', () => {
   });
 
   it('is idempotent on re-run (pending filter removes already-applied)', async () => {
-    const root = createDir();
+    const root = await createDir();
     const migDir = join(root, 'migrations');
     const dbPath = join(root, 'test.sqlite');
-    writeMigration(migDir, '001_init.sql', 'CREATE TABLE users (id TEXT PRIMARY KEY)');
+    await writeMigration(migDir, '001_init.sql', 'CREATE TABLE users (id TEXT PRIMARY KEY)');
 
     await runMigrations(migDir, dbPath);
     const second = await runMigrations(migDir, dbPath);
@@ -109,7 +109,7 @@ describe('runMigrations (local SQLite)', () => {
   });
 
   it('fails before replaying migrations when a pushed schema has no tracking rows', async () => {
-    const root = createDir();
+    const root = await createDir();
     const migDir = join(root, 'migrations');
     const dbPath = join(root, 'test.sqlite');
 
@@ -120,7 +120,7 @@ describe('runMigrations (local SQLite)', () => {
       db.close();
     }
 
-    writeMigration(migDir, '001_init.sql', 'CREATE TABLE users (id TEXT PRIMARY KEY)');
+    await writeMigration(migDir, '001_init.sql', 'CREATE TABLE users (id TEXT PRIMARY KEY)');
 
     await expect(runMigrations(migDir, dbPath)).rejects.toThrow(
       'Local database already has application tables but no Void migration history.',
@@ -128,7 +128,7 @@ describe('runMigrations (local SQLite)', () => {
   });
 
   it('fails before replaying migrations when applied rows refer to missing files', async () => {
-    const root = createDir();
+    const root = await createDir();
     const migDir = join(root, 'migrations');
     const dbPath = join(root, 'test.sqlite');
 
@@ -146,7 +146,7 @@ describe('runMigrations (local SQLite)', () => {
       db.close();
     }
 
-    writeMigration(migDir, '001_init.sql', 'CREATE TABLE users (id TEXT PRIMARY KEY)');
+    await writeMigration(migDir, '001_init.sql', 'CREATE TABLE users (id TEXT PRIMARY KEY)');
 
     const error = await runMigrations(migDir, dbPath, (path) => `src/${path}`).catch(
       (caught: unknown) => caught,
@@ -161,10 +161,10 @@ describe('runMigrations (local SQLite)', () => {
   });
 
   it('applies multi-statement migrations in order', async () => {
-    const root = createDir();
+    const root = await createDir();
     const migDir = join(root, 'migrations');
     const dbPath = join(root, 'test.sqlite');
-    writeMigration(
+    await writeMigration(
       migDir,
       '001_multi.sql',
       'CREATE TABLE users (id TEXT PRIMARY KEY);\nCREATE TABLE posts (id TEXT PRIMARY KEY);',
@@ -187,10 +187,10 @@ describe('runMigrations (local SQLite)', () => {
   });
 
   it('rolls back the whole migration when a later statement fails', async () => {
-    const root = createDir();
+    const root = await createDir();
     const migDir = join(root, 'migrations');
     const dbPath = join(root, 'test.sqlite');
-    writeMigration(
+    await writeMigration(
       migDir,
       '001_bad.sql',
       'CREATE TABLE temp_t (id TEXT PRIMARY KEY);\nINVALID SQL HERE;',
@@ -220,11 +220,11 @@ describe('runMigrations (local SQLite)', () => {
   });
 
   it('rolls back only the failing migration and keeps prior successes', async () => {
-    const root = createDir();
+    const root = await createDir();
     const migDir = join(root, 'migrations');
     const dbPath = join(root, 'test.sqlite');
-    writeMigration(migDir, '001_ok.sql', 'CREATE TABLE a (id TEXT PRIMARY KEY)');
-    writeMigration(migDir, '002_bad.sql', 'CREATE TABLE b (id TEXT); NOT SQL AT ALL;');
+    await writeMigration(migDir, '001_ok.sql', 'CREATE TABLE a (id TEXT PRIMARY KEY)');
+    await writeMigration(migDir, '002_bad.sql', 'CREATE TABLE b (id TEXT); NOT SQL AT ALL;');
 
     await expect(runMigrations(migDir, dbPath)).rejects.toThrow();
 
@@ -248,11 +248,11 @@ describe('runMigrations (local SQLite)', () => {
   });
 
   it('names the failed file and keeps the SQLite error as the cause', async () => {
-    const root = createDir();
+    const root = await createDir();
     const migDir = join(root, 'migrations');
     const dbPath = join(root, 'test.sqlite');
-    writeMigration(migDir, '001_ok.sql', 'CREATE TABLE a (id TEXT PRIMARY KEY)');
-    writeMigration(migDir, '002_bad.sql', 'INSERT INTO nope VALUES (1);');
+    await writeMigration(migDir, '001_ok.sql', 'CREATE TABLE a (id TEXT PRIMARY KEY)');
+    await writeMigration(migDir, '002_bad.sql', 'INSERT INTO nope VALUES (1);');
 
     const error = await runMigrations(migDir, dbPath).catch((caught: unknown) => caught);
 
@@ -261,7 +261,7 @@ describe('runMigrations (local SQLite)', () => {
   });
 
   it('upgrades a legacy _migrations table into _void_migrations on first run', async () => {
-    const root = createDir();
+    const root = await createDir();
     const migDir = join(root, 'migrations');
     const dbPath = join(root, 'test.sqlite');
 
@@ -281,8 +281,8 @@ describe('runMigrations (local SQLite)', () => {
     }
 
     // Provide both 001 (should be detected as already applied via upgrade) and 002.
-    writeMigration(migDir, '001_init.sql', 'CREATE TABLE users (id TEXT PRIMARY KEY)');
-    writeMigration(migDir, '002_posts.sql', 'CREATE TABLE posts (id TEXT PRIMARY KEY)');
+    await writeMigration(migDir, '001_init.sql', 'CREATE TABLE users (id TEXT PRIMARY KEY)');
+    await writeMigration(migDir, '002_posts.sql', 'CREATE TABLE posts (id TEXT PRIMARY KEY)');
 
     const applied = await runMigrations(migDir, dbPath);
     expect(applied).toEqual(['002_posts.sql']);
@@ -305,14 +305,14 @@ describe('runMigrations (local SQLite)', () => {
   });
 
   it('getAppliedMigrations returns [] when the db file does not exist', async () => {
-    const root = createDir();
+    const root = await createDir();
     const dbPath = join(root, 'never-created.sqlite');
     const rows = await getAppliedMigrations(dbPath);
     expect(rows).toEqual([]);
   });
 
   it('getAppliedMigrations returns [] when neither tracking table exists', async () => {
-    const root = createDir();
+    const root = await createDir();
     const dbPath = join(root, 'empty.sqlite');
     const db = await openSqliteDatabase(dbPath);
     db.close();
@@ -322,7 +322,7 @@ describe('runMigrations (local SQLite)', () => {
   });
 
   it('getAppliedMigrations returns applied migrations sorted by name', async () => {
-    const root = createDir();
+    const root = await createDir();
     const dbPath = join(root, 'migrations.sqlite');
     const db = await openSqliteDatabase(dbPath);
     try {
@@ -343,7 +343,7 @@ describe('runMigrations (local SQLite)', () => {
   });
 
   it('getAppliedMigrations reads from legacy _migrations if _void_migrations is absent', async () => {
-    const root = createDir();
+    const root = await createDir();
     const dbPath = join(root, 'legacy-only.sqlite');
     const db = await openSqliteDatabase(dbPath);
     try {
@@ -363,9 +363,9 @@ describe('runMigrations (local SQLite)', () => {
   });
 
   it('returns [] when no migrations are present on disk', async () => {
-    const root = createDir();
+    const root = await createDir();
     const migDir = join(root, 'migrations');
-    mkdirSync(migDir, { recursive: true });
+    await mkdir(migDir, { recursive: true });
     const dbPath = join(root, 'test.sqlite');
     const applied = await runMigrations(migDir, dbPath);
     expect(applied).toEqual([]);
@@ -373,10 +373,10 @@ describe('runMigrations (local SQLite)', () => {
 
   it('writes the tracking row AFTER the migration SQL, not before (mutation-sensitive ordering)', async () => {
     // The migration counts its own tracking row: 0 means the row is written after the SQL.
-    const root = createDir();
+    const root = await createDir();
     const migDir = join(root, 'migrations');
     const dbPath = join(root, 'test.sqlite');
-    writeMigration(
+    await writeMigration(
       migDir,
       '001_peek.sql',
       [
@@ -398,10 +398,10 @@ describe('runMigrations (local SQLite)', () => {
   });
 
   it('handles semicolons inside string literals as a single statement', async () => {
-    const root = createDir();
+    const root = await createDir();
     const migDir = join(root, 'migrations');
     const dbPath = join(root, 'test.sqlite');
-    writeMigration(
+    await writeMigration(
       migDir,
       '001_literal.sql',
       `CREATE TABLE t (msg TEXT DEFAULT 'a;b');\nINSERT INTO t DEFAULT VALUES;`,

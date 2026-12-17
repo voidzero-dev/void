@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { outro } from '@voidzero-dev/vite-plus-prompts';
@@ -93,12 +93,12 @@ function expectDrizzleKitRunWithPrivateConfig(command: 'push' | 'studio'): void 
   expect(cliArgs.slice(1)).toEqual([command, '--config', PRIVATE_CONFIG_PATH]);
 }
 
-function createProjectRoot(options: { database?: 'pg' | 'mysql' } = {}): string {
-  const root = mkdtempSync(join(tmpdir(), 'void-db-studio-remote-'));
+async function createProjectRoot(options: { database?: 'pg' | 'mysql' } = {}): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), 'void-db-studio-remote-'));
   roots.push(root);
 
   const voidConfig = options.database ? { database: options.database } : {};
-  writeFileSync(join(root, 'void.json'), JSON.stringify(voidConfig));
+  await writeFile(join(root, 'void.json'), JSON.stringify(voidConfig));
 
   return root;
 }
@@ -119,15 +119,15 @@ describe('void db studio --remote (PostgreSQL)', () => {
     runDbCommand = (await import('../../src/cli/db.ts')).runDbCommand;
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     vi.restoreAllMocks();
     for (const root of roots.splice(0, roots.length)) {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('runs drizzle-kit studio with a private config holding the fetched database URL', async () => {
-    const root = createProjectRoot({ database: 'pg' });
+    const root = await createProjectRoot({ database: 'pg' });
     const dbUrl = 'postgres://user:pass@host:5432/mydb';
     mockGetDatabaseUrl.mockResolvedValue({ url: dbUrl });
 
@@ -146,7 +146,7 @@ describe('void db studio --remote (PostgreSQL)', () => {
   });
 
   it('exits with code 1 when drizzle-kit studio fails', async () => {
-    const root = createProjectRoot({ database: 'pg' });
+    const root = await createProjectRoot({ database: 'pg' });
     mockGetDatabaseUrl.mockResolvedValue({ url: 'postgres://user:pass@host:5432/mydb' });
     mockExecFileSync.mockImplementationOnce(() => {
       throw new Error('Command failed');
@@ -159,7 +159,7 @@ describe('void db studio --remote (PostgreSQL)', () => {
   });
 
   it('errors when not logged in', async () => {
-    const root = createProjectRoot({ database: 'pg' });
+    const root = await createProjectRoot({ database: 'pg' });
     mockGetToken.mockReturnValue(null);
 
     await expect(runDbCommand(root, { action: 'studio', remote: true })).rejects.toThrow(
@@ -170,7 +170,7 @@ describe('void db studio --remote (PostgreSQL)', () => {
   });
 
   it('errors when no project is linked', async () => {
-    const root = createProjectRoot({ database: 'pg' });
+    const root = await createProjectRoot({ database: 'pg' });
     mockReadProjectConfig.mockReturnValue(null);
 
     await expect(runDbCommand(root, { action: 'studio', remote: true })).rejects.toThrow(
@@ -197,15 +197,15 @@ describe('void db studio --remote (D1)', () => {
     runDbCommand = (await import('../../src/cli/db.ts')).runDbCommand;
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     vi.restoreAllMocks();
     for (const root of roots.splice(0, roots.length)) {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('errors with a PostgreSQL/MySQL-only message for D1 and does not call writeDrizzleConfig or execFileSync', async () => {
-    const root = createProjectRoot();
+    const root = await createProjectRoot();
 
     const { log: clackLog } = await import('@voidzero-dev/vite-plus-prompts');
 
@@ -239,15 +239,15 @@ describe('void db studio and push (local)', () => {
     runDbCommand = (await import('../../src/cli/db.ts')).runDbCommand;
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     vi.restoreAllMocks();
     for (const root of roots.splice(0, roots.length)) {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('local D1 studio exits when no local database exists', async () => {
-    const root = createProjectRoot();
+    const root = await createProjectRoot();
 
     const { log: clackLog } = await import('@voidzero-dev/vite-plus-prompts');
 
@@ -261,7 +261,7 @@ describe('void db studio and push (local)', () => {
   });
 
   it('local PG studio errors when .env has no DATABASE_URL', async () => {
-    const root = createProjectRoot({ database: 'pg' });
+    const root = await createProjectRoot({ database: 'pg' });
 
     await expect(runDbCommand(root, { action: 'studio' })).rejects.toThrow(
       'DATABASE_URL not found in .env',
@@ -272,9 +272,9 @@ describe('void db studio and push (local)', () => {
   });
 
   it('local PG studio passes the .env database URL through a private config', async () => {
-    const root = createProjectRoot({ database: 'pg' });
+    const root = await createProjectRoot({ database: 'pg' });
     const dbUrl = 'postgres://local:pass@localhost:5432/dev';
-    writeFileSync(join(root, '.env'), `DATABASE_URL=${dbUrl}\n`);
+    await writeFile(join(root, '.env'), `DATABASE_URL=${dbUrl}\n`);
 
     await runDbCommand(root, { action: 'studio' });
 
@@ -296,8 +296,8 @@ describe('void db studio and push (local)', () => {
   ] as const)(
     '$database push passes the .env database URL without D1 filters through a private config',
     async ({ database, dialect, dbUrl }) => {
-      const root = createProjectRoot({ database });
-      writeFileSync(join(root, '.env'), `DATABASE_URL=${dbUrl}\n`);
+      const root = await createProjectRoot({ database });
+      await writeFile(join(root, '.env'), `DATABASE_URL=${dbUrl}\n`);
 
       await runDbCommand(root, { action: 'push' });
 
@@ -315,7 +315,7 @@ describe('void db studio and push (local)', () => {
   );
 
   it('local D1 push protects the migration journals and recovery tables', async () => {
-    const root = createProjectRoot();
+    const root = await createProjectRoot();
 
     await runDbCommand(root, { action: 'push' });
 
@@ -341,7 +341,7 @@ describe('void db studio and push (local)', () => {
   });
 
   it('wraps both terminal and piped pushes', async () => {
-    const root = createProjectRoot();
+    const root = await createProjectRoot();
     const stdin = { isTTY: false };
     vi.spyOn(process, 'stdin', 'get').mockReturnValue(stdin as typeof process.stdin);
     const args = [drizzleKitBin, 'push', '--config', PRIVATE_CONFIG_PATH];
@@ -380,9 +380,9 @@ describe('void db studio and push (local)', () => {
       expectedStatus: 0,
     },
   ])('returns the right status for $label', async ({ output, stream, expectedStatus }) => {
-    const root = createProjectRoot();
+    const root = await createProjectRoot();
     const kit = join(root, 'fake-kit-abort.cjs');
-    writeFileSync(kit, `process.${stream}.write(${JSON.stringify(output)});\nprocess.exit(0);\n`);
+    await writeFile(kit, `process.${stream}.write(${JSON.stringify(output)});\nprocess.exit(0);\n`);
     vi.spyOn(process, 'stdin', 'get').mockReturnValue({ isTTY: false } as typeof process.stdin);
     await runDbCommand(root, { action: 'push' });
 
@@ -409,9 +409,9 @@ describe('void db studio and push (local)', () => {
     },
     { label: 'Down', key: { name: 'down', sequence: '\u001b[B', code: '[B' }, cancels: false },
   ])('handles $label during a terminal prompt', async ({ key, cancels }) => {
-    const root = createProjectRoot();
+    const root = await createProjectRoot();
     const kit = join(root, 'fake-kit.cjs');
-    writeFileSync(
+    await writeFile(
       kit,
       [
         'const [key, raw] = process.argv.slice(-2);',

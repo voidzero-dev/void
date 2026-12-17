@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createPlatformInstallationManifest } from '@void/platform';
@@ -15,10 +15,10 @@ import { createPlatformInstallPlan } from '../../src/cli/platform-plan.ts';
 import { writeInstallationManifest } from '../../src/cli/platform-registry.ts';
 
 const directories: Array<string> = [];
-afterEach(() => {
+afterEach(async () => {
   vi.unstubAllEnvs();
   for (const directory of directories.splice(0)) {
-    rmSync(directory, { recursive: true, force: true });
+    await rm(directory, { recursive: true, force: true });
   }
 });
 
@@ -83,7 +83,7 @@ it.each([404, 503])(
 it.each([1, 0])(
   'fences admission and checks %s pending operations before any provisioning',
   async (pendingDeployments) => {
-    const directory = mkdtempSync(join(tmpdir(), 'void-deployment-drain-'));
+    const directory = await mkdtemp(join(tmpdir(), 'void-deployment-drain-'));
     directories.push(directory);
     vi.stubEnv('VOID_PLATFORM_REGISTRY_DIR', directory);
     vi.stubEnv('VOID_PLATFORM_RECOVERY_KEY', Buffer.alloc(32, 7).toString('base64'));

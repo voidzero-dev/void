@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createBuilder, createServer, preview } from 'vite';
 import type { InlineConfig } from 'vite';
@@ -9,27 +9,27 @@ import { voidPlugin } from '../../src/index.ts';
 const packageRoot = join(import.meta.dirname, '../..');
 const roots: Array<string> = [];
 
-afterEach(() => {
+afterEach(async () => {
   vi.restoreAllMocks();
   for (const root of roots.splice(0)) {
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 });
 
 /** An app with the CORS middleware example from the Hono integration guide. */
-function createApp(target: 'cloudflare' | 'node'): string {
+async function createApp(target: 'cloudflare' | 'node'): Promise<string> {
   // Inside this package, the app resolves `hono` from the package's own dependencies.
-  const root = createPackageFixtureDir(packageRoot, 'void-dev-cors-');
+  const root = await createPackageFixtureDir(packageRoot, 'void-dev-cors-');
   roots.push(root);
-  writeFileSync(join(root, 'package.json'), JSON.stringify({ type: 'module' }));
-  writeFileSync(
+  await writeFile(join(root, 'package.json'), JSON.stringify({ type: 'module' }));
+  await writeFile(
     join(root, 'void.json'),
     JSON.stringify(
       target === 'node' ? { target } : { worker: { compatibility_date: '2026-02-24' } },
     ),
   );
-  mkdirSync(join(root, 'middleware'));
-  writeFileSync(
+  await mkdir(join(root, 'middleware'));
+  await writeFile(
     join(root, 'middleware', '01.cors.ts'),
     [
       "import { cors } from 'hono/cors';",
@@ -43,8 +43,8 @@ function createApp(target: 'cloudflare' | 'node'): string {
       '',
     ].join('\n'),
   );
-  mkdirSync(join(root, 'routes', 'api'), { recursive: true });
-  writeFileSync(
+  await mkdir(join(root, 'routes', 'api'), { recursive: true });
+  await writeFile(
     join(root, 'routes', 'api', 'hello.ts'),
     "export const GET = () => ({ hello: 'world' });\n",
   );
@@ -98,7 +98,7 @@ async function expectDevCorsAnswers(root: string): Promise<void> {
 
 describe('CORS middleware', () => {
   it('answers CORS requests in dev and in preview of a Cloudflare app', async () => {
-    const root = createApp('cloudflare');
+    const root = await createApp('cloudflare');
     await expectDevCorsAnswers(root);
 
     // `null` picks the builder as `vp build` does.
@@ -114,6 +114,6 @@ describe('CORS middleware', () => {
   // A built Node app imports `@hono/node-server`, which this package does not install.
   // Preview takes `server.cors` the same way for both targets.
   it('answers CORS requests in dev of a Node app', async () => {
-    await expectDevCorsAnswers(createApp('node'));
+    await expectDevCorsAnswers(await createApp('node'));
   });
 });

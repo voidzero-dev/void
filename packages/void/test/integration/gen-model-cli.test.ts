@@ -1,4 +1,4 @@
-import { readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { readdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it } from 'vite-plus/test';
 import { spawnAsync } from '../../../../test/child-process.ts';
@@ -29,9 +29,9 @@ it.each([
     message: "Void adds 'updated_at' automatically. Remove 'updated_at:text'.",
   },
 ])('rejects $name before scaffolding', async ({ columns, message }) => {
-  const root = createPackageFixtureDir(packageRoot, 'gen-model-cli-');
+  const root = await createPackageFixtureDir(packageRoot, 'gen-model-cli-');
   try {
-    writeFileSync(join(root, 'package.json'), '{"dependencies":{"zod":"*"}}\n');
+    await writeFile(join(root, 'package.json'), '{"dependencies":{"zod":"*"}}\n');
     const result = await spawnAsync(
       process.execPath,
       [cliEntry, 'gen', 'model', 'posts', ...columns],
@@ -46,8 +46,8 @@ it.each([
     const output = result.stdout + result.stderr;
     expect(result.status, output).toBe(1);
     expect(output).toContain(message);
-    expect(readdirSync(root)).toEqual(['package.json']);
+    expect(await readdir(root)).toEqual(['package.json']);
   } finally {
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 });

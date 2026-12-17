@@ -1,5 +1,5 @@
 import type { ChildProcess } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import { execFileAsync } from '../../../../test/child-process.ts';
@@ -26,9 +26,9 @@ describe('playground/mysql-test', () => {
   let child: ChildProcess | undefined;
 
   beforeAll(async () => {
-    fixture = createIsolatedPlayground(ROOT, 'playground/mysql-test');
+    fixture = await createIsolatedPlayground(ROOT, 'playground/mysql-test');
     mysqlServer = await startFakeMySqlServer(USERS);
-    writeFileSync(
+    await writeFile(
       join(fixture.root, '.env'),
       `DATABASE_URL=mysql://void@127.0.0.1:${mysqlServer.port}/app\n`,
     );

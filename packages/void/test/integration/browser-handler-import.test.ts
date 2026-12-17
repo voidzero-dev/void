@@ -1,12 +1,5 @@
-import {
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs';
+import { mkdtempSync, readFileSync, realpathSync } from 'node:fs';
+import { mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer as createHttpServer } from 'node:http';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -40,16 +33,16 @@ const pages = {
   'void/handler': `import { defer, requestLocal } from 'void/handler';\ndocument.body.dataset.loaded = typeof defer + ' ' + typeof requestLocal;\n`,
 };
 
-function writeApp(): void {
-  mkdirSync(join(root, 'node_modules'), { recursive: true });
-  symlinkSync(
+async function writeApp(): Promise<void> {
+  await mkdir(join(root, 'node_modules'), { recursive: true });
+  await symlink(
     join(import.meta.dirname, '..', '..'),
     join(root, 'node_modules', 'void'),
     process.platform === 'win32' ? 'junction' : 'dir',
   );
   for (const [index, [specifier, source]] of Object.entries(pages).entries()) {
-    writeFileSync(join(root, `page${index}.ts`), source);
-    writeFileSync(
+    await writeFile(join(root, `page${index}.ts`), source);
+    await writeFile(
       join(root, `page${index}.html`),
       `<!doctype html><title>${specifier}</title><script type="module" src="./page${index}.ts"></script>`,
     );
@@ -61,13 +54,13 @@ const input = Object.keys(pages).map((_specifier, index) => join(root, `page${in
 let browser: Browser;
 
 beforeAll(async () => {
-  writeApp();
+  await writeApp();
   browser = await launchPagesBrowser();
 }, 60_000);
 
 afterAll(async () => {
   await browser?.close();
-  rmSync(root, { recursive: true, force: true });
+  await rm(root, { recursive: true, force: true });
 });
 
 async function expectPagesToLoad(origin: string): Promise<void> {

@@ -1,12 +1,4 @@
-import {
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { getWorkerBundleDir, readBuildOutput } from '@cloudflare/build-output-utils';
 import spawn from 'cross-spawn';
@@ -20,6 +12,7 @@ import {
   startServer,
 } from '../../../../test/integration-helpers.ts';
 import type { IsolatedPlayground } from '../../../../test/integration-helpers.ts';
+import { pathExists } from '../../../../test/path-exists.ts';
 import { prepareCfFrameworkBuildOutput } from '../../src/cli/cf-build-output.ts';
 
 const ROOT = join(import.meta.dirname, '..', '..', '..', '..');
@@ -34,26 +27,26 @@ describe.each([2, 3])('SvelteKit %i compatibility', (major) => {
   let serverOutput = () => '';
 
   beforeAll(async () => {
-    fixture = createIsolatedPlayground(ROOT, PLAYGROUND);
+    fixture = await createIsolatedPlayground(ROOT, PLAYGROUND);
     const pg = fixture.root;
     if (major === 2) {
-      const dependencies = createIsolatedPlayground(ROOT, 'test/fixtures/sveltekit-v2');
+      const dependencies = await createIsolatedPlayground(ROOT, 'test/fixtures/sveltekit-v2');
       try {
-        rmSync(join(pg, 'node_modules'), { recursive: true, force: true });
-        renameSync(join(dependencies.root, 'node_modules'), join(pg, 'node_modules'));
-        writeFileSync(
+        await rm(join(pg, 'node_modules'), { recursive: true, force: true });
+        await rename(join(dependencies.root, 'node_modules'), join(pg, 'node_modules'));
+        await writeFile(
           join(pg, 'tsconfig.json'),
           JSON.stringify({
             extends: './.svelte-kit/tsconfig.json',
             compilerOptions: { types: ['void/env'], skipLibCheck: true },
           }),
         );
-        const pkg = JSON.parse(readFileSync(join(pg, 'package.json'), 'utf8'));
+        const pkg = JSON.parse(await readFile(join(pg, 'package.json'), 'utf8'));
         pkg.dependencies['@sveltejs/kit'] = '2.62.0';
         pkg.dependencies['@sveltejs/adapter-cloudflare'] = '7.2.10';
-        writeFileSync(join(pg, 'package.json'), JSON.stringify(pkg));
-        const viteConfig = readFileSync(join(pg, 'vite.config.ts'), 'utf8');
-        writeFileSync(
+        await writeFile(join(pg, 'package.json'), JSON.stringify(pkg));
+        const viteConfig = await readFile(join(pg, 'vite.config.ts'), 'utf8');
+        await writeFile(
           join(pg, 'vite.config.ts'),
           `import { withVoidTSConfig } from 'void/sveltekit';\n` +
             viteConfig.replace(
@@ -65,15 +58,15 @@ describe.each([2, 3])('SvelteKit %i compatibility', (major) => {
         dependencies.cleanup();
       }
     }
-    rmSync(join(pg, 'wrangler.jsonc'), { force: true });
-    mkdirSync(join(pg, 'src/routes/flags'));
-    writeFileSync(
+    await rm(join(pg, 'wrangler.jsonc'), { force: true });
+    await mkdir(join(pg, 'src/routes/flags'));
+    await writeFile(
       join(pg, 'src/routes/flags/+server.ts'),
       "import { defineFlags } from 'void/flags';\n" +
         'const flags = defineFlags({ checkout: false });\n' +
         "export const GET = async () => Response.json(await flags.getBoolean('checkout'));\n",
     );
-    writeFileSync(
+    await writeFile(
       join(pg, 'src/void-bindings.typecheck.ts'),
       `import { db } from 'void/db';
 import { users } from '@schema';
@@ -137,9 +130,9 @@ export function checkSchema() {
     fixture?.cleanup();
   });
 
-  it('syncs the generated Cloudflare config with inferred bindings', () => {
+  it('syncs the generated Cloudflare config with inferred bindings', async () => {
     const wranglerConfig = JSON.parse(
-      readFileSync(join(fixture.root, '.void-wrangler.jsonc'), 'utf8'),
+      await readFile(join(fixture.root, '.void-wrangler.jsonc'), 'utf8'),
     ) as {
       d1_databases?: Array<{ binding: string }>;
       kv_namespaces?: Array<{ binding: string }>;
@@ -147,7 +140,7 @@ export function checkSchema() {
 
     expect(wranglerConfig.d1_databases?.some((b) => b.binding === 'DB')).toBe(true);
     expect(wranglerConfig.kv_namespaces?.some((b) => b.binding === 'KV')).toBe(true);
-    expect(existsSync(join(fixture.root, 'wrangler.jsonc'))).toBe(false);
+    expect(await pathExists(join(fixture.root, 'wrangler.jsonc'))).toBe(false);
   });
 
   it('reads the declared Boolean fallback in Kit dev', async () => {
@@ -220,7 +213,7 @@ export function checkSchema() {
   });
 
   it('dispatches authenticated cron jobs with D1 and KV bindings', async () => {
-    const token = readFileSync(join(fixture.root, '.void/dev-trigger-token'), 'utf8').trim();
+    const token = (await readFile(join(fixture.root, '.void/dev-trigger-token'), 'utf8')).trim();
     const request = (authorized: boolean) =>
       fetch(`${DEV_BASE}/__void/scheduled`, {
         method: 'POST',
@@ -250,7 +243,7 @@ export function checkSchema() {
       },
     );
     expect(result.status, result.stdout + result.stderr).toBe(0);
-    expect(existsSync(join(fixture.root, '.svelte-kit/cloudflare/_worker.js'))).toBe(true);
+    expect(await pathExists(join(fixture.root, '.svelte-kit/cloudflare/_worker.js'))).toBe(true);
   });
 
   // Kit 3's adapter passes no platform, so its production Worker has no `ctx` to give Void.
@@ -259,8 +252,8 @@ export function checkSchema() {
     async () => {
       await killChild(child);
       const root = fixture.root;
-      mkdirSync(join(root, 'src/routes/background'));
-      writeFileSync(
+      await mkdir(join(root, 'src/routes/background'));
+      await writeFile(
         join(root, 'src/routes/background/+server.ts'),
         "import { waitUntil } from 'void/handler';\n" +
           'export const GET = () => {\n' +
@@ -272,8 +265,8 @@ export function checkSchema() {
           "  return new Response('sent');\n" +
           '};\n',
       );
-      mkdirSync(join(root, 'src/routes/background-result'));
-      writeFileSync(
+      await mkdir(join(root, 'src/routes/background-result'));
+      await writeFile(
         join(root, 'src/routes/background-result/+server.ts'),
         'export const GET = () =>\n' +
           "  new Response((globalThis as { voidBackground?: string }).voidBackground ?? 'pending');\n",
@@ -291,7 +284,7 @@ export function checkSchema() {
       expect(result.status, result.stdout + result.stderr).toBe(0);
 
       // Package the adapter's output as a native Cloudflare deploy does.
-      writeFileSync(
+      await writeFile(
         join(root, 'wrangler.json'),
         JSON.stringify({
           name: 'playground-sveltekit',
@@ -316,7 +309,7 @@ export function checkSchema() {
         const miniflare = new Miniflare(
           convertV4MiniflareOptions({
             modulesRoot: directory,
-            modules: readdirSync(directory, { recursive: true, encoding: 'utf8' })
+            modules: (await readdir(directory, { recursive: true, encoding: 'utf8' }))
               .filter((file) => /\.m?js$/.test(file))
               .sort((a, b) => Number(b === mainModule) - Number(a === mainModule))
               .map((file) => ({ type: 'ESModule' as const, path: join(directory, file) })),

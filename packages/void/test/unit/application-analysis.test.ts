@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vite-plus/test';
@@ -7,27 +7,27 @@ import type { VoidConfig } from '../../src/config.ts';
 
 const roots: Array<string> = [];
 
-function root(): string {
-  const value = mkdtempSync(join(tmpdir(), 'void-analysis-'));
+async function root(): Promise<string> {
+  const value = await mkdtemp(join(tmpdir(), 'void-analysis-'));
   roots.push(value);
   return value;
 }
 
-function source(root: string, path: string, code: string): void {
+async function source(root: string, path: string, code: string): Promise<void> {
   const file = join(root, path);
-  mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, code);
+  await mkdir(dirname(file), { recursive: true });
+  await writeFile(file, code);
 }
 
-afterEach(() => {
+afterEach(async () => {
   for (const root of roots.splice(0)) {
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 });
 
 describe('shared application analysis', () => {
-  it('ignores TypeScript declaration files in handler and resource directories', () => {
-    const applicationRoot = root();
+  it('ignores TypeScript declaration files in handler and resource directories', async () => {
+    const applicationRoot = await root();
     for (const dir of [
       'routes',
       'crons',
@@ -38,11 +38,11 @@ describe('shared application analysis', () => {
       'workflows',
     ]) {
       for (const suffix of ['d.ts', 'd.mts', 'd.cts']) {
-        source(applicationRoot, `${dir}/types.${suffix}`, 'export interface Context {}');
+        await source(applicationRoot, `${dir}/types.${suffix}`, 'export interface Context {}');
       }
     }
-    source(applicationRoot, 'routes/home.mts', 'export const GET = () => "Home";');
-    source(applicationRoot, 'durable-objects/counter.cts', 'export default class Counter {}');
+    await source(applicationRoot, 'routes/home.mts', 'export const GET = () => "Home";');
+    await source(applicationRoot, 'durable-objects/counter.cts', 'export default class Counter {}');
 
     expect(analyzeApplicationSync(applicationRoot, { config: {} })).toMatchObject({
       routes: [{ filePath: 'home.mts' }],
@@ -55,8 +55,8 @@ describe('shared application analysis', () => {
     });
   });
 
-  it('requires no resources or paid features for an empty application', () => {
-    const applicationRoot = root();
+  it('requires no resources or paid features for an empty application', async () => {
+    const applicationRoot = await root();
     const analysis = analyzeApplicationSync(applicationRoot, { config: {}, environment: 'prod' });
     expect(analysis).toMatchObject({
       root: applicationRoot,
@@ -90,34 +90,42 @@ describe('shared application analysis', () => {
     expect(Object.values(analysis.reasons).every((reasons) => reasons.length === 0)).toBe(true);
   });
 
-  it('resolves sourceDir inventories and auth dependencies while retaining custom binding names', () => {
-    const applicationRoot = root();
-    source(
+  it('resolves sourceDir inventories and auth dependencies while retaining custom binding names', async () => {
+    const applicationRoot = await root();
+    await source(
       applicationRoot,
       'appsrc/routes/index.ts',
       'export const GET = (c) => c.env.KV.get("key");',
     );
-    source(
+    await source(
       applicationRoot,
       'appsrc/auth.ts',
       'import { defineAuth } from "void/auth"; export default defineAuth({});',
     );
-    source(applicationRoot, 'appsrc/db/migrations/002.sql', 'CREATE TABLE second (id TEXT);');
-    source(applicationRoot, 'appsrc/db/migrations/001.sql', 'CREATE TABLE first (id TEXT);');
-    source(applicationRoot, 'appsrc/db/migrations/seed.sql', 'INSERT INTO first VALUES ("seed");');
-    source(
+    await source(applicationRoot, 'appsrc/db/migrations/002.sql', 'CREATE TABLE second (id TEXT);');
+    await source(applicationRoot, 'appsrc/db/migrations/001.sql', 'CREATE TABLE first (id TEXT);');
+    await source(
+      applicationRoot,
+      'appsrc/db/migrations/seed.sql',
+      'INSERT INTO first VALUES ("seed");',
+    );
+    await source(
       applicationRoot,
       'appsrc/crons/cleanup.ts',
       'export const cron = "0 * * * *"; export default () => {};',
     );
-    source(
+    await source(
       applicationRoot,
       'appsrc/queues/events.ts',
       'export const maxBatchSize = 7; export default () => {};',
     );
-    source(applicationRoot, 'appsrc/middleware/01.auth.ts', 'export default (_c, next) => next();');
-    source(applicationRoot, 'appsrc/email/_default.ts', 'export default () => {};');
-    source(applicationRoot, 'durable-objects/counter.ts', 'export default {};');
+    await source(
+      applicationRoot,
+      'appsrc/middleware/01.auth.ts',
+      'export default (_c, next) => next();',
+    );
+    await source(applicationRoot, 'appsrc/email/_default.ts', 'export default () => {};');
+    await source(applicationRoot, 'durable-objects/counter.ts', 'export default {};');
     const config: VoidConfig = {
       sourceDir: 'appsrc',
       inference: { bindings: { db: false, kv: 'CACHE', email: false } },
@@ -153,9 +161,9 @@ describe('shared application analysis', () => {
     ]);
   });
 
-  it('infers Browser Run from void/image and honors inference.bindings.browser', () => {
-    const applicationRoot = root();
-    source(
+  it('infers Browser Run from void/image and honors inference.bindings.browser', async () => {
+    const applicationRoot = await root();
+    await source(
       applicationRoot,
       'routes/og.ts',
       'import { OgImageResponse } from "void/image"; export const GET = () => new OgImageResponse("");',
@@ -176,9 +184,9 @@ describe('shared application analysis', () => {
     ).toBe(false);
   });
 
-  it('ignores nested migrations managed by external tools', () => {
-    const applicationRoot = root();
-    source(
+  it('ignores nested migrations managed by external tools', async () => {
+    const applicationRoot = await root();
+    await source(
       applicationRoot,
       'db/migrations/20261127010000_init/migration.sql',
       'CREATE TABLE events (id TEXT);',
@@ -190,37 +198,37 @@ describe('shared application analysis', () => {
     expect(analysis.migrations).toEqual([]);
   });
 
-  it('includes migration-only database requirements without inventing source inference', () => {
-    const applicationRoot = root();
-    source(applicationRoot, 'db/migrations/001.sql', 'CREATE TABLE events (id TEXT);');
+  it('includes migration-only database requirements without inventing source inference', async () => {
+    const applicationRoot = await root();
+    await source(applicationRoot, 'db/migrations/001.sql', 'CREATE TABLE events (id TEXT);');
     const analysis = analyzeApplicationSync(applicationRoot, { config: { database: 'pg' } });
     expect(analysis.dialect).toBe('postgresql');
     expect(analysis.bindings.needsD1).toBe(false);
     expect(analysis.needsDatabase).toBe(true);
     expect(analysis.reasons.database).toEqual(['checked-in migrations need a Hyperdrive database']);
-    expect(analyzeApplicationSync(root(), { config: { database: 'mysql' } }).needsDatabase).toBe(
-      false,
-    );
+    expect(
+      analyzeApplicationSync(await root(), { config: { database: 'mysql' } }).needsDatabase,
+    ).toBe(false);
   });
 
-  it('filters source bindings and routes by environment while keeping stable WebSocket reservations', () => {
-    const applicationRoot = root();
-    source(
+  it('filters source bindings and routes by environment while keeping stable WebSocket reservations', async () => {
+    const applicationRoot = await root();
+    await source(
       applicationRoot,
       'routes/debug.dev.ts',
       'import { storage } from "void/storage"; export const GET = () => storage.list();',
     );
-    source(
+    await source(
       applicationRoot,
       'routes/index.prod.ts',
       'import { kv } from "void/kv"; export const GET = () => kv.get("key");',
     );
-    source(
+    await source(
       applicationRoot,
       'routes/chat.dev.ws.ts',
       'import { defineWebSocket } from "void/ws"; export default defineWebSocket({});',
     );
-    source(
+    await source(
       applicationRoot,
       'routes/chat.prod.ws.ts',
       'import { defineWebSocket } from "void/ws"; export default defineWebSocket({});',
@@ -238,10 +246,10 @@ describe('shared application analysis', () => {
     expect(prod.websockets[0]?.className).toBe(dev.websockets[0]?.className);
   });
 
-  it('infers directory middleware bindings in both environments', () => {
-    const applicationRoot = root();
-    source(applicationRoot, 'app/routes/admin/index.dev.ts', 'export const GET = () => {};');
-    source(
+  it('infers directory middleware bindings in both environments', async () => {
+    const applicationRoot = await root();
+    await source(applicationRoot, 'app/routes/admin/index.dev.ts', 'export const GET = () => {};');
+    await source(
       applicationRoot,
       'app/routes/admin/_middleware.ts',
       'import { getSandbox } from "void/sandbox"; import { kv } from "void/kv"; export default (c, next) => { c.set("getSandbox", getSandbox); c.set("kv", kv); return next(); };',
@@ -255,12 +263,12 @@ describe('shared application analysis', () => {
     expect(prod.bindings).toMatchObject({ needsSandbox: true, needsKV: true });
   });
 
-  it('uses framework directories by default and honors custom directories without losing src helpers', () => {
-    const applicationRoot = root();
-    source(applicationRoot, 'package.json', JSON.stringify({ dependencies: { astro: '*' } }));
-    source(applicationRoot, 'server/storage.ts', 'import { storage } from "void/storage";');
-    source(applicationRoot, 'features/cache.ts', 'import { kv } from "void/kv";');
-    source(applicationRoot, 'src/ai.ts', 'import { ai } from "void/ai";');
+  it('uses framework directories by default and honors custom directories without losing src helpers', async () => {
+    const applicationRoot = await root();
+    await source(applicationRoot, 'package.json', JSON.stringify({ dependencies: { astro: '*' } }));
+    await source(applicationRoot, 'server/storage.ts', 'import { storage } from "void/storage";');
+    await source(applicationRoot, 'features/cache.ts', 'import { kv } from "void/kv";');
+    await source(applicationRoot, 'src/ai.ts', 'import { ai } from "void/ai";');
     const detected = analyzeApplicationSync(applicationRoot, { config: {} });
     expect(detected.framework).toEqual({ name: 'astro', class: 'c' });
     expect(detected.bindings).toMatchObject({ needsR2: true, needsKV: false, needsAI: true });
@@ -270,9 +278,9 @@ describe('shared application analysis', () => {
     expect(custom.bindings).toMatchObject({ needsR2: false, needsKV: true, needsAI: true });
   });
 
-  it('keeps auth, Live and configured Sandbox when overriding an unrelated binding', () => {
-    const applicationRoot = root();
-    source(
+  it('keeps auth, Live and configured Sandbox when overriding an unrelated binding', async () => {
+    const applicationRoot = await root();
+    await source(
       applicationRoot,
       'src/features.ts',
       'import { auth } from "void/client"; import { defineLiveStream } from "void/live";',
@@ -290,8 +298,8 @@ describe('shared application analysis', () => {
     expect(analysis.needsDatabase).toBe(true);
   });
 
-  it('explains explicitly enabled resources without inventing source usage', () => {
-    const analysis = analyzeApplicationSync(root(), {
+  it('explains explicitly enabled resources without inventing source usage', async () => {
+    const analysis = analyzeApplicationSync(await root(), {
       config: {
         inference: {
           bindings: { db: 'CUSTOM_DB', kv: true, storage: true, ai: true, email: true },

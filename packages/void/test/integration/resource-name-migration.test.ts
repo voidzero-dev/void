@@ -1,12 +1,4 @@
-import {
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs';
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import spawn from 'cross-spawn';
@@ -65,35 +57,35 @@ afterEach(async () => {
   await runtime?.dispose();
   runtime = undefined;
   if (directory) {
-    rmSync(directory, { recursive: true, force: true });
+    await rm(directory, { recursive: true, force: true });
   }
 });
 
 describe('persistent resource names through generated Workers', () => {
   it('preserves deployed namespaces, migration history and actual state when pinning and moving code', async () => {
-    directory = mkdtempSync(join(tmpdir(), 'void-resource-name-'));
+    directory = await mkdtemp(join(tmpdir(), 'void-resource-name-'));
     const routesDirectory = join(directory, 'routes');
     const durableDirectory = join(directory, 'durable-objects');
     const output = join(directory, 'dist');
     const routeTable = join(directory, 'generated-routes.ts');
     const entry = join(directory, 'generated-worker.ts');
-    mkdirSync(durableDirectory);
-    mkdirSync(routesDirectory);
-    writeFileSync(
+    await mkdir(durableDirectory);
+    await mkdir(routesDirectory);
+    await writeFile(
       join(directory, 'void.config.ts'),
       'export default { cloudflare: { name: "resource-name-migration" } };\n',
     );
 
-    function writeSources(
+    async function writeSources(
       durableFile: string,
       roomFile: string,
       pinned: boolean,
       preserveLegacyKey = false,
-    ): void {
+    ): Promise<void> {
       const durablePath = join(durableDirectory, durableFile);
       const roomPath = join(routesDirectory, roomFile);
-      mkdirSync(dirname(roomPath), { recursive: true });
-      writeFileSync(
+      await mkdir(dirname(roomPath), { recursive: true });
+      await writeFile(
         durablePath,
         `import { defineDurableState } from ${JSON.stringify(runtimePath('durable/index.ts'))};
 export default defineDurableState({
@@ -105,7 +97,7 @@ export default defineDurableState({
   },
 });\n`,
       );
-      writeFileSync(
+      await writeFile(
         join(routesDirectory, 'counter.ts'),
         `import Counter from ${JSON.stringify(durablePath)};
 export async function GET(c) {
@@ -114,7 +106,7 @@ export async function GET(c) {
   return c.json(amount ? await counter.increment(Number(amount)) : await counter.read());
 }\n`,
       );
-      writeFileSync(
+      await writeFile(
         roomPath,
         `import { defineRoom } from ${JSON.stringify(runtimePath('ws/index.ts'))};
 const schema = { '~standard': { version: 1, vendor: 'fixture', validate: value => ({ value }) } };
@@ -142,19 +134,19 @@ export default defineRoom({
       syncWranglerDurableObjects(directory, durableObjects);
       syncWranglerWebSockets(directory, scan.websockets ?? []);
       const cloudflare = JSON.parse(
-        readFileSync(join(directory, '.void-wrangler.jsonc'), 'utf8'),
+        await readFile(join(directory, '.void-wrangler.jsonc'), 'utf8'),
       ) as {
         durable_objects: { bindings: Array<{ name: string; class_name: string }> };
       };
       const identity = {
-        config: readFileSync(join(directory, '.void-wrangler.jsonc'), 'utf8'),
-        lock: readFileSync(join(directory, 'void.lock.json'), 'utf8'),
+        config: await readFile(join(directory, '.void-wrangler.jsonc'), 'utf8'),
+        lock: await readFile(join(directory, 'void.lock.json'), 'utf8'),
         hostedClasses: buildVoidManifest({
           bindings: noBindings,
           webSockets: scan.websockets,
         }).websocket?.classes,
       };
-      writeFileSync(
+      await writeFile(
         routeTable,
         compileRouteTable(
           scan,
@@ -173,7 +165,7 @@ export default defineRoom({
           },
         ),
       );
-      writeFileSync(
+      await writeFile(
         entry,
         compileWorkerEntry({
           runtimeEnvPath: runtimePath('env/runtime.ts'),
@@ -233,7 +225,7 @@ export default defineRoom({
       return connectRoom(runtime!, path);
     }
 
-    writeSources('counter.ts', 'chat/[room].ws.ts', false);
+    await writeSources('counter.ts', 'chat/[room].ws.ts', false);
     const original = await buildAndStart();
     expect(original.durable).toMatchObject({
       bindingName: 'COUNTER',
@@ -254,16 +246,16 @@ export default defineRoom({
     expect(await connect('/chat/general')).toEqual({ visits: 1, id: 'room=general' });
     expect(await connect('/chat/other')).toEqual({ visits: 1, id: 'room=other' });
 
-    writeSources('counter.ts', 'chat/[room].ws.ts', true);
+    await writeSources('counter.ts', 'chat/[room].ws.ts', true);
     const pinned = await buildAndStart();
     expect(pinned.identity).toEqual(original.identity);
     expect(await counter()).toBe(7);
     expect(await counter('?instance=other')).toBe(2);
     expect(await connect('/chat/general')).toEqual({ visits: 2, id: 'room=general' });
 
-    rmSync(join(durableDirectory, 'counter.ts'));
-    rmSync(join(routesDirectory, 'chat'), { recursive: true });
-    writeSources('visits.ts', 'rooms/[room].ws.ts', true);
+    await rm(join(durableDirectory, 'counter.ts'));
+    await rm(join(routesDirectory, 'chat'), { recursive: true });
+    await writeSources('visits.ts', 'rooms/[room].ws.ts', true);
     const moved = await buildAndStart();
     expect(moved.identity).toEqual(original.identity);
     expect(moved.room.pattern).toBe('/rooms/:room');
@@ -277,8 +269,8 @@ export default defineRoom({
     // Drain the response before restarting workerd so disposal cannot wait on its open stream.
     await removedRoute.arrayBuffer();
 
-    rmSync(join(routesDirectory, 'rooms', '[room].ws.ts'));
-    writeSources('visits.ts', 'rooms/[id].ws.ts', true, true);
+    await rm(join(routesDirectory, 'rooms', '[room].ws.ts'));
+    await writeSources('visits.ts', 'rooms/[id].ws.ts', true, true);
     const parameterRenamed = await buildAndStart();
     expect(parameterRenamed.identity).toEqual(original.identity);
     expect(parameterRenamed.room.pattern).toBe('/rooms/:id');
@@ -290,35 +282,35 @@ export default defineRoom({
   it(
     'carries explicit names through a public Void plugin build into the running Worker',
     async () => {
-      directory = mkdtempSync(join(tmpdir(), 'void-named-resource-plugin-'));
-      mkdirSync(join(directory, 'durable-objects'));
-      mkdirSync(join(directory, 'routes', 'api'), { recursive: true });
-      mkdirSync(join(directory, 'routes', 'rooms'), { recursive: true });
+      directory = await mkdtemp(join(tmpdir(), 'void-named-resource-plugin-'));
+      await mkdir(join(directory, 'durable-objects'));
+      await mkdir(join(directory, 'routes', 'api'), { recursive: true });
+      await mkdir(join(directory, 'routes', 'rooms'), { recursive: true });
       const nodeModules = join(directory, 'node_modules');
-      mkdirSync(nodeModules);
+      await mkdir(nodeModules);
       // Link each package to its real directory so pnpm's relative workspace
       // links do not depend on the temporary app's ancestors on Windows.
       for (const [name, source] of [
         ['vite-plus', join(repository, 'node_modules/vite-plus')],
         ['void', join(repository, 'packages/void')],
       ]) {
-        symlinkSync(
-          realpathSync(source),
+        await symlink(
+          await realpath(source),
           join(nodeModules, name),
           process.platform === 'win32' ? 'junction' : 'dir',
         );
       }
-      writeFileSync(
+      await writeFile(
         join(directory, 'package.json'),
         JSON.stringify({ name: 'void-resource-name-fixture', private: true, type: 'module' }),
       );
-      writeFileSync(
+      await writeFile(
         join(directory, 'vite.config.ts'),
         `import { defineConfig } from 'vite-plus';
 import { voidPlugin } from 'void';
 export default defineConfig({ plugins: [voidPlugin()] });\n`,
       );
-      writeFileSync(
+      await writeFile(
         join(directory, 'void.config.ts'),
         `export default { cloudflare: {
   name: 'named-resource-plugin',
@@ -326,8 +318,11 @@ export default defineConfig({ plugins: [voidPlugin()] });\n`,
   compatibility_flags: ['nodejs_compat', 'web_socket_manual_reply_to_close'],
 } };\n`,
       );
-      writeFileSync(join(directory, 'index.html'), '<!doctype html><p>Named resource fixture</p>');
-      writeFileSync(
+      await writeFile(
+        join(directory, 'index.html'),
+        '<!doctype html><p>Named resource fixture</p>',
+      );
+      await writeFile(
         join(directory, 'durable-objects', 'visits.ts'),
         `import { defineDurableState } from 'void/durable';
 export default defineDurableState({
@@ -336,12 +331,12 @@ export default defineDurableState({
   methods: { increment(context) { return ++context.state.count; } },
 });\n`,
       );
-      writeFileSync(
+      await writeFile(
         join(directory, 'routes', 'api', 'counter.ts'),
         `import Counter from '../../durable-objects/visits';
 export async function GET(c) { return c.json(await Counter.get('global').increment()); }\n`,
       );
-      writeFileSync(
+      await writeFile(
         join(directory, 'routes', 'rooms', '[id].ws.ts'),
         `import { defineRoom } from 'void/ws';
 const schema = { '~standard': { version: 1, vendor: 'fixture', validate: value => ({ value }) } };
@@ -374,7 +369,7 @@ export default defineRoom({
       expect(result.status, result.output).toBe(0);
 
       const output = join(directory, 'dist', 'ssr');
-      const config = JSON.parse(readFileSync(join(output, 'wrangler.json'), 'utf8'));
+      const config = JSON.parse(await readFile(join(output, 'wrangler.json'), 'utf8'));
       expect(config.durable_objects.bindings).toEqual([
         { name: 'COUNTER', class_name: 'CounterDurableObject' },
         { name: 'ChatRoomWs', class_name: 'ChatRoomWs' },

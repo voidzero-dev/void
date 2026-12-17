@@ -1,10 +1,12 @@
 import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import { pathExists } from '../../../../test/path-exists.ts';
 import { pc } from '../../src/cli/output.ts';
 import { isProcessGroupRunning, runBehindSpinner, stopCommand } from '../../src/cli/subprocess.ts';
 
@@ -22,9 +24,9 @@ function sleepSync(ms: number): void {
  * script. Both add a line to the beats file every 10ms while they run. A
  * "stubborn" script goes on after SIGTERM.
  */
-function startCommand(script: 'polite' | 'stubborn'): ChildProcess {
+async function startCommand(script: 'polite' | 'stubborn'): Promise<ChildProcess> {
   const file = join(root, 'command.cjs');
-  writeFileSync(
+  await writeFile(
     file,
     `const { spawn } = require('node:child_process');
 const { appendFileSync } = require('node:fs');
@@ -49,8 +51,8 @@ setInterval(beat, 10);
 
 async function commandAndScriptRun(): Promise<void> {
   await vi.waitFor(
-    () => {
-      const lines = readFileSync(beats, 'utf8');
+    async () => {
+      const lines = await readFile(beats, 'utf8');
       expect(lines).toContain('command');
       expect(lines).toContain('script');
     },
@@ -60,19 +62,19 @@ async function commandAndScriptRun(): Promise<void> {
 
 /** Whether a process still adds lines, 150ms after `stopCommand` returned. */
 async function beatsGoOn(): Promise<boolean> {
-  const atReturn = readFileSync(beats, 'utf8');
+  const atReturn = await readFile(beats, 'utf8');
   await new Promise((resolve) => {
     setTimeout(resolve, 150);
   });
-  return readFileSync(beats, 'utf8') !== atReturn;
+  return (await readFile(beats, 'utf8')) !== atReturn;
 }
 
-beforeEach(() => {
-  root = mkdtempSync(join(tmpdir(), 'void-init-subprocess-'));
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), 'void-init-subprocess-'));
   beats = join(root, 'beats');
 });
 
-afterEach(() => {
+afterEach(async () => {
   for (const child of started.splice(0)) {
     try {
       process.kill(-child.pid!, 'SIGKILL');
@@ -80,14 +82,14 @@ afterEach(() => {
       // The test has stopped it.
     }
   }
-  rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 });
 
 it('finishes the spinner while a background process still has the output open', async () => {
   const release = join(root, 'release');
   const ready = join(root, 'ready');
   const done = join(root, 'done');
-  writeFileSync(
+  await writeFile(
     join(root, 'background.cjs'),
     `
     const fs = require('node:fs');
@@ -101,7 +103,7 @@ it('finishes the spinner while a background process still has the output open', 
     fs.writeFileSync('ready', '');
   `,
   );
-  writeFileSync(
+  await writeFile(
     join(root, 'installer.cjs'),
     `
     const { spawn } = require('node:child_process');
@@ -121,14 +123,14 @@ it('finishes the spinner while a background process still has the output open', 
     return result;
   });
   try {
-    await vi.waitFor(() => expect(existsSync(ready)).toBe(true), { timeout: 5000 });
+    await vi.waitFor(async () => expect(await pathExists(ready)).toBe(true), { timeout: 5000 });
     await vi.waitFor(() => expect(finished).toBe(true), { timeout: 1000 });
     expect((await result).status).toBe(0);
   } finally {
-    writeFileSync(release, '');
+    await writeFile(release, '');
     await result;
-    if (existsSync(ready)) {
-      await vi.waitFor(() => expect(existsSync(done)).toBe(true), { timeout: 3000 });
+    if (await pathExists(ready)) {
+      await vi.waitFor(async () => expect(await pathExists(done)).toBe(true), { timeout: 3000 });
     }
   }
 });
@@ -156,7 +158,7 @@ describe('colors in the saved output', () => {
       { cwd: root, env, outputPath },
     );
     expect(result.status).toBe(0);
-    return readFileSync(outputPath, 'utf8');
+    return await readFile(outputPath, 'utf8');
   }
 
   it('asks the command for colors when the terminal shows them', async () => {
@@ -169,7 +171,7 @@ describe('colors in the saved output', () => {
 
   it('keeps an explicit FORCE_COLOR or NO_COLOR', async () => {
     expect(await forceColorSeen(true, { FORCE_COLOR: '0' })).toBe('0');
-    rmSync(join(root, 'output.log'));
+    await rm(join(root, 'output.log'));
     expect(await forceColorSeen(true, { NO_COLOR: '1' })).toBe('undefined');
   });
 });
@@ -204,8 +206,8 @@ it.skipIf(process.platform === 'win32')('stops the command and rolls back on SIG
   let pgid: number | undefined;
   try {
     await vi.waitFor(
-      () => {
-        pgid = Number(readFileSync(ready, 'utf8'));
+      async () => {
+        pgid = Number(await readFile(ready, 'utf8'));
         expect(pgid).toBeGreaterThan(0);
       },
       { timeout: 4000 },
@@ -214,7 +216,7 @@ it.skipIf(process.platform === 'win32')('stops the command and rolls back on SIG
     await ended;
 
     expect(isProcessGroupRunning(pgid!)).toBe(false);
-    expect(existsSync(partial)).toBe(false);
+    expect(await pathExists(partial)).toBe(false);
   } finally {
     init.kill('SIGTERM');
     if (pgid && isProcessGroupRunning(pgid)) {
@@ -227,7 +229,7 @@ it.skipIf(process.platform === 'win32')('stops the command and rolls back on SIG
 // Windows has no process groups: init stops a command there with `taskkill`.
 describe.skipIf(process.platform === 'win32')('stopCommand (real processes)', () => {
   it('ends a command and what it started before it returns', async () => {
-    const child = startCommand('polite');
+    const child = await startCommand('polite');
     await commandAndScriptRun();
 
     const startedAt = performance.now();
@@ -240,7 +242,7 @@ describe.skipIf(process.platform === 'win32')('stopCommand (real processes)', ()
   });
 
   it('kills what goes on after SIGTERM when the time to end is over', async () => {
-    const child = startCommand('stubborn');
+    const child = await startCommand('stubborn');
     await commandAndScriptRun();
 
     const startedAt = performance.now();
@@ -272,7 +274,7 @@ describe.skipIf(process.platform === 'win32')('isProcessGroupRunning (real proce
 
   it.each(readers)(
     'does not count in %s a process that has exited but that Node has not collected',
-    (_reader, platform) => {
+    async (_reader, platform) => {
       const done = join(root, 'done');
       const child = spawn('sh', ['-c', 'echo done > "$0"', done], {
         detached: true,
@@ -280,7 +282,7 @@ describe.skipIf(process.platform === 'win32')('isProcessGroupRunning (real proce
       });
       started.push(child);
       // Wait without the event loop, as an `exit` listener does.
-      for (let waited = 0; !existsSync(done) && waited < 5000; waited += 10) {
+      for (let waited = 0; !(await pathExists(done)) && waited < 5000; waited += 10) {
         sleepSync(10);
       }
       sleepSync(100);

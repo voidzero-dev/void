@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { CloudflareOperation } from '@void/deploy-cloudflare';
@@ -144,17 +144,19 @@ function captureOutput(): { lines: Array<string>; restore: () => void } {
 }
 
 const roots: Array<string> = [];
-afterEach(() => {
+afterEach(async () => {
   for (const root of roots.splice(0)) {
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 });
 
-function project(rootConfig: Record<string, unknown>): { root: string; configPath: string } {
-  const root = mkdtempSync(join(tmpdir(), 'void-email-step-'));
+async function project(
+  rootConfig: Record<string, unknown>,
+): Promise<{ root: string; configPath: string }> {
+  const root = await mkdtemp(join(tmpdir(), 'void-email-step-'));
   roots.push(root);
   const configPath = join(root, '.void-wrangler.jsonc');
-  writeFileSync(configPath, JSON.stringify(rootConfig, null, 2));
+  await writeFile(configPath, JSON.stringify(rootConfig, null, 2));
   return { root, configPath };
 }
 
@@ -165,7 +167,7 @@ describe('runCloudflareEmailStep — sending-only app in CI', () => {
       send_email: [{ name: 'SEND_EMAIL' }],
       vars: { __VOID_EMAIL_FROM: FROM },
     };
-    const { root, configPath } = project(rootConfig);
+    const { root, configPath } = await project(rootConfig);
     const account = cpojerAccount();
     const output = captureOutput();
     let result: Awaited<ReturnType<typeof runCloudflareEmailStep>>;

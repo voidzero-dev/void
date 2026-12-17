@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vite-plus/test';
@@ -9,8 +9,8 @@ const CLI_ENTRY = join(PACKAGE_ROOT, 'dist', 'cli', 'cli.mjs');
 
 const roots: Array<string> = [];
 
-function createProject(): string {
-  const root = mkdtempSync(join(tmpdir(), 'void-cli-help-'));
+async function createProject(): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), 'void-cli-help-'));
   roots.push(root);
   return root;
 }
@@ -35,15 +35,15 @@ async function runVoid(
   };
 }
 
-afterEach(() => {
+afterEach(async () => {
   for (const root of roots.splice(0, roots.length)) {
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 });
 
 describe('void help (subprocess)', () => {
   it.each(['--help', '-h', 'help'])('prints global help through `void %s`', async (argument) => {
-    const root = createProject();
+    const root = await createProject();
     const { output, status } = await runVoid(root, [argument]);
 
     expect(status, output).toBe(0);
@@ -54,7 +54,7 @@ describe('void help (subprocess)', () => {
   });
 
   it('prints command help through `void help deploy`', async () => {
-    const root = createProject();
+    const root = await createProject();
     const { output, status } = await runVoid(root, ['help', 'deploy']);
 
     expect(status).toBe(0);
@@ -63,7 +63,7 @@ describe('void help (subprocess)', () => {
   });
 
   it('distinguishes destination auth from Void account auth in help', async () => {
-    const root = createProject();
+    const root = await createProject();
     const auth = await runVoid(root, ['auth', '--help']);
     const account = await runVoid(root, ['account', '--help']);
     expect(auth.status).toBe(0);
@@ -75,7 +75,7 @@ describe('void help (subprocess)', () => {
   });
 
   it('does not choose an auth destination silently in a non-interactive project', async () => {
-    const root = createProject();
+    const root = await createProject();
     const auth = await runVoid(root, ['auth', 'login']);
     expect(auth.status).toBe(1);
     expect(auth.output).toContain('No deployment destination is saved');
@@ -83,7 +83,7 @@ describe('void help (subprocess)', () => {
   });
 
   it('prints command help through `void deploy --help` without running deploy', async () => {
-    const root = createProject();
+    const root = await createProject();
     const { output, status } = await runVoid(root, ['deploy', '--help']);
 
     expect(status).toBe(0);
@@ -94,7 +94,7 @@ describe('void help (subprocess)', () => {
   });
 
   it('prints nested command help before parser validation', async () => {
-    const root = createProject();
+    const root = await createProject();
     const { output, status } = await runVoid(root, ['db', 'execute', '--help']);
 
     expect(status).toBe(0);
@@ -104,7 +104,7 @@ describe('void help (subprocess)', () => {
   });
 
   it('prints nested command help through group help syntax', async () => {
-    const root = createProject();
+    const root = await createProject();
     const { output, status } = await runVoid(root, ['db', 'help', 'execute']);
 
     expect(status).toBe(0);
@@ -113,7 +113,7 @@ describe('void help (subprocess)', () => {
   });
 
   it('prints project team and ownership-transfer help', async () => {
-    const root = createProject();
+    const root = await createProject();
     const team = await runVoid(root, ['project', 'team', 'invite', '--help']);
     expect(team.status).toBe(0);
     expect(team.output).toContain('registered email');
@@ -150,7 +150,7 @@ describe('void help (subprocess)', () => {
   });
 
   it('fails unknown help topics', async () => {
-    const root = createProject();
+    const root = await createProject();
     const { output, status } = await runVoid(root, ['help', 'missing']);
 
     expect(status).toBe(1);
@@ -158,7 +158,7 @@ describe('void help (subprocess)', () => {
   });
 
   it('fails unknown nested --help topics', async () => {
-    const root = createProject();
+    const root = await createProject();
     const { output, status } = await runVoid(root, ['db', 'stats', '--help']);
 
     expect(status).toBe(1);

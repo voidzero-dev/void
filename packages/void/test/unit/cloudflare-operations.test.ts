@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { mkdtemp, readFile, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -7,6 +7,7 @@ import {
   encodeCloudflareVersionMessage,
 } from '@void/deploy-cloudflare';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
+import { pathExists } from '../../../../test/path-exists.ts';
 import {
   activateCloudflareExistingVersion,
   changeCloudflareDomain,
@@ -71,9 +72,9 @@ function context(runWrangler: CloudflareOperationRunner): CloudflareOperationCon
   };
 }
 
-function project(config?: string): string {
-  const root = mkdtempSync(join(tmpdir(), 'void-cf-operations-'));
-  writeFileSync(
+async function project(config?: string): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), 'void-cf-operations-'));
+  await writeFile(
     join(root, 'wrangler.jsonc'),
     config ??
       '{\n  "name": "my-worker",\n  "account_id": "account-1",\n  "compatibility_date": "2026-02-24"\n}\n',
@@ -83,14 +84,14 @@ function project(config?: string): string {
 
 describe('Cloudflare operational parsing', () => {
   it('rolls back to an original version while preserving current triggers and settings', async () => {
-    const root = project();
+    const root = await project();
     let active = 'new';
-    const runner = vi.fn<CloudflareOperationRunner>((args) => {
+    const runner = vi.fn<CloudflareOperationRunner>(async (args) => {
       if (args.type === 'deployments.status') {
         return ok({ versions: [{ version_id: active, percentage: 100 }] });
       }
       if (args.type === 'versions.deploy') {
-        const config = JSON.parse(readFileSync(args.configPath!, 'utf8'));
+        const config = JSON.parse(await readFile(args.configPath!, 'utf8'));
         expect(config).toEqual({ account_id: 'account-1', name: 'my-worker' });
         expect(args).not.toHaveProperty('bypassDeploymentChecks');
         active = 'original';
@@ -107,14 +108,14 @@ describe('Cloudflare operational parsing', () => {
     expect(runner.mock.calls).toHaveLength(3);
   });
   it('uses traffic-only rollback when the active version is outside the recent version list', async () => {
-    const root = project();
+    const root = await project();
     let active = 'new-outside-list';
-    const runner = vi.fn<CloudflareOperationRunner>((args) => {
+    const runner = vi.fn<CloudflareOperationRunner>(async (args) => {
       if (args.type === 'deployments.status') {
         return ok({ versions: [{ version_id: active, percentage: 100 }] });
       }
       if (args.type === 'versions.deploy') {
-        const config = JSON.parse(readFileSync(args.configPath!, 'utf8'));
+        const config = JSON.parse(await readFile(args.configPath!, 'utf8'));
         expect(config).toEqual({ account_id: 'account-1', name: 'my-worker' });
         active = 'target';
         return ok();
@@ -485,7 +486,7 @@ describe('Cloudflare version operations', () => {
         ]);
       }
       if (args.type.startsWith('triggers.')) {
-        appliedTriggerConfig = JSON.parse(readFileSync(args.configPath!, 'utf8')) as Record<
+        appliedTriggerConfig = JSON.parse(await readFile(args.configPath!, 'utf8')) as Record<
           string,
           unknown
         >;
@@ -609,7 +610,7 @@ describe('Cloudflare version operations', () => {
 
 describe('Cloudflare D1 operations', () => {
   it('resolves the configured migration identity and executes remote SQL as JSON', async () => {
-    const root = project(`{
+    const root = await project(`{
   "name": "my-worker",
   "account_id": "account-1",
   "d1_databases": [{
@@ -642,7 +643,7 @@ describe('Cloudflare D1 operations', () => {
   });
 
   it("keeps each D1 statement's result apart", async () => {
-    const root = project(`{
+    const root = await project(`{
   "name": "my-worker",
   "account_id": "account-1",
   "d1_databases": [{ "binding": "DB", "database_name": "my-data", "database_id": "11111111-2222-3333-4444-555555555555" }]
@@ -676,15 +677,15 @@ describe('Cloudflare D1 operations', () => {
   ])('cleans up private SQL files (failure: $fail, bulk: $bulk)', async ({ fail, bulk }) => {
     const contents = "INSERT INTO messages VALUES ('測試');\n".repeat(4096);
     let file: string | undefined;
-    const runner = vi.fn<CloudflareOperationRunner>().mockImplementation((operation) => {
+    const runner = vi.fn<CloudflareOperationRunner>().mockImplementation(async (operation) => {
       expect(operation.type).toBe(bulk ? 'd1.import' : 'd1.execute');
       if ((operation.type !== 'd1.import' && operation.type !== 'd1.execute') || !operation.file) {
         throw new Error('Expected file import');
       }
       file = operation.file;
-      expect(readFileSync(file, 'utf8')).toBe(contents);
+      expect(await readFile(file, 'utf8')).toBe(contents);
       if (process.platform !== 'win32') {
-        expect(statSync(file).mode & 0o777).toBe(0o600);
+        expect((await stat(file)).mode & 0o777).toBe(0o600);
       }
       return fail ? { ...ok(), status: 1, stderr: 'Import rejected' } : ok([]);
     });
@@ -704,12 +705,12 @@ describe('Cloudflare D1 operations', () => {
       await expect(pending).resolves.toEqual(bulk ? undefined : []);
     }
     expect(file).toBeDefined();
-    expect(existsSync(file!)).toBe(false);
+    expect(await pathExists(file!)).toBe(false);
     expect(runner).toHaveBeenCalledTimes(1);
   });
 
-  it('leaves migrationsDir unset when the D1 binding has none', () => {
-    const root = project(`{
+  it('leaves migrationsDir unset when the D1 binding has none', async () => {
+    const root = await project(`{
   "name": "my-worker",
   "account_id": "account-1",
   "d1_databases": [{
@@ -786,8 +787,8 @@ describe('Cloudflare D1 operations', () => {
 });
 
 describe('Cloudflare custom domains', () => {
-  it('adds and removes a custom domain while preserving unrelated routes and comments', () => {
-    const root = project(`{
+  it('adds and removes a custom domain while preserving unrelated routes and comments', async () => {
+    const root = await project(`{
   "name": "my-worker",
   "account_id": "account-1",
   // Keep this route.
@@ -797,15 +798,15 @@ describe('Cloudflare custom domains', () => {
 }\n`);
     const added = updateWranglerCustomDomain(root, 'app.example.com', 'add');
     expect(added.domains.map((domain) => domain.pattern)).toEqual(['app.example.com']);
-    expect(readFileSync(join(root, 'wrangler.jsonc'), 'utf8')).toContain('// Keep this route.');
-    expect(readFileSync(join(root, 'wrangler.jsonc'), 'utf8')).toContain('api.example.com/*');
+    expect(await readFile(join(root, 'wrangler.jsonc'), 'utf8')).toContain('// Keep this route.');
+    expect(await readFile(join(root, 'wrangler.jsonc'), 'utf8')).toContain('api.example.com/*');
     const removed = updateWranglerCustomDomain(root, 'app.example.com', 'delete');
     expect(removed.domains).toEqual([]);
     expect(readWranglerCustomDomains(root).domains).toEqual([]);
   });
 
-  it('rejects a collision with an existing non-custom route', () => {
-    const root = project(
+  it('rejects a collision with an existing non-custom route', async () => {
+    const root = await project(
       '{"name":"my-worker","account_id":"account-1","routes":["app.example.com"]}',
     );
     expect(() => updateWranglerCustomDomain(root, 'app.example.com', 'add')).toThrow(
@@ -813,8 +814,8 @@ describe('Cloudflare custom domains', () => {
     );
   });
 
-  it('rejects a singular route instead of shadowing it with a routes array', () => {
-    const root = project(
+  it('rejects a singular route instead of shadowing it with a routes array', async () => {
+    const root = await project(
       '{"name":"my-worker","account_id":"account-1","route":"api.example.com/*"}',
     );
     expect(() => updateWranglerCustomDomain(root, 'app.example.com', 'add')).toThrow(
@@ -823,7 +824,7 @@ describe('Cloudflare custom domains', () => {
   });
 
   it('synchronizes domains without replaying cron, queue, or workflow triggers', async () => {
-    const root = project(`{
+    const root = await project(`{
   "name": "my-worker",
   "account_id": "account-1",
   "workers_dev": false,
@@ -832,8 +833,8 @@ describe('Cloudflare custom domains', () => {
   "workflows": [{ "name": "flow", "class_name": "Flow" }]
 }\n`);
     let deployedConfig: Record<string, unknown> | undefined;
-    const runner = vi.fn<CloudflareOperationRunner>((args) => {
-      deployedConfig = JSON.parse(readFileSync(args.configPath!, 'utf8')) as Record<
+    const runner = vi.fn<CloudflareOperationRunner>(async (args) => {
+      deployedConfig = JSON.parse(await readFile(args.configPath!, 'utf8')) as Record<
         string,
         unknown
       >;
@@ -857,10 +858,10 @@ describe('Cloudflare custom domains', () => {
   });
 
   it('restores the exact local and remote config on trigger failure', async () => {
-    const root = project(
+    const root = await project(
       '{"name":"my-worker","account_id":"account-1","routes":[{"pattern":"existing.example.com","custom_domain":true}]}',
     );
-    const before = readFileSync(join(root, 'wrangler.jsonc'), 'utf8');
+    const before = await readFile(join(root, 'wrangler.jsonc'), 'utf8');
     const runner = vi
       .fn<CloudflareOperationRunner>()
       .mockReturnValueOnce({ status: 1, stdout: '', stderr: 'not accepted' })
@@ -868,15 +869,15 @@ describe('Cloudflare custom domains', () => {
     await expect(changeCloudflareDomain(root, 'app.example.com', 'add', runner)).rejects.toThrow(
       'local config and remote triggers were restored',
     );
-    expect(readFileSync(join(root, 'wrangler.jsonc'), 'utf8')).toBe(before);
+    expect(await readFile(join(root, 'wrangler.jsonc'), 'utf8')).toBe(before);
     expect(runner).toHaveBeenCalledTimes(2);
   });
 
   it('reports uncertain remote route state when automatic restore also fails', async () => {
-    const root = project(
+    const root = await project(
       '{"name":"my-worker","account_id":"account-1","routes":[{"pattern":"existing.example.com","custom_domain":true}]}',
     );
-    const before = readFileSync(join(root, 'wrangler.jsonc'), 'utf8');
+    const before = await readFile(join(root, 'wrangler.jsonc'), 'utf8');
     const runner = vi.fn<CloudflareOperationRunner>().mockReturnValue({
       status: 1,
       stdout: '',
@@ -886,11 +887,11 @@ describe('Cloudflare custom domains', () => {
     await expect(changeCloudflareDomain(root, 'app.example.com', 'add', runner)).rejects.toThrow(
       'remote route state may be partially applied',
     );
-    expect(readFileSync(join(root, 'wrangler.jsonc'), 'utf8')).toBe(before);
+    expect(await readFile(join(root, 'wrangler.jsonc'), 'utf8')).toBe(before);
   });
 
   it('publishes an empty final domain set to the pinned Cloudflare API', async () => {
-    const root = project(
+    const root = await project(
       '{"name":"my-worker","account_id":"account-1","routes":[{"pattern":"app.example.com","custom_domain":true}]}',
     );
     vi.stubEnv('CLOUDFLARE_API_TOKEN', '');
@@ -914,10 +915,10 @@ describe('Cloudflare custom domains', () => {
   });
 
   it('restores the final domain when the authenticated clear operation is rejected', async () => {
-    const root = project(
+    const root = await project(
       '{"name":"my-worker","account_id":"account-1","routes":[{"pattern":"app.example.com","custom_domain":true}]}',
     );
-    const before = readFileSync(join(root, 'wrangler.jsonc'), 'utf8');
+    const before = await readFile(join(root, 'wrangler.jsonc'), 'utf8');
     const runner = vi
       .fn<CloudflareOperationRunner>()
       .mockResolvedValueOnce({
@@ -933,14 +934,14 @@ describe('Cloudflare custom domains', () => {
       'both the local config and remote triggers were restored',
     );
 
-    expect(readFileSync(join(root, 'wrangler.jsonc'), 'utf8')).toBe(before);
+    expect(await readFile(join(root, 'wrangler.jsonc'), 'utf8')).toBe(before);
     expect(runner).toHaveBeenCalledTimes(2);
     expect(runner.mock.calls[0]?.[0].type).toEqual('triggers.clear-domains');
     expect(runner.mock.calls[1]?.[0].type).toEqual('triggers.deploy');
   });
 
-  it('lists configured domains without an account mutation', () => {
-    const root = project(
+  it('lists configured domains without an account mutation', async () => {
+    const root = await project(
       '{"name":"my-worker","account_id":"account-1","routes":[{"pattern":"app.example.com","custom_domain":true}]}',
     );
     expect(listCloudflareDomains(root)).toEqual([

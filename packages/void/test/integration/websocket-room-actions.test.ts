@@ -1,4 +1,5 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { kCurrentWorker, Miniflare, convertV4MiniflareOptions } from 'miniflare';
@@ -69,10 +70,10 @@ describe('server-side room actions through the generated Worker', () => {
   beforeAll(async () => {
     const routesDir = join(temporary, 'routes');
     const middlewareDir = join(temporary, 'middleware');
-    mkdirSync(routesDir, { recursive: true });
-    mkdirSync(middlewareDir, { recursive: true });
+    await mkdir(routesDir, { recursive: true });
+    await mkdir(middlewareDir, { recursive: true });
 
-    writeFileSync(
+    await writeFile(
       join(routesDir, 'relay.ws.ts'),
       `const schema = { "~standard": { version: 1, vendor: "test", validate: (value) => ({ value }) } };
 export default {
@@ -126,22 +127,22 @@ export async function GET(c) {
   }
 }
 `;
-    writeFileSync(
+    await writeFile(
       join(routesDir, 'revoke.ts'),
       handler(
         'revokeSession(url.searchParams.get("session"), Number(url.searchParams.get("code") ?? 4001))',
       ),
     );
-    writeFileSync(
+    await writeFile(
       join(routesDir, 'broadcast.ts'),
       handler('broadcast(url.searchParams.get("text"))'),
     );
-    writeFileSync(join(routesDir, 'stats.ts'), handler('stats()'));
-    writeFileSync(join(routesDir, 'unknown.ts'), handler('missingAction()'));
+    await writeFile(join(routesDir, 'stats.ts'), handler('stats()'));
+    await writeFile(join(routesDir, 'unknown.ts'), handler('missingAction()'));
 
     // Observe the target's close event in workerd. Forwarding a server-initiated close
     // through Miniflare to Node adds about 10 seconds. The other clients stay in Node.
-    writeFileSync(
+    await writeFile(
       join(routesDir, 'revoke-connected.ts'),
       `export async function GET(c) {
   const url = new URL(c.req.url);
@@ -164,7 +165,7 @@ export async function GET(c) {
     );
 
     const roomImport = `import { getRoom } from ${JSON.stringify(roomRuntimePath)};`;
-    writeFileSync(
+    await writeFile(
       join(routesDir, 'assimilate.ts'),
       `${roomImport}
 export async function GET(c) {
@@ -176,7 +177,7 @@ export async function GET(c) {
 }
 `,
     );
-    writeFileSync(
+    await writeFile(
       join(routesDir, 'helpers.ts'),
       `export async function GET(c) {
   const namespace = c.env.RELAY_WS;
@@ -200,7 +201,7 @@ export async function GET(c) {
 }
 `,
     );
-    writeFileSync(
+    await writeFile(
       join(temporary, 'cron.ts'),
       `${roomImport}
 export const cron = "*/5 * * * *";
@@ -210,7 +211,7 @@ export default async function () {
 }
 `,
     );
-    writeFileSync(
+    await writeFile(
       join(temporary, 'queue.ts'),
       `${roomImport}
 export default async function (batch) {
@@ -259,7 +260,7 @@ export default async function (batch) {
       pages: { pages: [], layouts: [], namedLayouts: [] },
     };
 
-    writeFileSync(
+    await writeFile(
       routeTablePath,
       compileRouteTable(scan, routesDir, middlewareDir, temporary, temporary, null, {
         runtimeEnvPath,
@@ -270,7 +271,7 @@ export default async function (batch) {
         auth: null,
       }),
     );
-    writeFileSync(
+    await writeFile(
       workerPath,
       compileWorkerEntry({ webSocketClasses: ['RelayWs'], runtimeEnvPath, hasQueues: true }),
     );
@@ -315,7 +316,7 @@ export default async function (batch) {
 
   afterAll(async () => {
     await miniflare?.dispose();
-    rmSync(temporary, { recursive: true, force: true });
+    await rm(temporary, { recursive: true, force: true });
   });
 
   it('reports the same instance id and params a connected client sees', async () => {

@@ -12,6 +12,7 @@ import {
   utimes,
   writeFileSync,
 } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { parse as parseJsoncRaw } from 'jsonc-parser';
 import { toSlash } from 'pathslash';
@@ -65,8 +66,8 @@ export function setupProvisionTestDir(name: string): ProvisionTestDir {
     vi.stubEnv('CLOUDFLARE_ACCOUNT_ID', AMBIENT_ACCOUNT);
   });
 
-  afterEach(() => {
-    rmSync(tmpDir, { recursive: true, force: true });
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true });
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
   });

@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -24,11 +24,11 @@ const roots: Array<string> = [];
 const fakeStateKeys: Array<string> = [];
 const warnMock = vi.mocked(voidWarn);
 
-function createProjectRoot(options?: { schema?: boolean }): string {
-  const root = mkdtempSync(join(tmpdir(), 'void-drizzle-'));
+async function createProjectRoot(options?: { schema?: boolean }): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), 'void-drizzle-'));
   if (options?.schema !== false) {
-    mkdirSync(join(root, 'db'), { recursive: true });
-    writeFileSync(join(root, 'db', 'schema.ts'), 'export {};\n');
+    await mkdir(join(root, 'db'), { recursive: true });
+    await writeFile(join(root, 'db', 'schema.ts'), 'export {};\n');
   }
   roots.push(root);
   return root;
@@ -64,7 +64,7 @@ type ExecutableDbModule = {
 async function loadExecutableDbModule(
   dialect: 'postgresql' | 'mysql' | 'sqlite',
 ): Promise<{ module: ExecutableDbModule; state: FakeDatabaseState }> {
-  const root = createProjectRoot({ schema: dialect !== 'sqlite' });
+  const root = await createProjectRoot({ schema: dialect !== 'sqlite' });
   const plugin = drizzlePlugin(root, false, dialect, { forceVirtualDb: true });
   let code = loadVirtualModule(plugin.load, '\0virtual:void-db');
   const stateKey = `__void_db_scope_${dialect}_${crypto.randomUUID().replaceAll('-', '')}`;
@@ -114,7 +114,7 @@ function createDatabase(client) {
 `;
 
   if (dialect === 'sqlite') {
-    writeFileSync(
+    await writeFile(
       fakeDriverPath,
       `const state = ${stateExpression};
 export function drizzle(client) {
@@ -128,7 +128,7 @@ export function drizzle(client) {
       'import { drizzle } from "./fake-driver.mjs";',
     );
   } else if (dialect === 'postgresql') {
-    writeFileSync(
+    await writeFile(
       fakeDriverPath,
       `import { getRuntimeBinding as getTestRuntimeBinding } from ${JSON.stringify(envUrl)};
 const state = ${stateExpression};
@@ -153,7 +153,7 @@ export function drizzle(config) {
       `import { drizzle } from "./fake-driver.mjs";`,
     );
   } else {
-    writeFileSync(
+    await writeFile(
       fakeDriverPath,
       `import { getRuntimeBinding as getTestRuntimeBinding } from ${JSON.stringify(envUrl)};
 const state = ${stateExpression};
@@ -188,8 +188,8 @@ export function drizzle(config) {
     (_match, imports: string) =>
       `import { ${imports} } from ${JSON.stringify(new URL('../../src/runtime/db/session.ts', import.meta.url).href)};`,
   );
-  writeFileSync(join(root, 'virtual-db.mjs'), code);
-  writeFileSync(
+  await writeFile(join(root, 'virtual-db.mjs'), code);
+  await writeFile(
     join(root, 'harness.mjs'),
     `import { db, createDb } from "./virtual-db.mjs";
 import { withRuntimeEnv } from ${JSON.stringify(envUrl)};
@@ -211,7 +211,7 @@ async function loadDriverDbModule(dialect: 'postgresql' | 'mysql'): Promise<{
   db: { select(): { from(table: unknown): DriverQuery } };
   clients: Array<{ end(): unknown }>;
 }> {
-  const root = createProjectRoot({ schema: false });
+  const root = await createProjectRoot({ schema: false });
   const plugin = drizzlePlugin(root, false, dialect, { forceVirtualDb: true });
   const envUrl = new URL('../../src/runtime/env/runtime.ts', import.meta.url).href;
   const clientsKey = `__void_db_clients_${dialect}_${crypto.randomUUID().replaceAll('-', '')}`;
@@ -232,7 +232,7 @@ function drizzle(config) {
       /^import \{ (getRuntimeBinding, getRuntimeRequestResource) \} from .*;$/m,
       (_match, imports: string) => `import { ${imports} } from ${JSON.stringify(envUrl)};`,
     );
-  writeFileSync(join(root, 'virtual-db.mjs'), code);
+  await writeFile(join(root, 'virtual-db.mjs'), code);
   const module = (await import(
     `${pathToFileURL(join(root, 'virtual-db.mjs')).href}?test=${crypto.randomUUID()}`
   )) as { db: Awaited<ReturnType<typeof loadDriverDbModule>>['db'] };
@@ -252,22 +252,22 @@ type MySqlDbModule = {
 };
 
 async function loadMySqlDbModule(): Promise<MySqlDbModule> {
-  const root = createProjectRoot();
+  const root = await createProjectRoot();
   const plugin = drizzlePlugin(root, false, 'mysql', { forceVirtualDb: true });
   const envUrl = new URL('../../src/runtime/env/runtime.ts', import.meta.url).href;
   const code = loadVirtualModule(plugin.load, '\0virtual:void-db').replace(
     /^import \{ (getRuntimeBinding, getRuntimeRequestResource) \} from .*;$/m,
     (_match, imports: string) => `import { ${imports} } from ${JSON.stringify(envUrl)};`,
   );
-  writeFileSync(join(root, 'virtual-db.mjs'), code);
+  await writeFile(join(root, 'virtual-db.mjs'), code);
   return import(
     `${pathToFileURL(join(root, 'virtual-db.mjs')).href}?test=${crypto.randomUUID()}`
   ) as Promise<MySqlDbModule>;
 }
 
-afterEach(() => {
+afterEach(async () => {
   for (const root of roots.splice(0, roots.length)) {
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
   for (const key of fakeStateKeys.splice(0, fakeStateKeys.length)) {
     delete (globalThis as Record<string, unknown>)[key];
@@ -422,12 +422,12 @@ describe('drizzlePlugin db typing generation', () => {
     expect(clients).toEqual([]);
   });
 
-  it('keeps sqlite projects on the D1 internal db entry', () => {
-    const root = createProjectRoot();
+  it('keeps sqlite projects on the D1 internal db entry', async () => {
+    const root = await createProjectRoot();
 
     drizzlePlugin(root, false, 'sqlite');
 
-    const dts = readFileSync(join(root, '.void', 'db.d.ts'), 'utf8');
+    const dts = await readFile(join(root, '.void', 'db.d.ts'), 'utf8');
     expect(dts).toContain('import type { DrizzleD1Database } from "void/_db";');
     expect(dts).toContain('options?: { session?: DbSessionStart }');
     expect(dts).toContain('export type { DbSessionStart } from "void/_db";');
@@ -438,12 +438,12 @@ describe('drizzlePlugin db typing generation', () => {
   });
 
   it.each([false, true])('typechecks generated D1 session helpers (schema: %s)', async (schema) => {
-    const root = createProjectRoot({ schema });
+    const root = await createProjectRoot({ schema });
     const sqliteCore = JSON.stringify(
       fileURLToPath(import.meta.resolve('drizzle-orm/sqlite-core')),
     );
     if (schema) {
-      writeFileSync(
+      await writeFile(
         join(root, 'db/schema.ts'),
         `import { integer, sqliteTable } from ${sqliteCore};
 export const profile = sqliteTable('profile', { id: integer('id').primaryKey() });
@@ -451,13 +451,13 @@ export const profile = sqliteTable('profile', { id: integer('id').primaryKey() }
       );
     }
     drizzlePlugin(root, false, 'sqlite', { forceVirtualDb: true });
-    symlinkSync(
+    await symlink(
       fileURLToPath(new URL('../../../../node_modules', import.meta.url)),
       join(root, 'node_modules'),
     );
-    writeFileSync(join(root, 'package.json'), '{"type":"module"}');
+    await writeFile(join(root, 'package.json'), '{"type":"module"}');
     const fixture = join(root, 'session-inputs.ts');
-    writeFileSync(
+    await writeFile(
       fixture,
       `
 import { integer, sqliteTable } from ${sqliteCore};
@@ -500,7 +500,7 @@ setSession({ bookmark: undefined });
 createDb(binding, { session: { bookmark: null } });
 `,
     );
-    writeFileSync(
+    await writeFile(
       join(root, 'tsconfig.json'),
       JSON.stringify({
         compilerOptions: {
@@ -534,12 +534,12 @@ createDb(binding, { session: { bookmark: null } });
     expect(result.status, `${result.error ?? ''}${result.stdout}${result.stderr}`).toBe(0);
   });
 
-  it('keeps postgres-only types off the shared db runtime entry', () => {
-    const root = createProjectRoot();
+  it('keeps postgres-only types off the shared db runtime entry', async () => {
+    const root = await createProjectRoot();
 
     drizzlePlugin(root, false, 'postgresql');
 
-    const dts = readFileSync(join(root, '.void', 'db.d.ts'), 'utf8');
+    const dts = await readFile(join(root, '.void', 'db.d.ts'), 'utf8');
     expect(dts).toContain('import type { NodePgDatabase } from "void/_db-pg";');
     expect(dts).toContain('export type { NodePgDatabase } from "void/_db-pg";');
     expect(dts).toContain(
@@ -549,24 +549,24 @@ createDb(binding, { session: { bookmark: null } });
 
   it.each(['sqlite', 'postgresql', 'mysql'] as const)(
     'exports Drizzle query types from the %s database types',
-    (dialect) => {
-      const root = createProjectRoot();
+    async (dialect) => {
+      const root = await createProjectRoot();
 
       drizzlePlugin(root, false, dialect);
 
-      const dts = readFileSync(join(root, '.void', 'db.d.ts'), 'utf8');
+      const dts = await readFile(join(root, '.void', 'db.d.ts'), 'utf8');
       expect(dts).toContain(
         'export type { AnyColumn, SQL, SQLWrapper, BatchItem } from "void/_db";',
       );
     },
   );
 
-  it('generates MySQL database types from the dedicated runtime entry', () => {
-    const root = createProjectRoot();
+  it('generates MySQL database types from the dedicated runtime entry', async () => {
+    const root = await createProjectRoot();
 
     drizzlePlugin(root, false, 'mysql');
 
-    const dts = readFileSync(join(root, '.void', 'db.d.ts'), 'utf8');
+    const dts = await readFile(join(root, '.void', 'db.d.ts'), 'utf8');
     expect(dts).toContain('import type { MySql2Database } from "void/_db-mysql";');
     expect(dts).toContain('export type { MySql2Database } from "void/_db-mysql";');
   });
@@ -701,8 +701,8 @@ createDb(binding, { session: { bookmark: null } });
   it.each([
     ['mysql', 'mysql2'],
     ['postgresql', 'pg'],
-  ] as const)('leaves the %s driver import to drizzle', (dialect, driver) => {
-    const root = createProjectRoot();
+  ] as const)('leaves the %s driver import to drizzle', async (dialect, driver) => {
+    const root = await createProjectRoot();
     const plugin = drizzlePlugin(root, false, dialect);
 
     const code = loadVirtualModule(plugin.load, '\0virtual:void-db');
@@ -724,15 +724,15 @@ createDb(binding, { session: { bookmark: null } });
   it.each([true, false])(
     'gives drizzle a mysql2 pool with eval disabled (schema: %s)',
     async (hasSchema) => {
-      const root = createProjectRoot({ schema: hasSchema });
+      const root = await createProjectRoot({ schema: hasSchema });
       const plugin = drizzlePlugin(root, false, 'mysql', { forceVirtualDb: true });
       const envUrl = new URL('../../src/runtime/env/runtime.ts', import.meta.url).href;
       const code = loadVirtualModule(plugin.load, '\0virtual:void-db').replace(
         /^import \{ (getRuntimeBinding, getRuntimeRequestResource) \} from .*;$/m,
         (_match, imports: string) => `import { ${imports} } from ${JSON.stringify(envUrl)};`,
       );
-      writeFileSync(join(root, 'virtual-db.mjs'), code);
-      writeFileSync(
+      await writeFile(join(root, 'virtual-db.mjs'), code);
+      await writeFile(
         join(root, 'harness.mjs'),
         `import { db, createDb } from "./virtual-db.mjs";
 import { withRuntimeEnv } from ${JSON.stringify(envUrl)};
@@ -826,15 +826,15 @@ export const requestPoolConfig = (env) =>
   it.each([true, false])(
     'gives drizzle a pg pool with the request options (schema: %s)',
     async (hasSchema) => {
-      const root = createProjectRoot({ schema: hasSchema });
+      const root = await createProjectRoot({ schema: hasSchema });
       const plugin = drizzlePlugin(root, false, 'postgresql', { forceVirtualDb: true });
       const envUrl = new URL('../../src/runtime/env/runtime.ts', import.meta.url).href;
       const code = loadVirtualModule(plugin.load, '\0virtual:void-db').replace(
         /^import \{ (getRuntimeBinding, getRuntimeRequestResource) \} from .*;$/m,
         (_match, imports: string) => `import { ${imports} } from ${JSON.stringify(envUrl)};`,
       );
-      writeFileSync(join(root, 'virtual-db.mjs'), code);
-      writeFileSync(
+      await writeFile(join(root, 'virtual-db.mjs'), code);
+      await writeFile(
         join(root, 'harness.mjs'),
         `import { db } from "./virtual-db.mjs";
 import { withRuntimeEnv } from ${JSON.stringify(envUrl)};
@@ -862,8 +862,8 @@ export const requestPoolOptions = (env) =>
     },
   );
 
-  it('serves schema imports of void/db from an operator-only virtual module', () => {
-    const root = createProjectRoot();
+  it('serves schema imports of void/db from an operator-only virtual module', async () => {
+    const root = await createProjectRoot();
     const plugin = drizzlePlugin(root, false, 'sqlite');
     const schemaPath = join(root, 'db', 'schema.ts');
     const resolveId = getHookHandler(plugin.resolveId) as (
@@ -888,10 +888,10 @@ export const requestPoolOptions = (env) =>
 
   it.each(['sqlite', 'postgresql', 'mysql'] as const)(
     'exports the %s SQL helpers before void/db imports the schema',
-    (dialect) => {
+    async (dialect) => {
       // A table file that db/schema.ts re-exports from outside db/ imports this module while
       // it loads the schema. Vite SSR runs imports in source order (#472).
-      const root = createProjectRoot();
+      const root = await createProjectRoot();
       const plugin = drizzlePlugin(root, false, dialect);
 
       const code = loadVirtualModule(plugin.load, '\0virtual:void-db').trim();
@@ -901,9 +901,9 @@ export const requestPoolOptions = (env) =>
     },
   );
 
-  it('treats files in db/schema/ beside db/schema.ts as schema files', () => {
+  it('treats files in db/schema/ beside db/schema.ts as schema files', async () => {
     // `void gen model` writes db/schema/<name>.ts and re-exports it from db/schema.ts.
-    const root = createProjectRoot();
+    const root = await createProjectRoot();
     const plugin = drizzlePlugin(root, false, 'sqlite');
     const resolveId = getHookHandler(plugin.resolveId) as (
       this: { environment: { name: string } },
@@ -919,8 +919,8 @@ export const requestPoolOptions = (env) =>
     expect(resolve(join(root, 'routes', 'api', 'todos', 'index.ts'))).toBe('\0virtual:void-db');
   });
 
-  it('can virtualize void/db without a user schema when forced', () => {
-    const root = createProjectRoot({ schema: false });
+  it('can virtualize void/db without a user schema when forced', async () => {
+    const root = await createProjectRoot({ schema: false });
     const plugin = drizzlePlugin(root, false, 'postgresql', { forceVirtualDb: true });
     const resolveId = getHookHandler(plugin.resolveId) as (
       this: { environment: { name: string } },
@@ -934,11 +934,11 @@ export const requestPoolOptions = (env) =>
 
     expect(resolved).toBe('\0virtual:void-db');
 
-    const dts = readFileSync(join(root, '.void', 'db.d.ts'), 'utf8');
+    const dts = await readFile(join(root, '.void', 'db.d.ts'), 'utf8');
     expect(dts).toContain('NodePgDatabase<Record<string, never>>');
     expect(dts).not.toContain('@schema');
 
-    const tsconfig = JSON.parse(readFileSync(join(root, '.void', 'tsconfig.json'), 'utf8'));
+    const tsconfig = JSON.parse(await readFile(join(root, '.void', 'tsconfig.json'), 'utf8'));
     expect(tsconfig.compilerOptions.paths['void/db']).toEqual(['./db.d.ts']);
     expect(tsconfig.compilerOptions.paths['@schema']).toBeUndefined();
 
@@ -948,26 +948,31 @@ export const requestPoolOptions = (env) =>
   });
 
   // The package's own void/db is a D1 client, which never fits these dialects.
-  it.each(['postgresql', 'mysql'] as const)('serves the %s void/db without a schema', (dialect) => {
-    const root = createProjectRoot({ schema: false });
-    const plugin = drizzlePlugin(root, false, dialect);
-    const resolveId = getHookHandler(plugin.resolveId) as (
-      this: { environment: { name: string } },
-      source: string,
-      importer: string | undefined,
-      options: { isEntry: boolean },
-    ) => string | undefined;
+  it.each(['postgresql', 'mysql'] as const)(
+    'serves the %s void/db without a schema',
+    async (dialect) => {
+      const root = await createProjectRoot({ schema: false });
+      const plugin = drizzlePlugin(root, false, dialect);
+      const resolveId = getHookHandler(plugin.resolveId) as (
+        this: { environment: { name: string } },
+        source: string,
+        importer: string | undefined,
+        options: { isEntry: boolean },
+      ) => string | undefined;
 
-    expect(
-      resolveId.call({ environment: { name: 'ssr' } }, 'void/db', undefined, { isEntry: false }),
-    ).toBe('\0virtual:void-db');
-    expect(readFileSync(join(root, '.void', 'db.d.ts'), 'utf8')).toContain('Record<string, never>');
-  });
+      expect(
+        resolveId.call({ environment: { name: 'ssr' } }, 'void/db', undefined, { isEntry: false }),
+      ).toBe('\0virtual:void-db');
+      expect(await readFile(join(root, '.void', 'db.d.ts'), 'utf8')).toContain(
+        'Record<string, never>',
+      );
+    },
+  );
 
   // Nitro bundles a Nuxt or Analog server build's output with the server routes, and serves
   // them all one void/db: the app's through `void/nitro`, or the package's, which names it.
-  it('leaves a PostgreSQL or MySQL void/db to Nitro in a Nitro framework build', () => {
-    const root = createProjectRoot();
+  it('leaves a PostgreSQL or MySQL void/db to Nitro in a Nitro framework build', async () => {
+    const root = await createProjectRoot();
     const schemaPath = join(root, 'db', 'schema.ts');
     const resolveIn = (
       dialect: 'sqlite' | 'postgresql' | 'mysql',
@@ -995,8 +1000,8 @@ export const requestPoolOptions = (env) =>
     expect(resolveIn('postgresql', 'build', schemaPath)).toBe('\0virtual:void-db-schema');
   });
 
-  it('uses a custom D1 binding name in the sqlite virtual module', () => {
-    const root = createProjectRoot({ schema: false });
+  it('uses a custom D1 binding name in the sqlite virtual module', async () => {
+    const root = await createProjectRoot({ schema: false });
     const plugin = drizzlePlugin(root, false, 'sqlite', {
       d1BindingName: 'myapp_db',
       forceVirtualDb: true,
@@ -1018,18 +1023,18 @@ export const requestPoolOptions = (env) =>
     expect(code).not.toContain('createD1SessionAccess("DB")');
   });
 
-  it('can keep void/db off tsconfig paths for metaframeworks that materialize aliases', () => {
-    const root = createProjectRoot();
+  it('can keep void/db off tsconfig paths for metaframeworks that materialize aliases', async () => {
+    const root = await createProjectRoot();
 
     drizzlePlugin(root, false, 'sqlite', { redirectDbTypePaths: false });
 
-    const tsconfig = JSON.parse(readFileSync(join(root, '.void', 'tsconfig.json'), 'utf8'));
+    const tsconfig = JSON.parse(await readFile(join(root, '.void', 'tsconfig.json'), 'utf8'));
     expect(tsconfig.compilerOptions.paths['void/db']).toBeUndefined();
     expect(tsconfig.compilerOptions.paths['@schema']).toEqual(['../db/schema.ts']);
   });
 
   it('warns when a sqlite schema has neither migrations nor a pushed local database', async () => {
-    const root = createProjectRoot();
+    const root = await createProjectRoot();
     const plugin = drizzlePlugin(root, false, 'sqlite');
     const configureServer = getHookHandler(plugin.configureServer) as (
       server: unknown,
@@ -1043,10 +1048,10 @@ export const requestPoolOptions = (env) =>
   });
 
   it('does not warn after void db push has created local sqlite tables', async () => {
-    const root = createProjectRoot();
+    const root = await createProjectRoot();
     const persistRoot = join(root, 'local-state');
     const dbPath = getMiniflareDatabasePath(persistRoot, 'local');
-    mkdirSync(dirname(dbPath), { recursive: true });
+    await mkdir(dirname(dbPath), { recursive: true });
     const db = await openSqliteDatabase(dbPath);
     try {
       db.exec('CREATE TABLE users (id TEXT PRIMARY KEY)');
@@ -1065,11 +1070,11 @@ export const requestPoolOptions = (env) =>
   });
 
   it('checks schema state using the configured local D1 database ID', async () => {
-    const root = createProjectRoot();
+    const root = await createProjectRoot();
     const persistRoot = join(root, 'local-state');
     const databaseId = 'configured-preview-id';
     const dbPath = getMiniflareDatabasePath(persistRoot, databaseId);
-    mkdirSync(dirname(dbPath), { recursive: true });
+    await mkdir(dirname(dbPath), { recursive: true });
     const db = await openSqliteDatabase(dbPath);
     try {
       db.exec('CREATE TABLE users (id TEXT PRIMARY KEY)');

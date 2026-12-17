@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -7,7 +7,7 @@ import { spawnAsync } from '../../../../test/child-process.ts';
 import { generateRouteTypes } from '../../src/codegen/route-types.ts';
 
 it('preserves tuples and JSON omissions in generated typed fetch responses', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'void-route-response-types-'));
+  const root = await mkdtemp(join(tmpdir(), 'void-route-response-types-'));
   const voidDist = join(import.meta.dirname, '..', '..', 'dist');
   const { dts } = generateRouteTypes(
     {
@@ -180,8 +180,8 @@ await fetch('/api/serialization', { method: 'POST', body: { name: 42 } });
 
   try {
     for (const [path, content] of Object.entries(files)) {
-      mkdirSync(dirname(join(root, path)), { recursive: true });
-      writeFileSync(join(root, path), content);
+      await mkdir(dirname(join(root, path)), { recursive: true });
+      await writeFile(join(root, path), content);
     }
     const tsrs = join(
       dirname(createRequire(import.meta.url).resolve('tsrs/package.json')),
@@ -194,6 +194,6 @@ await fetch('/api/serialization', { method: 'POST', body: { name: 42 } });
     expect(result.error).toBeUndefined();
     expect(result.status, result.stdout + result.stderr).toBe(0);
   } finally {
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 });

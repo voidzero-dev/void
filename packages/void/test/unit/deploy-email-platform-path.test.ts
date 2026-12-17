@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { packageFixturePath } from '../../../../test/fixture-dir.ts';
@@ -90,13 +90,13 @@ vi.mock('../../src/cli/client', () => ({
 
 const tmpDir = packageFixturePath(import.meta.dirname, '.tmp-deploy-email-platform-path');
 
-function makeProject(files: Record<string, string>): string {
-  rmSync(tmpDir, { recursive: true, force: true });
-  mkdirSync(tmpDir, { recursive: true });
+async function makeProject(files: Record<string, string>): Promise<string> {
+  await rm(tmpDir, { recursive: true, force: true });
+  await mkdir(tmpDir, { recursive: true });
   for (const [rel, content] of Object.entries(files)) {
     const abs = join(tmpDir, rel);
-    mkdirSync(dirname(abs), { recursive: true });
-    writeFileSync(abs, content);
+    await mkdir(dirname(abs), { recursive: true });
+    await writeFile(abs, content);
   }
   return tmpDir;
 }
@@ -115,8 +115,8 @@ beforeEach(() => {
   mockPreflight.mockRejectedValue(new Error('stop-here: reached the managed upload'));
 });
 
-afterEach(() => {
-  rmSync(tmpDir, { recursive: true, force: true });
+afterEach(async () => {
+  await rm(tmpDir, { recursive: true, force: true });
 });
 
 describe('managed `void deploy` never runs the native Cloudflare email step', () => {
@@ -124,7 +124,7 @@ describe('managed `void deploy` never runs the native Cloudflare email step', ()
     // `dist/ssr` stands in for a built worker so `skipBuild` gets past the output check without
     // running Vite; the path then runs config, inference (which sees the `void/email` import),
     // the migration gates, and asset collection before its first upload call, `preflight`.
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'myapp' }),
       'void.json': JSON.stringify({ email: { from: 'noreply@mail.acme.com' } }),
       'routes/index.ts': `import { sendEmail } from 'void/email';\nexport const GET = () => sendEmail({});`,

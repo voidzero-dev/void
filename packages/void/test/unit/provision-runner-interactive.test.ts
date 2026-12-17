@@ -1,5 +1,5 @@
 import type { ChildProcess } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { CloudflareOperation } from '@void/deploy-cloudflare';
@@ -7,19 +7,19 @@ import { afterEach, expect, it } from 'vite-plus/test';
 import { createDefaultRunWrangler } from '../../src/cli/provision.ts';
 
 const directories: Array<string> = [];
-afterEach(() => {
+afterEach(async () => {
   for (const directory of directories.splice(0)) {
-    rmSync(directory, { recursive: true, force: true });
+    await rm(directory, { recursive: true, force: true });
   }
 });
 
 // A stand-in for the operation process: it writes a result envelope unless the
 // operation is interactive, which writes to the terminal instead.
 async function runWith(operation: CloudflareOperation) {
-  const directory = mkdtempSync(join(tmpdir(), 'void-runner-interactive-'));
+  const directory = await mkdtemp(join(tmpdir(), 'void-runner-interactive-'));
   directories.push(directory);
   const entry = join(directory, 'operation.mjs');
-  writeFileSync(
+  await writeFile(
     entry,
     `const operation = JSON.parse(process.argv[2]);
 if (!operation.interactive) {

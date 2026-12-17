@@ -137,7 +137,7 @@ function httpErrorsSuite(mode: HttpErrorsMode): void {
   }
 
   beforeAll(async () => {
-    playground = createIsolatedPlayground(repository, 'playground/http-errors');
+    playground = await createIsolatedPlayground(repository, 'playground/http-errors');
     if (mode === 'production') {
       const build = spawn.sync('vp', ['build'], {
         cwd: playground.root,

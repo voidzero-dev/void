@@ -1,8 +1,9 @@
-import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { isWorkerManifestWithFlags, validateManifestShape } from '@void/deploy-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import { pathExists } from '../../../../test/path-exists.ts';
 import type { PlatformClient } from '../../src/cli/client.ts';
 import { runFrameworkDeploy } from '../../src/cli/deploy-managed-framework.ts';
 import { runFullDeploy } from '../../src/cli/deploy-managed-full.ts';
@@ -67,8 +68,8 @@ const builtWorker = {
 };
 let root: string;
 
-beforeEach(() => {
-  root = mkdtempSync(join(tmpdir(), 'void-managed-browser-'));
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), 'void-managed-browser-'));
   upload.mockClear();
   requireCapability.mockReset();
   requireFlagsSupport.mockReset();
@@ -78,15 +79,15 @@ beforeEach(() => {
   preflight.mockClear();
 });
 
-afterEach(() => {
-  rmSync(root, { recursive: true, force: true });
+afterEach(async () => {
+  await rm(root, { recursive: true, force: true });
 });
 
-function writeProjectFiles(files: Record<string, string>) {
+async function writeProjectFiles(files: Record<string, string>) {
   for (const [path, content] of Object.entries(files)) {
     const file = join(root, path);
-    mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file, content);
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, content);
   }
 }
 
@@ -97,7 +98,7 @@ async function deployedManifest(
   route = 'export const GET = () => "ok";',
   skipBuild = true,
 ) {
-  writeProjectFiles({
+  await writeProjectFiles({
     'package.json': '{"name":"managed-browser"}',
     'void.json': JSON.stringify(config),
     'routes/index.ts': route,
@@ -155,7 +156,7 @@ describe.each([
     async ({ config, files, skipBuild }) => {
       const unavailable = new Error('Platform capability unavailable');
       check.mockRejectedValueOnce(unavailable);
-      writeProjectFiles({ 'package.json': '{"name":"managed-browser"}', ...files });
+      await writeProjectFiles({ 'package.json': '{"name":"managed-browser"}', ...files });
 
       await expect(
         runFullDeploy(
@@ -168,7 +169,7 @@ describe.each([
         ),
       ).rejects.toBe(unavailable);
       expect(check).toHaveBeenCalledOnce();
-      expect(existsSync(join(root, 'built'))).toBe(false);
+      expect(await pathExists(join(root, 'built'))).toBe(false);
       expect(createPrerenderToken).not.toHaveBeenCalled();
       expect(getResources).not.toHaveBeenCalled();
       expect(provisionDatabase).not.toHaveBeenCalled();
@@ -192,7 +193,7 @@ it.each([false, true])(
       ),
     ).rejects.toBe(unavailable);
     expect(requireFlagsSupport).toHaveBeenCalledOnce();
-    expect(existsSync(join(root, 'built'))).toBe(false);
+    expect(await pathExists(join(root, 'built'))).toBe(false);
     expect(getResources).not.toHaveBeenCalled();
     expect(preflight).not.toHaveBeenCalled();
     expect(upload).not.toHaveBeenCalled();
@@ -294,7 +295,7 @@ describe.each(['void', 'framework'] as const)('managed %s deployment with Images
         false,
       ),
     ).rejects.toThrow('This Void platform does not enable Cloudflare Images');
-    expect(existsSync(join(root, 'built'))).toBe(false);
+    expect(await pathExists(join(root, 'built'))).toBe(false);
     expect(upload).not.toHaveBeenCalled();
   });
 
@@ -350,7 +351,7 @@ describe.each(['void', 'framework'] as const)('managed %s deployment with Artifa
         false,
       ),
     ).rejects.toThrow('void platform upgrade --artifacts');
-    expect(existsSync(join(root, 'built'))).toBe(false);
+    expect(await pathExists(join(root, 'built'))).toBe(false);
     expect(upload).not.toHaveBeenCalled();
   });
 

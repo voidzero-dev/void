@@ -1,13 +1,5 @@
-import {
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs';
+import { mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
+import { mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -66,9 +58,9 @@ function createTanStackRoot(
   return root;
 }
 
-function linkVoidPackage(root: string): void {
-  mkdirSync(join(root, 'node_modules'), { recursive: true });
-  symlinkSync(
+async function linkVoidPackage(root: string): Promise<void> {
+  await mkdir(join(root, 'node_modules'), { recursive: true });
+  await symlink(
     join(import.meta.dirname, '..', '..'),
     join(root, 'node_modules', 'void'),
     process.platform === 'win32' ? 'junction' : 'dir',
@@ -85,12 +77,12 @@ function callConfigResolved(plugin: Plugin, config: Partial<ResolvedConfig>) {
   (fn as (options: typeof config) => void)({ plugins: [], ...config });
 }
 
-afterEach(() => {
+afterEach(async () => {
   vi.restoreAllMocks();
   vi.resetModules();
   vi.unstubAllEnvs();
   while (roots.length > 0) {
-    rmSync(roots.pop()!, { recursive: true, force: true });
+    await rm(roots.pop()!, { recursive: true, force: true });
   }
 });
 
@@ -102,11 +94,11 @@ describe('Class A framework custom entry', () => {
     'src/proxy.custom.ts',
     'Middleware.ts',
     'src/Proxy.ts',
-  ])('detects vinext convention file %s without importing application code', (file) => {
+  ])('detects vinext convention file %s without importing application code', async (file) => {
     const root = createTanStackRoot();
     expect(hasVinextMiddleware(root)).toBe(false);
-    mkdirSync(join(root, file, '..'), { recursive: true });
-    writeFileSync(join(root, file), 'throw new Error("must not execute during config");');
+    await mkdir(join(root, file, '..'), { recursive: true });
+    await writeFile(join(root, file), 'throw new Error("must not execute during config");');
     expect(hasVinextMiddleware(root)).toBe(true);
   });
 
@@ -114,16 +106,16 @@ describe('Class A framework custom entry', () => {
     'preserves a custom TanStack Worker entry and named exports during %s',
     async (command) => {
       const root = createTanStackRoot({ cloudflare: { main: './server.mjs' } });
-      writeFileSync(
+      await writeFile(
         join(root, 'server.mjs'),
         'export class Counter {}\n' +
           'export const marker = "custom entry";\n' +
           'export default { fetch() { return new Response(marker); }, scheduled() { return "scheduled"; } };\n',
       );
       const workers = join(root, 'workers.mjs');
-      writeFileSync(workers, 'export const env = {};');
+      await writeFile(workers, 'export const env = {};');
       // The build wrapper imports void/_env by name, as an installed app resolves it.
-      linkVoidPackage(root);
+      await linkVoidPackage(root);
       vi.spyOn(process, 'cwd').mockReturnValue(root);
       const { voidPlugin } = await import('../../src/index.ts');
       const plugins = voidPlugin();
@@ -235,7 +227,7 @@ describe('Class A framework custom entry', () => {
       }
       const wrapperPath = join(root, '.void', 'tanstack-start-trigger-wrapper.ts');
       // Written from package.json alone, before the Vite config is resolved.
-      expect(readFileSync(wrapperPath, 'utf8')).toContain(
+      expect(await readFile(wrapperPath, 'utf8')).toContain(
         'import original from "@tanstack/react-start/server-entry";',
       );
 
@@ -245,7 +237,7 @@ describe('Class A framework custom entry', () => {
         build: { assetsDir: 'assets' } as ResolvedConfig['build'],
       });
 
-      const wrapper = readFileSync(wrapperPath, 'utf8');
+      const wrapper = await readFile(wrapperPath, 'utf8');
       expect(wrapper).toContain('import original from "@tanstack/solid-start/server-entry";');
       expect(wrapper).not.toContain('@tanstack/react-start');
     },
@@ -260,11 +252,11 @@ describe('Class A framework custom entry', () => {
 
   it.each(['src/server.ts', 'src/worker.cjs', './src/server', '../shared/server.tsx'])(
     'reads the file entry %s from the app root',
-    (main) => {
+    async (main) => {
       const root = createTanStackRoot();
-      mkdirSync(join(root, 'src'), { recursive: true });
-      writeFileSync(join(root, 'src/server.ts'), 'export default {};\n');
-      writeFileSync(join(root, 'src/worker.cjs'), 'module.exports = {};\n');
+      await mkdir(join(root, 'src'), { recursive: true });
+      await writeFile(join(root, 'src/server.ts'), 'export default {};\n');
+      await writeFile(join(root, 'src/worker.cjs'), 'module.exports = {};\n');
       expect(getOriginalFrameworkEntry('tanstack-start', root, main)).toBe(
         toSlash(resolve(root, main)),
       );
@@ -313,7 +305,7 @@ describe('Class A framework build wrapper', () => {
         build: { assetsDir: 'static' } as ResolvedConfig['build'],
       });
 
-      const code = readFileSync(join(root, '.void', 'tanstack-start-trigger-wrapper.ts'), 'utf8');
+      const code = await readFile(join(root, '.void', 'tanstack-start-trigger-wrapper.ts'), 'utf8');
       expect(code).toContain('return serveWithAssets(request, env, await original.fetch');
       expect(code).toContain('import { createAssetFallback as __createAssetFallback }');
       expect(code).toContain(
@@ -326,21 +318,21 @@ describe('Class A framework build wrapper', () => {
 describe('Class A framework dev wrapper', () => {
   it('scopes imported Worker bindings and keeps cron imports lazy', async () => {
     const root = createTanStackRoot();
-    linkVoidPackage(root);
-    mkdirSync(join(root, 'crons'), { recursive: true });
-    mkdirSync(join(root, 'helpers'), { recursive: true });
-    writeFileSync(join(root, 'helpers/explode.ts'), 'throw new Error("cron dependency loaded");');
-    writeFileSync(
+    await linkVoidPackage(root);
+    await mkdir(join(root, 'crons'), { recursive: true });
+    await mkdir(join(root, 'helpers'), { recursive: true });
+    await writeFile(join(root, 'helpers/explode.ts'), 'throw new Error("cron dependency loaded");');
+    await writeFile(
       join(root, 'crons/tick.ts'),
       'import "../helpers/explode.ts"; export const cron = "* * * * *"; export default async function tick() {}',
     );
     const packageRoot = join(root, 'node_modules/@tanstack/react-start');
-    mkdirSync(packageRoot, { recursive: true });
-    writeFileSync(
+    await mkdir(packageRoot, { recursive: true });
+    await writeFile(
       join(packageRoot, 'package.json'),
       JSON.stringify({ type: 'module', exports: { './server-entry': './server-entry.js' } }),
     );
-    writeFileSync(
+    await writeFile(
       join(packageRoot, 'server-entry.js'),
       `import { getRuntimeBinding } from "void/_env";
 export default { async fetch(_request, env) {
@@ -357,7 +349,7 @@ export default { async fetch(_request, env) {
     const runner = join(root, 'run.mjs');
     const workerEnv =
       'data:text/javascript,' + encodeURIComponent('export const env = { MARKER: "imported" };');
-    writeFileSync(
+    await writeFile(
       runner,
       WINDOWS_PATH_HOOK +
         `registerHooks({
@@ -388,12 +380,12 @@ describe('Class A bare void imports', () => {
     async (environment, redirected) => {
       const root = realpathSync.native(createTanStackRoot());
       const installed = join(root, 'node_modules/void');
-      mkdirSync(installed, { recursive: true });
-      writeFileSync(
+      await mkdir(installed, { recursive: true });
+      await writeFile(
         join(installed, 'package.json'),
         JSON.stringify({ name: 'void', type: 'module', exports: { '.': './index.mjs' } }),
       );
-      writeFileSync(join(installed, 'index.mjs'), 'export {};\n');
+      await writeFile(join(installed, 'index.mjs'), 'export {};\n');
       vi.spyOn(process, 'cwd').mockReturnValue(root);
       const { voidPlugin } = await import('../../src/index.ts');
 
@@ -437,12 +429,12 @@ describe('Class A framework request scope', () => {
       throw new Error('Expected Class A wrapper plugin.');
     }
     const wrapperPath = join(root, '.void', 'tanstack-start-trigger-wrapper.ts');
-    const dev = readFileSync(wrapperPath, 'utf8');
+    const dev = await readFile(wrapperPath, 'utf8');
     callConfigResolved(wrapperPlugin, {
       command: 'build',
       build: { assetsDir: 'assets' } as ResolvedConfig['build'],
     });
-    const build = readFileSync(wrapperPath, 'utf8');
+    const build = await readFile(wrapperPath, 'utf8');
     // The asset fallback helper that ends the build wrapper is covered above.
     return { dev, build: build.slice(0, build.indexOf('import { createAssetFallback')) };
   }
@@ -455,8 +447,8 @@ describe('Class A framework request scope', () => {
     async (_name, schema) => {
       const root = createTanStackRoot();
       if (schema) {
-        mkdirSync(join(root, 'db'));
-        writeFileSync(join(root, 'db/schema.ts'), schema);
+        await mkdir(join(root, 'db'));
+        await writeFile(join(root, 'db/schema.ts'), schema);
       }
 
       const { dev, build } = await generateWrappers(root);
@@ -547,17 +539,17 @@ export default {
 
   it.each(['react-router', 'vinext-app', 'vinext-pages'] as const)(
     'runs each request of a %s D1 app in the request scope, with the imported bindings in dev',
-    (framework) => {
+    async (framework) => {
       const root = createTanStackRoot();
-      const wrapper = (isBuild: boolean) =>
-        readFileSync(
+      const wrapper = async (isBuild: boolean) =>
+        await readFile(
           generateClassATriggerWrapper(root, framework, 'entry', isBuild, 'sqlite'),
           'utf8',
         );
-      const dev = wrapper(false);
+      const dev = await wrapper(false);
       expect(dev).toContain(workerEnvImports);
       expect(dev).toContain('    return withFrameworkRequest(workerEnv, async () => {\n');
-      const build = wrapper(true);
+      const build = await wrapper(true);
       expect(build).not.toContain('workerEnv');
       expect(build).toContain('    return withFrameworkRequest(env, async () => {\n');
     },
@@ -573,13 +565,13 @@ export default {
     async (database, startPackage) => {
       const root = createTanStackRoot({ database }, startPackage);
       const packageRoot = join(root, 'node_modules', startPackage);
-      mkdirSync(packageRoot, { recursive: true });
-      writeFileSync(
+      await mkdir(packageRoot, { recursive: true });
+      await writeFile(
         join(packageRoot, 'package.json'),
         JSON.stringify({ type: 'module', exports: { './server-entry': './server-entry.js' } }),
       );
       // void/db keeps its PostgreSQL/MySQL client in this request resource.
-      writeFileSync(
+      await writeFile(
         join(packageRoot, 'server-entry.js'),
         'import { getRuntimeRequestResource } from "void/_env";\n' +
           'const key = {};\n' +
@@ -591,14 +583,14 @@ export default {
           '  return Response.json([first, second]);\n' +
           '} };\n',
       );
-      linkVoidPackage(root);
+      await linkVoidPackage(root);
 
       vi.spyOn(process, 'cwd').mockReturnValue(root);
       const { voidPlugin } = await import('../../src/index.ts');
       voidPlugin();
 
       const runner = join(root, 'run.mjs');
-      writeFileSync(
+      await writeFile(
         runner,
         `import worker from ${JSON.stringify(pathToFileURL(join(root, '.void/tanstack-start-trigger-wrapper.ts')).href)};\n` +
           'const env = {};\n' +
@@ -642,16 +634,16 @@ export default defineEnv({
   /** A TanStack app with env.ts, and its wrappers for dev and build. */
   async function createApp(voidConfig?: Record<string, unknown>) {
     const root = createTanStackRoot(voidConfig);
-    writeFileSync(join(root, 'env.ts'), ENV_TS);
-    linkVoidPackage(root);
+    await writeFile(join(root, 'env.ts'), ENV_TS);
+    await linkVoidPackage(root);
     const packageRoot = join(root, 'node_modules/@tanstack/react-start');
-    mkdirSync(packageRoot, { recursive: true });
-    writeFileSync(
+    await mkdir(packageRoot, { recursive: true });
+    await writeFile(
       join(packageRoot, 'package.json'),
       JSON.stringify({ type: 'module', exports: { './server-entry': './server-entry.js' } }),
     );
     // Each path names the env key that the request reads.
-    writeFileSync(
+    await writeFile(
       join(packageRoot, 'server-entry.js'),
       'import { env } from "void/env";\n' +
         'export default { async fetch(request) {\n' +
@@ -667,12 +659,12 @@ export default defineEnv({
       (plugin) => plugin.name === 'void:framework-build-wrapper',
     )!;
     const wrapperPath = join(root, '.void', 'tanstack-start-trigger-wrapper.ts');
-    const dev = readFileSync(wrapperPath, 'utf8');
+    const dev = await readFile(wrapperPath, 'utf8');
     callConfigResolved(wrapperPlugin, {
       command: 'build',
       build: { assetsDir: 'assets' } as ResolvedConfig['build'],
     });
-    return { root, wrapperPath, dev, build: readFileSync(wrapperPath, 'utf8') };
+    return { root, wrapperPath, dev, build: await readFile(wrapperPath, 'utf8') };
   }
 
   const MISSING_VALUES: Array<{ path: string; expected: unknown }> = [
@@ -695,9 +687,9 @@ export default defineEnv({
     requests: Array<{ path: string; env?: Record<string, string> }>,
   ): Promise<Array<string>> {
     const path = join(root, '.void', 'run-wrapper.ts');
-    writeFileSync(path, wrapper);
+    await writeFile(path, wrapper);
     const runner = join(root, 'run.mjs');
-    writeFileSync(
+    await writeFile(
       runner,
       WINDOWS_PATH_HOOK +
         `const { default: worker } = await import(${JSON.stringify(pathToFileURL(path).href)});\n` +
@@ -721,7 +713,7 @@ export default defineEnv({
     paths: Array<string>,
   ): Promise<Array<string>> {
     const { outputDir, entryFilename } = await bundleEntry(root, wrapperPath);
-    const modules = readdirSync(outputDir)
+    const modules = (await readdir(outputDir))
       .filter((file) => /\.m?js$/.test(file))
       .sort((a, b) => Number(b === entryFilename) - Number(a === entryFilename))
       .map((file) => ({ type: 'ESModule' as const, path: join(outputDir, file) }));

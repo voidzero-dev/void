@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createBuilder } from 'vite';
@@ -21,23 +21,23 @@ async function buildServer(
   config: InlineConfig,
   { framework = 'react-router', environment = 'ssr' } = {},
 ) {
-  const root = mkdtempSync(join(tmpdir(), 'void-framework-minify-'));
-  onTestFinished(() => {
+  const root = await mkdtemp(join(tmpdir(), 'void-framework-minify-'));
+  onTestFinished(async () => {
     vi.restoreAllMocks();
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   });
   const dependencies =
     framework === 'react-router' ? { '@react-router/dev': '*' } : { vinext: '*' };
-  writeFileSync(join(root, 'package.json'), JSON.stringify({ type: 'module', dependencies }));
+  await writeFile(join(root, 'package.json'), JSON.stringify({ type: 'module', dependencies }));
   const input = join(root, 'entry.ts');
-  writeFileSync(
+  await writeFile(
     input,
     `class ReadableError extends Error {}
 function makeReadableError() { return new ReadableError("probe"); }
 export function probe() { return [makeReadableError().constructor.name, makeReadableError.name]; }`,
   );
   if (framework === 'vinext') {
-    mkdirSync(join(root, 'app'));
+    await mkdir(join(root, 'app'));
   }
   const outputMinifiers: Array<unknown> = [];
   const chunks: Array<string> = [];

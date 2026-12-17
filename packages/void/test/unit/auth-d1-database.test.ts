@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { stripTypeScriptTypes } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -19,18 +19,18 @@ import { getHookHandler } from '../helpers/vite-hooks.ts';
 
 const roots: Array<string> = [];
 
-afterEach(() => {
+afterEach(async () => {
   for (const root of roots.splice(0)) {
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 });
 
 async function loadAuthDatabase(d1BindingName: string) {
-  const root = mkdtempSync(join(tmpdir(), 'void-auth-d1-'));
+  const root = await mkdtemp(join(tmpdir(), 'void-auth-d1-'));
   roots.push(root);
-  mkdirSync(join(root, 'db'));
+  await mkdir(join(root, 'db'));
   const schemaPath = join(root, 'db', 'schema.mjs');
-  writeFileSync(
+  await writeFile(
     schemaPath,
     stripTypeScriptTypes(
       generateVoidAuthDrizzleSchema({ dialect: 'sqlite', providers: ['email'] }).replace(
@@ -43,7 +43,7 @@ async function loadAuthDatabase(d1BindingName: string) {
   const dbPath = join(root, 'db.mjs');
   const plugin = drizzlePlugin(root, false, 'sqlite', { d1BindingName, forceVirtualDb: true });
   const load = getHookHandler(plugin.load) as (id: string) => string;
-  writeFileSync(
+  await writeFile(
     dbPath,
     load('\0virtual:void-db').replace(
       JSON.stringify(fileURLToPath(import.meta.resolve('#self/_env'))),
@@ -57,7 +57,7 @@ async function loadAuthDatabase(d1BindingName: string) {
     drizzleAdapterPath: fileURLToPath(import.meta.resolve('better-auth/adapters/drizzle')),
   };
   const authPath = join(root, 'auth-db.mjs');
-  writeFileSync(
+  await writeFile(
     authPath,
     stripTypeScriptTypes(
       generateVoidAuthDatabaseModule(options)

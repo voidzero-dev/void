@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, it, beforeEach, afterEach } from 'vite-plus/test';
 import { packageFixturePath } from '../../../../test/fixture-dir.ts';
@@ -6,10 +6,10 @@ import { detectHttpExports } from '../../src/router/detect-exports.ts';
 
 const TMP = packageFixturePath(import.meta.dirname, '__tmp_detect_test__');
 
-function writeRoute(filename: string, content: string): string {
+async function writeRoute(filename: string, content: string): Promise<string> {
   const full = join(TMP, filename);
-  mkdirSync(join(full, '..'), { recursive: true });
-  writeFileSync(full, content);
+  await mkdir(join(full, '..'), { recursive: true });
+  await writeFile(full, content);
   return full;
 }
 
@@ -21,25 +21,25 @@ describe('detectHttpExports', () => {
     ['const GET = () => {}; export { GET as "helper" };', []],
     ['export type { GET as "GET" } from "./types";', []],
     ['export { type GET as "GET", handler as "POST" } from "./handler";', ['POST']],
-  ])('uses the actual exported name in %s', (source, methods) => {
-    expect(detectHttpExports(writeRoute('quoted.ts', source))).toEqual(methods);
+  ])('uses the actual exported name in %s', async (source, methods) => {
+    expect(detectHttpExports(await writeRoute('quoted.ts', source))).toEqual(methods);
   });
 
-  beforeEach(() => {
-    mkdirSync(TMP, { recursive: true });
+  beforeEach(async () => {
+    await mkdir(TMP, { recursive: true });
   });
 
-  afterEach(() => {
-    rmSync(TMP, { recursive: true, force: true });
+  afterEach(async () => {
+    await rm(TMP, { recursive: true, force: true });
   });
 
-  it('detects export function POST', () => {
-    const path = writeRoute('hello.ts', 'export function POST() { return "ok"; }');
+  it('detects export function POST', async () => {
+    const path = await writeRoute('hello.ts', 'export function POST() { return "ok"; }');
     expect(detectHttpExports(path)).toEqual(['POST']);
   });
 
-  it('detects re-exported methods', () => {
-    const path = writeRoute(
+  it('detects re-exported methods', async () => {
+    const path = await writeRoute(
       'hello.ts',
       `const handler = () => "ok";
 export { handler as GET };`,
@@ -88,21 +88,21 @@ export { handler as GET };`,
       source: 'export const { GET: { helper = POST }, handlers: [PATCH] = defaults } = routes;',
       methods: ['PATCH'],
     },
-  ])('detects HTTP methods in $name', ({ source, methods }) => {
-    const path = writeRoute('destructured.ts', source);
+  ])('detects HTTP methods in $name', async ({ source, methods }) => {
+    const path = await writeRoute('destructured.ts', source);
     expect(detectHttpExports(path)).toEqual(methods);
   });
 
-  it('ignores destructured bindings that are not exported', () => {
-    const path = writeRoute(
+  it('ignores destructured bindings that are not exported', async () => {
+    const path = await writeRoute(
       'hello.ts',
       'const { GET, POST } = handlers; export const helper = GET;',
     );
     expect(detectHttpExports(path)).toEqual([]);
   });
 
-  it('ignores non-HTTP exports', () => {
-    const path = writeRoute(
+  it('ignores non-HTTP exports', async () => {
+    const path = await writeRoute(
       'hello.ts',
       `export const GET = () => "ok";
 export const helper = () => {};
@@ -111,9 +111,9 @@ export function transform() {}`,
     expect(detectHttpExports(path)).toEqual(['GET']);
   });
 
-  it('ignores a type-only export statement', () => {
+  it('ignores a type-only export statement', async () => {
     // `export type { GET }` erases at runtime, so it must not register a GET route.
-    const path = writeRoute(
+    const path = await writeRoute(
       'hello.ts',
       `type GET = () => Response;
 export type { GET };`,
@@ -121,8 +121,8 @@ export type { GET };`,
     expect(detectHttpExports(path)).toEqual([]);
   });
 
-  it('ignores an inline type-only specifier but keeps value specifiers', () => {
-    const path = writeRoute(
+  it('ignores an inline type-only specifier but keeps value specifiers', async () => {
+    const path = await writeRoute(
       'hello.ts',
       `const POST = () => "ok";
 type GET = () => Response;
@@ -131,13 +131,13 @@ export { POST, type GET };`,
     expect(detectHttpExports(path)).toEqual(['POST']);
   });
 
-  it('returns empty array for no HTTP exports', () => {
-    const path = writeRoute('hello.ts', 'export default () => "ok";');
+  it('returns empty array for no HTTP exports', async () => {
+    const path = await writeRoute('hello.ts', 'export default () => "ok";');
     expect(detectHttpExports(path)).toEqual([]);
   });
 
-  it('detects all standard HTTP methods', () => {
-    const path = writeRoute(
+  it('detects all standard HTTP methods', async () => {
+    const path = await writeRoute(
       'all.ts',
       `export const GET = () => {};
 export const POST = () => {};
@@ -158,8 +158,8 @@ export const HEAD = () => {};`,
     ]);
   });
 
-  it('handles invalid syntax gracefully', () => {
-    const path = writeRoute('bad.ts', 'this is not valid {{{ code');
+  it('handles invalid syntax gracefully', async () => {
+    const path = await writeRoute('bad.ts', 'this is not valid {{{ code');
     expect(detectHttpExports(path)).toEqual([]);
   });
 });

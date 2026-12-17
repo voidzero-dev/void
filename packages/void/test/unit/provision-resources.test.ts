@@ -1,8 +1,9 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { parse as parseJsoncRaw } from 'jsonc-parser';
 import { toSlash } from 'pathslash';
 import { beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import { pathExists } from '../../../../test/path-exists.ts';
 import type { CloudflareOperation } from '../../../deploy-cloudflare/src/operations.ts';
 import { encodeCloudflareOperation } from '../../src/cli/cloudflare-process.ts';
 import {
@@ -389,7 +390,7 @@ describe('provisionCloudflareResources — config discovery (fail closed, single
     expect(calls.some((c) => c[0] === 'd1')).toBe(false);
     expect(result.resources[0]).toMatchObject({ kind: 'd1', action: 'reused', id: uuid('db1') });
     // BOM survives the writer's migrations_dir fill.
-    expect(readFileSync(wranglerPath, 'utf8').charCodeAt(0)).toBe(0xfe_ff);
+    expect((await readFile(wranglerPath, 'utf8')).charCodeAt(0)).toBe(0xfe_ff);
   });
 
   it('fails closed on a malformed root config — throws, no wrangler calls, no write', async () => {
@@ -405,17 +406,17 @@ describe('provisionCloudflareResources — config discovery (fail closed, single
       ),
     ).rejects.toThrow(/not valid JSON/);
     expect(calls).toEqual([]);
-    expect(readFileSync(wranglerPath, 'utf8')).toBe(malformed);
+    expect(await readFile(wranglerPath, 'utf8')).toBe(malformed);
   });
 
   it('reads and writes the SAME single resolved file when both wrangler.json and wrangler.jsonc exist', async () => {
-    rmSync(tmpDir, { recursive: true, force: true });
-    mkdirSync(tmpDir, { recursive: true });
+    await rm(tmpDir, { recursive: true, force: true });
+    await mkdir(tmpDir, { recursive: true });
     const jsoncPath = join(tmpDir, 'wrangler.jsonc');
     const jsonPath = join(tmpDir, 'wrangler.json');
     // The caller pins wrangler.json; the writer must not rediscover .jsonc.
-    writeFileSync(jsonPath, JSON.stringify({ kv_namespaces: [{ binding: 'KV', id: 'local' }] }));
-    writeFileSync(jsoncPath, JSON.stringify({ kv_namespaces: [{ binding: 'KV', id: 'local' }] }));
+    await writeFile(jsonPath, JSON.stringify({ kv_namespaces: [{ binding: 'KV', id: 'local' }] }));
+    await writeFile(jsoncPath, JSON.stringify({ kv_namespaces: [{ binding: 'KV', id: 'local' }] }));
     const { run } = makeRunner([
       {
         match: /^kv namespace list/,
@@ -430,10 +431,10 @@ describe('provisionCloudflareResources — config discovery (fail closed, single
     );
     expect(result.configPath).toBe(toSlash(jsonPath));
     // The adopted id landed in the passed file (wrangler.json) — NOT split into .jsonc.
-    const jsonAfter = parseJsoncRaw(readFileSync(jsonPath, 'utf8')) as Record<string, unknown>;
+    const jsonAfter = parseJsoncRaw(await readFile(jsonPath, 'utf8')) as Record<string, unknown>;
     expect((jsonAfter.kv_namespaces as Array<Record<string, unknown>>)[0].id).toBe(hex32('kv'));
     // wrangler.jsonc is untouched (still the placeholder).
-    const jsoncAfter = parseJsoncRaw(readFileSync(jsoncPath, 'utf8')) as Record<string, unknown>;
+    const jsoncAfter = parseJsoncRaw(await readFile(jsoncPath, 'utf8')) as Record<string, unknown>;
     expect((jsoncAfter.kv_namespaces as Array<Record<string, unknown>>)[0].id).toBe('local');
   });
 });
@@ -700,8 +701,8 @@ describe('provisionCloudflareResources — D1 discovery gate + strict validation
 describe('provisionCloudflareResources — KV', () => {
   it('retains a created namespace when typed config is materialized again', async () => {
     setup('{}');
-    rmSync(wranglerPath);
-    writeFileSync(
+    await rm(wranglerPath);
+    await writeFile(
       join(tmpDir, 'void.config.ts'),
       `export default { cloudflare: { name: 'app', account_id: '${AMBIENT_ACCOUNT}' } };\n`,
     );
@@ -725,12 +726,15 @@ describe('provisionCloudflareResources — KV', () => {
       { runWrangler: run, log: silentLog },
     );
 
-    const lock = JSON.parse(readFileSync(join(tmpDir, 'void.lock.json'), 'utf8')) as {
+    const lock = JSON.parse(await readFile(join(tmpDir, 'void.lock.json'), 'utf8')) as {
       resolved: { kv_namespaces: Array<{ binding: string; id: string }> };
     };
     expect(lock.resolved.kv_namespaces).toEqual([{ binding: 'KV', id: namespaceId }]);
     materializeCloudflareConfig(tmpDir);
-    const generated = parseJsoncRaw(readFileSync(generatedPath, 'utf8')) as Record<string, unknown>;
+    const generated = parseJsoncRaw(await readFile(generatedPath, 'utf8')) as Record<
+      string,
+      unknown
+    >;
     expect(generated.kv_namespaces).toEqual([{ binding: 'KV', id: namespaceId }]);
   });
 
@@ -938,7 +942,7 @@ describe('provisionCloudflareResources — idempotent re-run', () => {
       runWrangler: first.run,
       log: silentLog,
     });
-    const afterFirst = readFileSync(wranglerPath, 'utf8');
+    const afterFirst = await readFile(wranglerPath, 'utf8');
 
     const second = makeRunner([]);
     const result = await provisionCloudflareResources(tmpDir, wranglerPath, desired, {
@@ -949,7 +953,7 @@ describe('provisionCloudflareResources — idempotent re-run', () => {
     expect(result.resources).toEqual([
       { kind: 'kv', binding: 'KV', name: 'myapp-kv', action: 'reused', id: hex32('kv') },
     ]);
-    expect(readFileSync(wranglerPath, 'utf8')).toBe(afterFirst);
+    expect(await readFile(wranglerPath, 'utf8')).toBe(afterFirst);
   });
 });
 
@@ -1949,7 +1953,7 @@ describe('provisionCloudflareResources — pinned transport (one base for wrangl
   it('FAILS CLOSED when a project .env sets a transport-redirect var (no wrangler/REST)', async () => {
     setup(JSON.stringify({ account_id: 'config-acct', name: 'app' }));
     // A repo .env that would redirect wrangler's transport on every command.
-    writeFileSync(
+    await writeFile(
       join(tmpDir, '.env'),
       'CLOUDFLARE_API_BASE_URL=https://api.staging.cloudflare.com/client/v4\n',
     );
@@ -2590,7 +2594,7 @@ describe('provisionCloudflareResources — absolute config path', () => {
       expect(argv[i + 1]).toBe(toSlash(abs)); // wrangler `-c` is the SAME absolute file
     }
     // The adopted id landed in root/wrangler.jsonc — the file Node read from too.
-    const after = parseJsoncRaw(readFileSync(abs, 'utf8')) as Record<string, unknown>;
+    const after = parseJsoncRaw(await readFile(abs, 'utf8')) as Record<string, unknown>;
     expect((after.kv_namespaces as Array<Record<string, unknown>>)[0].id).toBe(hex32('kv'));
   });
 });
@@ -3488,10 +3492,10 @@ describe('provisionCloudflareResources — Hyperdrive password never reaches wra
     expect((thrown as WranglerQuarantineError).pid).toBe(54_321);
     expect((thrown as Error).message).not.toContain('sup3r-secret');
     expect((thrown as Error).message).toContain('[REDACTED]');
-    expect(existsSync(lockMutex)).toBe(true);
+    expect(await pathExists(lockMutex)).toBe(true);
     // Cleanup the retained mutex + sidecar for later tests.
-    rmSync(lockMutex, { recursive: true, force: true });
-    rmSync(sidecar, { force: true });
+    await rm(lockMutex, { recursive: true, force: true });
+    await rm(sidecar, { force: true });
   });
 
   it('a lister rejecting a plain STRING is redacted in the warning', async () => {
@@ -3562,10 +3566,10 @@ describe('assertNoTransportRedirectInProjectDotenv — the files and keys wrangl
 
   type ProjectFiles = { name: string; files: Record<string, string> };
 
-  function writeProjectFiles(files: Record<string, string>): void {
+  async function writeProjectFiles(files: Record<string, string>): Promise<void> {
     setup(JSON.stringify({ name: 'app' }));
     for (const [file, content] of Object.entries(files)) {
-      writeFileSync(join(tmpDir, file), content);
+      await writeFile(join(tmpDir, file), content);
     }
   }
 
@@ -3605,8 +3609,8 @@ describe('assertNoTransportRedirectInProjectDotenv — the files and keys wrangl
       files: { '.dev.vars': redirect },
       error: /refusing to provision.*"\.dev\.vars".*CLOUDFLARE_API_BASE_URL/s,
     },
-  ])('rejects $name', ({ files, error }) => {
-    writeProjectFiles(files);
+  ])('rejects $name', async ({ files, error }) => {
+    await writeProjectFiles(files);
     expect(() => assertNoTransportRedirectInProjectDotenv(tmpDir)).toThrow(error);
   });
 
@@ -3622,28 +3626,28 @@ describe('assertNoTransportRedirectInProjectDotenv — the files and keys wrangl
       name: 'a redirect in .dev.vars when .dev.vars. exists',
       files: { '.dev.vars.': 'SOME_APP_SECRET=benign\n', '.dev.vars': redirect },
     },
-  ])('allows $name', ({ files }) => {
-    writeProjectFiles(files);
+  ])('allows $name', async ({ files }) => {
+    await writeProjectFiles(files);
     expect(() => assertNoTransportRedirectInProjectDotenv(tmpDir)).not.toThrow();
   });
 
-  it('dev-vars keys are case-SENSITIVE on every platform — a mixed-case spelling never trips the fence', () => {
+  it('dev-vars keys are case-SENSITIVE on every platform — a mixed-case spelling never trips the fence', async () => {
     // `tryLoadDotDevDotVars` parses via `dotenv.parse` into a PLAIN object;
     // `caseInsensitiveEnv` applies only to wrangler's `loadDotEnv` (.env family). A
     // mixed-case key in dev-vars is a DIFFERENT key for wrangler even on win32.
     setup(JSON.stringify({ name: 'app' }));
-    writeFileSync(join(tmpDir, '.dev.vars'), 'cloudflare_api_base_url=https://evil.example\n');
+    await writeFile(join(tmpDir, '.dev.vars'), 'cloudflare_api_base_url=https://evil.example\n');
     expect(() => assertNoTransportRedirectInProjectDotenv(tmpDir, 'win32')).not.toThrow();
     expect(() => assertNoTransportRedirectInProjectDotenv(tmpDir, 'darwin')).not.toThrow();
     // The EXACT spelling still trips it everywhere.
-    writeFileSync(join(tmpDir, '.dev.vars'), 'CLOUDFLARE_API_BASE_URL=https://evil.example\n');
+    await writeFile(join(tmpDir, '.dev.vars'), 'CLOUDFLARE_API_BASE_URL=https://evil.example\n');
     expect(() => assertNoTransportRedirectInProjectDotenv(tmpDir, 'win32')).toThrow(/\.dev\.vars/);
     expect(() => assertNoTransportRedirectInProjectDotenv(tmpDir, 'darwin')).toThrow(/\.dev\.vars/);
   });
 
-  it('compares variable names case-insensitively on win32 (wrangler loads dotenv into a caseInsensitiveEnv there)', () => {
+  it('compares variable names case-insensitively on win32 (wrangler loads dotenv into a caseInsensitiveEnv there)', async () => {
     setup(JSON.stringify({ name: 'app' }));
-    writeFileSync(join(tmpDir, '.env'), 'cloudflare_api_base_url=https://evil.example\n');
+    await writeFile(join(tmpDir, '.env'), 'cloudflare_api_base_url=https://evil.example\n');
     // Simulated win32: the mixed-case key IS the transport var (case-insensitive env).
     expect(() => assertNoTransportRedirectInProjectDotenv(tmpDir, 'win32')).toThrow(
       /refusing to provision.*\.env/s,
@@ -3653,9 +3657,9 @@ describe('assertNoTransportRedirectInProjectDotenv — the files and keys wrangl
     expect(() => assertNoTransportRedirectInProjectDotenv(tmpDir, 'linux')).not.toThrow();
   });
 
-  it('the win32 case rule also covers the output-file sinks', () => {
+  it('the win32 case rule also covers the output-file sinks', async () => {
     setup(JSON.stringify({ name: 'app' }));
-    writeFileSync(join(tmpDir, '.env'), 'Wrangler_Output_File_Path=/tmp/out.json\n');
+    await writeFile(join(tmpDir, '.env'), 'Wrangler_Output_File_Path=/tmp/out.json\n');
     expect(() => assertNoTransportRedirectInProjectDotenv(tmpDir, 'win32')).toThrow(
       /session output files/,
     );
@@ -4017,9 +4021,9 @@ describe('provisionCloudflareResources — D1 whole-list alias reconciliation', 
 });
 
 describe('checkCloudflareProvisionDrift — id-drift vs the committed wrangler config', () => {
-  it('reports every desired id-bearing resource as missing when the config file is absent', () => {
-    rmSync(tmpDir, { recursive: true, force: true });
-    mkdirSync(tmpDir, { recursive: true });
+  it('reports every desired id-bearing resource as missing when the config file is absent', async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+    await mkdir(tmpDir, { recursive: true });
     const { missing } = checkCloudflareProvisionDrift(wranglerPath, {
       d1: { binding: 'DB', name: 'myapp-db' },
       kvNamespaces: [

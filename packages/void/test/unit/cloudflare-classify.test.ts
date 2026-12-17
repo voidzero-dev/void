@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
@@ -16,14 +16,14 @@ vi.mock('../../src/cli/wrangler.ts', { spy: true });
 
 const roots: Array<string> = [];
 
-function project(): string {
-  const root = mkdtempSync(join(tmpdir(), 'void-cloudflare-classify-'));
+async function project(): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), 'void-cloudflare-classify-'));
   roots.push(root);
   return root;
 }
-function addWorkflow(root: string): void {
-  mkdirSync(join(root, 'workflows'));
-  writeFileSync(
+async function addWorkflow(root: string): Promise<void> {
+  await mkdir(join(root, 'workflows'));
+  await writeFile(
     join(root, 'workflows/onboarding.ts'),
     "import { defineWorkflow } from 'void/workflows'; export default defineWorkflow({ async run() {} });",
   );
@@ -38,24 +38,24 @@ function classify(root: string, config: VoidConfig, options: CloudflareDeployApp
   );
 }
 
-afterEach(() => {
+afterEach(async () => {
   vi.restoreAllMocks();
   for (const root of roots.splice(0)) {
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 });
 
 describe('classifyCloudflareDeployApp', () => {
-  it('selects a Worker for an app whose only backend is a Workflow', () => {
-    const root = project();
-    writeFileSync(join(root, 'package.json'), JSON.stringify({ devDependencies: { vite: '*' } }));
-    addWorkflow(root);
+  it('selects a Worker for an app whose only backend is a Workflow', async () => {
+    const root = await project();
+    await writeFile(join(root, 'package.json'), JSON.stringify({ devDependencies: { vite: '*' } }));
+    await addWorkflow(root);
 
     expect(resolveCloudflareStaticPreset(root, {}, {})).toBeNull();
     expect(classify(root, {})).toEqual({ supported: true });
     expect(classify(root, { inference: { appType: 'void' } })).toEqual({ supported: true });
 
-    writeFileSync(
+    await writeFile(
       join(root, 'package.json'),
       JSON.stringify({ dependencies: { '@sveltejs/kit': '*' } }),
     );
@@ -66,9 +66,9 @@ describe('classifyCloudflareDeployApp', () => {
   });
 
   it('keeps the full Worker when Pages are prerendered and a Workflow is declared', async () => {
-    const root = project();
-    mkdirSync(join(root, 'pages'));
-    writeFileSync(
+    const root = await project();
+    await mkdir(join(root, 'pages'));
+    await writeFile(
       join(root, 'pages', 'index.tsx'),
       'export default function Page() { return null; }',
     );
@@ -77,23 +77,23 @@ describe('classifyCloudflareDeployApp', () => {
       appType: 'static',
     });
 
-    addWorkflow(root);
+    await addWorkflow(root);
     expect(await resolveCloudflareVoidStaticPreset(root, config)).toBeNull();
   });
 
-  it('accepts a SvelteKit project whose routes live under src/routes', () => {
-    const root = project();
-    writeFileSync(
+  it('accepts a SvelteKit project whose routes live under src/routes', async () => {
+    const root = await project();
+    await writeFile(
       join(root, 'package.json'),
       JSON.stringify({ devDependencies: { '@sveltejs/kit': '2.70.3', vite: '8.0.0' } }),
     );
-    mkdirSync(join(root, 'src/routes'), { recursive: true });
+    await mkdir(join(root, 'src/routes'), { recursive: true });
 
     expect(classify(root, {})).toEqual({ supported: true });
   });
 
-  it('describes an unresolved static output without claiming static deploys are unsupported', () => {
-    const root = project();
+  it('describes an unresolved static output without claiming static deploys are unsupported', async () => {
+    const root = await project();
 
     const result = classify(root, { inference: { appType: 'static' } });
 
@@ -107,25 +107,25 @@ describe('classifyCloudflareDeployApp', () => {
     });
   });
 
-  it('rejects an unparseable wrangler.jsonc without overwriting it', () => {
-    const root = project();
-    mkdirSync(join(root, 'routes'));
-    writeFileSync(join(root, 'routes/index.ts'), "export const GET = () => new Response('ok');");
-    mkdirSync(join(root, 'durable-objects'));
-    writeFileSync(join(root, 'durable-objects/counter.ts'), 'export default class Counter {}');
+  it('rejects an unparseable wrangler.jsonc without overwriting it', async () => {
+    const root = await project();
+    await mkdir(join(root, 'routes'));
+    await writeFile(join(root, 'routes/index.ts'), "export const GET = () => new Response('ok');");
+    await mkdir(join(root, 'durable-objects'));
+    await writeFile(join(root, 'durable-objects/counter.ts'), 'export default class Counter {}');
     const malformed = '{\n  // app\n  "name": "my-app"\n  "vars": { "A": "1" }\n}\n';
-    writeFileSync(join(root, 'wrangler.jsonc'), malformed);
+    await writeFile(join(root, 'wrangler.jsonc'), malformed);
 
     const result = classify(root, {});
     expect(result.supported).toBe(false);
     expect(result.supported === false && result.reason).toMatch(/wrangler\.jsonc/);
-    expect(readFileSync(join(root, 'wrangler.jsonc'), 'utf8')).toBe(malformed);
+    expect(await readFile(join(root, 'wrangler.jsonc'), 'utf8')).toBe(malformed);
   });
 
-  it('preserves a file collision error from the Worker settings sync', () => {
-    const root = project();
-    mkdirSync(join(root, 'routes'));
-    writeFileSync(join(root, 'routes/index.ts'), "export const GET = () => new Response('ok');");
+  it('preserves a file collision error from the Worker settings sync', async () => {
+    const root = await project();
+    await mkdir(join(root, 'routes'));
+    await writeFile(join(root, 'routes/index.ts'), "export const GET = () => new Response('ok');");
     vi.mocked(syncWranglerDurableObjects).mockImplementationOnce(() => {
       throw Object.assign(new Error('EEXIST: could not write Worker settings'), { code: 'EEXIST' });
     });

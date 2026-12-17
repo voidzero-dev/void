@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
@@ -15,12 +15,12 @@ import {
 
 let root: string;
 
-beforeEach(() => {
-  root = mkdtempSync(join(tmpdir(), 'void-package-managers-'));
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), 'void-package-managers-'));
 });
 
-afterEach(() => {
-  rmSync(root, { recursive: true, force: true });
+afterEach(async () => {
+  await rm(root, { recursive: true, force: true });
 });
 
 test('every supported manager has a definition', () => {
@@ -30,27 +30,27 @@ test('every supported manager has a definition', () => {
   expect(isPackageManager('toString')).toBe(false);
 });
 
-test.each(PACKAGE_MANAGER_NAMES)('detects %s from each of its lockfiles', (name) => {
+test.each(PACKAGE_MANAGER_NAMES)('detects %s from each of its lockfiles', async (name) => {
   for (const lockfile of PACKAGE_MANAGERS[name].lockfiles) {
-    const dir = mkdtempSync(join(root, 'project-'));
+    const dir = await mkdtemp(join(root, 'project-'));
     expect(hasLocalLockfile(dir)).toBe(false);
-    writeFileSync(join(dir, lockfile), '');
+    await writeFile(join(dir, lockfile), '');
     expect(lockfilePackageManager(dir)).toBe(name);
     expect(markerPackageManager(dir)).toBe(name);
     expect(hasLocalLockfile(dir)).toBe(true);
   }
 });
 
-test('the first manager in detection order wins when lockfiles disagree', () => {
-  writeFileSync(join(root, 'package-lock.json'), '');
-  writeFileSync(join(root, 'yarn.lock'), '');
+test('the first manager in detection order wins when lockfiles disagree', async () => {
+  await writeFile(join(root, 'package-lock.json'), '');
+  await writeFile(join(root, 'yarn.lock'), '');
   expect(lockfilePackageManager(root)).toBe('yarn');
-  writeFileSync(join(root, 'pnpm-lock.yaml'), '');
+  await writeFile(join(root, 'pnpm-lock.yaml'), '');
   expect(lockfilePackageManager(root)).toBe('pnpm');
 });
 
-test('a workspace file is a marker but not a lockfile', () => {
-  writeFileSync(join(root, 'pnpm-workspace.yaml'), '');
+test('a workspace file is a marker but not a lockfile', async () => {
+  await writeFile(join(root, 'pnpm-workspace.yaml'), '');
   expect(workspaceFilePackageManager(root)).toBe('pnpm');
   expect(markerPackageManager(root)).toBe('pnpm');
   expect(lockfilePackageManager(root)).toBeUndefined();

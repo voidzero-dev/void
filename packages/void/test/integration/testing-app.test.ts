@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import { promisify } from 'node:util';
@@ -13,26 +13,26 @@ import { createTestApp } from '../../src/testing/index.ts';
 const packageRoot = join(import.meta.dirname, '../..');
 const roots: Array<string> = [];
 
-function project(files: Record<string, string>) {
-  const root = createPackageFixtureDir(packageRoot, 'testing-app-');
+async function project(files: Record<string, string>) {
+  const root = await createPackageFixtureDir(packageRoot, 'testing-app-');
   roots.push(root);
   for (const [name, source] of Object.entries(files)) {
     const path = join(root, name);
-    mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, source);
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, source);
   }
   return root;
 }
 
 async function buildProject(files: Record<string, string>, env: Record<string, string> = {}) {
-  const root = project({
+  const root = await project({
     'package.json': '{"name":"test-app","type":"module"}',
     'vite.config.ts':
       "import { voidPlugin } from 'void'; export default { plugins: [voidPlugin()] };",
     ...files,
   });
-  mkdirSync(join(root, 'node_modules'));
-  symlinkSync(packageRoot, join(root, 'node_modules/void'), 'junction');
+  await mkdir(join(root, 'node_modules'));
+  await symlink(packageRoot, join(root, 'node_modules/void'), 'junction');
   await execFileAsync('vp', ['build'], {
     cwd: root,
     stdio: 'pipe',
@@ -41,17 +41,17 @@ async function buildProject(files: Record<string, string>, env: Record<string, s
   return root;
 }
 
-afterAll(() => {
+afterAll(async () => {
   vi.unstubAllEnvs();
   for (const root of roots) {
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 });
 
 describe('createTestApp build requirements', () => {
   it('asks for a build when the default Worker is missing', async () => {
     // A documentation dependency doesn't make a Worker app static.
-    const root = project({
+    const root = await project({
       'package.json': '{"devDependencies":{"vitepress":"*"}}',
       'routes/index.ts': 'export const GET = () => "ok";',
     });
@@ -60,8 +60,8 @@ describe('createTestApp build requirements', () => {
 
   it('asks for a new build when the sources need a database the build lacks', async () => {
     const root = await buildProject({ 'routes/index.ts': 'export const GET = c => c.text("ok");' });
-    mkdirSync(join(root, 'db/migrations'), { recursive: true });
-    writeFileSync(join(root, 'db/migrations/0001_notes.sql'), 'CREATE TABLE notes (title TEXT);');
+    await mkdir(join(root, 'db/migrations'), { recursive: true });
+    await writeFile(join(root, 'db/migrations/0001_notes.sql'), 'CREATE TABLE notes (title TEXT);');
     await expect(createTestApp({ root })).rejects.toThrow(
       'The built Worker has no D1 binding "DB". Run "vp build" again',
     );
@@ -73,19 +73,19 @@ describe('createTestApp build requirements', () => {
     ['static', 'void.config.ts', "export default { inference: { appType: 'static' } };"],
     ['node', 'void.config.ts', "export default { target: 'node' };"],
   ])('explains why %s apps (%s) are unsupported', async (name, file, source) => {
-    await expect(createTestApp({ root: project({ [file]: source }) })).rejects.toThrow(
+    await expect(createTestApp({ root: await project({ [file]: source }) })).rejects.toThrow(
       `does not yet support ${name} apps`,
     );
   });
 
   it('serves prerendered Pages and a dynamic route with output: static', async () => {
-    const { root, cleanup } = createIsolatedPlayground(
+    const { root, cleanup } = await createIsolatedPlayground(
       join(packageRoot, '../..'),
       'playground/static-pages',
     );
     try {
-      mkdirSync(join(root, 'routes'));
-      writeFileSync(join(root, 'routes/ping.ts'), 'export const GET = c => c.text("pong");');
+      await mkdir(join(root, 'routes'));
+      await writeFile(join(root, 'routes/ping.ts'), 'export const GET = c => c.text("pong");');
       await execFileAsync('vp', ['build'], { cwd: root, stdio: 'pipe' });
       await using app = await createTestApp({ root });
       expect(await (await app.fetch('/')).text()).toContain('This is the static pages playground.');
@@ -96,15 +96,15 @@ describe('createTestApp build requirements', () => {
   }, 60_000);
 
   it('serves a built React Router app with local queue producers', async () => {
-    const { root, cleanup } = createIsolatedPlayground(
+    const { root, cleanup } = await createIsolatedPlayground(
       join(packageRoot, '../..'),
       'playground/react-router',
     );
     try {
-      mkdirSync(join(root, 'queues'));
-      writeFileSync(join(root, 'queues/inbox.ts'), 'export default async () => {};');
-      writeFileSync(join(root, 'queues/reserved.ts'), 'export default async () => {};');
-      writeFileSync(
+      await mkdir(join(root, 'queues'));
+      await writeFile(join(root, 'queues/inbox.ts'), 'export default async () => {};');
+      await writeFile(join(root, 'queues/reserved.ts'), 'export default async () => {};');
+      await writeFile(
         join(root, 'env.ts'),
         `import { defineEnv, string } from 'void/env';
          export default defineEnv({ QUEUE_RESERVED: string().default("reserved") });`,
@@ -177,7 +177,7 @@ describe('Artifacts in a built Worker', () => {
     }>();
     expect(created.forked).toBe('notes-copy');
     expect(created.remote).toMatch(/^http:\/\/(127\.0\.0\.1|localhost):\d+\//);
-    const clone = join(project({}), 'notes');
+    const clone = join(await project({}), 'notes');
     // Asynchronously: the simulator answers Git from this process's event loop.
     await promisify(execFile)(
       'git',
@@ -190,7 +190,7 @@ describe('Artifacts in a built Worker', () => {
       ],
       { env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }, timeout: 30_000 },
     );
-    expect(readdirSync(clone)).toContain('.git');
+    expect(await readdir(clone)).toContain('.git');
   });
 });
 
@@ -199,7 +199,8 @@ describe('the built Worker', () => {
   let temp: string;
   let original: string;
   const vars = { TEST_KEY: 'test', LIMIT: 7, ENABLED: true, LABEL: 'override' };
-  const directories = () => readdirSync(temp).filter((name) => name.startsWith('void-test-app-'));
+  const directories = async () =>
+    (await readdir(temp)).filter((name) => name.startsWith('void-test-app-'));
 
   beforeAll(async () => {
     root = await buildProject(
@@ -263,11 +264,11 @@ describe('the built Worker', () => {
       // The build reads the auth config's env from the shell for its Drizzle schema.
       { NICKNAMES: 'on' },
     );
-    original = readFileSync(getWorkerConfigPath(root), 'utf8');
-    writeFileSync(join(root, '.env'), 'TEST_KEY=dotenv\nLOCAL_ONLY=dotenv\n');
-    writeFileSync(join(root, '.dev.vars'), 'TEST_KEY=dev-vars\n');
-    const home = project({});
-    temp = project({});
+    original = await readFile(getWorkerConfigPath(root), 'utf8');
+    await writeFile(join(root, '.env'), 'TEST_KEY=dotenv\nLOCAL_ONLY=dotenv\n');
+    await writeFile(join(root, '.dev.vars'), 'TEST_KEY=dev-vars\n');
+    const home = await project({});
+    temp = await project({});
     vi.stubEnv('HOME', home);
     vi.stubEnv('XDG_CONFIG_HOME', join(home, '.config'));
     vi.stubEnv('CI', '1');
@@ -282,17 +283,17 @@ describe('the built Worker', () => {
     await expect(createTestApp({ root, vars: { LIMIT: Number.NaN } })).rejects.toThrow(
       /LIMIT.*finite/,
     );
-    expect(directories()).toEqual([]);
+    expect(await directories()).toEqual([]);
   });
 
   it('cleans up the running server if a migration fails', async () => {
     const bad = join(root, 'db/migrations/0002_bad.sql');
-    writeFileSync(bad, 'CREATE TABLE (;');
+    await writeFile(bad, 'CREATE TABLE (;');
     try {
       await expect(createTestApp({ root, vars })).rejects.toThrow(/migration 0002_bad\.sql failed/);
-      expect(directories()).toEqual([]);
+      expect(await directories()).toEqual([]);
     } finally {
-      rmSync(bad);
+      await rm(bad);
     }
   });
 
@@ -335,7 +336,7 @@ describe('the built Worker', () => {
     const request = new Request(new URL('/values', app.url), { method: 'POST', body: 'body' });
     const post = await app.fetch(request, { headers: { 'x-marker': 'sent' } });
     expect(await post.text()).toBe('sent:body');
-    expect(readFileSync(getWorkerConfigPath(root), 'utf8')).toBe(original);
+    expect(await readFile(getWorkerConfigPath(root), 'utf8')).toBe(original);
   });
 
   it('routes outbound HTTP through Node fetch', async () => {
@@ -420,13 +421,13 @@ describe('the built Worker', () => {
   it('skips an untouched reset, disposes once and rejects later operations', async () => {
     const app = await createTestApp({ root, vars });
     try {
-      expect(directories()).toHaveLength(1);
+      expect(await directories()).toHaveLength(1);
       expect(await Promise.race([app.reset().then(() => true), setImmediate(false)])).toBe(true);
     } finally {
       await app.dispose();
     }
     await app[Symbol.asyncDispose]();
-    expect(directories()).toEqual([]);
+    expect(await directories()).toEqual([]);
     const message = 'testing: This test app has been disposed.';
     expect(() => app.url).toThrow(message);
     expect(() => app.env).toThrow(message);

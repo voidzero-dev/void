@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { Server } from 'node:http';
 import { extname, isAbsolute, join, relative, resolve } from 'node:path';
@@ -12,6 +13,7 @@ import {
   startServer,
 } from '../../../../test/integration-helpers.ts';
 import type { IsolatedPlayground } from '../../../../test/integration-helpers.ts';
+import { pathExists } from '../../../../test/path-exists.ts';
 import { renderVoidConfig } from '../../src/config-write.ts';
 import { readConfig } from '../../src/config.ts';
 import { deserializePageData } from '../../src/pages/serialize.ts';
@@ -48,8 +50,8 @@ let fixture: IsolatedPlayground;
 let DIST: string;
 let VOID_CONFIG: string;
 
-beforeAll(() => {
-  fixture = createIsolatedPlayground(ROOT, PLAYGROUND);
+beforeAll(async () => {
+  fixture = await createIsolatedPlayground(ROOT, PLAYGROUND);
   DIST = join(fixture.root, 'dist');
   VOID_CONFIG = join(fixture.root, 'void.config.ts');
 });
@@ -145,10 +147,10 @@ browserTest(
 describe('playground/node-static build (target: node, output: static)', () => {
   beforeAll(async () => {
     // The dev test above leaves local state behind.
-    rmSync(join(fixture.root, '.void'), { recursive: true, force: true });
+    await rm(join(fixture.root, '.void'), { recursive: true, force: true });
     // Global middleware publishes how it sees /request-kind while prerendering.
-    mkdirSync(join(fixture.root, 'middleware'), { recursive: true });
-    writeFileSync(
+    await mkdir(join(fixture.root, 'middleware'), { recursive: true });
+    await writeFile(
       join(fixture.root, 'middleware/kind.ts'),
       `
       import { defineMiddleware } from 'void';
@@ -162,8 +164,8 @@ describe('playground/node-static build (target: node, output: static)', () => {
     );
     // Path discovery runs as a request too: its waitUntil() work finishes before the build
     // moves on.
-    mkdirSync(join(fixture.root, 'pages/background'), { recursive: true });
-    writeFileSync(
+    await mkdir(join(fixture.root, 'pages/background'), { recursive: true });
+    await writeFile(
       join(fixture.root, 'pages/background/[id].server.ts'),
       `import { writeFileSync } from 'node:fs';
 import { defineHandler, waitUntil } from 'void';
@@ -179,7 +181,7 @@ export function getPrerenderPaths() {
 export const loader = defineHandler((c) => ({ id: c.req.param('id') ?? '' }));
 `,
     );
-    writeFileSync(
+    await writeFile(
       join(fixture.root, 'pages/background/[id].tsx'),
       'export default function Background({ id }: { id: string }) {\n  return <p>background {id}</p>;\n}\n',
     );
@@ -214,27 +216,27 @@ export const loader = defineHandler((c) => ({ id: c.req.param('id') ?? '' }));
     }
   });
 
-  it("finishes getPrerenderPaths()'s waitUntil() work before the build moves on", () => {
-    expect(readFileSync(join(fixture.root, 'prerender-paths-work.txt'), 'utf8')).toBe('done');
-    expect(readFileSync(join(DIST, 'client/background/a.html'), 'utf8')).toContain('background');
+  it("finishes getPrerenderPaths()'s waitUntil() work before the build moves on", async () => {
+    expect(await readFile(join(fixture.root, 'prerender-paths-work.txt'), 'utf8')).toBe('done');
+    expect(await readFile(join(DIST, 'client/background/a.html'), 'utf8')).toContain('background');
   });
 
-  it('emits Node SSR entry', () => {
-    expect(existsSync(join(DIST, 'ssr/app.js'))).toBe(true);
+  it('emits Node SSR entry', async () => {
+    expect(await pathExists(join(DIST, 'ssr/app.js'))).toBe(true);
   });
 
-  it('emits the default 404 page', () => {
-    const html = readFileSync(join(DIST, 'client/404.html'), 'utf8');
+  it('emits the default 404 page', async () => {
+    const html = await readFile(join(DIST, 'client/404.html'), 'utf8');
     expect(html).toContain('<title>404: Not Found</title>');
     expect(html).toContain('<style>');
     expect(html).toContain('<script>');
   });
 
-  it('prerenders index.html with production asset URLs', () => {
+  it('prerenders index.html with production asset URLs', async () => {
     const indexPath = join(DIST, 'client/index.html');
-    expect(existsSync(indexPath)).toBe(true);
+    expect(await pathExists(indexPath)).toBe(true);
 
-    const html = readFileSync(indexPath, 'utf8');
+    const html = await readFile(indexPath, 'utf8');
     expect(html).toContain('<!doctype html>');
     expect(html).toContain('data-testid="home-title"');
     expect(html).toContain('Home');
@@ -245,19 +247,19 @@ export const loader = defineHandler((c) => ({ id: c.req.param('id') ?? '' }));
     expect(html).not.toContain('/@id/');
   });
 
-  it('proves rendering happened in Node.js via process.versions.node', () => {
-    const html = readFileSync(join(DIST, 'client/index.html'), 'utf8');
+  it('proves rendering happened in Node.js via process.versions.node', async () => {
+    const html = await readFile(join(DIST, 'client/index.html'), 'utf8');
     const match = html.match(/data-testid="runtime"[^>]*>([^<]+)</);
     expect(match).not.toBeNull();
     // Node.js version string like "24.13.1"
     expect(match![1]).toMatch(/^\d+\.\d+\.\d+$/);
   });
 
-  it('prerenders about.html with production asset URLs', () => {
+  it('prerenders about.html with production asset URLs', async () => {
     const aboutPath = join(DIST, 'client/about.html');
-    expect(existsSync(aboutPath)).toBe(true);
+    expect(await pathExists(aboutPath)).toBe(true);
 
-    const html = readFileSync(aboutPath, 'utf8');
+    const html = await readFile(aboutPath, 'utf8');
     expect(html).toContain('<!doctype html>');
     expect(html).toContain('data-testid="about-title"');
     expect(html).toContain('About');
@@ -268,22 +270,22 @@ export const loader = defineHandler((c) => ({ id: c.req.param('id') ?? '' }));
     expect(html).not.toContain('/@id/');
   });
 
-  it('emits static page data for prerendered routes', () => {
+  it('emits static page data for prerendered routes', async () => {
     const indexData = deserializePageData<{
       component: string;
       props: Record<string, unknown>;
       url: string;
-    }>(readFileSync(join(DIST, 'client/_void/pages/index.json'), 'utf8'));
+    }>(await readFile(join(DIST, 'client/_void/pages/index.json'), 'utf8'));
     const aboutData = deserializePageData<{
       component: string;
       props: Record<string, unknown>;
       url: string;
-    }>(readFileSync(join(DIST, 'client/_void/pages/about.json'), 'utf8'));
+    }>(await readFile(join(DIST, 'client/_void/pages/about.json'), 'utf8'));
     const legacyData = deserializePageData<{
       component: string;
       props: Record<string, unknown>;
       url: string;
-    }>(readFileSync(join(DIST, 'client/_void/pages/legacy.json'), 'utf8'));
+    }>(await readFile(join(DIST, 'client/_void/pages/legacy.json'), 'utf8'));
 
     expect(indexData.component).toBe('index');
     expect(indexData.url).toBe('/');
@@ -295,29 +297,29 @@ export const loader = defineHandler((c) => ({ id: c.req.param('id') ?? '' }));
     expect(legacyData.url).toBe('/legacy');
   });
 
-  it('keeps relative social preview URLs in prerendered head as written', () => {
-    const html = readFileSync(join(DIST, 'client/about.html'), 'utf8');
+  it('keeps relative social preview URLs in prerendered head as written', async () => {
+    const html = await readFile(join(DIST, 'client/about.html'), 'utf8');
     expect(html).toContain('<meta property="og:image" content="/og.jpg"');
     expect(html).not.toContain('http://localhost/og.jpg');
     const data = deserializePageData<{ head?: { meta?: Array<Record<string, string>> } }>(
-      readFileSync(join(DIST, 'client/_void/pages/about.json'), 'utf8'),
+      await readFile(join(DIST, 'client/_void/pages/about.json'), 'utf8'),
     );
     expect(data.head?.meta).toContainEqual({ property: 'og:image', content: '/og.jpg' });
   });
 
-  it('prerenders the document and the page data a loader tells apart', () => {
-    const html = readFileSync(join(DIST, 'client/request-kind.html'), 'utf8');
+  it('prerenders the document and the page data a loader tells apart', async () => {
+    const html = await readFile(join(DIST, 'client/request-kind.html'), 'utf8');
     expect(html).toContain('>document</p>');
     // The file serves client navigations and prefetches alike.
     const data = deserializePageData<{ props: { kind: string } }>(
-      readFileSync(join(DIST, 'client/_void/pages/request-kind.json'), 'utf8'),
+      await readFile(join(DIST, 'client/_void/pages/request-kind.json'), 'utf8'),
     );
     expect(data.props.kind).toBe('navigation');
   });
 
-  it('prerenders with global middleware seeing the document load and the navigation', () => {
+  it('prerenders with global middleware seeing the document load and the navigation', async () => {
     type Kind = { shared: { page: boolean; nav: boolean; pre: boolean } };
-    const html = readFileSync(join(DIST, 'client/request-kind.html'), 'utf8');
+    const html = await readFile(join(DIST, 'client/request-kind.html'), 'utf8');
     const script =
       /<script id="__VOID_PAGE_DATA__" type="application\/json">([\s\S]*?)<\/script>/.exec(html);
     expect(script).not.toBeNull();
@@ -327,7 +329,7 @@ export const loader = defineHandler((c) => ({ id: c.req.param('id') ?? '' }));
       pre: false,
     });
     const data = deserializePageData<Kind>(
-      readFileSync(join(DIST, 'client/_void/pages/request-kind.json'), 'utf8'),
+      await readFile(join(DIST, 'client/_void/pages/request-kind.json'), 'utf8'),
     );
     // The page data file serves prefetches too, so it never answers as one.
     expect(data.shared).toEqual({ page: true, nav: true, pre: false });
@@ -444,7 +446,7 @@ export const loader = defineHandler((c) => ({ id: c.req.param('id') ?? '' }));
 
       // The page HTML and its static page data were rendered for the path, without a query.
       const pageData = deserializePageData<{ url: string }>(
-        readFileSync(join(DIST, 'client/_void/pages/router-url/plain.json'), 'utf8'),
+        await readFile(join(DIST, 'client/_void/pages/router-url/plain.json'), 'utf8'),
       );
       expect(pageData.url).toBe('/router-url/plain');
       await page.goto(`${staticBase}/router-url/plain?foo=bar#baz`);
@@ -502,9 +504,9 @@ export const loader = defineHandler((c) => ({ id: c.req.param('id') ?? '' }));
     expect(paths).toEqual(expect.arrayContaining(['/', '/about', '/legacy']));
   });
 
-  it('does not emit wrangler.json (Node target)', () => {
-    expect(existsSync(join(DIST, 'ssr/wrangler.json'))).toBe(false);
-    expect(existsSync(join(DIST, 'ssr/wrangler.jsonc'))).toBe(false);
+  it('does not emit wrangler.json (Node target)', async () => {
+    expect(await pathExists(join(DIST, 'ssr/wrangler.json'))).toBe(false);
+    expect(await pathExists(join(DIST, 'ssr/wrangler.jsonc'))).toBe(false);
   });
 });
 
@@ -516,8 +518,8 @@ describe('playground/node-static routing rules (target: node, output: static)', 
   let originalConfig: string | undefined;
 
   beforeAll(async () => {
-    originalConfig = readFileSync(VOID_CONFIG, 'utf8');
-    writeFileSync(
+    originalConfig = await readFile(VOID_CONFIG, 'utf8');
+    await writeFile(
       VOID_CONFIG,
       renderVoidConfig({
         ...readConfig(fixture.root),
@@ -531,21 +533,21 @@ describe('playground/node-static routing rules (target: node, output: static)', 
       }),
     );
 
-    writeFileSync(
+    await writeFile(
       join(fixture.root, 'pages/kind-start.tsx'),
       `
       import { Link } from '@void/react';
       export default function Page() { return <Link href="/request-kind">Request kind</Link>; }
     `,
     );
-    writeFileSync(
+    await writeFile(
       join(fixture.root, 'pages/alias-start.tsx'),
       `
       import { Link } from '@void/react';
       export default function Page() { return <Link href="/alias" prefetch>Alias</Link>; }
     `,
     );
-    writeFileSync(
+    await writeFile(
       join(fixture.root, 'pages/about.server.ts'),
       `
       import { defineHandler, defer } from 'void';
@@ -556,10 +558,10 @@ describe('playground/node-static routing rules (target: node, output: static)', 
     `,
     );
     // Clear the previous group's build.
-    rmSync(join(fixture.root, 'dist'), { recursive: true, force: true });
-    rmSync(join(fixture.root, '.void'), { recursive: true, force: true });
+    await rm(join(fixture.root, 'dist'), { recursive: true, force: true });
+    await rm(join(fixture.root, '.void'), { recursive: true, force: true });
     await execFileAsync('vp', ['run', 'build'], { cwd: fixture.root, stdio: 'pipe' });
-    writeFileSync(VOID_CONFIG, originalConfig);
+    await writeFile(VOID_CONFIG, originalConfig);
 
     externalServer = createServer((_req, res) => {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
@@ -612,7 +614,7 @@ describe('playground/node-static routing rules (target: node, output: static)', 
 
   afterAll(async () => {
     if (originalConfig !== undefined) {
-      writeFileSync(VOID_CONFIG, originalConfig);
+      await writeFile(VOID_CONFIG, originalConfig);
     }
     if (redirectedServer) {
       await new Promise<void>((resolveClose) => {

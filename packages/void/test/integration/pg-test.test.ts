@@ -1,6 +1,6 @@
 import type { ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
 import { createServer } from 'pglite-server';
@@ -34,14 +34,17 @@ describe('playground/pg-test', () => {
   let BASE: string;
 
   beforeAll(async () => {
-    fixture = createIsolatedPlayground(ROOT, 'playground/pg-test');
+    fixture = await createIsolatedPlayground(ROOT, 'playground/pg-test');
 
     // 1. Start PGlite + TCP server
     pglite = new PGlite();
     await pglite.waitReady;
 
     // Run migrations
-    const migrationSql = readFileSync(join(fixture.root, 'db/migrations/0000_initial.sql'), 'utf8');
+    const migrationSql = await readFile(
+      join(fixture.root, 'db/migrations/0000_initial.sql'),
+      'utf8',
+    );
     await pglite.exec(migrationSql);
 
     pgServer = createServer(pglite);
@@ -51,7 +54,7 @@ describe('playground/pg-test', () => {
 
     // 2. Write the single local .env with the dynamic DATABASE_URL.
     const databaseUrl = `postgresql://postgres@127.0.0.1:${pgPort}/postgres`;
-    writeFileSync(join(fixture.root, '.env'), `DATABASE_URL=${databaseUrl}\n`);
+    await writeFile(join(fixture.root, '.env'), `DATABASE_URL=${databaseUrl}\n`);
 
     // 3. Start vite dev server
     const server = await startServer((port) => {

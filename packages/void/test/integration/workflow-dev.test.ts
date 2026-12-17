@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { expect, it, onTestFinished } from 'vite-plus/test';
 import { spawnAsync } from '../../../../test/child-process.ts';
@@ -9,21 +9,22 @@ import {
   startServer,
   waitForServer,
 } from '../../../../test/integration-helpers.ts';
+import { pathExists } from '../../../../test/path-exists.ts';
 import { prepareProject } from '../../src/codegen/prepare.ts';
 
 const repository = join(import.meta.dirname, '../../../..');
 const workflowImport = "import { defineWorkflow } from 'void/workflows';";
 
-function project() {
-  const fixture = createIsolatedPlayground(repository, 'playground/ssr');
+async function project() {
+  const fixture = await createIsolatedPlayground(repository, 'playground/ssr');
   onTestFinished(fixture.cleanup);
   const { root } = fixture;
   return {
     root,
-    write(path: string, source: string) {
+    async write(path: string, source: string) {
       const file = join(root, path);
-      mkdirSync(dirname(file), { recursive: true });
-      writeFileSync(file, source);
+      await mkdir(dirname(file), { recursive: true });
+      await writeFile(file, source);
     },
     async dev() {
       const server = await startServer((port) => spawnFixtureServer(root, 'dev', port), 20_000);
@@ -39,7 +40,7 @@ function project() {
 }
 
 async function checkTypes(root: string, allowJs?: boolean) {
-  writeFileSync(
+  await writeFile(
     join(root, 'tsconfig.consumer.json'),
     JSON.stringify({
       extends: './.void/tsconfig.json',
@@ -69,9 +70,9 @@ async function checkTypes(root: string, allowJs?: boolean) {
 }
 
 it('updates the running Worker and generated binding types as Workflows change', async () => {
-  const app = project();
+  const app = await project();
   const route = '/api/workflow-bindings';
-  app.write(
+  await app.write(
     'routes' + route + '.ts',
     `import { defineHandler } from 'void';
 export const GET = defineHandler(c => Response.json(Object.keys(c.env).filter(key => key.startsWith('WORKFLOW_'))));`,
@@ -82,39 +83,42 @@ export const GET = defineHandler(c => Response.json(Object.keys(c.env).filter(ke
   const file = 'workflows/welcome.tsx';
   const declaration = join(app.root, '.void/bindings.d.ts');
   for (const name of ['welcome', 'onboarding']) {
-    app.write(
+    await app.write(
       file,
       `${workflowImport}
 export default defineWorkflow({ name: '${name}', async run() { return (<p>Hello</p>).props.children; } });`,
     );
     const binding = 'WORKFLOW_' + name.toUpperCase();
     await wait(route, JSON.stringify([binding]));
-    expect(readFileSync(declaration, 'utf8')).toContain(JSON.stringify(binding));
+    expect(await readFile(declaration, 'utf8')).toContain(JSON.stringify(binding));
   }
-  expect(readFileSync(declaration, 'utf8')).not.toContain('WORKFLOW_WELCOME');
-  rmSync(join(app.root, file));
+  expect(await readFile(declaration, 'utf8')).not.toContain('WORKFLOW_WELCOME');
+  await rm(join(app.root, file));
   await wait(route, '[]');
-  expect(existsSync(declaration)).toBe(false);
+  expect(await pathExists(declaration)).toBe(false);
 }, 60_000);
 
 it('discovers new routes when sourceDir is inside workflows/', async () => {
-  const app = project();
-  rmSync(join(app.root, 'routes'), { recursive: true });
-  app.write('void.config.ts', "export default { sourceDir: 'workflows' };");
-  app.write('workflows/routes/index.ts', "export const GET = () => new Response('home');");
+  const app = await project();
+  await rm(join(app.root, 'routes'), { recursive: true });
+  await app.write('void.config.ts', "export default { sourceDir: 'workflows' };");
+  await app.write('workflows/routes/index.ts', "export const GET = () => new Response('home');");
   const wait = await app.dev();
-  app.write('workflows/routes/added.ts', "export const GET = () => new Response('new route');");
+  await app.write(
+    'workflows/routes/added.ts',
+    "export const GET = () => new Response('new route');",
+  );
   await wait('/added', 'new route');
 });
 
 it('typechecks the generated bindings for typed and native Workflows', async () => {
-  const app = project();
-  symlinkSync(
+  const app = await project();
+  await symlink(
     join(repository, 'packages/void/node_modules/zod'),
     join(app.root, 'node_modules/zod'),
     'junction',
   );
-  app.write(
+  await app.write(
     'workflows/notify.ts',
     `${workflowImport}
 import { z } from 'zod';
@@ -126,7 +130,7 @@ export default defineWorkflow({
   },
 });`,
   );
-  app.write(
+  await app.write(
     'workflows/bill.mts',
     `import { WorkflowEntrypoint, type WorkflowEvent } from 'cloudflare:workers';
 import { defineWorkflowEntrypoint } from 'void/workflows';
@@ -139,7 +143,7 @@ class Bill extends WorkflowEntrypoint<CloudBindings, { invoice: number }> {
 export default defineWorkflowEntrypoint({ class: Bill });`,
   );
   await prepareProject(app.root);
-  app.write(
+  await app.write(
     'consumer.mts',
     `import Notify from './workflows/notify.ts';
 import type { WorkflowBinding } from 'void/workflows';
@@ -177,9 +181,9 @@ await withUndefined.create();
 });
 
 it('types JavaScript Workflow bindings with and without allowJs', async () => {
-  const app = project();
+  const app = await project();
   for (const file of ['mail.jsx', 'archive.mjs']) {
-    app.write(
+    await app.write(
       'workflows/' + file,
       `${workflowImport}
 export default defineWorkflow({
@@ -190,7 +194,7 @@ export default defineWorkflow({
   }
   await prepareProject(app.root);
   for (const allowJs of [false, true]) {
-    app.write(
+    await app.write(
       'consumer.mts',
       `import type {} from 'void/workflows';
 declare const env: VoidGeneratedEnvBindings;
@@ -208,9 +212,9 @@ await env.WORKFLOW_ARCHIVE.create({params: {days: 'three'}});`,
 it.each(['cjs', 'cts'])(
   'diagnoses unsupported CommonJS .%s helpers in development',
   async (extension) => {
-    const app = project();
-    app.write('workflows/_read.' + extension, 'exports.read = () => "value";');
-    app.write(
+    const app = await project();
+    await app.write('workflows/_read.' + extension, 'exports.read = () => "value";');
+    await app.write(
       'workflows/job.ts',
       `${workflowImport}
 import { read } from './_read.${extension}';

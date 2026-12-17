@@ -1,5 +1,5 @@
 import { once } from 'node:events';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -30,9 +30,9 @@ type Db = {
 const roots: Array<string> = [];
 const stateKeys: Array<string> = [];
 
-afterEach(() => {
+afterEach(async () => {
   for (const root of roots.splice(0)) {
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
   for (const key of stateKeys.splice(0)) {
     delete (globalThis as Record<string, unknown>)[key];
@@ -44,12 +44,12 @@ afterEach(() => {
  * workerd does when a request finishes: nothing may reuse a request's connection afterwards.
  */
 async function loadDb(dialect: Dialect, url: string) {
-  const root = mkdtempSync(join(tmpdir(), 'void-db-request-'));
+  const root = await mkdtemp(join(tmpdir(), 'void-db-request-'));
   roots.push(root);
   const core = dialect === 'postgresql' ? 'pg-core' : 'mysql-core';
   const coreUrl = import.meta.resolve(`drizzle-orm/${core}`);
-  mkdirSync(join(root, 'db'));
-  writeFileSync(
+  await mkdir(join(root, 'db'));
+  await writeFile(
     join(root, 'db', 'schema.ts'),
     dialect === 'postgresql'
       ? `import { integer, pgTable, text } from ${JSON.stringify(coreUrl)};
@@ -91,7 +91,7 @@ function drizzle(config) {
       /^import \{ (getRuntimeBinding, getRuntimeRequestResource) \} from .*;$/m,
       (_match, imports: string) => `import { ${imports} } from ${JSON.stringify(envUrl)};`,
     );
-  writeFileSync(join(root, 'virtual-db.mjs'), code);
+  await writeFile(join(root, 'virtual-db.mjs'), code);
   const module = (await import(
     `${pathToFileURL(join(root, 'virtual-db.mjs')).href}?test=${crypto.randomUUID()}`
   )) as { db: Db };

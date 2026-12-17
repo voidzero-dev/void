@@ -1,4 +1,5 @@
-import { readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
+import { readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { join, normalize } from 'node:path';
 import { parseRootWranglerConfig } from '@void/deploy-cloudflare';
 import spawn from 'cross-spawn';
@@ -63,13 +64,13 @@ let expectedPayload: ExpectedPayload;
 
 describe('playground/kitchen-sink --platform cloudflare real-build deploy guard', () => {
   beforeAll(async () => {
-    playground = createIsolatedPlayground(ROOT, SOURCE_PLAYGROUND);
+    playground = await createIsolatedPlayground(ROOT, SOURCE_PLAYGROUND);
     pg = playground.root;
     const typedPath = join(pg, 'void.config.ts');
     // A normal deploy syncs the inferred Sandbox before Vite resolves its config.
     // Exercise that existing entry, rather than only the initially empty config.
     const sandbox = resolveSandboxConfig({ sandbox: { instanceType: 'standard-1' } }, pg);
-    writeFileSync(
+    await writeFile(
       typedPath,
       renderVoidConfig({
         ...readConfig(pg),
@@ -85,8 +86,8 @@ describe('playground/kitchen-sink --platform cloudflare real-build deploy guard'
     const configPath = materializeCloudflareConfig(pg);
 
     // The guard must follow only a deploy pointer this build wrote.
-    rmSync(join(pg, 'dist'), { recursive: true, force: true });
-    rmSync(join(pg, '.wrangler', 'deploy', 'config.json'), { force: true });
+    await rm(join(pg, 'dist'), { recursive: true, force: true });
+    await rm(join(pg, '.wrangler', 'deploy', 'config.json'), { force: true });
 
     // Build `expected` before the build, as runCloudflareDeploy does, so a build that rewrites the
     // root config cannot change what the guard expects.
@@ -120,7 +121,7 @@ describe('playground/kitchen-sink --platform cloudflare real-build deploy guard'
     expect(result.status, `${result.stdout ?? ''}${result.stderr ?? ''}`).toBe(0);
 
     pristineEmitted = JSON.parse(
-      readFileSync(join(pg, 'dist', 'ssr', 'wrangler.json'), 'utf8'),
+      await readFile(join(pg, 'dist', 'ssr', 'wrangler.json'), 'utf8'),
     ) as Record<string, unknown>;
   });
 
@@ -128,9 +129,9 @@ describe('playground/kitchen-sink --platform cloudflare real-build deploy guard'
     playground?.cleanup();
   });
 
-  it('emits the CF-plugin deploy pointer the guard follows', () => {
+  it('emits the CF-plugin deploy pointer the guard follows', async () => {
     const pointer = JSON.parse(
-      readFileSync(join(pg, '.wrangler', 'deploy', 'config.json'), 'utf8'),
+      await readFile(join(pg, '.wrangler', 'deploy', 'config.json'), 'utf8'),
     ) as { configPath?: string };
     // The pointer uses the platform's path separator.
     expect(toSlash(normalize(pointer.configPath ?? ''))).toBe('../../dist/ssr/wrangler.json');
@@ -173,8 +174,8 @@ describe('playground/kitchen-sink --platform cloudflare real-build deploy guard'
     );
   });
 
-  it('routes the Worker-scoped queue name to its handler by exact match', () => {
-    const worker = readdirSync(join(pg, 'dist', 'ssr'), { recursive: true, encoding: 'utf8' })
+  it('routes the Worker-scoped queue name to its handler by exact match', async () => {
+    const worker = (await readdir(join(pg, 'dist', 'ssr'), { recursive: true, encoding: 'utf8' }))
       .filter((file) => file.endsWith('.js'))
       .map((file) => readFileSync(join(pg, 'dist', 'ssr', file), 'utf8'))
       .join('\n');

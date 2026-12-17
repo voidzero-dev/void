@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isrKey } from '@void/isr/runtime';
@@ -26,13 +26,13 @@ async function startWorker(options: {
   envSchema?: string;
   separateWorkflowOwner?: boolean;
 }): Promise<Miniflare> {
-  const root = mkdtempSync(join(tmpdir(), 'void-workflow-runtime-'));
-  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  const root = await mkdtemp(join(tmpdir(), 'void-workflow-runtime-'));
+  onTestFinished(async () => await rm(root, { recursive: true, force: true }));
   const filePath = join(root, 'job.ts');
   const routes = join(root, 'routes.ts');
   const entry = join(root, 'entry.ts');
-  writeFileSync(filePath, options.definition);
-  writeFileSync(
+  await writeFile(filePath, options.definition);
+  await writeFile(
     routes,
     `
 export const scheduled = async () => {}, __voidCollectPrerenderPaths = () => [];
@@ -42,9 +42,9 @@ ${options.routes ?? 'export default { fetch: () => new Response() };'}`,
   );
   const envFile = join(root, 'env.ts');
   if (options.envSchema) {
-    writeFileSync(envFile, options.envSchema);
+    await writeFile(envFile, options.envSchema);
   }
-  writeFileSync(
+  await writeFile(
     entry,
     compileWorkerEntry({
       runtimeEnvPath: runtime('env/runtime'),

@@ -1,12 +1,5 @@
-import {
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  realpathSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs';
+import { realpathSync } from 'node:fs';
+import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -24,29 +17,29 @@ const VOID_DEV_ACCESS_EMAIL = 'developer@example.test';
  * example. It has no `auth.ts` and sets no compatibility flags, so Void enables only what a
  * default app gets. The vars are the ones the platform deploys with a project's Worker.
  */
-function createApp(): string {
-  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'void-access-identity-')));
-  const write = (path: string, source: string) => {
+async function createApp(): Promise<string> {
+  const root = realpathSync.native(await mkdtemp(join(tmpdir(), 'void-access-identity-')));
+  const write = async (path: string, source: string) => {
     const file = join(root, path);
-    mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file, source);
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, source);
   };
-  mkdirSync(join(root, 'node_modules'));
-  symlinkSync(packageRoot, join(root, 'node_modules/void'), 'junction');
-  write('package.json', JSON.stringify({ type: 'module', name: 'access-identity-fixture' }));
-  write(
+  await mkdir(join(root, 'node_modules'));
+  await symlink(packageRoot, join(root, 'node_modules/void'), 'junction');
+  await write('package.json', JSON.stringify({ type: 'module', name: 'access-identity-fixture' }));
+  await write(
     'vite.config.mjs',
     "import { voidPlugin } from 'void'; export default { plugins: [voidPlugin()] };",
   );
-  write(
+  await write(
     'void.config.ts',
     `export default ${JSON.stringify({
       worker: { vars: { __VOID_ACCESS_IDENTITY: '1', __PROJECT_ID: 'project-a' } },
     })};`,
   );
-  write('routes/index.ts', 'export const GET = () => new Response("ok");\n');
+  await write('routes/index.ts', 'export const GET = () => new Response("ok");\n');
   // The example from docs/guide/platform/administration/zero-trust.md, as written.
-  write(
+  await write(
     'routes/me.ts',
     `import { defineHandler, getAccessIdentity } from 'void';
 
@@ -68,7 +61,7 @@ for (const mode of ['dev', 'production'] as const) {
     let server: StartedServer;
 
     beforeAll(async () => {
-      root = createApp();
+      root = await createApp();
       if (mode === 'production') {
         const build = await spawnAsync(process.execPath, [vp, 'build'], {
           cwd: root,
@@ -106,7 +99,7 @@ for (const mode of ['dev', 'production'] as const) {
         await killChild(server.child);
       }
       if (root) {
-        rmSync(root, { recursive: true, force: true });
+        await rm(root, { recursive: true, force: true });
       }
     });
 
@@ -147,21 +140,21 @@ for (const mode of ['dev', 'production'] as const) {
 describe('the root void entry in browser code', () => {
   let root: string;
 
-  afterAll(() => {
+  afterAll(async () => {
     if (root) {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('builds and loads without Node built-ins', async () => {
-    root = createApp();
+    root = await createApp();
     // Browser code that imports runtime values from `void`, which Void resolves to its handler
     // entry in every environment, `getAccessIdentity` included.
-    writeFileSync(
+    await writeFile(
       join(root, 'index.html'),
       '<!doctype html><html><body><script type="module" src="./main.ts"></script></body></html>',
     );
-    writeFileSync(
+    await writeFile(
       join(root, 'main.ts'),
       `import { ValidationError, getAccessIdentity } from 'void';
 globalThis.__accessIdentityResult = {
@@ -170,7 +163,7 @@ globalThis.__accessIdentityResult = {
 };
 `,
     );
-    writeFileSync(
+    await writeFile(
       join(root, 'vite.config.mjs'),
       "import { voidPlugin } from 'void'; export default { build: { modulePreload: { polyfill: false } }, plugins: [voidPlugin()] };",
     );
@@ -183,7 +176,7 @@ globalThis.__accessIdentityResult = {
     expect(build.status, build.stdout + build.stderr).toBe(0);
     expect(build.stdout + build.stderr).not.toContain('externalized for browser compatibility');
     const assets = join(root, 'dist/client/assets');
-    const [script] = readdirSync(assets).filter((name) => name.endsWith('.js'));
+    const [script] = (await readdir(assets)).filter((name) => name.endsWith('.js'));
     // A Node built-in becomes an empty stub in a browser bundle, so a module that uses one at load
     // throws here.
     await import(pathToFileURL(join(assets, script)).href);
@@ -197,22 +190,22 @@ globalThis.__accessIdentityResult = {
 describe('the root void entry outside Vite', () => {
   let root: string;
 
-  beforeAll(() => {
+  beforeAll(async () => {
     // The built package as a consumer installs it, with no Void plugin to redirect `void`.
-    root = realpathSync.native(mkdtempSync(join(tmpdir(), 'void-root-entry-')));
-    mkdirSync(join(root, 'node_modules'));
-    symlinkSync(packageRoot, join(root, 'node_modules/void'), 'junction');
-    writeFileSync(join(root, 'package.json'), JSON.stringify({ type: 'module' }));
+    root = realpathSync.native(await mkdtemp(join(tmpdir(), 'void-root-entry-')));
+    await mkdir(join(root, 'node_modules'));
+    await symlink(packageRoot, join(root, 'node_modules/void'), 'junction');
+    await writeFile(join(root, 'package.json'), JSON.stringify({ type: 'module' }));
   });
 
-  afterAll(() => {
+  afterAll(async () => {
     if (root) {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('typechecks the documented import', async () => {
-    writeFileSync(
+    await writeFile(
       join(root, 'consumer.ts'),
       `import { defineHandler, getAccessIdentity, ValidationError, type AccessIdentity } from 'void';
 
@@ -225,7 +218,7 @@ export const GET = defineHandler((c) => {
 });
 `,
     );
-    writeFileSync(
+    await writeFile(
       join(root, 'tsconfig.json'),
       JSON.stringify({
         compilerOptions: {

@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type spawn from 'cross-spawn';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vite-plus/test';
@@ -10,6 +10,7 @@ import {
   startServer,
 } from '../../../../test/integration-helpers.ts';
 import type { IsolatedPlayground } from '../../../../test/integration-helpers.ts';
+import { pathExists } from '../../../../test/path-exists.ts';
 import { isGeneratedAssetHeaders } from '../../src/asset-worker-bypass.ts';
 import { renderVoidConfig } from '../../src/config-write.ts';
 import { readConfig } from '../../src/config.ts';
@@ -54,13 +55,13 @@ let previousVoidConfig: string | undefined;
 let middlewareBackedUp = false;
 let publicDirCreated = false;
 
-function saveVoidConfig(): void {
-  previousVoidConfig = readFileSync(voidConfig, 'utf8');
+async function saveVoidConfig(): Promise<void> {
+  previousVoidConfig = await readFile(voidConfig, 'utf8');
 }
 
-function writeStaleCloudflareConfig(): void {
+async function writeStaleCloudflareConfig(): Promise<void> {
   const config = readConfig(playground.root);
-  writeFileSync(
+  await writeFile(
     voidConfig,
     renderVoidConfig({
       ...config,
@@ -72,38 +73,38 @@ function writeStaleCloudflareConfig(): void {
   );
 }
 
-function restoreVoidConfig(): void {
+async function restoreVoidConfig(): Promise<void> {
   if (previousVoidConfig !== undefined) {
-    writeFileSync(voidConfig, previousVoidConfig);
+    await writeFile(voidConfig, previousVoidConfig);
     previousVoidConfig = undefined;
   }
 }
 
-function disableMiddlewareDir(): void {
-  rmSync(middlewareBackupDir, { recursive: true, force: true });
-  if (existsSync(middlewareDir)) {
-    renameSync(middlewareDir, middlewareBackupDir);
+async function disableMiddlewareDir(): Promise<void> {
+  await rm(middlewareBackupDir, { recursive: true, force: true });
+  if (await pathExists(middlewareDir)) {
+    await rename(middlewareDir, middlewareBackupDir);
     middlewareBackedUp = true;
   }
 }
 
-function restoreMiddlewareDir(): void {
+async function restoreMiddlewareDir(): Promise<void> {
   if (!middlewareBackedUp) {
     return;
   }
-  rmSync(middlewareDir, { recursive: true, force: true });
-  if (existsSync(middlewareBackupDir)) {
-    renameSync(middlewareBackupDir, middlewareDir);
+  await rm(middlewareDir, { recursive: true, force: true });
+  if (await pathExists(middlewareBackupDir)) {
+    await rename(middlewareBackupDir, middlewareDir);
   }
   middlewareBackedUp = false;
 }
 
-function writeProtectedAsset(): void {
-  if (!existsSync(publicDir)) {
-    mkdirSync(publicDir);
+async function writeProtectedAsset(): Promise<void> {
+  if (!(await pathExists(publicDir))) {
+    await mkdir(publicDir);
     publicDirCreated = true;
   }
-  writeFileSync(protectedAsset, 'protected static asset');
+  await writeFile(protectedAsset, 'protected static asset');
 }
 
 async function startSpaDevServer(): Promise<string> {
@@ -139,11 +140,11 @@ async function startSpaPreviewServer(): Promise<string> {
   return server.base;
 }
 
-function readBuiltAssetConfig(): {
+async function readBuiltAssetConfig(): Promise<{
   not_found_handling?: string;
   run_worker_first?: boolean | Array<string>;
-} {
-  const emittedWrangler = JSON.parse(readFileSync(join(dist, 'ssr/wrangler.json'), 'utf8')) as {
+}> {
+  const emittedWrangler = JSON.parse(await readFile(join(dist, 'ssr/wrangler.json'), 'utf8')) as {
     assets?: {
       not_found_handling?: string;
       run_worker_first?: boolean | Array<string>;
@@ -153,15 +154,15 @@ function readBuiltAssetConfig(): {
 }
 
 /** Apps that keep the Worker in front of their assets get no generated `_headers`. */
-function expectNoGeneratedAssetHeaders(): void {
+async function expectNoGeneratedAssetHeaders(): Promise<void> {
   const headers = join(dist, 'client/_headers');
-  if (existsSync(headers)) {
-    expect(isGeneratedAssetHeaders(readFileSync(headers, 'utf8'))).toBe(false);
+  if (await pathExists(headers)) {
+    expect(isGeneratedAssetHeaders(await readFile(headers, 'utf8'))).toBe(false);
   }
 }
 
-beforeAll(() => {
-  playground = createIsolatedPlayground(ROOT, SOURCE_PLAYGROUND);
+beforeAll(async () => {
+  playground = await createIsolatedPlayground(ROOT, SOURCE_PLAYGROUND);
   authMiddleware = join(playground.root, 'middleware/00.basic-auth-regression.ts');
   documentRoute = join(playground.root, 'routes/dashboard.ts');
   middlewareDir = join(playground.root, 'middleware');
@@ -183,41 +184,41 @@ afterEach(async () => {
     await killChild(child);
     child = undefined;
   }
-  rmSync(documentRoute, { force: true });
-  restoreMiddlewareDir();
-  rmSync(authMiddleware, { force: true });
-  rmSync(protectedAsset, { force: true });
-  rmSync(edgeHeaderAsset, { force: true });
-  rmSync(edgeRedirectAsset, { force: true });
+  await rm(documentRoute, { force: true });
+  await restoreMiddlewareDir();
+  await rm(authMiddleware, { force: true });
+  await rm(protectedAsset, { force: true });
+  await rm(edgeHeaderAsset, { force: true });
+  await rm(edgeRedirectAsset, { force: true });
   if (publicDirCreated) {
-    rmSync(publicDir, { recursive: true, force: true });
+    await rm(publicDir, { recursive: true, force: true });
     publicDirCreated = false;
   }
-  restoreVoidConfig();
+  await restoreVoidConfig();
 });
 
 describe('SPA asset routing policy', () => {
   it('keeps API-only projects on static SPA fallback while routing API requests to the worker', async () => {
-    saveVoidConfig();
-    disableMiddlewareDir();
-    writeStaleCloudflareConfig();
-    rmSync(dist, { recursive: true, force: true });
+    await saveVoidConfig();
+    await disableMiddlewareDir();
+    await writeStaleCloudflareConfig();
+    await rm(dist, { recursive: true, force: true });
 
     await execAsync('vp build', { cwd: playground.root, stdio: 'pipe' });
 
-    const assetConfig = readBuiltAssetConfig();
+    const assetConfig = await readBuiltAssetConfig();
     expect(assetConfig.not_found_handling).toBe('single-page-application');
     expect(assetConfig.run_worker_first).toEqual(['/api', '/api/*', '/__void', '/__void/*']);
-    expectNoGeneratedAssetHeaders();
+    await expectNoGeneratedAssetHeaders();
   });
 
   it('applies native production routing rules before existing static assets', async () => {
-    saveVoidConfig();
-    disableMiddlewareDir();
-    writeStaleCloudflareConfig();
-    mkdirSync(publicDir, { recursive: true });
-    writeFileSync(edgeHeaderAsset, 'header asset');
-    writeFileSync(edgeRedirectAsset, 'redirect asset must not win');
+    await saveVoidConfig();
+    await disableMiddlewareDir();
+    await writeStaleCloudflareConfig();
+    await mkdir(publicDir, { recursive: true });
+    await writeFile(edgeHeaderAsset, 'header asset');
+    await writeFile(edgeRedirectAsset, 'redirect asset must not win');
     const config = readConfig(playground.root);
     const routing = {
       headers: {
@@ -227,8 +228,8 @@ describe('SPA asset routing policy', () => {
         '/void-native-redirect-regression.txt': { to: '/redirect-target', status: 302 as const },
       },
     };
-    writeFileSync(voidConfig, renderVoidConfig({ ...config, routing }));
-    rmSync(dist, { recursive: true, force: true });
+    await writeFile(voidConfig, renderVoidConfig({ ...config, routing }));
+    await rm(dist, { recursive: true, force: true });
     const buildEnv = { ...process.env };
     delete buildEnv.VOID_DEPLOY_PROJECT_ID;
     delete buildEnv.VOID_DEPLOY_BUILD;
@@ -238,8 +239,8 @@ describe('SPA asset routing policy', () => {
       env: buildEnv,
     });
 
-    expect(readBuiltAssetConfig().run_worker_first).toEqual(['/**']);
-    expectNoGeneratedAssetHeaders();
+    expect((await readBuiltAssetConfig()).run_worker_first).toEqual(['/**']);
+    await expectNoGeneratedAssetHeaders();
     const base = await startSpaPreviewServer();
     const headerResponse = await fetch(`${base}/void-native-header-regression.txt`);
     expect(headerResponse.status).toBe(200);
@@ -255,10 +256,10 @@ describe('SPA asset routing policy', () => {
   });
 
   it('routes document routes through the worker before SPA fallback HTML', async () => {
-    saveVoidConfig();
-    disableMiddlewareDir();
-    writeStaleCloudflareConfig();
-    writeFileSync(documentRoute, documentRouteSource);
+    await saveVoidConfig();
+    await disableMiddlewareDir();
+    await writeStaleCloudflareConfig();
+    await writeFile(documentRoute, documentRouteSource);
 
     const base = await startSpaDevServer();
     const response = await fetch(`${base}/dashboard`, {
@@ -270,10 +271,10 @@ describe('SPA asset routing policy', () => {
   });
 
   it('runs middleware before serving SPA fallback HTML on nested navigations', async () => {
-    saveVoidConfig();
-    writeFileSync(authMiddleware, middlewareSource);
-    writeStaleCloudflareConfig();
-    writeProtectedAsset();
+    await saveVoidConfig();
+    await writeFile(authMiddleware, middlewareSource);
+    await writeStaleCloudflareConfig();
+    await writeProtectedAsset();
 
     const base = await startSpaDevServer();
     const unauthenticatedAsset = await fetch(`${base}/void-basic-auth-regression.txt`);

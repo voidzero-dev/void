@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { packageFixturePath } from '../../../../test/fixture-dir.ts';
@@ -18,22 +18,22 @@ import { parseHeadersFile, parseRedirectsFile } from '../../src/cli/headers.ts';
 
 const tmpDir = packageFixturePath(import.meta.dirname, '.tmp-parse-redirects-test');
 
-function setup(content?: string) {
-  rmSync(tmpDir, { recursive: true, force: true });
-  mkdirSync(tmpDir, { recursive: true });
+async function setup(content?: string) {
+  await rm(tmpDir, { recursive: true, force: true });
+  await mkdir(tmpDir, { recursive: true });
   if (content !== undefined) {
-    writeFileSync(join(tmpDir, '_redirects'), content);
+    await writeFile(join(tmpDir, '_redirects'), content);
   }
 }
 
-afterEach(() => {
-  rmSync(tmpDir, { recursive: true, force: true });
+afterEach(async () => {
+  await rm(tmpDir, { recursive: true, force: true });
 });
 
 describe('parseHeadersFile', () => {
-  it('keeps header patterns with multiple anonymous splats', () => {
-    setup();
-    writeFileSync(
+  it('keeps header patterns with multiple anonymous splats', async () => {
+    await setup();
+    await writeFile(
       join(tmpDir, '_headers'),
       '/assets/*/img/*\n  Cache-Control: public, max-age=3600\n',
     );
@@ -47,8 +47,8 @@ describe('parseHeadersFile', () => {
 });
 
 describe('parseRedirectsFile', () => {
-  it('parses standard _redirects file', () => {
-    setup('/old /new 301\n/blog/* /posts/:splat 302\n');
+  it('parses standard _redirects file', async () => {
+    await setup('/old /new 301\n/blog/* /posts/:splat 302\n');
     const parsed = parseRedirectsFile(tmpDir);
     expect(parsed).toEqual({
       rules: [
@@ -59,13 +59,13 @@ describe('parseRedirectsFile', () => {
     });
   });
 
-  it('returns undefined when file does not exist', () => {
-    setup(); // no file
+  it('returns undefined when file does not exist', async () => {
+    await setup(); // no file
     expect(parseRedirectsFile(tmpDir)).toBeUndefined();
   });
 
-  it('skips comments and blank lines', () => {
-    setup('# comment\n\n/old /new 301\n# another comment\n');
+  it('skips comments and blank lines', async () => {
+    await setup('# comment\n\n/old /new 301\n# another comment\n');
     const parsed = parseRedirectsFile(tmpDir);
     expect(parsed?.rules).toEqual([
       { source: '/old', destination: '/new', status: 301, origin: '_redirects:3' },
@@ -73,16 +73,16 @@ describe('parseRedirectsFile', () => {
     expect(parsed?.redundantForceOn3xx).toBe(0);
   });
 
-  it('defaults status to 302 when omitted', () => {
-    setup('/old /new\n');
+  it('defaults status to 302 when omitted', async () => {
+    await setup('/old /new\n');
     const parsed = parseRedirectsFile(tmpDir);
     expect(parsed?.rules).toEqual([
       { source: '/old', destination: '/new', status: 302, origin: '_redirects:1' },
     ]);
   });
 
-  it('includes 200 rewrites alongside 3xx redirects', () => {
-    setup('/app/* /index.html 200\n/old /new 301\n');
+  it('includes 200 rewrites alongside 3xx redirects', async () => {
+    await setup('/app/* /index.html 200\n/old /new 301\n');
     const parsed = parseRedirectsFile(tmpDir);
     expect(parsed?.rules).toEqual([
       {
@@ -96,8 +96,8 @@ describe('parseRedirectsFile', () => {
     ]);
   });
 
-  it('parses 200! as force-true rewrite (Netlify-compat)', () => {
-    setup('/app/* /index.html 200!\n');
+  it('parses 200! as force-true rewrite (Netlify-compat)', async () => {
+    await setup('/app/* /index.html 200!\n');
     const parsed = parseRedirectsFile(tmpDir);
     expect(parsed?.rules).toEqual([
       {
@@ -111,8 +111,8 @@ describe('parseRedirectsFile', () => {
     expect(parsed?.redundantForceOn3xx).toBe(0);
   });
 
-  it('distinguishes force (200!) from non-force (200) rules in the same file', () => {
-    setup('/fallback /spa.html 200\n/api/* /backend/:splat 200!\n');
+  it('distinguishes force (200!) from non-force (200) rules in the same file', async () => {
+    await setup('/fallback /spa.html 200\n/api/* /backend/:splat 200!\n');
     const parsed = parseRedirectsFile(tmpDir);
     expect(parsed?.rules).toEqual([
       {
@@ -132,8 +132,8 @@ describe('parseRedirectsFile', () => {
     ]);
   });
 
-  it('silently accepts 301! as a regular 301 and tallies redundant-force count', () => {
-    setup('/old /new 301!\n/ok /new 301\n');
+  it('silently accepts 301! as a regular 301 and tallies redundant-force count', async () => {
+    await setup('/old /new 301!\n/ok /new 301\n');
     const parsed = parseRedirectsFile(tmpDir);
     expect(parsed?.rules).toEqual([
       { source: '/old', destination: '/new', status: 301, origin: '_redirects:1' },
@@ -142,8 +142,8 @@ describe('parseRedirectsFile', () => {
     expect(parsed?.redundantForceOn3xx).toBe(1);
   });
 
-  it('silently accepts all 3xx force variants (301!, 302!, 307!, 308!)', () => {
-    setup('/a /x 301!\n/b /x 302!\n/c /x 307!\n/d /x 308!\n');
+  it('silently accepts all 3xx force variants (301!, 302!, 307!, 308!)', async () => {
+    await setup('/a /x 301!\n/b /x 302!\n/c /x 307!\n/d /x 308!\n');
     const parsed = parseRedirectsFile(tmpDir);
     expect(parsed?.rules).toEqual([
       { source: '/a', destination: '/x', status: 301, origin: '_redirects:1' },
@@ -154,8 +154,8 @@ describe('parseRedirectsFile', () => {
     expect(parsed?.redundantForceOn3xx).toBe(4);
   });
 
-  it('tolerates extra whitespace between fields', () => {
-    setup('  /app/*   /index.html    200!  \n');
+  it('tolerates extra whitespace between fields', async () => {
+    await setup('  /app/*   /index.html    200!  \n');
     const parsed = parseRedirectsFile(tmpDir);
     expect(parsed?.rules).toEqual([
       {
@@ -168,21 +168,21 @@ describe('parseRedirectsFile', () => {
     ]);
   });
 
-  it('returns undefined for file with only comments', () => {
-    setup('# just a comment\n# another one\n');
+  it('returns undefined for file with only comments', async () => {
+    await setup('# just a comment\n# another one\n');
     expect(parseRedirectsFile(tmpDir)).toBeUndefined();
   });
 
-  it('skips non-200 non-3xx status codes', () => {
-    setup('/old /new 404\n/ok /new 301\n');
+  it('skips non-200 non-3xx status codes', async () => {
+    await setup('/old /new 404\n/ok /new 301\n');
     const parsed = parseRedirectsFile(tmpDir);
     expect(parsed?.rules).toEqual([
       { source: '/ok', destination: '/new', status: 301, origin: '_redirects:2' },
     ]);
   });
 
-  it('skips 200 rewrites with external destinations', () => {
-    setup('/api/* https://upstream.example/:splat 200\n/app/* /index.html 200\n');
+  it('skips 200 rewrites with external destinations', async () => {
+    await setup('/api/* https://upstream.example/:splat 200\n/app/* /index.html 200\n');
     const parsed = parseRedirectsFile(tmpDir);
     expect(parsed?.rules).toEqual([
       {
@@ -195,17 +195,17 @@ describe('parseRedirectsFile', () => {
     ]);
   });
 
-  it('skips 200! rewrites whose destination contains a query string', () => {
-    setup('/docs /en/docs?lang=en 200!\n');
+  it('skips 200! rewrites whose destination contains a query string', async () => {
+    await setup('/docs /en/docs?lang=en 200!\n');
     const parsed = parseRedirectsFile(tmpDir);
     expect(parsed).toBeUndefined();
   });
 
-  it('warns via voidWarn when a 200 rewrite destination contains "?" (skip path)', () => {
+  it('warns via voidWarn when a 200 rewrite destination contains "?" (skip path)', async () => {
     // voidWarn writes through console.log — observe both that the entry was
     // dropped AND that a yellow-tagged warning surfaced for the author.
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-    setup('/docs /en/docs?lang=en 200\n/app/* /index.html 200\n');
+    await setup('/docs /en/docs?lang=en 200\n/app/* /index.html 200\n');
     const parsed = parseRedirectsFile(tmpDir);
     expect(parsed?.rules).toEqual([
       {
@@ -221,12 +221,12 @@ describe('parseRedirectsFile', () => {
     logSpy.mockRestore();
   });
 
-  it('skips _redirects entries whose source has more than one "*" and warns', () => {
+  it('skips _redirects entries whose source has more than one "*" and warns', async () => {
     // Dispatch compiles `*` → `(?<splat>...)`; two of them yield duplicate
     // group names and crash the regex at startup. Drop the entry with a
     // friendly warning so the rest of the file still deploys.
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-    setup('/a/*/b/* /dest 301\n/ok /new 301\n');
+    await setup('/a/*/b/* /dest 301\n/ok /new 301\n');
     const parsed = parseRedirectsFile(tmpDir);
     expect(parsed?.rules).toEqual([
       { source: '/ok', destination: '/new', status: 301, origin: '_redirects:2' },
@@ -238,10 +238,10 @@ describe('parseRedirectsFile', () => {
     logSpy.mockRestore();
   });
 
-  it('skips 200 rewrites whose destination is protocol-relative ("//host/x") and warns', () => {
+  it('skips 200 rewrites whose destination is protocol-relative ("//host/x") and warns', async () => {
     // `//host` parses as a cross-origin URL, which would turn the rewrite into a proxy.
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-    setup('/docs //evil.com/docs 200\n/app/* /index.html 200\n');
+    await setup('/docs //evil.com/docs 200\n/app/* /index.html 200\n');
     const parsed = parseRedirectsFile(tmpDir);
     expect(parsed?.rules).toEqual([
       {
@@ -257,8 +257,8 @@ describe('parseRedirectsFile', () => {
     logSpy.mockRestore();
   });
 
-  it('skips 200! force-rewrites whose destination is protocol-relative', () => {
-    setup('/docs //evil.com/docs 200!\n');
+  it('skips 200! force-rewrites whose destination is protocol-relative', async () => {
+    await setup('/docs //evil.com/docs 200!\n');
     const parsed = parseRedirectsFile(tmpDir);
     expect(parsed).toBeUndefined();
   });
@@ -269,8 +269,8 @@ describe('parseRedirectsFile', () => {
   // becomes the path-only pattern. Lowercase-normalized so the byte-exact
   // match against `url.hostname` at dispatch is deterministic.
 
-  it('extracts host and path from a https:// prefixed source', () => {
-    setup('https://www.foo.com/* https://foo.com/:splat 301\n');
+  it('extracts host and path from a https:// prefixed source', async () => {
+    await setup('https://www.foo.com/* https://foo.com/:splat 301\n');
     const parsed = parseRedirectsFile(tmpDir);
     expect(parsed?.rules).toEqual([
       {
@@ -283,29 +283,29 @@ describe('parseRedirectsFile', () => {
     ]);
   });
 
-  it('lowercases mixed-case host on a https:// prefixed source', () => {
-    setup('https://WWW.FOO.COM/about /about 301\n');
+  it('lowercases mixed-case host on a https:// prefixed source', async () => {
+    await setup('https://WWW.FOO.COM/about /about 301\n');
     const parsed = parseRedirectsFile(tmpDir);
     expect(parsed?.rules[0].host).toBe('www.foo.com');
     expect(parsed?.rules[0].source).toBe('/about');
   });
 
-  it('treats https://host (no path) as https://host/', () => {
-    setup('https://www.foo.com /about 301\n');
+  it('treats https://host (no path) as https://host/', async () => {
+    await setup('https://www.foo.com /about 301\n');
     const parsed = parseRedirectsFile(tmpDir);
     expect(parsed?.rules[0].source).toBe('/');
     expect(parsed?.rules[0].host).toBe('www.foo.com');
   });
 
-  it('keeps host undefined for path-only sources', () => {
-    setup('/old /new 301\n');
+  it('keeps host undefined for path-only sources', async () => {
+    await setup('/old /new 301\n');
     const parsed = parseRedirectsFile(tmpDir);
     expect(parsed?.rules[0]).not.toHaveProperty('host');
   });
 
-  it('skips http:// sources (TLS terminates upstream)', () => {
+  it('skips http:// sources (TLS terminates upstream)', async () => {
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-    setup('http://www.foo.com/about /about 301\n/ok /new 301\n');
+    await setup('http://www.foo.com/about /about 301\n/ok /new 301\n');
     const parsed = parseRedirectsFile(tmpDir);
     // Only the path-only rule survives.
     expect(parsed?.rules).toEqual([
@@ -316,9 +316,9 @@ describe('parseRedirectsFile', () => {
     logSpy.mockRestore();
   });
 
-  it('skips protocol-relative // sources', () => {
+  it('skips protocol-relative // sources', async () => {
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-    setup('//www.foo.com/about /about 301\n/ok /new 301\n');
+    await setup('//www.foo.com/about /about 301\n/ok /new 301\n');
     const parsed = parseRedirectsFile(tmpDir);
     expect(parsed?.rules).toHaveLength(1);
     expect(parsed?.rules[0].source).toBe('/ok');
@@ -327,9 +327,9 @@ describe('parseRedirectsFile', () => {
     logSpy.mockRestore();
   });
 
-  it('skips https:// sources with wildcard host', () => {
+  it('skips https:// sources with wildcard host', async () => {
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-    setup('https://*.foo.com/* /:splat 301\n/ok /new 301\n');
+    await setup('https://*.foo.com/* /:splat 301\n/ok /new 301\n');
     const parsed = parseRedirectsFile(tmpDir);
     expect(parsed?.rules).toHaveLength(1);
     expect(parsed?.rules[0].source).toBe('/ok');
@@ -338,9 +338,9 @@ describe('parseRedirectsFile', () => {
     logSpy.mockRestore();
   });
 
-  it('skips https:// sources with port', () => {
+  it('skips https:// sources with port', async () => {
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-    setup('https://www.foo.com:8080/* /:splat 301\n');
+    await setup('https://www.foo.com:8080/* /:splat 301\n');
     const parsed = parseRedirectsFile(tmpDir);
     expect(parsed).toBeUndefined();
     const calls = logSpy.mock.calls.map((c) => String(c[0]));

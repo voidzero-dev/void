@@ -1,15 +1,7 @@
-import {
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  symlinkSync,
-  utimesSync,
-  writeFileSync,
-} from 'node:fs';
+import { mkdir, readFile, realpath, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vite-plus/test';
+import { pathExists } from '../../../../test/path-exists.ts';
 import { acquireProvisionLock, WranglerQuarantineError } from '../../src/cli/provision.ts';
 import type { RunWrangler } from '../../src/cli/provision.ts';
 import {
@@ -77,7 +69,7 @@ describe('provisionCloudflareResources — whole-provision cross-process lock (p
     expect(result.resources.find((r) => r.kind === 'hyperdrive')?.action).toBe('created');
     expect(createCalls).toBe(1);
     // Mutex always released — no leak; and the slot freed: a THIRD (sequential) run works.
-    expect(existsSync(lockMutex)).toBe(false);
+    expect(await pathExists(lockMutex)).toBe(false);
     const third = await provisionCloudflareResources(tmpDir, wranglerPath, desired, opts);
     expect(third.resources.find((r) => r.kind === 'hyperdrive')?.action).toBe('reused');
     expect(createCalls).toBe(1);
@@ -89,28 +81,28 @@ describe('provisionCloudflareResources — whole-provision cross-process lock (p
     const otherConfig = join(otherDir, 'wrangler.jsonc');
     const otherLockTarget = `${otherConfig}.void-provision.lock`;
     const otherRecoveryTarget = `${otherLockTarget}.recovery`;
-    mkdirSync(otherDir, { recursive: true });
-    writeFileSync(otherConfig, JSON.stringify({ name: 'app-b' }));
+    await mkdir(otherDir, { recursive: true });
+    await writeFile(otherConfig, JSON.stringify({ name: 'app-b' }));
 
     const first = await acquireProvisionLock(wranglerPath, { retries: 0 });
     const second = await acquireProvisionLock(otherConfig, { retries: 0 });
     try {
       // Both are held at once: lock identity is per canonical config, not machine-global.
-      expect(existsSync(lockMutex)).toBe(true);
-      expect(existsSync(`${otherLockTarget}.lock`)).toBe(true);
+      expect(await pathExists(lockMutex)).toBe(true);
+      expect(await pathExists(`${otherLockTarget}.lock`)).toBe(true);
       // Synthetic identities never materialize as empty files in either project.
-      expect(existsSync(lockTarget)).toBe(false);
-      expect(existsSync(recoveryTarget)).toBe(false);
-      expect(existsSync(otherLockTarget)).toBe(false);
-      expect(existsSync(otherRecoveryTarget)).toBe(false);
+      expect(await pathExists(lockTarget)).toBe(false);
+      expect(await pathExists(recoveryTarget)).toBe(false);
+      expect(await pathExists(otherLockTarget)).toBe(false);
+      expect(await pathExists(otherRecoveryTarget)).toBe(false);
     } finally {
       await Promise.all([first.release(), second.release()]);
     }
 
-    expect(existsSync(lockMutex)).toBe(false);
-    expect(existsSync(recoveryMutex)).toBe(false);
-    expect(existsSync(`${otherLockTarget}.lock`)).toBe(false);
-    expect(existsSync(`${otherRecoveryTarget}.lock`)).toBe(false);
+    expect(await pathExists(lockMutex)).toBe(false);
+    expect(await pathExists(recoveryMutex)).toBe(false);
+    expect(await pathExists(`${otherLockTarget}.lock`)).toBe(false);
+    expect(await pathExists(`${otherRecoveryTarget}.lock`)).toBe(false);
   });
 
   it('two concurrent provisions in SEPARATE processes race — exactly ONE create, the other reuses, mutex released', async () => {
@@ -120,7 +112,7 @@ describe('provisionCloudflareResources — whole-provision cross-process lock (p
     );
     const probe = join(tmpDir, 'race-probe.mjs');
     const provisionUrl = `file://${join(import.meta.dirname, '../../src/cli/provision.ts')}`;
-    writeFileSync(
+    await writeFile(
       probe,
       `import { readFileSync, writeFileSync } from 'node:fs';\n` +
         `import { provisionCloudflareResources } from ${JSON.stringify(provisionUrl)};\n` +
@@ -171,7 +163,7 @@ describe('provisionCloudflareResources — whole-provision cross-process lock (p
     // Exactly one create; the loser's read-first (under the lock) reused the winner's id.
     expect(actions).toEqual(['created', 'reused']);
     // Mutex always released — no leak.
-    expect(existsSync(lockMutex)).toBe(false);
+    expect(await pathExists(lockMutex)).toBe(false);
   }, 30_000);
 
   it('recovers a STALE/abandoned lock (old mtime, crashed owner) and proceeds', async () => {
@@ -180,9 +172,9 @@ describe('provisionCloudflareResources — whole-provision cross-process lock (p
     );
     // Simulate a crashed owner's abandoned mutex dir whose mtime is well past the 120s
     // stale window, so proper-lockfile compromises + steals it.
-    mkdirSync(lockMutex);
+    await mkdir(lockMutex);
     const old = new Date(Date.now() - 300_000);
-    utimesSync(lockMutex, old, old);
+    await utimes(lockMutex, old, old);
     const { run } = makeRunner([
       {
         match: /^hyperdrive create /,
@@ -202,7 +194,7 @@ describe('provisionCloudflareResources — whole-provision cross-process lock (p
       { runWrangler: run, log: silentLog, listHyperdriveConfigs: async () => [] },
     );
     expect(result.resources.find((r) => r.kind === 'hyperdrive')?.action).toBe('created');
-    expect(existsSync(lockMutex)).toBe(false);
+    expect(await pathExists(lockMutex)).toBe(false);
   });
 
   it('always releases the lock even when the provision THROWS (no leak)', async () => {
@@ -221,13 +213,13 @@ describe('provisionCloudflareResources — whole-provision cross-process lock (p
         { runWrangler: run, log: silentLog, listHyperdriveConfigs: async () => [] },
       ),
     ).rejects.toThrow(/hyperdrive create myapp-hd.*failed/s);
-    expect(existsSync(lockMutex)).toBe(false);
+    expect(await pathExists(lockMutex)).toBe(false);
   });
 
   it('acquireProvisionLock serializes — a second acquire waits until the first releases, then proceeds; release always frees it', async () => {
     setup(JSON.stringify({ name: 'app' }));
     const first = await acquireProvisionLock(wranglerPath);
-    expect(existsSync(lockMutex)).toBe(true);
+    expect(await pathExists(lockMutex)).toBe(true);
     let secondAcquired = false;
     const secondPromise = acquireProvisionLock(wranglerPath).then((lock) => {
       secondAcquired = true;
@@ -242,7 +234,7 @@ describe('provisionCloudflareResources — whole-provision cross-process lock (p
     // Release is idempotent and always frees the mutex.
     await second.release();
     await second.release();
-    expect(existsSync(lockMutex)).toBe(false);
+    expect(await pathExists(lockMutex)).toBe(false);
   });
 
   it('a provision via a SYMLINK ALIAS contends on the SAME canonical lock and reuses the id written via the real path', async () => {
@@ -252,9 +244,9 @@ describe('provisionCloudflareResources — whole-provision cross-process lock (p
       JSON.stringify({ account_id: 'acct', hyperdrive: [{ binding: 'HYPERDRIVE', id: 'local' }] }),
     );
     const aliasName = 'wrangler.alias.jsonc';
-    symlinkSync(wranglerPath, join(tmpDir, aliasName));
+    await symlink(wranglerPath, join(tmpDir, aliasName));
     // Sanity: the alias and the real config canonicalize to the same real file.
-    expect(realpathSync(join(tmpDir, aliasName))).toBe(realpathSync(wranglerPath));
+    expect(await realpath(join(tmpDir, aliasName))).toBe(await realpath(wranglerPath));
     let createCalls = 0;
     const run: RunWrangler = provisionOperationFixture((args) => {
       if (isCall(args, 'hyperdrive', 'create')) {
@@ -286,7 +278,7 @@ describe('provisionCloudflareResources — whole-provision cross-process lock (p
         },
       );
     // While the canonical lock is held, an alias-path provision cannot acquire it.
-    const held = await acquireProvisionLock(realpathSync(wranglerPath));
+    const held = await acquireProvisionLock(await realpath(wranglerPath));
     await expect(makeProv(aliasName, 0)).rejects.toThrow(/already being held/);
     await held.release();
     // One underlying file: a create via the REAL path is read-first-REUSED via the alias.
@@ -296,7 +288,9 @@ describe('provisionCloudflareResources — whole-provision cross-process lock (p
     expect(b.resources.find((r) => r.kind === 'hyperdrive')?.action).toBe('reused');
     expect(createCalls).toBe(1);
     // The single canonical mutex was released.
-    expect(existsSync(`${realpathSync(wranglerPath)}.void-provision.lock.lock`)).toBe(false);
+    expect(await pathExists(`${await realpath(wranglerPath)}.void-provision.lock.lock`)).toBe(
+      false,
+    );
   });
 
   it('a wrangler call blocking past a SHORT stale window does NOT let a second process steal the mutex (async heartbeat keeps it fresh)', async () => {
@@ -323,7 +317,7 @@ describe('provisionCloudflareResources — whole-provision cross-process lock (p
     await expect(acquireProvisionLock(wranglerPath, { stale: 2000, retries: 0 })).rejects.toThrow();
     const result = await prov;
     expect(result.resources[0]).toMatchObject({ kind: 'kv', action: 'adopted', id: hex32('kv') });
-    expect(existsSync(lockMutex)).toBe(false);
+    expect(await pathExists(lockMutex)).toBe(false);
   }, 15_000);
 
   it('a genuine unlock failure REJECTS the provision (leaked mutex surfaced, not swallowed)', async () => {
@@ -411,16 +405,16 @@ describe('provisionCloudflareResources — quarantine retains the whole-provisio
     expect((thrown as Error).message).toMatch(/pid 43210/);
     expect((thrown as Error).message).toMatch(/intentionally RETAINED/);
     // The lock is not released while the wrangler child may still be alive.
-    expect(existsSync(lockMutex)).toBe(true);
+    expect(await pathExists(lockMutex)).toBe(true);
     // Later acquisitions gate on the recorded group instead of stealing the lock by age.
     const sidecar = `${wranglerPath}.void-provision.lock.quarantine.json`;
-    expect(existsSync(sidecar)).toBe(true);
-    const recorded = JSON.parse(readFileSync(sidecar, 'utf8')) as Record<string, unknown>;
+    expect(await pathExists(sidecar)).toBe(true);
+    const recorded = JSON.parse(await readFile(sidecar, 'utf8')) as Record<string, unknown>;
     expect(recorded.pid).toBe(43_210);
     expect(String(recorded.reason)).toMatch(/pid 43210/);
     // quarantine() detached the lock from proper-lockfile, so removing it fires no callback.
-    rmSync(lockMutex, { recursive: true, force: true });
-    rmSync(sidecar, { force: true });
+    await rm(lockMutex, { recursive: true, force: true });
+    await rm(sidecar, { force: true });
   });
 });
 
@@ -429,13 +423,13 @@ describe('provisionCloudflareResources — dangling-symlink lock identity', () =
     // Two dangling symlinks point at the same not-yet-created config. Each must resolve to
     // the target's lock, not its own lexical path.
     const sharedDir = join(tmpDir, 'shared');
-    mkdirSync(sharedDir, { recursive: true });
+    await mkdir(sharedDir, { recursive: true });
     const target = join(sharedDir, 'wrangler.jsonc'); // NOT created yet — dangling
     const aliasA = join(tmpDir, 'aliasA.jsonc');
     const aliasB = join(tmpDir, 'aliasB.jsonc');
-    symlinkSync(target, aliasA);
-    symlinkSync(target, aliasB);
-    expect(existsSync(target)).toBe(false); // both aliases are dangling at start
+    await symlink(target, aliasA);
+    await symlink(target, aliasB);
+    expect(await pathExists(target)).toBe(false); // both aliases are dangling at start
 
     let createCalls = 0;
     const run: RunWrangler = provisionOperationFixture((args) => {
@@ -470,7 +464,7 @@ describe('provisionCloudflareResources — dangling-symlink lock identity', () =
         },
       );
     // While the real-target lock is held, a dangling-alias provision cannot acquire it.
-    const canonicalTarget = join(realpathSync(sharedDir), 'wrangler.jsonc');
+    const canonicalTarget = join(await realpath(sharedDir), 'wrangler.jsonc');
     const held = await acquireProvisionLock(canonicalTarget);
     await expect(makeProv(aliasA, 0)).rejects.toThrow(/already being held/);
     await held.release();
@@ -482,14 +476,14 @@ describe('provisionCloudflareResources — dangling-symlink lock identity', () =
     expect(b.resources.find((r) => r.kind === 'hyperdrive')?.action).toBe('reused');
     expect(createCalls).toBe(1);
     // The ONE canonical mutex (keyed on the real target) is released.
-    expect(existsSync(`${realpathSync(target)}.void-provision.lock.lock`)).toBe(false);
+    expect(await pathExists(`${await realpath(target)}.void-provision.lock.lock`)).toBe(false);
   }, 15_000);
 
   it('a non-ENOENT realpath error (a self-referential symlink cycle → ELOOP) SURFACES, not swallowed', async () => {
     // A symlink cycle makes realpath throw ELOOP, which must not fall back to the lexical path.
-    mkdirSync(tmpDir, { recursive: true });
+    await mkdir(tmpDir, { recursive: true });
     const loop = join(tmpDir, 'loop.jsonc');
-    symlinkSync(loop, loop);
+    await symlink(loop, loop);
     const { run } = makeRunner([]);
     await expect(
       provisionCloudflareResources(

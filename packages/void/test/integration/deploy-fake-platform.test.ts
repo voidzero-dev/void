@@ -1,8 +1,9 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
+import { pathExists } from '../../../../test/path-exists.ts';
 import { deployTimingsPath, readDeployHistory } from '../../src/cli/deploy-timings.ts';
 import { runDeploy } from '../../src/cli/deploy.ts';
 import { savePlatformConnection } from '../../src/cli/platform-registry.ts';
@@ -25,8 +26,8 @@ let root: string;
 let platform: FakePlatform | undefined;
 let output: ReturnType<typeof captureOutput>;
 
-beforeEach(() => {
-  root = mkdtempSync(join(tmpdir(), 'void-fake-platform-app-'));
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), 'void-fake-platform-app-'));
   vi.stubEnv('VOID_TOKEN', 'fake-token');
   output = captureOutput();
 });
@@ -36,7 +37,7 @@ afterEach(async () => {
   await platform?.close();
   platform = undefined;
   vi.unstubAllEnvs();
-  rmSync(root, { recursive: true, force: true });
+  await rm(root, { recursive: true, force: true });
 });
 
 /** Start the fake platform, link the app to it and return it with the site folder to deploy. */
@@ -56,8 +57,8 @@ async function linkFakePlatform(
     kind: 'connected',
     proxyUrl: fake.url,
   });
-  mkdirSync(join(root, '.void'));
-  writeFileSync(
+  await mkdir(join(root, '.void'));
+  await writeFile(
     join(root, '.void', 'project.json'),
     JSON.stringify({
       projectId: fake.projectId,
@@ -66,9 +67,9 @@ async function linkFakePlatform(
     }),
   );
   const site = join(root, 'site');
-  mkdirSync(site);
+  await mkdir(site);
   for (let index = 0; index < 6; index++) {
-    writeFileSync(join(site, `page-${index}.html`), `<h1>Page ${index}</h1>\n`);
+    await writeFile(join(site, `page-${index}.html`), `<h1>Page ${index}</h1>\n`);
   }
   return { fake, site };
 }
@@ -133,7 +134,7 @@ it('warns when the executor goes quiet and names the step that failed', async ()
   );
   expect(shown).toContain('Deploy failed while running migrations');
   // A failed deploy says nothing about how long the next one takes.
-  expect(existsSync(deployTimingsPath())).toBe(false);
+  expect(await pathExists(deployTimingsPath())).toBe(false);
 });
 
 it('says when the platform saves a release snapshot before the Worker upload', async () => {

@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -11,9 +11,9 @@ import type { ScanResult } from '../../src/router/scan.ts';
 const voidDist = join(import.meta.dirname, '..', '..', 'dist');
 const roots: Array<string> = [];
 
-afterEach(() => {
+afterEach(async () => {
   for (const root of roots.splice(0)) {
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 });
 
@@ -64,7 +64,7 @@ function page(pattern: string, serverPath: string, env?: 'dev' | 'prod'): PageDe
 
 /** A project small enough that `skipLibCheck: false` only sees the generated file. */
 async function typecheckDeclarationsOnly() {
-  const root = mkdtempSync(join(tmpdir(), 'void-page-query-decls-'));
+  const root = await mkdtemp(join(tmpdir(), 'void-page-query-decls-'));
   roots.push(root);
   const { dts } = generateRouteTypes(
     {
@@ -102,8 +102,8 @@ async function typecheckDeclarationsOnly() {
       "import type { RouteUrlArgs } from 'void/routes';\nexport type Args = RouteUrlArgs<never>;\n",
   };
   for (const [path, content] of Object.entries(files)) {
-    mkdirSync(dirname(join(root, path)), { recursive: true });
-    writeFileSync(join(root, path), content);
+    await mkdir(dirname(join(root, path)), { recursive: true });
+    await writeFile(join(root, path), content);
   }
   const tsrs = join(
     dirname(createRequire(import.meta.url).resolve('tsrs/package.json')),
@@ -122,7 +122,7 @@ it('compiles with skipLibCheck off, which projects default to', async () => {
 });
 
 async function typecheck(pages: Array<PageDefinition>, files: Record<string, string>) {
-  const root = mkdtempSync(join(tmpdir(), 'void-page-query-types-'));
+  const root = await mkdtemp(join(tmpdir(), 'void-page-query-types-'));
   roots.push(root);
   const { dts } = generateRouteTypes(
     {
@@ -164,8 +164,8 @@ async function typecheck(pages: Array<PageDefinition>, files: Record<string, str
     ...files,
   };
   for (const [path, content] of Object.entries(all)) {
-    mkdirSync(dirname(join(root, path)), { recursive: true });
-    writeFileSync(join(root, path), content);
+    await mkdir(dirname(join(root, path)), { recursive: true });
+    await writeFile(join(root, path), content);
   }
   const tsrs = join(
     dirname(createRequire(import.meta.url).resolve('tsrs/package.json')),

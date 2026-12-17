@@ -1,16 +1,8 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs';
+import { realpathSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -21,6 +13,7 @@ import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { expect, it, onTestFinished } from 'vite-plus/test';
 import { spawnAsync } from '../../../../test/child-process.ts';
 import { killChild, startServer } from '../../../../test/integration-helpers.ts';
+import { pathExists } from '../../../../test/path-exists.ts';
 import { envContext } from '../../src/runtime/env/raw.ts';
 import { defineFlags } from '../../src/runtime/flags/index.ts';
 
@@ -33,19 +26,19 @@ const route = [
   "export const GET = async (c) => c.text(String(await flags.getBoolean('checkout')) + ':' + Reflect.get(c.env, 'K' + 'V') + ':' + (await flags.getDetails('theme')).value);",
 ].join('\n');
 
-function app(remote: boolean, devOnly = false): string {
-  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'void-flags-app-')));
-  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+async function app(remote: boolean, devOnly = false): Promise<string> {
+  const root = realpathSync.native(await mkdtemp(join(tmpdir(), 'void-flags-app-')));
+  onTestFinished(async () => await rm(root, { recursive: true, force: true }));
   for (const directory of ['node_modules', 'routes', '.void']) {
-    mkdirSync(join(root, directory));
+    await mkdir(join(root, directory));
   }
-  symlinkSync(packageRoot, join(root, 'node_modules/void'), 'junction');
-  writeFileSync(join(root, 'package.json'), '{"type":"module","name":"flags-fixture"}');
-  writeFileSync(
+  await symlink(packageRoot, join(root, 'node_modules/void'), 'junction');
+  await writeFile(join(root, 'package.json'), '{"type":"module","name":"flags-fixture"}');
+  await writeFile(
     join(root, 'vite.config.mjs'),
     "import { voidPlugin } from 'void'; export default { plugins: [voidPlugin()] };",
   );
-  writeFileSync(
+  await writeFile(
     join(root, 'void.config.ts'),
     'export default ' +
       JSON.stringify({
@@ -54,7 +47,7 @@ function app(remote: boolean, devOnly = false): string {
         worker: { vars: { KV: 'authored' } },
       }),
   );
-  writeFileSync(join(root, devOnly ? 'routes/index.dev.ts' : 'routes/index.ts'), route);
+  await writeFile(join(root, devOnly ? 'routes/index.dev.ts' : 'routes/index.ts'), route);
   return root;
 }
 
@@ -93,7 +86,7 @@ async function run(
 }
 
 it('uses the opted-in proxy in native dev and keeps authored KV and preview fallbacks', async () => {
-  const root = app(true);
+  const root = await app(true);
   const calls: Array<{ path: string | undefined; body: unknown }> = [];
   let enabled = true;
   const proxy = createServer(async (request, response) => {
@@ -125,7 +118,7 @@ it('uses the opted-in proxy in native dev and keeps authored KV and preview fall
   });
   const apiUrl = 'http://127.0.0.1:' + (proxy.address() as AddressInfo).port;
   const id = createHash('sha256').update(apiUrl).digest('hex').slice(0, 20);
-  writeFileSync(
+  await writeFile(
     join(root, '.void/registry.json'),
     JSON.stringify({
       schemaVersion: 1,
@@ -135,7 +128,7 @@ it('uses the opted-in proxy in native dev and keeps authored KV and preview fall
       ],
     }),
   );
-  writeFileSync(
+  await writeFile(
     join(root, '.void/project.json'),
     JSON.stringify({
       projectId: 'proj_fixture',
@@ -168,18 +161,18 @@ it('uses the opted-in proxy in native dev and keeps authored KV and preview fall
 });
 
 it('includes dev-only types in dev and prepare and filters them out of production types', async () => {
-  const root = app(false, true);
+  const root = await app(false, true);
   const bindings = join(root, '.void/bindings.d.ts');
   const types = join(root, '.void/tsconfig.json');
   await run(root, cli, 'prepare');
-  expect(readFileSync(bindings, 'utf8')).toContain('"FLAGS"?: Flagship;');
+  expect(await readFile(bindings, 'utf8')).toContain('"FLAGS"?: Flagship;');
   await run(root, vite, 'build');
-  expect(existsSync(bindings)).toBe(false);
-  expect(JSON.parse(readFileSync(types, 'utf8')).files).not.toContain('bindings.d.ts');
+  expect(await pathExists(bindings)).toBe(false);
+  expect(JSON.parse(await readFile(types, 'utf8')).files).not.toContain('bindings.d.ts');
   const dev = await serve(root, 'dev');
   expect(await (await fetch(dev.base)).text()).toBe('false:authored:light');
-  expect(readFileSync(bindings, 'utf8')).toContain('"FLAGS"?: Flagship;');
-  expect(JSON.parse(readFileSync(types, 'utf8')).files).toContain('bindings.d.ts');
+  expect(await readFile(bindings, 'utf8')).toContain('"FLAGS"?: Flagship;');
+  expect(JSON.parse(await readFile(types, 'utf8')).files).toContain('bindings.d.ts');
 });
 
 it('evaluates seeded typed flags and targeting details through a real Flagship binding', async () => {

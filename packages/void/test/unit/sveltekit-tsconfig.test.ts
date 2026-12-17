@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { toSlash } from 'pathslash';
 import { afterEach, beforeEach, describe, expect, it } from 'vite-plus/test';
@@ -9,17 +9,17 @@ import { mergeVoidSvelteKitTsconfig, withVoidTSConfig } from '../../src/svelteki
 const TMP = packageFixturePath(import.meta.dirname, '.tmp-sveltekit-tsconfig-test');
 const generatedPath = (...parts: Array<string>) => toSlash(join(TMP, ...parts));
 
-beforeEach(() => {
-  mkdirSync(join(TMP, '.void'), { recursive: true });
+beforeEach(async () => {
+  await mkdir(join(TMP, '.void'), { recursive: true });
 });
 
-afterEach(() => {
-  rmSync(TMP, { recursive: true, force: true });
+afterEach(async () => {
+  await rm(TMP, { recursive: true, force: true });
 });
 
 describe('mergeVoidSvelteKitTsconfig', () => {
-  it('merges Void files and paths into SvelteKit generated config', () => {
-    writeFileSync(
+  it('merges Void files and paths into SvelteKit generated config', async () => {
+    await writeFile(
       join(TMP, '.void', 'tsconfig.json'),
       JSON.stringify(
         {
@@ -64,13 +64,13 @@ describe('mergeVoidSvelteKitTsconfig', () => {
 
   it.each(['.svelte-kit', 'node_modules/$app', '.custom-kit'])(
     'resolves declarations and schema imports from a config in %s',
-    (configDir) => {
-      mkdirSync(join(TMP, configDir), { recursive: true });
-      mkdirSync(join(TMP, 'db'), { recursive: true });
-      writeFileSync(join(TMP, '.void/db.d.ts'), 'export declare const db: unknown;');
-      writeFileSync(join(TMP, '.void/env.d.ts'), 'export {};');
-      writeFileSync(join(TMP, 'db/schema.ts'), 'export const users = {};');
-      writeFileSync(
+    async (configDir) => {
+      await mkdir(join(TMP, configDir), { recursive: true });
+      await mkdir(join(TMP, 'db'), { recursive: true });
+      await writeFile(join(TMP, '.void/db.d.ts'), 'export declare const db: unknown;');
+      await writeFile(join(TMP, '.void/env.d.ts'), 'export {};');
+      await writeFile(join(TMP, 'db/schema.ts'), 'export const users = {};');
+      await writeFile(
         join(TMP, '.void/tsconfig.json'),
         JSON.stringify({
           files: ['db.d.ts', 'env.d.ts'],
@@ -101,8 +101,8 @@ describe('mergeVoidSvelteKitTsconfig', () => {
     },
   );
 
-  it('is a no-op when Void tsconfig has not been generated yet', () => {
-    rmSync(join(TMP, '.void'), { recursive: true, force: true });
+  it('is a no-op when Void tsconfig has not been generated yet', async () => {
+    await rm(join(TMP, '.void'), { recursive: true, force: true });
     const config = { compilerOptions: { paths: { '$app/types': ['./types/index.d.ts'] } } };
 
     expect(mergeVoidSvelteKitTsconfig(config, { root: TMP })).toBe(config);
@@ -111,8 +111,8 @@ describe('mergeVoidSvelteKitTsconfig', () => {
     });
   });
 
-  it('composes with an existing SvelteKit tsconfig hook', () => {
-    writeFileSync(
+  it('composes with an existing SvelteKit tsconfig hook', async () => {
+    await writeFile(
       join(TMP, '.void', 'tsconfig.json'),
       JSON.stringify({
         compilerOptions: {

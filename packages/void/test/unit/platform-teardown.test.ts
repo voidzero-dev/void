@@ -3,7 +3,7 @@ vi.mock('../../src/cli/output.ts', async (importOriginal) => ({
   printSuccess: vi.fn(),
 }));
 import { createHash } from 'node:crypto';
-import { rmSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import {
   createPlatformDeploymentManifest,
   createPlatformInstallationManifest,
@@ -59,11 +59,11 @@ beforeEach(() => {
   process.env.VOID_PLATFORM_RECOVERY_KEY = Buffer.alloc(32, 7).toString('base64');
 });
 
-afterEach(() => {
+afterEach(async () => {
   delete process.env.VOID_PLATFORM_RECOVERY_KEY;
   delete process.env.VOID_PLATFORM_REGISTRY_DIR;
   for (const directory of directories.splice(0)) {
-    rmSync(directory, { force: true, recursive: true });
+    await rm(directory, { force: true, recursive: true });
   }
 });
 
@@ -661,7 +661,7 @@ const FULL_ORDER = [
 describe('uninstall --purge-resources', () => {
   it('plans every deletion in order and every kept resource, using only reads', async () => {
     const manifest = installedManifest();
-    persistInstallation(manifest, directories);
+    await persistInstallation(manifest, directories);
     const fake = cloudflare(manifest);
 
     await uninstallPlatform(fake, manifest, { ...purgeResourcesArgs, plan: true }, dependencies());
@@ -710,7 +710,7 @@ describe('uninstall --purge-resources', () => {
 
   it('shows the deletion plan before interactive confirmation and leaves cancellation unchanged', async () => {
     const manifest = installedManifest();
-    persistInstallation(manifest, directories);
+    await persistInstallation(manifest, directories);
     const fake = cloudflare(manifest);
     const confirm = vi.fn(async () => {
       expect(noteText('Uninstall plan')).toContain(`5. worker: ${names.apiWorker}`);
@@ -734,7 +734,7 @@ describe('uninstall --purge-resources', () => {
 
   it('deletes in an order Cloudflare accepts, with the tail Worker after its producers and routing KV last', async () => {
     const manifest = installedManifest();
-    persistInstallation(manifest, directories);
+    await persistInstallation(manifest, directories);
     const fake = cloudflare(manifest);
 
     await uninstallPlatform(fake, manifest, purgeResourcesArgs, dependencies());
@@ -780,7 +780,7 @@ describe('uninstall --purge-resources', () => {
 
   it('resumes after a failure without repeating finished deletions', async () => {
     const manifest = installedManifest();
-    persistInstallation(manifest, directories);
+    await persistInstallation(manifest, directories);
     const fake = cloudflare(manifest);
     fake.failures.set(`DELETE queue ${names.usageQueue}`, new Error('temporary failure'));
 
@@ -820,7 +820,7 @@ describe('uninstall --purge-resources', () => {
           manifest.updatedAt,
         );
       }
-      persistInstallation(manifest, directories);
+      await persistInstallation(manifest, directories);
       const fake = cloudflare(manifest);
       fake.failures.set(`DELETE r2-bucket ${names.assetsBucket}`, new Error('temporary failure'));
 
@@ -842,7 +842,7 @@ describe('uninstall --purge-resources', () => {
 
   it('refuses an R2 bucket replaced after its ownership marker was removed', async () => {
     const manifest = installedManifest();
-    persistInstallation(manifest, directories);
+    await persistInstallation(manifest, directories);
     const fake = cloudflare(manifest);
     fake.failures.set(`DELETE r2-bucket ${names.assetsBucket}`, new Error('temporary failure'));
     await expect(
@@ -861,7 +861,7 @@ describe('uninstall --purge-resources', () => {
 
   it('refuses before any change when a Worker no longer carries this installation marker', async () => {
     const manifest = installedManifest();
-    persistInstallation(manifest, directories);
+    await persistInstallation(manifest, directories);
     const fake = cloudflare(manifest);
     const replacement = { ...manifest, ownershipNonce: 'replacement-owner-nonce-00000000' };
     fake.live.workers.set(
@@ -881,7 +881,7 @@ describe('uninstall --purge-resources', () => {
 
   it('keeps a route that now serves another Worker, lists why, and does not let it block a rerun', async () => {
     const manifest = installedManifest();
-    persistInstallation(manifest, directories);
+    await persistInstallation(manifest, directories);
     const fake = cloudflare(manifest);
     fake.live.routes[1].script = 'someone-else';
     // A later, unrelated stop makes the run resume.
@@ -911,7 +911,7 @@ describe('uninstall --purge-resources', () => {
 
   it('keeps a custom domain that now serves another Worker and continues', async () => {
     const manifest = installedManifest();
-    persistInstallation(manifest, directories);
+    await persistInstallation(manifest, directories);
     const fake = cloudflare(manifest);
     fake.live.domains[0].service = 'someone-else';
 
@@ -927,7 +927,7 @@ describe('uninstall --purge-resources', () => {
 
   it('keeps a DNS record whose configuration changed and continues', async () => {
     const manifest = installedManifest();
-    persistInstallation(manifest, directories);
+    await persistInstallation(manifest, directories);
     const fake = cloudflare(manifest);
     fake.listDnsRecords = async (_zone: string, name: string) =>
       fake.live.dns
@@ -950,7 +950,7 @@ describe('uninstall --purge-resources', () => {
 
   it('keeps an Access application whose name changed and continues', async () => {
     const manifest = installedManifest();
-    persistInstallation(manifest, directories);
+    await persistInstallation(manifest, directories);
     const fake = cloudflare(manifest);
     fake.live.access.set('access-app', { accountId: 'account', name: 'renamed' });
 
@@ -967,7 +967,7 @@ describe('uninstall --purge-resources', () => {
 
   it('detaches Email Routing rules that send mail to the gateway Worker before deleting it', async () => {
     const manifest = installedManifest({ email: true });
-    persistInstallation(manifest, directories);
+    await persistInstallation(manifest, directories);
     const fake = cloudflare(manifest);
     const gateway = names.emailGatewayWorker;
     fake.live.emailRules.push(
@@ -1002,7 +1002,7 @@ describe('uninstall --purge-resources', () => {
 
   it('leaves an Email Routing catch-all that sends mail to another Worker', async () => {
     const manifest = installedManifest({ email: true });
-    persistInstallation(manifest, directories);
+    await persistInstallation(manifest, directories);
     const fake = cloudflare(manifest);
     fake.live.catchAll = { enabled: true, workerName: 'someone-else' };
 
@@ -1015,7 +1015,7 @@ describe('uninstall --purge-resources', () => {
 
   it('names the Email Routing permission when the credential cannot read the rules', async () => {
     const manifest = installedManifest({ email: true });
-    persistInstallation(manifest, directories);
+    await persistInstallation(manifest, directories);
     const fake = cloudflare(manifest);
     fake.listEmailRoutingRules = async () => {
       throw new PlatformCloudflareApiError('Authentication error', 403);
@@ -1031,7 +1031,7 @@ describe('uninstall --purge-resources', () => {
 
   it('makes no Email Routing call when the platform does not send email', async () => {
     const manifest = installedManifest();
-    persistInstallation(manifest, directories);
+    await persistInstallation(manifest, directories);
     const fake = cloudflare(manifest);
 
     await uninstallPlatform(fake, manifest, { ...purgeResourcesArgs, plan: true }, dependencies());
@@ -1043,7 +1043,7 @@ describe('uninstall --purge-resources', () => {
 
   it('finishes with --purge-resources what a stopped --purge-data uninstall kept', async () => {
     const manifest = installedManifest();
-    persistInstallation(manifest, directories);
+    await persistInstallation(manifest, directories);
     const fake = cloudflare(manifest);
 
     // The namespace still holds an application Worker, so --purge-data stops.
@@ -1075,7 +1075,7 @@ describe('uninstall --purge-resources', () => {
 
   it('finishes with --purge-resources what a stopped plain uninstall kept, including routing KV', async () => {
     const manifest = installedManifest();
-    persistInstallation(manifest, directories);
+    await persistInstallation(manifest, directories);
     const fake = cloudflare(manifest);
 
     const stopped = await stopPlainUninstallAtLastWrite(fake, manifest);
@@ -1093,7 +1093,7 @@ describe('uninstall --purge-resources', () => {
 
   it('refuses before any change when a Worker a stopped uninstall kept no longer carries this installation marker', async () => {
     const manifest = installedManifest();
-    persistInstallation(manifest, directories);
+    await persistInstallation(manifest, directories);
     const fake = cloudflare(manifest);
     const stopped = await stopPlainUninstallAtLastWrite(fake, manifest);
     expect(stopped.resources.find((resource) => resource.key === 'proxy-worker')?.state).toBe(
@@ -1140,7 +1140,7 @@ describe('uninstall --purge-resources', () => {
         publicApplication('bypass-restored'),
       ],
     };
-    persistInstallation(manifest, directories);
+    await persistInstallation(manifest, directories);
     const fake = cloudflare(manifest);
     fake.live.access.delete('bypass-deleted');
     fake.failures.set('DELETE access application bypass-restored', new Error('temporary failure'));
@@ -1163,7 +1163,7 @@ describe('uninstall --purge-resources', () => {
 
   it('lists an Access resource an earlier --purge-resources kept with the other kept resources, not as connected', async () => {
     const manifest = installedManifest();
-    persistInstallation(manifest, directories);
+    await persistInstallation(manifest, directories);
     const fake = cloudflare(manifest);
     fake.live.access.set('access-app', { accountId: 'account', name: 'renamed' });
     // A later, unrelated stop makes the run resume.
@@ -1190,7 +1190,7 @@ describe('uninstall --purge-resources', () => {
 
   it('never reopens an uninstall that finished', async () => {
     const manifest = installedManifest();
-    persistInstallation(manifest, directories);
+    await persistInstallation(manifest, directories);
     const fake = cloudflare(manifest);
     await uninstallPlatform(
       fake,
@@ -1265,7 +1265,7 @@ describe('uninstall --purge-resources', () => {
 
     it('stops before deleting a forwarder when a project appears after preflight', async () => {
       const manifest = installedManifest({ workersDev: true });
-      persistInstallation(manifest, directories);
+      await persistInstallation(manifest, directories);
       const fake = cloudflare(manifest);
       deletableIngress(fake);
       let projects: Array<string> = [];
@@ -1285,7 +1285,7 @@ describe('uninstall --purge-resources', () => {
 
     it('plans the leftover ingress Workers before the dispatch Worker they bind to', async () => {
       const manifest = installedManifest({ workersDev: true });
-      persistInstallation(manifest, directories);
+      await persistInstallation(manifest, directories);
       const fake = cloudflare(manifest);
       leakIngress(fake, owned);
 
@@ -1308,7 +1308,7 @@ describe('uninstall --purge-resources', () => {
 
     it('deletes an ingress Worker this installation created before the dispatch Worker', async () => {
       const manifest = installedManifest({ workersDev: true });
-      persistInstallation(manifest, directories);
+      await persistInstallation(manifest, directories);
       const fake = cloudflare(manifest);
       deletableIngress(fake);
       leakIngress(fake, owned);
@@ -1336,7 +1336,7 @@ describe('uninstall --purge-resources', () => {
 
     it('never deletes a Worker whose bindings name another installation, and names it when it blocks the dispatch Worker', async () => {
       const manifest = installedManifest({ workersDev: true });
-      persistInstallation(manifest, directories);
+      await persistInstallation(manifest, directories);
       const fake = cloudflare(manifest);
       deletableIngress(fake);
       const foreign = `${prefix}shop-foreignpr01`;
@@ -1381,7 +1381,7 @@ describe('uninstall --purge-resources', () => {
       'keeps a forwarder with a changed dispatch destination (%o)',
       async (destination) => {
         const manifest = installedManifest({ workersDev: true });
-        persistInstallation(manifest, directories);
+        await persistInstallation(manifest, directories);
         const fake = cloudflare(manifest);
         deletableIngress(fake);
         leakIngress(
@@ -1401,7 +1401,7 @@ describe('uninstall --purge-resources', () => {
 
     it('keeps a Worker whose name or bindings do not match a project ingress', async () => {
       const manifest = installedManifest({ workersDev: true });
-      persistInstallation(manifest, directories);
+      await persistInstallation(manifest, directories);
       const fake = cloudflare(manifest);
       deletableIngress(fake);
       const cases = [
@@ -1431,7 +1431,7 @@ describe('uninstall --purge-resources', () => {
 
   it('never forces a Worker that a Worker outside the installation binds to, and names it', async () => {
     const manifest = installedManifest();
-    persistInstallation(manifest, directories);
+    await persistInstallation(manifest, directories);
     const fake = cloudflare(manifest);
     fake.live.foreignWorkers.add('customer-worker');
     fake.live.serviceBindings.push({ from: 'customer-worker', to: names.proxyWorker });
@@ -1463,7 +1463,7 @@ describe('uninstall --purge-resources', () => {
 
   it('never forces a Worker whose dependent has a recorded name but is not proven to be the installation’s', async () => {
     const manifest = installedManifest();
-    persistInstallation(manifest, directories);
+    await persistInstallation(manifest, directories);
     const fake = cloudflare(manifest);
     // While the run is going, another Worker takes the API Worker's name and
     // still binds to the proxy.
@@ -1497,7 +1497,7 @@ describe('uninstall --purge-resources', () => {
         resource.key === 'api-worker' ? { ...resource, state: 'deleted' as const } : resource,
       ),
     };
-    persistInstallation(manifest, directories);
+    await persistInstallation(manifest, directories);
     const fake = cloudflare(recorded);
 
     const error = await uninstallPlatform(fake, manifest, purgeResourcesArgs, dependencies()).catch(
@@ -1512,7 +1512,7 @@ describe('uninstall --purge-resources', () => {
 
   it('never forces a Worker when Cloudflare cannot list what depends on it', async () => {
     const manifest = installedManifest();
-    persistInstallation(manifest, directories);
+    await persistInstallation(manifest, directories);
     const fake = cloudflare(manifest);
     fake.listWorkerDependents = async () => {
       throw new PlatformCloudflareApiError('Authentication error (code 10000)', 403);
@@ -1528,7 +1528,7 @@ describe('uninstall --purge-resources', () => {
 
   it('stops with a clear message when Cloudflare refuses the tail Worker, and never forces it', async () => {
     const manifest = installedManifest();
-    persistInstallation(manifest, directories);
+    await persistInstallation(manifest, directories);
     const fake = cloudflare(manifest);
     fake.live.foreignTailProducer = true;
 
@@ -1558,7 +1558,7 @@ describe('uninstall --purge-resources', () => {
 
   it('refuses before any change while projects remain, in the plan too', async () => {
     const manifest = installedManifest();
-    persistInstallation(manifest, directories);
+    await persistInstallation(manifest, directories);
     const fake = cloudflare(manifest);
     const withProjects = dependencies({ readProjects: async () => ['blog', 'shop'] });
     const message = [
@@ -1607,7 +1607,7 @@ describe('uninstall --purge-resources', () => {
 
   it('refuses browser login before any change and names the token permissions', async () => {
     const manifest = installedManifest();
-    persistInstallation(manifest, directories);
+    await persistInstallation(manifest, directories);
     const fake = cloudflare(manifest);
     const oauth = dependencies({ credential: { source: 'oauth', aiGatewayToken: true } });
 
@@ -1627,7 +1627,7 @@ describe('uninstall --purge-resources', () => {
 
   it('names a token permission that a read probe shows is missing', async () => {
     const manifest = installedManifest();
-    persistInstallation(manifest, directories);
+    await persistInstallation(manifest, directories);
     const fake = cloudflare(manifest);
     fake.listDnsRecords = async () => {
       throw new PlatformCloudflareApiError('Authentication error', 403);
@@ -1643,7 +1643,7 @@ describe('uninstall --purge-resources', () => {
 
   it('makes no Workers for Platforms call when the installation has no dispatch namespace', async () => {
     const manifest = installedManifest({ dispatchNamespace: false });
-    persistInstallation(manifest, directories);
+    await persistInstallation(manifest, directories);
     const fake = cloudflare(manifest);
 
     await uninstallPlatform(fake, manifest, { ...purgeResourcesArgs, plan: true }, dependencies());
@@ -1661,7 +1661,7 @@ describe('uninstall --purge-resources', () => {
         resource.key === 'service-token' ? { ...resource, accountId: 'identity' } : resource,
       ),
     };
-    persistInstallation(manifest, directories);
+    await persistInstallation(manifest, directories);
     const fake = cloudflare(manifest);
 
     await uninstallPlatform(fake, manifest, purgeResourcesArgs, dependencies());
@@ -1678,7 +1678,7 @@ describe('uninstall --purge-resources', () => {
         resource.key === 'service-token' ? { ...resource, accountId: 'identity' } : resource,
       ),
     };
-    persistInstallation(manifest, directories);
+    await persistInstallation(manifest, directories);
     const fake = cloudflare(manifest);
     const getAccessResource = fake.getAccessResource;
     fake.getAccessResource = async (account: string, kind: string, id: string) => {
@@ -1698,7 +1698,7 @@ describe('uninstall --purge-resources', () => {
 
   it('keeps an AI Gateway that Cloudflare shows was not created during installation', async () => {
     const manifest = installedManifest();
-    persistInstallation(manifest, directories);
+    await persistInstallation(manifest, directories);
     const fake = cloudflare(manifest);
     // Someone deleted the original gateway and made a new one with the same id.
     fake.live.aiGateways[0].createdAt = '2026-10-01T00:00:00.000Z';
@@ -1717,7 +1717,7 @@ describe('uninstall --purge-resources', () => {
 
   it('keeps an AI Gateway whose creation time Cloudflare does not report', async () => {
     const manifest = installedManifest();
-    persistInstallation(manifest, directories);
+    await persistInstallation(manifest, directories);
     const fake = cloudflare(manifest);
     delete fake.live.aiGateways[0].createdAt;
 
@@ -1729,7 +1729,7 @@ describe('uninstall --purge-resources', () => {
 
   it('stops before deleting application Workers when a project appears during the run', async () => {
     const manifest = installedManifest();
-    persistInstallation(manifest, directories);
+    await persistInstallation(manifest, directories);
     const fake = cloudflare(manifest);
     let reads = 0;
     // Both checks before the first change see no project; one is created after.

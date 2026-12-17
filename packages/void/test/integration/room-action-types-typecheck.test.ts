@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -12,9 +12,9 @@ import { scanWebSocketRoutesSync } from '../../src/router/websocket.ts';
 const voidDist = join(import.meta.dirname, '..', '..', 'dist');
 const roots: Array<string> = [];
 
-afterEach(() => {
+afterEach(async () => {
   for (const root of roots.splice(0)) {
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 });
 
@@ -88,12 +88,12 @@ async function typecheck(
   files: Record<string, string>,
   transformDts?: (dts: string) => string,
 ) {
-  const root = mkdtempSync(join(tmpdir(), 'void-room-action-types-'));
+  const root = await mkdtemp(join(tmpdir(), 'void-room-action-types-'));
   roots.push(root);
   const routesDir = join(root, 'routes');
   for (const [path, content] of Object.entries(routes)) {
-    mkdirSync(dirname(join(routesDir, path)), { recursive: true });
-    writeFileSync(join(routesDir, path), content);
+    await mkdir(dirname(join(routesDir, path)), { recursive: true });
+    await writeFile(join(routesDir, path), content);
   }
 
   const websockets = scanWebSocketRoutesSync(root, readProjectPaths(root));
@@ -138,8 +138,8 @@ async function typecheck(
     ...files,
   };
   for (const [path, content] of Object.entries(all)) {
-    mkdirSync(dirname(join(root, path)), { recursive: true });
-    writeFileSync(join(root, path), content);
+    await mkdir(dirname(join(root, path)), { recursive: true });
+    await writeFile(join(root, path), content);
   }
 
   const tsrs = join(

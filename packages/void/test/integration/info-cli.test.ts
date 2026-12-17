@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vite-plus/test';
@@ -6,11 +6,11 @@ import { spawnAsync } from '../../../../test/child-process.ts';
 
 const CLI_ENTRY = join(import.meta.dirname, '../../dist/cli/cli.mjs');
 const roots: Array<string> = [];
-function project(): string {
-  const root = mkdtempSync(join(tmpdir(), 'void-info-cli-'));
+async function project(): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), 'void-info-cli-'));
   roots.push(root);
-  mkdirSync(join(root, 'routes/chat'), { recursive: true });
-  writeFileSync(
+  await mkdir(join(root, 'routes/chat'), { recursive: true });
+  await writeFile(
     join(root, 'routes/chat/[room].ws.ts'),
     'export default defineRoom({ messages: {} });',
   );
@@ -29,15 +29,15 @@ async function runVoid(root: string, args: Array<string>) {
     },
   });
 }
-afterEach(() => {
+afterEach(async () => {
   for (const root of roots.splice(0)) {
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 });
 
 describe('void info (subprocess)', () => {
   it('prints clean JSON without credentials', async () => {
-    const root = project();
+    const root = await project();
     const result = await runVoid(root, ['info', '--json']);
     expect(result.status, result.stderr).toBe(0);
     const info = JSON.parse(result.stdout);
@@ -51,7 +51,7 @@ describe('void info (subprocess)', () => {
   });
 
   it('rejects invalid arguments with a structured JSON error', async () => {
-    const root = project();
+    const root = await project();
     const result = await runVoid(root, ['info', '--json', '--remote']);
     expect(result.status).toBe(1);
     expect(result.stdout).toBe('');

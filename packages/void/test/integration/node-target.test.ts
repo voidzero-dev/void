@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import spawn from 'cross-spawn';
@@ -10,6 +10,7 @@ import {
   startServer,
 } from '../../../../test/integration-helpers.ts';
 import type { IsolatedPlayground } from '../../../../test/integration-helpers.ts';
+import { pathExists } from '../../../../test/path-exists.ts';
 import { renderPrerenderPaths } from '../../src/prerender-render.ts';
 import { buildPrerenderPath } from '../../src/runtime/routing/prerender-path.ts';
 
@@ -22,7 +23,7 @@ describe('playground/node-app dev', () => {
   let child: ReturnType<typeof spawn>;
 
   beforeAll(async () => {
-    playground = createIsolatedPlayground(ROOT, 'playground/node-app');
+    playground = await createIsolatedPlayground(ROOT, 'playground/node-app');
     const server = await startServer((port) => {
       child = spawnTestServer(
         'vp',
@@ -83,11 +84,11 @@ describe('playground/node-app build + production', () => {
   let child: ReturnType<typeof spawn>;
 
   beforeAll(async () => {
-    playground = createIsolatedPlayground(ROOT, 'playground/node-app');
+    playground = await createIsolatedPlayground(ROOT, 'playground/node-app');
     const publicAssets = join(playground.root, 'public/assets');
-    mkdirSync(publicAssets, { recursive: true });
-    writeFileSync(join(publicAssets, 'release.json'), '{}');
-    writeFileSync(join(publicAssets, 'release.json.gz'), authoredArchive);
+    await mkdir(publicAssets, { recursive: true });
+    await writeFile(join(publicAssets, 'release.json'), '{}');
+    await writeFile(join(publicAssets, 'release.json.gz'), authoredArchive);
     const build = spawn.sync('vp', ['build'], {
       cwd: playground.root,
       encoding: 'utf8',
@@ -113,12 +114,12 @@ describe('playground/node-app build + production', () => {
     playground?.cleanup();
   });
 
-  it('emits app.js, index.js, and client assets', () => {
-    expect(existsSync(join(playground.root, 'dist/ssr/app.js'))).toBe(true);
-    expect(existsSync(join(playground.root, 'dist/ssr/index.js'))).toBe(true);
-    expect(existsSync(join(playground.root, 'dist/client'))).toBe(true);
+  it('emits app.js, index.js, and client assets', async () => {
+    expect(await pathExists(join(playground.root, 'dist/ssr/app.js'))).toBe(true);
+    expect(await pathExists(join(playground.root, 'dist/ssr/index.js'))).toBe(true);
+    expect(await pathExists(join(playground.root, 'dist/client'))).toBe(true);
 
-    const index = readFileSync(join(playground.root, 'dist/ssr/index.js'), 'utf8');
+    const index = await readFile(join(playground.root, 'dist/ssr/index.js'), 'utf8');
     expect(index).toContain('@hono/node-server');
   });
 
@@ -140,9 +141,9 @@ describe('playground/node-app build + production', () => {
   it('serves precompressed client assets to clients that accept them', async () => {
     const assetsDir = join(playground.root, 'dist/client/assets');
     const brotliDir = join(playground.root, 'dist/ssr/.void-precompressed/br/assets');
-    const script = readdirSync(brotliDir).find((file) => file.endsWith('.js'));
+    const script = (await readdir(brotliDir)).find((file) => file.endsWith('.js'));
     expect(script).toBeDefined();
-    const source = readFileSync(join(assetsDir, script!), 'utf8');
+    const source = await readFile(join(assetsDir, script!), 'utf8');
     for (const [acceptEncoding, contentEncoding] of [
       ['gzip, deflate, br, zstd', 'br'],
       ['gzip', 'gzip'],
@@ -175,14 +176,14 @@ describe('playground/node-app build + production', () => {
   it('serves byte ranges of the original asset when the client accepts gzip', async () => {
     const assetsDir = join(playground.root, 'dist/client/assets');
     const gzipDir = join(playground.root, 'dist/ssr/.void-precompressed/gzip/assets');
-    const script = readdirSync(gzipDir).find((file) => file.endsWith('.js'))!;
+    const script = (await readdir(gzipDir)).find((file) => file.endsWith('.js'))!;
     const response = await fetch(`${PROD_BASE}/assets/${script}`, {
       headers: { range: 'bytes=100-119', 'accept-encoding': 'gzip' },
     });
     expect(response.status).toBe(206);
     expect(response.headers.get('content-encoding')).toBeNull();
     expect(new Uint8Array(await response.arrayBuffer())).toEqual(
-      new Uint8Array(readFileSync(join(assetsDir, script)).subarray(100, 120)),
+      new Uint8Array((await readFile(join(assetsDir, script))).subarray(100, 120)),
     );
   });
 

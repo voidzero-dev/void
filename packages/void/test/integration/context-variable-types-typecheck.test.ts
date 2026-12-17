@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vite-plus/test';
 import { spawnAsync } from '../../../../test/child-process.ts';
@@ -9,26 +9,26 @@ const workspaceRoot = join(import.meta.dirname, '..', '..', '..', '..');
 const roots: Array<string> = [];
 let playground: IsolatedPlayground;
 
-beforeAll(() => {
-  playground = createIsolatedPlayground(workspaceRoot, 'playground/kitchen-sink');
+beforeAll(async () => {
+  playground = await createIsolatedPlayground(workspaceRoot, 'playground/kitchen-sink');
 });
 
 afterAll(() => {
   playground?.cleanup();
 });
 
-afterEach(() => {
+afterEach(async () => {
   for (const root of roots.splice(0)) {
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 });
 
 // A module augmentation applies to the whole program, so each case gets its own project.
 async function typecheck(source: string) {
-  const root = mkdtempSync(join(playground.root, '.tmp-context-variable-types-'));
+  const root = await mkdtemp(join(playground.root, '.tmp-context-variable-types-'));
   roots.push(root);
-  writeFileSync(join(root, 'handler.ts'), source);
-  writeFileSync(
+  await writeFile(join(root, 'handler.ts'), source);
+  await writeFile(
     join(root, 'tsconfig.json'),
     JSON.stringify({
       compilerOptions: {

@@ -1,18 +1,12 @@
-import {
-  existsSync,
-  mkdtempSync,
-  mkdirSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer, normalizePath } from 'vite';
 import type { ConfigEnv, ResolvedConfig, RunnableDevEnvironment, UserConfig } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
+import { pathExists } from '../../../../test/path-exists.ts';
 import { analyzeApplicationSync } from '../../src/application-analysis.ts';
 import { GENERATED_ASSET_HEADERS_MARKER } from '../../src/asset-worker-bypass.ts';
 // oxlint-disable-next-line import/no-namespace -- The test replaces or spies on members of the module object.
@@ -26,16 +20,16 @@ import { getHookHandler } from '../helpers/vite-hooks.ts';
 
 const tempDirs: Array<string> = [];
 
-function createTempRoot(): string {
-  const root = mkdtempSync(join(tmpdir(), 'void-routing-'));
+async function createTempRoot(): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), 'void-routing-'));
   tempDirs.push(root);
-  mkdirSync(join(root, 'routes'), { recursive: true });
-  mkdirSync(join(root, 'src'), { recursive: true });
+  await mkdir(join(root, 'routes'), { recursive: true });
+  await mkdir(join(root, 'src'), { recursive: true });
   return root;
 }
 
-function createBareTempRoot(): string {
-  const root = mkdtempSync(join(tmpdir(), 'void-routing-'));
+async function createBareTempRoot(): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), 'void-routing-'));
   tempDirs.push(root);
   return root;
 }
@@ -134,58 +128,58 @@ const PAGE_MODULE_IDS = [
 ];
 
 describe('routingPlugin', () => {
-  afterEach(() => {
+  afterEach(async () => {
     vi.restoreAllMocks();
     while (tempDirs.length > 0) {
       const dir = tempDirs.pop()!;
-      rmSync(dir, { recursive: true, force: true });
+      await rm(dir, { recursive: true, force: true });
     }
   });
 
   it('reports misplaced Pages middleware in the configured sourceDir at build start', async () => {
-    const root = createBareTempRoot();
-    writeFileSync(join(root, 'void.json'), JSON.stringify({ sourceDir: 'src' }));
-    mkdirSync(join(root, 'pages'), { recursive: true });
-    mkdirSync(join(root, 'src', 'pages', 'admin'), { recursive: true });
-    mkdirSync(join(root, 'src', 'routes'), { recursive: true });
-    writeFileSync(join(root, 'pages', '_middleware.ts'), 'export {};');
+    const root = await createBareTempRoot();
+    await writeFile(join(root, 'void.json'), JSON.stringify({ sourceDir: 'src' }));
+    await mkdir(join(root, 'pages'), { recursive: true });
+    await mkdir(join(root, 'src', 'pages', 'admin'), { recursive: true });
+    await mkdir(join(root, 'src', 'routes'), { recursive: true });
+    await writeFile(join(root, 'pages', '_middleware.ts'), 'export {};');
     for (const name of ['_middleware.dev.ts', '_middleware.tsx', '__root.tsx']) {
-      writeFileSync(join(root, 'src', 'routes', name), 'export {};');
+      await writeFile(join(root, 'src', 'routes', name), 'export {};');
     }
     const plugin = createRoutingPlugin(root, { isAuthEnabled: () => false });
     resolveConfig(plugin, 'build');
     const warn = vi.fn();
     await runBuildStart(plugin, warn);
     expect(warn).not.toHaveBeenCalled();
-    writeFileSync(join(root, 'src', 'pages', 'admin', '_middleware.ts'), 'export {};');
+    await writeFile(join(root, 'src', 'pages', 'admin', '_middleware.ts'), 'export {};');
     await runBuildStart(plugin, warn);
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('src/pages/admin/_middleware.ts'));
   });
 
   it('keeps prepare declarations identical with misplaced Pages middleware', async () => {
-    const root = createTempRoot();
+    const root = await createTempRoot();
     const pageDir = join(root, 'pages', 'admin');
-    mkdirSync(pageDir, { recursive: true });
-    writeFileSync(join(pageDir, 'index.tsx'), 'export default () => null;');
-    writeFileSync(join(root, 'routes', 'api.ts'), 'export const GET = () => "ok";');
+    await mkdir(pageDir, { recursive: true });
+    await writeFile(join(pageDir, 'index.tsx'), 'export default () => null;');
+    await writeFile(join(root, 'routes', 'api.ts'), 'export const GET = () => "ok";');
     await prepareProject(root);
     const typesPath = join(root, '.void', 'routes.d.ts');
-    const prepared = readFileSync(typesPath);
-    writeFileSync(join(pageDir, '_middleware.ts'), 'export {};');
+    const prepared = await readFile(typesPath);
+    await writeFile(join(pageDir, '_middleware.ts'), 'export {};');
     await prepareProject(root);
-    expect(readFileSync(typesPath)).toEqual(prepared);
+    expect(await readFile(typesPath)).toEqual(prepared);
   });
 
   it('preserves an entry another process scans during initial config resolution', async () => {
-    const root = createTempRoot();
-    writeFileSync(join(root, 'routes', 'chat.ws.ts'), 'export default {};');
+    const root = await createTempRoot();
+    await writeFile(join(root, 'routes', 'chat.ws.ts'), 'export default {};');
     const plugin = createRoutingPlugin(root, { isAuthEnabled: () => false });
     resolveConfig(plugin, 'build');
     await runBuildStart(plugin);
     const entry = join(root, '.void', 'entry.ts');
-    const scanned = readFileSync(entry, 'utf8');
+    const scanned = await readFile(entry, 'utf8');
     expect(scanned).toContain('export { ChatWs };');
-    rmSync(entry);
+    await rm(entry);
 
     createRoutingPlugin(root, {
       isAuthEnabled: () => false,
@@ -195,12 +189,12 @@ describe('routingPlugin', () => {
         return undefined;
       },
     });
-    expect(readFileSync(entry, 'utf8')).toBe(scanned);
+    expect(await readFile(entry, 'utf8')).toBe(scanned);
   });
 
   it('enables the worker SPA fallback for websocket-only routes', async () => {
-    const root = createTempRoot();
-    writeFileSync(
+    const root = await createTempRoot();
+    await writeFile(
       join(root, 'routes', 'notifications.ws.ts'),
       'export default defineWebSocket({});\n',
     );
@@ -209,7 +203,7 @@ describe('routingPlugin', () => {
     resolveConfig(plugin, 'build');
     await runBuildStart(plugin);
 
-    const entry = readFileSync(join(root, '.void', 'entry.ts'), 'utf8');
+    const entry = await readFile(join(root, '.void', 'entry.ts'), 'utf8');
     expect(entry).toContain('app, assets: serveWithAssets');
     expect(entry).toContain(
       'const serveWithAssets = __createAssetFallback({"assetsDir":"assets","serveSpaFallback":true,"notFound":"none"});',
@@ -217,14 +211,14 @@ describe('routingPlugin', () => {
   });
 
   it('does not enable the worker SPA fallback for auth-only apps', async () => {
-    const root = createTempRoot();
-    writeFileSync(join(root, 'void.json'), JSON.stringify({ auth: { providers: ['email'] } }));
+    const root = await createTempRoot();
+    await writeFile(join(root, 'void.json'), JSON.stringify({ auth: { providers: ['email'] } }));
 
     const plugin = createRoutingPlugin(root, { isAuthEnabled: () => true });
     resolveConfig(plugin, 'build');
     await runBuildStart(plugin);
 
-    const entry = readFileSync(join(root, '.void', 'entry.ts'), 'utf8');
+    const entry = await readFile(join(root, '.void', 'entry.ts'), 'utf8');
     expect(entry).toContain(
       'const serveWithAssets = __createAssetFallback({"assetsDir":"assets","serveSpaFallback":false,"notFound":"single-page-application"});',
     );
@@ -236,26 +230,26 @@ describe('routingPlugin', () => {
   ] as const)(
     'prepares and builds the same auth schema with database %j',
     async (database, dateType) => {
-      const root = createTempRoot();
-      writeFileSync(
+      const root = await createTempRoot();
+      await writeFile(
         join(root, 'void.json'),
         JSON.stringify({ database, auth: { providers: ['email'] } }),
       );
       await prepareProject(root);
       const schemaPath = join(root, '.void', 'better-auth-schema.ts');
-      const prepared = readFileSync(schemaPath, 'utf8');
+      const prepared = await readFile(schemaPath, 'utf8');
       expect(prepared).toContain(`"expiresAt": ${dateType}("expiresAt", { mode: "date", fsp: 3 })`);
 
       const plugin = createRoutingPlugin(root, { isAuthEnabled: () => true });
       resolveConfig(plugin, 'build');
-      rmSync(schemaPath);
+      await rm(schemaPath);
       await runBuildStart(plugin);
-      expect(readFileSync(schemaPath, 'utf8')).toBe(prepared);
+      expect(await readFile(schemaPath, 'utf8')).toBe(prepared);
     },
   );
 
   it('uses the configured D1 binding for the auth database', async () => {
-    const root = createTempRoot();
+    const root = await createTempRoot();
     const plugin = createRoutingPlugin(root, {
       isAuthEnabled: () => true,
       bindingNames: { d1: 'AUTH_DB' },
@@ -263,13 +257,13 @@ describe('routingPlugin', () => {
     resolveConfig(plugin, 'build');
     await runBuildStart(plugin);
 
-    const database = readFileSync(join(root, '.void', 'better-auth-db.ts'), 'utf8');
+    const database = await readFile(join(root, '.void', 'better-auth-db.ts'), 'utf8');
     expect(database).toContain('requireRuntimeBinding<D1Database>("AUTH_DB")');
   });
 
   it('writes auth files before later configureServer hooks can load the Worker', async () => {
-    const root = createTempRoot();
-    writeFileSync(
+    const root = await createTempRoot();
+    await writeFile(
       join(root, 'auth.ts'),
       "export type {} from 'void/auth';\nexport default { user: { additionalFields: { nickname: { type: 'string' } } } };",
     );
@@ -281,17 +275,17 @@ describe('routingPlugin', () => {
       dev.server,
     );
 
-    expect(readFileSync(join(root, '.void', 'better-auth-schema.ts'), 'utf8')).toContain(
+    expect(await readFile(join(root, '.void', 'better-auth-schema.ts'), 'utf8')).toContain(
       '"nickname"',
     );
-    expect(existsSync(join(root, '.void', 'better-auth-db.ts'))).toBe(true);
+    expect(await pathExists(join(root, '.void', 'better-auth-db.ts'))).toBe(true);
   });
 
   it('resolves extensionless and Vite alias imports in auth.ts during a build', async () => {
-    const root = createTempRoot();
-    mkdirSync(join(root, 'lib'));
-    mkdirSync(join(root, 'fields'));
-    writeFileSync(
+    const root = await createTempRoot();
+    await mkdir(join(root, 'lib'));
+    await mkdir(join(root, 'fields'));
+    await writeFile(
       join(root, 'auth.ts'),
       [
         "import type { VoidAuthConfig } from 'void/auth';",
@@ -300,11 +294,11 @@ describe('routingPlugin', () => {
         'export default { user: { additionalFields: { nickname, pronouns } } } satisfies VoidAuthConfig;',
       ].join('\n'),
     );
-    writeFileSync(
+    await writeFile(
       join(root, 'lib', 'nickname.ts'),
       "export const nickname = { type: 'string', required: false } as const;",
     );
-    writeFileSync(
+    await writeFile(
       join(root, 'fields', 'pronouns.ts'),
       "export const pronouns = { type: 'string', required: false } as const;",
     );
@@ -320,21 +314,21 @@ describe('routingPlugin', () => {
     } as unknown as ResolvedConfig);
     await runBuildStart(plugin);
 
-    const schema = readFileSync(join(root, '.void', 'better-auth-schema.ts'), 'utf8');
+    const schema = await readFile(join(root, '.void', 'better-auth-schema.ts'), 'utf8');
     expect(schema).toContain('nickname');
     expect(schema).toContain('pronouns');
   });
 
   it('writes and removes auth.d.ts and lists it in the existing tsconfig only', async () => {
-    const root = createTempRoot();
-    writeFileSync(join(root, 'routes', 'health.ts'), 'export const GET = () => new Response();');
-    writeFileSync(
+    const root = await createTempRoot();
+    await writeFile(join(root, 'routes', 'health.ts'), 'export const GET = () => new Response();');
+    await writeFile(
       join(root, 'auth.ts'),
       "import type { VoidAuthConfig } from 'void/auth';\nexport default {} satisfies VoidAuthConfig;\n",
     );
     const tsconfigPath = join(root, '.void', 'tsconfig.json');
-    const readTsconfig = () =>
-      JSON.parse(readFileSync(tsconfigPath, 'utf8')) as {
+    const readTsconfig = async () =>
+      JSON.parse(await readFile(tsconfigPath, 'utf8')) as {
         files: Array<string>;
         compilerOptions?: { paths?: Record<string, Array<string>> };
       };
@@ -345,28 +339,28 @@ describe('routingPlugin', () => {
     resolveConfig(withAuth, 'serve');
     await runBuildStart(withAuth);
 
-    expect(existsSync(join(root, '.void', 'auth.d.ts'))).toBe(true);
-    expect(readTsconfig().files).toEqual(['routes.d.ts', 'auth.d.ts']);
+    expect(await pathExists(join(root, '.void', 'auth.d.ts'))).toBe(true);
+    expect((await readTsconfig()).files).toEqual(['routes.d.ts', 'auth.d.ts']);
 
     // A pg app keeps db.d.ts and its void/db path after auth is turned off.
     ensureProjectTsconfig(root, true, true);
-    expect(readTsconfig().files).toEqual(['routes.d.ts', 'db.d.ts', 'auth.d.ts']);
-    rmSync(join(root, 'auth.ts'));
+    expect((await readTsconfig()).files).toEqual(['routes.d.ts', 'db.d.ts', 'auth.d.ts']);
+    await rm(join(root, 'auth.ts'));
     const withoutAuth = createRoutingPlugin(root, { isAuthEnabled: () => false });
     resolveConfig(withoutAuth, 'build');
     await runBuildStart(withoutAuth);
 
-    expect(existsSync(join(root, '.void', 'auth.d.ts'))).toBe(false);
-    expect(readTsconfig().files).toEqual(['routes.d.ts', 'db.d.ts']);
-    expect(readTsconfig().compilerOptions?.paths?.['void/db']).toEqual(['./db.d.ts']);
+    expect(await pathExists(join(root, '.void', 'auth.d.ts'))).toBe(false);
+    expect((await readTsconfig()).files).toEqual(['routes.d.ts', 'db.d.ts']);
+    expect((await readTsconfig()).compilerOptions?.paths?.['void/db']).toEqual(['./db.d.ts']);
   });
 
   it('bakes explicit page opt-outs into the native ISR policy', async () => {
-    const root = createTempRoot();
-    mkdirSync(join(root, 'pages'), { recursive: true });
-    writeFileSync(join(root, 'pages', 'private.tsx'), 'export default function Page() {}\n');
-    writeFileSync(join(root, 'pages', 'private.server.ts'), 'export const revalidate = 0;\n');
-    writeFileSync(
+    const root = await createTempRoot();
+    await mkdir(join(root, 'pages'), { recursive: true });
+    await writeFile(join(root, 'pages', 'private.tsx'), 'export default function Page() {}\n');
+    await writeFile(join(root, 'pages', 'private.server.ts'), 'export const revalidate = 0;\n');
+    await writeFile(
       join(root, 'void.json'),
       JSON.stringify({ routing: { revalidate: { '/private': 60 } } }),
     );
@@ -396,7 +390,7 @@ describe('routingPlugin', () => {
   });
 
   it('resolves explicit framework client subpaths to framework auth clients', async () => {
-    const root = createBareTempRoot();
+    const root = await createBareTempRoot();
     const plugin = createRoutingPlugin(root, { isAuthEnabled: () => false });
     const resolveId = getHookHandler(plugin.resolveId) as (
       this: { environment?: { name?: string } },
@@ -423,9 +417,9 @@ describe('routingPlugin', () => {
   });
 
   it('refuses to load the route table in the client environment', async () => {
-    const root = createBareTempRoot();
-    mkdirSync(join(root, 'crons'));
-    writeFileSync(
+    const root = await createBareTempRoot();
+    await mkdir(join(root, 'crons'));
+    await writeFile(
       join(root, 'crons', 'heartbeat.ts'),
       "export const cron = '* * * * *'; export default () => {};",
     );
@@ -476,10 +470,10 @@ describe('routingPlugin', () => {
   ])(
     'restarts dev when $change changes the asset routing policy',
     async ({ initialRoute, addedRoute, policy }) => {
-      const root = createTempRoot();
+      const root = await createTempRoot();
       const routeSource = 'export const GET = () => new Response();\n';
       if (initialRoute) {
-        writeFileSync(join(root, 'routes', initialRoute), routeSource);
+        await writeFile(join(root, 'routes', initialRoute), routeSource);
       }
 
       const onPolicyChange = vi.fn(() => true);
@@ -493,7 +487,7 @@ describe('routingPlugin', () => {
       restart.mockImplementation(() => runBuildStart(plugin));
 
       const addedPath = join(root, 'routes', addedRoute);
-      writeFileSync(addedPath, routeSource);
+      await writeFile(addedPath, routeSource);
       await emit('add', addedPath);
 
       expect(onPolicyChange).toHaveBeenCalledWith(expect.objectContaining(policy));
@@ -502,9 +496,9 @@ describe('routingPlugin', () => {
   );
 
   it('invalidates page renderer modules before route table reloads for new pages', async () => {
-    const root = createTempRoot();
-    mkdirSync(join(root, 'pages'), { recursive: true });
-    writeFileSync(
+    const root = await createTempRoot();
+    await mkdir(join(root, 'pages'), { recursive: true });
+    await writeFile(
       join(root, 'pages', 'index.tsx'),
       'export default function Index() { return null; }',
     );
@@ -512,7 +506,7 @@ describe('routingPlugin', () => {
     const plugin = createRoutingPlugin(root, { isAuthEnabled: () => false });
     const { emit, invalidated } = await startDevServer(plugin, PAGE_MODULE_IDS);
 
-    writeFileSync(
+    await writeFile(
       join(root, 'pages', 'test.tsx'),
       'export default function Test() { return null; }',
     );
@@ -527,10 +521,10 @@ describe('routingPlugin', () => {
   ])(
     'keeps the last route table when a page added in dev clashes, and %s',
     async (_, plugins, logs) => {
-      const root = createTempRoot();
-      mkdirSync(join(root, 'pages', 'about'), { recursive: true });
+      const root = await createTempRoot();
+      await mkdir(join(root, 'pages', 'about'), { recursive: true });
       const flatPath = join(root, 'pages', 'about.tsx');
-      writeFileSync(flatPath, 'export default function About() { return null; }');
+      await writeFile(flatPath, 'export default function About() { return null; }');
 
       const plugin = createRoutingPlugin(root, { isAuthEnabled: () => false });
       resolveConfig(plugin, 'serve', plugins);
@@ -538,7 +532,7 @@ describe('routingPlugin', () => {
 
       // Moving about.tsx to about/index.tsx adds the new file before the old one goes.
       const indexPath = join(root, 'pages', 'about', 'index.tsx');
-      writeFileSync(indexPath, 'export default function About() { return null; }');
+      await writeFile(indexPath, 'export default function About() { return null; }');
       await emit('add', indexPath);
 
       expect(logError).toHaveBeenCalledTimes(logs);
@@ -549,7 +543,7 @@ describe('routingPlugin', () => {
       }
       expect(invalidated).toEqual([]);
 
-      rmSync(flatPath);
+      await rm(flatPath);
       await emit('unlink', flatPath);
 
       expect(logError).toHaveBeenCalledTimes(logs);
@@ -558,11 +552,11 @@ describe('routingPlugin', () => {
   );
 
   it('ignores a .prod page added next to its .dev page in dev', async () => {
-    const root = createTempRoot();
-    mkdirSync(join(root, 'pages'), { recursive: true });
+    const root = await createTempRoot();
+    await mkdir(join(root, 'pages'), { recursive: true });
     const action = 'export const action = () => ({});';
-    writeFileSync(join(root, 'pages', 'home.dev.tsx'), 'export default () => null;');
-    writeFileSync(join(root, 'pages', 'home.dev.server.ts'), action);
+    await writeFile(join(root, 'pages', 'home.dev.tsx'), 'export default () => null;');
+    await writeFile(join(root, 'pages', 'home.dev.server.ts'), action);
 
     const plugin = createRoutingPlugin(root, { isAuthEnabled: () => false });
     runConfig(plugin, { command: 'serve', mode: 'development' });
@@ -570,63 +564,63 @@ describe('routingPlugin', () => {
     await runBuildStart(plugin);
     const { emit, logError } = await startDevServer(plugin, PAGE_MODULE_IDS);
     const typesPath = join(root, '.void', 'routes.d.ts');
-    const before = readFileSync(typesPath, 'utf8');
+    const before = await readFile(typesPath, 'utf8');
     expect(before).toContain('pages/home.dev.server.ts');
 
-    writeFileSync(join(root, 'pages', 'home.prod.server.ts'), action);
+    await writeFile(join(root, 'pages', 'home.prod.server.ts'), action);
     const prodPath = join(root, 'pages', 'home.prod.tsx');
-    writeFileSync(prodPath, 'export default () => null;');
+    await writeFile(prodPath, 'export default () => null;');
     await emit('add', prodPath);
 
     expect(logError).not.toHaveBeenCalled();
-    expect(readFileSync(typesPath, 'utf8')).toBe(before);
+    expect(await readFile(typesPath, 'utf8')).toBe(before);
   });
 
   it('keeps page and route modules for saves that change no scanned facts', async () => {
-    const root = createTempRoot();
-    mkdirSync(join(root, 'pages'), { recursive: true });
+    const root = await createTempRoot();
+    await mkdir(join(root, 'pages'), { recursive: true });
     const pagePath = join(root, 'pages', 'index.tsx');
     const serverPath = join(root, 'pages', 'index.server.ts');
     const routePath = join(root, 'routes', 'health.ts');
-    writeFileSync(pagePath, 'export default function Index() { return null; }');
-    writeFileSync(serverPath, 'export const loader = () => ({ count: 1 });');
-    writeFileSync(routePath, 'export const GET = () => new Response("ok");');
+    await writeFile(pagePath, 'export default function Index() { return null; }');
+    await writeFile(serverPath, 'export const loader = () => ({ count: 1 });');
+    await writeFile(routePath, 'export const GET = () => new Response("ok");');
 
     const plugin = createRoutingPlugin(root, { isAuthEnabled: () => false });
     resolveConfig(plugin, 'serve');
     await runBuildStart(plugin);
     const { emit, invalidated } = await startDevServer(plugin, PAGE_MODULE_IDS);
 
-    writeFileSync(pagePath, 'export default function Index() { return <h1>Updated</h1>; }');
+    await writeFile(pagePath, 'export default function Index() { return <h1>Updated</h1>; }');
     await emit('change', pagePath);
 
-    writeFileSync(serverPath, 'export const loader = () => ({ count: 2 });');
+    await writeFile(serverPath, 'export const loader = () => ({ count: 2 });');
     await emit('change', serverPath);
 
-    writeFileSync(routePath, 'export const GET = () => new Response("still ok");');
+    await writeFile(routePath, 'export const GET = () => new Response("still ok");');
     await emit('change', routePath);
 
     expect(invalidated).toEqual([]);
   });
 
   it('regenerates the route table when a save changes scanned facts', async () => {
-    const root = createTempRoot();
-    mkdirSync(join(root, 'pages'), { recursive: true });
+    const root = await createTempRoot();
+    await mkdir(join(root, 'pages'), { recursive: true });
     const serverPath = join(root, 'pages', 'index.server.ts');
     const routePath = join(root, 'routes', 'health.ts');
-    writeFileSync(
+    await writeFile(
       join(root, 'pages', 'index.tsx'),
       'export default function Index() { return null; }',
     );
-    writeFileSync(serverPath, 'export const loader = () => ({});');
-    writeFileSync(routePath, 'export const GET = () => new Response("ok");');
+    await writeFile(serverPath, 'export const loader = () => ({});');
+    await writeFile(routePath, 'export const GET = () => new Response("ok");');
 
     const plugin = createRoutingPlugin(root, { isAuthEnabled: () => false });
     resolveConfig(plugin, 'serve');
     await runBuildStart(plugin);
     const { emit, invalidated } = await startDevServer(plugin, PAGE_MODULE_IDS);
 
-    writeFileSync(
+    await writeFile(
       serverPath,
       'export const loader = () => ({});\nexport const action = () => ({});',
     );
@@ -634,7 +628,7 @@ describe('routingPlugin', () => {
 
     expect(invalidated).toEqual(['virtual:void-routes']);
 
-    writeFileSync(
+    await writeFile(
       routePath,
       'export const GET = () => new Response("ok");\nexport const POST = () => new Response("ok");',
     );
@@ -650,14 +644,14 @@ describe('routingPlugin', () => {
     { change: 'an environment file', failure: 'module invalidation' },
     { change: 'route exports', failure: 'auth generation' },
   ])('retries after a failed $failure for $change', async ({ change, failure }) => {
-    const root = createTempRoot();
+    const root = await createTempRoot();
     const routePath = join(root, 'routes', 'health.ts');
     const envPath = readProjectPaths(root).envFileCandidates[0];
     const changesExports = change === 'route exports';
     const failsWrite = failure === 'generated-file write';
 
-    writeFileSync(routePath, 'export const GET = () => new Response("ok");');
-    writeFileSync(envPath, 'export default {};');
+    await writeFile(routePath, 'export const GET = () => new Response("ok");');
+    await writeFile(envPath, 'export default {};');
 
     const plugin = createRoutingPlugin(root, {
       isAuthEnabled: () => failure === 'auth generation',
@@ -666,7 +660,7 @@ describe('routingPlugin', () => {
     await runBuildStart(plugin);
 
     const typesPath = join(root, '.void', 'routes.d.ts');
-    const previousTypes = readFileSync(typesPath, 'utf8');
+    const previousTypes = await readFile(typesPath, 'utf8');
     const { server, emit, invalidated, logError } = await startDevServer(plugin, [
       'virtual:void-routes',
     ]);
@@ -674,8 +668,8 @@ describe('routingPlugin', () => {
     expect(previousTypes).not.toContain('POST: {');
 
     if (failsWrite) {
-      rmSync(typesPath);
-      mkdirSync(typesPath);
+      await rm(typesPath);
+      await mkdir(typesPath);
     } else if (failure === 'auth generation') {
       vi.spyOn(authConfig, 'loadVoidAuthConfig').mockRejectedValueOnce(
         new Error('Transient auth generation failure'),
@@ -692,9 +686,9 @@ describe('routingPlugin', () => {
     const postExport = changesExports ? '\nexport const POST = () => new Response("created");' : '';
 
     if (changesExports) {
-      writeFileSync(routePath, 'export const GET = () => new Response("ok");' + postExport);
+      await writeFile(routePath, 'export const GET = () => new Response("ok");' + postExport);
     } else {
-      writeFileSync(envPath, 'export default { example: true };');
+      await writeFile(envPath, 'export default { example: true };');
     }
 
     await expect(emit('change', changesExports ? routePath : envPath)).resolves.toBeUndefined();
@@ -702,17 +696,17 @@ describe('routingPlugin', () => {
     expect(invalidated).toEqual([]);
 
     if (failsWrite) {
-      rmSync(typesPath, { recursive: true });
-      writeFileSync(typesPath, previousTypes);
+      await rm(typesPath, { recursive: true });
+      await writeFile(typesPath, previousTypes);
     }
 
-    writeFileSync(routePath, 'export const GET = () => new Response("updated");' + postExport);
+    await writeFile(routePath, 'export const GET = () => new Response("updated");' + postExport);
     await emit('change', routePath);
 
     expect(invalidated).toEqual(['virtual:void-routes']);
-    expect(readFileSync(typesPath, 'utf8').includes('POST: {')).toBe(changesExports);
+    expect((await readFile(typesPath, 'utf8')).includes('POST: {')).toBe(changesExports);
 
-    writeFileSync(
+    await writeFile(
       routePath,
       'export const GET = () => new Response("updated again");' + postExport,
     );
@@ -722,45 +716,45 @@ describe('routingPlugin', () => {
   });
 
   it('regenerates for an environment file save that leaves the scan unchanged', async () => {
-    const root = createTempRoot();
+    const root = await createTempRoot();
     const routePath = join(root, 'routes', 'health.ts');
     const envPath = readProjectPaths(root).envFileCandidates[0];
-    writeFileSync(routePath, 'export const GET = () => new Response("ok");');
-    writeFileSync(envPath, 'export default {};');
+    await writeFile(routePath, 'export const GET = () => new Response("ok");');
+    await writeFile(envPath, 'export default {};');
 
     const plugin = createRoutingPlugin(root, { isAuthEnabled: () => false });
     resolveConfig(plugin, 'serve');
     await runBuildStart(plugin);
     const { emit, invalidated } = await startDevServer(plugin, ['virtual:void-routes']);
 
-    writeFileSync(envPath, 'export default { example: true };');
+    await writeFile(envPath, 'export default { example: true };');
     await emit('change', envPath);
     expect(invalidated).toEqual(['virtual:void-routes']);
 
     // A later body save is back on the fast path.
-    writeFileSync(routePath, 'export const GET = () => new Response("updated");');
+    await writeFile(routePath, 'export const GET = () => new Response("updated");');
     await emit('change', routePath);
     expect(invalidated).toEqual(['virtual:void-routes']);
   });
 
   it('types routing.rewrites sources as route URLs', async () => {
-    const root = createTempRoot();
+    const root = await createTempRoot();
     const plugin = createRoutingPlugin(root, {
       isAuthEnabled: () => false,
       routing: { rewrites: { '/@:handle': '/users/:handle' } },
     });
     resolveConfig(plugin, 'serve');
     await runBuildStart(plugin);
-    expect(readFileSync(join(root, '.void', 'routes.d.ts'), 'utf8')).toContain(
+    expect(await readFile(join(root, '.void', 'routes.d.ts'), 'utf8')).toContain(
       '"/@:handle": `/@${string}`;',
     );
   });
 
   it('regenerates a reverted edit after the update before it failed', async () => {
-    const root = createTempRoot();
+    const root = await createTempRoot();
     const routePath = join(root, 'routes', 'health.ts');
     const get = 'export const GET = () => new Response("ok");';
-    writeFileSync(routePath, get);
+    await writeFile(routePath, get);
 
     const plugin = createRoutingPlugin(root, { isAuthEnabled: () => false });
     resolveConfig(plugin, 'serve');
@@ -775,48 +769,48 @@ describe('routingPlugin', () => {
       throw new Error('Transient module invalidation failure');
     });
 
-    writeFileSync(routePath, get + '\nexport const POST = () => new Response("created");');
+    await writeFile(routePath, get + '\nexport const POST = () => new Response("created");');
     await emit('change', routePath);
     expect(logError).toHaveBeenCalledTimes(1);
 
     // Back to the scan of the last good checkpoint: the files written for POST
     // must still be replaced.
-    writeFileSync(routePath, get);
+    await writeFile(routePath, get);
     await emit('change', routePath);
-    expect(readFileSync(join(root, '.void', 'routes.d.ts'), 'utf8')).not.toContain('POST: {');
+    expect(await readFile(join(root, '.void', 'routes.d.ts'), 'utf8')).not.toContain('POST: {');
     expect(invalidated).toEqual(['virtual:void-routes']);
   });
 
   it('repairs a generated file another process rewrote', async () => {
-    const root = createTempRoot();
+    const root = await createTempRoot();
     const routePath = join(root, 'routes', 'health.ts');
-    writeFileSync(routePath, 'export const GET = () => new Response("ok");');
+    await writeFile(routePath, 'export const GET = () => new Response("ok");');
 
     const plugin = createRoutingPlugin(root, { isAuthEnabled: () => false });
     resolveConfig(plugin, 'serve');
     await runBuildStart(plugin);
     const { emit, invalidated } = await startDevServer(plugin, ['virtual:void-routes']);
     const typesPath = join(root, '.void', 'routes.d.ts');
-    const types = readFileSync(typesPath, 'utf8');
+    const types = await readFile(typesPath, 'utf8');
 
     // For example `void build` in another terminal, which writes production routes.
-    writeFileSync(typesPath, '// written by another process\n');
-    writeFileSync(routePath, 'export const GET = () => new Response("updated");');
+    await writeFile(typesPath, '// written by another process\n');
+    await writeFile(routePath, 'export const GET = () => new Response("updated");');
     await emit('change', routePath);
 
-    expect(readFileSync(typesPath, 'utf8')).toBe(types);
+    expect(await readFile(typesPath, 'utf8')).toBe(types);
     expect(invalidated).toEqual(['virtual:void-routes']);
     await emit('change', routePath);
     expect(invalidated).toEqual(['virtual:void-routes']);
   });
 
   it.each(['startup', 'another save'])('serializes regeneration with %s', async (overlap) => {
-    const root = createTempRoot();
+    const root = await createTempRoot();
     const routePath = join(root, 'routes', 'health.ts');
     const get = 'export const GET = () => new Response();';
     const post = get + '\nexport const POST = () => new Response();';
     const remove = get + '\nexport const DELETE = () => new Response();';
-    writeFileSync(routePath, get);
+    await writeFile(routePath, get);
 
     const getApplicationAnalysis = vi.fn((environment: 'dev' | 'prod') =>
       analyzeApplicationSync(root, { config: readConfig(root), environment }),
@@ -841,10 +835,10 @@ describe('routingPlugin', () => {
       started();
       return pause;
     });
-    writeFileSync(routePath, post);
+    await writeFile(routePath, post);
     const first = overlap === 'startup' ? runBuildStart(plugin) : emit('change', routePath);
     await entered;
-    writeFileSync(routePath, remove);
+    await writeFile(routePath, remove);
     const second = emit('change', routePath);
     try {
       // Give the second event every chance to start: a queue that only defers
@@ -860,12 +854,12 @@ describe('routingPlugin', () => {
     }
 
     const typesPath = join(root, '.void', 'routes.d.ts');
-    expect(readFileSync(typesPath, 'utf8')).toContain('DELETE: {');
+    expect(await readFile(typesPath, 'utf8')).toContain('DELETE: {');
     invalidated.length = 0;
-    writeFileSync(routePath, post);
+    await writeFile(routePath, post);
     await emit('change', routePath);
-    expect(readFileSync(typesPath, 'utf8')).toContain('POST: {');
-    expect(readFileSync(typesPath, 'utf8')).not.toContain('DELETE: {');
+    expect(await readFile(typesPath, 'utf8')).toContain('POST: {');
+    expect(await readFile(typesPath, 'utf8')).not.toContain('DELETE: {');
     expect(invalidated).toEqual(['virtual:void-routes']);
   });
 
@@ -881,20 +875,20 @@ describe('routingPlugin', () => {
       expected: 'auth/better-auth-postgres.mjs',
     },
   ])('refreshes auth $change on a body save', async ({ config, expected }) => {
-    const root = createTempRoot();
+    const root = await createTempRoot();
     const routePath = join(root, 'routes', 'health.ts');
     const configPath = join(root, 'void.config.ts');
-    writeFileSync(
+    await writeFile(
       configPath,
       'export default ' + JSON.stringify({ auth: { providers: ['email'] } }),
     );
-    writeFileSync(routePath, 'export const GET = () => new Response();');
+    await writeFile(routePath, 'export const GET = () => new Response();');
     const plugin = createRoutingPlugin(root, { isAuthEnabled: () => true });
     resolveConfig(plugin, 'serve');
     await runBuildStart(plugin);
     const { emit, invalidated } = await startDevServer(plugin, ['virtual:void-routes']);
-    writeFileSync(configPath, 'export default ' + JSON.stringify(config));
-    writeFileSync(routePath, 'export const GET = () => new Response("updated");');
+    await writeFile(configPath, 'export default ' + JSON.stringify(config));
+    await writeFile(routePath, 'export const GET = () => new Response("updated");');
     await emit('change', routePath);
 
     const load = getHookHandler(plugin.load) as (id: string) => Promise<string>;
@@ -915,9 +909,9 @@ describe('routingPlugin', () => {
   ])(
     'repairs deleted generated files for target $target with auth $auth',
     async ({ target, auth, files }) => {
-      const root = createTempRoot();
+      const root = await createTempRoot();
       const routePath = join(root, 'routes', 'health.ts');
-      writeFileSync(routePath, 'export const GET = () => new Response();');
+      await writeFile(routePath, 'export const GET = () => new Response();');
       const plugin = createRoutingPlugin(root, { target, isAuthEnabled: () => auth });
       resolveConfig(plugin, 'serve');
       await runBuildStart(plugin);
@@ -928,10 +922,10 @@ describe('routingPlugin', () => {
         rmSync(path);
         return { path, content };
       });
-      writeFileSync(routePath, 'export const GET = () => new Response("updated");');
+      await writeFile(routePath, 'export const GET = () => new Response("updated");');
       await emit('change', routePath);
       for (const { path, content } of outputs) {
-        expect(readFileSync(path, 'utf8')).toBe(content);
+        expect(await readFile(path, 'utf8')).toBe(content);
       }
       expect(invalidated).toEqual(['virtual:void-routes']);
       await emit('change', routePath);
@@ -945,8 +939,8 @@ describe('routingPlugin', () => {
     { command: 'build' as const, isPreview: false, declared: false },
   ])(
     'declares the auth config environment for $command (preview $isPreview): $declared',
-    ({ command, isPreview, declared }) => {
-      const plugin = createRoutingPlugin(createTempRoot(), { isAuthEnabled: () => false });
+    async ({ command, isPreview, declared }) => {
+      const plugin = createRoutingPlugin(await createTempRoot(), { isAuthEnabled: () => false });
       const config = (
         getHookHandler(plugin.config) as (config: UserConfig, env: ConfigEnv) => UserConfig | void
       )({}, { command, mode: 'development', isPreview });
@@ -954,8 +948,8 @@ describe('routingPlugin', () => {
     },
   );
 
-  it('leaves the auth config environment out of Vite hot updates', () => {
-    const plugin = createRoutingPlugin(createTempRoot(), { isAuthEnabled: () => true });
+  it('leaves the auth config environment out of Vite hot updates', async () => {
+    const plugin = createRoutingPlugin(await createTempRoot(), { isAuthEnabled: () => true });
     const hotUpdate = getHookHandler(plugin.hotUpdate) as (this: {
       environment: { name: string };
     }) => unknown;
@@ -964,8 +958,8 @@ describe('routingPlugin', () => {
   });
 
   it('resolves deeper better-auth subpaths past the dev client aliases', async () => {
-    const root = createTempRoot();
-    writeFileSync(join(root, 'routes', 'health.ts'), 'export const GET = () => new Response();');
+    const root = await createTempRoot();
+    await writeFile(join(root, 'routes', 'health.ts'), 'export const GET = () => new Response();');
     const server = await createServer({
       root,
       configFile: false,
@@ -996,9 +990,9 @@ describe('routingPlugin', () => {
   it('regenerates auth files when the auth config or a file it imports changes', async () => {
     // Vite's module graph keys files by real path, as the watcher reports them for a real root;
     // `.native` also expands Windows short names, as Vite does.
-    const root = realpathSync.native(createTempRoot());
+    const root = realpathSync.native(await createTempRoot());
     const routePath = join(root, 'routes', 'health.ts');
-    writeFileSync(routePath, 'export const GET = () => new Response();');
+    await writeFile(routePath, 'export const GET = () => new Response();');
     const authPath = readProjectPaths(root).authConfigCandidates[0];
     const helperPath = join(dirname(authPath), 'auth-fields.ts');
     const extraPath = join(dirname(authPath), 'auth-extra.ts');
@@ -1010,8 +1004,8 @@ describe('routingPlugin', () => {
       fields +
       ' } } });';
     const helperImport = "import { field } from './auth-fields.ts';";
-    writeFileSync(helperPath, "export const field = 'nickname';");
-    writeFileSync(authPath, authSource(helperImport, "[field]: { type: 'string' }"));
+    await writeFile(helperPath, "export const field = 'nickname';");
+    await writeFile(authPath, authSource(helperImport, "[field]: { type: 'string' }"));
 
     const plugin = createRoutingPlugin(root, { isAuthEnabled: () => true });
     // A real dev server, so Vite runs its own watcher handling for the auth
@@ -1040,27 +1034,27 @@ describe('routingPlugin', () => {
       const environment = server.environments.void_auth_config as RunnableDevEnvironment;
       const imports = vi.spyOn(environment.runner, 'import');
       const schemaPath = join(root, '.void', 'better-auth-schema.ts');
-      const schema = () => readFileSync(schemaPath, 'utf8');
-      const save = (event: 'add' | 'change', path: string, source: string) => {
-        writeFileSync(path, source);
+      const schema = async () => await readFile(schemaPath, 'utf8');
+      const save = async (event: 'add' | 'change', path: string, source: string) => {
+        await writeFile(path, source);
         server.watcher.emit(event, path);
       };
-      await vi.waitFor(() => expect(schema()).toContain('"nickname"'));
+      await vi.waitFor(async () => expect(await schema()).toContain('"nickname"'));
 
-      save(
+      await save(
         'change',
         authPath,
         authSource(helperImport, "[field]: { type: 'string' }, bio: { type: 'string' }"),
       );
-      await vi.waitFor(() => expect(schema()).toContain('"bio"'));
+      await vi.waitFor(async () => expect(await schema()).toContain('"bio"'));
 
-      save('change', helperPath, "export const field = 'displayName';");
-      await vi.waitFor(() => expect(schema()).toContain('"displayName"'));
-      expect(schema()).not.toContain('"nickname"');
+      await save('change', helperPath, "export const field = 'displayName';");
+      await vi.waitFor(async () => expect(await schema()).toContain('"displayName"'));
+      expect(await schema()).not.toContain('"nickname"');
 
       // A save outside the config's files does not load it again.
       const loads = imports.mock.calls.length;
-      writeFileSync(routePath, 'export const GET = () => new Response("updated");');
+      await writeFile(routePath, 'export const GET = () => new Response("updated");');
       server.watcher.emit('change', routePath);
       await new Promise((resolve) => {
         setTimeout(resolve, 100);
@@ -1068,39 +1062,39 @@ describe('routingPlugin', () => {
       expect(imports).toHaveBeenCalledTimes(loads);
 
       // A syntax error in a helper is reported, and fixing it regenerates.
-      save('change', helperPath, 'export const field =');
+      await save('change', helperPath, 'export const field =');
       await vi.waitFor(() => expect(logError).toHaveBeenCalledTimes(1));
-      save('change', helperPath, "export const field = 'avatar';");
-      await vi.waitFor(() => expect(schema()).toContain('"avatar"'));
+      await save('change', helperPath, "export const field = 'avatar';");
+      await vi.waitFor(async () => expect(await schema()).toContain('"avatar"'));
 
       // A load that fails on a missing file retries once the file is created.
-      save(
+      await save(
         'change',
         authPath,
         authSource("import { extra } from './auth-extra.ts';", "[extra]: { type: 'string' }"),
       );
       await vi.waitFor(() => expect(logError).toHaveBeenCalledTimes(2));
-      save('add', extraPath, "export const extra = 'created';");
-      await vi.waitFor(() => expect(schema()).toContain('"created"'));
+      await save('add', extraPath, "export const extra = 'created';");
+      await vi.waitFor(async () => expect(await schema()).toContain('"created"'));
 
-      const lastGoodSchema = schema();
+      const lastGoodSchema = await schema();
       const updatedAuth = authSource('', "profile: { type: 'string' }");
-      save('change', authPath, `const = 1;\n${updatedAuth}`);
+      await save('change', authPath, `const = 1;\n${updatedAuth}`);
       await vi.waitFor(() => expect(logError).toHaveBeenCalledTimes(3));
       expect(logError.mock.lastCall?.[0]).toContain('auth.ts:1:7');
-      expect(schema()).toBe(lastGoodSchema);
+      expect(await schema()).toBe(lastGoodSchema);
 
-      save('change', authPath, updatedAuth);
-      await vi.waitFor(() => expect(schema()).toContain('"profile"'));
+      await save('change', authPath, updatedAuth);
+      await vi.waitFor(async () => expect(await schema()).toContain('"profile"'));
     } finally {
       await server.close();
     }
   });
 
   it('rescans sourceDir route changes during dev', async () => {
-    const root = createBareTempRoot();
-    writeFileSync(join(root, 'void.json'), JSON.stringify({ sourceDir: 'src' }));
-    mkdirSync(join(root, 'src', 'routes'), { recursive: true });
+    const root = await createBareTempRoot();
+    await writeFile(join(root, 'void.json'), JSON.stringify({ sourceDir: 'src' }));
+    await mkdir(join(root, 'src', 'routes'), { recursive: true });
 
     const onPolicyChange = vi.fn(() => false);
     const plugin = createRoutingPlugin(root, {
@@ -1110,26 +1104,26 @@ describe('routingPlugin', () => {
     const { emit, invalidated } = await startDevServer(plugin, ['virtual:void-routes']);
 
     const routePath = join(root, 'src', 'routes', 'api.ts');
-    writeFileSync(routePath, 'export const GET = () => new Response("ok");\n');
+    await writeFile(routePath, 'export const GET = () => new Response("ok");\n');
     await emit('add', routePath);
 
     expect(onPolicyChange).toHaveBeenCalled();
     expect(invalidated).toEqual(['virtual:void-routes']);
-    expect(readFileSync(join(root, '.void', 'routes.d.ts'), 'utf8')).toContain(
+    expect(await readFile(join(root, '.void', 'routes.d.ts'), 'utf8')).toContain(
       '../src/routes/api.ts',
     );
   });
 
   it('invalidates sourceDir page manifest changes during dev', async () => {
-    const root = createBareTempRoot();
-    writeFileSync(join(root, 'void.json'), JSON.stringify({ sourceDir: 'src' }));
-    mkdirSync(join(root, 'src', 'pages'), { recursive: true });
+    const root = await createBareTempRoot();
+    await writeFile(join(root, 'void.json'), JSON.stringify({ sourceDir: 'src' }));
+    await mkdir(join(root, 'src', 'pages'), { recursive: true });
 
     const plugin = createRoutingPlugin(root, { isAuthEnabled: () => false });
     const { emit, invalidated } = await startDevServer(plugin, PAGE_MODULE_IDS);
 
     const pagePath = join(root, 'src', 'pages', 'test.tsx');
-    writeFileSync(pagePath, 'export default function Test() { return null; }');
+    await writeFile(pagePath, 'export default function Test() { return null; }');
     await emit('add', pagePath);
 
     expect(invalidated).toEqual(PAGE_MODULE_IDS);
@@ -1145,9 +1139,9 @@ describe('routingPlugin', () => {
   ])(
     'compiles trigger auth for $command (preview: $isPreview) as serve=$serve',
     async ({ command, isPreview, serve }) => {
-      const root = createTempRoot();
-      mkdirSync(join(root, 'crons'), { recursive: true });
-      writeFileSync(
+      const root = await createTempRoot();
+      await mkdir(join(root, 'crons'), { recursive: true });
+      await writeFile(
         join(root, 'crons', 'sync.ts'),
         'export const cron = "0 * * * *";\nexport default async () => {};\n',
       );
@@ -1170,8 +1164,11 @@ describe('routingPlugin', () => {
 
   // A plugin instance created later must not replace the dev server's WebSocket exports.
   it('keeps the scanned Worker entry when another plugin instance is created', async () => {
-    const root = createTempRoot();
-    writeFileSync(join(root, 'routes', 'presence.ws.ts'), 'export default defineWebSocket({});\n');
+    const root = await createTempRoot();
+    await writeFile(
+      join(root, 'routes', 'presence.ws.ts'),
+      'export default defineWebSocket({});\n',
+    );
     const entryPath = join(root, '.void', 'entry.ts');
     const options = {
       isAuthEnabled: () => false,
@@ -1181,14 +1178,14 @@ describe('routingPlugin', () => {
     runConfig(plugin, { command: 'serve', mode: 'development' });
     resolveConfig(plugin, 'serve');
     await runBuildStart(plugin);
-    const scanned = readFileSync(entryPath, 'utf8');
+    const scanned = await readFile(entryPath, 'utf8');
     expect(scanned).toContain('export { PresenceWs };');
     expect(scanned).toContain('__setLiveDev(true);');
 
     // Another dev server, `void prepare` or an editor integration loads the same config.
     createRoutingPlugin(root, options);
 
-    expect(readFileSync(entryPath, 'utf8')).toBe(scanned);
+    expect(await readFile(entryPath, 'utf8')).toBe(scanned);
   });
 
   // void/live sends the real error message only from the dev server's entry, and checks
@@ -1200,19 +1197,19 @@ describe('routingPlugin', () => {
   ])(
     'writes the live dev flag for $command (preview: $isPreview) as $dev',
     async ({ command, isPreview, dev }) => {
-      const root = createTempRoot();
+      const root = await createTempRoot();
       const plugin = createRoutingPlugin(root, {
         isAuthEnabled: () => false,
         live: { bindingName: 'VOID_LIVE', className: 'VoidLiveStreamDurableObject' },
       });
       const entryPath = join(root, '.void', 'entry.ts');
-      expect(readFileSync(entryPath, 'utf8')).not.toContain('__setLiveDev');
+      expect(await readFile(entryPath, 'utf8')).not.toContain('__setLiveDev');
 
       runConfig(plugin, { command, mode: 'development', isPreview });
       resolveConfig(plugin, command);
       await runBuildStart(plugin);
 
-      const entry = readFileSync(entryPath, 'utf8');
+      const entry = await readFile(entryPath, 'utf8');
       expect(entry).toContain('__setLiveBindingName("VOID_LIVE")');
       if (dev) {
         expect(entry).toContain('__setLiveDev(true);');
@@ -1235,7 +1232,7 @@ describe('routingPlugin', () => {
       vi.stubEnv('VOID_DEPLOY_PROJECT_ID', 'project-id');
     }
     try {
-      const root = createTempRoot();
+      const root = await createTempRoot();
       const plugin = createRoutingPlugin(root, {
         isAuthEnabled: () => false,
         routing: enabled ? { alwaysUseHttps: true } : undefined,
@@ -1244,7 +1241,7 @@ describe('routingPlugin', () => {
       resolveConfig(plugin, command);
       await runBuildStart(plugin);
 
-      const entry = readFileSync(join(root, '.void', 'entry.ts'), 'utf8');
+      const entry = await readFile(join(root, '.void', 'entry.ts'), 'utf8');
       expect(entry.includes('alwaysUseHttps: true')).toBe(emitted);
       // The app itself never redirects, so in-process `fetch` stays on HTTP.
       const load = getHookHandler(plugin.load) as (id: string) => Promise<string | undefined>;
@@ -1287,11 +1284,11 @@ describe('routingPlugin', () => {
       vi.stubEnv('VOID_CLOUDFLARE_DEPLOY_BUILD', '1');
     }
     try {
-      const root = createTempRoot();
+      const root = await createTempRoot();
       const source = module
         ? `import * as binding from ${JSON.stringify(module)};\nexport const GET = () => String(binding);\n`
         : 'export const GET = () => "ok";\n';
-      writeFileSync(join(root, 'routes', 'index.ts'), source);
+      await writeFile(join(root, 'routes', 'index.ts'), source);
       const plugin = createRoutingPlugin(root, { isAuthEnabled: () => false });
       runConfig(plugin, { command, mode: 'production' });
       resolveConfig(plugin, command);
@@ -1310,19 +1307,19 @@ describe('routingPlugin', () => {
 describe('routingPlugin native asset Worker bypass', () => {
   const CHUNK = 'assets/main-abcdefgh.js';
 
-  afterEach(() => {
+  afterEach(async () => {
     vi.unstubAllEnvs();
     while (tempDirs.length > 0) {
-      rmSync(tempDirs.pop()!, { recursive: true, force: true });
+      await rm(tempDirs.pop()!, { recursive: true, force: true });
     }
   });
 
-  function createBuildRoot(options: { route?: boolean } = {}): string {
-    const root = createTempRoot();
+  async function createBuildRoot(options: { route?: boolean } = {}): Promise<string> {
+    const root = await createTempRoot();
     if (options.route !== false) {
-      writeFileSync(join(root, 'routes', 'index.ts'), 'export const GET = () => "ok";\n');
+      await writeFile(join(root, 'routes', 'index.ts'), 'export const GET = () => "ok";\n');
     }
-    mkdirSync(join(root, 'dist', 'client', 'assets'), { recursive: true });
+    await mkdir(join(root, 'dist', 'client', 'assets'), { recursive: true });
     return root;
   }
 
@@ -1377,30 +1374,30 @@ describe('routingPlugin native asset Worker bypass', () => {
   const headersPath = (root: string) => join(root, 'dist', 'client', '_headers');
 
   it('excludes the hashed chunk from the Worker and lists it as immutable', async () => {
-    const root = createBuildRoot();
+    const root = await createBuildRoot();
     expect(await runClientBuild(root)).toEqual(['/**', `!/${CHUNK}`]);
-    const headers = readFileSync(headersPath(root), 'utf8');
+    const headers = await readFile(headersPath(root), 'utf8');
     expect(headers.split('\n')[0]).toBe(GENERATED_ASSET_HEADERS_MARKER);
     expect(headers).toContain(`/${CHUNK}\n  Cache-Control: public, max-age=31536000, immutable\n`);
   });
 
   it('only bypasses public files copied in the current build', async () => {
-    const root = createBuildRoot();
+    const root = await createBuildRoot();
     const source = join(root, 'public');
     const output = join(root, 'dist/client');
-    mkdirSync(source);
+    await mkdir(source);
     for (const dir of [source, output]) {
-      writeFileSync(join(dir, 'favicon.ico'), 'icon');
-      writeFileSync(join(dir, '.assetsignore'), 'ignored.txt');
-      writeFileSync(join(dir, 'ignored.txt'), 'ignored');
+      await writeFile(join(dir, 'favicon.ico'), 'icon');
+      await writeFile(join(dir, '.assetsignore'), 'ignored.txt');
+      await writeFile(join(dir, 'ignored.txt'), 'ignored');
     }
-    writeFileSync(join(source, 'robots.txt'), 'not copied yet');
-    writeFileSync(join(output, 'stale.txt'), 'old');
+    await writeFile(join(source, 'robots.txt'), 'not copied yet');
+    await writeFile(join(output, 'stale.txt'), 'old');
     expect(await runClientBuild(root)).toEqual(['/**', '!/' + CHUNK, '!/favicon.ico']);
-    expect(readFileSync(headersPath(root), 'utf8')).not.toContain('favicon.ico');
+    expect(await readFile(headersPath(root), 'utf8')).not.toContain('favicon.ico');
 
-    rmSync(join(source, 'favicon.ico'));
-    writeFileSync(join(output, 'robots.txt'), 'copied');
+    await rm(join(source, 'favicon.ico'));
+    await writeFile(join(output, 'robots.txt'), 'copied');
     expect(await runClientBuild(root)).toEqual(['/**', '!/' + CHUNK, '!/robots.txt']);
 
     expect(await runClientBuild(root, {}, '/', false)).toEqual(['/**', '!/' + CHUNK]);
@@ -1409,10 +1406,10 @@ describe('routingPlugin native asset Worker bypass', () => {
   it.each<number | Record<string, number>>([60, { '*': 60 }, { '/favicon.ico': 60 }])(
     'preserves public file revalidation with %j',
     async (revalidate) => {
-      const root = createBuildRoot();
-      mkdirSync(join(root, 'public'));
+      const root = await createBuildRoot();
+      await mkdir(join(root, 'public'));
       for (const dir of ['public', 'dist/client']) {
-        writeFileSync(join(root, dir, 'favicon.ico'), 'icon');
+        await writeFile(join(root, dir, 'favicon.ico'), 'icon');
       }
       expect(await runClientBuild(root, { routing: { revalidate } })).not.toContain(
         '!/favicon.ico',
@@ -1421,32 +1418,32 @@ describe('routingPlugin native asset Worker bypass', () => {
   );
 
   it('keeps the bypass when HTTPS enforcement is the only rule', async () => {
-    const root = createBuildRoot();
+    const root = await createBuildRoot();
     expect(await runClientBuild(root, { routing: { alwaysUseHttps: true } })).toEqual([
       '/**',
       `!/${CHUNK}`,
     ]);
-    expect(readFileSync(headersPath(root), 'utf8')).toContain(`/${CHUNK}\n`);
+    expect(await readFile(headersPath(root), 'utf8')).toContain(`/${CHUNK}\n`);
   });
 
   it('keeps the Worker in front when HTTPS enforcement comes with a header rule', async () => {
-    const root = createBuildRoot();
+    const root = await createBuildRoot();
     expect(
       await runClientBuild(root, {
         routing: { alwaysUseHttps: true, headers: { '/*': ['X-Frame-Options: DENY'] } },
       }),
     ).toEqual(['/**']);
-    expect(existsSync(headersPath(root))).toBe(false);
+    expect(await pathExists(headersPath(root))).toBe(false);
   });
 
   it('rewrites its own _headers on the next build', async () => {
-    const root = createBuildRoot();
-    writeFileSync(
+    const root = await createBuildRoot();
+    await writeFile(
       headersPath(root),
       `${GENERATED_ASSET_HEADERS_MARKER}\n/assets/old-12345678.js\n`,
     );
     await runClientBuild(root);
-    const headers = readFileSync(headersPath(root), 'utf8');
+    const headers = await readFile(headersPath(root), 'utf8');
     expect(headers).toContain(`/${CHUNK}`);
     expect(headers).not.toContain('old-12345678');
   });
@@ -1506,34 +1503,34 @@ describe('routingPlugin native asset Worker bypass', () => {
     ],
     ['a prerender path under the assets folder', () => {}, { prerenderPaths: ['/assets/page'] }],
   ])('leaves the output unchanged for %s', async (_name, prepare, options, base) => {
-    const root = createBuildRoot();
+    const root = await createBuildRoot();
     prepare(root);
     expect(await runClientBuild(root, options, base)).toEqual(['/**']);
-    expect(existsSync(headersPath(root))).toBe(false);
+    expect(await pathExists(headersPath(root))).toBe(false);
   });
 
   it('keeps a user-authored _headers file and the Worker in front', async () => {
-    const root = createBuildRoot();
+    const root = await createBuildRoot();
     const userHeaders = '/assets/*\n  X-Frame-Options: DENY\n';
-    writeFileSync(headersPath(root), userHeaders);
+    await writeFile(headersPath(root), userHeaders);
     expect(await runClientBuild(root)).toEqual(['/**']);
-    expect(readFileSync(headersPath(root), 'utf8')).toBe(userHeaders);
+    expect(await readFile(headersPath(root), 'utf8')).toBe(userHeaders);
   });
 
   it('removes its stale _headers when the app is no longer eligible', async () => {
-    const root = createBuildRoot();
-    writeFileSync(headersPath(root), `${GENERATED_ASSET_HEADERS_MARKER}\n/${CHUNK}\n`);
+    const root = await createBuildRoot();
+    await writeFile(headersPath(root), `${GENERATED_ASSET_HEADERS_MARKER}\n/${CHUNK}\n`);
     expect(
       await runClientBuild(root, { routing: { headers: { '/*': ['X-Frame-Options: DENY'] } } }),
     ).toEqual(['/**']);
-    expect(existsSync(headersPath(root))).toBe(false);
+    expect(await pathExists(headersPath(root))).toBe(false);
   });
 
   describe('output: "static" pages', () => {
     const PAGE_RULE = ['/__void', '/__void/*', '/api/hello', '/contact', '/items/*', '/products'];
 
-    function createPagesRoot(output = 'static'): string {
-      const root = createBuildRoot({ route: false });
+    async function createPagesRoot(output = 'static'): Promise<string> {
+      const root = await createBuildRoot({ route: false });
       const page = 'export default () => null;\n';
       for (const [file, source] of Object.entries({
         'void.json': JSON.stringify({ output }),
@@ -1546,16 +1543,16 @@ describe('routingPlugin native asset Worker bypass', () => {
         'pages/items/[id].tsx': page,
         'routes/api/hello.ts': 'export const GET = () => "hi";\n',
       })) {
-        mkdirSync(dirname(join(root, file)), { recursive: true });
-        writeFileSync(join(root, file), source);
+        await mkdir(dirname(join(root, file)), { recursive: true });
+        await writeFile(join(root, file), source);
       }
       return root;
     }
 
     it('lists only paths with server code for the Worker and keeps the immutable _headers', async () => {
-      const root = createPagesRoot();
+      const root = await createPagesRoot();
       expect(await runClientBuild(root)).toEqual(PAGE_RULE);
-      expect(readFileSync(headersPath(root), 'utf8')).toContain(`/${CHUNK}\n`);
+      expect(await readFile(headersPath(root), 'utf8')).toContain(`/${CHUNK}\n`);
     });
 
     it.each<[string, string, Parameters<typeof runClientBuild>[1]]>([
@@ -1563,7 +1560,7 @@ describe('routingPlugin native asset Worker bypass', () => {
       ['routing.alwaysUseHttps', 'static', { routing: { alwaysUseHttps: true } }],
       ['live updates', 'static', { live: { bindingName: 'LIVE', className: 'Live' } }],
     ])('keeps every page on the Worker with %s', async (_name, output, options) => {
-      const root = createPagesRoot(output);
+      const root = await createPagesRoot(output);
       expect(await runClientBuild(root, options)).toEqual(['/**', `!/${CHUNK}`]);
     });
   });

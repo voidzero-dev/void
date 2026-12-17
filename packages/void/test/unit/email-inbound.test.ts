@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { toSlash } from 'pathslash';
@@ -51,32 +51,32 @@ vi.mock('cloudflare:email', () => ({
 
 const TMP = packageFixturePath(import.meta.dirname, '.tmp-email-inbound');
 
-function setupRoot(files: Record<string, string>): string {
-  rmSync(TMP, { recursive: true, force: true });
-  mkdirSync(join(TMP, 'email'), { recursive: true });
+async function setupRoot(files: Record<string, string>): Promise<string> {
+  await rm(TMP, { recursive: true, force: true });
+  await mkdir(join(TMP, 'email'), { recursive: true });
   for (const [path, content] of Object.entries(files)) {
     const abs = join(TMP, path);
-    mkdirSync(join(abs, '..'), { recursive: true });
-    writeFileSync(abs, content);
+    await mkdir(join(abs, '..'), { recursive: true });
+    await writeFile(abs, content);
   }
   return TMP;
 }
 
-afterEach(() => {
-  rmSync(TMP, { recursive: true, force: true });
+afterEach(async () => {
+  await rm(TMP, { recursive: true, force: true });
 });
 
 describe('scanEmailHandlersSync', () => {
-  it('returns empty when no email/ files exist', () => {
-    const root = setupRoot({});
+  it('returns empty when no email/ files exist', async () => {
+    const root = await setupRoot({});
     const scan = scanEmailHandlersSync(root);
     expect(scan.addresses).toEqual([]);
     expect(scan.defaultHandler).toBeUndefined();
     expect(hasEmailHandlers(scan)).toBe(false);
   });
 
-  it('detects per-address handlers under email/', () => {
-    const root = setupRoot({
+  it('detects per-address handlers under email/', async () => {
+    const root = await setupRoot({
       'email/support.ts': 'export default () => {}',
       'email/billing.ts': 'export default () => {}',
     });
@@ -86,8 +86,8 @@ describe('scanEmailHandlersSync', () => {
     expect(hasEmailHandlers(scan)).toBe(true);
   });
 
-  it('detects email/_default.ts as fallback', () => {
-    const root = setupRoot({
+  it('detects email/_default.ts as fallback', async () => {
+    const root = await setupRoot({
       'email/support.ts': 'export default () => {}',
       'email/_default.ts': 'export default () => {}',
     });
@@ -96,16 +96,16 @@ describe('scanEmailHandlersSync', () => {
     expect(scan.addresses.map((a) => a.address)).toEqual(['support']);
   });
 
-  it('lowercases address names for case-insensitive routing', () => {
-    const root = setupRoot({
+  it('lowercases address names for case-insensitive routing', async () => {
+    const root = await setupRoot({
       'email/Support.ts': 'export default () => {}',
     });
     const scan = scanEmailHandlersSync(root);
     expect(scan.addresses[0].address).toBe('support');
   });
 
-  it('ignores nested folders', () => {
-    const root = setupRoot({
+  it('ignores nested folders', async () => {
+    const root = await setupRoot({
       'email/sub/nested.ts': 'export default () => {}',
       'email/support.ts': 'export default () => {}',
     });
@@ -113,8 +113,8 @@ describe('scanEmailHandlersSync', () => {
     expect(scan.addresses.map((a) => a.address)).toEqual(['support']);
   });
 
-  it('pins the full six-shape dispatch order', () => {
-    const root = setupRoot({
+  it('pins the full six-shape dispatch order', async () => {
+    const root = await setupRoot({
       'email/[user].ts': 'export default () => {}',
       'email/[user]+[tag].ts': 'export default () => {}',
       'email/[user]+vip.ts': 'export default () => {}',
@@ -147,8 +147,8 @@ describe('scanEmailHandlersSync', () => {
     expect(first?.address).toBe('support+vip');
   });
 
-  it('skips files with invalid pattern shapes', () => {
-    const root = setupRoot({
+  it('skips files with invalid pattern shapes', async () => {
+    const root = await setupRoot({
       'email/support+ticket+extra.ts': 'export default () => {}', // two `+`
       'email/Bad Name.ts': 'export default () => {}', // space
       'email/[bad-name].ts': 'export default () => {}', // hyphen in param
@@ -158,8 +158,8 @@ describe('scanEmailHandlersSync', () => {
     expect(scan.addresses.map((a) => a.address)).toEqual(['ok']);
   });
 
-  it('rejects a second _default.<ext> file instead of letting glob order pick one', () => {
-    const root = setupRoot({
+  it('rejects a second _default.<ext> file instead of letting glob order pick one', async () => {
+    const root = await setupRoot({
       'email/_default.ts': 'export default () => {}',
       'email/_default.js': 'export default () => {}',
     });
@@ -171,8 +171,8 @@ describe('scanEmailHandlersSync', () => {
     expect(() => scanEmailHandlersSync(root)).toThrow(/keep exactly one email\/_default\.\* file/);
   });
 
-  it('matches _default exactly: _Default.ts and _default.test.ts are private helpers, not a collision', () => {
-    const root = setupRoot({
+  it('matches _default exactly: _Default.ts and _default.test.ts are private helpers, not a collision', async () => {
+    const root = await setupRoot({
       'email/_default.mjs': 'export default () => {}',
       'email/_Default.ts': 'export default () => {}',
       'email/_default.test.ts': 'export default () => {}',
@@ -610,7 +610,7 @@ describe('generated __emailHandler dispatch (behavioural)', () => {
     // Scanner → codegen → dispatch, end to end. The hand-built scans above
     // fix their own order; this one takes the order `scanEmailHandlersSync`
     // produces, which is the only thing the generated loop relies on.
-    const root = setupRoot({
+    const root = await setupRoot({
       'email/[user].ts': 'export default () => {}',
       'email/[user]+[tag].ts': 'export default () => {}',
       'email/[user]+vip.ts': 'export default () => {}',

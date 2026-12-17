@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -11,12 +11,12 @@ import {
 } from '../../src/cli/cloudflare-process.ts';
 
 it('passes the validated custom D1 migration pattern to cf', async () => {
-  const directory = mkdtempSync(join(tmpdir(), 'void-cf-d1-pattern-test-'));
+  const directory = await mkdtemp(join(tmpdir(), 'void-cf-d1-pattern-test-'));
   try {
     const config = join(directory, 'wrangler.json');
     const capture = join(directory, 'cf-args.json');
     const preload = join(directory, 'capture-cf.mjs');
-    writeFileSync(
+    await writeFile(
       config,
       JSON.stringify({
         d1_databases: [
@@ -29,7 +29,7 @@ it('passes the validated custom D1 migration pattern to cf', async () => {
         ],
       }),
     );
-    writeFileSync(
+    await writeFile(
       preload,
       `import child from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
@@ -67,7 +67,7 @@ syncBuiltinESMExports();
       },
     );
     expect(result.status, result.stderr).toBe(0);
-    expect((JSON.parse(readFileSync(capture, 'utf8')) as Array<string>).slice(1)).toEqual([
+    expect((JSON.parse(await readFile(capture, 'utf8')) as Array<string>).slice(1)).toEqual([
       'd1',
       'migrations',
       'list',
@@ -80,7 +80,7 @@ syncBuiltinESMExports();
       'd1_migrations',
     ]);
   } finally {
-    rmSync(directory, { recursive: true, force: true });
+    await rm(directory, { recursive: true, force: true });
   }
 });
 
@@ -91,16 +91,16 @@ async function runWithCf(
   cfStatus = 0,
   cfStderr = '',
 ) {
-  const directory = mkdtempSync(join(tmpdir(), 'void-cf-d1-time-travel-test-'));
+  const directory = await mkdtemp(join(tmpdir(), 'void-cf-d1-time-travel-test-'));
   try {
     const config = join(directory, 'wrangler.json');
     const capture = join(directory, 'cf-args.json');
     const preload = join(directory, 'capture-cf.mjs');
-    writeFileSync(
+    await writeFile(
       config,
       JSON.stringify({ d1_databases: [{ binding: 'DB', database_id: 'database-id' }] }),
     );
-    writeFileSync(
+    await writeFile(
       preload,
       `import child from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
@@ -144,7 +144,7 @@ syncBuiltinESMExports();
       },
     );
     return {
-      cfArgs: (JSON.parse(readFileSync(capture, 'utf8')) as Array<string>).slice(1),
+      cfArgs: (JSON.parse(await readFile(capture, 'utf8')) as Array<string>).slice(1),
       result: decodeCloudflareOperationResult({
         status: child.status,
         stdout: child.stdout,
@@ -152,7 +152,7 @@ syncBuiltinESMExports();
       }),
     };
   } finally {
-    rmSync(directory, { recursive: true, force: true });
+    await rm(directory, { recursive: true, force: true });
   }
 }
 

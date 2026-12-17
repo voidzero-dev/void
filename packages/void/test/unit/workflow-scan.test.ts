@@ -1,4 +1,5 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { expect, it, onTestFinished } from 'vite-plus/test';
@@ -14,7 +15,7 @@ const definition = imports + '\nexport default defineWorkflow({ async run() {} }
 
 function project(files: Record<string, string>): string {
   const root = mkdtempSync(join(tmpdir(), 'void-workflows-'));
-  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  onTestFinished(async () => await rm(root, { recursive: true, force: true }));
   for (const [name, source] of Object.entries(files)) {
     const file = join(root, 'workflows', name);
     mkdirSync(dirname(file), { recursive: true });

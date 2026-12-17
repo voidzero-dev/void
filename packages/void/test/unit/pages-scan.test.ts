@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdir, rm, writeFile as fsWriteFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { glob as tinyglobbyGlob } from 'tinyglobby';
 import { describe, expect, it, beforeEach, afterEach, vi } from 'vite-plus/test';
@@ -23,18 +23,18 @@ vi.mock('../../src/shared/source-analysis-cache.ts', { spy: true });
 
 const TMP = packageFixturePath(import.meta.dirname, '__tmp_pages_scan__');
 
-function writeFile(relativePath: string, content: string): void {
+async function writeFile(relativePath: string, content: string): Promise<void> {
   const full = join(TMP, 'pages', relativePath);
-  mkdirSync(join(full, '..'), { recursive: true });
-  writeFileSync(full, content);
+  await mkdir(join(full, '..'), { recursive: true });
+  await fsWriteFile(full, content);
 }
 
 describe('scanPages', () => {
   it('uses trailing slashes for page patterns when configured, including dynamic pages', async () => {
-    writeFile('index.vue', '<template>Home</template>');
-    writeFile('posts/index.vue', '<template>Posts</template>');
-    writeFile('posts/[slug].vue', '<template>Post</template>');
-    writeFileSync(join(TMP, 'void.json'), JSON.stringify({ routing: { trailingSlash: true } }));
+    await writeFile('index.vue', '<template>Home</template>');
+    await writeFile('posts/index.vue', '<template>Posts</template>');
+    await writeFile('posts/[slug].vue', '<template>Post</template>');
+    await fsWriteFile(join(TMP, 'void.json'), JSON.stringify({ routing: { trailingSlash: true } }));
     expect((await scanPages(TMP)).pages.map((page) => page.pattern)).toEqual([
       '/',
       '/posts/',
@@ -43,8 +43,8 @@ describe('scanPages', () => {
   });
 
   it('reads quoted server export names and ignores renamed local handlers', async () => {
-    writeFile('[slug].vue', '<template><div>Post</div></template>');
-    writeFile(
+    await writeFile('[slug].vue', '<template><div>Post</div></template>');
+    await writeFile(
       '[slug].server.ts',
       `
       const loader = () => ({}), mutate = () => ({}), paths = () => [];
@@ -68,36 +68,36 @@ describe('scanPages', () => {
     ['export const { [action]: helper, other = loader } = handlers;', []],
     ['const { loader, action } = handlers; export const helper = loader;', []],
   ])('detects exported page bindings in %s', async (source, methods) => {
-    writeFile('index.vue', '<template><div>Home</div></template>');
-    writeFile('index.server.ts', source);
+    await writeFile('index.vue', '<template><div>Home</div></template>');
+    await writeFile('index.server.ts', source);
     expect((await scanPages(TMP)).pages[0].methods).toEqual(methods);
   });
 
   it('prerenders a static dynamic page with a destructured path provider', async () => {
-    writeFile('[slug].vue', '<template><div>Post</div></template>');
-    writeFile('[slug].server.ts', 'export const { getPrerenderPaths } = handlers;');
+    await writeFile('[slug].vue', '<template><div>Post</div></template>');
+    await writeFile('[slug].server.ts', 'export const { getPrerenderPaths } = handlers;');
     const page = (await scanPages(TMP, { output: 'static' })).pages[0];
     expect(page.hasGetPrerenderPaths).toBe(true);
     expect(page.shouldPrerender).toBe(true);
   });
 
   it('does not automatically prerender an island with a destructured loader', async () => {
-    writeFile('index.island.tsx', 'export default () => null;');
-    writeFile('index.server.ts', 'export const { loader } = handlers;');
+    await writeFile('index.island.tsx', 'export default () => null;');
+    await writeFile('index.server.ts', 'export const { loader } = handlers;');
     expect((await scanPages(TMP)).pages[0].shouldPrerender).toBe(false);
   });
 
-  beforeEach(() => {
-    rmSync(TMP, { recursive: true, force: true });
-    mkdirSync(join(TMP, 'pages'), { recursive: true });
+  beforeEach(async () => {
+    await rm(TMP, { recursive: true, force: true });
+    await mkdir(join(TMP, 'pages'), { recursive: true });
   });
 
-  afterEach(() => {
-    rmSync(TMP, { recursive: true, force: true });
+  afterEach(async () => {
+    await rm(TMP, { recursive: true, force: true });
   });
 
   it('returns empty result when no pages/ directory exists', async () => {
-    rmSync(join(TMP, 'pages'), { recursive: true, force: true });
+    await rm(join(TMP, 'pages'), { recursive: true, force: true });
     const result = await scanPages(TMP);
     expect(result).toEqual({ pages: [], layouts: [], namedLayouts: [] });
   });
@@ -105,17 +105,17 @@ describe('scanPages', () => {
   it.each(['dev', 'prod'] as const)(
     'reports misplaced Pages middleware in an empty %s Pages tree',
     async (environment) => {
-      writeFile('admin/_middleware.prod.d.ts', 'export {};');
-      writeFile('admin/_middleware.css', '');
-      writeFile('admin/_middleware.test.ts', 'export {};');
-      writeFile('admin/_middleware.ts', 'export {};');
-      writeFile('members/_middleware.tsx', 'export {};');
-      writeFile('docs/_middleware.jsx', 'export {};');
-      writeFile('other/_Middleware.js', 'export {};');
-      writeFile('_helpers/_middleware.ts', 'export {};');
-      writeFile('.drafts/_middleware.yml', '');
-      writeFile('admin/_middleware/notes.txt', '');
-      writeFile('admin/_middleware.txt/notes.txt', '');
+      await writeFile('admin/_middleware.prod.d.ts', 'export {};');
+      await writeFile('admin/_middleware.css', '');
+      await writeFile('admin/_middleware.test.ts', 'export {};');
+      await writeFile('admin/_middleware.ts', 'export {};');
+      await writeFile('members/_middleware.tsx', 'export {};');
+      await writeFile('docs/_middleware.jsx', 'export {};');
+      await writeFile('other/_Middleware.js', 'export {};');
+      await writeFile('_helpers/_middleware.ts', 'export {};');
+      await writeFile('.drafts/_middleware.yml', '');
+      await writeFile('admin/_middleware/notes.txt', '');
+      await writeFile('admin/_middleware.txt/notes.txt', '');
 
       const result = await scanPages(TMP, { environment });
       expect(result.pages).toEqual([]);
@@ -131,10 +131,10 @@ describe('scanPages', () => {
   );
 
   it('scans .vue files and produces correct patterns', async () => {
-    writeFile('index.vue', '<template><div>Home</div></template>');
-    writeFile('about.vue', '<template><div>About</div></template>');
-    writeFile('users/index.vue', '<template><div>Users</div></template>');
-    writeFile('users/[id].vue', '<template><div>User</div></template>');
+    await writeFile('index.vue', '<template><div>Home</div></template>');
+    await writeFile('about.vue', '<template><div>About</div></template>');
+    await writeFile('users/index.vue', '<template><div>Users</div></template>');
+    await writeFile('users/[id].vue', '<template><div>User</div></template>');
 
     const result = await scanPages(TMP);
 
@@ -159,8 +159,8 @@ describe('scanPages', () => {
   });
 
   it('detects companion .server.ts files and extracts methods', async () => {
-    writeFile('users/index.vue', '<template><div>Users</div></template>');
-    writeFile(
+    await writeFile('users/index.vue', '<template><div>Users</div></template>');
+    await writeFile(
       'users/index.server.ts',
       'export const loader = () => [];\nexport const action = () => ({});',
     );
@@ -175,8 +175,8 @@ describe('scanPages', () => {
   it.each(['vue', 'svelte', 'md'])(
     'keeps non-script pages named .server.%s discoverable',
     async (ext) => {
-      writeFile(`web.server.${ext}`, '');
-      writeFile('web.server.server.jsx', 'export const loader = () => <p>Loaded</p>;');
+      await writeFile(`web.server.${ext}`, '');
+      await writeFile('web.server.server.jsx', 'export const loader = () => <p>Loaded</p>;');
 
       const scan = await scanPages(TMP);
       expect(scan.pages).toHaveLength(1);
@@ -201,8 +201,8 @@ describe('scanPages', () => {
   )(
     'keeps the .server.$serverExt companion of $component out of page discovery and component manifests',
     async ({ component, serverExt }) => {
-      writeFile(component, '');
-      writeFile(
+      await writeFile(component, '');
+      await writeFile(
         `foo.server.${serverExt}`,
         `export const loader = () => ({ html: <p>Loaded</p> });
 export const actions = { save: () => <p>Saved</p> };
@@ -210,11 +210,11 @@ export const revalidate = 60;
 export const prerender = false;
 export const ssr = true;`,
       );
-      writeFile(`orphan.server.${serverExt}`, 'export const loader = () => <p>Orphan</p>;');
-      writeFile('layout.tsx', 'export default () => null;');
-      writeFile(`layout.server.${serverExt}`, 'export const helper = () => <p>Server</p>;');
-      writeFile('_layouts/marketing.tsx', 'export default () => null;');
-      writeFile(
+      await writeFile(`orphan.server.${serverExt}`, 'export const loader = () => <p>Orphan</p>;');
+      await writeFile('layout.tsx', 'export default () => null;');
+      await writeFile(`layout.server.${serverExt}`, 'export const helper = () => <p>Server</p>;');
+      await writeFile('_layouts/marketing.tsx', 'export default () => null;');
+      await writeFile(
         `_layouts/marketing.server.${serverExt}`,
         'export const helper = () => <p>Server</p>;',
       );
@@ -250,8 +250,8 @@ export const ssr = true;`,
   );
 
   it('detects actions (plural) export from .server.ts', async () => {
-    writeFile('settings.vue', '<template><div>Settings</div></template>');
-    writeFile(
+    await writeFile('settings.vue', '<template><div>Settings</div></template>');
+    await writeFile(
       'settings.server.ts',
       'export const actions = {\n  updateName: async () => ({}),\n  updateEmail: async () => ({}),\n};',
     );
@@ -264,8 +264,8 @@ export const ssr = true;`,
   });
 
   it('detects both loader and actions exports from .server.ts', async () => {
-    writeFile('profile.vue', '<template><div>Profile</div></template>');
-    writeFile(
+    await writeFile('profile.vue', '<template><div>Profile</div></template>');
+    await writeFile(
       'profile.server.ts',
       'export const loader = () => ({});\nexport const actions = {\n  update: async () => ({}),\n};',
     );
@@ -277,8 +277,8 @@ export const ssr = true;`,
   });
 
   it('ignores commented and stringified action exports', async () => {
-    writeFile('settings.vue', '<template><div>Settings</div></template>');
-    writeFile(
+    await writeFile('settings.vue', '<template><div>Settings</div></template>');
+    await writeFile(
       'settings.server.ts',
       `export const action = () => ({});
 // export const actions = {};
@@ -299,8 +299,8 @@ const example = 'export const actions = {}';`,
   });
 
   it('ignores commented and stringified page server metadata', async () => {
-    writeFile('comments/[slug].vue', '<template><div>Comment</div></template>');
-    writeFile(
+    await writeFile('comments/[slug].vue', '<template><div>Comment</div></template>');
+    await writeFile(
       'comments/[slug].server.ts',
       `export const action = () => ({});
 const example = 'export const prerender = true; export const ssr = false;';
@@ -321,8 +321,8 @@ const example = 'export const prerender = true; export const ssr = false;';
   });
 
   it('reads page settings through TypeScript expression wrappers', async () => {
-    writeFile('typed.vue', '<template><div>Typed</div></template>');
-    writeFile(
+    await writeFile('typed.vue', '<template><div>Typed</div></template>');
+    await writeFile(
       'typed.server.ts',
       `export const revalidate = (60 as number)!;
 export const prerender = false satisfies boolean;
@@ -338,8 +338,8 @@ export const ssr = true as const;`,
   it('ignores a computed revalidate expression with a warning instead of reading its leading literal', async () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     try {
-      writeFile('computed.vue', '<template><div>Computed</div></template>');
-      writeFile('computed.server.ts', 'export const revalidate = 60 + 1;');
+      await writeFile('computed.vue', '<template><div>Computed</div></template>');
+      await writeFile('computed.server.ts', 'export const revalidate = 60 + 1;');
 
       expect((await scanPages(TMP)).pages[0].revalidate).toBeUndefined();
       expect(log).toHaveBeenCalledOnce();
@@ -352,15 +352,18 @@ export const ssr = true as const;`,
   });
 
   it('keeps detecting page methods declared with let or var', async () => {
-    writeFile('methods.vue', '<template><div>Methods</div></template>');
-    writeFile('methods.server.ts', 'export let loader = () => []; export var action = () => ({});');
+    await writeFile('methods.vue', '<template><div>Methods</div></template>');
+    await writeFile(
+      'methods.server.ts',
+      'export let loader = () => []; export var action = () => ({});',
+    );
 
     expect((await scanPages(TMP)).pages[0].methods).toEqual(['loader', 'action']);
   });
 
   it('detects page methods from named value re-exports without counting type exports', async () => {
-    writeFile('settings.vue', '<template><div>Settings</div></template>');
-    writeFile(
+    await writeFile('settings.vue', '<template><div>Settings</div></template>');
+    await writeFile(
       'settings.server.ts',
       `const handler = () => ({});
 type actions = {};
@@ -372,9 +375,9 @@ export { handler as action, type actions };`,
   });
 
   it('identifies layout.vue files separately', async () => {
-    writeFile('layout.vue', '<template><slot /></template>');
-    writeFile('users/layout.vue', '<template><slot /></template>');
-    writeFile('index.vue', '<template><div>Home</div></template>');
+    await writeFile('layout.vue', '<template><slot /></template>');
+    await writeFile('users/layout.vue', '<template><slot /></template>');
+    await writeFile('index.vue', '<template><div>Home</div></template>');
 
     const result = await scanPages(TMP);
     expect(result.layouts).toHaveLength(2);
@@ -392,10 +395,10 @@ export { handler as action, type actions };`,
   });
 
   it('skips _-prefixed files but allows _layouts/', async () => {
-    writeFile('index.vue', '<template><div>Home</div></template>');
-    writeFile('_components/shared.vue', '<template><div>Shared</div></template>');
-    writeFile('_hidden.vue', '<template><div>Hidden</div></template>');
-    writeFile('_layouts/home.vue', '<template><slot /></template>');
+    await writeFile('index.vue', '<template><div>Home</div></template>');
+    await writeFile('_components/shared.vue', '<template><div>Shared</div></template>');
+    await writeFile('_hidden.vue', '<template><div>Hidden</div></template>');
+    await writeFile('_layouts/home.vue', '<template><slot /></template>');
 
     const result = await scanPages(TMP);
     expect(result.pages).toHaveLength(1);
@@ -405,10 +408,10 @@ export { handler as action, type actions };`,
   });
 
   it('sorts static before dynamic, catch-all last', async () => {
-    writeFile('about.vue', '<template><div /></template>');
-    writeFile('[...slug].vue', '<template><div /></template>');
-    writeFile('[id].vue', '<template><div /></template>');
-    writeFile('index.vue', '<template><div /></template>');
+    await writeFile('about.vue', '<template><div /></template>');
+    await writeFile('[...slug].vue', '<template><div /></template>');
+    await writeFile('[id].vue', '<template><div /></template>');
+    await writeFile('index.vue', '<template><div /></template>');
 
     const result = await scanPages(TMP);
     const patterns = result.pages.map((p) => p.pattern);
@@ -427,7 +430,7 @@ export { handler as action, type actions };`,
       'docs/[...path].tsx',
       '[lang]/[...path].tsx',
     ]) {
-      writeFile(file, 'export default function Page() { return null; }');
+      await writeFile(file, 'export default function Page() { return null; }');
     }
 
     const scan = await scanPages(TMP);
@@ -452,7 +455,7 @@ export { handler as action, type actions };`,
   });
 
   it('handles .tsx components', async () => {
-    writeFile('dashboard.tsx', 'export default function Dashboard() { return <div />; }');
+    await writeFile('dashboard.tsx', 'export default function Dashboard() { return <div />; }');
     const result = await scanPages(TMP);
     expect(result.pages).toHaveLength(1);
     expect(result.pages[0].componentId).toBe('dashboard');
@@ -460,8 +463,8 @@ export { handler as action, type actions };`,
   });
 
   it('extracts revalidate from .server.ts', async () => {
-    writeFile('products/index.vue', '<template><div>Products</div></template>');
-    writeFile(
+    await writeFile('products/index.vue', '<template><div>Products</div></template>');
+    await writeFile(
       'products/index.server.ts',
       'export const revalidate = 120;\nexport const loader = () => [];',
     );
@@ -473,8 +476,11 @@ export { handler as action, type actions };`,
   });
 
   it('extracts revalidate zero from .server.ts', async () => {
-    writeFile('private.vue', '<template><div>Private</div></template>');
-    writeFile('private.server.ts', 'export const revalidate = 0;\nexport const loader = () => [];');
+    await writeFile('private.vue', '<template><div>Private</div></template>');
+    await writeFile(
+      'private.server.ts',
+      'export const revalidate = 0;\nexport const loader = () => [];',
+    );
 
     const result = await scanPages(TMP);
     const page = result.pages.find((p) => p.componentId === 'private');
@@ -483,8 +489,8 @@ export { handler as action, type actions };`,
   });
 
   it('returns undefined revalidate when not exported', async () => {
-    writeFile('about.vue', '<template><div>About</div></template>');
-    writeFile('about.server.ts', 'export const loader = () => [];');
+    await writeFile('about.vue', '<template><div>About</div></template>');
+    await writeFile('about.server.ts', 'export const loader = () => [];');
 
     const result = await scanPages(TMP);
     const page = result.pages.find((p) => p.componentId === 'about');
@@ -493,8 +499,11 @@ export { handler as action, type actions };`,
   });
 
   it('detects ssr = false from .server.ts and resolves client render mode', async () => {
-    writeFile('analytics.vue', '<template><div>Analytics</div></template>');
-    writeFile('analytics.server.ts', 'export const ssr = false;\nexport const loader = () => [];');
+    await writeFile('analytics.vue', '<template><div>Analytics</div></template>');
+    await writeFile(
+      'analytics.server.ts',
+      'export const ssr = false;\nexport const loader = () => [];',
+    );
 
     const result = await scanPages(TMP);
     const page = result.pages.find((p) => p.componentId === 'analytics');
@@ -505,8 +514,11 @@ export { handler as action, type actions };`,
   });
 
   it('detects ssr = true from .server.ts and resolves server render mode', async () => {
-    writeFile('analytics.vue', '<template><div>Analytics</div></template>');
-    writeFile('analytics.server.ts', 'export const ssr = true;\nexport const loader = () => [];');
+    await writeFile('analytics.vue', '<template><div>Analytics</div></template>');
+    await writeFile(
+      'analytics.server.ts',
+      'export const ssr = true;\nexport const loader = () => [];',
+    );
 
     const result = await scanPages(TMP);
     const page = result.pages.find((p) => p.componentId === 'analytics');
@@ -517,8 +529,8 @@ export { handler as action, type actions };`,
   });
 
   it('throws when ssr = false is used on an island page', async () => {
-    writeFile('analytics.island.vue', '<template><div>Analytics</div></template>');
-    writeFile('analytics.server.ts', 'export const ssr = false;');
+    await writeFile('analytics.island.vue', '<template><div>Analytics</div></template>');
+    await writeFile('analytics.server.ts', 'export const ssr = false;');
 
     await expect(scanPages(TMP)).rejects.toThrow(
       "pages: ssr = false is not valid for island page 'analytics.island.vue'.",
@@ -526,8 +538,8 @@ export { handler as action, type actions };`,
   });
 
   it('detects getPrerenderPaths from .server.ts', async () => {
-    writeFile('blog/[slug].vue', '<template><div>Blog</div></template>');
-    writeFile(
+    await writeFile('blog/[slug].vue', '<template><div>Blog</div></template>');
+    await writeFile(
       'blog/[slug].server.ts',
       "export const prerender = true;\nexport async function getPrerenderPaths() { return [{ slug: 'hello' }]; }\nexport const loader = () => [];",
     );
@@ -542,7 +554,7 @@ export { handler as action, type actions };`,
   });
 
   it('scans .island.tsx files with island flag', async () => {
-    writeFile('index.island.tsx', 'export default function Home() { return <div />; }');
+    await writeFile('index.island.tsx', 'export default function Home() { return <div />; }');
     const result = await scanPages(TMP);
     expect(result.pages).toHaveLength(1);
     expect(result.pages[0].island).toBe(true);
@@ -551,7 +563,7 @@ export { handler as action, type actions };`,
   });
 
   it('scans .island.vue files with island flag', async () => {
-    writeFile('pricing.island.vue', '<template><div>Pricing</div></template>');
+    await writeFile('pricing.island.vue', '<template><div>Pricing</div></template>');
     const result = await scanPages(TMP);
     expect(result.pages).toHaveLength(1);
     expect(result.pages[0].island).toBe(true);
@@ -560,11 +572,11 @@ export { handler as action, type actions };`,
   });
 
   it('detects layout.island.tsx as island layout', async () => {
-    writeFile(
+    await writeFile(
       'blog/layout.island.tsx',
       'export default function Layout({ children }) { return <div>{children}</div>; }',
     );
-    writeFile('blog/index.island.tsx', 'export default function Blog() { return <div />; }');
+    await writeFile('blog/index.island.tsx', 'export default function Blog() { return <div />; }');
     const result = await scanPages(TMP);
     expect(result.layouts).toHaveLength(1);
     expect(result.layouts[0].island).toBe(true);
@@ -572,42 +584,42 @@ export { handler as action, type actions };`,
   });
 
   it('finds companion .server.ts for island pages', async () => {
-    writeFile('index.island.tsx', 'export default function Home() { return <div />; }');
-    writeFile('index.server.ts', 'export const loader = () => ({});');
+    await writeFile('index.island.tsx', 'export default function Home() { return <div />; }');
+    await writeFile('index.server.ts', 'export const loader = () => ({});');
     const result = await scanPages(TMP);
     expect(result.pages[0].island).toBe(true);
     expect(result.pages[0].serverPath).toBe('index.server.ts');
   });
 
   it('throws when regular page is under island layout', async () => {
-    writeFile(
+    await writeFile(
       'blog/layout.island.tsx',
       'export default function L({ children }) { return children; }',
     );
-    writeFile('blog/post.tsx', 'export default function Post() { return <div />; }');
+    await writeFile('blog/post.tsx', 'export default function Post() { return <div />; }');
 
     await expect(scanPages(TMP)).rejects.toThrow('Regular page');
   });
 
   it('throws when regular index page is under island layout', async () => {
-    writeFile(
+    await writeFile(
       'blog/layout.island.tsx',
       'export default function L({ children }) { return children; }',
     );
-    writeFile('blog/index.tsx', 'export default function Blog() { return <div />; }');
+    await writeFile('blog/index.tsx', 'export default function Blog() { return <div />; }');
 
     await expect(scanPages(TMP)).rejects.toThrow('Regular page');
   });
 
   it('non-island pages have island as undefined', async () => {
-    writeFile('dashboard.tsx', 'export default function Dashboard() { return <div />; }');
+    await writeFile('dashboard.tsx', 'export default function Dashboard() { return <div />; }');
     const result = await scanPages(TMP);
     expect(result.pages[0].island).toBeUndefined();
   });
 
   it('returns undefined prerender when not exported', async () => {
-    writeFile('about.vue', '<template><div>About</div></template>');
-    writeFile('about.server.ts', 'export const loader = () => [];');
+    await writeFile('about.vue', '<template><div>About</div></template>');
+    await writeFile('about.server.ts', 'export const loader = () => [];');
 
     const result = await scanPages(TMP);
     const page = result.pages.find((p) => p.componentId === 'about');
@@ -619,7 +631,7 @@ export { handler as action, type actions };`,
   });
 
   it('auto-prerenders static island page with no loader, no params', async () => {
-    writeFile('pricing.island.vue', '<template><div>Pricing</div></template>');
+    await writeFile('pricing.island.vue', '<template><div>Pricing</div></template>');
     const result = await scanPages(TMP);
     const page = result.pages.find((p) => p.componentId === 'pricing');
     expect(page!.prerender).toBeUndefined();
@@ -629,7 +641,7 @@ export { handler as action, type actions };`,
   });
 
   it('auto-prerenders island page even with island imports', async () => {
-    writeFile(
+    await writeFile(
       'pricing.island.vue',
       `<script setup>\nimport Counter from "./Counter.vue" with { island: "load" };\n</script>\n<template><Counter /></template>`,
     );
@@ -641,8 +653,8 @@ export { handler as action, type actions };`,
   });
 
   it('does not auto-prerender island page with loader', async () => {
-    writeFile('products.island.vue', '<template><div>Products</div></template>');
-    writeFile('products.server.ts', 'export const loader = () => [];');
+    await writeFile('products.island.vue', '<template><div>Products</div></template>');
+    await writeFile('products.server.ts', 'export const loader = () => [];');
     const result = await scanPages(TMP);
     const page = result.pages.find((p) => p.componentId === 'products');
     expect(page!.prerender).toBeUndefined();
@@ -650,7 +662,7 @@ export { handler as action, type actions };`,
   });
 
   it('does not auto-prerender dynamic island page', async () => {
-    writeFile('blog/[slug].island.vue', '<template><div>Post</div></template>');
+    await writeFile('blog/[slug].island.vue', '<template><div>Post</div></template>');
     const result = await scanPages(TMP);
     const page = result.pages.find((p) => p.componentId === 'blog/[slug]');
     expect(page!.prerender).toBeUndefined();
@@ -658,8 +670,8 @@ export { handler as action, type actions };`,
   });
 
   it('auto-sets max revalidate for explicit prerender on any page', async () => {
-    writeFile('about.vue', '<template><div>About</div></template>');
-    writeFile('about.server.ts', 'export const prerender = true;');
+    await writeFile('about.vue', '<template><div>About</div></template>');
+    await writeFile('about.server.ts', 'export const prerender = true;');
     const result = await scanPages(TMP);
     const page = result.pages.find((p) => p.componentId === 'about');
     expect(page!.prerender).toBe(true);
@@ -669,8 +681,11 @@ export { handler as action, type actions };`,
   });
 
   it('preserves explicit revalidate when prerender is true', async () => {
-    writeFile('about.vue', '<template><div>About</div></template>');
-    writeFile('about.server.ts', 'export const prerender = true;\nexport const revalidate = 3600;');
+    await writeFile('about.vue', '<template><div>About</div></template>');
+    await writeFile(
+      'about.server.ts',
+      'export const prerender = true;\nexport const revalidate = 3600;',
+    );
     const result = await scanPages(TMP);
     const page = result.pages.find((p) => p.componentId === 'about');
     expect(page!.prerender).toBe(true);
@@ -679,8 +694,8 @@ export { handler as action, type actions };`,
   });
 
   it('detects render config exports without semicolons', async () => {
-    writeFile('about.vue', '<template><div>About</div></template>');
-    writeFile(
+    await writeFile('about.vue', '<template><div>About</div></template>');
+    await writeFile(
       'about.server.ts',
       'export const ssr = false\nexport const prerender = true\nexport const revalidate = 120',
     );
@@ -695,8 +710,8 @@ export { handler as action, type actions };`,
   });
 
   it('preserves explicit prerender = false as disabled prerender mode', async () => {
-    writeFile('pricing.island.vue', '<template><div>Pricing</div></template>');
-    writeFile('pricing.server.ts', 'export const prerender = false;');
+    await writeFile('pricing.island.vue', '<template><div>Pricing</div></template>');
+    await writeFile('pricing.server.ts', 'export const prerender = false;');
     const result = await scanPages(TMP);
     const page = result.pages.find((p) => p.componentId === 'pricing');
     expect(page!.prerender).toBe(false);
@@ -706,7 +721,7 @@ export { handler as action, type actions };`,
   });
 
   it('scans .md files as island pages', async () => {
-    writeFile('docs/getting-started.md', '# Getting Started\n\nHello world.');
+    await writeFile('docs/getting-started.md', '# Getting Started\n\nHello world.');
     const result = await scanPages(TMP);
     expect(result.pages).toHaveLength(1);
     const page = result.pages[0];
@@ -717,7 +732,7 @@ export { handler as action, type actions };`,
   });
 
   it('auto-prerenders static .md page (no loader, no params)', async () => {
-    writeFile('docs/guide.md', '# Guide');
+    await writeFile('docs/guide.md', '# Guide');
     const result = await scanPages(TMP);
     const page = result.pages.find((p) => p.componentId === 'docs/guide');
     expect(page!.prerender).toBeUndefined();
@@ -726,7 +741,7 @@ export { handler as action, type actions };`,
   });
 
   it('does not auto-prerender dynamic .md page', async () => {
-    writeFile('blog/[slug].md', '# Post');
+    await writeFile('blog/[slug].md', '# Post');
     const result = await scanPages(TMP);
     const page = result.pages.find((p) => p.componentId === 'blog/[slug]');
     expect(page!.island).toBe(true);
@@ -735,8 +750,8 @@ export { handler as action, type actions };`,
   });
 
   it('picks up companion .server.ts for .md page', async () => {
-    writeFile('docs/guide.md', '# Guide');
-    writeFile('docs/guide.server.ts', 'export const loader = () => ({});');
+    await writeFile('docs/guide.md', '# Guide');
+    await writeFile('docs/guide.server.ts', 'export const loader = () => ({});');
     const result = await scanPages(TMP);
     const page = result.pages.find((p) => p.componentId === 'docs/guide');
     expect(page!.serverPath).toBe('docs/guide.server.ts');
@@ -747,7 +762,7 @@ export { handler as action, type actions };`,
   });
 
   it('scans .md index file correctly', async () => {
-    writeFile('docs/index.md', '# Docs Home');
+    await writeFile('docs/index.md', '# Docs Home');
     const result = await scanPages(TMP);
     const page = result.pages.find((p) => p.componentId === 'docs');
     expect(page).toBeDefined();
@@ -756,14 +771,14 @@ export { handler as action, type actions };`,
   });
 
   it('extracts title and description from .md frontmatter', async () => {
-    writeFile('post.md', '---\ntitle: Hello\ndescription: "A post"\n---\n# Hello');
+    await writeFile('post.md', '---\ntitle: Hello\ndescription: "A post"\n---\n# Hello');
     const result = await scanPages(TMP);
     const page = result.pages.find((p) => p.componentId === 'post');
     expect(page!.metadata).toEqual({ title: 'Hello', description: 'A post' });
   });
 
   it('extracts .md frontmatter that follows a leading <script> block', async () => {
-    writeFile(
+    await writeFile(
       'post.md',
       '<script>\ndocument.title = "x"\n</script>\n\n---\n\ntitle: Hello\ndescription: A post\n\n---\n\n# Hello',
     );
@@ -773,15 +788,15 @@ export { handler as action, type actions };`,
   });
 
   it('ignores a --- block that is not at the start of the .md body', async () => {
-    writeFile('post.md', '# Hello\n\n---\ntitle: Not frontmatter\n---\n');
+    await writeFile('post.md', '# Hello\n\n---\ntitle: Not frontmatter\n---\n');
     const result = await scanPages(TMP);
     const page = result.pages.find((p) => p.componentId === 'post');
     expect(page!.metadata).toBeUndefined();
   });
 
   it('auto-prerenders island page but preserves user revalidate from server file', async () => {
-    writeFile('pricing.island.vue', '<template><div>Pricing</div></template>');
-    writeFile('pricing.server.ts', 'export const revalidate = 60;');
+    await writeFile('pricing.island.vue', '<template><div>Pricing</div></template>');
+    await writeFile('pricing.server.ts', 'export const revalidate = 60;');
     const result = await scanPages(TMP);
     const page = result.pages.find((p) => p.componentId === 'pricing');
     expect(page!.prerender).toBeUndefined();
@@ -791,9 +806,9 @@ export { handler as action, type actions };`,
 
   describe('named layouts', () => {
     it('scans root _layouts/ directory', async () => {
-      writeFile('_layouts/home.vue', '<template><slot /></template>');
-      writeFile('_layouts/post.vue', '<template><slot /></template>');
-      writeFile(
+      await writeFile('_layouts/home.vue', '<template><slot /></template>');
+      await writeFile('_layouts/post.vue', '<template><slot /></template>');
+      await writeFile(
         'index.vue',
         '<script>export const layout = "home";</script>\n<template><div /></template>',
       );
@@ -804,8 +819,8 @@ export { handler as action, type actions };`,
     });
 
     it('scans nested _layouts/ directories', async () => {
-      writeFile('guide/_layouts/api.vue', '<template><slot /></template>');
-      writeFile(
+      await writeFile('guide/_layouts/api.vue', '<template><slot /></template>');
+      await writeFile(
         'guide/intro.vue',
         '<script>export const layout = "api";</script>\n<template><div /></template>',
       );
@@ -816,8 +831,8 @@ export { handler as action, type actions };`,
     });
 
     it('resolves nested named layouts for directory index pages', async () => {
-      writeFile('guide/_layouts/api.vue', '<template><slot /></template>');
-      writeFile(
+      await writeFile('guide/_layouts/api.vue', '<template><slot /></template>');
+      await writeFile(
         'guide/index.vue',
         '<script>export const layout = "api";</script>\n<template><div /></template>',
       );
@@ -830,8 +845,8 @@ export { handler as action, type actions };`,
     });
 
     it('detects island named layouts', async () => {
-      writeFile('_layouts/post.island.vue', '<template><slot /></template>');
-      writeFile(
+      await writeFile('_layouts/post.island.vue', '<template><slot /></template>');
+      await writeFile(
         'index.island.vue',
         '<script>export const layout = "post";</script>\n<template><div /></template>',
       );
@@ -872,7 +887,7 @@ export { handler as action, type actions };`,
         '<script module lang="ts">export const clientProps = () => ({});</script>\n<div />',
       ],
     ])('detects a clientProps export in %s', async (_case, file, source) => {
-      writeFile(file, source);
+      await writeFile(file, source);
       const [page] = (await scanPages(TMP)).pages;
       expect(page.clientProps).toBe(true);
       expect(
@@ -898,7 +913,7 @@ export { handler as action, type actions };`,
         'export const clientProps = () => ({});\nexport default () => null;',
       ],
     ])('does not detect clientProps in %s', async (_case, file, source) => {
-      writeFile(file, source);
+      await writeFile(file, source);
       const [page] = (await scanPages(TMP)).pages;
       expect(page.clientProps).toBeUndefined();
     });
@@ -934,8 +949,8 @@ export { handler as action, type actions };`,
     );
 
     it('extracts layout from Vue SFC export const', async () => {
-      writeFile('_layouts/home.vue', '<template><slot /></template>');
-      writeFile(
+      await writeFile('_layouts/home.vue', '<template><slot /></template>');
+      await writeFile(
         'index.vue',
         '<script>export const layout = "home";</script>\n<template><div /></template>',
       );
@@ -945,8 +960,8 @@ export { handler as action, type actions };`,
     });
 
     it('extracts layout = false from Vue SFC', async () => {
-      writeFile('layout.vue', '<template><slot /></template>');
-      writeFile(
+      await writeFile('layout.vue', '<template><slot /></template>');
+      await writeFile(
         'index.vue',
         '<script>export const layout = false;</script>\n<template><div /></template>',
       );
@@ -956,8 +971,8 @@ export { handler as action, type actions };`,
     });
 
     it('ignores layout exports in Vue comments and template text', async () => {
-      writeFile('_layouts/home.vue', '<template><slot /></template>');
-      writeFile(
+      await writeFile('_layouts/home.vue', '<template><slot /></template>');
+      await writeFile(
         'index.vue',
         `<script>
 // export const layout = "home";
@@ -970,8 +985,8 @@ const example = 'export const layout = "home"';
     });
 
     it('reads a Svelte script layout export with TypeScript syntax', async () => {
-      writeFile('_layouts/home.svelte', '<slot />');
-      writeFile(
+      await writeFile('_layouts/home.svelte', '<slot />');
+      await writeFile(
         'index.svelte',
         '<script lang="ts">export const layout = "home" as const;</script><div />',
       );
@@ -980,8 +995,8 @@ const example = 'export const layout = "home"';
     });
 
     it('extracts exclusive layout from Vue SFC', async () => {
-      writeFile('_layouts/home.vue', '<template><slot /></template>');
-      writeFile(
+      await writeFile('_layouts/home.vue', '<template><slot /></template>');
+      await writeFile(
         'index.vue',
         '<script>export const layout = "!home";</script>\n<template><div /></template>',
       );
@@ -991,8 +1006,8 @@ const example = 'export const layout = "home"';
     });
 
     it('extracts layout from TSX export', async () => {
-      writeFile('_layouts/dash.vue', '<template><slot /></template>');
-      writeFile(
+      await writeFile('_layouts/dash.vue', '<template><slot /></template>');
+      await writeFile(
         'admin.tsx',
         'export const layout = "dash";\nexport default function Admin() { return <div />; }',
       );
@@ -1002,24 +1017,24 @@ const example = 'export const layout = "home"';
     });
 
     it('extracts layout from markdown frontmatter', async () => {
-      writeFile('_layouts/post.vue', '<template><slot /></template>');
-      writeFile('blog/hello.md', '---\nlayout: post\n---\n# Hello');
+      await writeFile('_layouts/post.vue', '<template><slot /></template>');
+      await writeFile('blog/hello.md', '---\nlayout: post\n---\n# Hello');
       const result = await scanPages(TMP);
       const page = result.pages.find((p) => p.componentId === 'blog/hello');
       expect(page!.layout).toBe('post');
     });
 
     it('extracts layout: false from markdown frontmatter', async () => {
-      writeFile('layout.vue', '<template><slot /></template>');
-      writeFile('bare.md', '---\nlayout: false\n---\n# Bare');
+      await writeFile('layout.vue', '<template><slot /></template>');
+      await writeFile('bare.md', '---\nlayout: false\n---\n# Bare');
       const result = await scanPages(TMP);
       const page = result.pages.find((p) => p.componentId === 'bare');
       expect(page!.layout).toBe(false);
     });
 
     it('extracts layout from markdown frontmatter after a leading <script> block', async () => {
-      writeFile('_layouts/post.vue', '<template><slot /></template>');
-      writeFile(
+      await writeFile('_layouts/post.vue', '<template><slot /></template>');
+      await writeFile(
         'blog/hello.md',
         '<script>\nconsole.log(1)\n</script>\n---\nlayout: post\n---\n# Hello',
       );
@@ -1043,8 +1058,8 @@ const example = 'export const layout = "home"';
       ['title: "Across\nlines"\nlayout: post', 'post'],
       ['base: &base {layout: post}\n<<: *base', 'post'],
     ])('reads markdown frontmatter %s as YAML', async (frontmatter, layout) => {
-      writeFile('_layouts/post.vue', '<template><slot /></template>');
-      writeFile('post.md', `---\n${frontmatter}\n---\n# Hi`);
+      await writeFile('_layouts/post.vue', '<template><slot /></template>');
+      await writeFile('post.md', `---\n${frontmatter}\n---\n# Hi`);
       const result = await scanPages(TMP);
       const page = result.pages.find((p) => p.componentId === 'post');
       expect(page!.layout).toBe(layout);
@@ -1064,7 +1079,7 @@ const example = 'export const layout = "home"';
       ['an empty key', ': value\nlayout: missing'],
       ['a control character', 'layout: mis\u0001sing'],
     ])('reads no layout from frontmatter with %s', async (_name, frontmatter) => {
-      writeFile('post.md', `---\n${frontmatter}\n---\n# Hi`);
+      await writeFile('post.md', `---\n${frontmatter}\n---\n# Hi`);
       const result = await scanPages(TMP);
       expect(result.pages.find((p) => p.componentId === 'post')!.layout).toBeUndefined();
     });
@@ -1079,7 +1094,7 @@ const example = 'export const layout = "home"';
     ])(
       'throws when valid markdown frontmatter %s names no layout',
       async (frontmatter, message) => {
-        writeFile('post.md', `---\n${frontmatter}\n---\n# Hi`);
+        await writeFile('post.md', `---\n${frontmatter}\n---\n# Hi`);
         await expect(scanPages(TMP)).rejects.toThrow(message);
       },
     );
@@ -1091,7 +1106,7 @@ const example = 'export const layout = "home"';
       ],
       ['guide/index.tsx', 'export const layout = "missing";\nexport default () => <div />;'],
     ])('reports the missing layout by name for %s', async (page, source) => {
-      writeFile(page, source);
+      await writeFile(page, source);
       await expect(scanPages(TMP)).rejects.toThrow(
         `Page '${page}' specifies layout 'missing', but no matching '_layouts/missing' component was found in the page's directory or its ancestors.`,
       );
@@ -1102,8 +1117,8 @@ const example = 'export const layout = "home"';
       async (value) => {
         const log = vi.spyOn(console, 'log').mockImplementation(() => {});
         try {
-          writeFile('layout.vue', '<template><slot /></template>');
-          writeFile(
+          await writeFile('layout.vue', '<template><slot /></template>');
+          await writeFile(
             'index.vue',
             `<script>export const layout = "${value}";</script>\n<template><div /></template>`,
           );
@@ -1127,7 +1142,7 @@ const example = 'export const layout = "home"';
     it('warns when markdown frontmatter sets a layout path', async () => {
       const log = vi.spyOn(console, 'log').mockImplementation(() => {});
       try {
-        writeFile('post.md', '---\nlayout: ./x\n---\n# Hi');
+        await writeFile('post.md', '---\nlayout: ./x\n---\n# Hi');
         await scanPages(TMP);
         await scanPages(TMP);
         expect(log).toHaveBeenCalledOnce();
@@ -1163,8 +1178,8 @@ const example = 'export const layout = "home"';
     ] as const)(
       'warns and ignores %s exported in a %s form',
       async (name, _form, declaration, page) => {
-        writeFile(`${page}.vue`, '<template><div /></template>');
-        writeFile(`${page}.server.ts`, `${declaration}\nexport const loader = () => ({});`);
+        await writeFile(`${page}.vue`, '<template><div /></template>');
+        await writeFile(`${page}.server.ts`, `${declaration}\nexport const loader = () => ({});`);
 
         const [scanned] = (await scanPages(TMP)).pages;
         expect(scanned[name]).toBeUndefined();
@@ -1178,8 +1193,11 @@ const example = 'export const layout = "home"';
     );
 
     it('warns once and ignores render flags that are not boolean literals', async () => {
-      writeFile('flags.vue', '<template><div /></template>');
-      writeFile('flags.server.ts', "export const prerender = 'false';\nexport const ssr = !0;");
+      await writeFile('flags.vue', '<template><div /></template>');
+      await writeFile(
+        'flags.server.ts',
+        "export const prerender = 'false';\nexport const ssr = !0;",
+      );
 
       const [page] = (await scanPages(TMP)).pages;
       await scanPages(TMP);
@@ -1192,8 +1210,8 @@ const example = 'export const layout = "home"';
     });
 
     it('keeps type-only exports of setting names silent', async () => {
-      writeFile('typed.vue', '<template><div /></template>');
-      writeFile(
+      await writeFile('typed.vue', '<template><div /></template>');
+      await writeFile(
         'typed.server.ts',
         "export type { revalidate } from './_types';\nexport const ssr = false;",
       );
@@ -1203,8 +1221,8 @@ const example = 'export const layout = "home"';
     });
 
     it('warns that page exports through export * are not seen', async () => {
-      writeFile('shared.island.vue', '<template><div /></template>');
-      writeFile('shared.server.ts', "export * from './_shared.server';");
+      await writeFile('shared.island.vue', '<template><div /></template>');
+      await writeFile('shared.server.ts', "export * from './_shared.server';");
 
       await scanPages(TMP);
       await scanPages(TMP);
@@ -1234,9 +1252,9 @@ const example = 'export const layout = "home"';
         'uses `export * from`. Void does not read a layout export through it',
       ],
     ])('warns and keeps the default layouts for %s', async (declaration, file, message) => {
-      writeFile('layout.tsx', 'export default () => null;');
-      writeFile('_layouts/landing.tsx', 'export default () => null;');
-      writeFile(file, `${declaration}\nexport default () => null;`);
+      await writeFile('layout.tsx', 'export default () => null;');
+      await writeFile('_layouts/landing.tsx', 'export default () => null;');
+      await writeFile(file, `${declaration}\nexport default () => null;`);
 
       const result = await scanPages(TMP);
       const page = result.pages.find((p) => p.componentPath === file)!;
@@ -1245,8 +1263,8 @@ const example = 'export const layout = "home"';
     });
 
     it('reads a layout declared beside export *, and warns only about clientProps', async () => {
-      writeFile('_layouts/landing.tsx', 'export default () => null;');
-      writeFile(
+      await writeFile('_layouts/landing.tsx', 'export default () => null;');
+      await writeFile(
         'local-layout.tsx',
         "export * from './_shared';\nexport const layout = 'landing';\nexport default () => null;",
       );
@@ -1260,8 +1278,8 @@ const example = 'export const layout = "home"';
     });
 
     it('reads a layout and clientProps declared beside export * without a warning', async () => {
-      writeFile('_layouts/landing.tsx', 'export default () => null;');
-      writeFile(
+      await writeFile('_layouts/landing.tsx', 'export default () => null;');
+      await writeFile(
         'local-layout.tsx',
         "export * from './_shared';\nexport const layout = 'landing';\nexport const clientProps = () => undefined;\nexport default () => null;",
       );
@@ -1276,7 +1294,7 @@ const example = 'export const layout = "home"';
       'reads a Svelte <script %s> layout after an instance prop named layout',
       async (attribute) => {
         const file = `prop-${attribute.length}.svelte`;
-        writeFile(
+        await writeFile(
           file,
           `<script>\n  export let layout = 'prop';\n</script>\n<script ${attribute}>\n  export const layout = false;\n</script>\n<p>{layout}</p>`,
         );
@@ -1287,7 +1305,7 @@ const example = 'export const layout = "home"';
     );
 
     it('treats exports of a Svelte instance script as component props', async () => {
-      writeFile(
+      await writeFile(
         'instance-prop.svelte',
         "<script>\n  export let layout = 'prop';\n</script>\n<p>{layout}</p>",
       );
@@ -1297,7 +1315,7 @@ const example = 'export const layout = "home"';
     });
 
     it('warns about an unreadable layout in a Svelte module script', async () => {
-      writeFile(
+      await writeFile(
         'module-let.svelte',
         "<script module>\n  export let layout = 'landing';\n</script>\n<p />",
       );
@@ -1311,14 +1329,14 @@ const example = 'export const layout = "home"';
 
   describe('route clashes', () => {
     it('throws once, listing every route that more than one page file resolves to', async () => {
-      writeFile('about.tsx', 'export default () => null;');
-      writeFile('about/index.tsx', 'export default () => null;');
-      writeFile('(a)/team.tsx', 'export default () => null;');
-      writeFile('(b)/team.tsx', 'export default () => null;');
-      writeFile('docs/x.tsx', 'export default () => null;');
-      writeFile('docs/x.vue', '<template><div /></template>');
-      writeFile('docs/y.tsx', 'export default () => null;');
-      writeFile('docs/y.island.tsx', 'export default () => null;');
+      await writeFile('about.tsx', 'export default () => null;');
+      await writeFile('about/index.tsx', 'export default () => null;');
+      await writeFile('(a)/team.tsx', 'export default () => null;');
+      await writeFile('(b)/team.tsx', 'export default () => null;');
+      await writeFile('docs/x.tsx', 'export default () => null;');
+      await writeFile('docs/x.vue', '<template><div /></template>');
+      await writeFile('docs/y.tsx', 'export default () => null;');
+      await writeFile('docs/y.island.tsx', 'export default () => null;');
 
       await expect(scanPages(TMP)).rejects.toThrow(
         [
@@ -1333,8 +1351,8 @@ const example = 'export const layout = "home"';
     });
 
     it('throws when two page files on different routes get the same page id', async () => {
-      writeFile('index.tsx', 'export default () => null;');
-      writeFile('index/index.tsx', 'export default () => null;');
+      await writeFile('index.tsx', 'export default () => null;');
+      await writeFile('index/index.tsx', 'export default () => null;');
 
       await expect(scanPages(TMP)).rejects.toThrow(
         [
@@ -1348,8 +1366,8 @@ const example = 'export const layout = "home"';
     it('warns once about a dynamic page another page with the same shape hides', async () => {
       const log = vi.spyOn(console, 'log').mockImplementation(() => {});
       try {
-        writeFile('shadow/[id].tsx', 'export default () => null;');
-        writeFile('shadow/[slug].tsx', 'export default () => null;');
+        await writeFile('shadow/[id].tsx', 'export default () => null;');
+        await writeFile('shadow/[slug].tsx', 'export default () => null;');
         const { pages } = await scanPages(TMP);
         await scanPages(TMP);
 
@@ -1366,11 +1384,11 @@ const example = 'export const layout = "home"';
     it('allows the same param under different names on different routes', async () => {
       const log = vi.spyOn(console, 'log').mockImplementation(() => {});
       try {
-        writeFile('users/[id].tsx', 'export default () => null;');
-        writeFile('users/[id]/edit.tsx', 'export default () => null;');
-        writeFile('users/[userId]/posts.tsx', 'export default () => null;');
-        writeFile('layout.tsx', 'export default ({ children }) => children;');
-        writeFile('layout/index.tsx', 'export default () => null;');
+        await writeFile('users/[id].tsx', 'export default () => null;');
+        await writeFile('users/[id]/edit.tsx', 'export default () => null;');
+        await writeFile('users/[userId]/posts.tsx', 'export default () => null;');
+        await writeFile('layout.tsx', 'export default ({ children }) => children;');
+        await writeFile('layout/index.tsx', 'export default () => null;');
 
         const { pages } = await scanPages(TMP);
 
@@ -1393,7 +1411,7 @@ const example = 'export const layout = "home"';
       (await scanPages(TMP, { environment })).pages.map((p) => p.componentId);
 
     it('keeps a .dev page only in dev and in unfiltered scans', async () => {
-      writeFile('debug.dev.tsx', page);
+      await writeFile('debug.dev.tsx', page);
 
       for (const environment of ['dev', undefined] as const) {
         const { pages } = await scanPages(TMP, { environment });
@@ -1409,8 +1427,8 @@ const example = 'export const layout = "home"';
     });
 
     it('allows a .dev + .prod pair on one route', async () => {
-      writeFile('home.dev.tsx', page);
-      writeFile('home.prod.tsx', page);
+      await writeFile('home.dev.tsx', page);
+      await writeFile('home.prod.tsx', page);
 
       expect(await ids('dev')).toEqual(['home.dev']);
       expect(await ids('prod')).toEqual(['home.prod']);
@@ -1418,8 +1436,8 @@ const example = 'export const layout = "home"';
     });
 
     it('rejects a plain page and a .dev page on one route where both run', async () => {
-      writeFile('home.tsx', page);
-      writeFile('home.dev.tsx', page);
+      await writeFile('home.tsx', page);
+      await writeFile('home.dev.tsx', page);
       const message = [
         'pages: Multiple page files resolve to the same route:',
         '  "/home": "home.dev.tsx", "home.tsx"',
@@ -1431,8 +1449,8 @@ const example = 'export const layout = "home"';
     });
 
     it('rejects a plain page and a .prod page on one route where both run', async () => {
-      writeFile('home.tsx', page);
-      writeFile('home.prod.tsx', page);
+      await writeFile('home.tsx', page);
+      await writeFile('home.prod.tsx', page);
       const message = [
         'pages: Multiple page files resolve to the same route:',
         '  "/home": "home.prod.tsx", "home.tsx"',
@@ -1444,8 +1462,8 @@ const example = 'export const layout = "home"';
     });
 
     it('rejects two .dev pages on one route', async () => {
-      writeFile('home.dev.tsx', page);
-      writeFile('home/index.dev.tsx', page);
+      await writeFile('home.dev.tsx', page);
+      await writeFile('home/index.dev.tsx', page);
 
       await expect(scanPages(TMP, { environment: 'dev' })).rejects.toThrow(
         '  "/home": "home.dev.tsx", "home/index.dev.tsx"',
@@ -1455,10 +1473,10 @@ const example = 'export const layout = "home"';
     it('warns about shadowed pages only when both run in one environment', async () => {
       const log = vi.spyOn(console, 'log').mockImplementation(() => {});
       try {
-        writeFile('env-a/[id].dev.tsx', page);
-        writeFile('env-a/[slug].prod.tsx', page);
-        writeFile('env-b/[id].tsx', page);
-        writeFile('env-b/[slug].dev.tsx', page);
+        await writeFile('env-a/[id].dev.tsx', page);
+        await writeFile('env-a/[slug].prod.tsx', page);
+        await writeFile('env-b/[id].tsx', page);
+        await writeFile('env-b/[slug].dev.tsx', page);
         await scanPages(TMP);
 
         expect(log).toHaveBeenCalledOnce();
@@ -1471,7 +1489,7 @@ const example = 'export const layout = "home"';
     });
 
     it('reads the suffix before .island', async () => {
-      writeFile('x.dev.island.tsx', page);
+      await writeFile('x.dev.island.tsx', page);
 
       const { pages } = await scanPages(TMP, { environment: 'dev' });
       expect(pages[0]).toMatchObject({ pattern: '/x', componentId: 'x.dev', island: true });
@@ -1479,13 +1497,13 @@ const example = 'export const layout = "home"';
     });
 
     it('never reads the companion of a page left out', async () => {
-      writeFile('x.dev.tsx', page);
-      writeFile('x.dev.server.ts', 'export const loader = () => ({});');
+      await writeFile('x.dev.tsx', page);
+      await writeFile('x.dev.server.ts', 'export const loader = () => ({});');
 
       const dev = await scanPages(TMP, { environment: 'dev' });
       expect(dev.pages[0]).toMatchObject({ serverPath: 'x.dev.server.ts', methods: ['loader'] });
 
-      writeFile('x.dev.server.ts', 'export const loader = (');
+      await writeFile('x.dev.server.ts', 'export const loader = (');
       const derive = vi.mocked(deriveFromSource);
       derive.mockClear();
       expect((await scanPages(TMP, { environment: 'prod' })).pages).toEqual([]);
@@ -1493,15 +1511,15 @@ const example = 'export const layout = "home"';
     });
 
     it('drops the suffix from an index page but keeps it in the id', async () => {
-      writeFile('index.dev.tsx', page);
+      await writeFile('index.dev.tsx', page);
 
       const { pages } = await scanPages(TMP, { environment: 'dev' });
       expect(pages[0]).toMatchObject({ pattern: '/', componentId: 'index.dev' });
     });
 
     it('does not scope layouts', async () => {
-      writeFile('layout.dev.tsx', page);
-      writeFile('_layouts/a.dev.vue', '<template><slot /></template>');
+      await writeFile('layout.dev.tsx', page);
+      await writeFile('_layouts/a.dev.vue', '<template><slot /></template>');
 
       const dev = await scanPages(TMP, { environment: 'dev' });
       expect(dev.pages.map((p) => p.pattern)).toEqual(['/layout']);
@@ -1703,23 +1721,23 @@ describe('resolveLayoutIds', () => {
 });
 
 describe('scanPages between saves', () => {
-  beforeEach(() => {
-    mkdirSync(join(TMP, 'pages'), { recursive: true });
+  beforeEach(async () => {
+    await mkdir(join(TMP, 'pages'), { recursive: true });
 
     // Files written by a test are too recent to reuse; move the clock past that window.
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(Date.now() + 60_000);
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     vi.useRealTimers();
-    rmSync(TMP, { recursive: true, force: true });
+    await rm(TMP, { recursive: true, force: true });
   });
 
   it('returns stable layout inventories regardless of glob enumeration order', async () => {
     const files = ['z/layout.tsx', 'a/layout.tsx', '_layouts/z.tsx', '_layouts/a.tsx', 'index.tsx'];
     for (const file of files) {
-      writeFile(file, 'export default function Component() { return null; }');
+      await writeFile(file, 'export default function Component() { return null; }');
     }
     const glob = vi.mocked(tinyglobbyGlob);
     try {
@@ -1735,7 +1753,7 @@ describe('scanPages between saves', () => {
   });
 
   it('does not expose cached markdown metadata for mutation between scans', async () => {
-    writeFile('notes.md', '---\ntitle: Original\ndescription: Unchanged\n---\n# Notes');
+    await writeFile('notes.md', '---\ntitle: Original\ndescription: Unchanged\n---\n# Notes');
     const first = await scanPages(TMP);
     first.pages[0].metadata!.title = 'Mutated';
     first.pages[0].metadata!.description = 'Also mutated';
@@ -1744,9 +1762,9 @@ describe('scanPages between saves', () => {
   });
 
   it('picks up page metadata changed since the previous scan', async () => {
-    writeFile('cached/post.tsx', 'export default function Post() { return null; }');
-    writeFile('cached/post.server.ts', 'export const revalidate = 60;');
-    writeFile('cached/notes.md', '---\ntitle: Draft\n---\n# Notes');
+    await writeFile('cached/post.tsx', 'export default function Post() { return null; }');
+    await writeFile('cached/post.server.ts', 'export const revalidate = 60;');
+    await writeFile('cached/notes.md', '---\ntitle: Draft\n---\n# Notes');
 
     const before = await scanPages(TMP);
 
@@ -1758,9 +1776,12 @@ describe('scanPages between saves', () => {
       title: 'Draft',
     });
 
-    writeFile('cached/post.tsx', 'export const layout = false;\nexport default function Post() {}');
-    writeFile('cached/post.server.ts', 'export const loader = () => ({});');
-    writeFile('cached/notes.md', '---\ntitle: Published\n---\n# Notes');
+    await writeFile(
+      'cached/post.tsx',
+      'export const layout = false;\nexport default function Post() {}',
+    );
+    await writeFile('cached/post.server.ts', 'export const loader = () => ({});');
+    await writeFile('cached/notes.md', '---\ntitle: Published\n---\n# Notes');
 
     const after = await scanPages(TMP);
 
@@ -1799,12 +1820,12 @@ describe('pageFileEnvironment', () => {
   });
 
   describe('matches scanPages', () => {
-    beforeEach(() => {
-      mkdirSync(join(TMP, 'pages'), { recursive: true });
+    beforeEach(async () => {
+      await mkdir(join(TMP, 'pages'), { recursive: true });
     });
 
-    afterEach(() => {
-      rmSync(TMP, { recursive: true, force: true });
+    afterEach(async () => {
+      await rm(TMP, { recursive: true, force: true });
     });
 
     it('for every page and companion the scanner keeps', async () => {
@@ -1821,9 +1842,9 @@ describe('pageFileEnvironment', () => {
         'notes.prod.md',
       ];
       for (const file of files) {
-        writeFile(file, 'export default () => null;');
+        await writeFile(file, 'export default () => null;');
       }
-      writeFile('y.dev.server.ts', 'export const loader = () => ({});');
+      await writeFile('y.dev.server.ts', 'export const loader = () => ({});');
 
       const { pages } = await scanPages(TMP, { checkRoutes: false });
       expect(pages.map((page) => page.componentPath).sort()).toEqual([...files].sort());
@@ -1839,13 +1860,13 @@ describe('pageFileEnvironment', () => {
 });
 
 describe('clientEntryRootLayout', () => {
-  beforeEach(() => {
-    rmSync(TMP, { recursive: true, force: true });
-    mkdirSync(join(TMP, 'pages'), { recursive: true });
+  beforeEach(async () => {
+    await rm(TMP, { recursive: true, force: true });
+    await mkdir(join(TMP, 'pages'), { recursive: true });
   });
 
-  afterEach(() => {
-    rmSync(TMP, { recursive: true, force: true });
+  afterEach(async () => {
+    await rm(TMP, { recursive: true, force: true });
   });
 
   it.each([
@@ -1890,11 +1911,11 @@ describe('clientEntryRootLayout', () => {
     },
   ])('$name', async ({ layout = 'layout.tsx', index = 'index.tsx', files, entry }) => {
     if (layout) {
-      writeFile(layout, 'export default () => null;');
+      await writeFile(layout, 'export default () => null;');
     }
-    writeFile(index, 'export default () => null;');
+    await writeFile(index, 'export default () => null;');
     for (const [file, content] of Object.entries(files)) {
-      writeFile(file, content);
+      await writeFile(file, content);
     }
     const scan = await scanPages(TMP);
     expect(clientEntryRootLayout(scan)?.filePath).toBe(entry ? layout : undefined);

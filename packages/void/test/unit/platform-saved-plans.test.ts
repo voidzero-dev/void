@@ -1,12 +1,5 @@
-import {
-  chmodSync,
-  mkdtempSync,
-  readFileSync,
-  readdirSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from 'node:fs';
+import { chmodSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { toSlash } from 'pathslash';
@@ -41,16 +34,16 @@ const options: PlatformInstallCommandOptions = {
 const argumentsFor = (changes: Partial<PlatformInstallCommandOptions> = {}) =>
   platformInstallCommandArguments({ ...options, ...changes }).slice(2);
 
-beforeEach(() => {
-  directory = mkdtempSync(join(tmpdir(), 'void-saved-plans-'));
+beforeEach(async () => {
+  directory = await mkdtemp(join(tmpdir(), 'void-saved-plans-'));
 });
-afterEach(() => {
+afterEach(async () => {
   vi.restoreAllMocks();
-  rmSync(directory, { recursive: true, force: true });
+  await rm(directory, { recursive: true, force: true });
 });
 
 describe('saved platform install choices', () => {
-  it('preserves names and paths without shell parsing or creating an installation', () => {
+  it('preserves names and paths without shell parsing or creating an installation', async () => {
     savePlatformInstallChoices(
       argumentsFor({ authConfig: '/auth config.json' }),
       'Team Account',
@@ -78,7 +71,7 @@ describe('saved platform install choices', () => {
     ]);
     expect(listInstallationManifests(directory)).toEqual([]);
     if (process.platform !== 'win32') {
-      expect(statSync(join(directory, readdirSync(directory)[0])).mode & 0o777).toBe(0o600);
+      expect((await stat(join(directory, (await readdir(directory))[0]))).mode & 0o777).toBe(0o600);
     }
   });
 
@@ -137,10 +130,10 @@ describe('saved platform install choices', () => {
     }
   });
 
-  it('reports a corrupt plan it was asked for with its local path', () => {
+  it('reports a corrupt plan it was asked for with its local path', async () => {
     const saved = savePlatformInstallChoices(argumentsFor(), 'Account', directory);
-    const path = join(directory, readdirSync(directory)[0]);
-    writeFileSync(path, '{');
+    const path = join(directory, (await readdir(directory))[0]);
+    await writeFile(path, '{');
     expect(() =>
       findSavedPlatformInstallPlan(saved.args.account, saved.args.name, directory),
     ).toThrow(`platform: Invalid saved installation plan ${toSlash(path)}: `);
@@ -182,21 +175,24 @@ describe('saved platform install choices', () => {
       ...(process.platform === 'win32' || process.getuid?.() === 0 ? [] : [unreadable]),
     ];
 
-    it.each(corruptions)('skips %s plan with a warning naming the file', (_, corrupt, reason) => {
-      const warn = vi.spyOn(log, 'warn').mockImplementation(() => {});
-      savePlatformInstallChoices(argumentsFor(), 'Account', directory);
-      const path = join(directory, readdirSync(directory)[0]);
-      const other = savePlatformInstallChoices(
-        argumentsFor({ accountId: 'other-account' }),
-        'Other',
-        directory,
-      );
-      corrupt(path);
+    it.each(corruptions)(
+      'skips %s plan with a warning naming the file',
+      async (_, corrupt, reason) => {
+        const warn = vi.spyOn(log, 'warn').mockImplementation(() => {});
+        savePlatformInstallChoices(argumentsFor(), 'Account', directory);
+        const path = join(directory, (await readdir(directory))[0]);
+        const other = savePlatformInstallChoices(
+          argumentsFor({ accountId: 'other-account' }),
+          'Other',
+          directory,
+        );
+        corrupt(path);
 
-      expect(listSavedPlatformInstallPlans(directory).map((plan) => plan.id)).toEqual([other.id]);
-      expect(warn).toHaveBeenCalledExactlyOnceWith(
-        `Skipped invalid saved installation plan ${toSlash(path)}: ${reason(toSlash(path))}`,
-      );
-    });
+        expect(listSavedPlatformInstallPlans(directory).map((plan) => plan.id)).toEqual([other.id]);
+        expect(warn).toHaveBeenCalledExactlyOnceWith(
+          `Skipped invalid saved installation plan ${toSlash(path)}: ${reason(toSlash(path))}`,
+        );
+      },
+    );
   });
 });

@@ -1,8 +1,9 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { toSlash } from 'pathslash';
 import { afterEach, describe, expect, it } from 'vite-plus/test';
+import { pathExists } from '../../../../test/path-exists.ts';
 import { resolveDistDir, resolveWorkerDirName } from '../../src/cli/build-output-dir.ts';
 import type { PlatformClient, ProjectResponse } from '../../src/cli/client.ts';
 import {
@@ -29,10 +30,10 @@ import {
 
 const tempDirs: Array<string> = [];
 
-afterEach(() => {
+afterEach(async () => {
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop()!;
-    rmSync(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true });
   }
 });
 
@@ -89,54 +90,54 @@ describe('resolveProjectBySlug', () => {
 });
 
 describe('inferDefaultSlug', () => {
-  it('derives slug from a scoped package name', () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-test-'));
+  it('derives slug from a scoped package name', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-test-'));
     tempDirs.push(root);
-    writeFileSync(join(root, 'package.json'), JSON.stringify({ name: '@acme/my-app' }));
+    await writeFile(join(root, 'package.json'), JSON.stringify({ name: '@acme/my-app' }));
 
     expect(inferDefaultSlug(root)).toBe('my-app');
   });
 
-  it('uses fallback values when package name is missing', () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-test-'));
+  it('uses fallback values when package name is missing', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-test-'));
     tempDirs.push(root);
-    writeFileSync(join(root, 'package.json'), JSON.stringify({}));
+    await writeFile(join(root, 'package.json'), JSON.stringify({}));
 
     expect(inferDefaultSlug(root)).toBe('my-app');
   });
 });
 
 describe('resolveDistDir', () => {
-  it('returns dist/ for non-framework deploys', () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-test-'));
+  it('returns dist/ for non-framework deploys', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-test-'));
     tempDirs.push(root);
-    mkdirSync(join(root, 'dist'), { recursive: true });
+    await mkdir(join(root, 'dist'), { recursive: true });
 
     expect(resolveDistDir(root)).toBe(toSlash(join(root, 'dist')));
   });
 
-  it('returns dist/ for tanstack-start preset', () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-test-'));
+  it('returns dist/ for tanstack-start preset', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-test-'));
     tempDirs.push(root);
-    mkdirSync(join(root, 'dist'), { recursive: true });
+    await mkdir(join(root, 'dist'), { recursive: true });
 
     expect(resolveDistDir(root, FRAMEWORK_PRESETS['tanstack-start'])).toBe(
       toSlash(join(root, 'dist')),
     );
   });
 
-  it('returns build/ for react-router preset', () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-test-'));
+  it('returns build/ for react-router preset', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-test-'));
     tempDirs.push(root);
-    mkdirSync(join(root, 'build'), { recursive: true });
+    await mkdir(join(root, 'build'), { recursive: true });
 
     expect(resolveDistDir(root, FRAMEWORK_PRESETS['react-router'])).toBe(
       toSlash(join(root, 'build')),
     );
   });
 
-  it('throws with framework-specific message when build dir missing', () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-test-'));
+  it('throws with framework-specific message when build dir missing', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-test-'));
     tempDirs.push(root);
 
     expect(() => resolveDistDir(root, FRAMEWORK_PRESETS['react-router'])).toThrow(
@@ -144,8 +145,8 @@ describe('resolveDistDir', () => {
     );
   });
 
-  it('uses the resolved build command in framework error messages', () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-test-'));
+  it('uses the resolved build command in framework error messages', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-test-'));
     tempDirs.push(root);
 
     expect(() => resolveDistDir(root, FRAMEWORK_PRESETS.sveltekit, 'vp build')).toThrow(
@@ -155,20 +156,20 @@ describe('resolveDistDir', () => {
 });
 
 describe('resolveDeployWranglerCompat', () => {
-  it('does not pin compatibility_date for non-Cloudflare targets', () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-test-'));
+  it('does not pin compatibility_date for non-Cloudflare targets', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-test-'));
     tempDirs.push(root);
 
     expect(resolveDeployWranglerCompat(root, { target: 'node' }, join(root, 'dist', 'ssr'))).toBe(
       undefined,
     );
-    expect(existsSync(join(root, 'void.json'))).toBe(false);
+    expect(await pathExists(join(root, 'void.json'))).toBe(false);
   });
 
-  it('upgrades auth deploy manifests to nodejs_compat even when root wrangler flags win', () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-test-'));
+  it('upgrades auth deploy manifests to nodejs_compat even when root wrangler flags win', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-test-'));
     tempDirs.push(root);
-    writeFileSync(
+    await writeFile(
       join(root, 'wrangler.jsonc'),
       JSON.stringify({
         compatibility_date: '2026-04-01',
@@ -176,8 +177,8 @@ describe('resolveDeployWranglerCompat', () => {
       }),
     );
     const buildDir = join(root, 'dist', 'ssr');
-    mkdirSync(buildDir, { recursive: true });
-    writeFileSync(
+    await mkdir(buildDir, { recursive: true });
+    await writeFile(
       join(buildDir, 'wrangler.json'),
       JSON.stringify({
         compatibility_date: '2026-04-01',
@@ -197,12 +198,12 @@ describe('resolveDeployWranglerCompat', () => {
 });
 
 describe('resolveDeployWorkerMain', () => {
-  it('uses the build output wrangler main for non-framework Void deploys', () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-test-'));
+  it('uses the build output wrangler main for non-framework Void deploys', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-test-'));
     tempDirs.push(root);
     const buildDir = join(root, 'dist', 'ssr');
-    mkdirSync(buildDir, { recursive: true });
-    writeFileSync(
+    await mkdir(buildDir, { recursive: true });
+    await writeFile(
       join(buildDir, 'wrangler.json'),
       JSON.stringify({
         main: 'index.mjs',
@@ -212,12 +213,12 @@ describe('resolveDeployWorkerMain', () => {
     expect(resolveDeployWorkerMain({}, buildDir)).toBe('index.mjs');
   });
 
-  it('does not set a Workers main module for non-Cloudflare deploy targets', () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-test-'));
+  it('does not set a Workers main module for non-Cloudflare deploy targets', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-test-'));
     tempDirs.push(root);
     const buildDir = join(root, 'dist', 'ssr');
-    mkdirSync(buildDir, { recursive: true });
-    writeFileSync(
+    await mkdir(buildDir, { recursive: true });
+    await writeFile(
       join(buildDir, 'wrangler.json'),
       JSON.stringify({
         main: 'index.mjs',
@@ -230,7 +231,7 @@ describe('resolveDeployWorkerMain', () => {
 
 describe('ensurePreviouslyDeployedLiveBindingConfig', () => {
   it('restores the active deployment live binding into wrangler config', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-test-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-test-'));
     tempDirs.push(root);
     const client = {
       async listDeployments() {
@@ -267,7 +268,7 @@ describe('ensurePreviouslyDeployedLiveBindingConfig', () => {
       true,
     );
 
-    const wrangler = JSON.parse(readFileSync(join(root, 'wrangler.jsonc'), 'utf8'));
+    const wrangler = JSON.parse(await readFile(join(root, 'wrangler.jsonc'), 'utf8'));
     expect(wrangler.durable_objects.bindings).toContainEqual({
       name: 'VOID_LIVE_a1b2c3d4',
       class_name: 'VoidLiveStreamDurableObject_a1b2c3d4',
@@ -281,9 +282,9 @@ describe('ensurePreviouslyDeployedLiveBindingConfig', () => {
 
 describe('resolveDeployLiveBindingConfig', () => {
   it('does not restore or activate live bindings when current source no longer needs live', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-test-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-test-'));
     tempDirs.push(root);
-    writeFileSync(
+    await writeFile(
       join(root, 'wrangler.jsonc'),
       JSON.stringify({
         durable_objects: {
@@ -310,12 +311,12 @@ describe('resolveDeployLiveBindingConfig', () => {
       }),
     ).resolves.toBeUndefined();
 
-    const wrangler = JSON.parse(readFileSync(join(root, 'wrangler.jsonc'), 'utf8'));
+    const wrangler = JSON.parse(await readFile(join(root, 'wrangler.jsonc'), 'utf8'));
     expect(wrangler.migrations).toBeUndefined();
   });
 
   it('restores the active deployment live binding only when current source still needs live', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-test-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-test-'));
     tempDirs.push(root);
     const client = {
       async listDeployments() {
@@ -425,25 +426,25 @@ describe('resolveFullDeployBuildCommand', () => {
 });
 
 describe('resolveStaticDeployPreset', () => {
-  it('selects the public asset directory for an explicitly static project as backend sources are added', () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-static-assets-'));
+  it('selects the public asset directory for an explicitly static project as backend sources are added', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-static-assets-'));
     tempDirs.push(root);
-    mkdirSync(join(root, 'workflows'));
-    writeFileSync(join(root, 'workflows', 'chart.svg'), '<svg/>');
-    writeFileSync(join(root, 'index.html'), '<main/>');
+    await mkdir(join(root, 'workflows'));
+    await writeFile(join(root, 'workflows', 'chart.svg'), '<svg/>');
+    await writeFile(join(root, 'index.html'), '<main/>');
     const config = { inference: { appType: 'static' as const } };
     expect(resolveStaticDeployPreset(root, config)?.outputDir).toBe(root);
-    writeFileSync(
+    await writeFile(
       join(root, 'workflows/job.ts'),
       "import { defineWorkflow } from 'void/workflows'; export default defineWorkflow({async run() {}})",
     );
     expect(resolveStaticDeployPreset(root, config)?.outputDir).toBe(toSlash(join(root, 'dist')));
-    mkdirSync(join(root, 'routes'));
-    writeFileSync(
+    await mkdir(join(root, 'routes'));
+    await writeFile(
       join(root, 'vite.config.ts'),
       "import { voidPlugin } from 'void'; export default { plugins: [voidPlugin()] };",
     );
-    writeFileSync(
+    await writeFile(
       join(root, 'package.json'),
       JSON.stringify({ scripts: { build: 'vite build' }, devDependencies: { vite: 'latest' } }),
     );
@@ -453,10 +454,10 @@ describe('resolveStaticDeployPreset', () => {
       outputDir: toSlash(join(root, 'dist/client')),
     });
   });
-  it('treats --dir as a static deploy override even in framework-shaped projects', () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-test-'));
+  it('treats --dir as a static deploy override even in framework-shaped projects', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-test-'));
     tempDirs.push(root);
-    writeFileSync(
+    await writeFile(
       join(root, 'package.json'),
       JSON.stringify({ dependencies: { '@sveltejs/kit': 'latest' } }),
     );
@@ -468,10 +469,10 @@ describe('resolveStaticDeployPreset', () => {
     });
   });
 
-  it('treats explicit static app type as an override before framework detection', () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-test-'));
+  it('treats explicit static app type as an override before framework detection', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-test-'));
     tempDirs.push(root);
-    writeFileSync(
+    await writeFile(
       join(root, 'package.json'),
       JSON.stringify({ dependencies: { '@sveltejs/kit': 'latest' } }),
     );
@@ -483,10 +484,10 @@ describe('resolveStaticDeployPreset', () => {
     });
   });
 
-  it('does not classify ordinary framework auto-detection as a static override', () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-test-'));
+  it('does not classify ordinary framework auto-detection as a static override', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-test-'));
     tempDirs.push(root);
-    writeFileSync(
+    await writeFile(
       join(root, 'package.json'),
       JSON.stringify({ dependencies: { '@sveltejs/kit': 'latest', vite: 'latest' } }),
     );
@@ -496,60 +497,60 @@ describe('resolveStaticDeployPreset', () => {
 });
 
 describe('resolveWorkerDirName', () => {
-  it('returns preset worker subdir for react-router', () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-test-'));
+  it('returns preset worker subdir for react-router', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-test-'));
     tempDirs.push(root);
     const buildDir = join(root, 'build');
-    mkdirSync(join(buildDir, 'server'), { recursive: true });
+    await mkdir(join(buildDir, 'server'), { recursive: true });
 
     expect(resolveWorkerDirName(buildDir, FRAMEWORK_PRESETS['react-router'])).toBe('server');
   });
 
-  it('returns preset worker subdir for tanstack-start', () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-test-'));
+  it('returns preset worker subdir for tanstack-start', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-test-'));
     tempDirs.push(root);
     const dist = join(root, 'dist');
-    mkdirSync(join(dist, 'server'), { recursive: true });
+    await mkdir(join(dist, 'server'), { recursive: true });
 
     expect(resolveWorkerDirName(dist, FRAMEWORK_PRESETS['tanstack-start'])).toBe('server');
   });
 
-  it('probes for ssr/ without a preset', () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-test-'));
+  it('probes for ssr/ without a preset', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-test-'));
     tempDirs.push(root);
     const dist = join(root, 'dist');
-    mkdirSync(join(dist, 'ssr'), { recursive: true });
+    await mkdir(join(dist, 'ssr'), { recursive: true });
 
     expect(resolveWorkerDirName(dist)).toBe('ssr');
   });
 
-  it('throws with framework-specific message when worker dir missing', () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-test-'));
+  it('throws with framework-specific message when worker dir missing', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-test-'));
     tempDirs.push(root);
     const buildDir = join(root, 'build');
-    mkdirSync(buildDir, { recursive: true });
+    await mkdir(buildDir, { recursive: true });
 
     expect(() => resolveWorkerDirName(buildDir, FRAMEWORK_PRESETS['react-router'])).toThrow(
       "deploy: Worker output 'build/server' not found",
     );
   });
 
-  it('uses the resolved build command when worker output is missing', () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-test-'));
+  it('uses the resolved build command when worker output is missing', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-test-'));
     tempDirs.push(root);
     const dist = join(root, 'dist');
-    mkdirSync(dist, { recursive: true });
+    await mkdir(dist, { recursive: true });
 
     expect(() => resolveWorkerDirName(dist, FRAMEWORK_PRESETS.sveltekit, 'vp build')).toThrow(
       "Run 'vp build' first.",
     );
   });
 
-  it('throws when no worker dir exists without preset', () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-test-'));
+  it('throws when no worker dir exists without preset', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-test-'));
     tempDirs.push(root);
     const dist = join(root, 'dist');
-    mkdirSync(dist, { recursive: true });
+    await mkdir(dist, { recursive: true });
 
     expect(() => resolveWorkerDirName(dist)).toThrow('Worker output not found');
   });
@@ -557,16 +558,16 @@ describe('resolveWorkerDirName', () => {
 
 describe('generateDeployWrapperIfNeeded', () => {
   it('wraps class-a framework worker output when migrations are present', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-test-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-test-'));
     tempDirs.push(root);
     const workerDir = join(root, 'dist', 'server');
-    mkdirSync(workerDir, { recursive: true });
-    writeFileSync(
+    await mkdir(workerDir, { recursive: true });
+    await writeFile(
       join(workerDir, 'index.js'),
       'export default { fetch() { return Response.json({ status: 500, unhandled: true, message: "HTTPError" }, { status: 500 }); } };',
     );
-    mkdirSync(join(root, 'db', 'migrations'), { recursive: true });
-    writeFileSync(join(root, 'db', 'migrations', '001_init.sql'), 'CREATE TABLE users (id INT);');
+    await mkdir(join(root, 'db', 'migrations'), { recursive: true });
+    await writeFile(join(root, 'db', 'migrations', '001_init.sql'), 'CREATE TABLE users (id INT);');
 
     const wrapped = await generateDeployWrapperIfNeeded(root, workerDir, 'index.js', {
       crons: [],
@@ -576,13 +577,13 @@ describe('generateDeployWrapperIfNeeded', () => {
     });
 
     expect(wrapped).toBe(true);
-    expect(existsSync(join(workerDir, '__original.js'))).toBe(true);
-    expect(existsSync(join(workerDir, '__void_migration_handler.mjs'))).toBe(true);
-    const wrapper = readFileSync(join(workerDir, 'index.js'), 'utf8');
+    expect(await pathExists(join(workerDir, '__original.js'))).toBe(true);
+    expect(await pathExists(join(workerDir, '__void_migration_handler.mjs'))).toBe(true);
+    const wrapper = await readFile(join(workerDir, 'index.js'), 'utf8');
     expect(wrapper).toContain('import original from "./__original.js"');
     expect(wrapper).toContain('createMigrationHandler');
     expect(wrapper).toContain('/__void/migrate');
-    const handler = readFileSync(join(workerDir, '__void_migration_handler.mjs'), 'utf8');
+    const handler = await readFile(join(workerDir, '__void_migration_handler.mjs'), 'utf8');
     expect(handler).toContain('VALUES ($1, $2)');
   });
 });

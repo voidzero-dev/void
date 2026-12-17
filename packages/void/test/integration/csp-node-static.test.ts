@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type spawn from 'cross-spawn';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
@@ -22,10 +22,10 @@ describe('csp on a Node build', () => {
   let child: ReturnType<typeof spawn>;
 
   beforeAll(async () => {
-    playground = createIsolatedPlayground(repository, 'playground/node-app');
+    playground = await createIsolatedPlayground(repository, 'playground/node-app');
     const root = playground.root;
     const config = readConfig(root);
-    writeFileSync(
+    await writeFile(
       join(root, 'void.config.ts'),
       renderVoidConfig({
         ...config,
@@ -35,8 +35,8 @@ describe('csp on a Node build', () => {
         routing: { ...config.routing, headers: { '/static.html': ['Set-Cookie: seen=1; Path=/'] } },
       }),
     );
-    mkdirSync(join(root, 'public'), { recursive: true });
-    writeFileSync(join(root, 'public/static.html'), STATIC_HTML);
+    await mkdir(join(root, 'public'), { recursive: true });
+    await writeFile(join(root, 'public/static.html'), STATIC_HTML);
     await execFileAsync('vp', ['build'], { cwd: root, stdio: 'pipe' });
     const server = await startServer((port) => {
       child = spawnTestServer(process.execPath, ['dist/ssr/index.js'], {

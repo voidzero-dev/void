@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
@@ -47,20 +47,20 @@ const EXPECTED_SQL =
 describe('void db export → stdout', () => {
   const roots: Array<string> = [];
 
-  afterEach(() => {
+  afterEach(async () => {
     vi.restoreAllMocks();
     for (const root of roots.splice(0, roots.length)) {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('streams pure SQL to stdout without a command banner or stderr noise', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-db-export-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-db-export-'));
     roots.push(root);
-    writeFileSync(join(root, 'package.json'), JSON.stringify({ dependencies: { void: '*' } }));
-    writeFileSync(join(root, 'void.json'), JSON.stringify({}));
+    await writeFile(join(root, 'package.json'), JSON.stringify({ dependencies: { void: '*' } }));
+    await writeFile(join(root, 'void.json'), JSON.stringify({}));
     const dbFile = join(root, 'local.sqlite');
-    writeFileSync(dbFile, '');
+    await writeFile(dbFile, '');
     shared.dbPath = dbFile;
 
     const { runDbCommand } = await import('../../src/cli/db.ts');

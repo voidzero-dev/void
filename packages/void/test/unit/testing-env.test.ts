@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vite-plus/test';
@@ -17,19 +17,19 @@ const envs: Array<TestEnv> = [];
 afterEach(async () => {
   await Promise.all(envs.splice(0).map((env) => env.dispose()));
   for (const root of roots.splice(0)) {
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 });
 
-function project(files: Record<string, string>): string {
-  const root = mkdtempSync(join(tmpdir(), 'void-testing-'));
+async function project(files: Record<string, string>): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), 'void-testing-'));
   roots.push(root);
   for (const [path, contents] of Object.entries({
     'package.json': '{ "name": "fixture", "type": "module" }',
     ...files,
   })) {
-    mkdirSync(dirname(join(root, path)), { recursive: true });
-    writeFileSync(join(root, path), contents);
+    await mkdir(dirname(join(root, path)), { recursive: true });
+    await writeFile(join(root, path), contents);
   }
   return root;
 }
@@ -97,7 +97,7 @@ const user = {
 describe('createTestEnv', () => {
   it('applies migrations to D1 and serves void/db, void/kv and void/storage', async () => {
     const t = await start(
-      project({
+      await project({
         ...NOTES_MIGRATIONS,
         'routes/notes.ts': `import { db } from 'void/db';
 import { kv } from 'void/kv';
@@ -131,7 +131,7 @@ export const GET = () => Response.json({ db, kv, storage });
   });
 
   it('gives each run() its own request scope', async () => {
-    const t = await start(project(NOTES_MIGRATIONS));
+    const t = await start(await project(NOTES_MIGRATIONS));
     const first = await t.run(async () => {
       const fresh = getBookmark() === null;
       setSession('first-primary');
@@ -147,7 +147,7 @@ export const GET = () => Response.json({ db, kv, storage });
   });
 
   it('starts request locals fresh in each run()', async () => {
-    const t = await start(project(NOTES_MIGRATIONS));
+    const t = await start(await project(NOTES_MIGRATIONS));
     const visits = requestLocal(() => ({ count: 0 }));
     const visit = () =>
       t.run(async () => {
@@ -160,8 +160,8 @@ export const GET = () => Response.json({ db, kv, storage });
   });
 
   it('gives a nested run() its own request scope and env', async () => {
-    const outer = await start(project(NOTES_MIGRATIONS));
-    const inner = await start(project(NOTES_MIGRATIONS));
+    const outer = await start(await project(NOTES_MIGRATIONS));
+    const inner = await start(await project(NOTES_MIGRATIONS));
     await inner.run(() => db.run(sql`update notes set text = 'inner'`));
 
     const result = await outer.run(async () => {
@@ -179,7 +179,7 @@ export const GET = () => Response.json({ db, kv, storage });
   }, 20_000);
 
   it('sets the user and session only inside run()', async () => {
-    const t = await start(project({}));
+    const t = await start(await project({}));
     const state = { user, session: { id: 's1', userId: 'u1' } } as unknown as AuthState;
 
     expect(await t.run(() => getUser(), { user })).toEqual(user);
@@ -192,13 +192,13 @@ export const GET = () => Response.json({ db, kv, storage });
 
   it('creates only the bindings the app uses', async () => {
     const kvOnly = await start(
-      project({
+      await project({
         'routes/index.ts': "import { kv } from 'void/kv';\nexport const GET = () => kv;\n",
       }),
     );
     expect(Object.keys(kvOnly.env)).toEqual(['KV']);
 
-    const none = await start(project({}), { API_KEY: 'test' });
+    const none = await start(await project({}), { API_KEY: 'test' });
     expect(none.env).toEqual({ API_KEY: 'test' });
     expect(await none.run(() => 'ran')).toBe('ran');
   });
@@ -206,7 +206,7 @@ export const GET = () => Response.json({ db, kv, storage });
   it('uses configured binding names and lets vars replace a binding', async () => {
     const fake = { get: async () => 'fake' };
     const t = await start(
-      project({
+      await project({
         'void.config.ts': `export default { inference: { bindings: { db: 'APP_DB', kv: true } } };\n`,
         ...NOTES_MIGRATIONS,
       }),
@@ -219,7 +219,7 @@ export const GET = () => Response.json({ db, kv, storage });
 
   it('reset() empties every binding in place and applies migrations again', async () => {
     const t = await start(
-      project({
+      await project({
         ...NOTES_MIGRATIONS,
         'db/migrations/0003_tags.sql': `CREATE TABLE tags (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -259,7 +259,7 @@ export const GET = () => [kv, storage];
   });
 
   it('reset() deletes rows, restarts IDs and keeps the migrated schema', async () => {
-    const t = await start(project(AUTHORS_PROJECT));
+    const t = await start(await project(AUTHORS_PROJECT));
     const database = t.env.DB as D1Database;
     // A rebuilt schema would lose this row along with the migration records.
     await database
@@ -292,7 +292,7 @@ export const GET = () => [kv, storage];
   });
 
   it('reset() rebuilds the schema when a test changed it', async () => {
-    const t = await start(project(AUTHORS_PROJECT));
+    const t = await start(await project(AUTHORS_PROJECT));
     const database = t.env.DB as D1Database;
     await database
       .prepare("insert into _void_migrations (name, applied_at) values ('dropped', 0)")
@@ -318,7 +318,7 @@ export const GET = () => [kv, storage];
 
   it('reset() rebuilds a schema with triggers', async () => {
     const t = await start(
-      project({
+      await project({
         'db/migrations/0001_invoices.sql': `CREATE TABLE invoices (id INTEGER PRIMARY KEY);
 --> statement-breakpoint
 CREATE TABLE audit (invoice_id INTEGER NOT NULL);
@@ -340,7 +340,7 @@ END;
 
   it('reset() restores AUTOINCREMENT counters to where the migrations left them', async () => {
     const t = await start(
-      project({
+      await project({
         'db/migrations/0001_tickets.sql': `CREATE TABLE tickets (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT);
 --> statement-breakpoint
 INSERT INTO tickets (id, title) VALUES (1024, 'reserved');
@@ -361,7 +361,7 @@ DELETE FROM tickets;
 
   it('reset() empties app tables whose names look internal', async () => {
     const t = await start(
-      project({
+      await project({
         'db/migrations/0001_events.sql': 'CREATE TABLE _void_events (id INTEGER PRIMARY KEY);\n',
       }),
     );
@@ -375,7 +375,7 @@ DELETE FROM tickets;
 
   it('creates bindings declared in a Wrangler config', async () => {
     const t = await start(
-      project({
+      await project({
         'wrangler.jsonc': `{
   // Declared by hand, not inferred from source.
   "kv_namespaces": [{ "binding": "CACHE", "id": "local" }],
@@ -391,7 +391,7 @@ DELETE FROM tickets;
   });
 
   it('creates the Better Auth tables when auth is configured', async () => {
-    const t = await start(project({ 'void.config.ts': 'export default { auth: {} };\n' }));
+    const t = await start(await project({ 'void.config.ts': 'export default { auth: {} };\n' }));
     const tables = await (t.env.DB as D1Database)
       .prepare("select name from sqlite_master where type = 'table' order by name")
       .all<{ name: string }>();
@@ -408,11 +408,11 @@ DELETE FROM tickets;
   it('reports a failed migration and stops after dispose', async () => {
     await expect(
       createTestEnv({
-        root: project({ 'db/migrations/0001_bad.sql': 'CREATE TABLE (;\n' }),
+        root: await project({ 'db/migrations/0001_bad.sql': 'CREATE TABLE (;\n' }),
       }),
     ).rejects.toThrow(/migration 0001_bad\.sql failed/);
 
-    const t = await createTestEnv({ root: project(NOTES_MIGRATIONS) });
+    const t = await createTestEnv({ root: await project(NOTES_MIGRATIONS) });
     await t.dispose();
     await expect(t.run(() => 'late')).rejects.toThrow(/disposed/);
   });

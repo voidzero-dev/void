@@ -1,6 +1,6 @@
 import type { ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
-import { writeFileSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
@@ -30,7 +30,7 @@ describe('playground/pg-api-test', () => {
   let child: ChildProcess | undefined;
 
   beforeAll(async () => {
-    fixture = createIsolatedPlayground(ROOT, 'playground/pg-api-test');
+    fixture = await createIsolatedPlayground(ROOT, 'playground/pg-api-test');
     pglite = new PGlite();
     await pglite.exec(
       'CREATE TABLE users (id SERIAL PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL UNIQUE);',
@@ -45,7 +45,7 @@ describe('playground/pg-api-test', () => {
     pgServer.listen(0);
     await once(pgServer, 'listening');
     const { port } = pgServer.address() as AddressInfo;
-    writeFileSync(
+    await writeFile(
       join(fixture.root, '.env'),
       `DATABASE_URL=postgresql://postgres@127.0.0.1:${port}/postgres\n`,
     );

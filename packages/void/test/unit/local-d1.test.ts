@@ -1,10 +1,11 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { toSlash } from 'pathslash';
 import { resolveConfig } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
+import { pathExists } from '../../../../test/path-exists.ts';
 import { getLocalD1Target } from '../../src/cli/db.ts';
 import { materializeCloudflareConfig } from '../../src/cloudflare-config.ts';
 import { voidPlugin } from '../../src/index.ts';
@@ -15,17 +16,17 @@ import { cloudflare } from '../../src/plugin-cloudflare.ts';
 
 const roots: Array<string> = [];
 
-function createRoot(): string {
-  const root = mkdtempSync(join(tmpdir(), 'void-local-d1-'));
+async function createRoot(): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), 'void-local-d1-'));
   roots.push(root);
-  writeFileSync(join(root, 'package.json'), JSON.stringify({ type: 'module' }));
+  await writeFile(join(root, 'package.json'), JSON.stringify({ type: 'module' }));
   return root;
 }
 
-function writeMigration(root: string): void {
+async function writeMigration(root: string): Promise<void> {
   const migrationsDir = join(root, 'db', 'migrations');
-  mkdirSync(migrationsDir, { recursive: true });
-  writeFileSync(
+  await mkdir(migrationsDir, { recursive: true });
+  await writeFile(
     join(migrationsDir, '0001_users.sql'),
     'CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL);',
   );
@@ -48,17 +49,17 @@ async function runGeneratedMigrationPlugin(plugins: ReturnType<typeof voidPlugin
   await (configureServer as (server: unknown) => Promise<void>).call({}, { environments: {} });
 }
 
-afterEach(() => {
+afterEach(async () => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   for (const root of roots.splice(0, roots.length)) {
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 });
 
 describe('local D1 identity', () => {
-  it('keeps the unconfigured Void default on local/.void', () => {
-    const root = createRoot();
+  it('keeps the unconfigured Void default on local/.void', async () => {
+    const root = await createRoot();
 
     expect(resolveLocalD1Target(root)).toMatchObject({
       bindingName: 'DB',
@@ -67,9 +68,9 @@ describe('local D1 identity', () => {
     });
   });
 
-  it('selects the configured binding exactly and gives its preview ID precedence', () => {
-    const root = createRoot();
-    writeFileSync(
+  it('selects the configured binding exactly and gives its preview ID precedence', async () => {
+    const root = await createRoot();
+    await writeFile(
       join(root, 'wrangler.jsonc'),
       JSON.stringify({
         d1_databases: [
@@ -89,8 +90,8 @@ describe('local D1 identity', () => {
     });
   });
 
-  it('selects the named environment without inheriting top-level D1 bindings', () => {
-    const root = createRoot();
+  it('selects the named environment without inheriting top-level D1 bindings', async () => {
+    const root = await createRoot();
     vi.stubEnv('CLOUDFLARE_ENV', 'staging');
     for (const [stagingD1, expected] of [
       [[{ binding: 'DB', database_id: 'staging', preview_database_id: 'preview' }], 'preview'],
@@ -98,7 +99,7 @@ describe('local D1 identity', () => {
       [[{ binding: 'OTHER', database_id: 'secondary' }], 'local'],
       [undefined, 'local'],
     ] as const) {
-      writeFileSync(
+      await writeFile(
         join(root, 'wrangler.jsonc'),
         JSON.stringify({
           d1_databases: [
@@ -111,9 +112,9 @@ describe('local D1 identity', () => {
     }
   });
 
-  it('fails instead of choosing among duplicate configured bindings', () => {
-    const root = createRoot();
-    writeFileSync(
+  it('fails instead of choosing among duplicate configured bindings', async () => {
+    const root = await createRoot();
+    await writeFile(
       join(root, 'wrangler.jsonc'),
       JSON.stringify({
         d1_databases: [
@@ -126,18 +127,18 @@ describe('local D1 identity', () => {
     expect(() => resolveLocalD1Target(root)).toThrow('binding "DB" is declared 2 times');
   });
 
-  it('rereads the configured ID while retaining the plugin persistence directory', () => {
-    const root = createRoot();
+  it('rereads the configured ID while retaining the plugin persistence directory', async () => {
+    const root = await createRoot();
     const customPersistRoot = join(root, 'custom-state');
     const configPath = join(root, 'wrangler.jsonc');
     writeLocalD1PersistState(root, customPersistRoot);
-    writeFileSync(
+    await writeFile(
       configPath,
       JSON.stringify({ d1_databases: [{ binding: 'DB', database_id: 'old-id' }] }),
     );
     const oldTarget = getLocalD1Target(root);
 
-    writeFileSync(
+    await writeFile(
       configPath,
       JSON.stringify({ d1_databases: [{ binding: 'DB', database_id: 'new-id' }] }),
     );
@@ -149,13 +150,13 @@ describe('local D1 identity', () => {
   });
 
   it('runs generated migrations and CLI reads against the configured local database', async () => {
-    const root = createRoot();
-    writeMigration(root);
-    writeFileSync(
+    const root = await createRoot();
+    await writeMigration(root);
+    await writeFile(
       join(root, 'void.json'),
       JSON.stringify({ inference: { bindings: { db: 'APP_DATABASE' } } }),
     );
-    writeFileSync(
+    await writeFile(
       join(root, 'wrangler.jsonc'),
       JSON.stringify({
         compatibility_date: '2026-02-24',
@@ -181,7 +182,7 @@ describe('local D1 identity', () => {
       databaseId: 'preview-app-id',
       persistRoot: toSlash(join(root, '.void')),
     });
-    expect(existsSync(cliTarget.databasePath)).toBe(true);
+    expect(await pathExists(cliTarget.databasePath)).toBe(true);
     expect(await getApplicationTables(cliTarget.databasePath)).toContain('users');
 
     // Read the migrated database through the local runtime's D1 binding.
@@ -210,16 +211,16 @@ describe('local D1 identity', () => {
   }, 30_000);
 
   it('creates the local auth schema in the configured database', async () => {
-    const root = createRoot();
-    writeFileSync(join(root, 'void.json'), JSON.stringify({ auth: { providers: ['google'] } }));
-    writeFileSync(
+    const root = await createRoot();
+    await writeFile(join(root, 'void.json'), JSON.stringify({ auth: { providers: ['google'] } }));
+    await writeFile(
       join(root, 'wrangler.jsonc'),
       JSON.stringify({
         compatibility_date: '2026-02-24',
         d1_databases: [{ binding: 'DB', database_id: 'auth-database-id' }],
       }),
     );
-    mkdirSync(dirname(resolveLocalD1Target(root).databasePath), { recursive: true });
+    await mkdir(dirname(resolveLocalD1Target(root).databasePath), { recursive: true });
     vi.spyOn(process, 'cwd').mockReturnValue(root);
 
     await runGeneratedMigrationPlugin(voidPlugin());
@@ -232,12 +233,12 @@ describe('local D1 identity', () => {
   });
 
   it('shares a canonical custom persistence path and rejects stale plugin state', async () => {
-    const root = createRoot();
+    const root = await createRoot();
     const customPersistRoot = join(root, 'state', 'miniflare');
     const viteConfigPath = join(root, 'vite.config.ts');
-    writeFileSync(viteConfigPath, 'export default {}');
-    writeMigration(root);
-    writeFileSync(
+    await writeFile(viteConfigPath, 'export default {}');
+    await writeMigration(root);
+    await writeFile(
       join(root, 'wrangler.jsonc'),
       JSON.stringify({
         compatibility_date: '2026-02-24',
@@ -250,10 +251,10 @@ describe('local D1 identity', () => {
 
     const cliTarget = getLocalD1Target(root);
     expect(cliTarget.persistRoot).toBe(toSlash(customPersistRoot));
-    expect(existsSync(cliTarget.databasePath)).toBe(true);
+    expect(await pathExists(cliTarget.databasePath)).toBe(true);
     expect(await getApplicationTables(cliTarget.databasePath)).toContain('users');
 
-    writeFileSync(viteConfigPath, 'export default { changed: true }');
+    await writeFile(viteConfigPath, 'export default { changed: true }');
     expect(() => getLocalD1Target(root)).toThrow('persistence configuration changed');
     expect(() => getLocalD1Target(root)).toThrow('Start the dev server to refresh it');
 
@@ -282,14 +283,17 @@ describe('local D1 identity', () => {
   });
 
   it('uses the same binding-name D1 ID in dev server config as resolveLocalD1Target when database_id is omitted', async () => {
-    const root = createRoot();
-    writeFileSync(join(root, 'package.json'), JSON.stringify({ type: 'module', name: 'd1-repro' }));
-    writeFileSync(
+    const root = await createRoot();
+    await writeFile(
+      join(root, 'package.json'),
+      JSON.stringify({ type: 'module', name: 'd1-repro' }),
+    );
+    await writeFile(
       join(root, 'void.config.ts'),
       "export default { cloudflare: { d1_databases: [{ binding: 'DB', database_name: 'repro' },{ binding: 'OTHER', database_name:'other', database_id:'other-prod', preview_database_id:'other-preview' }] } };\n",
     );
-    mkdirSync(join(root, 'src'), { recursive: true });
-    writeFileSync(
+    await mkdir(join(root, 'src'), { recursive: true });
+    await writeFile(
       join(root, 'src/entry.ts'),
       'export default { fetch() { return new Response("ok"); } };\n',
     );

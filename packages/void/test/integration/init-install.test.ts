@@ -1,18 +1,10 @@
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  readdirSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { spawnAsync } from '../../../../test/child-process.ts';
+import { pathExists } from '../../../../test/path-exists.ts';
 import { commandInProject } from '../../src/cli/init-shell.ts';
 import { installProjectDependencies, resolveProjectInstall } from '../../src/cli/init.ts';
 import { SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES } from '../../src/cli/template.ts';
@@ -21,11 +13,11 @@ let root: string;
 let bin: string;
 let callsFile: string;
 
-function executable(name: string, status = 0, body?: string): void {
+async function executable(name: string, status = 0, body?: string): Promise<void> {
   const script = join(bin, `${name}.cjs`);
   const defaultBody = `process.stdout.write(${JSON.stringify(`${name}: resolving packages\n`)});
 process.stderr.write(${JSON.stringify(`${name}: registry unreachable\n`)});`;
-  writeFileSync(
+  await writeFile(
     script,
     `const { appendFileSync } = require('node:fs');
 appendFileSync(${JSON.stringify(callsFile)}, JSON.stringify({ command: ${JSON.stringify(name)}, args: process.argv.slice(2), cwd: process.cwd() }) + '\\n');
@@ -36,11 +28,15 @@ process.exitCode = process.argv.includes('--version') ? 0 : ${status};
 `,
   );
   if (process.platform === 'win32') {
-    writeFileSync(join(bin, `${name}.cmd`), `@"${process.execPath}" "${script}" %*\r\n`);
+    await writeFile(join(bin, `${name}.cmd`), `@"${process.execPath}" "${script}" %*\r\n`);
   } else {
-    writeFileSync(join(bin, name), `#!${process.execPath}\nrequire(${JSON.stringify(script)});\n`, {
-      mode: 0o755,
-    });
+    await writeFile(
+      join(bin, name),
+      `#!${process.execPath}\nrequire(${JSON.stringify(script)});\n`,
+      {
+        mode: 0o755,
+      },
+    );
   }
 }
 
@@ -48,8 +44,8 @@ function npmRejection(reason: string): string {
   return `npm error code EBADDEVENGINES\nnpm error EBADDEVENGINES ${reason}`;
 }
 
-function calls(): Array<unknown> {
-  return readFileSync(callsFile, 'utf8')
+async function calls(): Promise<Array<unknown>> {
+  return (await readFile(callsFile, 'utf8'))
     .trim()
     .split('\n')
     .map((line): unknown => JSON.parse(line));
@@ -73,14 +69,14 @@ function install(
   return installProjectDependencies(directory, resolveProjectInstall(directory, packageManager));
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   // The fake installers print, and init prints their output when they fail.
   vi.spyOn(process.stdout, 'write').mockReturnValue(true);
-  root = realpathSync(mkdtempSync(join(tmpdir(), 'void-init-install-')));
+  root = await realpath(await mkdtemp(join(tmpdir(), 'void-init-install-')));
   bin = join(root, 'bin');
   callsFile = join(root, 'calls.jsonl');
-  mkdirSync(bin);
-  writeFileSync(
+  await mkdir(bin);
+  await writeFile(
     join(root, 'package.json'),
     JSON.stringify({
       private: true,
@@ -92,24 +88,24 @@ beforeEach(() => {
   vi.stubEnv('PATH', bin);
 });
 
-afterEach(() => {
+afterEach(async () => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
-  rmSync(root, { recursive: true, force: true });
+  await rm(root, { recursive: true, force: true });
 });
 
 describe('init dependency installation (real subprocesses)', () => {
   it('uses Vite+ instead of delegating a pnpm 12 pin to an older global pnpm', async () => {
-    executable('vp');
-    executable('pnpm', 1);
+    await executable('vp');
+    await executable('pnpm', 1);
 
     await install(root);
 
-    expect(calls()).toEqual([
+    expect(await calls()).toEqual([
       { command: 'vp', args: ['--version'], cwd: root },
       { command: 'vp', args: ['install', '--no-frozen-lockfile'], cwd: root },
     ]);
-    expect(JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).packageManager).toBe(
+    expect(JSON.parse(await readFile(join(root, 'package.json'), 'utf8')).packageManager).toBe(
       'pnpm@12.4.1',
     );
   });
@@ -117,16 +113,16 @@ describe('init dependency installation (real subprocesses)', () => {
   it.each(['1.6.0', '^1.3.0'])(
     'bootstraps the project-selected Vite+ %s without a local or global vp',
     async (version) => {
-      const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+      const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
       pkg.devDependencies['vite-plus'] = version;
-      writeFileSync(join(root, 'package.json'), JSON.stringify(pkg));
-      executable('npx');
-      executable('pnpm', 1);
+      await writeFile(join(root, 'package.json'), JSON.stringify(pkg));
+      await executable('npx');
+      await executable('pnpm', 1);
 
       await install(root);
 
       // Assert the received argv: Windows cmd.exe must preserve the semver caret.
-      expect(calls()).toEqual([
+      expect(await calls()).toEqual([
         {
           command: 'npx',
           args: [
@@ -150,15 +146,15 @@ describe('init dependency installation (real subprocesses)', () => {
     const npmrc = 'registry=https://registry.example/\nworkspaces=true\n';
     const snapshot = join(root, 'bootstrap.json');
     const mismatch = npmRejection(reason).replaceAll('npm error', 'npm \u001b[31merror\u001b[0m');
-    mkdirSync(join(app, '.void'), { recursive: true });
-    writeFileSync(join(app, 'package.json'), readFileSync(join(root, 'package.json')));
-    writeFileSync(join(root, 'package.json'), JSON.stringify({ workspaces: ['packages/*'] }));
-    writeFileSync(join(root, '.npmrc'), npmrc);
-    writeFileSync(join(app, '.npmrc'), 'registry=https://wrong.example/\n');
+    await mkdir(join(app, '.void'), { recursive: true });
+    await writeFile(join(app, 'package.json'), await readFile(join(root, 'package.json')));
+    await writeFile(join(root, 'package.json'), JSON.stringify({ workspaces: ['packages/*'] }));
+    await writeFile(join(root, '.npmrc'), npmrc);
+    await writeFile(join(app, '.npmrc'), 'registry=https://wrong.example/\n');
     vi.stubEnv('npm_config_workspace', 'app');
     vi.stubEnv('NPM_CONFIG_WORKSPACE', 'app');
-    executable('npm', 0, `console.log(${JSON.stringify(root)});`);
-    executable(
+    await executable('npm', 0, `console.log(${JSON.stringify(root)});`);
+    await executable(
       'npx',
       status,
       `const { readFileSync, writeFileSync } = require('node:fs');
@@ -187,9 +183,9 @@ console.error('Retry output');
       expect(report.unfinished).toContain('node .void/retry-npm-install.cjs');
     }
     expect(output()).not.toContain('EBADDEVENGINES');
-    const copied = JSON.parse(readFileSync(snapshot, 'utf8'));
+    const copied = JSON.parse(await readFile(snapshot, 'utf8'));
     const args = ['--yes', '--package=vite-plus@^1.3.0', 'vp', 'install', '--no-frozen-lockfile'];
-    expect(calls()).toEqual([
+    expect(await calls()).toEqual([
       { command: 'npx', args, cwd: app },
       { command: 'npm', args: ['--force', '--workspaces=null', 'prefix'], cwd: app },
       {
@@ -200,14 +196,14 @@ console.error('Retry output');
     ]);
     expect(copied.npmrc).toBe(npmrc);
     expect(copied.selectors).toEqual([null, null]);
-    expect(existsSync(copied.prefix)).toBe(false);
+    expect(await pathExists(copied.prefix)).toBe(false);
     const recoveryScript = join(app, '.void/retry-npm-install.cjs');
     if (status !== 0) {
       // Use the live workspace config after the user has repaired the install.
       const repaired = npmrc + 'fetch-retries=0\n';
-      writeFileSync(join(root, '.npmrc'), repaired);
-      expect(readFileSync(recoveryScript, 'utf8')).not.toContain('registry.example');
-      executable(
+      await writeFile(join(root, '.npmrc'), repaired);
+      expect(await readFile(recoveryScript, 'utf8')).not.toContain('registry.example');
+      await executable(
         'npx',
         0,
         `
@@ -223,29 +219,29 @@ writeFileSync(${JSON.stringify(snapshot)}, JSON.stringify({ prefix, npmrc, selec
         encoding: 'utf8',
       });
       expect(recovery.status, recovery.stderr).toBe(0);
-      const retry = JSON.parse(readFileSync(snapshot, 'utf8'));
+      const retry = JSON.parse(await readFile(snapshot, 'utf8'));
       expect(retry.npmrc).toBe(repaired);
       expect(retry.selectors).toEqual([null, null]);
-      expect(existsSync(retry.prefix)).toBe(false);
+      expect(await pathExists(retry.prefix)).toBe(false);
     }
-    expect(existsSync(recoveryScript)).toBe(false);
+    expect(await pathExists(recoveryScript)).toBe(false);
   });
 
   it('reports a runtime engine mismatch after one attempt', async () => {
     const rejection = npmRejection('Invalid devEngines.runtime');
-    executable('npx', 1, `console.error(${JSON.stringify(rejection)});`);
-    executable('npm', 0, `console.log(${JSON.stringify(root)});`);
+    await executable('npx', 1, `console.error(${JSON.stringify(rejection)});`);
+    await executable('npm', 0, `console.log(${JSON.stringify(root)});`);
 
     await expect(install(root)).rejects.toThrow('vp install failed with exit code 1');
     expect(output()).toContain(rejection);
-    expect(calls()).toHaveLength(1);
+    expect(await calls()).toHaveLength(1);
   });
 
   it('reports a nested npm error without repeating postinstall', async () => {
     const marker = join(root, 'postinstall.txt');
     const rejection = npmRejection('Invalid devEngines.packageManager');
-    executable('npm', 0, `console.log(${JSON.stringify(root)});`);
-    executable(
+    await executable('npm', 0, `console.log(${JSON.stringify(root)});`);
+    await executable(
       'npx',
       1,
       `console.log('> fixture postinstall');
@@ -255,27 +251,27 @@ console.error('npm error code 1');`,
     );
 
     await expect(install(root)).rejects.toThrow('vp install failed with exit code 1');
-    expect(readFileSync(marker, 'utf8')).toBe('ran\n');
+    expect(await readFile(marker, 'utf8')).toBe('ran\n');
     expect(output()).toContain(rejection);
-    expect(calls()).toHaveLength(1);
+    expect(await calls()).toHaveLength(1);
   });
 
   it.each(['prefix lookup', 'npmrc copy'])(
     'reports the first failure when %s fails',
     async (phase) => {
       const temp = join(root, 'temporary directory');
-      mkdirSync(temp);
+      await mkdir(temp);
       vi.stubEnv(process.platform === 'win32' ? 'TEMP' : 'TMPDIR', temp);
       const rejection = npmRejection('Invalid devEngines.packageManager');
-      executable('npx', 1, `console.error(${JSON.stringify(rejection)});`);
-      executable(
+      await executable('npx', 1, `console.error(${JSON.stringify(rejection)});`);
+      await executable(
         'npm',
         phase === 'prefix lookup' ? 1 : 0,
         `console.log(${JSON.stringify(root)});
 console.error('prefix lookup output');`,
       );
       if (phase === 'npmrc copy') {
-        mkdirSync(join(root, '.npmrc'));
+        await mkdir(join(root, '.npmrc'));
       }
       const plan = resolveProjectInstall(root, 'pnpm');
       const hint = commandInProject(root, plan.manualCommand);
@@ -287,17 +283,17 @@ console.error('prefix lookup output');`,
       expect(output()).toContain(rejection);
       expect(output()).not.toContain('prefix lookup output');
       expect(report.unfinished).toBe(hint);
-      expect(calls()).toHaveLength(2);
-      expect(readdirSync(temp)).toEqual([]);
+      expect(await calls()).toHaveLength(2);
+      expect(await readdir(temp)).toEqual([]);
     },
   );
 
   it('reports a registry error from npx after one attempt', async () => {
-    executable('npx', 1);
+    await executable('npx', 1);
 
     await expect(install(root)).rejects.toThrow('vp install failed with exit code 1');
 
-    expect(calls()).toHaveLength(1);
+    expect(await calls()).toHaveLength(1);
     expect(output()).toContain('npx: registry unreachable');
   });
 
@@ -316,8 +312,8 @@ console.error('prefix lookup output');`,
     'bootstraps the Vite+ version from the %s workspace catalog (%s in %s)',
     async (manager, spec, location) => {
       const member = join(root, 'packages/app');
-      mkdirSync(member, { recursive: true });
-      writeFileSync(
+      await mkdir(member, { recursive: true });
+      await writeFile(
         join(member, 'package.json'),
         JSON.stringify({ devDependencies: { 'vite-plus': spec } }),
       );
@@ -328,22 +324,22 @@ console.error('prefix lookup output');`,
           : { catalogs: { [location.slice('catalogs.'.length)]: entries } };
       // YAML accepts JSON, so the YAML files can be written as JSON.
       if (manager === 'pnpm') {
-        writeFileSync(
+        await writeFile(
           join(root, 'pnpm-workspace.yaml'),
           JSON.stringify({ packages: ['packages/*'], ...catalogs }),
         );
       } else if (manager === 'bun') {
-        writeFileSync(
+        await writeFile(
           join(root, 'package.json'),
           JSON.stringify({ workspaces: { packages: ['packages/*'], ...catalogs } }),
         );
       } else {
-        writeFileSync(join(root, 'package.json'), JSON.stringify({ workspaces: ['packages/*'] }));
-        writeFileSync(join(root, '.yarnrc.yml'), JSON.stringify(catalogs));
+        await writeFile(join(root, 'package.json'), JSON.stringify({ workspaces: ['packages/*'] }));
+        await writeFile(join(root, '.yarnrc.yml'), JSON.stringify(catalogs));
       }
-      executable('npx');
+      await executable('npx');
       await install(member, manager);
-      expect(calls()).toEqual([
+      expect(await calls()).toEqual([
         {
           command: 'npx',
           args: ['--yes', '--package=vite-plus@1.6.0', 'vp', 'install', '--no-frozen-lockfile'],
@@ -355,18 +351,18 @@ console.error('prefix lookup output');`,
 
   it('bootstraps with the CLI’s own Vite+ version when the catalog entry is missing', async () => {
     const member = join(root, 'packages/app');
-    mkdirSync(member, { recursive: true });
-    writeFileSync(
+    await mkdir(member, { recursive: true });
+    await writeFile(
       join(member, 'package.json'),
       JSON.stringify({ devDependencies: { 'vite-plus': 'catalog:missing' } }),
     );
-    writeFileSync(
+    await writeFile(
       join(root, 'pnpm-workspace.yaml'),
       'packages: [packages/*]\ncatalog: { vite-plus: "1.6.0" }\n',
     );
-    executable('npx');
+    await executable('npx');
     await install(member);
-    expect(calls()).toEqual([
+    expect(await calls()).toEqual([
       {
         command: 'npx',
         args: [
@@ -382,19 +378,19 @@ console.error('prefix lookup output');`,
   });
 
   it('reports a Vite+ install failure without retrying through another installer', async () => {
-    executable('vp', 7);
-    executable('npx');
-    executable('pnpm', 1);
+    await executable('vp', 7);
+    await executable('npx');
+    await executable('pnpm', 1);
 
     await expect(install(root)).rejects.toThrow('vp install failed with exit code 7');
-    expect(calls()).toEqual([
+    expect(await calls()).toEqual([
       { command: 'vp', args: ['--version'], cwd: root },
       { command: 'vp', args: ['install', '--no-frozen-lockfile'], cwd: root },
     ]);
   });
 
   it('keeps the installer output off the terminal and returns how long it ran', async () => {
-    executable('vp');
+    await executable('vp');
 
     expect(await install(root)).toBeGreaterThan(0);
 
@@ -403,7 +399,7 @@ console.error('prefix lookup output');`,
   });
 
   it('prints what the installer wrote to stdout and stderr when it fails', async () => {
-    executable('vp', 7);
+    await executable('vp', 7);
 
     await expect(install(root)).rejects.toThrow('vp install failed with exit code 7');
 
@@ -418,33 +414,33 @@ console.error('prefix lookup output');`,
 
   it('uses an installed project-local Vite+ without requiring tools on PATH', async () => {
     const vitePlus = join(root, 'node_modules', 'vite-plus');
-    mkdirSync(join(vitePlus, 'bin'), { recursive: true });
-    writeFileSync(join(vitePlus, 'package.json'), JSON.stringify({ name: 'vite-plus' }));
-    executable('local-vp');
-    writeFileSync(join(vitePlus, 'bin', 'vp'), readFileSync(join(bin, 'local-vp.cjs'), 'utf8'));
+    await mkdir(join(vitePlus, 'bin'), { recursive: true });
+    await writeFile(join(vitePlus, 'package.json'), JSON.stringify({ name: 'vite-plus' }));
+    await executable('local-vp');
+    await writeFile(join(vitePlus, 'bin', 'vp'), await readFile(join(bin, 'local-vp.cjs'), 'utf8'));
 
     await install(root);
 
-    expect(calls()).toEqual([
+    expect(await calls()).toEqual([
       { command: 'local-vp', args: ['install', '--no-frozen-lockfile'], cwd: root },
     ]);
   });
 
   it('keeps plain Vite projects on their selected package manager', async () => {
-    writeFileSync(join(root, 'package.json'), JSON.stringify({ private: true }));
-    executable('vp', 1);
-    executable('pnpm');
+    await writeFile(join(root, 'package.json'), JSON.stringify({ private: true }));
+    await executable('vp', 1);
+    await executable('pnpm');
 
     await install(root);
 
-    expect(calls()).toEqual([
+    expect(await calls()).toEqual([
       { command: 'pnpm', args: ['install', '--no-frozen-lockfile'], cwd: root },
     ]);
   });
 
   describe('the command to install by hand', () => {
-    it('allows refreshing pnpm’s lockfile on a manual retry with vp', () => {
-      executable('vp');
+    it('allows refreshing pnpm’s lockfile on a manual retry with vp', async () => {
+      await executable('vp');
 
       expect(resolveProjectInstall(root, 'pnpm').manualCommand).toBe(
         'vp install --no-frozen-lockfile',
@@ -453,10 +449,13 @@ console.error('prefix lookup output');`,
 
     it('runs the project-local vp from a shell without vp on PATH', async () => {
       const vitePlus = join(root, 'node_modules', 'vite-plus');
-      mkdirSync(join(vitePlus, 'bin'), { recursive: true });
-      writeFileSync(join(vitePlus, 'package.json'), JSON.stringify({ name: 'vite-plus' }));
-      executable('local-vp');
-      writeFileSync(join(vitePlus, 'bin', 'vp'), readFileSync(join(bin, 'local-vp.cjs'), 'utf8'));
+      await mkdir(join(vitePlus, 'bin'), { recursive: true });
+      await writeFile(join(vitePlus, 'package.json'), JSON.stringify({ name: 'vite-plus' }));
+      await executable('local-vp');
+      await writeFile(
+        join(vitePlus, 'bin', 'vp'),
+        await readFile(join(bin, 'local-vp.cjs'), 'utf8'),
+      );
 
       const { manualCommand } = resolveProjectInstall(root, 'pnpm');
       const retry = await spawnAsync(manualCommand, {
@@ -467,7 +466,7 @@ console.error('prefix lookup output');`,
       });
 
       expect(retry.status, retry.stderr).toBe(0);
-      expect(calls()).toEqual([
+      expect(await calls()).toEqual([
         { command: 'local-vp', args: ['install', '--no-frozen-lockfile'], cwd: root },
       ]);
     });
@@ -476,19 +475,19 @@ console.error('prefix lookup output');`,
       ['1.6.0', 'vite-plus@1.6.0'],
       // A shell can read the caret as a pattern or as an escape.
       ['^1.3.0', process.platform === 'win32' ? '"vite-plus@^1.3.0"' : "'vite-plus@^1.3.0'"],
-    ])('gets Vite+ %s through npx without a local or global vp', (version, quoted) => {
-      const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+    ])('gets Vite+ %s through npx without a local or global vp', async (version, quoted) => {
+      const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
       pkg.devDependencies['vite-plus'] = version;
-      writeFileSync(join(root, 'package.json'), JSON.stringify(pkg));
-      executable('npx');
+      await writeFile(join(root, 'package.json'), JSON.stringify(pkg));
+      await executable('npx');
 
       expect(resolveProjectInstall(root, 'pnpm').manualCommand).toBe(
         `npx -p ${quoted} vp install --no-frozen-lockfile`,
       );
     });
 
-    it('is the package manager for a plain Vite project', () => {
-      writeFileSync(join(root, 'package.json'), JSON.stringify({ private: true }));
+    it('is the package manager for a plain Vite project', async () => {
+      await writeFile(join(root, 'package.json'), JSON.stringify({ private: true }));
 
       expect(resolveProjectInstall(root, 'pnpm').manualCommand).toBe(
         'pnpm install --no-frozen-lockfile',
@@ -504,7 +503,7 @@ console.error('prefix lookup output');`,
       // beats file every 10ms while they run.
       const beats = join(root, 'beats');
       const script = join(bin, 'vp.cjs');
-      writeFileSync(
+      await writeFile(
         script,
         `const { spawn } = require('node:child_process');
 const { appendFileSync } = require('node:fs');
@@ -521,7 +520,7 @@ setInterval(beat, 10);
 `,
       );
       const launcher = `#!${process.execPath}\nrequire(${JSON.stringify(script)});\n`;
-      writeFileSync(join(bin, 'vp'), launcher, { mode: 0o755 });
+      await writeFile(join(bin, 'vp'), launcher, { mode: 0o755 });
       const exitListeners = process.listeners('exit');
       const exitCode = process.exitCode;
       // Init exits, as on Ctrl+C at the spinner: run the listeners the install added.
@@ -538,18 +537,21 @@ setInterval(beat, 10);
         (error: unknown) => (error instanceof Error ? error.message : String(error)),
       );
       try {
-        await vi.waitFor(() => expect(readFileSync(beats, 'utf8')).toContain('postinstall'), {
-          timeout: 10_000,
-        });
+        await vi.waitFor(
+          async () => expect(await readFile(beats, 'utf8')).toContain('postinstall'),
+          {
+            timeout: 10_000,
+          },
+        );
 
         exitInit();
 
         // Both processes had ended when the listeners returned.
-        const atExit = readFileSync(beats, 'utf8');
+        const atExit = await readFile(beats, 'utf8');
         await new Promise((resolve) => {
           setTimeout(resolve, 150);
         });
-        expect(readFileSync(beats, 'utf8')).toBe(atExit);
+        expect(await readFile(beats, 'utf8')).toBe(atExit);
         expect(await outcome).toBe('vp install failed with exit code unknown');
       } finally {
         // After a failed assertion too, so that no process of this test remains.

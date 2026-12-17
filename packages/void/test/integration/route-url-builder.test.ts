@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -17,9 +17,9 @@ const packageRoot = join(import.meta.dirname, '../..');
 const adapterSource = (path: string) => JSON.stringify(join(packageRoot, '..', path));
 const roots: Array<string> = [];
 
-afterEach(() => {
+afterEach(async () => {
   for (const root of roots.splice(0)) {
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 });
 
@@ -348,7 +348,7 @@ async function createFixture({
   typedRoutes = false,
   extraFiles = {},
 }: { typedRoutes?: boolean; extraFiles?: Record<string, string> } = {}) {
-  const root = mkdtempSync(join(tmpdir(), 'void-route-util-'));
+  const root = await mkdtemp(join(tmpdir(), 'void-route-util-'));
   roots.push(root);
   const files: Record<string, string> = {
     'check-typed.ts': typedCheck,
@@ -462,12 +462,16 @@ defineMiddleware(async c => c.redirect(destination));
     ...extraFiles,
   };
   for (const [path, content] of Object.entries(files)) {
-    mkdirSync(dirname(join(root, path)), { recursive: true });
-    writeFileSync(join(root, path), content);
+    await mkdir(dirname(join(root, path)), { recursive: true });
+    await writeFile(join(root, path), content);
   }
-  mkdirSync(join(root, 'node_modules'));
-  symlinkSync(packageRoot, join(root, 'node_modules/void'), 'junction');
-  symlinkSync(join(packageRoot, 'node_modules/hono'), join(root, 'node_modules/hono'), 'junction');
+  await mkdir(join(root, 'node_modules'));
+  await symlink(packageRoot, join(root, 'node_modules/void'), 'junction');
+  await symlink(
+    join(packageRoot, 'node_modules/hono'),
+    join(root, 'node_modules/hono'),
+    'junction',
+  );
   const { scan } = await analyzeApplication(root, {
     config: readConfig(root),
   });
@@ -487,9 +491,9 @@ defineMiddleware(async c => c.redirect(destination));
       },
     },
   );
-  mkdirSync(join(root, '.void'));
-  writeFileSync(join(root, '.void/routes.d.ts'), dts);
-  writeFileSync(
+  await mkdir(join(root, '.void'));
+  await writeFile(join(root, '.void/routes.d.ts'), dts);
+  await writeFile(
     join(root, '.void/tsconfig.json'),
     JSON.stringify(createProjectTsconfig(root, true)),
   );
@@ -503,7 +507,7 @@ async function typecheck(
   compilerOptions: Record<string, unknown> = {},
 ) {
   const config = `tsconfig.${include.join('-')}.json`;
-  writeFileSync(
+  await writeFile(
     join(root, config),
     JSON.stringify({
       extends: './.void/tsconfig.json',
@@ -545,7 +549,7 @@ const unknown: RouteUrl = '/unknown/path';
 void [profile, unknown];`,
       },
     });
-    rmSync(join(root, '.void'), { recursive: true });
+    await rm(join(root, '.void'), { recursive: true });
     const prepared = await spawnAsync(
       process.execPath,
       [join(packageRoot, 'dist/cli/cli.mjs'), 'prepare'],
@@ -800,12 +804,12 @@ void paths;`,
   it('checks URL strings through the package types alone with routing.typedRoutes', async () => {
     // The generated declarations repeat the route URL types, so check the
     // package's own copy without a generated .void/routes.d.ts.
-    const root = mkdtempSync(join(tmpdir(), 'void-route-stub-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-route-stub-'));
     roots.push(root);
-    mkdirSync(join(root, 'node_modules'));
-    symlinkSync(packageRoot, join(root, 'node_modules/void'), 'junction');
-    writeFileSync(join(root, 'package.json'), '{"type":"module"}');
-    writeFileSync(
+    await mkdir(join(root, 'node_modules'));
+    await symlink(packageRoot, join(root, 'node_modules/void'), 'junction');
+    await writeFile(join(root, 'package.json'), '{"type":"module"}');
+    await writeFile(
       join(root, 'routes.d.ts'),
       `export {};
 declare module 'void/routes' {
@@ -815,7 +819,7 @@ declare module 'void/routes' {
 }
 `,
     );
-    writeFileSync(
+    await writeFile(
       join(root, 'check.ts'),
       `import type { Href, RouteUrl } from 'void/routes';
 const hrefs: Array<Href> = ['/', '/docs', '/docs/a/b', '/users/42', '/café menu', '/caf%C3%A9%20menu?q=1', '#top', 'https://vite.dev'];
@@ -829,7 +833,7 @@ const external: RouteUrl = 'https://vite.dev';
 void [hrefs, route, emptyCatchAll, nestedCatchAll, unknown, external];
 `,
     );
-    writeFileSync(
+    await writeFile(
       join(root, 'tsconfig.json'),
       JSON.stringify({
         compilerOptions: {
@@ -860,7 +864,7 @@ void [hrefs, route, emptyCatchAll, nestedCatchAll, unknown, external];
 
   it('preserves URLs created in another realm', async () => {
     const root = await createFixture();
-    writeFileSync(join(root, 'entry.ts'), "export { toUrlString } from 'void/pages-client';\n");
+    await writeFile(join(root, 'entry.ts'), "export { toUrlString } from 'void/pages-client';\n");
     await build({
       configFile: false,
       root,
@@ -870,7 +874,7 @@ void [hrefs, route, emptyCatchAll, nestedCatchAll, unknown, external];
         lib: { entry: join(root, 'entry.ts'), formats: ['es'], fileName: () => 'route.mjs' },
       },
     });
-    const code = readFileSync(join(root, 'dist/route.mjs'), 'utf8');
+    const code = await readFile(join(root, 'dist/route.mjs'), 'utf8');
     const original = 'https://other.example/users?tab=activity#details';
     const browser = await chromium.launch({ headless: true });
     try {
@@ -892,7 +896,7 @@ void [hrefs, route, emptyCatchAll, nestedCatchAll, unknown, external];
 
   it('bundles the public export for browsers and runs on Workers without Node compatibility', async () => {
     const root = await createFixture();
-    writeFileSync(
+    await writeFile(
       join(root, 'entry.ts'),
       `import { routeUrl } from 'void/routes';
 export function buildUrls() {
@@ -927,7 +931,7 @@ export function buildUrls() {
       '/caf%C3%A9%20menu?q=caf%C3%A9+menu#caf%C3%A9%20menu',
     ];
     const scriptPath = join(root, 'dist/route.mjs');
-    const code = readFileSync(scriptPath, 'utf8');
+    const code = await readFile(scriptPath, 'utf8');
     const browser = await chromium.launch({ headless: true });
     try {
       const page = await browser.newPage();
@@ -942,7 +946,7 @@ export function buildUrls() {
       await browser.close();
     }
     const workerPath = join(root, 'dist/worker.mjs');
-    writeFileSync(
+    await writeFile(
       workerPath,
       "import { buildUrls } from './route.mjs'; export default { fetch() { return Response.json(buildUrls()); } };\n",
     );

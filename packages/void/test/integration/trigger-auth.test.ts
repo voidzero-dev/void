@@ -1,4 +1,5 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -27,12 +28,12 @@ async function buildWorker(name: string, dev: boolean): Promise<Worker> {
   const dir = join(temporary, name);
   const cronsDir = join(dir, 'crons');
   const queuesDir = join(dir, 'queues');
-  mkdirSync(cronsDir, { recursive: true });
-  mkdirSync(queuesDir, { recursive: true });
-  writeFileSync(join(cronsDir, 'sync.ts'), 'export default async () => {};\n');
-  writeFileSync(join(queuesDir, 'emails.ts'), 'export default async () => {};\n');
+  await mkdir(cronsDir, { recursive: true });
+  await mkdir(queuesDir, { recursive: true });
+  await writeFile(join(cronsDir, 'sync.ts'), 'export default async () => {};\n');
+  await writeFile(join(queuesDir, 'emails.ts'), 'export default async () => {};\n');
   const runtimeEnvPath = join(dir, 'runtime-env.ts');
-  writeFileSync(runtimeEnvPath, 'export function withRuntimeEnv(_env, fn) { return fn(); }\n');
+  await writeFile(runtimeEnvPath, 'export function withRuntimeEnv(_env, fn) { return fn(); }\n');
   const routeTablePath = join(dir, 'virtual-void-routes.ts');
   const workerPath = join(dir, 'worker.ts');
 
@@ -43,7 +44,7 @@ async function buildWorker(name: string, dev: boolean): Promise<Worker> {
     queues: [{ filePath: 'emails.ts', name: 'emails', bindingName: 'QUEUE_EMAILS' }],
     pages: { pages: [], layouts: [], namedLayouts: [] },
   };
-  writeFileSync(
+  await writeFile(
     routeTablePath,
     compileRouteTable(scan, dir, dir, cronsDir, queuesDir, null, {
       runtimeEnvPath,
@@ -55,7 +56,7 @@ async function buildWorker(name: string, dev: boolean): Promise<Worker> {
       devTriggerToken: DEV_TOKEN,
     }),
   );
-  writeFileSync(
+  await writeFile(
     workerPath,
     `${compileWorkerEntry({ hasQueues: true, runtimeEnvPath })}
 export const __viteDev = import.meta.env.DEV;\n`,
@@ -134,8 +135,8 @@ describe('generated trigger auth', () => {
     }
   }, 60_000);
 
-  afterAll(() => {
-    rmSync(temporary, { force: true, recursive: true });
+  afterAll(async () => {
+    await rm(temporary, { force: true, recursive: true });
   });
 
   it('builds both bundles with import.meta.env.DEV set', () => {

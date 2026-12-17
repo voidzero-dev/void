@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { toSlash } from 'pathslash';
@@ -171,26 +171,28 @@ describe('DeployProgress', () => {
 });
 
 describe('deploy timing history', () => {
-  it('keeps the newest runs of each project in ~/.void', () => {
+  it('keeps the newest runs of each project in ~/.void', async () => {
     for (let at = 1; at <= ESTIMATE_RUNS + 2; at++) {
       recordDeployRun('https://api.test#proj_1', { at, phases: { build: at * 1000 } });
     }
     recordDeployRun('https://api.test#proj_2', { at: 100, phases: { build: 1 } });
 
-    expect(deployTimingsPath()).toBe(toSlash(join(voidHomeDirectory(), 'deploy-timings.json')));
+    expect(deployTimingsPath()).toBe(
+      toSlash(join(await voidHomeDirectory(), 'deploy-timings.json')),
+    );
     const runs = readDeployHistory('https://api.test#proj_1');
     expect(runs.map((run) => run.at)).toEqual([3, 4, 5, 6, 7]);
     expect(usualDuration(runs, 'build')).toBe(5000);
     expect(readDeployHistory('https://api.test#proj_2')).toHaveLength(1);
   });
 
-  it('reads a damaged file as no history and replaces it', () => {
+  it('reads a damaged file as no history and replaces it', async () => {
     recordDeployRun('p', { at: 1, phases: {} });
-    writeFileSync(deployTimingsPath(), '{not json');
+    await writeFile(deployTimingsPath(), '{not json');
 
     expect(readDeployHistory('p')).toEqual([]);
     recordDeployRun('p', { at: 2, phases: { build: 1 } });
-    expect(JSON.parse(readFileSync(deployTimingsPath(), 'utf8'))).toMatchObject({
+    expect(JSON.parse(await readFile(deployTimingsPath(), 'utf8'))).toMatchObject({
       version: 1,
       projects: { p: { runs: [{ at: 2 }] } },
     });

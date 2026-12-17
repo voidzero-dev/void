@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
@@ -7,24 +7,24 @@ vi.mock('../../src/plugin-cloudflare.ts', () => import('../helpers/cloudflare-vi
 
 const roots: Array<string> = [];
 
-afterEach(() => {
+afterEach(async () => {
   vi.restoreAllMocks();
   for (const root of roots.splice(0)) {
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 });
 
 describe('queue consumer config', () => {
   it.each([undefined, 2])('emits only exported concurrency (maxConcurrency: %s)', async (value) => {
-    const root = mkdtempSync(join(tmpdir(), 'void-queue-config-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-queue-config-'));
     roots.push(root);
-    writeFileSync(join(root, 'package.json'), JSON.stringify({ type: 'module' }));
-    writeFileSync(
+    await writeFile(join(root, 'package.json'), JSON.stringify({ type: 'module' }));
+    await writeFile(
       join(root, 'void.json'),
       JSON.stringify({ worker: { compatibility_date: '2026-02-24' } }),
     );
-    mkdirSync(join(root, 'queues'));
-    writeFileSync(
+    await mkdir(join(root, 'queues'));
+    await writeFile(
       join(root, 'queues/jobs.ts'),
       `${value === undefined ? '' : `export const maxConcurrency = ${value};`}
 export default async () => {};`,
