@@ -30,23 +30,22 @@ The command adds generated `.cloudflare/` and `.void-wrangler.jsonc` files to `.
 
 ```sh
 void init [--tsconfig] [--github] [--git | --no-git]
-          [--toolchain <name>] [--framework <name>] [--starter <name>] [--deploy <target>]
+          [--framework <name>] [--starter <name>] [--deploy <target>]
 ```
 
-Run `void init` in an empty directory to choose your toolchain, framework, starter, and deployment target. New apps enable [typed routes](../config.md#routing-typedroutes). In a CommonJS package, Void writes `vite.config.mts` and uses `env.mts` for an inferred environment schema.
+Run `void init` in an empty directory to choose your framework, starter, and deployment target. New apps use Vite+ and enable [typed routes](../config.md#routing-typedroutes). In a CommonJS package, Void writes `vite.config.mts` and uses `env.mts` for an inferred environment schema.
 
 Pass your choices as flags to scaffold from a script or coding agent:
 
 | Flag          | Values                                    |
 | ------------- | ----------------------------------------- |
-| `--toolchain` | `vite-plus`, `vite`                       |
 | `--framework` | `react`, `vue`, `svelte`, `solid`         |
 | `--starter`   | `sqlite`, `postgresql`, `mysql`, `static` |
 | `--deploy`    | `cloudflare`, `void`, `none`              |
 
 ```sh
-void init --toolchain vite-plus --framework react --starter sqlite --deploy none
-npm create void@latest my-app -- --toolchain vite-plus --framework react --starter sqlite --deploy none
+void init --framework react --starter sqlite --deploy none
+npm create void@latest my-app -- --framework react --starter sqlite --deploy none
 ```
 
 `npm create void <name>` takes a single directory name and creates it inside the current directory. Use up to 63 characters from `a-z`, `0-9`, and `-`, with a letter or digit at each end.
@@ -55,11 +54,13 @@ For a script or coding agent, pass flags directly. Without a terminal, `void ini
 
 Use a terminal to add demo code through init. For a supported deployment target, see [GitHub Actions deployment](../../guide/deployment.md#github). To associate your app with a Void platform project, see [project linking](./project.md#void-project-link-name).
 
-Vite+ is the recommended toolchain. Vite+ starters include [`@cloudflare/oxlint-config`](https://github.com/cloudflare/oxlint-config). Run `vp check` to format, lint, and typecheck your code.
+Starters include [`@cloudflare/oxlint-config`](https://github.com/cloudflare/oxlint-config). Run `vp check` to format, lint, and typecheck your code.
 
-Vite+ projects install dependencies through `vp install`; no global Vite+ installation is required. Void preserves existing package-manager versions and lockfiles. New Vite+ projects without a package-manager configuration use pnpm without pinning a version.
+Void preserves existing package-manager versions and lockfiles. New projects without a package-manager configuration use pnpm without pinning a version.
 
-In an existing app, Void adds missing dependencies and scripts and updates the Vite config. In an Astro app, it adds `@astrojs/cloudflare` and updates the Astro config with the adapter and `voidPlugin()`. If it cannot edit your config, it prints the snippet to add.
+A new app points Vite at Vite+ through an override or resolution and, with Yarn, the `node-modules` linker. A starter in a workspace package gets Vite+ in that package’s `package.json` and leaves the workspace root’s settings unchanged, so other packages keep their Vite. If the root pins a `vite` version with an override or resolution, the pin also applies to the new app.
+
+In an existing app, Void adds missing dependencies and scripts and updates the Vite config. In an Astro app, it adds `@astrojs/cloudflare` and updates the Astro config with the adapter and `voidPlugin()`. If it cannot edit your config, it prints the snippet to add. Void keeps the app’s toolchain and leaves its overrides, resolutions and Yarn linker setting unchanged. An app without Vite gets plain Vite, in the version its overrides or resolutions pin if Void supports it. A workspace package without Vite uses the workspace root’s Vite+ if the root has it. To move an existing app to Vite+, run `npx -p vite-plus vp migrate`.
 
 The wizard configures TypeScript and environment declarations. If you skip sign-in during setup, run `void connect` when you’re ready to deploy. See the [Quickstart](../../guide/quickstart.md).
 

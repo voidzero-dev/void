@@ -118,11 +118,10 @@ export function runPty(
   });
 }
 
-async function initializePackedProject(directory, framework, manager, version, toolchain = 'vite') {
+async function initializePackedProject(directory, framework, manager, version) {
   const frameworks = ['react', 'vue', 'svelte', 'solid'];
   assert(frameworks.includes(framework), 'Unknown Pages framework');
   assert(['npm', 'pnpm'].includes(manager), 'Unknown package manager');
-  assert(['vite', 'vite-plus'].includes(toolchain), 'Unknown toolchain');
   assert(
     /^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?(?:\+[A-Za-z0-9.-]+)?$/.test(version),
     'Invalid package version',
@@ -147,10 +146,6 @@ async function initializePackedProject(directory, framework, manager, version, t
     env,
     prompts: [
       { text: 'Initialize a git repository?', response: '\r' },
-      {
-        text: 'Choose a Pages scaffold toolchain:',
-        response: toolchain === 'vite-plus' ? '\r' : '\u001b[B\r',
-      },
       {
         text: 'Choose a Pages framework to scaffold:',
         response: '\u001b[B'.repeat(frameworks.indexOf(framework)) + '\r',
