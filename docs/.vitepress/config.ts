@@ -73,6 +73,7 @@ const referenceItems: Array<SidebarItem> = [
     items: [
       { text: 'Project Structure', link: '/reference/structure' },
       { text: 'Resource Inference', link: '/reference/resource-inference' },
+      { text: 'Deployment Target Features', link: '/reference/deployment-target-features' },
       { text: 'Cloudflare Keys on a Platform', link: '/reference/cloudflare-platform-support' },
       { text: 'HTTP Headers', link: '/reference/headers' },
       { text: 'Platform API Errors', link: '/reference/platform-api-errors' },
@@ -182,12 +183,10 @@ const platformSidebar = [
     items: [
       { text: 'Overview', link: '/guide/self-hosted-platform' },
       { text: 'Prerequisites', link: '/guide/platform/installation/prerequisites' },
-      { text: 'Credentials', link: '/guide/platform/installation/credentials' },
-      { text: 'Install and Configure Login', link: '/guide/platform/installation/setup' },
+      { text: 'Void CLI', link: '/guide/platform/installation/cli' },
       { text: 'First Deployment', link: '/guide/platform/installation/first-deployment' },
       { text: 'Domains and Resources', link: '/guide/platform/installation/domains' },
       { text: 'Maintenance and Recovery', link: '/guide/platform/installation/maintenance' },
-      { text: 'Install from CI', link: '/guide/platform/installation/ci' },
       { text: 'Disable and Uninstall', link: '/guide/platform/installation/uninstall' },
     ],
   },
@@ -262,6 +261,12 @@ export default extendConfig(
 
     themeConfig: {
       variant: 'void',
+
+      banner: {
+        id: 'deploy-with-void',
+        text: 'Open sourcing Void - Read the announcement',
+        url: 'https://blog.cloudflare.com/deploy-with-void',
+      },
 
       editLink: {
         pattern: 'https://github.com/voidzero-dev/void/edit/main/docs/:path',

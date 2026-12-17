@@ -5,6 +5,8 @@ outline: deep
 
 # Disable and Uninstall
 
+If you used the Void browser wizard, [restore your installation records](./maintenance.md#browser-installations) before running these commands. Selecting **Finish** in the wizard leaves the platform running.
+
 To pause a platform without removing its data:
 
 ```sh

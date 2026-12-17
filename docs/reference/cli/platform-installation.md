@@ -5,6 +5,8 @@ outline: deep
 
 # Platform Installation {#void-platform-install}
 
+Use `void platform install` to [install from your terminal](../../guide/platform/installation/cli.md). For guided setup with Cloudflare Access, use the [Void browser wizard](../../guide/self-hosted-platform.md#two-ways-to-install). If you installed in the browser, [restore your recovery files](../../guide/platform/installation/maintenance.md#browser-installations) before running lifecycle commands.
+
 ```sh
 void platform install [options] [--yes]
 ```
@@ -39,13 +41,13 @@ void platform install [options] [--yes]
 | `--runtime <path>`                        | Deploy a locally built, integrity-checked runtime directory                             |
 | `--yes`                                   | Acknowledge Cloudflare changes in non-interactive use                                   |
 
-Follow [Install a Void Platform](../../guide/self-hosted-platform.md) for prerequisites and guided setup. Use a dedicated empty PostgreSQL database and choose a login method. Unattended installs default to GitHub.
+Use a dedicated empty PostgreSQL database and [choose a login method](../../guide/platform/installation/cli.md#choose-login-methods). Unattended installs default to GitHub.
 
 Use `--workers-dev` to try the platform before setting up a domain. Omit `--application-domain`, `--zone`, and `--dedicated-zone` in this mode. For a separately deployed dashboard, pass its HTTPS origin with `--dashboard-url` to allow login callbacks.
 
-Cloudflare browser login works for read-only plans and workers.dev installs with the default API hostname. To create a zone or write DNS, supply a management token interactively or through `CLOUDFLARE_API_TOKEN` or `CF_API_TOKEN`. The installed platform needs its own runtime token. See [Credentials](../../guide/platform/installation/credentials.md) and [Install from CI](../../guide/platform/installation/ci.md) for the required permissions and variables.
+Cloudflare browser login works for read-only plans and workers.dev installs with the default API hostname. To create a zone or write DNS, supply a management token interactively or through `CLOUDFLARE_API_TOKEN` or `CF_API_TOKEN`. The installed platform needs its own runtime token. See [Credentials](../../guide/platform/installation/cli.md#credentials) and [Install from CI](../../guide/platform/installation/cli.md#install-from-ci) for the required permissions and variables.
 
-For login configuration, use `--auth-config` or `--login-methods` with the Access protection flags. Set the default access for new apps with [`--app-access`](../../guide/platform/installation/setup.md#choose-who-can-access-apps). To enable email, set both `VOID_EMAIL_SENDER_DOMAIN` and `VOID_EMAIL_SHARED_ZONE_ID`.
+For login configuration, use `--auth-config` or `--login-methods` with the Access protection flags. Set the default access for new apps with [`--app-access`](../../guide/platform/installation/cli.md#choose-who-can-access-apps). To enable email, set both `VOID_EMAIL_SENDER_DOMAIN` and `VOID_EMAIL_SHARED_ZONE_ID`.
 
 Use `--plan` to preview resources and credentials. Run `void platform install` to select a saved plan. To continue an interrupted installation, including one waiting for DNS delegation, run:
 
@@ -87,11 +89,11 @@ Use the installation slug shown beside its name in `void platform list`. Install
 
 `upgrade --artifacts` or `repair --artifacts` lets projects bind [Cloudflare Artifacts](../../guide/artifacts.md#void-platform). Each binding gets its own namespace per project, so projects can't see each other's repositories, and the app needs no Cloudflare API token. The runtime token needs **Account → Artifacts → Write**: the platform uses it to delete a project's repositories when the project is deleted and to revoke their tokens when it changes owner. Set `VOID_PLATFORM_RUNTIME_CLOUDFLARE_API_TOKEN` to the runtime token so the command can check first that the token reaches Artifacts. The check can't tell Read from Write, so confirm the token has Write. Repositories use the platform account's allowance, shared by all projects, and plans set no Artifacts limit yet. Workers Free includes only 1,000 operations a day, so turn Artifacts on for a platform on Workers Paid. Once on, Artifacts stays on.
 
-`upgrade --runtime-logs <full|minimal>` changes what runtime logs record; without it, upgrades keep the current setting. See [Choose what runtime logs record](../../guide/platform/installation/setup.md#runtime-logs).
+`upgrade --runtime-logs <full|minimal>` changes what runtime logs record; without it, upgrades keep the current setting. See [Choose what runtime logs record](../../guide/platform/installation/cli.md#runtime-logs).
 
 `upgrade --outbound <on|off>` turns the outbound network policy on or off, and `upgrade --outbound-deny <list>` replaces its deny list and turns it on. The policy also turns off Sandbox internet access. Without them, upgrades keep the current setting. See [Outbound network policy](../../guide/platform/administration/operations.md#outbound-network-policy).
 
-`upgrade --storage-location <hint|automatic>` changes the default location hint for new project R2 buckets. Omission keeps the current setting; `automatic` clears it. Existing buckets stay in place. See [Choose a default storage location](../../guide/platform/installation/setup.md#choose-a-default-storage-location).
+`upgrade --storage-location <hint|automatic>` changes the default location hint for new project R2 buckets. Omission keeps the current setting; `automatic` clears it. Existing buckets stay in place. See [Choose a default storage location](../../guide/platform/installation/cli.md#choose-a-default-storage-location).
 
 To add or explicitly change a separately deployed dashboard after installation,
 use `repair --dashboard-url <origin>` or `upgrade --dashboard-url <origin>`.

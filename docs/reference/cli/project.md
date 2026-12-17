@@ -257,7 +257,7 @@ Each line shows the time, method, status, type, duration, host and path, and use
 17:01:14 GET  200 static   11ms  oxc.rs/docs/guide  Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) …
 ```
 
-On a platform with [minimal runtime logs](/guide/platform/installation/setup#runtime-logs), lines show the host but no path or user agent.
+On a platform with [minimal runtime logs](/guide/platform/installation/cli#runtime-logs), lines show the host but no path or user agent.
 
 Examples:
 

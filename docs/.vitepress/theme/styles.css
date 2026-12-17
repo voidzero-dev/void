@@ -2,6 +2,24 @@
 
 @source "./**/*.vue";
 
+.vp-doc a.button--primary {
+  color: var(--vp-c-text-1);
+  text-decoration: none;
+}
+
+.vp-doc a.button--primary::after {
+  background: var(--vp-c-bg);
+}
+
+.vp-doc a.button--primary:focus-visible {
+  outline: 2px solid var(--vp-c-brand-1);
+  outline-offset: 5px;
+}
+
+.dark .cloudflare-glyph {
+  filter: invert(1);
+}
+
 .home-feature-link {
   transition-property: color, border-color, background-color;
   transition-duration: var(--default-transition-duration);

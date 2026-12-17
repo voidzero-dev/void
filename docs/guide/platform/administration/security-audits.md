@@ -110,7 +110,7 @@ Before you choose OpenAI or Anthropic, decide whether the provider may receive t
 
 Accept the provider notice when you set a third-party platform default. Each project also needs its owner or an administrator to accept the notice. Until then, Void uses a Cloudflare model for that project. Block third-party models to keep all reviews on Cloudflare.
 
-A third-party model also needs an AI permission on the platform's runtime token, unless you [saved your own key](#own-provider-key). See [Permissions to select for each token](/guide/platform/installation/credentials). The probe names a missing permission and lists models that cannot be picked yet. If a scanner image is still being prepared, run the probe again.
+A third-party model also needs an AI permission on the platform's runtime token, unless you [saved your own key](#own-provider-key). See [Cloudflare API tokens](/guide/platform/installation/cli#runtime-token-permissions). The probe names a missing permission and lists models that cannot be picked yet. If a scanner image is still being prepared, run the probe again.
 
 Project owners and administrators pick their project's model from the same list with `void project security model`.
 

@@ -19,7 +19,7 @@ const { frontmatter } = useData();
 
   <div class="platform-surface bg-white text-primary">
     <section
-      class="wrapper border-t border-stroke px-5 sm:px-10 h-70 sm:h-80 flex flex-col justify-center items-center gap-5 text-center"
+      class="wrapper border-t border-stroke px-5 sm:px-10 py-14 sm:py-20 flex flex-col justify-center items-center gap-5 text-center"
       aria-labelledby="full-stack-heading"
     >
       <a
@@ -35,6 +35,15 @@ const { frontmatter } = useData();
       <p class="max-w-md text-pretty text-primary/70">
         Self-host your team's Void Platform & customize it to fit your security needs.
       </p>
+      <a
+        href="https://void.cloudflare.app/"
+        target="_blank"
+        rel="noopener noreferrer"
+        class="button button--primary button--white focus-visible:outline-2 focus-visible:outline-electric focus-visible:outline-offset-4"
+      >
+        <img src="../../guide/cloudflare.svg" width="31" height="14" alt="" />
+        Open wizard
+      </a>
     </section>
 
     <HomePlatform />

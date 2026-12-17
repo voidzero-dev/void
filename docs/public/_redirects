@@ -1,3 +1,9 @@
+/guide/platform/installation/credentials /guide/platform/installation/cli 301
+/guide/platform/installation/setup /guide/platform/installation/cli 301
+/guide/platform/installation/ci /guide/platform/installation/cli#install-from-ci 301
+/guide/platform/installation/credentials.md /guide/platform/installation/cli.md 301
+/guide/platform/installation/setup.md /guide/platform/installation/cli.md 301
+/guide/platform/installation/ci.md /guide/platform/installation/cli.md 301
 /guide/platform-development https://github.com/voidzero-dev/void/blob/main/platform/meta/development/README.md 301
 /guide/platform/development/local https://github.com/voidzero-dev/void/blob/main/platform/meta/development/local.md 301
 /guide/platform/development/runtime https://github.com/voidzero-dev/void/blob/main/platform/meta/development/runtime.md 301

@@ -36,6 +36,8 @@ In the example above, importing `db` tells Void that the app needs a database. W
 
 Vite runs your app locally with Cloudflare's runtime. `void deploy` builds it, provisions resources, applies database migrations, and publishes it. [Environment variables](./env-vars.md) use a schema, local values, and production secrets.
 
-Deploy to [your own Cloudflare account](./deployment.md#deploy-to-cloudflare), or connect to a [Void platform](./self-hosted-platform.md) run by your team. Both use the same application APIs. A platform adds shared access, deployment history, and administration.
+Deploy to [your own Cloudflare account](./deployment.md#deploy-to-cloudflare) or [connect to your team’s platform](./deployment.md#deploy-to-a-team-platform). Both use the same application APIs. A platform adds shared access, deployment history, and administration.
+
+To host a platform for your team, use the [Void browser wizard](./self-hosted-platform.md#two-ways-to-install) or [install with the CLI](./platform/installation/cli.md).
 
 Void also deploys [existing frameworks and static sites](./app-types.md). Your framework keeps its routing and rendering; Void handles resources and deployment.

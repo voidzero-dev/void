@@ -7,6 +7,8 @@ outline: deep
 
 Void runs on Cloudflare Workers. It detects the resources your app uses, creates bindings, and deploys to your account.
 
+For a shared deployment environment, use the [Void browser wizard](../guide/self-hosted-platform.md#two-ways-to-install) to set up a team platform. Teammates [connect to the platform](../guide/deployment.md#deploy-to-a-team-platform) with their own logins.
+
 ## Bindings
 
 In Void routes and middleware, use `c.env`:
