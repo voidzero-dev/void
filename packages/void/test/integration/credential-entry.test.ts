@@ -32,11 +32,6 @@ function write(path: string, contents: string): void {
   writeFileSync(file, contents);
 }
 
-/** What app middleware saw, from the header the middleware below sets. */
-function seen(response: { headers: { get(name: string): string | null } }): Array<string> {
-  return (response.headers.get('x-seen') ?? 'missing').split(',').filter(Boolean);
-}
-
 // Every credential the registry knows, under today's and planned names, plus one under the prefix.
 const CREDENTIAL_HEADERS = {
   'X-Void-Auth-Project': PROJECT_TOKEN,
@@ -45,12 +40,25 @@ const CREDENTIAL_HEADERS = {
   'X-Void-Platform-Probe': 'probe',
 };
 
+/** Every credential a test below sends, lowercased as `Headers` lists them. */
+const SENT_CREDENTIALS = new Set(
+  ['x-void-internal', 'X-Agent-Token', ...Object.keys(CREDENTIAL_HEADERS)].map((name) =>
+    name.toLowerCase(),
+  ),
+);
+
+/** The sent credentials app code still saw, from the header names the code below reports. */
+function seen(response: { headers: { get(name: string): string | null } }): Array<string> {
+  const names = (response.headers.get('x-seen') ?? 'missing').split(',');
+  return names.filter((name) => name === 'missing' || SENT_CREDENTIALS.has(name));
+}
+
 async function buildVoidWorker(name: string, dev: boolean): Promise<Miniflare> {
   const root = join(directory, name);
   const files: Record<string, string> = {
-    // App global middleware: lists every Void header the request still carries.
+    // App global middleware: lists every header the request still carries.
     'middleware/01.seen.ts': `export default async function seen(c, next) {
-  const names = [...c.req.raw.headers.keys()].filter((n) => n.startsWith('x-void') || n === 'x-agent-token');
+  const names = [...c.req.raw.headers.keys()];
   await next();
   c.header('x-seen', names.join(','));
 }
@@ -311,12 +319,12 @@ describe('the framework wrapper takes credentials before the framework', () => {
 
   beforeAll(async () => {
     const root = join(directory, 'framework');
-    // A framework's own Worker: answers every request with the Void headers it received.
+    // A framework's own Worker: answers every request with the headers it received.
     write(
       'framework/worker/index.mjs',
       `export default {
   fetch(request) {
-    const names = [...request.headers.keys()].filter((n) => n.startsWith('x-void'));
+    const names = [...request.headers.keys()];
     return new Response('framework', { headers: { 'x-seen': names.join(',') } });
   },
 };
