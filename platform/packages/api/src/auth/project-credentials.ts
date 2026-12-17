@@ -2,6 +2,11 @@ import { and, eq } from 'drizzle-orm';
 import { ACTIVE_BUILD_STATUSES } from '../build-status.ts';
 import type { Db, DbOrTx } from '../db/client.ts';
 import type { ApiEnv } from '../env.ts';
+import {
+  ProjectAccessDeniedError,
+  ProjectNotFoundError,
+  requireProjectCapability,
+} from '../project-access.ts';
 import { builds, projectCredentials, projects } from '../schema.ts';
 import type { ProjectCredentialKind, ProjectCredentialScope } from '../schema.ts';
 import { activeOAuthApproval, OAuthError } from './oauth.ts';
@@ -79,8 +84,8 @@ export type ProjectCredentialEnd =
 /**
  * Whether the credential and everything it is bound to are still live: a CI credential while its
  * issuer owns the project, a build credential while its build runs, an approval credential while
- * its approval and grant stand, and a prerender credential while the session or credential that
- * minted it does.
+ * its approval and grant stand, and a prerender credential while its issuer can deploy and the
+ * session or credential that minted it lives.
  */
 export async function projectCredentialEnd(
   db: Db,
@@ -127,6 +132,11 @@ export async function projectCredentialEnd(
       }
     }
     case 'prerender': {
+      // Proxy access is project data access: it ends when the issuer can no longer deploy, as
+      // when a collaborator is removed, even while the parent lives on.
+      if (!(await issuerCanDeploy(db, credential))) {
+        return 'parent-inactive';
+      }
       if (credential.session_id) {
         return (await validateHumanSession(
           db,
@@ -146,5 +156,22 @@ export async function projectCredentialEnd(
         ? null
         : 'parent-inactive';
     }
+  }
+}
+
+async function issuerCanDeploy(db: Db, credential: ProjectCredential): Promise<boolean> {
+  try {
+    const access = await requireProjectCapability(
+      db,
+      credential.project_id,
+      credential.issued_by,
+      'deploy',
+    );
+    return access.project.status !== 'deleting';
+  } catch (error) {
+    if (error instanceof ProjectNotFoundError || error instanceof ProjectAccessDeniedError) {
+      return false;
+    }
+    throw error;
   }
 }

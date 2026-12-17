@@ -133,12 +133,16 @@ function authenticationError(
   }
   if (error instanceof AuthenticationConfigurationError) {
     if (acceptsBrowserHtml(context)) {
-      return platformBrowserError(
-        context,
-        'Login failed',
-        error.message,
-        error.status as ContentfulStatusCode,
-      );
+      // An email that matches an existing account is the one refusal a person can fix alone, by
+      // signing in the way they did before, so it gets its own page.
+      const [title, message] =
+        error.code === 'identity_link_required'
+          ? [
+              'This login is not linked',
+              'This email belongs to an existing account. Sign in again with the GitHub or Google account you used before.',
+            ]
+          : ['Login failed', error.message];
+      return platformBrowserError(context, title, message, error.status as ContentfulStatusCode);
     }
     return context.json(
       { error: error.code, message: error.message },
@@ -413,27 +417,39 @@ export async function startLoginTest(
 }
 
 /**
- * Start a browser sign-in. An installation upgraded from deployment-time GitHub or Google login has
- * no authentication settings yet; the first sign-in imports them, so every login starts a session.
+ * An installation upgraded from deployment-time GitHub or Google login has no authentication
+ * settings yet. Import them before anything lists or starts a login, so every login starts a
+ * session. A refusal is the response to send instead.
  */
+export async function ensureLoginSettings(context: Context<ApiEnv>): Promise<Response | null> {
+  const db = context.get('db');
+  if (await readAuthSettings(db)) {
+    return null;
+  }
+  if (context.env.PLATFORM_AUTH_SETUP_TOKEN) {
+    return context.json(
+      { error: 'setup_pending', message: 'Finish platform administrator setup first.' },
+      503,
+    );
+  }
+  try {
+    await importLegacyAuthentication(db, context.env);
+    return null;
+  } catch (error) {
+    return authenticationError(context, error);
+  }
+}
+
+/** Start a browser sign-in. */
 export async function startPlatformLogin(
   context: Context<ApiEnv>,
   purpose: 'login' | 'admin',
   providerId?: string,
 ): Promise<Response> {
   const db = context.get('db');
-  if (!(await readAuthSettings(db))) {
-    if (context.env.PLATFORM_AUTH_SETUP_TOKEN) {
-      return context.json(
-        { error: 'setup_pending', message: 'Finish platform administrator setup first.' },
-        503,
-      );
-    }
-    try {
-      await importLegacyAuthentication(db, context.env);
-    } catch (error) {
-      return authenticationError(context, error);
-    }
+  const refusal = await ensureLoginSettings(context);
+  if (refusal) {
+    return refusal;
   }
   try {
     const id = providerId ?? context.req.query('provider') ?? 'github';

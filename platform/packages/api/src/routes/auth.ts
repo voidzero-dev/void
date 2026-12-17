@@ -40,15 +40,10 @@ app.use('*', async (context, next) => {
     const [title, message] =
       body?.error === 'invalid or expired OAuth state'
         ? ['Your sign-in link expired', 'Start a new sign-in to continue.']
-        : body?.error === 'identity_link_required'
-          ? [
-              'This login is not linked',
-              'This email belongs to an existing account. Sign in again with the GitHub or Google account you used before.',
-            ]
-          : [
-              'Login failed',
-              'Login could not be completed. Start a new sign-in or contact your platform administrator.',
-            ];
+        : [
+            'Login failed',
+            'Login could not be completed. Start a new sign-in or contact your platform administrator.',
+          ];
     context.res = platformBrowserError(context, title, message, context.res.status as 400);
   }
 });

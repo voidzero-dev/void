@@ -3,7 +3,7 @@ import { getCookie, deleteCookie } from 'hono/cookie';
 import { authenticateBearer } from '../../auth/bearer.ts';
 import { pendingAuthenticationSetup } from '../../auth/bootstrap.ts';
 import { readEnabledLoginConnections } from '../../auth/configuration.ts';
-import { startPlatformLogin } from '../../auth/login.ts';
+import { ensureLoginSettings, startPlatformLogin } from '../../auth/login.ts';
 import { revokeHumanSession } from '../../auth/sessions.ts';
 import type { ApiEnv } from '../../env.ts';
 import { getPlatformDisplayName } from '../../platform-identity.ts';
@@ -14,6 +14,10 @@ const app = new Hono<ApiEnv>();
 app.get('/login', async (context) => {
   if (await pendingAuthenticationSetup(context.get('db'))) {
     return context.redirect('/setup');
+  }
+  const refusal = await ensureLoginSettings(context);
+  if (refusal) {
+    return refusal;
   }
   const providers = (await readEnabledLoginConnections(context.get('db'))).map(
     ({ configuration }) => ({ id: configuration.id, label: configuration.label }),
@@ -31,9 +35,15 @@ app.get('/login/:provider', (context) =>
 // A POST, so another site can't sign an administrator out with a link or image. The admin
 // middleware's same-origin check does not run here, so check the origin too.
 app.post('/logout', async (context) => {
-  const origin = context.req.header('Origin');
-  if (origin && origin !== new URL(context.req.url).origin) {
-    return context.json({ error: 'cross-site request blocked' }, 403);
+  // Browsers send Origin with every form POST, so a missing one is not a same-site request.
+  if (context.req.header('Origin') !== new URL(context.req.url).origin) {
+    return context.json(
+      {
+        error: 'cross_site_request',
+        message: 'This sign-out did not come from the admin dashboard. Use its Log out button.',
+      },
+      403,
+    );
   }
   const token = getCookie(context, 'admin_token');
   const authentication = token
