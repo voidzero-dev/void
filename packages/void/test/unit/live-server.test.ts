@@ -63,7 +63,7 @@ describe('live Durable Object runtime', () => {
     ).toThrow('limits.maxSubscriptionsPerTopic must be at most 16384');
   });
 
-  it('tells each connection the most operations a control request may carry', async () => {
+  it('tells each stream its generation and the most operations a control request may carry', async () => {
     const harness = createHarness();
     const stream = defineLiveStream({
       id: `ready-${crypto.randomUUID()}`,
@@ -75,7 +75,10 @@ describe('live Durable Object runtime', () => {
     );
     const reader = response.body!.getReader();
 
-    expect(await readConnected(reader)).toEqual({ maxOperationsPerControlRequest: 10 });
+    expect(await readConnected(reader)).toEqual({
+      maxOperationsPerControlRequest: 10,
+      generation: 1,
+    });
     await reader.cancel();
   });
 
@@ -674,6 +677,235 @@ describe('live Durable Object runtime', () => {
     await secondReader.cancel();
   });
 
+  it('refuses a control request for a stream that has since reconnected', async () => {
+    const harness = createHarness();
+    const connectionId = 'connection-generations';
+    const connection = harness.stub(`live:app:connection:${connectionId}`);
+    const message = { streamId: 'app', connectionId, owner: 'user:1', limits: LIMITS };
+    const first = (await connection.fetch(jsonRequest('/connect', message))).body!.getReader();
+    const { generation } = (await readConnected(first)) as { generation: number };
+    const second = (await connection.fetch(jsonRequest('/connect', message))).body!.getReader();
+    expect(await readConnected(second)).toMatchObject({ generation: generation + 1 });
+    const control = (topic: string, sentFor: number) =>
+      connection.fetch(
+        jsonRequest('/control', {
+          ...message,
+          operations: [{ kind: 'subscribe', id: 'card', topic }],
+          generation: sentFor,
+        }),
+      );
+
+    const stale = await control('post:12', generation);
+    expect(stale.status).toBe(409);
+    await expect(stale.json()).resolves.toMatchObject({
+      accepted: false,
+      error: { code: 'CONNECTION_CLOSED' },
+    });
+    expect(
+      await harness.subscriberCount(`live:app:topic:${await topicDigest('app', 'post:12')}`),
+    ).toBe(0);
+    await expect((await control('post:13', generation + 1)).json()).resolves.toMatchObject({
+      accepted: true,
+      results: [{ ok: true, id: 'card', topic: 'post:13' }],
+    });
+
+    await first.cancel().catch(() => {});
+    await second.cancel();
+  });
+
+  it('keeps a subscribe still placing its row from replacing what the reconnected stream holds', async () => {
+    const slowTopic = `live:app:topic:${await topicDigest('app', 'post:slow')}`;
+    let release!: () => void;
+    const hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let held: (() => void) | undefined;
+    const reached = new Promise<void>((resolve) => {
+      held = resolve;
+    });
+    const harness = createHarness({
+      fetch(name, request) {
+        if (held && name === slowTopic && new URL(request.url).pathname === '/register') {
+          const arrived = held;
+          held = undefined;
+          return harness
+            .stub(name)
+            .fetch(request)
+            .then(async (response) => {
+              arrived();
+              await hold;
+              return response;
+            });
+        }
+        return undefined;
+      },
+    });
+    const connectionId = 'connection-in-flight';
+    const connection = harness.stub(`live:app:connection:${connectionId}`);
+    const message = { streamId: 'app', connectionId, owner: 'user:1', limits: LIMITS };
+    const control = (topic: string, id = 'card') =>
+      connection.fetch(
+        jsonRequest('/control', {
+          ...message,
+          operations: [{ kind: 'subscribe', id, topic }],
+        }),
+      );
+    const first = (await connection.fetch(jsonRequest('/connect', message))).body!.getReader();
+    await readConnected(first);
+
+    const original = control('post:slow');
+    await reached;
+    // The stream reconnects while the first subscribe waits for its topic.
+    const second = (await connection.fetch(jsonRequest('/connect', message))).body!.getReader();
+    await readConnected(second);
+    // So the replacement's revision differs from the first subscribe's.
+    expect((await control('post:other', 'other')).ok).toBe(true);
+    await expect((await control('post:13')).json()).resolves.toMatchObject({
+      accepted: true,
+      results: [{ ok: true, id: 'card', topic: 'post:13' }],
+    });
+    release();
+    const stale = await original;
+
+    const publish = harness.publish('app', 'post:13', { n: 1 });
+    expect(parseData(await withTimeout(readFrame(second)))).toMatchObject({
+      subscriptionId: 'card',
+      topic: 'post:13',
+      data: { n: 1 },
+    });
+    await publish;
+    expect(stale.status).toBe(409);
+    await first.cancel().catch(() => {});
+    await second.cancel();
+  });
+
+  it('counts a subscription carried over from the previous stream against the limit once it subscribes again', async () => {
+    const harness = createHarness();
+    const limits = { ...LIMITS, maxSubscriptionsPerConnection: 2 };
+    const {
+      connection,
+      message,
+      reader: firstReader,
+    } = await connectAndSubscribe(
+      harness,
+      'connection-limit-0001',
+      [
+        { kind: 'subscribe', id: 'post-card', topic: 'post:1' },
+        { kind: 'subscribe', id: 'comments', topic: 'comment:1' },
+      ],
+      limits,
+    );
+
+    // The new stream keeps both ids, inactive, until the client subscribes them again.
+    const second = await connection.fetch(jsonRequest('/connect', message));
+    const secondReader = second.body!.getReader();
+    await readConnected(secondReader);
+
+    const response = await connection.fetch(
+      jsonRequest('/control', {
+        ...message,
+        operations: [
+          { kind: 'subscribe', id: 'profile', topic: 'user:1' },
+          { kind: 'subscribe', id: 'post-card', topic: 'post:1' },
+          { kind: 'subscribe', id: 'comments', topic: 'comment:1' },
+        ],
+      }),
+    );
+
+    await expect(response.json()).resolves.toMatchObject({
+      accepted: true,
+      results: [
+        { ok: true, id: 'profile' },
+        { ok: true, id: 'post-card' },
+        { ok: false, id: 'comments', error: { code: 'SUBSCRIPTION_LIMIT' } },
+      ],
+    });
+
+    await firstReader.cancel().catch(() => {});
+    await secondReader.cancel();
+  });
+
+  it('holds a slot for a subscribe still registering when another control request arrives', async () => {
+    const { harness, holdNextRegister, release } = await createHarnessHoldingRegister('comment:1');
+    const limits = { ...LIMITS, maxSubscriptionsPerConnection: 2 };
+    const { connection, message, reader } = await connectAndSubscribe(
+      harness,
+      'connection-limit-0002',
+      [{ kind: 'subscribe', id: 'post-card', topic: 'post:1' }],
+      limits,
+    );
+
+    const reached = holdNextRegister();
+    const first = connection.fetch(
+      jsonRequest('/control', {
+        ...message,
+        operations: [{ kind: 'subscribe', id: 'comments', topic: 'comment:1' }],
+      }),
+    );
+    await reached;
+    const second = await connection.fetch(
+      jsonRequest('/control', {
+        ...message,
+        operations: [{ kind: 'subscribe', id: 'profile', topic: 'user:1' }],
+      }),
+    );
+    release();
+
+    await expect(second.json()).resolves.toMatchObject({
+      results: [{ ok: false, id: 'profile', error: { code: 'SUBSCRIPTION_LIMIT' } }],
+    });
+    await expect((await first).json()).resolves.toMatchObject({
+      results: [{ ok: true, id: 'comments' }],
+    });
+
+    await reader.cancel();
+  });
+
+  it('holds the slot of a subscription being replaced when it is unsubscribed meanwhile', async () => {
+    const { harness, holdNextRegister, release } = await createHarnessHoldingRegister('post:1');
+    const limits = { ...LIMITS, maxSubscriptionsPerConnection: 2 };
+    const { connection, message, reader } = await connectAndSubscribe(
+      harness,
+      'connection-limit-0003',
+      [
+        { kind: 'subscribe', id: 'post-card', topic: 'post:1' },
+        { kind: 'subscribe', id: 'comments', topic: 'comment:1' },
+      ],
+      limits,
+    );
+
+    const reached = holdNextRegister();
+    const replace = connection.fetch(
+      jsonRequest('/control', {
+        ...message,
+        operations: [{ kind: 'subscribe', id: 'post-card', topic: 'post:1' }],
+      }),
+    );
+    await reached;
+    await connection.fetch(
+      jsonRequest('/control', {
+        ...message,
+        operations: [{ kind: 'unsubscribe', id: 'post-card' }],
+      }),
+    );
+    const added = await connection.fetch(
+      jsonRequest('/control', {
+        ...message,
+        operations: [{ kind: 'subscribe', id: 'profile', topic: 'user:1' }],
+      }),
+    );
+    release();
+
+    await expect(added.json()).resolves.toMatchObject({
+      results: [{ ok: false, id: 'profile', error: { code: 'SUBSCRIPTION_LIMIT' } }],
+    });
+    await expect((await replace).json()).resolves.toMatchObject({
+      results: [{ ok: true, id: 'post-card' }],
+    });
+
+    await reader.cancel();
+  });
+
   it('reconnects while the previous connection has an unread write', async () => {
     const harness = createHarness();
     const connectionId = 'connection-stalled-0001';
@@ -913,6 +1145,43 @@ function createHarness(options?: {
           limits,
         }),
       );
+    },
+  };
+}
+
+/** A harness that can hold one registration answer from a topic until the test releases it. */
+async function createHarnessHoldingRegister(topic: string) {
+  const topicName = `live:app:topic:${await topicDigest('app', topic)}`;
+  let release!: () => void;
+  const hold = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let arrived: (() => void) | undefined;
+  const harness = createHarness({
+    fetch(name, request) {
+      if (arrived && name === topicName && new URL(request.url).pathname === '/register') {
+        const notify = arrived;
+        arrived = undefined;
+        return harness
+          .stub(name)
+          .fetch(request)
+          .then(async (response) => {
+            notify();
+            await hold;
+            return response;
+          });
+      }
+      return undefined;
+    },
+  });
+  return {
+    harness,
+    release,
+    /** Holds the topic's next registration answer until `release()`. Resolves once it arrives. */
+    holdNextRegister(): Promise<void> {
+      return new Promise((resolve) => {
+        arrived = resolve;
+      });
     },
   };
 }

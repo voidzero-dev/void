@@ -133,6 +133,12 @@ export class ReleasePackError extends Error {
 /** Why a pack read fell back to the store. */
 type PackFallback = 'missing' | 'size' | 'unreadable';
 
+/**
+ * Whether a release pack read is in flight, and once the pack was opened,
+ * why the modules read the store instead, if they did.
+ */
+export type ReleasePackProgress = { reading: boolean; fallback?: PackFallback };
+
 type PackState =
   | Readonly<{ kind: 'store'; reason: PackFallback }>
   | {
@@ -195,7 +201,7 @@ export function releasePackModules(
   bucket: Pick<R2Bucket, 'get'>,
   key: string,
   modules: ReadonlyArray<WorkerModule>,
-  progress = { reading: false },
+  progress: ReleasePackProgress = { reading: false },
 ): ReadonlyArray<WorkerModule> {
   // Every release module has a recorded digest; without one, read the store.
   const digests = modules.map((module) => module.sha256);
@@ -219,9 +225,11 @@ export function releasePackModules(
     sha256: module.sha256,
     async open() {
       const pack = await load();
-      return pack.kind === 'store'
-        ? module.open()
-        : slice(pack, index, index, digests[index], track, false);
+      if (pack.kind === 'store') {
+        progress.fallback = pack.reason;
+        return module.open();
+      }
+      return slice(pack, index, index, digests[index], track, false);
     },
   }));
 }
@@ -425,7 +433,9 @@ function slice(
       async pull(controller) {
         if (!started) {
           if (pack.next !== from) {
-            throw new ReleasePackError('Release pack modules were read out of order.', false);
+            // A body that reads out of order would do so from the store too:
+            // fail rather than fall back.
+            throw new Error('Release pack modules were read out of order.');
           }
           started = true;
           let gap = 0;

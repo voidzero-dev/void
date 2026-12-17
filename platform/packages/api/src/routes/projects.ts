@@ -114,6 +114,7 @@ import { reconcileManagedResources } from '../provisioning/reconcile.ts';
 import {
   isManagedSandbox,
   restoreProjectSandboxController,
+  sandboxRedeployWarning,
   verifySandboxController,
 } from '../provisioning/sandbox-controller.ts';
 import {
@@ -719,12 +720,20 @@ const app = new Hono<ApiEnv>()
             manifest: sanitizeDeploymentManifest(deployment.manifest),
           }))
         : deployments;
-    const warnings = await proxyTokenRotationWarnings(
+    const sandboxWarning = await sandboxRedeployWarning(
+      context.env,
       context.get('db'),
-      project.id,
-      access.role,
-      !!context.get('deployScope'),
+      project.active_deployment_id,
     );
+    const warnings = [
+      ...(await proxyTokenRotationWarnings(
+        context.get('db'),
+        project.id,
+        access.role,
+        !!context.get('deployScope'),
+      )),
+      ...(sandboxWarning ? [sandboxWarning] : []),
+    ];
     return context.json({
       deployments: sanitized,
       activeDeploymentId: project.active_deployment_id,
@@ -1067,15 +1076,12 @@ const app = new Hono<ApiEnv>()
         // target onto it, which takes minutes for a large app: longer than a
         // transaction holding the project lock keeps its connection. Move the
         // hosts first, under the rollback lease. The reconcile under the lock
-        // then finds them on the target, and a failed rollback moves them back
-        // to the committed deployment below, outside the lock too. The lease
-        // keeps out deploys and other rollbacks; the lock re-checks all of it.
+        // only verifies them, and a failed rollback, including one that finds
+        // a host off the target, moves them back to the committed deployment
+        // below, outside the lock too. The lease keeps out deploys and other
+        // rollbacks; the lock re-checks all of it.
         const unlockedTarget = await getDeployment(context.get('db'), deploymentId);
-        if (
-          unlockedTarget?.project_id === projectId &&
-          unlockedTarget.retained &&
-          unlockedTarget.manifest
-        ) {
+        if (unlockedTarget?.project_id === projectId && unlockedTarget.retained) {
           // Reject an unconfirmed destructive rollback before any host write.
           const unlockedProject = await getProject(context.get('db'), projectId);
           await confirmedMigrationDiff(
@@ -1083,11 +1089,14 @@ const app = new Hono<ApiEnv>()
             unlockedProject?.active_deployment_id ?? null,
             unlockedTarget,
           );
-          const targetManifest = JSON.parse(unlockedTarget.manifest) as DeployManifest;
+          // A target without a manifest declares no class: idle every host.
+          const targetManifest = unlockedTarget.manifest
+            ? (JSON.parse(unlockedTarget.manifest) as DeployManifest)
+            : null;
           await rollbackLimits(context.get('db'), rollbackLease.ownerPlan, targetManifest);
           // The project's one Sandbox controller takes the target's image and
           // instance type, which restarts running containers when they differ.
-          if (unlockedProject && targetManifest.sandbox) {
+          if (unlockedProject && targetManifest?.sandbox) {
             sandboxControllerMovedBeforeLock = true;
             try {
               await restoreProjectSandboxController(
@@ -1357,6 +1366,8 @@ const app = new Hono<ApiEnv>()
               target.id,
               manifest ?? null,
               (undo) => externalUndo.push(async () => undo()),
+              undefined,
+              { verifyHosts: true },
             );
             await putRouting(projectRouteKey(lockedProject), routingJson);
 

@@ -44,7 +44,7 @@ Use `--plan` to see how many projects the policy covers. The policy applies on e
 
 For a first scan, the entire deployment is eligible for review. A large app can take several scans, with up to 25 files reviewed at a time. Subsequent scans cover changes since the last successful scan and pick up files still waiting, including during a scan before going public.
 
-A static or SPA site has no Worker code, so its scan reviews its text assets. A text asset over 256 KB is not reviewed, only searched for stored secret values. That can be the main JavaScript bundle of a site, and the scan still reports full coverage. To have that code reviewed, deploy its source maps and rescan with `--client-assets`.
+A static or SPA site has no source code, so it is never scanned: not at deploy, not by a rescan, sweep, backfill or local check, and not before it goes public. Its rule cannot be set to `always`.
 
 A platform admin can give one project its own rule, from the project's **Security** section in the administrator UI or with `void platform security policy --project <project-id> <inherit|always|never>`:
 
@@ -70,7 +70,7 @@ New projects start as `inherit`, so they are not scanned under this mode until y
 
 ## What is scanned
 
-A scan starts when a deploy goes live. Rollbacks, failed deploys, and `preview-*` projects are not scanned. A newer deploy replaces a scan that is still queued. A redeploy with no code change is recorded as "no changes" and costs nothing.
+A scan starts when a deploy goes live. Rollbacks, failed deploys, static and SPA sites, and `preview-*` projects are not scanned. A newer deploy replaces a scan that is still queued. A redeploy with no code change is recorded as "no changes" and costs nothing.
 
 Open a scan to see which files it reviewed. For example, `Changes since dpl_7c20 · source diff · 14 files · complete` means it reviewed 14 changed files since that deployment. For large changes you can also see which files are still waiting.
 
@@ -181,7 +181,7 @@ These scans review more than a deploy scan. Each costs money and counts toward t
 | Review every live app in full on a schedule             | `void platform security sweeps on --every-days 30`                            | Platform administrators                             |
 | Scan again on Cloudflare when a third-party model fails | `void platform security fallback on`                                          | Platform administrators                             |
 
-Before confirming a rescan, check its model and [spend limit](#scan-spend-limit). Use `--client-assets` to include client code from deployed source maps. While a large app is still reviewed in parts (no successful scan yet, or files left in the backlog of the scan of its live deployment), a rescan without `--client-assets` reviews its next part, up to 25 files, instead of the whole app. Backfill covers up to 50 projects at a time; run it again for the rest. If the platform no longer has a deployment’s code, deploy the project again to scan it. Backfills and sweeps skip a static or SPA site that no scan has read yet. Rescan it instead.
+Before confirming a rescan, check its model and [spend limit](#scan-spend-limit). Use `--client-assets` to include client code from deployed source maps. While a large app is still reviewed in parts (no successful scan yet, or files left in the backlog of the scan of its live deployment), a rescan without `--client-assets` reviews its next part, up to 25 files, instead of the whole app. Backfill covers up to 50 projects at a time; run it again for the rest. If the platform no longer has a deployment’s code, deploy the project again to scan it.
 
 Scheduled sweeps and fallback scans are off by default. Fallback retries a failed third-party scan once with the default Cloudflare model. See [Findings and scans](/reference/cli/platform-security#findings-scans).
 
@@ -264,9 +264,9 @@ When someone runs `void project zero-trust public`, the project **stays protecte
 | Files not read   | The scan could not read some project files (too large, not text, or a path it cannot send) | Fix them and deploy again, or bypass        |
 | Needs a deploy   | The live code cannot prove it, or a fix needs a newer deploy                               | Deploy again, or bypass                     |
 
-If you resolve a finding as false positive or accepted risk, the pending request can continue immediately. If you mark it **fixed**, deploy the fix so Void can verify it. A clean scan of a newer Worker deployment qualifies even if the code is unchanged. A static site needs a changed deployment.
+If you resolve a finding as false positive or accepted risk, the pending request can continue immediately. If you mark it **fixed**, deploy the fix so Void can verify it. A clean scan of a newer Worker deployment qualifies even if the code is unchanged.
 
-The gate covers only the change from protected to public for an existing project. Projects that start public, and `preview-*` projects, are not covered. A later finding never makes a public project private again.
+The gate covers only the change from protected to public for an existing project. Projects that start public, and `preview-*` projects, are not covered. A static or SPA site is not scanned, so it goes public at once, or once an installation administrator approves it when public approval is `admin`. A later finding never makes a public project private again.
 
 ### Bypass the scan
 

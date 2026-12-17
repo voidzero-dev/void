@@ -3,10 +3,12 @@ import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'pathslash';
 import {
   isRecord,
+  isHeaderStripProtocol,
   isSandboxDrainProtocol,
   isSourceRevision,
   isUsageProtocolVersion,
 } from './validate.ts';
+import type { PlatformSafetyProtocols } from './validate.ts';
 
 export type PlatformRuntimeArtifact = Readonly<{
   path: string;
@@ -76,7 +78,7 @@ export type PlatformRuntimeManifest = Readonly<{
   emailProtocolVersion?: 1;
   database: PlatformRuntimeDatabaseManifest;
   platformVersion: string;
-  safetyProtocols: Readonly<{ sandboxDrain: 0 | 1 | 2 | 3 }>;
+  safetyProtocols: PlatformSafetyProtocols;
   schemaVersion: 2 | 3;
   sourceRevision: string | null;
   /** Queue payload contract shared by the API consumer and trusted producers. */
@@ -318,13 +320,16 @@ export function parsePlatformRuntimeManifest(value: unknown): PlatformRuntimeMan
 
 function parseSafetyProtocols(value: unknown): PlatformRuntimeManifest['safetyProtocols'] {
   if (value === undefined) {
-    return { sandboxDrain: 0 };
+    return { sandboxDrain: 0, headerStrip: 0 };
   }
-  const { sandboxDrain } = record(value, 'runtime manifest safetyProtocols');
+  const { sandboxDrain, headerStrip = 0 } = record(value, 'runtime manifest safetyProtocols');
   if (!isSandboxDrainProtocol(sandboxDrain)) {
     throw new Error('runtime manifest safetyProtocols.sandboxDrain must be 0, 1, 2, or 3');
   }
-  return { sandboxDrain };
+  if (!isHeaderStripProtocol(headerStrip)) {
+    throw new Error('runtime manifest safetyProtocols.headerStrip must be 0 or 1');
+  }
+  return { sandboxDrain, headerStrip };
 }
 
 function usageProtocolVersion(value: unknown): 0 | 1 | 2 {

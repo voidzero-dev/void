@@ -26,6 +26,7 @@ import type {
 } from './platform-installer-types.ts';
 import type { PlatformInstallPlan } from './platform-plan.ts';
 import { writeInstallationManifest } from './platform-registry.ts';
+import type { PendingProjectCleanup } from './platform-teardown.ts';
 import {
   fencePlatformProjectZeroTrustConnection,
   liftPlatformProjectZeroTrustFenceConnection,
@@ -359,6 +360,20 @@ export function readPlatformProjectSlugs(
   );
 }
 
+/** Read pending project cleanup jobs for a --purge-resources plan. */
+export function readPendingProjectCleanup(
+  databaseUrl: string,
+  installationId: string,
+  ownershipNonce: string,
+): Promise<ReadonlyArray<PendingProjectCleanup>> {
+  return readClaimedPlatformDatabase(
+    databaseUrl,
+    installationId,
+    ownershipNonce,
+    readPendingProjectCleanupConnection,
+  );
+}
+
 /** Read the first administrator setup row and whether any user exists. */
 export async function readPlatformAdministratorSetupConnection(
   client: QueryConnection,
@@ -403,6 +418,25 @@ export async function readPlatformProjectSlugsConnection(
     'SELECT "slug" FROM "projects" ORDER BY "slug"',
   );
   return rows.rows.map((row) => row.slug);
+}
+
+/**
+ * Cleanup jobs that deleted projects left for the running platform, by kind.
+ * Only the platform Worker runs them, so --purge-resources waits for them.
+ */
+export async function readPendingProjectCleanupConnection(
+  client: QueryConnection,
+): Promise<ReadonlyArray<PendingProjectCleanup>> {
+  const table = await client.query<{ present: boolean }>(
+    `SELECT to_regclass('public.project_cleanup_jobs') IS NOT NULL AS "present"`,
+  );
+  if (table.rows[0]?.present !== true) {
+    return [];
+  }
+  const rows = await client.query<{ kind: string; jobs: number; last_error: string | null }>(
+    'SELECT "kind", count(*)::int AS "jobs", max("last_error") AS "last_error" FROM "project_cleanup_jobs" GROUP BY "kind" ORDER BY "kind"',
+  );
+  return rows.rows.map((row) => ({ kind: row.kind, jobs: row.jobs, lastError: row.last_error }));
 }
 
 type PlatformDatabaseMigrationRow = Readonly<{
@@ -542,24 +576,18 @@ export async function preparePlatformDatabaseConnection(
       );
     }
     // Pending migrations are always the unapplied suffix of the packaged list.
-    const applied = verified.length - rechecked.pendingMigrations.length;
-    for (const [position, { migration, sql }] of verified.entries()) {
-      if (position < applied) {
-        continue;
-      }
-      for (let statement of sql.split('--> statement-breakpoint')) {
-        statement = statement.trim();
-        if (!statement) {
-          continue;
-        }
-        await client.query(statement);
-      }
-      await client.query(
-        `INSERT INTO "drizzle"."__drizzle_migrations" ("hash", "created_at")
-         VALUES ($1, $2)`,
-        [migration.sha256, migration.timestampMillis],
-      );
+    const pending = verified.slice(verified.length - rechecked.pendingMigrations.length);
+    // Send each migration as one multi-statement query instead of one round trip
+    // per statement. The open transaction keeps every migration atomic.
+    for (const { sql } of pending) {
+      const statements = sql.split('--> statement-breakpoint').map((statement) => statement.trim());
+      await client.query(statements.join(';\n'));
     }
+    await client.query(
+      `INSERT INTO "drizzle"."__drizzle_migrations" ("hash", "created_at")
+       VALUES ${pending.map((_, index) => `($${index * 2 + 1}, $${index * 2 + 2})`).join(', ')}`,
+      pending.flatMap(({ migration }) => [migration.sha256, migration.timestampMillis]),
+    );
     await client.query('COMMIT');
   } catch (error) {
     await client.query('ROLLBACK').catch(() => ({ rows: [] }));
@@ -726,6 +754,7 @@ export async function acquirePlatformDatabaseLifecycleLockConnection(
   release.readAdministratorSetup = () => readPlatformAdministratorSetupConnection(client);
   release.readProjectZeroTrust = () => readPlatformProjectZeroTrustStateConnection(client);
   release.readProjects = () => readPlatformProjectSlugsConnection(client);
+  release.readPendingCleanup = () => readPendingProjectCleanupConnection(client);
   release.readConnectionSlots = () => readPlatformDatabaseConnectionSlotsConnection(client);
   release.publishAiLogging = (kv, onProgress) =>
     projectPlatformAiLoggingConnection(client, kv, { onProgress });
@@ -1053,13 +1082,18 @@ async function readRequiredPlatformSafetyProtocols(
 
 export function assertPlatformRuntimeSafety(
   runtime: Pick<PlatformRuntimeManifest, 'platformVersion' | 'safetyProtocols'>,
-  installed: Readonly<{ sandboxDrain: 0 | 1 | 2 | 3 }>,
+  installed: PlatformRuntimeManifest['safetyProtocols'],
   database: Readonly<{ sandboxDrain: 0 | 1 | 2 | 3 }> = { sandboxDrain: 0 },
 ): void {
   const requiredSandboxDrain = Math.max(installed.sandboxDrain, database.sandboxDrain);
   if ((runtime.safetyProtocols?.sandboxDrain ?? 0) < requiredSandboxDrain) {
     throw new Error(
       `platform: Void Platform ${runtime.platformVersion} predates the required sandbox-drain safety protocol. Refusing to upload or activate a runtime that could reopen sandbox creation after drain.`,
+    );
+  }
+  if ((runtime.safetyProtocols?.headerStrip ?? 0) < installed.headerStrip) {
+    throw new Error(
+      `platform: Void Platform ${runtime.platformVersion} predates dispatch stripping forged Void- headers, which deployed projects now rely on. Refusing to upload or activate it; roll forward instead.`,
     );
   }
 }

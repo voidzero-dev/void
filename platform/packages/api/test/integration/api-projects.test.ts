@@ -2487,6 +2487,56 @@ describe('GET /projects/:id/deployments', () => {
   });
 });
 
+describe('GET /projects/:id/deployments with the outbound network policy', () => {
+  it('tells the project to redeploy while its live Sandboxes predate the policy', async () => {
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id, 'sandbox-redeploy');
+    const live = async (admissionProtocol: number) => {
+      const deployment = await createTestDeployment(
+        env.db,
+        project.id,
+        'live',
+        undefined,
+        undefined,
+        {
+          admissionProtocol,
+        },
+      );
+      await env.db
+        .update(deployments)
+        .set({ manifest: JSON.stringify({ version: 3, sandbox: { runtime: { protocol: 2 } } }) })
+        .where(eq(deployments.id, deployment.id));
+      await env.db
+        .update(projects)
+        .set({ active_deployment_id: deployment.id })
+        .where(eq(projects.id, project.id));
+    };
+    const warnings = async (policy: { PLATFORM_OUTBOUND_POLICY?: 'on' }) => {
+      const response = await app.fetch(
+        new Request(`http://localhost/projects/${project.id}/deployments`, {
+          headers: { Authorization: `Bearer ${user.jwt}` },
+        }),
+        { ...env, ...policy },
+      );
+      expect(response.status).toBe(200);
+      return (await response.json<{ warnings?: Array<string> }>()).warnings;
+    };
+
+    await live(3);
+    expect(await warnings({})).toBeUndefined();
+    expect(await warnings({ PLATFORM_OUTBOUND_POLICY: 'on' })).toEqual([
+      'Sandboxes in the live deployment are refused while this platform turns off Sandbox internet access. Redeploy the project to start them again.',
+    ]);
+    // The live deployment can be older than the newest 20 the list returns.
+    for (let failed = 0; failed < 20; failed++) {
+      await createTestDeployment(env.db, project.id, 'failed');
+    }
+    expect(await warnings({ PLATFORM_OUTBOUND_POLICY: 'on' })).toHaveLength(1);
+    await live(4);
+    expect(await warnings({ PLATFORM_OUTBOUND_POLICY: 'on' })).toBeUndefined();
+  });
+});
+
 describe('POST /projects/:id/rollback', () => {
   it('rolls back to a retained deployment', async () => {
     const user = await createTestUser(env.db);

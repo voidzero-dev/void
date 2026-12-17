@@ -169,6 +169,8 @@ export type ApiEnv = Env & {
     PLATFORM_TRAFFIC_STATE?: string;
     PLATFORM_VERSION?: string;
     PLATFORM_CAPABILITIES?: string;
+    /** `on` while the outbound network policy is on: Sandboxes must start without internet. */
+    PLATFORM_OUTBOUND_POLICY?: 'on';
     VERSION_METADATA?: Readonly<{ id: string; tag: string; timestamp: string }>;
     PROXY_URL?: string;
     PROJECT_SECRET_KEYS_JSON: string;

@@ -20,6 +20,7 @@ import type {
   SandboxSnapshot,
   SandboxSnapshotOptions,
 } from './container.ts';
+import { SANDBOX_DEV_UNAVAILABLE_BINDING } from './dev.ts';
 
 // oxlint-disable-next-line import/export -- The resolver misses the sandbox package's conditional exports.
 export * from '@cloudflare/sandbox';
@@ -91,6 +92,11 @@ function rethrowSandboxError(error: unknown): never {
   if (message.includes('VOID_SANDBOX_snapshot_unavailable')) {
     throw new SandboxUnavailableError(
       "This Sandbox snapshot can't be restored here. It may have been deleted or expired, belong to another project, or come from a different image.",
+    );
+  }
+  if (message.includes('VOID_SANDBOX_unavailable: internet_disabled')) {
+    throw new SandboxUnavailableError(
+      'Sandbox internet access is off on this Void platform. Start the Sandbox without enableInternet.',
     );
   }
   if (message.includes('VOID_SANDBOX_unavailable')) {
@@ -299,6 +305,10 @@ export async function getSandbox(
     throw new SandboxUnavailableError(
       'This deployment has no managed Sandbox controller. Redeploy this application.',
     );
+  }
+  const devUnavailable = env[SANDBOX_DEV_UNAVAILABLE_BINDING];
+  if (typeof devUnavailable === 'string') {
+    throw new SandboxUnavailableError(devUnavailable);
   }
   const stub =
     requireRuntimeBinding<DurableObjectNamespace<VoidPlatformSandbox>>(binding).getByName(id);

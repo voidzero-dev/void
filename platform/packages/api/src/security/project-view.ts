@@ -31,7 +31,12 @@ import { securityCoverageLabel } from './input/tier.ts';
 import { resolveSecurityScanModel, securityPickProblem, securityProjectPick } from './models.ts';
 import { readSecurityPlanCap } from './plan-caps.ts';
 import { readSecurityPolicyLenient } from './policy.ts';
-import { readSecurityProjectPolicyOverride } from './project-policy.ts';
+import {
+  readSecurityProjectPolicyOverride,
+  readSecurityProjectType,
+  SECURITY_NO_SOURCE_REASON,
+  securityProjectHasNoSource,
+} from './project-policy.ts';
 import {
   projectSecuritySettings,
   securityFindings,
@@ -98,7 +103,8 @@ export function securityPolicyReasonClause(reason: string): string {
  * Whether scans apply to this project now, and why (spec §11.4). A project counts as
  * protected only when every part says so. The project rule (M34) comes after the mode:
  * `never` takes the project out (a public request still scans it), `always` keeps a
- * protected project in under `public` and is the only way in under `selected`.
+ * protected project in under `public` and is the only way in under `selected`. A static or
+ * SPA site is never scanned.
  */
 export async function securityProjectPolicyView(
   db: DbOrTx,
@@ -121,6 +127,10 @@ export async function securityProjectPolicyView(
   }
   if (input.slug.startsWith('preview-')) {
     return view(false, 'preview projects are not scanned');
+  }
+  // Before the rule and any public request: nothing turns scans on for a site with no source.
+  if (securityProjectHasNoSource(await readSecurityProjectType(db, input.projectId))) {
+    return view(false, SECURITY_NO_SOURCE_REASON);
   }
   if (override === 'never') {
     return (await hasOpenPublicRequest(db, input.projectId))

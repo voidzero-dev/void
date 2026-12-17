@@ -47,6 +47,33 @@ export function isManagedSandbox(manifest: DeployManifest | null | undefined): b
   return manifest?.sandbox?.runtime?.protocol === 1 || manifest?.sandbox?.runtime?.protocol === 2;
 }
 
+/**
+ * Project status notice while the outbound network policy refuses the live
+ * deployment's Sandboxes: below admission protocol 4, its controller runs
+ * code that doesn't report internet access. Reinstalling the controller
+ * raises the protocol.
+ */
+export async function sandboxRedeployWarning(
+  env: Readonly<{ PLATFORM_OUTBOUND_POLICY?: 'on' }>,
+  db: Db,
+  activeDeploymentId: string | null,
+): Promise<string | null> {
+  if (env.PLATFORM_OUTBOUND_POLICY !== 'on' || !activeDeploymentId) {
+    return null;
+  }
+  const [deployment] = await db
+    .select({ manifest: deployments.manifest, admission_protocol: deployments.admission_protocol })
+    .from(deployments)
+    .where(eq(deployments.id, activeDeploymentId))
+    .limit(1);
+  if (!deployment || deployment.admission_protocol >= 4) {
+    return null;
+  }
+  return isManagedSandbox(JSON.parse(deployment.manifest ?? 'null') as DeployManifest | null)
+    ? 'Sandboxes in the live deployment are refused while this platform turns off Sandbox internet access. Redeploy the project to start them again.'
+    : null;
+}
+
 /** The deployment whose controller serves `deployment`: the project's, or its own before them. */
 export function sandboxControllerDeploymentId(
   deployment: Readonly<{ id: string; manifest: DeployManifest | null }>,
@@ -193,6 +220,19 @@ export async function provisionProjectSandboxController(input: {
     },
     sandbox: { ...input.sandbox, containerName },
   });
+  // The controller now runs this release's code, which reports Sandbox
+  // internet access, for every deployment it serves. Deployments refused
+  // before protocol 3 stay refused.
+  await input.db
+    .update(deployments)
+    .set({ admission_protocol: 4 })
+    .where(
+      and(
+        eq(deployments.project_id, input.projectId),
+        eq(deployments.admission_protocol, 3),
+        sql`COALESCE(${deployments.manifest}::jsonb #>> '{sandbox,runtime,controller}', ${deployments.id}) = ${controller}`,
+      ),
+    );
   return controller;
 }
 
@@ -682,7 +722,12 @@ export async function deleteSandboxController(
     await deleteContainerApplicationIdempotent(accountId, apiToken, application.id);
   }
   await revokeDeploymentCapacity(counters, db, settings, projectId, deploymentId);
-  const response = await fetch(workerUrl(accountId, workerName), {
+  // Only the project's own Workers bind its controllers. Outside project
+  // deletion, Cloudflare refusing a controller that a Worker still binds keeps
+  // a deployment that can still serve working. Project deletion deletes those
+  // Workers next, so it forces the delete past their bindings.
+  const force = project?.status === 'deleting' ? '?force=true' : '';
+  const response = await fetch(`${workerUrl(accountId, workerName)}${force}`, {
     method: 'DELETE',
     headers: { Authorization: `Bearer ${apiToken}` },
     signal: AbortSignal.timeout(30_000),

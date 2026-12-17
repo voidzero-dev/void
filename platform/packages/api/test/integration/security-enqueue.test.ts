@@ -26,11 +26,7 @@ import {
   securityScanInputPrefix,
 } from '../../src/security/enqueue.ts';
 import { prepareSecurityScanInputFiles } from '../../src/security/input/prepare.ts';
-import { readSecurityPolicyLenient } from '../../src/security/policy.ts';
-import { requeueSecurityScan } from '../../src/security/queue.ts';
-import { runSecurityScanQueue, securityScanQueueStore } from '../../src/security/scheduler.ts';
 import { blobWorkerModule } from '../../src/worker-upload.ts';
-import { memoryDurableStorage } from '../helpers/memory-storage.ts';
 import {
   clearTables,
   createTestDeployment,
@@ -48,6 +44,7 @@ import {
   securityOff,
   seedProtectedProject,
   setProjectRule,
+  setProjectType,
 } from './security-fixtures.ts';
 import { stageDeploymentInput } from './security-input-fixtures.ts';
 
@@ -289,6 +286,56 @@ describe('enqueue in the go-live transaction (I1)', () => {
     });
   });
 
+  it('a static site gets one skipped row: it has no source code to scan', async () => {
+    await savePolicy('selected', true);
+    const { project, user } = await setup();
+    await setProjectRule(env, project.id, 'always');
+    await seedProtectedProject(env, project.id);
+    const worker = await createTestDeployment(env.db, project.id, 'live');
+    await env.db.insert(securityPublicRequests).values({
+      id: 'spr_static',
+      project_id: project.id,
+      requested_by_user_id: user.id,
+      requested_via: 'project',
+      target_deployment_id: worker.id,
+      state: 'waiting_scan',
+    });
+    const gate = await enqueue(project.id, worker.id);
+    expect(gate).toMatchObject({ status: 'pending_input', trigger: 'gate' });
+    const request = async () =>
+      (
+        await env.db
+          .select()
+          .from(securityPublicRequests)
+          .where(eq(securityPublicRequests.id, 'spr_static'))
+      )[0];
+    const { revision } = await request();
+    // The project now deploys a static site: the Worker's waiting gate scan is replaced, and
+    // the open request follows the live deployment without a gate scan of its own.
+    await setProjectType(env, project.id, 'static');
+    const site = await createTestDeployment(env.db, project.id);
+    expect(await enqueue(project.id, site.id)).toBeNull();
+    const [replaced, skipped] = await scans(project.id);
+    expect(skipped).toMatchObject({
+      deployment_id: site.id,
+      status: 'skipped',
+      status_reason: 'no_source',
+      trigger: 'deploy',
+      public_request_id: null,
+      input_prefix: null,
+      first_queued_at: null,
+    });
+    expect(replaced).toMatchObject({ status: 'superseded', superseded_by_scan_id: skipped.id });
+    expect(await request()).toMatchObject({
+      target_deployment_id: site.id,
+      revision: revision + 1,
+    });
+    // A second call (the compensation path) owes nothing.
+    expect(await enqueue(project.id, site.id)).toBeNull();
+    expect(await scans(project.id)).toHaveLength(2);
+    expect(pokes).toBe(0);
+  });
+
   it('writes no row under Off, even for a project with the Always rule', async () => {
     await savePolicy('disabled');
     const { project } = await setup();
@@ -408,56 +455,6 @@ describe('real deploys', () => {
     return { user, project, id, operation: await getDeploymentOperation(env.db, id) };
   }
 
-  /** The scheduler claims the queued scan; the stub container starts it. */
-  async function claim(scanId: string) {
-    const started: Array<string> = [];
-    await runSecurityScanQueue({
-      now: () => Date.now(),
-      storage: memoryDurableStorage().storage,
-      readPolicy: () => readSecurityPolicyLenient(env.db),
-      store: securityScanQueueStore(env.db),
-      controller: {
-        start: async (request) => {
-          started.push(request.scanId);
-          return { ok: true };
-        },
-        cancel: async () => {},
-      },
-    });
-    expect(started).toEqual([scanId]);
-  }
-
-  /** The attempt reads the site's assets and keeps an empty module snapshot for the next one. */
-  async function expectAssetScan(projectId: string, deploymentId: string, scanId: string) {
-    const [{ attempt }] = await env.db
-      .select({ attempt: securityScans.attempt })
-      .from(securityScans)
-      .where(eq(securityScans.id, scanId));
-    const prepared = await prepareSecurityScanInputFiles(onEnv, env.db, scanId, attempt);
-    const prefix = securityScanInputPrefix(projectId, deploymentId);
-    expect(await scan(scanId)).toMatchObject({
-      status: 'running',
-      status_reason: null,
-      input_prefix: null,
-      input_r2_key: prefix,
-    });
-    expect(prepared?.built.entries.map((entry) => entry.path)).toContain(
-      'input/_assets/index.html',
-    );
-    const snapshot = await env.STATIC_ASSETS_R2.get(`${prefix}modules.json`);
-    expect(JSON.parse(await snapshot!.text())).toEqual({ version: 1, modules: [] });
-  }
-
-  it('a queued deploy goes live, queues its scan and holds its staged input', async () => {
-    await savePolicy('all');
-    const { project, id, operation } = await deploySite(onEnv);
-    expect(await scans(project.id)).toMatchObject([
-      { deployment_id: id, status: 'queued', input_prefix: operation.input_prefix },
-    ]);
-    expect(pokes).toBe(1);
-    expect(operation).toMatchObject({ status: 'terminal', inputs_deleted: false });
-  });
-
   it('nothing changes with the capability off (I13)', async () => {
     await savePolicy('all');
     const { project, operation } = await deploySite(securityOff(env));
@@ -467,55 +464,58 @@ describe('real deploys', () => {
   });
 
   it.each([
-    ['a queued static', 'static', true],
-    ['a queued SPA', 'spa', true],
-    ['an inline static', 'static', false],
+    ['a queued SPA', 'spa', true, 'all'],
+    ['a queued static', 'static', true, 'selected'],
+    ['an inline static', 'static', false, 'selected'],
   ] as const)(
-    '%s deploy has no Worker modules: its scan reads the assets',
-    async (_name, type, queued) => {
-      await savePolicy('selected');
-      const { project, id } = await deploySite(onEnv, { type, queued, rule: 'always' });
-      const [row] = await scans(project.id);
-      expect(row).toMatchObject({ status: 'queued', input_r2_key: null });
-      expect(row.input_prefix === null).toBe(!queued);
-      await claim(row.id);
-      await expectAssetScan(project.id, id, row.id);
-      // A second attempt reads the snapshot the first one left.
-      expect(await requeueSecurityScan(env.db, row.id, 1)).toBe(true);
-      await claim(row.id);
-      expect(await scan(row.id)).toMatchObject({ status: 'running', attempt: 2 });
-      await expectAssetScan(project.id, id, row.id);
+    '%s deploy is not scanned: it has no source code',
+    async (_name, type, queued, mode) => {
+      await savePolicy(mode);
+      // An Always rule saved earlier does not bring a static site back in.
+      const { project, id, operation } = await deploySite(onEnv, { type, queued, rule: 'always' });
+      expect(await scans(project.id)).toMatchObject([
+        {
+          deployment_id: id,
+          status: 'skipped',
+          status_reason: 'no_source',
+          trigger: 'deploy',
+          input_prefix: null,
+          input_r2_key: null,
+        },
+      ]);
+      expect(pokes).toBe(0);
+      // Nothing holds the staged input of a queued deploy.
+      expect(operation?.inputs_deleted ?? !queued).toBe(true);
     },
   );
 
-  it('rescans a static deployment whose deploy scan never read it', async () => {
-    await savePolicy('selected');
-    const { user, project, id } = await deploySite(onEnv, { type: 'static' });
-    expect(await scans(project.id)).toMatchObject([
-      { status: 'skipped', status_reason: 'not_selected', input_r2_key: null },
-    ]);
-    await setProjectRule(env, project.id, 'always');
-    const queued = await app.fetch(
+  it('refuses a rescan of a static site and says why', async () => {
+    await savePolicy('all');
+    const { user, project } = await deploySite(onEnv, { type: 'static' });
+    const headers = { Authorization: `Bearer ${user.jwt}`, 'content-type': 'application/json' };
+    const refused = await app.fetch(
       new Request(`https://api.test/projects/${project.id}/security/scans`, {
         method: 'POST',
-        headers: { Authorization: `Bearer ${user.jwt}`, 'content-type': 'application/json' },
+        headers,
         body: '{}',
       }),
       onEnv,
     );
-    const body = await queued.json<{ scanId: string; message?: string }>();
-    expect({ status: queued.status, message: body.message }).toEqual({
-      status: 202,
-      message: undefined,
+    expect({ status: refused.status, body: await refused.json() }).toMatchObject({
+      status: 409,
+      body: {
+        error: 'security_not_in_scope',
+        message: `${project.slug} is not scanned: a static or SPA site has no source code to scan.`,
+      },
     });
-    expect(await scan(body.scanId)).toMatchObject({
-      trigger: 'rescan',
-      status: 'queued',
-      input_r2_key: null,
-      input_prefix: null,
+    const status = await app.fetch(
+      new Request(`https://api.test/projects/${project.id}/security`, { headers }),
+      onEnv,
+    );
+    expect(await status.json()).toMatchObject({
+      policy: { applies: false, reason: 'a static or SPA site has no source code to scan' },
+      lastScan: { status: 'skipped', statusReason: 'no_source' },
     });
-    await claim(body.scanId);
-    await expectAssetScan(project.id, id, body.scanId);
   });
 });
 

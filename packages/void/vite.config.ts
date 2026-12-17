@@ -139,6 +139,7 @@ export default defineConfig({
       'src/runtime/sandbox/container.ts',
       'src/runtime/remote/index.ts',
       'src/runtime/remote/binding-handler.ts',
+      'src/runtime/routing/void-header-boundary.ts',
       'src/runtime/db/migrations/d1-handler.ts',
       'src/runtime/db/migrations/postgres-handler.ts',
       'src/runtime/db/migrations/mysql-handler.ts',
@@ -148,6 +149,8 @@ export default defineConfig({
       'src/nitro.ts',
       'src/pages/index.ts',
       'src/pages/protocol.ts',
+      // Imported by the server build's rewritten `import()` calls, so it stays small.
+      'src/pages/render-imports.ts',
       'src/pages/head.ts',
       'src/pages/prefetch.ts',
       'src/pages/client.ts',

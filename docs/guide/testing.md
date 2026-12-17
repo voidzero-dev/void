@@ -287,7 +287,7 @@ it('turns away signed-out users', async () => {
 - Address a room by its route pattern and `params`, as with [`getRoom()`](./websockets.md#server-side-actions). The same params reach the same room.
 - `connect()` runs `onBeforeConnect` and `onConnect`. `user` and `session` set what `getUser()` and `getSession()` return in the room; in an app without auth, `connect()` rejects them. `response` is set when `onBeforeConnect` turns the connection away. When a hook throws, `connect()` rejects with its error.
 - `send()` resolves once the room has handled the event and its replies have arrived. It rejects when `onMessage` throws.
-- `received` lists the events the room sent to the connection, including broadcasts. `closed` holds the code and reason once either side closes the connection.
+- `received` lists the events the room sent to the connection, including broadcasts. [Binary messages](./websockets.md#binary-messages) arrive as a `Uint8Array`, and `send()` takes one. `closed` holds the code and reason once either side closes the connection.
 - `close()` closes from the client side and waits for `onClose`.
 - `room.actions` calls the room's actions the way `getRoom()` does: without a signed-in user, with arguments and results copied.
 - `t.reset()` empties every room's storage and closes open connections with code `1012`, without running `onClose`.

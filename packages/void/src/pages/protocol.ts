@@ -15,6 +15,7 @@ import { executeComposedHandler, getHandlerComposition } from '../runtime/handle
 import type { HandlerLeaf, LoaderValidationOptions } from '../runtime/handler/composition.ts';
 import type { CloudBindings, CloudContext } from '../runtime/handler/index.ts';
 import { isConvertedResponse } from '../runtime/handler/response.ts';
+import type { ClientAssetTags } from '../runtime/routing/assets.ts';
 import { isPrerender } from '../runtime/routing/prerender-context.ts';
 import type { StandardSchemaV1 } from '../standard-schema.ts';
 import { hasActionKey, pageActionTargetId, searchWithoutActionKey } from './action-key.ts';
@@ -38,6 +39,7 @@ import { withLoaderNotFoundDecision } from './not-found-context.ts';
 import { logPageError } from './page-error-log.ts';
 import { requestPageErrorId } from './page-error.ts';
 import { setPageNonce } from './page-nonce.ts';
+import { recordPageRenderModules } from './render-imports.ts';
 import {
   hasDocumentProps,
   isPageDataRequest,
@@ -141,6 +143,14 @@ type AssetTags = {
   devCssNonce?: string;
   /** The request's CSP nonce from Hono's `secureHeaders`, for inline tags a renderer adds. */
   nonce?: string;
+  importedCss?: ClientAssetTags['importedCss'];
+  /**
+   * Stylesheet tags for the lazy components the render has loaded so far, once they finish
+   * loading and rendering, leaving out what `css` and earlier calls include. A renderer adds them
+   * to the head after it renders. One whose render can fail partway passes `stopped`, which
+   * resolves on failure and ends the wait.
+   */
+  renderedCss?: (stopped?: Promise<unknown>) => Promise<string>;
 };
 type RenderPage = (
   pageObj: PageObject,
@@ -310,21 +320,35 @@ function adjustDevCssCsp(c: CloudContext, headers: Headers, nonce: string | unde
   return headers;
 }
 
-function prepareAssetTags(assetTags: AssetTags, nonce: string | undefined): AssetTags {
-  if (!assetTags.devCss || assetTags.devCss.length === 0) {
-    return { ...assetTags, nonce };
-  }
-  const styleNonce = nonce ?? crypto.randomUUID().replaceAll('-', '');
-  return {
-    ...assetTags,
-    css: [assetTags.css, serializeDevCssAssets(assetTags.devCss, styleNonce)]
-      .filter(Boolean)
-      .join('\n'),
+function prepareAssetTags(
+  assetTags: AssetTags,
+  nonce: string | undefined,
+  readRenderModules: (stopped?: Promise<unknown>) => Promise<Array<string>>,
+): AssetTags {
+  const prepared: AssetTags = { ...assetTags, nonce };
+  const styleNonce = assetTags.devCss ? (nonce ?? crypto.randomUUID().replaceAll('-', '')) : '';
+  const withDevCss = (css: string, devCss: Array<DevCssAsset> | undefined): string => {
+    if (!devCss?.length) {
+      return css;
+    }
     // A policy can list the app's nonce for scripts only, so the style directive
     // still gets checked. One that already allows the nonce stays unchanged.
-    devCssNonce: styleNonce,
-    nonce,
+    prepared.devCssNonce = styleNonce;
+    return [css, serializeDevCssAssets(devCss, styleNonce)].filter(Boolean).join('\n');
   };
+  prepared.css = withDevCss(assetTags.css, assetTags.devCss);
+  const { importedCss } = assetTags;
+  if (importedCss) {
+    prepared.renderedCss = async (stopped) => {
+      const modules = await readRenderModules(stopped);
+      if (modules.length === 0) {
+        return '';
+      }
+      const added = await importedCss(modules);
+      return withDevCss(added.css, added.devCss);
+    };
+  }
+  return prepared;
 }
 
 function attachRenderErrorAssetTags(error: unknown, assetTags: AssetTags): never {
@@ -384,9 +408,11 @@ async function renderPageHtml(
   if (nonce) {
     setPageNonce(nonce);
   }
+  const readRenderModules = recordPageRenderModules();
   const assetTags = prepareAssetTags(
     await getAssetTags(c.req.raw, c.env, componentId, nonce),
     nonce,
+    readRenderModules,
   );
   // Keep the request origin in render context, rather than serialized navigation URLs.
   const html =

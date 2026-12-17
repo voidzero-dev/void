@@ -1,6 +1,6 @@
 import react from '@vitejs/plugin-react';
 import type { Plugin } from 'vite';
-import { resolvePagesDir } from 'void/pages';
+import { createLazyRenderPlugin, resolvePagesDir } from 'void/pages';
 import { islandsPlugin } from './plugin-islands.ts';
 import { pagesPlugin } from './plugin-pages.ts';
 import type { PrefetchConfig } from './plugin-pages.ts';
@@ -28,6 +28,12 @@ export function voidReact(options?: VoidReactOptions): Array<Plugin> {
     // Spread so adapter options the pages plugin owns reach it without per-option glue.
     pagesPlugin(pagesDir, { ...options, root }),
     ...islandsPlugin(pagesDir, { root }),
+    createLazyRenderPlugin({
+      name: 'void:react:lazy-render',
+      pagesDir,
+      source: 'react',
+      recordFrom: '@void/react/pages-render',
+    }),
     streamingServerRendererPlugin(),
   ];
 }

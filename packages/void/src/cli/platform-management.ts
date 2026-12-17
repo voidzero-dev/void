@@ -54,6 +54,7 @@ import {
   createPlatformInstallationSecrets,
   installPlatform,
   loadPlatformRuntime,
+  readPendingProjectCleanup,
   readPlatformProjectSlugs,
   readPlatformProjectZeroTrustState,
   REMOTE_INSTALLATION_MANIFEST_KEY,
@@ -74,7 +75,7 @@ import {
   platformAdoptionIntentHash,
   r2BucketConfigHash,
   resourceMarkerProblem,
-  revalidatePlatformInstallAction,
+  revalidatePlatformInstallActions,
 } from './platform-plan.ts';
 import { createPlatformProgress, withPlatformProgress } from './platform-progress.ts';
 import { verifyPlatformR2Credentials } from './platform-r2-credentials.ts';
@@ -102,7 +103,7 @@ import {
 import type { SecurityScannerTeardown } from './platform-security-audits.ts';
 import { assertPlatformStorageSupported } from './platform-storage.ts';
 import {
-  assertNoPlatformProjects,
+  assertPlatformProjectsGone,
   checkPurgeResourcesCredentials,
   describePurgeResourcesPlan,
   isPlatformTailWorker,
@@ -118,7 +119,11 @@ import {
   PURGE_RESOURCES_STEP_PREFIX,
   runPurgeResourcesTeardown,
 } from './platform-teardown.ts';
-import type { PurgeResourcesClient, PurgeResourcesCredential } from './platform-teardown.ts';
+import type {
+  PendingProjectCleanup,
+  PurgeResourcesClient,
+  PurgeResourcesCredential,
+} from './platform-teardown.ts';
 import {
   assertProjectZeroTrustAllowsUninstall,
   formatZeroTrustApplications,
@@ -227,6 +232,8 @@ type PlatformManagementDependencies = Readonly<{
   turnOffProjectZeroTrust?: () => Promise<void>;
   /** Project slugs; --purge-resources refuses to start while any remain or when this cannot read them. */
   readProjects?: () => Promise<ReadonlyArray<string>>;
+  /** Cleanup jobs deleted projects left; --purge-resources refuses to start while any remain or when this cannot read them. */
+  readPendingCleanup?: () => Promise<ReadonlyArray<PendingProjectCleanup>>;
   /** Where the operator credential came from; --purge-resources checks it before any change. */
   credential?: PurgeResourcesCredential;
   /** Deletes the security scanner Worker and container application; required when security audits are on. */
@@ -421,6 +428,9 @@ export async function runInstalledPlatformCommand(
         readProjects: databaseLock
           ? databaseLock.readProjects
           : () => readPlatformProjectSlugs(databaseUrl, manifest.id, manifest.ownershipNonce),
+        readPendingCleanup: databaseLock
+          ? databaseLock.readPendingCleanup
+          : () => readPendingProjectCleanup(databaseUrl, manifest.id, manifest.ownershipNonce),
         credential: { source: operatorCredential.source, aiGatewayToken: !!gatewayToken },
         deleteSecurityScanner: (current) => deletePlatformSecurityScanner(client, current),
         ...(apiUrl && appAccessSetupToken
@@ -882,8 +892,8 @@ export async function runInstalledPlatformCommand(
             repairMissing: true,
           })
         ).actions.filter((action) => action.kind === 'worker'),
-      revalidateBeforeWorkerDeploy: (manifest, action) =>
-        revalidatePlatformInstallAction(client, plan, manifest, action, {
+      revalidateBeforeWorkerDeploy: (manifest, actions) =>
+        revalidatePlatformInstallActions(client, plan, manifest, actions, {
           repairMissing: args.subcommand === 'repair',
           stableWorkerUpdate: args.subcommand === 'upgrade',
         }),
@@ -1047,6 +1057,25 @@ export async function runInstalledPlatformCommand(
   }
 }
 
+/** The protocol fields an installation checkpoint and a runtime manifest both carry. */
+type PlatformProtocolLevels = Pick<
+  PlatformInstallationManifest,
+  'safetyProtocols' | 'usageProtocolVersion'
+>;
+
+/**
+ * The level of a protocol the installation relies on: the higher of its checkpoint and the
+ * verified runtime it runs. An admin CLI from before a protocol field drops the field when it
+ * rewrites the checkpoint, so the checkpoint alone can understate what deployed projects rely on.
+ */
+function installedProtocolLevel(
+  installation: PlatformProtocolLevels,
+  source: ReturnType<typeof loadPlatformRuntime>,
+  level: (levels: PlatformProtocolLevels) => number,
+): number {
+  return Math.max(level(installation), level(source.manifest));
+}
+
 export function assertPlatformRollbackCompatibility(
   installation: PlatformInstallationManifest,
   target: ReturnType<typeof loadPlatformRuntime>,
@@ -1098,7 +1127,7 @@ export function assertPlatformRollbackCompatibility(
     );
   }
   if (
-    Math.max(installation.usageProtocolVersion, source.manifest.usageProtocolVersion) >= 2 &&
+    installedProtocolLevel(installation, source, (levels) => levels.usageProtocolVersion) >= 2 &&
     target.manifest.usageProtocolVersion < 2
   ) {
     throw new Error(
@@ -1132,9 +1161,20 @@ export function assertPlatformRollbackCompatibility(
       'platform: The authoritative installation checkpoint does not record the installed runtime database schema. Repair or roll forward before rollback.',
     );
   }
-  if (target.manifest.safetyProtocols.sandboxDrain < installation.safetyProtocols.sandboxDrain) {
+  if (
+    target.manifest.safetyProtocols.sandboxDrain <
+    installedProtocolLevel(installation, source, (levels) => levels.safetyProtocols.sandboxDrain)
+  ) {
     throw new Error(
       'platform: The rollback target predates the installed sandbox-drain safety protocol.',
+    );
+  }
+  if (
+    target.manifest.safetyProtocols.headerStrip <
+    installedProtocolLevel(installation, source, (levels) => levels.safetyProtocols.headerStrip)
+  ) {
+    throw new Error(
+      'platform: The rollback target predates dispatch stripping forged Void- headers, which deployed projects now rely on. Roll forward with `void platform upgrade` instead.',
     );
   }
   // The API Worker keeps the SecurityScanScheduler Durable Object once its
@@ -1376,7 +1416,7 @@ export async function uninstallPlatform(
   );
   if (purgeResources) {
     await withPlatformProgress('Checking platform projects', () =>
-      assertNoPlatformProjects(dependencies.readProjects),
+      assertPlatformProjectsGone(dependencies.readProjects, dependencies.readPendingCleanup),
     );
   }
   if (args.plan || (interactive && !args.yes)) {
@@ -1562,7 +1602,7 @@ export async function uninstallPlatform(
   try {
     await assertProjectZeroTrustAllowsUninstall(dependencies.readProjectZeroTrust);
     if (purgeResources) {
-      await assertNoPlatformProjects(dependencies.readProjects);
+      await assertPlatformProjectsGone(dependencies.readProjects, dependencies.readPendingCleanup);
     }
     fenced = true;
     await fenceProjectZeroTrust();

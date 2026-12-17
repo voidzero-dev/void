@@ -7,6 +7,12 @@ import { createManifestLoader } from './assets.ts';
 import type { ManifestLoader } from './assets.ts';
 import { isVoidInternalPath } from './internal-path.ts';
 import { withPrerender } from './prerender-context.ts';
+import {
+  enterVoidRuntime,
+  recordRuntimeCredentials,
+  stripUntrustedVoidResponseHeaders,
+} from './void-header-boundary.ts';
+import type { VoidRuntimeEntry } from './void-header-boundary.ts';
 
 // Native Void routing records intentional 404s before Hono wraps HEAD responses.
 export const intentionalNotFoundRequests: WeakSet<Request> = new WeakSet();
@@ -207,6 +213,8 @@ export type WorkerFetchOptions = {
   ) => Promise<Response>;
   filterBindings: (env: RuntimeEnvironment) => RuntimeEnvironment;
   validateEnv?: (env: RuntimeEnvironment) => Promise<void>;
+  /** The dev server's trigger token, which `/__void/scheduled` and `/__void/queue` accept in dev. */
+  devAuth?: string;
   /** Native Cloudflare production builds redirect public HTTP requests to HTTPS. */
   alwaysUseHttps?: boolean;
   /** Authored/generated version metadata binding used to prove the served native version. */
@@ -256,7 +264,7 @@ export function createWorkerFetch(
   options: WorkerFetchOptions,
 ): (request: Request, env: RuntimeEnvironment, ctx: ExecutionContext) => Promise<Response> {
   const handle = async (
-    request: Request,
+    { request, credentials }: VoidRuntimeEntry,
     originalEnv: RuntimeEnvironment,
     ctx: ExecutionContext,
     prerender: boolean,
@@ -282,6 +290,7 @@ export function createWorkerFetch(
       options.withRuntimeEnv(
         env,
         async () => {
+          recordRuntimeCredentials(credentials);
           if (options.emailReceipt && url.pathname === '/__void/email/receipt/v1') {
             return options.emailReceipt(request, env, ctx);
           }
@@ -343,8 +352,15 @@ export function createWorkerFetch(
   };
   // Deployed Workers never carry the runner's binding. Render code reads the
   // scope through `isPrerender()`, because user-facing `c.env` hides it.
-  return (request, env, ctx) =>
-    env.__VOID_PRERENDER === '1'
-      ? withPrerender(() => handle(request, env, ctx, true))
-      : handle(request, env, ctx, false);
+  return async (request, env, ctx) => {
+    // Before app middleware sees the request (record 0103).
+    const entry = enterVoidRuntime(request, env, {
+      devAuth: options.devAuth,
+      stripAsserted: true,
+    });
+    const response = await (env.__VOID_PRERENDER === '1'
+      ? withPrerender(() => handle(entry, env, ctx, true))
+      : handle(entry, env, ctx, false));
+    return stripUntrustedVoidResponseHeaders(response, env);
+  };
 }

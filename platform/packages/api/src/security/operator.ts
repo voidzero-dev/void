@@ -27,7 +27,7 @@ import {
   SecurityPolicyRevisionError,
   securitySpendMonth,
 } from './policy.ts';
-import { SECURITY_PROJECT_POLICY_COPY } from './project-policy.ts';
+import { SECURITY_PROJECT_POLICY_COPY, securityProjectHasNoSource } from './project-policy.ts';
 import type { SecurityProjectPolicyOverride } from './project-policy.ts';
 import { parseSecurityMonthlyUsd, writeSecurityProjectCap } from './project-settings.ts';
 import {
@@ -271,7 +271,8 @@ export async function setProjectSecurityCeiling(
 
 /**
  * `POST /operator/v1/projects/:id/security/policy`: the project's own scan rule (M34),
- * under the project row lock. Nothing is queued or canceled here.
+ * under the project row lock. Nothing is queued or canceled here. A static or SPA site
+ * cannot be set to `always`: it has no source code to scan.
  */
 export async function setProjectSecurityPolicyOverride(
   db: Db,
@@ -283,6 +284,17 @@ export async function setProjectSecurityPolicyOverride(
 ) {
   const from = await db.transaction(async (tx) => {
     await tx.execute(sql`SELECT id FROM projects WHERE id = ${input.projectId} FOR UPDATE`);
+    const [site] = await tx
+      .select({ slug: projects.slug, type: projects.type })
+      .from(projects)
+      .where(eq(projects.id, input.projectId));
+    if (input.override === 'always' && site && securityProjectHasNoSource(site.type)) {
+      throw new OperatorError(
+        409,
+        `${site.slug} is a static or SPA site with no source code to scan, so its rule cannot be Always.`,
+        'security_not_in_scope',
+      );
+    }
     const [current] = await tx
       .select({ override: projectSecuritySettings.policy_override })
       .from(projectSecuritySettings)

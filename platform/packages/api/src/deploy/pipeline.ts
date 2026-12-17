@@ -1177,6 +1177,7 @@ export async function runDeploymentPipeline(input: {
           owner,
           securityScanModules: workerFiles,
           securityScanOriginalSources: originalSources,
+          runDeadline: execution?.deadline,
         });
       }
     } catch (err) {
