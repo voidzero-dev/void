@@ -1,5 +1,5 @@
 import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
-import { DEFAULT_DISPATCH_NAMESPACE } from '../constants.ts';
+import { DEFAULT_DISPATCH_NAMESPACE, SANDBOX_CONTROLLER_COMPATIBILITY_DATE } from '../constants.ts';
 import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import type { SandboxConcurrencyCounter } from '../sandbox-concurrency-counter.ts';
@@ -574,7 +574,7 @@ export async function provisionSandboxController(input: {
     const form = new FormData();
     const metadata = {
       main_module: 'index.js',
-      compatibility_date: '2026-09-01',
+      compatibility_date: SANDBOX_CONTROLLER_COMPATIBILITY_DATE,
       compatibility_flags: ['nodejs_compat'],
       bindings: [
         {

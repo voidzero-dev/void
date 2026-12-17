@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
+import { SANDBOX_CONTROLLER_COMPATIBILITY_DATE } from '../../src/constants.ts';
 import {
   buildSandboxWorkers,
   convertV4MiniflareOptions,
@@ -152,7 +153,7 @@ export default { async fetch(request, env) {
     await buildSandboxWorkers(temporary, ['controller', 'application']);
     const worker = {
       modules: true,
-      compatibilityDate: '2026-09-30',
+      compatibilityDate: SANDBOX_CONTROLLER_COMPATIBILITY_DATE,
       compatibilityFlags: ['nodejs_compat'],
       modulesRoot: temporary,
     };
