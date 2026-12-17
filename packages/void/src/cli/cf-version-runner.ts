@@ -447,6 +447,7 @@ export function createCfVersionRunner(options: {
   };
 }): CloudflareCommandRunner {
   const { output, workerName, runCf } = options;
+  const strategy = output.codeUpdateStrategy;
   const run = async (args: Array<string>, capture: boolean, cwd = output.directory) => {
     const result = await runCf(args, { cwd, capture, timeoutMs: remainingCloudflareTimeMs() });
     return { ...result, data: result.data ?? parseJson(result.stdout) };
@@ -746,6 +747,12 @@ export function createCfVersionRunner(options: {
                 [
                   ...(atomic ? ['deploy'] : ['workers', 'versions', 'create']),
                   '--prebuilt',
+                  ...(atomic && strategy
+                    ? ['--durable-objects-code-update-mode', strategy.mode]
+                    : []),
+                  ...(atomic && strategy?.mode === 'deferred' && strategy.max_delay !== undefined
+                    ? ['--durable-objects-code-update-max-delay', String(strategy.max_delay)]
+                    : []),
                   // One argv item, so a message starting with "-" is never read as a flag.
                   ...(message ? [`--message=${message}`] : []),
                   ...(operation.secretsFilePath
@@ -820,16 +827,19 @@ export function createCfVersionRunner(options: {
           'percentage',
           '--versions',
           JSON.stringify(parsed),
-          ...(operation.message
+          ...(operation.message || strategy
             ? [
                 '--body',
                 JSON.stringify({
                   strategy: 'percentage',
                   versions: parsed,
-                  annotations: {
-                    'workers/message':
-                      cloudflareVersionMessageReference(operation.message) ?? operation.message,
-                  },
+                  code_update_strategy: strategy,
+                  annotations: operation.message
+                    ? {
+                        'workers/message':
+                          cloudflareVersionMessageReference(operation.message) ?? operation.message,
+                      }
+                    : undefined,
                 }),
               ]
             : []),
