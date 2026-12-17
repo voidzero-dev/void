@@ -262,7 +262,63 @@ Define schemas for messages sent by the client and server:
 - `ctx.room.broadcast()`, `ctx.connection.send()`, and `ctx.socket.send()` are typed from `messages.server`
 - `connect()` infers route params, outgoing client messages, and incoming server messages from generated route types
 
-Messages are JSON events. Raw string and binary messages are not supported. The raw string `void:ping` is the [heartbeat](#heartbeat), which the runtime answers before your room sees it.
+Messages are JSON events, or bytes when a schema accepts `Uint8Array` (see [Binary messages](#binary-messages)). Raw strings are not supported. The raw string `void:ping` is the [heartbeat](#heartbeat), which the runtime answers before your room sees it.
+
+### Binary messages
+
+Some data is already bytes, such as a CRDT update or an encoded cursor position. To send it without converting it to JSON, add `Uint8Array` to a message schema. The room and the client then exchange it as a binary WebSocket message, and JSON events keep working alongside it.
+
+```ts
+// routes/docs/[doc].ws.ts
+import * as v from 'valibot';
+import { defineRoom } from 'void/ws';
+
+const Update = v.instance(Uint8Array);
+
+export default defineRoom({
+  messages: {
+    client: v.union([Update, v.object({ type: v.literal('hello') })]),
+    server: v.union([Update, v.object({ type: v.literal('joined'), userId: v.string() })]),
+  },
+  async onMessage(ctx, event) {
+    if (event instanceof Uint8Array) {
+      // Pass the update on to everyone else in the document.
+      await ctx.room.broadcast(event, [ctx.connection.id]);
+      return;
+    }
+    await ctx.room.broadcast({ type: 'joined', userId: ctx.user?.id ?? 'anonymous' });
+  },
+});
+```
+
+On the client, `send()` takes the bytes and `message` listeners receive them. Check with `instanceof` to tell them apart from JSON events:
+
+```ts
+import { connect } from 'void/ws';
+// applyUpdate and localUpdate are your own document code.
+import { applyUpdate, localUpdate } from './doc';
+
+const socket = connect('/docs/[doc]', { params: { doc: 'readme' } });
+
+socket.on('message', (event) => {
+  if (event instanceof Uint8Array) {
+    applyUpdate(event);
+  } else {
+    console.log(`${event.userId} joined`);
+  }
+});
+
+socket.send({ type: 'hello' });
+socket.send(localUpdate());
+```
+
+- `onMessage` receives a binary message as a `Uint8Array`. When the client schema doesn't accept one, the room closes the connection with `1007 Invalid message`, as it does for any message that fails validation.
+- `ctx.room.broadcast()`, `ctx.connection.send()` and `ctx.socket.send()` send a `Uint8Array` as a binary message. Every other event is sent as JSON.
+- `connect()` sets the socket's `binaryType` to `'arraybuffer'` and passes each binary message to `message` listeners as a `Uint8Array`. A [custom socket](#custom-sockets) must support `binaryType`.
+- Other typed arrays, `ArrayBuffer` and `Blob` are not sent as bytes. Wrap them in a `Uint8Array`.
+- In tests, [`t.room()`](./testing.md#rooms) connections send and receive bytes the same way.
+
+Earlier versions decoded a binary message as UTF-8 JSON. A room whose client schema accepts no `Uint8Array` now closes it with `1007`.
 
 ## Authentication
 
