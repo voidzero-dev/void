@@ -74,6 +74,7 @@ export const BuildLogsView = view<AdminBuildLogs>()({
   id: true,
   lines: true,
   lastSeq: true,
+  status: true,
   terminal: true,
   logsComplete: true,
 });

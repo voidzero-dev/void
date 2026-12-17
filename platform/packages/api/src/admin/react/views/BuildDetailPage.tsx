@@ -113,7 +113,7 @@ export function BuildDetailPage({ path, platformName, username }: AdminPageProps
       </SectionStack>
 
       {build.executor === 'container' ? (
-        <BuildLogs build={build} />
+        <BuildLogs build={build} path={path} />
       ) : (
         <SectionStack>
           <h2>Build Logs</h2>

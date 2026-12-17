@@ -17,6 +17,7 @@ const buildLogsDataView = dataView<BuildLogRecord>('AdminBuildLogs')({
   id: true,
   lines: true,
   lastSeq: true,
+  status: true,
   terminal: true,
   logsComplete: true,
 });

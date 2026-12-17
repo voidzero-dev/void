@@ -1,9 +1,11 @@
+import { chromium } from 'playwright';
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'vite-plus/test';
 import { deserializePageData } from 'void/pages-server';
 import { updateBuildStatus } from '../../src/db.ts';
 import { app } from '../../src/index.ts';
 import { builds } from '../../src/schema.ts';
 import { BUILD_INSTANCE_LARGE } from '../../src/tiers.ts';
+import { routeAdminToApp } from './admin-browser.ts';
 import {
   createTestBuild,
   setupEnv,
@@ -322,6 +324,48 @@ describe('project detail Builds section', () => {
 });
 
 describe('GET /admin/builds/:id (build page)', () => {
+  test('updates build details as logs arrive without restarting the log cursor', async () => {
+    const cookie = await admin();
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id);
+    const build = await createTestBuild(env.db, {
+      projectId: project.id,
+      userId: user.id,
+      executor: 'container',
+    });
+    await updateBuildStatus(env.db, build.id, 'building');
+    const deployment = await createTestDeployment(env.db, project.id, 'live');
+    const payload = {
+      lines: [{ seq: 1, line: 'started', stream: 'stdout', ts: 1 }],
+      lastSeq: 1,
+      terminal: false,
+      logsComplete: false,
+    };
+    const manager = spyNamespace(payload);
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage();
+      page.setDefaultTimeout(6000);
+      await page
+        .context()
+        .addCookies([{ name: 'admin_token', value: cookie, url: 'http://localhost' }]);
+      await routeAdminToApp(page, { ...env, BUILD_MANAGER: manager.ns });
+      await page.goto(`http://localhost/admin/builds/${build.id}`);
+      await page.locator('#build-log').getByText('started').waitFor();
+      await updateBuildStatus(env.db, build.id, 'complete', { deploymentId: deployment.id });
+      payload.lines = [{ seq: 2, line: 'finished', stream: 'stdout', ts: 2 }];
+      payload.lastSeq = 2;
+      payload.terminal = true;
+      payload.logsComplete = true;
+      await page.locator('#build-log').getByText('finished').waitFor();
+      await page.locator(`a[href="/admin/deployments/${deployment.id}"]`).waitFor();
+      expect(await page.locator('#build-log').textContent()).toBe('started\nfinished');
+      expect(manager.calls.map((url) => new URL(url).search)).toEqual(['?since=0', '?since=1']);
+    } finally {
+      await browser.close();
+    }
+  }, 15_000);
+
   test('container build renders a live log panel and the poll target', async () => {
     const cookie = await admin();
     const user = await createTestUser(env.db);
