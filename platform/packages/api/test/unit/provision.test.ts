@@ -448,7 +448,7 @@ describe('provisionBindings', () => {
       name: '__VOID_PROXY_TOKEN',
       text: PROXY_TOKEN,
     });
-    expect(bindings[3]).toEqual({ type: 'plain_text', name: '__VOID_ACCESS_IDENTITY', text: '1' });
+    expect(bindings[3]).toEqual({ type: 'plain_text', name: '__VOID_ACCESS_IDENTITY', text: '2' });
   });
 
   it('always injects __VOID_PROJECT_SLUG, for sandbox and non-sandbox projects alike', async () => {

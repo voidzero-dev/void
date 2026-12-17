@@ -5892,6 +5892,51 @@ describe('rewrite rules', () => {
     expect(forwarded.headers.has('X-Void-Original-URL')).toBe(false);
   });
 
+  // Record 0103: dispatch strips every asserted header by prefix and registry, not a list of
+  // names. Before, a client could send any `Void-*` header other than `Void-Access-*` to a tenant.
+  it('strips every client asserted header before the tenant sees it', async () => {
+    const { env, workerFetch } = createEnv({
+      routing: { workerName: 'test-worker', projectId: 'proj-1' },
+      workerResponse: new Response('ok'),
+    });
+
+    const response = await app.fetch(
+      new Request('https://test.void.app/plain', {
+        headers: {
+          'Void-Future': 'forged',
+          'x-void-auth-session': 'stolen-session',
+          'x-void-sandbox-port': '22',
+          'X-VoidPages': '1',
+        },
+      }),
+      env,
+      createCtx(),
+    );
+
+    expect(response.status).toBe(200);
+    const forwarded = workerFetch.mock.calls[0][0];
+    expect(forwarded.headers.has('Void-Future')).toBe(false);
+    expect(forwarded.headers.has('x-void-auth-session')).toBe(false);
+    expect(forwarded.headers.has('x-void-sandbox-port')).toBe(false);
+    // Protocol headers are not assertions, so they pass through.
+    expect(forwarded.headers.get('X-VoidPages')).toBe('1');
+  });
+
+  it('strips every asserted header a tenant response sets before it leaves dispatch', async () => {
+    const { env } = createEnv({
+      routing: { workerName: 'test-worker', projectId: 'proj-1' },
+      workerResponse: new Response('ok', {
+        headers: { 'Void-Future': 'app', 'X-VoidPages-Build': 'b1' },
+      }),
+    });
+
+    const response = await app.fetch(new Request('https://test.void.app/plain'), env, createCtx());
+
+    expect(response.status).toBe(200);
+    expect(response.headers.has('Void-Future')).toBe(false);
+    expect(response.headers.get('X-VoidPages-Build')).toBe('b1');
+  });
+
   // On a rewrite, dispatch must overwrite any client value with the true
   // original URL, not concatenate or pass the spoofed value through.
   it('overrides client-supplied X-Void-Original-URL with the true original URL on rewrite', async () => {

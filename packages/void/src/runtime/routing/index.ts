@@ -873,6 +873,10 @@ export {
   filterInternalBindings,
   prerenderPathsResponse,
 } from './worker.ts';
+export {
+  stripUntrustedVoidHeaders,
+  stripUntrustedVoidResponseHeaders,
+} from './void-header-boundary.ts';
 export { createClientAssetTags, createManifestLoader } from './assets.ts';
 export { createSsrFallback, createAssetNotFound } from './pages.ts';
 export { buildPrerenderPath } from './prerender-path.ts';

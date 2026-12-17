@@ -9,6 +9,10 @@ import type { Plugin } from 'vite';
 import { findVoidDependentPackages } from './installed-packages.ts';
 import { PRECOMPRESSED_ASSET_DIR, precompressAssets } from './precompress-assets.ts';
 import { readProjectPaths } from './project-paths.ts';
+import {
+  stripUntrustedVoidHeaders,
+  stripUntrustedVoidResponseHeaders,
+} from './runtime/routing/void-header-boundary.ts';
 
 /** Imports that require CF bindings and are not available in Node.js mode. */
 const CF_ONLY_IMPORTS: Array<string> = [
@@ -301,7 +305,15 @@ export function nodeTargetPlugin(
               __voidIsDirectoryDenial?: HonoApp['__voidIsDirectoryDenial'];
             };
             return {
-              fetch: (request: Request) => mod.default.fetch(request, { ASSETS: assets }),
+              // Nothing strips asserted headers in front of the dev server, so it does, as the
+              // built Node server and Workers do.
+              fetch: async (request: Request) =>
+                stripUntrustedVoidResponseHeaders(
+                  await mod.default.fetch(stripUntrustedVoidHeaders(request, {}), {
+                    ASSETS: assets,
+                  }),
+                  {},
+                ),
               __voidIsDirectoryDenial: mod.__voidIsDirectoryDenial,
             };
           },

@@ -7,6 +7,10 @@ import { createManifestLoader } from './assets.ts';
 import type { ManifestLoader } from './assets.ts';
 import { isVoidInternalPath } from './internal-path.ts';
 import { withPrerender } from './prerender-context.ts';
+import {
+  stripUntrustedVoidHeaders,
+  stripUntrustedVoidResponseHeaders,
+} from './void-header-boundary.ts';
 
 // Native Void routing records intentional 404s before Hono wraps HEAD responses.
 export const intentionalNotFoundRequests: WeakSet<Request> = new WeakSet();
@@ -343,8 +347,11 @@ export function createWorkerFetch(
   };
   // Deployed Workers never carry the runner's binding. Render code reads the
   // scope through `isPrerender()`, because user-facing `c.env` hides it.
-  return (request, env, ctx) =>
-    env.__VOID_PRERENDER === '1'
+  return async (request, env, ctx) => {
+    request = stripUntrustedVoidHeaders(request, env);
+    const response = await (env.__VOID_PRERENDER === '1'
       ? withPrerender(() => handle(request, env, ctx, true))
-      : handle(request, env, ctx, false);
+      : handle(request, env, ctx, false));
+    return stripUntrustedVoidResponseHeaders(response, env);
+  };
 }
