@@ -133,21 +133,25 @@ export function defineRouterPageContract(
     );
     const pagesDir = join(fixture.root, 'pages');
     await writeFile(join(pagesDir, `_RouterProbe.${framework.extension}`), framework.probe);
-    for (const boundary of ['_not-found', '_error']) {
-      await writeFile(
-        join(pagesDir, `${boundary}.${framework.extension}`),
-        framework.page('./_RouterProbe'),
-      );
-    }
-    for (const page of PAGES) {
-      const file = join(pagesDir, `${page}.${framework.extension}`);
-      await mkdir(join(file, '..'), { recursive: true });
-      const probeImport = posix.relative(posix.dirname(page), '_RouterProbe');
-      await writeFile(
-        file,
-        framework.page(probeImport.startsWith('.') ? probeImport : `./${probeImport}`),
-      );
-    }
+    await Promise.all(
+      ['_not-found', '_error'].map((boundary) =>
+        writeFile(
+          join(pagesDir, `${boundary}.${framework.extension}`),
+          framework.page('./_RouterProbe'),
+        ),
+      ),
+    );
+    await Promise.all(
+      PAGES.map(async (page) => {
+        const file = join(pagesDir, `${page}.${framework.extension}`);
+        await mkdir(join(file, '..'), { recursive: true });
+        const probeImport = posix.relative(posix.dirname(page), '_RouterProbe');
+        await writeFile(
+          file,
+          framework.page(probeImport.startsWith('.') ? probeImport : `./${probeImport}`),
+        );
+      }),
+    );
     await writeFile(
       join(pagesDir, 'people/[username].server.ts'),
       `import { defineHandler } from 'void';

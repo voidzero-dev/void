@@ -89,10 +89,12 @@ async function build(root: string): Promise<{
   const html = await readFile(join(client, 'index.html'), 'utf8');
   const build = META.exec(html)?.[1];
   const text = new Map<string, string>();
-  for (const file of await readdir(client, { recursive: true, encoding: 'utf8' })) {
-    if (file.endsWith('.js') || file.endsWith('.css')) {
-      text.set(file.replaceAll('\\', '/'), await readFile(join(client, file), 'utf8'));
-    }
-  }
+  await Promise.all(
+    (await readdir(client, { recursive: true, encoding: 'utf8' })).map(async (file) => {
+      if (file.endsWith('.js') || file.endsWith('.css')) {
+        text.set(file.replaceAll('\\', '/'), await readFile(join(client, file), 'utf8'));
+      }
+    }),
+  );
   return { build: build ?? '', html, files: [...text.keys()].sort(), text };
 }

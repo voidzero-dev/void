@@ -38,17 +38,19 @@ function viteBuild(cwd: string, env: NodeJS.ProcessEnv = {}): Promise<void> {
 async function isrBuildId(root: string): Promise<string> {
   const dir = join(root, 'dist/ssr');
   const ids = new Set<string>();
-  for (const entry of await readdir(dir, { recursive: true, withFileTypes: true })) {
-    if (!entry.isFile() || !entry.name.endsWith('.js')) {
-      continue;
-    }
-    const code = await readFile(join(entry.parentPath, entry.name), 'utf8');
-    for (const match of code.matchAll(
-      /__VOID_VERSION_METADATA\??\.id\s*\?\?\s*["'`]([0-9a-f]{64})["'`]/g,
-    )) {
-      ids.add(match[1]);
-    }
-  }
+  await Promise.all(
+    (await readdir(dir, { recursive: true, withFileTypes: true })).map(async (entry) => {
+      if (!entry.isFile() || !entry.name.endsWith('.js')) {
+        return;
+      }
+      const code = await readFile(join(entry.parentPath, entry.name), 'utf8');
+      for (const match of code.matchAll(
+        /__VOID_VERSION_METADATA\??\.id\s*\?\?\s*["'`]([0-9a-f]{64})["'`]/g,
+      )) {
+        ids.add(match[1]);
+      }
+    }),
+  );
   expect([...ids]).toHaveLength(1);
   return [...ids][0];
 }

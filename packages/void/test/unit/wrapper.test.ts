@@ -434,9 +434,11 @@ describe('bundleEntry', () => {
           join(dir, 'package.json'),
           JSON.stringify({ name, type: 'module', exports }),
         );
-        for (const [file, value] of Object.entries(files)) {
-          await writeFile(join(dir, file), `export const value = '${value}';\n`);
-        }
+        await Promise.all(
+          Object.entries(files).map(async ([file, value]) => {
+            await writeFile(join(dir, file), `export const value = '${value}';\n`);
+          }),
+        );
       }),
     );
     const entry = join(root, 'build', '_worker.js');

@@ -268,16 +268,20 @@ describe('prerender pool', () => {
         host,
       );
       expect(result.failed).toEqual([]);
-      for (const [path, file] of [
-        ['/router-url/a%20b', 'router-url/a b'],
-        ['/t/a%23b', reservedFile],
-        ['/caf%C3%A9', 'café'],
-      ]) {
-        expect(await readFile(join(clientDir, `${file}.html`), 'utf8')).toBe(pageHtml({ path }));
-        expect(
-          deserializePageData(await readFile(join(clientDir, `_void/pages/${file}.json`), 'utf8')),
-        ).toEqual({ path });
-      }
+      await Promise.all(
+        [
+          ['/router-url/a%20b', 'router-url/a b'],
+          ['/t/a%23b', reservedFile],
+          ['/caf%C3%A9', 'café'],
+        ].map(async ([path, file]) => {
+          expect(await readFile(join(clientDir, `${file}.html`), 'utf8')).toBe(pageHtml({ path }));
+          expect(
+            deserializePageData(
+              await readFile(join(clientDir, `_void/pages/${file}.json`), 'utf8'),
+            ),
+          ).toEqual({ path });
+        }),
+      );
     },
   );
 

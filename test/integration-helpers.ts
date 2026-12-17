@@ -105,28 +105,32 @@ export async function createIsolatedPlayground(
       );
     // Linking the whole directory leaves pnpm's relative package links behind
     // a Windows junction at a different depth. Pin each package's real target.
-    for (const entry of await readdir(sourceNodeModules, { withFileTypes: true })) {
-      // Kit 3 writes project-specific generated configs here, not package dependencies.
-      if (entry.name === '$app') {
-        continue;
-      }
-      if (!entry.isDirectory() && !entry.isSymbolicLink()) {
-        continue;
-      }
-      if (entry.name.startsWith('.') && entry.name !== '.bin') {
-        continue;
-      }
-      const source = join(sourceNodeModules, entry.name);
-      const destination = join(fixtureNodeModules, entry.name);
-      if (entry.name.startsWith('@')) {
-        await mkdir(destination);
-        for (const name of await readdir(source)) {
-          await linkDependency(join(source, name), join(destination, name));
+    await Promise.all(
+      (await readdir(sourceNodeModules, { withFileTypes: true })).map(async (entry) => {
+        // Kit 3 writes project-specific generated configs here, not package dependencies.
+        if (entry.name === '$app') {
+          return;
         }
-      } else {
-        await linkDependency(source, destination);
-      }
-    }
+        if (!entry.isDirectory() && !entry.isSymbolicLink()) {
+          return;
+        }
+        if (entry.name.startsWith('.') && entry.name !== '.bin') {
+          return;
+        }
+        const source = join(sourceNodeModules, entry.name);
+        const destination = join(fixtureNodeModules, entry.name);
+        if (entry.name.startsWith('@')) {
+          await mkdir(destination);
+          await Promise.all(
+            (await readdir(source)).map((name) =>
+              linkDependency(join(source, name), join(destination, name)),
+            ),
+          );
+        } else {
+          await linkDependency(source, destination);
+        }
+      }),
+    );
   }
 
   // Avoid duplicate workspace package names when multiple copies exist concurrently.

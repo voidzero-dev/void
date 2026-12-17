@@ -195,12 +195,14 @@ serialIt.each([false, true])(
       ? Array.from({ length: 201 }, (_, index) => `example-extra-${index}`)
       : [];
     const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
-    for (const name of extraPackages) {
-      pkg.dependencies[name] = '^1.0.0';
-      const path = join(root, 'node_modules', name);
-      await mkdir(path, { recursive: true });
-      await writeFile(join(path, 'package.json'), JSON.stringify({ name, version: '1.0.1' }));
-    }
+    await Promise.all(
+      extraPackages.map(async (name) => {
+        pkg.dependencies[name] = '^1.0.0';
+        const path = join(root, 'node_modules', name);
+        await mkdir(path, { recursive: true });
+        await writeFile(join(path, 'package.json'), JSON.stringify({ name, version: '1.0.1' }));
+      }),
+    );
     await writeFile(join(root, 'package.json'), JSON.stringify(pkg));
     await writeFile(
       join(worker, 'index.js'),

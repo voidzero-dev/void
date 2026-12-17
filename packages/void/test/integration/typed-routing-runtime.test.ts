@@ -32,9 +32,7 @@ describe('typed routing in generated Workers', () => {
       const pages = join(directory, 'pages');
       const output = join(directory, 'output');
       const assets = join(directory, 'client');
-      for (const path of [routes, middleware, pages, assets]) {
-        await mkdir(path);
-      }
+      await Promise.all([routes, middleware, pages, assets].map((path) => mkdir(path)));
       await mkdir(join(assets, 'static'));
       await writeFile(join(assets, 'static/client-abcdefgh.js'), 'export const value = 1;');
       await mkdir(join(assets, '__void'));

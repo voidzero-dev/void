@@ -196,23 +196,25 @@ describe('void deploy --platform cloudflare (live account)', () => {
     kvTitle = `${workerName}-kv`;
     app = (await createIsolatedPlayground(ROOT, 'playground/spa')).root;
     // Start from fixture source, not an operator's environment or old provider identity.
-    for (const name of await readdir(app)) {
-      if (
-        name === '.env' ||
-        name.startsWith('.env.') ||
-        name === '.dev.vars' ||
-        name.startsWith('.dev.vars.') ||
-        [
-          '.void-wrangler.jsonc',
-          'void.lock.json',
-          'wrangler.jsonc',
-          'wrangler.json',
-          'wrangler.toml',
-        ].includes(name)
-      ) {
-        await rm(join(app, name), { force: true });
-      }
-    }
+    await Promise.all(
+      (await readdir(app)).map(async (name) => {
+        if (
+          name === '.env' ||
+          name.startsWith('.env.') ||
+          name === '.dev.vars' ||
+          name.startsWith('.dev.vars.') ||
+          [
+            '.void-wrangler.jsonc',
+            'void.lock.json',
+            'wrangler.jsonc',
+            'wrangler.json',
+            'wrangler.toml',
+          ].includes(name)
+        ) {
+          await rm(join(app, name), { force: true });
+        }
+      }),
+    );
 
     // The explicit account-local namespace is reserved for this suite. The production provisioner
     // discovers and pins its actual D1/KV IDs, including on retry after a partial deployment.

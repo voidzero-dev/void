@@ -138,16 +138,18 @@ async function createProjectRoot(migrations: Record<string, string>): Promise<st
     breakpoints: boolean;
   }> = [];
   let idx = 0;
-  for (const [name, sql] of Object.entries(migrations)) {
-    await writeFile(join(migrationsDir, name), sql);
-    entries.push({
-      idx: idx++,
-      version: '7',
-      when: Date.now(),
-      tag: name.replace(/\.sql$/, ''),
-      breakpoints: true,
-    });
-  }
+  await Promise.all(
+    Object.entries(migrations).map(async ([name, sql]) => {
+      entries.push({
+        idx: idx++,
+        version: '7',
+        when: Date.now(),
+        tag: name.replace(/\.sql$/, ''),
+        breakpoints: true,
+      });
+      await writeFile(join(migrationsDir, name), sql);
+    }),
+  );
   await writeFile(
     join(migrationsDir, 'meta', '_journal.json'),
     JSON.stringify({ version: '7', dialect: 'sqlite', entries }),

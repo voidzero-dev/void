@@ -299,21 +299,23 @@ describe('readEmittedWorkerVars — ground-truth worker vars via the deploy poin
   });
 
   it('fails closed on a present-but-malformed vars field (array/scalar), never normalizes to {}', async () => {
-    for (const badVars of [[], 'nope', 42, null] as Array<unknown>) {
-      const root = await createTempProject();
-      await mkdir(join(root, '.wrangler', 'deploy'), { recursive: true });
-      await writeFile(
-        join(root, '.wrangler', 'deploy', 'config.json'),
-        JSON.stringify({ configPath: '../../dist/ssr/wrangler.json' }),
-      );
-      await mkdir(join(root, 'dist', 'ssr'), { recursive: true });
-      await writeFile(
-        join(root, 'dist', 'ssr', 'wrangler.json'),
-        JSON.stringify({ vars: badVars }),
-      );
-      const result = readEmittedWorkerVars(root);
-      expect(result.ok).toBe(false);
-    }
+    await Promise.all(
+      ([[], 'nope', 42, null] as Array<unknown>).map(async (badVars) => {
+        const root = await createTempProject();
+        await mkdir(join(root, '.wrangler', 'deploy'), { recursive: true });
+        await writeFile(
+          join(root, '.wrangler', 'deploy', 'config.json'),
+          JSON.stringify({ configPath: '../../dist/ssr/wrangler.json' }),
+        );
+        await mkdir(join(root, 'dist', 'ssr'), { recursive: true });
+        await writeFile(
+          join(root, 'dist', 'ssr', 'wrangler.json'),
+          JSON.stringify({ vars: badVars }),
+        );
+        const result = readEmittedWorkerVars(root);
+        expect(result.ok).toBe(false);
+      }),
+    );
   });
 
   it('treats an ABSENT vars field as an empty map (a worker with no vars)', async () => {

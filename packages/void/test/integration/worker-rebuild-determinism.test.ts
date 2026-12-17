@@ -13,14 +13,16 @@ const ROOT = join(import.meta.dirname, '..', '..', '..', '..');
 
 async function hashFiles(directory: string): Promise<Record<string, string>> {
   const hashes: Record<string, string> = {};
-  for (const entry of await readdir(directory, { recursive: true, withFileTypes: true })) {
-    if (entry.isFile()) {
-      const path = join(entry.parentPath, entry.name);
-      hashes[toSlash(relative(directory, path))] = createHash('sha256')
-        .update(await readFile(path))
-        .digest('hex');
-    }
-  }
+  await Promise.all(
+    (await readdir(directory, { recursive: true, withFileTypes: true })).map(async (entry) => {
+      if (entry.isFile()) {
+        const path = join(entry.parentPath, entry.name);
+        hashes[toSlash(relative(directory, path))] = createHash('sha256')
+          .update(await readFile(path))
+          .digest('hex');
+      }
+    }),
+  );
   return hashes;
 }
 
@@ -64,13 +66,15 @@ describe('rebuilding an unchanged app', () => {
     expect(Object.keys(first).some((file) => file.endsWith('.js.map'))).toBe(true);
     expect(await build()).toEqual(first);
 
-    for (const file of Object.keys(first)) {
-      if (!file.endsWith('.js')) {
-        continue;
-      }
-      expect(await readFile(join(playground.root, 'dist/ssr', file), 'utf8'), file).not.toContain(
-        ISR_BUILD_ID_PLACEHOLDER,
-      );
-    }
+    await Promise.all(
+      Object.keys(first)
+        .filter((file) => file.endsWith('.js'))
+        .map(async (file) => {
+          expect(
+            await readFile(join(playground.root, 'dist/ssr', file), 'utf8'),
+            file,
+          ).not.toContain(ISR_BUILD_ID_PLACEHOLDER);
+        }),
+    );
   });
 });

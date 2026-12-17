@@ -57,17 +57,19 @@ export default defineConfig({
     const handler = (text: string) => `import { defineHandler } from 'void';
 ${jsxImportSource === 'react' ? "import { renderToStaticMarkup } from 'react-dom/server';" : ''}
 export const GET = defineHandler(c => c.html(${jsxImportSource === 'react' ? `renderToStaticMarkup(<h1>${text}</h1>)` : `<h1>${text}</h1>`}));`;
-    for (const ext of httpExtensions) {
-      await mkdir(join(root, 'routes', ext));
-      for (const [file, text] of [
-        [`jsx.${ext}`, 'JSX handler'],
-        [`environment.dev.${ext}`, 'Development JSX handler'],
-        [`environment.prod.${ext}`, 'Production JSX handler'],
-        [`debug.dev.${ext}`, 'DEV_ONLY_JSX_HANDLER'],
-      ]) {
-        await writeFile(join(root, 'routes', ext, file), handler(text));
-      }
-    }
+    await Promise.all(
+      httpExtensions.map(async (ext) => {
+        await mkdir(join(root, 'routes', ext));
+        await Promise.all(
+          [
+            [`jsx.${ext}`, 'JSX handler'],
+            [`environment.dev.${ext}`, 'Development JSX handler'],
+            [`environment.prod.${ext}`, 'Production JSX handler'],
+            [`debug.dev.${ext}`, 'DEV_ONLY_JSX_HANDLER'],
+          ].map(([file, text]) => writeFile(join(root, 'routes', ext, file), handler(text))),
+        );
+      }),
+    );
     if (jsxImportSource === 'react') {
       await mkdir(join(root, 'pages'));
       await Promise.all(
@@ -207,14 +209,16 @@ export const action = defineHandler(c => c.text(${JSON.stringify(text)}));`,
       expect(prodTypes).toContain('pages/greeting.prod.server.tsx');
       expect(prodTypes).not.toContain('greeting.dev');
       expect(prodTypes).not.toContain('debug.dev');
-      for (const graph of await readdir(join(playground.root, '.void'))) {
-        if (!graph.startsWith('jsx-') || !graph.endsWith('.json')) {
-          continue;
-        }
-        const modules = await readFile(join(playground.root, '.void', graph), 'utf8');
-        expect(modules, graph).not.toContain('debug.dev');
-        expect(modules, graph).not.toContain('greeting.dev');
-      }
+      await Promise.all(
+        (await readdir(join(playground.root, '.void'))).map(async (graph) => {
+          if (!graph.startsWith('jsx-') || !graph.endsWith('.json')) {
+            return;
+          }
+          const modules = await readFile(join(playground.root, '.void', graph), 'utf8');
+          expect(modules, graph).not.toContain('debug.dev');
+          expect(modules, graph).not.toContain('greeting.dev');
+        }),
+      );
       const client = await readFile(join(playground.root, '.void/jsx-client.json'), 'utf8');
       expect(client).toContain('pages/greeting.prod.tsx');
     });

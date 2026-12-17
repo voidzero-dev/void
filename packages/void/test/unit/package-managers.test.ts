@@ -31,14 +31,16 @@ test('every supported manager has a definition', () => {
 });
 
 test.each(PACKAGE_MANAGER_NAMES)('detects %s from each of its lockfiles', async (name) => {
-  for (const lockfile of PACKAGE_MANAGERS[name].lockfiles) {
-    const dir = await mkdtemp(join(root, 'project-'));
-    expect(hasLocalLockfile(dir)).toBe(false);
-    await writeFile(join(dir, lockfile), '');
-    expect(lockfilePackageManager(dir)).toBe(name);
-    expect(markerPackageManager(dir)).toBe(name);
-    expect(hasLocalLockfile(dir)).toBe(true);
-  }
+  await Promise.all(
+    PACKAGE_MANAGERS[name].lockfiles.map(async (lockfile) => {
+      const dir = await mkdtemp(join(root, 'project-'));
+      expect(hasLocalLockfile(dir)).toBe(false);
+      await writeFile(join(dir, lockfile), '');
+      expect(lockfilePackageManager(dir)).toBe(name);
+      expect(markerPackageManager(dir)).toBe(name);
+      expect(hasLocalLockfile(dir)).toBe(true);
+    }),
+  );
 });
 
 test('the first manager in detection order wins when lockfiles disagree', async () => {

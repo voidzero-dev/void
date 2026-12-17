@@ -28,9 +28,9 @@ const route = [
 async function app(remote: boolean, devOnly = false): Promise<string> {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'void-flags-app-')));
   onTestFinished(async () => await rm(root, { recursive: true, force: true }));
-  for (const directory of ['node_modules', 'routes', '.void']) {
-    await mkdir(join(root, directory));
-  }
+  await Promise.all(
+    ['node_modules', 'routes', '.void'].map((directory) => mkdir(join(root, directory))),
+  );
   await symlink(packageRoot, join(root, 'node_modules/void'), 'junction');
   await writeFile(join(root, 'package.json'), '{"type":"module","name":"flags-fixture"}');
   await writeFile(

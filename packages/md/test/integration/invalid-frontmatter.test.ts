@@ -34,9 +34,9 @@ describe('invalid frontmatter on the dev server', () => {
     playground = await createIsolatedPlayground(ROOT, 'playground/markdown-blog');
     validAtStart = await readFile(pageFile('getting-started'), 'utf8');
     await writeFile(pageFile('getting-started'), INVALID);
-    for (const [name, source] of Object.entries(INVALID_LAYOUTS)) {
-      await writeFile(pageFile(name), source);
-    }
+    await Promise.all(
+      Object.entries(INVALID_LAYOUTS).map(([name, source]) => writeFile(pageFile(name), source)),
+    );
 
     const server = await startServer((port) => {
       child = spawnTestServer(

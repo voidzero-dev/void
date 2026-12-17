@@ -78,10 +78,12 @@ describe('platform runtime manifest', () => {
         path.endsWith('.map'),
       ),
     ).toEqual([]);
-    for (const artifact of Object.values(manifest.artifacts)) {
-      const contents = await readFile(join(runtimeDirectory, artifact.path), 'utf8');
-      expect(contents.match(/^\/\/# sourceMappingURL=.*$/gm) ?? []).toEqual([]);
-    }
+    await Promise.all(
+      Object.values(manifest.artifacts).map(async (artifact) => {
+        const contents = await readFile(join(runtimeDirectory, artifact.path), 'utf8');
+        expect(contents.match(/^\/\/# sourceMappingURL=.*$/gm) ?? []).toEqual([]);
+      }),
+    );
   });
 
   it('rejects malformed and internally inconsistent manifests', () => {

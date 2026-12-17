@@ -39,9 +39,7 @@ beforeAll(async () => {
       await writeFile(join(directory, path), content);
     }),
   );
-  for (const path of ['middleware', 'client']) {
-    await mkdir(join(directory, path));
-  }
+  await Promise.all(['middleware', 'client'].map((path) => mkdir(join(directory, path))));
   const { scan } = await analyzeApplication(directory, { config: readConfig(directory) });
   const routeTable = join(directory, 'generated-routes.ts');
   const entry = join(directory, 'generated-worker.ts');

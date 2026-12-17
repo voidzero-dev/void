@@ -35,9 +35,9 @@ function linkedAgents(): Array<string> {
 
 it('returns every agent that reads a folder that gained a link', async () => {
   // Codex and Cursor both read .agents/skills.
-  for (const directory of ['.claude', '.codex', '.cursor']) {
-    await mkdir(join(root, directory));
-  }
+  await Promise.all(
+    ['.claude', '.codex', '.cursor'].map((directory) => mkdir(join(root, directory))),
+  );
 
   expect(linkedAgents()).toEqual(['Claude Code', 'Codex', 'Cursor']);
   expect(await pathExists(join(root, '.claude/skills/void/SKILL.md'))).toBe(true);

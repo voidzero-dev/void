@@ -674,16 +674,18 @@ it.each([
     );
     const token = (path: string) => join(home, 'cloudflare', 'config', path);
     const expiration = new Date(Date.now() + 3_600_000).toISOString();
-    for (const name of ['default', 'personal']) {
-      await writeFile(
-        token(`${name}.json`),
-        JSON.stringify({
-          oauth_token: `synthetic-${name}-token`,
-          refresh_token: `synthetic-${name}-refresh`,
-          expiration_time: expiration,
-        }),
-      );
-    }
+    await Promise.all(
+      ['default', 'personal'].map((name) =>
+        writeFile(
+          token(`${name}.json`),
+          JSON.stringify({
+            oauth_token: `synthetic-${name}-token`,
+            refresh_token: `synthetic-${name}-refresh`,
+            expiration_time: expiration,
+          }),
+        ),
+      ),
+    );
     const bindings = await readFile(
       join(home, 'cloudflare', 'profiles', 'directory-bindings.json'),
       'utf8',

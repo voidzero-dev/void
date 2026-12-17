@@ -1179,12 +1179,14 @@ export const loader = defineHandler(c => {
   it('reloads once then shows the fallback without boundaries, and serves public/500.html', async () => {
     await killChild(child);
     const removed = new Map<string, string>();
-    for (const path of await readdir(join(fixture.root, 'pages'), { recursive: true })) {
-      if (/(?:^|[\\/])_(?:error|not-found)\./.test(path)) {
-        removed.set(path, await readFile(join(fixture.root, 'pages', path), 'utf8'));
-        await rm(join(fixture.root, 'pages', path));
-      }
-    }
+    await Promise.all(
+      (await readdir(join(fixture.root, 'pages'), { recursive: true })).map(async (path) => {
+        if (/(?:^|[\\/])_(?:error|not-found)\./.test(path)) {
+          removed.set(path, await readFile(join(fixture.root, 'pages', path), 'utf8'));
+          await rm(join(fixture.root, 'pages', path));
+        }
+      }),
+    );
     expect(removed.size).toBeGreaterThan(0);
     await write(
       'void.config.ts',

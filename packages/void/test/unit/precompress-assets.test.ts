@@ -35,16 +35,22 @@ describe('precompressAssets', () => {
 
     await precompressAssets(dir, output);
 
-    for (const [file, source] of [
-      ['entry.js', script],
-      [join('nested', 'style.css'), style],
-    ] as const) {
-      expect(brotliDecompressSync(await readFile(join(output, 'br/assets', file))).toString()).toBe(
-        source,
-      );
-      expect(gunzipSync(await readFile(join(output, 'gzip/assets', file))).toString()).toBe(source);
-      expect(await pathExists(join(dir, `${file}.gz`))).toBe(false);
-    }
+    await Promise.all(
+      (
+        [
+          ['entry.js', script],
+          [join('nested', 'style.css'), style],
+        ] as const
+      ).map(async ([file, source]) => {
+        expect(
+          brotliDecompressSync(await readFile(join(output, 'br/assets', file))).toString(),
+        ).toBe(source);
+        expect(gunzipSync(await readFile(join(output, 'gzip/assets', file))).toString()).toBe(
+          source,
+        );
+        expect(await pathExists(join(dir, `${file}.gz`))).toBe(false);
+      }),
+    );
   });
 
   it('skips small, incompressible, and already encoded files', async () => {

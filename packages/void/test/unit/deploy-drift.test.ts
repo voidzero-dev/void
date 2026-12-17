@@ -319,12 +319,14 @@ async function collectFiles(
   root: string,
   snapshot: Record<string, string>,
 ): Promise<void> {
-  for (const entry of await readdir(current, { withFileTypes: true })) {
-    const fullPath = join(current, entry.name);
-    if (entry.isDirectory()) {
-      await collectFiles(fullPath, root, snapshot);
-      continue;
-    }
-    snapshot[relative(root, fullPath)] = await readFile(fullPath, 'utf8');
-  }
+  await Promise.all(
+    (await readdir(current, { withFileTypes: true })).map(async (entry) => {
+      const fullPath = join(current, entry.name);
+      if (entry.isDirectory()) {
+        await collectFiles(fullPath, root, snapshot);
+        return;
+      }
+      snapshot[relative(root, fullPath)] = await readFile(fullPath, 'utf8');
+    }),
+  );
 }

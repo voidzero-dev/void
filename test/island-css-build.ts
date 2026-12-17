@@ -84,11 +84,13 @@ export default defineConfig({ output: 'static', worker: { compatibility_date: '2
     async output(dir) {
       const out = join(root, 'dist', dir);
       const files = new Map<string, string>();
-      for (const file of await readdir(out, { recursive: true, encoding: 'utf8' })) {
-        if (file.endsWith('.js') || file.endsWith('.css') || file.endsWith('.html')) {
-          files.set(file.replaceAll('\\', '/'), await readFile(join(out, file), 'utf8'));
-        }
-      }
+      await Promise.all(
+        (await readdir(out, { recursive: true, encoding: 'utf8' })).map(async (file) => {
+          if (file.endsWith('.js') || file.endsWith('.css') || file.endsWith('.html')) {
+            files.set(file.replaceAll('\\', '/'), await readFile(join(out, file), 'utf8'));
+          }
+        }),
+      );
       return files;
     },
     async cleanup() {

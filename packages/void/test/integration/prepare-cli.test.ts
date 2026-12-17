@@ -233,14 +233,14 @@ describe('void prepare (subprocess)', () => {
         expect(await pathExists(join(outDir, file)), file).toBe(true);
       }),
     );
-    for (const targets of Object.values(tsconfig.compilerOptions?.paths ?? {})) {
-      for (const target of targets) {
-        if (!target.startsWith('./')) {
-          continue;
-        }
-        expect(await pathExists(join(outDir, target)), target).toBe(true);
-      }
-    }
+    await Promise.all(
+      Object.values(tsconfig.compilerOptions?.paths ?? {})
+        .flat()
+        .filter((target) => target.startsWith('./'))
+        .map(async (target) => {
+          expect(await pathExists(join(outDir, target)), target).toBe(true);
+        }),
+    );
     expect(await readFile(join(outDir, 'queues.d.ts'), 'utf8')).toContain(
       'export interface QueueMap',
     );

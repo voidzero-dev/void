@@ -88,16 +88,18 @@ async function buildKitServer(
       await symlink(await realpath(source), join(parent, 'node_modules', name), 'junction');
     };
     await mkdir(join(parent, 'node_modules'));
-    for (const name of await readdir(hoistedDir)) {
-      if (name.startsWith('@')) {
-        await mkdir(join(parent, 'node_modules', name));
-        for (const scoped of await readdir(join(hoistedDir, name))) {
-          await link(join(name, scoped));
+    await Promise.all(
+      (await readdir(hoistedDir)).map(async (name) => {
+        if (name.startsWith('@')) {
+          await mkdir(join(parent, 'node_modules', name));
+          await Promise.all(
+            (await readdir(join(hoistedDir, name))).map((scoped) => link(join(name, scoped))),
+          );
+        } else if (!name.startsWith('.')) {
+          await link(name);
         }
-      } else if (!name.startsWith('.')) {
-        await link(name);
-      }
-    }
+      }),
+    );
   } else {
     // pnpm links the app's own dependencies, and keeps theirs, such as void's driver, hidden.
     await mkdir(join(root, 'node_modules'), { recursive: true });

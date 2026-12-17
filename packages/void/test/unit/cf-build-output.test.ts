@@ -754,22 +754,24 @@ export default { fetch() {
         expect(manifest.type).toBe('complete');
         expect(manifest.modules['index.js']).toEqual({ type: 'esm' });
         expect(manifest.modules['index.js.map']).toEqual({ type: 'sourcemap' });
-        for (const [name, type] of Object.entries({
-          message: 'text',
-          page: 'text',
-          query: 'text',
-          bytes: 'data',
-          module: 'wasm',
-        })) {
-          const moduleName = Object.keys(manifest.modules).find((path) =>
-            path.startsWith(`assets/${name}-`),
-          );
-          expect(moduleName).toBeDefined();
-          expect(manifest.modules[moduleName!]).toEqual({ type });
-          expect(await readFile(join(getWorkerBundleDir(prepared.directory), moduleName!))).toEqual(
-            await readFile(join(output, moduleName!)),
-          );
-        }
+        await Promise.all(
+          Object.entries({
+            message: 'text',
+            page: 'text',
+            query: 'text',
+            bytes: 'data',
+            module: 'wasm',
+          }).map(async ([name, type]) => {
+            const moduleName = Object.keys(manifest.modules).find((path) =>
+              path.startsWith(`assets/${name}-`),
+            );
+            expect(moduleName).toBeDefined();
+            expect(manifest.modules[moduleName!]).toEqual({ type });
+            expect(
+              await readFile(join(getWorkerBundleDir(prepared.directory), moduleName!)),
+            ).toEqual(await readFile(join(output, moduleName!)));
+          }),
+        );
         expect(manifest.modules['.vite/manifest.json']).toBeUndefined();
         expect(Object.keys(manifest.modules).some((name) => name.endsWith('.css'))).toBe(false);
         await expectCfDryRun(prepared.directory);
