@@ -82,7 +82,7 @@ export const POST = () => sendEmail({ to: 'test@example.com', subject: 'Test', t
       expect(manifest.auth).toBe(true);
       expect(manifest.emailProtocolVersion).toBeUndefined();
     } finally {
-      senderFixture.cleanup();
+      await senderFixture.cleanup();
     }
   });
 
@@ -117,7 +117,7 @@ export const POST = () => sendEmail({ to: 'test@example.com', subject: 'Test', t
       }
       expect(await pathExists(resolve(sandboxFixture.root, '.env'))).toBe(false);
     } finally {
-      sandboxFixture.cleanup();
+      await sandboxFixture.cleanup();
     }
   });
 
@@ -147,7 +147,7 @@ export const POST = () => sendEmail({ to: 'test@example.com', subject: 'Test', t
       expect(hasEmailHandlers(application.email)).toBe(true);
       expect(readDeployManifest(emailFixture.root).emailProtocolVersion).toBe(1);
     } finally {
-      emailFixture.cleanup();
+      await emailFixture.cleanup();
     }
   });
 
@@ -165,7 +165,7 @@ export const POST = () => sendEmail({ to: 'test@example.com', subject: 'Test', t
         expect(await pathExists(resolve(runtimeFixture.root, path))).toBe(true);
       }
     } finally {
-      runtimeFixture.cleanup();
+      await runtimeFixture.cleanup();
     }
   });
 
@@ -219,7 +219,7 @@ export const POST = () => sendEmail({ to: 'test@example.com', subject: 'Test', t
         expect.objectContaining({ name: 'SANDBOX', class_name: 'SandboxV1' }),
       );
     } finally {
-      acceptanceFixture.cleanup();
+      await acceptanceFixture.cleanup();
     }
   }, 120_000);
 });

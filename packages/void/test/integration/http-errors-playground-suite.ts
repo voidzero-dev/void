@@ -174,7 +174,7 @@ function httpErrorsSuite(mode: HttpErrorsMode): void {
     if (server) {
       await killChild(server.child);
     }
-    playground?.cleanup();
+    await playground?.cleanup();
   });
 
   for (const representation of ['HTML', 'Pages'] as const) {

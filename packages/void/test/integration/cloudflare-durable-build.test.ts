@@ -269,7 +269,7 @@ export default defineDurableState({ initialState: { count: 0 }, methods: { incre
           expect(emitted.hyperdrive ?? []).toEqual([]);
         }
       } finally {
-        fixture.cleanup();
+        await fixture.cleanup();
       }
     },
   );

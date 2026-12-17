@@ -43,7 +43,7 @@ describe('playground/vinext-app dev', () => {
     if (child) {
       await killChild(child);
     }
-    playground?.cleanup();
+    await playground?.cleanup();
   });
 
   it('applies env.ts to server routes', async () => {
@@ -111,9 +111,9 @@ describe('playground/vinext-app build', () => {
     runtime = undefined;
   });
 
-  afterAll(() => {
+  afterAll(async () => {
     for (const playground of playgrounds.splice(0)) {
-      playground.cleanup();
+      await playground.cleanup();
     }
   });
 

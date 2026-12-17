@@ -49,7 +49,7 @@ describe('explicit ISR policy in real builds', () => {
         expect(await pathExists(join(playground.root, 'dist/client/index.html'))).toBe(true);
       }
     } finally {
-      playground.cleanup();
+      await playground.cleanup();
     }
   });
 });

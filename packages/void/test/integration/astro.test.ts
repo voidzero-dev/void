@@ -90,7 +90,7 @@ describe('playground/astro dev', () => {
         await killChild(child);
       }
     } finally {
-      playground?.cleanup();
+      await playground?.cleanup();
       expect(await readFile(sourceGitignorePath, 'utf8')).toBe(sourceGitignore);
     }
   });
@@ -332,7 +332,7 @@ export default defineScheduled(async () => {});
       await once(pgServer, 'close');
     }
     await pglite?.close();
-    playground?.cleanup();
+    await playground?.cleanup();
   });
 
   it('queries PostgreSQL through void/db from an API route in dev', async () => {
@@ -461,8 +461,8 @@ export const GET = () =>
     });
   });
 
-  afterAll(() => {
-    playground?.cleanup();
+  afterAll(async () => {
+    await playground?.cleanup();
   });
 
   it('keeps private .env and build-shell values out of the build output', async () => {

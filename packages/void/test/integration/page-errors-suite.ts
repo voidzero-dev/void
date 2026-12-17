@@ -505,7 +505,7 @@ export const loader = defineHandler(c => {
     if (child) {
       await killChild(child);
     }
-    fixture?.cleanup();
+    await fixture?.cleanup();
   });
   it.each(['not-found', 'after-not-found'])(
     'uses the root not-found for middleware guards (%s) and preserves explicit responses',

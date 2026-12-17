@@ -21,8 +21,8 @@ describe('playground/node-static-md build (Markdown-only, target: node, output: 
     await execFileAsync('vp', ['run', 'build'], { cwd: fixture.root, stdio: 'pipe' });
   });
 
-  afterAll(() => {
-    fixture?.cleanup();
+  afterAll(async () => {
+    await fixture?.cleanup();
   });
 
   it('emits the Node SSR entry', async () => {

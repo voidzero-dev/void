@@ -36,7 +36,7 @@ export async function prepareSecuritySmokeFixture() {
     });
     return fixture;
   } catch (error) {
-    fixture.cleanup();
+    await fixture.cleanup();
     throw error;
   }
 }
@@ -139,7 +139,7 @@ if (import.meta.main) {
       log,
     });
   } finally {
-    fixture?.cleanup();
+    await fixture?.cleanup();
     await noHeaderWait.close();
   }
 }

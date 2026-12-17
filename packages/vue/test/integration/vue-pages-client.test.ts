@@ -158,7 +158,7 @@ onMounted(() => {
 
 afterAll(async () => {
   await browser?.close();
-  fixture?.cleanup();
+  await fixture?.cleanup();
 });
 
 async function prepareForViteHmr(page: Page) {

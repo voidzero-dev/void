@@ -139,7 +139,7 @@ export const action = defineHandler(c => c.text(${JSON.stringify(text)}));`,
 
   afterAll(async () => {
     await Promise.all(servers.map((child) => killChild(child)));
-    playground?.cleanup();
+    await playground?.cleanup();
   });
 
   it.each(httpExtensions.flatMap((ext) => ['dev', 'prod'].map((env) => ({ ext, env }))))(

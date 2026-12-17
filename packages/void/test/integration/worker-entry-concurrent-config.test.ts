@@ -45,7 +45,7 @@ describe('worker entry shared between Void plugin instances', () => {
     if (child) {
       await killChild(child);
     }
-    fixture?.cleanup();
+    await fixture?.cleanup();
   });
 
   // Dev servers, editor integrations and `void prepare` in one project all load vite.config.ts

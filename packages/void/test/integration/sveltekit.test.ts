@@ -55,7 +55,7 @@ describe.each([2, 3])('SvelteKit %i compatibility', (major) => {
             ),
         );
       } finally {
-        dependencies.cleanup();
+        await dependencies.cleanup();
       }
     }
     await rm(join(pg, 'wrangler.jsonc'), { force: true });
@@ -127,7 +127,7 @@ export function checkSchema() {
     if (child) {
       await killChild(child);
     }
-    fixture?.cleanup();
+    await fixture?.cleanup();
   });
 
   it('syncs the generated Cloudflare config with inferred bindings', async () => {

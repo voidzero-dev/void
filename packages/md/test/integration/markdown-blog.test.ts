@@ -251,8 +251,8 @@ describe('markdown-blog playground', () => {
     fixture = await createIsolatedPlayground(ROOT, 'playground/markdown-blog');
   });
 
-  afterAll(() => {
-    fixture?.cleanup();
+  afterAll(async () => {
+    await fixture?.cleanup();
   });
 
   describe('dev', () => {
@@ -404,7 +404,7 @@ describe('markdown-blog under csp', () => {
     if (child) {
       await killChild(child);
     }
-    fixture?.cleanup();
+    await fixture?.cleanup();
   });
 
   it("runs the copy button's inline script by its hash, with no violations", async () => {

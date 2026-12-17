@@ -166,8 +166,8 @@ describe('playground/static-pages build (output: static)', () => {
     await execFileAsync('vp', ['run', 'build'], { cwd: fixture.root, stdio: 'pipe' });
   });
 
-  afterAll(() => {
-    fixture?.cleanup();
+  afterAll(async () => {
+    await fixture?.cleanup();
   });
 
   it('emits worker entry and client manifest', async () => {

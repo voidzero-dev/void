@@ -35,6 +35,6 @@ export default {
     ) as Manifest;
     expect(worker['custom-entry.js']).toMatchObject({ file: 'pages-client.js', isEntry: true });
   } finally {
-    fixture.cleanup();
+    await fixture.cleanup();
   }
 });

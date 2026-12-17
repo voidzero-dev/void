@@ -49,8 +49,8 @@ describe('playground/kitchen-sink build', () => {
     expect(result.status, buildOutput).toBe(0);
   });
 
-  afterAll(() => {
-    playground?.cleanup();
+  afterAll(async () => {
+    await playground?.cleanup();
   });
   it('emits the SSR worker entry', async () => {
     expect(await pathExists(join(dist, 'ssr/index.js'))).toBe(true);

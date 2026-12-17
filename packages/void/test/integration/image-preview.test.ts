@@ -103,8 +103,8 @@ function decodePng(bytes: Uint8Array) {
 describe('image generation while prerendering', () => {
   let fixture: IsolatedPlayground | undefined;
 
-  afterAll(() => {
-    fixture?.cleanup();
+  afterAll(async () => {
+    await fixture?.cleanup();
   });
 
   it('renders an image through the local Browser Run binding during vp build', async () => {
@@ -227,7 +227,7 @@ export const GET = () =>
     if (child) {
       await killChild(child);
     }
-    fixture?.cleanup();
+    await fixture?.cleanup();
   });
 
   it.each([

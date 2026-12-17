@@ -119,10 +119,10 @@ describe('void deploy to a Void platform (live)', () => {
     console.log(`live platform deploy fixtures: ${staticApp.root}, ${pagesApp.root}`);
   });
 
-  afterAll(() => {
+  afterAll(async () => {
     // Only the local copies go. The platform projects and their deployments stay.
-    staticApp?.cleanup();
-    pagesApp?.cleanup();
+    await staticApp?.cleanup();
+    await pagesApp?.cleanup();
   });
 
   it(

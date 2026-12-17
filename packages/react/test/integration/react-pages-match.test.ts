@@ -103,7 +103,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await browser?.close();
-  fixture?.cleanup();
+  await fixture?.cleanup();
 });
 
 function defineMatchTests(getBase: () => string) {

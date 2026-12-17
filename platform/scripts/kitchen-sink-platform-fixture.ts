@@ -50,7 +50,7 @@ export async function prepareKitchenSinkPlatformFixture(
     }
     return fixture;
   } catch (error) {
-    fixture.cleanup();
+    await fixture.cleanup();
     throw error;
   }
 }

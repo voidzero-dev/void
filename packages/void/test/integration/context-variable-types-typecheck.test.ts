@@ -13,8 +13,8 @@ beforeAll(async () => {
   playground = await createIsolatedPlayground(workspaceRoot, 'playground/kitchen-sink');
 });
 
-afterAll(() => {
-  playground?.cleanup();
+afterAll(async () => {
+  await playground?.cleanup();
 });
 
 afterEach(async () => {

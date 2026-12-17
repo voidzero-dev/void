@@ -141,7 +141,7 @@ afterAll(async () => {
   if (server) {
     await killChild(server.child);
   }
-  fixture?.cleanup();
+  await fixture?.cleanup();
 });
 
 it('hydrates a Vue page from the initial state after deferred server work changes the store', async () => {

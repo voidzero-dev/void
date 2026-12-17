@@ -41,7 +41,7 @@ describe('playground/node-app dev', () => {
     if (child) {
       await killChild(child);
     }
-    playground?.cleanup();
+    await playground?.cleanup();
   });
 
   it('serves API routes via Hono in Node.js', async () => {
@@ -111,7 +111,7 @@ describe('playground/node-app build + production', () => {
     if (child) {
       await killChild(child);
     }
-    playground?.cleanup();
+    await playground?.cleanup();
   });
 
   it('emits app.js, index.js, and client assets', async () => {

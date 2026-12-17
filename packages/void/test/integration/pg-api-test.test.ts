@@ -60,7 +60,7 @@ describe('playground/pg-api-test', () => {
       await once(pgServer, 'close');
     }
     await pglite?.close();
-    fixture?.cleanup();
+    await fixture?.cleanup();
   });
 
   function start(script: 'dev' | 'preview'): Promise<StartedServer> {

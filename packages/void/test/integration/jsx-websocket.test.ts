@@ -137,7 +137,7 @@ export default ${helper}({
 
   afterAll(async () => {
     await miniflare?.dispose();
-    playground?.cleanup();
+    await playground?.cleanup();
   });
 
   it.each(variants)('sends JSX-rendered HTML from .$ext $mode handlers', async ({ ext, mode }) => {

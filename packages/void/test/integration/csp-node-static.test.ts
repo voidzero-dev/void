@@ -52,7 +52,7 @@ describe('csp on a Node build', () => {
     if (child) {
       await killChild(child);
     }
-    playground?.cleanup();
+    await playground?.cleanup();
   });
 
   it('sends the policy on rendered pages', async () => {

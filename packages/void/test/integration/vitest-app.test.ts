@@ -71,8 +71,8 @@ describe('app', () => {
     );
   });
 
-  afterAll(() => {
-    playground?.cleanup();
+  afterAll(async () => {
+    await playground?.cleanup();
   });
 
   it('runs the tests without starting the Worker or migrating the local database', async () => {
@@ -192,7 +192,7 @@ it('serves the home page and the health route', async () => {
     expect(code, output).toBe(0);
     expect(output).toContain('1 passed');
   } finally {
-    cleanup();
+    await cleanup();
   }
 }, 60_000);
 
@@ -242,8 +242,8 @@ it('tells the room when a member leaves', async () => {
     );
   });
 
-  afterAll(() => {
-    playground?.cleanup();
+  afterAll(async () => {
+    await playground?.cleanup();
   });
 
   it('runs the app room as a Durable Object', async () => {
@@ -273,8 +273,8 @@ it('imports the schema', () => {
     );
   });
 
-  afterAll(() => {
-    playground?.cleanup();
+  afterAll(async () => {
+    await playground?.cleanup();
   });
 
   it('runs the tests', async () => {

@@ -94,7 +94,7 @@ export function defineCspStarterContract({ framework, aboutPage }: CspStarterFra
 
   afterAll(async () => {
     await browser?.close();
-    fixture?.cleanup();
+    await fixture?.cleanup();
   });
 
   async function openPage(): Promise<{ page: Page; violations: () => Promise<Array<string>> }> {

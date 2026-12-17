@@ -73,7 +73,7 @@ afterAll(async () => {
   if (server) {
     await killChild(server.child);
   }
-  playground?.cleanup();
+  await playground?.cleanup();
 });
 
 function browserTest(signedIn: boolean) {

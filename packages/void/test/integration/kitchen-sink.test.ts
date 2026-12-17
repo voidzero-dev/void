@@ -86,7 +86,7 @@ describe('playground/kitchen-sink', () => {
     if (child) {
       await killChild(child);
     }
-    fixture?.cleanup();
+    await fixture?.cleanup();
   });
 
   it('serves SSR home page and hydrates', async () => {

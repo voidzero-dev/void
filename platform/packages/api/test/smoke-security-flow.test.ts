@@ -1231,7 +1231,7 @@ describe('security smoke fixture', () => {
       expect(await pathExists(join(fixture.root, 'routes/api/users/index.ts'))).toBe(true);
       expect(await pathExists(join(fixture.root, 'crons'))).toBe(false);
     } finally {
-      fixture.cleanup();
+      await fixture.cleanup();
     }
   });
 });

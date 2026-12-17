@@ -104,7 +104,7 @@ export default defineMiddleware(async (c, next) => {
     for (const child of children) {
       await killChild(child);
     }
-    fixture?.cleanup();
+    await fixture?.cleanup();
   });
   it('tells global middleware a page renders only at its slash URL, for catch-all routes too', async () => {
     for (const { base, mode } of servers) {

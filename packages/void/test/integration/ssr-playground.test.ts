@@ -25,8 +25,8 @@ beforeAll(async () => {
   fixture = await createIsolatedPlayground(ROOT, 'playground/ssr');
 });
 
-afterAll(() => {
-  fixture?.cleanup();
+afterAll(async () => {
+  await fixture?.cleanup();
 });
 
 async function clientEntryFile(): Promise<string> {

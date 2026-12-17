@@ -94,7 +94,7 @@ export default function Home() {
       if (child) {
         await killChild(child);
       }
-      playground?.cleanup();
+      await playground?.cleanup();
     });
 
     it('loads the real manifest and serves every referenced script and stylesheet from app-root startup', async () => {

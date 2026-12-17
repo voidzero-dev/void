@@ -75,7 +75,7 @@ describe('playground/pg-test', () => {
     if (pglite) {
       await pglite.close();
     }
-    fixture?.cleanup();
+    await fixture?.cleanup();
   });
 
   it('renders the database page', async () => {

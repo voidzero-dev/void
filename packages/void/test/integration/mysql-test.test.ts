@@ -39,7 +39,7 @@ describe('playground/mysql-test', () => {
       await killChild(child);
     }
     await mysqlServer?.close();
-    fixture?.cleanup();
+    await fixture?.cleanup();
   });
 
   function start(script: 'dev' | 'preview'): Promise<StartedServer> {

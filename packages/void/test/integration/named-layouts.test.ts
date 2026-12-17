@@ -29,7 +29,7 @@ describe('named-layouts integration', () => {
     if (child) {
       await killChild(child);
     }
-    fixture?.cleanup();
+    await fixture?.cleanup();
   });
 
   it('/ — default layout chain (root only)', async () => {

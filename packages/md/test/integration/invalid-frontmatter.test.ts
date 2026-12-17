@@ -56,7 +56,7 @@ describe('invalid frontmatter on the dev server', () => {
     if (child) {
       await killChild(child);
     }
-    playground?.cleanup();
+    await playground?.cleanup();
   });
 
   it('starts with an invalid page, names it on that page and serves the others', async () => {

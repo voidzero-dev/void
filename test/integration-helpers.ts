@@ -5,7 +5,6 @@ import { spawn } from 'node:child_process';
 import type { ChildProcessWithoutNullStreams, SpawnOptions } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { rmSync } from 'node:fs';
 import {
   cp,
   mkdir,
@@ -13,6 +12,7 @@ import {
   readFile,
   readdir,
   realpath,
+  rm,
   symlink,
   writeFile,
 } from 'node:fs/promises';
@@ -58,7 +58,7 @@ const GENERATED_PLAYGROUND_ENTRIES = new Set([
 export type IsolatedPlayground = {
   root: string;
   workspacePath: string;
-  cleanup: () => void;
+  cleanup: () => Promise<void>;
 };
 
 function shouldCopyPlaygroundPath(sourceRoot: string, path: string): boolean {
@@ -138,8 +138,8 @@ export async function createIsolatedPlayground(
   return {
     root,
     workspacePath: relative(workspaceRoot, root),
-    cleanup() {
-      rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
+    async cleanup() {
+      await rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
     },
   };
 }

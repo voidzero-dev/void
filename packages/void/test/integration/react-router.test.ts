@@ -37,7 +37,7 @@ describe('playground/react-router dev', { retry: 2 }, () => {
     if (child) {
       await killChild(child);
     }
-    fixture?.cleanup();
+    await fixture?.cleanup();
   });
 
   it('applies env.ts to server routes', async () => {
@@ -300,7 +300,7 @@ export async function loader() {
       await killChild(child);
     }
     await mysqlServer?.close();
-    playground?.cleanup();
+    await playground?.cleanup();
   });
 
   function start(script: 'dev' | 'preview'): Promise<StartedServer> {

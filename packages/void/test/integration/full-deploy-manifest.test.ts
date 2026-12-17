@@ -268,8 +268,8 @@ describe('managed deployment manifests (built Worker)', () => {
     );
   }, 180_000);
 
-  afterAll(() => {
-    playground?.cleanup();
+  afterAll(async () => {
+    await playground?.cleanup();
   });
 
   it('deploys native Workflows, rejects framework Workers and allows explicit static output', async () => {

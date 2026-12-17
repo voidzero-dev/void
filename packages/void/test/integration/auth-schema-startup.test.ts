@@ -20,7 +20,7 @@ afterEach(async () => {
     await killChild(child);
     child = undefined;
   }
-  fixture?.cleanup();
+  await fixture?.cleanup();
 });
 
 async function freshAuthApp() {

@@ -130,7 +130,7 @@ describe('playground/websockets', () => {
       await killChild(child);
     }
     await browser?.close();
-    fixture?.cleanup();
+    await fixture?.cleanup();
   });
 
   it('chat reconnects to a fresh room and sends a typed message', async () => {

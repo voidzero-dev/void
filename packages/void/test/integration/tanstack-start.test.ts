@@ -36,7 +36,7 @@ describe('playground/tanstack-start dev', () => {
     if (child) {
       await killChild(child);
     }
-    fixture?.cleanup();
+    await fixture?.cleanup();
   });
 
   it('applies env.ts to server routes', async () => {

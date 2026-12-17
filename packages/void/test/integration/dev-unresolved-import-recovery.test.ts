@@ -46,7 +46,7 @@ afterAll(async () => {
   if (child) {
     await killChild(child);
   }
-  fixture?.cleanup();
+  await fixture?.cleanup();
 });
 
 it('renders again once a package removed during a transform is installed again', async () => {

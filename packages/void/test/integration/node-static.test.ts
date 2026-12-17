@@ -55,8 +55,8 @@ beforeAll(async () => {
   VOID_CONFIG = join(fixture.root, 'void.config.ts');
 });
 
-afterAll(() => {
-  fixture?.cleanup();
+afterAll(async () => {
+  await fixture?.cleanup();
 });
 
 let staticServer: Server | undefined;

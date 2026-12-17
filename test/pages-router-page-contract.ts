@@ -166,7 +166,7 @@ export const loader = defineHandler((c) => {
 
   afterAll(async () => {
     await browser?.close();
-    fixture?.cleanup();
+    await fixture?.cleanup();
   });
 
   function defineTests(getBase: () => string): void {

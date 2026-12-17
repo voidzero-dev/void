@@ -58,7 +58,7 @@ describe('playground/analog dev', () => {
         await killChild(child);
       }
     } finally {
-      fixture?.cleanup();
+      await fixture?.cleanup();
     }
   });
 

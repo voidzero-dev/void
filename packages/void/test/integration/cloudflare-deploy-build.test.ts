@@ -124,8 +124,8 @@ describe('playground/kitchen-sink --platform cloudflare real-build deploy guard'
     ) as Record<string, unknown>;
   });
 
-  afterAll(() => {
-    playground?.cleanup();
+  afterAll(async () => {
+    await playground?.cleanup();
   });
 
   it('emits the CF-plugin deploy pointer the guard follows', async () => {

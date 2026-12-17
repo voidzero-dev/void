@@ -175,8 +175,8 @@ beforeAll(async () => {
   dist = join(playground.root, 'dist');
 });
 
-afterAll(() => {
-  playground?.cleanup();
+afterAll(async () => {
+  await playground?.cleanup();
 });
 
 afterEach(async () => {

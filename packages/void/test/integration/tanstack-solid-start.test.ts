@@ -37,7 +37,7 @@ describe('playground/tanstack-solid-start dev', () => {
     if (child) {
       await killChild(child);
     }
-    fixture?.cleanup();
+    await fixture?.cleanup();
   });
 
   it('applies env.ts to server routes', async () => {
@@ -91,7 +91,7 @@ describe('playground/tanstack-solid-start dev with a leftover React dependency',
     if (child) {
       await killChild(child);
     }
-    fixture?.cleanup();
+    await fixture?.cleanup();
   });
 
   it('renders with the server entry of the loaded Solid plugin', async () => {

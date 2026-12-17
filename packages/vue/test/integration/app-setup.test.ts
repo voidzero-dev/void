@@ -253,7 +253,7 @@ afterAll(async () => {
   if (server) {
     await killChild(server.child);
   }
-  fixture?.cleanup();
+  await fixture?.cleanup();
 });
 
 it('hydrates the page app with the server state and retains it on navigation', async () => {
@@ -519,6 +519,6 @@ if (import.meta.env.SSR) throw new HTTPException(503, { message: 'Service paused
       await killChild(appServer.child);
     }
   } finally {
-    app.cleanup();
+    await app.cleanup();
   }
 }, 45_000);
