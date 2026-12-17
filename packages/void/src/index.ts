@@ -46,6 +46,7 @@ import {
   getOrCreateDevTriggerToken,
   devTriggerSecretGuardPlugin,
   isVitestServer,
+  onServerListening,
   selectVoidCloudflareLogin,
 } from './plugin-dev-config.ts';
 import { devTriggersHintPlugin } from './plugin-dev-triggers-hint.ts';
@@ -833,11 +834,7 @@ export function voidPlugin(options?: {
         server.watcher.on('add', check);
         server.watcher.on('change', check);
       };
-      if (server.httpServer) {
-        server.httpServer.once('listening', attach);
-      } else {
-        attach();
-      }
+      onServerListening(server, attach);
     },
   };
 
