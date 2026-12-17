@@ -482,6 +482,7 @@ export function usesWorkerEntry(app: ApplicationAnalysis): boolean {
   return (
     !!app.config.cloudflare?.main &&
     !app.framework &&
+    !app.authEnabled &&
     !app.durableObjects.length &&
     !hasBackendFiles(app.root)
   );

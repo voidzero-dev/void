@@ -14,10 +14,11 @@ import { WRANGLER_CONFIG_FILES } from '../../shared/wrangler-config-files.ts';
 import { validateSsrEntry } from '../../ssr/entry.ts';
 import { FRAMEWORK_WORKFLOWS_ERROR } from '../../workflows/platform.ts';
 import { CANDIDATE_FILE } from '../cloudflare-candidate.ts';
+import { hasConfiguredVoidWorkerRoutingRules } from '../deploy-artifact-validation.ts';
 import { log } from '../deploy-helpers.ts';
 import { deriveWorkerName } from '../deploy-resources.ts';
 import { getErrorMessage } from '../output.ts';
-import { detectPreset, hasBackendFiles, isStaticAppType } from '../preset.ts';
+import { detectPreset, hasBackendFiles, isStaticAppType, usesWorkerEntry } from '../preset.ts';
 import {
   LATEST_KNOWN_COMPAT_DATE,
   syncWranglerDurableObjects,
@@ -71,6 +72,15 @@ export function classifyCloudflareDeployApp(
         'Set inference.outputDir in void.config.ts, pass --dir with an existing build directory,',
         'or add a supported build tool so Void can locate the generated static assets.',
       ].join('\n'),
+    );
+  }
+
+  if (
+    usesWorkerEntry(application) &&
+    (hasConfiguredVoidWorkerRoutingRules(voidConfig.routing) || voidConfig.routing?.alwaysUseHttps)
+  ) {
+    return unsupported(
+      'deploy: cloudflare.main owns the request handler. Move Void routing rules and HTTPS redirects into your Worker or Cloudflare zone.',
     );
   }
 
