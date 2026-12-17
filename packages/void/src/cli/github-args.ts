@@ -1,7 +1,6 @@
 import type { CliInput } from './cli-command.ts';
 import { parseCliArgs } from './cli-run.ts';
 import { voidCommand } from './commands.ts';
-import type { SubcommandDef } from './subcommand-prompt.ts';
 
 type Executor = 'container' | 'github_actions';
 
@@ -99,6 +98,3 @@ export function toGithubArgs(input: CliInput): GithubArgs {
 export function parseGithubArgs(args: Array<string>): GithubArgs {
   return toGithubArgs(parseCliArgs(voidCommand, ['github', ...args]));
 }
-
-/** Temporary: cli-legacy.ts still imports this, though it no longer routes `void github`. */
-export const githubSubcommands: Array<SubcommandDef> = [];

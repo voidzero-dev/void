@@ -2,10 +2,6 @@ import type { CliInput } from './cli-command.ts';
 import { parseCliArgs } from './cli-run.ts';
 import { voidCommand } from './commands.ts';
 import { GENERATED_MODEL_COLUMNS } from './model-columns.ts';
-import type { SubcommandDef } from './subcommand-prompt.ts';
-
-/** Only for cli-legacy.ts, which no longer routes `gen`. Deleted with it. */
-export const genSubcommands: Array<SubcommandDef> = [];
 
 export type GenArgs =
   | {

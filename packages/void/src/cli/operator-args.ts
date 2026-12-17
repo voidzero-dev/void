@@ -1,8 +1,7 @@
 import { parsePlatformLoginId } from '@void/platform';
-import { commandUsage, defineCommand } from './cli-command.ts';
-import type { CliCommand, CliInput } from './cli-command.ts';
+import type { CliInput } from './cli-command.ts';
 import { parseCliArgs } from './cli-run.ts';
-import { platformOperatorCommands } from './commands/platform-operator.ts';
+import { voidCommand } from './commands.ts';
 import { OPERATOR_MAX_TIMEOUT_MS } from './operator-client.ts';
 import { applySecurityArgs } from './operator-security-args.ts';
 
@@ -115,35 +114,6 @@ const OPERATOR_ROUTES = {
   'worker rollback-all': 'POST /workers/rollback-all',
   'worker events': 'GET /workers/events',
 } satisfies Record<string, string>;
-
-/** Read by `platform-args.ts` and `help.ts` until `void platform` itself moves to the table. */
-export const operatorGroups: Array<string> = Object.keys(platformOperatorCommands);
-
-/** An operator command as the legacy help pages in `help.ts` read it, until they are deleted. */
-type LegacyOperatorHelpEntry = {
-  group: string;
-  action: string;
-  description: string;
-  usage?: Array<string>;
-  positional?: Array<string>;
-  optionalPositional?: boolean;
-  values?: Record<string, string>;
-  booleans?: Record<string, string>;
-  method?: 'POST';
-  paged?: boolean;
-  noConfirm?: boolean;
-};
-
-export const operatorCommands: Array<LegacyOperatorHelpEntry> = Object.entries(
-  platformOperatorCommands,
-).flatMap(([group, groupCommand]) =>
-  Object.entries(groupCommand.subcommands ?? {}).map(([action, command]) => ({
-    group,
-    action,
-    description: command.description,
-    usage: commandUsage(['platform', group, action], command),
-  })),
-);
 
 export type OperatorArgs = {
   subcommand: 'operator';
@@ -363,18 +333,7 @@ export function toOperatorArgs(input: CliInput): OperatorArgs {
   return parsed;
 }
 
-/** `void platform` with only its operator groups, until `void platform` moves to the table. */
-const operatorRootCommand: CliCommand = defineCommand({
-  description: 'Void',
-  subcommands: {
-    platform: defineCommand({
-      description: 'Administer Void platforms',
-      subcommands: platformOperatorCommands,
-    }),
-  },
-});
-
 /** Parses `void platform <group> <command> ...` from the arguments after `platform`. */
 export function parseOperatorArgs(args: Array<string>): OperatorArgs {
-  return toOperatorArgs(parseCliArgs(operatorRootCommand, ['platform', ...args]));
+  return toOperatorArgs(parseCliArgs(voidCommand, ['platform', ...args]));
 }

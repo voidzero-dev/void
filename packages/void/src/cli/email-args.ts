@@ -1,7 +1,6 @@
 import type { CliInput } from './cli-command.ts';
 import { parseCliArgs } from './cli-run.ts';
 import { voidCommand } from './commands.ts';
-import type { SubcommandDef } from './subcommand-prompt.ts';
 
 type EmailSubcommand =
   | 'usage'
@@ -79,6 +78,3 @@ export function toEmailArgs(input: CliInput): EmailArgs {
 export function parseEmailArgs(args: Array<string>): EmailArgs {
   return toEmailArgs(parseCliArgs(voidCommand, ['email', ...args]));
 }
-
-/** Temporary: cli-legacy.ts still imports this, though it no longer routes `void email`. */
-export const emailSubcommands: Array<SubcommandDef> = [];

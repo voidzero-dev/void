@@ -15,10 +15,6 @@ import { toPlatformPlansArgs } from './platform-plans-args.ts';
 import type { PlatformPlansArgs } from './platform-plans-args.ts';
 import { parsePlatformStorageLocation } from './platform-storage.ts';
 import type { PlatformStorageLocation } from './platform-storage.ts';
-import type { SubcommandDef } from './subcommand-prompt.ts';
-
-/** Read only by cli-legacy.ts, which no longer routes `void platform`; removed with it. */
-export const platformSubcommands: Array<SubcommandDef> = [];
 
 export type PlatformArgs =
   | PlatformConfigArgs

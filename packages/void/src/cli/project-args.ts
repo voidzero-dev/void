@@ -1,12 +1,10 @@
 import type { VisitRangeId } from '@void/edge/visit-analytics';
 import type { AnalyticsBreakdownColumn, VisitTraffic } from './analytics-api-types.ts';
 import type { CliInput } from './cli-command.ts';
-import { parseCliArgs, subcommandMenu } from './cli-run.ts';
+import { parseCliArgs } from './cli-run.ts';
 import { voidCommand } from './commands.ts';
-import { projectCommand } from './commands/project.ts';
 import { toSecurityArgs } from './project-security-args.ts';
 import type { ProjectSecurityArgs } from './project-security-args.ts';
-import type { SubcommandDef } from './subcommand-prompt.ts';
 
 // A status class (`5xx`), an exact code in the 100-599 HTTP range (`500`), or
 // `all`. Exact codes are range-bounded so a typo like `600` errors instead of
@@ -20,9 +18,6 @@ const REQUESTS_DEFAULT_LIMIT = 200;
 const REQUESTS_MAX_LIMIT = 500;
 
 type TeamRole = 'reader' | 'collaborator' | 'admin';
-
-/** Only for cli-legacy.ts, which no longer routes `project`; goes when that file does. */
-export const projectSubcommands: Array<SubcommandDef> = subcommandMenu(projectCommand);
 
 export type ProjectZeroTrustArgs = {
   subcommand: 'zero-trust';

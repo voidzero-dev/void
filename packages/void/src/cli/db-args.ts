@@ -2,10 +2,6 @@ import { isD1Bookmark } from './cf-command-values.ts';
 import type { CliInput } from './cli-command.ts';
 import { parseCliArgs } from './cli-run.ts';
 import { voidCommand } from './commands.ts';
-import type { SubcommandDef } from './subcommand-prompt.ts';
-
-/** Only for cli-legacy.ts, which no longer routes `db`. Deleted with it. */
-export const dbSubcommands: Array<SubcommandDef> = [];
 
 export type DbArgs =
   | { action: 'push' }

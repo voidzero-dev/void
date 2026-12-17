@@ -1,15 +1,24 @@
 import { stripVTControlCharacters } from 'node:util';
 import { note } from '@voidzero-dev/vite-plus-prompts';
 import { beforeEach, describe, expect, it, vi } from 'vite-plus/test';
-import { defineCommand } from '../../src/cli/cli-command.ts';
+import { findCliCommand, resolveCliCommand } from '../../src/cli/cli-command.ts';
 import { printCommandHelp } from '../../src/cli/command-help.ts';
-import { platformOperatorCommands } from '../../src/cli/commands/platform-operator.ts';
-import { getHelpPath, hasHelpPage, printHelpPage } from '../../src/cli/help.ts';
+import { voidCommand } from '../../src/cli/commands.ts';
 
 vi.mock('@voidzero-dev/vite-plus-prompts', () => ({
   note: vi.fn(),
   outro: vi.fn(),
 }));
+
+/** The help page an argument list asks for, or null when it runs a command. */
+function helpPath(argv: Array<string>): Array<string> | null {
+  const resolution = resolveCliCommand(voidCommand, argv);
+  return resolution.kind === 'help' ? [...resolution.path] : null;
+}
+
+function hasPage(path: Array<string>): boolean {
+  return findCliCommand(voidCommand, path) !== undefined;
+}
 
 describe('CLI help resolver', () => {
   beforeEach(() => {
@@ -17,98 +26,94 @@ describe('CLI help resolver', () => {
   });
 
   it('resolves top-level help requests', () => {
-    expect(getHelpPath(['help'])).toEqual([]);
-    expect(getHelpPath(['--help'])).toEqual([]);
-    expect(getHelpPath(['-h'])).toEqual([]);
+    expect(helpPath(['help'])).toEqual([]);
+    expect(helpPath(['--help'])).toEqual([]);
+    expect(helpPath(['-h'])).toEqual([]);
   });
 
   it('resolves command help requests', () => {
-    expect(getHelpPath(['help', 'deploy'])).toEqual(['deploy']);
-    expect(getHelpPath(['deploy', '--help'])).toEqual(['deploy']);
-    expect(getHelpPath(['deploy', '-h'])).toEqual(['deploy']);
-    expect(getHelpPath(['deploy', '--project', 'my-app', '--help'])).toEqual(['deploy']);
-    expect(getHelpPath(['deploy', 'my-app', '--help'])).toEqual(['deploy']);
+    expect(helpPath(['help', 'deploy'])).toEqual(['deploy']);
+    expect(helpPath(['deploy', '--help'])).toEqual(['deploy']);
+    expect(helpPath(['deploy', '-h'])).toEqual(['deploy']);
+    expect(helpPath(['deploy', '--project', 'my-app', '--help'])).toEqual(['deploy']);
+    expect(helpPath(['deploy', 'my-app', '--help'])).toEqual(['deploy']);
   });
 
   it('resolves grouped subcommand help requests', () => {
-    expect(getHelpPath(['help', 'db', 'execute'])).toEqual(['db', 'execute']);
-    expect(getHelpPath(['db', 'help', 'execute'])).toEqual(['db', 'execute']);
-    expect(getHelpPath(['db', 'execute', '--help'])).toEqual(['db', 'execute']);
-    expect(getHelpPath(['db', 'execute', '--file', 'query.sql', '--help'])).toEqual([
-      'db',
-      'execute',
-    ]);
-    expect(getHelpPath(['db', 'execute', 'select 1', '--help'])).toEqual(['db', 'execute']);
+    expect(helpPath(['help', 'db', 'execute'])).toEqual(['db', 'execute']);
+    expect(helpPath(['db', 'help', 'execute'])).toEqual(['db', 'execute']);
+    expect(helpPath(['db', 'execute', '--help'])).toEqual(['db', 'execute']);
+    expect(helpPath(['db', 'execute', '--file', 'query.sql', '--help'])).toEqual(['db', 'execute']);
+    expect(helpPath(['db', 'execute', 'select 1', '--help'])).toEqual(['db', 'execute']);
   });
 
   it('preserves unknown grouped subcommands in help requests', () => {
-    expect(getHelpPath(['help', 'db', 'stats'])).toEqual(['db', 'stats']);
-    expect(getHelpPath(['db', 'stats', '--help'])).toEqual(['db', 'stats']);
-    expect(getHelpPath(['project', 'missing', '--help'])).toEqual(['project', 'missing']);
+    expect(helpPath(['help', 'db', 'stats'])).toEqual(['db', 'stats']);
+    expect(helpPath(['db', 'stats', '--help'])).toEqual(['db', 'stats']);
+    expect(helpPath(['project', 'missing', '--help'])).toEqual(['project', 'missing']);
   });
 
   it('returns null when no help was requested', () => {
-    expect(getHelpPath([])).toBeNull();
-    expect(getHelpPath(['deploy'])).toBeNull();
-    expect(getHelpPath(['db', 'status'])).toBeNull();
+    expect(helpPath([])).toBeNull();
+    expect(helpPath(['deploy'])).toBeNull();
+    expect(helpPath(['db', 'status'])).toBeNull();
   });
 
   it('tracks known and unknown help pages', () => {
-    expect(hasHelpPage(['connect'])).toBe(true);
-    expect(hasHelpPage(['platform', 'connect'])).toBe(false);
-    expect(getHelpPath(['connect', 'https://platform.example.com', '--help'])).toEqual(['connect']);
-    expect(hasHelpPage(['deploy'])).toBe(true);
-    expect(hasHelpPage(['db', 'execute'])).toBe(true);
-    expect(hasHelpPage(['missing'])).toBe(false);
-    expect(hasHelpPage(['db', 'missing'])).toBe(false);
+    expect(hasPage(['connect'])).toBe(true);
+    expect(hasPage(['platform', 'connect'])).toBe(false);
+    expect(helpPath(['connect', 'https://platform.example.com', '--help'])).toEqual(['connect']);
+    expect(hasPage(['deploy'])).toBe(true);
+    expect(hasPage(['db', 'execute'])).toBe(true);
+    expect(hasPage(['missing'])).toBe(false);
+    expect(hasPage(['db', 'missing'])).toBe(false);
   });
 
   it('resolves github command help requests', () => {
-    expect(getHelpPath(['help', 'github'])).toEqual(['github']);
-    expect(getHelpPath(['github', '--help'])).toEqual(['github']);
-    expect(getHelpPath(['github', '-h'])).toEqual(['github']);
+    expect(helpPath(['help', 'github'])).toEqual(['github']);
+    expect(helpPath(['github', '--help'])).toEqual(['github']);
+    expect(helpPath(['github', '-h'])).toEqual(['github']);
   });
 
   it('resolves github subcommand help requests', () => {
-    expect(getHelpPath(['help', 'github', 'install'])).toEqual(['github', 'install']);
-    expect(getHelpPath(['help', 'github', 'installations'])).toEqual(['github', 'installations']);
-    expect(getHelpPath(['help', 'github', 'connect'])).toEqual(['github', 'connect']);
-    expect(getHelpPath(['github', 'connect', '--help'])).toEqual(['github', 'connect']);
-    expect(getHelpPath(['github', 'status', '--help'])).toEqual(['github', 'status']);
+    expect(helpPath(['help', 'github', 'install'])).toEqual(['github', 'install']);
+    expect(helpPath(['help', 'github', 'installations'])).toEqual(['github', 'installations']);
+    expect(helpPath(['help', 'github', 'connect'])).toEqual(['github', 'connect']);
+    expect(helpPath(['github', 'connect', '--help'])).toEqual(['github', 'connect']);
+    expect(helpPath(['github', 'status', '--help'])).toEqual(['github', 'status']);
   });
 
   it('tracks known github help pages', () => {
-    expect(hasHelpPage(['github'])).toBe(true);
-    expect(hasHelpPage(['github', 'install'])).toBe(true);
-    expect(hasHelpPage(['github', 'installations'])).toBe(true);
-    expect(hasHelpPage(['github', 'connect'])).toBe(true);
-    expect(hasHelpPage(['github', 'status'])).toBe(true);
-    expect(hasHelpPage(['github', 'disconnect'])).toBe(true);
-    expect(hasHelpPage(['github', 'missing'])).toBe(false);
+    expect(hasPage(['github'])).toBe(true);
+    expect(hasPage(['github', 'install'])).toBe(true);
+    expect(hasPage(['github', 'installations'])).toBe(true);
+    expect(hasPage(['github', 'connect'])).toBe(true);
+    expect(hasPage(['github', 'status'])).toBe(true);
+    expect(hasPage(['github', 'disconnect'])).toBe(true);
+    expect(hasPage(['github', 'missing'])).toBe(false);
   });
 
   it('resolves local resource discovery help and documents JSON output', () => {
-    expect(getHelpPath(['info', '--help'])).toEqual(['info']);
-    expect(hasHelpPage(['info'])).toBe(true);
-    printHelpPage(['info']);
+    expect(helpPath(['info', '--help'])).toEqual(['info']);
+    expect(hasPage(['info'])).toBe(true);
+    printCommandHelp(voidCommand, ['info']);
     expect(vi.mocked(note).mock.calls[0]?.[0]).toContain('void info [--json]');
   });
 
   it('tracks Cloudflare authentication help pages', () => {
-    expect(hasHelpPage(['cloudflare'])).toBe(true);
-    expect(hasHelpPage(['cloudflare', 'login'])).toBe(true);
-    expect(hasHelpPage(['cloudflare', 'status'])).toBe(true);
-    expect(hasHelpPage(['cloudflare', 'logout'])).toBe(true);
+    expect(hasPage(['cloudflare'])).toBe(true);
+    expect(hasPage(['cloudflare', 'login'])).toBe(true);
+    expect(hasPage(['cloudflare', 'status'])).toBe(true);
+    expect(hasPage(['cloudflare', 'logout'])).toBe(true);
   });
 
   it.each(['upgrade', 'repair', 'disable', 'enable'] as const)(
     'prints the correct platform %s usage',
     (command) => {
-      printHelpPage(['platform', command]);
+      printCommandHelp(voidCommand, ['platform', command]);
 
-      expect(vi.mocked(note).mock.calls[0]?.[0]).toContain(
-        `void platform ${command} [id] [--plan]`,
-      );
+      expect(vi.mocked(note).mock.calls[0]?.[0]).toContain(`void platform ${command} [id]`);
+      expect(vi.mocked(note).mock.calls[0]?.[0]).toContain('--plan');
     },
   );
 });
@@ -122,10 +127,9 @@ describe('rendered help advertises the flags the parser honours', () => {
   /** The page as handed to clack's `note` (mocked above), ANSI stripped, so an assertion reads like the terminal. */
   function render(path: Array<string>): string {
     vi.mocked(note).mockClear();
-    printHelpPage(path);
+    printCommandHelp(voidCommand, path);
     const lines = vi.mocked(note).mock.calls.map((call) => String(call[0]));
-    // eslint-disable-next-line no-control-regex
-    return lines.join('\n').replaceAll(/\u001b\[[0-9;]*m/g, '');
+    return stripVTControlCharacters(lines.join('\n'));
   }
 
   it('shows --runtime-logs only on platform install and upgrade', () => {
@@ -142,7 +146,7 @@ describe('rendered help advertises the flags the parser honours', () => {
   });
 
   it('lists `db restore` and shows both of its targets', () => {
-    expect(getHelpPath(['db', 'restore', '--bookmark', 'x', '--help'])).toEqual(['db', 'restore']);
+    expect(helpPath(['db', 'restore', '--bookmark', 'x', '--help'])).toEqual(['db', 'restore']);
     expect(render(['db'])).toContain('restore');
     const page = render(['db', 'restore']);
     expect(page).toContain('--bookmark <bookmark>');
@@ -158,13 +162,13 @@ describe('rendered help advertises the flags the parser honours', () => {
   });
 
   it('lists `project analytics` and shows its switch and filters', () => {
-    expect(getHelpPath(['project', 'analytics', '--range', '30d', '--help'])).toEqual([
+    expect(helpPath(['project', 'analytics', '--range', '30d', '--help'])).toEqual([
       'project',
       'analytics',
     ]);
-    expect(render(['project'])).toContain('analytics [on|off]');
+    expect(render(['project'])).toContain('analytics [command]');
     const page = render(['project', 'analytics']);
-    expect(page).toContain('void project analytics <on|off>');
+    expect(page).toContain('void project analytics [command]');
     for (const flag of [
       '--range <range>',
       '24h|7d|30d|90d',
@@ -211,18 +215,8 @@ describe('rendered help advertises the flags the parser honours', () => {
   });
 
   it('lists proxy token rotation under platform system with its scope flags', () => {
-    const platform = defineCommand({
-      description: 'Administer Void platforms',
-      subcommands: platformOperatorCommands,
-    });
-    const root = defineCommand({ description: 'Void', subcommands: { platform } });
-    const renderTable = (path: Array<string>) => {
-      vi.mocked(note).mockClear();
-      printCommandHelp(root, path);
-      return vi.mocked(note).mock.calls.map((call) => stripVTControlCharacters(String(call[0])));
-    };
-    expect(renderTable(['platform', 'system']).join('\n')).toContain('rotate-proxy-tokens');
-    const page = renderTable(['platform', 'system', 'rotate-proxy-tokens']).join('\n');
+    expect(render(['platform', 'system'])).toContain('rotate-proxy-tokens');
+    const page = render(['platform', 'system', 'rotate-proxy-tokens']);
     expect(page).toContain('--project <value>');
     expect(page).toContain('--all');
     expect(page).toContain('Rotate every project');
@@ -239,12 +233,11 @@ describe('rendered help advertises the flags the parser honours', () => {
 
   it('lists `email alias [name]` and shows both usages with --project and --yes', () => {
     expect(render(['email'])).toContain('alias [name]');
-    expect(hasHelpPage(['email', 'alias'])).toBe(true);
-    expect(getHelpPath(['email', 'alias', 'short', '--yes', '--help'])).toEqual(['email', 'alias']);
+    expect(hasPage(['email', 'alias'])).toBe(true);
+    expect(helpPath(['email', 'alias', 'short', '--yes', '--help'])).toEqual(['email', 'alias']);
 
     const page = render(['email', 'alias']);
-    expect(page).toContain('void email alias [options]');
-    expect(page).toContain('void email alias <name> [options]');
+    expect(page).toContain('void email alias [name] [--project <name>] [--yes]');
     expect(page).toContain('--project <name>');
     expect(page).toContain('--yes');
     expect(page).toContain('permanent');
@@ -262,9 +255,6 @@ describe('rendered help advertises the flags the parser honours', () => {
       expect(page).not.toContain('--backend');
       expect(page).not.toContain('--project');
     }
-    const group = render(['email']);
-    expect(group).toContain('status --platform cloudflare');
-    expect(group).toContain('setup --platform cloudflare');
   });
 
   // The nested `domain` group is the one email command with its own verbs; the
@@ -272,10 +262,10 @@ describe('rendered help advertises the flags the parser honours', () => {
   // printed `void help email domain <command>` hint actually resolves.
   it('lists `email domain` on the email page and resolves the domain help pages', () => {
     const group = render(['email']);
-    expect(group).toContain('domain <add|status|list|sync|rotate-secret|remove>');
+    expect(group).toContain('domain <command>');
 
-    expect(hasHelpPage(['email', 'domain'])).toBe(true);
-    expect(getHelpPath(['email', 'domain', '--help'])).toEqual(['email', 'domain']);
+    expect(hasPage(['email', 'domain'])).toBe(true);
+    expect(helpPath(['email', 'domain', '--help'])).toEqual(['email', 'domain']);
     const page = render(['email', 'domain']);
     for (const verb of [
       'add <domain>',
@@ -288,13 +278,12 @@ describe('rendered help advertises the flags the parser honours', () => {
       expect(page).toContain(verb);
     }
     expect(page).not.toContain('--subdomain');
-    expect(page).toContain('--project <name>');
 
     for (const verb of ['add', 'status', 'list', 'sync', 'rotate-secret', 'remove']) {
-      expect(hasHelpPage(['email', 'domain', verb])).toBe(true);
+      expect(hasPage(['email', 'domain', verb])).toBe(true);
     }
     expect(render(['email', 'domain', 'add'])).toContain(
-      'void email domain add <domain> [options]',
+      'void email domain add <domain> [--project <name>]',
     );
     expect(render(['email', 'domain', 'add'])).not.toContain('--subdomain');
     expect(render(['email', 'domain', 'add'])).toContain('--project <name>');
