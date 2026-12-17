@@ -442,6 +442,87 @@ export const DELETE = defineHandler(async (c) => {
     expect(answer).toMatchObject({ accepted: false, error: { code: 'CONNECTION_CLOSED' } });
     expect(await original).toMatchObject({ code: 'CONNECTION_CLOSED' });
   }, 30_000);
+
+  // Without a generation the server can't tell the first subscribe is for the dropped stream, so
+  // the client must wait for it before placing the replacement on the new stream.
+  it.each([
+    {
+      name: 'a ready event that comes after the fallback',
+      ready: (event: MessageEvent, first: boolean, dispatch: (event: Event) => void) => {
+        setTimeout(() => dispatch(event), first ? 2000 : 0);
+      },
+    },
+    {
+      name: 'an older Worker',
+      // A Worker from before generations sends `ready` without one.
+      ready: (event: MessageEvent, _first: boolean, dispatch: (event: Event) => void) => {
+        const { generation: _, ...data } = JSON.parse(String(event.data));
+        dispatch(new MessageEvent('ready', { data: JSON.stringify(data) }));
+      },
+    },
+  ])(
+    'waits for a subscribe without a generation that finishes last, with $name',
+    async ({ ready }) => {
+      const url = new URL(`${base}/api/slow`);
+      const sources: Array<FetchEventSource> = [];
+      const order: Array<string> = [];
+      let answered!: () => void;
+      const firstAnswer = new Promise<void>((resolve) => {
+        answered = resolve;
+      });
+      let calls = 0;
+      const client = connectLiveStream(url, {
+        eventSource: class extends FetchEventSource {
+          constructor(source: string) {
+            super(source);
+            sources.push(this);
+          }
+
+          override dispatchEvent(event: Event): boolean {
+            if (event.type !== 'ready') {
+              return super.dispatchEvent(event);
+            }
+            ready(event as MessageEvent, this === sources[0], (next) => super.dispatchEvent(next));
+            return true;
+          }
+        },
+        retryDelay: 50,
+        releaseHiddenAfter: false,
+        fetch: async (input, init) => {
+          calls += 1;
+          if (calls > 1) {
+            return await fetch(input, init);
+          }
+          // It reaches the server even if the client aborts it.
+          const response = await fetch(input, { ...init, signal: null });
+          order.push('original');
+          answered();
+          return response;
+        },
+      });
+      onTestFinished(() => client.close());
+      const received: Array<unknown> = [];
+      const original = client
+        .subscribe({ id: 'card', topic: 'slow' })
+        .catch((error: unknown) => error);
+      await vi.waitFor(() => expect(calls).toBe(1), { timeout: 5000 });
+      const replacement = client.subscribe({
+        id: 'card',
+        topic: 'fast',
+        onEvent: (event) => received.push(event.data),
+      });
+
+      sources[0].dispatchEvent(new Event('error'));
+      await within(replacement, 'placing the replacement');
+      order.push('replacement');
+      await within(firstAnswer, 'the original request');
+      await fetch(`${url}?topic=fast&n=1`, { method: 'PUT' });
+      await vi.waitFor(() => expect(received).toEqual([{ n: 1 }]));
+      expect(order).toEqual(['original', 'replacement']);
+      expect(await original).toMatchObject({ code: 'CONNECTION_CLOSED' });
+    },
+    30_000,
+  );
 });
 
 /** Rejects with `label` if the promise takes more than five seconds. */

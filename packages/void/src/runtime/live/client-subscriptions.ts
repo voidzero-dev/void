@@ -51,12 +51,12 @@ export type LiveSubscribeOptions<Data = unknown> = {
 
 /**
  * Sends one control request for the open stream and returns its results, or throws if it failed as
- * a whole. `generation` tells the server which stream it's for, so it refuses the request once that
- * stream closes. `signal` aborts then, since the answer no longer matters.
+ * a whole. With `stream`, the server refuses the request once that stream's `generation` closes,
+ * and `signal` aborts then, since the answer no longer matters.
  */
 export type SendLiveControl = (
   operations: Array<LiveControlOperation>,
-  stream: { generation: number | undefined; signal: AbortSignal },
+  stream: { generation: number; signal: AbortSignal } | undefined,
 ) => Promise<Array<LiveControlOperationResult>>;
 
 type Settle = { resolve: () => void; reject: (error: unknown) => void };
@@ -96,8 +96,10 @@ const PAUSED: LiveSubscriptionStatus = { state: 'paused' };
 /**
  * The subscriptions the app wants, and the ones the server holds on the current connection.
  * Whenever the connection is open, it sends the difference, batched at the stream's limit, one
- * request at a time. A request is abandoned as soon as its stream closes, so a slow answer for a
- * stream the server already forgot never holds back restoring on the next one.
+ * request at a time. A request that names its stream's generation is abandoned as soon as the
+ * stream closes, since the server refuses it from then on, so a slow answer never holds back
+ * restoring on the next stream. Without a generation (no `ready` yet, or an older server), the
+ * server would apply a late request to the next stream, so the next stream waits for its answer.
  */
 export class LiveClientSubscriptions {
   /** What the app wants, by id. */
@@ -346,16 +348,15 @@ export class LiveClientSubscriptions {
             this.sending.add(entry.subscription);
           }
         }
-        const outcome = await unlessAborted(
-          this.send(
-            batch.map((entry) => entry.operation),
-            { generation, signal },
-          ).then(
-            (results) => ({ results }),
-            (error: unknown) => ({ error: toSubscriptionError(error) }),
-          ),
-          signal,
+        const stream = generation === undefined ? undefined : { generation, signal };
+        const answer = this.send(
+          batch.map((entry) => entry.operation),
+          stream,
+        ).then(
+          (results) => ({ results }),
+          (error: unknown) => ({ error: toSubscriptionError(error) }),
         );
+        const outcome = await (stream ? unlessAborted(answer, signal) : answer);
         this.sending.clear();
         if (outcome === null || signal.aborted) {
           this.abandoned(batch);

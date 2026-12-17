@@ -1610,6 +1610,43 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
     expect(onEvent).toHaveBeenCalledTimes(1);
   });
 
+  it('waits for a request sent without a generation before restoring on the next stream', async () => {
+    vi.useFakeTimers();
+    let answer: (() => void) | undefined;
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      if (!answer) {
+        await new Promise<void>((resolve) => {
+          answer = resolve;
+        });
+      }
+      return ackAll(init);
+    });
+    const live = openLive(fetchMock, { retryDelay: 25 });
+    const original = live.subscribe({ id: 'card', topic: 'post:12' }).catch((e: unknown) => e);
+    await Promise.resolve();
+    // No `ready` within a second, as from a server that predates it, so it has no generation.
+    MockEventSource.instances[0].emit('open', new Event('open'));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const replacement = live.subscribe({ id: 'card', topic: 'post:13' });
+
+    // The server can't tell the first request is for the dropped stream, so the next waits for it.
+    MockEventSource.instances[0].emit('error', new Event('error'));
+    await vi.advanceTimersByTimeAsync(30);
+    openStream(MockEventSource.instances[1]);
+    await flushMicrotasks(20);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    answer?.();
+    await expect(replacement).resolves.toEqual(expect.any(Function));
+    expect(await original).toMatchObject({ code: 'CONNECTION_CLOSED' });
+    expect(fetchMock.mock.calls.map(([, init]) => controlBody(init))).toEqual([
+      expect.not.objectContaining({ generation: expect.anything() }),
+      expect.objectContaining({ generation: 2 }),
+    ]);
+    expect(fetchMock.mock.calls[0][1]?.signal).toBeUndefined();
+  });
+
   it('restores a subscription when the connection drops while its request loads headers', async () => {
     vi.useFakeTimers();
     let headersLoaded: (() => void) | undefined;
@@ -1967,8 +2004,9 @@ async function flushMicrotasks(count = 5): Promise<void> {
   }
 }
 
-/** Opens the stream the way the server does: `open`, then `ready` with the stream's limit. */
+/** Opens the stream the way the server does: `open`, then `ready` with its limit and generation. */
 function openStream(source: MockEventSource, maxOperationsPerControlRequest = 100): void {
   source.emit('open', new Event('open'));
-  source.emit('ready', JSON.stringify({ maxOperationsPerControlRequest }));
+  const generation = MockEventSource.instances.indexOf(source) + 1;
+  source.emit('ready', JSON.stringify({ maxOperationsPerControlRequest, generation }));
 }

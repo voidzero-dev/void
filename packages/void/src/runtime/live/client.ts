@@ -84,7 +84,7 @@ export function connectLiveStream(
     );
   }
 
-  const sendControl: SendLiveControl = async (operations, { generation, signal }) => {
+  const sendControl: SendLiveControl = async (operations, stream) => {
     const headers = new Headers(
       typeof options.headers === 'function' ? await options.headers() : options.headers,
     );
@@ -93,8 +93,12 @@ export function connectLiveStream(
       method: 'POST',
       headers,
       credentials: options.withCredentials ? 'include' : 'same-origin',
-      body: JSON.stringify({ connectionId, operations, generation } satisfies LiveControlRequest),
-      signal,
+      body: JSON.stringify({
+        connectionId,
+        operations,
+        generation: stream?.generation,
+      } satisfies LiveControlRequest),
+      signal: stream?.signal,
     });
     const result = await response.json<LiveControlResponse>();
     if (!response.ok || !result.accepted) {
