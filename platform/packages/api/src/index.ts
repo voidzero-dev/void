@@ -227,7 +227,8 @@ const app = new Hono<ApiEnv>()
   // internals, connection-string fragments, etc. to API clients. The
   // full error is logged for prod diagnosis.
   .onError((err, context) => {
-    console.error('[api] unhandled error:', err);
+    // Workers Logs can keep an error's stack without its message line.
+    console.error('[api] unhandled error:', err.name, err.message, err);
     return context.json({ error: 'Internal Server Error' }, 500);
   })
 

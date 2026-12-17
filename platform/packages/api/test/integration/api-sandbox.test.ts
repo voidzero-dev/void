@@ -913,6 +913,39 @@ describe('per-deploy sandbox integration', () => {
     expect(cf.state.containerApps.size).toBe(0);
   });
 
+  it('logs the message of a teardown error it returns as a 500', async () => {
+    skipOrphanSweepDelay();
+    const user = await createTestUser(env.db, 'sb-td-error-user', 'github', undefined, 'solo');
+    const project = await createTestProject(env.db, user.id, 'sb-td-error');
+    mockCfApi({
+      deleteWorker: (url) =>
+        url.includes('/workers/scripts/void-sb-')
+          ? Response.json(
+              { success: false, errors: [{ code: 10_013, message: 'upstream unavailable' }] },
+              { status: 503 },
+            )
+          : new Response('ok'),
+    });
+    expect(getDoneEvent(await readAllEvents(await deploy(project.id, user.jwt)))).toBeDefined();
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const deleted = await app.fetch(
+      new Request(`http://localhost/projects/${project.id}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${user.jwt}` },
+      }),
+      env,
+    );
+
+    expect(deleted.status).toBe(500);
+    expect(logged).toHaveBeenCalledWith(
+      '[api] unhandled error:',
+      'Error',
+      'Sandbox controller deletion failed (HTTP 503). upstream unavailable',
+      expect.any(Error),
+    );
+  });
+
   // ----------------------------------------------------------------------
   // Sandbox tenant uploads exclude platform usage and account authority.
   // ----------------------------------------------------------------------
