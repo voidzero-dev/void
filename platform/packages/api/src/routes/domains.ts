@@ -117,7 +117,12 @@ const app = new Hono<ApiEnv>()
     }
 
     if (!CUSTOM_HOSTNAME_SHAPE.test(hostname)) {
-      return apiError(context, 400, 'invalid_hostname', `${hostname} is not a valid hostname.`);
+      return apiError(
+        context,
+        400,
+        'invalid_hostname',
+        'Enter a valid hostname, such as app.example.com.',
+      );
     }
 
     const siteDomain = context.env.SITE_DOMAIN ?? SITE_DOMAIN;
