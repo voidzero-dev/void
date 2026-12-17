@@ -115,6 +115,71 @@ describe('Sandbox snapshot store', () => {
     expect(rows.map((row) => row.snapshot_id)).toEqual(['snap-1']);
   });
 
+  it('never lets concurrent commits pass the storage limit', async () => {
+    const identity = await owner();
+    snapshotApi();
+    const reservations = await Promise.all(
+      [1, 2, 3].map(() => reserveSandboxSnapshot(env.db, identity, IMAGE, 0)),
+    );
+    const results = await Promise.all(
+      reservations.map((reserved, index) =>
+        commitSandboxSnapshot(
+          env.db,
+          env,
+          identity,
+          reserved.ok ? reserved.reservation : '',
+          { id: `snap-${index}`, size: 10 * GB },
+          15 * GB,
+        ),
+      ),
+    );
+    expect(results.filter((result) => result.ok)).toHaveLength(1);
+  });
+
+  it("doesn't count the idle snapshot a new one replaces against either limit", async () => {
+    const identity = await owner();
+    snapshotApi();
+    const first = await reserveSandboxSnapshot(env.db, identity, IMAGE, 1);
+    if (!first.ok) {
+      throw new Error('reserve denied');
+    }
+    await commitSandboxSnapshot(
+      env.db,
+      env,
+      identity,
+      first.reservation,
+      { id: 'idle-1', size: 10 * GB },
+      15 * GB,
+    );
+    expect(await reserveSandboxSnapshot(env.db, identity, IMAGE, 1)).toEqual({
+      ok: false,
+      reason: 'snapshots',
+    });
+    const next = await reserveSandboxSnapshot(env.db, identity, IMAGE, 1, 'idle-1');
+    if (!next.ok) {
+      throw new Error('replacing reserve denied');
+    }
+    expect(
+      await commitSandboxSnapshot(
+        env.db,
+        env,
+        identity,
+        next.reservation,
+        { id: 'idle-2', size: 10 * GB },
+        15 * GB,
+        'idle-1',
+      ),
+    ).toEqual({ ok: true });
+    const rows = await env.db
+      .select({ id: sandboxSnapshots.snapshot_id, state: sandboxSnapshots.state })
+      .from(sandboxSnapshots)
+      .orderBy(sandboxSnapshots.snapshot_id);
+    expect(rows).toEqual([
+      { id: 'idle-1', state: 'deleting' },
+      { id: 'idle-2', state: 'ready' },
+    ]);
+  });
+
   it('drops a reservation whose snapshot failed', async () => {
     const identity = await owner();
     const reserved = await reserveSandboxSnapshot(env.db, identity, IMAGE, 1);

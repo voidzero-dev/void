@@ -156,7 +156,7 @@ export const PUT = defineHandler(async (c) => {
 
 A snapshot holds the files, not memory or running processes. A restored container runs its entrypoint again, so start your servers again after a restore. The `snapshot` option applies whenever that Sandbox's container starts; a container that's already running isn't replaced. If the snapshot can't be restored, for example because it was deleted, expired or comes from another image, the operation rejects with `SandboxUnavailableError` instead of starting an empty Sandbox.
 
-To keep a Sandbox's files across idle stops, pass `snapshotOnIdle: true`. This option is experimental: how long a large snapshot takes, and whether it always finishes before the Sandbox stops, hasn't been measured on Cloudflare yet. The Sandbox takes a snapshot just before it stops for inactivity, and its next start restores it. It keeps one such snapshot, replacing it on each idle stop. `destroy()`, crashes and usage limits don't take one. If the snapshot can't be restored, for example after you deploy a new image, the Sandbox starts from the image instead. An explicit `snapshot` option takes precedence.
+To keep a Sandbox's files across idle stops, pass `snapshotOnIdle: true`. This option is experimental: how long a large snapshot takes, and whether it always finishes before the Sandbox stops, hasn't been measured on Cloudflare yet. The Sandbox takes a snapshot just before it stops for inactivity, and its next start restores it. It keeps one such snapshot, replacing it on each idle stop. Crashes and usage limits don't take one. `destroy()` discards it, so the next start begins without it. With a `snapshot` option as well, that snapshot seeds the first start; after that the idle snapshot, which descends from it, takes precedence. If the idle snapshot can't be restored, for example after you deploy a new image, the Sandbox starts from the `snapshot` option or the image instead.
 
 A snapshot belongs to the image it was taken from. Changing the image, including a platform image update, means taking new snapshots. Snapshots expire 30 days after they're taken or last restored, and each can hold up to 20 GB. Delete one you no longer need with `deleteSandboxSnapshot(id)`:
 
@@ -169,10 +169,11 @@ await deleteSandboxSnapshot(snapshotId);
 On a managed platform, snapshots belong to the project and the platform checks each one:
 
 - A project keeps 10 snapshots and 20 GB of them by default. Taking one more rejects with `SandboxLimitError` with the reason `snapshots`. See [Sandbox limits](./platform/administration/plans.md#sandbox-limits).
+- Idle snapshots count toward both limits, one per Sandbox. The snapshot an idle stop replaces doesn't count, and the platform deletes it. If the new one doesn't fit, the Sandbox keeps the previous one.
 - A Sandbox can start only from its own project's snapshot of the same image. The platform rejects any other snapshot with `SandboxUnavailableError`.
 - Snapshots need an upgraded platform and a fresh deployment. Until then, snapshot calls and options reject with `SandboxUnavailableError`.
 
-On native Cloudflare deployments, a Worker has no API token, so `deleteSandboxSnapshot()` throws `SandboxUnavailableError`. Run `cf containers snapshots delete <id>` instead, or let the snapshot expire.
+On native Cloudflare deployments, a Worker has no API token, so `deleteSandboxSnapshot()` throws `SandboxUnavailableError`. Run `cf containers snapshots delete <id>` instead, or let the snapshot expire. For the same reason, a replaced or destroyed idle snapshot stays in your account until it expires.
 
 ## Native and managed deployments
 

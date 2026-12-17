@@ -156,6 +156,27 @@ describe.each(['native', 'managed'] as const)('%s Sandbox lifecycle', (target) =
     });
   });
 
+  it('resumes from its idle snapshot rather than the snapshot that seeded it', async () => {
+    const seed = (await call('/snapshot/seed-source')) as { id: string };
+    expect(await call(`/idle-run/seeded/${seed.id}`)).toEqual({ starts: [seed.id], running: true });
+    const { snapshot } = (await call('/idle/seeded')) as { snapshot: string };
+    expect(await call(`/idle-run/seeded/${seed.id}`)).toEqual({
+      starts: [seed.id, snapshot],
+      running: true,
+    });
+  });
+
+  it('falls back to the seeding snapshot when its idle snapshot no longer restores', async () => {
+    const seed = (await call('/snapshot/reseed-source')) as { id: string };
+    await call(`/idle-run/reseeded/${seed.id}`);
+    const { snapshot } = (await call('/idle/reseeded')) as { snapshot: string };
+    await call(`/break/reseeded/${snapshot}`);
+    expect(await call(`/idle-run/reseeded/${seed.id}`)).toEqual({
+      starts: [seed.id, snapshot, seed.id],
+      running: true,
+    });
+  });
+
   it('starts fresh when its idle snapshot no longer restores', async () => {
     await call('/idle-run/rebuilt');
     const { snapshot } = (await call('/idle/rebuilt')) as { snapshot: string };
@@ -446,7 +467,11 @@ export async function handle(request, env) {
     }
   }
   if (route === 'idle-run') {
-    const sandbox = await getSandbox(id, { inactivityTimeoutMs: 1, snapshotOnIdle: true });
+    const sandbox = await getSandbox(id, {
+      inactivityTimeoutMs: 1,
+      snapshotOnIdle: true,
+      ...(value && { snapshot: value }),
+    });
     await sandbox.run(['true']);
     return Response.json(await probe.record());
   }

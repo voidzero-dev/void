@@ -57,18 +57,33 @@ async function deleteCloudflareSnapshot(env: CloudflareCredentials, id: string):
   }
 }
 
-/** Reserves a record within the project's quota (0 means unlimited). */
+/** Serializes a project's reservations and commits so its quotas can't be raced past. */
+async function lockProjectSnapshots(tx: Pick<Db, 'execute'>, projectId: string): Promise<void> {
+  await tx.execute(
+    sql`SELECT pg_advisory_xact_lock(hashtext(${'sandbox-snapshots:' + projectId}))`,
+  );
+}
+
+/** Leaves out the snapshot a new one replaces, which committing the new one deletes. */
+function excludeReplaced(replaces: string | undefined) {
+  return replaces === undefined
+    ? undefined
+    : sql`${sandboxSnapshots.snapshot_id} IS DISTINCT FROM ${replaces}`;
+}
+
+/**
+ * Reserves a record within the project's quota (0 means unlimited). The
+ * snapshot `replaces` names doesn't count: committing the new one deletes it.
+ */
 export async function reserveSandboxSnapshot(
   db: Db,
   owner: SandboxSnapshotOwner,
   image: string,
   maxSnapshots: number,
+  replaces?: string,
 ): Promise<{ ok: true; reservation: string } | { ok: false; reason: 'snapshots' }> {
   return db.transaction(async (tx) => {
-    // Serializes reservations per project so the count can't be raced past.
-    await tx.execute(
-      sql`SELECT pg_advisory_xact_lock(hashtext(${'sandbox-snapshots:' + owner.projectId}))`,
-    );
+    await lockProjectSnapshots(tx, owner.projectId);
     const [{ count }] = await tx
       .select({ count: sql<number>`count(*)::int` })
       .from(sandboxSnapshots)
@@ -76,6 +91,7 @@ export async function reserveSandboxSnapshot(
         and(
           eq(sandboxSnapshots.project_id, owner.projectId),
           inArray(sandboxSnapshots.state, ['pending', 'ready']),
+          excludeReplaced(replaces),
         ),
       );
     if (maxSnapshots !== 0 && count >= maxSnapshots) {
@@ -97,6 +113,8 @@ export async function reserveSandboxSnapshot(
 /**
  * Records a taken snapshot within the project's storage quota, or drops the
  * reservation when `snapshot` is null. A snapshot over the quota is deleted.
+ * The snapshot `replaces` names doesn't count toward the quota, and is marked
+ * for deletion in the same transaction that records the new one.
  */
 export async function commitSandboxSnapshot(
   db: Db,
@@ -105,6 +123,7 @@ export async function commitSandboxSnapshot(
   reservation: string,
   snapshot: SandboxSnapshotHandle | null,
   maxBytes: number,
+  replaces?: string,
 ): Promise<SandboxSnapshotResult> {
   const reserved = and(
     eq(sandboxSnapshots.id, reservation),
@@ -116,25 +135,45 @@ export async function commitSandboxSnapshot(
     await db.delete(sandboxSnapshots).where(reserved);
     return { ok: true };
   }
-  const [{ total }] = await db
-    .select({ total: sql<number>`coalesce(sum(${sandboxSnapshots.size}), 0)::bigint` })
-    .from(sandboxSnapshots)
-    .where(
-      and(eq(sandboxSnapshots.project_id, owner.projectId), eq(sandboxSnapshots.state, 'ready')),
-    );
-  const overQuota = maxBytes !== 0 && Number(total) + snapshot.size > maxBytes;
-  const [row] = await db
-    .update(sandboxSnapshots)
-    .set({
-      snapshot_id: snapshot.id,
-      name: snapshot.name ?? null,
-      size: snapshot.size,
-      // Over the quota, the row stays to delete the snapshot on a later sweep.
-      state: overQuota ? 'deleting' : 'ready',
-      expires_at: sql`now() + ${SNAPSHOT_TTL}`,
-    })
-    .where(reserved)
-    .returning({ id: sandboxSnapshots.id });
+  const { row, overQuota } = await db.transaction(async (tx) => {
+    await lockProjectSnapshots(tx, owner.projectId);
+    const [{ total }] = await tx
+      .select({ total: sql<number>`coalesce(sum(${sandboxSnapshots.size}), 0)::bigint` })
+      .from(sandboxSnapshots)
+      .where(
+        and(
+          eq(sandboxSnapshots.project_id, owner.projectId),
+          eq(sandboxSnapshots.state, 'ready'),
+          excludeReplaced(replaces),
+        ),
+      );
+    const overQuota = maxBytes !== 0 && Number(total) + snapshot.size > maxBytes;
+    const [row] = await tx
+      .update(sandboxSnapshots)
+      .set({
+        snapshot_id: snapshot.id,
+        name: snapshot.name ?? null,
+        size: snapshot.size,
+        // Over the quota, the row stays to delete the snapshot on a later sweep.
+        state: overQuota ? 'deleting' : 'ready',
+        expires_at: sql`now() + ${SNAPSHOT_TTL}`,
+      })
+      .where(reserved)
+      .returning({ id: sandboxSnapshots.id });
+    if (row && !overQuota && replaces !== undefined && replaces !== snapshot.id) {
+      await tx
+        .update(sandboxSnapshots)
+        .set({ state: 'deleting' })
+        .where(
+          and(
+            eq(sandboxSnapshots.project_id, owner.projectId),
+            eq(sandboxSnapshots.snapshot_id, replaces),
+            eq(sandboxSnapshots.state, 'ready'),
+          ),
+        );
+    }
+    return { row, overQuota };
+  });
   if (!row) {
     return { ok: false, reason: 'unavailable' };
   }

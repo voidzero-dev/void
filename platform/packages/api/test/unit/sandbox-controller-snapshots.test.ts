@@ -24,16 +24,19 @@ import { WorkerEntrypoint, RpcTarget } from 'cloudflare:workers';
 import { SandboxService as Service, SandboxController } from ${JSON.stringify(join(root, 'platform/packages/api/src/sandbox-controller-runtime.ts'))};
 export { default } from ${JSON.stringify(join(root, 'platform/packages/api/src/sandbox-controller-runtime.ts'))};
 // The platform's snapshot records, shared by every sandbox in this isolate.
-const platform = { snapshots: new Map(), deleted: [], commits: [], full: false, taken: 0 };
+const platform = { snapshots: new Map(), deleted: [], commits: [], replaced: [], full: false, taken: 0 };
 const image = 'registry.example/app@sha256:1';
 const control = {
   reserve: async () => ({ ok: true }),
   started: async () => ({ ok: true }),
   heartbeat: async () => ({ ok: true }),
   stopped: async () => {},
-  reserveSnapshot: async (snapshotImage) =>
-    platform.full ? { ok: false, reason: 'snapshots' } : { ok: true, reservation: snapshotImage },
-  commitSnapshot: async (reservation, snapshot) => {
+  reserveSnapshot: async (snapshotImage, replaces) => {
+    platform.replaced.push(['reserve', replaces ?? null]);
+    return platform.full ? { ok: false, reason: 'snapshots' } : { ok: true, reservation: snapshotImage };
+  },
+  commitSnapshot: async (reservation, snapshot, replaces) => {
+    platform.replaced.push(['commit', replaces ?? null]);
     platform.commits.push(snapshot?.id ?? null);
     if (snapshot) platform.snapshots.set(snapshot.id, reservation);
     return { ok: true };
@@ -119,6 +122,10 @@ export default { async fetch(request, env) {
       const sandbox = await getSandbox(id, { inactivityTimeoutMs: 1, snapshotOnIdle: true });
       await sandbox.run(['true']);
       return Response.json(await service.record(id));
+    }
+    if (route === 'destroy') {
+      const sandbox = await getSandbox(id, { inactivityTimeoutMs: 1, snapshotOnIdle: true });
+      return Response.json((await sandbox.destroy()) ?? null);
     }
     if (route === 'idle') return Response.json(await service.idle(id));
     if (route === 'delete') return Response.json(await deleteSandboxSnapshot(value) ?? null);
@@ -244,10 +251,29 @@ export default { async fetch(request, env) {
     const idle = snapshots.at(-1);
     expect(await call('/idle-run/resume')).toEqual({ starts: [null, idle], running: true });
 
-    // The next idle stop replaces the previous idle snapshot.
+    // The next idle stop replaces the previous idle snapshot. The platform
+    // leaves it out of the quotas and deletes it when the new one commits.
     await call('/idle/resume');
-    const after = (await call('/platform')) as { deleted: Array<string> };
+    const after = (await call('/platform')) as {
+      deleted: Array<string>;
+      replaced: Array<[string, string | null]>;
+    };
+    expect(after.replaced.slice(-2)).toEqual([
+      ['reserve', idle],
+      ['commit', idle],
+    ]);
     expect(after.deleted).toContain(idle);
+  });
+
+  it('discards the idle snapshot when the app destroys the sandbox', async () => {
+    await call('/idle-run/wiped');
+    await call('/idle/wiped');
+    const { snapshots } = (await call('/platform')) as { snapshots: Array<string> };
+    const idle = snapshots.at(-1);
+    expect(await call('/destroy/wiped')).toBeNull();
+    const { deleted } = (await call('/platform')) as { deleted: Array<string> };
+    expect(deleted).toContain(idle);
+    expect(await call('/idle-run/wiped')).toEqual({ starts: [null, null], running: true });
   });
 
   it('starts fresh when its idle snapshot is no longer allowed', async () => {

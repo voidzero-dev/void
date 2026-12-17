@@ -12,9 +12,15 @@ export type SandboxOptions = {
   inactivityTimeoutMs?: number;
   enableInternet?: boolean;
   labels?: Record<string, string>;
-  /** A snapshot id. The next container start restores it instead of the image. */
+  /**
+   * A snapshot id. Container starts restore it instead of the image. With
+   * `snapshotOnIdle`, it seeds only the first start.
+   */
   snapshot?: string;
-  /** Experimental. Snapshot the container before an idle stop, and restore it on the next start. */
+  /**
+   * Experimental. Snapshot the container before an idle stop, and restore it
+   * on the next start. `destroy()` discards it.
+   */
   snapshotOnIdle?: boolean;
 };
 /** A container snapshot, as Cloudflare returns it. */
@@ -348,11 +354,15 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
   protected async allowSnapshot(_id: string): Promise<boolean> {
     return true;
   }
-  protected async takeSnapshot(options: SandboxSnapshotOptions): Promise<SandboxSnapshot> {
+  /** `replaces` names the idle snapshot a new idle snapshot supersedes. */
+  protected async takeSnapshot(
+    options: SandboxSnapshotOptions,
+    _replaces?: string,
+  ): Promise<SandboxSnapshot> {
     const { id, size, name } = await this.container.snapshotContainer(options);
     return { id, size, ...(name === undefined ? {} : { name }) };
   }
-  /** Deletes an idle snapshot a newer one replaced, where the runtime can. */
+  /** Deletes an idle snapshot that was replaced or destroyed, where the runtime can. */
   protected async discardSnapshot(_id: string): Promise<void> {}
 
   protected async armAlarm(): Promise<void> {
@@ -602,29 +612,28 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
     await this.beforeUse();
   }
   /**
-   * The snapshot a start restores: the `snapshot` option, or with
-   * `snapshotOnIdle` the last idle snapshot. An idle snapshot that isn't
-   * allowed any more is dropped, and the sandbox starts from its image.
+   * The snapshot a start restores. With `snapshotOnIdle`, the last idle
+   * snapshot wins: it descends from the `snapshot` option, which only seeds
+   * the first start. An idle snapshot that isn't allowed any more is dropped.
    */
   async #startSnapshot(): Promise<{ id: string; idle: boolean } | undefined> {
-    const explicit = this.#options.snapshot;
-    if (explicit) {
-      if (!(await this.allowSnapshot(explicit))) {
-        throw new Error('VOID_SANDBOX_snapshot_unavailable');
-      }
-      return { id: explicit, idle: false };
-    }
     const idle = this.#options.snapshotOnIdle
       ? await this.ctx.storage.get<string>(IDLE_SNAPSHOT_KEY)
       : undefined;
-    if (!idle) {
+    if (idle) {
+      if (await this.allowSnapshot(idle)) {
+        return { id: idle, idle: true };
+      }
+      await this.ctx.storage.delete(IDLE_SNAPSHOT_KEY);
+    }
+    const explicit = this.#options.snapshot;
+    if (!explicit) {
       return undefined;
     }
-    if (await this.allowSnapshot(idle)) {
-      return { id: idle, idle: true };
+    if (!(await this.allowSnapshot(explicit))) {
+      throw new Error('VOID_SANDBOX_snapshot_unavailable');
     }
-    await this.ctx.storage.delete(IDLE_SNAPSHOT_KEY);
-    return undefined;
+    return { id: explicit, idle: false };
   }
   async #boot(epoch: number, snapshot: string | undefined): Promise<void> {
     if (!this.container.running) {
@@ -645,6 +654,34 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
       throw new Error('Sandbox startup was cancelled.');
     }
   }
+  async #start(epoch: number): Promise<void> {
+    const snapshot = this.container.running ? undefined : await this.#startSnapshot();
+    if (epoch !== this.#epoch) {
+      throw new Error('Sandbox startup was cancelled.');
+    }
+    try {
+      await this.#boot(epoch, snapshot?.id);
+    } catch (error) {
+      if (!snapshot || epoch !== this.#epoch) {
+        throw error;
+      }
+      // A snapshot the app asked for must not quietly become an empty
+      // workspace: it may be deleted, expired, from another image, or, until
+      // Cloudflare confirms it, from another container application.
+      if (!snapshot.idle) {
+        console.error('[void/sandbox] snapshot did not restore', error);
+        throw new Error('VOID_SANDBOX_snapshot_unavailable', { cause: error });
+      }
+      // An idle snapshot that no longer restores, for example after an image
+      // change, gives way to the `snapshot` option or the image.
+      console.warn('[void/sandbox] idle snapshot did not restore; starting without it', error);
+      await this.ctx.storage.delete(IDLE_SNAPSHOT_KEY);
+      if (this.container.running) {
+        await this.container.destroy();
+      }
+      await this.#start(epoch);
+    }
+  }
   private async setup(epoch: number): Promise<void> {
     await this.#ready;
     try {
@@ -652,32 +689,7 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
       if (epoch !== this.#epoch) {
         throw new Error('Sandbox startup was cancelled.');
       }
-      const snapshot = this.container.running ? undefined : await this.#startSnapshot();
-      if (epoch !== this.#epoch) {
-        throw new Error('Sandbox startup was cancelled.');
-      }
-      try {
-        await this.#boot(epoch, snapshot?.id);
-      } catch (error) {
-        if (!snapshot || epoch !== this.#epoch) {
-          throw error;
-        }
-        // A snapshot the app asked for must not quietly become an empty
-        // workspace: it may be deleted, expired, from another image, or, until
-        // Cloudflare confirms it, from another container application.
-        if (!snapshot.idle) {
-          console.error('[void/sandbox] snapshot did not restore', error);
-          throw new Error('VOID_SANDBOX_snapshot_unavailable', { cause: error });
-        }
-        // An idle snapshot that no longer restores, for example after an
-        // image change, gives way to a fresh start.
-        console.warn('[void/sandbox] idle snapshot did not restore; starting fresh', error);
-        await this.ctx.storage.delete(IDLE_SNAPSHOT_KEY);
-        if (this.container.running) {
-          await this.container.destroy();
-        }
-        await this.#boot(epoch, undefined);
-      }
+      await this.#start(epoch);
       await this.afterStart();
       this.#lastActivity = Date.now();
       await this.#saveActivity();
@@ -710,8 +722,8 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
   /** Keeps one idle snapshot per sandbox. A failed snapshot keeps the previous one. */
   async #snapshotBeforeIdleStop(): Promise<void> {
     try {
-      const snapshot = await this.takeSnapshot({ name: 'void-idle' });
       const previous = await this.ctx.storage.get<string>(IDLE_SNAPSHOT_KEY);
+      const snapshot = await this.takeSnapshot({ name: 'void-idle' }, previous);
       await this.ctx.storage.put(IDLE_SNAPSHOT_KEY, snapshot.id);
       if (previous && previous !== snapshot.id) {
         await this.discardSnapshot(previous).catch((error: unknown) =>
@@ -764,7 +776,16 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
       throw new TypeError('Sandbox arguments must be an array.');
     }
     if (operation === 'destroy') {
-      return this.destroy();
+      await this.destroy();
+      // Destroying a sandbox discards its files, including the idle snapshot.
+      const idle = await this.ctx.storage.get<string>(IDLE_SNAPSHOT_KEY);
+      if (idle) {
+        await this.ctx.storage.delete(IDLE_SNAPSHOT_KEY);
+        await this.discardSnapshot(idle).catch((error: unknown) =>
+          console.warn('[void/sandbox] idle snapshot remains after destroy', error),
+        );
+      }
+      return;
     }
     if (operation === 'running') {
       return this.container.running;
