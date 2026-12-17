@@ -73,6 +73,8 @@ export type CloudflareApiRequestInit = Readonly<{
   auth?: CloudflareApiAuth;
   signal?: AbortSignal;
   deadlineMs?: number;
+  /** Like the client's `inspectResponse`, for this request only; runs after the client's. */
+  inspectResponse?: (response: Response, request: string) => Promise<Response> | Response;
   /**
    * Safe to repeat after a 5xx or a dropped connection. Defaults to true for GET and HEAD.
    * Every method is retried after a 429.
@@ -233,7 +235,8 @@ export function createCloudflareApi(init: CloudflareApiInit): CloudflareApi {
       }
       const fetcher = init.fetch ?? globalThis.fetch;
       const response = await fetcher(target, { method, headers, body, signal });
-      const inspected = (await init.inspectResponse?.(response, request)) ?? response;
+      const checked = (await init.inspectResponse?.(response, request)) ?? response;
+      const inspected = (await options.inspectResponse?.(checked, request)) ?? checked;
       // Bound the body read too, even when a fetch implementation ignores the signal for it.
       return await untilAborted(read(inspected), signal);
     } catch (error) {
