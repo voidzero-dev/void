@@ -993,7 +993,6 @@ async function cleanupRaceWindowResourceOrphans(
   return result.warnings;
 }
 
-/** Retry bounded remote cleanup work after a teardown attempt. */
 /**
  * Retries due cleanup jobs and runs one step of a stepped job. Returns whether that step made
  * progress and left more to do, so the caller keeps the two-minute tier running for it. Waits

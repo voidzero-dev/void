@@ -1635,7 +1635,7 @@ describe('uninstall --purge-resources', () => {
         }),
       ),
     ).rejects.toThrow(
-      'project list could not be read from the platform database: connection refused',
+      'pending project cleanup list could not be read from the platform database: connection refused',
     );
     expect(fake.calls).toEqual([]);
     expect(listInstallationManifests()[0]?.status).toBe('installed');
