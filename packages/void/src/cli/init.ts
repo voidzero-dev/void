@@ -87,7 +87,6 @@ import {
   SCAFFOLD_FRAMEWORK_OPTIONS,
   SCAFFOLD_GITIGNORE_LINES,
   SCAFFOLD_SVELTE_CONFIG,
-  SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES,
   SCAFFOLD_VITE_PLUS_SCRIPTS,
 } from './template.ts';
 import type { ScaffoldFramework, ScaffoldStarterMode } from './template.ts';
@@ -1849,7 +1848,7 @@ function resolvePnpmConfigRoot(root: string, pkg: JsonObject): string {
 }
 
 /**
- * Point the app's Vite consumers at Vite+ core. Workspace overrides,
+ * Point the starter's Vite consumers at Vite+ core. Workspace overrides,
  * resolutions and linker settings apply to every package, so a workspace
  * member relies on its own `vite` dependency instead.
  */
@@ -1872,11 +1871,7 @@ function configureVitePlusToolchain(
       .filter((file) => file !== 'package.json'),
   );
   const existing = new Set(Array.from(files).filter((file) => existsSync(join(root, file))));
-  const manualStep = configureVitePlusScaffold(root, packageManager, pkg);
-  if (manualStep) {
-    report.next(manualStep);
-    return;
-  }
+  configureVitePlusScaffold(root, packageManager, pkg);
   for (const file of files) {
     report.wrote(file, existing.has(file), 'configured Vite+');
   }
@@ -2320,23 +2315,12 @@ function ensureExistingProjectPackage(
     changed = true;
   }
 
-  // A project that already has Vite or Vite+, directly, through a Vite pin for
-  // every package, or through its workspace root, keeps that toolchain.
   const ownVite = pickViteDependencies(getPackageDependencies(pkg, DEPENDENCY_FIELDS));
-  const workspace = resolveWorkspaceDeferral(root, pkg);
-  const pinnedVite =
+  const addedVite =
     viteSetup && Object.keys(ownVite).length === 0
-      ? readSupportedVitePin(root, pkg, packageManager)
-      : undefined;
-  const inheritedVite = pinnedVite
-    ? { vite: pinnedVite }
-    : Object.keys(ownVite).length === 0 && workspace
-      ? inheritedViteDependencies(workspace.workspaceRoot)
+      ? missingViteDependencies(root, pkg, packageManager)
       : {};
-  const inheritsVite = Object.keys(inheritedVite).length > 0;
-  const addVitePlus = viteSetup && Object.keys(ownVite).length === 0 && !inheritsVite;
-  const viteBin =
-    addVitePlus || 'vite-plus' in ownVite || 'vite-plus' in inheritedVite ? 'vp' : 'vite';
+  const viteBin = 'vite-plus' in ownVite || 'vite-plus' in addedVite ? 'vp' : 'vite';
   if (viteSetup) {
     const scripts = asRecord(pkg.scripts) ?? {};
     pkg.scripts = scripts;
@@ -2360,11 +2344,8 @@ function ensureExistingProjectPackage(
     dependencyAdded = true;
     addedPackages.push('void');
   }
-  if (addVitePlus || (viteSetup && inheritsVite)) {
-    Object.assign(
-      devDependencies,
-      addVitePlus ? pickViteDependencies(SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES) : inheritedVite,
-    );
+  if (Object.keys(addedVite).length > 0) {
+    Object.assign(devDependencies, addedVite);
     changed = true;
     dependencyAdded = true;
     addedPackages.push(viteBin === 'vp' ? 'vite-plus' : 'vite');
@@ -2380,16 +2361,6 @@ function ensureExistingProjectPackage(
 
   if (isPnpmProject(root, pkg)) {
     ensurePnpmAllowBuilds(root, pkg, report);
-  }
-
-  if (addVitePlus) {
-    configureVitePlusToolchain(root, pkg, packageManager, report);
-    // Without a package-manager marker, `vp install` would choose its own manager.
-    if (!workspace && !hasLocalLockfile(root) && parsePackageManagerField(pkg) === undefined) {
-      const devEngines = asRecord(pkg.devEngines) ?? {};
-      devEngines.packageManager ??= { name: packageManager, onFail: 'download' };
-      pkg.devEngines = devEngines;
-    }
   }
 
   if (changed) {
@@ -2414,9 +2385,34 @@ function pickViteDependencies(dependencies: Record<string, string>): Record<stri
 }
 
 /**
+ * The Vite for a project without one: the workspace root's Vite+ in a
+ * workspace that uses it, otherwise plain Vite in the version the project
+ * pins or the range Void supports.
+ */
+function missingViteDependencies(root: string, pkg: JsonObject, packageManager: PackageManager) {
+  const pin = readSupportedVitePin(root, pkg, packageManager);
+  if (pin) {
+    return { vite: pin };
+  }
+  const workspace = resolveWorkspaceDeferral(root, pkg);
+  const rootVite = workspace
+    ? pickViteDependencies(
+        getPackageDependencies(readPackageJson(workspace.workspaceRoot) ?? {}, DEPENDENCY_FIELDS),
+      )
+    : {};
+  if (
+    rootVite['vite-plus'] &&
+    (rootVite.vite?.startsWith('npm:@voidzero-dev/vite-plus-core@') ||
+      rootVite.vite?.startsWith('catalog:'))
+  ) {
+    return rootVite;
+  }
+  return { vite: getVoidPeerDependencyRange('vite') };
+}
+
+/**
  * The plain Vite that the install root pins for every package, when it is the
- * major version Void supports. Adding Vite+ core next to it would make npm
- * reject the install and the other managers replace the core.
+ * major version Void supports. npm rejects a direct dependency with another spec.
  */
 function readSupportedVitePin(
   root: string,
@@ -2439,24 +2435,6 @@ function readSupportedVitePin(
 
 function majorVersion(range: string): string | undefined {
   return /^\s*(?:[\^~=]|>=?)?\s*v?(\d+)/.exec(range)?.[1];
-}
-
-/**
- * What a workspace member without its own Vite uses. A complete Vite+ setup is
- * shared as in the starter path. A plain Vite root may predate the Vite
- * version Void requires, so the member gets Void's supported range.
- */
-function inheritedViteDependencies(workspaceRoot: string): Record<string, string> {
-  const rootVite = pickViteDependencies(
-    getPackageDependencies(readPackageJson(workspaceRoot) ?? {}, DEPENDENCY_FIELDS),
-  );
-  if (rootVite['vite-plus']) {
-    return rootVite.vite?.startsWith('npm:@voidzero-dev/vite-plus-core@') ||
-      rootVite.vite?.startsWith('catalog:')
-      ? rootVite
-      : {};
-  }
-  return rootVite.vite ? { vite: getVoidPeerDependencyRange('vite') } : {};
 }
 
 function getBasicVoidViteConfig(vitePlus: boolean): string {
@@ -3008,14 +2986,15 @@ async function runInitSteps(root: string, report: InitReport, initArgs?: InitArg
 
   const state = detectProjectState(root, delegatedPackageManager);
   const pagesFramework = scaffoldedPagesFramework ?? detectPagesFramework(root);
+  let suggestVitePlus = false;
 
   if (!targeted && !didScaffoldStarter) {
-    const dependencyAdded = setupExistingProject(
-      root,
-      report,
-      detectProjectState(root, delegatedPackageManager).packageManager,
-      framework,
-    );
+    const dependencyAdded = setupExistingProject(root, report, state.packageManager, framework);
+    // Void leaves an existing project's toolchain to the project; `vp migrate` moves it to Vite+.
+    suggestVitePlus =
+      dependencyAdded &&
+      framework?.class !== 'c' &&
+      !hasPackageDependency(readPackageJson(root) ?? {}, 'vite-plus', DEPENDENCY_FIELDS);
     const voidResolvable = isVoidResolvableFrom(root);
     if (dependencyAdded || !voidResolvable) {
       const deferral = resolveWorkspaceDeferral(root, readPackageJson(root));
@@ -3268,6 +3247,9 @@ async function runInitSteps(root: string, report: InitReport, initArgs?: InitArg
     }
   }
 
+  if (suggestVitePlus) {
+    report.next(`To use Vite+, run \`${commandInProject(root, 'npx -p vite-plus vp migrate')}\``);
+  }
   if (gitInitialized) {
     report.next(`Git (optional): ${initialCommitCommand(root)}`);
   }

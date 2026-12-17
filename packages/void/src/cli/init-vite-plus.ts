@@ -67,74 +67,33 @@ function readYaml(path: string): JsonObject | null {
   return parseDocument(readFileSync(path, 'utf8')).toJS() as JsonObject | null;
 }
 
-/**
- * Keep every Vite consumer on the core used by the scaffolded Vite+ release.
- * An explicit setting such as a Vite pin or Yarn's PnP linker is the
- * project's choice, so when one conflicts nothing is written and this
- * returns the manual step instead.
- */
+/** Keep every Vite consumer on the core used by the selected Vite+ toolchain. */
 export function configureVitePlusScaffold(
   root: string,
   packageManager: PackageManager,
   pkg: JsonObject,
-): string | undefined {
+): void {
   const core = SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES.vite;
-  const settings = PACKAGE_MANAGERS[packageManager].viteOverride.map((edit) => ({
+  const edits = PACKAGE_MANAGERS[packageManager].viteOverride.map((edit) => ({
     ...edit,
     value: edit.value === VITE_PLUS_CORE ? core : edit.value,
   }));
-  const documents = new Map<string, Document>();
-  for (const { file } of settings) {
-    if (file !== 'package.json' && !documents.has(file)) {
-      documents.set(file, readYamlDocument(root, file));
+  const seen = new Set<string>();
+  for (const { file } of edits) {
+    if (seen.has(file)) {
+      continue;
     }
-  }
-  const kept = settings.flatMap((edit) => {
-    const existing = conflictingValue(edit, pkg, documents.get(edit.file));
-    return existing === undefined ? [] : [`\`${edit.path.join('.')}: ${existing}\``];
-  });
-  if (kept.length > 0) {
-    const needed = Array.from(new Set(settings.map(({ file }) => file)), (file) => {
-      const inFile = settings.filter((setting) => setting.file === file);
-      return `${formatList(inFile.map(describeSetting))} in ${file}`;
-    });
-    return (
-      `Vite+ needs ${formatList(needed)}. ` +
-      `Void kept your ${formatList(kept)}; update ${kept.length > 1 ? 'them' : 'it'} to use Vite+`
-    );
-  }
-  for (const edit of settings) {
-    const document = documents.get(edit.file);
-    if (!document) {
+    seen.add(file);
+    const fileEdits = edits.filter((edit) => edit.file === file);
+    if (file === 'package.json') {
       // The caller writes package.json.
-      editJson(pkg, edit.path, edit.value);
-    } else if (edit.value !== null) {
-      document.setIn(edit.path, edit.value);
-    } else if (document.hasIn(edit.path)) {
-      document.deleteIn(edit.path);
+      for (const { path, value } of fileEdits) {
+        editJson(pkg, path, value);
+      }
+    } else {
+      editYaml(root, file, fileEdits);
     }
   }
-  for (const [file, document] of documents) {
-    writeFileSync(join(root, file), document.toString());
-  }
-  return undefined;
-}
-
-/** The project's explicit value where Vite+ needs another one, for display. */
-function conflictingValue(
-  edit: ResolvedEdit,
-  pkg: JsonObject,
-  document: Document | undefined,
-): string | undefined {
-  const existing = readSetting(edit.path, pkg, document);
-  if (existing === undefined || existing === edit.value) {
-    return undefined;
-  }
-  if (typeof existing === 'string') {
-    // An earlier `void init` wrote this core; updating it keeps the project's choice.
-    return existing.startsWith(VITE_PLUS_CORE_PREFIX) ? undefined : existing;
-  }
-  return JSON.stringify(existing);
 }
 
 /**
@@ -195,14 +154,6 @@ function readSetting(
   return value;
 }
 
-function describeSetting({ path, value }: ResolvedEdit): string {
-  return value === null ? `no \`${path.join('.')}\`` : `\`${path.join('.')}: ${value}\``;
-}
-
-function formatList(items: Array<string>): string {
-  return new Intl.ListFormat('en').format(items);
-}
-
 type ResolvedEdit = Omit<ConfigEdit, 'value'> & { value: string | null };
 
 function editJson(
@@ -220,6 +171,18 @@ function editJson(
   } else {
     json[key] = value;
   }
+}
+
+function editYaml(root: string, name: string, edits: ReadonlyArray<ResolvedEdit>): void {
+  const document = readYamlDocument(root, name);
+  for (const edit of edits) {
+    if (edit.value !== null) {
+      document.setIn(edit.path, edit.value);
+    } else if (document.hasIn(edit.path)) {
+      document.deleteIn(edit.path);
+    }
+  }
+  writeFileSync(join(root, name), document.toString());
 }
 
 function readYamlDocument(root: string, name: string): Document {

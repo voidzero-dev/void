@@ -42,6 +42,10 @@ import { LATEST_KNOWN_COMPAT_DATE } from '../../src/cli/wrangler.ts';
 import { buildDrizzleKitSpawnEnv } from '../../src/cli/yarn-pnp.ts';
 import { readConfig } from '../../src/config.ts';
 
+const VITE_PLUS_HINT = expect.stringMatching(
+  /^To use Vite\+, run `(cd \S+ && )?npx -p vite-plus vp migrate`$/,
+);
+
 const voidPackageJson = JSON.parse(
   readFileSync(join(import.meta.dirname, '../../package.json'), 'utf8'),
 ) as { peerDependencies: { vite: string } };
@@ -834,7 +838,7 @@ describe('init summary', () => {
         'Linked Void skills for Claude Code',
         INSTALLED,
       ]);
-      expect(summaryMessages('→')).toEqual([]);
+      expect(summaryMessages('→')).toEqual([VITE_PLUS_HINT]);
 
       // The mocked install left nothing in node_modules.
       writeInstalledVoid(root);
@@ -843,6 +847,7 @@ describe('init summary', () => {
 
       // The skills are already linked, too.
       expect(summaryMessages('✓')).toEqual(['Void is already set up. No files changed.']);
+      expect(summaryMessages('→')).toEqual([]);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -953,7 +958,10 @@ describe('init summary', () => {
         'Migrated project configuration to void.config.ts',
         INSTALLED,
       ]);
-      expect(summaryMessages('→')).toEqual(['Commit void.config.ts and void.lock.json']);
+      expect(summaryMessages('→')).toEqual([
+        'Commit void.config.ts and void.lock.json',
+        VITE_PLUS_HINT,
+      ]);
       expect(mockLogStep).not.toHaveBeenCalledWith(expect.stringContaining('Migrated'));
     } finally {
       rmSync(root, { recursive: true, force: true });
@@ -3107,7 +3115,7 @@ describe('isScaffoldableEmptyProject', () => {
       const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
       expect(pkg.type).toBe('module');
       expect(pkg.devDependencies.void).toBeDefined();
-      expect(pkg.scripts.dev).toBe('vp dev');
+      expect(pkg.scripts.dev).toBe('vite');
       expect(existsSync(join(root, 'vite.config.ts'))).toBe(true);
       expect(mockText).not.toHaveBeenCalled();
     } finally {
@@ -3130,27 +3138,21 @@ describe('isScaffoldableEmptyProject', () => {
 
       const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
       expect(pkg.type).toBeUndefined();
-      expect(pkg.scripts.dev).toBe('vp dev');
-      expect(pkg.scripts.build).toBe('vp build');
+      expect(pkg.scripts.dev).toBe('vite');
+      expect(pkg.scripts.build).toBe('vite build');
       expect(pkg.devDependencies.void).toBeDefined();
-      expect(pkg.devDependencies).toMatchObject({
-        'vite-plus': SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES['vite-plus'],
-        vite: SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES.vite,
-      });
-      expect(pkg.overrides).toEqual({ vite: '$vite' });
-      expect(pkg.devEngines).toEqual({ packageManager: { name: 'npm', onFail: 'download' } });
+      expect(pkg.devDependencies.vite).toBe(voidPackageJson.peerDependencies.vite);
 
       expect(existsSync(join(root, 'vite.config.ts'))).toBe(false);
       const viteConfig = readFileSync(join(root, 'vite.config.mts'), 'utf8');
-      expect(viteConfig).toContain('import { defineConfig } from "vite-plus";');
       expect(viteConfig).toContain('import { voidPlugin } from "void";');
       expect(viteConfig).toContain('plugins: [voidPlugin()]');
       expect(mockConfirm).toHaveBeenCalledWith({
         message: 'Create .github/workflows/void-deploy.yml to deploy on pushes to main?',
       });
       expect(mockSpawnSync).toHaveBeenCalledWith(
-        'vp',
-        ['install', '--no-frozen-lockfile'],
+        'npm',
+        ['install'],
         expect.objectContaining({
           cwd: root,
           stdio: ['ignore', expect.any(Number), expect.any(Number)],
@@ -5443,10 +5445,14 @@ export default config;
       await runInitCommand(subpkgRoot);
 
       const pkg = JSON.parse(readFileSync(join(subpkgRoot, 'package.json'), 'utf8'));
-      expect(pkg.devDependencies).toMatchObject({
-        vite: SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES.vite,
-        'vite-plus': SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES['vite-plus'],
-      });
+      expect(pkg.devDependencies).toMatchObject(
+        mode === 'starter'
+          ? {
+              vite: SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES.vite,
+              'vite-plus': SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES['vite-plus'],
+            }
+          : { vite: voidPackageJson.peerDependencies.vite },
+      );
       expect(pkg).not.toHaveProperty('overrides');
       expect(pkg).not.toHaveProperty('resolutions');
       expect(pkg).not.toHaveProperty('devEngines');
@@ -5550,65 +5556,70 @@ export default config;
     (['pnpm', 'npm', 'bun', 'yarn'] as const).flatMap((manager) =>
       (['workspace root', 'standalone project'] as const).map((kind) => [manager, kind] as const),
     ),
-  )('keeps explicit %s Vite settings when init runs in a %s', async (manager, kind) => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-'));
-    try {
-      const rootPackage: Record<string, unknown> = {
-        name: 'root',
-        private: true,
-        devDependencies: { vitest: '^4.0.0' },
-      };
-      if (manager === 'pnpm') {
-        writeFileSync(
-          join(root, 'pnpm-workspace.yaml'),
-          (kind === 'workspace root' ? 'packages: [packages/*]\n' : '') +
-            'overrides: { vite: "7.3.0" }\n',
-        );
-        writeFileSync(join(root, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n");
-      } else {
-        if (kind === 'workspace root') {
-          rootPackage.workspaces = ['packages/*'];
+  )(
+    'adds plain Vite without changing %s Vite settings in an existing %s',
+    async (manager, kind) => {
+      const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+      try {
+        const rootPackage: Record<string, unknown> = {
+          name: 'root',
+          private: true,
+          devDependencies: { vitest: '^4.0.0' },
+        };
+        if (manager === 'pnpm') {
+          writeFileSync(
+            join(root, 'pnpm-workspace.yaml'),
+            (kind === 'workspace root' ? 'packages: [packages/*]\n' : '') +
+              'overrides: { vite: "7.3.0" }\n',
+          );
+          writeFileSync(join(root, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n");
+        } else {
+          if (kind === 'workspace root') {
+            rootPackage.workspaces = ['packages/*'];
+          }
+          rootPackage[manager === 'yarn' ? 'resolutions' : 'overrides'] = { vite: '7.3.0' };
+          const lockfile = { npm: 'package-lock.json', bun: 'bun.lock', yarn: 'yarn.lock' }[
+            manager
+          ];
+          writeFileSync(join(root, lockfile), '');
         }
-        rootPackage[manager === 'yarn' ? 'resolutions' : 'overrides'] = { vite: '7.3.0' };
-        const lockfile = { npm: 'package-lock.json', bun: 'bun.lock', yarn: 'yarn.lock' }[manager];
-        writeFileSync(join(root, lockfile), '');
-      }
-      if (manager === 'yarn') {
-        writeFileSync(join(root, '.yarnrc.yml'), 'nodeLinker: pnp\n');
-      }
-      const workspaceConfig =
-        manager === 'pnpm' ? readFileSync(join(root, 'pnpm-workspace.yaml'), 'utf8') : '';
-      writeFileSync(join(root, 'package.json'), JSON.stringify(rootPackage, null, 2) + '\n');
-      mkdirSync(join(root, 'src'));
-      mockSelect.mockResolvedValueOnce('none');
-      mockConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
+        if (manager === 'yarn') {
+          writeFileSync(join(root, '.yarnrc.yml'), 'nodeLinker: pnp\n');
+        }
+        const workspaceConfig =
+          manager === 'pnpm' ? readFileSync(join(root, 'pnpm-workspace.yaml'), 'utf8') : '';
+        writeFileSync(join(root, 'package.json'), JSON.stringify(rootPackage, null, 2) + '\n');
+        mkdirSync(join(root, 'src'));
+        mockSelect.mockResolvedValueOnce('none');
+        mockConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
 
-      await runInitCommand(root);
+        await runInitCommand(root);
 
-      const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
-      expect(pkg.devDependencies).toMatchObject({
-        vite: SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES.vite,
-        'vite-plus': SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES['vite-plus'],
-      });
-      if (manager === 'pnpm') {
-        expect(readFileSync(join(root, 'pnpm-workspace.yaml'), 'utf8')).toContain(workspaceConfig);
-        expect(pkg).not.toHaveProperty('overrides');
-      } else {
-        expect(pkg[manager === 'yarn' ? 'resolutions' : 'overrides']).toEqual({ vite: '7.3.0' });
+        const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+        expect(pkg.devDependencies).toEqual({
+          vitest: '^4.0.0',
+          void: expect.any(String),
+          vite: voidPackageJson.peerDependencies.vite,
+        });
+        expect(pkg.scripts).toEqual({ dev: 'vite', build: 'vite build' });
+        expect(pkg).not.toHaveProperty('devEngines');
+        if (manager === 'pnpm') {
+          expect(readFileSync(join(root, 'pnpm-workspace.yaml'), 'utf8')).toContain(
+            workspaceConfig,
+          );
+          expect(pkg).not.toHaveProperty('overrides');
+        } else {
+          expect(pkg[manager === 'yarn' ? 'resolutions' : 'overrides']).toEqual({ vite: '7.3.0' });
+        }
+        if (manager === 'yarn') {
+          expect(readFileSync(join(root, '.yarnrc.yml'), 'utf8')).toBe('nodeLinker: pnp\n');
+        }
+        expect(summaryMessages('→')).toContainEqual(VITE_PLUS_HINT);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
       }
-      if (manager === 'yarn') {
-        expect(readFileSync(join(root, '.yarnrc.yml'), 'utf8')).toBe('nodeLinker: pnp\n');
-      }
-      const kept =
-        manager === 'yarn'
-          ? '`resolutions.vite: 7.3.0` and `nodeLinker: pnp`; update them'
-          : '`overrides.vite: 7.3.0`; update it';
-      expect(summaryMessages('→')).toContainEqual(expect.stringMatching(/^Vite\+ needs /));
-      expect(summaryMessages('→').join('\n')).toContain(`Void kept your ${kept} to use Vite+`);
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
+    },
+  );
 
   it.each([
     [
@@ -5621,11 +5632,8 @@ export default config;
     [
       'partial Vite+',
       { 'vite-plus': '^1.0.0' },
-      {
-        'vite-plus': SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES['vite-plus'],
-        vite: SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES.vite,
-      },
-      'vp',
+      { vite: voidPackageJson.peerDependencies.vite },
+      'vite',
     ],
   ] as const)(
     'keeps the workspace %s for an existing member without its own Vite',
