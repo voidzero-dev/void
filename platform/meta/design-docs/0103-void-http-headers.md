@@ -71,12 +71,12 @@ already resolves deferred props inline. Removing it is cleanup.
 
 Each level has its own prefix and one filtering rule.
 
-| Level      | Prefix                                                                           | Who may send it                                       | Filtering rule                                                                                                                                                                                                                                                                                             | Enforced in                                                                                                                                                              |
-| ---------- | -------------------------------------------------------------------------------- | ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Asserted   | `Void-`                                                                          | Only a Void hop, after it verifies the fact           | Stripped from every request that enters Void from outside, and from every response that leaves Void                                                                                                                                                                                                        | Dispatch ingress and egress; the runtime entry when no stripping dispatch is in front, and its exit when no dispatch is in front at all; the preview hop; scanner copies |
-| Credential | `X-Void-Auth-`                                                                   | A caller holding the named secret                     | Taken, then stripped. Each edge first takes the credentials whose registry `readBy` names it: it compares each in constant time, records the verdict on the request scope and deletes the header. Hops that forward to a project or to app code then strip the prefix and every registered credential name | `takeVoidCredentials()` at each edge's entry; dispatch ingress; runtime entry                                                                                            |
-| Protocol   | `X-Void-` (any other), plus the existing `X-VoidPages*` family and `x-isr-cache` | Anyone: Void's browser code, the CLI, Void components | Passed through unchanged. Never trusted on its own: the reader validates the value, and any authority comes from the request's credential                                                                                                                                                                  | The reader                                                                                                                                                               |
-| Standard   | none (`Purpose`, `Cf-Access-*`, `cf-connecting-ip`, …)                           | Browsers or Cloudflare                                | Per header, stated in the registry. Not renamed                                                                                                                                                                                                                                                            | The reader                                                                                                                                                               |
+| Level      | Prefix                                                                           | Who may send it                                       | Filtering rule                                                                                                                                                                                                                                                                            | Enforced in                                                                                                                                                              |
+| ---------- | -------------------------------------------------------------------------------- | ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Asserted   | `Void-`                                                                          | Only a Void hop, after it verifies the fact           | Stripped from every request that enters Void from outside, and from every response that leaves Void                                                                                                                                                                                       | Dispatch ingress and egress; the runtime entry when no stripping dispatch is in front, and its exit when no dispatch is in front at all; the preview hop; scanner copies |
+| Credential | `X-Void-Auth-`                                                                   | A caller holding the named secret                     | Checked, then stripped. Each edge first checks the credentials whose registry `readBy` names it, in constant time, and records the verdict on the request scope. Hops that forward to a project or to app code then strip the prefix and every registered credential name under `x-void-` | `checkVoidCredential()` at each edge's entry; dispatch ingress; runtime entry                                                                                            |
+| Protocol   | `X-Void-` (any other), plus the existing `X-VoidPages*` family and `x-isr-cache` | Anyone: Void's browser code, the CLI, Void components | Passed through unchanged. Never trusted on its own: the reader validates the value, and any authority comes from the request's credential                                                                                                                                                 | The reader                                                                                                                                                               |
+| Standard   | none (`Purpose`, `Cf-Access-*`, `cf-connecting-ip`, …)                           | Browsers or Cloudflare                                | Per header, stated in the registry. Not renamed                                                                                                                                                                                                                                           | The reader                                                                                                                                                               |
 
 An unregistered header with a reserved prefix that arrives from outside:
 
@@ -245,13 +245,16 @@ Helpers take a registry entry, never a string:
 - `checkVoidCredential(headers, entry, expected)` reads the credential and compares it in constant
   time. Hops that never forward (the API, the proxy) use it, since their request headers are
   immutable.
-- `takeVoidCredentials(headers, [[entry, expected], …])` checks every credential, then deletes each
-  one's names, and returns the set of entries the request proved. It checks all before it deletes
-  any, because `ProjectAuth` and `CronAuth` share `x-void-internal` until phase 8. This replaced a
-  singular `takeVoidCredential`, which would have deleted the shared name before the second check.
+- The compare walks the presented value, wrapping around the secret, and folds the length mismatch
+  in, so its time depends only on what the caller sent and reveals nothing about a secret the
+  operator chose, such as `CRON_SECRET`, not even its length. It stays synchronous, unlike hashing
+  both values with WebCrypto, so the runtime's entry does not become async.
+- There is no `takeVoidCredential`. Each edge checks with `checkVoidCredential`, then strips, so the
+  credentials that share `x-void-internal` until phase 8 are all checked before anything is deleted.
 - `stripAtVoidEdge(headers, 'request' | 'response')` deletes the `void-` prefix and every name an
   asserted header has had. Phase 3 extends it, on requests, to the `x-void-auth-` prefix and every
-  registered credential name. Only hops that forward to a project or app code call it on requests.
+  registered credential name under `x-void-`. `X-Agent-Token` stays: only the API reads it, no app
+  edge stands in front of the API, and an app may use the name for its own callers. Only hops that forward to a project or app code call it on requests.
   It lives in the internal subpath `@void/edge/void-header-strip`, which dispatch and the SDK
   runtime import, so it stays off the public root.
 
@@ -259,7 +262,7 @@ Helpers take a registry entry, never a string:
 
 **Dispatch.** `dispatcher.fetch` handles each request in this order:
 
-1. It takes the probe credential for `/health`.
+1. It checks the probe credential for `/health`.
 2. It runs `stripAtVoidEdge(request.headers, 'request')` before routing or Access.
 3. It sets `Void-Access-*`, `Void-Original-URL` and `Void-Preview-URL` as today.
 
@@ -287,14 +290,14 @@ On exit, the runtime strips asserted response headers only when the binding is a
 Under `'1'` and `'2'` they are signals that dispatch reads before it strips them, so the runtime
 leaves them. An older dispatch deletes exactly those signals and the shared-cache stamp.
 
-Framework Workers (Astro, TanStack Start) have no Void entry on each request. The wrapper from
-`generateWrapperSource` exists only for crons, queues, migrations, readiness or ISR. Behind a
-platform, dispatch strips for them. On native Cloudflare they receive `Void-*` headers unchanged,
-which the public headers page states.
+Every framework Worker (Astro, TanStack Start) that Void deploys runs the wrapper from
+`generateWrapperSource` on each request: native deploys and both managed framework deploys set
+`readiness`. The wrapper skips the asserted strip. Behind a platform, dispatch strips for them. On
+native Cloudflare they receive `Void-*` headers unchanged, which the public headers page states.
 
 **Runtime: credentials.** At its entry, before app middleware, the runtime:
 
-1. takes `ProjectAuth` against `__VOID_PROXY_TOKEN`, `CronAuth` against `CRON_SECRET` and, on the dev
+1. checks `ProjectAuth` against `__VOID_PROXY_TOKEN`, `CronAuth` against `CRON_SECRET` and, on the dev
    server, `DevAuth` against the dev trigger token;
 2. records the verdict on the request scope;
 3. deletes the `x-void-auth-` prefix and every registered credential name.
@@ -308,12 +311,18 @@ handler no longer authenticates on its own. A Void Worker's `/__void/scheduled` 
 token only, as before. The dev inbox and restart routes belong to the Vite dev server, which reads
 `DevAuth` and `RestartAuth` before the Worker and already compared them in constant time.
 
-When the framework wrapper answers a guarded route (crons, queues or migrations), it bundles the
-same entry as `__void_runtime_entry.mjs` and runs it on every request before the framework, without
-the asserted strip. Its `/__void/scheduled` keeps today's rule: the project token when a platform
-set one, else `CRON_SECRET`. A wrapper that exists only for readiness or ISR takes nothing, so on
-native Cloudflare that framework receives credential headers unchanged, like `Void-*`. The
-framework dev trigger compares through the same entry.
+The framework wrapper always bundles the same entry as `__void_runtime_entry.mjs` and runs it on
+every request before the framework, without the asserted strip. That matters even for an app with
+no jobs, queues or migrations: the proxy sends binding operations to the project's Worker with the
+project token, and the framework must not see it. Its `/__void/scheduled` keeps today's rule: the
+project token when a platform set one, else `CRON_SECRET`. The framework dev trigger compares
+through the same entry, and a dev server middleware deletes every credential from the other
+requests before the framework sees them.
+
+The built Node server passes the host's `c.env` through, including `@hono/node-server`'s
+`incoming`, whose raw headers the entry does not rewrite. It stays: Hono's `getConnInfo` reads the
+socket from it, and no Void hop sends a secret to a Node server, which has neither
+`__VOID_PROXY_TOKEN` nor `CRON_SECRET` in its bindings.
 
 **API, proxy and email gateway.** Each public handler takes the credentials its routes read. These
 Workers never forward a request to a project or to app code, so their public handlers delete
@@ -410,8 +419,8 @@ Three places change together:
 - the Access bypass in `middleware/platform-access.ts`;
 - each handler's own check.
 
-The setup gate lets a request through paused traffic only after `takeVoidCredentials` verifies the
-HMAC, not just because the header is present.
+The setup gate lets a request through paused traffic only after the setup HMAC verifies, not just
+because the header is present.
 
 Hosted operator health sends `X-Health-Check` because hosted has no installation ID and no
 `PLATFORM_HEALTH_PROBE_TOKEN` (`system-operations.ts`). Hosted deploys get their own probe secret
@@ -484,7 +493,7 @@ entrypoints ship in two releases:
 ## Docs
 
 - `docs/reference/headers.md` opens with the trust-level table. It says where Void deletes `Void-*`
-  headers, including the framework gap. It lists every `public` entry: `Void-Access-*`,
+  headers, including the framework exception for `Void-*` on native Cloudflare, and that credentials go everywhere. It lists every `public` entry: `Void-Access-*`,
   `X-Void-Auth-Cron`, `X-Void-Auth-Dev`, `X-Void-Routing`, `X-Void-Deploy-Idempotency-Key`, the
   webhook headers, and the standard headers Void reads.
 - `docs/reference/headers.md` also says that a CDN in front of a native deploy must vary on
