@@ -185,18 +185,36 @@ it('does not warn about a long step while the executor reports', async () => {
 it.each([
   { name: 'detected from a root index.html', dir: undefined },
   { name: 'passed as --dir .', dir: '.' },
-])('refuses to publish the project root $name before preflight', async ({ dir }) => {
+])(
+  'refuses to publish the project root $name before it creates or builds anything',
+  async ({ dir }) => {
+    const { fake } = await linkFakePlatform(successScenario());
+    writeFileSync(join(root, 'index.html'), '<h1>Home</h1>\n');
+    mkdirSync(join(root, '.git'));
+    writeFileSync(join(root, '.git', 'config'), '[remote "origin"]\n');
+
+    await expect(runDeploy(root, { dir, skipBuild: true })).rejects.toThrow(
+      /is the project root .*void deploy --dir public/s,
+    );
+
+    // Only the reads that check deploy access come first, so a reader still learns that before
+    // anything about the app.
+    expect(fake.requests).toEqual([
+      'GET /.well-known/void-platform',
+      `GET /projects/${fake.projectId}`,
+    ]);
+  },
+);
+
+it('refuses to publish the project root before it creates the project a CI deploy names', async () => {
   const { fake } = await linkFakePlatform(successScenario());
   writeFileSync(join(root, 'index.html'), '<h1>Home</h1>\n');
-  mkdirSync(join(root, '.git'));
-  writeFileSync(join(root, '.git', 'config'), '[remote "origin"]\n');
 
-  await expect(runDeploy(root, { dir, skipBuild: true })).rejects.toThrow(
-    /is the project root .*void deploy --dir public/s,
+  await expect(runDeploy(root, { projectSlug: 'new-site', skipBuild: true })).rejects.toThrow(
+    /is the project root/,
   );
 
-  expect(fake.preflightAssetPaths).toEqual([]);
-  expect(fake.requests).not.toContain(`POST /projects/${fake.projectId}/deploy`);
+  expect(fake.requests).toEqual(['GET /.well-known/void-platform', 'GET /projects/resolve']);
 });
 
 it('never publishes repository data or local secrets from a static output folder', async () => {
