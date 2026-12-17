@@ -6,6 +6,7 @@ import { settleExpiredDeployment } from '../../src/deployment-recovery.ts';
 import type { ApiEnv } from '../../src/env.ts';
 import {
   provisionSandboxController,
+  retrySandboxControllerCleanup,
   sandboxControllerWorkerName,
 } from '../../src/provisioning/sandbox-controller.ts';
 import { deriveProxyToken } from '../../src/proxy-token.ts';
@@ -187,9 +188,14 @@ test('removes the candidate service binding before its sandbox controller, prese
   expect((await getDeployment(env.db, candidate.id))?.status).toBe('failed');
 });
 
-test("replays an interrupted cutover onto the project's Sandbox controller until its candidate is gone", async () => {
+test("replays an interrupted cutover onto the project's Sandbox controller, and the sweep deletes its candidate", async () => {
   const committed = await createTestDeployment(env.db, project.id);
   const candidate = await createTestDeployment(env.db, project.id, 'prerendering');
+  // Recovery replays a cutover forward only for a deployment in `cutover`.
+  await env.db
+    .update(deployments)
+    .set({ status: 'cutover' })
+    .where(eq(deployments.id, candidate.id));
   const image = (digit: string) =>
     'registry.cloudflare.com/account/sandbox@sha256:' + digit.repeat(64);
   const sandbox = (digit: string) => ({
@@ -249,10 +255,10 @@ test("replays an interrupted cutover onto the project's Sandbox controller until
     ],
   });
   const upstream = globalThis.fetch;
-  let failDelete = true;
+  let failRebind = true;
   vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = input instanceof Request ? input.url : String(input);
-    if (failDelete && init?.method === 'DELETE' && url.endsWith(`/scripts/${candidateName}`)) {
+    if (failRebind && init?.method === 'PATCH' && url.endsWith(`/scripts/${workerName}/settings`)) {
       return new Response('unavailable', { status: 503 });
     }
     return upstream(input, init);
@@ -270,15 +276,15 @@ test("replays an interrupted cutover onto the project's Sandbox controller until
       ?.runtime;
 
   // A failure keeps the deployment naming its candidate, so recovery replays it.
-  await expect(replay()).rejects.toThrow('Sandbox controller deletion failed');
+  await expect(replay()).rejects.toThrow('Sandbox controller binding update failed');
   expect(await runtime()).toMatchObject({ controller: candidate.id });
   expect(controllerImages()).toEqual([
     expect.objectContaining({ images: { default: image('b') } }),
   ]);
 
-  failDelete = false;
+  failRebind = false;
   await replay();
-  expect(await runtime()).toMatchObject({ controller: committed.id });
+  expect(await runtime()).toMatchObject({ controller: committed.id, cleanupComplete: false });
   expect(controllerImages()).toEqual([
     expect.objectContaining({ images: { default: image('b') } }),
   ]);
@@ -291,7 +297,18 @@ test("replays an interrupted cutover onto the project's Sandbox controller until
       entrypoint: 'SandboxService',
     },
   ]);
+
+  // Once the cutover commits, the scheduled cleanup deletes the unused candidate.
+  await env.db.update(deployments).set({ status: 'live' }).where(eq(deployments.id, candidate.id));
+  await env.db
+    .update(projects)
+    .set({ active_deployment_id: candidate.id })
+    .where(eq(projects.id, project.id));
+  expect(cf.state.hostScripts.has(candidateName)).toBe(true);
+  await retrySandboxControllerCleanup(env.db, env);
   expect(cf.state.hostScripts.has(candidateName)).toBe(false);
+  expect(await runtime()).toMatchObject({ controller: committed.id, cleanupComplete: true });
+  expect(cf.state.hostScripts.has(controllerName)).toBe(true);
 });
 
 test('preserves an explicit user cancellation after confirmed cleanup', async () => {

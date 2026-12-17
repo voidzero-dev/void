@@ -1386,8 +1386,24 @@ describe('project Sandbox controller', () => {
     const controller = sandboxControllerWorkerName(project.id, live);
 
     // The transfer's rebind reads the controller, and a deploy starts before
-    // it writes. The rebind holds the project lock, so the deploy waits for
-    // it; without the lock the deploy uploads its image in between.
+    // it writes. With the project lock held, the deploy waits for the rebind;
+    // without it, the deploy uploads its image in between.
+    const projectLocked = () =>
+      Promise.race([
+        env.db
+          .transaction(async (tx) => {
+            await tx.execute(
+              sql`SELECT id FROM projects WHERE id = ${project.id} FOR UPDATE NOWAIT`,
+            );
+            return false;
+          })
+          .catch(() => true),
+        // PGlite runs one transaction at a time, so the probe waits for the
+        // rebind's instead of failing; Postgres answers NOWAIT at once.
+        new Promise<boolean>((resolve) => {
+          setTimeout(() => resolve(true), 1000);
+        }),
+      ]);
     let next: Promise<Array<unknown>> | undefined;
     let reachedUpload!: () => void;
     const uploading = new Promise<void>((resolve) => {
@@ -1409,12 +1425,9 @@ describe('project Sandbox controller', () => {
       next = deploy(project.id, owner.jwt, buildSandboxManifest({ image: IMAGE_B })).then(
         readAllEvents,
       );
-      await Promise.race([
-        uploading,
-        new Promise((resolve) => {
-          setTimeout(resolve, 1000);
-        }),
-      ]);
+      if (!(await projectLocked())) {
+        await uploading;
+      }
       return settings;
     });
     const transfer = await app.fetch(
@@ -1614,5 +1627,53 @@ describe('project Sandbox controller', () => {
     await deployedBy(project.id, user.jwt, buildSandboxManifest({ image: IMAGE_C }));
     expect(images).toEqual([SANDBOX_IMAGE_V1, IMAGE_B, SANDBOX_IMAGE_V1, IMAGE_C]);
     expect(await status()).toBe('failed');
+  }, 30_000);
+
+  it('puts the live image back when a rollback fails after moving the controller', async () => {
+    const user = await createTestUser(env.db, 'sb-rollback-user', 'github', undefined, 'solo');
+    const project = await createTestProject(env.db, user.id, 'sb-rollback-image');
+    const cf = mockCfApi();
+    const target = await deployedBy(project.id, user.jwt, buildSandboxManifest({ image: IMAGE_B }));
+    const live = await deployedBy(project.id, user.jwt);
+    const controller = sandboxControllerWorkerName(project.id, target);
+    expect(controllerImage(cf, controller)).toBe(SANDBOX_IMAGE_V1);
+    // The rollback moves the controller to the target's image, then fails to
+    // publish the slug route.
+    failRouteAfterSwitch(cf, project.slug, controller, IMAGE_B);
+    const images = watchControllerImages(cf, controller);
+
+    const response = await rollback(project.id, user.jwt, target);
+    expect(response.status).not.toBe(200);
+    expect(images).toEqual([SANDBOX_IMAGE_V1, IMAGE_B, SANDBOX_IMAGE_V1]);
+    const [row] = await env.db.select().from(projects).where(eq(projects.id, project.id));
+    expect(row.active_deployment_id).toBe(live);
+  }, 30_000);
+
+  it('goes live when deleting the candidate controller fails, and the sweep deletes it', async () => {
+    const user = await createTestUser(env.db, 'sb-candidate-delete', 'github', undefined, 'solo');
+    const project = await createTestProject(env.db, user.id, 'sb-candidate-delete');
+    const cf = mockCfApi();
+    const live = await deployedBy(project.id, user.jwt);
+    const controller = sandboxControllerWorkerName(project.id, live);
+    let failDelete = true;
+    const images = watchControllerImages(cf, controller, async (url, init) =>
+      failDelete &&
+      init?.method === 'DELETE' &&
+      url.includes('/workers/scripts/void-sb-') &&
+      !url.endsWith(`/scripts/${controller}`)
+        ? new Response('unavailable', { status: 503 })
+        : undefined,
+    );
+
+    const next = await deployedBy(project.id, user.jwt, buildSandboxManifest({ image: IMAGE_B }));
+    // Live Sandboxes restart once, onto the new image, and stay there.
+    expect(images).toEqual([SANDBOX_IMAGE_V1, IMAGE_B]);
+    const candidate = sandboxControllerWorkerName(project.id, next);
+    expect(cf.state.hostScripts.has(candidate)).toBe(true);
+
+    failDelete = false;
+    await retrySandboxControllerCleanup(env.db, env);
+    expect(cf.state.hostScripts.has(candidate)).toBe(false);
+    expect(controllerImage(cf, controller)).toBe(IMAGE_B);
   }, 30_000);
 });

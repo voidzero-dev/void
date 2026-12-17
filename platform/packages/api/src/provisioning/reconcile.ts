@@ -27,7 +27,7 @@ export async function reconcileManagedResources(
     deadline,
     resources,
   });
-  await reconcileProjectSandboxController(env, db, projectId, deploymentId, manifest, recordUndo);
+  await reconcileProjectSandboxController(env, db, projectId, deploymentId, manifest);
   const workflows = resources.filter((resource) => resource.type === 'workflow');
   if (!workflows.length) {
     return;

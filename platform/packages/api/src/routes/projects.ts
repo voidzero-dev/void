@@ -111,7 +111,11 @@ import {
   isAlreadyExistsError as isDestinationAlreadyExistsError,
 } from '../provisioning/email-routing.ts';
 import { reconcileManagedResources } from '../provisioning/reconcile.ts';
-import { isManagedSandbox, verifySandboxController } from '../provisioning/sandbox-controller.ts';
+import {
+  isManagedSandbox,
+  prepareSandboxControllerRestore,
+  verifySandboxController,
+} from '../provisioning/sandbox-controller.ts';
 import {
   proxyTokenRotationWarnings,
   requestRotationIfReplacingUntrustedCode,
@@ -1326,6 +1330,25 @@ const app = new Hono<ApiEnv>()
           // External writes SECOND, inside the same lock. Every write is
           // preceded by an exact snapshot and compensated in reverse order
           // before the transaction releases the project lock.
+          // The controller switch below restarts running Sandboxes on the
+          // target's image; a failed rollback puts the outgoing one back.
+          const outgoing = outgoingDeploymentId
+            ? await getDeployment(tx, outgoingDeploymentId)
+            : null;
+          const restoreSandboxController = await prepareSandboxControllerRestore(
+            context.env,
+            tx,
+            projectId,
+            outgoing && {
+              id: outgoing.id,
+              manifest: outgoing.manifest
+                ? (JSON.parse(outgoing.manifest) as DeployManifest)
+                : null,
+            },
+          );
+          if (restoreSandboxController) {
+            externalUndo.push(restoreSandboxController);
+          }
           try {
             await reconcileManagedResources(
               context.env,

@@ -36,7 +36,11 @@ import {
 import { reconcileManagedDurableObjects } from '../provisioning/durable-objects.ts';
 import type { provisionBindings } from '../provisioning/provision.ts';
 import { reconcileManagedResources } from '../provisioning/reconcile.ts';
-import { deleteSandboxController, isManagedSandbox } from '../provisioning/sandbox-controller.ts';
+import {
+  deleteCandidateSandboxController,
+  deleteSandboxController,
+  isManagedSandbox,
+} from '../provisioning/sandbox-controller.ts';
 import { getDeployTimeWorker } from '../routing-limits.ts';
 import { queueRouteKey, queueRouteRecord } from '../routing-records.ts';
 import { domainRouteKey, projectRouteKey } from '../routing.ts';
@@ -591,6 +595,18 @@ export async function publishWorkerDeployment(input: {
   ]).catch(() => {
     // Stale markers are harmless once PostgreSQL is live.
   });
+  if (manifest.sandbox?.runtime?.controller === deployment.id) {
+    // Cutover moved the deployment to the project's controller, so the
+    // candidate it prerendered with is unused. For a project's first Sandbox
+    // deploy this is the project's controller, which is never deleted.
+    await deleteCandidateSandboxController(
+      context.env,
+      context.get('db'),
+      projectId,
+      deployment.id,
+      manifest.sandbox,
+    );
+  }
   // Only the live deployment's asset pack is read (design doc 0099).
   if (input.previousActiveDeploymentId) {
     await context.env.STATIC_ASSETS_R2.delete(

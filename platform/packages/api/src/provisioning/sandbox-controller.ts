@@ -2,6 +2,7 @@ import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { DEFAULT_DISPATCH_NAMESPACE, SANDBOX_CONTROLLER_COMPATIBILITY_DATE } from '../constants.ts';
 import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
+import { getProjectDeploymentWorkerName } from '../naming.ts';
 import type { SandboxConcurrencyCounter } from '../sandbox-concurrency-counter.ts';
 import { getSandboxControllerSource } from '../sandbox-controller-source.ts';
 import { deployments, projects } from '../schema.ts';
@@ -265,8 +266,9 @@ type ProjectSandboxControllerEnv = Pick<
  * controller to `deployment`'s setup and owner, which restarts running
  * containers when the image or instance type differs. A deployment that
  * prerendered with a candidate controller is bound to the project's
- * controller instead, and its candidate is deleted. A deployment from before
- * per-project controllers keeps its own and changes nothing.
+ * controller instead; `deleteCandidateSandboxController` removes the
+ * candidate once the cutover commits. A deployment from before per-project
+ * controllers keeps its own and changes nothing.
  */
 export async function reconcileProjectSandboxController(
   env: ProjectSandboxControllerEnv,
@@ -274,7 +276,6 @@ export async function reconcileProjectSandboxController(
   projectId: string,
   deploymentId: string | null,
   manifest: DeployManifest | null,
-  recordUndo?: (undo: () => Promise<void>) => void,
 ): Promise<void> {
   const sandbox = manifest?.sandbox;
   if (!deploymentId || !sandbox || !isManagedSandbox(manifest)) {
@@ -284,7 +285,6 @@ export async function reconcileProjectSandboxController(
     .select({
       user_id: projects.user_id,
       slug: projects.slug,
-      active_deployment_id: projects.active_deployment_id,
       controller: projects.sandbox_controller_deployment_id,
     })
     .from(projects)
@@ -298,53 +298,50 @@ export async function reconcileProjectSandboxController(
   if (!candidate && sandboxControllerDeploymentId({ id: deploymentId, manifest }) !== controller) {
     return;
   }
-  const provision = (id: string, setup: NonNullable<DeployManifest['sandbox']>) =>
-    provisionProjectSandboxController({
-      accountId: env.CF_ACCOUNT_ID,
-      apiToken: env.CF_API_TOKEN,
-      apiService: env.SANDBOX_CONTROL_SERVICE ?? 'void-api',
-      counters: env.SANDBOX_CONCURRENCY_COUNTER,
-      db,
-      projectId,
-      deploymentId: id,
-      userId: project.user_id,
-      slug: project.slug,
-      sandbox: setup,
-    });
-  if (recordUndo && project.active_deployment_id && project.active_deployment_id !== deploymentId) {
-    const [active] = await db
-      .select({ id: deployments.id, manifest: deployments.manifest })
-      .from(deployments)
-      .where(
-        and(
-          eq(deployments.id, project.active_deployment_id),
-          eq(deployments.project_id, projectId),
-        ),
-      )
-      .limit(1);
-    const live = active?.manifest ? (JSON.parse(active.manifest) as DeployManifest) : null;
-    if (
-      active &&
-      live?.sandbox &&
-      sandboxControllerDeploymentId({ id: active.id, manifest: live }) === controller
-    ) {
-      const setup = live.sandbox;
-      recordUndo(async () => {
-        await provision(active.id, setup);
-      });
-    }
-  }
-  await provision(deploymentId, sandbox);
+  await provisionProjectSandboxController({
+    accountId: env.CF_ACCOUNT_ID,
+    apiToken: env.CF_API_TOKEN,
+    apiService: env.SANDBOX_CONTROL_SERVICE ?? 'void-api',
+    counters: env.SANDBOX_CONCURRENCY_COUNTER,
+    db,
+    projectId,
+    deploymentId,
+    userId: project.user_id,
+    slug: project.slug,
+    sandbox,
+  });
   if (!candidate) {
     return;
   }
-  // Each step repeats safely, and the manifest moves last: a failure leaves
+  // Both steps repeat safely, and the manifest moves last: a failure leaves
   // the deployment naming its candidate, so a replayed cutover redoes them.
   await bindWorkerToSandboxController(
     env,
-    `user-${project.slug}-${deploymentId}`,
+    getProjectDeploymentWorkerName(project.slug, deploymentId),
     sandboxControllerWorkerName(projectId, controller),
   );
+  // The candidate is still to delete, which the scheduled cleanup retries.
+  await db
+    .update(deployments)
+    .set({
+      manifest: sql`jsonb_set(${deployments.manifest}::jsonb, '{sandbox,runtime}', (${deployments.manifest}::jsonb #> '{sandbox,runtime}') || jsonb_build_object('controller', ${controller}::text, 'cleanupComplete', false))::text`,
+    })
+    .where(eq(deployments.id, deploymentId));
+}
+
+/**
+ * After a cutover commits: deletes the candidate controller the deployment
+ * prerendered with, which nothing uses any more. Best effort, outside the
+ * cutover so a failed delete can't fail go-live; the scheduled cleanup
+ * retries it.
+ */
+export async function deleteCandidateSandboxController(
+  env: Pick<ApiEnv['Bindings'], 'CF_ACCOUNT_ID' | 'CF_API_TOKEN' | 'SANDBOX_CONCURRENCY_COUNTER'>,
+  db: Db,
+  projectId: string,
+  deploymentId: string,
+  sandbox: NonNullable<DeployManifest['sandbox']>,
+): Promise<void> {
   await deleteSandboxController(
     env.CF_ACCOUNT_ID,
     env.CF_API_TOKEN,
@@ -353,13 +350,64 @@ export async function reconcileProjectSandboxController(
     sandbox,
     env.SANDBOX_CONCURRENCY_COUNTER,
     db,
-  );
-  await db
-    .update(deployments)
-    .set({
-      manifest: sql`jsonb_set(${deployments.manifest}::jsonb, '{sandbox,runtime,controller}', to_jsonb(${controller}::text))::text`,
+  ).catch((error: unknown) => {
+    console.error('Candidate Sandbox controller cleanup failed; the sweep retries it', {
+      deploymentId,
+      error,
+    });
+  });
+}
+
+/**
+ * For a rollback's undo: reads, under the project lock, what puts the
+ * project's controller back on `deployment`'s setup, and returns a restore
+ * that needs only Cloudflare, since the undo may run after the transaction
+ * ends. Undefined when the deployment doesn't use the project's controller.
+ */
+export async function prepareSandboxControllerRestore(
+  env: ProjectSandboxControllerEnv,
+  db: Db,
+  projectId: string,
+  deployment: Readonly<{ id: string; manifest: DeployManifest | null }> | null,
+): Promise<(() => Promise<void>) | undefined> {
+  const sandbox = deployment?.manifest?.sandbox;
+  if (!deployment || !sandbox || !isManagedSandbox(deployment.manifest)) {
+    return undefined;
+  }
+  const [project] = await db
+    .select({
+      user_id: projects.user_id,
+      slug: projects.slug,
+      controller: projects.sandbox_controller_deployment_id,
     })
-    .where(eq(deployments.id, deploymentId));
+    .from(projects)
+    .where(eq(projects.id, projectId))
+    .limit(1);
+  const controller = project?.controller;
+  if (!project || !controller || sandboxControllerDeploymentId(deployment) !== controller) {
+    return undefined;
+  }
+  const containerName = await controllerContainerName(
+    db,
+    projectId,
+    controller,
+    deployment.id === controller ? sandbox : undefined,
+  );
+  return async () => {
+    await provisionSandboxController({
+      accountId: env.CF_ACCOUNT_ID,
+      apiToken: env.CF_API_TOKEN,
+      apiService: env.SANDBOX_CONTROL_SERVICE ?? 'void-api',
+      counters: env.SANDBOX_CONCURRENCY_COUNTER,
+      identity: {
+        projectId,
+        deploymentId: controller,
+        userId: project.user_id,
+        slug: project.slug,
+      },
+      sandbox: { ...sandbox, containerName },
+    });
+  };
 }
 
 /**
@@ -924,10 +972,14 @@ export async function retrySandboxControllerCleanup(
     .innerJoin(projects, eq(projects.id, deployments.project_id))
     .where(
       and(
-        eq(deployments.retained, false),
         sql`${deployments.admission_protocol} >= 3`,
         sql`${deployments.status} IN ('live', 'failed', 'canceled')`,
-        sql`${projects.active_deployment_id} IS DISTINCT FROM ${deployments.id}`,
+        // An evicted deployment that isn't live, or one whose cutover moved it
+        // off its candidate and left that candidate to delete. A live
+        // deployment otherwise keeps a controller of its own.
+        sql`((${deployments.retained} = false AND ${projects.active_deployment_id} IS DISTINCT FROM ${deployments.id})
+          OR (${deployments.manifest}::jsonb #>> '{sandbox,runtime,controller}' <> ${deployments.id}
+            AND ${deployments.manifest}::jsonb #>> '{sandbox,runtime,cleanupComplete}' = 'false'))`,
         sql`${projects.sandbox_controller_deployment_id} IS DISTINCT FROM ${deployments.id}`,
         sql`${deployments.manifest}::jsonb #>> '{sandbox,runtime,protocol}' IN ('1', '2')`,
         sql`COALESCE(${deployments.manifest}::jsonb #>> '{sandbox,runtime,cleanupComplete}', 'false') <> 'true'`,
