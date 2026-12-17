@@ -66,6 +66,40 @@ export const DEPLOY_UPLOAD_URLS_BATCH_LIMIT = 5000;
 export const DEPLOY_ASSET_LIMIT = 100_000;
 
 /**
+ * Size the CLI fills an asset segment up to. A segment is the plain concatenation of its assets;
+ * an asset larger than this is a segment on its own.
+ */
+export const ASSET_SEGMENT_TARGET_BYTES: number = 8 * 1024 * 1024;
+
+/** Most segments one `POST /projects/:id/deploy/asset-segment-urls` request may name. */
+export const ASSET_SEGMENT_URLS_BATCH_LIMIT = 64;
+
+/**
+ * One asset segment the CLI is about to upload: its bytes are its assets in this order, each
+ * starting where the previous one ends. `sha256` names the R2 object and `md5` is signed into the
+ * PUT.
+ */
+export type DeployAssetSegment = {
+  sha256: string;
+  md5: string;
+  size: number;
+  assets: Array<{ hash: string; size: number }>;
+};
+
+/**
+ * Request body of `POST /projects/:id/deploy/asset-segment-urls`, sent only to platforms that
+ * advertise `assetSegments` in discovery.
+ */
+export type DeployAssetSegmentUrlsRequest = { segments: Array<DeployAssetSegment> };
+
+/**
+ * Answer to an asset segment request, keyed by SHA-256: one conditional PUT
+ * (`If-None-Match: *`) for each segment the platform does not hold yet. Stored segments have no
+ * entry, and R2 answers 412 when another deploy stored one since.
+ */
+export type DeployAssetSegmentUrlsResponse = { uploads: Record<string, DeployWorkerUploadUrl> };
+
+/**
  * Request body of `POST /projects/:id/deploy/worker-upload-urls`. With
  * `store: true`, sent only to platforms that advertise `workerModuleStore`,
  * every module carries its MD5 and the platform answers with a

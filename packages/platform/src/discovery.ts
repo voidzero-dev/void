@@ -44,6 +44,11 @@ export type PlatformDiscoveryDocument = Readonly<{
    * does not hold. Older platforms omit it.
    */
   workerModuleStore?: boolean;
+  /**
+   * The API stores assets in segments, so `deploy/asset-segment-urls` accepts bundled uploads and
+   * preflight accepts `assetSegments: true`. Older platforms omit it.
+   */
+  assetSegments?: boolean;
 }>;
 
 function normalizeOrigin(value: string, name: 'apiUrl' | 'proxyUrl'): string {
@@ -66,7 +71,11 @@ function normalizeOrigin(value: string, name: 'apiUrl' | 'proxyUrl'): string {
 
 type PlatformDiscoveryInput = Omit<
   PlatformDiscoveryDocument,
-  'directWorkerUpload' | 'schemaVersion' | 'usageProtocolVersion' | 'workerModuleStore'
+  | 'assetSegments'
+  | 'directWorkerUpload'
+  | 'schemaVersion'
+  | 'usageProtocolVersion'
+  | 'workerModuleStore'
 > & {
   usageProtocolVersion?: 0 | 1 | 2;
 };
@@ -74,7 +83,7 @@ type PlatformDiscoveryInput = Omit<
 /**
  * Builds the document a platform serves at `/.well-known/void-platform`.
  * Every platform built from this source accepts direct Worker uploads into
- * its Worker module store.
+ * its Worker module store, and asset segments.
  */
 export function createPlatformDiscoveryDocument(
   input: PlatformDiscoveryInput,
@@ -83,6 +92,7 @@ export function createPlatformDiscoveryDocument(
     ...normalizeDiscoveryDocument(input),
     directWorkerUpload: true,
     workerModuleStore: true,
+    assetSegments: true,
   };
 }
 
@@ -234,6 +244,10 @@ export function parsePlatformDiscoveryDocument(value: unknown): PlatformDiscover
   if (workerModuleStore !== undefined && typeof workerModuleStore !== 'boolean') {
     throw new Error('workerModuleStore must be a boolean.');
   }
+  const assetSegments = document.assetSegments;
+  if (assetSegments !== undefined && typeof assetSegments !== 'boolean') {
+    throw new Error('assetSegments must be a boolean.');
+  }
   const parsed = normalizeDiscoveryDocument({
     apiUrl,
     applicationDomain: string('applicationDomain'),
@@ -257,6 +271,7 @@ export function parsePlatformDiscoveryDocument(value: unknown): PlatformDiscover
     ...parsed,
     ...(directWorkerUpload !== undefined && { directWorkerUpload }),
     ...(workerModuleStore !== undefined && { workerModuleStore }),
+    ...(assetSegments !== undefined && { assetSegments }),
   };
 }
 
