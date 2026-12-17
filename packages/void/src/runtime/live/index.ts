@@ -16,6 +16,11 @@ type MaybePromise<T> = T | Promise<T>;
 export type LiveControlRequest = {
   connectionId: string;
   operations: Array<LiveControlOperation>;
+  /**
+   * The `generation` from the `ready` event of the stream these operations are for. The server
+   * refuses the request with `CONNECTION_CLOSED` once that stream has closed.
+   */
+  generation?: number;
 };
 
 type ParsedControlOperation =
@@ -33,6 +38,7 @@ type ParsedControlOperation =
 type ParsedLiveControlRequest = {
   connectionId: string;
   operations: Array<ParsedControlOperation>;
+  generation: number | undefined;
 };
 
 export type LiveControlOperation =
@@ -101,6 +107,8 @@ export type LiveControlResponse =
 export type LiveReadyEvent = {
   /** The most operations one control request may carry. */
   maxOperationsPerControlRequest: number;
+  /** Which of the connection's streams this is. Control requests send it back as `generation`. */
+  generation: number;
 };
 
 export type LiveClientEvent<Data = unknown> = {
@@ -386,6 +394,7 @@ export function defineLiveStream(options: LiveStreamOptions): LiveStream {
               connectionId: body.connectionId,
               owner,
               operations: authorized.map((entry) => entry.operation),
+              generation: body.generation,
               limits,
               authorizedAt,
             }),
@@ -521,8 +530,15 @@ async function readControlRequest(
       400,
     );
   }
+  const { generation } = record;
+  if (
+    generation !== undefined &&
+    (typeof generation !== 'number' || !Number.isSafeInteger(generation) || generation <= 0)
+  ) {
+    throw new LiveResponseError('BAD_REQUEST', 'live: generation must be a positive integer.', 400);
+  }
   const operations = record.operations.map(parseOperation);
-  return { connectionId, operations };
+  return { connectionId, operations, generation };
 }
 
 function parseOperation(value: unknown, index: number): ParsedControlOperation {
