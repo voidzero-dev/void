@@ -6,7 +6,12 @@ import {
   openBrowser,
   getToken,
 } from './auth.ts';
-import { PlatformApiError, PlatformClient, parsePlatformErrorBody } from './client.ts';
+import {
+  PlatformApiError,
+  PlatformClient,
+  hasPlatformErrorCode,
+  parsePlatformErrorBody,
+} from './client.ts';
 import type { GithubConnection, GithubInstallation } from './client.ts';
 import { collectGitDeployMetadata } from './git-metadata.ts';
 import type { GithubArgs } from './github-args.ts';
@@ -38,20 +43,17 @@ export function isValidWorkflowPath(path: string): boolean {
 }
 
 /**
- * Map a PlatformApiError status + error code string to a friendly user message.
- * Returns null for unrecognised cases (caller should re-throw).
+ * Map a PlatformApiError status + error code to a friendly user message, for platforms that
+ * sent no `message`. Returns null for unrecognised cases (caller should re-throw).
  */
-export function describeConnectError(status: number, errorCode: string | undefined): string | null {
-  const code = errorCode ?? '';
-  if (status === 409) {
-    if (code.includes('already connected')) {
-      return 'This project is already connected to a GitHub repository.';
-    }
-    if (code.includes('not active')) {
-      return 'Installation is not active. Re-install the GitHub App and try again.';
-    }
+export function describeConnectError(status: number, code: string | undefined): string | null {
+  if (code === 'project_already_connected') {
+    return 'This project is already connected to a GitHub repository.';
   }
-  if (status === 400 && code.includes('not accessible')) {
+  if (code === 'installation_inactive') {
+    return 'Installation is not active. Re-install the GitHub App and try again.';
+  }
+  if (code === 'repository_not_accessible') {
     return 'Repository not accessible by this installation. Check the App has access to it.';
   }
   if (status === 404) {
@@ -64,9 +66,8 @@ export function describeConnectError(status: number, errorCode: string | undefin
  * Like {@link describeConnectError}, but maps a 404 "connection not found" to a
  * "connect first" message.
  */
-export function describeUpdateError(status: number, errorCode: string | undefined): string | null {
-  const code = errorCode ?? '';
-  if (status === 404 && code.includes('connection not found')) {
+export function describeUpdateError(status: number, code: string | undefined): string | null {
+  if (code === 'github_connection_not_found') {
     return 'This project is not connected to a GitHub repository. Run `void github connect` first.';
   }
   return describeConnectError(status, code);
@@ -722,11 +723,7 @@ export async function runConnect(
           codeVerifier: grant.codeVerifier,
         });
       } catch (retryErr) {
-        if (
-          retryErr instanceof PlatformApiError &&
-          retryErr.status === 403 &&
-          retryErr.code === 'invalid connect grant'
-        ) {
+        if (hasPlatformErrorCode(retryErr, 'invalid_connect_grant')) {
           // The grant expired or the browser identity differs from the linked
           // one; the generic 403 message would wrongly blame project access.
           log.error(
@@ -941,7 +938,7 @@ export async function runGithubDisconnect(
   } catch (err) {
     if (err instanceof PlatformApiError) {
       // No connection is already the goal state.
-      if (err.status === 404 && err.code?.includes('connection not found')) {
+      if (err.code === 'github_connection_not_found') {
         log.info('This project is not connected to a GitHub repository. Nothing to disconnect.');
         return;
       }

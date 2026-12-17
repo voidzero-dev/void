@@ -119,7 +119,7 @@ describe('promptAndCreateProject', () => {
           'Failed to create project',
           403,
           JSON.stringify({
-            error: 'forbidden',
+            error: 'project_slug_too_short',
             message: 'Short slugs require a paid plan. Choose a name with at least six characters.',
           }),
         ),

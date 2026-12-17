@@ -1,5 +1,6 @@
 import { parsePlatformDiscoveryDocument } from '@void/platform';
 import type { PlatformDiscoveryDocument } from '@void/platform';
+import { platformErrorCode } from './platform-errors.ts';
 import { normalizePlatformApiUrl } from './platform-registry.ts';
 
 /** Discovery was refused because the platform traffic gate is closed. */
@@ -23,11 +24,7 @@ export async function readPlatformDiscoveryResponse(
     const message = `platform: Discovery failed at ${apiUrl} (HTTP ${response.status}).`;
     if (response.status === 503) {
       const body: unknown = await response.json().catch(() => null);
-      if (
-        body &&
-        typeof body === 'object' &&
-        (body as Record<string, unknown>).error === 'Platform disabled'
-      ) {
+      if (body && typeof body === 'object' && platformErrorCode(body) === 'platform_disabled') {
         throw new PlatformDisabledError(
           message,
           (body as Record<string, unknown>).reason === 'maintenance',

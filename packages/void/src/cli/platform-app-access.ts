@@ -32,6 +32,7 @@ import {
   selectCompanyAccessPolicies,
 } from './platform-access-setup.ts';
 import { PlatformCloudflareApiError, PlatformCloudflareClient } from './platform-cloudflare.ts';
+import { platformErrorCode } from './platform-errors.ts';
 import type { PlatformAuthSelection } from './platform-install-auth.ts';
 import type { PlatformInstallPlan } from './platform-plan.ts';
 import { openPlatformSetupPage, platformPromptAnswer } from './platform-setup.ts';
@@ -447,7 +448,13 @@ export async function initializeInstalledAppAccess(
         `platform: Account Default-Deny blocks the platform API at ${input.apiUrl}. Configure Access for the platform API and its installer credentials, then resume.`,
       );
     }
-    let body: { ready?: unknown; installationId?: unknown; error?: unknown; code?: unknown } | null;
+    let body: {
+      ready?: unknown;
+      installationId?: unknown;
+      error?: unknown;
+      message?: unknown;
+      code?: unknown;
+    } | null;
     try {
       body = await response.json<typeof body>();
     } catch {
@@ -462,7 +469,10 @@ export async function initializeInstalledAppAccess(
     }
     if (!response.ok || body?.installationId !== input.installationId) {
       const message =
-        typeof body?.error === 'string' && body.error ? body.error : 'App access setup failed.';
+        (typeof body?.message === 'string' && body.message) ||
+        // Platforms before 1.19.0 put the explanation in `error`.
+        (typeof body?.error === 'string' && !platformErrorCode(body) && body.error) ||
+        'App access setup failed.';
       throw new Error(
         `platform: ${message} Resume installation after correcting the Access configuration.`,
       );
@@ -529,7 +539,7 @@ export async function turnOffInstalledProjectZeroTrust(
   // the installer's service token on routes it does not list.
   if (
     response.status === 404 ||
-    (response.status === 503 && result.error === 'Platform disabled') ||
+    (response.status === 503 && platformErrorCode(result) === 'platform_disabled') ||
     (response.status === 403 && result.error === 'access_human_identity_required')
   ) {
     throw new Error(
