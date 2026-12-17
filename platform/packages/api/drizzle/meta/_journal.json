@@ -526,6 +526,13 @@
       "when": 1797481620977,
       "tag": "0081_project_audit_events_seq",
       "breakpoints": true
+    },
+    {
+      "idx": 82,
+      "version": "7",
+      "when": 1797539542697,
+      "tag": "0082_asset_segments",
+      "breakpoints": true
     }
   ]
 }
