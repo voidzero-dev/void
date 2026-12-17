@@ -17,6 +17,11 @@ const packagesDir = join(import.meta.dirname, '..', '..', '..');
 // tools, but their types are still checked where these packages expose them.
 const appPackages = ['void', 'react', 'vue', 'svelte', 'solid', 'md', 'isr', 'edge'];
 
+// Results Void hands to apps that Void's helpers also take back, such as the navigation state a
+// Link reads. Their fields stay `field?: T`, so `'page' in navigation` narrows away `undefined`.
+// They are walked as results wherever they appear, so the options their methods take are inputs.
+const returnedResults = new Set(['NavigationState', 'VoidRouter']);
+
 const compilerOptions = {
   target: 'ES2022',
   module: 'NodeNext',
@@ -29,59 +34,70 @@ const compilerOptions = {
   skipLibCheck: true,
 };
 
-it('lets an app compiled with exactOptionalPropertyTypes pass undefined to optional options', () => {
-  const root = mkdtempSync(join(tmpdir(), 'void-exact-optional-'));
-  const voidDist = join(packagesDir, 'void', 'dist');
-  const { dts } = generateRouteTypes(
-    {
-      routes: [
-        {
-          pattern: '/api/items',
-          methods: ['GET'],
-          params: [],
-          catchAll: false,
-          env: null,
-          filePath: 'api/items.ts',
-        },
-      ],
-      middleware: [],
-      jobs: [],
-      queues: [],
-      pages: { pages: [], layouts: [], namedLayouts: [] },
-    },
-    join(root, 'routes'),
-    join(root, '.void'),
-  );
-  const files = {
-    'package.json': JSON.stringify({ type: 'module' }),
-    'tsconfig.json': JSON.stringify({
-      compilerOptions: {
-        ...compilerOptions,
-        allowImportingTsExtensions: true,
-        paths: {
-          void: [join(voidDist, 'index.d.mts')],
-          'void/auth/cloudflare-access': [join(voidDist, 'runtime/auth/cloudflare-access.d.mts')],
-          'void/client': [join(voidDist, 'runtime/client/index.d.mts')],
-          'void/pages-client': [join(voidDist, 'pages/client.d.mts')],
-          'void/routes': [join(root, '.void/routes.d.ts')],
-        },
+it.each([true, false])(
+  'compiles an app using optional options with exactOptionalPropertyTypes: %s',
+  (exactOptionalPropertyTypes) => {
+    const root = mkdtempSync(join(tmpdir(), 'void-exact-optional-'));
+    const voidDist = join(packagesDir, 'void', 'dist');
+    const { dts } = generateRouteTypes(
+      {
+        routes: [
+          {
+            pattern: '/api/items',
+            methods: ['GET'],
+            params: [],
+            catchAll: false,
+            env: null,
+            filePath: 'api/items.ts',
+          },
+        ],
+        middleware: [],
+        jobs: [],
+        queues: [],
+        pages: { pages: [], layouts: [], namedLayouts: [] },
       },
-      files: ['.void/routes.d.ts', 'check.ts'],
-    }),
-    '.void/routes.d.ts': dts,
-    'routes/api/items.ts': `
+      join(root, 'routes'),
+      join(root, '.void'),
+    );
+    const files = {
+      'package.json': JSON.stringify({ type: 'module' }),
+      'tsconfig.json': JSON.stringify({
+        compilerOptions: {
+          ...compilerOptions,
+          exactOptionalPropertyTypes,
+          allowImportingTsExtensions: true,
+          paths: {
+            void: [join(voidDist, 'index.d.mts')],
+            'void/auth/cloudflare-access': [join(voidDist, 'runtime/auth/cloudflare-access.d.mts')],
+            'void/client': [join(voidDist, 'runtime/client/index.d.mts')],
+            'void/pages-client': [join(voidDist, 'pages/client.d.mts')],
+            'void/routes': [join(root, '.void/routes.d.ts')],
+          },
+        },
+        files: ['.void/routes.d.ts', 'check.ts'],
+      }),
+      '.void/routes.d.ts': dts,
+      'routes/api/items.ts': `
 import { defineHandler } from 'void';
 export const GET = defineHandler(() => ({ items: [] as Array<string> }));
 `,
-    'check.ts': `
+      'check.ts': `
 import { cloudflareAccess } from 'void/auth/cloudflare-access';
 import { fetch } from 'void/client';
-import type { VoidRouter } from 'void/pages-client';
+import { createVoidRouter } from 'void/pages-client';
+import type {
+  NavigationState,
+  RouterPage,
+  VoidRouter,
+  VoidRouterConfig,
+} from 'void/pages-client';
 
 declare const name: string | undefined;
 declare const signal: AbortSignal | undefined;
 declare const preserveScroll: boolean | undefined;
 declare const router: VoidRouter;
+declare const config: VoidRouterConfig;
+declare const navigation: NavigationState;
 
 cloudflareAccess({
   teamDomain: 'example.cloudflareaccess.com',
@@ -90,28 +106,49 @@ cloudflareAccess({
 });
 await fetch('/api/items', { signal });
 await router.visit('/next', { preserveScroll, replace: undefined });
-`,
-  };
 
-  try {
-    for (const [path, content] of Object.entries(files)) {
-      mkdirSync(dirname(join(root, path)), { recursive: true });
-      writeFileSync(join(root, path), content);
-    }
-    const tsrs = join(
-      dirname(createRequire(import.meta.url).resolve('tsrs/package.json')),
-      'bin/tsrs',
-    );
-    const result = spawnSync(process.execPath, [tsrs, '-p', join(root, 'tsconfig.json')], {
-      encoding: 'utf8',
-      timeout: 30_000,
-    });
-    expect(result.error).toBeUndefined();
-    expect(result.status, result.stdout + result.stderr).toBe(0);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
+// Callbacks that take a narrower argument than Void declares keep compiling.
+declare function showStatus(navigation: NavigationState & { page: RouterPage | null }): void;
+declare function trackPath(url: \`/\${string}\`): void;
+declare function showTitle(props: { title: string }): void;
+createVoidRouter({
+  ...config,
+  adapter: { ...config.adapter, onDeferredUpdate: showTitle },
+  onNavigationChange: showStatus,
+  onRouteChange: trackPath,
 });
+${
+  exactOptionalPropertyTypes
+    ? `
+// Results Void hands out keep their optional fields free of undefined.
+if ('page' in navigation) {
+  const page: RouterPage | null = navigation.page;
+}
+`
+    : ''
+}`,
+    };
+
+    try {
+      for (const [path, content] of Object.entries(files)) {
+        mkdirSync(dirname(join(root, path)), { recursive: true });
+        writeFileSync(join(root, path), content);
+      }
+      const tsrs = join(
+        dirname(createRequire(import.meta.url).resolve('tsrs/package.json')),
+        'bin/tsrs',
+      );
+      const result = spawnSync(process.execPath, [tsrs, '-p', join(root, 'tsconfig.json')], {
+        encoding: 'utf8',
+        timeout: 30_000,
+      });
+      expect(result.error).toBeUndefined();
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
 
 it('types every optional field of a public input to accept undefined', () => {
   const entryFiles: Array<{ label: string; file: string }> = [];
@@ -274,7 +311,17 @@ class PublicInputWalk {
     if (!(type.flags & TypeFlags.Object)) {
       return;
     }
-    const owner = type.getSymbol() ?? type.getAliasSymbol();
+    const alias = type.getAliasSymbol();
+    if (
+      input &&
+      alias &&
+      returnedResults.has(alias.name) &&
+      this.isVoidDeclaration(alias.declarations[0]?.path)
+    ) {
+      this.visit(type, false, path);
+      return;
+    }
+    const owner = type.getSymbol() ?? alias;
     const ownerPath = owner?.declarations[0]?.path;
     if (this.isThirdParty(ownerPath)) {
       return;
