@@ -233,6 +233,16 @@ describe.each(['native', 'managed'] as const)('%s Sandbox lifecycle', (target) =
     });
   });
 
+  it('keeps the original seed when the snapshot option changes during authorization', async () => {
+    const seed = (await call('/snapshot/authorizing-source')) as { id: string };
+    await call(`/idle-run/change-during-start/${seed.id}`);
+    await call('/idle/change-during-start');
+    expect(await call('/idle-run/change-during-start')).toEqual({
+      starts: [seed.id, null],
+      running: true,
+    });
+  });
+
   it('keeps the idle snapshot across a call that passes no snapshot option', async () => {
     const seed = (await call('/snapshot/kept-source')) as { id: string };
     await call(`/idle-run/kept/${seed.id}`);
@@ -288,6 +298,20 @@ describe.each(['native', 'managed'] as const)('%s Sandbox lifecycle', (target) =
     expect(running).toBe(true);
     // The snapshot is kept for the stop that comes later.
     expect(await call(`/has/busy-idle/snap-${taken}`)).toBe(target === 'managed');
+  });
+
+  it('defers the idle stop when a command finishes after the snapshot was taken', async () => {
+    await call('/idle-run/write-during-snapshot');
+    expect(await call('/idle/write-during-snapshot')).toMatchObject({ running: true });
+    const { running, snapshot } = (await call('/idle/write-during-snapshot')) as {
+      running: boolean;
+      snapshot: string;
+    };
+    expect(running).toBe(false);
+    expect(await call('/idle-run/write-during-snapshot')).toEqual({
+      starts: [null, snapshot],
+      running: true,
+    });
   });
 
   it('takes and stores no idle snapshot without snapshotOnIdle', async () => {
@@ -451,6 +475,22 @@ export function stubbed(Base, envFor = (env) => env) {
       };
     }
     get container() { return this.#native; }
+    async allowSnapshot(id) {
+      if (this.ctx.id.name === 'change-during-start') {
+        // Another getSandbox() clears the seed while this start waits for authorization.
+        await this.configure({ inactivityTimeoutMs: 1, snapshotOnIdle: true });
+      }
+      return super.allowSnapshot(id);
+    }
+    async takeSnapshot(options, replaces) {
+      const snapshot = await super.takeSnapshot(options, replaces);
+      if (this.ctx.id.name === 'write-during-snapshot' && !replaces) {
+        // The write misses this snapshot and the sandbox goes idle again before the alarm resumes.
+        await this.invoke('exec', [['touch', 'new-file']]);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      return snapshot;
+    }
     async check() { await this.alarm(); return this.invoke('running', []); }
     async idle() {
       // The alarm stops a sandbox only once its inactivity timeout has passed,

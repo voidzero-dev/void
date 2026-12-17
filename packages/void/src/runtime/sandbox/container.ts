@@ -21,7 +21,7 @@ export type SandboxOptions = {
    * Experimental. Snapshot the container before an idle stop, and restore it
    * on the next start. `destroy()` discards it.
    */
-  snapshotOnIdle?: boolean;
+  snapshotOnIdle?: boolean | undefined;
 };
 /** A container snapshot, as Cloudflare returns it. */
 export type SandboxSnapshot = { id: string; size: number; name?: string };
@@ -670,8 +670,10 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
    * next idle stop replaces it, and `getSandbox()` calls that pass other
    * options in between don't lose it.
    */
-  async #startSnapshot(withoutIdle: boolean): Promise<{ id: string; idle: boolean } | undefined> {
-    const explicit = this.#options.snapshot;
+  async #startSnapshot(
+    explicit: string | undefined,
+    withoutIdle: boolean,
+  ): Promise<{ id: string; idle: boolean } | undefined> {
     const idle =
       this.#options.snapshotOnIdle && !withoutIdle
         ? await this.ctx.storage.get<SandboxIdleSnapshot>(IDLE_SNAPSHOT_KEY)
@@ -707,15 +709,19 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
     }
   }
   async #start(epoch: number, withoutIdle = false): Promise<void> {
-    const snapshot = this.container.running ? undefined : await this.#startSnapshot(withoutIdle);
+    // configure() can change the requested seed while authorization is pending.
+    const seed = this.#options.snapshot;
+    const snapshot = this.container.running
+      ? undefined
+      : await this.#startSnapshot(seed, withoutIdle);
     if (epoch !== this.#epoch) {
       throw new Error('Sandbox startup was cancelled.');
     }
-    if (!this.container.running && this.#seed !== this.#options.snapshot) {
-      this.#seed = this.#options.snapshot;
-      await (this.#seed === undefined
+    if (!this.container.running && this.#seed !== seed) {
+      this.#seed = seed;
+      await (seed === undefined
         ? this.ctx.storage.delete(SEED_KEY)
-        : this.ctx.storage.put(SEED_KEY, this.#seed));
+        : this.ctx.storage.put(SEED_KEY, seed));
     }
     try {
       await this.#boot(epoch, snapshot?.id);
@@ -852,9 +858,10 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
       }
       if (this.#idle()) {
         if (this.#options.snapshotOnIdle) {
+          const lastActivity = this.#lastActivity;
           await this.#snapshotBeforeIdleStop();
-          // Use during the snapshot cancels the stop; the snapshot stays.
-          if (!this.#idle()) {
+          // A write can finish and the sandbox go idle again while the snapshot commits.
+          if (lastActivity !== this.#lastActivity || !this.#idle()) {
             return;
           }
         }
