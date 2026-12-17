@@ -260,9 +260,9 @@ export interface BasicAuthOptions {
   username: BasicAuthOptionValue;
   password: BasicAuthOptionValue;
   /** Browser prompt realm. Defaults to "Restricted". */
-  realm?: BasicAuthOptionValue;
+  realm?: BasicAuthOptionValue | undefined;
   /** Response body for failed authentication. Defaults to "Authentication required". */
-  message?: BasicAuthOptionValue;
+  message?: BasicAuthOptionValue | undefined;
 }
 
 /** Pre-rendered asset tags injected by the SSR build. */
@@ -281,7 +281,7 @@ type ScheduledFn = (
   ctx: ExecutionContext,
 ) => unknown | Promise<unknown>;
 
-export type QueueRetryOptions = { delaySeconds?: number };
+export type QueueRetryOptions = { delaySeconds?: number | undefined };
 
 /** A single message in a queue batch. */
 export type QueueMessage<T = unknown> = {

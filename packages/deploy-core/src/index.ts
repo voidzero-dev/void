@@ -59,17 +59,22 @@ export type RedirectRule = {
   destination: string;
   status: number;
   /** Lowercase literal hostname. Path-only rules omit this field. */
-  host?: string;
+  host?: string | undefined;
 };
 
 export type AssetConfig = {
-  not_found_handling?: 'none' | 'single-page-application' | '404-page';
-  html_handling?: 'auto-trailing-slash' | 'force-trailing-slash' | 'drop-trailing-slash' | 'none';
+  not_found_handling?: 'none' | 'single-page-application' | '404-page' | undefined;
+  html_handling?:
+    | 'auto-trailing-slash'
+    | 'force-trailing-slash'
+    | 'drop-trailing-slash'
+    | 'none'
+    | undefined;
   /**
    * Cloudflare Workers Assets routing. Managed dispatch also keeps matching
    * worker-first paths out of its shared static asset caches so middleware runs.
    */
-  run_worker_first?: boolean | Array<string>;
+  run_worker_first?: boolean | Array<string> | undefined;
 };
 
 export type WebSocketRouteMeta = {

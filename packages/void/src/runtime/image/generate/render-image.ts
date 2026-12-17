@@ -49,9 +49,9 @@ export type RenderOgImageOptions<
   FontFamily extends string = never,
 > = Omit<RendererRenderSettings<Renderer, FontFamily>, 'width' | 'height'> & {
   /** Layout width in CSS pixels (PNG width is multiplied by `scale`). Defaults to 1200. */
-  width?: number;
+  width?: number | undefined;
   /** Layout height in CSS pixels (PNG height is multiplied by `scale`). Defaults to 630. */
-  height?: number;
+  height?: number | undefined;
 } & RendererSelection<Renderer>;
 
 /** Renders PNG bytes at 1200 × 630 by default, or with custom dimensions. */

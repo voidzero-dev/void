@@ -18,13 +18,13 @@ export interface ImageFont<FontFamily extends string, RendererFontData> {
    * font, so each element's `fontWeight` sets the weight; with it, the font
    * draws only this weight.
    */
-  weight?: number;
-  style?: 'normal' | 'italic';
+  weight?: number | undefined;
+  style?: 'normal' | 'italic' | undefined;
   /**
    * Accepted for compatibility. Set the render's `lang` or the root element's
    * `lang` attribute to choose how Chinese characters are drawn.
    */
-  lang?: string;
+  lang?: string | undefined;
   data: RendererFontData;
 }
 
@@ -44,7 +44,7 @@ type SharedSettingKey = keyof ImageRenderSettings<string, string, unknown>;
 
 interface ImageScale {
   /** Device pixel ratio for the PNG. Defaults to 1 with Browser Run. */
-  scale?: 1 | 1.5 | 2 | 3 | 4 | (number & {});
+  scale?: 1 | 1.5 | 2 | 3 | 4 | (number & {}) | undefined;
 }
 
 /**
@@ -79,12 +79,12 @@ type ScaleOf<Options> = Pick<Options, Extract<'scale', keyof Options>>;
 // Preserve unions of renderer settings that accept the same outer scale.
 type OptionsForScale<Options, Scale> = Options extends unknown
   ? Scale extends ScaleOf<Options>
-    ? Omit<Options, 'scale'> & { scale?: never }
+    ? Omit<Options, 'scale'> & { scale?: undefined }
     : never
   : never;
 
 type CustomRendererSelection<Renderer, Options, Variant = Options> =
-  | { renderer: ImageRendererOption<Renderer, Options>; scale?: never }
+  | { renderer: ImageRendererOption<Renderer, Options>; scale?: undefined }
   | (Variant extends unknown
       ? ImageScale &
           ScaleOf<Variant> & {
@@ -95,7 +95,7 @@ type CustomRendererSelection<Renderer, Options, Variant = Options> =
 /** Only the default renderer may be omitted; other renderers type fonts differently. */
 export type RendererSelection<Renderer extends AnyImageRenderer> =
   IsDefaultRenderer<Renderer> extends true
-    ? | ({ renderer?: Renderer } & ImageScale)
+    ? | ({ renderer?: Renderer | undefined } & ImageScale)
       | CustomRendererSelection<Renderer, RendererOptions<Renderer>>
     : CustomRendererSelection<Renderer, RendererOptions<Renderer>>;
 
@@ -125,15 +125,17 @@ interface ImageRenderSettings<
   /** Layout height in CSS pixels (PNG height is multiplied by `scale`). */
   height: number;
   /** Language of the text, such as `ja` or `zh-TW`. */
-  lang?: string;
+  lang?: string | undefined;
   /** Draws a border around every box. */
-  debug?: boolean;
+  debug?: boolean | undefined;
   /** Default font family or ordered fallback stack. */
-  font?: NoInfer<
-    RendererDefaultFontFamily | FontFamily | Array<RendererDefaultFontFamily | FontFamily>
-  >;
+  font?:
+    | NoInfer<
+        RendererDefaultFontFamily | FontFamily | Array<RendererDefaultFontFamily | FontFamily>
+      >
+    | undefined;
   /** Custom font faces. Browser Run requires a name with an HTTPS file URL or bytes. */
-  fonts?: Array<ImageFont<FontFamily, RendererFontData>>;
+  fonts?: Array<ImageFont<FontFamily, RendererFontData>> | undefined;
 }
 
 /**

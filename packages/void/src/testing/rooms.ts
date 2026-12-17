@@ -21,11 +21,11 @@ export const testEnvMiniflare: WeakMap<object, Miniflare> = new WeakMap();
 
 export type TestConnectOptions = {
   /** The signed-in user that `getUser()` returns in the room. */
-  user?: AuthUser | null;
+  user?: AuthUser | null | undefined;
   /** The session that `getSession()` returns in the room. Its user is the default `user`. */
-  session?: AuthState | null;
+  session?: AuthState | null | undefined;
   /** Headers and query string for the upgrade request that `onBeforeConnect` sees. */
-  request?: Request;
+  request?: Request | undefined;
 };
 
 export type TestConnectionHandle = {

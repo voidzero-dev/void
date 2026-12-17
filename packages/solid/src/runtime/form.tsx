@@ -13,8 +13,8 @@ export type FormProps = Omit<
   'action' | 'onSubmit' | 'method' | 'onError'
 > & {
   form: FormModel;
-  method?: FormMethod;
-  renderError?: (error: VoidActionError) => JSX.Element;
+  method?: FormMethod | undefined;
+  renderError?: ((error: VoidActionError) => JSX.Element) | undefined;
 };
 export function Form(props: FormProps): JSX.Element {
   const [local, rest] = splitProps(props, ['form', 'method', 'renderError', 'children']);

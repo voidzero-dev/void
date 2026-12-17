@@ -222,13 +222,13 @@ export type HasActionParams<U extends string> = [ResolveActionParams<U>] extends
     : false;
 
 type ActionFormBaseOptions = {
-  resetOnSuccess?: boolean;
-  throwOnError?: boolean;
+  resetOnSuccess?: boolean | undefined;
+  throwOnError?: boolean | undefined;
 };
 
 /** Form options type (requires params for dynamic routes) */
 export type ActionFormOptions<U extends string> = ActionFormBaseOptions &
-  (HasActionParams<U> extends true ? { params: ResolveActionParams<U> } : { params?: never });
+  (HasActionParams<U> extends true ? { params: ResolveActionParams<U> } : { params?: undefined });
 
 type PageActionUrl<K extends string, P> = P extends { body: unknown }
   ? K

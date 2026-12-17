@@ -30,12 +30,12 @@ export type CompileOptions = Readonly<{
   /** @deprecated Use `themes`. Removed in the next major version. */
   shiki?: {
     /** @deprecated Use the top-level `themes` option. Removed in the next major version. */
-    themes?: { light: string; dark: string };
+    themes?: { light: string; dark: string } | undefined;
     /**
      * @deprecated Has no effect. Every supported code block language is
      * built in. Remove this option. Removed in the next major version.
      */
-    langs?: ReadonlyArray<string>;
+    langs?: ReadonlyArray<string> | undefined;
   };
 }>;
 

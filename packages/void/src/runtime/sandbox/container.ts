@@ -1,5 +1,6 @@
 import { Files } from '@cloudflare/sandbox';
 import { DurableObject, RpcTarget } from 'cloudflare:workers';
+import { withoutUnsetOptions } from '../../shared/unset-options.ts';
 
 export type SandboxInstance =
   | 'lite'
@@ -9,14 +10,14 @@ export type SandboxInstance =
   | 'standard-3'
   | 'standard-4';
 export type SandboxOptions = {
-  inactivityTimeoutMs?: number;
-  enableInternet?: boolean;
-  labels?: Record<string, string>;
+  inactivityTimeoutMs?: number | undefined;
+  enableInternet?: boolean | undefined;
+  labels?: Record<string, string> | undefined;
   /**
    * A snapshot id. Container starts restore it instead of the image. With
    * `snapshotOnIdle`, it seeds only the first start.
    */
-  snapshot?: string;
+  snapshot?: string | undefined;
   /**
    * Experimental. Snapshot the container before an idle stop, and restore it
    * on the next start. `destroy()` discards it.
@@ -25,10 +26,10 @@ export type SandboxOptions = {
 };
 /** A container snapshot, as Cloudflare returns it. */
 export type SandboxSnapshot = { id: string; size: number; name?: string };
-export type SandboxSnapshotOptions = { name?: string };
+export type SandboxSnapshotOptions = { name?: string | undefined };
 export type SandboxExecOptions = ContainerExecOptions & {
-  signal?: AbortSignal;
-  pty?: boolean | { cols?: number; rows?: number };
+  signal?: AbortSignal | undefined;
+  pty?: boolean | { cols?: number | undefined; rows?: number | undefined } | undefined;
 };
 export type SandboxCapability = {
   invoke(operation: string, args: Array<unknown>): Promise<unknown>;
@@ -220,11 +221,7 @@ type SandboxOperationOptions = {
  * `undefined` must not override a default such as exec's `/workspace` working directory.
  */
 function operationOptions(value: unknown): SandboxOperationOptions {
-  const { abort, ...options } = Object.fromEntries(
-    Object.entries((value ?? {}) as Record<string, unknown>).filter(
-      ([, option]) => option !== undefined,
-    ),
-  );
+  const { abort, ...options } = withoutUnsetOptions((value ?? {}) as Record<string, unknown>);
   if (abort === undefined) {
     return { options, finish() {} };
   }

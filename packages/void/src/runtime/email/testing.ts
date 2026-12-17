@@ -74,12 +74,12 @@ export type { CapturedMessage } from './dev-inbox.ts';
 export interface InboundDeliverOptions {
   from: string;
   to: string;
-  subject?: string;
-  text?: string;
-  html?: string;
-  headers?: Record<string, string>;
+  subject?: string | undefined;
+  text?: string | undefined;
+  html?: string | undefined;
+  headers?: Record<string, string> | undefined;
   /** Override the constructed MIME body. Bytes preferred; strings encoded as UTF-8. */
-  raw?: string | Uint8Array;
+  raw?: string | Uint8Array | undefined;
 }
 
 export interface InboundReplyCapture {
@@ -132,7 +132,7 @@ export interface InboundTestHarnessOptions {
    * local part: `support@mail.acme.com` reaches `support`, and
    * `support+T-42@mail.acme.com` reaches `support+[ticket]` with `T-42`.
    */
-  slug?: string | null;
+  slug?: string | null | undefined;
 }
 
 interface CompiledRoute {

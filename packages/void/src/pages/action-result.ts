@@ -23,7 +23,7 @@ export class VoidActionError extends Error {
     url,
   }: {
     body: unknown;
-    message?: string;
+    message?: string | undefined;
     status: number;
     statusText: string;
     url: string;

@@ -27,7 +27,7 @@ import type {
   LinkStatusOptions,
 } from 'void/pages-client';
 import { RouterContext } from './context.ts';
-import { useNavigation } from './use-navigation.ts';
+import { useNavigation, useNavigationSelection, useNavigationStore } from './use-navigation.ts';
 
 type CommonProps = BaseLinkProps & {
   children?: ReactNode | ((status: LinkStatus) => ReactNode);
@@ -51,24 +51,40 @@ export function useLinkStatus(
     () => matchResolvedLink(router, resolveLink({ href, method, data }), activeMatch),
     [activeMatch, data, href, method, router],
   );
-  return useMatchedLinkStatus(status);
+  return useStatus(status, status.pending(useNavigation()));
+}
+
+/** A visit can change only the Links to its destination, so the others shouldn't recheck. */
+function useLinkPending(match: LinkStatusMatch): boolean {
+  const store = useNavigationStore();
+  const path = match.pendingPath;
+  const subscribe = useCallback(
+    (listener: () => void) =>
+      path === undefined ? undefined : store.subscribePending(path, listener),
+    [path, store],
+  );
+  return useNavigationSelection(store, subscribe, (navigation) => match.pending(navigation));
 }
 
 /** Keeps one object per status value so memoized children and effects skip unchanged updates. */
-function useMatchedLinkStatus(match: LinkStatusMatch): LinkStatus {
+function useStatus(match: LinkStatusMatch, pending: boolean): LinkStatus {
   const { current, active } = match;
-  const pending = match.pending(useNavigation());
   return useMemo(() => ({ current, active, pending }), [active, current, pending]);
 }
 
-function LinkContent({
-  match,
-  render,
-}: {
+type LinkContentProps = {
   match: LinkStatusMatch;
   render: (status: LinkStatus) => JSX.Element;
-}): JSX.Element {
-  const status = useMatchedLinkStatus(match);
+};
+
+function LinkContent({ match, render }: LinkContentProps): JSX.Element {
+  const status = useStatus(match, useLinkPending(match));
+  return useMemo(() => render(status), [render, status]);
+}
+
+/** Render-prop children can act on pending, so it must commit with the visit, as in hooks. */
+function RenderPropLinkContent({ match, render }: LinkContentProps): JSX.Element {
+  const status = useStatus(match, match.pending(useNavigation()));
   return useMemo(() => render(status), [render, status]);
 }
 
@@ -283,8 +299,10 @@ export function Link({
     [style],
   );
 
+  const Content = typeof children === 'function' ? RenderPropLinkContent : LinkContent;
+
   return (
-    <LinkContent
+    <Content
       match={statusMatch}
       render={(status) => {
         const attributes = linkStatusAttributes(status);

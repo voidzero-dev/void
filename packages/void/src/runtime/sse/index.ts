@@ -1,12 +1,12 @@
 export type SseMessage = {
   data?: unknown;
-  event?: string;
-  id?: string;
-  retry?: number;
+  event?: string | undefined;
+  id?: string | undefined;
+  retry?: number | undefined;
 };
 
 export type SseTextMessage = Omit<SseMessage, 'data'> & {
-  data?: string;
+  data?: string | undefined;
 };
 
 export type SseStream = {
@@ -20,14 +20,14 @@ export type SseStream = {
 export type SseKeepAliveOptions =
   | boolean
   | {
-      intervalMs?: number;
-      comment?: string;
+      intervalMs?: number | undefined;
+      comment?: string | undefined;
     };
 
 export type EventStreamOptions = {
-  headers?: HeadersInit;
-  keepAlive?: SseKeepAliveOptions;
-  signal?: AbortSignal;
+  headers?: HeadersInit | undefined;
+  keepAlive?: SseKeepAliveOptions | undefined;
+  signal?: AbortSignal | undefined;
 };
 
 type NormalizedKeepAlive = {
@@ -51,7 +51,8 @@ export function formatSse(message: SseMessage): string {
     id: message.id,
     retry: message.retry,
   };
-  if ('data' in message) {
+  // `undefined` is the same as leaving `data` out, as in `formatSseText`.
+  if (message.data !== undefined) {
     textMessage.data = serializeData(message.data);
   }
   return formatSseText(textMessage);
@@ -78,7 +79,8 @@ export function formatSseText(message: SseTextMessage): string {
     lines.push(`retry: ${retry}`);
   }
 
-  if ('data' in message) {
+  // `undefined` is the same as leaving `data` out. An empty string is still a data line.
+  if (message.data !== undefined) {
     if (typeof message.data !== 'string') {
       throw new Error('sse: data must be a string.');
     }
@@ -274,8 +276,8 @@ function serializeData(data: unknown): string {
   if (typeof data === 'string') {
     return data;
   }
-  if (data === null || data === undefined) {
-    return data === null ? 'null' : throwDataSerializationError(data);
+  if (data === null) {
+    return 'null';
   }
   if (typeof data === 'function' || typeof data === 'symbol') {
     return throwDataSerializationError(data);

@@ -162,9 +162,9 @@ export type RouteQuery = Record<string, RouteQueryValue | ReadonlyArray<RouteQue
  */
 type RouteQueryOptionsForPath<P> = P extends keyof PageQueryMap
   ? Record<never, never> extends PageQueryMap[P]['input']
-    ? { query?: PageQueryMap[P]['input'] }
+    ? { query?: PageQueryMap[P]['input'] | undefined }
     : { query: PageQueryMap[P]['input'] }
-  : { query?: RouteQuery };
+  : { query?: RouteQuery | undefined };
 
 // Compare each query branch with its required shape and keys. Assignability
 // alone can overlook optional fields and infer index signatures.
@@ -182,15 +182,15 @@ type RouteQueryOptions<P, Options = RouteQueryOptionsForPath<P>> = [
 ] extends [never]
   ? Options
   : [Extract<Options, { query: unknown }>] extends [never]
-    ? { query?: never }
+    ? { query?: undefined }
     : { query: never };
 
 export type RouteOptions<P extends RoutePath> = {
-  hash?: string;
-  query?: RouteQueryOptionsForPath<P>['query'];
+  hash?: string | undefined;
+  query?: RouteQueryOptionsForPath<P>['query'] | undefined;
 } & RouteQueryOptions<P> &
   ([RoutePathMap[P]] extends [never]
-    ? { params?: never }
+    ? { params?: undefined }
     : { params: { [K in RoutePathMap[P] & string]: string | number } });
 
 /**

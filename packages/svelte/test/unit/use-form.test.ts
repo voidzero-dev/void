@@ -21,7 +21,7 @@ type TestForm = {
   setError(field: string, message: string): void;
   clearErrors(...fields: Array<string>): void;
   reset(): void;
-  post(): Promise<void>;
+  post(options?: { data?: Record<string, unknown> | undefined }): Promise<void>;
 };
 
 type TestIslandForm = {
@@ -370,6 +370,16 @@ describe('useIslandForm overlapping submits', () => {
 });
 
 describe('useForm edits made during a submit', () => {
+  it('sends the form data when data is set to undefined', async () => {
+    const { form, visits, sent } = mountOverlappingForm();
+    form.data.title = 'Sent';
+    const submit = form.post({ data: undefined });
+    visits[0].resolve({});
+    await submit;
+
+    expect(sent).toEqual([{ title: 'Sent', profile: { name: '' } }]);
+  });
+
   it('sends and saves the values from when the submit started', async () => {
     const { form, visits, sent } = mountOverlappingForm();
     form.data.title = 'Sent';

@@ -18,17 +18,19 @@ type NitroInstance = {
     dev: boolean;
     rootDir: string;
     buildDir: string;
-    exportConditions?: Array<string>;
+    exportConditions?: Array<string> | undefined;
     plugins: Array<string>;
     virtual: Record<string, string | (() => string | Promise<string>)>;
-    rollupConfig?: { plugins?: unknown };
-    buildPlugins?: Array<unknown>;
-    noExternals?: boolean | Array<string | RegExp>;
-    cloudflare?: {
-      nodeCompat?: boolean;
-      wrangler?: { compatibility_flags?: Array<string> };
-    };
-    devServer?: { runner?: string };
+    rollupConfig?: { plugins?: unknown } | undefined;
+    buildPlugins?: Array<unknown> | undefined;
+    noExternals?: boolean | Array<string | RegExp> | undefined;
+    cloudflare?:
+      | {
+          nodeCompat?: boolean | undefined;
+          wrangler?: { compatibility_flags?: Array<string> | undefined } | undefined;
+        }
+      | undefined;
+    devServer?: { runner?: string | undefined } | undefined;
   };
 };
 

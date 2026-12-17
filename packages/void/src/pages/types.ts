@@ -23,7 +23,7 @@ export type PageDefinition = {
   /** Component ID used in page object, e.g. "users/[id]" */
   componentId: string;
   /** Edge caching revalidate TTL in seconds, from .server.ts export */
-  revalidate?: number;
+  revalidate?: number | undefined;
   /** Whether `export const prerender = true/false` is set in server handler */
   prerender?: ExplicitBoolean;
   /** Whether `export const ssr = true/false` is set in server handler */
@@ -35,17 +35,17 @@ export type PageDefinition = {
   renderMode: PageRenderMode;
   shouldPrerender: boolean;
   /** Whether `export function getPrerenderPaths` is defined in server handler */
-  hasGetPrerenderPaths?: boolean;
+  hasGetPrerenderPaths?: boolean | undefined;
   /** Whether this is an island page (.island.tsx/.island.vue) */
-  island?: boolean;
+  island?: boolean | undefined;
   /** Frontmatter metadata extracted from .md files (title, description) */
-  metadata?: { title?: string; description?: string };
+  metadata?: { title?: string | undefined; description?: string | undefined } | undefined;
   /** Whether the page component exports `clientProps`, so client navigations skip its loader */
-  clientProps?: boolean;
+  clientProps?: boolean | undefined;
   /** Named layout selection: "name", "!name", or false */
-  layout?: string | false;
+  layout?: string | false | undefined;
   /** Environment from a `.dev` / `.prod` file suffix. Unset means both. */
-  env?: RouteEnvironment;
+  env?: RouteEnvironment | undefined;
 };
 
 export type LayoutDefinition = {
@@ -54,7 +54,7 @@ export type LayoutDefinition = {
   /** Layout file relative path, e.g. "layout.vue" or "users/layout.vue" */
   filePath: string;
   /** Whether this is an island layout (layout.island.tsx/.island.vue) */
-  island?: boolean;
+  island?: boolean | undefined;
 };
 
 export type NamedLayoutDefinition = {
@@ -63,15 +63,15 @@ export type NamedLayoutDefinition = {
   directory: string;
   /** File path relative to pages/, e.g. "_layouts/home.vue" */
   filePath: string;
-  island?: boolean;
+  island?: boolean | undefined;
 };
 
 export type PageScanResult = {
   pages: Array<PageDefinition>;
   layouts: Array<LayoutDefinition>;
   namedLayouts: Array<NamedLayoutDefinition>;
-  boundaries?: Array<PageBoundaryDefinition>;
-  misplacedMiddleware?: Array<string>;
+  boundaries?: Array<PageBoundaryDefinition> | undefined;
+  misplacedMiddleware?: Array<string> | undefined;
 };
 
 export type PageBoundaryDefinition = {
@@ -80,7 +80,7 @@ export type PageBoundaryDefinition = {
   componentId: string;
   filePath: string;
   /** Optional `.server` companion that exports `head()`, relative to pages/. */
-  serverPath?: string;
+  serverPath?: string | undefined;
 };
 
 /**
@@ -101,7 +101,7 @@ export type DevCssAsset = {
   /** Vite client URL used to request the CSS module. */
   url: string;
   /** Vite dev style id used by the client to adopt/update SSR-inlined styles. */
-  id?: string;
+  id?: string | undefined;
   /** CSS bytes returned by Vite's client environment transform with ?inline. */
   css: string;
 };

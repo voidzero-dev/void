@@ -10,6 +10,7 @@ import {
   isEqualFormValue,
   parseFormResetArgs,
   submitAction,
+  withoutUnsetOptions,
 } from 'void/pages-client';
 import type {
   FormResetOptions,
@@ -153,7 +154,7 @@ export function useForm(
         {
           method,
           data: submittedData,
-          ...opts,
+          ...withoutUnsetOptions(opts),
         },
         options,
       );

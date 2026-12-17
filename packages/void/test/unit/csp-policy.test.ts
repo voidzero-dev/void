@@ -100,6 +100,14 @@ describe('csp config validation', () => {
     ).toEqual([]);
   });
 
+  // void.config.ts drops such keys when it loads; middleware can still set one.
+  it('keeps the baseline for a directive set to undefined', () => {
+    const csp = { directives: { imgSrc: undefined, frameSrc: ['https://example.com'] } };
+    const [, value] = cspHeader(csp, { nonce: NONCE });
+    expect(value).toContain("img-src 'self' data: blob:;");
+    expect(value).toContain('frame-src https://example.com;');
+  });
+
   it("fails the build on Hono's NONCE, a nonce source or a source with a separator", () => {
     const NONCE_FN = () => "'nonce-x'";
     expect(() =>

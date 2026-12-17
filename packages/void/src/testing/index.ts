@@ -33,14 +33,14 @@ export type { TestConnectOptions } from './rooms.ts';
 
 export type TestEnvOptions = {
   /** Project root. Defaults to `process.cwd()`. */
-  root?: string;
+  root?: string | undefined;
   /** Plain values or bindings to add to the env. They replace detected bindings of the same name. */
-  vars?: Record<string, unknown>;
+  vars?: Record<string, unknown> | undefined;
   /**
    * Build the app's rooms so `room()` can connect to them. Off by default because the first
    * test file after a change to the rooms waits for the build. The build is cached.
    */
-  rooms?: boolean;
+  rooms?: boolean | undefined;
 };
 
 /** WebSocket route patterns from `.void/routes.d.ts`, or any string before types are generated. */
@@ -71,7 +71,7 @@ export type TestRoomOptions<P extends TestRoomPath> =
         /** Route parameters. They pick the room instance, as in `getRoom()`. */
         params: ParamsOf<P>;
       }
-    : { params?: P extends keyof WebSocketRouteMap ? never : Record<string, string> };
+    : { params?: (P extends keyof WebSocketRouteMap ? never : Record<string, string>) | undefined };
 
 export type TestConnection<P extends TestRoomPath> = {
   /** Events the room sent to this connection, including broadcasts, in order. */
@@ -97,9 +97,9 @@ export type TestRoom<P extends TestRoomPath> = {
 
 export type TestRunOptions = {
   /** The user that `getUser()` returns. Defaults to the session's user. */
-  user?: AuthUser | null;
+  user?: AuthUser | null | undefined;
   /** The state that `getSession()` returns. */
-  session?: AuthState | null;
+  session?: AuthState | null | undefined;
 };
 
 export type TestEnv = {

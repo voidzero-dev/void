@@ -56,15 +56,15 @@ type PagesPluginContext = {
 /** The `prefetch` option of a framework adapter plugin. */
 export type PrefetchConfig = {
   /** How a Link without its own `prefetch` prop prefetches. Accepts the same values. */
-  defaultStrategy?: LinkPrefetchValue;
-  hoverDelay?: number;
-  cacheFor?: CacheForInput;
+  defaultStrategy?: LinkPrefetchValue | undefined;
+  hoverDelay?: number | undefined;
+  cacheFor?: CacheForInput | undefined;
   /**
    * A browser module whose default export is a factory for the `context` each page's
    * `prefetch` receives. A relative path resolves from the project root; a bare specifier
    * names a package. Its result is merged after those of data integrations.
    */
-  context?: string;
+  context?: string | undefined;
 };
 
 /** Options of a framework adapter's pages plugin. */
@@ -161,10 +161,10 @@ function prefetchContextLoader(
 
 type CreatePagesPluginOptions = {
   name: string;
-  root?: string;
+  root?: string | undefined;
   /** The adapter's `prefetch.context` option. */
-  prefetchContext?: string;
-  deployRecovery?: boolean;
+  prefetchContext?: string | undefined;
+  deployRecovery?: boolean | undefined;
   generateRenderer: (scan: PageScanResult, isDev: boolean) => string;
   generateClient: (
     scan: PageScanResult,

@@ -1,13 +1,13 @@
 export type PutOptions = {
-  ttl?: number;
-  expiration?: number;
-  metadata?: Record<string, unknown>;
+  ttl?: number | undefined;
+  expiration?: number | undefined;
+  metadata?: Record<string, unknown> | undefined;
 };
 
 export type ListOptions = {
-  prefix?: string;
-  limit?: number;
-  cursor?: string;
+  prefix?: string | undefined;
+  limit?: number | undefined;
+  cursor?: string | undefined;
 };
 
 export type ListKey<M = unknown> = {

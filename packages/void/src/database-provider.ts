@@ -3,8 +3,8 @@ export type DatabaseProviderDialect = 'postgresql' | 'mysql';
 export type DatabaseProvisionOptions = {
   name: string;
   dialect: DatabaseProviderDialect;
-  region?: string;
-  signal?: AbortSignal;
+  region?: string | undefined;
+  signal?: AbortSignal | undefined;
 };
 
 export type DatabaseProvisionResult = {
@@ -14,9 +14,9 @@ export type DatabaseProvisionResult = {
    * @deprecated Void does not read this field. Put a provider console link in
    * `dashboardUrl` instead. Removed in the next major version.
    */
-  projectId?: string;
+  projectId?: string | undefined;
   /** Provider console URL that `void db connect` prints after provisioning. */
-  dashboardUrl?: string;
+  dashboardUrl?: string | undefined;
 };
 
 export type DatabaseProviderAdapter = {
