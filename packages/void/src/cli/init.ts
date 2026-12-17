@@ -2503,35 +2503,41 @@ const ASTRO_ADAPTER_DEPENDENCIES = {
   wrangler: astroCloudflare.peerDependencies.wrangler,
 };
 
-/** Whether the project has a stable release of `name` installed that is in `range`. */
-function installedInRange(root: string, name: string, range: string): boolean {
+/**
+ * Whether the project runs on a stable release of `name` in `range`, and an install keeps it
+ * there. `spec` is what package.json asks for, and init reads a version or a caret range in it.
+ * The project runs on the installed release, which has to be in `spec` unless `spec` names no
+ * version, as a tag or a catalog entry does. Without an install, it runs on the version in `spec`.
+ */
+function releaseFits(root: string, name: string, range: string, spec = ''): boolean {
   const directory = findInstalledPackage(name, root);
-  const release = directory ? String(readPackageJson(directory)?.version) : '';
+  const [, caret, wanted = ''] = /^(\^?)(\d+\.\d+\.\d+)$/.exec(spec) ?? [];
+  const release = directory ? String(readPackageJson(directory)?.version) : wanted;
   const version = release.includes('-') ? null : parseVersion(release);
-  return version !== null && satisfiesRange(version, range);
+  if (version === null || !satisfiesRange(version, range)) {
+    return false;
+  }
+  return release === wanted || !/\d/.test(spec) || (caret === '^' && satisfiesRange(version, spec));
 }
 
 /**
  * Whether init can tell that the app loads the Astro config in its root, on packages that the
- * adapter runs on. A script can pass another config to Astro, and an install changes the adapter
- * to the release that package.json asks for.
+ * adapter runs on. A script can pass another config or root to Astro.
  */
 function canSetUpAstroAdapter(root: string): boolean {
   const pkg = readPackageJson(root) ?? {};
   const peers = astroCloudflare.peerDependencies;
   const declared = getPackageDependencies(pkg, DEPENDENCY_FIELDS);
-  const adapter = declared[astroCloudflare.name];
-  const adapterFits =
-    installedInRange(root, astroCloudflare.name, `^${ASTRO_ADAPTER_MAJOR}.0.0`) &&
-    (/\d+/.exec(adapter)?.[0] ?? ASTRO_ADAPTER_MAJOR) === ASTRO_ADAPTER_MAJOR;
+  const fits = (name: string, range: string) => releaseFits(root, name, range, declared[name]);
   const otherConfig = Object.values(asRecord(pkg.scripts) ?? {}).some(
-    (script) => typeof script === 'string' && /\bastro\b.*\s--(config|root)\b/.test(script),
+    (script) => typeof script === 'string' && /\bastro\b.*--(config|root)\b/.test(script),
   );
   return (
     !otherConfig &&
-    installedInRange(root, 'astro', peers.astro) &&
-    (adapter === undefined || adapterFits) &&
-    (declared.wrangler === undefined || installedInRange(root, 'wrangler', peers.wrangler))
+    fits('astro', peers.astro) &&
+    (!(astroCloudflare.name in declared) ||
+      fits(astroCloudflare.name, `^${ASTRO_ADAPTER_MAJOR}.0.0`)) &&
+    (!('wrangler' in declared) || fits('wrangler', peers.wrangler))
   );
 }
 
@@ -2548,13 +2554,10 @@ function setupExistingAstroProject(
   const file = ASTRO_CONFIG_FILES.find((candidate) => existsSync(join(root, candidate)));
   const original = file ? readFileSync(join(root, file), 'utf8') : '';
   const patched = file ? patchAstroConfig(file, original) : undefined;
-  const declared = getPackageDependencies(readPackageJson(root) ?? {}, DEPENDENCY_FIELDS);
-  // Nothing to add: the config has the setup, and package.json has the adapter.
-  const complete = patched === original && astroCloudflare.name in declared;
-  const updated = complete || canSetUpAstroAdapter(root) ? patched : undefined;
+  const updated = canSetUpAstroAdapter(root) ? patched : undefined;
   const dependencyAdded = ensureExistingProjectPackage(root, report, {
     plainViteSetup: false,
-    devDependencies: updated === undefined || complete ? {} : ASTRO_ADAPTER_DEPENDENCIES,
+    devDependencies: updated === undefined ? {} : ASTRO_ADAPTER_DEPENDENCIES,
   });
   if (!file || updated === undefined) {
     noteManualFrameworkConfigSetup(framework);

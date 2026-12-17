@@ -5,13 +5,14 @@ const HELPER = "import { defineConfig } from 'astro/config';\n";
 const ADAPTER = "import cloudflare from '@astrojs/cloudflare';\n";
 const PLUGIN = "import { voidPlugin } from 'void';\n";
 
-function patch(code: string, file = 'astro.config.mjs'): string | undefined {
-  return patchAstroConfig(file, code);
+function patch(code: string): string | undefined {
+  return patchAstroConfig('astro.config.mjs', code);
 }
 
-/** A config with Astro's helper and the adapter's import, after the statements in `before`. */
+/** A config with these keys after the statements in `before`, and the adapter's import if it calls the adapter. */
 function config(keys: string, before = ''): string {
-  return `${ADAPTER}${HELPER}${before}export default defineConfig({ ${keys} });\n`;
+  const adapter = /cloudflare\(/.test(keys + before) ? ADAPTER : '';
+  return `${adapter}${HELPER}${before}export default defineConfig({ ${keys} });\n`;
 }
 
 it('adds the adapter and voidPlugin() to the config of a new Astro app', () => {
@@ -62,6 +63,19 @@ it.each([
   expect(patch(patched ?? '')).toBe(patched);
 });
 
+it.each([
+  [
+    'the adapter',
+    `import type Adapter from '@astrojs/cloudflare';\n${config('adapter: cloudflare()')}`,
+  ],
+  [
+    'the helper',
+    config('').replace('{ defineConfig', '{ type defineConfig as Define, defineConfig'),
+  ],
+])('reads the import of %s past a type-only import of it', (_, code) => {
+  expect(patchAstroConfig('astro.config.ts', code)).toContain("cloudflare({ configPath: '");
+});
+
 it('leaves the config of the guide as it is', () => {
   expect(patch(ASTRO_CONFIG)).toBe(ASTRO_CONFIG);
 });
@@ -72,17 +86,23 @@ it.each([
   ['a config in a variable', `${HELPER}const config = defineConfig({});\nexport default config;`],
   ['a second default export', `${config('')}export default {};\n`],
   ['a spread', config('...shared', 'const shared = {};\n')],
-  ['a computed key', config("['adapter']: cloudflare()")],
+  ['a computed key', config("['site']: 'https://example.com'")],
   ['a __proto__ entry', config('__proto__: shared', 'const shared = {};\n')],
   ['another adapter', config('adapter: node()', "import node from '@astrojs/node';\n")],
   ['an adapter in a variable', config('adapter', 'const adapter = cloudflare();\n')],
-  ['an adapter made with new', config('adapter: new cloudflare')],
+  ['an adapter made with new', config('adapter: new cloudflare', ADAPTER)],
   [
     'adapter options in a variable',
     config('adapter: cloudflare(options)', 'const options = {};\n'),
   ],
   ['a spread in the adapter options', config('adapter: cloudflare({ ...{} })')],
   ['another Wrangler file', config("adapter: cloudflare({ configPath: './wrangler.jsonc' })")],
+  [
+    'the adapter as an integration',
+    config('integrations: [cf()]', ADAPTER.replace(' cloudflare ', ' cf ')),
+  ],
+  ['a root of its own', config("root: './site'")],
+  ['a root for Vite', config("vite: { root: 'site' }")],
   ['a name cloudflare in use', `${HELPER}const cloudflare = 1;\nexport default defineConfig({});`],
   ['a Vite config in a variable', config('vite: shared', 'const shared = {};\n')],
   ['a plugin list in a variable', config('vite: { plugins }', 'const plugins = [];\n')],
@@ -91,14 +111,4 @@ it.each([
   ['a name voidPlugin in use', config('', 'const voidPlugin = 1;\n')],
 ])('returns undefined for %s', (_, code) => {
   expect(patch(code)).toBeUndefined();
-});
-
-it('takes no type-only import for the adapter or the plugin', () => {
-  const adapter = `import type cloudflare from '@astrojs/cloudflare';\n${HELPER}export default defineConfig({});\n`;
-  const plugin = config(
-    'vite: { plugins: [voidPlugin()] }',
-    "import { type voidPlugin } from 'void';\n",
-  );
-  expect(patch(adapter, 'astro.config.ts')).toBeUndefined();
-  expect(patch(plugin, 'astro.config.ts')).toBeUndefined();
 });

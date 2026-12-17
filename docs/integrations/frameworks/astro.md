@@ -13,7 +13,7 @@ Use [Astro 7 or later](https://astro.build/blog/astro-7/). The setup below uses 
 
 In an existing Astro app, [`void init`](../../reference/cli/setup.md#void-init) does steps 2 to 4 for you. It edits an Astro config in the standard form: `export default defineConfig({ ... })` with the helper from `astro/config`, where `adapter` is unset or a `cloudflare()` call and `vite.plugins` is unset or an array.
 
-For any other config, and for an app without a config file, init prints the config of step 3 for you to apply. It does the same when a script passes `--config` or `--root` to Astro, and when your installed Astro or `@astrojs/cloudflare` is not a release that the steps below work with.
+For any other config, and for an app without a config file, init prints the config of step 3 for you to apply. It does the same when the app's root or config is elsewhere, through `root` in the config or `--root` or `--config` in a script. It does so too when the Astro or `@astrojs/cloudflare` release that you have installed, or that package.json asks for, is not one that the steps below work with.
 
 Init reads your Astro config and no other file. If an integration or another module of yours registers `voidPlugin()` or sets the adapter, check after init that your app gets each one once.
 
@@ -42,6 +42,8 @@ export default defineConfig({
   vite: { plugins: [voidPlugin()] },
 });
 ```
+
+The adapter prerenders pages in workerd, where Node.js modules such as `node:fs` are missing. If a page of an existing site needs one while it prerenders, pass `prerenderEnvironment: 'node'` to `cloudflare()`. Pages then cannot import `cloudflare:workers` while they prerender.
 
 ### 4. Create `void.config.ts`
 

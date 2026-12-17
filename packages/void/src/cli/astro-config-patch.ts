@@ -71,7 +71,8 @@ function prepend(ms: MagicString, code: string, container: Node, added: Array<st
 /**
  * Add the Cloudflare adapter and `voidPlugin()` to an Astro config in the standard form:
  * `export default defineConfig({ ... })` with Astro's own helper and plain keys. The adapter is
- * absent or a `cloudflare()` call, and `vite.plugins` is absent or an array.
+ * absent or a `cloudflare()` call, `vite.plugins` is absent or an array, and the app's root is the
+ * folder of the config, where Void writes the file that the adapter reads.
  *
  * Returns the code as it is when both are set up. Returns `undefined` for every other form, where
  * init cannot tell which adapter or plugins the app runs with, so the caller prints the manual step.
@@ -106,16 +107,14 @@ export function patchAstroConfig(filePath: string, code: string): string | undef
   const addedKeys: Array<string> = [];
 
   const adapter = keys.get('adapter');
-  const cloudflare = local(ADAPTER);
   if (!adapter) {
-    if (!cloudflare && usesName(program, 'cloudflare')) {
+    // The file may load the adapter in a way that init does not follow, such as an integration.
+    if (code.includes(ADAPTER) || usesName(program, 'cloudflare')) {
       return undefined;
     }
-    if (!cloudflare) {
-      addedImports.push(`import cloudflare from '${ADAPTER}';`);
-    }
-    addedKeys.push(`adapter: ${cloudflare ?? 'cloudflare'}({ configPath: '${CONFIG_PATH}' })`);
-  } else if (!calls(adapter, cloudflare)) {
+    addedImports.push(`import cloudflare from '${ADAPTER}';`);
+    addedKeys.push(`adapter: cloudflare({ configPath: '${CONFIG_PATH}' })`);
+  } else if (!calls(adapter, local(ADAPTER))) {
     return undefined;
   } else if (!adapter.arguments?.length) {
     ms.appendLeft(adapter.end - 1, `{ configPath: '${CONFIG_PATH}' }`);
@@ -135,6 +134,10 @@ export function patchAstroConfig(filePath: string, code: string): string | undef
   const viteKeys = vite ? entries(vite) : new Map<string, Node>();
   const plugins = viteKeys?.get('plugins');
   if (!viteKeys || (plugins && plugins.type !== 'ArrayExpression')) {
+    return undefined;
+  }
+  // Void writes the file that the adapter reads next to this config, and not into another root.
+  if (keys.has('root') || viteKeys.has('root')) {
     return undefined;
   }
   const voidPlugin = local('void', 'voidPlugin');

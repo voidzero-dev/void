@@ -1637,6 +1637,8 @@ const SUPPORTED_ASTRO = /\d+\.\d+\.\d+/.exec(astroCloudflare.peerDependencies.as
 type AstroApp = {
   /** The packages in `node_modules`, as an install leaves them. */
   installed?: Record<string, string>;
+  /** The range of Astro that package.json asks for. */
+  astro?: string;
   devDependencies?: Record<string, string>;
   build?: string;
   /** The content of `astro.config.mjs`, or an empty string for an app without one. */
@@ -1648,7 +1650,7 @@ function writeAstroApp(root: string, app: AstroApp): void {
     name: 'astro-app',
     private: true,
     scripts: { build: app.build ?? 'astro build' },
-    dependencies: { astro: '*' },
+    dependencies: { astro: app.astro ?? '*' },
     devDependencies: app.devDependencies,
   };
   writeFileSync(join(root, 'package.json'), JSON.stringify(manifest, null, 2) + '\n');
@@ -3489,6 +3491,14 @@ jobs:
     ['its Astro is older than the adapter runs on', { installed: { astro: '1.0.0' } }],
     ['its Astro is a prerelease', { installed: { astro: `${SUPPORTED_ASTRO}-beta.1` } }],
     [
+      'package.json asks for a range of Astro that init does not read',
+      { astro: '>=1.0.0-beta.0 <1.1.0' },
+    ],
+    [
+      'package.json asks for such a range, and no Astro is installed',
+      { installed: {}, astro: `^${SUPPORTED_ASTRO}+build.1 || ^1.0.0` },
+    ],
+    [
       'package.json asks for another major of the adapter',
       { installed: installedAdapter, devDependencies: { [ASTRO_ADAPTER]: '^999.0.0' } },
     ],
@@ -3506,7 +3516,15 @@ jobs:
         devDependencies: { wrangler: '^1.0.0' },
       },
     ],
-    ['a script passes another config to Astro', { build: 'astro build --config site.config.mjs' }],
+    [
+      'a script passes another config to Astro, whatever the config in the root holds',
+      {
+        installed: installedAdapter,
+        devDependencies: declaredAdapter,
+        build: 'astro build "--config=site.config.mjs"',
+        config: ASTRO_CONFIG,
+      },
+    ],
     ['a script passes another root to Astro', { build: 'astro check && astro build --root site' }],
     ['it has no config file', { config: '' }],
     [
@@ -3545,7 +3563,17 @@ jobs:
   it('adds nothing to an Astro app that has the setup', async () => {
     const root = mkdtempSync(join(tmpdir(), 'void-init-'));
     try {
-      writeAstroApp(root, { installed: {}, devDependencies: { [ASTRO_ADAPTER]: '*' }, config: '' });
+      // Nothing is installed: init goes by the ranges, which start at releases that fit.
+      const devDependencies = {
+        ...declaredAdapter,
+        wrangler: astroCloudflare.peerDependencies.wrangler,
+      };
+      writeAstroApp(root, {
+        installed: {},
+        astro: `^${SUPPORTED_ASTRO}`,
+        devDependencies,
+        config: '',
+      });
       writeFileSync(join(root, 'astro.config.ts'), ASTRO_CONFIG);
       mockSelect.mockResolvedValueOnce('none');
       mockConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
@@ -3554,7 +3582,7 @@ jobs:
 
       expect(readFileSync(join(root, 'astro.config.ts'), 'utf8')).toBe(ASTRO_CONFIG);
       expect(JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).devDependencies).toEqual({
-        [ASTRO_ADAPTER]: '*',
+        ...devDependencies,
         void: expect.any(String),
       });
       expect(mockNote).not.toHaveBeenCalledWith(expect.anything(), 'Manual Astro config step');
