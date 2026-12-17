@@ -208,16 +208,24 @@ export async function provisionProjectSandboxController(input: {
  * the project's controller to its setup. A project's first Sandbox deploy
  * creates the project's controller, which has no live Sandboxes yet.
  */
+/**
+ * The controllers a deployment binds: its Worker binds `deployment`, a
+ * candidate while the image or setup differs from the live one, and custom
+ * Durable Object hosts bind `project`, the controller that serves the live app.
+ */
+export type DeploymentSandboxControllers = Readonly<{ deployment: string; project: string }>;
+
 export async function provisionDeploymentSandboxController(
   input: Parameters<typeof provisionProjectSandboxController>[0],
-): Promise<string> {
+): Promise<DeploymentSandboxControllers> {
   const controller = await claimProjectSandboxController(
     input.db,
     input.projectId,
     input.deploymentId,
   );
   if (controller === input.deploymentId) {
-    return provisionProjectSandboxController(input);
+    const project = await provisionProjectSandboxController(input);
+    return { deployment: project, project };
   }
   const settings = await readSettings(
     input.accountId,
@@ -234,7 +242,7 @@ export async function provisionDeploymentSandboxController(
     input.sandbox,
   );
   if (settings && configurationMatches(settings, input.apiService, expected)) {
-    return controller;
+    return { deployment: controller, project: controller };
   }
   await provisionSandboxController({
     accountId: input.accountId,
@@ -249,7 +257,7 @@ export async function provisionDeploymentSandboxController(
     },
     sandbox: input.sandbox,
   });
-  return input.deploymentId;
+  return { deployment: input.deploymentId, project: controller };
 }
 
 type ProjectSandboxControllerEnv = Pick<

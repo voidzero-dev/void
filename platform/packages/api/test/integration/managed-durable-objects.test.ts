@@ -48,6 +48,7 @@ import {
   storeDurableObjectSnapshot,
 } from '../../src/provisioning/durable-objects.ts';
 import { SNAPSHOT_PUT_ATTEMPTS, untilAborted } from '../../src/provisioning/durable-snapshot.ts';
+import { sandboxControllerWorkerName } from '../../src/provisioning/sandbox-controller.ts';
 // oxlint-disable-next-line import/no-namespace -- The test stands in for the Workflows API.
 import * as workflows from '../../src/provisioning/workflows.ts';
 import {
@@ -476,6 +477,41 @@ describe('managed native Durable Objects', () => {
     expect(names.indexOf('worker_upload')).toBeLessThan(names.indexOf('snapshot'));
     expect(names.indexOf('snapshot')).toBeLessThan(names.indexOf('snapshot_done'));
     expect(names.indexOf('snapshot_done')).toBeLessThan(names.indexOf('worker_upload_done'));
+  });
+
+  it('binds class hosts to the project Sandbox controller when a deploy changes the image', async () => {
+    const sandbox = (image: string): NonNullable<DeployManifest['sandbox']> => ({
+      controllerProtocol: 2,
+      bindingName: 'SANDBOX',
+      className: 'Sandbox',
+      containerName: 'void-sandbox',
+      image: `registry.cloudflare.com/account/code-sandbox@sha256:${image.repeat(64)}`,
+      instanceType: 'lite',
+      maxInstances: 20,
+      migrations: [{ tag: 'sandbox-v1', newSqliteClasses: ['Sandbox'] }],
+    });
+    const first = await deploy('one', [binding], { sandbox: sandbox('a') });
+    expect(first.id).toBeDefined();
+    // A new image prerenders with a candidate controller of its own.
+    const second = await deploy('two', [binding], { sandbox: sandbox('b') });
+    expect(second.id).toBeDefined();
+
+    const host = provider.state.hostScripts.get(
+      await durableObjectWorkerName(project.id, binding.className),
+    );
+    const projectController = sandboxControllerWorkerName(project.id, first.id!);
+    expect(host?.bindings.find(({ name }) => name === '__VOID_SANDBOX')?.service).toBe(
+      projectController,
+    );
+    expect(
+      provider.state.hostScripts
+        .get(`user-${project.slug}-${second.id}`)
+        ?.bindings.find(({ name }) => name === '__VOID_SANDBOX')?.service,
+    ).toBe(projectController);
+    // Nothing binds the candidate once the deploy is live, so it is deleted.
+    expect(
+      provider.state.hostScripts.has(sandboxControllerWorkerName(project.id, second.id!)),
+    ).toBe(false);
   });
 
   it('does not report a release snapshot for an ordinary app', async () => {
