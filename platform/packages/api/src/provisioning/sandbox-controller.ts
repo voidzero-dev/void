@@ -1,4 +1,5 @@
 import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { DEFAULT_DISPATCH_NAMESPACE } from '../constants.ts';
 import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import type { SandboxConcurrencyCounter } from '../sandbox-concurrency-counter.ts';
@@ -17,6 +18,7 @@ import {
 const CONTROLLER_CLASS = 'SandboxController';
 const CONTROLLER_BINDING = 'SANDBOX';
 const OWNER_BINDING = '__VOID_SANDBOX_OWNER';
+const SANDBOX_SERVICE_BINDING = '__VOID_SANDBOX';
 
 export type SandboxControllerIdentity = Readonly<{
   projectId: string;
@@ -197,72 +199,221 @@ export async function provisionProjectSandboxController(input: {
 }
 
 /**
- * Points the project's controller at `deployment`'s image and instance type
- * when that deployment uses it, as after a rollback or a failed deploy.
- * Returns false for a deployment that has its own, older controller.
+ * Provisions the controller a new deployment binds at upload, and returns the
+ * deployment id that names it. A deploy never changes the controller live
+ * Sandboxes run in: when the project's controller already runs this
+ * deployment's setup, the deployment binds it; otherwise the deployment gets
+ * a candidate controller of its own for prerendering, and its cutover moves
+ * the project's controller to its setup. A project's first Sandbox deploy
+ * creates the project's controller, which has no live Sandboxes yet.
  */
-export async function restoreProjectSandboxController(
-  env: Pick<
-    ApiEnv['Bindings'],
-    'CF_ACCOUNT_ID' | 'CF_API_TOKEN' | 'SANDBOX_CONTROL_SERVICE' | 'SANDBOX_CONCURRENCY_COUNTER'
-  >,
-  db: Db,
-  project: Readonly<{
-    id: string;
-    user_id: string;
-    slug: string;
-    sandbox_controller_deployment_id: string | null;
-  }>,
-  deployment: Readonly<{ id: string; manifest: DeployManifest | null }>,
-): Promise<boolean> {
-  const sandbox = deployment.manifest?.sandbox;
-  if (
-    !sandbox ||
-    !project.sandbox_controller_deployment_id ||
-    sandboxControllerDeploymentId(deployment) !== project.sandbox_controller_deployment_id
-  ) {
-    return false;
+export async function provisionDeploymentSandboxController(
+  input: Parameters<typeof provisionProjectSandboxController>[0],
+): Promise<string> {
+  const controller = await claimProjectSandboxController(
+    input.db,
+    input.projectId,
+    input.deploymentId,
+  );
+  if (controller === input.deploymentId) {
+    return provisionProjectSandboxController(input);
   }
-  await provisionProjectSandboxController({
-    accountId: env.CF_ACCOUNT_ID,
-    apiToken: env.CF_API_TOKEN,
-    apiService: env.SANDBOX_CONTROL_SERVICE ?? 'void-api',
-    counters: env.SANDBOX_CONCURRENCY_COUNTER,
-    db,
-    projectId: project.id,
-    deploymentId: deployment.id,
-    userId: project.user_id,
-    slug: project.slug,
-    sandbox,
+  const settings = await readSettings(
+    input.accountId,
+    input.apiToken,
+    sandboxControllerWorkerName(input.projectId, controller),
+  );
+  const expected = await expectedControllerText(
+    {
+      projectId: input.projectId,
+      deploymentId: controller,
+      userId: input.userId,
+      slug: input.slug,
+    },
+    input.sandbox,
+  );
+  if (settings && configurationMatches(settings, input.apiService, expected)) {
+    return controller;
+  }
+  await provisionSandboxController({
+    accountId: input.accountId,
+    apiToken: input.apiToken,
+    apiService: input.apiService,
+    counters: input.counters,
+    identity: {
+      projectId: input.projectId,
+      deploymentId: input.deploymentId,
+      userId: input.userId,
+      slug: input.slug,
+    },
+    sandbox: input.sandbox,
   });
-  return true;
+  return input.deploymentId;
+}
+
+type ProjectSandboxControllerEnv = Pick<
+  ApiEnv['Bindings'],
+  | 'CF_ACCOUNT_ID'
+  | 'CF_API_TOKEN'
+  | 'DISPATCH_NAMESPACE'
+  | 'SANDBOX_CONTROL_SERVICE'
+  | 'SANDBOX_CONCURRENCY_COUNTER'
+>;
+
+/**
+ * Cutover and rollback, under the project lock: moves the project's
+ * controller to `deployment`'s setup and owner, which restarts running
+ * containers when the image or instance type differs. A deployment that
+ * prerendered with a candidate controller is bound to the project's
+ * controller instead, and its candidate is deleted. A deployment from before
+ * per-project controllers keeps its own and changes nothing.
+ */
+export async function reconcileProjectSandboxController(
+  env: ProjectSandboxControllerEnv,
+  db: Db,
+  projectId: string,
+  deploymentId: string | null,
+  manifest: DeployManifest | null,
+  recordUndo?: (undo: () => Promise<void>) => void,
+): Promise<void> {
+  const sandbox = manifest?.sandbox;
+  if (!deploymentId || !sandbox || !isManagedSandbox(manifest)) {
+    return;
+  }
+  const [project] = await db
+    .select({
+      user_id: projects.user_id,
+      slug: projects.slug,
+      active_deployment_id: projects.active_deployment_id,
+      controller: projects.sandbox_controller_deployment_id,
+    })
+    .from(projects)
+    .where(eq(projects.id, projectId))
+    .limit(1);
+  const controller = project?.controller;
+  if (!project || !controller) {
+    return;
+  }
+  const candidate = sandbox.runtime?.controller === deploymentId && deploymentId !== controller;
+  if (!candidate && sandboxControllerDeploymentId({ id: deploymentId, manifest }) !== controller) {
+    return;
+  }
+  const provision = (id: string, setup: NonNullable<DeployManifest['sandbox']>) =>
+    provisionProjectSandboxController({
+      accountId: env.CF_ACCOUNT_ID,
+      apiToken: env.CF_API_TOKEN,
+      apiService: env.SANDBOX_CONTROL_SERVICE ?? 'void-api',
+      counters: env.SANDBOX_CONCURRENCY_COUNTER,
+      db,
+      projectId,
+      deploymentId: id,
+      userId: project.user_id,
+      slug: project.slug,
+      sandbox: setup,
+    });
+  if (recordUndo && project.active_deployment_id && project.active_deployment_id !== deploymentId) {
+    const [active] = await db
+      .select({ id: deployments.id, manifest: deployments.manifest })
+      .from(deployments)
+      .where(
+        and(
+          eq(deployments.id, project.active_deployment_id),
+          eq(deployments.project_id, projectId),
+        ),
+      )
+      .limit(1);
+    const live = active?.manifest ? (JSON.parse(active.manifest) as DeployManifest) : null;
+    if (
+      active &&
+      live?.sandbox &&
+      sandboxControllerDeploymentId({ id: active.id, manifest: live }) === controller
+    ) {
+      const setup = live.sandbox;
+      recordUndo(async () => {
+        await provision(active.id, setup);
+      });
+    }
+  }
+  await provision(deploymentId, sandbox);
+  if (!candidate) {
+    return;
+  }
+  // Each step repeats safely, and the manifest moves last: a failure leaves
+  // the deployment naming its candidate, so a replayed cutover redoes them.
+  await bindWorkerToSandboxController(
+    env,
+    `user-${project.slug}-${deploymentId}`,
+    sandboxControllerWorkerName(projectId, controller),
+  );
+  await deleteSandboxController(
+    env.CF_ACCOUNT_ID,
+    env.CF_API_TOKEN,
+    projectId,
+    deploymentId,
+    sandbox,
+    env.SANDBOX_CONCURRENCY_COUNTER,
+    db,
+  );
+  await db
+    .update(deployments)
+    .set({
+      manifest: sql`jsonb_set(${deployments.manifest}::jsonb, '{sandbox,runtime,controller}', to_jsonb(${controller}::text))::text`,
+    })
+    .where(eq(deployments.id, deploymentId));
 }
 
 /**
- * Points the project's controller back at its live deployment's image, after
- * a deployment that moved it at upload failed, was canceled or was abandoned.
+ * Points a deployment's Worker at another controller, through a settings
+ * PATCH that keeps every other binding as it is (no code upload).
  */
-export async function restoreLiveProjectSandboxController(
-  env: Parameters<typeof restoreProjectSandboxController>[0],
-  db: Db,
-  project: Parameters<typeof restoreProjectSandboxController>[2] &
-    Readonly<{ status: string; active_deployment_id: string | null }>,
+async function bindWorkerToSandboxController(
+  env: Pick<ApiEnv['Bindings'], 'CF_ACCOUNT_ID' | 'CF_API_TOKEN' | 'DISPATCH_NAMESPACE'>,
+  workerName: string,
+  controllerWorkerName: string,
 ): Promise<void> {
-  if (project.status !== 'active' || !project.active_deployment_id) {
+  const scriptUrl = `${CF_API_BASE}/${env.CF_ACCOUNT_ID}/workers/dispatch/namespaces/${env.DISPATCH_NAMESPACE ?? DEFAULT_DISPATCH_NAMESPACE}/scripts/${workerName}`;
+  const bindings = await cfFetch<ReadonlyArray<{ name: string; type: string; service?: string }>>(
+    `${scriptUrl}/bindings`,
+    env.CF_API_TOKEN,
+  );
+  const current = bindings.find((binding) => binding.name === SANDBOX_SERVICE_BINDING);
+  if (!current) {
+    throw new Error(`Worker ${workerName} has no Sandbox controller binding.`);
+  }
+  if (current.service === controllerWorkerName) {
     return;
   }
-  const [active] = await db
-    .select({ id: deployments.id, manifest: deployments.manifest })
-    .from(deployments)
-    .where(
-      and(eq(deployments.id, project.active_deployment_id), eq(deployments.project_id, project.id)),
-    )
-    .limit(1);
-  if (active) {
-    await restoreProjectSandboxController(env, db, project, {
-      id: active.id,
-      manifest: active.manifest ? (JSON.parse(active.manifest) as DeployManifest) : null,
-    });
+  const form = new FormData();
+  form.append(
+    'settings',
+    new Blob(
+      [
+        JSON.stringify({
+          bindings: bindings.map((binding) =>
+            binding.name === SANDBOX_SERVICE_BINDING
+              ? {
+                  type: 'service',
+                  name: SANDBOX_SERVICE_BINDING,
+                  service: controllerWorkerName,
+                  entrypoint: 'SandboxService',
+                }
+              : { type: 'inherit', name: binding.name },
+          ),
+        }),
+      ],
+      { type: 'application/json' },
+    ),
+  );
+  const response = await fetch(`${scriptUrl}/settings`, {
+    method: 'PATCH',
+    headers: { Authorization: `Bearer ${env.CF_API_TOKEN}` },
+    body: form,
+    signal: AbortSignal.timeout(60_000),
+  });
+  if (!response.ok) {
+    throw new Error(
+      `Sandbox controller binding update failed (HTTP ${response.status}): ${await response.text()}`,
+    );
   }
 }
 
@@ -355,6 +506,20 @@ function controllerTextBindings(
   };
 }
 
+/** The plain-text bindings a controller for `identity` running `sandbox`'s setup carries. */
+async function expectedControllerText(
+  identity: SandboxControllerIdentity,
+  sandbox: NonNullable<DeployManifest['sandbox']>,
+): Promise<ControllerTextBindings> {
+  const digest = Array.from(
+    new Uint8Array(
+      await crypto.subtle.digest('SHA-256', new TextEncoder().encode(getSandboxControllerSource())),
+    ),
+    (byte) => byte.toString(16).padStart(2, '0'),
+  ).join('');
+  return controllerTextBindings(identity, digest, sandbox.image, sandbox.instanceType ?? 'lite');
+}
+
 /** Whether the controller already runs this source, image, instance type and identity. */
 function configurationMatches(
   settings: WorkerSettings,
@@ -386,16 +551,7 @@ export async function provisionSandboxController(input: {
   const { accountId, apiToken, apiService, counters, identity, sandbox } = input;
   const workerName = sandboxControllerWorkerName(identity.projectId, identity.deploymentId);
   const source = getSandboxControllerSource();
-  const digest = Array.from(
-    new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(source))),
-    (byte) => byte.toString(16).padStart(2, '0'),
-  ).join('');
-  const expectedText = controllerTextBindings(
-    identity,
-    digest,
-    sandbox.image,
-    sandbox.instanceType ?? 'lite',
-  );
+  const expectedText = await expectedControllerText(identity, sandbox);
   const applicationName = perDeployContainerApplicationName(
     identity.projectId,
     identity.deploymentId,
@@ -534,6 +690,19 @@ export async function rebindProjectSandboxController(
     ApiEnv['Bindings'],
     'CF_ACCOUNT_ID' | 'CF_API_TOKEN' | 'SANDBOX_CONTROL_SERVICE' | 'SANDBOX_CONCURRENCY_COUNTER'
   >,
+  db: Db,
+  projectId: string,
+): Promise<void> {
+  // Under the project lock, like cutover and rollback, so a deploy going live
+  // at the same time can't bind the controller to the previous owner after it.
+  await db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
+    await rebindLockedProjectSandboxController(env, tx, projectId);
+  });
+}
+
+async function rebindLockedProjectSandboxController(
+  env: Parameters<typeof rebindProjectSandboxController>[0],
   db: Db,
   projectId: string,
 ): Promise<void> {

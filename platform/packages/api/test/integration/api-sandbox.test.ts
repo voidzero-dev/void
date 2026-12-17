@@ -20,6 +20,7 @@ import {
   setupEnv,
   teardownEnv,
   clearTables,
+  createOperatorToken,
   createTestUser,
   createTestProject,
   mockCfApi,
@@ -284,12 +285,19 @@ describe('per-deploy sandbox integration', () => {
     const [v2] = await env.db.select().from(deployments).where(eq(deployments.id, v2Id));
     expect(JSON.parse(v2.manifest!).sandbox.runtime).toEqual({ protocol: 2, controller: v1Id });
 
-    // A new image and a renamed container update the same controller in place:
-    // same namespace, same container application, no new migration.
+    // A new image and a renamed container prerender with a candidate
+    // controller. Cutover then updates the project's controller in place
+    // (same namespace, same container application, no new migration), points
+    // the deployment at it and deletes the candidate.
     const image = SANDBOX_IMAGE_V1.replace(/a{64}$/, 'b'.repeat(64));
     const v3Id = await deployed(buildSandboxManifest({ image, containerName: 'renamed' }));
-    expect(controllerPuts()).toHaveLength(2);
-    const update = controllerPuts()[1];
+    const candidateName = sandboxControllerWorkerName(project.id, v3Id);
+    expect(controllerPuts().map(([url]) => new URL(url).pathname.split('/').at(-1))).toEqual([
+      controllerName,
+      candidateName,
+      controllerName,
+    ]);
+    const update = controllerPuts()[2];
     expect(new Headers(update[1].headers).has('If-None-Match')).toBe(false);
     const controller = cf.state.hostScripts.get(controllerName)!;
     expect(controller.metadata.migrations).toBeUndefined();
@@ -300,7 +308,15 @@ describe('per-deploy sandbox integration', () => {
     const apps = Array.from(cf.state.containerApps.values());
     expect(apps.map((app) => app.name)).toEqual([containerAppName]);
     expect(apps[0].durable_objects.namespace_id).toBe(namespace);
-    expect(cf.state.hostScripts.has(sandboxControllerWorkerName(project.id, v3Id))).toBe(false);
+    expect(cf.state.hostScripts.has(candidateName)).toBe(false);
+    expect(cf.state.hostScripts.get(`user-${project.slug}-${v3Id}`)!.bindings).toContainEqual({
+      type: 'service',
+      name: '__VOID_SANDBOX',
+      service: controllerName,
+      entrypoint: 'SandboxService',
+    });
+    const [v3] = await env.db.select().from(deployments).where(eq(deployments.id, v3Id));
+    expect(JSON.parse(v3.manifest!).sandbox.runtime).toMatchObject({ controller: v1Id });
   });
 
   // ----------------------------------------------------------------------
@@ -1163,5 +1179,268 @@ describe('project Sandbox controller', () => {
     ]);
     expect(await reserve(live)).toEqual({ ok: true });
     expect(await reserve(older)).toEqual({ ok: false, reason: 'unavailable' });
+  });
+
+  // A running container restarts whenever its controller's image changes, so
+  // only cutover and rollback may give the project's controller a new image.
+  const IMAGE_B = SANDBOX_IMAGE_V1.replace(/a{64}$/, 'b'.repeat(64));
+  type FetchArgs = Parameters<typeof fetch>;
+  const requestUrl = (input: FetchArgs[0]) =>
+    input instanceof Request ? input.url : String(input);
+  const controllerImage = (cf: ReturnType<typeof mockCfApi>, name: string) =>
+    (
+      cf.state.hostScripts.get(name)?.metadata.containers as
+        | Array<{ images: { default: string } }>
+        | undefined
+    )?.[0]?.images.default;
+  const controllerOwner = (cf: ReturnType<typeof mockCfApi>, name: string) =>
+    cf.state.hostScripts.get(name)?.bindings.find((binding) => binding.name === '__VOID_USER_ID')
+      ?.text;
+  /**
+   * Records every image the named controller runs, in order, around each
+   * provider call. `intercept` may answer a call itself.
+   */
+  const watchControllerImages = (
+    cf: ReturnType<typeof mockCfApi>,
+    name: string,
+    intercept?: (
+      url: string,
+      init: RequestInit | undefined,
+      upstream: typeof fetch,
+    ) => Promise<Response | undefined>,
+  ) => {
+    const images = [controllerImage(cf, name)];
+    const record = () => {
+      const image = controllerImage(cf, name);
+      if (image !== images.at(-1)) {
+        images.push(image);
+      }
+    };
+    const upstream = globalThis.fetch;
+    vi.stubGlobal('fetch', async (input: FetchArgs[0], init?: FetchArgs[1]) => {
+      record();
+      const response =
+        (await intercept?.(requestUrl(input), init, upstream)) ?? (await upstream(input, init));
+      record();
+      return response;
+    });
+    return images;
+  };
+  const isWorkerUpload = (slug: string, url: string, init: RequestInit | undefined) =>
+    init?.method === 'PUT' &&
+    url.includes('/workers/dispatch/namespaces/') &&
+    new URL(url).pathname.split('/').at(-1)!.startsWith(`user-${slug}-`);
+  const deployedBy = async (projectId: string, jwt: string, manifest?: Record<string, unknown>) => {
+    const done = getDoneEvent(await readAllEvents(await deploy(projectId, jwt, manifest)));
+    expect(done).toBeDefined();
+    return done!.deployment;
+  };
+
+  it('keeps live Sandboxes on their image while a deploy with a new one prerenders', async () => {
+    const user = await createTestUser(env.db, 'sb-candidate-user', 'github', undefined, 'solo');
+    const project = await createTestProject(env.db, user.id, 'sb-candidate');
+    const cf = mockCfApi();
+    const live = await deployedBy(project.id, user.jwt);
+    const controller = sandboxControllerWorkerName(project.id, live);
+    let atUpload: { image?: string; candidates: Array<string> } | undefined;
+    const images = watchControllerImages(cf, controller, async (url, init) => {
+      if (!atUpload && isWorkerUpload(project.slug, url, init)) {
+        atUpload = {
+          image: controllerImage(cf, controller),
+          candidates: Array.from(cf.state.hostScripts.keys()).filter(
+            (name) => name.startsWith('void-sb-') && name !== controller,
+          ),
+        };
+      }
+      return undefined;
+    });
+
+    const next = await deployedBy(project.id, user.jwt, buildSandboxManifest({ image: IMAGE_B }));
+    const candidate = sandboxControllerWorkerName(project.id, next);
+    // At upload the live controller still runs the live image, and the new
+    // deployment prerenders with a candidate controller of its own.
+    expect(atUpload).toEqual({ image: SANDBOX_IMAGE_V1, candidates: [candidate] });
+    // Cutover moves the project's controller once, binds the deployment to it
+    // and deletes the candidate.
+    expect(images).toEqual([SANDBOX_IMAGE_V1, IMAGE_B]);
+    expect(cf.state.hostScripts.has(candidate)).toBe(false);
+    expect(cf.state.hostScripts.get(`user-${project.slug}-${next}`)!.bindings).toContainEqual(
+      expect.objectContaining({ name: '__VOID_SANDBOX', service: controller }),
+    );
+    expect(Array.from(cf.state.containerApps.values()).map((app) => app.name)).toEqual([
+      `${project.id}-${live}-void-sandbox`.toLowerCase().replaceAll('_', '-'),
+    ]);
+  });
+
+  it('never changes the live image for a deploy that fails before cutover', async () => {
+    const user = await createTestUser(env.db, 'sb-failed-user', 'github', undefined, 'solo');
+    const project = await createTestProject(env.db, user.id, 'sb-failed-image');
+    const cf = mockCfApi();
+    const live = await deployedBy(project.id, user.jwt);
+    const controller = sandboxControllerWorkerName(project.id, live);
+    const images = watchControllerImages(cf, controller, async (url, init) =>
+      isWorkerUpload(project.slug, url, init)
+        ? Response.json(
+            { success: false, errors: [{ code: 10_021, message: 'forced upload failure' }] },
+            { status: 400 },
+          )
+        : undefined,
+    );
+
+    const events = await readAllEvents(
+      await deploy(project.id, user.jwt, buildSandboxManifest({ image: IMAGE_B })),
+    );
+    expect(getDoneEvent(events)).toBeUndefined();
+    const [failed] = await env.db
+      .select()
+      .from(deployments)
+      .where(and(eq(deployments.project_id, project.id), eq(deployments.status, 'failed')));
+    expect(images).toEqual([SANDBOX_IMAGE_V1]);
+    expect(cf.state.hostScripts.has(sandboxControllerWorkerName(project.id, failed.id))).toBe(
+      false,
+    );
+    const [row] = await env.db.select().from(projects).where(eq(projects.id, project.id));
+    expect(row.active_deployment_id).toBe(live);
+  });
+
+  it('leaves the live image alone when the next deploy reaps a stale one', async () => {
+    const user = await createTestUser(env.db, 'sb-reaped-user', 'github', undefined, 'solo');
+    const project = await createTestProject(env.db, user.id, 'sb-reaped');
+    const cf = mockCfApi();
+    const live = await deployedBy(project.id, user.jwt);
+    const controller = sandboxControllerWorkerName(project.id, live);
+    // The stale deploy's isolate stops after its Sandbox controller step,
+    // without failing or cleaning up.
+    let reachedUpload!: () => void;
+    const uploading = new Promise<void>((resolve) => {
+      reachedUpload = resolve;
+    });
+    let releaseUpload!: (response: Response) => void;
+    const released = new Promise<Response>((resolve) => {
+      releaseUpload = resolve;
+    });
+    let hung = false;
+    const images = watchControllerImages(cf, controller, async (url, init) => {
+      if (hung || !isWorkerUpload(project.slug, url, init)) {
+        return undefined;
+      }
+      hung = true;
+      reachedUpload();
+      return released;
+    });
+    const stale = readAllEvents(
+      await deploy(project.id, user.jwt, buildSandboxManifest({ image: IMAGE_B })),
+    );
+    await uploading;
+    const [staleRow] = await env.db
+      .select({ id: deployments.id })
+      .from(deployments)
+      .where(and(eq(deployments.project_id, project.id), eq(deployments.status, 'uploading')));
+    const age = () =>
+      env.db
+        .update(deployments)
+        .set({ updated_at: sql`now() - interval '11 minutes'` })
+        .where(eq(deployments.id, staleRow.id));
+
+    // The next deploy's precheck cancels the stale one in two steps, then runs.
+    await age();
+    const first = await deploy(project.id, user.jwt);
+    expect(await first.json()).toMatchObject({ error: 'deploy cancellation requested' });
+    await age();
+    await deployedBy(project.id, user.jwt);
+    const [canceled] = await env.db
+      .select({ status: deployments.status })
+      .from(deployments)
+      .where(eq(deployments.id, staleRow.id));
+    expect(canceled.status).toBe('canceled');
+    expect(images).toEqual([SANDBOX_IMAGE_V1]);
+
+    // The scheduled cleanup deletes the candidate it left behind.
+    const candidate = sandboxControllerWorkerName(project.id, staleRow.id);
+    expect(cf.state.hostScripts.has(candidate)).toBe(true);
+    await retrySandboxControllerCleanup(env.db, env);
+    expect(cf.state.hostScripts.has(candidate)).toBe(false);
+    expect(controllerImage(cf, controller)).toBe(SANDBOX_IMAGE_V1);
+
+    releaseUpload(new Response(null, { status: 503 }));
+    await stale;
+  });
+
+  it('goes live with the deploy’s image and the new owner when a transfer races the deploy', async () => {
+    const owner = await createTestUser(env.db, 'sb-race-owner', 'github', undefined, 'solo');
+    const target = await createTestUser(env.db, 'sb-race-target', 'github', undefined, 'solo');
+    const admin = await createTestUser(
+      env.db,
+      'sb-race-admin',
+      'github',
+      undefined,
+      'free',
+      'admin',
+    );
+    const operatorToken = await createOperatorToken(env.db, admin);
+    const project = await createTestProject(env.db, owner.id, 'sb-race');
+    const cf = mockCfApi();
+    const live = await deployedBy(project.id, owner.jwt);
+    const controller = sandboxControllerWorkerName(project.id, live);
+
+    // The transfer's rebind reads the controller, and a deploy starts before
+    // it writes. The rebind holds the project lock, so the deploy waits for
+    // it; without the lock the deploy uploads its image in between.
+    let next: Promise<Array<unknown>> | undefined;
+    let reachedUpload!: () => void;
+    const uploading = new Promise<void>((resolve) => {
+      reachedUpload = resolve;
+    });
+    watchControllerImages(cf, controller, async (url, init, upstream) => {
+      if (isWorkerUpload(project.slug, url, init)) {
+        reachedUpload();
+        return undefined;
+      }
+      if (
+        next ||
+        (init?.method ?? 'GET') !== 'GET' ||
+        !url.endsWith(`/scripts/${controller}/settings`)
+      ) {
+        return undefined;
+      }
+      const settings = await upstream(url, init);
+      next = deploy(project.id, owner.jwt, buildSandboxManifest({ image: IMAGE_B })).then(
+        readAllEvents,
+      );
+      await Promise.race([
+        uploading,
+        new Promise((resolve) => {
+          setTimeout(resolve, 1000);
+        }),
+      ]);
+      return settings;
+    });
+    const transfer = await app.fetch(
+      new Request(`http://localhost/operator/v1/projects/${project.id}/owner`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${operatorToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userId: target.id }),
+      }),
+      {
+        ...env,
+        USAGE_COUNTER: {
+          idFromName: (name: string) => name,
+          get: () => ({ fetch: async () => Response.json({ ok: true }) }),
+        } as unknown as DurableObjectNamespace,
+      },
+    );
+    expect(transfer.status).toBe(200);
+    expect(next).toBeDefined();
+    const deployed = getDoneEvent(await next!);
+    expect(deployed).toBeDefined();
+
+    expect(controllerImage(cf, controller)).toBe(IMAGE_B);
+    expect(controllerOwner(cf, controller)).toBe(target.id);
+    expect(
+      cf.state.hostScripts.has(sandboxControllerWorkerName(project.id, deployed!.deployment)),
+    ).toBe(false);
+    expect(
+      cf.state.hostScripts.get(`user-${project.slug}-${deployed!.deployment}`)!.bindings,
+    ).toContainEqual(expect.objectContaining({ name: '__VOID_SANDBOX', service: controller }));
   });
 });

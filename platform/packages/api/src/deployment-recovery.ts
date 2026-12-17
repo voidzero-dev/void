@@ -11,10 +11,7 @@ import {
 import type { Db } from './db.ts';
 import { projectPublicUrls } from './deploy/shared.ts';
 import type { ApiEnv } from './env.ts';
-import {
-  deleteSandboxController,
-  restoreLiveProjectSandboxController,
-} from './provisioning/sandbox-controller.ts';
+import { deleteSandboxController } from './provisioning/sandbox-controller.ts';
 import { settleDeploymentForSandboxDrain } from './routes/deploy.ts';
 import { deployments } from './schema.ts';
 import type { DeployEvent, DeployManifest, Deployment, Project } from './types.ts';
@@ -154,9 +151,6 @@ export async function settleExpiredDeployment(
           tx,
         );
         progress('sandbox controller deleted');
-        // The upload may have moved the project's controller to this image.
-        await restoreLiveProjectSandboxController(env, tx, project);
-        progress('sandbox controller restored');
       }
       progress('deleting candidate bundle');
       await env.ROUTING.delete(`manifest:${deployment.id}`);

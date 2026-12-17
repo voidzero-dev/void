@@ -39,7 +39,7 @@ import {
 } from '../provisioning/release-pack.ts';
 import type { ReleasePackEntry, ReleasePackWriter } from '../provisioning/release-pack.ts';
 import {
-  provisionProjectSandboxController,
+  provisionDeploymentSandboxController,
   sandboxControllerWorkerName,
 } from '../provisioning/sandbox-controller.ts';
 import { prepareManagedWorkflows } from '../provisioning/workflows.ts';
@@ -620,7 +620,7 @@ export async function uploadDeploymentWorker(input: {
     input.currentStep = 'sandbox_container';
     markPhase('sandbox_container');
     input.sandboxControllerAttempted = true;
-    sandboxController = await provisionProjectSandboxController({
+    sandboxController = await provisionDeploymentSandboxController({
       accountId: context.env.CF_ACCOUNT_ID,
       apiToken: context.env.CF_API_TOKEN,
       apiService: context.env.SANDBOX_CONTROL_SERVICE ?? 'void-api',
