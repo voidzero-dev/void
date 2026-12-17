@@ -121,7 +121,7 @@ Native and managed deployments follow these rules alike. Cloudflare's [container
 
 ## State persistence
 
-`getSandbox(id)` selects the same Durable Object for that ID in every deployment of the app, so a redeploy keeps running Sandboxes. A deploy or rollback that changes the Sandbox image or instance type restarts running containers; use [snapshots](#snapshots) to keep files across it. On a managed platform the change happens when the deploy uploads, before it goes live, because prerendering may already use Sandboxes. If the deploy fails or is canceled, the platform moves running Sandboxes back to the live deployment's image.
+`getSandbox(id)` selects the same Durable Object for that ID in every deployment of the app, so a redeploy keeps running Sandboxes. A deploy or rollback that changes the Sandbox image or instance type restarts running containers when it goes live; use [snapshots](#snapshots) to keep files across it. On a managed platform, such a deploy prerenders with Sandboxes of its own, which start empty and are deleted once the deploy goes live or fails. A deploy that fails or is canceled leaves running Sandboxes alone.
 
 On a managed platform, each project has one Sandbox controller, created by its first Sandbox deploy. After a platform upgrade, the next deploy keeps the live deployment's Sandboxes. Deployments from before the upgrade keep their own Sandboxes until they're evicted, so rolling back to one reconnects to those.
 
