@@ -714,6 +714,7 @@ describe('syncWranglerBindings', () => {
   // app
   "name": "existing",
   "main": "src/index.ts",
+  "durable_objects": { "bindings": [], "code_update_strategy": { "mode": "deferred" } },
   "routes": [{ "pattern": "example.com", "custom_domain": true }]
 }`,
     );
@@ -732,7 +733,10 @@ describe('syncWranglerBindings', () => {
       name: 'existing',
       main: 'src/index.ts',
       routes: [{ pattern: 'example.com', custom_domain: true }],
-      durable_objects: { bindings: [{ name: 'COUNTER', class_name: 'CounterDurableObject' }] },
+      durable_objects: {
+        code_update_strategy: { mode: 'deferred' },
+        bindings: [{ name: 'COUNTER', class_name: 'CounterDurableObject' }],
+      },
       migrations: [
         { tag: 'void-durable-counter-v1', new_sqlite_classes: ['CounterDurableObject'] },
       ],

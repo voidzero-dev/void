@@ -373,9 +373,64 @@ it(
   REAL_CF_TIMEOUT_MS,
 );
 
+const deferred = { mode: 'deferred', max_delay: 45.678 };
+
+it.each([deferred, { mode: 'immediate' }])(
+  'applies $mode updates only when switching traffic',
+  async (strategy) => {
+    const prepared = await output({
+      durable_objects: { bindings: [], code_update_strategy: strategy },
+    });
+    try {
+      const calls: Array<Array<string>> = [];
+      const runner = createCfVersionRunner({
+        output: prepared,
+        workerName: 'void-test',
+        verifyResources: async () => ({ status: 0, stdout: '', stderr: '' }),
+        runCf(args) {
+          calls.push(args);
+          return { status: 0, stdout: '', stderr: '' };
+        },
+      });
+      const target = { configPath: 'generated.json', workerName: 'void-test' };
+      await runner({ type: 'versions.upload', ...target }, { capture: true });
+      expect(calls.at(-1)).toEqual(['workers', 'versions', 'create', '--prebuilt']);
+      await runner({ type: 'worker.deploy', ...target }, { capture: true });
+      expect(calls.at(-1)).toEqual([
+        'deploy',
+        '--prebuilt',
+        '--durable-objects-code-update-mode',
+        strategy.mode,
+        ...('max_delay' in strategy
+          ? ['--durable-objects-code-update-max-delay', String(strategy.max_delay)]
+          : []),
+      ]);
+      for (const message of ['rollout', undefined]) {
+        await runner(
+          {
+            type: 'versions.deploy',
+            ...target,
+            message,
+            versions: [{ versionId: '00000000-0000-0000-0000-000000000001', percentage: 100 }],
+          },
+          { capture: true },
+        );
+        const args = calls.at(-1)!;
+        expect(JSON.parse(args[args.indexOf('--body') + 1])).toMatchObject({
+          code_update_strategy: strategy,
+          ...(message && { annotations: { 'workers/message': message } }),
+        });
+      }
+    } finally {
+      await prepared.dispose();
+    }
+  },
+);
+
 async function verifyPinnedUpload(atomic: boolean): Promise<void> {
   const prepared = await output(
     {
+      durable_objects: { bindings: [], code_update_strategy: deferred },
       secrets: { required: ['AUTH_SECRET'] },
       version_metadata: { binding: 'APP_VERSION' },
       keep_secrets: true,
@@ -556,6 +611,7 @@ async function verifyPinnedUpload(atomic: boolean): Promise<void> {
     );
     expect(upload).toBeDefined();
     const body = JSON.parse(upload!.body);
+    expect(body.code_update_strategy).toEqual(atomic ? deferred : undefined);
     expect(body.package_dependencies).toBeUndefined();
     expect(body.bindings).toEqual(
       expect.arrayContaining([

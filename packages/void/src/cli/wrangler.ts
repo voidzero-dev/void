@@ -696,6 +696,7 @@ export function syncWranglerBindings(
           });
     if (!existingDurableObjectBindings.some((binding) => binding.name === liveConfig.bindingName)) {
       parsed.durable_objects = {
+        ...(parsed.durable_objects ?? {}),
         bindings: [
           ...existingDurableObjectBindings,
           {
@@ -781,7 +782,10 @@ export function syncWranglerDurableObjects(
       : [],
   );
   if (additions.length > 0) {
-    parsed.durable_objects = { bindings: [...existingBindings, ...additions] };
+    parsed.durable_objects = {
+      ...(parsed.durable_objects ?? {}),
+      bindings: [...existingBindings, ...additions],
+    };
     modified = true;
   }
 
