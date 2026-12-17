@@ -11,7 +11,7 @@ import {
 } from '@astryxdesign/core/Table';
 import { Link } from '@void/react';
 import { useRequest, useView } from 'react-fate';
-import { ProjectDetailView, projectDetailRequest } from '../../fate/views.ts';
+import { ProjectDetailView, projectDetailRequest, pageMode } from '../../fate/views.ts';
 import type { AdminPageProps } from '../page-utils.ts';
 import { BuildTable } from './BuildTable.tsx';
 import { DeploymentTable } from './DeploymentTable.tsx';
@@ -25,7 +25,7 @@ import { ProjectZeroTrustSection } from './ProjectZeroTrustSection.tsx';
 import { SectionStack } from './SectionStack.tsx';
 export function ProjectDetailPage({ path, platformName, username }: AdminPageProps) {
   const { projectDetail: ref } = useRequest(projectDetailRequest(path), {
-    mode: 'stale-while-revalidate',
+    mode: pageMode.detail,
   });
   const pageData = useView(ProjectDetailView, ref);
   if (!pageData) {
@@ -180,13 +180,20 @@ export function ProjectDetailPage({ path, platformName, username }: AdminPagePro
 
       <ProjectZeroTrustSection projectId={project.id} zeroTrust={zeroTrust} />
 
-      {security && (
-        <ProjectSecuritySection
-          projectId={project.id}
-          security={security}
-          gate={zeroTrust.gate}
-          tz={tz}
-        />
+      {!security.ok ? (
+        <SectionStack id="security">
+          <h2>Security</h2>
+          <p role="status">Security details are unavailable.</p>
+        </SectionStack>
+      ) : (
+        security.value && (
+          <ProjectSecuritySection
+            projectId={project.id}
+            security={security.value}
+            gate={zeroTrust.gate}
+            tz={tz}
+          />
+        )
       )}
 
       <ProjectTeamSection

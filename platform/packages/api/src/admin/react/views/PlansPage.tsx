@@ -18,7 +18,7 @@ import { Link } from '@void/react';
 import { useEffect, useState } from 'react';
 import { useRequest, useView } from 'react-fate';
 import type { AiLoggingMode, PlanAiLoggingSettings } from '../../../ai-logging-policy.ts';
-import { PlansView, plansRequest } from '../../fate/views.ts';
+import { PlansView, plansRequest, pageMode } from '../../fate/views.ts';
 import type { AdminPlanPreview, AdminPlanProgress } from '../../plans.ts';
 import type { AdminPageProps } from '../page-utils.ts';
 import { FormCheckbox, FormNumberInput, FormSelector, FormTextInput } from './FormControls.tsx';
@@ -113,7 +113,7 @@ function securityCapLabel(cap: SecurityPlanCap): string {
       : formatPlanSecurityCap(cap);
 }
 function usePlans(path: string) {
-  const { plans: ref } = useRequest(plansRequest(path), { mode: 'stale-while-revalidate' });
+  const { plans: ref } = useRequest(plansRequest(path), { mode: pageMode.catalog });
   const data = useView(PlansView, ref);
   if (!data) {
     throw new Error('Plans are unavailable.');

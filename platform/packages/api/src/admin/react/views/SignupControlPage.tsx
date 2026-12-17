@@ -94,9 +94,7 @@ function DeliveryBadge({ status }: { status: string | null }) {
 }
 
 export function SignupControlPage({ path, platformName, username }: AdminPageProps) {
-  const { signupControl: ref } = useRequest(signupRequest(path), {
-    mode: 'stale-while-revalidate',
-  });
+  const { signupControl: ref } = useRequest(signupRequest(path));
   const pageData = useView(SignupView, ref);
   if (!pageData) {
     throw new Error('Access settings are unavailable.');

@@ -174,7 +174,7 @@ export function SecurityPage({ path, platformName, username }: AdminPageProps) {
 }
 
 function useSecurityData(path: string) {
-  const { security: ref } = useRequest(securityRequest(path), { mode: 'stale-while-revalidate' });
+  const { security: ref } = useRequest(securityRequest(path));
   return useView(SecurityView, ref);
 }
 type SecurityData = NonNullable<ReturnType<typeof useSecurityData>>;

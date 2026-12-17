@@ -32,9 +32,7 @@ function domainStatusColor(status: string): string {
   return STATUS_COLORS.failed;
 }
 export function EmailProjectPage({ path, platformName, username }: AdminPageProps) {
-  const { emailProject: ref } = useRequest(emailProjectRequest(path), {
-    mode: 'stale-while-revalidate',
-  });
+  const { emailProject: ref } = useRequest(emailProjectRequest(path));
   const pageData = useView(EmailProjectView, ref);
   if (!pageData) {
     throw new Error('Project email data is unavailable.');

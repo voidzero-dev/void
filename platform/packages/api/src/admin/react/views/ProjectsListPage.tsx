@@ -1,7 +1,7 @@
 /** @jsxImportSource react */
 
 import { useRequest, useView } from 'react-fate';
-import { ProjectsPageView, projectsPageRequest } from '../../fate/views.ts';
+import { ProjectsPageView, projectsPageRequest, pageMode } from '../../fate/views.ts';
 import type { AdminPageProps } from '../page-utils.ts';
 import { useResettableState } from '../use-resettable-state.ts';
 import { Layout } from './Layout.tsx';
@@ -12,7 +12,7 @@ import { SectionStack } from './SectionStack.tsx';
 
 export function ProjectsListPage({ path, platformName, username }: AdminPageProps) {
   const { projectsPage: ref } = useRequest(projectsPageRequest(path), {
-    mode: 'stale-while-revalidate',
+    mode: pageMode.directory,
   });
   const pageData = useView(ProjectsPageView, ref);
   if (!pageData) {

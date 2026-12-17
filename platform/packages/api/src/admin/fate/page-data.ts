@@ -40,7 +40,7 @@ import { projectUrl, projectWithUrl } from '../../project-url.ts';
 import { invitations, platformLoginTests } from '../../schema.ts';
 import { listPublicRequestsWaitingApproval } from '../../security/public-gate.ts';
 import type { DeployManifest } from '../../types.ts';
-import { loadProjectGate, loadProjectSecurity, loadPublicGateOn } from '../security-data.ts';
+import { loadPublicGateOn } from '../security-data.ts';
 
 type AdminContext = Context<ApiEnv>;
 const PAGE_SIZE = 20;
@@ -218,10 +218,6 @@ export async function loadProjectDetailPage(context: AdminContext, path: string)
     getPendingProjectInvitations(db, id),
     loadProjectZeroTrust(db, id),
   ]);
-  const [gate, security] = await Promise.all([
-    loadProjectGate(context, detail.project),
-    loadProjectSecurity(context, detail.project),
-  ]);
   return {
     id: path,
     ...detail,
@@ -237,8 +233,7 @@ export async function loadProjectDetailPage(context: AdminContext, path: string)
       role: invitation.role,
       expiresAt: invitation.expires_at,
     })),
-    zeroTrust: { ...zeroTrust, gate },
-    security,
+    zeroTrust,
     cfAccountId: context.env.CF_ACCOUNT_ID,
     deployUrl: projectUrl(detail.project, context.env),
     tz: requestTimezone(context),

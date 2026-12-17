@@ -1,5 +1,5 @@
 import { dataView, FateRequestError, resolveSourceById } from '@nkzw/fate/server';
-import type { Entity, SourceDefinition, SourceRegistry } from '@nkzw/fate/server';
+import type { Entity, SourceDefinition, SourceInput, SourceRegistry } from '@nkzw/fate/server';
 import type { Context } from 'hono';
 import { isTerminalBuildStatus } from '../../build-status.ts';
 import { getBuild } from '../../db.ts';
@@ -17,6 +17,7 @@ const buildLogsDataView = dataView<BuildLogRecord>('AdminBuildLogs')({
   id: true,
   lines: true,
   lastSeq: true,
+  status: true,
   terminal: true,
   logsComplete: true,
 });
@@ -147,55 +148,31 @@ export const telemetryRoot = {
 
 export const telemetryQueries = {
   buildLogs: {
-    resolve: ({
-      ctx,
-      input,
-      select,
-    }: {
-      ctx: AdminContext;
-      input: { args?: Record<string, unknown> };
-      select: Array<string>;
-    }) =>
+    resolve: ({ ctx, input }: { ctx: AdminContext; input: SourceInput }) =>
       resolveSourceById({
         ctx,
         id: JSON.stringify([requiredId(args(input).id), args(input).since]),
-        input: { select },
+        input,
         registry: telemetryRegistry,
         source: buildLogSource,
       }),
   },
   buildStatus: {
-    resolve: ({
-      ctx,
-      input,
-      select,
-    }: {
-      ctx: AdminContext;
-      input: { args?: Record<string, unknown> };
-      select: Array<string>;
-    }) =>
+    resolve: ({ ctx, input }: { ctx: AdminContext; input: SourceInput }) =>
       resolveSourceById({
         ctx,
         id: requiredId(args(input).id),
-        input: { select },
+        input,
         registry: telemetryRegistry,
         source: buildStatusSource,
       }),
   },
   deploymentLogs: {
-    resolve: ({
-      ctx,
-      input,
-      select,
-    }: {
-      ctx: AdminContext;
-      input: { args?: Record<string, unknown> };
-      select: Array<string>;
-    }) =>
+    resolve: ({ ctx, input }: { ctx: AdminContext; input: SourceInput }) =>
       resolveSourceById({
         ctx,
         id: JSON.stringify([requiredId(args(input).id), args(input).since, args(input).limit]),
-        input: { select },
+        input,
         registry: telemetryRegistry,
         source: deploymentLogSource,
       }),
