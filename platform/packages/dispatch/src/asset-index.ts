@@ -14,7 +14,7 @@ import {
   assetIndexShardKey,
   assetIndexShardOf,
   assetManifestKey,
-  readAssetIndexHeader,
+  parseAssetIndexHeader,
   readAssetIndexShard,
 } from '@voidcloud/api/asset-index-records';
 import type { AssetIndexHeader, AssetIndexShard } from '@voidcloud/api/asset-index-records';
@@ -297,11 +297,7 @@ class ShardedAssetIndex implements DeploymentAssetIndex {
                 if (raw === null) {
                   throw new Error('Missing asset index shard');
                 }
-                const parsed = readAssetIndexShard(raw);
-                if (!parsed) {
-                  throw new Error('Invalid persisted asset index shard');
-                }
-                return parsed;
+                return readAssetIndexShard(raw);
               },
             ),
         );
@@ -346,7 +342,7 @@ export async function openDeploymentAssetIndex(
         if (manifest) {
           return { manifest, length: raw.length };
         }
-        const header = parseAssetIndexHeader(raw);
+        const header = parseAssetIndexHeaderOrNull(raw);
         if (!header) {
           throw new Error('Invalid persisted serving manifest');
         }
@@ -364,9 +360,9 @@ export async function openDeploymentAssetIndex(
     : new LegacyAssetIndex(head.manifest);
 }
 
-function parseAssetIndexHeader(raw: string): AssetIndexHeader | null {
+function parseAssetIndexHeaderOrNull(raw: string): AssetIndexHeader | null {
   try {
-    return readAssetIndexHeader(JSON.parse(raw));
+    return parseAssetIndexHeader(raw);
   } catch {
     return null;
   }

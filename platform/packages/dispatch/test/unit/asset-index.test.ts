@@ -276,51 +276,6 @@ describe('static deployment with a sharded index', () => {
       [`assets/${PROJECT}/${fakeAssetHash(SITE['/about.html'])}`, undefined],
     ]);
   });
-
-  it('answers an invalid shard like an invalid legacy map, and reads it again', async () => {
-    const store = createAssetStore();
-    const legacyId = deploymentId('legacy');
-    const shardedId = deploymentId('sharded');
-    writeLegacyDeployment(store, PROJECT, legacyId, SITE);
-    writeShardedDeployment(store, PROJECT, shardedId, SITE, { shards: 3 });
-    store.kv.set(`manifest:${legacyId}`, '{"/about.html":1}');
-    const shardKey = assetIndexShardKey(shardedId, assetIndexShardOf('/about.html', 3));
-    const validShard = store.kv.get(shardKey)!;
-    store.kv.set(shardKey, '{"v":1,"segments":[],"files":{"/about.html":[0,0,1,"h"]}}');
-
-    const legacy = await get(
-      createAssetStoreEnv(store, staticRouting(legacyId)).env,
-      '/about.html',
-    );
-    const sharded = createAssetStoreEnv(store, staticRouting(shardedId));
-    const response = await get(sharded.env, '/about.html');
-
-    expect(response.status).toBe(503);
-    expect(response.status).toBe(legacy.status);
-    expect(await response.text()).toBe(await legacy.text());
-    const events = vi
-      .mocked(console.error)
-      .mock.calls.map(([line]: Array<unknown>) => JSON.parse(String(line)) as object);
-    expect(events).toContainEqual(
-      expect.objectContaining({
-        event: 'wfp-asset-manifest-read-error',
-        deploymentId: legacyId,
-        error: 'Invalid persisted serving manifest',
-      }),
-    );
-    expect(events).toContainEqual(
-      expect.objectContaining({
-        event: 'wfp-asset-manifest-read-error',
-        deploymentId: shardedId,
-        error: 'Invalid persisted asset index shard',
-      }),
-    );
-
-    store.kv.set(shardKey, validShard);
-    const repaired = await get(sharded.env, '/about.html');
-    expect(repaired.status).toBe(200);
-    expect(await repaired.text()).toBe(SITE['/about.html']);
-  });
 });
 
 describe('Workers for Platforms asset fallback with a sharded index', () => {

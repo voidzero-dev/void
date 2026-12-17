@@ -14,7 +14,7 @@ import {
   assetManifestKey,
   readAssetIndexHeader,
 } from '../asset-index-records.ts';
-import type { AssetIndexShardFile } from '../asset-index-records.ts';
+import type { AssetIndexShardFile, AssetManifestKeyValue } from '../asset-index-records.ts';
 import type { DbOrTx } from '../db/client.ts';
 import { StaticAssetDisappearedError } from '../deploy/serving-assets.ts';
 import { deployments } from '../schema.ts';
@@ -198,7 +198,9 @@ export async function deleteDeploymentAssetIndex(
   deploymentId: string,
 ): Promise<void> {
   const header = readAssetIndexHeader(
-    await env.ROUTING.get(assetManifestKey(deploymentId), 'json').catch(() => null),
+    await env.ROUTING.get<AssetManifestKeyValue>(assetManifestKey(deploymentId), 'json').catch(
+      () => null,
+    ),
   );
   if (header) {
     await mapPool(

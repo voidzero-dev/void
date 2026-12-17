@@ -5,12 +5,26 @@ import {
   DEPLOY_ASSET_LIMIT,
   DEPLOY_UPLOAD_URLS_BATCH_LIMIT,
 } from '@void/deploy-core';
-import { isRecord } from '@void/deploy-core';
-import type { DeployAssetSegment } from '@void/deploy-core';
 import { deadline, mapPool, readText } from '@void/deploy-core/async';
 import { sql as drizzleSql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
+import {
+  array,
+  check,
+  getDotPath,
+  maxLength,
+  minLength,
+  minValue,
+  number,
+  object,
+  pipe,
+  regex,
+  safeInteger,
+  safeParse,
+  string,
+} from 'valibot';
+import type { BaseIssue } from 'valibot';
 import { ensureAssetLocationsBackfilled } from '../asset-segments/lifecycle.ts';
 import {
   assetSegmentKey,
@@ -280,45 +294,50 @@ app.post('/:id/deploy/upload-urls', async (context) => {
 
 const HEX_64_REGEX = /^[0-9a-f]{64}$/;
 
-/** Why an `asset-segment-urls` entry is malformed, or null. */
-function assetSegmentProblem(segment: unknown, index: number): string | null {
-  if (!isRecord(segment)) {
-    return `invalid segments[${index}]: must be an object`;
-  }
-  if (typeof segment.sha256 !== 'string' || !HEX_64_REGEX.test(segment.sha256)) {
-    return `invalid segments[${index}].sha256: must be 64 lowercase hex characters`;
-  }
-  if (typeof segment.md5 !== 'string' || !HEX_32_REGEX.test(segment.md5)) {
-    return `invalid segments[${index}].md5: must be 32 lowercase hex characters`;
-  }
-  if (
-    !Array.isArray(segment.assets) ||
-    segment.assets.length === 0 ||
-    segment.assets.length > ASSET_SEGMENT_MAX_ASSETS
-  ) {
-    return `invalid segments[${index}].assets: must hold 1 to ${ASSET_SEGMENT_MAX_ASSETS} assets`;
-  }
-  let total = 0;
-  for (const asset of segment.assets as Array<unknown>) {
-    if (
-      !isRecord(asset) ||
-      typeof asset.hash !== 'string' ||
-      !HEX_32_REGEX.test(asset.hash) ||
-      !Number.isSafeInteger(asset.size) ||
-      (asset.size as number) < 0
-    ) {
-      return `invalid segments[${index}].assets: each needs a 32-hex hash and a size`;
-    }
-    total += asset.size as number;
-  }
-  if (segment.size !== total) {
-    return `invalid segments[${index}].size: must equal the sum of its asset sizes`;
-  }
+/** One entry of an `asset-segment-urls` request: a segment the CLI will PUT, and its assets in order. */
+const AssetSegmentUpload = pipe(
+  object({
+    sha256: pipe(string(), regex(HEX_64_REGEX, 'must be 64 lowercase hex characters')),
+    md5: pipe(string(), regex(HEX_32_REGEX, 'must be 32 lowercase hex characters')),
+    size: pipe(number(), safeInteger()),
+    assets: pipe(
+      array(
+        object({
+          hash: pipe(string(), regex(HEX_32_REGEX, 'must be 32 lowercase hex characters')),
+          size: pipe(number(), safeInteger(), minValue(0)),
+        }),
+      ),
+      minLength(1, `must hold 1 to ${ASSET_SEGMENT_MAX_ASSETS} assets`),
+      maxLength(ASSET_SEGMENT_MAX_ASSETS, `must hold 1 to ${ASSET_SEGMENT_MAX_ASSETS} assets`),
+    ),
+  }),
+  check(
+    (segment) => segment.size === segment.assets.reduce((total, asset) => total + asset.size, 0),
+    'size must equal the sum of its asset sizes',
+  ),
   // One large asset may stand alone; several share the target size.
-  if (segment.assets.length > 1 && total > ASSET_SEGMENT_TARGET_BYTES) {
-    return `invalid segments[${index}]: several assets may hold at most ${ASSET_SEGMENT_TARGET_BYTES} bytes`;
-  }
-  return null;
+  check(
+    (segment) => segment.assets.length === 1 || segment.size <= ASSET_SEGMENT_TARGET_BYTES,
+    `several assets may hold at most ${ASSET_SEGMENT_TARGET_BYTES} bytes`,
+  ),
+);
+
+const AssetSegmentUrlsRequest = object({
+  segments: pipe(
+    array(AssetSegmentUpload),
+    maxLength(
+      ASSET_SEGMENT_URLS_BATCH_LIMIT,
+      (issue) =>
+        `has ${issue.received} entries, exceeds the ${ASSET_SEGMENT_URLS_BATCH_LIMIT} per-request limit`,
+    ),
+  ),
+});
+
+/** The first problem with a request body, named by its path: `invalid segments.0.md5: …`. */
+function requestBodyProblem(issues: ReadonlyArray<BaseIssue<unknown>>): string {
+  const [issue] = issues;
+  const path = getDotPath(issue);
+  return path ? `invalid ${path}: ${issue.message}` : issue.message;
 }
 
 /**
@@ -334,24 +353,11 @@ app.post('/:id/deploy/asset-segment-urls', async (context) => {
     return request;
   }
   const { projectId, logger, startedAt, body } = request;
-  if (!Array.isArray(body.segments)) {
-    return context.json({ error: 'request body must include a `segments` array' }, 400);
+  const parsed = safeParse(AssetSegmentUrlsRequest, body, { abortEarly: true });
+  if (!parsed.success) {
+    return context.json({ error: requestBodyProblem(parsed.issues) }, 400);
   }
-  if (body.segments.length > ASSET_SEGMENT_URLS_BATCH_LIMIT) {
-    return context.json(
-      {
-        error: `segments[] has ${body.segments.length} entries, exceeds the ${ASSET_SEGMENT_URLS_BATCH_LIMIT} per-request limit`,
-      },
-      400,
-    );
-  }
-  for (const [index, segment] of (body.segments as Array<unknown>).entries()) {
-    const problem = assetSegmentProblem(segment, index);
-    if (problem) {
-      return context.json({ error: problem }, 400);
-    }
-  }
-  const segments = body.segments as ReadonlyArray<DeployAssetSegment>;
+  const { segments } = parsed.output;
   logger.info('asset_segment_urls', 'request', { segmentCount: segments.length });
 
   const uploads: Record<string, { url: string; headers: Record<string, string> }> = {};
