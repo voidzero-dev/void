@@ -122,11 +122,14 @@ function fakeArtifactsApi() {
     }
     if (kind === 'repos' && !name && method === 'GET') {
       const listed = [...repos.keys()].map((repo) => ({ name: repo }));
-      // One repository per page, so the platform must follow the cursor.
       const offset = Number(url.searchParams.get('cursor') ?? 0);
-      const page = listed.slice(offset, offset + 1);
+      const limit = Number(url.searchParams.get('limit'));
+      const page = listed.slice(offset, offset + limit);
       return json(page, 200, {
-        result_info: { cursor: offset + 1 < listed.length ? String(offset + 1) : '', count: 1 },
+        result_info: {
+          cursor: offset + limit < listed.length ? String(offset + limit) : '',
+          count: page.length,
+        },
       });
     }
     const repo = name ? repos.get(decodeURIComponent(name)) : undefined;
@@ -134,8 +137,15 @@ function fakeArtifactsApi() {
       return failure(404, 'repository not found');
     }
     if (sub === 'tokens' && method === 'GET') {
+      const perPage = Number(url.searchParams.get('per_page'));
       const active = repo.tokens.filter((token) => token.state === 'active');
-      return json(active, 200, { result_info: { page: 1, per_page: 100, total_pages: 1 } });
+      return json(active.slice(0, perPage), 200, {
+        result_info: {
+          page: 1,
+          per_page: perPage,
+          total_pages: Math.ceil(active.length / perPage),
+        },
+      });
     }
     if (!sub && method === 'DELETE') {
       repo.deleting = true;
@@ -322,54 +332,104 @@ function runScheduledCleanup() {
   );
 }
 
+/** Makes every waiting cleanup job due, as the next scheduled run after its delay would. */
+async function makeJobsDue(): Promise<void> {
+  await env.db.execute(sql`UPDATE project_cleanup_jobs SET next_attempt_at = now()`);
+}
+
+/** Runs scheduled cleanup until no Artifacts job is left, recording each run's Artifacts calls. */
+async function runArtifactsJobs(
+  artifacts: ReturnType<typeof fakeArtifactsApi>,
+  projectId: string,
+  between: () => void = () => {},
+): Promise<Array<number>> {
+  const runs: Array<number> = [];
+  for (let run = 0; run < 100; run++) {
+    const left = (await pendingJobs(projectId)).filter(({ kind }) => kind.startsWith('artifacts-'));
+    if (left.length === 0) {
+      return runs;
+    }
+    artifacts.calls.length = 0;
+    await runScheduledCleanup();
+    runs.push(artifacts.calls.length);
+    between();
+    await makeJobsDue();
+  }
+  throw new Error('Artifacts cleanup did not finish in 100 runs.');
+}
+
+function deleteProject(project: { id: string }, user: { jwt: string }) {
+  return app.fetch(
+    new Request(`http://localhost/projects/${project.id}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${user.jwt}` },
+    }),
+    env,
+  );
+}
+
 describe('Artifacts namespaces when a project is deleted', () => {
-  it('deletes every repository, then the namespace, and retries until Cloudflare finishes', async () => {
+  it('queues the namespace without a warning and deletes it over bounded runs', async () => {
     const user = await createTestUser(env.db);
     const project = await createTestProject(env.db, user.id, 'repos-delete');
     const namespace = await addNamespace(project.id, 'ARTIFACTS');
     const artifacts = fakeArtifactsApi();
-    artifacts.seed(namespace, 'notes', ['tok_a']);
-    artifacts.seed(namespace, 'drafts', []);
+    for (let index = 0; index < 250; index++) {
+      artifacts.seed(namespace, `notebook-${index}`, [`tok_${index}`]);
+    }
     // Another project's namespace stays untouched.
     artifacts.seed('proj-other000000-artifacts', 'notes', ['tok_other']);
     artifacts.install();
 
-    const response = await app.fetch(
-      new Request(`http://localhost/projects/${project.id}`, {
-        method: 'DELETE',
-        headers: { Authorization: `Bearer ${user.jwt}` },
-      }),
-      env,
-    );
+    const response = await deleteProject(project, user);
 
-    expect(response.status, await response.text()).toBe(200);
-    expect(artifacts.calls).toEqual([
-      `GET namespaces/${namespace}/repos?limit=200`,
-      `GET namespaces/${namespace}/repos?limit=200&cursor=1`,
-      `DELETE namespaces/${namespace}/repos/notes`,
-      `DELETE namespaces/${namespace}/repos/drafts`,
-      `DELETE namespaces/${namespace}`,
+    expect(response.status).toBe(200);
+    expect(JSON.stringify(await response.json())).not.toContain('artifacts');
+    // Teardown queues the namespace instead of deleting it inline.
+    expect(artifacts.calls).toEqual([]);
+    expect(await pendingJobs(project.id)).toEqual([
+      { kind: 'artifacts-namespace', target: `artifacts-namespace:${project.id}:${namespace}` },
     ]);
-    // The repositories are still deleting, so the namespace waits for a retry.
-    expect(artifacts.namespaces.has(namespace)).toBe(true);
-    expect(await pendingJobs(project.id)).toContainEqual({
-      kind: 'cf-resource',
-      target: `cf-resource:${project.id}:artifacts:${namespace}`,
-    });
 
-    artifacts.settle();
-    artifacts.calls.length = 0;
+    // Cloudflare finishes deleting repositories between runs.
+    const runs = await runArtifactsJobs(artifacts, project.id, () => artifacts.settle());
+
+    expect(runs.length).toBeGreaterThan(2);
+    expect(Math.max(...runs)).toBeLessThanOrEqual(100);
+    expect(artifacts.namespaces.has(namespace)).toBe(false);
+    expect(artifacts.namespaces.get('proj-other000000-artifacts')?.size).toBe(1);
+  });
+
+  it('waits while Cloudflare is still deleting repositories, then deletes the namespace', async () => {
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id, 'repos-slow');
+    const namespace = await addNamespace(project.id, 'ARTIFACTS');
+    const artifacts = fakeArtifactsApi();
+    artifacts.seed(namespace, 'notes', []);
+    artifacts.install();
+    expect((await deleteProject(project, user)).status).toBe(200);
+
     await runScheduledCleanup();
 
     expect(artifacts.calls).toEqual([
-      `GET namespaces/${namespace}/repos?limit=200`,
+      `GET namespaces/${namespace}/repos?limit=98`,
+      `DELETE namespaces/${namespace}/repos/notes`,
       `DELETE namespaces/${namespace}`,
     ]);
+    const [waiting] = (
+      await env.db.execute<{ last_error: string | null; due: boolean }>(sql`
+        SELECT last_error, next_attempt_at > now() AS due FROM project_cleanup_jobs
+        WHERE project_id = ${project.id}
+      `)
+    ).rows;
+    expect(waiting).toEqual({ last_error: null, due: true });
+
+    artifacts.settle();
+    await makeJobsDue();
+    await runScheduledCleanup();
+
     expect(artifacts.namespaces.has(namespace)).toBe(false);
-    expect(artifacts.namespaces.has('proj-other000000-artifacts')).toBe(true);
-    expect(await pendingJobs(project.id)).not.toContainEqual(
-      expect.objectContaining({ kind: 'cf-resource' }),
-    );
+    expect(await pendingJobs(project.id)).toEqual([]);
   });
 
   it('treats a namespace that never got a repository as already deleted', async () => {
@@ -378,26 +438,46 @@ describe('Artifacts namespaces when a project is deleted', () => {
     const namespace = await addNamespace(project.id, 'ARTIFACTS');
     const artifacts = fakeArtifactsApi();
     artifacts.install();
+    expect((await deleteProject(project, user)).status).toBe(200);
 
-    const response = await app.fetch(
-      new Request(`http://localhost/projects/${project.id}`, {
-        method: 'DELETE',
-        headers: { Authorization: `Bearer ${user.jwt}` },
-      }),
-      env,
-    );
+    await runScheduledCleanup();
 
-    expect(response.status).toBe(200);
-    expect(artifacts.calls).toEqual([
-      `GET namespaces/${namespace}/repos?limit=200`,
-      `DELETE namespaces/${namespace}`,
-    ]);
+    expect(artifacts.calls).toEqual([`GET namespaces/${namespace}/repos?limit=98`]);
     expect(await pendingJobs(project.id)).toEqual([]);
   });
 });
 
+function fakeUsageCounter(): DurableObjectNamespace {
+  return {
+    idFromName: (name: string) => name,
+    get: () => ({ fetch: async () => Response.json({ ok: true }) }),
+  } as unknown as DurableObjectNamespace;
+}
+
+async function transfer(projectId: string, targetUserId: string, operatorToken: string) {
+  const response = await app.fetch(
+    new Request(`http://localhost/operator/v1/projects/${projectId}/owner`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${operatorToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId: targetUserId }),
+    }),
+    { ...env, USAGE_COUNTER: fakeUsageCounter() },
+  );
+  expect(response.status, await response.text()).toBe(200);
+}
+
+function tokenStates(artifacts: ReturnType<typeof fakeArtifactsApi>, namespace: string) {
+  const states = new Map<string, number>();
+  for (const repo of artifacts.namespaces.get(namespace)?.values() ?? []) {
+    for (const token of repo.tokens) {
+      states.set(token.state, (states.get(token.state) ?? 0) + 1);
+    }
+  }
+  return Object.fromEntries(states);
+}
+
 describe('Artifacts tokens when a project changes owner', () => {
-  it('revokes every active token in the project namespaces through a durable job', async () => {
+  it('revokes every active token through a durable job over bounded runs', async () => {
     const admin = await createTestUser(
       env.db,
       'artifacts-admin',
@@ -412,47 +492,70 @@ describe('Artifacts tokens when a project changes owner', () => {
     const project = await createTestProject(env.db, owner.id, 'repos-transfer');
     const namespace = await addNamespace(project.id, 'ARTIFACTS');
     const artifacts = fakeArtifactsApi();
-    artifacts.seed(namespace, 'notes', ['tok_read', 'tok_write']);
-    artifacts.seed(namespace, 'drafts', ['tok_draft']);
+    for (let index = 0; index < 60; index++) {
+      artifacts.seed(namespace, `notebook-${index}`, [`r${index}`, `w${index}`, `x${index}`]);
+    }
+    // One repository holds more tokens than a page of them.
+    artifacts.seed(
+      namespace,
+      'shared',
+      Array.from({ length: 150 }, (_, index) => `shared${index}`),
+    );
     artifacts.seed('proj-other000000-artifacts', 'notes', ['tok_other']);
     artifacts.install();
-    const USAGE_COUNTER = {
-      idFromName: (name: string) => name,
-      get: () => ({ fetch: async () => Response.json({ ok: true }) }),
-    } as unknown as DurableObjectNamespace;
 
-    const response = await app.fetch(
-      new Request(`http://localhost/operator/v1/projects/${project.id}/owner`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${operatorToken}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ userId: target.id }),
-      }),
-      { ...env, USAGE_COUNTER },
-    );
+    await transfer(project.id, target.id, operatorToken);
 
-    expect(response.status, await response.text()).toBe(200);
     // Queued in the transfer's transaction; nothing is revoked before the job runs.
-    expect(await pendingJobs(project.id)).toContainEqual({
-      kind: 'artifacts-tokens',
-      target: `artifacts-tokens:${project.id}:${namespace}`,
-    });
+    expect(await pendingJobs(project.id)).toEqual([
+      {
+        kind: 'artifacts-tokens',
+        target: expect.stringMatching(
+          new RegExp(`^artifacts-tokens:${project.id}:${namespace}:pown_`),
+        ),
+      },
+    ]);
     expect(artifacts.calls).toEqual([]);
 
-    await runScheduledCleanup();
+    const runs = await runArtifactsJobs(artifacts, project.id);
 
-    const states = (name: string) =>
-      [...(artifacts.namespaces.get(name)?.values() ?? [])].flatMap((repo) =>
-        repo.tokens.map((token) => `${token.id}:${token.state}`),
-      );
-    expect(states(namespace).sort()).toEqual([
-      'tok_draft:revoked',
-      'tok_read:revoked',
-      'tok_write:revoked',
-    ]);
-    expect(states('proj-other000000-artifacts')).toEqual(['tok_other:active']);
-    expect(await pendingJobs(project.id)).not.toContainEqual(
-      expect.objectContaining({ kind: 'artifacts-tokens' }),
-    );
+    expect(runs.length).toBeGreaterThan(3);
+    expect(Math.max(...runs)).toBeLessThanOrEqual(100);
+    expect(tokenStates(artifacts, namespace)).toEqual({ revoked: 330 });
+    expect(tokenStates(artifacts, 'proj-other000000-artifacts')).toEqual({ active: 1 });
+  });
+
+  it('revokes tokens minted during a running job when the project changes owner again', async () => {
+    const admin = await createTestUser(env.db, 'again-admin', 'github', undefined, 'free', 'admin');
+    const operatorToken = await createOperatorToken(env.db, admin);
+    const first = await createTestUser(env.db, 'again-first');
+    const second = await createTestUser(env.db, 'again-second');
+    const third = await createTestUser(env.db, 'again-third');
+    const project = await createTestProject(env.db, first.id, 'repos-again');
+    const namespace = await addNamespace(project.id, 'ARTIFACTS');
+    const artifacts = fakeArtifactsApi();
+    for (let index = 0; index < 60; index++) {
+      artifacts.seed(namespace, `notebook-${index}`, [`first${index}`, `more${index}`]);
+    }
+    artifacts.install();
+    await transfer(project.id, second.id, operatorToken);
+    // The first step passes the early repositories and stops partway.
+    await runScheduledCleanup();
+    expect(await pendingJobs(project.id)).toHaveLength(1);
+
+    // The second owner mints a token on a repository the running job has passed, then
+    // the project changes owner again.
+    artifacts.namespaces.get(namespace)?.get('notebook-0')?.tokens.push({
+      id: 'second-owner',
+      state: 'active',
+    });
+    await transfer(project.id, third.id, operatorToken);
+    expect(await pendingJobs(project.id)).toHaveLength(2);
+
+    await makeJobsDue();
+    await runArtifactsJobs(artifacts, project.id);
+
+    expect(tokenStates(artifacts, namespace)).toEqual({ revoked: 121 });
   });
 
   it('queues nothing for a project without Artifacts', async () => {
@@ -464,22 +567,8 @@ describe('Artifacts tokens when a project changes owner', () => {
     const artifacts = fakeArtifactsApi();
     artifacts.install();
 
-    const response = await app.fetch(
-      new Request(`http://localhost/operator/v1/projects/${project.id}/owner`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${operatorToken}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ userId: target.id }),
-      }),
-      {
-        ...env,
-        USAGE_COUNTER: {
-          idFromName: (name: string) => name,
-          get: () => ({ fetch: async () => Response.json({ ok: true }) }),
-        } as unknown as DurableObjectNamespace,
-      },
-    );
+    await transfer(project.id, target.id, operatorToken);
 
-    expect(response.status).toBe(200);
     expect(await pendingJobs(project.id)).toEqual([]);
     expect(artifacts.calls).toEqual([]);
   });

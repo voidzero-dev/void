@@ -62,8 +62,7 @@ import type { Build, DeployManifest, Project, ProjectOwnershipPeriod, Resource }
 import { METERED_USAGE_KINDS } from '../usage-metered.ts';
 import { cleanupProjectZeroTrust } from '../zero-trust/project.ts';
 import {
-  CloudflareApiError,
-  deleteArtifactsNamespace,
+  deleteArtifactsNamespaceStep,
   deleteCustomHostname,
   deleteD1Database,
   deleteFlagshipApp,
@@ -71,8 +70,10 @@ import {
   deleteKVNamespace,
   deleteQueue,
   deleteR2Bucket,
-  revokeArtifactsNamespaceTokens,
+  ignoreMissingCloudflareObject,
+  revokeArtifactsTokensStep,
 } from './cloudflare-api.ts';
+import type { ArtifactsCleanupStep } from './cloudflare-api.ts';
 import {
   deleteContainerApplicationIdempotent,
   findContainerApplication,
@@ -109,7 +110,7 @@ function deleteCloudflareResource(
     case 'container':
       return deleteContainerApplicationIdempotent(accountId, apiToken, resource.cf_id);
     case 'artifacts':
-      return deleteArtifactsNamespace(accountId, apiToken, resource.cf_id);
+      throw new Error('Artifacts namespaces are deleted by artifacts-namespace cleanup jobs.');
     default:
       resourceType satisfies never;
       throw new Error(`Unsupported resource type: ${resourceType}`);
@@ -147,17 +148,6 @@ function projectIngressJobs(
   return ingress ? [projectIngressCleanupJob(ingress)] : [];
 }
 
-async function ignoreMissingProviderObject(operation: () => Promise<void>): Promise<void> {
-  try {
-    await operation();
-  } catch (error) {
-    if (error instanceof CloudflareApiError && error.status === 404) {
-      return;
-    }
-    throw error;
-  }
-}
-
 // Kinds the scheduled retry runner executes. Rows of any other kind stay in the
 // table untouched, so a job kind added by a newer platform version survives a
 // rollback and never fills the retry batch.
@@ -171,13 +161,43 @@ const RETRYABLE_CLEANUP_JOB_KINDS = [
   'cron',
   'custom-hostname',
   'project-ingress',
-  'artifacts-tokens',
 ] as const satisfies ReadonlyArray<ProjectCleanupJobInput['kind']>;
 
+/**
+ * Kinds that run in bounded steps and only from the scheduled runner, one step per run, so their
+ * Cloudflare calls stay within the runtime token's background share. Teardown and transfers queue
+ * them instead of running them inline.
+ */
+const STEPPED_CLEANUP_JOB_KINDS = [
+  'artifacts-namespace',
+  'artifacts-tokens',
+] as const satisfies ReadonlyArray<ProjectCleanupJobInput['kind']>;
+const steppedCleanupJobKinds: ReadonlySet<string> = new Set(STEPPED_CLEANUP_JOB_KINDS);
+
+/** A stepped job that is not finished: its next payload and when to run the next step. */
+type UnfinishedCleanupJob = Readonly<{ payload: Record<string, string>; retryInSeconds: number }>;
+
+function artifactsJobProgress(
+  job: ProjectCleanupJobInput,
+  step: ArtifactsCleanupStep,
+): UnfinishedCleanupJob | undefined {
+  const namespace = jobValue(job, 'namespace');
+  switch (step.state) {
+    case 'done':
+      return undefined;
+    case 'continue':
+      return { payload: { namespace, cursor: step.cursor }, retryInSeconds: 0 };
+    case 'wait':
+      // Cloudflare is still deleting repositories; list them again on a later run.
+      return { payload: { namespace }, retryInSeconds: 120 };
+  }
+}
+
+/** Runs a job, or one step of a stepped job; returns what is left of an unfinished one. */
 async function executeCleanupJob(
   env: ApiEnv['Bindings'],
   job: ProjectCleanupJobInput,
-): Promise<void> {
+): Promise<UnfinishedCleanupJob | undefined> {
   switch (job.kind) {
     case 'cf-resource':
       if (job.payload.type === 'durable-object' || job.payload.type === 'workflow') {
@@ -190,7 +210,7 @@ async function executeCleanupJob(
         });
         return;
       }
-      await ignoreMissingProviderObject(() =>
+      await ignoreMissingCloudflareObject(() =>
         deleteCloudflareResource(env.CF_ACCOUNT_ID, env.CF_API_TOKEN, {
           type: jobValue(job, 'type') as Resource['type'],
           cf_id: jobValue(job, 'cfId'),
@@ -230,7 +250,7 @@ async function executeCleanupJob(
       await clearCronScheduler(env, jobValue(job, 'projectId'));
       return;
     case 'custom-hostname':
-      await ignoreMissingProviderObject(() =>
+      await ignoreMissingCloudflareObject(() =>
         deleteCustomHostname(
           jobValue(job, 'zoneId'),
           env.CF_API_TOKEN,
@@ -246,13 +266,26 @@ async function executeCleanupJob(
         aliasKey: jobValue(job, 'aliasKey'),
       });
       return;
-    case 'artifacts-tokens':
-      await revokeArtifactsNamespaceTokens(
-        env.CF_ACCOUNT_ID,
-        env.CF_API_TOKEN,
-        jobValue(job, 'namespace'),
+    case 'artifacts-namespace':
+      return artifactsJobProgress(
+        job,
+        await deleteArtifactsNamespaceStep(
+          env.CF_ACCOUNT_ID,
+          env.CF_API_TOKEN,
+          jobValue(job, 'namespace'),
+          job.payload.cursor ?? '',
+        ),
       );
-      return;
+    case 'artifacts-tokens':
+      return artifactsJobProgress(
+        job,
+        await revokeArtifactsTokensStep(
+          env.CF_ACCOUNT_ID,
+          env.CF_API_TOKEN,
+          jobValue(job, 'namespace'),
+          job.payload.cursor ?? '',
+        ),
+      );
     default:
       throw new Error(`unknown cleanup job kind: ${String((job as { kind: string }).kind)}`);
   }
@@ -269,6 +302,11 @@ async function runCleanupBatch(
     Array.from({ length: Math.min(5, jobs.length) }, async () => {
       while (next < jobs.length) {
         const job = jobs[next++];
+        // Left for the scheduled runner, which the caller's job record hands it to.
+        if (steppedCleanupJobKinds.has(job.kind)) {
+          failed.push(job);
+          continue;
+        }
         try {
           await executeCleanupJob(env, job);
         } catch (error) {
@@ -619,7 +657,8 @@ async function cleanupBestEffortResources(
     }
     cleanedCfIds.add(resource.cf_id);
     cleanup.push(
-      ...cleanupJobsForResource(projectId, resource).filter((job) => job.kind === 'cf-resource'),
+      // Queue routing keys are removed below; an Artifacts namespace job is queued, not run.
+      ...cleanupJobsForResource(projectId, resource).filter((job) => job.kind !== 'routing-key'),
     );
   }
 
@@ -964,6 +1003,20 @@ export async function reconcileProjectCleanupJobs(db: Db, env: ApiEnv['Bindings'
     )
     .orderBy(asc(projectCleanupJobs.created_at), asc(projectCleanupJobs.target))
     .limit(50);
+  // At most one stepped job per run: a step makes up to ARTIFACTS_CALLS_PER_STEP Cloudflare
+  // calls, and runs come every two minutes.
+  const steps = await db
+    .select()
+    .from(projectCleanupJobs)
+    .where(
+      and(
+        lte(projectCleanupJobs.next_attempt_at, drizzleSql`now()`),
+        inArray(projectCleanupJobs.kind, [...STEPPED_CLEANUP_JOB_KINDS]),
+      ),
+    )
+    .orderBy(asc(projectCleanupJobs.next_attempt_at), asc(projectCleanupJobs.target))
+    .limit(1);
+  due.push(...steps);
   let next = 0;
   await Promise.all(
     Array.from({ length: Math.min(5, due.length) }, async () => {
@@ -988,7 +1041,20 @@ export async function reconcileProjectCleanupJobs(db: Db, env: ApiEnv['Bindings'
           continue;
         }
         try {
-          await executeCleanupJob(env, job);
+          const unfinished = await executeCleanupJob(env, job);
+          if (unfinished) {
+            await db
+              .update(projectCleanupJobs)
+              .set({
+                payload: unfinished.payload,
+                last_error: null,
+                next_attempt_at: new Date(
+                  Date.now() + unfinished.retryInSeconds * 1000,
+                ).toISOString(),
+              })
+              .where(eq(projectCleanupJobs.target, job.target));
+            continue;
+          }
           await db.delete(projectCleanupJobs).where(eq(projectCleanupJobs.target, job.target));
         } catch (error) {
           const message = (error instanceof Error ? error.message : String(error))

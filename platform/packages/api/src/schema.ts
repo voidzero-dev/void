@@ -832,6 +832,7 @@ export const projectCleanupJobs = pgTable(
         | 'custom-hostname'
         | 'project-ingress'
         | 'proxy-token-rotation'
+        | 'artifacts-namespace'
         | 'artifacts-tokens'
       >(),
     payload: jsonb('payload').notNull().$type<Record<string, string>>(),
