@@ -57,9 +57,7 @@ describe('shared Pages plugin scan lifecycle', () => {
       generateRenderer(scan) {
         return JSON.stringify(scan.layouts);
       },
-      generateClient(scan) {
-        return JSON.stringify(scan.layouts);
-      },
+      client: { runtime: 'test-runtime', start: 'startTestPages' },
       config() {},
     }) as unknown as PagesPluginHooks;
   }
@@ -212,7 +210,7 @@ describe('shared Pages plugin scan lifecycle', () => {
     const plugin = createPagesPlugin(pagesDir, {
       name: 'test:pages',
       generateRenderer: () => 'renderer',
-      generateClient: (_scan, _staticPageData, routingRules) => JSON.stringify(routingRules),
+      client: { runtime: 'test-runtime', start: 'startTestPages' },
       config() {},
     }) as unknown as PagesPluginHooks;
     plugin.config({}, { command: 'serve' });
@@ -225,8 +223,48 @@ describe('shared Pages plugin scan lifecycle', () => {
       'import { registerPageMatcher as __voidRegisterPageMatcher } from "void/pages-client";',
       `__voidRegisterPageMatcher(__voidMatchRoute, ${JSON.stringify(expected)});`,
     ].join('\n');
-    expect(client).toBe(`${registration}\n${JSON.stringify(expected)}`);
+    expect(client?.startsWith(`${registration}\n`)).toBe(true);
+    expect(client).toContain(`  routingRules: ${JSON.stringify(expected)},`);
     expect(renderer).toBe(`${registration}\nrenderer`);
+  });
+
+  it("starts the adapter's runtime with the router options of its plugin", async () => {
+    vi.mocked(scanPages).mockResolvedValueOnce(scanWithLayout('layout.tsx'));
+    const plugin = createPagesPlugin(pagesDir, {
+      name: 'test:pages',
+      generateRenderer: () => 'renderer',
+      client: {
+        runtime: '@void/test/pages-client',
+        start: 'startTestPages',
+        options: {
+          viewTransitions: true,
+          scrollRestoration: false,
+          prefetch: { defaultStrategy: 'hover', hoverDelay: 10, cacheFor: '5s' },
+        },
+        imports: 'import setupApp from "/src/app.ts";',
+        config: 'appSetup: setupApp,',
+      },
+      config() {},
+    }) as unknown as PagesPluginHooks;
+    plugin.config({}, { command: 'serve' });
+
+    const client = await handler(plugin.load)('\0virtual:void-pages-client');
+
+    expect(client).toContain('import { startTestPages } from "@void/test/pages-client";');
+    expect(client).toContain('import setupApp from "/src/app.ts";');
+    expect(client).toContain('const { router } = await startTestPages({');
+    for (const line of [
+      'staticPageData: false,',
+      'viewTransitions: true,',
+      'scrollRestoration: false,',
+      'prefetchHoverDelay: 10,',
+      'prefetchDefaultCacheFor: parseCacheFor("5s"),',
+      'prefetchDefaultStrategy: "hover",',
+      'appSetup: setupApp,',
+    ]) {
+      expect(client).toContain(`\n  ${line}\n`);
+    }
+    expect(client).toContain('export { router };');
   });
 });
 
@@ -246,7 +284,7 @@ describe('shared Pages plugin dev dependencies', () => {
     return createPagesPlugin(join(root, 'pages'), {
       name: 'test:pages',
       generateRenderer: () => '',
-      generateClient: () => '',
+      client: { runtime: 'test-runtime', start: 'startTestPages' },
       config: adapterConfig,
     }) as unknown as PagesPluginHooks;
   }

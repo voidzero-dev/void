@@ -228,6 +228,15 @@ export type VoidRouterConfig<Component = unknown> = Omit<
   onNavigationChange?: VoidRouterCallbacks['onNavigationChange'] | undefined;
 };
 
+/**
+ * What a generated client entry passes to an adapter's start function: the router's options
+ * without the parts the adapter supplies itself.
+ */
+export type PagesClientConfig<Component = unknown> = Omit<
+  VoidRouterConfig<Component>,
+  'adapter' | 'onRouteChange' | 'onNavigationChange'
+>;
+
 // Method types keep the bivariant parameter check the callbacks had as optional methods, while
 // the properties also accept `undefined`.
 type VoidRouterCallbacks = {

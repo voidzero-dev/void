@@ -14,7 +14,7 @@ import {
 } from './first-load-chunks.ts';
 import type { ClientEntryGraph } from './first-load-chunks.ts';
 import { clientEntryRootLayout } from './layout-resolution.ts';
-import { escapeRegex } from './manifest.ts';
+import { escapeRegex, generateComponentManifest } from './manifest.ts';
 import { hotPageModuleCode } from './page-hot.ts';
 import { assertLinkPrefetchValue, DEFAULT_CACHE_FOR } from './prefetch.ts';
 import type { CacheForInput, LinkPrefetchValue } from './prefetch.ts';
@@ -159,6 +159,68 @@ function prefetchContextLoader(
   return `() => Promise.all([${unique.map((id) => `import(${JSON.stringify(id)})`).join(', ')}])`;
 }
 
+/** The adapter runtime a generated client entry starts the Pages app with. */
+export type PagesClientEntry = {
+  /** The module that exports the start function, such as `@void/vue/pages-client`. */
+  runtime: string;
+  /** The exported function that takes a `PagesClientConfig` and returns `{ router }`. */
+  start: string;
+  /** The adapter's options that configure the client router. */
+  options?:
+    | Pick<PagesPluginOptions, 'viewTransitions' | 'prefetch' | 'scrollRestoration'>
+    | undefined;
+  /** Imports the entry needs for `config`. */
+  imports?: string | undefined;
+  /** Adapter-specific properties of the start config, as object literal code. */
+  config?: string | undefined;
+};
+
+/**
+ * The client entry module: the page manifest, and the call that starts the adapter's runtime
+ * with the router options serialized from the build.
+ */
+export function generatePagesClientEntry(
+  client: PagesClientEntry,
+  scan: PageScanResult,
+  pagesDir: string,
+  build: {
+    staticPageData: StaticPageDataBuildOptions;
+    routingRules: Array<ClientRoutingRule>;
+    /** Code for the router's `prefetchContext` option. */
+    prefetchContext: string;
+  },
+): string {
+  const { defaultStrategy, hoverDelay, cacheFor } = resolvePrefetchConfig(client.options?.prefetch);
+  const imports = client.imports ? '\n' + client.imports : '';
+  const config = client.config ? '\n  ' + client.config : '';
+  return `import { ${client.start} } from ${JSON.stringify(client.runtime)};
+import { latestHotPageModule } from "void/pages-client";
+import { parseCacheFor } from "void/pages-prefetch";${imports}
+
+${generateComponentManifest(scan, pagesDir)}
+
+const { router } = await ${client.start}({
+  components,
+  layoutTree,
+  routeMeta,
+  boundaryManifest,
+  matchRoute,
+  dev: import.meta.env.DEV,
+  hotPageModule: import.meta.env.DEV ? latestHotPageModule : undefined,
+  prefetchContext: ${build.prefetchContext},
+  routingRules: ${JSON.stringify(build.routingRules)},
+  staticPageData: ${build.staticPageData.enabled},
+  staticPageDataFastPath: ${build.staticPageData.fastPath},
+  viewTransitions: ${!!client.options?.viewTransitions},
+  scrollRestoration: ${client.options?.scrollRestoration !== false},
+  prefetchHoverDelay: ${hoverDelay},
+  prefetchDefaultCacheFor: parseCacheFor(${JSON.stringify(cacheFor)}),
+  prefetchDefaultStrategy: ${JSON.stringify(defaultStrategy)},${config}
+});
+export { router };
+`;
+}
+
 type CreatePagesPluginOptions = {
   name: string;
   root?: string | undefined;
@@ -166,13 +228,8 @@ type CreatePagesPluginOptions = {
   prefetchContext?: string | undefined;
   deployRecovery?: boolean | undefined;
   generateRenderer: (scan: PageScanResult, isDev: boolean) => string;
-  generateClient: (
-    scan: PageScanResult,
-    staticPageData: StaticPageDataBuildOptions,
-    routingRules: Array<ClientRoutingRule>,
-    /** Code for the client router's `prefetchContext` option. */
-    prefetchContext: string,
-  ) => string;
+  /** How the browser starts: the adapter's runtime and the router options it passes on. */
+  client: PagesClientEntry;
   config: (context: PagesPluginContext) => UserConfig | void | Promise<UserConfig | void>;
 };
 
@@ -436,12 +493,15 @@ export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOp
             : resolveStaticPageDataBuildOptions(root, { publicDir: viteConfig?.publicDir });
           const routingRules = clientRoutingRules(readConfig(root).routing);
           return withPageMatcher(
-            options.generateClient(
-              pageScan,
+            generatePagesClientEntry(options.client, pageScan, pagesDir, {
               staticPageData,
               routingRules,
-              prefetchContextLoader(integrationContexts, options.prefetchContext, root),
-            ),
+              prefetchContext: prefetchContextLoader(
+                integrationContexts,
+                options.prefetchContext,
+                root,
+              ),
+            }),
             routingRules,
           );
         }

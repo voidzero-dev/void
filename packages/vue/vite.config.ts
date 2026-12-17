@@ -7,6 +7,7 @@ export default defineConfig({
       'src/index.ts',
       'src/plugin.ts',
       'src/runtime/use-deferred.ts',
+      'src/runtime/pages-client.ts',
     ],
     format: 'esm',
     dts: true,

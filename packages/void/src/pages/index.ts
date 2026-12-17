@@ -14,7 +14,7 @@ export type {
 export { resolveHead, renderHeadToString, renderHtmlAttrs, renderBodyAttrs } from './head.ts';
 export type { HeadDescriptor, HeadConfig } from './head.ts';
 export { generateComponentManifest } from './manifest.ts';
-export { createPagesPlugin, PREFETCH_CONTEXT_API, resolvePrefetchConfig } from './plugin.ts';
+export { createPagesPlugin, PREFETCH_CONTEXT_API } from './plugin.ts';
 export type { PagesPluginOptions, PrefetchConfig } from './plugin.ts';
 export { createLazyRenderPlugin } from './render-imports-plugin.ts';
 export type { LazyRenderPluginOptions } from './render-imports-plugin.ts';

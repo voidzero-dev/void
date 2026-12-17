@@ -19,13 +19,11 @@ import {
   showTerminalPageError,
 } from 'void/pages-client';
 import type {
-  BoundaryManifest,
-  ClientRoutingRule,
   NavigationState,
+  PagesClientConfig,
   PageUpdateOptions,
   VoidRouter,
 } from 'void/pages-client';
-import type { CacheForResult, LinkPrefetchValue } from 'void/pages-prefetch';
 import type { PageObject } from 'void/pages-protocol';
 import { setActionRouter } from './action.ts';
 import { ErrorsContext, ParamsContext, RouterContext, SharedContext } from './context.ts';
@@ -34,39 +32,13 @@ import { PageErrorBoundary } from './PageErrorBoundary.tsx';
 import { RouterNavigationProvider } from './use-navigation.ts';
 
 // oxlint-disable-next-line no-explicit-any -- component props are narrowed by generated route types
-type ComponentModule = { default: ComponentType<any> };
-type ReactComponent = ComponentModule['default'];
+type ReactComponent = ComponentType<any>;
 
-export type ReactPagesConfig = Readonly<{
-  boundaryManifest?: BoundaryManifest | undefined;
-  dev?: boolean | undefined;
-  hotPageModule?: ((id: string) => ComponentModule | undefined) | undefined;
-  components: Record<string, () => Promise<ComponentModule>>;
-  layoutTree: Record<string, Array<string>>;
-  routeMeta: Record<
-    string,
-    {
-      island?: boolean | undefined;
-      prerender?: boolean | undefined;
-      clientProps?: boolean | undefined;
-    }
-  >;
-  /** Page id for a decoded pathname. */
-  matchRoute(path: string): string | null;
-  /** Loads the prefetch context modules whose factories build each page's `prefetch` context. */
-  prefetchContext?: (() => Promise<ReadonlyArray<{ default?: unknown }>>) | undefined;
-  routingRules?: ReadonlyArray<ClientRoutingRule> | undefined;
-  staticPageData: boolean;
-  staticPageDataFastPath: boolean;
-  viewTransitions: boolean;
-  prefetchHoverDelay: number;
-  prefetchDefaultCacheFor: CacheForResult;
-  prefetchDefaultStrategy?: LinkPrefetchValue | undefined;
-  cacheVisitedPageData?: boolean | undefined;
-  scrollRestoration?: boolean | undefined;
-  /** Show this fallback for client visits whose destination remains pending at the next paint. */
-  navigationFallback?: ComponentType<{ initialPageData: PageObject }> | undefined;
-}>;
+export type ReactPagesConfig = PagesClientConfig<ReactComponent> &
+  Readonly<{
+    /** Show this fallback for client visits whose destination remains pending at the next paint. */
+    navigationFallback?: ComponentType<{ initialPageData: PageObject }> | undefined;
+  }>;
 
 export type ReactPagesClient = Readonly<{
   router: VoidRouter;
@@ -284,6 +256,7 @@ const onRecoverableError = (error: unknown) => {
 };
 
 export async function startReactPages(config: ReactPagesConfig): Promise<ReactPagesClient> {
+  const { navigationFallback, ...routerConfig } = config;
   let bridge: ReactPagesBridge | null = null;
   // Router updates before the app mounts change the view it starts with.
   let initialView: ReactPagesView | null = null;
@@ -327,6 +300,7 @@ export async function startReactPages(config: ReactPagesConfig): Promise<ReactPa
     start,
     commitInitialRender,
   } = await createVoidRouter<ReactComponent>({
+    ...routerConfig,
     adapter: {
       createDeferred: createDeferredResource,
       resolveDeferred: resolveDeferredResource,
@@ -353,7 +327,7 @@ export async function startReactPages(config: ReactPagesConfig): Promise<ReactPa
           updateView(() => ({ page, url: options.url, pending: null }), transition);
         });
       },
-      ...(config.navigationFallback && {
+      ...(navigationFallback && {
         showPending(ready: Promise<void>) {
           shownPending = ready;
           updateView((view) => ({ ...view, pending: ready }));
@@ -366,23 +340,6 @@ export async function startReactPages(config: ReactPagesConfig): Promise<ReactPa
         },
       }),
     },
-    components: config.components,
-    layoutTree: config.layoutTree,
-    routeMeta: config.routeMeta,
-    matchRoute: config.matchRoute,
-    prefetchContext: config.prefetchContext,
-    routingRules: config.routingRules,
-    staticPageData: config.staticPageData,
-    staticPageDataFastPath: config.staticPageDataFastPath,
-    viewTransitions: config.viewTransitions,
-    prefetchHoverDelay: config.prefetchHoverDelay,
-    prefetchDefaultCacheFor: config.prefetchDefaultCacheFor,
-    prefetchDefaultStrategy: config.prefetchDefaultStrategy,
-    cacheVisitedPageData: config.cacheVisitedPageData,
-    scrollRestoration: config.scrollRestoration,
-    boundaryManifest: config.boundaryManifest,
-    dev: config.dev,
-    hotPageModule: config.hotPageModule,
     onRouteChange(url) {
       updateView((view) => (view.url === url ? view : { ...view, url }));
     },
@@ -435,7 +392,7 @@ export async function startReactPages(config: ReactPagesConfig): Promise<ReactPa
     }
   };
 
-  const NavigationFallback = config.navigationFallback;
+  const NavigationFallback = navigationFallback;
 
   function App(): React.ReactNode {
     const [view, setView] = useState(

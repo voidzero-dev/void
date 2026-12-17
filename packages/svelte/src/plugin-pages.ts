@@ -1,13 +1,7 @@
 import { readdirSync } from 'node:fs';
 import type { Plugin } from 'vite';
-import { createPagesPlugin, generateComponentManifest, resolvePrefetchConfig } from 'void/pages';
-import type {
-  ClientRoutingRule,
-  PageScanResult,
-  PagesPluginOptions,
-  PrefetchConfig,
-  StaticPageDataBuildOptions,
-} from 'void/pages';
+import { createPagesPlugin, generateComponentManifest } from 'void/pages';
+import type { PageScanResult, PagesPluginOptions } from 'void/pages';
 
 export type { PrefetchConfig } from 'void/pages';
 
@@ -53,17 +47,10 @@ export function pagesPlugin(pagesDir: string, options?: PagesPluginOptions): Plu
     generateRenderer(scan) {
       return generateRendererModule(scan, pagesDir);
     },
-    generateClient(scan, staticPageData, routingRules, prefetchContext) {
-      return generateClientEntry(
-        scan,
-        pagesDir,
-        options?.viewTransitions,
-        options?.prefetch,
-        staticPageData,
-        options?.scrollRestoration,
-        routingRules,
-        prefetchContext,
-      );
+    client: {
+      runtime: '@void/svelte/pages-client',
+      start: 'startSveltePages',
+      options,
     },
     config({ isDev }) {
       if (isDev) {
@@ -148,152 +135,5 @@ export async function renderPage(pageObj, assetTags, requestUrl) {
 </body>
 </html>\`;
 }
-`;
-}
-
-function generateClientEntry(
-  scan: PageScanResult,
-  pagesDir: string,
-  viewTransitions?: boolean,
-  prefetch?: PrefetchConfig,
-  staticPageData?: StaticPageDataBuildOptions,
-  scrollRestoration?: boolean,
-  routingRules: Array<ClientRoutingRule> = [],
-  prefetchContext = 'undefined',
-): string {
-  const { defaultStrategy, hoverDelay, cacheFor } = resolvePrefetchConfig(prefetch);
-  return `
-import { hydrate, mount, tick } from "svelte";
-import { writable } from "svelte/store";
-import App from "@void/svelte/App.svelte";
-import { setActionRouter } from "@void/svelte";
-import { showTerminalPageError, createRouterFacade, createVoidRouter, idleNavigationState, latestHotPageModule } from "void/pages-client";
-import { parseCacheFor } from "void/pages-prefetch";
-
-${generateComponentManifest(scan, pagesDir)}
-
-const pageStore = writable(null);
-const boundaryGenerationStore = writable(0);
-const pageIdStore = writable("");
-const pageKeyStore = writable("");
-const propsStore = writable({});
-const layoutsStore = writable([]);
-const sharedStore = writable({});
-const paramsStore = writable({});
-const errorsStore = writable({});
-const queryStore = writable({});
-let routeUrl = "";
-let routeParams = {};
-let routeQuery = {};
-const routeStore = writable(routeUrl);
-const navigationStore = writable(idleNavigationState());
-
-const { router, initialPageData, initialComponent, initialLayouts, initialPageKey, initialRouteUrl, start, commitInitialRender } =
-  await createVoidRouter({
-    adapter: {
-      createDeferred: () => ({ value: null, loading: true, error: null }),
-      resolveDeferred(ref, value) { return { value, loading: false, error: null }; },
-      rejectDeferred(ref, error) { return { value: null, loading: false, error: new Error(error) }; },
-      isLoading: (ref) => ref.loading,
-      applyUpdate(pageData, comp, layouts, options) {
-        boundaryGenerationStore.update(n => n + 1);
-        pageIdStore.set(pageData.component);
-        pageKeyStore.set(options.pageKey);
-        routeUrl = options.url;
-        routeStore.set(routeUrl);
-        propsStore.set(pageData.props);
-        sharedStore.set(pageData.shared || {});
-        routeParams = pageData.params || {};
-        paramsStore.set(routeParams);
-        errorsStore.set(pageData.errors || {});
-        routeQuery = pageData.query || {};
-        queryStore.set(routeQuery);
-        layoutsStore.set(layouts);
-        pageStore.set(comp);
-      },
-      onDeferredUpdate(props) {
-        propsStore.set({ ...props });
-      },
-    },
-    components, layoutTree, routeMeta, matchRoute, boundaryManifest, dev: import.meta.env.DEV, hotPageModule: import.meta.env.DEV ? latestHotPageModule : undefined,
-    prefetchContext: ${prefetchContext},
-    routingRules: ${JSON.stringify(routingRules)},
-    staticPageData: ${!!staticPageData?.enabled},
-    staticPageDataFastPath: ${!!staticPageData?.fastPath},
-    viewTransitions: ${!!viewTransitions},
-    scrollRestoration: ${scrollRestoration !== false},
-    prefetchHoverDelay: ${hoverDelay},
-    prefetchDefaultCacheFor: parseCacheFor(${JSON.stringify(cacheFor)}),
-    prefetchDefaultStrategy: ${JSON.stringify(defaultStrategy)},
-    onRouteChange(url) {
-      routeUrl = url;
-      routeStore.set(url);
-    },
-    onNavigationChange(navigation) {
-      navigationStore.set(navigation);
-    },
-  }).catch(error => { showTerminalPageError(undefined, { error, dev: import.meta.env.DEV }); throw error; });
-
-const reactiveRouter = createRouterFacade(router, () => routeUrl, () => routeParams, () => routeQuery);
-
-setActionRouter(router);
-
-pageIdStore.set(initialPageData.component);
-pageKeyStore.set(initialPageKey);
-routeUrl = initialRouteUrl;
-routeStore.set(routeUrl);
-pageStore.set(initialComponent);
-propsStore.set(initialPageData.props);
-layoutsStore.set(initialLayouts);
-sharedStore.set(initialPageData.shared || {});
-routeParams = initialPageData.params || {};
-paramsStore.set(routeParams);
-errorsStore.set(initialPageData.errors || {});
-routeQuery = initialPageData.query || {};
-queryStore.set(routeQuery);
-
-const appEl = document.getElementById("app");
-if (!appEl) throw new Error("pages: Missing #app element for Void Svelte pages hydration.");
-const appOptions = {
-  target: appEl,
-  props: {
-    page: initialComponent,
-    pageId: initialPageData.component, pageKey: initialPageKey, boundaryManifest, components, dev: import.meta.env.DEV,
-    layouts: initialLayouts,
-    pageProps: initialPageData.props,
-    shared: initialPageData.shared || {},
-    params: initialPageData.params || {},
-    errors: initialPageData.errors || {},
-    query: initialPageData.query || {},
-    router,
-    routeUrl,
-    navigation: idleNavigationState(),
-    stores: {
-      page: pageStore,
-      pageId: pageIdStore,
-      pageKey: pageKeyStore,
-      boundaryGeneration: boundaryGenerationStore,
-      props: propsStore,
-      layouts: layoutsStore,
-      shared: sharedStore,
-      params: paramsStore,
-      errors: errorsStore,
-      query: queryStore,
-      route: routeStore,
-      navigation: navigationStore,
-    },
-  },
-};
-if (appEl.getAttribute("data-void-ssr") === "false") {
-  mount(App, appOptions);
-} else {
-  hydrate(App, appOptions);
-}
-
-export { reactiveRouter as router };
-start();
-await tick();
-commitInitialRender();
-appEl.setAttribute("data-hydrated", "true");
 `;
 }

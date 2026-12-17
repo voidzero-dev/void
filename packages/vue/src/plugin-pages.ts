@@ -1,52 +1,16 @@
 import { readdirSync, statSync } from 'node:fs';
 import { normalizePath } from 'vite';
 import type { Plugin, UserConfig } from 'vite';
-import { createPagesPlugin, generateComponentManifest, resolvePrefetchConfig } from 'void/pages';
-import type {
-  ClientRoutingRule,
-  PageScanResult,
-  PagesPluginOptions,
-  PrefetchConfig,
-  StaticPageDataBuildOptions,
-} from 'void/pages';
+import { createPagesPlugin, generateComponentManifest } from 'void/pages';
+import type { PageScanResult, PagesPluginOptions } from 'void/pages';
 import { babelParse, parse } from 'vue/compiler-sfc';
 import type { SFCScriptCompileOptions } from 'vue/compiler-sfc';
-import { generateSetupCall, generateSsrAppSetup, generateSsrRender } from './app-render.ts';
+import { generateSsrAppSetup, generateSsrRender } from './app-render.ts';
 import type { AppSetupModule } from './app-render.ts';
 
 export type { PrefetchConfig } from 'void/pages';
 
 const CLIENT_ENTRY_ID = 'virtual:void-pages-client';
-
-/** Runtime helper injected into generated SSR and client page bundles. */
-const PATCH_PROPS_RUNTIME = `
-function hasRuntimePropsDeclaration(comp) {
-  const declared = comp.props;
-  if (declared == null) return false;
-  if (Array.isArray(declared)) return declared.length > 0;
-  if (typeof declared === "object") return Object.keys(declared).length > 0;
-  return false;
-}
-
-function patchProps(comp, props) {
-  if (comp.__voidPatched) return;
-  const keys = Object.keys(props);
-  if (hasRuntimePropsDeclaration(comp)) {
-    const declared = comp.props;
-    // defineModel() can declare runtime props even after typed loader props are stripped.
-    const missing = keys.filter((key) =>
-      Array.isArray(declared) ? !declared.includes(key) : !Object.hasOwn(declared, key)
-    );
-    if (missing.length === 0) return;
-    comp.props = Array.isArray(declared)
-      ? [...declared, ...missing]
-      : { ...Object.fromEntries(missing.map((key) => [key, null])), ...declared };
-  } else {
-    comp.props = keys;
-  }
-  comp.__voidPatched = true;
-}
-`;
 
 function isVuePageFile(id: string, pagesDir: string): boolean {
   if (!id.startsWith(pagesDir + '/')) {
@@ -261,18 +225,14 @@ export function pagesPlugin(
       generateRenderer(scan) {
         return generateRendererModule(scan, pagesDir, appSetup);
       },
-      generateClient(scan, staticPageData, routingRules, prefetchContext) {
-        return generateClientEntry(
-          scan,
-          pagesDir,
-          appSetup,
-          options?.viewTransitions,
-          options?.prefetch,
-          staticPageData,
-          options?.scrollRestoration,
-          routingRules,
-          prefetchContext,
-        );
+      client: {
+        runtime: '@void/vue/pages-client',
+        start: 'startVuePages',
+        options,
+        ...(appSetup && {
+          imports: `import setupApp from ${JSON.stringify(appSetup.id)};`,
+          config: `appSetup: { setup: setupApp, file: ${JSON.stringify(appSetup.file)} },`,
+        }),
       },
       config({ isDev }): UserConfig | undefined {
         if (isDev) {
@@ -325,11 +285,10 @@ import { renderToString } from "vue/server-renderer";
 import { createSsrRouter, idleNavigationState } from "void/pages-client";
 import { renderHeadToString, renderHtmlAttrs, renderBodyAttrs } from "void/pages-head";
 import { serializePageData${appSetup ? ', appStateScript, requestAppSetup' : ''} } from "void/pages-server";
-import { recordRenderedModules } from "void/_pages-render";${appSetup ? generateSsrAppSetup(appSetup) : ''}
+import { recordRenderedModules } from "void/_pages-render";
+import { patchProps } from "@void/vue/pages-client";${appSetup ? generateSsrAppSetup(appSetup) : ''}
 
 ${generateComponentManifest(scan, pagesDir)}
-
-${PATCH_PROPS_RUNTIME}
 
 export async function renderPage(pageObj, assetTags, requestUrl${appSetup ? ', request' : ''}) {
   const PageComponent = (await components[pageObj.component]()).default;
@@ -377,189 +336,5 @@ export async function renderPage(pageObj, assetTags, requestUrl${appSetup ? ', r
 </body>
 </html>\`;
 }
-`;
-}
-
-function generateClientEntry(
-  scan: PageScanResult,
-  pagesDir: string,
-  appSetup: AppSetupModule | undefined,
-  viewTransitions?: boolean,
-  prefetch?: PrefetchConfig,
-  staticPageData?: StaticPageDataBuildOptions,
-  scrollRestoration?: boolean,
-  routingRules: Array<ClientRoutingRule> = [],
-  prefetchContext = 'undefined',
-): string {
-  const { defaultStrategy, hoverDelay, cacheFor } = resolvePrefetchConfig(prefetch);
-  // Reaches only failures no boundary caught. One that leaves the page on screen keeps Vue's
-  // usual handling: the app's own errorHandler, or the console. A failed render, or one before
-  // the page mounted, shows the fallback screen, after the app's handler has seen it.
-  const errorHandler = appSetup
-    ? `{
-    const handleAppError = app.config.errorHandler;
-    // A boundary stops propagation so outer boundaries keep their content, then calls this.
-    app.provide("__void_app_error_handler", handleAppError);
-    app.config.errorHandler = (error, instance, info) => {
-      const rendered = isVuePageRendered(instance, info, pageOnScreen());
-      if (handleAppError) handleAppError(error, instance, info);
-      else if (rendered) console.error(error);
-      if (!rendered) showTerminalPageError(routeUrl.value, { error, dev: import.meta.env.DEV });
-    };
-  }`
-    : `app.config.errorHandler = (error, instance, info) => {
-  if (isVuePageRendered(instance, info, pageOnScreen())) console.error(error);
-  else showTerminalPageError(routeUrl.value, { error, dev: import.meta.env.DEV });
-};`;
-  return `
-import { createApp, createSSRApp, h, reactive, provide, shallowRef, nextTick, ref } from "vue";
-import { createDeferred, resolveDeferred, rejectDeferred } from "@void/vue/deferred";
-import { setActionRouter } from "@void/vue";
-import { PageErrorBoundary, isVuePageRendered } from "@void/vue/pages-boundary";
-import { pageBoundarySlots, showTerminalPageError, createLivePageQuery, createRouterFacade, createVoidRouter, idleNavigationState, latestHotPageModule } from "void/pages-client";
-import { parseCacheFor } from "void/pages-prefetch";${appSetup ? `\nimport { hydrateAppState } from "void/pages-server";\nimport setupApp from ${JSON.stringify(appSetup.id)};` : ''}
-
-${generateComponentManifest(scan, pagesDir)}
-
-const shared = reactive({});
-const params = reactive({});
-// Page-level validation errors from the last page response, read by useForm().
-const pageErrors = shallowRef({});
-const queryState = shallowRef({ values: {} });
-const query = createLivePageQuery(() => queryState.value.values);
-const currentComponent = shallowRef(null);
-const currentLayouts = shallowRef([]);
-const currentProps = shallowRef({});
-const currentPageKey = ref("");
-const boundaryGeneration = ref(0);
-let currentPageId = "";
-// The current page's instance once it has mounted. A page whose setup failed still mounts
-// before its boundary replaces it, so check it is still there.
-let mountedPage = null;
-const pageOnScreen = () => !!mountedPage && !mountedPage.isUnmounted;
-const routeUrl = ref("");
-const navigation = reactive(idleNavigationState());
-
-${PATCH_PROPS_RUNTIME}
-
-function replaceRecord(target, source) {
-  for (const key of Object.keys(target)) delete target[key];
-  Object.assign(target, source || {});
-}
-
-const { router, initialPageData, initialComponent, initialLayouts, initialPageKey, initialRouteUrl, start, commitInitialRender } =
-  await createVoidRouter({
-    adapter: {
-      createDeferred: () => createDeferred(),
-      resolveDeferred(ref, value) { resolveDeferred(ref, value); return ref; },
-      rejectDeferred(ref, error) { rejectDeferred(ref, error); return ref; },
-      isLoading: (ref) => ref.loading,
-      applyUpdate(pageData, comp, layouts, options) {
-        currentPageId = pageData.component;
-        routeUrl.value = options.url;
-        boundaryGeneration.value++;
-        if (options.pageKey !== currentPageKey.value) {
-          currentPageKey.value = options.pageKey;
-          // The next page renders as a new instance, which may wait in a Suspense before mounting.
-          mountedPage = null;
-        }
-        replaceRecord(shared, pageData.shared || {});
-        replaceRecord(params, pageData.params || {});
-        pageErrors.value = pageData.errors || {};
-        queryState.value = { values: pageData.query || {} };
-        currentProps.value = pageData.props;
-        currentLayouts.value = layouts;
-        currentComponent.value = comp;
-        return nextTick();
-      },
-    },
-    components, layoutTree, routeMeta, matchRoute, boundaryManifest, dev: import.meta.env.DEV, hotPageModule: import.meta.env.DEV ? latestHotPageModule : undefined,
-    prefetchContext: ${prefetchContext},
-    routingRules: ${JSON.stringify(routingRules)},
-    staticPageData: ${!!staticPageData?.enabled},
-    staticPageDataFastPath: ${!!staticPageData?.fastPath},
-    viewTransitions: ${!!viewTransitions},
-    scrollRestoration: ${scrollRestoration !== false},
-    prefetchHoverDelay: ${hoverDelay},
-    prefetchDefaultCacheFor: parseCacheFor(${JSON.stringify(cacheFor)}),
-    prefetchDefaultStrategy: ${JSON.stringify(defaultStrategy)},
-    onRouteChange(url) {
-      routeUrl.value = url;
-    },
-    onNavigationChange(next) {
-      navigation.state = next.state;
-      navigation.location = next.location;
-      navigation.method = next.method;
-      navigation.page = next.page;
-    },
-  }).catch(error => { showTerminalPageError(undefined, { error, dev: import.meta.env.DEV }); throw error; });
-
-const reactiveRouter = createRouterFacade(router, () => routeUrl.value, () => params, () => query);
-
-setActionRouter(reactiveRouter);
-
-Object.assign(shared, initialPageData.shared || {});
-replaceRecord(params, initialPageData.params || {});
-pageErrors.value = initialPageData.errors || {};
-queryState.value = { values: initialPageData.query || {} };
-currentPageId = initialPageData.component;
-currentPageKey.value = initialPageKey;
-routeUrl.value = initialRouteUrl;
-currentProps.value = initialPageData.props;
-currentComponent.value = initialComponent;
-currentLayouts.value = initialLayouts;
-
-const appEl = document.getElementById("app");
-if (!appEl) throw new Error("pages: Missing #app element for Void Vue pages hydration.");
-const createVoidApp = appEl.getAttribute("data-void-ssr") === "false" ? createApp : createSSRApp;
-const app = createVoidApp({
-  setup() {
-    provide("__void_shared", shared);
-    provide("__void_params", params);
-    provide("__void_errors", pageErrors);
-    provide("__void_router", reactiveRouter);
-    provide("__void_navigation", navigation);
-    provide("__void_page_on_screen", pageOnScreen);
-
-    return () => {
-      const comp = currentComponent.value;
-      if (!comp) return null;
-      const props = currentProps.value;
-      const key = currentPageKey.value;
-      const generation = boundaryGeneration.value;
-      const boundaries = pageBoundarySlots(boundaryManifest, currentPageId, components);
-      // Slots build their children on each call: a Vue HMR reload re-renders only the parent
-      // layout or boundary after it drops the patched props from the page definition.
-      const wrap = (render, depth) => boundaries.filter(b => b.depth === depth).reduce((child, boundary) => () => h(PageErrorBoundary, { boundary, generation, dev: import.meta.env.DEV, onFailure: () => router.flush(routeUrl.value) }, { default: child }), render);
-      let render = () => {
-        patchProps(comp, props);
-        return h(comp, {
-          ...props,
-          key,
-          onVnodeMounted: (vnode) => { mountedPage = vnode.component; },
-          onVnodeBeforeUnmount: (vnode) => { if (mountedPage === vnode.component) mountedPage = null; },
-        });
-      };
-      for (let i = currentLayouts.value.length - 1; i >= 0; i--) {
-        const layout = currentLayouts.value[i];
-        const inner = wrap(render, i + 1);
-        render = () => h(layout, null, { default: inner });
-      }
-      return wrap(render, 0)();
-    };
-  }
-});${
-    appSetup
-      ? `${generateSetupCall(appSetup)}
-hydrateAppState(appHooks);`
-      : ''
-  }
-${errorHandler}
-
-app.mount(appEl);
-appEl.setAttribute("data-hydrated", "true");
-export { reactiveRouter as router };
-start();
-commitInitialRender();
 `;
 }
