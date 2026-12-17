@@ -694,7 +694,7 @@ export async function uploadDeploymentWorker(input: {
     ...(manifest.placement ? { placement: manifest.placement } : {}),
   };
   if (manifest.durableObjects?.bindings.length) {
-    const tenantSandboxBindings = new Set<unknown>(sandboxBindings);
+    const tenantSandboxNames = new Set(sandboxBindings.map((binding) => binding.name));
     const customNames = new Set(customDurableBindings.map((binding) => binding.name));
     for (const name of customNames) {
       if (allBindings.filter((binding) => binding.name === name).length !== 1) {
@@ -716,7 +716,7 @@ export async function uploadDeploymentWorker(input: {
         // is before cutover rebinds a candidate's Worker to the project's
         // controller, so they bind the project's controller from the start.
         bindings: [
-          ...allBindings.filter((binding) => !tenantSandboxBindings.has(binding)),
+          ...allBindings.filter((binding) => !tenantSandboxNames.has(binding.name)),
           ...buildSandboxUploadBindings(
             manifest.sandbox,
             sandboxControllers &&

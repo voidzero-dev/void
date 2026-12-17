@@ -200,21 +200,22 @@ export async function provisionProjectSandboxController(input: {
 }
 
 /**
- * Provisions the controller a new deployment binds at upload, and returns the
- * deployment id that names it. A deploy never changes the controller live
- * Sandboxes run in: when the project's controller already runs this
- * deployment's setup, the deployment binds it; otherwise the deployment gets
- * a candidate controller of its own for prerendering, and its cutover moves
- * the project's controller to its setup. A project's first Sandbox deploy
- * creates the project's controller, which has no live Sandboxes yet.
- */
-/**
  * The controllers a deployment binds: its Worker binds `deployment`, a
  * candidate while the image or setup differs from the live one, and custom
  * Durable Object hosts bind `project`, the controller that serves the live app.
  */
 export type DeploymentSandboxControllers = Readonly<{ deployment: string; project: string }>;
 
+/**
+ * Provisions the controller a new deployment binds at upload, and returns the
+ * deployment ids that name the controllers it binds. A deploy never changes
+ * the controller live Sandboxes run in: when the project's controller already
+ * runs this deployment's setup, the deployment binds it; otherwise the
+ * deployment gets a candidate controller of its own for prerendering, and its
+ * cutover moves the project's controller to its setup. A project's first
+ * Sandbox deploy creates the project's controller, which has no live
+ * Sandboxes yet.
+ */
 export async function provisionDeploymentSandboxController(
   input: Parameters<typeof provisionProjectSandboxController>[0],
 ): Promise<DeploymentSandboxControllers> {
