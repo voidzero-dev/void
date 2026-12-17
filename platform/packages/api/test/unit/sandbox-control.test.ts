@@ -5,7 +5,7 @@ const mocks = vi.hoisted(() => ({
   checkpoint: vi.fn(),
   capability: vi.fn(),
   download: vi.fn(),
-  verified: vi.fn(async (bytes: Uint8Array) => bytes[0] !== 0),
+  verified: vi.fn(),
   reserveSnapshot: vi.fn(async () => ({ ok: true, reservation: 'r' })),
   deleteSnapshot: vi.fn(async () => ({ ok: true })),
 }));
@@ -14,11 +14,16 @@ vi.mock('../../src/sandbox-snapshots.ts', () => ({
   deleteSandboxSnapshot: mocks.deleteSnapshot,
   isSandboxSnapshot: () => true,
 }));
-vi.mock('../../src/sandbox-helper.ts', () => ({
-  SANDBOX_HELPER_LAYER: 'layer',
-  downloadSandboxHelper: mocks.download,
-  isVerifiedSandboxHelper: mocks.verified,
-}));
+// The real SHA-256 check, with the network download stubbed.
+vi.mock('../../src/sandbox-helper.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/sandbox-helper.ts')>();
+  mocks.verified.mockImplementation(actual.isVerifiedSandboxHelper);
+  return {
+    SANDBOX_HELPER_LAYER: 'layer',
+    downloadSandboxHelper: mocks.download,
+    isVerifiedSandboxHelper: mocks.verified,
+  };
+});
 vi.mock('../../src/plans.ts', async () => {
   const { getPlanLimits } = await import('../../src/tiers.ts');
   return { resolvePlanLimits: vi.fn(async (_db: unknown, plan: string) => getPlanLimits(plan)) };
@@ -284,6 +289,8 @@ describe('private SandboxControl authority', () => {
   it('serves the stored Sandbox helper without downloading it', async () => {
     const { control, routing } = setup();
     routing.get.mockResolvedValue(new Uint8Array([1, 2, 3]).buffer);
+    // Stands in for the pinned helper binary, which the repository doesn't vendor.
+    mocks.verified.mockResolvedValueOnce(true);
     expect(await control.sandboxHelper()).toEqual(new Uint8Array([1, 2, 3]));
     expect(routing.get).toHaveBeenCalledWith('sandbox-helper:layer', {
       type: 'arrayBuffer',

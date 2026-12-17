@@ -331,6 +331,46 @@ describe('trusted Sandbox lifecycle', () => {
     expect(f.container.running).toBe(false);
     expect(f.control.stopped).toHaveBeenCalledOnce();
   });
+  it('keeps its alarm armed while running, through holds, until it stops', async () => {
+    vi.useFakeTimers();
+    const f = fixture();
+    await f.controller.configure({ inactivityTimeoutMs: 1000 });
+    const armedFor = () => f.ctx.storage.setAlarm.mock.lastCall?.[0] - Date.now();
+    const arms = () => f.ctx.storage.setAlarm.mock.calls.length;
+    let resolve!: (code: number) => void;
+    f.process.exitCode = new Promise((done) => {
+      resolve = done;
+    });
+    const wire = (await f.start()) as {
+      capability: { invoke(operation: string, args: Array<unknown>): Promise<unknown> };
+    };
+    // Armed by the start.
+    const started = arms();
+    expect(started).toBeGreaterThan(0);
+    expect(armedFor()).toBe(30_000);
+    // Re-armed by an alarm that heartbeats while a wait holds the sandbox.
+    const waiting = wire.capability.invoke('exitCode', []);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await f.controller.alarm();
+    expect(f.control.heartbeat).toHaveBeenCalled();
+    const heartbeat = arms();
+    expect(heartbeat).toBeGreaterThan(started);
+    expect(armedFor()).toBe(30_000);
+    // Still armed once the hold ends, so the sandbox can idle.
+    resolve(0);
+    await waiting;
+    await f.controller.alarm();
+    const released = arms();
+    expect(released).toBeGreaterThan(heartbeat);
+    expect(armedFor()).toBe(30_000);
+    await vi.advanceTimersByTimeAsync(1000);
+    await f.controller.alarm();
+    expect(f.container.running).toBe(false);
+    // Stopped: the alarm is deleted after any arm for final accounting.
+    expect(f.ctx.storage.deleteAlarm.mock.invocationCallOrder.at(-1)).toBeGreaterThan(
+      f.ctx.storage.setAlarm.mock.invocationCallOrder.at(-1)!,
+    );
+  });
   it('preserves the idle deadline across a controller restart', async () => {
     vi.useFakeTimers();
     const f = fixture();
