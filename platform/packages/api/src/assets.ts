@@ -1,22 +1,22 @@
 import { extname } from 'node:path/posix';
+import {
+  CloudflareAssetDigestError,
+  cloudflareAssetBase64Chunks,
+  cloudflareAssetHash,
+  cloudflareAssetUploadLanes,
+  createCloudflareAssetSession,
+  uploadCloudflareAssetBuckets,
+} from '@void/deploy-cloudflare/api';
+import type { CloudflareAssetUploadLanes } from '@void/deploy-cloudflare/api';
 import { createHasher } from 'blake3-jit';
 import mime from 'mime';
 import { revokedAssetsPrefix } from './asset-inventory.ts';
-import { retryWithBackoff } from './cf-api.ts';
-import { R2_CONCURRENCY, abortable, uploadPool } from './concurrency.ts';
+import { platformCloudflareApi } from './cloudflare-client.ts';
+import { R2_CONCURRENCY } from './concurrency.ts';
 import { isrObjectPrefix } from './isr-store.ts';
 import { recentAssetDeploymentsKey } from './routing-records.ts';
 import type { AssetConfig } from './types.ts';
 import { consumeStream } from './worker-upload.ts';
-
-class AssetUploadError extends Error {
-  constructor(
-    public readonly status: number,
-    message: string,
-  ) {
-    super(message);
-  }
-}
 
 /** Non-retriable error — the hash will never appear locally. */
 class AssetHashMissError extends Error {}
@@ -38,11 +38,8 @@ export type AssetEntry = Readonly<{
 }>;
 
 /** An asset's bytes differ from its hash. */
-export class AssetDigestError extends Error {
-  constructor(readonly hash: string) {
-    super(`Asset ${hash} in storage differs from its hash.`);
-  }
-}
+export const AssetDigestError = CloudflareAssetDigestError;
+export type AssetDigestError = CloudflareAssetDigestError;
 
 /** Upload metadata for each content hash, from the first manifest path that has it. */
 export function resolveAssetTypes(
@@ -65,36 +62,10 @@ export function resolveAssetTypes(
   };
 }
 
-type UploadSessionResponse = Readonly<{
-  result: {
-    jwt: string;
-    buckets: ReadonlyArray<ReadonlyArray<string>>;
-  };
-}>;
-
-function tryParseJson<T>(text: string): T | null {
-  if (!text.trim()) {
-    return null;
-  }
-  try {
-    return JSON.parse(text) as T;
-  } catch {
-    return null;
-  }
-}
-
-const ASSET_SESSION_MAX_RETRIES = 3;
-// Cloudflare sets no subrequest time limit; 60 s matches the platform's other Cloudflare API calls.
-const ASSET_SESSION_ATTEMPT_TIMEOUT_MS = 60_000;
-const ASSET_SESSION_RETRY_DELAY_MS = 1000;
-const ASSET_BUCKET_UPLOAD_RETRY_DELAY_MS = 1000;
-
-const MAX_UPLOAD_RETRIES = 5; // 5 retries + 1 initial = 6 total tries (matching Wrangler)
+/** Bucket slots one deploy's asset uploads share: Wrangler's three. */
 const UPLOAD_CONCURRENCY = 3;
 /** Maximum concurrent static-asset storage operations per deploy. */
 const STATIC_ASSET_UPLOAD_CONCURRENCY = 4;
-const GATEWAY_BACKOFF_BASE_MS = 5000;
-const MAX_GATEWAY_ERRORS = 5; // start counting attempts after this many 524s (4 free retries)
 
 /**
  * Strip a manifest down to the exact `{ hash, size }` shape CF's
@@ -115,18 +86,12 @@ export function normalizeForCfAssetSession(entries: Record<string, AssetManifest
 }
 
 /**
- * Step 1: Create an asset upload session with CF.
- * Sends the asset manifest (path → {hash, size}) and receives a completion JWT
- * plus "buckets" — groups of hashes that CF needs uploaded.
- *
- * CF's WfP assets API sometimes returns plain text (e.g. "Assets have already
- * been uploaded") instead of JSON when all asset hashes already exist. This is
- * a CF bug — the response varies by edge node. Retrying typically hits a
- * different node that returns proper JSON.
- *
- * A 5xx or a network error (a dropped response body or a timed-out attempt
- * included) is retried. A 4xx is final, even when its body drops. That
- * includes a 429: the install shares one API token.
+ * Step 1: Create an asset upload session for a dispatch-namespace script.
+ * Sends the asset manifest (path → {hash, size}) and receives a session JWT
+ * plus "buckets" — groups of hashes that CF needs uploaded. Retries follow
+ * the shared uploader: a 5xx, a network error, a timeout and CF's plain-text
+ * 2xx are retried; a 4xx is final, a 429 included, as the install shares one
+ * API token.
  */
 export async function createAssetUploadSession(
   accountId: string,
@@ -134,82 +99,20 @@ export async function createAssetUploadSession(
   namespace: string,
   workerName: string,
   manifest: Record<string, AssetManifestEntry>,
-  { retryDelayMs = ASSET_SESSION_RETRY_DELAY_MS }: { retryDelayMs?: number } = {},
+  options: { retryDelayMs?: number } = {},
 ): Promise<{ jwt: string; buckets: ReadonlyArray<ReadonlyArray<string>> }> {
-  const url = `https://api.cloudflare.com/client/v4/accounts/${accountId}/workers/dispatch/namespaces/${namespace}/scripts/${workerName}/assets-upload-session`;
-  const headers = {
-    Authorization: `Bearer ${apiToken}`,
-    'Content-Type': 'application/json',
-  };
-  const body = JSON.stringify({ manifest });
-
-  return retryWithBackoff(
-    async (attempt) => {
-      const lastAttempt = attempt === ASSET_SESSION_MAX_RETRIES;
-      let response: Response | undefined;
-      let text: string;
-      try {
-        response = await fetch(url, {
-          method: 'POST',
-          headers,
-          body,
-          signal: AbortSignal.timeout(ASSET_SESSION_ATTEMPT_TIMEOUT_MS),
-        });
-        text = await response.text();
-      } catch (error) {
-        if (response && !response.ok && response.status < 500) {
-          throw new Error(`asset upload session failed (HTTP ${response.status})`, {
-            cause: error,
-          });
-        }
-        if (lastAttempt) {
-          throw (error as { name?: unknown } | null)?.name === 'TimeoutError'
-            ? new Error(
-                `asset upload session did not finish within ${ASSET_SESSION_ATTEMPT_TIMEOUT_MS / 1000} seconds`,
-                { cause: error },
-              )
-            : error;
-        }
-        console.warn(
-          `[assets] upload session request failed, retrying: ${error instanceof Error ? error.message : String(error)}`,
-        );
-        return undefined;
-      }
-
-      if (!response.ok) {
-        if (response.status >= 500 && !lastAttempt) {
-          console.warn(
-            `[assets] upload session failed (${response.status}), retrying: ${text.slice(0, 200)}`,
-          );
-          return undefined;
-        }
-        console.error(`[assets] upload session failed (${response.status}): ${text}`);
-        throw new Error(`asset upload session failed: ${text}`);
-      }
-
-      const data = tryParseJson<UploadSessionResponse>(text);
-      if (data?.result?.jwt && Array.isArray(data.result.buckets)) {
-        const bucketCount = data.result.buckets.length;
-        const hashCount = data.result.buckets.flat().length;
-        console.log(
-          `[assets] session created: ${bucketCount} bucket(s), ${hashCount} hash(es) to upload`,
-        );
-        if (hashCount === 0) {
-          console.log('[assets] all assets cached — no uploads needed');
-        }
-        return { jwt: data.result.jwt, buckets: data.result.buckets };
-      }
-      console.warn(
-        `[assets] session response missing jwt or buckets, retrying. raw: ${text.slice(0, 200)}`,
-      );
-      return undefined; // retry — likely CF plain-text bug
-    },
-    {
-      maxRetries: ASSET_SESSION_MAX_RETRIES,
-      delayMs: retryDelayMs,
-      errorMessage: 'asset upload session returned invalid response after retries',
-    },
+  const session = await createCloudflareAssetSession(
+    platformCloudflareApi(apiToken),
+    accountId,
+    { dispatchNamespace: namespace, scriptName: workerName },
+    manifest,
+    options,
   );
+  const hashCount = session.buckets.reduce((sum, bucket) => sum + bucket.length, 0);
+  console.log(
+    `[assets] session created: ${session.buckets.length} bucket(s), ${hashCount} hash(es) to upload`,
+  );
+  return session;
 }
 
 /** Times the store reads an asset upload makes, for its deploy timing log. */
@@ -248,60 +151,30 @@ export type AssetReadTimer = ReturnType<typeof assetReadTimer>;
  * UPLOAD_CONCURRENCY buckets. On a CF gateway error (524) every user of the
  * set drops to one slot.
  */
-export type AssetUploadSlots = Readonly<{
-  acquire(): Promise<void>;
-  release(): void;
-  /** Drop to one slot, and let waiters recheck. */
-  throttle(): void;
-}>;
+export type AssetUploadSlots = CloudflareAssetUploadLanes;
 
 export function assetUploadSlots(): AssetUploadSlots {
-  let concurrency = UPLOAD_CONCURRENCY;
-  let active = 0;
-  const waiters: Array<() => void> = [];
-  return {
-    async acquire() {
-      while (active >= concurrency) {
-        await new Promise<void>((resolve) => {
-          waiters.push(resolve);
-        });
-      }
-      active++;
-    },
-    release() {
-      active--;
-      waiters.shift()?.();
-    },
-    throttle() {
-      concurrency = 1;
-      while (waiters.length > 0) {
-        waiters.shift()?.();
-      }
-    },
-  };
+  return cloudflareAssetUploadLanes(UPLOAD_CONCURRENCY);
 }
 
 /**
- * Step 2: Upload asset file contents for each bucket.
- *
- * Buckets are uploaded concurrently, each holding one of `slots` (up to
- * UPLOAD_CONCURRENCY, shared with any other upload given the same slots). A
- * bucket's files are loaded only once it holds a slot, and are dropped once it
- * is sent or before it waits to retry, so memory holds at most
- * UPLOAD_CONCURRENCY buckets rather than every asset. On CF gateway
- * errors (524), concurrency drops to 1 and gateway-specific backoff applies.
- * Gateway errors get several free retries before counting against the attempt
- * limit, matching Wrangler's behavior.
+ * Step 2: Upload asset file contents for each bucket with the shared
+ * uploader. A bucket's files are loaded only once it holds one of `slots`,
+ * and its body is streamed, so the base64 of a whole bucket is never held.
+ * Each part is checked against its hash as it is sent: one whose bytes differ
+ * stops the body before its closing boundary and fails with
+ * `AssetDigestError`. A missing hash or a failed load stops every bucket's
+ * reads and is not retried.
  */
 export async function uploadAssetBuckets(
   accountId: string,
   jwt: string,
   buckets: ReadonlyArray<ReadonlyArray<string>>,
-  /** Stops reading once `signal` aborts: its bucket failed, or a read in any bucket did. */
+  /** Stops reading once `signal` aborts: a read in any bucket failed. */
   load: (hash: string, signal: AbortSignal) => Promise<AssetEntry | undefined>,
   {
-    retryDelayMs = ASSET_BUCKET_UPLOAD_RETRY_DELAY_MS,
-    gatewayDelayMs = GATEWAY_BACKOFF_BASE_MS,
+    retryDelayMs,
+    gatewayDelayMs,
     readTimer = assetReadTimer(),
     slots = assetUploadSlots(),
   }: {
@@ -312,330 +185,56 @@ export async function uploadAssetBuckets(
     slots?: AssetUploadSlots;
   } = {},
 ): Promise<string> {
-  if (!buckets.some((bucket) => bucket.length > 0)) {
-    console.log('[assets] all assets cached — session JWT is completion token');
-    return jwt;
-  }
-
-  let completionJwt = '';
-  const reads = new AbortController();
   const startedAt = Date.now();
-  let uploadedFiles = 0;
-  let uploadedBytes = 0;
-
-  async function uploadBucket(bucket: ReadonlyArray<string>, bucketIndex: number): Promise<void> {
-    console.log(
-      `[assets] uploading bucket ${bucketIndex + 1}/${buckets.length}: ${bucket.length} file(s)`,
-    );
-
-    let attempts = 0;
-    let bucketGatewayErrors = 0;
-    let lastErr: unknown;
-    let parts: ReadonlyArray<AssetUploadPart> | undefined;
-
-    while (true) {
-      // Short-circuit: another bucket already got the JWT — upload is complete
-      if (completionJwt) {
-        return;
-      }
-
-      await slots.acquire();
-      try {
-        reads.signal.throwIfAborted();
-        const readStartedAt = Date.now();
-        parts ??= await abortable(
-          resolveAssetUploadParts(bucket, bucketIndex, load, reads.signal),
-          reads.signal,
-        );
-        const postStartedAt = Date.now();
-        const upload = createBase64MultipartBody(parts);
-        // Bytes that differ from their hash fail the bucket, whatever the
-        // receiver answers.
-        const result = await postAssetUpload(accountId, jwt, upload.body, upload.contentType).catch(
-          async (error: unknown) => {
-            throw await upload.end().then(
-              () => error,
-              (ended: unknown) => (ended instanceof AssetDigestError ? ended : error),
-            );
-          },
-        );
-        await upload.end();
-        if (result) {
-          completionJwt = result;
-        }
-        const bytes = parts.reduce((sum, part) => sum + part.entry.bytes.byteLength, 0);
-        uploadedFiles += parts.length;
-        uploadedBytes += bytes;
-        console.info('[assets] bucket uploaded', {
-          bucket: bucketIndex + 1,
-          buckets: buckets.length,
-          files: parts.length,
-          bytes,
-          readMs: postStartedAt - readStartedAt,
-          postMs: Date.now() - postStartedAt,
-          attempts: attempts + 1,
-        });
-        return;
-      } catch (err) {
-        // A missing hash, a failed load or bytes that differ are not retried.
-        if (!parts || err instanceof AssetDigestError) {
-          // A failed source read cannot be retried as an HTTP upload. Prevent
-          // other buckets from opening new reads while their siblings finish.
-          reads.abort(err);
-          throw err;
-        }
-        lastErr = err;
-        if (attempts >= MAX_UPLOAD_RETRIES) {
-          break;
-        }
-      } finally {
-        slots.release();
-      }
-      // Drop the files while waiting, so a bucket holds them only with a slot;
-      // the retry reads them again.
-      parts = undefined;
-
-      // Error path — slot already released, backoff outside the concurrency limit
-      console.warn(
-        `[assets] bucket ${bucketIndex + 1} upload failed, retrying...`,
-        lastErr instanceof Error ? lastErr.message : lastErr,
-      );
-
-      await new Promise((resolve) => {
-        setTimeout(resolve, Math.pow(2, attempts) * retryDelayMs);
-      });
-
-      if (lastErr instanceof AssetUploadError && lastErr.status === 524) {
-        // Gateway error — throttle concurrency + additional backoff
-        slots.throttle();
-
-        await new Promise((resolve) => {
-          setTimeout(resolve, Math.pow(2, bucketGatewayErrors) * gatewayDelayMs);
-        });
-        bucketGatewayErrors++;
-        console.warn(
-          `[assets] bucket ${bucketIndex + 1} gateway error (524), ` +
-            `concurrency → 1, gateway errors: ${bucketGatewayErrors}/${MAX_GATEWAY_ERRORS}`,
-        );
-        if (bucketGatewayErrors >= MAX_GATEWAY_ERRORS) {
-          attempts++;
-        }
-      } else {
-        attempts++;
-      }
-    }
-
-    // All retries exhausted
-    if (isJwtExpired(jwt)) {
-      throw new Error(
-        `Asset upload timed out on bucket ${bucketIndex + 1}/${buckets.length} — the upload session has expired. ` +
-          `Assets already uploaded have been saved, so the next attempt will automatically resume from this point.`,
-      );
-    }
-    throw lastErr;
-  }
-
-  const tasks: Array<Promise<void>> = [];
-  for (let i = 0; i < buckets.length; i++) {
-    if (buckets[i].length === 0) {
-      continue;
-    }
-    const bucketIndex = i;
-    tasks.push(uploadBucket(buckets[bucketIndex], bucketIndex));
-  }
-  // Use allSettled so a late bucket failure doesn't abort the deploy when the
-  // completion JWT was already received (CF confirmed all hashes are present).
-  const results = await Promise.allSettled(tasks);
-  console.info('[assets] upload done', {
-    buckets: tasks.length,
-    files: uploadedFiles,
-    bytes: uploadedBytes,
-    durationMs: Date.now() - startedAt,
-    ...readTimer.fields(),
-  });
-
-  if (completionJwt) {
-    return completionJwt;
-  }
-
-  // No JWT — find the first bucket error to surface, or throw a generic message
-  const failed = results.find((r): r is PromiseRejectedResult => r.status === 'rejected');
-  throw (
-    failed?.reason ?? new Error('asset upload completed but no completion JWT received from CF')
-  );
-}
-
-async function postAssetUpload(
-  accountId: string,
-  jwt: string,
-  body: BodyInit,
-  contentType: string,
-): Promise<string | null> {
-  const response = await fetch(
-    `https://api.cloudflare.com/client/v4/accounts/${accountId}/workers/assets/upload?base64=true`,
-    {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${jwt}`,
-        'Content-Type': contentType,
-      },
-      body,
-    },
-  );
-
-  if (!response.ok) {
-    const status = response.status;
-    const error = await response.text();
-    console.error(`[assets] upload failed (${status}): ${error.slice(0, 500)}`);
-    throw new AssetUploadError(status, `asset upload failed (${status}): ${error}`);
-  }
-
-  const text = await response.text();
-  const data = tryParseJson<{ result?: { jwt?: string } }>(text);
-  // Wrangler's fetchResult throws on malformed JSON responses. Match that:
-  // a valid CF response always has a `result` key. Plain-text 2xx bodies
-  // (CF edge-node bug) or unexpected JSON shapes should be retried.
-  if (!data?.result) {
-    throw new AssetUploadError(response.status, `malformed upload response: ${text.slice(0, 200)}`);
-  }
-  return data.result.jwt ?? null;
-}
-
-function isJwtExpired(jwt: string): boolean {
+  let files = 0;
+  let bytes = 0;
+  const sent = buckets.filter((bucket) => bucket.length > 0).length;
   try {
-    // CF JWTs use base64url encoding — normalize to standard base64 before decoding
-    const raw = jwt.split('.')[1].replaceAll('-', '+').replaceAll('_', '/');
-    const payload = JSON.parse(atob(raw)) as { exp?: unknown };
-    return typeof payload.exp === 'number' && payload.exp < Date.now() / 1000;
-  } catch {
-    return false;
-  }
-}
-
-function bytesToBase64(bytes: Uint8Array): string {
-  let binary = '';
-  const chunkSize = 0x80_00;
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
-  }
-  return btoa(binary);
-}
-
-const textEncoder = new TextEncoder();
-
-type AssetUploadPart = Readonly<{
-  hash: string;
-  entry: AssetEntry;
-}>;
-
-async function resolveAssetUploadParts(
-  bucket: ReadonlyArray<string>,
-  bucketIndex: number,
-  load: (hash: string, signal: AbortSignal) => Promise<AssetEntry | undefined>,
-  signal: AbortSignal,
-): Promise<ReadonlyArray<AssetUploadPart>> {
-  const parts: Array<AssetUploadPart> = [];
-  await uploadPool(
-    bucket,
-    R2_CONCURRENCY,
-    async (hash, index, reads) => {
-      // A load that ignores its signal is not waited on once the pool stops.
-      const entry = await abortable(load(hash, reads), reads);
-      if (!entry) {
-        throw new AssetHashMissError(
-          `[assets] bucket ${bucketIndex}: hash ${hash} requested by CF but not found. ` +
-            `This indicates a manifest/upload mismatch — the hash was declared in the manifest ` +
-            `but the corresponding file was not included in the upload.`,
-        );
-      }
-      parts[index] = { hash, entry };
-    },
-    signal,
-  );
-  return parts;
-}
-
-type AssetUploadBody = {
-  body: ReadableStream<Uint8Array>;
-  contentType: string;
-  /**
-   * Stop the body if the receiver answered before reading all of it. Rejects
-   * with the part whose bytes differed from its hash, or because the body did
-   * not end, so no part goes unchecked.
-   */
-  end: () => Promise<void>;
-};
-
-function createBase64MultipartBody(parts: ReadonlyArray<AssetUploadPart>): AssetUploadBody {
-  const boundary = `----void-assets-${Math.random().toString(36).slice(2)}`;
-  let stream!: TransformStreamDefaultController<Uint8Array>;
-  const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>({
-    start: (controller) => {
-      stream = controller;
-    },
-  });
-  const writer = writable.getWriter();
-  const done = (async () => {
-    try {
-      for (const { hash, entry } of parts) {
-        await writer.write(
-          textEncoder.encode(
-            `--${boundary}\r\n` +
-              `Content-Disposition: form-data; name="${hash}"; filename="${hash}"\r\n` +
-              `Content-Type: ${entry.contentType}\r\n\r\n`,
-          ),
-        );
-        // Check Cloudflare's hash before the part ends, so a body with
-        // differing bytes stops before its closing boundary.
-        const hasher = createHasher();
-        for (const chunk of base64Chunks(entry.bytes)) {
-          hasher.update(chunk);
-          await writer.write(chunk);
-        }
-        hasher.update(textEncoder.encode(entry.extension));
-        if (digestToAssetHash(hasher.finalize()) !== hash) {
-          throw new AssetDigestError(hash);
-        }
-        await writer.write(textEncoder.encode('\r\n'));
-      }
-      await writer.write(textEncoder.encode(`--${boundary}--\r\n`));
-      await writer.close();
-    } catch (err) {
-      await writer.abort(err);
-      throw err;
+    // The session JWT authenticates the bucket uploads.
+    return await uploadCloudflareAssetBuckets(
+      platformCloudflareApi(jwt),
+      accountId,
+      { jwt, buckets },
+      {
+        lanes: slots,
+        verify: createHasher,
+        readConcurrency: R2_CONCURRENCY,
+        ...(retryDelayMs === undefined ? {} : { retryDelayMs }),
+        ...(gatewayDelayMs === undefined ? {} : { gatewayDelayMs }),
+        async readAsset(hash, signal) {
+          const entry = await load(hash, signal);
+          if (!entry) {
+            throw new AssetHashMissError(
+              `[assets] hash ${hash} requested by CF but not found. ` +
+                `The hash was declared in the manifest but its file was not included in the upload.`,
+            );
+          }
+          return entry;
+        },
+        onBucketUploaded(report) {
+          files += report.files;
+          bytes += report.bytes;
+          console.info('[assets] bucket uploaded', report);
+        },
+        onBucketRetry(bucket, error) {
+          console.warn(
+            `[assets] bucket ${bucket} upload failed, retrying...`,
+            error instanceof Error ? error.message : error,
+          );
+        },
+      },
+    );
+  } finally {
+    if (sent > 0) {
+      console.info('[assets] upload done', {
+        buckets: sent,
+        files,
+        bytes,
+        durationMs: Date.now() - startedAt,
+        ...readTimer.fields(),
+      });
     }
-  })();
-  // `end` reports the failure; the body may fail before it is called.
-  done.catch(() => {});
-
-  return {
-    body: readable,
-    contentType: `multipart/form-data; boundary=${boundary}`,
-    end: async () => {
-      // A body that already ended ignores this. Unlike an abort, it releases
-      // a write waiting on a receiver that stopped reading.
-      stream.error(new Error('The asset upload ended before its body was sent.'));
-      await done;
-    },
-  };
-}
-
-const BASE64_CHUNK_BYTES = 48 * 1024; // 48 KiB raw → 64 KiB of base64 output
-
-// Encode `bytes` as base64 in bounded chunks so a large asset is never
-// rendered into a single mega-allocation. Chunks are aligned to 3 bytes
-// (base64's natural boundary) except for the final tail, which pads as usual.
-function* base64Chunks(bytes: Uint8Array): Generator<Uint8Array> {
-  for (let offset = 0; offset < bytes.length; offset += BASE64_CHUNK_BYTES) {
-    yield textEncoder.encode(bytesToBase64(bytes.subarray(offset, offset + BASE64_CHUNK_BYTES)));
   }
-}
-
-function digestToAssetHash(digest: Uint8Array): string {
-  return [...digest]
-    .slice(0, 16)
-    .map((byte) => byte.toString(16).padStart(2, '0'))
-    .join('');
 }
 
 /**
@@ -644,14 +243,14 @@ function digestToAssetHash(digest: Uint8Array): string {
  * Must match the CLI's computeAssetHash algorithm exactly.
  */
 export function computeAssetHash(content: ArrayBuffer, filePath: string): string {
-  const hasher = createHasher();
-  const bytes = new Uint8Array(content);
-  for (const chunk of base64Chunks(bytes)) {
-    hasher.update(chunk);
-  }
-  hasher.update(textEncoder.encode(extname(filePath).slice(1)));
-  return digestToAssetHash(hasher.finalize());
+  return cloudflareAssetHash(new Uint8Array(content), extname(filePath), createHasher);
 }
+
+function digestToAssetHash(digest: Uint8Array): string {
+  return Array.from(digest.subarray(0, 16), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+const textEncoder = new TextEncoder();
 
 /**
  * Verify large R2 objects without retaining the body or a whole base64 copy.
@@ -678,7 +277,7 @@ export async function computeAssetStreamHashes(
     2 * 60_000,
   );
   const update = (bytes: Uint8Array) => {
-    for (const encoded of base64Chunks(bytes)) {
+    for (const encoded of cloudflareAssetBase64Chunks(bytes)) {
       for (const hasher of hashers.values()) {
         hasher.update(encoded);
       }
