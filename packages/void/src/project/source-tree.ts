@@ -1,4 +1,4 @@
-import { readdirSync, realpathSync, statSync } from 'node:fs';
+import { lstatSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, join, toSlash } from 'pathslash';
 
 type EntryKind = 'file' | 'directory' | 'linked-directory';
@@ -74,7 +74,10 @@ export function listSourceFiles(dir: string): Array<string> {
     if (!entries) {
       return;
     }
-    for (const [name, kind] of entries) {
+    // In name order, so the cycle guard keeps the same path however the entries were learned.
+    const names = [...entries.keys()].sort();
+    for (const name of names) {
+      const kind = entries.get(name);
       const path = relative ? `${relative}/${name}` : name;
       if (kind === 'file') {
         files.push(path);
@@ -131,6 +134,13 @@ export function isSourceFile(path: string): boolean {
   return entriesOf(dirname(normalized))?.get(basename(normalized)) === 'file';
 }
 
+/** A link to a directory is followed with a guard against cycles, so tell the two apart. */
+function directoryKind(dir: string): EntryKind {
+  return lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink()
+    ? 'linked-directory'
+    : 'directory';
+}
+
 export type SourceTreeEvent = 'add' | 'unlink' | 'addDir' | 'unlinkDir';
 
 /** Apply a watcher event to the directories already read under the watched root. */
@@ -145,7 +155,7 @@ export function applySourceTreeEvent(event: SourceTreeEvent, path: string): void
   const entries = tree.directories.get(parent);
   if (event === 'add' || event === 'addDir') {
     if (entries) {
-      entries.set(name, event === 'add' ? 'file' : 'directory');
+      entries.set(name, event === 'add' ? 'file' : directoryKind(normalized));
     } else {
       // The parent was missing or never read: read it when it is next listed.
       tree.directories.delete(parent);
