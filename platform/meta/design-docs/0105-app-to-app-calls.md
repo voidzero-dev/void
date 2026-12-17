@@ -1,6 +1,6 @@
 ---
 title: App-to-app calls with identity
-status: accepted
+status: proposed
 created: 2026-12-15
 ---
 
@@ -98,15 +98,31 @@ through a platform-injected service binding to a new dispatch entrypoint. Dispat
 calling project from the binding's props. When the caller's current request has a person Void
 verified, dispatch knows that person from a short-lived grant it issued on that request. It runs
 the same request checks as public traffic, then calls the callee's current deployment directly,
-never through the public hostname. The callee sees the person through `getUser()`, as if they had
-opened the callee themselves.
+never through the public hostname.
 
-There are two kinds of call, and the callee tells them apart with `getUser()`:
+Forwarding an identity and creating an account are separate things:
+
+- **Forwarding is automatic.** A call made while the caller's request has a person Void verified
+  carries that person, and the callee reads them with `getAccessIdentity()`. Forwarding never
+  creates, changes or signs in a local account.
+- **Local accounts are the callee's choice.** `getUser()` returns the callee's own matching user
+  only when one exists and the callee allows app calls to use it. Creating an account from an app
+  call is a separate, explicit opt-in.
+
+The callee has three calls:
+
+- `getCaller()` identifies the calling app: `{ app: 'dashboard' }`, or `null` on a browser request.
+- `getAccessIdentity()` identifies the person, as Void verified them on the caller's request:
+  `{ email, name, sub }`, or `null` on a call with no person.
+- `getUser()` returns the callee's local user for that person, when one exists and the callee
+  allows it. Otherwise `null`.
+
+There are two kinds of call, and the callee tells them apart with `getAccessIdentity()`:
 
 - A **call for a person** carries the person as Void verified them on the caller's own request.
-  `getUser()` returns that person.
-- A **call as the app alone** carries no person: crons, queues, feeds, change signals. `getUser()`
-  returns `null`, and the route handles it like a signed-out visitor.
+- A **call as the app alone** carries no person: crons, queues, feeds, change signals.
+  `getAccessIdentity()` and `getUser()` return `null`, and the route handles it like a
+  signed-out visitor.
 
 ### What an app author writes
 
@@ -128,17 +144,41 @@ export default defineConfig({
 Each key in `callers` is the name the inbox's routes use. Each value is the platform project
 allowed to call. Neither is a hostname.
 
+The inbox keys notifications by its own user ID, so it lets app calls use existing local users.
+It doesn't opt in to creating accounts:
+
+```ts
+// inbox/auth.ts
+import { defineAuth } from 'void/auth';
+import { cloudflareAccess } from 'void/auth/cloudflare-access';
+
+export default defineAuth(({ defaults }) => ({
+  ...defaults,
+  plugins: [
+    cloudflareAccess({
+      teamDomain: 'https://your-team.cloudflareaccess.com',
+      audience: 'your-application-aud-tag',
+      appCallUsers: 'existing', // or 'create'; omit it and getUser() is null on app calls
+    }),
+  ],
+}));
+```
+
 ```ts
 // inbox/routes/api/notifications.ts
-import { defineHandler, getUser } from 'void';
+import { defineHandler, getAccessIdentity, getUser } from 'void';
 import { listNotifications } from '../../src/notifications';
 
 export const allowApps = ['dashboard']; // names from `callers`
 
 export const GET = defineHandler(async (c) => {
-  const user = getUser(); // the person, exactly as if they'd opened the inbox themselves
+  const person = getAccessIdentity(c.req.raw); // forwarded and verified, never an account
+  const user = getUser(); // the inbox's own user for that person, if one exists
+  if (!person) {
+    return c.json({ error: 'sign in' }, 401); // a call with no person, like a cron
+  }
   if (!user) {
-    return c.json({ error: 'sign in' }, 401);
+    return c.json({ notifications: [] }); // they haven't used the inbox yet
   }
   return c.json(await listNotifications(user.id));
 });
@@ -217,10 +257,19 @@ export type AllowApps = readonly CallerName[];
   name that isn't in `callers` fails type checking. The build ignores and warns about such a name
   rather than failing. That way, removing a project from `callers` revokes it everywhere in one
   edit, and type checking points at the route files left to tidy.
-- **`getUser()`** returns the person on a call for a person, with the same user it would return
-  for that person's browser request. It returns `null` on a call as the app alone. The trade-off:
-  listing an app in `allowApps` trusts it to act for the people using it, on that route.
-  `getAccessIdentity()` likewise returns the person, as it would for their browser.
+- **`getAccessIdentity()`** returns the forwarded person on a call for a person, with the same
+  verified identity it would return for that person's browser request, and `null` on a call as
+  the app alone. The trade-off: listing an app in `allowApps` trusts it to act for the people
+  using it, on that route.
+- **`getUser()`** returns the callee's local user for the forwarded person only when the callee
+  allows it, with `cloudflareAccess({ appCallUsers })`:
+  - omitted (the default): `null` on every app call;
+  - `'existing'`: the user whose verified email matches, or `null` if there is none;
+  - `'create'`: the same, and creates the account when no user has that email.
+
+  An app call never signs the person in to a saved session, never sets a cookie, and never changes
+  an existing account. See [local accounts](#local-accounts).
+
 - **`getCaller()`** returns `{ app: 'dashboard' }` on an app call and `null` on a browser request.
   It is for routes that need to know which app called, for audit and rate limits.
 - **`callApp(name, input, init?)`** returns a plain `Response`. There is no person flag. The call
@@ -269,12 +318,11 @@ Worker streams without buffering is [open](#open-questions).
    deployment and plan limits.
 6. **The inbox's runtime** trusts `Void-Caller-*` only on a Worker with the platform binding that
    says dispatch sets them, and only when `Void-Caller-Target` matches `__PROJECT_ID`, as
-   `getAccessIdentity()` does for `Void-Access-*`. For a call for a person, it hands the person to
-   the auth layer as a verified Access identity, the same way dispatch's `Void-Access-*` verdict
-   reaches `cloudflareAccess()` today. `cloudflareAccess()` signs the person in as it would for
-   their browser, but with an unsaved session for this request and no cookie, as it already does
-   for WebSocket upgrades. `getUser()`, `getAccessIdentity()` and `getCaller()` then return their
-   values.
+   `getAccessIdentity()` does for `Void-Access-*`. For a call for a person, `getAccessIdentity()`
+   returns the forwarded person. If the app's `cloudflareAccess()` sets `appCallUsers`, the auth
+   layer then looks up the local user as [local accounts](#local-accounts) describes, and
+   `getUser()` returns it with an unsaved session for this request and no cookie, as
+   `cloudflareAccess()` already does for WebSocket upgrades. `getCaller()` returns the app.
 7. **The response goes back** through dispatch. Dispatch deletes any `Void-*` header the inbox set,
    including `Void-App-Error`, and any `Set-Cookie`, so the caller can never receive an inbox
    session. It meters the call. It sets `Void-App-Error` only on answers it produced itself in
@@ -322,8 +370,8 @@ now", without a credential anyone else can use.
   same project. The props come from the platform's binding, not from the request.
 - **Long requests.** A call made more than 60 seconds into a request goes as the app alone: the
   SDK reads `exp` from the grant and leaves an expired grant off, and dispatch refuses one anyway.
-  The callee then sees `getUser()` as `null`. An SSE stream or WebSocket that lives longer can't
-  act for the person later. The pattern for live data: the callee sends a change signal (see
+  The callee then sees `getAccessIdentity()` and `getUser()` as `null`. An SSE stream or WebSocket
+  that lives longer can't act for the person later. The pattern for live data: the callee sends a change signal (see
   [live updates](#live-updates)), the caller pushes it to the client, and the client refetches
   through a normal request, which carries a fresh grant.
 
@@ -339,7 +387,7 @@ protected project accepted, reaching project code. Here:
   a dashboard call, that call goes as the inbox alone. Calls for a person start only from a request
   the person made.
 - **Lifetime.** The dashboard can't mint a grant for someone who isn't using it right now.
-- **No session leaks back.** The callee signs the person in with an unsaved session and no cookie,
+- **No session leaks back.** A local user on an app call gets an unsaved session and no cookie,
   and dispatch strips `Set-Cookie` from the response, so the caller never holds a callee session
   that would outlive the grant.
 
@@ -384,7 +432,8 @@ chose to accept it:
 A route that answers an app's call without a person, but takes an email from the request, trusts
 that app with every person, which is the gap this record closes. With no person, keep to signals
 and counts that aren't per person (a feed import, a total across all users), never content and
-never a write on someone's behalf. Treat `getUser() === null` as a signed-out visitor.
+never a write on someone's behalf. Treat `getAccessIdentity()` returning `null` as a signed-out
+visitor.
 
 One accepted trade-off: a change signal may name a person, such as "person X's notifications
 changed" or "person X's presence changed". It carries no content and only prompts the receiver to
@@ -401,19 +450,34 @@ callee.**
 - Requiring a live inbox session would add nothing. Access policies are installation-wide, so the
   inbox's Access would let this person straight back in. It would also mean a sign-in or a
   periodic reconnect, which requirement 10 rules out.
-- **A person the inbox hasn't met** ([decision 3](#decisions), approved). The call behaves as
-  that person's first browser visit would. With Void's Access
-  sign-in (`cloudflareAccess()`, and Access sign-in for platform apps in
-  [#1302](https://github.com/voidzero-dev/void/pull/1302)), that creates their account. A feedback
-  app that takes reports from another app's users then works without anyone opening it first. The
-  privacy cost: the callee gets an account row and the verified identity of someone who never
-  opened it. Rejected alternative: `getUser()` returns `null` for an unknown person, and
-  `getCaller()` carries the verified email, so the route decides.
-- **Apps that sign people in another way.** If the callee doesn't use `cloudflareAccess()`, a
-  browser visit from this person wouldn't sign them in either, so `getUser()` is `null`.
-  `getAccessIdentity()` still returns the verified person.
 - **No standing delegation.** There is no refresh token and no offline grant. A cron or queue
   handler has no person, so its calls go as the app alone.
+
+### Local accounts
+
+Forwarding the person and giving them a local account are separate ([decision 3](#decisions)).
+Forwarding always happens. What the callee does with its own accounts is up to the callee, and
+is off unless it opts in.
+
+- **No opt-in (the default).** `getUser()` is `null` on every app call. The route works from
+  `getAccessIdentity()`, which is enough for anything keyed by email, such as a feedback app that
+  takes reports from another app's users.
+- **`appCallUsers: 'existing'`.** `getUser()` returns the local user whose email matches the
+  forwarded person and is verified. Nothing is created or changed.
+- **`appCallUsers: 'create'`.** As `'existing'`, and when no user has that email, the call creates
+  one, as that person's first browser visit with `cloudflareAccess()` would. The privacy cost: the
+  callee gets an account and the verified identity of someone who never opened it. That is why it
+  takes an explicit opt-in.
+- **An existing account with an unverified email** (for example, one created with an email and
+  password that was never confirmed) is never matched by an app call: `getUser()` is `null`, and
+  `'create'` doesn't make a second account for that email. It moves to Access authentication only
+  when the person visits the callee directly. On that visit `cloudflareAccess()` signs them in to
+  the account and marks the email verified, because Access has verified it. After that, app calls
+  match it too. Today's `upsertUser`
+  (`packages/void/src/runtime/auth/cloudflare-access.ts:124-143`) signs in to an existing account
+  without marking it verified, so this is a small change there.
+- **Apps that don't use `cloudflareAccess()`** have no `appCallUsers`, so `getUser()` is `null` on
+  app calls. `getAccessIdentity()` still returns the verified person.
 
 ### Live updates
 
@@ -464,7 +528,7 @@ a long-lived connection between two Workers and a reconnect story. A grant would
 it, and the change signal covers the need. Cross-project rooms (shared presence) are not in v1
 either, but nothing here rules them out. An app call is a `Request` through a service binding,
 which can carry a WebSocket upgrade. An upgrade for a person to a callee room would reuse
-`allowApps` and `getUser()`, with the person fixed when the connection opens, as rooms already fix
+`allowApps` and `getAccessIdentity()`, with the person fixed when the connection opens, as rooms already fix
 `onConnect`'s user. v1 refuses upgrades on app calls with `refused`.
 
 ### Local dev and tests
@@ -476,7 +540,7 @@ which can carry a WebSocket upgrade. An upgrade for a person to a callee room wo
 - **Pointing at another `void dev`.** `VOID_APP_INBOX_URL=http://localhost:5174` sends calls to the
   inbox's dev server over HTTP, with `Void-Caller-*` headers set by the caller's dev server. The
   person is the caller's dev identity, `VOID_DEV_ACCESS_EMAIL`. The callee's dev server accepts
-  those headers, then applies the same matcher and signs the person in as production does. There is
+  those headers, then applies the same matcher and local-account rules as production. There is
   no dev credential. The dev person is a free-form variable, so a key would protect nothing. A
   browser can't send these headers cross-origin without a preflight that the dev server doesn't
   answer. As with `VOID_DEV_ACCESS_EMAIL`, this code is only in the dev route module, never in a
@@ -499,8 +563,8 @@ which can carry a WebSocket upgrade. An upgrade for a person to a callee room wo
   ```
 
   `createTestApp` sends the caller through the test Worker's existing test-only channel, so it
-  exercises the real matcher and sign-in. `createTestEnv().run(fn, { caller })` stubs
-  `getCaller()`, beside `run(fn, { user })` for `getUser()`.
+  exercises the real matcher and local-account rules. `createTestEnv().run(fn, { caller })` stubs
+  `getCaller()` and `getAccessIdentity()`, beside `run(fn, { user })` for `getUser()`.
 
 ### Native Cloudflare deploys
 
@@ -536,12 +600,12 @@ which Workers Free includes:
 
 ### Attribution, audit and limits
 
-- `getCaller()` gives the callee the calling app's name, and `getUser()` the person, for its own
-  logs and rate-limit keys.
+- `getCaller()` gives the callee the calling app's name, and `getAccessIdentity()` the person, for
+  its own logs and rate-limit keys.
 - Dispatch logs each app call with the caller's project ID, the target, the matched route, whether
   it carried a person, and the result, in the same place it logs request outcomes. It logs the
   person's `sub`, not their email.
-- Rate limits are app code in v1, keyed on `getCaller()` and `getUser()`. Platform deploys refuse
+- Rate limits are app code in v1, keyed on `getCaller()` and `getAccessIdentity()`. Platform deploys refuse
   tenant `ratelimits` bindings today (`managed-cloudflare-support.ts:286`), and a Void rate-limit
   helper is a wider question than app calls.
 
@@ -579,7 +643,7 @@ which Workers Free includes:
 | #   | Requirement                     | Where                                                                                                 |
 | --- | ------------------------------- | ----------------------------------------------------------------------------------------------------- |
 | 1   | Calling project comes from Void | Binding props set by the API ([how a call travels](#how-a-call-travels), step 3); native caveat below |
-| 2   | Calls for a person, and alone   | [The person grant](#the-person-grant); `getUser()` is the person or `null`; the no-person guidance    |
+| 2   | Calls for a person, and alone   | [The person grant](#the-person-grant); `getAccessIdentity()` is the person or `null`                  |
 | 3   | After the person's session ends | [After the person's session ends](#after-the-persons-session-ends)                                    |
 | 4   | Who may call what, default none | `callers` and `allowApps`, checked in dispatch ([who may call what](#who-may-call-what))              |
 | 5   | Plain `Request` and `Response`  | [What an app author writes](#what-an-app-author-writes); 25 MB streaming is [open](#open-questions)   |
@@ -595,39 +659,42 @@ trusted (see [native deploys](#native-cloudflare-deploys)).
 
 ## Decisions
 
-All ten decisions are approved.
+Decisions 1, 2 and 4–10 are approved. Decision 3 was revised after review and needs approval again.
+It narrows what `getUser()` returns on app calls under decision 4.
 
-1. **Platform-routed calls through a dispatch entrypoint** (approved), not HTTPS through the edge. Calls
-   never meet Access, need no policy change, and reach the callee's current deployment.
+1. **Platform-routed calls through a dispatch entrypoint** (approved), not HTTPS through the edge.
+   Calls never meet Access, need no policy change, and reach the callee's current deployment.
 2. **A call for a person needs a live, Access-verified request at the caller, not a session at the
-   callee.** (approved) The grant lasts 60 seconds. Calls can't be chained, and there's no offline delegation.
-   Previews get no app bindings and no grants.
-3. **A person the callee hasn't met** (approved): the call behaves as that person's first
-   browser visit would, so with Void's Access sign-in it creates their account. The cost is
-   privacy: the callee gets an account row and the verified identity of someone who never opened
-   it. Rejected alternative: `getUser()` returns `null`, and `getCaller()` carries the verified
-   email.
+   callee** (approved). The grant lasts 60 seconds. Calls can't be chained, and there's no offline
+   delegation. Previews get no app bindings and no grants.
+3. **Forwarding an identity and creating a local account are separate** (revised after review;
+   needs approval). Recommendation: the verified identity is always forwarded, through
+   `getAccessIdentity()`. `getUser()` is `null` on app calls unless the callee sets
+   `cloudflareAccess({ appCallUsers: 'existing' })` to match existing users with a verified email,
+   or `'create'` to also create accounts. An account with an unverified email moves to Access
+   authentication only on a direct visit. This replaces the approved choice that an app call for a
+   person the callee hasn't met creates their account, which mixed forwarding with account creation.
 4. **The app author API** (approved): `callers` in `void.config.ts` as the one place to grant or
-   revoke a project; `allowApps` in route files; `getUser()` returns the person on an app call made
-   for one; `getCaller()` returns `{ app }`; and `callApp(name, input, init?)` from `void/apps`,
-   which carries the person automatically and has a 5-second default timeout that any `signal`
-   replaces. Route paths written out in config, a typed `apps.inbox` object and a general `fetch`
-   were all rejected as harder to read. The approval is for this API as a starting point: it isn't
-   final, and it may still change, including during implementation.
-5. **Routes that take calls with no person never key on a person the caller supplies**
-   (approved). The one
-   exception is a change signal that names a person and carries no content.
-6. **Platform state** (approved): a new `appCallers` field in `RoutingEntry`, written at cutover, and a new
-   ROUTING key `__void:person-grant-key:v1` derived from `JWT_SECRET` like the usage signing key.
-7. **Metering and loops** (approved): an app call is metered as an `app` request to the callee and honours
-   maintenance, platform-disabled, suspension and the callee's request limits. Dispatch refuses
-   calls past depth 4.
-8. **Rate limiting is app code in v1** (approved), keyed on `getCaller()` and `getUser()`. No platform ceiling
-   per caller.
-9. **Native deploys** (approved) use a service binding with props. There, requirements 1 and 2 hold only as
-   far as you trust every Worker on the account.
-10. **Live updates are change signals in v1** (approved). Subscriptions and cross-project rooms come later, on
-    the same path.
+   revoke a project; `allowApps` in route files; `getUser()` on app calls (now as decision 3
+   describes); `getCaller()` returns `{ app }`; and `callApp(name, input, init?)` from
+   `void/apps`, which carries the person automatically and has a 5-second default timeout that any
+   `signal` replaces. Route paths written out in config, a typed `apps.inbox` object and a general
+   `fetch` were all rejected as harder to read. The approval is for this API as a starting point:
+   it isn't final, and it may still change, including during implementation.
+5. **Routes that take calls with no person never key on a person the caller supplies** (approved).
+   The one exception is a change signal that names a person and carries no content.
+6. **Platform state** (approved): a new `appCallers` field in `RoutingEntry`, written at cutover,
+   and a new ROUTING key `__void:person-grant-key:v1` derived from `JWT_SECRET` like the usage
+   signing key.
+7. **Metering and loops** (approved): an app call is metered as an `app` request to the callee and
+   honours maintenance, platform-disabled, suspension and the callee's request limits. Dispatch
+   refuses calls past depth 4.
+8. **Rate limiting is app code in v1** (approved), keyed on `getCaller()` and
+   `getAccessIdentity()`. No platform ceiling per caller.
+9. **Native deploys** (approved) use a service binding with props. There, requirements 1 and 2 hold
+   only as far as you trust every Worker on the account.
+10. **Live updates are change signals in v1** (approved). Subscriptions and cross-project rooms come
+    later, on the same path.
 
 ## Open questions
 
@@ -650,7 +717,8 @@ real account.
 - **Durable Objects.** A room or other Durable Object in the caller calls as the app alone. It has
   no grant, because dispatch issues grants on requests, not on Durable Object messages.
 - **Framework Workers.** Astro and TanStack Start Workers are not supported as callers or callees
-  in v1. Both sides need Void's runtime for the grant, the depth counter and sign-in.
+  in v1. Both sides need Void's runtime for the grant, the depth counter and the local-account
+  rules.
 - **Page files.** `allowApps` is read from route files under `routes/` in v1, not from pages.
 - **Renaming the callee.** The caller's binding names the callee by slug and ID. After the callee
   is renamed, calls fail closed with `unavailable` until the caller redeploys.
@@ -664,8 +732,8 @@ real account.
 
 - **Size:** medium. It covers the strip, the `AppCallDispatcher` entrypoint, grants, metering and
   depth in dispatch; binding injection and `appCallers` in the API; collecting `allowApps` in the
-  build; the shared matcher in `packages/edge`; `callApp()`, `getCaller()` and app-call sign-in in
-  the runtime; the native binding and entrypoint; the dev transport; and the test harness options.
+  build; the shared matcher in `packages/edge`; `callApp()`, `getCaller()`, the forwarded identity and
+  `appCallUsers` in the runtime; the native binding and entrypoint; the dev transport; and the test harness options.
 - **Rollout:** one release. Nothing changes for an app without `apps` or `callers`. Dispatch issues
   grants only for production routes of projects that declare `apps`, and delivers app calls only
   to deployments that list the caller and route. A downgraded platform loses the entrypoint, so
@@ -674,10 +742,15 @@ real account.
   - refused before the callee runs: a project not in `callers`, a route file without `allowApps`
     or whose `allowApps` doesn't name the caller, a suspended caller owner, a suspended callee, a
     forged or another project's grant, and depth past the limit;
-  - a call from a request with a verified person gives the callee that person from `getUser()`; a
-    cron call, and a call after the grant expires, give `null`;
-  - a call for a person the callee hasn't met creates their account and returns no `Set-Cookie` to
+  - a call from a request with a verified person gives the callee that person from
+    `getAccessIdentity()`; a cron call, and a call after the grant expires, give `null`;
+  - without `appCallUsers`, `getUser()` is `null` on an app call even when a local user exists;
+  - with `'existing'`, a person with a verified local account gets it, and one without gets `null`
+    and no account is created;
+  - with `'create'`, a person the callee hasn't met gets a new account, and no `Set-Cookie` reaches
     the caller;
+  - an account with an unverified email gets `null` on an app call under `'existing'` and
+    `'create'`, no second account is created, and a direct visit marks it verified;
   - a route naming an app that was removed from `callers` refuses it, and the build warns;
   - the strip: a request with client-sent `Void-Caller-*`, `Void-App-Error`, `X-Void-Auth-Person`
     or another `X-Void-Auth-*` header reaches no project Worker with them. Covered on the public
@@ -689,7 +762,7 @@ real account.
   - a 25 MB multipart upload and a 25 MB binary response pass through unchanged;
   - a native deploy without the feature emits no binding.
 - **Docs:** a new guide, "Calling another app", for both sides, dev and tests. It covers
-  `allowApps`, what `getUser()` returns on an app call, the no-person guidance and its
+  `allowApps`, forwarding versus local accounts and `appCallUsers`, the no-person guidance and its
   change-signal exception, the refetch pattern, short signals on the critical path, and the native
   trust caveat. Add the `apps` and `callers` config reference, and a section in the Zero Trust guide
   that sends machine callers here instead of a public project.
@@ -727,11 +800,17 @@ real account.
 - **`fetch` from `void/apps`.** `fetch` is too general a name: it reads like the global `fetch`, so
   a call to another app doesn't stand out. `callApp` says what it does.
 - **An explicit `person: true` flag.** Every call from a person's request should act for that person
-  at a callee that listed the caller. A flag adds a way to forget, and the callee's `getUser()`
-  already handles a call without one.
-- **A separate `person` object on `getCaller()`, with `getUser()` staying `null`.** That made every
-  route that already serves the person's browser handle a second shape. `getUser()` returning the
-  person keeps the callee an ordinary route.
+  at a callee that listed the caller. A flag adds a way to forget, and the callee already handles a
+  call without a person.
+- **A separate `person` object on `getCaller()`.** `getAccessIdentity()` already returns the
+  verified person for a browser request. Returning the forwarded person there keeps one shape for
+  both, and leaves `getCaller()` to say which app called.
+- **Creating the callee's account on every call for a person.** It was approved once, but it ties
+  forwarding to account creation: every app a person's request touched would get an account for
+  them. Forwarding is now automatic and account creation is an opt-in.
+- **Matching an unverified account on an app call.** Someone else may have registered that email.
+  Linking it to the verified person without them visiting the app could hand them an account they
+  don't own, or hand its owner's data to them.
 - **Asymmetric signed assertions with published keys** (a JWKS). They are only needed when
   someone outside dispatch verifies. Here dispatch both issues and checks, so an HMAC is enough,
   with no keyring, rotation schedule or verification endpoint.
