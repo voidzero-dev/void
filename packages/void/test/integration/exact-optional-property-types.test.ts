@@ -8,6 +8,7 @@ import { API, SignatureKind, SymbolFlags, TypeFlags } from 'typescript/unstable/
 import type { Checker, Type } from 'typescript/unstable/sync';
 import { expect, it } from 'vite-plus/test';
 import { generateRouteTypes } from '../../src/codegen/route-types.ts';
+import { loadVoidConfig } from '../../src/config-loader.ts';
 import { readConfig } from '../../src/config.ts';
 
 // Apps that turn on `exactOptionalPropertyTypes` can pass `undefined` to an optional field only
@@ -186,29 +187,41 @@ it('types every optional field of a public input to accept undefined', () => {
   expect(walk.rejectingUndefined.sort()).toEqual([]);
 });
 
-it('loads void.config.ts with any optional field set to undefined', () => {
+it('loads void.config.ts with any optional field set to undefined as if it were left out', () => {
   const walk = walkPublicInputs([
     { label: 'void/config', file: join(packagesDir, 'void', 'dist', 'config-entry.d.mts') },
   ]);
-  // Fields reached through plain property chains, such as `inference.bindings.email`.
+  // Each field as its steps: a property name, `[]` for an array element or `{}` for a record
+  // value, such as `cloudflare`, `d1_databases`, `[]`, `database_id`.
   const fields = walk.optionalFields.flatMap((path) => {
-    const chain = /^void\/config#defineConfig\(config\)((?:\.[A-Za-z_$][\w$]*)+)$/.exec(path)?.[1];
-    return chain ? [chain.slice(1).split('.')] : [];
+    const chain = /^void\/config#defineConfig\(config\)((?:\.[A-Za-z_$][\w$]*|\[\]|\{\})+)$/.exec(
+      path,
+    )?.[1];
+    return chain
+      ? [[...chain.matchAll(/\.([A-Za-z_$][\w$]*)|\[\]|\{\}/g)].map((step) => step[1] ?? step[0])]
+      : [];
   });
-  // Over 100 when written.
+  // Over 100 when written, about 25 of them inside an array element or a record value.
   expect(fields.length).toBeGreaterThan(80);
+  expect(fields.filter((field) => field.includes('[]')).length).toBeGreaterThan(10);
   const root = mkdtempSync(join(tmpdir(), 'void-exact-optional-config-'));
   try {
-    const rejected: Array<string> = [];
+    const mismatched: Array<string> = [];
     for (const field of fields) {
-      writeFileSync(join(root, 'void.config.ts'), `export default ${undefinedAt(field)};\n`);
+      const { source, omitted } = configSettingUndefined(field);
+      writeFileSync(join(root, 'void.config.ts'), `export default ${source};\n`);
       try {
-        readConfig(root, { fsCache: false });
+        // `toStrictEqual` tells a key set to `undefined` apart from a missing one.
+        expect(loadVoidConfig(root, { fsCache: false })?.value).toStrictEqual(omitted);
+        // A field inside an array element or record value may need required siblings to validate.
+        if (!field.includes('[]') && !field.includes('{}')) {
+          readConfig(root, { fsCache: false });
+        }
       } catch (error) {
-        rejected.push(`${field.join('.')}: ${(error as Error).message}`);
+        mismatched.push(`${field.join('.')}: ${(error as Error).message.split('\n')[0]}`);
       }
     }
-    expect(rejected).toEqual([]);
+    expect(mismatched).toEqual([]);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -237,9 +250,25 @@ it('runs void prepare with every inference binding set to undefined', () => {
   }
 });
 
-/** A config literal that sets `field` to `undefined`, such as `{ "csp": { "reportOnly": undefined } }`. */
-function undefinedAt(field: Array<string>): string {
-  return field.reduceRight((inner, key) => `{ ${JSON.stringify(key)}: ${inner} }`, 'undefined');
+/**
+ * A config that sets `field` to `undefined`, as source, and the same config without the key, such
+ * as `{ "csp": { "reportOnly": undefined } }` and `{ csp: {} }`.
+ */
+function configSettingUndefined(field: Array<string>): { source: string; omitted: unknown } {
+  let source = 'undefined';
+  let omitted: unknown = {};
+  for (let index = field.length - 1; index >= 0; index--) {
+    const step = field[index];
+    if (step === '[]') {
+      source = `[${source}]`;
+      omitted = [omitted];
+      continue;
+    }
+    const key = step === '{}' ? 'example' : step;
+    source = `{ ${JSON.stringify(key)}: ${source} }`;
+    omitted = index === field.length - 1 ? {} : { [key]: omitted };
+  }
+  return { source, omitted };
 }
 
 /** Walks the exported values of `entryFiles`, as an app compiled against the built packages sees them. */
@@ -426,7 +455,9 @@ class PublicInputWalk {
       }
     }
     for (const info of checker.getIndexInfosOfType(type)) {
-      this.visit(info.valueType, input, `${path}[]`);
+      // `[]` for an array element, `{}` for a record value.
+      const step = info.keyType.flags & TypeFlags.NumberLike ? '[]' : '{}';
+      this.visit(info.valueType, input, `${path}${step}`);
     }
     for (const property of checker.getPropertiesOfType(type)) {
       // Third-party fields, such as those of `ResponseInit`, are not Void's to type.

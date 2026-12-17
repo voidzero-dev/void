@@ -1,7 +1,8 @@
 import type { RouteUrl } from 'void/routes';
+import { isPlainObject } from '../shared/plain-object.ts';
 import type { VoidActionError } from './action-result.ts';
 import type { FormResetOptions } from './form-reset.ts';
-import { isEqualFormValue, isPlainObject } from './form-value-equality.ts';
+import { isEqualFormValue } from './form-value-equality.ts';
 import type { VisitOptions } from './navigation-engine.ts';
 
 export type FormMethod = 'post' | 'put' | 'patch' | 'delete';

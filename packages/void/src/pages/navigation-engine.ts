@@ -11,6 +11,7 @@ import {
 } from '@void/edge';
 import { parse } from 'devalue';
 import type { PageClientPropsArgs, PagePrefetchArgs, PagePrefetchContext } from 'void/routes';
+import { isPlainObject } from '../shared/plain-object.ts';
 import {
   pageActionTargetId,
   PRESERVED_QUERY_HEADER,
@@ -19,7 +20,6 @@ import {
 import { createActionErrorFromResponse, isAbortError } from './action-result.ts';
 import { pageBoundarySlots, reportPageError, showTerminalPageError } from './boundary-client.ts';
 import type { BoundaryManifest } from './boundary-plans.ts';
-import { isPlainObject } from './form-value-equality.ts';
 import { initClientHead, applyClientHead } from './head-client.ts';
 import { matchRouterPage } from './match.ts';
 import { PrefetchCache, parseCacheFor } from './prefetch.ts';

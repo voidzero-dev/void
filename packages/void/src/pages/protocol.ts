@@ -17,12 +17,12 @@ import type { CloudBindings, CloudContext } from '../runtime/handler/index.ts';
 import { isConvertedResponse } from '../runtime/handler/response.ts';
 import type { ClientAssetTags } from '../runtime/routing/assets.ts';
 import { isPrerender } from '../runtime/routing/prerender-context.ts';
+import { isPlainObject } from '../shared/plain-object.ts';
 import type { StandardSchemaV1 } from '../standard-schema.ts';
 import { hasActionKey, pageActionTargetId, searchWithoutActionKey } from './action-key.ts';
 import { pagesBuildId } from './build-id.ts';
 import { DEFERRED, separateDeferred } from './defer.ts';
 import type { ResolvedDeferredGroup } from './defer.ts';
-import { isPlainObject } from './form-value-equality.ts';
 import {
   absolutizeHead,
   nonceAttr,

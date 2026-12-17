@@ -1,35 +1,35 @@
+import { isPlainObject } from './plain-object.ts';
+
 /**
  * The options without the keys set to `undefined`. Void treats an option set to `undefined` the
  * same as one left out, so apps compiled with `exactOptionalPropertyTypes` can pass a value that
  * may be missing. Spread the result over defaults and an `undefined` option keeps its default.
  * Only the top level: a nested value, such as a form's data, is the app's own and stays as it is.
  */
-export function withoutUnsetOptions<Options extends object>(options: Options): Options {
+export function withoutUnsetOptions<Settings extends object>(settings: Settings): Settings {
   return Object.fromEntries(
-    Object.entries(options).filter(([, value]) => value !== undefined),
-  ) as Options;
+    Object.entries(settings).filter(([, value]) => value !== undefined),
+  ) as Settings;
 }
 
 /**
- * A loaded `void.config.ts` without the keys set to `undefined`, through every plain object, so
- * validation and defaults see such a key as missing. Arrays and class instances stay as they are.
+ * A loaded `void.config.ts` without the keys set to `undefined`, so validation and defaults see
+ * such a key as missing. It goes through plain objects and the elements of arrays, such as each
+ * entry of `cloudflare.d1_databases`. Array elements keep their places, even an `undefined` one,
+ * and class instances stay as they are.
  */
-export function withoutUnsetConfigKeys<Config>(config: Config): Config {
+export function withoutUnsetConfigKeys<LoadedConfig>(config: LoadedConfig): LoadedConfig {
+  if (Array.isArray(config)) {
+    return config.map((element: unknown) => withoutUnsetConfigKeys(element)) as LoadedConfig;
+  }
   if (!isPlainObject(config)) {
     return config;
   }
-  return Object.fromEntries(
-    Object.entries(withoutUnsetOptions(config)).map(([key, entry]) => [
-      key,
-      withoutUnsetConfigKeys(entry),
-    ]),
-  ) as Config;
-}
-
-function isPlainObject<Value>(value: Value): value is Value & Record<string, unknown> {
-  if (typeof value !== 'object' || value === null) {
-    return false;
+  const set: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(config)) {
+    if (value !== undefined) {
+      set[key] = withoutUnsetConfigKeys(value);
+    }
   }
-  const prototype = Object.getPrototypeOf(value) as unknown;
-  return prototype === Object.prototype || prototype === null;
+  return set as LoadedConfig;
 }

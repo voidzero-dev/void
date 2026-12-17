@@ -1,11 +1,4 @@
-export function isPlainObject(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object') {
-    return false;
-  }
-
-  const prototype = Object.getPrototypeOf(value) as object | null;
-  return prototype === Object.prototype || prototype === null;
-}
+import { isPlainObject } from '../shared/plain-object.ts';
 
 export function isEqualFormValue(a: unknown, b: unknown): boolean {
   if (Object.is(a, b)) {
