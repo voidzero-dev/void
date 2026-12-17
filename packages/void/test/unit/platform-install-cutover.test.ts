@@ -1309,6 +1309,25 @@ it('promotes the live versions uploaded while deploying Workers, with no upload 
   }
 });
 
+it('falls back to one command at a time when parallel cutover reads fail', async () => {
+  const cloud = await createFakeCloudflare();
+  let healthChecks = 0;
+  const result = await runInstall(cloud, null, {
+    verifyHealth: async () => {
+      // The second health check immediately precedes final Worker verification.
+      if (++healthChecks === 2) {
+        vi.spyOn(cloud.client, 'request')
+          .mockRejectedValueOnce(new Error('deployment read failed'))
+          .mockRejectedValueOnce(new Error('deployment read failed'));
+      }
+    },
+  });
+
+  expect(result.manifest.status).toBe('installed');
+  const statuses = cloud.commands.filter(({ args }) => args.type === 'deployments.status');
+  expect(new Set(statuses.map(({ worker }) => worker)).size).toBe(2);
+});
+
 it('resumes enabling with the live versions it recorded', async () => {
   const cloud = await createFakeCloudflare();
   const verifyHealth = vi
