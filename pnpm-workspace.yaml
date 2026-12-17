@@ -35,48 +35,48 @@ allowBuilds:
   workerd: true
 
 catalog:
-  '@cloudflare/oxlint-config': 0.2.0
-  '@cloudflare/workers-types': ^5.20261208.1
-  '@cloudflare/workers-utils': ^0.64.0
-  '@pierre/highlights': ^0.6.0
+  '@cloudflare/oxlint-config': 0.3.0
+  '@cloudflare/workers-types': ^5.20261210.1
+  '@cloudflare/workers-utils': ^0.66.0
+  '@pierre/highlights': ^0.7.0
   '@types/node': ^26.6.12
-  '@voidzero-dev/vite-plus-prompts': 1.10.0
+  '@voidzero-dev/vite-plus-prompts': 1.11.0
   typescript: 7.0.2
   # Match the tsrs version bundled with vite-plus so `vp check` and `typecheck` agree.
-  tsrs: 7.1.0-rc.1
+  tsrs: 7.1.0-rc.5
   '@voidzero-dev/vitepress-theme': ^5.1.1
   pathslash: ^0.1.0
   svelte2tsx: ^0.7.65
-  vite: npm:@voidzero-dev/vite-plus-core@8.4.2000
-  vite-plus: 1.10.0
-  wrangler: ^4.173.1
+  vite: npm:@voidzero-dev/vite-plus-core@8.4.4000
+  vite-plus: 1.11.0
+  wrangler: ^4.175.0
   cf: 1.1.0
   oauth4webapi: ^3.8.9
-  '@astryxdesign/core': 0.7.23
-  '@astryxdesign/theme-neutral': 0.7.23
+  '@astryxdesign/core': 0.7.26
+  '@astryxdesign/theme-neutral': 0.7.26
   '@stylexjs/stylex': 0.19.2
   '@angular/build': ^22.3.1
   # Adapter 15 removes configPath and changes the build output layout used by Void's Astro preset.
   '@astrojs/cloudflare': ^14.4.11
-  '@cloudflare/autoconfig': ^0.19.1
-  '@cloudflare/build-output-utils': 1.0.2
-  '@cloudflare/config': 1.1.1
-  '@cloudflare/runtime-types': 1.0.3
-  '@cloudflare/test-server': 0.1.8
-  '@cloudflare/vite-plugin': 2.0.3
-  '@cloudflare/workers-auth': ^0.20.0
-  '@nkzw/fate': 2.3.2
+  '@cloudflare/autoconfig': ^0.21.0
+  '@cloudflare/build-output-utils': 1.0.3
+  '@cloudflare/config': 1.2.0
+  '@cloudflare/runtime-types': 1.0.5
+  '@cloudflare/test-server': 0.2.1
+  '@cloudflare/vite-plugin': 2.1.1
+  '@cloudflare/workers-auth': ^0.20.2
+  '@nkzw/fate': 2.9.1
   '@vitejs/plugin-react': ^6.3.1
   '@vitejs/plugin-rsc': ^0.5.41
-  astro: ^7.4.14
-  magic-string: ^1.4.5
-  miniflare: 5.20261208.1
+  astro: ^7.5.2
+  magic-string: ^1.5.0
+  miniflare: 5.20261210.1
   nuxt: ^4.7.1
-  playwright: ^1.65.2
+  playwright: ^1.66.0
   postal-mime: ^4.2.1
-  react-fate: 2.3.2
+  react-fate: 2.9.1
   reka-ui: 2.12.0
-  rolldown: ^1.4.0
+  rolldown: ^1.5.0
   solid-js: ^1.9.21
   svelte: ^5.60.2
   shiki: ^4.6.1
@@ -101,32 +101,32 @@ catalog:
   '@tanstack/solid-router': ^1.170.44
   '@tanstack/solid-start': ^1.170.1
   better-auth: ^1.7.30
-  lucide-react: 1.88.0
+  lucide-react: 1.93.0
   react: ^19.3.1
   react-dom: ^19.3.1
   react-server-dom-webpack: 19.3.1
-  vinext: 1.4.8
+  vinext: 1.4.9
   vitepress-plugin-group-icons: ^1.8.2
   vitepress-plugin-llms: ^1.15.0
   '@cloudflare/sandbox': ^1.0.3
-  '@napi-rs/keyring': ^2.1.2
+  '@napi-rs/keyring': ^2.1.3
   happy-dom: ^21.0.4
   '@iconify/vue': 5.0.6
   '@react-router/dev': ^8.5.4
   arktype: ^2.2.10
   cron-parser: 5.10.7
   hono: ^4.13.26
-  ignore: ^7.0.17
+  ignore: ^7.0.18
   jose: 6.3.1
   mime: ^4.1.2
   react-router: ^8.5.4
   smol-toml: ^1.9.1
   tslib: ^2.9.1
   vite-plugin-solid: ^2.11.17
-  '@hono/node-server': ^2.1.11
+  '@hono/node-server': ^2.1.13
   markdown-exit: ^2.1.3
   markdown-it-anchor: ^10.1.0
-  minimatch: ^11.0.11
+  minimatch: ^11.0.13
   vue: ^3.5.47
   ci-info: ^4.5.0
   '@vitejs/plugin-vue': ^6.1.1
@@ -137,8 +137,8 @@ catalogs:
   angular:
     typescript: 6.0.3
   platform:
-    '@cloudflare/workers-types': ^5.20261208.1
-    wrangler: ^4.173.1
+    '@cloudflare/workers-types': ^5.20261210.1
+    wrangler: ^4.175.0
   sveltekit:
     typescript: 6.0.3
 

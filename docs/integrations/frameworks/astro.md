@@ -140,6 +140,6 @@ import { env } from 'cloudflare:workers';
 
 export const prerender = false;
 
-const { results } = await env.DB.prepare("SELECT * FROM users").all();
+const { results } = await env.DB.prepare('SELECT * FROM users').all();
 ---
 ```
