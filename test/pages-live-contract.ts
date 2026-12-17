@@ -41,15 +41,29 @@ export const POST = defineHandler(async (c) => {
 `,
   // One connection per tab, opened by the first page that subscribes.
   'src/live-client.ts': `import { connectLiveStream } from 'void/live/client';
-import type { LiveClient } from 'void/live/client';
+import type { LiveClient, LiveSubscriptionStatus } from 'void/live/client';
 
 let client: LiveClient | undefined;
+const statuses: Record<string, Array<string>> = {};
+// The test reads every status a topic reported, since one can pass faster than a render.
+(globalThis as { __liveStatuses?: typeof statuses }).__liveStatuses = statuses;
 
 export function liveStream(): LiveClient {
-  client ??= connectLiveStream('/api/live-status');
+  // The shortest backoff, so a reconnect passes through 'retrying' in about a millisecond.
+  client ??= connectLiveStream('/api/live-status', { retryDelay: 0 });
   // The test reads the connection id to take the connection over.
   (globalThis as { __liveClient?: LiveClient }).__liveClient = client;
   return client;
+}
+
+export function logStatus(
+  topic: string,
+  onStatus: (status: LiveSubscriptionStatus) => void,
+): (status: LiveSubscriptionStatus) => void {
+  return (status) => {
+    (statuses[topic] ??= []).push(status.state);
+    onStatus(status);
+  };
 }
 `,
 };
@@ -60,7 +74,7 @@ const LIVE_STATUS_PAGES: Record<PagesFramework, Record<string, string>> = {
   react: {
     'pages/live-status.tsx': `import { useEffect, useState } from 'react';
 import type { LiveSubscriptionStatus } from 'void/live/client';
-import { liveStream } from '../src/live-client.ts';
+import { liveStream, logStatus } from '../src/live-client.ts';
 
 function LiveTitle({ topic }: { topic: string }) {
   const [title, setTitle] = useState('Waiting');
@@ -74,7 +88,7 @@ function LiveTitle({ topic }: { topic: string }) {
         topic,
         signal: controller.signal,
         onEvent: (event) => setTitle(event.data.title),
-        onStatus: setStatus,
+        onStatus: logStatus(topic, setStatus),
       })
       .catch(() => {});
     return () => controller.abort();
@@ -102,7 +116,7 @@ export default function Page() {
   vue: {
     'src/use-live-title.ts': `import { onBeforeUnmount, onMounted, ref, shallowRef } from 'vue';
 import type { LiveSubscriptionStatus } from 'void/live/client';
-import { liveStream } from './live-client.ts';
+import { liveStream, logStatus } from './live-client.ts';
 
 export function useLiveTitle(topic: string) {
   const title = ref('Waiting');
@@ -119,9 +133,9 @@ export function useLiveTitle(topic: string) {
         onEvent: (event) => {
           title.value = event.data.title;
         },
-        onStatus: (next) => {
+        onStatus: logStatus(topic, (next) => {
           status.value = next;
-        },
+        }),
       })
       .catch(() => {});
   });
@@ -156,7 +170,7 @@ import LiveTitle from './_LiveTitle.vue';
   svelte: {
     'pages/_LiveTitle.svelte': `<script lang="ts">
   import type { LiveSubscriptionStatus } from 'void/live/client';
-  import { liveStream } from '../src/live-client.ts';
+  import { liveStream, logStatus } from '../src/live-client.ts';
 
   let { topic }: { topic: string } = $props();
   let title = $state('Waiting');
@@ -170,7 +184,7 @@ import LiveTitle from './_LiveTitle.vue';
         topic,
         signal: controller.signal,
         onEvent: (event) => (title = event.data.title),
-        onStatus: (next) => (status = next),
+        onStatus: logStatus(topic, (next) => (status = next)),
       })
       .catch(() => {});
     return () => controller.abort();
@@ -192,7 +206,7 @@ import LiveTitle from './_LiveTitle.vue';
   solid: {
     'pages/live-status.tsx': `import { createEffect, createSignal, onCleanup } from 'solid-js';
 import type { LiveSubscriptionStatus } from 'void/live/client';
-import { liveStream } from '../src/live-client.ts';
+import { liveStream, logStatus } from '../src/live-client.ts';
 
 function LiveTitle(props: { topic: string }) {
   const [title, setTitle] = createSignal('Waiting');
@@ -206,7 +220,7 @@ function LiveTitle(props: { topic: string }) {
         topic: props.topic,
         signal: controller.signal,
         onEvent: (event) => setTitle(event.data.title),
-        onStatus: setStatus,
+        onStatus: logStatus(props.topic, setStatus),
       })
       .catch(() => {});
     onCleanup(() => controller.abort());
@@ -282,6 +296,16 @@ export function registerSharedLiveStatusDevTest({
     });
     const open = page.locator(`[data-topic="${OPEN_TOPIC}"]`);
     const refused = page.locator(`[data-topic="${PRIVATE_TOPIC}"]`);
+    // Every status the open topic reported. After a drop, 'retrying' can last a millisecond, too
+    // briefly for polling the page to see it.
+    const reported = () =>
+      page.evaluate(
+        (topic) =>
+          (globalThis as { __liveStatuses?: Record<string, Array<string>> }).__liveStatuses?.[
+            topic
+          ] ?? [],
+        OPEN_TOPIC,
+      );
 
     try {
       await page.goto(`${base}/live-status`);
@@ -307,12 +331,15 @@ export function registerSharedLiveStatusDevTest({
         () =>
           (globalThis as { __liveClient?: { connectionId: string } }).__liveClient?.connectionId,
       );
+      const beforeTakeover = (await reported()).length;
       const takeover = new AbortController();
       const taken = await fetch(`${base}/api/live-status?connectionId=${connectionId}`, {
         signal: takeover.signal,
       });
       expect(taken.status).toBe(200);
-      await expect.poll(() => open.locator('.status').textContent(), POLL).toBe('retrying');
+      await expect
+        .poll(async () => (await reported()).slice(beforeTakeover), POLL)
+        .toContain('retrying');
       takeover.abort();
       await expect.poll(() => open.locator('.status').textContent(), POLL).toBe('live');
       await fetch(`${base}/api/live-status/publish`, {
@@ -364,12 +391,16 @@ export function registerSharedLiveStatusDevTest({
         });
       }, OPEN_TOPIC);
       await held;
+      const beforeSecondTakeover = (await reported()).length;
       const secondTakeover = new AbortController();
       const takenAgain = await fetch(`${base}/api/live-status?connectionId=${connectionId}`, {
         signal: secondTakeover.signal,
       });
       expect(takenAgain.status).toBe(200);
-      await expect.poll(() => open.locator('.status').textContent(), POLL).toBe('retrying');
+      // The client saw the drop before the old connection answers.
+      await expect
+        .poll(async () => (await reported()).slice(beforeSecondTakeover), POLL)
+        .toContain('retrying');
       releaseAnswer();
       secondTakeover.abort();
       await expect.poll(() => open.locator('.status').textContent(), POLL).toBe('live');

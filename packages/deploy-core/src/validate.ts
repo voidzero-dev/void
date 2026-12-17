@@ -1,6 +1,7 @@
 import { FLAGS_BINDING, isWorkerManifestWithFlags } from './flags.ts';
 import { isRecord } from './is-record.ts';
 import {
+  ARTIFACTS_MANIFEST_VERSION,
   BROWSER_MANIFEST_VERSION,
   DURABLE_OBJECTS_MANIFEST_VERSION,
   FLAGS_MANIFEST_VERSION,
@@ -138,6 +139,13 @@ function validateClassMigrations(
  * Check the shape of an incoming deploy manifest. Returns an error message, or `null` when valid.
  * Deploy code reads the manifest without re-checking, so run this before creating any deploy state.
  */
+/**
+ * An Artifacts binding name that still makes a valid namespace on a Void platform, which names
+ * it `proj-<12 characters>-<binding>` in lowercase with `_` as `-`. Cloudflare allows 63
+ * characters and no trailing `-`.
+ */
+const ARTIFACTS_BINDING_NAME = /^[A-Za-z](?:[A-Za-z0-9_]{0,43}[A-Za-z0-9])?$/;
+
 export function validateManifestShape(manifest: unknown): string | null {
   if (!isRecord(manifest)) {
     return 'invalid manifest shape: expected a JSON object';
@@ -226,6 +234,39 @@ export function validateManifestShape(manifest: unknown): string | null {
     }
     if (others.has(name)) {
       return `invalid manifest shape: bindings.${key} must be unique among bindings and vars`;
+    }
+  }
+
+  if (bindings.artifacts !== undefined) {
+    const names = bindings.artifacts;
+    if (version < ARTIFACTS_MANIFEST_VERSION) {
+      return `invalid manifest shape: bindings.artifacts requires manifest version ${ARTIFACTS_MANIFEST_VERSION} or later`;
+    }
+    if (
+      !Array.isArray(names) ||
+      names.length === 0 ||
+      !names.every(
+        (name: unknown): name is string =>
+          typeof name === 'string' && isApplicationBindingName(name),
+      )
+    ) {
+      return 'invalid manifest shape: bindings.artifacts must be a non-empty array of valid binding names';
+    }
+    const unfit = names.find((name) => !ARTIFACTS_BINDING_NAME.test(name));
+    if (unfit !== undefined) {
+      return `invalid manifest shape: bindings.artifacts name "${unfit}" must start with a letter, use only letters, digits and "_", not end with "_", and have at most 45 characters, so its Artifacts namespace fits Cloudflare's rules`;
+    }
+    const others = otherBindingNames(manifest, { ...bindings, artifacts: undefined });
+    const durable = isRecord(manifest.durableObjects) ? manifest.durableObjects.bindings : [];
+    for (const binding of Array.isArray(durable) ? durable : []) {
+      others.add(isRecord(binding) ? binding.bindingName : undefined);
+    }
+    if (new Set(names).size !== names.length || names.some((name) => others.has(name))) {
+      return 'invalid manifest shape: bindings.artifacts must be unique among bindings and vars';
+    }
+    const lowercase = names.map((name) => name.toLowerCase());
+    if (new Set(lowercase).size !== names.length) {
+      return 'invalid manifest shape: bindings.artifacts names must differ by more than case, because each gets its own lowercase Artifacts namespace';
     }
   }
 
