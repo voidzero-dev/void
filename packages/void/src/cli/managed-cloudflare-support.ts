@@ -1,4 +1,5 @@
 import {
+  ARTIFACTS_MANIFEST_VERSION,
   BROWSER_MANIFEST_VERSION,
   IMAGES_MANIFEST_VERSION,
   WORKER_SETTINGS_MANIFEST_VERSION,
@@ -15,7 +16,7 @@ import type { PlatformCapability } from './client.ts';
  * - `supported`: the deploy accepts the setting. The note says when it has no effect on a platform.
  * - `proxied`: the platform binds the name to its own proxy, which meters and isolates each project.
  * - `per-project`: the platform provides one resource of this kind per project, under the name
- *   Void infers. Other entries are refused.
+ *   Void infers or, for Artifacts, for each binding the app declares. Other entries are refused.
  * - `native-only`: the key doesn't change what the app's code receives, so a platform deploy skips it.
  *   The note names the platform's equivalent and `void deploy` prints it.
  * - `refused`: `void deploy` to a platform stops before building. The key works on
@@ -132,7 +133,23 @@ const SUPPORT = {
   alias: VOID_BUILD_OWNS,
   analytics: { status: 'refused' },
   analytics_engine_datasets: { status: 'refused' },
-  artifacts: { status: 'refused' },
+  artifacts: {
+    status: 'per-project',
+    note: 'Each binding gets its own Artifacts namespace for the project when the platform enables Artifacts, and the platform ignores `namespace`. See [Artifacts](../guide/artifacts.md#void-platform).',
+    platform: {
+      capability: 'artifacts',
+      unavailable:
+        'deploy: This Void platform does not enable Cloudflare Artifacts, which `cloudflare.artifacts` in void.config.ts binds. Ask its administrator to run `void platform upgrade --artifacts`, or deploy with `void deploy --platform cloudflare`.',
+      manifestVersion: ARTIFACTS_MANIFEST_VERSION,
+      resolve(config) {
+        const entries: unknown = config.cloudflare?.artifacts;
+        const artifacts = (Array.isArray(entries) ? entries : []).flatMap((entry: unknown) =>
+          isRecord(entry) && typeof entry.binding === 'string' ? [entry.binding] : [],
+        );
+        return artifacts.length ? { bindings: { artifacts } } : undefined;
+      },
+    },
+  },
   assets: {
     status: 'native-only',
     note: 'The platform serves assets itself and sets `run_worker_first`, so setting that field stops the deploy for every app type, framework apps included. Configure serving with `routing` in void.config.ts.',
