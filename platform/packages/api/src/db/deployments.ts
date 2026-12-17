@@ -180,12 +180,28 @@ export async function holdsDeploymentCompensation(
  * Ends a compensation's fence once it has no host write left in flight, so
  * the next deploy recovers the deployment at once instead of waiting for it
  * to go stale. Admission treats a fresh `compensating` row as in progress.
+ * Only the compensation that took `claim` can release it: once another one
+ * took over, this does nothing. `errorMessage` records why it stopped.
  */
-export async function releaseDeploymentCompensation(db: Db, id: string): Promise<void> {
+export async function releaseDeploymentCompensation(
+  db: Db,
+  id: string,
+  claim: string,
+  errorMessage?: string,
+): Promise<void> {
   await db
     .update(deployments)
-    .set({ updated_at: sql`to_timestamp(0)` })
-    .where(and(eq(deployments.id, id), eq(deployments.status, 'compensating')));
+    .set({
+      updated_at: sql`to_timestamp(0)`,
+      error_message: sql`COALESCE(${errorMessage ?? null}, ${deployments.error_message})`,
+    })
+    .where(
+      and(
+        eq(deployments.id, id),
+        eq(deployments.status, 'compensating'),
+        eq(deployments.updated_at, claim),
+      ),
+    );
 }
 
 /** Atomically protect an owned nonterminal deployment before external cutover. */

@@ -4659,6 +4659,42 @@ describe('managed native Durable Objects', () => {
       expect(currentRelease(worker)).toBe(first.id);
     });
 
+    it('lets the next deploy recover an abandoned cutover at once when the drain fails after moving hosts back', async () => {
+      const worker = await durableObjectWorkerName(project.id, binding.className);
+      const first = await deploy();
+      const upload = holdHostUpload(worker, 'after');
+      const abandoned = deploy('two');
+      await vi.waitFor(() => expect(upload.reached).toBe(true));
+      const abandonedId = String(currentRelease(worker));
+      // The hosts go back, then the locked finish fails to start.
+      let failedFinish = false;
+      trackProjectLocks(() => {
+        if (!failedFinish && currentRelease(worker) === first.id) {
+          failedFinish = true;
+          throw new Error('connection reset');
+        }
+      });
+
+      await expect(
+        settleDeploymentForSandboxDrain(env as unknown as ApiEnv['Bindings'], env.db, abandonedId, {
+          expiredInvocation: true,
+          reason: 'interrupted',
+        }),
+      ).rejects.toThrow('connection reset');
+
+      expect(failedFinish).toBe(true);
+      const released = await getDeployment(env.db, abandonedId);
+      expect(released?.status).toBe('compensating');
+      expect(databaseTimestampMs(released!.updated_at)).toBe(0);
+      vi.mocked(env.db.transaction).mockRestore();
+      upload.release();
+      await abandoned;
+      const retried = await deploy('three');
+      expect(retried.response.status).toBe(200);
+      expect(retried.id).toBeDefined();
+      expect(await activeDeploymentId()).toBe(retried.id);
+    });
+
     it('moves class hosts again outside the project lock when a recovery move fails once', async () => {
       const worker = await durableObjectWorkerName(project.id, binding.className);
       const first = await deploy();
