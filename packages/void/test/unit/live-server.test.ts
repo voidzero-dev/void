@@ -779,6 +779,52 @@ describe('live Durable Object runtime', () => {
     await second.cancel();
   });
 
+  it('counts a subscription carried over from the previous stream against the limit once it subscribes again', async () => {
+    const harness = createHarness();
+    const limits = { ...LIMITS, maxSubscriptionsPerConnection: 2 };
+    const {
+      connection,
+      message,
+      reader: firstReader,
+    } = await connectAndSubscribe(
+      harness,
+      'connection-limit-0001',
+      [
+        { kind: 'subscribe', id: 'post-card', topic: 'post:1' },
+        { kind: 'subscribe', id: 'comments', topic: 'comment:1' },
+      ],
+      limits,
+    );
+
+    // The new stream keeps both ids, inactive, until the client subscribes them again.
+    const second = await connection.fetch(jsonRequest('/connect', message));
+    const secondReader = second.body!.getReader();
+    await readConnected(secondReader);
+
+    const response = await connection.fetch(
+      jsonRequest('/control', {
+        ...message,
+        operations: [
+          { kind: 'subscribe', id: 'profile', topic: 'user:1' },
+          { kind: 'subscribe', id: 'post-card', topic: 'post:1' },
+          { kind: 'subscribe', id: 'comments', topic: 'comment:1' },
+        ],
+      }),
+    );
+
+    await expect(response.json()).resolves.toMatchObject({
+      accepted: true,
+      results: [
+        { ok: true, id: 'profile' },
+        { ok: true, id: 'post-card' },
+        { ok: false, id: 'comments', error: { code: 'SUBSCRIPTION_LIMIT' } },
+      ],
+    });
+
+    await firstReader.cancel().catch(() => {});
+    await secondReader.cancel();
+  });
+
   it('reconnects while the previous connection has an unread write', async () => {
     const harness = createHarness();
     const connectionId = 'connection-stalled-0001';

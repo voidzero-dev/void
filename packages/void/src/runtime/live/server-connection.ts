@@ -170,8 +170,10 @@ export class LiveConnection {
         continue;
       }
 
+      // Replacing an active subscription keeps its slot. An inactive one, such as one carried over
+      // from the previous stream, holds no slot and needs a new one.
       if (
-        !connection.subscriptions.has(operation.id) &&
+        !connection.subscriptions.get(operation.id)?.active &&
         activeSubscriptionCount(connection) >= message.limits.maxSubscriptionsPerConnection
       ) {
         results.push({
