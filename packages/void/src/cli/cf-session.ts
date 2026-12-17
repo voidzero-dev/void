@@ -1,24 +1,13 @@
 import { createCfAuth } from '@cloudflare/workers-auth/cf';
-import {
-  logoutCloudflare,
-  persistCfKeyringPreference,
-  resolveCfProfile,
-} from './cloudflare-session.ts';
+import { persistCfKeyringPreference, resolveCfProfile } from './cloudflare-session.ts';
 
 /*
- * Transitional: the `cf` child process (cloudflare-operation-process.ts) and its runner still
- * import these. Void's own auth runs in-process through cloudflare-session.ts; delete this file
- * once the operation runner does too.
+ * Transitional: the `cf` child process (cloudflare-operation-process.ts) still borrows the
+ * session bearer through this. Void's own auth runs in-process through cloudflare-session.ts;
+ * delete this file once the operation process is gone.
  */
 
-export { persistCfKeyringPreference, resolveCfProfile };
-
 const logger = { debug() {}, info() {}, log() {}, warn() {}, error() {} };
-
-/** Revoke and delete the project's cf profile token, keeping its directory bindings. */
-export async function logoutCfProfile(root: string, _profile: string): Promise<void> {
-  await logoutCloudflare(root);
-}
 
 /** Borrow only the profile just verified by cf, including its encrypted store. */
 export function readCfSessionCredential(

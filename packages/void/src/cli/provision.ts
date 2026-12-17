@@ -288,7 +288,7 @@ const TRANSPORT_REDIRECT_ENV_VARS = [
 
 /**
  * Session-output file variables. Provisioning keeps operation output off disk, so they are
- * scrubbed from the child env and rejected in project dotenv. Secrets travel over stdin.
+ * scrubbed from the child env and rejected in project dotenv.
  */
 const OUTPUT_FILE_ENV_VARS = [
   'WRANGLER_OUTPUT_FILE_PATH',
@@ -972,8 +972,9 @@ function armRetentionWatchdog(lock: ProvisionLock, info: QuarantineInfo): void {
 }
 
 /**
- * Default runner: spawns the typed operation entry ({@link resolveCloudflareOperationArgv})
- * without a shell; secrets go through stdin. It is async so the lock heartbeat keeps running.
+ * Default runner: runs operations in-process against the Cloudflare API, and spawns the typed
+ * operation entry ({@link resolveCloudflareOperationArgv}) without a shell for the kinds that
+ * still need the `cf` child. It is async so the lock heartbeat keeps running.
  */
 export function createDefaultRunWrangler(
   root: string,
@@ -1050,9 +1051,7 @@ export function createDefaultRunWrangler(
           }),
           ...(opts.suppressLogs ? { WRANGLER_WRITE_LOGS: 'false' } : {}),
         },
-        stdio: interactive
-          ? 'inherit'
-          : [opts.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
+        stdio: interactive ? 'inherit' : ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
         detached: !isWindows,
       });
@@ -1315,16 +1314,8 @@ export function createDefaultRunWrangler(
         );
       };
       child.on('error', handleProcessError);
-      child.stdin?.on('error', handleProcessError);
       child.on('close', (code, signal) => {
         closed = true;
-        // Node destroys stdin on child exit without necessarily emitting an
-        // error. Exit 0 cannot confirm success while input remains unwritten.
-        if (code === 0 && child.stdin && !child.stdin.writableFinished) {
-          handleProcessError(
-            new Error('the Cloudflare operation process closed stdin before all input was written'),
-          );
-        }
         if (timedOut || postSpawnError !== undefined) {
           // That path settles once the group is also gone; nudge its poll.
           nudgeConfirmPolls();
@@ -1362,13 +1353,29 @@ export function createDefaultRunWrangler(
       // Register last, in the same synchronous block as the pre-spawn checks.
       registerRunner(registrant, parallelWorkerUpload);
       options?.onSpawnedChild?.(child);
-      if (opts.input !== undefined) {
-        child.stdin?.end(opts.input);
-      }
     });
   return async (args, opts) => {
-    using files = new DisposableStack();
-    return await execute(args, opts, encodeCloudflareOperation(args, files));
+    const { executeCloudflareOperation } = await import('./cloudflare-executor.ts');
+    return executeCloudflareOperation(
+      args,
+      {
+        root,
+        accountId: opts.accountId,
+        apiBaseUrl: opts.apiBaseUrl,
+        apiToken: opts.apiToken,
+        cwd: opts.cwd,
+        input: opts.input,
+        capture: true,
+      },
+      async (childOperation) => {
+        using files = new DisposableStack();
+        return await execute(
+          childOperation,
+          opts,
+          encodeCloudflareOperation(childOperation, files),
+        );
+      },
+    );
   };
 }
 

@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { CloudflareOperation } from '@void/deploy-cloudflare';
-import { assert, afterAll } from 'vite-plus/test';
+import { afterAll } from 'vite-plus/test';
 import { encodeCloudflareOperation } from '../../src/cli/cloudflare-process.ts';
 import { resolveCloudflareOperationArgv } from '../../src/cli/preset.ts';
 
@@ -67,30 +67,22 @@ export function tokenEnv(
   };
 }
 
-/**
- * Run the operation process the CLI spawns. `preload` is imported first to stub cf, and `input`,
- * when given, is written to its stdin.
- */
+/** Run the operation process the CLI spawns. `preload` is imported first to stub cf. */
 export function runOperation(
   cwd: string,
   request: CloudflareOperation | Array<string>,
   env: NodeJS.ProcessEnv,
   preload?: string,
-  input?: string,
 ): Promise<{ status: number; stdout: string; stderr: string }> {
   const [command, ...prefix] = resolveCloudflareOperationArgv();
   const args = Array.isArray(request) ? request : encodeCloudflareOperation(request);
   return new Promise((resolve) => {
-    const child = execFile(
+    execFile(
       command,
       [...(preload ? ['--import', pathToFileURL(preload).href] : []), ...prefix, ...args],
       { cwd, encoding: 'utf8', timeout: 20_000, maxBuffer: 128 * 1024 * 1024, env },
       (error, stdout, stderr) =>
         resolve({ status: error ? Number(error.code) || 1 : 0, stdout, stderr }),
     );
-    if (input !== undefined) {
-      assert(child.stdin, 'Expected a writable child input stream.');
-      child.stdin.end(input);
-    }
   });
 }

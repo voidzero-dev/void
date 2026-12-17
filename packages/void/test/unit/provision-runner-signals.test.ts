@@ -8,7 +8,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vite-plus/test';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { packageFixturePath } from '../../../../test/fixture-dir.ts';
 import {
   acquireProvisionLock,
@@ -114,7 +114,7 @@ describe('createDefaultRunWrangler — normal close confirms the whole GROUP', (
       launcher: [process.execPath, leader],
       timeoutMs: 30_000,
     });
-    const result = await run({ type: 'd1.list' }, { accountId: 'acct' });
+    const result = await run({ type: 'deployments.list' }, { accountId: 'acct' });
     // The clean exit is reported only after the grandchild was reaped.
     expect(result.status).toBe(0);
     expect(result.signal).toBeNull();
@@ -176,7 +176,8 @@ describe('createDefaultRunWrangler — signal-path kill failure quarantines the 
         `  },\n` +
         `});\n` +
         `provisionCloudflareResources(root, cfg, { kvNamespaces: [], queues: [], d1: { binding: 'DB', name: 'myapp-db' } }, {\n` +
-        `  runWrangler: runner,\n` +
+        // Provisioning runs in-process now; route its first call through the child to hold the lock.
+        `  runWrangler: (operation, opts) => runner({ type: 'deployments.list' }, opts),\n` +
         `  log: { info: () => {}, warn: () => {} },\n` +
         `}).then(\n` +
         `  () => console.log('RESOLVED'),\n` +
@@ -265,7 +266,7 @@ describe('createDefaultRunWrangler — ONE signal coordinator: repeated signals 
       launcher: [process.execPath, slowChild],
       timeoutMs: 30_000,
     });
-    const first = runA({ type: 'd1.list' }, { accountId: 'acct' });
+    const first = runA({ type: 'deployments.list' }, { accountId: 'acct' });
     await new Promise((r) => {
       setTimeout(r, 80);
     }); // A's child is alive and registered
@@ -273,7 +274,7 @@ describe('createDefaultRunWrangler — ONE signal coordinator: repeated signals 
       launcher: [process.execPath, slowChild],
       timeoutMs: 30_000,
     });
-    await expect(runB({ type: 'd1.list' }, { accountId: 'acct' })).rejects.toThrow(
+    await expect(runB({ type: 'deployments.list' }, { accountId: 'acct' })).rejects.toThrow(
       /another one is already active in this process/,
     );
     // The first runner is unaffected and settles cleanly.
@@ -300,7 +301,7 @@ describe('createDefaultRunWrangler — ONE signal coordinator: repeated signals 
     const first = run({ type: 'versions.upload' }, { accountId: 'acct' });
     // A guarded create of a new Worker.
     const second = runner('worker.deploy')({ type: 'worker.deploy' }, { accountId: 'acct' });
-    expect(spawned).toHaveLength(2);
+    await vi.waitFor(() => expect(spawned).toHaveLength(2));
     await expect(run({ type: 'versions.upload' }, { accountId: 'acct' })).rejects.toThrow(
       /another one is already active in this process/,
     );
@@ -392,7 +393,7 @@ describe('createDefaultRunWrangler — ONE signal coordinator: repeated signals 
         `const runA = createDefaultRunWrangler(process.cwd(), {\n` +
         `  launcher: [process.execPath, ${JSON.stringify(childScript)}, ${JSON.stringify(pidFile)}],\n` +
         `});\n` +
-        `runA({ type: 'd1.list' }, { accountId: 'acct' }).then(\n` +
+        `runA({ type: 'deployments.list' }, { accountId: 'acct' }).then(\n` +
         `  (r) => console.log('A-settled', r.status, r.signal),\n` +
         `  (e) => console.log('A-rejected', e.message),\n` +
         `);\n`,
@@ -463,12 +464,12 @@ describe('createDefaultRunWrangler — ONE signal coordinator: repeated signals 
         `const run = createDefaultRunWrangler(process.cwd(), {\n` +
         `  launcher: [process.execPath, ${JSON.stringify(childScript)}, ${JSON.stringify(pidFile)}],\n` +
         `});\n` +
-        `run({ type: 'd1.list' }, { accountId: 'acct' }).catch(() => {});\n` +
+        `run({ type: 'deployments.list' }, { accountId: 'acct' }).catch(() => {});\n` +
         // A once-listener cannot swallow the later re-raise. The outcome is written
         // synchronously so the re-raised signal cannot lose it.
         `process.once('SIGTERM', () => {\n` +
         `  setTimeout(() => {\n` +
-        `    run({ type: 'd1.list' }, { accountId: 'acct' }).then(\n` +
+        `    run({ type: 'deployments.list' }, { accountId: 'acct' }).then(\n` +
         `      () => writeFileSync(${JSON.stringify(outcomeFile)}, 'LATE-SPAWN-ALLOWED'),\n` +
         `      (e) => writeFileSync(${JSON.stringify(outcomeFile)}, 'LATE-SPAWN-REJECTED:' + e.message),\n` +
         `    );\n` +
@@ -533,7 +534,7 @@ describe('createDefaultRunWrangler — ONE signal coordinator: repeated signals 
         `  signalTeardownDeadlineMs: 800,\n` +
         `  killProcessGroup: () => {},\n` + // claims success, kills nothing
         `});\n` +
-        `run({ type: 'd1.list' }, { accountId: 'acct' }).catch(() => {});\n`,
+        `run({ type: 'deployments.list' }, { accountId: 'acct' }).catch(() => {});\n`,
     );
     const { spawn } = await import('node:child_process');
     const parent = spawn(process.execPath, [parentScript], {
@@ -656,218 +657,11 @@ describe('createDefaultRunWrangler — post-spawn child `error` events confirm/q
     const run = createRunner({
       launcher: [join(POST_SPAWN_TMP, 'no-such-wrangler-binary')],
     });
-    const result = await run(
-      {
-        type: 'hyperdrive.create',
-        name: 'missing-launcher-db',
-        binding: 'HYPERDRIVE',
-        configPath: 'literal config.jsonc',
-      },
-      { accountId: 'acct', input: 'postgres://user:secret@localhost/db' },
-    );
+    const result = await run({ type: 'deployments.list' }, { accountId: 'acct' });
     expect(result.status).toBe(1);
     expect(result.error).toContain('ENOENT');
     expect(result.signal).toBeNull();
   });
-
-  it('an early closed stdin rejects a buffered success envelope and confirms child termination', async (ctx) => {
-    // A live Node process on Windows keeps inherited pipe handles after closing fd 0.
-    // The peer-exit and Writable-error tests below cover Windows.
-    ctx.skip(
-      process.platform === 'win32',
-      'closing a live child stdin descriptor does not close inherited Windows pipe handles',
-    );
-    const script = join(POST_SPAWN_TMP, 'closed-stdin.cjs');
-    const pidFile = join(POST_SPAWN_TMP, 'closed-stdin.pid');
-    writeFileSync(
-      script,
-      `const fs = require('fs');\n` +
-        `fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));\n` +
-        `fs.writeSync(1, JSON.stringify({ operationResult: 1, data: { id: 'provider-id' } }));\n` +
-        `fs.closeSync(0);\n` +
-        `setInterval(() => {}, 1 << 30);\n`,
-    );
-    const run = createRunner({
-      launcher: [process.execPath, script],
-      timeoutMs: 30_000,
-    });
-    try {
-      const result = await run(
-        {
-          type: 'hyperdrive.create',
-          name: 'closed-stdin-db',
-          binding: 'HYPERDRIVE',
-          configPath: 'literal config.jsonc',
-        },
-        { accountId: 'acct', input: 'x'.repeat(2 * 1024 * 1024) },
-      );
-      expect(result.status).toBe(1);
-      expect(result.signal).toBe('SIGKILL');
-      expect(result.stderr).toMatch(/EPIPE|broken pipe/i);
-      expect(result.stdout).toContain('"operationResult":1');
-      expect(result.data).toBeUndefined();
-      const pid = Number(readFileSync(pidFile, 'utf8'));
-      expect(() => process.kill(pid, 0)).toThrow();
-    } finally {
-      reapPidFile(pidFile);
-    }
-  }, 15_000);
-
-  it('a provider exiting after reporting success rejects unread stdin', async () => {
-    const script = join(POST_SPAWN_TMP, 'exited-stdin.cjs');
-    const pidFile = join(POST_SPAWN_TMP, 'exited-stdin.pid');
-    writeFileSync(
-      script,
-      `const fs = require('fs');\n` +
-        `fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));\n` +
-        `fs.writeSync(1, JSON.stringify({ operationResult: 1, data: { id: 'provider-id' } }));\n` +
-        // Exit closes every inherited handle on Windows as well as POSIX. The
-        // oversized unread input is still pending. Node may report a pipe
-        // error or silently destroy stdin; neither can count as success.
-        `process.exit(0);\n`,
-    );
-    let observedOutput = '';
-    let childClosed = Promise.resolve();
-    const run = createRunner({
-      launcher: [process.execPath, script],
-      timeoutMs: 30_000,
-      onSpawnedChild: (child) => {
-        child.stdout!.on('data', (chunk: string) => {
-          observedOutput += chunk;
-        });
-        childClosed = new Promise<void>((resolve) => {
-          child.once('close', () => resolve());
-        });
-      },
-    });
-    let result: Awaited<ReturnType<typeof run>> | undefined;
-    let failure: unknown;
-    try {
-      result = await run(
-        {
-          type: 'hyperdrive.create',
-          name: 'exited-stdin-db',
-          binding: 'HYPERDRIVE',
-          configPath: 'literal config.jsonc',
-        },
-        { accountId: 'acct', input: 'x'.repeat(2 * 1024 * 1024) },
-      );
-    } catch (error) {
-      failure = error;
-    }
-    if (failure !== undefined) {
-      // macOS can return EPERM when signalling an already-exiting process group.
-      // The runner must quarantine that unconfirmed group, never trust its output.
-      expect(failure).toBeInstanceOf(WranglerQuarantineError);
-      expect((failure as Error).message).toMatch(
-        /post-spawn child error \(.*EPIPE.*\).*failed process-group kill/s,
-      );
-    } else {
-      expect(result!.status).toBe(1);
-      // The stdin error owns termination even if exit 0 is concurrently observed.
-      expect(result!.signal).toBe('SIGKILL');
-      expect(result!.stderr).toMatch(/write EOF|EPIPE|broken pipe|closed stdin before/i);
-      expect(result!.stdout).toContain('"operationResult":1');
-      expect(result!.data).toBeUndefined();
-    }
-    expect(observedOutput).toContain('"operationResult":1');
-    await childClosed;
-    const pid = Number(readFileSync(pidFile, 'utf8'));
-    expect(() => process.kill(pid, 0)).toThrow();
-  }, 15_000);
-
-  it('rejects success when stdin closes without finishing or emitting an error', async () => {
-    const script = join(POST_SPAWN_TMP, 'unfinished-stdin.cjs');
-    writeFileSync(
-      script,
-      `process.stdout.write(JSON.stringify({ operationResult: 1, data: { id: 'provider-id' } }));\n`,
-    );
-    let stdinErrors = 0;
-    const run = createRunner({
-      launcher: [process.execPath, script],
-      onSpawnedChild: (child) => {
-        child.stdin!.on('error', () => stdinErrors++);
-        // Node destroys stdin when the child exits. A destroyed Writable need
-        // not emit an error, even when its input was never flushed.
-        child.stdin!.destroy();
-      },
-    });
-    const result = await run(
-      {
-        type: 'hyperdrive.create',
-        name: 'unfinished-stdin',
-        binding: 'HYPERDRIVE',
-        configPath: 'config.jsonc',
-      },
-      { accountId: 'acct', input: 'unread input' },
-    );
-    expect(stdinErrors).toBe(0);
-    expect(result.status).toBe(1);
-    expect(result.data).toBeUndefined();
-    expect(result.stderr).toContain('stdin');
-  });
-
-  it('accepts success after the provider reads all stdin', async () => {
-    const script = join(POST_SPAWN_TMP, 'finished-stdin.cjs');
-    writeFileSync(
-      script,
-      `let length = 0;\n` +
-        `process.stdin.on('data', chunk => { length += chunk.length; });\n` +
-        `process.stdin.on('end', () => process.stdout.write(JSON.stringify({ operationResult: 1, data: { length } })));\n`,
-    );
-    const run = createRunner({ launcher: [process.execPath, script] });
-    const input = 'x'.repeat(2 * 1024 * 1024);
-    const result = await run(
-      {
-        type: 'hyperdrive.create',
-        name: 'finished-stdin',
-        binding: 'HYPERDRIVE',
-        configPath: 'config.jsonc',
-      },
-      { accountId: 'acct', input },
-    );
-    expect(result.status).toBe(0);
-    expect(result.data).toEqual({ length: input.length });
-  });
-
-  it('a stdin Writable error rejects buffered success only after the child is confirmed dead', async () => {
-    const script = join(POST_SPAWN_TMP, 'stdin-error.cjs');
-    const pidFile = join(POST_SPAWN_TMP, 'stdin-error.pid');
-    writeFileSync(
-      script,
-      `const fs = require('fs');\n` +
-        `fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));\n` +
-        `fs.writeSync(1, JSON.stringify({ operationResult: 1, data: { id: 'provider-id' } }));\n` +
-        `setInterval(() => {}, 1 << 30);\n`,
-    );
-    const run = createRunner({
-      launcher: [process.execPath, script],
-      timeoutMs: 30_000,
-      onSpawnedChild: (child) => {
-        child.stdout!.once('data', () => {
-          // Drive Node's real Writable error event after the runner buffered success.
-          // This separately covers the error path regardless of platform pipe behavior.
-          child.stdin!.destroy(Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
-        });
-      },
-    });
-    const result = await run(
-      {
-        type: 'hyperdrive.create',
-        name: 'stdin-error-db',
-        binding: 'HYPERDRIVE',
-        configPath: 'literal config.jsonc',
-      },
-      { accountId: 'acct', input: 'x'.repeat(2 * 1024 * 1024) },
-    );
-    expect(result.status).toBe(1);
-    expect(result.signal).toBe('SIGKILL');
-    expect(result.stderr).toContain('write EPIPE');
-    expect(result.stdout).toContain('"operationResult":1');
-    expect(result.data).toBeUndefined();
-    const pid = Number(readFileSync(pidFile, 'utf8'));
-    expect(() => process.kill(pid, 0)).toThrow();
-  }, 15_000);
 
   it('an injected POST-spawn `error` routes through the termination machine: the group is DEAD before the promise settles', async () => {
     const pidFile = join(POST_SPAWN_TMP, 'child.pid');
@@ -880,7 +674,7 @@ describe('createDefaultRunWrangler — post-spawn child `error` events confirm/q
         injectErrorAfterChildStarts(child, pidFile, 'injected kill-delivery failure');
       },
     });
-    const result = await run({ type: 'd1.list' }, { accountId: 'acct' });
+    const result = await run({ type: 'deployments.list' }, { accountId: 'acct' });
     expect(result.status).toBe(1);
     expect(result.signal).toBe('SIGKILL');
     expect(result.stderr).toContain('injected kill-delivery failure');
@@ -912,7 +706,7 @@ describe('createDefaultRunWrangler — post-spawn child `error` events confirm/q
     });
     let thrown: unknown;
     try {
-      await run({ type: 'd1.list' }, { accountId: 'acct' });
+      await run({ type: 'deployments.list' }, { accountId: 'acct' });
     } catch (error) {
       thrown = error;
     }

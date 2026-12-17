@@ -19,6 +19,7 @@ import {
   describeCloudflareChildFailure,
   formatCloudflareChildFailure,
 } from './cloudflare-child-report.ts';
+import { executeCloudflareOperation } from './cloudflare-executor.ts';
 import { prepareExistingCloudflareDeploy } from './cloudflare-link.ts';
 import { createCloudflareProcessRunner, isCleanCloudflareExit } from './cloudflare-process.ts';
 import { log } from './deploy-helpers.ts';
@@ -39,13 +40,18 @@ export function createDeployWranglerRunner(
   accountId: string | undefined,
   apiBaseUrl: string,
 ): DeployWranglerRun {
-  const runner = createCloudflareProcessRunner({
+  const runInChild = createCloudflareProcessRunner({
     root,
     accountId,
     apiBaseUrl,
     env: () => deployChildEnv(accountId, apiBaseUrl),
   });
-  return (operation, opts) => runner(operation, opts);
+  return (operation, opts) =>
+    executeCloudflareOperation(
+      operation,
+      { root, accountId, apiBaseUrl, capture: opts.capture, input: opts.input },
+      (childOperation) => runInChild(childOperation, opts),
+    );
 }
 
 /** Retry an existing-Worker read only when a fresh identity check proves the session is gone. */

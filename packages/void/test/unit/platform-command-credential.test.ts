@@ -66,13 +66,52 @@ process.stdout.write(JSON.stringify({operationResult: 1, data: {matches, isolate
     vi.stubEnv('CLOUDFLARE_API_KEY', 'ambient-key');
     const run = createDefaultRunWrangler(directory, { launcher: [process.execPath, launcher] });
     const result = await run(
-      { type: 'r2.bucket.info', name: 'assets' },
+      { type: 'versions.list', workerName: 'worker' },
       { accountId: 'account', apiToken: 'selected-manager' },
     );
     expect(result.status).toBe(0);
     expect(result.data).toEqual({ matches: true, isolated: true, argvSafe: true });
     expect(JSON.stringify(result)).not.toContain('selected-manager');
   } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it('sends the selected token, not ambient credentials, from an in-process operation', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'void-platform-credential-'));
+  const requests: Array<{ url: string; authorization: string | null; key: string | null }> = [];
+  vi.stubEnv('CLOUDFLARE_API_TOKEN', 'ambient');
+  vi.stubEnv('CLOUDFLARE_API_KEY', 'ambient-key');
+  vi.stubEnv('CLOUDFLARE_EMAIL', 'ambient@example.com');
+  vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
+    const headers = new Headers(init?.headers);
+    requests.push({
+      url: String(input),
+      authorization: headers.get('authorization'),
+      key: headers.get('x-auth-key'),
+    });
+    return Response.json({ success: true, errors: [], messages: [], result: { name: 'assets' } });
+  });
+  try {
+    const run = createDefaultRunWrangler(directory);
+    const result = await run(
+      { type: 'r2.bucket.info', name: 'assets' },
+      {
+        accountId: 'account',
+        apiBaseUrl: 'https://api.cloudflare.test/client/v4',
+        apiToken: 'selected-manager',
+      },
+    );
+    expect(result).toMatchObject({ status: 0, data: { name: 'assets' } });
+    expect(requests).toEqual([
+      {
+        url: 'https://api.cloudflare.test/client/v4/accounts/account/r2/buckets/assets',
+        authorization: 'Bearer selected-manager',
+        key: null,
+      },
+    ]);
+  } finally {
+    vi.unstubAllGlobals();
     rmSync(directory, { recursive: true, force: true });
   }
 });

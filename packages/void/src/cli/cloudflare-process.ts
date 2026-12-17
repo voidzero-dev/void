@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { mkdtempDisposableSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import type { CloudflareCommandResult, CloudflareOperation } from '@void/deploy-cloudflare';
@@ -13,13 +13,13 @@ import { Buffer } from './node-buffer.ts';
 import { resolveCloudflareOperationArgv } from './preset.ts';
 import { stopCommand, stopWithCli } from './subprocess.ts';
 
-/** Operations contain public targets only. Secret values travel through stdin. */
+/** Operations contain public targets only. */
 export function encodeCloudflareOperation(
   operation: CloudflareOperation,
   files?: DisposableStack,
 ): Array<string> {
   const json = JSON.stringify(operation);
-  // Leave room for cf's executable and the remaining argv on Windows. Stdin belongs to the operation.
+  // Leave room for cf's executable and the remaining argv on Windows.
   if (!files || json.length < 8 * 1024) {
     return [json];
   }
@@ -156,7 +156,6 @@ function runOperationChild(
     type: CloudflareOperation['type'];
     cwd: string;
     env: NodeJS.ProcessEnv;
-    input?: string;
     maxBuffer: number;
     timeoutMs: number;
   },
@@ -167,7 +166,7 @@ function runOperationChild(
       env: options.env,
       shell: false,
       windowsHide: true,
-      stdio: ['pipe', 'pipe', 'pipe'],
+      stdio: ['ignore', 'pipe', 'pipe'],
       detached: process.platform !== 'win32',
     });
     const release = stopWithCli(child);
@@ -195,9 +194,6 @@ function runOperationChild(
     };
     child.stdout.on('data', collect(stdout));
     child.stderr.on('data', collect(stderr));
-    // The child can exit before it reads its input.
-    child.stdin.on('error', () => {});
-    child.stdin.end(options.input);
     child.once('error', (cause) => {
       error ??= cause.message;
     });
@@ -227,10 +223,14 @@ export async function withCloudflareSessionProfile(
   root: string,
   env: NodeJS.ProcessEnv,
 ): Promise<NodeJS.ProcessEnv> {
-  const { resolveCfProfile } = await import('./cf-session.ts');
+  const { resolveCfProfile } = await import('./cloudflare-session.ts');
   return { ...env, CLOUDFLARE_AUTH_PROFILE: resolveCfProfile(root) };
 }
 
+/**
+ * Run the operations that still need the `cf` child process. The executor in
+ * cloudflare-executor.ts runs every other operation in-process and hands these here.
+ */
 export function createCloudflareProcessRunner(options: {
   root: string;
   accountId?: string;
@@ -242,10 +242,8 @@ export function createCloudflareProcessRunner(options: {
   const [command, ...prefix] = resolveCloudflareOperationArgv();
   return async (
     operation: CloudflareOperation,
-    run: { capture: boolean; input?: string; cwd?: string },
+    run: { capture: boolean; cwd?: string },
   ): Promise<CloudflareCommandResult> => {
-    const streaming =
-      !run.capture && (operation.type === 'auth.login' || operation.type === 'tail');
     const baseEnv =
       typeof options.env === 'function' ? options.env() : (options.env ?? process.env);
     const env = await withCloudflareSessionProfile(options.root, {
@@ -257,29 +255,10 @@ export function createCloudflareProcessRunner(options: {
     // Disposed once the child has exited, after it has read the operation file.
     using files = new DisposableStack();
     const args = [...prefix, ...encodeCloudflareOperation(operation, files)];
-    if (streaming) {
-      // Login and tail own the terminal until they end, as an interactive command does.
-      const result = spawnSync(command, args, {
-        cwd,
-        env,
-        shell: false,
-        windowsHide: true,
-        timeout: options.timeoutMs,
-        stdio: ['inherit', 'inherit', 'inherit'],
-      });
-      return {
-        status: result.status ?? 1,
-        stdout: '',
-        stderr: '',
-        signal: result.signal,
-        error: result.error?.message,
-      };
-    }
     const result = await runOperationChild(command, args, {
       type: operation.type,
       cwd,
       env,
-      input: run.input,
       maxBuffer:
         operation.type === 'versions.view' && operation.includeSource
           ? CF_VERSION_SOURCE_MAX_OUTPUT_BYTES

@@ -19,10 +19,10 @@ import type { FlagValue } from '@void/deploy-core';
 import { FLAGS_BINDING } from '@void/deploy-core';
 import { join } from 'pathslash';
 import { materializeCloudflareConfig, persistCloudflareConfig } from '../cloudflare-config.ts';
+import { executeCloudflareOperation } from './cloudflare-executor.ts';
 import { createCloudflareProcessRunner } from './cloudflare-process.ts';
 import type { StatementResult } from './db-execute-results.ts';
 import { findAmbientConfigOverride, findWranglerCiOverrideDotenvFile } from './deploy-transport.ts';
-import { Buffer } from './node-buffer.ts';
 import { getErrorMessage } from './output.ts';
 import {
   assertNoTransportRedirectInProjectDotenv,
@@ -290,18 +290,12 @@ export async function executeCloudflareD1Statements(
   context: CloudflareD1Context,
   sql: string,
 ): Promise<Array<StatementResult>> {
-  const execute = (source: { sql: string } | { file: string }) =>
-    run(context.operation, {
-      type: 'd1.execute',
-      database: context.migrateToken,
-      ...source,
-      configPath: context.operation.configPath,
-    });
-  // A file changes only the transport, never the query's result semantics.
-  const result =
-    Buffer.byteLength(JSON.stringify(sql)) > 16 * 1024
-      ? await withD1SqlFile(sql, (file) => execute({ file }))
-      : await execute({ sql });
+  const result = await run(context.operation, {
+    type: 'd1.execute',
+    database: context.migrateToken,
+    sql,
+    configPath: context.operation.configPath,
+  });
   const parsed = requireData(result.data, 'Cloudflare D1 execute');
   if (!Array.isArray(parsed)) {
     throw new Error('Cloudflare D1 execute returned an unexpected response.');
@@ -869,7 +863,7 @@ function createCloudflareOperationRunner(
   accountId: string,
   apiBaseUrl: string,
 ): CloudflareOperationRunner {
-  return createCloudflareProcessRunner({
+  const runInChild = createCloudflareProcessRunner({
     root,
     accountId,
     apiBaseUrl,
@@ -879,6 +873,12 @@ function createCloudflareOperationRunner(
       return env;
     },
   });
+  return (operation, options) =>
+    executeCloudflareOperation(
+      operation,
+      { root, accountId, apiBaseUrl, capture: options.capture, input: options.input },
+      (childOperation) => runInChild(childOperation, options),
+    );
 }
 
 function assertNoOperationConfigOverride(root: string): void {

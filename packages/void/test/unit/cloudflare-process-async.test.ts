@@ -38,8 +38,7 @@ if (mode === 'hang') {
   writeFileSync(process.env.FAKE_MARKER, 'committed');
   setTimeout(() => respond({ success: true }), 60_000);
 } else if (mode === 'echo') {
-  const input = readFileSync(0, 'utf8');
-  respond({ NO_COLOR: process.env.NO_COLOR ?? null, FORCE_COLOR: process.env.FORCE_COLOR ?? null, input });
+  respond({ NO_COLOR: process.env.NO_COLOR ?? null, FORCE_COLOR: process.env.FORCE_COLOR ?? null });
 } else if (mode === 'late-read') {
   setTimeout(() => respond(readOperation()), 300);
 } else if (mode === 'large') {
@@ -168,12 +167,9 @@ describe('Cloudflare operation child', () => {
   it.each([
     [{ NO_COLOR: '1' }, { NO_COLOR: '1', FORCE_COLOR: null }],
     [{ FORCE_COLOR: '3' }, { NO_COLOR: null, FORCE_COLOR: '3' }],
-  ])('passes the color choice %j and stdin to the operation', async (color, expected) => {
-    const result = await runner({ FAKE_MODE: 'echo', ...color })(
-      { type: 'secret.put', workerName: 'app', name: 'TOKEN' },
-      { capture: true, input: 'secret-value' },
-    );
-    expect(result).toMatchObject({ status: 0, data: { ...expected, input: 'secret-value' } });
+  ])('passes the color choice %j to the operation', async (color, expected) => {
+    const result = await runner({ FAKE_MODE: 'echo', ...color })(upload, { capture: true });
+    expect(result).toMatchObject({ status: 0, data: expected });
   });
 
   it('keeps a large operation file until the child has read it', async () => {

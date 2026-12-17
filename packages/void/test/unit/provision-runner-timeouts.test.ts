@@ -4,7 +4,6 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
-  realpathSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -53,7 +52,7 @@ describe('createDefaultRunWrangler — hard timeout kills the REAL process', () 
       timeoutMs: 400,
     });
     const start = Date.now();
-    const result = await run({ type: 'd1.list' }, { accountId: 'acct' });
+    const result = await run({ type: 'deployments.list' }, { accountId: 'acct' });
     const elapsed = Date.now() - start;
     // A loose bound: the 400ms timer can fire late on a busy machine.
     expect(elapsed).toBeLessThan(15_000);
@@ -101,7 +100,7 @@ describe('createDefaultRunWrangler — hard timeout kills the REAL process', () 
       timeoutMs: 1500,
     });
     const start = Date.now();
-    const result = await run({ type: 'd1.list' }, { accountId: 'acct' });
+    const result = await run({ type: 'deployments.list' }, { accountId: 'acct' });
     const elapsed = Date.now() - start;
     expect(elapsed).toBeLessThan(20_000);
     expect(result.signal).toBe('SIGKILL');
@@ -286,7 +285,7 @@ describe('createDefaultRunWrangler — confirmed child termination + kill classi
     // the lock under a live child.
     let rejected: unknown;
     try {
-      await run({ type: 'd1.list' }, { accountId: 'acct' });
+      await run({ type: 'deployments.list' }, { accountId: 'acct' });
     } catch (error) {
       rejected = error;
     }
@@ -330,7 +329,7 @@ describe('createDefaultRunWrangler — confirmed child termination + kill classi
     });
     let rejected: unknown;
     try {
-      await run({ type: 'd1.list' }, { accountId: 'acct' });
+      await run({ type: 'deployments.list' }, { accountId: 'acct' });
     } catch (error) {
       rejected = error;
     }
@@ -369,7 +368,7 @@ describe('createDefaultRunWrangler — confirmed child termination + kill classi
         throw Object.assign(new Error('ESRCH: no such process'), { code: 'ESRCH' });
       },
     });
-    const result = await run({ type: 'd1.list' }, { accountId: 'acct' });
+    const result = await run({ type: 'deployments.list' }, { accountId: 'acct' });
     expect(result.signal).toBe('SIGKILL');
     expect(result.status).not.toBe(0);
     // ESRCH is NOT a kill failure — no "could not be killed" surfaced.
@@ -378,41 +377,5 @@ describe('createDefaultRunWrangler — confirmed child termination + kill classi
     const pid = spawnedPid!;
     expect(pid).toBeTypeOf('number');
     expect(await waitForDead(pid, 10_000)).toBe(true);
-  }, 15_000);
-
-  it('lock is released only AFTER confirmed child termination: a hung wrangler → provision rejects, child dead, mutex gone', async () => {
-    const cfgDir = join(killClassifyTmp, 'app');
-    mkdirSync(cfgDir, { recursive: true });
-    const cfgPath = join(cfgDir, 'wrangler.jsonc');
-    writeFileSync(cfgPath, JSON.stringify({ name: 'app', account_id: 'acct' }));
-    const pidFile = join(killClassifyTmp, 'prov-cli.pid');
-    const hungCli = join(killClassifyTmp, 'prov-hung.cjs');
-    writeFileSync(
-      hungCli,
-      `require('fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));\n` +
-        `process.on('SIGTERM', () => {});\n` +
-        `setInterval(() => {}, 1 << 30);\n`,
-    );
-    let spawnedPid: number | undefined;
-    const runner = createDefaultRunWrangler(cfgDir, {
-      launcher: [process.execPath, hungCli],
-      onSpawnedChild: (child) => {
-        spawnedPid = child.pid;
-      },
-      timeoutMs: 400,
-    });
-    const lockMutex = `${realpathSync(cfgPath)}.void-provision.lock.lock`;
-    await expect(
-      provisionCloudflareResources(
-        cfgDir,
-        cfgPath,
-        { ...emptyDesired, d1: { binding: 'DB', name: 'myapp-db' } },
-        { runWrangler: runner, log: silentLog },
-      ),
-    ).rejects.toThrow(/d1 list.*(failed|timeout)/s);
-    const pid = spawnedPid!;
-    expect(pid).toBeTypeOf('number');
-    expect(await waitForDead(pid, 5000)).toBe(true);
-    expect(existsSync(lockMutex)).toBe(false);
   }, 15_000);
 });
