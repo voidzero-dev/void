@@ -111,7 +111,8 @@ describe('Sandbox snapshot store', () => {
     expect(await take(identity, 'snap-1', 15 * GB)).toEqual({ ok: true });
     expect(await take(identity, 'snap-2', 6 * GB)).toEqual({ ok: false, reason: 'snapshots' });
     expect(deleted).toEqual(['snap-2']);
-    // Its row stays `deleting` until the sweep confirms the delete.
+    // Its row stays `deleting` long enough for a retried commit to read the
+    // denial. Cloudflare confirmed the delete, so the sweep doesn't repeat it.
     const rows = () =>
       env.db
         .select({ id: sandboxSnapshots.snapshot_id, state: sandboxSnapshots.state })
@@ -122,6 +123,14 @@ describe('Sandbox snapshot store', () => {
       { id: 'snap-2', state: 'deleting' },
     ]);
     await sweepSandboxSnapshots(env.db, env);
+    expect(deleted).toEqual(['snap-2']);
+    expect(await rows()).toHaveLength(2);
+    await env.db
+      .update(sandboxSnapshots)
+      .set({ expires_at: sql`now() - interval '1 second'` })
+      .where(eq(sandboxSnapshots.snapshot_id, 'snap-2'));
+    await sweepSandboxSnapshots(env.db, env);
+    expect(deleted).toEqual(['snap-2']);
     expect(await rows()).toEqual([{ id: 'snap-1', state: 'ready' }]);
   });
 
