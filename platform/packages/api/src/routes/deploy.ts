@@ -26,8 +26,9 @@ import {
   deploymentInputPrefix,
   getDeploymentOperation,
 } from '../deployment-execution.ts';
-import type { DeploymentOperation, DeploymentRunBudget } from '../deployment-execution.ts';
+import type { DeploymentOperation } from '../deployment-execution.ts';
 import type { ApiEnv } from '../env.ts';
+import type { DeploymentRunBudget } from '../invocation-budget.ts';
 import { checkCliVersionOrRespond } from '../middleware/cli-version.ts';
 import { createDeployLogger } from '../observability/logger.ts';
 import type { DeployLogger } from '../observability/logger.ts';

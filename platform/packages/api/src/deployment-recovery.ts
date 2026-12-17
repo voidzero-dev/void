@@ -10,8 +10,8 @@ import {
 } from './db.ts';
 import type { Db } from './db.ts';
 import { projectPublicUrls } from './deploy/shared.ts';
-import type { DeploymentRunBudget } from './deployment-execution.ts';
 import type { ApiEnv } from './env.ts';
+import type { DeploymentRunBudget } from './invocation-budget.ts';
 import { deleteSandboxController } from './provisioning/sandbox-controller.ts';
 import { settleDeploymentForSandboxDrain } from './routes/deploy.ts';
 import { deployments } from './schema.ts';

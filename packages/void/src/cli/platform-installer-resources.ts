@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
-import { mapPool } from '@void/deploy-core/async';
 import type { CloudflareTriggerConfig } from '@void/deploy-cloudflare';
+import { mapPool } from '@void/deploy-core/async';
 import {
   createPlatformResourceOwnershipMarker,
   PLATFORM_R2_OWNERSHIP_MARKER_KEY,
