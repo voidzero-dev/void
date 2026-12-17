@@ -165,6 +165,7 @@ try {
     flagship: 1,
     managedWorkflows: 1,
     projectLimits: 1,
+    sandboxSnapshotLimits: 1,
     authenticationProtocolVersion: 2,
     deploymentExecution: 1,
     appAccessSetup: 1,

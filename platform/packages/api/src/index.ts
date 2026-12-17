@@ -141,6 +141,7 @@ import { webhookRoutes } from './routes/webhooks.ts';
 import { domainRouteKey } from './routing.ts';
 import { SandboxConcurrencyCounter } from './sandbox-concurrency-counter.ts';
 import { SandboxControl } from './sandbox-control.ts';
+import { sweepSandboxSnapshots } from './sandbox-snapshots.ts';
 import {
   operatorSessions,
   platformAuthAttempts,
@@ -865,6 +866,9 @@ async function runScheduledMaintenance(
   if (capabilities.sandbox) {
     await retrySandboxControllerCleanup(db, env).catch((error: unknown) =>
       console.error('[scheduled] Sandbox controller cleanup failed:', error),
+    );
+    await sweepSandboxSnapshots(db, env).catch((error: unknown) =>
+      console.error('[scheduled] Sandbox snapshot sweep failed:', error),
     );
   }
 

@@ -46,6 +46,8 @@ export type PlatformRuntimeManifest = Readonly<{
   managedWorkflows?: 1;
   /** The API parses plan catalogs that save project limits such as `maxProjects`. */
   projectLimits?: 1;
+  /** The API parses plan catalogs that save Sandbox snapshot limits such as `sandboxMaxSnapshots`. */
+  sandboxSnapshotLimits?: 1;
   /** The runtime honours `runtimeLogs: minimal` (PLATFORM_RUNTIME_LOGS). */
   runtimeLogs?: 1;
   storageLocationHint?: 1;
@@ -115,6 +117,9 @@ export function parsePlatformRuntimeManifest(value: unknown): PlatformRuntimeMan
   }
   if (root.projectLimits !== undefined && root.projectLimits !== 1) {
     throw new Error('Unsupported project limit protocol.');
+  }
+  if (root.sandboxSnapshotLimits !== undefined && root.sandboxSnapshotLimits !== 1) {
+    throw new Error('Unsupported Sandbox snapshot limit protocol.');
   }
   if (root.managedWorkflows !== undefined && root.managedWorkflows !== 1) {
     throw new Error('Unsupported managed Workflow protocol.');
@@ -267,6 +272,7 @@ export function parsePlatformRuntimeManifest(value: unknown): PlatformRuntimeMan
     ...(root.flagship === 1 ? { flagship: 1 as const } : {}),
     ...(root.managedWorkflows === 1 ? { managedWorkflows: 1 as const } : {}),
     ...(root.projectLimits === 1 ? { projectLimits: 1 as const } : {}),
+    ...(root.sandboxSnapshotLimits === 1 ? { sandboxSnapshotLimits: 1 as const } : {}),
     ...(root.appAccessSetup === 1 ? { appAccessSetup: 1 as const } : {}),
     ...(root.storageLocationHint === 1 ? { storageLocationHint: 1 as const } : {}),
     ...(root.runtimeLogs === 1 ? { runtimeLogs: 1 as const } : {}),
