@@ -4,7 +4,7 @@ import { Button } from '@astryxdesign/core/Button';
 import { Table, TableBody, TableCell, TableHeaderCell, TableRow } from '@astryxdesign/core/Table';
 import { Link } from '@void/react';
 import { useRequest, useView } from 'react-fate';
-import { BuildDetailView, buildDetailRequest } from '../../fate/views.ts';
+import { BuildDetailView, buildDetailRequest, pageMode } from '../../fate/views.ts';
 import type { AdminPageProps } from '../page-utils.ts';
 import { BuildLogs } from './BuildLogs.tsx';
 import { formatDateTime } from './format.ts';
@@ -13,7 +13,7 @@ import { SectionStack } from './SectionStack.tsx';
 
 export function BuildDetailPage({ path, platformName, username }: AdminPageProps) {
   const { buildDetail: ref } = useRequest(buildDetailRequest(path), {
-    mode: 'stale-while-revalidate',
+    mode: pageMode.activity,
   });
   const pageData = useView(BuildDetailView, ref);
   if (!pageData) {

@@ -11,7 +11,7 @@ import {
 } from '@astryxdesign/core/Table';
 import { Link } from '@void/react';
 import { useRequest, useView } from 'react-fate';
-import { UserDetailView, userDetailRequest } from '../../fate/views.ts';
+import { UserDetailView, userDetailRequest, pageMode } from '../../fate/views.ts';
 import type { AdminPageProps } from '../page-utils.ts';
 import {
   formatLimit,
@@ -26,7 +26,7 @@ import { SectionStack } from './SectionStack.tsx';
 
 export function UserDetailPage({ path, platformName, username }: AdminPageProps) {
   const { userDetail: ref } = useRequest(userDetailRequest(path), {
-    mode: 'stale-while-revalidate',
+    mode: pageMode.detail,
   });
   const pageData = useView(UserDetailView, ref);
   if (!pageData) {

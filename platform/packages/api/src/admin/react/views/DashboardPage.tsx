@@ -15,7 +15,7 @@ import { Suspense, useSyncExternalStore } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 import { useListView, useRequest, useView } from 'react-fate';
 import type { Deferred, ViewRef } from 'react-fate';
-import { DashboardView, dashboardRequest, TopProjectView } from '../../fate/views.ts';
+import { DashboardView, dashboardRequest, TopProjectView, pageMode } from '../../fate/views.ts';
 import { AdminCard } from './AdminCard.tsx';
 import { DeploymentTable } from './DeploymentTable.tsx';
 import { formatDateTime, formatNumber } from './format.ts';
@@ -174,7 +174,7 @@ function DeferredTopProjects({
 
 export function DashboardPage({ platformName, username, healthCheckNames }: DashboardProps) {
   const { dashboard: dashboardRef } = useRequest(dashboardRequest, {
-    mode: 'stale-while-revalidate',
+    mode: pageMode.dashboard,
   });
   const dashboard = useView(DashboardView, dashboardRef);
   if (!dashboard) {

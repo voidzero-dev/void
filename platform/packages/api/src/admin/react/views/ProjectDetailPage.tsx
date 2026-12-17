@@ -11,7 +11,7 @@ import {
 } from '@astryxdesign/core/Table';
 import { Link } from '@void/react';
 import { useRequest, useView } from 'react-fate';
-import { ProjectDetailView, projectDetailRequest } from '../../fate/views.ts';
+import { ProjectDetailView, projectDetailRequest, pageMode } from '../../fate/views.ts';
 import type { AdminPageProps } from '../page-utils.ts';
 import { BuildTable } from './BuildTable.tsx';
 import { DeploymentTable } from './DeploymentTable.tsx';
@@ -25,7 +25,7 @@ import { ProjectZeroTrustSection } from './ProjectZeroTrustSection.tsx';
 import { SectionStack } from './SectionStack.tsx';
 export function ProjectDetailPage({ path, platformName, username }: AdminPageProps) {
   const { projectDetail: ref } = useRequest(projectDetailRequest(path), {
-    mode: 'stale-while-revalidate',
+    mode: pageMode.detail,
   });
   const pageData = useView(ProjectDetailView, ref);
   if (!pageData) {

@@ -7,6 +7,8 @@ import type { AdminFateClient, AdminDeploymentDetail } from '../../src/admin/fat
 import {
   DeploymentLogSettingsView,
   healthRequest,
+  pageMode,
+  usersPageRequest,
   UserSuggestionsView,
 } from '../../src/admin/fate/views.ts';
 import { SystemStatusCard } from '../../src/admin/react/views/SystemStatusCard.tsx';
@@ -14,6 +16,41 @@ import { SystemStatusCard } from '../../src/admin/react/views/SystemStatusCard.t
 function write(client: AdminFateClient, type: string, data: Record<string, unknown>) {
   client.write(type, data, new Set(Object.keys(data)));
 }
+
+it('reuses fresh directory reads per URL and session and refreshes stale data', async () => {
+  const fetch = vi.fn<typeof globalThis.fetch>(async (_input, init) => {
+    const { operations } = JSON.parse(String(init?.body)) as {
+      operations: Array<{ id: string; args: { path: string } }>;
+    };
+    return Response.json({
+      version: 1,
+      results: operations.map(({ id, args }) => ({
+        id,
+        ok: true,
+        data: { id: args.path, users: [], search: '', page: 1, totalPages: 1, tz: 'UTC' },
+      })),
+    });
+  });
+  const create = () => createAdminFateClient({ url: 'http://localhost/admin/fate', fetch });
+  const client = create();
+  const read = (path: string, session = client) =>
+    session.request(usersPageRequest(path), { mode: pageMode.directory });
+  const now = Date.now();
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+  try {
+    await read('/admin/users');
+    await read('/admin/users?page=2');
+    await read('/admin/users', create());
+    clock.mockReturnValue(now + 29_000);
+    await read('/admin/users');
+    expect(fetch).toHaveBeenCalledTimes(3);
+    clock.mockReturnValue(now + 31_000);
+    await read('/admin/users');
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(4));
+  } finally {
+    clock.mockRestore();
+  }
+});
 
 it('renders cached health on the first render without a loading flash or another request', async () => {
   const fetch = vi.fn<typeof globalThis.fetch>(async (_input, init) => {

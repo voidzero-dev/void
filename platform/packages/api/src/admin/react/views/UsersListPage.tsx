@@ -7,7 +7,7 @@ import { Text } from '@astryxdesign/core/Text';
 import { Link } from '@void/react';
 import { useRequest, useView } from 'react-fate';
 import type { AdminUsersPage } from '../../fate/server.ts';
-import { UsersPageView, usersPageRequest } from '../../fate/views.ts';
+import { UsersPageView, usersPageRequest, pageMode } from '../../fate/views.ts';
 import type { AdminPageProps } from '../page-utils.ts';
 import { useResettableState } from '../use-resettable-state.ts';
 import { formatDateTime } from './format.ts';
@@ -19,7 +19,7 @@ import { SectionStack } from './SectionStack.tsx';
 type UserRow = AdminUsersPage['users'][number];
 
 export function UsersListPage({ path, platformName, username }: AdminPageProps) {
-  const { usersPage: ref } = useRequest(usersPageRequest(path), { mode: 'stale-while-revalidate' });
+  const { usersPage: ref } = useRequest(usersPageRequest(path), { mode: pageMode.directory });
   const pageData = useView(UsersPageView, ref);
   if (!pageData) {
     throw new Error('Users page data is unavailable.');
