@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach } from 'vite-plus/test';
@@ -12,16 +12,16 @@ let dir: string | undefined;
  *
  *   vi.mock('../../src/cli/void-home.ts', () => import('../helpers/temp-void-home.ts'));
  */
-export async function voidHomeDirectory(): Promise<string> {
-  dir ??= await mkdtemp(join(tmpdir(), 'void-home-'));
+export function voidHomeDirectory(): string {
+  dir ??= mkdtempSync(join(tmpdir(), 'void-home-'));
   return dir;
 }
 
 /** Give each test in the calling file a new, empty `~/.void`. */
 export function isolateVoidHome(): void {
-  afterEach(async () => {
+  afterEach(() => {
     if (dir) {
-      await rm(dir, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true });
       dir = undefined;
     }
   });
