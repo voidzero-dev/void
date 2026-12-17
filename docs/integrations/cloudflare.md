@@ -88,7 +88,7 @@ Declare environment variables in `env.ts`, put local values in `.env`, and set p
 
 You can deploy an existing module Worker to your own Cloudflare account and keep its router. Set `cloudflare.main` to the file that exports your default handler object with `fetch`. Void keeps the object's other handlers, including `scheduled`, and re-exports named classes for Durable Objects and RPC.
 
-Use this setup when there is no detected framework or Void backend. If your app already uses files like `src/env.ts` or `src/routes/` for its own purposes, point `sourceDir` at a separate directory for Void conventions.
+Use this setup when there is no detected framework or Void backend, including Void Auth. Keep redirects, rewrites, headers and HTTPS enforcement in the Worker or its Cloudflare zone. Declare existing queue producers and consumers separately under `cloudflare.queues`. If your app already uses files like `src/env.ts` or `src/routes/` for its own purposes, point `sourceDir` at a separate directory for Void conventions.
 
 ```ts
 // void.config.ts
@@ -106,7 +106,7 @@ export default defineConfig({
 });
 ```
 
-Copy your existing Worker settings into `cloudflare`, including bindings, routes, schedules and the full Durable Object migration history. Keep a single source of configuration. If you deploy containers, keep the step that supplies the image digest before deploying.
+Copy your existing Worker settings into `cloudflare`, including bindings, routes, schedules and the full Durable Object migration history. For an existing Worker, explicitly set `routes`, `workers_dev` and `preview_urls` to their current values so Void can preserve traffic on the first deploy. Use `routes: []` if the Worker has no routes. Keep a single source of configuration. If you deploy containers, keep the step that supplies the image digest before deploying.
 
 ```ts
 // vite.worker.ts
