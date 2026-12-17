@@ -26,6 +26,7 @@ import type {
 } from './platform-installer-types.ts';
 import type { PlatformInstallPlan } from './platform-plan.ts';
 import { writeInstallationManifest } from './platform-registry.ts';
+import type { PendingProjectCleanup } from './platform-teardown.ts';
 import {
   fencePlatformProjectZeroTrustConnection,
   liftPlatformProjectZeroTrustFenceConnection,
@@ -359,6 +360,20 @@ export function readPlatformProjectSlugs(
   );
 }
 
+/** Read pending project cleanup jobs for a --purge-resources plan. */
+export function readPendingProjectCleanup(
+  databaseUrl: string,
+  installationId: string,
+  ownershipNonce: string,
+): Promise<ReadonlyArray<PendingProjectCleanup>> {
+  return readClaimedPlatformDatabase(
+    databaseUrl,
+    installationId,
+    ownershipNonce,
+    readPendingProjectCleanupConnection,
+  );
+}
+
 /** Read the first administrator setup row and whether any user exists. */
 export async function readPlatformAdministratorSetupConnection(
   client: QueryConnection,
@@ -403,6 +418,25 @@ export async function readPlatformProjectSlugsConnection(
     'SELECT "slug" FROM "projects" ORDER BY "slug"',
   );
   return rows.rows.map((row) => row.slug);
+}
+
+/**
+ * Cleanup jobs that deleted projects left for the running platform, by kind.
+ * Only the platform Worker runs them, so --purge-resources waits for them.
+ */
+export async function readPendingProjectCleanupConnection(
+  client: QueryConnection,
+): Promise<ReadonlyArray<PendingProjectCleanup>> {
+  const table = await client.query<{ present: boolean }>(
+    `SELECT to_regclass('public.project_cleanup_jobs') IS NOT NULL AS "present"`,
+  );
+  if (table.rows[0]?.present !== true) {
+    return [];
+  }
+  const rows = await client.query<{ kind: string; jobs: number; last_error: string | null }>(
+    'SELECT "kind", count(*)::int AS "jobs", max("last_error") AS "last_error" FROM "project_cleanup_jobs" GROUP BY "kind" ORDER BY "kind"',
+  );
+  return rows.rows.map((row) => ({ kind: row.kind, jobs: row.jobs, lastError: row.last_error }));
 }
 
 type PlatformDatabaseMigrationRow = Readonly<{
@@ -726,6 +760,7 @@ export async function acquirePlatformDatabaseLifecycleLockConnection(
   release.readAdministratorSetup = () => readPlatformAdministratorSetupConnection(client);
   release.readProjectZeroTrust = () => readPlatformProjectZeroTrustStateConnection(client);
   release.readProjects = () => readPlatformProjectSlugsConnection(client);
+  release.readPendingCleanup = () => readPendingProjectCleanupConnection(client);
   release.readConnectionSlots = () => readPlatformDatabaseConnectionSlotsConnection(client);
   release.publishAiLogging = (kv, onProgress) =>
     projectPlatformAiLoggingConnection(client, kv, { onProgress });

@@ -9,6 +9,12 @@ import {
   it,
   vi,
 } from 'vite-plus/test';
+import {
+  readPendingProjectCleanupConnection,
+  readPlatformProjectSlugsConnection,
+} from '../../../../../packages/void/src/cli/platform-installer-database.ts';
+import { assertPlatformProjectsGone } from '../../../../../packages/void/src/cli/platform-teardown.ts';
+import type { QueryConnection } from '../../../../../packages/void/src/cli/platform-zero-trust-uninstall.ts';
 import { FAST_MAINTENANCE_KEY } from '../../src/fast-maintenance.ts';
 import app, { FAST_CRON, scheduled } from '../../src/index.ts';
 import { resources } from '../../src/schema.ts';
@@ -432,6 +438,32 @@ describe('Artifacts namespaces when a project is deleted', () => {
 
     expect(artifacts.namespaces.has(namespace)).toBe(false);
     expect(await pendingJobs(project.id)).toEqual([]);
+  });
+
+  it('keeps an uninstall right after the last project from deleting the platform until the namespace is gone', async () => {
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id, 'repos-last');
+    const namespace = await addNamespace(project.id, 'ARTIFACTS');
+    const artifacts = fakeArtifactsApi();
+    artifacts.seed(namespace, 'notes', ['tok_notes']);
+    artifacts.install();
+    expect((await deleteProject(project, user)).status).toBe(200);
+    // The checks void platform uninstall --purge-resources runs before any change.
+    const connection = (env.db as unknown as { $client: QueryConnection }).$client;
+    const uninstallPreflight = () =>
+      assertPlatformProjectsGone(
+        () => readPlatformProjectSlugsConnection(connection),
+        () => readPendingProjectCleanupConnection(connection),
+      );
+
+    await expect(uninstallPreflight()).rejects.toThrow(
+      'platform: Refusing --purge-resources while the platform is still deleting resources of deleted projects:\n  artifacts-namespace: 1 job\n',
+    );
+
+    await runArtifactsJobs(artifacts, project.id, () => artifacts.settle());
+
+    expect(artifacts.namespaces.has(namespace)).toBe(false);
+    await expect(uninstallPreflight()).resolves.toBeUndefined();
   });
 
   it('treats a namespace that never got a repository as already deleted', async () => {

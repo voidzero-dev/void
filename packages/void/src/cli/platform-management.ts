@@ -54,6 +54,7 @@ import {
   createPlatformInstallationSecrets,
   installPlatform,
   loadPlatformRuntime,
+  readPendingProjectCleanup,
   readPlatformProjectSlugs,
   readPlatformProjectZeroTrustState,
   REMOTE_INSTALLATION_MANIFEST_KEY,
@@ -102,7 +103,7 @@ import {
 import type { SecurityScannerTeardown } from './platform-security-audits.ts';
 import { assertPlatformStorageSupported } from './platform-storage.ts';
 import {
-  assertNoPlatformProjects,
+  assertPlatformProjectsGone,
   checkPurgeResourcesCredentials,
   describePurgeResourcesPlan,
   isPlatformTailWorker,
@@ -118,7 +119,11 @@ import {
   PURGE_RESOURCES_STEP_PREFIX,
   runPurgeResourcesTeardown,
 } from './platform-teardown.ts';
-import type { PurgeResourcesClient, PurgeResourcesCredential } from './platform-teardown.ts';
+import type {
+  PendingProjectCleanup,
+  PurgeResourcesClient,
+  PurgeResourcesCredential,
+} from './platform-teardown.ts';
 import {
   assertProjectZeroTrustAllowsUninstall,
   formatZeroTrustApplications,
@@ -227,6 +232,8 @@ type PlatformManagementDependencies = Readonly<{
   turnOffProjectZeroTrust?: () => Promise<void>;
   /** Project slugs; --purge-resources refuses to start while any remain or when this cannot read them. */
   readProjects?: () => Promise<ReadonlyArray<string>>;
+  /** Cleanup jobs deleted projects left; --purge-resources refuses to start while any remain or when this cannot read them. */
+  readPendingCleanup?: () => Promise<ReadonlyArray<PendingProjectCleanup>>;
   /** Where the operator credential came from; --purge-resources checks it before any change. */
   credential?: PurgeResourcesCredential;
   /** Deletes the security scanner Worker and container application; required when security audits are on. */
@@ -421,6 +428,9 @@ export async function runInstalledPlatformCommand(
         readProjects: databaseLock
           ? databaseLock.readProjects
           : () => readPlatformProjectSlugs(databaseUrl, manifest.id, manifest.ownershipNonce),
+        readPendingCleanup: databaseLock
+          ? databaseLock.readPendingCleanup
+          : () => readPendingProjectCleanup(databaseUrl, manifest.id, manifest.ownershipNonce),
         credential: { source: operatorCredential.source, aiGatewayToken: !!gatewayToken },
         deleteSecurityScanner: (current) => deletePlatformSecurityScanner(client, current),
         ...(apiUrl && appAccessSetupToken
@@ -1376,7 +1386,7 @@ export async function uninstallPlatform(
   );
   if (purgeResources) {
     await withPlatformProgress('Checking platform projects', () =>
-      assertNoPlatformProjects(dependencies.readProjects),
+      assertPlatformProjectsGone(dependencies.readProjects, dependencies.readPendingCleanup),
     );
   }
   if (args.plan || (interactive && !args.yes)) {
@@ -1562,7 +1572,7 @@ export async function uninstallPlatform(
   try {
     await assertProjectZeroTrustAllowsUninstall(dependencies.readProjectZeroTrust);
     if (purgeResources) {
-      await assertNoPlatformProjects(dependencies.readProjects);
+      await assertPlatformProjectsGone(dependencies.readProjects, dependencies.readPendingCleanup);
     }
     fenced = true;
     await fenceProjectZeroTrust();

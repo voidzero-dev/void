@@ -9,8 +9,11 @@ import {
   it,
   vi,
 } from 'vite-plus/test';
-import { readPlatformProjectSlugsConnection } from '../../../../../packages/void/src/cli/platform-installer-database.ts';
-import { assertNoPlatformProjects } from '../../../../../packages/void/src/cli/platform-teardown.ts';
+import {
+  readPendingProjectCleanupConnection,
+  readPlatformProjectSlugsConnection,
+} from '../../../../../packages/void/src/cli/platform-installer-database.ts';
+import { assertPlatformProjectsGone } from '../../../../../packages/void/src/cli/platform-teardown.ts';
 import {
   assertProjectZeroTrustAllowsUninstall,
   fencePlatformProjectZeroTrustConnection,
@@ -292,7 +295,8 @@ describe('platform uninstall check against the API database', () => {
       try {
         const unlock = await lockPlatformProjectZeroTrustConnection(session);
         const readProjects = () => readPlatformProjectSlugsConnection(session);
-        await assertNoPlatformProjects(readProjects);
+        const readPendingCleanup = () => readPendingProjectCleanupConnection(session);
+        await assertPlatformProjectsGone(readProjects, readPendingCleanup);
 
         // Admitted before traffic was disabled, it reaches the insert after
         // the final check passed.
@@ -318,7 +322,9 @@ describe('platform uninstall check against the API database', () => {
         await unlock();
         expect(await created).toBe(409);
         // Teardown deletes the platform only while this stays empty.
-        await expect(assertNoPlatformProjects(readProjects)).resolves.toBeUndefined();
+        await expect(
+          assertPlatformProjectsGone(readProjects, readPendingCleanup),
+        ).resolves.toBeUndefined();
       } finally {
         await liftPlatformProjectZeroTrustFenceConnection(session);
         await session.end();
