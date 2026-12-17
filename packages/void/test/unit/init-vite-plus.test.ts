@@ -75,6 +75,6 @@ it.each([
   ['bun', { overrides: { vite: SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES.vite } }, undefined],
   ['yarn', { resolutions: { vite: '8.4.4' } }, '8.4.4'],
   ['pnpm', { pnpm: { overrides: { 'vite@*': '^8.2.0' } } }, '^8.2.0'],
-] as const)('reads the %s Vite pin from %j', (packageManager, pkg, pin) => {
-  expect(readVitePin(temporaryProject(), packageManager, pkg)).toBe(pin);
+] as const)('reads the %s Vite pin from %j', async (packageManager, pkg, pin) => {
+  expect(readVitePin(await temporaryProject(), packageManager, pkg)).toBe(pin);
 });

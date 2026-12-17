@@ -293,9 +293,9 @@ it.each([
     const configPath = join(root, 'void.config.ts');
     const config =
       'export default { database: { dialect: "sqlite", casing: "camelCase" }, compatibilityDate: "2026-01-01" };\n';
-    writeFileSync(configPath, config);
-    mkdirSync(join(root, '.void'));
-    writeFileSync(join(root, '.void/project.json'), JSON.stringify({ platform: saved }));
+    await writeFile(configPath, config);
+    await mkdir(join(root, '.void'));
+    await writeFile(join(root, '.void/project.json'), JSON.stringify({ platform: saved }));
     const { status, output } = await init(root, ['--no-git', ...args]);
     expect(status, output).toBe(0);
     expect(await readFile(configPath, 'utf8')).toBe(config);

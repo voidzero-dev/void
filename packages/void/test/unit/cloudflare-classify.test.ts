@@ -49,26 +49,28 @@ afterEach(async () => {
 });
 
 describe('classifyCloudflareDeployApp', () => {
-  it('keeps generated auth when an app has a Cloudflare main and no routes', () => {
-    const root = project();
+  it('keeps generated auth when an app has a Cloudflare main and no routes', async () => {
+    const root = await project();
     const config = { cloudflare: { main: 'worker.ts' }, auth: {} };
     expect(usesWorkerEntry(analyzeApplicationSync(root, { config }))).toBe(false);
   });
 
   it.each([{ alwaysUseHttps: true }, { redirects: { '/old': '/' } }])(
     'rejects Void routing settings owned by an existing Worker (%o)',
-    (routing) => {
-      expect(classify(project(), { cloudflare: { main: 'worker.ts' }, routing })).toMatchObject({
+    async (routing) => {
+      expect(
+        classify(await project(), { cloudflare: { main: 'worker.ts' }, routing }),
+      ).toMatchObject({
         supported: false,
         reason: expect.stringContaining('routing'),
       });
     },
   );
 
-  it('selects a Worker for an app whose only backend is a Workflow', () => {
-    const root = project();
-    writeFileSync(join(root, 'package.json'), JSON.stringify({ devDependencies: { vite: '*' } }));
-    addWorkflow(root);
+  it('selects a Worker for an app whose only backend is a Workflow', async () => {
+    const root = await project();
+    await writeFile(join(root, 'package.json'), JSON.stringify({ devDependencies: { vite: '*' } }));
+    await addWorkflow(root);
 
     expect(resolveCloudflareStaticPreset(root, {}, {})).toBeNull();
     expect(classify(root, {})).toEqual({ supported: true });

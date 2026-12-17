@@ -104,9 +104,11 @@ it('uploads more assets than the platform presigns in one request', async () => 
     uploadDelayMs: 0,
   });
   const count = DEPLOY_UPLOAD_URLS_BATCH_LIMIT + 1;
-  for (let index = 0; index < count; index++) {
-    writeFileSync(join(site, `icon-${index}.svg`), `<svg id="${index}"/>\n`);
-  }
+  await Promise.all(
+    Array.from({ length: count }, (_, index) =>
+      writeFile(join(site, `icon-${index}.svg`), `<svg id="${index}"/>\n`),
+    ),
+  );
 
   await runDeploy(root, { dir: site, skipBuild: true });
 

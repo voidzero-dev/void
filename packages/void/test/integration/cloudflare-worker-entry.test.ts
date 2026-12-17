@@ -1,7 +1,7 @@
-import { execFileSync } from 'node:child_process';
-import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it, onTestFinished } from 'vite-plus/test';
+import { execFileAsync } from '../../../../test/child-process.ts';
 import {
   createIsolatedPlayground,
   killChild,
@@ -16,15 +16,17 @@ import { readConfig } from '../../src/config.ts';
 import { CLOUDFLARE_DEPLOY_BUILD_ENV } from '../../src/shared/env.ts';
 
 it('deploys an existing module Worker with its own handlers, bindings and module rules', async () => {
-  const fixture = createIsolatedPlayground(
+  const fixture = await createIsolatedPlayground(
     join(import.meta.dirname, '../../../..'),
     'playground/websockets',
   );
   onTestFinished(() => fixture.cleanup());
   const { root } = fixture;
-  for (const name of ['routes', 'pages', 'middleware', 'void.lock.json', 'tsconfig.json']) {
-    rmSync(join(root, name), { recursive: true, force: true });
-  }
+  await Promise.all(
+    ['routes', 'pages', 'middleware', 'void.lock.json', 'tsconfig.json'].map(async (name) => {
+      await rm(join(root, name), { recursive: true, force: true });
+    }),
+  );
   const cloudflare = {
     name: 'module-worker',
     account_id: 'a'.repeat(32),
@@ -46,18 +48,18 @@ it('deploys an existing module Worker with its own handlers, bindings and module
       { type: 'Data', globs: ['**/*.min.woff2'], fallthrough: true },
     ],
   };
-  writeFileSync(
+  await writeFile(
     join(root, 'void.config.ts'),
     'export default ' + JSON.stringify({ cloudflare, worker: { vars: { MESSAGE: 'hello' } } }),
   );
-  writeFileSync(
+  await writeFile(
     join(root, 'vite.config.ts'),
     "import {voidPlugin} from 'void'; export default {plugins:[voidPlugin()]};",
   );
-  writeFileSync(join(root, 'style.min.css'), 'body{}');
-  writeFileSync(join(root, 'hello.min.js'), 'plain text');
-  writeFileSync(join(root, 'font.min.woff2'), new Uint8Array([0, 255, 1]));
-  writeFileSync(
+  await writeFile(join(root, 'style.min.css'), 'body{}');
+  await writeFile(join(root, 'hello.min.js'), 'plain text');
+  await writeFile(join(root, 'font.min.woff2'), new Uint8Array([0, 255, 1]));
+  await writeFile(
     join(root, 'worker.ts'),
     `
     import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
@@ -81,12 +83,12 @@ it('deploys an existing module Worker with its own handlers, bindings and module
   expect(resolveCloudflareStaticPreset(root, config, {})).toBeNull();
   const source = await prepareCloudflareDeploySource(root, { seedConfig: false }, config);
   expect(source?.expectedCrons).toEqual(cloudflare.triggers.crons);
-  execFileSync('vp', ['build'], {
+  await execFileAsync('vp', ['build'], {
     cwd: root,
     env: { ...process.env, [CLOUDFLARE_DEPLOY_BUILD_ENV]: '1' },
     stdio: 'pipe',
   });
-  const emitted = JSON.parse(readFileSync(join(root, 'dist/ssr/wrangler.json'), 'utf8'));
+  const emitted = JSON.parse(await readFile(join(root, 'dist/ssr/wrangler.json'), 'utf8'));
   expect(emitted).toMatchObject({
     r2_buckets: cloudflare.r2_buckets,
     durable_objects: cloudflare.durable_objects,
