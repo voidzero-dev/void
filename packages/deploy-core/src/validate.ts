@@ -1,6 +1,7 @@
 import { FLAGS_BINDING, isWorkerManifestWithFlags } from './flags.ts';
 import { isRecord } from './is-record.ts';
 import {
+  ARTIFACTS_MANIFEST_VERSION,
   BROWSER_MANIFEST_VERSION,
   DURABLE_OBJECTS_MANIFEST_VERSION,
   FLAGS_MANIFEST_VERSION,
@@ -226,6 +227,28 @@ export function validateManifestShape(manifest: unknown): string | null {
     }
     if (others.has(name)) {
       return `invalid manifest shape: bindings.${key} must be unique among bindings and vars`;
+    }
+  }
+
+  if (bindings.artifacts !== undefined) {
+    const names = bindings.artifacts;
+    if (version < ARTIFACTS_MANIFEST_VERSION) {
+      return `invalid manifest shape: bindings.artifacts requires manifest version ${ARTIFACTS_MANIFEST_VERSION} or later`;
+    }
+    if (
+      !Array.isArray(names) ||
+      names.length === 0 ||
+      !names.every((name) => typeof name === 'string' && isApplicationBindingName(name))
+    ) {
+      return 'invalid manifest shape: bindings.artifacts must be a non-empty array of valid binding names';
+    }
+    const others = otherBindingNames(manifest, { ...bindings, artifacts: undefined });
+    const durable = isRecord(manifest.durableObjects) ? manifest.durableObjects.bindings : [];
+    for (const binding of Array.isArray(durable) ? durable : []) {
+      others.add(isRecord(binding) ? binding.bindingName : undefined);
+    }
+    if (new Set(names).size !== names.length || names.some((name) => others.has(name))) {
+      return 'invalid manifest shape: bindings.artifacts must be unique among bindings and vars';
     }
   }
 
