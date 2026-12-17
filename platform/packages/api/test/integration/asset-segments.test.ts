@@ -1,0 +1,341 @@
+/**
+ * Asset segments through the managed deploy entry points: preflight, upload
+ * URLs (per asset, as older CLIs send them, and per segment), the deploy
+ * itself, and the segment collection that runs after its cutover
+ * (`meta/design-docs/0107-asset-segments.md`).
+ */
+import { createHash } from 'node:crypto';
+import { DEPLOY_UPLOAD_URLS_BATCH_LIMIT } from '@void/deploy-core';
+import type { DeployAssetSegment } from '@void/deploy-core';
+import { sql } from 'drizzle-orm';
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vite-plus/test';
+import { DEPLOYMENT_SEGMENT_LIMIT } from '../../src/asset-segments/store.ts';
+import { computeAssetHash } from '../../src/assets.ts';
+import { getDeployment } from '../../src/db.ts';
+import app from '../../src/index.ts';
+import {
+  cfSuccess,
+  clearTables,
+  createTestProject,
+  createTestUser,
+  mockCfApi,
+  setupEnv,
+  teardownEnv,
+} from './helpers.ts';
+import type { TestEnv } from './helpers.ts';
+
+let env: TestEnv;
+
+beforeAll(async () => {
+  env = await setupEnv();
+});
+
+afterAll(async () => {
+  await teardownEnv();
+});
+
+beforeEach(async () => {
+  await clearTables(env.db);
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+type TestAsset = Readonly<{ path: string; bytes: Uint8Array; hash: string; md5: string }>;
+
+function makeAssets(count: number, prefix: string): Array<TestAsset> {
+  return Array.from({ length: count }, (_, slot) => {
+    const path = `/${prefix}/${slot}.txt`;
+    const bytes = new TextEncoder().encode(`${prefix} asset ${slot}`);
+    return {
+      path,
+      bytes,
+      hash: computeAssetHash(bytes.slice().buffer, path),
+      md5: createHash('md5').update(bytes).digest('hex'),
+    };
+  });
+}
+
+/** Cloudflare's asset upload session: asks for every hash a script has not received. */
+function cloudflareAssets() {
+  const received = new Map<string, Set<string>>();
+  const sessions = new Map<string, { script: string; pending: Set<string> }>();
+  let next = 0;
+  return {
+    assetUploadSession: (url: string, init?: RequestInit): Response => {
+      const script = /\/scripts\/([^/]+)\/assets-upload-session/.exec(url)?.[1] ?? '';
+      const { manifest } = JSON.parse(init?.body as string) as {
+        manifest: Record<string, { hash: string }>;
+      };
+      const seen = received.get(script) ?? new Set<string>();
+      received.set(script, seen);
+      const requested = [...new Set(Object.values(manifest).map((entry) => entry.hash))].filter(
+        (hash) => !seen.has(hash),
+      );
+      const buckets: Array<Array<string>> = [];
+      for (let index = 0; index < requested.length; index += 50) {
+        buckets.push(requested.slice(index, index + 50));
+      }
+      const jwt = `session-${++next}`;
+      sessions.set(jwt, { script, pending: new Set(requested) });
+      return cfSuccess({ jwt: requested.length === 0 ? `${jwt}-complete` : jwt, buckets });
+    },
+    assetUpload: (_url: string, init?: RequestInit): Response => {
+      const jwt = new Headers(init?.headers).get('authorization')?.replace(/^Bearer /, '') ?? '';
+      const session = sessions.get(jwt);
+      if (!session || !(init?.body instanceof FormData)) {
+        return Response.json(
+          { success: false, errors: [{ message: 'bad upload' }] },
+          { status: 400 },
+        );
+      }
+      const seen = received.get(session.script) ?? new Set<string>();
+      for (const hash of init.body.keys()) {
+        session.pending.delete(hash);
+        seen.add(hash);
+      }
+      return cfSuccess(session.pending.size === 0 ? { jwt: `${jwt}-complete` } : {});
+    },
+  };
+}
+
+/** The CLI side of a managed Worker deploy, against `app.fetch`. */
+function deployClient(project: Readonly<{ id: string }>, jwt: string) {
+  const post = (path: string, body: unknown, ctx?: ExecutionContext) =>
+    app.fetch(
+      new Request(`http://localhost/projects/${project.id}${path}`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${jwt}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      }),
+      env,
+      ctx,
+    );
+  const client = {
+    async preflight(list: ReadonlyArray<TestAsset>, assetSegments = false): Promise<Set<string>> {
+      const response = await post('/deploy/preflight', {
+        assetManifest: Object.fromEntries(
+          list.map((asset) => [asset.path, { hash: asset.hash, size: asset.bytes.byteLength }]),
+        ),
+        hasWorker: true,
+        ...(assetSegments ? { assetSegments } : {}),
+      });
+      expect(response.status).toBe(200);
+      return new Set((await response.json<{ needed: Array<string> }>()).needed);
+    },
+    /** What an older CLI does: one presigned PUT per asset. */
+    async uploadObjects(list: ReadonlyArray<TestAsset>): Promise<void> {
+      for (let start = 0; start < list.length; start += DEPLOY_UPLOAD_URLS_BATCH_LIMIT) {
+        const batch = list.slice(start, start + DEPLOY_UPLOAD_URLS_BATCH_LIMIT);
+        const response = await post('/deploy/upload-urls', {
+          assets: batch.map((asset) => ({
+            blake3: asset.hash,
+            md5: asset.md5,
+            size: asset.bytes.byteLength,
+            contentType: 'text/plain',
+          })),
+        });
+        expect(response.status).toBe(200);
+        for (const asset of batch) {
+          await env.STATIC_ASSETS_R2.put(
+            `assets/${project.id}/${asset.hash}`,
+            asset.bytes.slice().buffer,
+          );
+        }
+      }
+    },
+    /** What a current CLI does: the assets in one segment, PUT to the URL it was given. */
+    async uploadSegment(list: ReadonlyArray<TestAsset>): Promise<string> {
+      const bytes = new Uint8Array(list.reduce((total, asset) => total + asset.bytes.length, 0));
+      let offset = 0;
+      for (const asset of list) {
+        bytes.set(asset.bytes, offset);
+        offset += asset.bytes.length;
+      }
+      const segment: DeployAssetSegment = {
+        sha256: createHash('sha256').update(bytes).digest('hex'),
+        md5: createHash('md5').update(bytes).digest('hex'),
+        size: bytes.length,
+        assets: list.map((asset) => ({ hash: asset.hash, size: asset.bytes.length })),
+      };
+      const response = await post('/deploy/asset-segment-urls', { segments: [segment] });
+      expect(response.status).toBe(200);
+      const { uploads } = await response.json<{ uploads: Record<string, { url: string }> }>();
+      const key = `asset-segments/${project.id}/${segment.sha256}`;
+      expect(uploads[segment.sha256]?.url).toContain(key);
+      await env.STATIC_ASSETS_R2.put(key, bytes.buffer);
+      return key;
+    },
+    /** The manifest-only deploy, waiting for the work it does after responding. */
+    async deploy(list: ReadonlyArray<TestAsset>): Promise<string> {
+      const pending: Array<Promise<unknown>> = [];
+      const ctx = {
+        waitUntil: (work: Promise<unknown>) => pending.push(work),
+        passThroughOnException: () => {},
+      } as unknown as ExecutionContext;
+      const response = await post(
+        '/deploy',
+        {
+          manifest: { version: 3, assetManifestVersion: 2, bindings: {}, type: 'void' },
+          assetManifest: Object.fromEntries(
+            list.map((asset) => [
+              asset.path,
+              { blake3: asset.hash, md5: asset.md5, size: asset.bytes.byteLength },
+            ]),
+          ),
+          workerFiles: {
+            'index.js': btoa('export default { fetch() { return new Response("ok"); } };'),
+          },
+          source: null,
+          commit: null,
+          preflight: 'true',
+        },
+        ctx,
+      );
+      const text = await response.text();
+      while (pending.length > 0) {
+        await Promise.allSettled(pending.splice(0));
+      }
+      const events = text
+        .split('\n')
+        .filter((line) => line.trim())
+        .map((line) => JSON.parse(line) as { event: string; deployment?: string });
+      const done = events.find((event) => event.event === 'done');
+      if (!done?.deployment) {
+        throw new Error(`deploy failed: ${text}`);
+      }
+      return done.deployment;
+    },
+    /** Preflight, upload what it asks for one asset at a time, deploy. */
+    async deployObjects(list: ReadonlyArray<TestAsset>): Promise<string> {
+      const needed = await client.preflight(list);
+      await client.uploadObjects(list.filter((asset) => needed.has(asset.path)));
+      return client.deploy(list);
+    },
+  };
+  return client;
+}
+
+/** An upload's pending protection ends: the hour it was given has passed. */
+async function expirePendingUploads(): Promise<void> {
+  await env.db.execute(
+    sql`UPDATE asset_segments SET expires_at = now() - interval '1 second' WHERE state = 'pending'`,
+  );
+}
+
+function hasObject(key: string): boolean {
+  return (env.STATIC_ASSETS_R2 as unknown as { store: Map<string, unknown> }).store.has(key);
+}
+
+describe('asset segment collection', () => {
+  it('deletes an abandoned upload that sorts after 250 live assets on the next deploy', async () => {
+    mockCfApi(cloudflareAssets());
+    const user = await createTestUser(env.db, 'orphan-owner');
+    const project = await createTestProject(env.db, user.id, 'orphan-sweep');
+    const client = deployClient(project, user.jwt);
+    const live = makeAssets(250, 'live');
+    await client.deployObjects(live);
+    // Uploaded through upload-urls and never deployed.
+    const orphan: TestAsset = {
+      path: '/orphan.txt',
+      bytes: new TextEncoder().encode('abandoned upload'),
+      hash: `ff${'0'.repeat(29)}1`,
+      md5: createHash('md5').update('abandoned upload').digest('hex'),
+    };
+    await client.uploadObjects([orphan]);
+    await expirePendingUploads();
+
+    await client.deploy(live);
+
+    expect(hasObject(`assets/${project.id}/${orphan.hash}`)).toBe(false);
+    for (const asset of live) {
+      expect(hasObject(`assets/${project.id}/${asset.hash}`)).toBe(true);
+    }
+  });
+
+  it('deletes every one of 300 unique assets of an evicted deployment', async () => {
+    mockCfApi(cloudflareAssets());
+    const user = await createTestUser(env.db, 'evict-owner');
+    const project = await createTestProject(env.db, user.id, 'evict-gc');
+    const client = deployClient(project, user.jwt);
+    const evicted = makeAssets(300, 'old');
+    const kept = makeAssets(10, 'new');
+    const first = await client.deployObjects(evicted);
+    await client.deployObjects(kept);
+
+    // The free plan keeps one deployment besides the active one.
+    await client.deployObjects(kept);
+
+    expect((await getDeployment(env.db, first))?.retained).toBe(false);
+    expect(evicted.filter((asset) => hasObject(`assets/${project.id}/${asset.hash}`))).toEqual([]);
+    for (const asset of kept) {
+      expect(hasObject(`assets/${project.id}/${asset.hash}`)).toBe(true);
+    }
+  }, 60_000);
+
+  it('keeps an upload whose protection has not expired', async () => {
+    mockCfApi(cloudflareAssets());
+    const user = await createTestUser(env.db, 'fresh-owner');
+    const project = await createTestProject(env.db, user.id, 'fresh-upload');
+    const client = deployClient(project, user.jwt);
+    const live = makeAssets(3, 'live');
+    await client.deployObjects(live);
+    const [inFlight] = makeAssets(1, 'in-flight');
+    await client.uploadObjects([inFlight]);
+
+    await client.deploy(live);
+
+    expect(hasObject(`assets/${project.id}/${inFlight.hash}`)).toBe(true);
+  });
+});
+
+describe('asset segment uploads', () => {
+  it('deploys assets uploaded as one segment and records the deployment index', async () => {
+    mockCfApi(cloudflareAssets());
+    const user = await createTestUser(env.db, 'segment-owner');
+    const project = await createTestProject(env.db, user.id, 'segment-deploy');
+    const client = deployClient(project, user.jwt);
+    const list = makeAssets(20, 'site');
+    expect((await client.preflight(list, true)).size).toBe(20);
+    const key = await client.uploadSegment(list);
+
+    const deploymentId = await client.deploy(list);
+
+    const deployment = await getDeployment(env.db, deploymentId);
+    // The uploaded assets and the cache buster each Worker deploy adds.
+    expect(deployment?.asset_count).toBe(list.length + 1);
+    expect(deployment?.asset_index).toMatch(/^[0-9a-f]{64}$/);
+    expect(hasObject(key)).toBe(true);
+    // Nothing is uploaded again.
+    expect((await client.preflight(list, true)).size).toBe(0);
+  });
+
+  it('asks for assets again when they would spread over more than the segment limit', async () => {
+    mockCfApi(cloudflareAssets());
+    const user = await createTestUser(env.db, 'spread-owner');
+    const project = await createTestProject(env.db, user.id, 'spread-limit');
+    const client = deployClient(project, user.jwt);
+    // An older CLI stores each asset alone, so each is its own segment.
+    const list = makeAssets(DEPLOYMENT_SEGMENT_LIMIT + 20, 'spread');
+    await client.deployObjects(list);
+
+    // Older CLIs never get the rule: they would re-upload one object per asset.
+    expect((await client.preflight(list)).size).toBe(0);
+    const needed = await client.preflight(list, true);
+    // Re-uploading the smallest segments' assets as one bundle keeps the
+    // deployment within the limit.
+    expect(needed.size).toBeGreaterThanOrEqual(21);
+    expect(needed.size).toBeLessThan(list.length);
+  });
+});
