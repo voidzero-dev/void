@@ -65,12 +65,7 @@ import { cleanupProjectZeroTrust } from '../zero-trust/project.ts';
 import {
   deleteArtifactsNamespaceStep,
   deleteCustomHostname,
-  deleteD1Database,
-  deleteFlagshipApp,
   deleteHyperdrive,
-  deleteKVNamespace,
-  deleteQueue,
-  deleteR2Bucket,
   ignoreMissingCloudflareObject,
   revokeArtifactsTokensStep,
 } from './cloudflare-api.ts';
@@ -82,6 +77,7 @@ import {
 } from './containers.ts';
 import { deleteManagedDurableObject } from './durable-objects.ts';
 import { runEmailDestinationCleanup } from './email-destination-cleanup.ts';
+import { RESOURCE_DRIVERS } from './resource-drivers.ts';
 import { deleteSandboxController, isManagedSandbox } from './sandbox-controller.ts';
 import { deleteManagedWorkflow } from './workflows.ts';
 
@@ -93,16 +89,6 @@ function deleteCloudflareResource(
   const resourceType = resource.type;
 
   switch (resourceType) {
-    case 'd1':
-      return deleteD1Database(accountId, apiToken, resource.cf_id);
-    case 'kv':
-      return deleteKVNamespace(accountId, apiToken, resource.cf_id);
-    case 'flagship':
-      return deleteFlagshipApp(accountId, apiToken, resource.cf_id);
-    case 'r2':
-      return deleteR2Bucket(accountId, apiToken, resource.cf_id);
-    case 'queue':
-      return deleteQueue(accountId, apiToken, resource.cf_id);
     case 'hyperdrive':
       return deleteHyperdrive(accountId, apiToken, resource.cf_id);
     case 'workflow':
@@ -110,11 +96,8 @@ function deleteCloudflareResource(
       throw new Error('Custom Durable Object deletion requires project ownership verification.');
     case 'container':
       return deleteContainerApplicationIdempotent(accountId, apiToken, resource.cf_id);
-    case 'artifacts':
-      throw new Error('Artifacts namespaces are deleted by artifacts-namespace cleanup jobs.');
     default:
-      resourceType satisfies never;
-      throw new Error(`Unsupported resource type: ${resourceType}`);
+      return RESOURCE_DRIVERS[resourceType].delete({ accountId, apiToken }, resource.cf_id);
   }
 }
 
