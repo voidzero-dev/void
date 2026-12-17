@@ -28,6 +28,10 @@ export const operatorAuth: MiddlewareHandler<ApiEnv> = async (context, next) => 
     root: context.env.JWT_SECRET,
     companyIdentity: context.get('companyIdentity'),
   });
+  if ('refusal' in authentication && authentication.refusal.reason === 'suspended') {
+    // Signing in again won't help a suspended administrator, so say what's wrong.
+    throw new OperatorError(403, 'An active administrator account is required.', 'forbidden');
+  }
   if (
     'refusal' in authentication ||
     authentication.principal.kind !== 'session' ||
@@ -65,6 +69,13 @@ operatorSessionRoutes.post('/session', async (context) => {
         companyIdentity: context.get('companyIdentity'),
       })
     : null;
+  if (
+    authentication &&
+    'refusal' in authentication &&
+    authentication.refusal.reason === 'suspended'
+  ) {
+    throw new OperatorError(403, 'An active administrator account is required.', 'forbidden');
+  }
   if (
     !authentication ||
     !('principal' in authentication) ||
