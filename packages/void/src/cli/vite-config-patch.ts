@@ -1,7 +1,7 @@
 import MagicString from 'magic-string';
 import { parseSync } from 'vite';
 
-type Node = {
+export type Node = {
   type: string;
   start: number;
   end: number;
@@ -16,6 +16,7 @@ type Node = {
   key?: Node;
   computed?: boolean;
   kind?: string;
+  importKind?: string;
   source?: Node;
   specifiers?: Array<Node>;
   imported?: Node;
@@ -23,7 +24,7 @@ type Node = {
   expression?: Node;
 };
 
-function unwrap(node: Node | undefined): Node | undefined {
+export function unwrap(node: Node | undefined): Node | undefined {
   while (
     node &&
     [
@@ -55,7 +56,7 @@ function configObject(program: Node): Node | undefined {
   return undefined;
 }
 
-function propertyName(property: Node): string | undefined {
+export function propertyName(property: Node): string | undefined {
   if (property.type !== 'Property' || property.computed || property.kind !== 'init') {
     return undefined;
   }
@@ -64,14 +65,14 @@ function propertyName(property: Node): string | undefined {
   );
 }
 
-function nodeValue(node: Node | undefined): Node | undefined {
+export function nodeValue(node: Node | undefined): Node | undefined {
   const value = node?.value;
   return value !== null && typeof value === 'object' && 'type' in value
     ? (value as Node)
     : undefined;
 }
 
-function lineIndent(code: string, index: number): string {
+export function lineIndent(code: string, index: number): string {
   const lineStart = code.lastIndexOf('\n', index) + 1;
   return code.slice(lineStart, index).match(/^\s*/)?.[0] ?? '';
 }

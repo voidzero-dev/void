@@ -38,12 +38,11 @@ Review the `packageManager` version in `package.json` and the changes to `pnpm-l
 
 ## Verify and report
 
-Follow [the repository testing guide](../../../TESTING.md) for focused tests and final checks. After the update, rebuild and exercise fresh npm and pnpm apps across React, Vue, Svelte and Solid. The Vite+ starter check exercises the generated Vite+ commands.
+Follow [the repository testing guide](../../../TESTING.md) for focused tests and final checks. After the update, rebuild and exercise fresh npm and pnpm apps across React, Vue, Svelte and Solid, including the generated Vite+ commands.
 
 ```sh
 vp run build
 VOID_PACKED_SUITE=full node .github/scripts/packed-consumer.mjs
-VOID_PACKED_TOOLCHAIN=vite-plus node .github/scripts/packed-consumer.mjs
 node .agents/skills/void-deps-updates/scripts/measure-install.mjs --repo . --out /tmp/void-size-after
 ```
 

@@ -12,16 +12,8 @@ export type SandboxOptions = {
   inactivityTimeoutMs?: number;
   enableInternet?: boolean;
   labels?: Record<string, string>;
-  /**
-   * A snapshot id. Container starts restore it instead of the image. With
-   * `snapshotOnIdle`, it seeds only the first start.
-   */
+  /** A snapshot id. Container starts restore it instead of the image. */
   snapshot?: string;
-  /**
-   * Experimental. Snapshot the container before an idle stop, and restore it
-   * on the next start. `destroy()` discards it.
-   */
-  snapshotOnIdle?: boolean;
 };
 /** A container snapshot, as Cloudflare returns it. */
 export type SandboxSnapshot = { id: string; size: number; name?: string };
@@ -63,13 +55,7 @@ export type SandboxNativeContainer = Omit<Container, 'start' | 'exec'> & {
   ): Promise<ExecProcess & { isPty?: boolean; resize(cols: number, rows: number): void }>;
 };
 
-const OPTIONS = new Set([
-  'inactivityTimeoutMs',
-  'enableInternet',
-  'labels',
-  'snapshot',
-  'snapshotOnIdle',
-]);
+const OPTIONS = new Set(['inactivityTimeoutMs', 'enableInternet', 'labels', 'snapshot']);
 const FILE_OPERATIONS = new Set<keyof Files>([
   'readFile',
   'writeFile',
@@ -144,9 +130,6 @@ export function validateSandboxOptions(options: SandboxOptions): void {
   if (options.snapshot !== undefined && !isSandboxSnapshotId(options.snapshot)) {
     throw new TypeError(INVALID_SANDBOX_SNAPSHOT_MESSAGE);
   }
-  if (options.snapshotOnIdle !== undefined && typeof options.snapshotOnIdle !== 'boolean') {
-    throw new TypeError('Sandbox snapshotOnIdle must be a boolean.');
-  }
 }
 
 /** `getSandbox()` calls repeat their options; unchanged ones need no write or update. */
@@ -157,7 +140,6 @@ function sameSandboxOptions(current: SandboxOptions, next: SandboxOptions): bool
     current.inactivityTimeoutMs === next.inactivityTimeoutMs &&
     current.enableInternet === next.enableInternet &&
     current.snapshot === next.snapshot &&
-    current.snapshotOnIdle === next.snapshotOnIdle &&
     (current.labels === undefined) === (next.labels === undefined) &&
     labels(current) === labels(next)
   );
@@ -247,16 +229,26 @@ function operationOptions(value: unknown): SandboxOperationOptions {
   };
 }
 
+/** Closes a socket that may already be closing or closed. */
+function closeQuietly(socket: WebSocket, code?: number, reason?: string): void {
+  try {
+    if (code === undefined) {
+      socket.close();
+    } else {
+      socket.close(code, reason);
+    }
+  } catch {
+    // Already closed.
+  }
+}
+
 /** How often a running sandbox checks whether it's idle. */
 export const SANDBOX_HEARTBEAT_MS = 30_000;
 // Bytes a relayed WebSocket peer may fall behind, beyond the message just sent.
 const RELAY_BACKLOG_BYTES = 16 * 1024 * 1024;
+const utf8 = new TextEncoder();
 const OPTIONS_KEY = '__voidSandboxOptions';
 const ACTIVITY_KEY = '__voidSandboxActivity';
-// The snapshot `snapshotOnIdle` took before the last idle stop.
-const IDLE_SNAPSHOT_KEY = '__voidSandboxIdleSnapshot';
-// Snapshots this sandbox stopped using whose discard failed, retried later.
-const DISCARD_KEY = '__voidSandboxDiscard';
 // Whether output the app reads counts as use, as well as what holds the
 // sandbox. Off until it's known that Workers RPC sends a process's output
 // only as the app reads it, rather than pumping it regardless.
@@ -302,14 +294,13 @@ function untilBodyEnds(response: Response & { body: ReadableStream }, done: () =
  *   WebSocket takes a hold (`#hold`) and releases it on every exit path,
  *   including the app dropping it. Process output does not count.
  * - **Idle**: no hold is open and `inactivityTimeoutMs` has passed since the
- *   last one began or ended (`#idle`). The alarm stops idle sandboxes, taking
- *   a snapshot first with `snapshotOnIdle`.
+ *   last one began or ended (`#idle`). The alarm stops idle sandboxes.
  * - **Persisted**: the last activity time, written at startup and by the
- *   alarm. Holds never wait on storage.
+ *   alarm, which renews it while a hold is open. Holds never wait on storage.
  *
  * Subclasses add admission through `beforeStart`, `afterStart`, `beforeUse`,
  * `heartbeat` and `stopped`, and snapshot ownership through `allowSnapshot`,
- * `takeSnapshot` and `discardSnapshot`.
+ * `takeSnapshot`.
  */
 export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
   protected instanceType: SandboxInstance = 'lite';
@@ -327,8 +318,9 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
     super(ctx, env);
     this.#ready = ctx.blockConcurrencyWhile(async () => {
       this.#options = (await ctx.storage.get<SandboxOptions>(OPTIONS_KEY)) ?? {};
-      // After a restart the stored time is the best record of use. It trails
-      // the lost one by at most one alarm, and a restart has ended every hold.
+      // After a restart the stored time is the best record of use: the alarm
+      // saves the time while anything holds the sandbox, so it trails the
+      // lost one by at most one alarm. A restart has ended every hold.
       const activity = await ctx.storage.get<unknown>(ACTIVITY_KEY);
       // Controllers before the shared lifecycle stored `{ lastActivity }`; a
       // promoted controller keeps that storage. Rewrite it on the next alarm.
@@ -359,13 +351,8 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
     if (sameSandboxOptions(this.#options, options)) {
       return;
     }
-    const reseeded = this.#options.snapshot !== options.snapshot;
     this.#options = { ...options };
     await this.ctx.storage.put(OPTIONS_KEY, this.#options);
-    // The idle snapshot descends from the old `snapshot`; a new one replaces it.
-    if (reseeded) {
-      await this.#dropIdleSnapshot();
-    }
     if (this.container.running) {
       await this.container.setInactivityTimeout(this.#backstopMs);
     }
@@ -392,21 +379,10 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
   protected async allowSnapshot(_id: string): Promise<boolean> {
     return true;
   }
-  /** `replaces` names the idle snapshot a new idle snapshot supersedes. */
-  protected async takeSnapshot(
-    options: SandboxSnapshotOptions,
-    _replaces?: string,
-  ): Promise<SandboxSnapshot> {
+  protected async takeSnapshot(options: SandboxSnapshotOptions): Promise<SandboxSnapshot> {
     const { id, size, name } = await this.container.snapshotContainer(options);
-    // Apps pass the id back to `getSandbox()` and `deleteSandboxSnapshot()`,
-    // which accept only ids this check does.
-    if (!isSandboxSnapshotId(id)) {
-      throw new Error('VOID_SANDBOX_unavailable');
-    }
     return { id, size, ...(name === undefined ? {} : { name }) };
   }
-  /** Deletes an idle snapshot that was replaced or destroyed, where the runtime can. */
-  protected async discardSnapshot(_id: string): Promise<void> {}
 
   protected async armAlarm(): Promise<void> {
     await this.ctx.storage.setAlarm(Date.now() + SANDBOX_HEARTBEAT_MS);
@@ -477,18 +453,28 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
   #relay(upstream: WebSocket, release: () => void): WebSocket {
     const [client, server] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket];
     let open = true;
-    const end = (peer: WebSocket, code: number, reason: string) => {
+    // Ends both sides once: answers the side that closed, which compatibility
+    // dates before automatic close replies need, and passes the close on.
+    const end = (from: WebSocket, to: WebSocket, code: number, reason: string) => {
       if (!open) {
         return;
       }
       open = false;
-      // 1005, 1006 and 1015 describe a close and cannot be sent in one.
-      if (code === 1005 || code === 1006 || code === 1015) {
-        peer.close();
-      } else {
-        peer.close(code, reason);
+      try {
+        // 1005, 1006 and 1015 describe a close and can't be sent in one.
+        // 1006 and 1015 mean the connection failed, which the peer sees as 1011.
+        if (code === 1005) {
+          closeQuietly(from);
+          closeQuietly(to);
+        } else if (code === 1006 || code === 1015) {
+          closeQuietly(to, 1011, 'Sandbox WebSocket closed abnormally.');
+        } else {
+          closeQuietly(from, code, reason);
+          closeQuietly(to, code, reason);
+        }
+      } finally {
+        release();
       }
-      release();
     };
     for (const [from, to] of [
       [server, upstream],
@@ -502,14 +488,18 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
         }
         const data = event.data as string | ArrayBuffer;
         to.send(data);
-        const size = typeof data === 'string' ? data.length * 3 : data.byteLength;
+        // The backlog includes the frame just sent. Measure it only near the
+        // limit, since encoding every text frame costs a copy.
+        if (to.bufferedAmount <= RELAY_BACKLOG_BYTES) {
+          return;
+        }
+        const size = typeof data === 'string' ? utf8.encode(data).byteLength : data.byteLength;
         if (to.bufferedAmount - size > RELAY_BACKLOG_BYTES) {
-          from.close(1013, 'Sandbox WebSocket peer is too slow.');
-          end(to, 1013, 'Sandbox WebSocket peer is too slow.');
+          end(from, to, 1013, 'Sandbox WebSocket peer is too slow.');
         }
       });
-      from.addEventListener('close', (event) => end(to, event.code, event.reason));
-      from.addEventListener('error', () => end(to, 1011, 'Sandbox WebSocket failed.'));
+      from.addEventListener('close', (event) => end(from, to, event.code, event.reason));
+      from.addEventListener('error', () => end(from, to, 1011, 'Sandbox WebSocket failed.'));
     }
     return client;
   }
@@ -605,6 +595,10 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
   protected get entrypoint(): Array<string> | undefined {
     return undefined;
   }
+  /** Whether the next container start has internet access. */
+  protected get enableInternet(): boolean {
+    return this.#options.enableInternet ?? false;
+  }
   protected get image(): string {
     return this.container.images.default;
   }
@@ -624,28 +618,13 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
     await this.#setup;
     await this.beforeUse();
   }
-  /**
-   * The snapshot a start restores. With `snapshotOnIdle`, the last idle
-   * snapshot wins: it descends from the `snapshot` option, which only seeds
-   * the first start. An idle snapshot that isn't allowed now, as after an
-   * image change, is skipped but kept, so the next idle stop replaces it and
-   * it stops counting toward the platform's limits.
-   */
-  async #startSnapshot(): Promise<{ id: string; idle: boolean } | undefined> {
-    const idle = this.#options.snapshotOnIdle
-      ? await this.ctx.storage.get<string>(IDLE_SNAPSHOT_KEY)
-      : undefined;
-    if (idle && (await this.allowSnapshot(idle))) {
-      return { id: idle, idle: true };
-    }
-    const explicit = this.#options.snapshot;
-    if (!explicit) {
-      return undefined;
-    }
-    if (!(await this.allowSnapshot(explicit))) {
+  /** The snapshot a start restores, if the app asked for one. */
+  async #startSnapshot(): Promise<string | undefined> {
+    const snapshot = this.#options.snapshot;
+    if (snapshot && !(await this.allowSnapshot(snapshot))) {
       throw new Error('VOID_SANDBOX_snapshot_unavailable');
     }
-    return { id: explicit, idle: false };
+    return snapshot;
   }
   async #boot(epoch: number, snapshot: string | undefined): Promise<void> {
     if (!this.container.running) {
@@ -653,7 +632,7 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
       this.container.start({
         ...(snapshot ? { containerSnapshot: { id: snapshot } } : { image: this.image }),
         instance: this.instanceType,
-        enableInternet: this.#options.enableInternet ?? false,
+        enableInternet: this.enableInternet,
         labels: this.#options.labels,
         ...(this.entrypoint ? { entrypoint: this.entrypoint } : {}),
       });
@@ -672,7 +651,7 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
       throw new Error('Sandbox startup was cancelled.');
     }
     try {
-      await this.#boot(epoch, snapshot?.id);
+      await this.#boot(epoch, snapshot);
     } catch (error) {
       if (!snapshot || epoch !== this.#epoch) {
         throw error;
@@ -680,18 +659,8 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
       // A snapshot the app asked for must not quietly become an empty
       // workspace: it may be deleted, expired, from another image, or, until
       // Cloudflare confirms it, from another container application.
-      if (!snapshot.idle) {
-        console.error('[void/sandbox] snapshot did not restore', error);
-        throw new Error('VOID_SANDBOX_snapshot_unavailable', { cause: error });
-      }
-      // An idle snapshot that no longer restores, for example after an image
-      // change, gives way to the `snapshot` option or the image.
-      console.warn('[void/sandbox] idle snapshot did not restore; starting without it', error);
-      await this.#dropIdleSnapshot();
-      if (this.container.running) {
-        await this.container.destroy();
-      }
-      await this.#start(epoch);
+      console.error('[void/sandbox] snapshot did not restore', error);
+      throw new Error('VOID_SANDBOX_snapshot_unavailable', { cause: error });
     }
   }
   private async setup(epoch: number): Promise<void> {
@@ -731,64 +700,6 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
     await this.ctx.storage.deleteAlarm();
   }
 
-  /** Keeps one idle snapshot per sandbox. A failed snapshot keeps the previous one. */
-  async #snapshotBeforeIdleStop(): Promise<void> {
-    await this.#retryDiscards();
-    try {
-      const epoch = this.#epoch;
-      const previous = await this.ctx.storage.get<string>(IDLE_SNAPSHOT_KEY);
-      const snapshot = await this.takeSnapshot({ name: 'void-idle' }, previous);
-      // The app destroyed the sandbox while the snapshot was taken, so its
-      // files must not come back on the next start.
-      if (epoch !== this.#epoch) {
-        await this.#discard(snapshot.id);
-        return;
-      }
-      await this.ctx.storage.put(IDLE_SNAPSHOT_KEY, snapshot.id);
-      if (previous && previous !== snapshot.id) {
-        await this.#discard(previous);
-      }
-    } catch (error) {
-      console.warn('[void/sandbox] idle snapshot failed; stopping without one', error);
-    }
-  }
-
-  /** Stops restoring the idle snapshot and discards it. */
-  async #dropIdleSnapshot(): Promise<void> {
-    const idle = await this.ctx.storage.get<string>(IDLE_SNAPSHOT_KEY);
-    if (idle) {
-      // The pointer goes first: a sandbox must never restore files it dropped.
-      await this.ctx.storage.delete(IDLE_SNAPSHOT_KEY);
-      await this.#discard(idle);
-    }
-  }
-
-  /**
-   * Discards a snapshot this sandbox no longer uses. One the runtime can't
-   * discard now is kept and retried at the next idle stop or destroy, so it
-   * doesn't keep counting toward the platform's limits.
-   */
-  async #discard(id: string): Promise<void> {
-    try {
-      await this.discardSnapshot(id);
-    } catch (error) {
-      console.warn('[void/sandbox] snapshot discard failed; retrying later', error);
-      const pending = (await this.ctx.storage.get<Array<string>>(DISCARD_KEY)) ?? [];
-      await this.ctx.storage.put(DISCARD_KEY, [...new Set([...pending, id])]);
-    }
-  }
-
-  async #retryDiscards(): Promise<void> {
-    const pending = await this.ctx.storage.get<Array<string>>(DISCARD_KEY);
-    if (!pending?.length) {
-      return;
-    }
-    await this.ctx.storage.delete(DISCARD_KEY);
-    for (const id of pending) {
-      await this.#discard(id);
-    }
-  }
-
   async alarm(): Promise<void> {
     await this.#ready;
     try {
@@ -803,15 +714,13 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
         return;
       }
       if (this.#idle()) {
-        if (this.#options.snapshotOnIdle) {
-          await this.#snapshotBeforeIdleStop();
-          // Use during the snapshot cancels the stop; the snapshot stays.
-          if (!this.#idle()) {
-            return;
-          }
-        }
         await this.destroy();
         return;
+      }
+      // A hold that outlasts the timeout must survive a restart, which ends
+      // the hold before the app can take it again.
+      if (this.#holds > 0) {
+        this.#lastActivity = Date.now();
       }
       await this.#saveActivity();
       await this.heartbeat();
@@ -831,9 +740,6 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
     }
     if (operation === 'destroy') {
       await this.destroy();
-      // Destroying a sandbox discards its files, including the idle snapshot.
-      await this.#retryDiscards();
-      await this.#dropIdleSnapshot();
       return;
     }
     if (operation === 'running') {

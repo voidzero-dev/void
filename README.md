@@ -20,7 +20,7 @@ npx void init
 npm run dev
 ```
 
-Vite+ is the default toolchain; setup installs it for you and keeps your existing package-manager configuration. Choose your UI framework and starter, then select Cloudflare to deploy to your account:
+Choose your UI framework and starter, then select Cloudflare to deploy to your account:
 
 ```sh
 npx void deploy
@@ -46,12 +46,18 @@ Read the [Void documentation](https://void.cloud) online or use the Markdown gui
 
 ## Contributing
 
-Install Vite+ using the [official Homebrew tap](https://viteplus.dev/guide/homebrew) or follow the [Vite+ installation guide](https://viteplus.dev/guide/) for other options.
+On **macOS or Linux**, you can install Vite+ using the [official Homebrew tap](https://viteplus.dev/guide/homebrew).
 
 ```sh
 brew tap voidzero-dev/vite-plus https://github.com/voidzero-dev/vite-plus
 brew install voidzero-dev/vite-plus/vp
 vp
+```
+
+On **Windows**, install [Vite+](https://viteplus.dev/guide/) in PowerShell.
+
+```powershell
+Invoke-RestMethod https://vite.plus/ps1 | Invoke-Expression
 ```
 
 Open a new terminal after setup, then clone and build Void.

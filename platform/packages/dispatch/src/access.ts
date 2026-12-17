@@ -2,7 +2,6 @@ import {
   ACCESS_ASSERTION_PLACEHOLDER,
   ACCESS_AUDIENCE_HEADER,
   ACCESS_EMAIL_HEADER,
-  ACCESS_IDENTITY_HEADER_PREFIX,
   ACCESS_NAME_HEADER,
   ACCESS_PROJECT_HEADER,
   ACCESS_SUB_HEADER,
@@ -86,30 +85,16 @@ function withoutAccessCookie(cookie: string): string {
 }
 
 /**
- * Dispatch owns every `Void-Access-*` header: client copies are deleted on every request, so a
- * project only sees one that dispatch set. On a request whose Access token verified for this
- * project's hostname, the token, `Cf-Access-Token` and the `CF_Authorization` cookie are removed,
- * since every project behind the same Access application would accept them, and the identity is
- * passed on with the project it was verified for.
+ * Passes a verified Access identity on to the project with the project it was verified for. The
+ * token, `Cf-Access-Token` and the `CF_Authorization` cookie are removed, since every project
+ * behind the same Access application would accept them. Client copies of `Void-Access-*` never get
+ * this far: dispatch strips every `Void-*` request header first.
  */
 export function forwardProjectAccess(
   headers: Headers,
-  identity: ProjectAccessIdentity | null,
+  identity: ProjectAccessIdentity,
   projectId: string,
 ): void {
-  // Collected first: deleting while iterating Headers skips entries.
-  const forged: Array<string> = [];
-  for (const name of headers.keys()) {
-    if (name.startsWith(ACCESS_IDENTITY_HEADER_PREFIX)) {
-      forged.push(name);
-    }
-  }
-  for (const name of forged) {
-    headers.delete(name);
-  }
-  if (!identity) {
-    return;
-  }
   headers.set('Cf-Access-Jwt-Assertion', ACCESS_ASSERTION_PLACEHOLDER);
   headers.delete('Cf-Access-Token');
   const cookie = headers.get('Cookie');

@@ -647,12 +647,15 @@ export const projectAuditEvents = pgTable(
     created_at: timestamp('created_at', { mode: 'string', withTimezone: true })
       .notNull()
       .defaultNow(),
+    seq: bigint('seq', { mode: 'number' })
+      .notNull()
+      .generatedAlwaysAsIdentity({ name: 'project_audit_events_seq' }),
   },
   (table) => [
     index('idx_project_audit_events_project_created').on(
       table.project_id,
       table.created_at,
-      table.id,
+      table.seq,
     ),
     check(
       'project_audit_events_actor_kind_check',
@@ -738,10 +741,12 @@ export const deployments = pgTable(
     commit_url: text('commit_url'),
     git_ref: text('git_ref'),
     cli_version: text('cli_version'),
+    // 3: managed Sandbox controller with live admission. 4: the controller also reports
+    // whether each Sandbox starts with internet access, so the outbound policy can refuse it.
     admission_protocol: integer('admission_protocol')
       .notNull()
       .default(0)
-      .$default(() => 3),
+      .$default(() => 4),
     error_message: text('error_message'),
     asset_hashes: text('asset_hashes'),
     created_at: timestamp('created_at', { mode: 'string' }).notNull().defaultNow(),
@@ -836,6 +841,8 @@ export const projectCleanupJobs = pgTable(
         | 'custom-hostname'
         | 'project-ingress'
         | 'proxy-token-rotation'
+        | 'artifacts-namespace'
+        | 'artifacts-tokens'
       >(),
     payload: jsonb('payload').notNull().$type<Record<string, string>>(),
     attempts: integer('attempts').notNull().default(0),
@@ -916,6 +923,7 @@ export const resources = pgTable(
         | 'durable-object'
         | 'workflow'
         | 'flagship'
+        | 'artifacts'
       >(),
     cf_id: text('cf_id').notNull(),
     binding_name: text('binding_name').notNull(),

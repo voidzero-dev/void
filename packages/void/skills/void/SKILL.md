@@ -16,6 +16,8 @@ Choose the relevant page under that docs root.
 - Use `reference/api.md` for public `void` and `@void/*` imports and `reference/config.md`
   for authored settings. Feature guides live under `guide/`.
 - For live updates, read `guide/live.md`. Use `connectLiveStream()`'s `onStatus` for the shared stream and `subscribe()`'s `onStatus` for one topic.
+- To keep an existing module Worker and its router on direct Cloudflare deploys, use `cloudflare.main` with no framework or Void backend. See `integrations/cloudflare.md`.
+- For named RPC entrypoints in a Void Worker, use `worker.exports.ts` as described in `integrations/cloudflare.md`.
 - For static files and Worker routing on Cloudflare, see `guide/edge/static-assets.md`.
   Void can serve copied public files directly. Use middleware or a route when server code must run.
 - For tests, read `guide/testing.md`. Import `createTestEnv()` from `void/testing` for functions
@@ -30,6 +32,7 @@ Choose the relevant page under that docs root.
   target and in tests. See `guide/server-routing.md#background-work`.
 - For a Content Security Policy, set `csp` in `void.config.ts` and pass `useNonce()` to inline
   `<style>` or `<script>` tags in components. See `guide/pages-routing/content-security-policy.md`.
+- To defer updates to active Durable Objects on direct Cloudflare deployments, see `guide/durable-state.md` for `cloudflare.durable_objects.code_update_strategy`.
 - Find the command group in `reference/cli.md` and read its page for syntax and target.
   Use the Void CLI for Cloudflare operations. See `guide/deployment.md` for app deploys and
   `guide/self-hosted-platform.md` for platform installation and recovery.

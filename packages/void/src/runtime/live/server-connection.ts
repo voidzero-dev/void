@@ -53,10 +53,11 @@ type ActiveConnection = {
    */
   revision: number;
   /**
-   * Subscribe revisions whose topic registration hasn't answered yet, and whether a revoke reached
-   * them meanwhile. The topic may already deliver to them, so they aren't stale.
+   * Subscribe revisions whose topic registration hasn't answered yet, their subscription id, and
+   * whether a revoke reached them meanwhile. The topic may already deliver to them, so they aren't
+   * stale, and their id holds a slot under the connection's subscription limit.
    */
-  registering: Map<number, { revoked: boolean }>;
+  registering: Map<number, { id: string; revoked: boolean }>;
   limits: LiveLimits;
 };
 
@@ -117,6 +118,7 @@ export class LiveConnection {
             event: 'ready',
             data: {
               maxOperationsPerControlRequest: message.limits.maxOperationsPerControlRequest,
+              generation,
             } satisfies LiveReadyEvent,
           });
           await stream.closed;
@@ -145,6 +147,13 @@ export class LiveConnection {
     if (connection.owner !== message.owner) {
       return controlBatchError('OWNER_MISMATCH', 'live: connection owner mismatch.', 403);
     }
+    // A request can reach this object after the stream it was sent for closed, or still be running
+    // when the stream reconnects. The new stream shares the subscriptions map, so a request for an
+    // older stream must not change it: the client already sends its operations again.
+    const open = () => this.connection === connection && !connection.abort.signal.aborted;
+    if (message.generation !== undefined && message.generation !== connection.generation) {
+      return streamClosedError();
+    }
 
     const results: Array<LiveControlOperationResult> = [];
     for (const operation of message.operations) {
@@ -153,16 +162,23 @@ export class LiveConnection {
         if (existing) {
           existing.active = false;
           await this.unregisterTopics(message.streamId, message.connectionId, [existing]);
+          if (!open()) {
+            return streamClosedError();
+          }
           connection.subscriptions.delete(operation.id);
         }
         results.push({ ok: true, kind: 'unsubscribe', id: operation.id });
         continue;
       }
 
-      if (
-        !connection.subscriptions.has(operation.id) &&
-        activeSubscriptionCount(connection) >= message.limits.maxSubscriptionsPerConnection
-      ) {
+      const topicKey = await topicDigest(message.streamId, operation.topic);
+      if (!open()) {
+        return streamClosedError();
+      }
+      // Check the limit and reserve the slot below with no await between them, so a control
+      // request running alongside this one can't take the same slot.
+      const slots = subscriptionSlots(connection);
+      if (!slots.has(operation.id) && slots.size >= message.limits.maxSubscriptionsPerConnection) {
         results.push({
           ok: false,
           kind: 'subscribe',
@@ -172,7 +188,6 @@ export class LiveConnection {
         continue;
       }
 
-      const topicKey = await topicDigest(message.streamId, operation.topic);
       const existing = connection.subscriptions.get(operation.id);
       const revision = ++connection.revision;
       const row: SubscriberRow = {
@@ -186,7 +201,7 @@ export class LiveConnection {
         lastSeenAt: Date.now(),
         owner: connection.owner,
       };
-      const registration = { revoked: false };
+      const registration = { id: operation.id, revoked: false };
       // The topic may deliver to the row or revoke it as soon as it's stored, so it counts as
       // live until the subscription below is active.
       connection.registering.set(revision, registration);
@@ -204,7 +219,11 @@ export class LiveConnection {
             } satisfies RegisterRequest),
           },
         );
-        if (!registration.revoked && !response.ok) {
+        const registered = response.ok ? await response.json<RegisterResponse>() : undefined;
+        if (!open()) {
+          return streamClosedError();
+        }
+        if (!registration.revoked && !registered) {
           results.push({
             ok: false,
             kind: 'subscribe',
@@ -221,16 +240,18 @@ export class LiveConnection {
         if (existing && !registration.revoked) {
           existing.active = false;
           await this.unregisterTopics(message.streamId, message.connectionId, [existing]);
+          if (!open()) {
+            return streamClosedError();
+          }
         }
         // A revoke that reached the row while it was placed, or while the old one was removed, wins.
-        if (registration.revoked) {
+        if (registration.revoked || !registered) {
           if (existing && !existing.active) {
             connection.subscriptions.delete(operation.id);
           }
           results.push({ ok: false, kind: 'subscribe', id: operation.id, error: revokedError() });
           continue;
         }
-        const registered = await response.json<RegisterResponse>();
         connection.subscriptions.set(operation.id, {
           id: operation.id,
           topic: operation.topic,
@@ -393,18 +414,34 @@ function revokedError() {
   } satisfies { code: LiveControlErrorCode; message: string };
 }
 
+function streamClosedError(): Response {
+  return controlBatchError(
+    'CONNECTION_CLOSED',
+    'live: the stream this request was sent for has closed.',
+    409,
+  );
+}
+
 function controlBatchError(code: LiveControlErrorCode, message: string, status: number): Response {
   return Response.json({ accepted: false, error: { code, message } }, { status });
 }
 
-function activeSubscriptionCount(connection: ActiveConnection): number {
-  let count = 0;
+/**
+ * The subscription ids that count against the connection's limit: active ones, and ones whose
+ * subscribe is still registering. An inactive entry, such as one carried over from the previous
+ * stream, holds no slot until it subscribes again.
+ */
+function subscriptionSlots(connection: ActiveConnection): Set<string> {
+  const slots = new Set<string>();
   for (const subscription of connection.subscriptions.values()) {
     if (subscription.active) {
-      count++;
+      slots.add(subscription.id);
     }
   }
-  return count;
+  for (const registration of connection.registering.values()) {
+    slots.add(registration.id);
+  }
+  return slots;
 }
 
 function isStaleSubscriber(row: SubscriberRow, connection: ActiveConnection): boolean {

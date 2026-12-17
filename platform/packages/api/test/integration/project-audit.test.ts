@@ -1,6 +1,7 @@
 import { eq } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vite-plus/test';
 import app from '../../src/index.ts';
+import { recordProjectAuditEvent, userActor } from '../../src/project-audit.ts';
 import { projectAuditEvents, users } from '../../src/schema.ts';
 import {
   cfSuccess,
@@ -184,4 +185,27 @@ it('returns an empty page for a project with no audit log entries', async () => 
     total: 0,
     totalPages: 1,
   });
+});
+
+it('lists events written in one transaction newest first, in the order they were recorded', async () => {
+  const owner = await createTestUser(env.db, 'owner');
+  const project = await createTestProject(env.db, owner.id, 'one-transaction');
+  const names = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'];
+  await env.db.transaction(async (tx) => {
+    for (const secret of names) {
+      await recordProjectAuditEvent(tx, {
+        projectId: project.id,
+        actor: userActor(owner.id, 'owner'),
+        action: 'secret_set',
+        details: { secret },
+      });
+    }
+  });
+
+  const page = await (
+    await operatorRequest(`/projects/${project.id}/audit-log`)
+  ).json<EventsPage>();
+  expect(page.entries.map((event) => (event.details as { secret: string }).secret)).toEqual(
+    [...names].reverse(),
+  );
 });

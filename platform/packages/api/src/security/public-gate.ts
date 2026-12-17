@@ -37,12 +37,13 @@ import { securityAuditsOn, securityScanHoldsInputSql, securityScanInputPrefix } 
 import { SecurityApiError } from './errors.ts';
 import { SECURITY_FINDINGS_CAPPED_NOTE } from './findings.ts';
 import { securityNotesLeftFilesUnread } from './input/build.ts';
-import { readSecurityManifest, securityManifestHasNoWorker } from './manifest.ts';
 import { enqueueSecurityNotification } from './notifications.ts';
 import { lockSecurityPolicyShared, readSecurityPolicyStrict } from './policy.ts';
 import {
+  readSecurityProjectType,
   SECURITY_NOT_SELECTED_SKIP_REASON,
   SECURITY_PROJECT_POLICY_SKIP_REASON,
+  securityProjectHasNoSource,
 } from './project-policy.ts';
 import { BYPASS_NEEDS_ADMINISTRATOR, urgentFindingsRefusal } from './public-gate-copy.ts';
 import { bypassSkips, judgeGate, SECURITY_GATE_UNREAD_FILES } from './public-gate-judge.ts';
@@ -227,16 +228,12 @@ async function newestScan(
   return { ...facts, capped, unreadFiles: securityNotesLeftFilesUnread(notes) };
 }
 
-/**
- * Where a new scan reads the code: a snapshot, the held staged deploy input, or the bundle
- * (both `null`). `assetsOnly` marks a static or SPA site, wherever its input is.
- */
-type LiveInput = Readonly<{ r2Key: string | null; inputPrefix: string | null; assetsOnly?: true }>;
+/** Where a new scan reads the code: a snapshot, the held staged deploy input, or the bundle. */
+type LiveInput = Readonly<{ r2Key: string | null; inputPrefix: string | null }>;
 
 /**
  * Whether a scan of the deployment can read its code: an R2 snapshot, the staged deploy
- * input an ended gate scan still holds, or the stored Worker bundle; a static or SPA
- * deployment needs none: its code is its assets.
+ * input an ended gate scan still holds, or the stored Worker bundle.
  */
 export async function findLiveInput(
   env: Pick<ApiEnv['Bindings'], 'STATIC_ASSETS_R2'>,
@@ -244,15 +241,6 @@ export async function findLiveInput(
   projectId: string,
   deploymentId: string,
 ): Promise<LiveInput | null> {
-  const [deployment] = await db
-    .select({ stored: deployments.bundle_stored, manifest: deployments.manifest })
-    .from(deployments)
-    .where(and(eq(deployments.id, deploymentId), eq(deployments.project_id, projectId)))
-    .limit(1);
-  // Static or SPA: told by the deployment, not by where its input is kept.
-  const assetsOnly =
-    !deployment?.stored && securityManifestHasNoWorker(readSecurityManifest(deployment?.manifest));
-  const site = assetsOnly ? ({ assetsOnly: true } as const) : {};
   const rows = await db
     .select({ key: securityScans.input_r2_key })
     .from(securityScans)
@@ -270,7 +258,7 @@ export async function findLiveInput(
   for (const key of keys) {
     try {
       if (await env.STATIC_ASSETS_R2.head(`${key}modules.json`)) {
-        return { r2Key: key, inputPrefix: null, ...site };
+        return { r2Key: key, inputPrefix: null };
       }
     } catch {
       // An unreadable bucket is the same as no snapshot.
@@ -296,9 +284,14 @@ export async function findLiveInput(
     )
     .limit(1);
   if (staged?.prefix) {
-    return { r2Key: null, inputPrefix: staged.prefix, ...site };
+    return { r2Key: null, inputPrefix: staged.prefix };
   }
-  return deployment?.stored || assetsOnly ? { r2Key: null, inputPrefix: null, ...site } : null;
+  const [deployment] = await db
+    .select({ stored: deployments.bundle_stored })
+    .from(deployments)
+    .where(and(eq(deployments.id, deploymentId), eq(deployments.project_id, projectId)))
+    .limit(1);
+  return deployment?.stored ? { r2Key: null, inputPrefix: null } : null;
 }
 
 // --- Judging ---
@@ -399,7 +392,6 @@ async function judgeRequest(
     zeroTrustReady: options.zeroTrustReady ?? (await zeroTrustReady(tx, projectId)),
     scan,
     hasInput: input !== null,
-    assetsOnly: input?.assetsOnly === true,
     urgent: await openUrgentFindingLabels(tx, projectId),
     unproven: await unprovenFixLabels(tx, projectId, target),
   };
@@ -636,6 +628,20 @@ async function activeDeploymentOf(tx: DbOrTx, projectId: string): Promise<string
   return row?.id ?? null;
 }
 
+/**
+ * The scan gate for one project: a static or SPA site has no source code, so only approval
+ * can hold it, as when the scan gate is off. While a deploy is going live it stays on, so
+ * the request waits: the deploy can make the site a Worker app, whose route switches before
+ * its type is saved.
+ */
+async function gateScans(tx: DbOrTx, gate: GateState, projectId: string): Promise<GateState> {
+  return gate.on &&
+    securityProjectHasNoSource(await readSecurityProjectType(tx, projectId)) &&
+    !(await deploymentMoving(tx, projectId))
+    ? { ...gate, on: false }
+    : gate;
+}
+
 function goPassed(
   request: PublicRequestRow,
   scanId: string | null,
@@ -687,11 +693,12 @@ export async function gateAsk(
     return { kind: 'open' };
   }
   const admin = input.via !== 'project';
+  const scan = await gateScans(tx, gate, project.id);
   const active = await activeDeploymentOf(tx, project.id);
   if (
     existing === null &&
     (admin || !approval) &&
-    (!gate.on || (active === null && !(await deploymentMoving(tx, project.id))))
+    (!scan.on || (active === null && !(await deploymentMoving(tx, project.id))))
   ) {
     // No approval to wait for, and nothing live or on its way for a scan to review.
     return { kind: 'open' };
@@ -702,8 +709,8 @@ export async function gateAsk(
     (await insertRequest(tx, {
       id: generateId('spr'),
       project_id: project.id,
-      state: gate.on ? 'waiting_scan' : 'waiting_approval',
-      held_reason: gate.on ? 'scan_queued' : 'approval',
+      state: scan.on ? 'waiting_scan' : 'waiting_approval',
+      held_reason: scan.on ? 'scan_queued' : 'approval',
       requested_by_user_id: actor.userId,
       requested_via: input.via,
       target_deployment_id: active ?? '',
@@ -715,9 +722,9 @@ export async function gateAsk(
   } else if (admin && request.approved_at === null) {
     request = await updateRequest(tx, request, approved);
   }
-  const judged = await judgeRequest(tx, env, request, active, { scan: gate.on, approval });
+  const judged = await judgeRequest(tx, env, request, active, { scan: scan.on, approval });
   if (judged.verdict.kind === 'pass') {
-    return goPassed(request, judged.verdict.scanId, effects, gate);
+    return goPassed(request, judged.verdict.scanId, effects, scan);
   }
   request = await applyHold(tx, request, judged, judged.verdict, {
     mode: gate.mode,
@@ -754,10 +761,11 @@ export async function gateFlip(
     );
     return { kind: 'held', request: canceled };
   }
+  const scan = await gateScans(tx, gate, input.projectId);
   const active = await activeDeploymentOf(tx, input.projectId);
-  const judged = await judgeRequest(tx, env, request, active, { scan: gate.on, approval });
+  const judged = await judgeRequest(tx, env, request, active, { scan: scan.on, approval });
   if (judged.verdict.kind === 'pass') {
-    return goPassed(request, judged.verdict.scanId, input.effects, gate);
+    return goPassed(request, judged.verdict.scanId, input.effects, scan);
   }
   const held = await applyHold(tx, request, judged, judged.verdict, {
     mode: gate.mode,

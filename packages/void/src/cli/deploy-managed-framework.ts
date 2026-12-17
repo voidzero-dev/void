@@ -162,6 +162,9 @@ export async function runFrameworkDeploy(
       validatedMigrations !== undefined &&
       validatedMigrations.length > 0,
     migrationDialect: dialect,
+    // Always wrap: the wrapper takes the project token that platform binding calls carry before
+    // the framework sees it (record 0103), and answers the readiness probe.
+    readiness: true,
   };
 
   let actualWorkerDir = workerDir;
@@ -176,7 +179,7 @@ export async function runFrameworkDeploy(
     log.info('Worker bundled');
   }
 
-  // Wrap in place, without re-bundling, when internal deploy endpoints are needed.
+  // Wrap in place, without re-bundling.
   const wrapped = needsWrapper(wrapperFeatures);
   if (wrapped) {
     log.step('Generating wrapper...');

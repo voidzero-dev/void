@@ -221,8 +221,8 @@ describe('Sandbox runtime', () => {
       const client = await getSandbox('source');
       expect(await client.snapshot({ name: 'base' })).toBe(snapshot);
       expect(invoke).toHaveBeenCalledWith('snapshot', [{ name: 'base' }]);
-      await getSandbox('copy', { snapshot: 'snap-1', snapshotOnIdle: true });
-      expect(configure).toHaveBeenLastCalledWith({ snapshot: 'snap-1', snapshotOnIdle: true });
+      await getSandbox('copy', { snapshot: 'snap-1' });
+      expect(configure).toHaveBeenLastCalledWith({ snapshot: 'snap-1' });
       await expect(getSandbox('copy', { snapshot: 'not a snapshot id' })).rejects.toThrow(
         'Invalid Sandbox snapshot id.',
       );
@@ -241,6 +241,16 @@ describe('Sandbox runtime', () => {
 });
 
 describe('Sandbox usage-limit rejections', () => {
+  it('explains when the platform turns off Sandbox internet access', async () => {
+    const invoke = vi
+      .fn()
+      .mockRejectedValue(new Error('VOID_SANDBOX_unavailable: internet_disabled'));
+    await envContext.run({ __VOID_SANDBOX: { getSandbox: async () => ({ invoke }) } }, async () => {
+      const op = (await getSandbox()).exec(['work']);
+      await expect(op).rejects.toBeInstanceOf(SandboxUnavailableError);
+      await expect(op).rejects.toThrow('Sandbox internet access is off on this Void platform.');
+    });
+  });
   it('handles a quota on process completion after successful admission', async () => {
     const c = capability();
     c.processInvoke.mockRejectedValue(new Error('VOID_SANDBOX_runtime_budget'));

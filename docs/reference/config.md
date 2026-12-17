@@ -423,6 +423,10 @@ cloudflare: {
 },
 ```
 
+To [keep an existing Worker entrypoint](../integrations/cloudflare.md#keep-your-worker-entrypoint), set `cloudflare.main` to your module path. A detected framework or Void backend takes precedence.
+
+On direct Cloudflare deployments, [`cloudflare.durable_objects.code_update_strategy`](../guide/durable-state.md#deploy-updates-to-active-objects) controls when active objects switch to new code. In deferred mode, `max_delay` accepts 0 to 86400 seconds with millisecond precision.
+
 Void writes a generated Cloudflare config for its tooling and records provisioned resource IDs and append-only migration history in `void.lock.json`. Commit the lock when it changes. Root `wrangler.jsonc` and `wrangler.json` are migrated on `void init` or `void deploy`; Void keeps backup copies under `.void/config-migration/`.
 
 Void sets `assets.run_worker_first` itself for apps that use Void routing, static deploys and Void platforms, so `void.config.ts` can set it only for a framework app on `--platform cloudflare`. See [Static Assets](../guide/edge/static-assets.md#navigation-and-middleware).

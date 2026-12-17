@@ -9,7 +9,7 @@ import {
 } from '@void/platform/installer';
 import type { PlatformRuntimeDatabaseManifest } from '@void/platform/installer';
 import { afterEach, describe, expect, it } from 'vite-plus/test';
-import { createTestPostgres } from '../../../../test/postgres.ts';
+import { createTestPostgres, pgQueryConnection } from '../../../../test/postgres.ts';
 import {
   inspectPlatformDatabaseStateConnection,
   preparePlatformDatabaseConnection,
@@ -30,15 +30,14 @@ describe('platform database migrations', { timeout: 20_000 }, () => {
     { version: '1.14.0', lastMigration: 70, policyMode: 'selected' },
     { version: '1.15.0', lastMigration: 71, policyMode: 'public' },
     { version: '1.15.1', lastMigration: 71, policyMode: 'selected' },
+    { version: '1.17.1', lastMigration: 76, policyMode: 'selected' },
   ])(
     'upgrades a $version database at migration $lastMigration',
     async ({ version, lastMigration, policyMode }) => {
       database = await createTestPostgres();
       const { database: target } = readPlatformRuntimeManifest();
       const directory = getPlatformRuntimeDirectory();
-      const connection = database as unknown as Parameters<
-        typeof preparePlatformDatabaseConnection
-      >[0];
+      const connection = pgQueryConnection(database);
       const migrations = target.migrations.filter(({ index }) => index <= lastMigration);
       const previous = {
         ...target,
@@ -83,9 +82,7 @@ describe('platform database migrations', { timeout: 20_000 }, () => {
     async (version) => {
       database = await createTestPostgres();
       const runtime = readPlatformRuntimeManifest();
-      const connection = database as unknown as Parameters<
-        typeof preparePlatformDatabaseConnection
-      >[0];
+      const connection = pgQueryConnection(database);
       const migrations = runtime.database.migrations.filter((migration) => migration.index < 64);
       const previous = {
         ...runtime.database,
@@ -130,9 +127,7 @@ describe('platform database migrations', { timeout: 20_000 }, () => {
   it('applies and recognizes the complete packaged PostgreSQL schema', async () => {
     database = await createTestPostgres();
     const runtime = readPlatformRuntimeManifest();
-    const connection = database as unknown as Parameters<
-      typeof preparePlatformDatabaseConnection
-    >[0];
+    const connection = pgQueryConnection(database);
 
     const migrated = await preparePlatformDatabaseConnection(
       connection,
@@ -167,9 +162,7 @@ describe('platform database migrations', { timeout: 20_000 }, () => {
   it('applies an attested forward upgrade from an exact schema prefix', async () => {
     database = await createTestPostgres();
     const runtime = readPlatformRuntimeManifest();
-    const connection = database as unknown as Parameters<
-      typeof preparePlatformDatabaseConnection
-    >[0];
+    const connection = pgQueryConnection(database);
     const prefixMigrations = runtime.database.migrations.slice(0, 2);
     const prefixDigest = platformDatabaseSchemaDigest(runtime.database.lineage, prefixMigrations);
     const prefix = {
@@ -220,6 +213,7 @@ describe('platform database migrations', { timeout: 20_000 }, () => {
         schemaDigest: platformDatabaseSchemaDigest(target.lineage, migrations),
       };
       const db = database;
+      const pg = pgQueryConnection(db);
       let replaced = false;
       // The first query comes after the integrity check; replace the file then.
       const connection = {
@@ -231,7 +225,7 @@ describe('platform database migrations', { timeout: 20_000 }, () => {
               'CREATE TABLE "replaced" ("id" integer)',
             );
           }
-          return db.query(sql, values);
+          return pg.query(sql, values);
         },
       } as unknown as Parameters<typeof preparePlatformDatabaseConnection>[0];
 

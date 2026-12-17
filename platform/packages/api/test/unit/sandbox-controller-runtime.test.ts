@@ -130,8 +130,59 @@ describe('trusted Sandbox lifecycle', () => {
       }),
     );
     expect(f.control.reserve).toHaveBeenCalledOnce();
-    expect(f.control.started).toHaveBeenCalledWith('namespace-instance', expect.any(String), true);
+    expect(f.control.started).toHaveBeenCalledWith(
+      'namespace-instance',
+      expect.any(String),
+      true,
+      false,
+    );
     expect(f.data.get('__voidSandboxLease')).toMatchObject({ phase: 'running' });
+  });
+  it('reports the internet access it starts with on every admission call', async () => {
+    const f = fixture();
+    await f.controller.configure({ enableInternet: true });
+    await f.start();
+    await f.controller.alarm();
+    expect(f.control.reserve).toHaveBeenCalledWith('namespace-instance', expect.any(String), true);
+    expect(f.control.started).toHaveBeenCalledWith(
+      'namespace-instance',
+      expect.any(String),
+      true,
+      true,
+    );
+    expect(f.control.heartbeat).toHaveBeenCalledWith(
+      'namespace-instance',
+      expect.any(String),
+      true,
+    );
+    expect(f.container.start).toHaveBeenCalledWith(
+      expect.objectContaining({ enableInternet: true }),
+    );
+  });
+  it('starts with the admitted internet access even if reconfigured during admission', async () => {
+    const f = fixture();
+    f.control.reserve.mockImplementation(async () => {
+      await f.controller.configure({ enableInternet: true });
+      return { ok: true };
+    });
+    await f.start();
+    expect(f.control.reserve).toHaveBeenCalledWith('namespace-instance', expect.any(String), false);
+    expect(f.container.start).toHaveBeenCalledWith(
+      expect.objectContaining({ enableInternet: false }),
+    );
+    await f.controller.alarm();
+    expect(f.control.heartbeat).toHaveBeenCalledWith(
+      'namespace-instance',
+      expect.any(String),
+      false,
+    );
+  });
+  it('tells the app when the platform turns off Sandbox internet access', async () => {
+    const f = fixture();
+    await f.controller.configure({ enableInternet: true });
+    f.control.reserve.mockResolvedValue({ ok: false, reason: 'internet_disabled' });
+    await expect(f.start()).rejects.toThrow('VOID_SANDBOX_unavailable: internet_disabled');
+    expect(f.container.start).not.toHaveBeenCalled();
   });
   it('installs the matching helper into the managed Node image before admitting operations', async () => {
     const f = fixture();
@@ -277,6 +328,7 @@ describe('trusted Sandbox lifecycle', () => {
     expect(f.data.get('__voidSandboxLease')).toEqual({
       generation,
       phase: 'stopped',
+      internet: false,
       admittedAt: expect.any(Number),
     });
     await f.controller.alarm();
@@ -304,6 +356,47 @@ describe('trusted Sandbox lifecycle', () => {
     expect(f.control.reserve).toHaveBeenCalledOnce();
     expect(f.container.setInactivityTimeout).toHaveBeenLastCalledWith(2000 + 60_000);
   });
+  it('never restarts a container with internet access its run was not admitted with', async () => {
+    const f = fixture();
+    await f.start();
+    expect(f.data.get('__voidSandboxLease')).toMatchObject({ phase: 'running', internet: false });
+    // The Durable Object restarts, the app asks for internet access, and the
+    // container dies during the heartbeat that adopts the running lease.
+    const resumed = new SandboxController(f.ctx as never, f.env as never);
+    await resumed.configure({ enableInternet: true });
+    f.control.heartbeat.mockImplementation(async () => {
+      f.container.running = false;
+      return { ok: true };
+    });
+    await resumed.invoke('exec', [['true']]);
+    expect(f.container.start).toHaveBeenCalledTimes(2);
+    expect(f.container.start).toHaveBeenLastCalledWith(
+      expect.objectContaining({ enableInternet: false }),
+    );
+  });
+  it('reports no internet access for a run leased before controllers reported it', async () => {
+    const f = fixture();
+    await f.controller.configure({ enableInternet: true });
+    await f.start();
+    const lease = f.data.get('__voidSandboxLease') as Record<string, unknown>;
+    delete lease.internet;
+    f.data.set('__voidSandboxLease', lease);
+    const resumed = new SandboxController(f.ctx as never, f.env as never);
+    f.control.heartbeat.mockImplementation(async () => {
+      f.container.running = false;
+      return { ok: true };
+    });
+    await resumed.invoke('exec', [['true']]);
+    // The platform refuses an unreported value while the policy is on.
+    expect(f.control.heartbeat).toHaveBeenCalledWith(
+      'namespace-instance',
+      expect.any(String),
+      undefined,
+    );
+    expect(f.container.start).toHaveBeenLastCalledWith(
+      expect.objectContaining({ enableInternet: false }),
+    );
+  });
   it('does not use a long-running monitor that defeats inactivity expiration', async () => {
     const f = fixture();
     await f.start();
@@ -330,6 +423,46 @@ describe('trusted Sandbox lifecycle', () => {
     await f.controller.alarm();
     expect(f.container.running).toBe(false);
     expect(f.control.stopped).toHaveBeenCalledOnce();
+  });
+  it('keeps its alarm armed while running, through holds, until it stops', async () => {
+    vi.useFakeTimers();
+    const f = fixture();
+    await f.controller.configure({ inactivityTimeoutMs: 1000 });
+    const armedFor = () => f.ctx.storage.setAlarm.mock.lastCall?.[0] - Date.now();
+    const arms = () => f.ctx.storage.setAlarm.mock.calls.length;
+    let resolve!: (code: number) => void;
+    f.process.exitCode = new Promise((done) => {
+      resolve = done;
+    });
+    const wire = (await f.start()) as {
+      capability: { invoke(operation: string, args: Array<unknown>): Promise<unknown> };
+    };
+    // Armed by the start.
+    const started = arms();
+    expect(started).toBeGreaterThan(0);
+    expect(armedFor()).toBe(30_000);
+    // Re-armed by an alarm that heartbeats while a wait holds the sandbox.
+    const waiting = wire.capability.invoke('exitCode', []);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await f.controller.alarm();
+    expect(f.control.heartbeat).toHaveBeenCalled();
+    const heartbeat = arms();
+    expect(heartbeat).toBeGreaterThan(started);
+    expect(armedFor()).toBe(30_000);
+    // Still armed once the hold ends, so the sandbox can idle.
+    resolve(0);
+    await waiting;
+    await f.controller.alarm();
+    const released = arms();
+    expect(released).toBeGreaterThan(heartbeat);
+    expect(armedFor()).toBe(30_000);
+    await vi.advanceTimersByTimeAsync(1000);
+    await f.controller.alarm();
+    expect(f.container.running).toBe(false);
+    // Stopped: the alarm is deleted after any arm for final accounting.
+    expect(f.ctx.storage.deleteAlarm.mock.invocationCallOrder.at(-1)).toBeGreaterThan(
+      f.ctx.storage.setAlarm.mock.invocationCallOrder.at(-1)!,
+    );
   });
   it('preserves the idle deadline across a controller restart', async () => {
     vi.useFakeTimers();

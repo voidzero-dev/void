@@ -5,13 +5,13 @@ outline: deep
 
 # Testing
 
-Void apps use [Vitest](https://vitest.dev/). With Vite+, run your tests with:
+Void apps use [Vitest](https://vitest.dev/) through Vite+. Run your tests with:
 
 ```sh
 vp test
 ```
 
-Import `it`, `expect`, and other test APIs from `vite-plus/test`. If you chose Vite instead of Vite+, install `vitest` as a dev dependency and use `vitest` for both the imports and command.
+Import `it`, `expect`, and other test APIs from `vite-plus/test`. If you added Void to an existing project that uses plain Vite, install `vitest` as a dev dependency and use `vitest` for both the imports and command.
 
 Vitest uses your `vite.config.ts`. Imports such as `void/*` and `@schema` work without extra test configuration.
 
@@ -28,7 +28,7 @@ vp build
 vp test run
 ```
 
-With Vite, run `vite build` and then `vitest run`. This works with Void Pages (React, Vue, Svelte and Solid), TanStack Start, React Router and vinext. You can test [prerendered Pages](./ssg.md) with `output: 'static'` alongside dynamic routes. Static sites without a Worker, Node.js, Bun and Deno targets, SvelteKit, Nuxt, Analog and Astro are unsupported.
+This works with Void Pages (React, Vue, Svelte and Solid), TanStack Start, React Router and vinext. You can test [prerendered Pages](./ssg.md) with `output: 'static'` alongside dynamic routes. Static sites without a Worker, Node.js, Bun and Deno targets, SvelteKit, Nuxt, Analog and Astro are unsupported.
 
 For example, in an app with email and password sign-up enabled, protect a profile route with [`requireAuth()`](./auth.md).
 
@@ -287,7 +287,7 @@ it('turns away signed-out users', async () => {
 - Address a room by its route pattern and `params`, as with [`getRoom()`](./websockets.md#server-side-actions). The same params reach the same room.
 - `connect()` runs `onBeforeConnect` and `onConnect`. `user` and `session` set what `getUser()` and `getSession()` return in the room; in an app without auth, `connect()` rejects them. `response` is set when `onBeforeConnect` turns the connection away. When a hook throws, `connect()` rejects with its error.
 - `send()` resolves once the room has handled the event and its replies have arrived. It rejects when `onMessage` throws.
-- `received` lists the events the room sent to the connection, including broadcasts. `closed` holds the code and reason once either side closes the connection.
+- `received` lists the events the room sent to the connection, including broadcasts. [Binary messages](./websockets.md#binary-messages) arrive as a `Uint8Array`, and `send()` takes one. `closed` holds the code and reason once either side closes the connection.
 - `close()` closes from the client side and waits for `onClose`.
 - `room.actions` calls the room's actions the way `getRoom()` does: without a signed-in user, with arguments and results copied.
 - `t.reset()` empties every room's storage and closes open connections with code `1012`, without running `onClose`.

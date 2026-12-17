@@ -18,8 +18,10 @@ import { errorMessage } from '../zero-trust/errors.ts';
 import { installationZeroTrustProtects, readSecurityPolicyLenient } from './policy.ts';
 import {
   readSecurityProjectPolicyOverride,
+  SECURITY_NO_SOURCE_SKIP_REASON,
   SECURITY_NOT_SELECTED_SKIP_REASON,
   SECURITY_PROJECT_POLICY_SKIP_REASON,
+  securityProjectHasNoSource,
 } from './project-policy.ts';
 import {
   SECURITY_PUBLIC_REQUEST_OPEN_STATES,
@@ -184,6 +186,7 @@ async function enqueueInSavepoint(
     .select({
       slug: projects.slug,
       status: projects.status,
+      type: projects.type,
       suspended: users.suspended_reason,
       ztStatus: projectZeroTrust.status,
       desired: projectZeroTrust.desired_protected,
@@ -254,7 +257,10 @@ async function enqueueInSavepoint(
     )
     .limit(1);
   // An open public request makes every live deploy its gate scan (§5.5, D46), whatever
-  // the mode or project rule, and follows the new live deployment.
+  // the mode or project rule, and follows the new live deployment. A static or SPA site
+  // (`projects.type`, set by this cutover) has no source code: its row is skipped
+  // (`no_source`), holds no input, and is no gate scan.
+  const noSource = securityProjectHasNoSource(project.type);
   if (openRequest) {
     await tx
       .update(securityPublicRequests)
@@ -265,19 +271,22 @@ async function enqueueInSavepoint(
       })
       .where(eq(securityPublicRequests.id, openRequest.id));
   }
-  const trigger: SecurityScanTrigger = openRequest ? 'gate' : input.trigger;
+  const gateScan = openRequest !== undefined && !noSource;
+  const trigger: SecurityScanTrigger = gateScan ? 'gate' : input.trigger;
   const override = await readSecurityProjectPolicyOverride(tx, projectId);
   // A skipped row keeps a copy of the code (after the commit), so a later gate scan, rescan
   // or backfill can read this deployment. Under `selected`, an `inherit` project is skipped.
-  const skipReason = openRequest
-    ? null
-    : override === 'never'
-      ? SECURITY_PROJECT_POLICY_SKIP_REASON
-      : policy.mode === 'selected' && override !== 'always'
-        ? SECURITY_NOT_SELECTED_SKIP_REASON
-        : policy.mode === 'public' && isProtected && override !== 'always'
-          ? 'protected'
-          : null;
+  const skipReason = noSource
+    ? SECURITY_NO_SOURCE_SKIP_REASON
+    : openRequest
+      ? null
+      : override === 'never'
+        ? SECURITY_PROJECT_POLICY_SKIP_REASON
+        : policy.mode === 'selected' && override !== 'always'
+          ? SECURITY_NOT_SELECTED_SKIP_REASON
+          : policy.mode === 'public' && isProtected && override !== 'always'
+            ? 'protected'
+            : null;
   const skipped = skipReason !== null;
   const [operation] = await tx
     .select({ prefix: deploymentOperations.input_prefix })
@@ -290,7 +299,7 @@ async function enqueueInSavepoint(
       ),
     )
     .limit(1);
-  const inputPrefix = operation?.prefix ?? null;
+  const inputPrefix = noSource ? null : (operation?.prefix ?? null);
   const scanId = generateId('scan');
   // Coalesce (§6.2): the new row replaces a waiting scan and keeps its place in the
   // queue. A running scan and a local check (M32) are never replaced.
@@ -322,13 +331,17 @@ async function enqueueInSavepoint(
     status,
     status_reason: skipReason,
     trigger,
-    public_request_id: openRequest?.id ?? null,
+    public_request_id: gateScan ? openRequest.id : null,
     input_prefix: inputPrefix,
     policy_mode_at_enqueue: policy.mode,
     public_at_enqueue: !isProtected,
     first_queued_at: skipped ? null : (firstQueuedAt ?? sql`now()`),
     finished_at: skipped ? sql`now()` : null,
   });
+  // Nothing is owed after the commit: no copy, no queue.
+  if (noSource) {
+    return null;
+  }
   return { scanId, projectId, deploymentId, status, trigger, inputPrefix };
 }
 

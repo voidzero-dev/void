@@ -622,7 +622,7 @@ export async function runDeploymentPipeline(input: {
       );
       const missingHashes: Array<string> = [];
       // R2 binding operations count toward a Worker's per-request subrequest
-      // budget. A valid manifest may contain 5,000 assets, so one HEAD per hash
+      // budget. A valid manifest may hold DEPLOY_ASSET_LIMIT assets, so one HEAD per hash
       // can fail a healthy deployment before validation. Inventory the scoped
       // project prefix in paginated calls instead; this runs outside every
       // PostgreSQL transaction and stops as soon as all required hashes appear.
@@ -1177,6 +1177,7 @@ export async function runDeploymentPipeline(input: {
           owner,
           securityScanModules: workerFiles,
           securityScanOriginalSources: originalSources,
+          runDeadline: execution?.deadline,
         });
       }
     } catch (err) {

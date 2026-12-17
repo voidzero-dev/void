@@ -21,13 +21,11 @@ type CloudflareCredentials = Pick<ApiEnv['Bindings'], 'CF_ACCOUNT_ID' | 'CF_API_
 const SNAPSHOT_TTL = sql`interval '30 days'`;
 /** A reservation whose snapshot never committed is dropped after this. */
 const PENDING_TTL = sql`interval '1 hour'`;
+/** How long a refused commit's denial stays readable for the controller's retry. */
+const DENIAL_TTL = sql`interval '1 hour'`;
 const SWEEP_BATCH = 25;
 
-/**
- * Bounds a snapshot a controller reports. The controller already checked the
- * id with the SDK's `isSandboxSnapshotId`, the one rule for snapshot ids, before
- * it commits; this API Worker doesn't load the SDK.
- */
+/** Bounds a snapshot a controller reports, whose id comes from Cloudflare. */
 export function isSandboxSnapshot(value: unknown): value is SandboxSnapshot {
   const handle = value as Partial<SandboxSnapshot> | null;
   return (
@@ -73,23 +71,12 @@ async function lockProjectSnapshots(tx: Pick<Db, 'execute'>, projectId: string):
   );
 }
 
-/** Leaves out the snapshot a new one replaces, which committing the new one deletes. */
-function excludeReplaced(replaces: string | undefined) {
-  return replaces === undefined
-    ? undefined
-    : sql`${sandboxSnapshots.snapshot_id} IS DISTINCT FROM ${replaces}`;
-}
-
-/**
- * Reserves a record within the project's quota (0 means unlimited). The
- * snapshot `replaces` names doesn't count: committing the new one deletes it.
- */
+/** Reserves a record within the project's quota (0 means unlimited). */
 export async function reserveSandboxSnapshot(
   db: Db,
   owner: SandboxSnapshotOwner,
   image: string,
   maxSnapshots: number,
-  replaces?: string,
 ): Promise<SandboxSnapshotReservation> {
   return db.transaction(async (tx) => {
     await lockProjectSnapshots(tx, owner.projectId);
@@ -100,7 +87,6 @@ export async function reserveSandboxSnapshot(
         and(
           eq(sandboxSnapshots.project_id, owner.projectId),
           inArray(sandboxSnapshots.state, ['pending', 'ready']),
-          excludeReplaced(replaces),
         ),
       );
     if (maxSnapshots !== 0 && count >= maxSnapshots) {
@@ -122,8 +108,10 @@ export async function reserveSandboxSnapshot(
 /**
  * Records a taken snapshot within the project's storage quota, or drops the
  * reservation when `snapshot` is null. A snapshot over the quota is deleted.
- * The snapshot `replaces` names doesn't count toward the quota, and is marked
- * for deletion in the same transaction that records the new one.
+ *
+ * Committing the same snapshot again returns the first commit's outcome, so
+ * a controller whose commit timed out after the platform recorded it can
+ * retry and still learn it succeeded.
  */
 export async function commitSandboxSnapshot(
   db: Db,
@@ -132,14 +120,13 @@ export async function commitSandboxSnapshot(
   reservation: string,
   snapshot: SandboxSnapshot | null,
   maxBytes: number,
-  replaces?: string,
 ): Promise<SandboxControlResult> {
-  const reserved = and(
+  const ours = and(
     eq(sandboxSnapshots.id, reservation),
     eq(sandboxSnapshots.project_id, owner.projectId),
     eq(sandboxSnapshots.deployment_id, owner.deploymentId),
-    eq(sandboxSnapshots.state, 'pending'),
   );
+  const reserved = and(ours, eq(sandboxSnapshots.state, 'pending'));
   if (snapshot === null) {
     await db.delete(sandboxSnapshots).where(reserved);
     return { ok: true };
@@ -150,11 +137,7 @@ export async function commitSandboxSnapshot(
       .select({ total: sql<number>`coalesce(sum(${sandboxSnapshots.size}), 0)::bigint` })
       .from(sandboxSnapshots)
       .where(
-        and(
-          eq(sandboxSnapshots.project_id, owner.projectId),
-          eq(sandboxSnapshots.state, 'ready'),
-          excludeReplaced(replaces),
-        ),
+        and(eq(sandboxSnapshots.project_id, owner.projectId), eq(sandboxSnapshots.state, 'ready')),
       );
     const overQuota = maxBytes !== 0 && Number(total) + snapshot.size > maxBytes;
     const [row] = await tx
@@ -169,28 +152,32 @@ export async function commitSandboxSnapshot(
       })
       .where(reserved)
       .returning({ id: sandboxSnapshots.id });
-    if (row && !overQuota && replaces !== undefined && replaces !== snapshot.id) {
-      await tx
-        .update(sandboxSnapshots)
-        .set({ state: 'deleting' })
-        .where(
-          and(
-            eq(sandboxSnapshots.project_id, owner.projectId),
-            eq(sandboxSnapshots.snapshot_id, replaces),
-            eq(sandboxSnapshots.state, 'ready'),
-          ),
-        );
-    }
     return { row, overQuota };
   });
   if (!row) {
-    return { ok: false, reason: 'unavailable' };
+    // A retry of a commit that already landed.
+    const [committed] = await db
+      .select({ state: sandboxSnapshots.state })
+      .from(sandboxSnapshots)
+      .where(and(ours, eq(sandboxSnapshots.snapshot_id, snapshot.id)))
+      .limit(1);
+    if (committed?.state === 'ready') {
+      return { ok: true };
+    }
+    return { ok: false, reason: committed?.state === 'deleting' ? 'snapshots' : 'unavailable' };
   }
   if (!overQuota) {
     return { ok: true };
   }
+  // The row stays `deleting`, which counts toward neither limit, so a commit
+  // retried after a lost reply still answers `snapshots`. Once Cloudflare
+  // confirms the delete, the row only has to outlast that retry: the sweep
+  // drops it on expiry without another delete. Otherwise the sweep retries.
   if (await deleteCloudflareSnapshot(env, snapshot.id).catch(() => false)) {
-    await db.delete(sandboxSnapshots).where(eq(sandboxSnapshots.id, row.id));
+    await db
+      .update(sandboxSnapshots)
+      .set({ expires_at: sql`now() + ${DENIAL_TTL}` })
+      .where(eq(sandboxSnapshots.id, row.id));
   }
   return { ok: false, reason: 'snapshots' };
 }
@@ -272,7 +259,15 @@ export async function sweepSandboxSnapshots(db: Db, env: CloudflareCredentials):
   const deleting = await db
     .select({ id: sandboxSnapshots.id, snapshotId: sandboxSnapshots.snapshot_id })
     .from(sandboxSnapshots)
-    .where(eq(sandboxSnapshots.state, 'deleting'))
+    // A row that expires within the denial window needs no delete: either
+    // Cloudflare confirmed it, or it expires there too. A reservation that
+    // project deletion marked has no expiry and no snapshot yet.
+    .where(
+      and(
+        eq(sandboxSnapshots.state, 'deleting'),
+        sql`(${sandboxSnapshots.expires_at} IS NULL OR ${sandboxSnapshots.expires_at} > now() + ${DENIAL_TTL})`,
+      ),
+    )
     .orderBy(asc(sandboxSnapshots.created_at))
     .limit(SWEEP_BATCH);
   for (const row of deleting) {

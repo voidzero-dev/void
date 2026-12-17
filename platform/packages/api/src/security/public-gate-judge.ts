@@ -9,8 +9,7 @@
  *   scan waiting or running ───────────────────► waiting_scan
  *   no scan of the live deployment             ► queue one (input kept) | needs_deploy
  *   scan ended, not succeeded                  ► held_no_result: ask again queues one more
- *                                                 (input gone, or input_missing outside a static
- *                                                 site: needs_deploy);
+ *                                                 (input gone or input_missing: needs_deploy);
  *                                                 unproven `fixed` claims listed as blockers
  *   succeeded + unproven `fixed` claim ────────► needs_deploy
  *   succeeded + backlog ───────────────────────► waiting_scan, queue the next gate scan
@@ -46,8 +45,6 @@ export type GateJudgeInput = Readonly<{
   /** The newest target scan, not superseded nor skipped by protection, project rule or selection. */
   scan: GateScanFacts | null;
   hasInput: boolean;
-  /** A static or SPA site: its assets are its code, so an `input_missing` scan does not need a deploy. */
-  assetsOnly: boolean;
   urgent: ReadonlyArray<string>;
   /** `fixed` critical/high claims no clean scan of the live code has checked, as `F-n`. */
   unproven: ReadonlyArray<string>;
@@ -133,7 +130,7 @@ export function judgeGate(input: GateJudgeInput): GateVerdict {
   if (scan.status !== 'succeeded') {
     // Unproven `fixed` claims still block (spec §4, gate blocker): listed with the hold.
     const blockers = { blockers: input.unproven };
-    if (scan.status === 'failed' && scan.statusReason === 'input_missing' && !input.assetsOnly) {
+    if (scan.status === 'failed' && scan.statusReason === 'input_missing') {
       return hold('needs_deploy', 'input_missing', scan, blockers);
     }
     // Asking again cannot scan code that is gone: only a deploy moves it on (edge #54).

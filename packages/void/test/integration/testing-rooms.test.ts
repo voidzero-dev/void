@@ -23,6 +23,11 @@ declare module 'void/routes' {
         token: (context: RoomActionContext) => string;
       };
     };
+    '/testing-bytes': {
+      params: Record<never, never>;
+      client: Uint8Array | { type: 'echo'; bytes: Array<number> };
+      server: Uint8Array | { type: 'received'; bytes: Array<number> };
+    };
     '/testing/[room]': {
       params: { room: string };
       client: { type: 'say'; text: string };
@@ -155,6 +160,28 @@ export default defineRoom({
 });
 `;
 
+// Bytes go to every other connection, and the sender hears back what the room received.
+const bytesRoom = `import { array, instance, literal, number, object, union } from 'valibot';
+import { defineRoom } from 'void/ws';
+
+const message = union([instance(Uint8Array), object({ type: literal('echo'), bytes: array(number()) })]);
+
+export default defineRoom({
+  messages: {
+    client: message,
+    server: union([instance(Uint8Array), object({ type: literal('received'), bytes: array(number()) })]),
+  },
+  async onMessage(ctx, event) {
+    if (event instanceof Uint8Array) {
+      await ctx.room.broadcast(event, [ctx.connection.id]);
+      await ctx.connection.send({ type: 'received', bytes: [...event] });
+    } else {
+      await ctx.connection.send(new Uint8Array(event.bytes));
+    }
+  },
+});
+`;
+
 const ada = {
   id: 'u1',
   name: 'Ada',
@@ -192,6 +219,7 @@ beforeAll(async () => {
     'CREATE TABLE notes (id INTEGER PRIMARY KEY, room TEXT NOT NULL, text TEXT NOT NULL);\n',
   );
   writeFileSync(join(root, 'routes/testing/[room].ws.ts'), room);
+  writeFileSync(join(root, 'routes/testing-bytes.ws.ts'), bytesRoom);
   t = await createTestEnv({ root, rooms: true });
 }, 60_000);
 beforeEach(() => t.reset());
@@ -261,6 +289,21 @@ describe('TestEnv.room()', () => {
     expect(await lobby.actions.stats()).toMatchObject({ notes: [], lastClose: 1007 });
   });
 
+  it('sends and receives bytes, as connect() does', async () => {
+    const bytes = t.room('/testing-bytes');
+    const sender = await bytes.connect();
+    const peer = await bytes.connect();
+
+    await sender.send(new Uint8Array([0, 255]));
+    await sender.send({ type: 'echo', bytes: [1, 2] });
+
+    expect(sender.received).toEqual([
+      { type: 'received', bytes: [0, 255] },
+      new Uint8Array([1, 2]),
+    ]);
+    expect(peer.received).toEqual([new Uint8Array([0, 255])]);
+  });
+
   it('returns the onBeforeConnect response', async () => {
     const lobby = t.room('/testing/[room]', { params: { room: 'lobby' } });
     const rejected = await lobby.connect({ request: new Request('https://example.com/?banned') });
@@ -313,7 +356,9 @@ describe('TestEnv.room()', () => {
 
   describe('after the room hibernates', () => {
     const hibernate = async () => {
-      const [route] = analyzeApplicationSync(root, { config: readConfig(root) }).websockets;
+      const [route] = analyzeApplicationSync(root, { config: readConfig(root) }).websockets.filter(
+        (websocket) => websocket.pattern.startsWith('/testing/'),
+      );
       await testEnvMiniflare.get(t)?.unsafeEvictDurableObject('', route.className, {
         name: 'room=lobby',
         webSockets: 'hibernate',
@@ -462,7 +507,7 @@ describe('TestEnv.room()', () => {
   it('throws for a path with no room', () => {
     const path: string = '/testing/[nope]';
     expect(() => t.room(path as TestRoomPath)).toThrow(
-      'testing: No room matches "/testing/[nope]". The app\'s rooms are /testing/[room].',
+      'testing: No room matches "/testing/[nope]". The app\'s rooms are /testing-bytes, /testing/[room].',
     );
   });
 

@@ -111,8 +111,27 @@ describe('Sandbox snapshot store', () => {
     expect(await take(identity, 'snap-1', 15 * GB)).toEqual({ ok: true });
     expect(await take(identity, 'snap-2', 6 * GB)).toEqual({ ok: false, reason: 'snapshots' });
     expect(deleted).toEqual(['snap-2']);
-    const rows = await env.db.select().from(sandboxSnapshots);
-    expect(rows.map((row) => row.snapshot_id)).toEqual(['snap-1']);
+    // Its row stays `deleting` long enough for a retried commit to read the
+    // denial. Cloudflare confirmed the delete, so the sweep doesn't repeat it.
+    const rows = () =>
+      env.db
+        .select({ id: sandboxSnapshots.snapshot_id, state: sandboxSnapshots.state })
+        .from(sandboxSnapshots)
+        .orderBy(sandboxSnapshots.snapshot_id);
+    expect(await rows()).toEqual([
+      { id: 'snap-1', state: 'ready' },
+      { id: 'snap-2', state: 'deleting' },
+    ]);
+    await sweepSandboxSnapshots(env.db, env);
+    expect(deleted).toEqual(['snap-2']);
+    expect(await rows()).toHaveLength(2);
+    await env.db
+      .update(sandboxSnapshots)
+      .set({ expires_at: sql`now() - interval '1 second'` })
+      .where(eq(sandboxSnapshots.snapshot_id, 'snap-2'));
+    await sweepSandboxSnapshots(env.db, env);
+    expect(deleted).toEqual(['snap-2']);
+    expect(await rows()).toEqual([{ id: 'snap-1', state: 'ready' }]);
   });
 
   it('never lets concurrent commits pass the storage limit', async () => {
@@ -136,47 +155,39 @@ describe('Sandbox snapshot store', () => {
     expect(results.filter((result) => result.ok)).toHaveLength(1);
   });
 
-  it("doesn't count the idle snapshot a new one replaces against either limit", async () => {
+  it('returns the first outcome when a controller repeats a commit', async () => {
     const identity = await owner();
     snapshotApi();
-    const first = await reserveSandboxSnapshot(env.db, identity, IMAGE, 1);
-    if (!first.ok) {
-      throw new Error('reserve denied');
-    }
-    await commitSandboxSnapshot(
-      env.db,
-      env,
-      identity,
-      first.reservation,
-      { id: 'idle-1', size: 10 * GB },
-      15 * GB,
-    );
-    expect(await reserveSandboxSnapshot(env.db, identity, IMAGE, 1)).toEqual({
-      ok: false,
-      reason: 'snapshots',
-    });
-    const next = await reserveSandboxSnapshot(env.db, identity, IMAGE, 1, 'idle-1');
-    if (!next.ok) {
-      throw new Error('replacing reserve denied');
-    }
-    expect(
-      await commitSandboxSnapshot(
-        env.db,
-        env,
-        identity,
-        next.reservation,
-        { id: 'idle-2', size: 10 * GB },
-        15 * GB,
-        'idle-1',
-      ),
-    ).toEqual({ ok: true });
+    const commit = async (id: string, size: number) => {
+      const reserved = await reserveSandboxSnapshot(env.db, identity, IMAGE, 0);
+      if (!reserved.ok) {
+        throw new Error('reserve denied');
+      }
+      const again = () =>
+        commitSandboxSnapshot(env.db, env, identity, reserved.reservation, { id, size }, 15 * GB);
+      return [await again(), await again()];
+    };
+    // A controller whose commit timed out after the platform recorded it.
+    expect(await commit('snap-1', 10 * GB)).toEqual([{ ok: true }, { ok: true }]);
+    // One over the storage limit stays refused, whether Cloudflare deleted it
+    // at once or can't yet. Its row waits for the sweep either way.
+    expect(await commit('snap-2', 10 * GB)).toEqual([
+      { ok: false, reason: 'snapshots' },
+      { ok: false, reason: 'snapshots' },
+    ]);
+    snapshotApi(() => 409);
+    expect(await commit('snap-3', 10 * GB)).toEqual([
+      { ok: false, reason: 'snapshots' },
+      { ok: false, reason: 'snapshots' },
+    ]);
     const rows = await env.db
       .select({ id: sandboxSnapshots.snapshot_id, state: sandboxSnapshots.state })
       .from(sandboxSnapshots)
       .orderBy(sandboxSnapshots.snapshot_id);
     expect(rows).toEqual([
-      { id: 'idle-1', state: 'deleting' },
-      { id: 'idle-2', state: 'ready' },
+      { id: 'snap-1', state: 'ready' },
+      { id: 'snap-2', state: 'deleting' },
+      { id: 'snap-3', state: 'deleting' },
     ]);
   });
 

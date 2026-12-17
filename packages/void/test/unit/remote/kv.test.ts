@@ -1,7 +1,11 @@
 import { describe, it, expect, vi, afterEach } from 'vite-plus/test';
+
+vi.mock('cloudflare:workers', () => ({ env: {} }));
+
+import { createKV } from '../../../src/runtime/kv/index.ts';
 import { createBindingHandler } from '../../../src/runtime/remote/binding-handler.ts';
 import { ProxyClient } from '../../../src/runtime/remote/client.ts';
-import { ProxyKVNamespace } from '../../../src/runtime/remote/kv.ts';
+import { PROXY_KV_READS_IN_FLIGHT, ProxyKVNamespace } from '../../../src/runtime/remote/kv.ts';
 
 function createClient() {
   return new ProxyClient('https://proxy.void.cloud', 'jwt-token', 'proj_1');
@@ -126,6 +130,69 @@ describe('ProxyKVNamespace', () => {
       const call = vi.mocked(globalThis.fetch).mock.calls[0] as [string, RequestInit];
       const body = JSON.parse(String(call[1].body));
       expect(body.type).toBe('json');
+    });
+
+    it('reads many keys through void/kv, with missing keys as null', async () => {
+      const authors = createKV(connectNamespace() as unknown as KVNamespace).map<{
+        name: string;
+      }>('authors');
+      await authors.put('alice', { name: 'Alice' });
+      await authors.put('bob', { name: 'Bob' });
+
+      expect(await authors.get(['alice', 'missing', 'bob'])).toEqual(
+        new Map([
+          ['alice', { name: 'Alice' }],
+          ['missing', null],
+          ['bob', { name: 'Bob' }],
+        ]),
+      );
+    });
+
+    it('limits proxy requests in flight across every batch of a void/kv many-key read', async () => {
+      let inFlight = 0;
+      let mostInFlight = 0;
+      globalThis.fetch = vi.fn(async (_input, init) => {
+        inFlight++;
+        mostInFlight = Math.max(mostInFlight, inFlight);
+        await new Promise((resolve) => {
+          setTimeout(resolve, 1);
+        });
+        inFlight--;
+        const { key } = JSON.parse(String(init?.body)) as { key: string };
+        return Response.json(key.endsWith('7') ? null : `value of ${key}`);
+      }) as typeof fetch;
+      // Three 100-key batches from the KV client, which read in parallel.
+      const keys = Array.from({ length: 250 }, (_, i) => `k${i}`);
+      const proxy = new ProxyKVNamespace(createClient(), 'KV');
+
+      const values = await createKV(proxy as unknown as KVNamespace).get<string>(keys);
+
+      expect(mostInFlight).toBe(PROXY_KV_READS_IN_FLIGHT);
+      expect([...values.keys()]).toEqual(keys);
+      expect(values.get('k0')).toBe('value of k0');
+      expect(values.get('k17')).toBeNull();
+      expect(values.get('k249')).toBe('value of k249');
+    });
+
+    it('reads a repeated key once, keeping the first position', async () => {
+      const fetchMock = mockFetch('value');
+
+      const values = await new ProxyKVNamespace(createClient(), 'KV').get(['a', 'b', 'a']);
+
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect([...values.keys()]).toEqual(['a', 'b']);
+    });
+
+    it('reads many keys as JSON', async () => {
+      const kv = connectNamespace();
+      await kv.put('count', '12');
+
+      expect(await kv.get<number>(['count', 'missing'], 'json')).toEqual(
+        new Map([
+          ['count', 12],
+          ['missing', null],
+        ]),
+      );
     });
   });
 

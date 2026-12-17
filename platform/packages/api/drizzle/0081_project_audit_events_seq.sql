@@ -1,0 +1,3 @@
+DROP INDEX "idx_project_audit_events_project_created";--> statement-breakpoint
+ALTER TABLE "project_audit_events" ADD COLUMN "seq" bigint NOT NULL GENERATED ALWAYS AS IDENTITY (sequence name "project_audit_events_seq" INCREMENT BY 1 MINVALUE 1 MAXVALUE 9223372036854775807 START WITH 1 CACHE 1);--> statement-breakpoint
+CREATE INDEX "idx_project_audit_events_project_created" ON "project_audit_events" USING btree ("project_id","created_at","seq");

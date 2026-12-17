@@ -16,33 +16,21 @@ import type {
   SandboxSnapshotOptions,
 } from 'void/_sandbox-container';
 import type { SandboxControlResult as Admission } from './sandbox-concurrency-counter.ts';
+import type { SandboxControl } from './sandbox-control.ts';
 import { downloadSandboxHelper } from './sandbox-helper.ts';
-import type { SandboxSnapshotReservation } from './sandbox-snapshots.ts';
-type Control = {
-  reserve(instanceId: string, generation: string): Promise<Admission>;
-  /** `reused` says `reserve` was admitted within the reuse window. */
-  started(instanceId: string, generation: string, reused?: boolean): Promise<Admission>;
-  heartbeat(instanceId: string, generation: string): Promise<Admission>;
-  stopped(instanceId: string, generation: string): Promise<void>;
-  sandboxHelper(): Promise<Uint8Array<ArrayBuffer>>;
-  /**
-   * Checks the project's snapshot quota and reserves a record. The snapshot
-   * a new idle snapshot `replaces` doesn't count.
-   */
-  reserveSnapshot(image: string, replaces?: string): Promise<SandboxSnapshotReservation>;
-  /**
-   * Records a taken snapshot, or drops the reservation when `snapshot` is
-   * null. Recording it marks the snapshot it `replaces` for deletion.
-   */
-  commitSnapshot(
-    reservation: string,
-    snapshot: SandboxSnapshot | null,
-    replaces?: string,
-  ): Promise<Admission>;
-  /** Allows a restore only of this project's snapshot of the same image. */
-  authorizeSnapshot(id: string, image: string): Promise<Admission>;
-  deleteSnapshot(id: string): Promise<Admission>;
-};
+/** What the controller calls on the platform's private `SandboxControl` entrypoint. */
+type Control = Pick<
+  SandboxControl,
+  | 'reserve'
+  | 'started'
+  | 'heartbeat'
+  | 'stopped'
+  | 'sandboxHelper'
+  | 'reserveSnapshot'
+  | 'commitSnapshot'
+  | 'authorizeSnapshot'
+  | 'deleteSnapshot'
+>;
 type ControllerEnv = {
   SANDBOX: DurableObjectNamespace<SandboxController>;
   __VOID_SANDBOX_CONTROL: Control;
@@ -50,12 +38,15 @@ type ControllerEnv = {
   __VOID_SANDBOX_INSTANCE?: SandboxInstance;
 };
 /**
- * The controller's admission record for one run. `admittedAt` is the last
+ * The controller's admission record for one run. `internet` is the internet
+ * access the platform admitted the run with. `admittedAt` is the last
  * successful admission check.
  */
 type Lease = {
   generation: string;
   phase: 'pending' | 'running' | 'stopped';
+  /** Missing on leases from controllers that didn't report it. */
+  internet?: boolean;
   admittedAt?: number;
 };
 const LEASE_KEY = '__voidSandboxLease';
@@ -75,6 +66,11 @@ let helperBytes: Uint8Array<ArrayBuffer> | undefined;
 
 const DENIALS = new Set(['concurrency', 'runtime_budget', 'snapshots', 'snapshot_unavailable']);
 function denied(reason: string): Error {
+  // App SDKs before this reason map any `VOID_SANDBOX_unavailable` message to
+  // SandboxUnavailableError, so they still get the documented error.
+  if (reason === 'internet_disabled') {
+    return new Error('VOID_SANDBOX_unavailable: internet_disabled');
+  }
   return new Error(`VOID_SANDBOX_${DENIALS.has(reason) ? reason : 'unavailable'}`);
 }
 async function bounded<T>(operation: Promise<T>, ms = CONTROL_TIMEOUT_MS): Promise<T> {
@@ -169,6 +165,10 @@ export default class SandboxDefaultEntrypoint extends SandboxService {
  */
 export class SandboxController extends SandboxContainer<ControllerEnv> {
   #finishing: Promise<void> | undefined;
+  // The current run's admitted internet access. `configure()` can change the
+  // options while admission waits on the platform, so the container starts
+  // with what was admitted.
+  #internet: boolean | undefined;
 
   async #lease(): Promise<Lease | undefined> {
     return this.ctx.storage.get<Lease>(LEASE_KEY);
@@ -177,6 +177,7 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
     await this.ctx.storage.put(LEASE_KEY, {
       generation: lease.generation,
       phase: lease.phase,
+      internet: lease.internet,
       admittedAt: lease.admittedAt,
     } satisfies Lease);
   }
@@ -199,8 +200,13 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
               this.ctx.id.toString(),
               lease.generation,
               reused,
+              lease.internet,
             )
-          : this.env.__VOID_SANDBOX_CONTROL[method](this.ctx.id.toString(), lease.generation),
+          : this.env.__VOID_SANDBOX_CONTROL[method](
+              this.ctx.id.toString(),
+              lease.generation,
+              lease.internet,
+            ),
       );
     } catch (error) {
       if (method === 'heartbeat' && Date.now() - (lease.admittedAt ?? 0) < ADMISSION_GRACE_MS) {
@@ -224,11 +230,17 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
     return this.image === 'cloudflare/debian-trixie' ? ['sleep', 'infinity'] : undefined;
   }
   protected override instanceType: SandboxInstance = 'lite';
+  // Only an admitted run's value, never the app's options: a container can
+  // also restart while an adopted run is admitted.
+  protected override get enableInternet(): boolean {
+    return this.#internet ?? false;
+  }
 
   protected override async beforeStart(): Promise<void> {
     this.instanceType = this.env.__VOID_SANDBOX_INSTANCE ?? 'lite';
     let lease = await this.#lease();
     if (lease?.phase === 'running' && this.container.running) {
+      this.#internet = lease.internet ?? false;
       await this.#saveLease(await this.#admit('heartbeat', lease));
       await this.armAlarm();
       return;
@@ -243,7 +255,8 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
     if (this.container.running) {
       await this.container.destroy();
     }
-    lease = { generation: crypto.randomUUID(), phase: 'pending' };
+    lease = { generation: crypto.randomUUID(), phase: 'pending', internet: super.enableInternet };
+    this.#internet = lease.internet;
     await this.#saveLease(lease);
     // A start that dies before it finishes still releases its reservation.
     await this.armAlarm();
@@ -270,12 +283,9 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
   get #snapshotImage(): string {
     return this.env.__VOID_SANDBOX_IMAGE ?? this.image;
   }
-  protected override async takeSnapshot(
-    options: SandboxSnapshotOptions,
-    replaces?: string,
-  ): Promise<SandboxSnapshot> {
+  protected override async takeSnapshot(options: SandboxSnapshotOptions): Promise<SandboxSnapshot> {
     const control = this.env.__VOID_SANDBOX_CONTROL;
-    const reserved = await bounded(control.reserveSnapshot(this.#snapshotImage, replaces));
+    const reserved = await bounded(control.reserveSnapshot(this.#snapshotImage));
     if (!reserved.ok) {
       throw denied(reserved.reason);
     }
@@ -286,9 +296,11 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
       await bounded(control.commitSnapshot(reserved.reservation, null)).catch(() => {});
       throw error;
     }
-    const committed = await bounded(
-      control.commitSnapshot(reserved.reservation, snapshot, replaces),
-    );
+    // A commit can time out after the platform recorded it. A repeated commit
+    // returns the first one's outcome, so retry once rather than lose a
+    // snapshot that exists and counts toward the project's limits.
+    const commit = () => bounded(control.commitSnapshot(reserved.reservation, snapshot));
+    const committed = await commit().catch(commit);
     if (!committed.ok) {
       throw denied(committed.reason);
     }
@@ -299,9 +311,6 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
       this.env.__VOID_SANDBOX_CONTROL.authorizeSnapshot(id, this.#snapshotImage),
     );
     return result.ok;
-  }
-  protected override async discardSnapshot(id: string): Promise<void> {
-    await bounded(this.env.__VOID_SANDBOX_CONTROL.deleteSnapshot(id));
   }
   /**
    * The platform keeps one verified copy of the helper. An older platform

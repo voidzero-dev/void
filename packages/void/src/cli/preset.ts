@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join, relative, resolve } from 'pathslash';
+import type { ApplicationAnalysis } from '../application-analysis.ts';
 import type { Framework } from '../plugin-inference.ts';
 import { readProjectPaths } from '../project-paths.ts';
 import {
@@ -476,6 +477,17 @@ export function hasBackendFiles(root: string): boolean {
   return !backendSources(root).next().done;
 }
 
+/** An explicit Worker entry owns its handlers only when Void has none to generate. */
+export function usesWorkerEntry(app: ApplicationAnalysis): boolean {
+  return (
+    !!app.config.cloudflare?.main &&
+    !app.framework &&
+    !app.authEnabled &&
+    !app.durableObjects.length &&
+    !hasBackendFiles(app.root)
+  );
+}
+
 function* backendSources(root: string): Generator<string> {
   const paths = readProjectPaths(root);
   for (const dir of [
@@ -489,6 +501,9 @@ function* backendSources(root: string): Generator<string> {
     if (existsSync(dir)) {
       yield relative(root, dir) + '/';
     }
+  }
+  if (paths.workerExports) {
+    yield relative(root, paths.workerExports);
   }
   const ssrEntry = getSsrServerEntryPath(root, paths);
   if (ssrEntry) {

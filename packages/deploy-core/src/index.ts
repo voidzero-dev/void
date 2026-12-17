@@ -9,6 +9,7 @@ export {
 } from './storage.ts';
 
 export {
+  ARTIFACTS_MANIFEST_VERSION,
   BROWSER_MANIFEST_VERSION,
   DURABLE_OBJECTS_MANIFEST_VERSION,
   FLAGS_MANIFEST_VERSION,
@@ -313,6 +314,11 @@ export type DeployManifest = {
     versionMetadata?: string;
     /** Provisions the FLAGS binding on a manifest v8 Worker. */
     flagship?: true;
+    /**
+     * Cloudflare Artifacts binding names. Each is bound to its own namespace for the project.
+     * Requires manifest version 11 or later.
+     */
+    artifacts?: Array<string>;
   };
   migrations?: {
     dialect: 'sqlite' | 'postgresql' | 'mysql';
@@ -440,6 +446,8 @@ export type {
 } from './artifact.ts';
 export {
   DEPLOY_ARTIFACT_VERSION,
+  DEPLOY_ASSET_LIMIT,
+  DEPLOY_UPLOAD_URLS_BATCH_LIMIT,
   createDeployArtifact,
   createDeployUploadPayload,
 } from './artifact.ts';

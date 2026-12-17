@@ -7,6 +7,8 @@ export type WorkerVersion = Readonly<{
     created_on: string;
     author_email: string;
   };
+  /** `workers/tag` is the platform release on hosted dispatch versions from the header strip on. */
+  annotations?: Readonly<{ 'workers/tag'?: string }>;
 }>;
 
 type DeploymentVersionEntry = Readonly<{

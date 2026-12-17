@@ -9,7 +9,7 @@ Use a Cloudflare Sandbox to run commands, work with files, and connect to server
 
 ## Requirements
 
-Cloudflare deployments require [Workers Paid](https://dash.cloudflare.com/?to=/:account/workers/plans) and Containers access. Run Docker for local development and direct deployments that build an image. A team platform's runtime token needs Account / Containers: Edit and Account / Cloudchamber: Edit.
+Cloudflare deployments require [Workers Paid](https://dash.cloudflare.com/?to=/:account/workers/plans) and Containers access. Direct deployments that build an image need Docker. Locally, `void dev` runs without Docker, but sandboxes need it; see [Local development](#local-development). A team platform's runtime token needs Account / Containers: Edit and Account / Cloudchamber: Edit.
 
 ## Run a command
 
@@ -28,6 +28,24 @@ export const POST = defineHandler(async (c) => {
 ```
 
 Importing from `void/sandbox` enables the required resources. Local development, direct Cloudflare deployments, and team platforms share the same runtime API.
+
+## Local development
+
+Sandboxes run in a container that `void dev` builds with Docker. Start Docker before the dev server to use them.
+
+Without Docker, `void dev` still starts, and the rest of the app works as usual, so you can work on other routes and run its tests. The dev server prints this at startup:
+
+```txt
+[void] Docker isn't running, so sandboxes are unavailable. Start Docker and restart the dev server to use them.
+```
+
+Each `getSandbox()` call then rejects with `SandboxUnavailableError`:
+
+```txt
+SandboxUnavailableError: Docker isn't running, so sandboxes are unavailable in the dev server. Start Docker and restart the dev server.
+```
+
+Start Docker and restart the dev server to use sandboxes again.
 
 ## Runtime API
 
@@ -71,7 +89,9 @@ export const GET = defineHandler(async (c) => {
 
 Managed WebSockets need an upgraded platform and a fresh deployment. Upgrade the platform with `void platform upgrade`, then redeploy the app. Until then, a platform that hasn't been upgraded answers WebSocket upgrades with a plain `404 Not found` response, and deployments made before the upgrade reject them with `SandboxUnavailableError`.
 
-`getSandbox()` options include `inactivityTimeoutMs` (default ten minutes, maximum six hours), `enableInternet` (default `false`), string `labels`, and the [snapshot](#snapshots) options `snapshot` and `snapshotOnIdle`. Internet access, labels and snapshots take effect on the next container start. `binding` selects a custom native binding; managed platforms use the configured binding.
+`getSandbox()` options include `inactivityTimeoutMs` (default ten minutes, maximum six hours), `enableInternet` (default `false`), string `labels`, and [`snapshot`](#snapshots). Internet access, labels and snapshots take effect on the next container start. `binding` selects a custom native binding; managed platforms use the configured binding.
+
+A Void platform can turn off Sandbox internet access with its [outbound network policy](./platform/administration/operations.md#outbound-sandboxes). On such a platform, calls to a Sandbox started with `enableInternet: true` reject with `SandboxUnavailableError`. Start it without `enableInternet`. If the platform turned the policy on after your last deploy, your Sandboxes are refused until you redeploy, and `void project status` says so.
 
 For code that runs on both deployment targets, use `getSandbox()`. Direct access through `c.env.SANDBOX` is available only on local and native Cloudflare deployments.
 
@@ -117,15 +137,15 @@ A Sandbox stops once it has been idle for `inactivityTimeoutMs`. It is in use wh
 
 Output alone doesn't count, even output your app reads. When you stream a long command's output, also await `process.exitCode` to keep the Sandbox running. Dropping the process without awaiting it ends that use. The timeout starts again when the last use ends.
 
-Native and managed deployments follow these rules alike. Native deployments used to rely only on Cloudflare's [container inactivity timeout](https://developers.cloudflare.com/durable-objects/api/container/), where output nobody read kept a container running. Cloudflare's timeout now stays as a backstop, one minute after Void's.
+Native and managed deployments follow these rules alike. Cloudflare's [container inactivity timeout](https://developers.cloudflare.com/durable-objects/api/container/) stays as a backstop, one minute after Void's.
 
 ## State persistence
 
-`getSandbox(id)` selects the same Durable Object for that ID in every deployment of the app, so a redeploy keeps running Sandboxes. A deploy or rollback that changes the Sandbox image or instance type restarts running containers; use [snapshots](#snapshots) to keep files across it. On a managed platform the change happens when the deploy uploads, before it goes live, because prerendering may already use Sandboxes. If the deploy fails or is canceled, the platform moves running Sandboxes back to the live deployment's image.
+`getSandbox(id)` selects the same Durable Object for that ID in every deployment of the app, so a redeploy keeps running Sandboxes. A deploy or rollback that changes the Sandbox image or instance type restarts running containers when it goes live; use [snapshots](#snapshots) to keep files across it. On a managed platform, so does the first deploy after a platform upgrade that changes the Sandbox controller. Such a deploy prerenders with Sandboxes of its own, which start empty and are deleted after the deploy goes live or fails. A deploy that fails or is canceled before it goes live leaves running Sandboxes alone. One that fails while going live can restart them twice: onto its image, then back.
 
-On a managed platform, each project has one Sandbox controller, created by its first Sandbox deploy. After a platform upgrade, the next deploy keeps the live deployment's Sandboxes. Deployments from before the upgrade keep their own Sandboxes until they're evicted, so rolling back to one reconnects to those.
+On a managed platform, each project has one Sandbox controller, created by its first Sandbox deploy. After a platform upgrade, the next deploy keeps the live deployment's Sandboxes and their Durable Object storage, though their containers restart if the upgrade changed the controller. Deployments from before the upgrade keep their own Sandboxes until they're evicted, so rolling back to one reconnects to those.
 
-Files, running processes, and listening servers last only as long as the container. It can stop after inactivity, crash, or restart. Use [snapshots](#snapshots) to keep a prepared filesystem, and save anything else you need in your database, KV, or R2. Deleting a project on a Void platform removes its Durable Objects, containers and snapshots.
+Files, running processes, and listening servers last only as long as the container. It can stop after inactivity, crash, or restart. Use [snapshots](#snapshots) to keep a prepared filesystem, and save anything else you need in your database, KV, or R2. Deleting a project on a Void platform removes its Durable Objects and containers, and the platform's hourly cleanup deletes its snapshots.
 
 ## Snapshots
 
@@ -156,8 +176,6 @@ export const PUT = defineHandler(async (c) => {
 
 A snapshot holds the files, not memory or running processes. A restored container runs its entrypoint again, so start your servers again after a restore. The `snapshot` option applies whenever that Sandbox's container starts; a container that's already running isn't replaced. If the snapshot can't be restored, for example because it was deleted, expired or comes from another image, the operation rejects with `SandboxUnavailableError` instead of starting an empty Sandbox.
 
-To keep a Sandbox's files across idle stops, pass `snapshotOnIdle: true`. This option is experimental: how long a large snapshot takes, and whether it always finishes before the Sandbox stops, hasn't been measured on Cloudflare yet. The Sandbox takes a snapshot just before it stops for inactivity, and its next start restores it. It keeps one such snapshot, replacing it on each idle stop. Crashes and usage limits don't take one. `destroy()` discards it, so the next start begins without it. With a `snapshot` option as well, that snapshot seeds the first start; after that the idle snapshot, which descends from it, takes precedence. Passing a different `snapshot` discards the idle snapshot, so the next start uses the new one. If the idle snapshot can't be restored, for example after you deploy a new image, the Sandbox starts from the `snapshot` option or the image instead, and the next idle stop replaces it.
-
 A snapshot belongs to the image it was taken from. Changing the image, including a platform image update, means taking new snapshots. Snapshots expire 30 days after they're taken or last restored, and each can hold up to 20 GB. Delete one you no longer need with `deleteSandboxSnapshot(id)`:
 
 ```ts
@@ -169,11 +187,10 @@ await deleteSandboxSnapshot(snapshotId);
 On a managed platform, snapshots belong to the project and the platform checks each one:
 
 - A project keeps 10 snapshots and 20 GB of them by default. Taking one more rejects with `SandboxLimitError` with the reason `snapshots`. See [Sandbox limits](./platform/administration/plans.md#sandbox-limits).
-- Idle snapshots count toward both limits, one per Sandbox. The snapshot an idle stop replaces doesn't count, and the platform deletes it. If the new one doesn't fit, the Sandbox keeps the previous one.
 - A Sandbox can start only from its own project's snapshot of the same image. The platform rejects any other snapshot with `SandboxUnavailableError`.
 - Snapshots need an upgraded platform and a fresh deployment. Until then, snapshot calls and options reject with `SandboxUnavailableError`.
 
-On native Cloudflare deployments, a Worker has no API token, so `deleteSandboxSnapshot()` throws `SandboxUnavailableError`. Run `cf containers snapshots delete <id>` instead, or let the snapshot expire. For the same reason, a replaced or destroyed idle snapshot stays in your account until it expires.
+On native Cloudflare deployments, a Worker has no API token, so `deleteSandboxSnapshot()` throws `SandboxUnavailableError`. Run `cf containers snapshots delete <id>` instead, or let the snapshot expire.
 
 ## Native and managed deployments
 
@@ -193,7 +210,7 @@ The runtime API, idle stops, state, WebSockets and snapshots work the same on bo
 - **Reuse a Sandbox.** A cold start pays for the container start and, on a managed platform, one admission check. Later operations on a running Sandbox skip both. Keep one Sandbox per user or thread instead of creating one per request.
 - **Prepare once, snapshot, restore.** Starting from a snapshot is faster than installing dependencies after every start.
 - **Use a WebSocket for long streams.** One `sandbox.fetch()` WebSocket carries a control channel or tunneled traffic without a request per message.
-- **Add flow control to bulk WebSocket traffic.** The Sandbox's Durable Object relays each WebSocket so it can track use, and it can't pause a sender. If one side falls more than 16 MiB behind, it closes both sides with code `1013` (try again later). Have the receiver acknowledge chunks, and send the next chunk after an acknowledgement. Native deployments used to connect WebSockets to the container directly; they now take this relay too.
+- **Add flow control to bulk WebSocket traffic.** The Sandbox's Durable Object relays each WebSocket so it can track use, and it can't pause a sender. If one side falls more than 16 MiB behind, it closes both sides with code `1013` (try again later). Have the receiver acknowledge chunks, and send the next chunk after an acknowledgement.
 - **Keep heavy relays to a few Sandboxes.** An app's Sandboxes can share a Worker isolate and its 128 MB of memory. Several Sandboxes relaying at full speed at once can run that out, which restarts the isolate and closes their connections.
 
 ## Configuration

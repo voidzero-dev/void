@@ -17,14 +17,10 @@ const apiTimezoneTests = [
   'platform/packages/api/test/integration/api-delete-accounting.test.ts',
   'platform/packages/api/test/integration/email-connections.test.ts',
 ];
-// Platform unit files that start PGlite. Add new PGlite unit files here.
+// Migration tests regularly start PGlite. Keep them in forks as new migrations land.
 const pgliteUnitTests = [
   'platform/packages/api/test/unit/admin-upgrade-compatibility.test.ts',
-  'platform/packages/api/test/unit/email-migration.test.ts',
-  'platform/packages/api/test/unit/email-shared-recipient-migration.test.ts',
-  'platform/packages/api/test/unit/github-authority-constraints-migration.test.ts',
-  'platform/packages/api/test/unit/github-authority-migration.test.ts',
-  'platform/packages/api/test/unit/security-migration.test.ts',
+  'platform/packages/api/test/unit/*-migration.test.ts',
 ];
 const cliUnitTests = [
   'packages/void/test/unit/cf-*.test.ts',

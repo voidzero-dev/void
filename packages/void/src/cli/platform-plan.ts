@@ -85,6 +85,8 @@ type PlatformInstallPlanInput = Readonly<{
   securityAudits?: boolean;
   /** Turns Cloudflare Images on; omitted keeps the recorded value. */
   images?: boolean;
+  /** Turns Cloudflare Artifacts on; omitted keeps the recorded value. */
+  artifacts?: boolean;
   dedicatedZone: boolean;
   displayName: string;
   externalHyperdrive?: PlatformExternalHyperdrive;
@@ -260,6 +262,7 @@ export async function createPlatformInstallPlan(
     ...(input.customDomains ? { customDomains: true } : {}),
     ...(input.securityAudits ? { securityAudits: true } : {}),
     ...(input.images ? { images: true } : {}),
+    ...(input.artifacts ? { artifacts: true } : {}),
   };
   // Custom hostnames reach dispatch through the dedicated zone's catch-all routes.
   if (capabilities.customDomains && (testing || !input.dedicatedZone)) {
@@ -406,6 +409,15 @@ export async function createPlatformInstallPlan(
           schemaVersion: deployment.schemaVersion,
         }
       : existingWithSecurityAudits;
+  // Artifacts moves the schema version to 11 the same way.
+  const existingWithArtifacts =
+    existing && deployment.capabilities.artifacts && !existing.deployment.capabilities.artifacts
+      ? {
+          ...existingWithImages,
+          capabilities: { ...existingWithImages.capabilities, artifacts: true },
+          schemaVersion: deployment.schemaVersion,
+        }
+      : existingWithImages;
   // Upgrade may change runtime logs. The setting also moves the schema version,
   // so leave both out of the comparison.
   const comparable = (
@@ -433,7 +445,7 @@ export async function createPlatformInstallPlan(
   };
   if (
     existing &&
-    (comparable(existingWithImages) !== comparable(deploymentWithoutEmailZone) ||
+    (comparable(existingWithArtifacts) !== comparable(deploymentWithoutEmailZone) ||
       (recordedEmailZone !== undefined && recordedEmailZone !== configuredEmailZone) ||
       (recordedSenderDomain !== undefined && recordedSenderDomain !== configuredSenderDomain))
   ) {
@@ -934,23 +946,42 @@ export function platformWorkersDevUrl(plan: PlatformInstallPlan, workerName: str
   return `https://${workerName}.${plan.workersSubdomain}.workers.dev`;
 }
 
-export async function revalidatePlatformInstallAction(
+/**
+ * Recheck the approved plan right before its Workers deploy. One refreshed plan
+ * covers every Worker in the batch.
+ */
+export async function revalidatePlatformInstallActions(
   client: PlanningClient,
   original: PlatformInstallPlan,
   manifest: PlatformInstallationManifest,
-  action: PlatformInstallPlanAction,
+  actions: ReadonlyArray<PlatformInstallPlanAction>,
   options?: {
     authoritativeProvisionIntents?: boolean;
     repairMissing?: boolean;
     stableWorkerUpdate?: boolean;
   },
 ): Promise<void> {
+  const assertOwnershipMarker = async (action: PlatformInstallPlanAction) => {
+    const bindings = await client.getWorkerPlainTextBindings(original.account.id, action.name);
+    if (
+      resourceMarkerProblem(bindings.PLATFORM_OWNERSHIP_MARKER, manifest, {
+        id: action.name,
+        key: action.key,
+        kind: 'worker',
+        name: action.name,
+      })
+    ) {
+      throw new Error(
+        `platform: Cloudflare Worker ${JSON.stringify(action.name)} no longer has this installation's ownership marker. Review a new plan before retrying.`,
+      );
+    }
+  };
   // The installed-platform upgrade already planned and verified every shared
-  // resource under its lifecycle lock. Recheck the Worker immediately before
+  // resource under its lifecycle lock. Recheck the Workers immediately before
   // deployment; deployPlatformWorker independently proves the active version
   // and deployment lineage. Keep full replanning for recovery and provisioning.
-  if (
-    options?.stableWorkerUpdate &&
+  const stableUpdate = (action: PlatformInstallPlanAction) =>
+    !!options?.stableWorkerUpdate &&
     !options.repairMissing &&
     action.kind === 'worker' &&
     action.action === 'update' &&
@@ -971,8 +1002,13 @@ export async function revalidatePlatformInstallAction(
         resource.id === entry.id &&
         resource.name === entry.name
       );
-    })
-  ) {
+    });
+  const replanned: Array<PlatformInstallPlanAction> = [];
+  for (const action of actions) {
+    if (!stableUpdate(action)) {
+      replanned.push(action);
+      continue;
+    }
     const recorded = manifest.resources.find((resource) => resource.key === action.key);
     if (
       !recorded ||
@@ -985,19 +1021,9 @@ export async function revalidatePlatformInstallAction(
         `platform: Worker ${JSON.stringify(action.name)} no longer matches the approved installation plan. Review a new plan before retrying.`,
       );
     }
-    const bindings = await client.getWorkerPlainTextBindings(original.account.id, action.name);
-    if (
-      resourceMarkerProblem(bindings.PLATFORM_OWNERSHIP_MARKER, manifest, {
-        id: action.name,
-        key: action.key,
-        kind: 'worker',
-        name: action.name,
-      })
-    ) {
-      throw new Error(
-        `platform: Cloudflare Worker ${JSON.stringify(action.name)} no longer has this installation's ownership marker. Review a new plan before retrying.`,
-      );
-    }
+    await assertOwnershipMarker(action);
+  }
+  if (replanned.length === 0) {
     return;
   }
   const deployment = original.deployment;
@@ -1021,30 +1047,20 @@ export async function revalidatePlatformInstallAction(
       deploymentExecution: original.actions.some((entry) => entry.key === 'deployment-queue'),
     },
   );
-  const current = refreshed.actions.find((entry) => entry.key === action.key);
-  if (
-    !current ||
-    current.kind !== action.kind ||
-    current.name !== action.name ||
-    current.action !== action.action
-  ) {
-    throw new Error(
-      `platform: Cloudflare changed after the installation plan was approved for ${action.kind} ${JSON.stringify(action.name)}. Review a new plan before retrying.`,
-    );
-  }
-  if (action.kind === 'worker' && action.action === 'update') {
-    const bindings = await client.getWorkerPlainTextBindings(original.account.id, action.name);
+  for (const action of replanned) {
+    const current = refreshed.actions.find((entry) => entry.key === action.key);
     if (
-      resourceMarkerProblem(bindings.PLATFORM_OWNERSHIP_MARKER, manifest, {
-        id: action.name,
-        key: action.key,
-        kind: 'worker',
-        name: action.name,
-      })
+      !current ||
+      current.kind !== action.kind ||
+      current.name !== action.name ||
+      current.action !== action.action
     ) {
       throw new Error(
-        `platform: Cloudflare Worker ${JSON.stringify(action.name)} no longer has this installation's ownership marker. Review a new plan before retrying.`,
+        `platform: Cloudflare changed after the installation plan was approved for ${action.kind} ${JSON.stringify(action.name)}. Review a new plan before retrying.`,
       );
+    }
+    if (action.kind === 'worker' && action.action === 'update') {
+      await assertOwnershipMarker(action);
     }
   }
 }
@@ -1631,6 +1647,16 @@ export function formatPlatformInstallPlan(
               ? `On, denying ${plan.deployment.network.outbound.deny.join(', ') || 'only platform hostnames'}`
               : 'Off'
           }${previous && !previous.network !== !plan.deployment.network ? ` (was ${previous.network ? 'on' : 'off'})` : ''}`,
+          // The installed release isn't known here, and an installation that
+          // turned the policy on before Sandboxes were refused internet access
+          // needs this warning on its next upgrade too.
+          ...(plan.deployment.network
+            ? [
+                pc.yellow(
+                  'Sandboxes have no internet access while the policy is on. Sandboxes started before a platform release enforced this stop within about 30 seconds, and Sandboxes in older deployments are refused until their projects redeploy.',
+                ),
+              ]
+            : []),
         ]
       : []),
     ...(plan.deployment.storageLocationHint || previous?.storageLocationHint

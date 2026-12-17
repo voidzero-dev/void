@@ -116,7 +116,7 @@ jobs:
           ${{ (needs.scope.outputs.candidate || inputs.include_macos) &&
             fromJSON('[{"os":"ubuntu-latest","pm":"npm"},{"os":"ubuntu-latest","pm":"pnpm"},{"os":"macos-latest","pm":""}]') ||
             fromJSON('[{"os":"ubuntu-latest","pm":"npm"},{"os":"ubuntu-latest","pm":"pnpm"}]') }}
-        target: ${{ needs.scope.outputs.suite == 'full' && fromJSON('["react","vue","svelte","solid","vite-plus"]') || fromJSON('["react","vite-plus"]') }}
+        target: ${{ needs.scope.outputs.suite == 'full' && fromJSON('["react","vue","svelte","solid"]') || fromJSON('["react"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -159,8 +159,7 @@ jobs:
       - name: Test the packed consumer
         env:
           VOID_PACKED_PM: ${{ matrix.platform.pm }}
-          VOID_PACKED_FRAMEWORK: ${{ matrix.target == 'vite-plus' && 'react' || matrix.target }}
-          VOID_PACKED_TOOLCHAIN: ${{ matrix.target == 'vite-plus' && 'vite-plus' || 'vite' }}
+          VOID_PACKED_FRAMEWORK: ${{ matrix.target }}
         run: node .github/scripts/packed-consumer.mjs
 
   verified:

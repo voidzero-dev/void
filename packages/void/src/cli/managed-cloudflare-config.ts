@@ -214,8 +214,13 @@ export function checkManagedCloudflareBindings(
   for (const { key, fields } of resolveManagedCloudflareSettings(config, { needsBrowser: false })) {
     const resolved = fields.bindings ?? {};
     for (const field of Object.keys(resolved) as Array<keyof typeof resolved>) {
-      if (bindings[field] !== resolved[field]) {
-        unprovided.push(`cloudflare.${key} binding ${String(resolved[field])}`);
+      const deployed: unknown = bindings[field];
+      const wanted: unknown = resolved[field];
+      // A list binds one name per entry, such as one Artifacts namespace per binding.
+      for (const name of Array.isArray(wanted) ? wanted : [wanted]) {
+        if (Array.isArray(deployed) ? !deployed.includes(name) : deployed !== name) {
+          unprovided.push(`cloudflare.${key} binding ${String(name)}`);
+        }
       }
     }
   }
@@ -233,6 +238,9 @@ export function checkManagedCloudflareBindings(
       }
     }
     if (key === 'durable_objects' && isRecord(value)) {
+      if (value.code_update_strategy !== undefined) {
+        unprovided.push('cloudflare.durable_objects.code_update_strategy');
+      }
       const classes = new Map<string, string>();
       for (const entry of [
         ...(manifest.durableObjects?.bindings ?? []),

@@ -1,14 +1,15 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { build } from 'vite';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
+import { SANDBOX_CONTROLLER_COMPATIBILITY_DATE } from '../../src/constants.ts';
+import {
+  buildSandboxWorkers,
+  convertV4MiniflareOptions,
+  Miniflare,
+  root,
+} from './sandbox-workers.ts';
 
-const root = join(import.meta.dirname, '..', '..', '..', '..', '..');
-// Reuse the core SDK's declared Miniflare test dependency.
-const require = createRequire(join(root, 'packages/void/package.json'));
-const { Miniflare, convertV4MiniflareOptions } = await import(require.resolve('miniflare'));
 const temporary = mkdtempSync(join(tmpdir(), 'void-controller-admission-'));
 let runtime: { dispatchFetch(url: string): Promise<Response>; dispose(): Promise<void> };
 
@@ -94,31 +95,10 @@ export default { async fetch(request, env) {
 } };
 `,
     );
-    for (const name of ['controller', 'application']) {
-      await build({
-        configFile: false,
-        logLevel: 'silent',
-        resolve: {
-          alias: {
-            'void/_sandbox-container': join(root, 'packages/void/src/runtime/sandbox/container.ts'),
-          },
-        },
-        ssr: { noExternal: true },
-        build: {
-          ssr: join(temporary, `${name}.ts`),
-          outDir: temporary,
-          emptyOutDir: false,
-          target: 'esnext',
-          rollupOptions: {
-            external: [/^cloudflare:/, /^node:/],
-            output: { entryFileNames: `${name}.mjs`, codeSplitting: false },
-          },
-        },
-      });
-    }
+    await buildSandboxWorkers(temporary, ['controller', 'application']);
     const worker = {
       modules: true,
-      compatibilityDate: '2026-09-30',
+      compatibilityDate: SANDBOX_CONTROLLER_COMPATIBILITY_DATE,
       compatibilityFlags: ['nodejs_compat'],
       modulesRoot: temporary,
     };

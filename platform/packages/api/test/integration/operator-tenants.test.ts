@@ -1000,6 +1000,93 @@ describe('operator tenant mutations', () => {
     expect(cf.state.hostScripts.has(controller)).toBe(false);
   });
 
+  test('deletes a project whose Sandbox controller kept the previous owner after a failed transfer', async () => {
+    skipOrphanSweepDelay();
+    const owner = await createTestUser(env.db, 'sandbox-stuck-owner');
+    const target = await createTestUser(env.db, 'sandbox-stuck-target');
+    const project = await createTestProject(env.db, owner.id, 'sandbox-stuck');
+    const origin = await createTestDeployment(env.db, project.id, 'live');
+    const sandbox = {
+      bindingName: 'SANDBOX',
+      className: 'Sandbox',
+      containerName: 'void-sandbox',
+      image: 'registry.cloudflare.com/account/sandbox@sha256:' + 'a'.repeat(64),
+    };
+    await env.db
+      .update(deployments)
+      .set({
+        manifest: JSON.stringify({
+          type: 'worker',
+          sandbox: { ...sandbox, runtime: { protocol: 2, controller: origin.id } },
+        }),
+      })
+      .where(eq(deployments.id, origin.id));
+    await env.db
+      .update(projects)
+      .set({ sandbox_controller_deployment_id: origin.id, active_deployment_id: origin.id })
+      .where(eq(projects.id, project.id));
+    const cf = mockCfApi();
+    const controller = sandboxControllerWorkerName(project.id, origin.id);
+    await provisionSandboxController({
+      accountId: env.CF_ACCOUNT_ID,
+      apiToken: env.CF_API_TOKEN,
+      apiService: 'void-api',
+      counters: env.SANDBOX_CONCURRENCY_COUNTER,
+      identity: {
+        projectId: project.id,
+        deploymentId: origin.id,
+        userId: owner.id,
+        slug: project.slug,
+      },
+      sandbox,
+    });
+    const revoked: Array<[string, string, string]> = [];
+    const SANDBOX_CONCURRENCY_COUNTER = {
+      idFromName: (name: string) => name,
+      get: (name: string) => ({
+        revokeDeployment: async (projectId: string, deploymentId: string) => {
+          revoked.push([name, projectId, deploymentId]);
+        },
+      }),
+    } as never;
+    // The transfer's rebind fails, so the controller still names the previous owner.
+    const upstream = globalThis.fetch;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (init?.method === 'PUT' && url.endsWith(`/scripts/${controller}`)) {
+        return new Response('unavailable', { status: 503 });
+      }
+      return upstream(input, init);
+    });
+    const response = await req(
+      `/projects/${project.id}/owner`,
+      { userId: target.id },
+      { USAGE_COUNTER: captureUsageCounter([]), SANDBOX_CONCURRENCY_COUNTER },
+    );
+    expect(await response.json()).toMatchObject({
+      error: 'partial_failure',
+      details: { convergence: { sandboxControllerComplete: false } },
+    });
+    vi.stubGlobal('fetch', upstream);
+
+    const deleted = await app.fetch(
+      new Request(`http://localhost/projects/${project.id}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${target.jwt}` },
+      }),
+      { ...env, SANDBOX_CONCURRENCY_COUNTER },
+    );
+    expect(deleted.status).toBe(200);
+    expect(cf.state.hostScripts.has(controller)).toBe(false);
+    // Runs may be counted against either owner, so both are released.
+    expect(revoked).toEqual(
+      expect.arrayContaining([
+        [`account:${owner.id}`, project.id, origin.id],
+        [`account:${target.id}`, project.id, origin.id],
+      ]),
+    );
+  });
+
   test('blocks transfer until a managed Sandbox controller finishes cleanup', async () => {
     const owner = await createTestUser(env.db, 'sandbox-transfer-owner');
     const target = await createTestUser(env.db, 'sandbox-transfer-target');

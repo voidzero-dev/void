@@ -1,3 +1,4 @@
+import { DEPLOY_ASSET_LIMIT } from '@void/deploy-core';
 import { createPlatformResourceOwnershipMarker } from './installation.ts';
 import {
   createApplicationRoutes,
@@ -5,6 +6,15 @@ import {
   serializePlatformCapabilities,
 } from './manifest.ts';
 import type { PlatformDeploymentManifest } from './manifest.ts';
+
+/**
+ * Subrequests one invocation of the platform's API Worker may make; every R2
+ * binding call counts. A deploy reads each asset Cloudflare asks for from R2
+ * and uploads it in at most one request, so the most assets a deployment may
+ * list need two each, plus headroom for the rest of the deploy.
+ * https://developers.cloudflare.com/workers/platform/limits/#subrequests
+ */
+export const PLATFORM_API_SUBREQUEST_LIMIT: number = 2 * DEPLOY_ASSET_LIMIT + 50_000;
 
 export type PlatformProvisionedResourceIds = Readonly<{
   hyperdrive: string;
@@ -185,6 +195,7 @@ export function createPlatformWorkerConfigs(input: {
       ...(fetchWorkersDev ? ['global_fetch_strictly_public'] : []),
     ],
     placement: { mode: 'smart' },
+    limits: { subrequests: PLATFORM_API_SUBREQUEST_LIMIT },
     hyperdrive: [{ binding: 'HYPERDRIVE', id: resources.hyperdrive }],
     kv_namespaces: kv,
     ...(deployment.capabilities.email ? { send_email: [{ name: 'EMAIL' }] } : {}),
@@ -276,6 +287,7 @@ export function createPlatformWorkerConfigs(input: {
         ? { PLATFORM_APPLICATION: JSON.stringify(deployment.application) }
         : {}),
       TAIL_SERVICE_NAME: names.tailWorker,
+      ...(outbound ? { PLATFORM_OUTBOUND_POLICY: 'on' } : {}),
       VOID_PROXY_SERVICE: names.proxyWorker,
       SANDBOX_CONTROL_SERVICE: names.apiWorker,
     },

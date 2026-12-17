@@ -1,8 +1,10 @@
+import { DEPLOY_ASSET_LIMIT } from '@void/deploy-core';
 import { describe, expect, it } from 'vite-plus/test';
 import {
   createPlatformDeploymentManifest,
   parsePlatformDeploymentManifest,
 } from '../../src/manifest.ts';
+import { PLATFORM_API_SUBREQUEST_LIMIT } from '../../src/worker-config.ts';
 import { deployment, deploymentInput, workerConfigs } from '../worker-config-fixture.ts';
 
 describe('platform email deployment manifest', () => {
@@ -320,4 +322,11 @@ describe('security audits Worker configs', () => {
       );
     }
   });
+});
+
+// A deploy reads each asset Cloudflare asks for from R2 and uploads it in at
+// most one request, all in one invocation of the API Worker.
+it('lets one API Worker invocation deploy the most assets a deployment may list', () => {
+  expect(workerConfigs().api.limits).toEqual({ subrequests: PLATFORM_API_SUBREQUEST_LIMIT });
+  expect(PLATFORM_API_SUBREQUEST_LIMIT).toBeGreaterThanOrEqual(2 * DEPLOY_ASSET_LIMIT);
 });

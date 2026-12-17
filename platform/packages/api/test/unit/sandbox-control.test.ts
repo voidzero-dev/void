@@ -5,7 +5,7 @@ const mocks = vi.hoisted(() => ({
   checkpoint: vi.fn(),
   capability: vi.fn(),
   download: vi.fn(),
-  verified: vi.fn(async (bytes: Uint8Array) => bytes[0] !== 0),
+  verified: vi.fn(),
   reserveSnapshot: vi.fn(async () => ({ ok: true, reservation: 'r' })),
   deleteSnapshot: vi.fn(async () => ({ ok: true })),
 }));
@@ -14,11 +14,16 @@ vi.mock('../../src/sandbox-snapshots.ts', () => ({
   deleteSandboxSnapshot: mocks.deleteSnapshot,
   isSandboxSnapshot: () => true,
 }));
-vi.mock('../../src/sandbox-helper.ts', () => ({
-  SANDBOX_HELPER_LAYER: 'layer',
-  downloadSandboxHelper: mocks.download,
-  isVerifiedSandboxHelper: mocks.verified,
-}));
+// The real SHA-256 check, with the network download stubbed.
+vi.mock('../../src/sandbox-helper.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/sandbox-helper.ts')>();
+  mocks.verified.mockImplementation(actual.isVerifiedSandboxHelper);
+  return {
+    SANDBOX_HELPER_LAYER: 'layer',
+    downloadSandboxHelper: mocks.download,
+    isVerifiedSandboxHelper: mocks.verified,
+  };
+});
 vi.mock('../../src/plans.ts', async () => {
   const { getPlanLimits } = await import('../../src/tiers.ts');
   return { resolvePlanLimits: vi.fn(async (_db: unknown, plan: string) => getPlanLimits(plan)) };
@@ -284,6 +289,8 @@ describe('private SandboxControl authority', () => {
   it('serves the stored Sandbox helper without downloading it', async () => {
     const { control, routing } = setup();
     routing.get.mockResolvedValue(new Uint8Array([1, 2, 3]).buffer);
+    // Stands in for the pinned helper binary, which the repository doesn't vendor.
+    mocks.verified.mockResolvedValueOnce(true);
     expect(await control.sandboxHelper()).toEqual(new Uint8Array([1, 2, 3]));
     expect(routing.get).toHaveBeenCalledWith('sandbox-helper:layer', {
       type: 'arrayBuffer',
@@ -316,13 +323,7 @@ describe('private SandboxControl authority', () => {
   it("reserves a snapshot only with run authority, within the plan's snapshot count", async () => {
     const { control } = setup();
     expect(await control.reserveSnapshot('image')).toEqual({ ok: true, reservation: 'r' });
-    expect(mocks.reserveSnapshot).toHaveBeenCalledWith(
-      expect.anything(),
-      identity,
-      'image',
-      10,
-      undefined,
-    );
+    expect(mocks.reserveSnapshot).toHaveBeenCalledWith(expect.anything(), identity, 'image', 10);
     const row = authority();
     row.owner.suspended_reason = 'abuse';
     mocks.authority.mockResolvedValue([row]);
@@ -353,5 +354,74 @@ describe('private SandboxControl authority', () => {
       'run',
     );
     expect(mocks.authority).not.toHaveBeenCalled();
+  });
+});
+
+describe('SandboxControl with the outbound network policy', () => {
+  const actions = ['reserve', 'started', 'heartbeat'] as const;
+  // How a controller reports internet access on each admission call.
+  const admit = (control: SandboxControl, action: (typeof actions)[number], internet?: boolean) =>
+    action === 'started'
+      ? control.started('instance', 'run', false, internet)
+      : control[action]('instance', 'run', internet);
+
+  it.each(actions)(
+    'refuses a %s from a controller that does not report internet access',
+    async (action) => {
+      const { control, counter, env } = setup();
+      Object.assign(env, { PLATFORM_OUTBOUND_POLICY: 'on' });
+      expect(await admit(control, action)).toEqual({ ok: false, reason: 'redeploy' });
+      expect(counter[action]).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(actions)('refuses a %s for a Sandbox with internet access', async (action) => {
+    const { control, counter, env } = setup();
+    Object.assign(env, { PLATFORM_OUTBOUND_POLICY: 'on' });
+    expect(await admit(control, action, true)).toEqual({
+      ok: false,
+      reason: 'internet_disabled',
+    });
+    expect(counter[action]).not.toHaveBeenCalled();
+  });
+
+  it.each(actions)('admits a %s for a Sandbox without internet access', async (action) => {
+    const { control, counter, env } = setup();
+    Object.assign(env, { PLATFORM_OUTBOUND_POLICY: 'on' });
+    expect(await admit(control, action, false)).toEqual({ ok: true });
+    expect(counter[action]).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(actions)('admits every %s as before while the policy is off', async (action) => {
+    const { control, counter } = setup();
+    for (const internet of [undefined, true, false]) {
+      expect(await admit(control, action, internet)).toEqual({ ok: true });
+    }
+    expect(counter[action]).toHaveBeenCalledTimes(3);
+  });
+
+  it('checks internet access on a start that reuses its reservation', async () => {
+    const { control, counter, env } = setup();
+    Object.assign(env, { PLATFORM_OUTBOUND_POLICY: 'on' });
+    expect(await control.started('instance', 'run', true)).toEqual({
+      ok: false,
+      reason: 'redeploy',
+    });
+    expect(await control.started('instance', 'run', true, true)).toEqual({
+      ok: false,
+      reason: 'internet_disabled',
+    });
+    expect(counter.started).not.toHaveBeenCalled();
+    expect(await control.started('instance', 'run', true, false)).toEqual({ ok: true });
+    expect(counter.started).toHaveBeenCalledOnce();
+  });
+
+  it('still refuses an unauthorized controller first', async () => {
+    const { control, env } = setup({});
+    Object.assign(env, { PLATFORM_OUTBOUND_POLICY: 'on' });
+    expect(await control.reserve('instance', 'run', false)).toEqual({
+      ok: false,
+      reason: 'unavailable',
+    });
   });
 });

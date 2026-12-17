@@ -13,6 +13,7 @@ import {
 } from './asset-routing.ts';
 import type { AssetRoutingPolicy } from './asset-routing.ts';
 import { mergeRoutingRules } from './cli/headers.ts';
+import { usesWorkerEntry } from './cli/preset.ts';
 import { readDeploymentPlatform } from './cli/project.ts';
 import {
   normalizeWranglerCompatibilityFlags,
@@ -35,6 +36,7 @@ import { inferBindingsFromSource } from './inference/walk.ts';
 import { resolveLocalD1Target, writeLocalD1PersistState } from './local-d1.ts';
 import { voidLog, voidWarn } from './log.ts';
 import { pagesDevCssAssetsPlugin } from './pages/dev-css-assets.ts';
+import { pagesRenderImportsPlugin } from './pages/render-imports-plugin.ts';
 import { readVoidDevCredentials, runAiSetupPrompt } from './plugin-ai-setup.ts';
 import { bindingRuntimePlugin } from './plugin-binding-runtime.ts';
 import { createClientStubsPlugin } from './plugin-client-stubs.ts';
@@ -46,6 +48,7 @@ import {
   getOrCreateDevTriggerToken,
   devTriggerSecretGuardPlugin,
   isVitestServer,
+  onServerListening,
   selectVoidCloudflareLogin,
 } from './plugin-dev-config.ts';
 import { devTriggersHintPlugin } from './plugin-dev-triggers-hint.ts';
@@ -90,6 +93,7 @@ import {
   DEFAULT_WORKER_ENVIRONMENT_NAME,
   createSandboxSdkResolvePlugin,
 } from './plugin-worker-environment.ts';
+import { cloudflareWithModuleRules } from './plugin-worker-modules.ts';
 import { assertNoRootSourceConventionConflicts } from './project-paths.ts';
 import { hasEmailHandlers } from './router/email.ts';
 import { isRouteEnabledForEnvironment } from './router/parse-filename.ts';
@@ -549,6 +553,7 @@ export function voidPlugin(options?: {
     },
   };
 
+  const standalone = !isNodeTarget(config.target) && usesWorkerEntry(application);
   // Plugin that loads the single local `.env` file into worker bindings for
   // local dev and preview only. Production values come from remote secrets;
   // builds never turn local dotenv entries into deployable Worker vars.
@@ -579,7 +584,7 @@ export function voidPlugin(options?: {
       }
       // Re-resolve for the real environment. Framework and node-target branches return before
       // `ssrEntry` is declared (TDZ) and must leave `workerConfig.assets` unset.
-      if (!framework && !isNodeTarget(config.target)) {
+      if (!framework && !standalone && !isNodeTarget(config.target)) {
         managedCloudflareBuild = command === 'build' && Boolean(process.env.VOID_DEPLOY_PROJECT_ID);
         assetRoutingPublicDir =
           userConfig.publicDir === false
@@ -833,13 +838,33 @@ export function voidPlugin(options?: {
         server.watcher.on('add', check);
         server.watcher.on('change', check);
       };
-      if (server.httpServer) {
-        server.httpServer.once('listening', attach);
-      } else {
-        attach();
-      }
+      onServerListening(server, attach);
     },
   };
+
+  const cloudflareOptions = {
+    configPath: cloudflareConfigPath,
+    ...inspectorPortOption,
+    persistState: { path: localD1.persistRoot },
+    d1BindingName: localD1.bindingName,
+    auxiliaryWorkers: options?.auxiliaryWorkers,
+    remoteBindings: options?.remoteBindings,
+    viteEnvironment: { name: DEFAULT_WORKER_ENVIRONMENT_NAME },
+    config: mergeBindings,
+  };
+
+  if (standalone) {
+    return [
+      createCloudflareBuiltinsExternalPlugin(),
+      createDefaultWorkerEnvironmentPlugin(),
+      envPlugin,
+      envSchemaPlugin(root, { onSchema: applyEnvSchema }),
+      serverRuntimeOptimizerPlugin,
+      ...cloudflareWithModuleRules(root, cloudflareOptions),
+      workerMinifyPlugin,
+      implicitDeployGuard,
+    ];
+  }
 
   if (framework) {
     if ((framework === 'vinext-app' || framework === 'vinext-pages') && hasVinextMiddleware(root)) {
@@ -1013,14 +1038,8 @@ export function voidPlugin(options?: {
       devTriggersHintPlugin(root, devTriggerToken),
       ...(framework === 'react-router' ? [reactRouterEdgeEntryPlugin()] : []),
       ...cloudflare({
-        configPath: cloudflareConfigPath,
-        ...inspectorPortOption,
-        persistState: { path: localD1.persistRoot },
-        d1BindingName: localD1.bindingName,
-        auxiliaryWorkers: options?.auxiliaryWorkers,
-        remoteBindings: options?.remoteBindings,
+        ...cloudflareOptions,
         viteEnvironment,
-        config: mergeBindings,
         localQueueProducers: () => ({
           queues: application.queues,
           reserved: envSchemaFacts?.serverKeys ?? [],
@@ -1115,6 +1134,7 @@ export function voidPlugin(options?: {
       serverRuntimeOptimizerPlugin,
       envSchemaPlugin(root),
       ...pagesDevCssAssetsPlugin(root, devTriggerToken),
+      pagesRenderImportsPlugin(root, paths.pagesDir),
       pagesClientInput,
       routingPlugin(root, {
         getApplicationAnalysis,
@@ -1278,6 +1298,7 @@ export function voidPlugin(options?: {
     bindingRuntimePlugin(bindingNames),
     ...(bindings.needsSandbox ? [createSandboxSdkResolvePlugin()] : []),
     ...pagesDevCssAssetsPlugin(root, devTriggerToken),
+    pagesRenderImportsPlugin(root, paths.pagesDir),
     pagesClientInput,
     routes,
     drizzlePlugin(root, true, dialect, {
@@ -1293,14 +1314,8 @@ export function voidPlugin(options?: {
     }),
     devTriggersHintPlugin(root, devTriggerToken),
     ...cloudflare({
-      configPath: cloudflareConfigPath,
-      ...inspectorPortOption,
-      persistState: { path: localD1.persistRoot },
-      d1BindingName: localD1.bindingName,
-      auxiliaryWorkers: options?.auxiliaryWorkers,
-      remoteBindings: options?.remoteBindings,
-      viteEnvironment: { name: DEFAULT_WORKER_ENVIRONMENT_NAME },
-      config: mergeBindings,
+      ...cloudflareOptions,
+      sandboxClassName: sandboxConfig?.className,
       finalizeAssets(clientDir, environment, assets) {
         // Vite can create a separate plugin instance for each environment. Use
         // the client instance that recorded this build's immutable asset files.

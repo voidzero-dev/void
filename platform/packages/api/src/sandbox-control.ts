@@ -156,15 +156,32 @@ export class SandboxControl extends WorkerEntrypoint<
     };
   }
 
+  /**
+   * The outbound network policy can't filter a container's traffic, so it
+   * turns off Sandbox internet access. A controller from before admission
+   * protocol 4 doesn't say whether its Sandbox has internet access.
+   */
+  private internetRefusal(internet: boolean | undefined): SandboxControlResult | null {
+    if (this.env.PLATFORM_OUTBOUND_POLICY !== 'on' || internet === false) {
+      return null;
+    }
+    return { ok: false, reason: internet === true ? 'internet_disabled' : 'redeploy' };
+  }
+
   private async admit(
     action: 'reserve' | 'started' | 'heartbeat',
     instance: string,
     generation: string,
+    internet: boolean | undefined,
   ): Promise<SandboxControlResult> {
     const identity = this.identity();
     // oxlint-disable-next-line quality/no-known-value-widening -- Validate RPC arguments at runtime even when TypeScript callers see strings.
     if (!identity || !validIdentifier(instance) || !validIdentifier(generation)) {
       return unavailable;
+    }
+    const refusal = this.internetRefusal(internet);
+    if (refusal) {
+      return refusal;
     }
     const authority = await this.authorize(identity);
     if (!authority.ok) {
@@ -182,35 +199,47 @@ export class SandboxControl extends WorkerEntrypoint<
       : counter[action](id, generation, limit);
   }
 
-  reserve(instance: string, generation: string): Promise<SandboxControlResult> {
-    return this.admit('reserve', instance, generation);
+  /** `internet` is whether the Sandbox starts with internet access; older controllers omit it. */
+  reserve(instance: string, generation: string, internet?: boolean): Promise<SandboxControlResult> {
+    return this.admit('reserve', instance, generation, internet);
   }
 
   /**
    * Starts metering a reserved run. When the controller's `reserve` was
    * admitted within the reuse window (`reused`), the run starts without a
    * second authority check; the counter still requires that reservation, and
-   * the next heartbeat checks authority again.
+   * the next heartbeat checks authority again. `internet` is checked on
+   * every call. The arguments stay positional because controllers already
+   * deployed call `started(instance, generation, reused)`.
    */
   async started(
     instance: string,
     generation: string,
     reused = false,
+    internet?: boolean,
   ): Promise<SandboxControlResult> {
     if (reused !== true) {
-      return this.admit('started', instance, generation);
+      return this.admit('started', instance, generation, internet);
     }
     const identity = this.identity();
     // oxlint-disable-next-line quality/no-known-value-widening -- Validate RPC arguments at runtime even when TypeScript callers see strings.
     if (!identity || !validIdentifier(instance) || !validIdentifier(generation)) {
       return unavailable;
     }
+    const refusal = this.internetRefusal(internet);
+    if (refusal) {
+      return refusal;
+    }
     // `reserve` just checked the plan's concurrency limit (0 means no limit).
     return this.counter(identity).started(this.instanceId(identity, instance), generation, 0);
   }
 
-  heartbeat(instance: string, generation: string): Promise<SandboxControlResult> {
-    return this.admit('heartbeat', instance, generation);
+  heartbeat(
+    instance: string,
+    generation: string,
+    internet?: boolean,
+  ): Promise<SandboxControlResult> {
+    return this.admit('heartbeat', instance, generation, internet);
   }
 
   /**
@@ -236,18 +265,12 @@ export class SandboxControl extends WorkerEntrypoint<
 
   /**
    * Reserves a snapshot record within the project's snapshot count. Taking a
-   * snapshot needs the same authority as starting a run. An idle snapshot
-   * names the one it `replaces`, which doesn't count.
+   * snapshot needs the same authority as starting a run.
    */
-  async reserveSnapshot(image: string, replaces?: string): Promise<SandboxSnapshotReservation> {
+  async reserveSnapshot(image: string): Promise<SandboxSnapshotReservation> {
     const identity = this.identity();
-    if (
-      !identity ||
-      // oxlint-disable-next-line quality/no-known-value-widening -- Validate RPC arguments at runtime even when TypeScript callers see strings.
-      !validImage(image) ||
-      // oxlint-disable-next-line quality/no-known-value-widening -- Validate RPC arguments at runtime even when TypeScript callers see strings.
-      (replaces !== undefined && !validIdentifier(replaces))
-    ) {
+    // oxlint-disable-next-line quality/no-known-value-widening -- Validate RPC arguments at runtime even when TypeScript callers see strings.
+    if (!identity || !validImage(image)) {
       return { ok: false, reason: 'unavailable' };
     }
     const authority = await this.authorize(identity);
@@ -255,33 +278,24 @@ export class SandboxControl extends WorkerEntrypoint<
       return authority;
     }
     const db = createDb(this.env.HYPERDRIVE.connectionString);
-    return reserveSandboxSnapshot(
-      db,
-      identity,
-      image,
-      authority.limits.sandboxMaxSnapshots,
-      replaces,
-    );
+    return reserveSandboxSnapshot(db, identity, image, authority.limits.sandboxMaxSnapshots);
   }
 
   /**
    * Records the snapshot taken for a reservation (or drops the reservation
-   * when it failed), within the project's snapshot storage. The snapshot it
-   * `replaces` doesn't count, and is marked for deletion.
+   * when it failed), within the project's snapshot storage. A repeated commit
+   * returns the first one's outcome.
    */
   async commitSnapshot(
     reservation: string,
     snapshot: SandboxSnapshot | null,
-    replaces?: string,
   ): Promise<SandboxControlResult> {
     const identity = this.identity();
     if (
       !identity ||
       // oxlint-disable-next-line quality/no-known-value-widening -- Validate RPC arguments at runtime even when TypeScript callers see strings.
       !validIdentifier(reservation) ||
-      (snapshot !== null && !isSandboxSnapshot(snapshot)) ||
-      // oxlint-disable-next-line quality/no-known-value-widening -- Validate RPC arguments at runtime even when TypeScript callers see strings.
-      (replaces !== undefined && !validIdentifier(replaces))
+      (snapshot !== null && !isSandboxSnapshot(snapshot))
     ) {
       return unavailable;
     }
@@ -304,7 +318,6 @@ export class SandboxControl extends WorkerEntrypoint<
       reservation,
       snapshot,
       sandboxMaxSnapshotBytes,
-      replaces,
     );
   }
 

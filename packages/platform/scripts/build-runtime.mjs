@@ -173,11 +173,13 @@ try {
     securityAudits: 1,
     images: 1,
     outboundPolicy: 1,
+    cloudflareArtifacts: 1,
     storageLocationHint: 1,
     emailProtocolVersion: 1,
     database,
     platformVersion: packageJson.version,
-    safetyProtocols: { sandboxDrain: 3 },
+    // headerStrip: dispatch strips asserted headers and projects get `__VOID_ACCESS_IDENTITY: '2'`.
+    safetyProtocols: { sandboxDrain: 3, headerStrip: 1 },
     schemaVersion: 3,
     // scripts/stamp-source-revision.mjs records the revision after this cached build.
     sourceRevision: null,

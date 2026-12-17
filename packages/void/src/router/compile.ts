@@ -1,5 +1,7 @@
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { basename, relative } from 'pathslash';
+import { normalizePath, parseSync } from 'vite';
 import type { VoidAuthProvider } from '../auth/providers.ts';
 import type { DevRedirectRule, HeaderRule } from '../cli/types.ts';
 import type { MySqlAuthDateType, NotFoundHandling } from '../config.ts';
@@ -275,7 +277,7 @@ export function compileRouteTable(
 
   lines.push(
     `import { AsyncLocalStorage } from "node:async_hooks";`,
-    `import { Hono, createRoutingRuntime as __createRoutingRuntime, createHttpRouteHandler as __createHttpRouteHandler, createErrorRenderer as __createErrorRenderer, createPageGetHandler as __createPageGetHandler, createStaticNotFound as __createStaticNotFound, createPageMutationHandler as __createPageMutationHandler, createPageRouteMarker as __createPageRouteMarker, markRouteHandler as __markRouteHandler, createPagesFallback as __createPagesFallback, createModuleLoader as __createModuleLoader, createClientAssetTags as __createClientAssetTags, createManifestLoader as __createManifestLoader, createSsrFallback as __createSsrFallback, createAssetNotFound as __createAssetNotFound, buildPrerenderPath as __buildPrerenderPath } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
+    `import { Hono, createRoutingRuntime as __createRoutingRuntime, createHttpRouteHandler as __createHttpRouteHandler, createErrorRenderer as __createErrorRenderer, createPageGetHandler as __createPageGetHandler, createStaticNotFound as __createStaticNotFound, createPageMutationHandler as __createPageMutationHandler, createPageRouteMarker as __createPageRouteMarker, markRouteHandler as __markRouteHandler, createPagesFallback as __createPagesFallback, createModuleLoader as __createModuleLoader, createClientAssetTags as __createClientAssetTags, createManifestLoader as __createManifestLoader, createSsrFallback as __createSsrFallback, createAssetNotFound as __createAssetNotFound, buildPrerenderPath as __buildPrerenderPath, hasRuntimeCredential as __hasRuntimeCredential } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
   );
   if (pages) {
     lines.push(
@@ -284,8 +286,10 @@ export function compileRouteTable(
   }
   if (options.nodeTarget) {
     lines.push(
-      `import { withNodeRequest as __withNodeRequest } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
+      `import { withNodeRequest as __withNodeRequest, serveNodeRequest as __serveNodeRequest } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
       `const withRuntimeEnv = (_env, fn) => __withNodeRequest(fn);`,
+      // The built Node server and the Node dev server both enter through here.
+      `export function __voidServeNode(request, env) { return __serveNodeRequest(app, request, env, __voidDevAuth); }`,
     );
   } else {
     lines.push(`import { withRuntimeEnv } from ${JSON.stringify(options.runtimeEnvPath)};`);
@@ -736,16 +740,10 @@ export function compileRouteTable(
   if (scan.jobs.length > 0 || scan.queues.length > 0) {
     // Builds embed no per-build secret: one would change the Worker on every rebuild.
     // Without the platform proxy token, nobody may call these endpoints.
+    // The runtime's entry took the credential before app middleware ran (record 0103).
     lines.push(
-      'function __voidTriggerUnauthorized(c) {',
-      ...(options.dev === true
-        ? [
-            `  return c.req.header("x-void-dev-trigger") !== ${JSON.stringify(options.devTriggerToken ?? crypto.randomUUID())};`,
-          ]
-        : [
-            '  const __expected = __getRawEnv()?.__VOID_PROXY_TOKEN;',
-            '  return !__expected || c.req.header("x-void-internal") !== __expected;',
-          ]),
+      'function __voidTriggerUnauthorized() {',
+      `  return !__hasRuntimeCredential(${JSON.stringify(options.dev === true ? 'dev' : 'project')});`,
       '}',
       '',
     );
@@ -756,7 +754,7 @@ export function compileRouteTable(
     lines.push(
       `const __jobCrons = ${JSON.stringify(crons)};`,
       'const __scheduledHandler = async (c) => {',
-      '  if (__voidTriggerUnauthorized(c)) return c.json({ error: "unauthorized" }, 401);',
+      '  if (__voidTriggerUnauthorized()) return c.json({ error: "unauthorized" }, 401);',
       '  const { cron, scheduledTime } = await c.req.json();',
       // In dev, report a cron that no job exports, as the framework dev trigger does.
       // Deployed Workers keep answering 200: the platform relay treats 404 as a legacy Worker.
@@ -842,7 +840,7 @@ export function compileRouteTable(
       '}',
       '',
       'const __queueHandler = async (c) => {',
-      '  if (__voidTriggerUnauthorized(c)) return c.json({ error: "unauthorized" }, 401);',
+      '  if (__voidTriggerUnauthorized()) return c.json({ error: "unauthorized" }, 401);',
       '  const payload = await c.req.json();',
       '  const result = await __processQueue(payload, c.env);',
       // In dev, report a queue that no handler exports with 404, as the framework dev trigger does.
@@ -965,8 +963,9 @@ export function compileRouteTable(
       lines.push('function __voidGetMigrationEnv() { return __getRawEnv(); }');
     }
     lines.push(
+      // Answers with the verdict the runtime's entry recorded for this request.
       'function __voidCreateMigrationRequestHandler(includeAuthMigrations, includePlanBundle) {',
-      '  return __createMigrationHandler(',
+      '  const handler = __createMigrationHandler(',
       '    __voidGetMigrationEnv(),',
       '    __migrations,',
     );
@@ -980,6 +979,7 @@ export function compileRouteTable(
     lines.push(
       '    includePlanBundle ? __migrationPlanBundle : undefined,',
       '  );',
+      '  return (request) => handler(request, __hasRuntimeCredential("project"));',
       '}',
       'export async function __voidHandleInternalRoute(request, pathname) {',
       '  if (request.method === "POST" && pathname === "/__void/migrate") {',
@@ -1031,6 +1031,7 @@ export function compileRouteTable(
       `import { createBindingHandler as __createBindingHandler } from ${JSON.stringify(options.bindingHandlerPath)};`,
       'let __voidBindingApp;',
       'app.all("/__void/*", __markRouteHandler(async (c) => {',
+      '  if (!__hasRuntimeCredential("project")) return c.json({ error: "unauthorized" }, 403);',
       '  if (!__voidBindingApp) __voidBindingApp = __createBindingHandler(__getRawEnv());',
       '  const url = new URL(c.req.url);',
       '  url.pathname = url.pathname.slice(7);',
@@ -1052,6 +1053,8 @@ export function compileRouteTable(
     // NODE_ENV=development still has DEV=true, and must keep the proxy-token
     // rule. Only the Vite dev server compiles with `dev: true`.
     `const __VOID_SERVE = ${JSON.stringify(options.dev === true)};`,
+    // The token the Worker entry checks for dev triggers. Builds have none.
+    `export const __voidDevAuth = ${options.dev === true ? JSON.stringify(options.devTriggerToken ?? crypto.randomUUID()) : 'undefined'};`,
     // Baked ISR policy. The ordered page table preserves explicit opt-outs and
     // object-config inheritance before the flat fallback map is consulted.
     // `__VOID_ISR_DEPLOYMENT_ID` is the fallback ISR cache namespace, used when the
@@ -1369,6 +1372,7 @@ const serveWithAssets = __createAssetFallback(${JSON.stringify({ assetsDir, serv
 }
 
 export interface WorkerEntryOptions {
+  workerExports?: string;
   /** Native readiness proves the actual served Worker version through this binding. */
   versionMetadataBinding?: string;
   /**
@@ -1520,6 +1524,43 @@ export function compileWorkerEntry(options: WorkerEntryOptions = {}): string {
       ? `export { VoidLiveStreamDurableObject };\n__setLiveBindingName(${JSON.stringify(liveBindingName)});\n${liveModeCall}`
       : `export { VoidLiveStreamDurableObject as ${liveClassName} };\n__setLiveBindingName(${JSON.stringify(liveBindingName)});\n${liveModeCall}`
     : '';
+  // An explicit export shadows a star re-export in ESM. Reject collisions before
+  // a user-supplied class silently disappears from the Worker.
+  const file = options.workerExports;
+  if (file) {
+    const reserved = new Set([
+      ...webSocketClasses,
+      ...durableObjects.map(({ className }) => className),
+      ...workflows.map(({ className }) => className),
+      ...(hasLive ? [liveClassName] : []),
+      ...(hasSandbox ? [sandboxClassName] : []),
+    ]);
+    for (const { entries } of parseSync(file, readFileSync(file, 'utf8')).module.staticExports) {
+      for (const { isType, exportName } of entries) {
+        if (isType) {
+          continue;
+        }
+        if (exportName.kind === 'Default' || exportName.name === 'default') {
+          throw new Error(
+            basename(file) + ': Void provides the default Worker export. Use named exports.',
+          );
+        }
+        if (!exportName.name) {
+          throw new Error(
+            basename(file) + ': list each named export explicitly instead of using export *.',
+          );
+        }
+        if (reserved.has(exportName.name)) {
+          throw new Error(
+            basename(file) +
+              ': Void already exports ' +
+              exportName.name +
+              '. Use a different name.',
+          );
+        }
+      }
+    }
+  }
   const workflowOptions = [
     isr && 'isrDeploymentId: __voidIsrDeploymentId',
     envSchemaModule && 'validateEnv: _validateEnvOnce',
@@ -1589,7 +1630,7 @@ const __filterInternalBindings = (env) => __filterBindings(env, ${JSON.stringify
     app, assets: serveWithAssets, withRawEnv: __withRawEnv, withRuntimeEnv,
     staticNotFound: __voidRenderStaticNotFound,
     filterBindings: __filterInternalBindings,
-    internalRoute: __voidHandleInternalRoute,
+    internalRoute: __voidHandleInternalRoute, devAuth: __voidDevAuth,
     collectPrerenderPaths: __voidCollectPrerenderPaths${alwaysUseHttps ? ', alwaysUseHttps: true' : ''}${versionMetadataBinding ? ', versionMetadataBinding: ' + JSON.stringify(versionMetadataBinding) : ''}${envSchemaModule ? ', validateEnv: _validateEnvOnce' : ''}${remotePath ? ', remoteEnv: (env) => ' + createRemoteEnvCall : ''}${hasEmail ? ', emailReceipt: __handleEmailReceipt' : ''}${isr ? ', isr: { deploymentId: __voidIsrDeploymentId, handle: (request, env, ctx, render) => handleIsr(request, env, ctx, { revalidate: __VOID_ISR_REVALIDATE, pages: __VOID_ISR_PAGES, pathRevalidate: __VOID_ISR_PATH_REVALIDATE, deploymentId: __voidIsrDeploymentId(env), queryAllowlist: ' + JSON.stringify(isr.queryAllowlist) + ' }, render) }' : ''}
   })`;
   const remoteEnvSwap = remotePath
@@ -1704,7 +1745,7 @@ ${envValidateCall}${remoteEnvSwap}${isrDeploymentStamp}  const userEnv = __filte
 
 `
     : '';
-  return `${sandboxImport}${entryImport}${liveRuntimeImport}import app, { scheduled, __voidCollectPrerenderPaths, __voidRenderStaticNotFound, __voidHandleInternalRoute, __withRawEnv${queueImport}${emailImport}${webSocketClasses.length > 0 ? `, ${webSocketClasses.join(', ')}` : ''}${liveRouteImport} } from 'virtual:void-routes';
+  return `${sandboxImport}${entryImport}${liveRuntimeImport}import app, { scheduled, __voidCollectPrerenderPaths, __voidRenderStaticNotFound, __voidHandleInternalRoute, __voidDevAuth, __withRawEnv${queueImport}${emailImport}${webSocketClasses.length > 0 ? `, ${webSocketClasses.join(', ')}` : ''}${liveRouteImport} } from 'virtual:void-routes';
 ${workflowEntryImport}${runtimeEnvImport}${emailProxyImport}${envSchemaImport}${remoteImport}${isrImport}${filterBindingsHelper}${assetHelper}
 ${fetchDeclaration}
 ${scheduledHandler}
@@ -1715,6 +1756,7 @@ ${liveExport}
 ${sandboxExport}
 ${resourceExports(durableObjects, 'durable-objects')}
 ${resourceExports(workflows, 'workflows')}
+${file ? `export * from ${JSON.stringify(normalizePath(file))};` : ''}
 ${entryClass}`;
 }
 
@@ -1786,7 +1828,7 @@ import { parseAccept } from ${JSON.stringify(fileURLToPath(import.meta.resolve('
 
   return `${staticImport}
 ${precompressedImport}import { fileURLToPath } from "node:url";
-import innerApp, { __voidCollectPrerenderPaths, __voidRenderStaticNotFound } from "virtual:void-routes";
+import { __voidCollectPrerenderPaths, __voidRenderStaticNotFound, __voidServeNode } from "virtual:void-routes";
 export { __voidIsDirectoryDenial } from "virtual:void-routes";
 import { Hono, prerenderPathsResponse as __prerenderPathsResponse } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};
 ${envSchemaImport}
@@ -1818,7 +1860,7 @@ ${envMiddleware}app.post("/__void/prerender-paths", async (c) => {
 });
 app.get("/__void/static-not-found", (c) => c.env?.__VOID_PRERENDER === "1" ? __voidRenderStaticNotFound(c.req.raw, { ...c.env, ASSETS: assetsFor(c) }) : c.notFound());
 app.get("/assets/*", (c) => assetsFor(c).fetch(c.req.raw));
-app.all("*", (c) => innerApp.fetch(c.req.raw, { ...c.env, ASSETS: assetsFor(c) }));
+app.all("*", (c) => __voidServeNode(c.req.raw, { ...c.env, ASSETS: assetsFor(c) }));
 export default app;`;
 }
 

@@ -43,6 +43,7 @@ import {
   LastAdminError,
   UserRoleChangeForbiddenError,
   prepareUserRemoval,
+  requestArtifactsTokenRevocation,
   suspendUser,
   unsuspendUser,
   updateUserPlan,
@@ -694,7 +695,7 @@ async function commitOwnershipTransfer(
         starts_at: transferBoundary,
         changed_by_user_id: operatorUserId,
       })
-      .returning({ startsAt: projectOwnershipPeriods.starts_at });
+      .returning({ id: projectOwnershipPeriods.id, startsAt: projectOwnershipPeriods.starts_at });
     const transferredAt = newPeriod.startsAt;
     await tx
       .update(projectDeployCredentials)
@@ -722,6 +723,8 @@ async function commitOwnershipTransfer(
         target: [projectMembers.project_id, projectMembers.user_id],
         set: { role: 'admin', updated_at: sql`now()` },
       });
+    // The previous owner's Artifacts Git tokens can last a year; the job revokes them.
+    await requestArtifactsTokenRevocation(tx, projectId, newPeriod.id);
     await recordProjectAuditEvent(tx, {
       projectId,
       actor: installationAdminActor(operatorUserId),

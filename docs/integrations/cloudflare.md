@@ -84,6 +84,70 @@ Commit `void.lock.json` when Void records resource IDs or Durable Object migrati
 
 Declare environment variables in `env.ts`, put local values in `.env`, and set production server values with `void secret put`. See [Environment Variables](../guide/env-vars.md).
 
+## Keep your Worker entrypoint
+
+You can deploy an existing module Worker to your own Cloudflare account and keep its router. Set `cloudflare.main` to the file that exports your default handler object with `fetch`. Void keeps the object's other handlers, including `scheduled`, and re-exports named classes for Durable Objects and RPC.
+
+Use this setup when there is no detected framework or Void backend, including Void Auth. Keep redirects, rewrites, headers and HTTPS enforcement in the Worker or its Cloudflare zone. Declare existing queue producers and consumers separately under `cloudflare.queues`. If your app already uses files like `src/env.ts` or `src/routes/` for its own purposes, point `sourceDir` at a separate directory for Void conventions.
+
+```ts
+// void.config.ts
+import { defineConfig } from 'void/config';
+
+export default defineConfig({
+  sourceDir: 'server',
+  cloudflare: {
+    name: 'my-worker',
+    main: 'src/index.ts',
+    version_metadata: { binding: 'VERSION' },
+    compatibility_date: '2026-02-24',
+  },
+  inference: { build: 'vp build --config vite.worker.ts' },
+});
+```
+
+Copy your existing Worker settings into `cloudflare`, including bindings, routes, schedules and the full Durable Object migration history. For an existing Worker, explicitly set `routes`, `workers_dev` and `preview_urls` to their current values so Void can preserve traffic on the first deploy. Use `routes: []` if the Worker has no routes. Keep a single source of configuration. If you deploy containers, keep the step that supplies the image digest before deploying.
+
+```ts
+// vite.worker.ts
+import { voidPlugin } from 'void';
+
+export default { plugins: [voidPlugin()] };
+```
+
+Run your existing frontend build first if your Worker imports its output. Void bundles `Text` and `Data` module rules as strings and ArrayBuffers. It leaves the `ASSETS` name available for your own binding, such as an R2 bucket.
+
+Your Worker handles every request, including the deployment check. Register `GET /__void/ready` behind your usual access checks. For example, in a Hono app, add this route after your authentication middleware and before any catch-all route.
+
+```ts
+app.get('/__void/ready', (c) =>
+  c.json({ ready: true, versionId: c.env.VERSION.id }, 200, { 'Cache-Control': 'no-store' }),
+);
+```
+
+Run `void deploy --platform cloudflare` with the explicit configuration above. The [interactive linking flow](#deploy-an-existing-worker) has separate restrictions for existing resources. If you use [Cloudflare Access](#cloudflare-access), the readiness request needs an identity your Worker accepts. Keep your application smoke tests to verify the routes and bindings your users rely on.
+
+## Named Worker exports
+
+To let another Worker call your app over RPC, export a class from `worker.exports.ts` in your app's source directory (the project root by default).
+
+```ts
+// worker.exports.ts
+import { WorkerEntrypoint } from 'cloudflare:workers';
+
+export class Greeting extends WorkerEntrypoint {
+  hello(name: string) {
+    return `Hello, ${name}`;
+  }
+}
+```
+
+In the calling Worker, set the service binding's `entrypoint` to `Greeting`. With a binding named `WELCOME`, calling `await env.WELCOME.hello('Void')` returns `Hello, Void`.
+
+You can also re-export a class by name, for example `export { Greeting } from './greeting'`. List each name explicitly so Void can detect conflicts with generated classes. Void owns the default export and handles requests and scheduled events. The file also accepts `.mts`, `.js` and `.mjs`.
+
+This convention applies to Void's own Cloudflare Worker. Framework adapters use their own entry files. Exporting a class alone creates no binding or migration. For automatic provisioning, use [native Durable Object classes](../guide/durable-state.md#native-durable-object-classes).
+
 ## Deploy to your own Cloudflare account
 
 Choose Cloudflare during `void init`, then deploy:
@@ -325,7 +389,7 @@ Void deploys native apps, static sites, SPAs, supported SSGs, and Cloudflare bui
 - `--skip-build` works for existing static output. Worker apps require a fresh build.
 - `--preview` works for static sites and SPAs only.
 - Named Cloudflare environments aren't supported. Use a separate Void project config for each target.
-- Sandbox requires Workers Paid and Docker. See [Sandbox requirements](../guide/sandboxes.md#deployment) for plan and token permissions.
+- Sandbox requires Workers Paid, and deploying it builds the image with Docker. `void dev` runs without Docker, but sandboxes need it locally. See [Sandbox requirements](../guide/sandboxes.md#requirements) for plan and token permissions.
 - Email to arbitrary recipients, and all sending from apps without `email/` handlers, requires Workers Paid. Apps with handlers keep inbound mail and verified recipients on Workers Free. See [Email](../guide/email/domains.md#your-own-cloudflare-account).
 - Node.js, Bun, and Deno use their [own deployment path](./nodejs-bun-deno.md).
 

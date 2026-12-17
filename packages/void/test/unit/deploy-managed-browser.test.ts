@@ -318,3 +318,46 @@ describe.each(['void', 'framework'] as const)('managed %s deployment with Images
     expect(requireCapability).not.toHaveBeenCalledWith('images', expect.anything());
   });
 });
+
+// Artifacts requires manifest v11, so platforms without per-project namespaces refuse the app.
+describe.each(['void', 'framework'] as const)('managed %s deployment with Artifacts', (kind) => {
+  const artifactsConfig: VoidConfig = {
+    cloudflare: {
+      artifacts: [
+        { binding: 'ARTIFACTS', namespace: 'default' },
+        { binding: 'TEMPLATES', namespace: 'templates' },
+      ],
+    },
+  };
+
+  it('sends each configured binding in manifest v11', async () => {
+    const manifest = await deployedManifest(kind, artifactsConfig);
+    expect(manifest).toMatchObject({
+      version: 11,
+      bindings: { artifacts: ['ARTIFACTS', 'TEMPLATES'] },
+    });
+    expect(validateManifestShape(manifest)).toBeNull();
+    expect(requireCapability).toHaveBeenCalledExactlyOnceWith('artifacts', expect.any(String));
+  });
+
+  it('stops before building when the platform does not enable Artifacts', async () => {
+    lackCapability('artifacts');
+    await expect(
+      deployedManifest(
+        kind,
+        { ...artifactsConfig, inference: { build: buildMarker } },
+        undefined,
+        false,
+      ),
+    ).rejects.toThrow('void platform upgrade --artifacts');
+    expect(existsSync(join(root, 'built'))).toBe(false);
+    expect(upload).not.toHaveBeenCalled();
+  });
+
+  it('does not ask the platform about Artifacts for an app without the binding', async () => {
+    const manifest = await deployedManifest(kind, browserConfig);
+    expect(manifest.bindings).not.toHaveProperty('artifacts');
+    expect(manifest.version).toBeLessThan(11);
+    expect(requireCapability).not.toHaveBeenCalledWith('artifacts', expect.anything());
+  });
+});

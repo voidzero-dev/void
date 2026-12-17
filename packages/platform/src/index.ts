@@ -110,6 +110,7 @@ export {
   type PlatformAuthenticationDiscovery,
 } from './discovery.ts';
 export {
+  PLATFORM_API_SUBREQUEST_LIMIT,
   createPlatformWorkerConfigs,
   type PlatformProvisionedResourceIds,
   type PlatformWorkerConfigSet,

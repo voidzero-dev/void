@@ -11,10 +11,7 @@ import {
 import type { Db } from './db.ts';
 import { projectPublicUrls } from './deploy/shared.ts';
 import type { ApiEnv } from './env.ts';
-import {
-  deleteSandboxController,
-  restoreLiveProjectSandboxController,
-} from './provisioning/sandbox-controller.ts';
+import { deleteSandboxController } from './provisioning/sandbox-controller.ts';
 import { settleDeploymentForSandboxDrain } from './routes/deploy.ts';
 import { deployments } from './schema.ts';
 import type { DeployEvent, DeployManifest, Deployment, Project } from './types.ts';
@@ -49,11 +46,13 @@ async function committedEvent(
  * Reconcile an execution only after its runner's hard lifetime has expired.
  * The caller owns a persisted recovery claim and keeps admission blocked until
  * this returns terminal. This never replays provisioning or application SQL.
+ * `runDeadline` is the upload deadline of the queued run doing this.
  */
 export async function settleExpiredDeployment(
   env: ApiEnv['Bindings'],
   db: Db,
   deploymentId: string,
+  runDeadline?: number,
 ): Promise<Settlement> {
   const progress = (step: string) =>
     console.info('[deployment-execution] recovery progress', { deploymentId, step });
@@ -70,6 +69,7 @@ export async function settleExpiredDeployment(
     const protectedResult = await settleDeploymentForSandboxDrain(env, db, deploymentId, {
       expiredInvocation: true,
       reason: INTERRUPTED_MESSAGE,
+      runDeadline,
     });
     if (protectedResult.state !== 'terminal') {
       return { terminal: false };
@@ -154,9 +154,6 @@ export async function settleExpiredDeployment(
           tx,
         );
         progress('sandbox controller deleted');
-        // The upload may have moved the project's controller to this image.
-        await restoreLiveProjectSandboxController(env, tx, project);
-        progress('sandbox controller restored');
       }
       progress('deleting candidate bundle');
       await env.ROUTING.delete(`manifest:${deployment.id}`);

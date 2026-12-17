@@ -54,6 +54,7 @@ import {
   createPlatformInstallationSecrets,
   installPlatform,
   loadPlatformRuntime,
+  readPendingProjectCleanup,
   readPlatformProjectSlugs,
   readPlatformProjectZeroTrustState,
   REMOTE_INSTALLATION_MANIFEST_KEY,
@@ -74,7 +75,7 @@ import {
   platformAdoptionIntentHash,
   r2BucketConfigHash,
   resourceMarkerProblem,
-  revalidatePlatformInstallAction,
+  revalidatePlatformInstallActions,
 } from './platform-plan.ts';
 import { createPlatformProgress, withPlatformProgress } from './platform-progress.ts';
 import { verifyPlatformR2Credentials } from './platform-r2-credentials.ts';
@@ -102,7 +103,7 @@ import {
 import type { SecurityScannerTeardown } from './platform-security-audits.ts';
 import { assertPlatformStorageSupported } from './platform-storage.ts';
 import {
-  assertNoPlatformProjects,
+  assertPlatformProjectsGone,
   checkPurgeResourcesCredentials,
   describePurgeResourcesPlan,
   isPlatformTailWorker,
@@ -118,7 +119,11 @@ import {
   PURGE_RESOURCES_STEP_PREFIX,
   runPurgeResourcesTeardown,
 } from './platform-teardown.ts';
-import type { PurgeResourcesClient, PurgeResourcesCredential } from './platform-teardown.ts';
+import type {
+  PendingProjectCleanup,
+  PurgeResourcesClient,
+  PurgeResourcesCredential,
+} from './platform-teardown.ts';
 import {
   assertProjectZeroTrustAllowsUninstall,
   formatZeroTrustApplications,
@@ -227,6 +232,8 @@ type PlatformManagementDependencies = Readonly<{
   turnOffProjectZeroTrust?: () => Promise<void>;
   /** Project slugs; --purge-resources refuses to start while any remain or when this cannot read them. */
   readProjects?: () => Promise<ReadonlyArray<string>>;
+  /** Cleanup jobs deleted projects left; --purge-resources refuses to start while any remain or when this cannot read them. */
+  readPendingCleanup?: () => Promise<ReadonlyArray<PendingProjectCleanup>>;
   /** Where the operator credential came from; --purge-resources checks it before any change. */
   credential?: PurgeResourcesCredential;
   /** Deletes the security scanner Worker and container application; required when security audits are on. */
@@ -286,6 +293,9 @@ export function platformLifecycleResumeCommand(
   }
   if ('images' in args && args.images) {
     command.push('--images');
+  }
+  if ('artifacts' in args && args.artifacts) {
+    command.push('--artifacts');
   }
   if ('runtimeLogs' in args && args.runtimeLogs) {
     command.push('--runtime-logs', args.runtimeLogs);
@@ -418,6 +428,9 @@ export async function runInstalledPlatformCommand(
         readProjects: databaseLock
           ? databaseLock.readProjects
           : () => readPlatformProjectSlugs(databaseUrl, manifest.id, manifest.ownershipNonce),
+        readPendingCleanup: databaseLock
+          ? databaseLock.readPendingCleanup
+          : () => readPendingProjectCleanup(databaseUrl, manifest.id, manifest.ownershipNonce),
         credential: { source: operatorCredential.source, aiGatewayToken: !!gatewayToken },
         deleteSecurityScanner: (current) => deletePlatformSecurityScanner(client, current),
         ...(apiUrl && appAccessSetupToken
@@ -508,6 +521,7 @@ export async function runInstalledPlatformCommand(
       ...(args.subcommand !== 'rollback' && args.customDomains ? { customDomains: true } : {}),
       ...(args.subcommand !== 'rollback' && args.securityAudits ? { securityAudits: true } : {}),
       ...(args.subcommand !== 'rollback' && args.images ? { images: true } : {}),
+      ...(args.subcommand !== 'rollback' && args.artifacts ? { artifacts: true } : {}),
       ...(args.subcommand === 'upgrade' && args.storageLocation !== undefined
         ? { storageLocation: args.storageLocation }
         : {}),
@@ -702,6 +716,9 @@ export async function runInstalledPlatformCommand(
       enablingCustomDomains:
         plan.deployment.capabilities.customDomains &&
         !manifest.deployment.capabilities.customDomains,
+      enablingArtifacts:
+        plan.deployment.capabilities.artifacts === true &&
+        manifest.deployment.capabilities.artifacts !== true,
     });
     // Shared email setup runs after traffic pauses and uses the runtime token,
     // also when this run keeps the saved token. Check its email access first.
@@ -723,6 +740,7 @@ export async function runInstalledPlatformCommand(
         {
           accountId: manifest.account.id,
           applicationDomain: deployment.application.baseDomain,
+          artifacts: plan.deployment.capabilities.artifacts === true,
           credential,
           customDomains: plan.deployment.capabilities.customDomains,
           ...(emailZoneId ? { emailZoneId } : {}),
@@ -874,8 +892,8 @@ export async function runInstalledPlatformCommand(
             repairMissing: true,
           })
         ).actions.filter((action) => action.kind === 'worker'),
-      revalidateBeforeWorkerDeploy: (manifest, action) =>
-        revalidatePlatformInstallAction(client, plan, manifest, action, {
+      revalidateBeforeWorkerDeploy: (manifest, actions) =>
+        revalidatePlatformInstallActions(client, plan, manifest, actions, {
           repairMissing: args.subcommand === 'repair',
           stableWorkerUpdate: args.subcommand === 'upgrade',
         }),
@@ -1039,6 +1057,25 @@ export async function runInstalledPlatformCommand(
   }
 }
 
+/** The protocol fields an installation checkpoint and a runtime manifest both carry. */
+type PlatformProtocolLevels = Pick<
+  PlatformInstallationManifest,
+  'safetyProtocols' | 'usageProtocolVersion'
+>;
+
+/**
+ * The level of a protocol the installation relies on: the higher of its checkpoint and the
+ * verified runtime it runs. An admin CLI from before a protocol field drops the field when it
+ * rewrites the checkpoint, so the checkpoint alone can understate what deployed projects rely on.
+ */
+function installedProtocolLevel(
+  installation: PlatformProtocolLevels,
+  source: ReturnType<typeof loadPlatformRuntime>,
+  level: (levels: PlatformProtocolLevels) => number,
+): number {
+  return Math.max(level(installation), level(source.manifest));
+}
+
 export function assertPlatformRollbackCompatibility(
   installation: PlatformInstallationManifest,
   target: ReturnType<typeof loadPlatformRuntime>,
@@ -1090,7 +1127,7 @@ export function assertPlatformRollbackCompatibility(
     );
   }
   if (
-    Math.max(installation.usageProtocolVersion, source.manifest.usageProtocolVersion) >= 2 &&
+    installedProtocolLevel(installation, source, (levels) => levels.usageProtocolVersion) >= 2 &&
     target.manifest.usageProtocolVersion < 2
   ) {
     throw new Error(
@@ -1124,9 +1161,20 @@ export function assertPlatformRollbackCompatibility(
       'platform: The authoritative installation checkpoint does not record the installed runtime database schema. Repair or roll forward before rollback.',
     );
   }
-  if (target.manifest.safetyProtocols.sandboxDrain < installation.safetyProtocols.sandboxDrain) {
+  if (
+    target.manifest.safetyProtocols.sandboxDrain <
+    installedProtocolLevel(installation, source, (levels) => levels.safetyProtocols.sandboxDrain)
+  ) {
     throw new Error(
       'platform: The rollback target predates the installed sandbox-drain safety protocol.',
+    );
+  }
+  if (
+    target.manifest.safetyProtocols.headerStrip <
+    installedProtocolLevel(installation, source, (levels) => levels.safetyProtocols.headerStrip)
+  ) {
+    throw new Error(
+      'platform: The rollback target predates dispatch stripping forged Void- headers, which deployed projects now rely on. Roll forward with `void platform upgrade` instead.',
     );
   }
   // The API Worker keeps the SecurityScanScheduler Durable Object once its
@@ -1150,7 +1198,7 @@ export function resolvePlatformRuntimeTokenToPreflight(
     ReturnType<typeof createPlatformInstallationSecrets>,
     'cloudflareApiToken' | 'workerSecretUpdates'
   >,
-  options: { enablingCustomDomains?: boolean } = {},
+  options: { enablingCustomDomains?: boolean; enablingArtifacts?: boolean } = {},
 ): string {
   const explicitUpdate = secrets.workerSecretUpdates?.CF_API_TOKEN;
   if (explicitUpdate) {
@@ -1162,6 +1210,15 @@ export function resolvePlatformRuntimeTokenToPreflight(
     if (!secrets.cloudflareApiToken) {
       throw new Error(
         'platform: Before enabling project custom domains, set VOID_PLATFORM_RUNTIME_CLOUDFLARE_API_TOKEN to the platform runtime token with Zone → SSL and Certificates → Edit on the application zone so Void can check its access.',
+      );
+    }
+    return secrets.cloudflareApiToken;
+  }
+  // The API deletes Artifacts namespaces and revokes their tokens with the runtime token.
+  if (options.enablingArtifacts) {
+    if (!secrets.cloudflareApiToken) {
+      throw new Error(
+        'platform: Before enabling Cloudflare Artifacts, set VOID_PLATFORM_RUNTIME_CLOUDFLARE_API_TOKEN to the platform runtime token with Account → Artifacts → Write so Void can check its access.',
       );
     }
     return secrets.cloudflareApiToken;
@@ -1359,7 +1416,7 @@ export async function uninstallPlatform(
   );
   if (purgeResources) {
     await withPlatformProgress('Checking platform projects', () =>
-      assertNoPlatformProjects(dependencies.readProjects),
+      assertPlatformProjectsGone(dependencies.readProjects, dependencies.readPendingCleanup),
     );
   }
   if (args.plan || (interactive && !args.yes)) {
@@ -1545,7 +1602,7 @@ export async function uninstallPlatform(
   try {
     await assertProjectZeroTrustAllowsUninstall(dependencies.readProjectZeroTrust);
     if (purgeResources) {
-      await assertNoPlatformProjects(dependencies.readProjects);
+      await assertPlatformProjectsGone(dependencies.readProjects, dependencies.readPendingCleanup);
     }
     fenced = true;
     await fenceProjectZeroTrust();

@@ -1,19 +1,21 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { build } from 'vite';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
+import { DEFAULT_WORKER_COMPAT_DATE } from '../../../../../packages/void/src/shared/browser-compat.ts';
+import { SANDBOX_CONTROLLER_COMPATIBILITY_DATE } from '../../src/constants.ts';
+import {
+  buildSandboxWorkers,
+  convertV4MiniflareOptions,
+  Miniflare,
+  root,
+} from './sandbox-workers.ts';
 
 // The Sandbox lifecycle lives in the shared `SandboxContainer`, so native
 // Workers (`VoidPlatformSandbox`) and the managed platform controller must
 // behave the same. Every case here runs against both, through the SDK an app
 // imports, with only the container itself stubbed.
 
-const root = join(import.meta.dirname, '..', '..', '..', '..', '..');
-// Reuse the core SDK's declared Miniflare test dependency.
-const require = createRequire(join(root, 'packages/void/package.json'));
-const { Miniflare, convertV4MiniflareOptions } = await import(require.resolve('miniflare'));
 const temporary = mkdtempSync(join(tmpdir(), 'void-sandbox-lifecycle-'));
 const source = (path: string) => JSON.stringify(join(root, path));
 type TestSocket = WebSocket & { accept(): void };
@@ -66,6 +68,10 @@ describe.each(['native', 'managed'] as const)('%s Sandbox lifecycle', (target) =
 
   it('lets a start that outlasts a heartbeat finish', async () => {
     expect(await call('/slow/slow-start')).toEqual({ result: 0, running: true });
+  });
+
+  it('keeps a sandbox held past its timeout running after a restart', async () => {
+    expect(await call('/outlast/outlasting')).toBe(true);
   });
 
   it('keeps a sandbox running while the app waits for a process to exit', async () => {
@@ -121,6 +127,15 @@ describe.each(['native', 'managed'] as const)('%s Sandbox lifecycle', (target) =
     expect(await call('/stall/stalled')).toEqual({ status: 101, closes: [1013], running: false });
   });
 
+  it('measures text by its bytes when a WebSocket reader falls behind', async () => {
+    // Four 8 MiB messages put the reader 24 MiB behind the one just sent.
+    expect(await call('/stall/stalled-text/text')).toEqual({
+      status: 101,
+      closes: [1013],
+      running: false,
+    });
+  });
+
   it('skips option writes and timeout updates when getSandbox() options are unchanged', async () => {
     expect(await call('/repeat/repeat')).toEqual({
       same: { options: 0, timeouts: 0 },
@@ -137,10 +152,6 @@ describe.each(['native', 'managed'] as const)('%s Sandbox lifecycle', (target) =
     });
   });
 
-  it('rejects a snapshot whose id the app could not pass back', async () => {
-    expect(await call('/snapshot-error/odd')).toBe('SandboxUnavailableError');
-  });
-
   it('rejects with SandboxUnavailableError when a requested snapshot no longer restores', async () => {
     const snapshot = (await call('/snapshot/gone-source')) as { id: string };
     await call(`/break/gone-source/${snapshot.id}`);
@@ -148,61 +159,6 @@ describe.each(['native', 'managed'] as const)('%s Sandbox lifecycle', (target) =
       name: 'SandboxUnavailableError',
       running: false,
     });
-  });
-
-  it('snapshots an idle sandbox before stopping it and resumes from that snapshot', async () => {
-    expect(await call('/idle-run/resume')).toEqual({ starts: [null], running: true });
-    const stopped = (await call('/idle/resume')) as { running: boolean; snapshot: string };
-    expect(stopped.running).toBe(false);
-    expect(await call('/idle-run/resume')).toEqual({
-      starts: [null, stopped.snapshot],
-      running: true,
-    });
-  });
-
-  it('resumes from its idle snapshot rather than the snapshot that seeded it', async () => {
-    const seed = (await call('/snapshot/seed-source')) as { id: string };
-    expect(await call(`/idle-run/seeded/${seed.id}`)).toEqual({ starts: [seed.id], running: true });
-    const { snapshot } = (await call('/idle/seeded')) as { snapshot: string };
-    expect(await call(`/idle-run/seeded/${seed.id}`)).toEqual({
-      starts: [seed.id, snapshot],
-      running: true,
-    });
-  });
-
-  it('falls back to the seeding snapshot when its idle snapshot no longer restores', async () => {
-    const seed = (await call('/snapshot/reseed-source')) as { id: string };
-    await call(`/idle-run/reseeded/${seed.id}`);
-    const { snapshot } = (await call('/idle/reseeded')) as { snapshot: string };
-    await call(`/break/reseeded/${snapshot}`);
-    expect(await call(`/idle-run/reseeded/${seed.id}`)).toEqual({
-      starts: [seed.id, snapshot, seed.id],
-      running: true,
-    });
-  });
-
-  it('starts fresh when its idle snapshot no longer restores, and discards it', async () => {
-    await call('/idle-run/rebuilt');
-    const { snapshot } = (await call('/idle/rebuilt')) as { snapshot: string };
-    // As after an image change: the snapshot exists but can't boot.
-    await call(`/break/rebuilt/${snapshot}`);
-    expect(await call('/idle-run/rebuilt')).toEqual({
-      starts: [null, snapshot, null],
-      running: true,
-    });
-    expect(await call(`/has/rebuilt/${snapshot}`)).toBe(false);
-  });
-
-  it('starts from a new snapshot option instead of the idle snapshot of the old one', async () => {
-    const first = (await call('/snapshot/reseed-a')) as { id: string };
-    const second = (await call('/snapshot/reseed-b')) as { id: string };
-    await call(`/idle-run/reseed/${first.id}`);
-    const { snapshot } = (await call('/idle/reseed')) as { snapshot: string };
-    expect(await call(`/idle-run/reseed/${second.id}`)).toEqual({
-      starts: [first.id, second.id],
-      running: true,
-    });
-    expect(await call(`/has/reseed/${snapshot}`)).toBe(false);
   });
 });
 
@@ -224,7 +180,9 @@ beforeAll(async () => {
     join(temporary, 'stub.ts'),
     `
 // The container both targets drive. Module state is per isolate.
-export const platform = { snapshots: new Map(), taken: 0, broken: new Set() };
+// A container outlives a restart of its Durable Object, so whether it runs
+// is kept here rather than on the object.
+export const platform = { snapshots: new Map(), taken: 0, broken: new Set(), running: new Set() };
 const exited = (code) => ({
   pid: 1, stdin: null, stdout: null, stderr: null, exitCode: Promise.resolve(code),
   output: async () => ({ exitCode: code, stdout: new ArrayBuffer(0), stderr: new ArrayBuffer(0) }),
@@ -253,8 +211,7 @@ export function stubbed(Base, envFor = (env) => env) {
       },
       setInactivityTimeout: async () => { this.timeouts++; },
       snapshotContainer: async ({ name } = {}) => ({
-        // A runtime id the app couldn't pass back to getSandbox().
-        id: (this.ctx.id.name?.startsWith('odd') ? 'snap ' : 'snap-') + ++platform.taken,
+        id: 'snap-' + ++platform.taken,
         size: 1024,
         ...(name && { name }),
       }),
@@ -305,11 +262,13 @@ export function stubbed(Base, envFor = (env) => env) {
         fetch: async () => {
           const [client, server] = Object.values(new WebSocketPair());
           server.accept();
-          if (port === 9000) {
+          // 9000 floods binary messages; 9001 sends five 8 MiB ASCII messages.
+          if (port === 9000 || port === 9001) {
             server.addEventListener('close', (event) => this.closes.push(event.code));
-            const chunk = new Uint8Array(1024 * 1024);
+            const [chunk, count] =
+              port === 9000 ? [new Uint8Array(1024 * 1024), 64] : ['x'.repeat(8 * 1024 * 1024), 5];
             void (async () => {
-              for (let index = 0; index < 64 && server.readyState === 1; index++) {
+              for (let index = 0; index < count && server.readyState === 1; index++) {
                 server.send(chunk);
                 await new Promise((resolve) => setTimeout(resolve, 1));
               }
@@ -332,6 +291,10 @@ export function stubbed(Base, envFor = (env) => env) {
     };
     constructor(ctx, env) {
       super(ctx, envFor(env));
+      Object.defineProperty(this.#native, 'running', {
+        get: () => platform.running.has(ctx.id.name),
+        set: (running) => platform.running[running ? 'add' : 'delete'](ctx.id.name),
+      });
       const put = ctx.storage.put.bind(ctx.storage);
       ctx.storage.put = (key, value) => {
         this.writes[key] = (this.writes[key] ?? 0) + 1;
@@ -340,17 +303,13 @@ export function stubbed(Base, envFor = (env) => env) {
     }
     get container() { return this.#native; }
     async check() { await this.alarm(); return this.invoke('running', []); }
-    async idle() {
-      await this.alarm();
-      return { running: this.#native.running, snapshot: 'snap-' + platform.taken };
-    }
     record() { return { starts: this.starts, running: this.#native.running }; }
     counts() { return { options: this.writes.__voidSandboxOptions ?? 0, timeouts: this.timeouts }; }
     totalWrites() { return Object.values(this.writes).reduce((sum, count) => sum + count, 0); }
     closesSeen() { return this.closes; }
     breakSnapshot(id) { platform.broken.add(id); }
-    // Managed only: whether the platform still records the snapshot.
-    hasSnapshot(id) { return platform.snapshots.has(id); }
+    // As a redeploy or runtime restart does: memory, and every hold, is lost.
+    restart() { this.ctx.abort('restart'); }
   };
 }
 `,
@@ -368,9 +327,7 @@ export async function handle(request, env) {
     ? new Proxy({}, { get: (_, method) => (...args) => env.__VOID_SANDBOX[method](id, ...args) })
     : env.SANDBOX.getByName(id);
   if (route === 'check') return Response.json(await probe.check());
-  if (route === 'idle') return Response.json(await probe.idle());
   if (route === 'break') return Response.json((await probe.breakSnapshot(value)) ?? null);
-  if (route === 'has') return Response.json(await probe.hasSnapshot(value));
   if (route === 'alarm') {
     const before = await probe.totalWrites();
     const running = await probe.check();
@@ -395,6 +352,19 @@ export async function handle(request, env) {
       result = await process.exitCode;
     }
     return Response.json({ result, writes: (await probe.totalWrites()) - before });
+  }
+  if (route === 'outlast') {
+    const sandbox = await getSandbox(id, { inactivityTimeoutMs: 100 });
+    const process = await sandbox.exec(['sleep', 'infinity']);
+    const exit = process.exitCode.catch(() => {});
+    // The wait holds the sandbox past its timeout, across an alarm.
+    await wait(150);
+    await probe.check();
+    await probe.restart().catch(() => {});
+    void exit;
+    // A native stub that saw the restart is broken; a new one reaches the new object.
+    const after = env.__VOID_SANDBOX ? probe : env.SANDBOX.getByName(id);
+    return Response.json(await after.check());
   }
   if (route === 'waiting') {
     const sandbox = await getSandbox(id, { inactivityTimeoutMs: 50 });
@@ -443,7 +413,7 @@ export async function handle(request, env) {
     const sandbox = await getSandbox(id, { inactivityTimeoutMs: 50 });
     // Takes the socket but never reads it.
     const upgrade = new Request('http://sandbox/stall', { headers: { upgrade: 'websocket' } });
-    const response = await sandbox.fetch(9000, upgrade);
+    const response = await sandbox.fetch(value === 'text' ? 9001 : 9000, upgrade);
     await wait(300);
     return Response.json({
       status: response.status,
@@ -468,10 +438,6 @@ export async function handle(request, env) {
     const sandbox = await getSandbox(id);
     return Response.json(await sandbox.snapshot({ name: 'base' }));
   }
-  if (route === 'snapshot-error') {
-    const sandbox = await getSandbox(id);
-    return Response.json(await sandbox.snapshot().then(() => null, (error) => error.name));
-  }
   if (route === 'restore') {
     const sandbox = await getSandbox(id, { snapshot: value });
     await sandbox.run(['true']);
@@ -493,15 +459,6 @@ export async function handle(request, env) {
     } catch (error) {
       return Response.json({ name: error.name, running: (await probe.record()).running });
     }
-  }
-  if (route === 'idle-run') {
-    const sandbox = await getSandbox(id, {
-      inactivityTimeoutMs: 1,
-      snapshotOnIdle: true,
-      ...(value && { snapshot: value }),
-    });
-    await sandbox.run(['true']);
-    return Response.json(await probe.record());
   }
   return new Response('Not found', { status: 404 });
 }
@@ -539,7 +496,6 @@ const control = {
   },
   authorizeSnapshot: async (id, snapshotImage) =>
     platform.snapshots.get(id) === snapshotImage ? { ok: true } : { ok: false, reason: 'snapshot_unavailable' },
-  deleteSnapshot: async (id) => ({ ok: platform.snapshots.delete(id) }),
 };
 export class Managed extends stubbed(SandboxController, (env) => ({
   ...env, __VOID_SANDBOX_IMAGE: image, __VOID_SANDBOX_CONTROL: control,
@@ -547,20 +503,19 @@ export class Managed extends stubbed(SandboxController, (env) => ({
 export class SandboxService extends Service {
   constructor(ctx, env) { super(ctx, { ...env, __VOID_SANDBOX_CONTROL: control }); }
   check(id) { return this.env.SANDBOX.getByName(id).check(); }
-  idle(id) { return this.env.SANDBOX.getByName(id).idle(); }
   record(id) { return this.env.SANDBOX.getByName(id).record(); }
   counts(id) { return this.env.SANDBOX.getByName(id).counts(); }
   totalWrites(id) { return this.env.SANDBOX.getByName(id).totalWrites(); }
   closesSeen(id) { return this.env.SANDBOX.getByName(id).closesSeen(); }
   breakSnapshot(id, snapshot) { return this.env.SANDBOX.getByName(id).breakSnapshot(snapshot); }
-  hasSnapshot(id, snapshot) { return this.env.SANDBOX.getByName(id).hasSnapshot(snapshot); }
+  restart(id) { return this.env.SANDBOX.getByName(id).restart(); }
 }
 `,
   );
   writeFileSync(
     join(temporary, 'legacy.ts'),
     `
-import { getSandbox } from ${source('platform/packages/api/test/unit/sandbox-sdk-1.17.fixture.ts')};
+import { getSandbox } from ${source('platform/packages/api/test/unit/sandbox-sdk-1.17/index.ts')};
 export default {
   async fetch(request) {
     const id = new URL(request.url).pathname.split('/')[2];
@@ -587,31 +542,12 @@ import { handle } from './handler.ts';
 export default { fetch: handle };
 `,
   );
-  for (const name of ['native', 'controller', 'managed', 'legacy']) {
-    await build({
-      configFile: false,
-      logLevel: 'silent',
-      resolve: {
-        alias: {
-          'void/_sandbox-container': join(root, 'packages/void/src/runtime/sandbox/container.ts'),
-        },
-      },
-      ssr: { noExternal: true },
-      build: {
-        ssr: join(temporary, `${name}.ts`),
-        outDir: temporary,
-        emptyOutDir: false,
-        target: 'esnext',
-        rollupOptions: {
-          external: [/^cloudflare:/, /^node:/],
-          output: { entryFileNames: `${name}.mjs`, codeSplitting: false },
-        },
-      },
-    });
-  }
+  await buildSandboxWorkers(temporary, ['native', 'controller', 'managed', 'legacy']);
+  // Each Worker runs on the compatibility date it deploys with: a native app on
+  // Void's default, older than the one that answers WebSocket closes itself.
   const worker = {
     modules: true,
-    compatibilityDate: '2026-09-30',
+    compatibilityDate: DEFAULT_WORKER_COMPAT_DATE,
     compatibilityFlags: ['nodejs_compat'],
     modulesRoot: temporary,
   };
@@ -630,6 +566,8 @@ export default { fetch: handle };
         {
           ...worker,
           name: 'controller',
+          // The date provisioning uploads the controller with.
+          compatibilityDate: SANDBOX_CONTROLLER_COMPATIBILITY_DATE,
           scriptPath: join(temporary, 'controller.mjs'),
           durableObjects: { SANDBOX: { className: 'Managed', useSQLite: true } },
         },

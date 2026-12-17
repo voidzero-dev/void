@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vite-plus/test';
 import {
   createPlatformDeploymentManifest,
   parsePlatformDeploymentManifest,
+  serializePlatformCapabilities,
 } from '../../src/manifest.ts';
 
 describe('configurable authentication deployment manifests', () => {
@@ -112,5 +113,27 @@ describe('optional capabilities in deployment manifests', () => {
       'schema version 9',
     );
     expect(() => roundTrip({ ...off, schemaVersion: 9 })).toThrow('schema version 9');
+  });
+
+  it.each([false, true])('version-gates Artifacts with Images %s', (images) => {
+    const off = createPlatformDeploymentManifest({ ...input, capabilities: { images } });
+    expect(off.schemaVersion).toBe(images ? 9 : 1);
+    const { artifacts: _artifacts, ...olderCapabilities } = off.capabilities;
+    expect(roundTrip({ ...off, capabilities: olderCapabilities })).toEqual(off);
+    expect(serializePlatformCapabilities(off.capabilities)).not.toContain('artifacts');
+
+    const on = createPlatformDeploymentManifest({
+      ...input,
+      capabilities: { artifacts: true, images },
+    });
+    expect(on.schemaVersion).toBe(11);
+    expect(roundTrip(on)).toEqual(on);
+    expect(JSON.parse(serializePlatformCapabilities(on.capabilities))).toMatchObject({
+      artifacts: true,
+    });
+    expect(() => roundTrip({ ...on, schemaVersion: off.schemaVersion })).toThrow(
+      'schema version 11',
+    );
+    expect(() => roundTrip({ ...off, schemaVersion: 11 })).toThrow('schema version 11');
   });
 });

@@ -21,7 +21,9 @@ import {
   createHttpRouteHandler,
   createModuleLoader,
   createRoutingRuntime,
+  hasRuntimeCredential,
   isDirectoryDenial,
+  serveNodeRequest,
 } from '../../src/runtime/routing/index.ts';
 import type {
   RoutingContext,
@@ -662,6 +664,110 @@ function worker(overrides: Partial<Parameters<typeof createWorkerFetch>[0]> = {}
     ...overrides,
   });
 }
+describe('Void header boundary', () => {
+  const seen = (names: ReadonlyArray<string>) => {
+    const app = new Hono<{ Bindings: RuntimeEnvironment }>();
+    app.get('/app', (c) =>
+      c.json(Object.fromEntries(names.map((n) => [n, c.req.header(n) ?? null]))),
+    );
+    return worker({ app });
+  };
+  const forged = {
+    'Void-Access-Email': 'ceo@example.com',
+    'Void-Future': 'forged',
+    'X-Void-Original-URL': 'https://app.test/admin',
+    'X-Void-Auth-Session': 'stolen',
+    'X-Void-Auth-Project': 'secret',
+    'X-VoidPages': '1',
+  };
+  const names = Object.keys(forged);
+  const request = () => new Request('https://app.test/app', { headers: forged });
+
+  it('deletes client asserted headers before app code when no platform dispatch stripped them', async () => {
+    const response = await seen(names)(request(), {}, context);
+    expect(await response.json()).toEqual({
+      'Void-Access-Email': null,
+      'Void-Future': null,
+      'X-Void-Original-URL': null,
+      'X-Void-Auth-Session': null,
+      'X-Void-Auth-Project': null,
+      'X-VoidPages': '1',
+    });
+  });
+
+  it('trusts the asserted headers a dispatch that strips them forwards, but never a credential', async () => {
+    const response = await seen(names)(request(), { __VOID_ACCESS_IDENTITY: '2' }, context);
+    expect(await response.json()).toEqual({
+      ...forged,
+      'X-Void-Auth-Session': null,
+      'X-Void-Auth-Project': null,
+    });
+  });
+
+  it('keeps what an older dispatch strips and sets itself', async () => {
+    const response = await seen(names)(request(), { __VOID_ACCESS_IDENTITY: '1' }, context);
+    expect(await response.json()).toEqual({
+      'Void-Access-Email': 'ceo@example.com',
+      'Void-Future': null,
+      'X-Void-Original-URL': 'https://app.test/admin',
+      'X-Void-Auth-Session': null,
+      'X-Void-Auth-Project': null,
+      'X-VoidPages': '1',
+    });
+  });
+
+  const answering = () => {
+    const app = new Hono<{ Bindings: RuntimeEnvironment }>();
+    app.get('/app', (c) =>
+      c.text('ok', 200, { 'Void-Future': 'app', 'X-Void-No-Match': '1', 'X-Void-Routing': 'kept' }),
+    );
+    return worker({ app });
+  };
+
+  it('deletes asserted response headers when no dispatch reads them', async () => {
+    const response = await answering()(new Request('https://app.test/app'), {}, context);
+    expect(response.headers.has('Void-Future')).toBe(false);
+    expect(response.headers.has('X-Void-No-Match')).toBe(false);
+    expect(response.headers.get('X-Void-Routing')).toBe('kept');
+  });
+
+  it.each(['1', '2'])('leaves response signals for dispatch under binding %s', async (value) => {
+    const response = await answering()(
+      new Request('https://app.test/app'),
+      { __VOID_ACCESS_IDENTITY: value },
+      context,
+    );
+    expect(response.headers.get('X-Void-No-Match')).toBe('1');
+  });
+
+  it('takes the dev token on the Node server and hides every credential from app code', async () => {
+    const app = new Hono();
+    app.get('/app', (c) =>
+      c.json({
+        headers: [...c.req.raw.headers.keys()].filter((name) => name in lowercased),
+        dev: hasRuntimeCredential('dev'),
+        project: hasRuntimeCredential('project'),
+      }),
+    );
+    const credentials = {
+      'x-void-internal': 'project',
+      'x-void-dev-trigger': 'dev',
+      'X-Void-Auth-Project': 'project',
+      'X-Void-Platform-Probe': 'probe',
+    };
+    const lowercased = Object.fromEntries(
+      Object.keys(credentials).map((name) => [name.toLowerCase(), true]),
+    );
+    const response = await serveNodeRequest(
+      app,
+      new Request('http://localhost/app', { headers: credentials }),
+      { __VOID_PROXY_TOKEN: 'project' },
+      'dev',
+    );
+    expect(await response.json()).toEqual({ headers: [], dev: true, project: true });
+  });
+});
+
 describe('typed Worker fetch execution', () => {
   it('proves the actual named metadata version and never echoes requested override or private metadata', async () => {
     const fetch = worker({ versionMetadataBinding: '__VOID_VERSION_METADATA' });
@@ -2315,6 +2421,29 @@ describe('typed client asset tags', () => {
       'example',
     );
     expect(islands.preloads).toBe('<link rel="modulepreload" href="/shared.js">');
+  });
+
+  it('links the CSS of the lazy chunks a render imported, once each', async () => {
+    const manifest = {
+      entry: { file: 'entry.js', dynamicImports: ['page'] },
+      page: { file: 'page.js', imports: ['shared'], dynamicImports: ['chart', 'map'] },
+      shared: { file: 'shared.js', css: ['shared.css'] },
+      chart: { file: 'chart.js', imports: ['shared', 'axis'], css: ['chart.css'] },
+      axis: { file: 'axis.js', css: ['axis.css'] },
+      map: { file: 'map.js', css: ['map.css'] },
+    };
+    const tags = await createClientAssetTags(
+      { entryId: 'entry', entryUrl: '/entry', kind: 'pages', pageCssKeys: { example: ['page'] } },
+      async () => manifest,
+    )(new Request('https://app.test/page'), {}, 'example');
+    expect(tags.css).toBe('<link rel="stylesheet" href="/shared.css">');
+    // The page can import `map` too, but the render only imported `chart`.
+    expect(await tags.importedCss?.(['chart'])).toEqual({
+      css: ['chart.css', 'axis.css']
+        .map((file) => `<link rel="stylesheet" href="/${file}">`)
+        .join('\n'),
+    });
+    expect(await tags.importedCss?.(['chart'])).toEqual({ css: '' });
   });
 
   it('keeps a stalled manifest fetch from blocking later requests', async () => {

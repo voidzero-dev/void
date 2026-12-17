@@ -203,6 +203,7 @@ export async function prepareCloudflareFrameworkArtifact(options: {
             ...['js', 'mjs'].flatMap((ext) => [`__original.${ext}`, `__void_handlers.${ext}`]),
             '__void_isr*.mjs',
             '__void_migration_handler*.mjs',
+            '__void_runtime_entry*.mjs',
           ],
         }
       : {}),
@@ -226,7 +227,7 @@ export function resolveCloudflareStaticPreset(
     };
   }
   // `static` and `spa` returned above, so a configured app type here means a Worker deploy.
-  if (detectFramework(root) || voidConfig.inference?.appType) {
+  if (voidConfig.cloudflare?.main || detectFramework(root) || voidConfig.inference?.appType) {
     return null;
   }
   const detected = detectPreset(root, { spa: options.spa, strictBackend: true });
@@ -285,7 +286,8 @@ export async function resolveCloudflareVoidStaticPreset(
     }) ||
     analysis.jobs.length > 0 ||
     analysis.queues.length > 0 ||
-    analysis.workflows.length > 0;
+    analysis.workflows.length > 0 ||
+    paths.workerExports !== undefined;
   if (hasRuntimeBackend) {
     return null;
   }

@@ -133,7 +133,6 @@ const HELP_TREE = {
       { command: '--no-install', description: 'Skip installing dependencies after setup' },
       { command: '--git', description: 'Initialize a Git repository without prompting' },
       { command: '--no-git', description: 'Skip Git repository initialization' },
-      { command: '--toolchain <name>', description: 'Scaffold with vite-plus or vite' },
       { command: '--framework <name>', description: 'Scaffold with react, vue, svelte, or solid' },
       {
         command: '--starter <name>',
@@ -148,7 +147,7 @@ const HELP_TREE = {
     examples: [
       { command: 'void init', description: 'Scaffold or configure the current project' },
       {
-        command: 'void init --toolchain vite-plus --framework react --starter sqlite --deploy none',
+        command: 'void init --framework react --starter sqlite --deploy none',
         description: 'Scaffold without prompts',
       },
       { command: 'void init --github', description: 'Scaffold the GitHub Actions deploy workflow' },
@@ -601,6 +600,11 @@ const HELP_TREE = {
           {
             command: '--images',
             description: 'Let projects bind Cloudflare Images, metered by plan',
+          },
+          {
+            command: '--artifacts',
+            description:
+              'Give each project its own Cloudflare Artifacts namespace. Needs Account → Artifacts → Write on the runtime token',
           },
           { command: '--control-plane-domain <domain>', description: 'Optional API hostname' },
           {
@@ -1750,7 +1754,7 @@ function lifecycleHelp(
   return {
     summary,
     usage: [
-      `void platform ${command} [id] [--plan]${command === 'disable' ? '' : ' [--runtime <path>]'}${command === 'upgrade' || command === 'repair' ? ' [--dashboard-url <origin>] [--custom-domains] [--security-audits] [--images]' : ''}${command === 'upgrade' ? ' [--control-plane-domain <hostname>] [--runtime-logs <full|minimal>] [--outbound <on|off>] [--outbound-deny <list>] [--storage-location <hint|automatic>]' : ''}${command === 'repair' ? ' [--auth-config <path>]' : ''} [--yes]`,
+      `void platform ${command} [id] [--plan]${command === 'disable' ? '' : ' [--runtime <path>]'}${command === 'upgrade' || command === 'repair' ? ' [--dashboard-url <origin>] [--custom-domains] [--security-audits] [--images] [--artifacts]' : ''}${command === 'upgrade' ? ' [--control-plane-domain <hostname>] [--runtime-logs <full|minimal>] [--outbound <on|off>] [--outbound-deny <list>] [--storage-location <hint|automatic>]' : ''}${command === 'repair' ? ' [--auth-config <path>]' : ''} [--yes]`,
     ],
     options: [
       { command: '--plan', description: 'Print the exact plan without making changes' },
@@ -1782,6 +1786,11 @@ function lifecycleHelp(
               command: '--images',
               description: 'Let projects bind Cloudflare Images; omission keeps the saved setting',
             },
+            {
+              command: '--artifacts',
+              description:
+                'Give each project its own Cloudflare Artifacts namespace; omission keeps the saved setting',
+            },
           ]
         : []),
       ...(command === 'upgrade'
@@ -1799,7 +1808,7 @@ function lifecycleHelp(
             {
               command: '--outbound <on|off>',
               description:
-                'Send project fetch() subrequests through the outbound network policy; omission keeps the saved setting',
+                'Send project fetch() subrequests through the outbound network policy and turn off Sandbox internet access; omission keeps the saved setting',
             },
             {
               command: '--outbound-deny <list>',

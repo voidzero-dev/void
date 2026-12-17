@@ -4,10 +4,15 @@ import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { resources as resourceTable } from '../schema.ts';
 import type { DeployManifest } from '../types.ts';
-import { reconcileManagedDurableObjects } from './durable-objects.ts';
+import { reconcileManagedDurableObjects, verifyManagedDurableObjects } from './durable-objects.ts';
+import { reconcileProjectSandboxController } from './sandbox-controller.ts';
 import { applyWorkflowSettings, prepareWorkflowSettingsChange } from './workflows.ts';
 
-/** Caller holds the project's cutover lock for the provider writes and tracks their undo on rollback. */
+/**
+ * Caller holds the project's cutover lock for the provider writes and tracks their undo on rollback.
+ * With `verifyHosts`, custom Durable Object hosts are only checked: a restore
+ * moved them outside the lock beforehand.
+ */
 export async function reconcileManagedResources(
   env: ApiEnv['Bindings'],
   db: Db,
@@ -16,16 +21,22 @@ export async function reconcileManagedResources(
   manifest: DeployManifest | null,
   recordUndo?: (undo: () => Promise<void>) => void,
   deadline?: number,
+  { verifyHosts = false }: { verifyHosts?: boolean } = {},
 ) {
   // Reserve as much time for restoring earlier provider writes as they took.
   const workflowDeadline =
     deadline === undefined ? undefined : Math.floor((Date.now() + deadline) / 2);
   const resources = await getProjectResources(db, projectId);
-  await reconcileManagedDurableObjects(env, db, projectId, deploymentId, manifest, {
-    recordUndo,
-    deadline,
-    resources,
-  });
+  if (verifyHosts) {
+    await verifyManagedDurableObjects(env, db, projectId, deploymentId, manifest, resources);
+  } else {
+    await reconcileManagedDurableObjects(env, db, projectId, deploymentId, manifest, {
+      recordUndo,
+      deadline,
+      resources,
+    });
+  }
+  await reconcileProjectSandboxController(env, db, projectId, deploymentId, manifest);
   const workflows = resources.filter((resource) => resource.type === 'workflow');
   if (!workflows.length) {
     return;

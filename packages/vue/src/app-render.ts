@@ -44,6 +44,8 @@ export function generateSsrRender(appSetup: AppSetupModule | undefined): string 
     : 'if (Object.keys(boundaryManifest.plans).length) app.config.errorHandler = error => { renderFailure ??= { error }; };';
   return `let renderFailure;
   ${handler}
-  const html = await renderToString(app)${appSetup ? '.finally(() => { app.config.errorHandler = setupErrorHandler; })' : ''};
+  // @vitejs/plugin-vue adds each SFC that renders to \`modules\`.
+  const ssrContext = {};
+  const html = await renderToString(app, ssrContext)${appSetup ? '.finally(() => { app.config.errorHandler = setupErrorHandler; })' : ''};
   if (renderFailure) throw renderFailure.error;`;
 }
