@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { expect, it } from 'vite-plus/test';
@@ -26,7 +26,7 @@ const META = /<meta name="void-pages-build" content="([0-9a-f]{12})">/;
  */
 export function definePagesBuildIdChunksTest(app: PagesBuildIdApp): void {
   it('keeps client file names across a server-only change, and names the build in the page', async () => {
-    const root = createPackageFixtureDir(app.packageDir, '__tmp_build_id_');
+    const root = await createPackageFixtureDir(app.packageDir, '__tmp_build_id_');
     try {
       const plugin = pathToFileURL(join(app.packageDir, 'dist/plugin.mjs')).href;
       const files: Record<string, string> = {
@@ -46,12 +46,12 @@ export const loader = defineHandler(() => ({ greeting: 'first' }));
         ...app.files,
       };
       for (const [file, content] of Object.entries(files)) {
-        mkdirSync(dirname(join(root, file)), { recursive: true });
-        writeFileSync(join(root, file), content);
+        await mkdir(dirname(join(root, file)), { recursive: true });
+        await writeFile(join(root, file), content);
       }
 
       const first = await build(root);
-      writeFileSync(
+      await writeFile(
         join(root, 'pages/index.server.ts'),
         files['pages/index.server.ts'].replace("'first'", "'second'"),
       );
@@ -69,7 +69,7 @@ export const loader = defineHandler(() => ({ greeting: 'first' }));
         expect(text.includes(second.build), file).toBe(false);
       }
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   }, 240_000);
 }
@@ -80,16 +80,16 @@ async function build(root: string): Promise<{
   files: Array<string>;
   text: Map<string, string>;
 }> {
-  rmSync(join(root, 'dist'), { recursive: true, force: true });
+  await rm(join(root, 'dist'), { recursive: true, force: true });
   // The native loader keeps the config's imports in the adapter package scope.
   await execAsync('vp build --configLoader native', { cwd: root, stdio: 'pipe' });
   const client = join(root, 'dist/client');
-  const html = readFileSync(join(client, 'index.html'), 'utf8');
+  const html = await readFile(join(client, 'index.html'), 'utf8');
   const build = META.exec(html)?.[1];
   const text = new Map<string, string>();
-  for (const file of readdirSync(client, { recursive: true, encoding: 'utf8' })) {
+  for (const file of await readdir(client, { recursive: true, encoding: 'utf8' })) {
     if (file.endsWith('.js') || file.endsWith('.css')) {
-      text.set(file.replaceAll('\\', '/'), readFileSync(join(client, file), 'utf8'));
+      text.set(file.replaceAll('\\', '/'), await readFile(join(client, file), 'utf8'));
     }
   }
   return { build: build ?? '', html, files: [...text.keys()].sort(), text };

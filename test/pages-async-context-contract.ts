@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
@@ -160,7 +160,7 @@ export function definePagesAsyncContextContract(fixture: PagesAsyncContextFixtur
     let cleanup: () => void;
 
     beforeAll(async () => {
-      ({ root, cleanup } = createIsolatedPlayground(
+      ({ root, cleanup } = await createIsolatedPlayground(
         fileURLToPath(new URL('..', import.meta.url)),
         fixture.playground,
       ));
@@ -173,7 +173,7 @@ export function definePagesAsyncContextContract(fixture: PagesAsyncContextFixtur
         'src',
         'void.config.ts',
       ]) {
-        rmSync(join(root, path), { recursive: true, force: true });
+        await rm(join(root, path), { recursive: true, force: true });
       }
       const files = {
         'vite.config.ts': `import { ${fixture.plugin.name} } from '${fixture.plugin.module}';
@@ -184,8 +184,8 @@ export default { plugins: [voidPlugin(), ${fixture.plugin.name}()] };
         ...fixture.pages,
       };
       for (const [path, contents] of Object.entries(files)) {
-        mkdirSync(dirname(join(root, path)), { recursive: true });
-        writeFileSync(join(root, path), contents);
+        await mkdir(dirname(join(root, path)), { recursive: true });
+        await writeFile(join(root, path), contents);
       }
       await execFileAsync('vp', ['build'], { cwd: root, stdio: 'pipe' });
     }, 120_000);

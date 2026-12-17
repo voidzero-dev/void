@@ -1,4 +1,5 @@
-import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { readdirSync, readFileSync, rmSync } from 'node:fs';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { expect, it } from 'vite-plus/test';
@@ -44,7 +45,7 @@ export async function buildIslandApp(
   output(dir: 'client' | 'ssr'): Map<string, string>;
   cleanup(): void;
 }> {
-  const root = createPackageFixtureDir(app.packageDir, '__tmp_island_css_');
+  const root = await createPackageFixtureDir(app.packageDir, '__tmp_island_css_');
   try {
     const plugin = pathToFileURL(join(app.packageDir, 'dist/plugin.mjs')).href;
     const files: Record<string, string> = {
@@ -60,13 +61,13 @@ export default defineConfig({ output: 'static', worker: { compatibility_date: '2
       ...(typeof app.files === 'function' ? app.files(root) : app.files),
     };
     for (const [file, content] of Object.entries(files)) {
-      mkdirSync(dirname(join(root, file)), { recursive: true });
-      writeFileSync(join(root, file), content);
+      await mkdir(dirname(join(root, file)), { recursive: true });
+      await writeFile(join(root, file), content);
     }
     // The native loader keeps the config's imports in the adapter package scope.
     await execAsync('vp build --configLoader native', { cwd: root, stdio: 'pipe' });
   } catch (error) {
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
     throw error;
   }
   const client = join(root, 'dist/client');

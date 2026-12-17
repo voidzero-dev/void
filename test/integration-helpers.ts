@@ -2,18 +2,17 @@ import { spawn } from 'node:child_process';
 import type { ChildProcessWithoutNullStreams, SpawnOptions } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
+import { rmSync } from 'node:fs';
 import {
-  cpSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  readdirSync,
-  realpathSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs';
+  cp,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  realpath,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { request as httpRequest } from 'node:http';
 import { createServer } from 'node:net';
 import type { AddressInfo } from 'node:net';
@@ -25,6 +24,7 @@ import { stripVTControlCharacters } from 'node:util';
 // `process` as `any`. Load the Node types first, so that `process` keeps its Node type there.
 /// <reference types="node" />
 import { execAsync } from './child-process.ts';
+import { pathExists } from './path-exists.ts';
 
 export { createPackageFixtureDir } from './fixture-dir.ts';
 
@@ -74,16 +74,16 @@ function shouldCopyPlaygroundPath(sourceRoot: string, path: string): boolean {
  * discover a manifest while the fixture is created or removed. Run Vite+ directly from the copy.
  * Dependencies stay linked to the installed source tree; generated state is deliberately not copied.
  */
-export function createIsolatedPlayground(
+export async function createIsolatedPlayground(
   workspaceRoot: string,
   sourceWorkspacePath: string,
-): IsolatedPlayground {
+): Promise<IsolatedPlayground> {
   const sourceRoot = join(workspaceRoot, sourceWorkspacePath);
   const playgroundLocal = join(workspaceRoot, 'playground-local', '.test-fixtures');
-  mkdirSync(playgroundLocal, { recursive: true });
-  const root = mkdtempSync(join(playgroundLocal, `test-${basename(sourceWorkspacePath)}-`));
+  await mkdir(playgroundLocal, { recursive: true });
+  const root = await mkdtemp(join(playgroundLocal, `test-${basename(sourceWorkspacePath)}-`));
 
-  cpSync(sourceRoot, root, {
+  await cp(sourceRoot, root, {
     recursive: true,
     filter(path) {
       // `cpSync` reports native backslash paths on Windows, while these workspace paths are
@@ -94,18 +94,18 @@ export function createIsolatedPlayground(
   });
 
   const sourceNodeModules = join(sourceRoot, 'node_modules');
-  if (existsSync(sourceNodeModules)) {
+  if (await pathExists(sourceNodeModules)) {
     const fixtureNodeModules = join(root, 'node_modules');
-    mkdirSync(fixtureNodeModules);
-    const linkDependency = (source: string, destination: string) =>
-      symlinkSync(
-        realpathSync(source),
+    await mkdir(fixtureNodeModules);
+    const linkDependency = async (source: string, destination: string) =>
+      await symlink(
+        await realpath(source),
         destination,
         process.platform === 'win32' ? 'junction' : 'dir',
       );
     // Linking the whole directory leaves pnpm's relative package links behind
     // a Windows junction at a different depth. Pin each package's real target.
-    for (const entry of readdirSync(sourceNodeModules, { withFileTypes: true })) {
+    for (const entry of await readdir(sourceNodeModules, { withFileTypes: true })) {
       // Kit 3 writes project-specific generated configs here, not package dependencies.
       if (entry.name === '$app') {
         continue;
@@ -119,21 +119,21 @@ export function createIsolatedPlayground(
       const source = join(sourceNodeModules, entry.name);
       const destination = join(fixtureNodeModules, entry.name);
       if (entry.name.startsWith('@')) {
-        mkdirSync(destination);
-        for (const name of readdirSync(source)) {
-          linkDependency(join(source, name), join(destination, name));
+        await mkdir(destination);
+        for (const name of await readdir(source)) {
+          await linkDependency(join(source, name), join(destination, name));
         }
       } else {
-        linkDependency(source, destination);
+        await linkDependency(source, destination);
       }
     }
   }
 
   // Avoid duplicate workspace package names when multiple copies exist concurrently.
   const packagePath = join(root, 'package.json');
-  const packageJson = JSON.parse(readFileSync(packagePath, 'utf8')) as { name?: string };
+  const packageJson = JSON.parse(await readFile(packagePath, 'utf8')) as { name?: string };
   packageJson.name = `${packageJson.name ?? basename(sourceWorkspacePath)}-${basename(root)}`;
-  writeFileSync(packagePath, `${JSON.stringify(packageJson, null, 2)}\n`);
+  await writeFile(packagePath, `${JSON.stringify(packageJson, null, 2)}\n`);
 
   return {
     root,

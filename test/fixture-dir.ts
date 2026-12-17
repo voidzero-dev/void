@@ -1,4 +1,5 @@
-import { mkdirSync, mkdtempSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
+import { mkdtemp } from 'node:fs/promises';
 import { join } from 'node:path';
 
 /**
@@ -17,6 +18,6 @@ export function packageFixturePath(testDir: string, name: string): string {
 }
 
 /** Creates a uniquely named fixture directory for a package, given the package root. */
-export function createPackageFixtureDir(packageDir: string, prefix: string): string {
-  return mkdtempSync(packageFixturePath(join(packageDir, 'test', 'unit'), prefix));
+export async function createPackageFixtureDir(packageDir: string, prefix: string): Promise<string> {
+  return await mkdtemp(packageFixturePath(join(packageDir, 'test', 'unit'), prefix));
 }

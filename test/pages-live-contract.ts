@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { Browser } from 'playwright';
 import { expect, it } from 'vite-plus/test';
@@ -256,14 +256,17 @@ export default function Page() {
  * {@link registerSharedLiveStatusDevTest} opens. Write it before the dev server starts so the
  * app's `void/live` import provisions the live binding.
  */
-export function writeLiveStatusFixture(root: string, framework: PagesFramework): void {
+export async function writeLiveStatusFixture(
+  root: string,
+  framework: PagesFramework,
+): Promise<void> {
   for (const [file, source] of Object.entries({
     ...LIVE_STATUS_SERVER,
     ...LIVE_STATUS_PAGES[framework],
   })) {
     const path = join(root, file);
-    mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, source);
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, source);
   }
 }
 

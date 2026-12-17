@@ -1,5 +1,5 @@
 import type { ChildProcess } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join, posix } from 'node:path';
 import type { Browser, Page } from 'playwright';
 import { afterAll, assert, beforeAll, describe, expect, it } from 'vite-plus/test';
@@ -114,9 +114,9 @@ export function defineRouterPageContract(
   let browser: Browser;
 
   beforeAll(async () => {
-    fixture = createIsolatedPlayground(ROOT, framework.playground);
+    fixture = await createIsolatedPlayground(ROOT, framework.playground);
     const config = readConfig(fixture.root);
-    writeFileSync(
+    await writeFile(
       join(fixture.root, 'void.config.ts'),
       renderVoidConfig({
         ...config,
@@ -132,23 +132,23 @@ export function defineRouterPageContract(
       }),
     );
     const pagesDir = join(fixture.root, 'pages');
-    writeFileSync(join(pagesDir, `_RouterProbe.${framework.extension}`), framework.probe);
+    await writeFile(join(pagesDir, `_RouterProbe.${framework.extension}`), framework.probe);
     for (const boundary of ['_not-found', '_error']) {
-      writeFileSync(
+      await writeFile(
         join(pagesDir, `${boundary}.${framework.extension}`),
         framework.page('./_RouterProbe'),
       );
     }
     for (const page of PAGES) {
       const file = join(pagesDir, `${page}.${framework.extension}`);
-      mkdirSync(join(file, '..'), { recursive: true });
+      await mkdir(join(file, '..'), { recursive: true });
       const probeImport = posix.relative(posix.dirname(page), '_RouterProbe');
-      writeFileSync(
+      await writeFile(
         file,
         framework.page(probeImport.startsWith('.') ? probeImport : `./${probeImport}`),
       );
     }
-    writeFileSync(
+    await writeFile(
       join(pagesDir, 'people/[username].server.ts'),
       `import { defineHandler } from 'void';
 
