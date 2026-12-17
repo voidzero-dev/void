@@ -151,8 +151,14 @@ export function resolveCliCommand(root: CliCommand, argv: ReadonlyArray<string>)
     if (index >= end) {
       rest.push(arg);
     } else if (arg.startsWith('-') && arg !== '-') {
+      const types = optionTypes(command, arg.split('=', 1)[0]);
+      if (arg.startsWith('--') && types.size === 0) {
+        // No command below takes it, so report it before a following value reads as a command.
+        throw new Error(`${path[0] ?? 'cli'}: Unknown option '${arg.split('=', 1)[0]}'.`);
+      }
       rest.push(arg);
-      if (!arg.includes('=') && takesValue(command, arg) && index + 1 < end) {
+      // A name that is a switch somewhere is read as a switch.
+      if (!arg.includes('=') && types.has('string') && !types.has('boolean') && index + 1 < end) {
         rest.push(argv[++index]);
       }
     } else if (!positional && command.subcommands) {
@@ -215,10 +221,10 @@ export function findCliCommand(
 }
 
 /**
- * Whether an option before the command names takes the next argument as its value. Options
- * usually follow the command, but `void platform --connection prod user list` works too.
+ * The types an option has on a command or any command below it. Options usually follow the
+ * command, but `void platform --connection prod user list` works too.
  */
-function takesValue(command: CliCommand, arg: string): boolean {
+function optionTypes(command: CliCommand, arg: string): Set<string> {
   const types = new Set<string>();
   const visit = (node: CliCommand) => {
     for (const [name, option] of Object.entries(node.options ?? {})) {
@@ -231,8 +237,7 @@ function takesValue(command: CliCommand, arg: string): boolean {
     }
   };
   visit(command);
-  // A name that is a switch somewhere is read as a switch.
-  return types.has('string') && !types.has('boolean');
+  return types;
 }
 
 /**

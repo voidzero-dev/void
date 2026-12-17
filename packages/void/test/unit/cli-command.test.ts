@@ -89,6 +89,13 @@ describe('parseCliArgs', () => {
     expect(() => parse('group', 'remove')).toThrow('group: Usage: void group <add>.');
     expect(() => parse('nope')).toThrow("cli: Unknown command 'nope'.");
   });
+
+  it('reports an unknown option before its value can read as a subcommand name', () => {
+    expect(() => parse('group', '--since', '1d')).toThrow("group: Unknown option '--since'.");
+    expect(() => parse('group', '--since=1d', 'add', 'a')).toThrow(
+      "group: Unknown option '--since'.",
+    );
+  });
 });
 
 describe('resolveCliCommand', () => {
