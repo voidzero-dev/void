@@ -337,10 +337,11 @@ function createRouter(engine: PageNavigationEngine<ReactComponent>): VoidRouter 
     get _pageQuery() {
       return EMPTY_QUERY;
     },
-    visit(url, options = {}) {
+    visit(url: RouteUrlInput, options: VisitOptions = {}) {
       if (!scheduleVisit) {
         return Promise.reject(new Error('router.visit() called before router initialized'));
       }
+      // Facades resolve a query updater before they reach this router.
       return scheduleVisit(normalizeUrl(url), options);
     },
     refresh(options = {}) {

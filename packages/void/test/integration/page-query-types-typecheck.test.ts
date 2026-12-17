@@ -735,6 +735,48 @@ it('keeps tuple length and positional values when converting query inputs', () =
   expectClean(result, result);
 });
 
+it('types functional query updates and explicit query defaults', () => {
+  const input = "{ status: 'all' | 'open' | 'shipped'; sort?: 'newest' | 'oldest'; page?: number }";
+  const output = "{ status: 'all' | 'open' | 'shipped'; sort: 'newest' | 'oldest'; page: number }";
+  const result = typecheck([page('/orders', 'orders.server.ts')], {
+    'pages/orders.server.ts': `${pageWithSchema(input, output)}export const exposeQuery = true;\n`,
+    'check.ts': [
+      "import { routeUrl } from 'void/routes';",
+      "import type { VoidRouter } from 'void/pages-client';",
+      'declare const router: VoidRouter;',
+      "router.visit({ pathname: '/orders', query: (previous) => { const value: { status: 'all' | 'open' | 'shipped'; sort: 'newest' | 'oldest'; page: number } = previous; return { ...value, status: 'open', page: 1 }; } });",
+      "router.visit({ pathname: '/orders', query: { status: 'open' }, queryDefaults: { sort: 'newest', page: 1 } });",
+      "routeUrl('/orders', { query: { status: 'open' }, queryDefaults: { sort: 'newest', page: 1 } });",
+      '// @ts-expect-error the updater result is checked against the schema input',
+      "router.visit({ pathname: '/orders', query: (previous) => ({ ...previous, status: 'void' }) });",
+      '// @ts-expect-error the updater must return the required keys',
+      "router.visit({ pathname: '/orders', query: () => ({ page: 2 }) });",
+      '// @ts-expect-error query defaults check schema keys',
+      "routeUrl('/orders', { query: { status: 'open' }, queryDefaults: { statsu: 'newest' } });",
+      '// @ts-expect-error query defaults check schema values',
+      "router.visit({ pathname: '/orders', query: { status: 'open' }, queryDefaults: { page: '1' } });",
+      '// @ts-expect-error routeUrl does not accept a query updater',
+      "routeUrl('/orders', { query: (previous: { status: 'open' }) => previous });",
+    ].join('\n'),
+  });
+  expectClean(result, result);
+});
+
+it('rejects a query updater for destinations with different schemas', () => {
+  const result = typecheck([page('/a', 'a.server.ts'), page('/b', 'b.server.ts')], {
+    'pages/a.server.ts': pageWithSchema('{ q: string; debug?: string }', '{}'),
+    'pages/b.server.ts': pageWithSchema('{ q: string }', '{}'),
+    'check.ts': [
+      "import type { VoidRouter } from 'void/pages-client';",
+      'declare const router: VoidRouter;',
+      "declare const path: '/a' | '/b';",
+      '// @ts-expect-error narrow the destination before passing a query updater',
+      "router.visit({ pathname: path, query: (previous: { q: string }) => ({ ...previous, debug: '1' }) });",
+    ].join('\n'),
+  });
+  expectClean(result, result);
+});
+
 it('keeps URL values checked when the whole schema input is unknown', () => {
   // A preprocessed object schema takes `unknown` as its input.
   const result = typecheck([page('/search', 'search.server.ts')], {

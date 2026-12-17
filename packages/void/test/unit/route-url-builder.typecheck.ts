@@ -16,7 +16,13 @@ describe('routeUrl types', () => {
   it('accepts known patterns and returns a string', () => {
     expectTypeOf(routeUrl('/route-types')).toEqualTypeOf<string>();
     expectTypeOf<'/route-types/:id'>().toMatchTypeOf<RoutePath>();
-    routeUrl('/route-types', { query: { page: 1, tags: ['one', 'two'] }, hash: 'heading' });
+    routeUrl('/route-types', {
+      query: { page: 1, tags: ['one', 'two'] },
+      queryDefaults: { page: 1, tags: ['one', 'two'] },
+      hash: 'heading',
+    });
+    // @ts-expect-error query defaults accept only URL query values
+    routeUrl('/route-types', { queryDefaults: { page: { nested: 1 } } });
     routeUrl('/route-types/:id', { params: { id: '123' } });
     routeUrl('/route-types/:org/:id', { params: { org: 'void', id: 123 } });
     routeUrl('/route-types/files/:path{.+}', { params: { path: 'a/b' } });
