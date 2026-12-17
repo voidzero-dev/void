@@ -126,7 +126,7 @@ describe('minimal runtime logs deployment manifest', () => {
     expect(parsed).toEqual(manifest);
     const { appAccess: _appAccess, ...withoutAppAccess } = manifest;
     expect(() => parsePlatformDeploymentManifest(withoutAppAccess)).toThrow(
-      'valid appAccess choice',
+      'Deployment schema version 4 requires appAccess.',
     );
   });
 });
