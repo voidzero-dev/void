@@ -1,4 +1,4 @@
-import { createComputed, createMemo, createSignal, on } from 'solid-js';
+import { batch, createComputed, createSignal, on, untrack } from 'solid-js';
 import type { Accessor } from 'solid-js';
 import { createStore, reconcile } from 'solid-js/store';
 import { cloneFormValue, createFormController, formHasChanges } from 'void/pages-client';
@@ -24,7 +24,9 @@ export function useFormController(
   const [data, setDataStore] = createStore(cloneFormValue(defaults));
   const controller = createFormController({
     defaults,
-    pageErrors: typeof pageErrors === 'function' ? pageErrors() : pageErrors,
+    // Untracked: later errors reach the controller through syncPageErrors below. A tracked read
+    // would rebuild the form in whichever computation called useForm.
+    pageErrors: typeof pageErrors === 'function' ? untrack(pageErrors) : pageErrors,
     data: {
       read: () => data,
       write(values, replace) {
@@ -38,18 +40,37 @@ export function useFormController(
       },
     },
   });
-  const [snapshot, setSnapshot] = createSignal(controller.getSnapshot());
-  controller.subscribe(() => setSnapshot(controller.getSnapshot()));
-  const field = <Field extends keyof FormSnapshot>(name: Field) =>
-    createMemo(() => snapshot()[name]);
+  // One signal per field: a setter skips an unchanged value, so a reader reruns only when its own
+  // field changes. Memos would do the same in the browser, but Solid's server build computes a
+  // memo once.
+  const initial = controller.getSnapshot();
+  const [errors, setErrors] = createSignal(initial.errors);
+  const [error, setError] = createSignal(initial.error);
+  const [pending, setPending] = createSignal(initial.pending);
+  const [wasSuccessful, setWasSuccessful] = createSignal(initial.wasSuccessful);
+  const [recentlySuccessful, setRecentlySuccessful] = createSignal(initial.recentlySuccessful);
+  const [result, setResult] = createSignal(initial.result);
+  const [formDefaults, setFormDefaults] = createSignal(initial.defaults);
+  controller.subscribe(() => {
+    const next = controller.getSnapshot();
+    batch(() => {
+      setErrors(next.errors);
+      setError(() => next.error);
+      setPending(next.pending);
+      setWasSuccessful(next.wasSuccessful);
+      setRecentlySuccessful(next.recentlySuccessful);
+      setResult(() => next.result);
+      setFormDefaults(next.defaults);
+    });
+  });
   const state = {
-    errors: field('errors'),
-    error: field('error'),
-    pending: field('pending'),
-    wasSuccessful: field('wasSuccessful'),
-    recentlySuccessful: field('recentlySuccessful'),
-    result: field('result'),
-    defaults: field('defaults'),
+    errors,
+    error,
+    pending,
+    wasSuccessful,
+    recentlySuccessful,
+    result,
+    defaults: formDefaults,
   };
   if (typeof pageErrors === 'function') {
     createComputed(on(pageErrors, (errors) => controller.syncPageErrors(errors), { defer: true }));
@@ -59,7 +80,7 @@ export function useFormController(
     controller,
     data,
     state,
-    hasChanges: createMemo(() => formHasChanges(data, state.defaults())),
+    hasChanges: () => formHasChanges(data, formDefaults()),
     setData(field, value) {
       // The store merges an object into the one it holds; the controller compares what it kept.
       setDataStore(field, value);
