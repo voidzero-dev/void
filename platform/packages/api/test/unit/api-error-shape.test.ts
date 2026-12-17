@@ -1,0 +1,174 @@
+import { globSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { parseSync } from 'vite';
+import { describe, expect, it } from 'vite-plus/test';
+
+const source = join(import.meta.dirname, '../../src');
+
+/** Code that is not served by the API Worker, so its responses have no API clients. */
+const OUTSIDE_API = {
+  'build-manager.ts': 'Durable Object internals; only the build agent reads its answers',
+  'build-scheduler.ts': 'Durable Object internals',
+  'cron-scheduler.ts': 'Durable Object internals',
+  'error-alert-monitor.ts': 'Durable Object internals',
+  'security/scheduler.ts': 'Durable Object internals',
+  'usage-counter.ts': 'Durable Object internals',
+  'sandbox-controller-runtime.ts': 'runs inside a Sandbox container',
+  'security-scanner-controller-runtime.ts': 'runs inside a Sandbox container',
+  'security/model-proxy.ts': 'runs inside a Sandbox container',
+  'security/runtime-copy-sources.ts': 'runs inside a Sandbox container',
+};
+
+/** These build the shape itself, from a code typed with `ApiErrorCode`. */
+const SHAPE_BUILDERS = new Set([
+  'api-error.ts',
+  // The webhook ingress Worker has no Hono context, so it has its own builder.
+  'github-webhook-ingress.ts',
+]);
+
+/** The platform token change rewrites these files; their errors move with it. */
+const AUTH_FILES = new Set([
+  'admin/routes/login.ts',
+  'middleware/auth.ts',
+  'operator/auth.ts',
+  'routes/auth.ts',
+  'routes/me.ts',
+  'routes/oauth.ts',
+  'routes/previews.ts',
+  'routes/project-tokens.ts',
+]);
+
+const SNAKE_CASE = /^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$/;
+
+type AstNode = { type: string; start: number; end: number; [key: string]: unknown };
+
+function isNode(value: unknown): value is AstNode {
+  return typeof value === 'object' && value !== null && typeof (value as AstNode).type === 'string';
+}
+
+function errorProperty(node: AstNode): AstNode | undefined {
+  if (node.type !== 'ObjectExpression') {
+    return undefined;
+  }
+  for (const property of node.properties as Array<AstNode>) {
+    const key = property.key as AstNode | undefined;
+    if (
+      property.type === 'Property' &&
+      !property.computed &&
+      key &&
+      (key.name === 'error' || key.value === 'error')
+    ) {
+      return property;
+    }
+  }
+  return undefined;
+}
+
+function isMethodCall(node: AstNode | undefined, method: string, object?: string): boolean {
+  if (node?.type !== 'CallExpression') {
+    return false;
+  }
+  const callee = node.callee as AstNode;
+  return (
+    callee.type === 'MemberExpression' &&
+    !callee.computed &&
+    (callee.property as AstNode).name === method &&
+    (object === undefined || (callee.object as AstNode).name === object)
+  );
+}
+
+/**
+ * The JSON body of a response sent with a status: the first argument of `context.json(…)` or
+ * `Response.json(…)`, or the object in `new Response(JSON.stringify(…))`. A body sent without
+ * one is a 200 success, such as an operation's state with its stored failure text.
+ */
+function responseBody(node: AstNode): AstNode | undefined {
+  const args = node.arguments as Array<AstNode> | undefined;
+  if (!args || args.length < 2) {
+    return undefined;
+  }
+  if (isMethodCall(node, 'json')) {
+    return args[0];
+  }
+  if (node.type === 'NewExpression' && (node.callee as AstNode).name === 'Response') {
+    const body = args[0];
+    return isMethodCall(body, 'stringify', 'JSON')
+      ? (body.arguments as Array<AstNode>)[0]
+      : undefined;
+  }
+  return undefined;
+}
+
+function stringValue(node: AstNode): string | null {
+  if (node.type === 'Literal' && typeof node.value === 'string') {
+    return node.value;
+  }
+  if (node.type === 'TemplateLiteral') {
+    return '`template`';
+  }
+  return null;
+}
+
+function violations(file: string): Array<string> {
+  const text = readFileSync(join(source, file), 'utf8');
+  const { program } = parseSync(file, text, { lang: file.endsWith('x') ? 'tsx' : 'ts' });
+  const found: Array<string> = [];
+  const at = (node: AstNode) => `${file}:${text.slice(0, node.start).split('\n').length}`;
+  const visit = (node: AstNode) => {
+    const body = responseBody(node);
+    if (body && errorProperty(body)) {
+      found.push(`${at(body)} builds an error body by hand; use apiError()`);
+    }
+    if (
+      node.type === 'CallExpression' &&
+      (node.callee as AstNode).type === 'Identifier' &&
+      (node.callee as AstNode).name === 'apiError'
+    ) {
+      const code = (node.arguments as Array<AstNode>)[2];
+      const value = code ? stringValue(code) : null;
+      if (value !== null && !SNAKE_CASE.test(value)) {
+        found.push(`${at(code)} error code ${JSON.stringify(value)} is not snake_case`);
+      }
+    }
+    for (const [key, child] of Object.entries(node)) {
+      if (key === 'type') {
+        continue;
+      }
+      for (const item of Array.isArray(child) ? child : [child]) {
+        if (isNode(item)) {
+          visit(item);
+        }
+      }
+    }
+  };
+  visit(program as unknown as AstNode);
+  return found;
+}
+
+function apiSourceFiles(): Array<string> {
+  const files: Array<string> = [];
+  for (const file of globSync('**/*.{ts,tsx}', { cwd: source })) {
+    const path = file.replaceAll('\\', '/');
+    if (
+      path.endsWith('.d.ts') ||
+      SHAPE_BUILDERS.has(path) ||
+      path in OUTSIDE_API ||
+      path.startsWith('auth/') ||
+      AUTH_FILES.has(path)
+    ) {
+      continue;
+    }
+    files.push(path);
+  }
+  return files.sort();
+}
+
+describe('API error responses', () => {
+  it('answer with a snake_case code and a message through apiError()', () => {
+    const found: Array<string> = [];
+    for (const file of apiSourceFiles()) {
+      found.push(...violations(file));
+    }
+    expect(found).toEqual([]);
+  });
+});
