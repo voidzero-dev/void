@@ -1,4 +1,5 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
+import { rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
@@ -17,7 +18,7 @@ const call = async (path: string) =>
 
 describe('managed Sandbox admission heartbeats through actual Workers RPC', () => {
   beforeAll(async () => {
-    writeFileSync(
+    await writeFile(
       join(temporary, 'controller.ts'),
       `
 import { SandboxService as Service, SandboxController } from ${JSON.stringify(join(root, 'platform/packages/api/src/sandbox-controller-runtime.ts'))};
@@ -74,7 +75,7 @@ export class SandboxService extends Service {
 }
 `,
     );
-    writeFileSync(
+    await writeFile(
       join(temporary, 'application.ts'),
       `
 import { getSandbox } from ${JSON.stringify(join(root, 'packages/void/src/runtime/sandbox/index.ts'))};
@@ -127,7 +128,7 @@ export default { async fetch(request, env) {
   }, 30_000);
   afterAll(async () => {
     await runtime?.dispose();
-    rmSync(temporary, { recursive: true, force: true });
+    await rm(temporary, { recursive: true, force: true });
   });
 
   it('reuses a recent admission instead of checking on every operation', async () => {

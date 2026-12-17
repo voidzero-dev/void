@@ -1,7 +1,7 @@
 import type { ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { Server } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vite-plus/test';
 import { execFileAsync } from '../../../../../test/child-process.ts';
+import { pathExists } from '../../../../../test/path-exists.ts';
 
 // Claim a PRIVATE work dir before the agent module is imported anywhere in this
 // file — `WORK_DIR` is read once, at import. build-manager.test.ts wipes and
@@ -877,13 +878,16 @@ describe('build-agent source download, real stream + tar', () => {
   beforeAll(async () => {
     // `--strip-components=1` expects a single top-level `<repo>-<sha>/` directory,
     // which is what GitHub's tarball endpoint produces.
-    rmSync(fixtureRoot, { recursive: true, force: true });
-    mkdirSync(join(fixtureRoot, 'acme-site-deadbeef'), { recursive: true });
-    writeFileSync(join(fixtureRoot, 'acme-site-deadbeef', 'package.json'), '{"name":"acme"}\n');
+    await rm(fixtureRoot, { recursive: true, force: true });
+    await mkdir(join(fixtureRoot, 'acme-site-deadbeef'), { recursive: true });
+    await writeFile(join(fixtureRoot, 'acme-site-deadbeef', 'package.json'), '{"name":"acme"}\n');
     // INCOMPRESSIBLE padding. Repeated bytes gzip down to a few hundred, so the
     // "truncated" first response would carry the whole archive and the test would
     // prove nothing about a partial stream.
-    writeFileSync(join(fixtureRoot, 'acme-site-deadbeef', 'big.bin'), randomBytes(2 * 1024 * 1024));
+    await writeFile(
+      join(fixtureRoot, 'acme-site-deadbeef', 'big.bin'),
+      randomBytes(2 * 1024 * 1024),
+    );
     await execFileAsync('tar', [
       'czf',
       join(fixtureRoot, 'src.tgz'),
@@ -891,7 +895,7 @@ describe('build-agent source download, real stream + tar', () => {
       fixtureRoot,
       'acme-site-deadbeef',
     ]);
-    archive = readFileSync(join(fixtureRoot, 'src.tgz'));
+    archive = await readFile(join(fixtureRoot, 'src.tgz'));
 
     server = createServer((_req, res) => {
       requests++;
@@ -922,14 +926,14 @@ describe('build-agent source download, real stream + tar', () => {
     await new Promise<void>((resolve) => {
       server.close(() => resolve());
     });
-    rmSync(fixtureRoot, { recursive: true, force: true });
-    rmSync(WORK_DIR, { recursive: true, force: true });
+    await rm(fixtureRoot, { recursive: true, force: true });
+    await rm(WORK_DIR, { recursive: true, force: true });
   });
 
-  beforeEach(() => {
+  beforeEach(async () => {
     requests = 0;
     firstResponse = 'stall';
-    rmSync(WORK_DIR, { recursive: true, force: true });
+    await rm(WORK_DIR, { recursive: true, force: true });
   });
 
   it('aborts the stalled stream, retries, and extracts the archive', async () => {
@@ -953,9 +957,9 @@ describe('build-agent source download, real stream + tar', () => {
     expect(archive.length).toBeGreaterThan(TRUNCATE_AT * 4);
     // Extracted, and from the SECOND attempt's complete archive — the reset means
     // the truncated first attempt left nothing behind to mix in.
-    expect(existsSync(join(WORK_DIR, 'package.json'))).toBe(true);
-    expect(readFileSync(join(WORK_DIR, 'package.json'), 'utf8')).toBe('{"name":"acme"}\n');
-    expect(readFileSync(join(WORK_DIR, 'big.bin'))).toHaveLength(2 * 1024 * 1024);
+    expect(await pathExists(join(WORK_DIR, 'package.json'))).toBe(true);
+    expect(await readFile(join(WORK_DIR, 'package.json'), 'utf8')).toBe('{"name":"acme"}\n');
+    expect(await readFile(join(WORK_DIR, 'big.bin'))).toHaveLength(2 * 1024 * 1024);
 
     const lines = agent.getBufferedLogLines().map((entry) => entry.line);
     expect(lines).toContainEqual(
@@ -987,16 +991,16 @@ describe('build-agent source download, real stream + tar', () => {
     expect(requests).toBe(2);
     // Exactly the fixture, nothing else: a zombie tar writing after the reset
     // would leave extra or truncated entries behind.
-    expect(readdirSync(WORK_DIR).sort()).toEqual(['big.bin', 'package.json']);
-    expect(readFileSync(join(WORK_DIR, 'big.bin'))).toHaveLength(2 * 1024 * 1024);
+    expect((await readdir(WORK_DIR)).sort()).toEqual(['big.bin', 'package.json']);
+    expect(await readFile(join(WORK_DIR, 'big.bin'))).toHaveLength(2 * 1024 * 1024);
 
     // Give any surviving child a window to write; the tree must not move.
-    const before = readdirSync(WORK_DIR).sort();
+    const before = (await readdir(WORK_DIR)).sort();
     await new Promise((resolve) => {
       setTimeout(resolve, 300);
     });
-    expect(readdirSync(WORK_DIR).sort()).toEqual(before);
-    expect(readFileSync(join(WORK_DIR, 'big.bin'))).toHaveLength(2 * 1024 * 1024);
+    expect((await readdir(WORK_DIR)).sort()).toEqual(before);
+    expect(await readFile(join(WORK_DIR, 'big.bin'))).toHaveLength(2 * 1024 * 1024);
   }, 30_000);
 });
 

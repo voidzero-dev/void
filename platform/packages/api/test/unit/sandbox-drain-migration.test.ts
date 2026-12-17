@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { getTableConfig } from 'drizzle-orm/pg-core';
 import { describe, expect, it } from 'vite-plus/test';
@@ -7,8 +8,8 @@ import { deployments, sandboxDrainCheckpoints } from '../../src/schema.ts';
 
 const drizzleRoot = new URL('../../drizzle/', import.meta.url);
 
-function readJson(path: URL): unknown {
-  return JSON.parse(readFileSync(fileURLToPath(path), 'utf8')) as unknown;
+async function readJson(path: URL): Promise<unknown> {
+  return JSON.parse(await readFile(fileURLToPath(path), 'utf8')) as unknown;
 }
 
 function sha256(value: string | Buffer): string {
@@ -16,11 +17,11 @@ function sha256(value: string | Buffer): string {
 }
 
 describe('Sandbox drain database compatibility', () => {
-  it('pins the verified 0036 baseline digest and keeps 0037 additive', () => {
-    const compatibility = readJson(new URL('compatibility.json', drizzleRoot)) as {
+  it('pins the verified 0036 baseline digest and keeps 0037 additive', async () => {
+    const compatibility = (await readJson(new URL('compatibility.json', drizzleRoot))) as {
       lineage: string;
     };
-    const journal = readJson(new URL('meta/_journal.json', drizzleRoot)) as {
+    const journal = (await readJson(new URL('meta/_journal.json', drizzleRoot))) as {
       entries: Array<{ idx: number; tag: string; when: number }>;
     };
     const baselineMigrations = journal.entries
@@ -36,7 +37,10 @@ describe('Sandbox drain database compatibility', () => {
     );
     expect(baselineDigest).toBe('06c6f91f87d2ad95b1631ae48e2cd671aa6976fe53313947748c07bf2a7d6fda');
 
-    const drainMigration = readFileSync(new URL('0037_unusual_bloodaxe.sql', drizzleRoot), 'utf8');
+    const drainMigration = await readFile(
+      new URL('0037_unusual_bloodaxe.sql', drizzleRoot),
+      'utf8',
+    );
     const statements = drainMigration
       .split('--> statement-breakpoint')
       .map((statement) => statement.trim())
@@ -47,8 +51,8 @@ describe('Sandbox drain database compatibility', () => {
     expect(drainMigration).not.toMatch(/\b(?:ALTER|DROP|TRUNCATE|DELETE|UPDATE)\b/i);
   });
 
-  it('preserves the v2 barrier and defaults new deployments to protocol v3', () => {
-    const admissionMigration = readFileSync(
+  it('preserves the v2 barrier and defaults new deployments to protocol v3', async () => {
+    const admissionMigration = await readFile(
       new URL('0038_deployment_admission_protocol.sql', drizzleRoot),
       'utf8',
     );

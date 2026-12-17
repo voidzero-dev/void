@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
 import { platformDatabaseSchemaDigest } from '@void/platform/installer';
@@ -20,7 +21,7 @@ function readMigration(tag: string): string {
 // An old runtime keeps working: 0065 only adds tables and leaves every existing column as it was.
 it('applies 0065 on top of 0064 without touching existing columns', async () => {
   const journal = (
-    JSON.parse(readFileSync(resolve(root, 'meta/_journal.json'), 'utf8')) as {
+    JSON.parse(await readFile(resolve(root, 'meta/_journal.json'), 'utf8')) as {
       entries: Array<JournalEntry>;
     }
   ).entries;
@@ -66,12 +67,12 @@ it('applies 0065 on top of 0064 without touching existing columns', async () => 
 // 0070 only widens the CHECK on `policy_mode_at_enqueue`: rows the older runtime writes still pass.
 it('applies 0070 so a scan can record Selected projects only, and keeps the upgrade path from 1.14.0', async () => {
   const journal = (
-    JSON.parse(readFileSync(resolve(root, 'meta/_journal.json'), 'utf8')) as {
+    JSON.parse(await readFile(resolve(root, 'meta/_journal.json'), 'utf8')) as {
       entries: Array<JournalEntry & { when: number }>;
     }
   ).entries;
   expect(journal.find((entry) => entry.idx === 70)?.tag).toBe('0070_security_selected_mode');
-  const compatibility = JSON.parse(readFileSync(resolve(root, 'compatibility.json'), 'utf8')) as {
+  const compatibility = JSON.parse(await readFile(resolve(root, 'compatibility.json'), 'utf8')) as {
     lineage: string;
     rollbackSafeFrom: Array<{ platformVersion: string; schemaDigest: string }>;
   };

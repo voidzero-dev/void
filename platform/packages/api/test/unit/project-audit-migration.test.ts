@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
 import { expect, it } from 'vite-plus/test';
@@ -12,7 +13,7 @@ const migration = journal.entries.find((entry) => entry.tag.endsWith('_project_a
 async function applyMigrations(db: PGlite, through: 'before' | 'including'): Promise<void> {
   for (const entry of journal.entries) {
     if (entry.idx < migration.idx || (through === 'including' && entry.idx === migration.idx)) {
-      await db.exec(readFileSync(resolve(root, `${entry.tag}.sql`), 'utf8'));
+      await db.exec(await readFile(resolve(root, `${entry.tag}.sql`), 'utf8'));
     }
   }
 }
@@ -37,7 +38,7 @@ it('carries an existing installation’s team and security history into the proj
         ('spe_3', 'project', 'system', NULL, NULL, 'public_held', NULL, NULL, NULL, 'spr_1', 'held_findings', '2026-01-05T00:00:00Z');
     `);
 
-    await db.exec(readFileSync(resolve(root, `${migration.tag}.sql`), 'utf8'));
+    await db.exec(await readFile(resolve(root, `${migration.tag}.sql`), 'utf8'));
 
     const { rows } = await db.query(
       `SELECT id, project_id, project_slug, actor_kind, actor_user_id, actor_role, action, subject_user_id, details, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') AS created_at

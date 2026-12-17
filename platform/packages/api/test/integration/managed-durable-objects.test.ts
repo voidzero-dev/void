@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
@@ -2214,7 +2214,7 @@ describe('managed native Durable Objects', () => {
   });
 
   it('runs the published class through real RPC and retains data after upgrade, rollback, and restart', async () => {
-    const directory = mkdtempSync(join(tmpdir(), 'void-managed-native-'));
+    const directory = await mkdtemp(join(tmpdir(), 'void-managed-native-'));
     let runtime: Miniflare | undefined;
     const worker = await durableObjectWorkerName(project.id, binding.className);
     const start = async (id: string) => {
@@ -2296,7 +2296,7 @@ describe('managed native Durable Objects', () => {
       });
     } finally {
       await runtime?.dispose();
-      rmSync(directory, { recursive: true, force: true });
+      await rm(directory, { recursive: true, force: true });
     }
   }, 30_000);
   it('preserves storage across deploy, rollback, removal, and re-addition', async () => {

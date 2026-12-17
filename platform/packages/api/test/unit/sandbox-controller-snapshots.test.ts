@@ -1,4 +1,5 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
+import { rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
@@ -17,7 +18,7 @@ const call = async (path: string) =>
 
 describe('managed Sandbox snapshots through actual Workers RPC', () => {
   beforeAll(async () => {
-    writeFileSync(
+    await writeFile(
       join(temporary, 'controller.ts'),
       `
 import { WorkerEntrypoint, RpcTarget } from 'cloudflare:workers';
@@ -100,7 +101,7 @@ export class OlderService extends WorkerEntrypoint {
 }
 `,
     );
-    writeFileSync(
+    await writeFile(
       join(temporary, 'application.ts'),
       `
 import { deleteSandboxSnapshot, getSandbox } from ${JSON.stringify(join(root, 'packages/void/src/runtime/sandbox/index.ts'))};
@@ -172,7 +173,7 @@ export default { async fetch(request, env) {
   }, 30_000);
   afterAll(async () => {
     await runtime?.dispose();
-    rmSync(temporary, { recursive: true, force: true });
+    await rm(temporary, { recursive: true, force: true });
   });
 
   it("refuses to restore a snapshot the platform doesn't allow", async () => {

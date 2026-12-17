@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, expect, it } from 'vite-plus/test';
@@ -6,17 +6,17 @@ import { drizzleSnapshotProblem } from '../../scripts/drizzle-snapshot.ts';
 
 const temporaryDirectories: Array<string> = [];
 
-afterEach(() => {
+afterEach(async () => {
   for (const directory of temporaryDirectories.splice(0)) {
-    rmSync(directory, { force: true, recursive: true });
+    await rm(directory, { force: true, recursive: true });
   }
 });
 
-function metaDirectory(files: Array<string>) {
-  const directory = mkdtempSync(join(tmpdir(), 'void-drizzle-meta-'));
+async function metaDirectory(files: Array<string>) {
+  const directory = await mkdtemp(join(tmpdir(), 'void-drizzle-meta-'));
   temporaryDirectories.push(directory);
   for (const file of files) {
-    writeFileSync(join(directory, file), '{}');
+    await writeFile(join(directory, file), '{}');
   }
   return directory;
 }
@@ -28,17 +28,17 @@ it('keeps a single drizzle snapshot named snapshot.json', () => {
   );
 });
 
-it('explains how to fix a stray numbered snapshot', () => {
+it('explains how to fix a stray numbered snapshot', async () => {
   const problem = drizzleSnapshotProblem(
-    metaDirectory(['_journal.json', '0072_snapshot.json', 'snapshot.json']),
+    await metaDirectory(['_journal.json', '0072_snapshot.json', 'snapshot.json']),
   );
   expect(problem).toContain('has 0072_snapshot.json, snapshot.json');
   expect(problem).toMatch(/`mv \S*0072_snapshot\.json \S*snapshot\.json`/);
   expect(problem).toContain('vp run --filter @voidcloud/api db:generate');
 });
 
-it('reports a missing snapshot', () => {
-  expect(drizzleSnapshotProblem(metaDirectory(['_journal.json']))).toContain(
+it('reports a missing snapshot', async () => {
+  expect(drizzleSnapshotProblem(await metaDirectory(['_journal.json']))).toContain(
     'has no snapshot. Restore snapshot.json from git',
   );
 });

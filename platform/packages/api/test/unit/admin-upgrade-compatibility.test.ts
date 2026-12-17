@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { platformDatabaseSchemaDigest } from '@void/platform/installer';
 import { expect, it } from 'vite-plus/test';
@@ -7,10 +8,10 @@ import { createTestPostgres } from '../../../../../test/postgres.ts';
 
 it('upgrades the OAuth schema without elevating existing grants or changing production projects', async () => {
   const root = resolve(import.meta.dirname, '../../drizzle');
-  const journal = JSON.parse(readFileSync(resolve(root, 'meta/_journal.json'), 'utf8')) as {
+  const journal = JSON.parse(await readFile(resolve(root, 'meta/_journal.json'), 'utf8')) as {
     entries: Array<{ idx: number; tag: string; when: number }>;
   };
-  const compatibility = JSON.parse(readFileSync(resolve(root, 'compatibility.json'), 'utf8'));
+  const compatibility = JSON.parse(await readFile(resolve(root, 'compatibility.json'), 'utf8'));
   const previous = journal.entries.filter((entry) => entry.idx < 60);
   const schemaDigest = platformDatabaseSchemaDigest(
     compatibility.lineage,
@@ -29,12 +30,12 @@ it('upgrades the OAuth schema without elevating existing grants or changing prod
   const db = await createTestPostgres();
   try {
     for (const entry of previous) {
-      await db.exec(readFileSync(resolve(root, entry.tag + '.sql'), 'utf8'));
+      await db.exec(await readFile(resolve(root, entry.tag + '.sql'), 'utf8'));
     }
     await db.exec(
       "INSERT INTO users (id, login) VALUES ('migration-user', 'migration-user'); INSERT INTO projects (id, user_id, slug, active_deployment_id) VALUES ('production', 'migration-user', 'production', 'old-deployment'); INSERT INTO oauth_clients (id, name, operator, redirect_uris, scopes, secret_hash) VALUES ('client', 'client', 'operator', '[]', '[\"profile\"]', 'hash'); INSERT INTO oauth_grants (id, client_id, user_id, session, token_hash, expires_at) VALUES ('grant', 'client', 'migration-user', '{}', 'token-hash', now() + interval '1 hour');",
     );
-    await db.exec(readFileSync(resolve(root, '0060_private_previews.sql'), 'utf8'));
+    await db.exec(await readFile(resolve(root, '0060_private_previews.sql'), 'utf8'));
     expect((await db.query('SELECT scopes FROM oauth_grants')).rows).toEqual([
       { scopes: ['profile'] },
     ]);
@@ -63,10 +64,10 @@ it('upgrades the OAuth schema without elevating existing grants or changing prod
 
 it('normalizes worker project modes without changing deployment pointers and retains rollback to 0.22.0', async () => {
   const root = resolve(import.meta.dirname, '../../drizzle');
-  const journal = JSON.parse(readFileSync(resolve(root, 'meta/_journal.json'), 'utf8')) as {
+  const journal = JSON.parse(await readFile(resolve(root, 'meta/_journal.json'), 'utf8')) as {
     entries: Array<{ tag: string; idx: number; when: number }>;
   };
-  const compatibility = JSON.parse(readFileSync(resolve(root, 'compatibility.json'), 'utf8')) as {
+  const compatibility = JSON.parse(await readFile(resolve(root, 'compatibility.json'), 'utf8')) as {
     lineage: string;
     rollbackSafeFrom: Array<{ platformVersion: string; schemaDigest: string }>;
   };
@@ -88,13 +89,13 @@ it('normalizes worker project modes without changing deployment pointers and ret
   const db = await createTestPostgres();
   try {
     for (const entry of previous) {
-      await db.exec(readFileSync(resolve(root, `${entry.tag}.sql`), 'utf8'));
+      await db.exec(await readFile(resolve(root, `${entry.tag}.sql`), 'utf8'));
     }
     await db.exec("INSERT INTO users (id, login) VALUES ('migration-user', 'migration-user')");
     await db.exec(
       "INSERT INTO projects (id, user_id, slug, mode, active_deployment_id) VALUES ('worker-project', 'migration-user', 'worker-project', 'worker', 'serving-older'), ('static-project', 'migration-user', 'static-project', 'static', NULL)",
     );
-    await db.exec(readFileSync(resolve(root, '0054_project_mode.sql'), 'utf8'));
+    await db.exec(await readFile(resolve(root, '0054_project_mode.sql'), 'utf8'));
     await db.exec(
       "INSERT INTO projects (id, user_id, slug) VALUES ('new-project', 'migration-user', 'new-project')",
     );
@@ -112,21 +113,21 @@ it('normalizes worker project modes without changing deployment pointers and ret
 
 // 0.10.14 and 0.20.1 can write GitHub connections without an authorizer and
 // delete users without removing the connections they authorized.
-it('requires 0.10.14 and 0.20.1 to upgrade through a release that enforces GitHub authority', () => {
+it('requires 0.10.14 and 0.20.1 to upgrade through a release that enforces GitHub authority', async () => {
   const compatibility = JSON.parse(
-    readFileSync(resolve(import.meta.dirname, '../../drizzle/compatibility.json'), 'utf8'),
+    await readFile(resolve(import.meta.dirname, '../../drizzle/compatibility.json'), 'utf8'),
   ) as { rollbackSafeFrom: Array<{ platformVersion: string }> };
   const versions = compatibility.rollbackSafeFrom.map((entry) => entry.platformVersion);
   expect(versions).not.toContain('0.10.14');
   expect(versions).not.toContain('0.20.1');
 });
 
-it('allows rollback to the 0.20.3 schema after adding invitation delivery status', () => {
+it('allows rollback to the 0.20.3 schema after adding invitation delivery status', async () => {
   const root = resolve(import.meta.dirname, '../../drizzle');
-  const journal = JSON.parse(readFileSync(resolve(root, 'meta/_journal.json'), 'utf8')) as {
+  const journal = JSON.parse(await readFile(resolve(root, 'meta/_journal.json'), 'utf8')) as {
     entries: Array<{ tag: string; idx: number; when: number }>;
   };
-  const compatibility = JSON.parse(readFileSync(resolve(root, 'compatibility.json'), 'utf8')) as {
+  const compatibility = JSON.parse(await readFile(resolve(root, 'compatibility.json'), 'utf8')) as {
     lineage: string;
     rollbackSafeFrom: Array<{ platformVersion: string; schemaDigest: string }>;
   };
@@ -150,12 +151,12 @@ it('allows rollback to the 0.20.3 schema after adding invitation delivery status
   });
 });
 
-it('allows rollback to the 0.20.3 schema after adding direct member grants', () => {
+it('allows rollback to the 0.20.3 schema after adding direct member grants', async () => {
   const root = resolve(import.meta.dirname, '../../drizzle');
-  const journal = JSON.parse(readFileSync(resolve(root, 'meta/_journal.json'), 'utf8')) as {
+  const journal = JSON.parse(await readFile(resolve(root, 'meta/_journal.json'), 'utf8')) as {
     entries: Array<{ tag: string; idx: number; when: number }>;
   };
-  const compatibility = JSON.parse(readFileSync(resolve(root, 'compatibility.json'), 'utf8')) as {
+  const compatibility = JSON.parse(await readFile(resolve(root, 'compatibility.json'), 'utf8')) as {
     lineage: string;
     rollbackSafeFrom: Array<{ platformVersion: string; schemaDigest: string }>;
   };
@@ -179,12 +180,12 @@ it('allows rollback to the 0.20.3 schema after adding direct member grants', () 
   });
 });
 
-it('allows upgrading the 0.21.2 schema after adding project cleanup jobs', () => {
+it('allows upgrading the 0.21.2 schema after adding project cleanup jobs', async () => {
   const root = resolve(import.meta.dirname, '../../drizzle');
-  const journal = JSON.parse(readFileSync(resolve(root, 'meta/_journal.json'), 'utf8')) as {
+  const journal = JSON.parse(await readFile(resolve(root, 'meta/_journal.json'), 'utf8')) as {
     entries: Array<{ tag: string; idx: number; when: number }>;
   };
-  const compatibility = JSON.parse(readFileSync(resolve(root, 'compatibility.json'), 'utf8')) as {
+  const compatibility = JSON.parse(await readFile(resolve(root, 'compatibility.json'), 'utf8')) as {
     lineage: string;
     rollbackSafeFrom: Array<{ platformVersion: string; schemaDigest: string }>;
   };
@@ -208,12 +209,12 @@ it('allows upgrading the 0.21.2 schema after adding project cleanup jobs', () =>
   });
 });
 
-it('allows upgrading the 0.21.3 through 0.21.9 schema after adding project Zero Trust', () => {
+it('allows upgrading the 0.21.3 through 0.21.9 schema after adding project Zero Trust', async () => {
   const root = resolve(import.meta.dirname, '../../drizzle');
-  const journal = JSON.parse(readFileSync(resolve(root, 'meta/_journal.json'), 'utf8')) as {
+  const journal = JSON.parse(await readFile(resolve(root, 'meta/_journal.json'), 'utf8')) as {
     entries: Array<{ tag: string; idx: number; when: number }>;
   };
-  const compatibility = JSON.parse(readFileSync(resolve(root, 'compatibility.json'), 'utf8')) as {
+  const compatibility = JSON.parse(await readFile(resolve(root, 'compatibility.json'), 'utf8')) as {
     lineage: string;
     rollbackSafeFrom: Array<{ platformVersion: string; schemaDigest: string }>;
   };
@@ -245,12 +246,12 @@ it('allows upgrading the 0.21.3 through 0.21.9 schema after adding project Zero 
 });
 
 // 0.25.0 and 0.26.0 ignore projects.proxy_token_gen, so they can run on the 0058 schema.
-it('allows upgrading the 0.25.0 and 0.26.0 schema after adding the proxy token generation', () => {
+it('allows upgrading the 0.25.0 and 0.26.0 schema after adding the proxy token generation', async () => {
   const root = resolve(import.meta.dirname, '../../drizzle');
-  const journal = JSON.parse(readFileSync(resolve(root, 'meta/_journal.json'), 'utf8')) as {
+  const journal = JSON.parse(await readFile(resolve(root, 'meta/_journal.json'), 'utf8')) as {
     entries: Array<{ tag: string; idx: number; when: number }>;
   };
-  const compatibility = JSON.parse(readFileSync(resolve(root, 'compatibility.json'), 'utf8')) as {
+  const compatibility = JSON.parse(await readFile(resolve(root, 'compatibility.json'), 'utf8')) as {
     lineage: string;
     rollbackSafeFrom: Array<{ platformVersion: string; schemaDigest: string }>;
   };
@@ -278,12 +279,12 @@ it('allows upgrading the 0.25.0 and 0.26.0 schema after adding the proxy token g
 });
 
 // 0.27.0 ignores OAuth tables and rejects the new deployment token audience.
-it('retains rollback to 0.27.0 after adding registered OAuth clients', () => {
+it('retains rollback to 0.27.0 after adding registered OAuth clients', async () => {
   const root = resolve(import.meta.dirname, '../../drizzle');
-  const journal = JSON.parse(readFileSync(resolve(root, 'meta/_journal.json'), 'utf8')) as {
+  const journal = JSON.parse(await readFile(resolve(root, 'meta/_journal.json'), 'utf8')) as {
     entries: Array<{ tag: string; idx: number; when: number }>;
   };
-  const compatibility = JSON.parse(readFileSync(resolve(root, 'compatibility.json'), 'utf8'));
+  const compatibility = JSON.parse(await readFile(resolve(root, 'compatibility.json'), 'utf8'));
   expect(journal.entries.some((entry: { tag: string }) => entry.tag === '0059_oauth_clients')).toBe(
     true,
   );
@@ -309,10 +310,10 @@ it('retains rollback to 0.27.0 after adding registered OAuth clients', () => {
 // 1.1.11 through 1.2.1 ignore email_domain_routes.inbound_mode and insert managed routes.
 it('upgrades the 1.1.11 through 1.2.1 schema to outbound-only email routes', async () => {
   const root = resolve(import.meta.dirname, '../../drizzle');
-  const journal = JSON.parse(readFileSync(resolve(root, 'meta/_journal.json'), 'utf8')) as {
+  const journal = JSON.parse(await readFile(resolve(root, 'meta/_journal.json'), 'utf8')) as {
     entries: Array<{ idx: number; tag: string; when: number }>;
   };
-  const compatibility = JSON.parse(readFileSync(resolve(root, 'compatibility.json'), 'utf8'));
+  const compatibility = JSON.parse(await readFile(resolve(root, 'compatibility.json'), 'utf8'));
   const previous = journal.entries.filter((entry) => entry.idx < 61);
   expect(previous.at(-1)?.tag).toBe('0060_private_previews');
   const schemaDigest = platformDatabaseSchemaDigest(
@@ -334,13 +335,13 @@ it('upgrades the 1.1.11 through 1.2.1 schema to outbound-only email routes', asy
     `INSERT INTO email_domain_routes (id, domain, connection_id, project_id, addressing, managed_by) VALUES ('${id}', '${domain}', 'connection', ${project ? `'${project}'` : 'NULL'}, '${addressing}', 'admin');`;
   try {
     for (const entry of previous) {
-      await db.exec(readFileSync(resolve(root, entry.tag + '.sql'), 'utf8'));
+      await db.exec(await readFile(resolve(root, entry.tag + '.sql'), 'utf8'));
     }
     await db.exec(
       "INSERT INTO users (id, login) VALUES ('migration-user', 'migration-user'); INSERT INTO projects (id, user_id, slug) VALUES ('project', 'migration-user', 'project'); INSERT INTO email_zone_connections (id, installation_id, account_id, zone_id, zone_name, managed_by, ingress_worker_name, secret_ciphertext, secret_iv, secret_key_version) VALUES ('connection', 'installation', 'account', 'zone', 'example.com', 'admin', 'ingress', 'ciphertext', 'iv', 1);" +
         route('existing', 'example.com', 'custom', 'project'),
     );
-    await db.exec(readFileSync(resolve(root, '0061_email_inbound_mode.sql'), 'utf8'));
+    await db.exec(await readFile(resolve(root, '0061_email_inbound_mode.sql'), 'utf8'));
     // The previous runtime can still insert routes; they stay managed.
     await db.exec(route('older-runtime', 'shared.example.com', 'shared', null));
     expect(
@@ -364,7 +365,7 @@ it('upgrades the 1.1.11 through 1.2.1 schema to outbound-only email routes', asy
 
 it('upgrades the 1.1.11 through 1.2.1 schema to project email aliases', async () => {
   const root = resolve(import.meta.dirname, '../../drizzle');
-  const journal = JSON.parse(readFileSync(resolve(root, 'meta/_journal.json'), 'utf8')) as {
+  const journal = JSON.parse(await readFile(resolve(root, 'meta/_journal.json'), 'utf8')) as {
     entries: Array<{ idx: number; tag: string }>;
   };
   const released = journal.entries.filter((entry) => entry.idx < 61);
@@ -374,14 +375,14 @@ it('upgrades the 1.1.11 through 1.2.1 schema to project email aliases', async ()
     `INSERT INTO projects (id, user_id, slug) VALUES ('${id}', 'migration-user', '${slug}');`;
   try {
     for (const entry of released) {
-      await db.exec(readFileSync(resolve(root, entry.tag + '.sql'), 'utf8'));
+      await db.exec(await readFile(resolve(root, entry.tag + '.sql'), 'utf8'));
     }
     await db.exec(
       "INSERT INTO users (id, login) VALUES ('migration-user', 'migration-user');" +
         project('brand', 'brand-feedback'),
     );
-    await db.exec(readFileSync(resolve(root, '0061_email_inbound_mode.sql'), 'utf8'));
-    await db.exec(readFileSync(resolve(root, '0062_project_email_alias.sql'), 'utf8'));
+    await db.exec(await readFile(resolve(root, '0061_email_inbound_mode.sql'), 'utf8'));
+    await db.exec(await readFile(resolve(root, '0062_project_email_alias.sql'), 'utf8'));
     expect((await db.query('SELECT slug, email_alias FROM projects')).rows).toEqual([
       { slug: 'brand-feedback', email_alias: null },
     ]);
@@ -410,10 +411,10 @@ it('upgrades the 1.1.11 through 1.2.1 schema to project email aliases', async ()
 // and deleting a grant removes its refresh tokens, so they fail closed after a rollback.
 it('upgrades the 1.3.0 through 1.5.0 schema to OAuth refresh tokens', async () => {
   const root = resolve(import.meta.dirname, '../../drizzle');
-  const journal = JSON.parse(readFileSync(resolve(root, 'meta/_journal.json'), 'utf8')) as {
+  const journal = JSON.parse(await readFile(resolve(root, 'meta/_journal.json'), 'utf8')) as {
     entries: Array<{ idx: number; tag: string; when: number }>;
   };
-  const compatibility = JSON.parse(readFileSync(resolve(root, 'compatibility.json'), 'utf8'));
+  const compatibility = JSON.parse(await readFile(resolve(root, 'compatibility.json'), 'utf8'));
   const previous = journal.entries.filter((entry) => entry.idx < 63);
   expect(previous.at(-1)?.tag).toBe('0062_project_email_alias');
   const schemaDigest = platformDatabaseSchemaDigest(
@@ -438,13 +439,13 @@ it('upgrades the 1.3.0 through 1.5.0 schema to OAuth refresh tokens', async () =
     `INSERT INTO oauth_refresh_tokens (id, grant_id, token_hash, expires_at) VALUES ('${id}', '${grantId}', '${id}-hash', now() + interval '30 days');`;
   try {
     for (const entry of previous) {
-      await db.exec(readFileSync(resolve(root, entry.tag + '.sql'), 'utf8'));
+      await db.exec(await readFile(resolve(root, entry.tag + '.sql'), 'utf8'));
     }
     await db.exec(
       "INSERT INTO users (id, provider_id, login) VALUES ('kept', 'kept', 'kept'), ('deleted', 'deleted', 'deleted'); INSERT INTO oauth_clients (id, name, operator, redirect_uris, scopes, secret_hash) VALUES ('client', 'client', 'operator', '[]', '[\"profile\"]', 'hash');" +
         grant('existing', 'kept', "now() + interval '1 hour'"),
     );
-    await db.exec(readFileSync(resolve(root, '0063_oauth_refresh_tokens.sql'), 'utf8'));
+    await db.exec(await readFile(resolve(root, '0063_oauth_refresh_tokens.sql'), 'utf8'));
     // The new runtime issues refresh tokens; one grant's access token expired days ago.
     await db.exec(
       grant('stale', 'kept', "now() - interval '2 days'") +
@@ -477,10 +478,10 @@ it('upgrades the 1.3.0 through 1.5.0 schema to OAuth refresh tokens', async () =
 // it creates only new security audit tables with ON DELETE cascade foreign keys to projects.
 it('upgrades the 1.6.x and 1.8.0 through 1.11.0 schemas to security audits', async () => {
   const root = resolve(import.meta.dirname, '../../drizzle');
-  const journal = JSON.parse(readFileSync(resolve(root, 'meta/_journal.json'), 'utf8')) as {
+  const journal = JSON.parse(await readFile(resolve(root, 'meta/_journal.json'), 'utf8')) as {
     entries: Array<{ idx: number; tag: string; when: number }>;
   };
-  const compatibility = JSON.parse(readFileSync(resolve(root, 'compatibility.json'), 'utf8'));
+  const compatibility = JSON.parse(await readFile(resolve(root, 'compatibility.json'), 'utf8'));
   const digestFor = (entries: Array<{ idx: number; tag: string; when: number }>) =>
     platformDatabaseSchemaDigest(
       compatibility.lineage,
@@ -523,13 +524,13 @@ it('upgrades the 1.6.x and 1.8.0 through 1.11.0 schemas to security audits', asy
     `INSERT INTO security_scan_bypasses (id, project_id, request_id, deployment_id, actor_kind, actor_user_id, reason, request_state) VALUES ('byp-${p}', '${p}', 'req-${p}', 'dep-${p}', 'user', '${u}', 'approved', 'waiting_scan');`;
   try {
     for (const entry of schema64) {
-      await db.exec(readFileSync(resolve(root, entry.tag + '.sql'), 'utf8'));
+      await db.exec(await readFile(resolve(root, entry.tag + '.sql'), 'utf8'));
     }
     await db.exec(
       "INSERT INTO users (id, provider_id, login) VALUES ('kept', 'kept', 'kept'), ('deleted', 'deleted', 'deleted');" +
         "INSERT INTO projects (id, user_id, slug) VALUES ('kept-proj', 'kept', 'kept-proj'), ('deleted-proj', 'kept', 'deleted-proj'), ('user-proj', 'deleted', 'user-proj');",
     );
-    await db.exec(readFileSync(resolve(root, '0065_security_audits.sql'), 'utf8'));
+    await db.exec(await readFile(resolve(root, '0065_security_audits.sql'), 'utf8'));
     await db.exec(
       seedSecurity('kept-proj', 'kept') +
         seedSecurity('deleted-proj', 'kept') +
@@ -568,10 +569,10 @@ it('upgrades the 1.6.x and 1.8.0 through 1.11.0 schemas to security audits', asy
 // leave the column out, keep working and read back as enabled.
 it('upgrades the 1.13.x schema to project analytics settings', async () => {
   const root = resolve(import.meta.dirname, '../../drizzle');
-  const journal = JSON.parse(readFileSync(resolve(root, 'meta/_journal.json'), 'utf8')) as {
+  const journal = JSON.parse(await readFile(resolve(root, 'meta/_journal.json'), 'utf8')) as {
     entries: Array<{ idx: number; tag: string; when: number }>;
   };
-  const compatibility = JSON.parse(readFileSync(resolve(root, 'compatibility.json'), 'utf8'));
+  const compatibility = JSON.parse(await readFile(resolve(root, 'compatibility.json'), 'utf8'));
   const previous = journal.entries.filter((entry) => entry.idx < 68);
   expect(previous.at(-1)?.tag).toBe('0067_workflow_plan_limits');
   const schemaDigest = platformDatabaseSchemaDigest(
@@ -592,13 +593,13 @@ it('upgrades the 1.13.x schema to project analytics settings', async () => {
   const db = await createTestPostgres();
   try {
     for (const entry of previous) {
-      await db.exec(readFileSync(resolve(root, entry.tag + '.sql'), 'utf8'));
+      await db.exec(await readFile(resolve(root, entry.tag + '.sql'), 'utf8'));
     }
     await db.exec(
       "INSERT INTO users (id, provider_id, login) VALUES ('kept', 'kept', 'kept');" +
         "INSERT INTO projects (id, user_id, slug) VALUES ('existing', 'kept', 'existing'), ('deleted', 'kept', 'deleted');",
     );
-    await db.exec(readFileSync(resolve(root, '0068_project_analytics.sql'), 'utf8'));
+    await db.exec(await readFile(resolve(root, '0068_project_analytics.sql'), 'utf8'));
     await db.exec("UPDATE projects SET analytics_enabled = false WHERE id = 'existing'");
     // The previous runtime still creates, updates and deletes projects without the column.
     await db.exec(

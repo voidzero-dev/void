@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFile, readdir } from 'node:fs/promises';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vite-plus/test';
@@ -174,10 +174,10 @@ describe('chart components', () => {
     expect(html).toContain('/&lt;b&gt;');
   });
 
-  it('never sets raw HTML', () => {
+  it('never sets raw HTML', async () => {
     const dir = new URL('../../ui/components/charts/', import.meta.url);
-    for (const file of readdirSync(dir)) {
-      expect(readFileSync(new URL(file, dir), 'utf8')).not.toContain('dangerouslySetInnerHTML');
+    for (const file of await readdir(dir)) {
+      expect(await readFile(new URL(file, dir), 'utf8')).not.toContain('dangerouslySetInnerHTML');
     }
   });
 });

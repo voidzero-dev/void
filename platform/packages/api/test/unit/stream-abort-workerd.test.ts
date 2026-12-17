@@ -1,4 +1,5 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
+import { rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
@@ -13,7 +14,7 @@ let runtime: Miniflare;
 // the signal given to pipeThrough aborts, so these reads run in workerd.
 describe('reads stopped by a signal in workerd', () => {
   beforeAll(async () => {
-    writeFileSync(
+    await writeFile(
       join(temporary, 'worker.ts'),
       `
 import { verifyApprovedAssets } from ${JSON.stringify(join(src, 'deploy/approved-assets.ts'))};
@@ -80,7 +81,7 @@ export default {
 
   afterAll(async () => {
     await runtime?.dispose();
-    rmSync(temporary, { recursive: true, force: true });
+    await rm(temporary, { recursive: true, force: true });
   });
 
   it('reports approved assets out of time at the deadline while a body holds its next byte', async () => {

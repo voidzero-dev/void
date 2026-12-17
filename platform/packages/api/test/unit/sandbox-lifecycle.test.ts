@@ -1,4 +1,5 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
+import { rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
@@ -179,7 +180,7 @@ it('serves the void 1.17 Sandbox client', async () => {
 });
 
 beforeAll(async () => {
-  writeFileSync(
+  await writeFile(
     join(temporary, 'stub.ts'),
     `
 // The container both targets drive. Module state is per isolate.
@@ -318,7 +319,7 @@ export function stubbed(Base, envFor = (env) => env) {
 }
 `,
   );
-  writeFileSync(
+  await writeFile(
     join(temporary, 'handler.ts'),
     `
 import { getSandbox } from ${source('packages/void/src/runtime/sandbox/index.ts')};
@@ -473,7 +474,7 @@ export async function handle(request, env) {
 `,
   );
   // A native app: the generated Worker exports the SDK's Durable Object class.
-  writeFileSync(
+  await writeFile(
     join(temporary, 'native.ts'),
     `
 import { VoidPlatformSandbox } from ${source('packages/void/src/runtime/sandbox/index.ts')};
@@ -485,7 +486,7 @@ export default { fetch: handle };
   );
   // A managed app and its platform controller, which admits every run and
   // keeps snapshot records in memory.
-  writeFileSync(
+  await writeFile(
     join(temporary, 'controller.ts'),
     `
 import { SandboxService as Service, SandboxController } from ${source('platform/packages/api/src/sandbox-controller-runtime.ts')};
@@ -520,7 +521,7 @@ export class SandboxService extends Service {
 }
 `,
   );
-  writeFileSync(
+  await writeFile(
     join(temporary, 'legacy.ts'),
     `
 import { getSandbox } from ${source('platform/packages/api/test/unit/sandbox-sdk-1.17/index.ts')};
@@ -543,7 +544,7 @@ export default {
 };
 `,
   );
-  writeFileSync(
+  await writeFile(
     join(temporary, 'managed.ts'),
     `
 import { handle } from './handler.ts';
@@ -604,5 +605,5 @@ export default { fetch: handle };
 }, 30_000);
 afterAll(async () => {
   await runtime?.dispose();
-  rmSync(temporary, { recursive: true, force: true });
+  await rm(temporary, { recursive: true, force: true });
 });

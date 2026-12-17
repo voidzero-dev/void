@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
 import { transformWithOxc } from 'vite';
@@ -560,7 +560,7 @@ describe('release pack writes in workerd', () => {
       ['worker-upload.ts', 'provisioning/release-pack.ts'].map(async (name) => ({
         type: 'ESModule' as const,
         path: resolve(root, name),
-        contents: (await transformWithOxc(readFileSync(resolve(root, name), 'utf8'), name)).code,
+        contents: (await transformWithOxc(await readFile(resolve(root, name), 'utf8'), name)).code,
       })),
     );
     const runtime = new Miniflare(

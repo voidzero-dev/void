@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
 import { platformDatabaseSchemaDigest } from '@void/platform/installer';
@@ -7,10 +8,10 @@ import { expect, it } from 'vite-plus/test';
 
 it('declares only the exact canonical 0.22.0 predecessor and fences legacy deletion for every unresolved recipient state', async () => {
   const root = resolve(import.meta.dirname, '../../drizzle');
-  const journal = JSON.parse(readFileSync(resolve(root, 'meta/_journal.json'), 'utf8')) as {
+  const journal = JSON.parse(await readFile(resolve(root, 'meta/_journal.json'), 'utf8')) as {
     entries: Array<{ idx: number; tag: string; when: number }>;
   };
-  const compatibility = JSON.parse(readFileSync(resolve(root, 'compatibility.json'), 'utf8')) as {
+  const compatibility = JSON.parse(await readFile(resolve(root, 'compatibility.json'), 'utf8')) as {
     lineage: string;
     rollbackSafeFrom: Array<{ platformVersion: string; schemaDigest: string }>;
   };
@@ -23,7 +24,7 @@ it('declares only the exact canonical 0.22.0 predecessor and fences legacy delet
   const migration = journal.entries.find((entry) => entry.idx === 56);
   expect(migration).toMatchObject({ idx: 56, tag: '0056_email_shared_recipients' });
   expect(migration!.when).toBeGreaterThan(baseline.at(-1)!.when);
-  const snapshot = JSON.parse(readFileSync(resolve(root, 'meta/snapshot.json'), 'utf8'));
+  const snapshot = JSON.parse(await readFile(resolve(root, 'meta/snapshot.json'), 'utf8'));
   expect(snapshot.tables).toHaveProperty('public.email_shared_recipients');
   const schemaDigest = platformDatabaseSchemaDigest(
     compatibility.lineage,
@@ -43,7 +44,7 @@ it('declares only the exact canonical 0.22.0 predecessor and fences legacy delet
   const db = new PGlite();
   try {
     for (const entry of baseline) {
-      await db.exec(readFileSync(resolve(root, `${entry.tag}.sql`), 'utf8'));
+      await db.exec(await readFile(resolve(root, `${entry.tag}.sql`), 'utf8'));
     }
     expect(
       (
@@ -71,7 +72,7 @@ it('declares only the exact canonical 0.22.0 predecessor and fences legacy delet
         )
       ).rows;
     const before = await catalog();
-    await db.exec(readFileSync(resolve(root, '0056_email_shared_recipients.sql'), 'utf8'));
+    await db.exec(await readFile(resolve(root, '0056_email_shared_recipients.sql'), 'utf8'));
     expect(await catalog()).toEqual(before);
     await db.exec(
       `INSERT INTO email_shared_recipients (id, installation_id, project_id, route_id, recipient, rule_name) VALUES ('recipient', 'installation', 'guarded', 'route', 'guarded@mail.example.com', 'owned-rule');`,
