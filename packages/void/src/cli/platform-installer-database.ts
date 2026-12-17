@@ -11,7 +11,7 @@ import type {
   PlatformRuntimeProtocol,
 } from '@void/platform/installer';
 import { platformDatabaseSchemaDigest } from '@void/platform/installer';
-import { missingPlanLimitDefaults } from '@void/platform/plans';
+import { missingPlanLimitDefaults, planLimitsIntroducedBy } from '@void/platform/plans';
 import type { PlanLimits } from '@void/platform/plans';
 import type { Pool } from 'pg';
 import { projectPlatformAiLoggingConnection } from './platform-ai-logging-projection.ts';
@@ -1205,8 +1205,8 @@ const PLATFORM_ROLLBACK_GUARDS: Readonly<
     refusal:
       'platform: This installation has Workflow resources or saved Workflow plan limits. Choose a rollback runtime that supports managed Workflows.',
   },
-  projectLimits: { planLimits: ['maxProjects', 'resourcesPerProject'] },
-  sandboxSnapshotLimits: { planLimits: ['sandboxMaxSnapshots', 'sandboxMaxSnapshotBytes'] },
+  projectLimits: { planLimits: planLimitsIntroducedBy(['projectLimits']) },
+  sandboxSnapshotLimits: { planLimits: planLimitsIntroducedBy(['sandboxSnapshotLimits']) },
 };
 
 export const PLATFORM_ROLLBACK_GUARDED_PROTOCOLS: ReadonlyArray<PlatformRollbackGuardedProtocol> =

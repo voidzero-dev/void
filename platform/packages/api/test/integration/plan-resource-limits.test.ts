@@ -1,6 +1,6 @@
 import { createDefaultPlanCatalog, PLAN_LIMITS } from '@void/platform/plans';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vite-plus/test';
-import { assertProjectLimitsRollbackSafe } from '../../../../../packages/void/src/cli/platform-installer-database.ts';
+import { assertRollbackSafe } from '../../../../../packages/void/src/cli/platform-installer-database.ts';
 import {
   PLAN_CATALOG_SETTING,
   readPlanCatalog,
@@ -139,10 +139,9 @@ describe('resourcesPerProject and the removed storage limits', () => {
 it('clears the rollback guard once each limit is set back to the default it names', async () => {
   // The installer runs this check against the platform database before a rollback.
   const rollbackGuard = () =>
-    assertProjectLimitsRollbackSafe(
-      env.db.$client as unknown as Parameters<typeof assertProjectLimitsRollbackSafe>[0],
-      ['projectLimits'],
-    );
+    assertRollbackSafe(env.db.$client as unknown as Parameters<typeof assertRollbackSafe>[0], [
+      'projectLimits',
+    ]);
   const setLimit = async (
     id: string,
     key: 'maxProjects' | 'resourcesPerProject',
@@ -226,10 +225,10 @@ it('saves Sandbox snapshot limits only when set and blocks a rollback past them'
     sandboxMaxSnapshotBytes: 20_000_000_000,
   });
 
-  const client = env.db.$client as unknown as Parameters<typeof assertProjectLimitsRollbackSafe>[0];
+  const client = env.db.$client as unknown as Parameters<typeof assertRollbackSafe>[0];
   // A runtime with project limits but not snapshot limits can't read the catalog.
-  await assertProjectLimitsRollbackSafe(client, ['projectLimits']);
-  await expect(assertProjectLimitsRollbackSafe(client, ['sandboxSnapshotLimits'])).rejects.toThrow(
+  await assertRollbackSafe(client, ['projectLimits']);
+  await expect(assertRollbackSafe(client, ['sandboxSnapshotLimits'])).rejects.toThrow(
     'Sandbox snapshot limits saved on these plans: team (sandboxMaxSnapshots is 3, default 10).',
   );
 });

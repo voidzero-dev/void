@@ -1,3 +1,4 @@
+import type { PlatformRuntimeProtocol } from './installer.ts';
 import type { PlatformCapabilities } from './manifest.ts';
 import { isPrintableText, record } from './validate.ts';
 
@@ -201,12 +202,23 @@ export type PlanLimitGroup = (typeof PLAN_LIMIT_GROUPS)[number];
  * platform feature: while that capability is off, operators can't change the limit and
  * saved catalogs leave it out, so a runtime from before the feature stays a rollback
  * target. `capabilityOff` tells an operator who tries to change it how to turn it on.
+ *
+ * A limit with a `runtimeProtocol` is unknown to runtimes without that protocol, and
+ * those runtimes require exactly their own limit keys. A saved plan keeps the limit only
+ * when it differs from the default reads fill in, and while one does, rollback to such a
+ * runtime is refused.
  */
 export type PlanLimitField = Readonly<
-  { label: string; group: PlanLimitGroup } & (
+  { label: string; group: PlanLimitGroup; runtimeProtocol?: PlanLimitRuntimeProtocol } & (
     | { capability?: never }
     | { capability: keyof PlatformCapabilities; capabilityOff: string }
   )
+>;
+
+/** Runtime protocols that introduced plan limits. */
+export type PlanLimitRuntimeProtocol = Extract<
+  PlatformRuntimeProtocol,
+  'projectLimits' | 'sandboxSnapshotLimits'
 >;
 
 /** Every plan limit, in the order the CLI lists them and the admin dashboard groups them. */
@@ -223,10 +235,15 @@ export const PLAN_LIMIT_FIELDS: Readonly<Record<keyof PlanLimits, PlanLimitField
     group: 'Sandbox',
   },
   sandboxMaxConcurrentInstances: { label: 'Concurrent Sandbox instances', group: 'Sandbox' },
-  sandboxMaxSnapshots: { label: 'Sandbox snapshots per project', group: 'Sandbox' },
+  sandboxMaxSnapshots: {
+    label: 'Sandbox snapshots per project',
+    group: 'Sandbox',
+    runtimeProtocol: 'sandboxSnapshotLimits',
+  },
   sandboxMaxSnapshotBytes: {
     label: 'Sandbox snapshot storage per project (bytes)',
     group: 'Sandbox',
+    runtimeProtocol: 'sandboxSnapshotLimits',
   },
   workflowsPerProject: { label: 'Workflow definitions per project', group: 'Workflows' },
   workflowSchedulesPerProject: {
@@ -254,10 +271,15 @@ export const PLAN_LIMIT_FIELDS: Readonly<Record<keyof PlanLimits, PlanLimitField
   },
   concurrentBuilds: { label: 'Concurrent builds', group: 'Deployments and builds' },
   buildTimeoutMinutes: { label: 'Build timeout (minutes)', group: 'Deployments and builds' },
-  maxProjects: { label: 'Projects per account', group: 'Projects' },
+  maxProjects: {
+    label: 'Projects per account',
+    group: 'Projects',
+    runtimeProtocol: 'projectLimits',
+  },
   resourcesPerProject: {
     label: 'D1, KV, R2 and Queue resources per project',
     group: 'Projects',
+    runtimeProtocol: 'projectLimits',
   },
 };
 
@@ -281,6 +303,16 @@ export function editablePlanLimitKeys(
   return PLAN_EDITABLE_LIMIT_KEYS.filter((key) => {
     const { capability } = PLAN_LIMIT_FIELDS[key];
     return !capability || capabilities[capability] === true;
+  });
+}
+
+/** The plan limits that runtimes without one of these protocols don't know. */
+export function planLimitsIntroducedBy(
+  protocols: ReadonlyArray<PlatformRuntimeProtocol>,
+): Array<EditablePlanLimit> {
+  return PLAN_EDITABLE_LIMIT_KEYS.filter((key) => {
+    const { runtimeProtocol } = PLAN_LIMIT_FIELDS[key];
+    return runtimeProtocol !== undefined && protocols.includes(runtimeProtocol);
   });
 }
 

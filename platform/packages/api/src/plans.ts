@@ -6,6 +6,7 @@ import {
   editablePlanLimitKeys,
   missingPlanLimitDefaults,
   parsePlatformPlanCatalog,
+  planLimitsIntroducedBy,
   REMOVED_PLAN_LIMITS,
 } from '@void/platform/plans';
 import type {
@@ -108,18 +109,13 @@ export function parseSavedPlanCatalog(
 }
 
 /**
- * Limits that runtimes an installation can still roll back to don't know. Those
- * runtimes require exactly their own limit keys, so a plan saves one of these only
- * when it differs from the value reads fill in, and built-in or untouched plans stay
- * readable there. While a plan saves one, the CLI refuses that rollback (see
- * `assertProjectLimitsRollbackSafe`); keep the two lists in step.
+ * Limits that runtimes an installation can still roll back to don't know. A plan saves
+ * one only when it differs from the value reads fill in, so built-in or untouched plans
+ * stay readable there (see `PlanLimitField.runtimeProtocol`).
  */
-const ROLLBACK_OMITTED_LIMITS: ReadonlySet<string> = new Set([
-  'maxProjects',
-  'resourcesPerProject',
-  'sandboxMaxSnapshots',
-  'sandboxMaxSnapshotBytes',
-]);
+const ROLLBACK_OMITTED_LIMITS: ReadonlySet<string> = new Set(
+  planLimitsIntroducedBy(['projectLimits', 'sandboxSnapshotLimits']),
+);
 
 /**
  * The limits a plan saves. A limit whose capability is off, such as the Images limit
