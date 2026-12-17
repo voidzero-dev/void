@@ -91,7 +91,7 @@ describe('createTestApp build requirements', () => {
       expect(await (await app.fetch('/')).text()).toContain('This is the static pages playground.');
       expect(await (await app.fetch('/ping')).text()).toBe('pong');
     } finally {
-      cleanup();
+      await cleanup();
     }
   }, 60_000);
 
@@ -119,7 +119,7 @@ describe('createTestApp build requirements', () => {
       await app.reset();
       await (app.env.QUEUE_INBOX as Queue).send('second');
     } finally {
-      cleanup();
+      await cleanup();
     }
   }, 60_000);
 });

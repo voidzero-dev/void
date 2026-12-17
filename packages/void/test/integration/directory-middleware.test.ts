@@ -108,7 +108,7 @@ it('applies and removes directory middleware in a running watch build', async ()
       await killChild(child);
     }
   } finally {
-    cleanup();
+    await cleanup();
   }
 }, 45_000);
 
