@@ -205,12 +205,15 @@ export default function NestedIslandForm() {
   },
   vue: {
     'errors.vue': `<script setup lang="ts">
-import { watchEffect } from 'vue';
+import { onMounted, watchEffect } from 'vue';
 import { Form, useForm } from '@void/vue';
 const form = useForm('/form-contract/errors', { title: '', note: '' }, { throwOnError: false });
-watchEffect(() => {
-  void form.wasSuccessful;
-  document.body.dataset.flagRuns = String(Number(document.body.dataset.flagRuns ?? 0) + 1);
+// Vue runs a watchEffect once during the server render, where there is no document.
+onMounted(() => {
+  watchEffect(() => {
+    void form.wasSuccessful;
+    document.body.dataset.flagRuns = String(Number(document.body.dataset.flagRuns ?? 0) + 1);
+  });
 });
 </script>
 
