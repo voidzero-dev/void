@@ -10,6 +10,7 @@ import { cloudflare as cloudflareV2 } from '@cloudflare/vite-plugin';
 import type { PluginConfig } from '@cloudflare/vite-plugin';
 import { dirname, isAbsolute, join, relative, resolve } from 'pathslash';
 import type { BuildEnvironment, Plugin } from 'vite';
+import { isDockerReachable } from './cli/container-image.ts';
 import { readGeneratedWranglerConfigFile } from './cli/generated-wrangler-config.ts';
 import { configuredD1Databases } from './local-d1.ts';
 import { voidWarn } from './log.ts';
@@ -18,6 +19,7 @@ import {
   addLocalQueueProducers,
   mergeCloudflareConfig,
   nativeAuxiliaryWorkers,
+  removeLocalContainer,
   restoreLocalContainerBindings,
   restoreLocalD1Binding,
   toNativeCloudflareConfig,
@@ -31,6 +33,10 @@ import type {
 import type { D1PreviewIds } from './plugin-cloudflare-config.ts';
 import { D1_PREVIEW_FILE, withLocalPreviewBindings } from './plugin-cloudflare-preview.ts';
 import { isVitestServer } from './plugin-dev-config.ts';
+import {
+  SANDBOX_DEV_UNAVAILABLE_BINDING,
+  SANDBOX_DOCKER_UNAVAILABLE_MESSAGE,
+} from './runtime/sandbox/dev.ts';
 import { writeFileAtomic } from './shared/atomic-write.ts';
 import { CLOUDFLARE_DEPLOY_BUILD_ENV } from './shared/env.ts';
 import {
@@ -179,6 +185,8 @@ export function cloudflare(options: {
   remoteBindings?: boolean;
   viteEnvironment: NonNullable<PluginConfig['viteEnvironment']>;
   localQueueProducers?: LocalQueueProducers;
+  /** The Sandbox Durable Object class, when the app uses `void/sandbox`. */
+  sandboxClassName?: string;
   finalizeAssets?: (
     clientDir: string,
     environment: BuildEnvironment | undefined,
@@ -192,6 +200,7 @@ export function cloudflare(options: {
   let pluginNative: ReturnType<typeof toNativeCloudflareConfig>;
   let localQueueBindings: Array<string> | undefined;
   let localQueueWarnings: Array<string> | undefined;
+  let sandboxWarning: string | undefined;
   const previewIdsByWorker = new Map<string, D1PreviewIds>();
   let serving = false;
   let remoteBindings: boolean | undefined;
@@ -244,7 +253,7 @@ export function cloudflare(options: {
       // keeps prerender previews scoped to this build, even if a later plugin throws.
       buildRoot.enterWith(root);
     },
-    config(_userConfig, environment) {
+    async config(_userConfig, environment) {
       serving = environment.command === 'serve';
       const building =
         environment.command === 'build' || (environment.isPreview && buildRoot.getStore() === root);
@@ -252,6 +261,7 @@ export function cloudflare(options: {
       previewIdsByWorker.clear();
       localQueueBindings = undefined;
       localQueueWarnings = undefined;
+      sandboxWarning = undefined;
       if (environment.isPreview) {
         return;
       }
@@ -290,6 +300,17 @@ export function cloudflare(options: {
         }
       } else if (environment.command === 'serve') {
         restoreLocalContainerBindings(pluginNative.worker);
+        if (options.sandboxClassName && !(await isDockerReachable())) {
+          // The Cloudflare plugin refuses to start without Docker when it has an image to build.
+          // Start without the Sandbox image instead; getSandbox() reports why it is unavailable.
+          removeLocalContainer(pluginNative, options.sandboxClassName);
+          (pluginNative.worker.env ??= {})[SANDBOX_DEV_UNAVAILABLE_BINDING] = {
+            type: 'text',
+            value: SANDBOX_DOCKER_UNAVAILABLE_MESSAGE,
+          };
+          sandboxWarning =
+            "Docker isn't running, so sandboxes are unavailable. Start Docker and restart the dev server to use them.";
+        }
         restoreLocalD1Binding(pluginNative.worker, d1BindingName);
         localQueueBindings = addLocalQueueProducers(
           pluginNative.worker,
@@ -300,6 +321,9 @@ export function cloudflare(options: {
     },
     configureServer() {
       localQueueWarnings?.forEach(voidWarn);
+      if (sandboxWarning) {
+        voidWarn(sandboxWarning);
+      }
     },
   };
   const directories: Plugin = {

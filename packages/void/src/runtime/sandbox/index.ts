@@ -9,6 +9,7 @@ import type {
   SandboxExecOptions,
   SandboxProcessWire,
 } from './container.ts';
+import { SANDBOX_DEV_UNAVAILABLE_BINDING } from './dev.ts';
 
 // oxlint-disable-next-line import/export -- The resolver misses the sandbox package's conditional exports.
 export * from '@cloudflare/sandbox';
@@ -265,6 +266,10 @@ export async function getSandbox(
     throw new SandboxUnavailableError(
       'This deployment has no managed Sandbox controller. Redeploy this application.',
     );
+  }
+  const devUnavailable = env[SANDBOX_DEV_UNAVAILABLE_BINDING];
+  if (typeof devUnavailable === 'string') {
+    throw new SandboxUnavailableError(devUnavailable);
   }
   const stub =
     requireRuntimeBinding<DurableObjectNamespace<VoidPlatformSandbox>>(binding).getByName(id);
