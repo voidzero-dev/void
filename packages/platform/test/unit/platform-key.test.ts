@@ -8,6 +8,13 @@ import {
 
 const ROOT = 'test-root-key-with-at-least-32-bytes!!';
 
+function base64Url(bytes: ArrayBuffer): string {
+  return btoa(String.fromCharCode(...new Uint8Array(bytes)))
+    .replaceAll('+', '-')
+    .replaceAll('/', '_')
+    .replace(/=+$/, '');
+}
+
 async function legacyHkdfSign(salt: string, info: string, message: string): Promise<string> {
   const encoder = new TextEncoder();
   const base = await crypto.subtle.importKey('raw', encoder.encode(ROOT), 'HKDF', false, [
@@ -20,8 +27,7 @@ async function legacyHkdfSign(salt: string, info: string, message: string): Prom
     false,
     ['sign'],
   );
-  const signature = new Uint8Array(await crypto.subtle.sign('HMAC', key, encoder.encode(message)));
-  return Buffer.from(signature).toString('base64url');
+  return base64Url(await crypto.subtle.sign('HMAC', key, encoder.encode(message)));
 }
 
 async function rawRootSign(message: string): Promise<string> {
@@ -33,9 +39,7 @@ async function rawRootSign(message: string): Promise<string> {
     false,
     ['sign'],
   );
-  return Buffer.from(await crypto.subtle.sign('HMAC', key, encoder.encode(message))).toString(
-    'base64url',
-  );
+  return base64Url(await crypto.subtle.sign('HMAC', key, encoder.encode(message)));
 }
 
 describe('PlatformKey', () => {
