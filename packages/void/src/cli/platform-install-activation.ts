@@ -6,6 +6,7 @@ import type {
 } from '@void/platform';
 import type { PlatformRuntimeManifest } from '@void/platform/installer';
 import { platformWorkerAction, platformWorkerDeployCallbacks } from './platform-install-workers.ts';
+import { readWorkerLiveVersion } from './platform-installer-cutover.ts';
 import { verifyPlatformHealth, bootstrapPlatformSharedEmail } from './platform-installer-health.ts';
 import {
   requireId,
@@ -143,12 +144,14 @@ export async function enableInstallationServices(input: {
     for (const key of workerKeys) {
       dependencies.onProgress?.(`Enabling the ${key} service`);
       const action = platformWorkerAction(workerActions, key);
+      // The Worker exists and its versions keep their secrets. Send only rotated
+      // ones, so a live version uploaded earlier can be promoted.
       const workerSecrets = platformWorkerSecretPayload(
         key,
         workerDeploymentSecrets,
         plan.account.id,
         zoneId,
-        action.action !== 'create',
+        true,
       );
       const preservedRoutes = dependencies.deployWorker
         ? []
@@ -172,6 +175,7 @@ export async function enableInstallationServices(input: {
               checkpoint: (update) => update(),
             }),
             apiBaseUrl: cloudflareApiBaseUrl,
+            liveVersion: readWorkerLiveVersion(state.manifest, key),
             managedRoutes: managedRoutes
               .filter((route) => route.script === action.name)
               .map((route) => route.pattern),

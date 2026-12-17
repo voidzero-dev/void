@@ -4472,8 +4472,9 @@ describe('platform installer', () => {
           deployedTrafficStates.push(
             (config.vars as Record<string, unknown>).PLATFORM_TRAFFIC_STATE,
           );
+          // The create carries the secrets; later versions keep them.
           if (String(config.name).endsWith('-api')) {
-            captured.apiSecrets = secrets;
+            captured.apiSecrets ??= secrets;
           }
         },
         prepareDatabase,

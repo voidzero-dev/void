@@ -17,6 +17,7 @@ import { runPlatformWrangler } from './platform-installer-process.ts';
 import type {
   PlatformWorkerKey,
   PlatformWorkerCutoverSnapshot,
+  PlatformWorkerLiveVersion,
   InterruptedWorkerCutover,
   PlatformWorkerConfig,
 } from './platform-installer-types.ts';
@@ -128,6 +129,48 @@ export function recordWorkerCutoverStage(
     },
     completedAt,
   );
+}
+
+/** Record a live version uploaded without deploying it, for activation to promote. */
+export function recordWorkerLiveVersion(
+  manifest: PlatformInstallationManifest,
+  generation: number,
+  key: PlatformWorkerKey,
+  liveVersion: PlatformWorkerLiveVersion,
+  workerName: string,
+  completedAt: string,
+): PlatformInstallationManifest {
+  return recordInstallationStep(
+    manifest,
+    {
+      completedAt,
+      key: `worker-live-version:${generation}:${key}`,
+      resultHash: Buffer.from(JSON.stringify({ schema: 1, ...liveVersion, workerName })).toString(
+        'base64url',
+      ),
+    },
+    completedAt,
+  );
+}
+
+/** The live version uploaded last for a Worker, if any. */
+export function readWorkerLiveVersion(
+  manifest: PlatformInstallationManifest,
+  key: PlatformWorkerKey,
+): PlatformWorkerLiveVersion | null {
+  const step = [...manifest.steps]
+    .reverse()
+    .find((entry) => entry.key.startsWith('worker-live-version:') && entry.key.endsWith(`:${key}`));
+  if (!step) {
+    return null;
+  }
+  const value = JSON.parse(Buffer.from(step.resultHash, 'base64url').toString('utf8')) as {
+    baseVersionId?: unknown;
+    versionId?: unknown;
+  };
+  return typeof value.baseVersionId === 'string' && typeof value.versionId === 'string'
+    ? { baseVersionId: value.baseVersionId, versionId: value.versionId }
+    : null;
 }
 
 export function recordWorkerCutoverResolution(

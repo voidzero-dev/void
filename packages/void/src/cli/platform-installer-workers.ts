@@ -79,6 +79,7 @@ import type {
   InterruptedWorkerCutover,
   PlatformWorkerKey,
   PlatformWorkerDeploymentOptions,
+  PlatformWorkerLiveVersion,
   PlatformWorkerRollback,
   PlatformWorkerDeployment,
 } from './platform-installer-types.ts';
@@ -506,6 +507,135 @@ export function platformWorkerApiReadRunner(
   };
 }
 
+/** The version id when that version holds the given content, or null. */
+async function readMatchingPlatformWorkerVersion(
+  configPath: string,
+  accountId: string,
+  workerName: string,
+  ownershipMarker: string,
+  versionId: string,
+  contentHash: string,
+  runner: typeof runPlatformWrangler,
+): Promise<string | null> {
+  try {
+    const snapshot = await readPlatformWorkerVersionSnapshot(
+      configPath,
+      accountId,
+      workerName,
+      ownershipMarker,
+      versionId,
+      runner,
+    );
+    return snapshot.contentHash === contentHash ? versionId : null;
+  } catch (error) {
+    if (error instanceof PlatformWorkerOwnershipError) {
+      throw error;
+    }
+    // A version that cannot be read is not evidence of its content; upload again.
+    return null;
+  }
+}
+
+/**
+ * Upload the version a platform Worker serves once traffic opens, without
+ * deploying it. Activation promotes it when the Worker's active version is
+ * still the one it was built on. A recorded live version that activation would
+ * promote is returned without a new upload. Returns null when the upload inputs
+ * cannot be fingerprinted, because activation could not then prove what it holds.
+ */
+export async function uploadPlatformWorkerLiveVersion(
+  config: Record<string, unknown>,
+  options: Readonly<{
+    acquireUploadSlot: () => Promise<(failure?: unknown) => void>;
+    managedRoutes: ReadonlyArray<string>;
+    readCloudflare: ReadCloudflare;
+    recorded: PlatformWorkerLiveVersion | null;
+    runner: typeof runPlatformWrangler;
+  }>,
+): Promise<PlatformWorkerLiveVersion | null> {
+  const fingerprint = platformWorkerUploadFingerprint(config, options.managedRoutes);
+  if (!fingerprint) {
+    return null;
+  }
+  const directory = mkdtempSync(join(tmpdir(), 'void-platform-live-'));
+  const workerName = String(config.name);
+  const accountId = String(config.account_id);
+  const readRunner = platformWorkerApiReadRunner(accountId, options.readCloudflare, options.runner);
+  try {
+    const { wranglerConfig } = isolatePlatformWorkerCustomDomains(config);
+    const configPath = join(directory, 'wrangler.json');
+    const writeConfig = (value: Record<string, unknown>) =>
+      writeFileSync(configPath, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
+    const uploadConfig = withoutPlatformWorkerTrafficAttachments(wranglerConfig);
+    writeConfig(uploadConfig);
+    // Like deployPlatformWorker, leave out the Durable Object migrations that
+    // the active version already ran.
+    const ownershipMarker = readPlatformWorkerOwnershipMarker(config);
+    const active = await readActivePlatformWorkerSnapshot(
+      configPath,
+      accountId,
+      workerName,
+      ownershipMarker,
+      readRunner,
+    );
+    if (
+      options.recorded?.baseVersionId === active.versionId &&
+      (await readMatchingPlatformWorkerVersion(
+        configPath,
+        accountId,
+        workerName,
+        ownershipMarker,
+        options.recorded.versionId,
+        fingerprint,
+        readRunner,
+      ))
+    ) {
+      return options.recorded;
+    }
+    const immutableConfig = snapshotPlatformWorkerUploadInputs(config, directory);
+    const contentHash = platformWorkerUploadFingerprint(immutableConfig, options.managedRoutes);
+    writeConfig({
+      ...withoutCompletedPlatformWorkerMigrations(uploadConfig, active.migrationTag),
+      main: immutableConfig.main,
+      ...(immutableConfig.assets === undefined ? {} : { assets: immutableConfig.assets }),
+    });
+    const releaseUploadSlot = await options.acquireUploadSlot();
+    let uploaded: CloudflareCommandResult;
+    let uploadError: unknown;
+    try {
+      uploaded = await options.runner(
+        {
+          type: 'versions.upload',
+          configPath,
+          message: encodeCloudflareVersionMessage(
+            [],
+            readTriggerConfigFromObject(wranglerConfig),
+            contentHash ?? undefined,
+          ),
+        },
+        accountId,
+        directory,
+        true,
+      );
+      assertCleanPlatformWrangler(uploaded, `upload ${workerName}`, accountId);
+    } catch (error) {
+      uploadError = error;
+      throw error;
+    } finally {
+      releaseUploadSlot(uploadError);
+    }
+    const versionId = (uploaded.data as { versionId?: unknown } | undefined)?.versionId;
+    if (typeof versionId !== 'string') {
+      throw new Error(
+        `platform: Wrangler uploaded ${workerName} without reporting its immutable version id.`,
+      );
+    }
+    return { baseVersionId: active.versionId, versionId };
+  } finally {
+    rmSync(directory, { force: true, recursive: true });
+  }
+}
+
 export async function deployPlatformWorker(
   config: Record<string, unknown>,
   secrets: Record<string, string> | null,
@@ -623,6 +753,71 @@ export async function deployPlatformWorker(
           { cause: error },
         );
       }
+    };
+    const uploadVersion = async (): Promise<string> => {
+      const immutableConfig = contentHash
+        ? snapshotPlatformWorkerUploadInputs(config, directory)
+        : null;
+      const uploadedContentHash = immutableConfig
+        ? platformWorkerUploadFingerprint(immutableConfig, options.managedRoutes)
+        : null;
+      if (immutableConfig) {
+        uploadConfig = {
+          ...uploadConfig,
+          main: immutableConfig.main,
+          ...(immutableConfig.assets === undefined ? {} : { assets: immutableConfig.assets }),
+        };
+        writeFileSync(configPath, `${JSON.stringify(uploadConfig, null, 2)}\n`, { mode: 0o600 });
+      }
+      const operation: CloudflareOperation = {
+        type: options.workerExisted ? 'versions.upload' : 'worker.deploy',
+        configPath,
+        message: encodeCloudflareVersionMessage([], nextTriggers, uploadedContentHash ?? undefined),
+      };
+      if (secrets) {
+        const secretsPath = join(directory, 'secrets.json');
+        writeFileSync(secretsPath, JSON.stringify(secrets), { mode: 0o600 });
+        operation.secretsFilePath = secretsPath;
+      }
+      const releaseUploadSlot = await options.acquireUploadSlot?.();
+      let uploaded: CloudflareCommandResult;
+      let uploadError: unknown;
+      try {
+        uploaded = options.workerExisted
+          ? await options.runner(operation, accountId, directory, true)
+          : await runPlatformWranglerForConditionalCreate(
+              operation,
+              accountId,
+              directory,
+              true,
+              workerName,
+              options.apiBaseUrl,
+              options.operatorApiToken,
+              // An upload slot means the caller limits overlapping uploads.
+              releaseUploadSlot !== undefined,
+            );
+        assertCleanPlatformWrangler(
+          uploaded,
+          `${options.workerExisted ? 'upload' : 'bootstrap'} ${workerName}`,
+          accountId,
+        );
+      } catch (error) {
+        uploadError = error;
+        throw error;
+      } finally {
+        releaseUploadSlot?.(uploadError);
+      }
+      const uploadData = uploaded.data as { versionId?: unknown } | undefined;
+      const versionId = typeof uploadData?.versionId === 'string' ? uploadData.versionId : null;
+      if (!options.workerExisted) {
+        activatedVersionId = versionId;
+      }
+      if (!versionId) {
+        throw new Error(
+          `platform: Wrangler uploaded ${workerName} without reporting its immutable version id.`,
+        );
+      }
+      return versionId;
     };
     if (options.workerExisted && contentHash && reuseMatchingVersion && options.readCloudflare) {
       let candidate:
@@ -742,68 +937,22 @@ export async function deployPlatformWorker(
       previousTriggers = withoutPlatformCustomDomainTriggers(
         mergePreservedTriggerRoutes(previousTriggers, options.preservedRoutes),
       );
-    }
-    const immutableConfig = contentHash
-      ? snapshotPlatformWorkerUploadInputs(config, directory)
-      : null;
-    const uploadedContentHash = immutableConfig
-      ? platformWorkerUploadFingerprint(immutableConfig, options.managedRoutes)
-      : null;
-    if (immutableConfig) {
-      uploadConfig = {
-        ...uploadConfig,
-        main: immutableConfig.main,
-        ...(immutableConfig.assets === undefined ? {} : { assets: immutableConfig.assets }),
-      };
-      writeFileSync(configPath, `${JSON.stringify(uploadConfig, null, 2)}\n`, { mode: 0o600 });
-    }
-    const operation: CloudflareOperation = {
-      type: options.workerExisted ? 'versions.upload' : 'worker.deploy',
-      configPath,
-      message: encodeCloudflareVersionMessage([], nextTriggers, uploadedContentHash ?? undefined),
-    };
-    if (secrets) {
-      const secretsPath = join(directory, 'secrets.json');
-      writeFileSync(secretsPath, JSON.stringify(secrets), { mode: 0o600 });
-      operation.secretsFilePath = secretsPath;
-    }
-    const releaseUploadSlot = await options.acquireUploadSlot?.();
-    let uploaded: CloudflareCommandResult;
-    let uploadError: unknown;
-    try {
-      uploaded = options.workerExisted
-        ? await options.runner(operation, accountId, directory, true)
-        : await runPlatformWranglerForConditionalCreate(
-            operation,
-            accountId,
-            directory,
-            true,
-            workerName,
-            options.apiBaseUrl,
-            options.operatorApiToken,
-            // An upload slot means the caller limits overlapping uploads.
-            releaseUploadSlot !== undefined,
-          );
-      assertCleanPlatformWrangler(
-        uploaded,
-        `${options.workerExisted ? 'upload' : 'bootstrap'} ${workerName}`,
-        accountId,
-      );
-    } catch (error) {
-      uploadError = error;
-      throw error;
-    } finally {
-      releaseUploadSlot?.(uploadError);
-    }
-    const uploadData = uploaded.data as { versionId?: unknown } | undefined;
-    uploadedVersionId = typeof uploadData?.versionId === 'string' ? uploadData.versionId : null;
-    if (!options.workerExisted) {
-      activatedVersionId = uploadedVersionId;
+      // A version built on the active one inherited its secrets, so with the
+      // same content it is the version this call would upload.
+      if (contentHash && options.liveVersion?.baseVersionId === previousVersionId) {
+        uploadedVersionId = await readMatchingPlatformWorkerVersion(
+          configPath,
+          accountId,
+          workerName,
+          readPlatformWorkerOwnershipMarker(config),
+          options.liveVersion.versionId,
+          contentHash,
+          readRunner,
+        );
+      }
     }
     if (!uploadedVersionId) {
-      throw new Error(
-        `platform: Wrangler uploaded ${workerName} without reporting its immutable version id.`,
-      );
+      uploadedVersionId = await uploadVersion();
     }
     await options.onStaged(previousVersionId, uploadedVersionId, previousTriggers);
     await options.onReadyForActivation?.();

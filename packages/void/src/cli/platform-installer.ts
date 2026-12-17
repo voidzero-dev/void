@@ -908,7 +908,11 @@ export async function installPlatform(
       await writeRemoteInstallationCheckpoint(dependencies.client, state.plan, state.manifest);
       await beginWorkerCutover();
     }
-    await uploadInstallationWorkers({ ...uploadOptions, workerKeys });
+    await uploadInstallationWorkers({
+      ...uploadOptions,
+      workerKeys,
+      ...(requiresStagedCommit ? { liveConfigs: enabledConfigs } : {}),
+    });
     // Second pass: the old API may have saved settings to the database only while
     // the Workers were uploading.
     await publishInstallationAiLogging({
