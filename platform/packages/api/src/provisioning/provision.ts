@@ -274,19 +274,6 @@ export async function provisionBindings(
   return bindings;
 }
 
-/** Cloudflare's rule for an Artifacts namespace name. */
-const ARTIFACTS_NAMESPACE_NAME = /^[a-z0-9]([a-z0-9._-]{0,61}[a-z0-9._])?$/;
-
-/** The project's namespace for one binding, or an error naming the binding that cannot fit. */
-function artifactsNamespaceName(resourceName: string): string {
-  if (!ARTIFACTS_NAMESPACE_NAME.test(resourceName)) {
-    throw new Error(
-      `The Artifacts binding name makes the namespace "${resourceName}", which Cloudflare does not accept: it must be at most 63 characters and must not end with "_". Rename the binding.`,
-    );
-  }
-  return resourceName;
-}
-
 async function ensureResource(
   db: Db,
   accountId: string,
@@ -317,7 +304,8 @@ async function ensureResource(
     if (type === 'artifacts') {
       // Cloudflare creates the namespace with its first repository, and each project's name is
       // its own, so recording the row is the whole provisioning step. Nothing to roll back.
-      cfId = artifactsNamespaceName(resourceName);
+      // validateManifestShape limits binding names to ones whose namespace Cloudflare accepts.
+      cfId = resourceName;
     } else if (type === 'flagship') {
       ({ id: cfId, created: createdByUs } = await ensureFlagshipApp(
         accountId,

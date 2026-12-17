@@ -311,6 +311,25 @@ describe('Artifacts bindings', () => {
     },
   );
   it.each([
+    ['$REPOS', 'must start with a letter'],
+    ['REPOS_', 'not end with "_"'],
+    ['R'.repeat(46), 'at most 45 characters'],
+  ])('rejects %j, whose platform namespace Cloudflare would refuse', (name, reason) => {
+    expect(validateManifestShape({ version: 11, bindings: { artifacts: [name] } })).toContain(
+      reason,
+    );
+  });
+  it('accepts the longest name whose namespace still fits', () => {
+    expect(
+      validateManifestShape({ version: 11, bindings: { artifacts: ['R'.repeat(45), 'R'] } }),
+    ).toBeNull();
+  });
+  it('rejects names that would share a namespace because they differ only in case', () => {
+    expect(
+      validateManifestShape({ version: 11, bindings: { artifacts: ['REPOS', 'repos'] } }),
+    ).toContain('differ by more than case');
+  });
+  it.each([
     ['itself', { bindings: { artifacts: ['ARTIFACTS', 'ARTIFACTS'] } }],
     ['a var', { bindings: { artifacts: ['ARTIFACTS'] }, vars: { ARTIFACTS: 'x' } }],
     ['a KV binding', { bindings: { kv: ['ARTIFACTS'], artifacts: ['ARTIFACTS'] } }],
