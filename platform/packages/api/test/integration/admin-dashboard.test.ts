@@ -1260,7 +1260,7 @@ describe('GET /admin/ (dashboard)', () => {
     vi.restoreAllMocks();
   });
 
-  test('keeps the dashboard navigable when deferred traffic fails', async () => {
+  test('keeps the dashboard navigable when deferred traffic fails and reuses prefetched users', async () => {
     const admin = await createTestUser(
       env.db,
       'traffic-admin',
@@ -1278,11 +1278,21 @@ describe('GET /admin/ (dashboard)', () => {
         .context()
         .addCookies([{ name: 'admin_token', value: admin.adminJwt, url: 'http://localhost' }]);
       await routeAdminToApp(page, env);
+      let reads = 0;
+      page.on('request', (request) => {
+        if (request.url().endsWith('/admin/fate') && request.postData()?.includes('"usersPage"')) {
+          reads++;
+        }
+      });
       await page.goto('http://localhost/admin/');
       await page.getByText('Traffic data is unavailable.').waitFor();
       const users = page.locator('.void-admin-metrics').getByRole('heading', { name: 'Users' });
+      await users.hover();
+      await expect.poll(() => reads).toBe(1);
+      expect(page.url()).toBe('http://localhost/admin/');
       await users.click();
       await page.locator('.void-admin-user-link').filter({ hasText: 'traffic-admin' }).waitFor();
+      expect(reads).toBe(1);
     } finally {
       await browser.close();
     }

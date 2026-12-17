@@ -22,7 +22,7 @@ export function prefetchAdminData(client: AdminFateClient, url: URL) {
   const path = url.pathname + url.search;
   switch (matchAdminRoute(url.pathname)) {
     case 'dashboard':
-      return client.request(dashboardRequest, { mode: pageMode.dashboard, deferred: 'include' });
+      return client.request(dashboardRequest, { mode: pageMode.dashboard });
     case 'users':
       return client.request(usersPageRequest(path), { mode: pageMode.directory });
     case 'projects':
@@ -44,6 +44,17 @@ export function prefetchAdminData(client: AdminFateClient, url: URL) {
     default:
       return undefined;
   }
+}
+
+// Astryx places a ClickableCard's anchor alongside its visible content.
+function pointerTarget(event: PointerEvent) {
+  const target = (event.target as Element).closest('a[href], .void-admin-metrics .void-admin-card');
+  if (event.relatedTarget instanceof Node && target?.contains(event.relatedTarget)) {
+    return null;
+  }
+  return target instanceof HTMLAnchorElement
+    ? target
+    : target?.querySelector<HTMLAnchorElement>('a[href]');
 }
 
 export function useAdminPrefetch(client: AdminFateClient) {
@@ -72,16 +83,15 @@ export function useAdminPrefetch(client: AdminFateClient) {
       if (event.pointerType === 'touch') {
         return;
       }
-      const link = (event.target as Element).closest<HTMLAnchorElement>('a[href]');
-      if (!link || (event.relatedTarget instanceof Node && link.contains(event.relatedTarget))) {
+      const link = pointerTarget(event);
+      if (!link) {
         return;
       }
       clearTimeout(timer.current);
       timer.current = setTimeout(() => prefetch(link), 100);
     },
     onPointerOut(event: PointerEvent) {
-      const link = (event.target as Element).closest('a[href]');
-      if (link && !(event.relatedTarget instanceof Node && link.contains(event.relatedTarget))) {
+      if (pointerTarget(event)) {
         clearTimeout(timer.current);
       }
     },
