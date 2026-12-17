@@ -22,8 +22,29 @@ export type CloudflareEnvelope<T> = Readonly<{
 
 const BODY_SNIPPET_LENGTH = 200;
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
+/**
+ * A Cloudflare v4 envelope reporting a failure. Cloudflare sometimes sends an error with a code
+ * and no message, which the generated schemas don't allow for, so `message` is optional here.
+ */
+type CloudflareFailureEnvelope = Readonly<{
+  success: false;
+  errors?: ReadonlyArray<Readonly<{ code?: number; message?: string }>>;
+  result?: null;
+}>;
+
+/** A response body as Cloudflare sends it, or undefined when it is not JSON (an edge HTML page). */
+export function parseCloudflareEnvelope<T>(
+  text: string,
+): CloudflareEnvelope<T> | CloudflareFailureEnvelope | undefined {
+  try {
+    // The one place the client trusts Cloudflare's JSON: every response is parsed here and
+    // read through these types, so no caller checks the envelope's shape again.
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+    const body = JSON.parse(text) as CloudflareEnvelope<T> | CloudflareFailureEnvelope | null;
+    return body ?? undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Read `Retry-After` as seconds or an HTTP date. */
@@ -39,31 +60,22 @@ export function readRetryAfterMs(response: Response, now: number = Date.now()): 
   return Number.isNaN(date) ? undefined : Math.max(0, date - now);
 }
 
-/** Read the `errors` list from a parsed body, keeping only well-formed entries. */
-function readMessages(body: unknown): Array<CloudflareApiMessage> {
-  if (!isRecord(body) || !Array.isArray(body.errors)) {
-    return [];
-  }
+/** The errors that carry a message, with their codes. */
+function readMessages(body: CloudflareFailureEnvelope | undefined): Array<CloudflareApiMessage> {
   const messages: Array<CloudflareApiMessage> = [];
-  for (const entry of body.errors) {
-    if (isRecord(entry) && typeof entry.message === 'string') {
-      messages.push({
-        code: typeof entry.code === 'number' ? entry.code : 0,
-        message: entry.message,
-      });
+  for (const entry of body?.errors ?? []) {
+    if (entry.message !== undefined) {
+      messages.push({ code: entry.code ?? 0, message: entry.message });
     }
   }
   return messages;
 }
 
-/** Read every error code, including those of entries that carry no message. */
-function readCodes(body: unknown): Array<number> {
-  if (!isRecord(body) || !Array.isArray(body.errors)) {
-    return [];
-  }
+/** Every error code, including those of errors that carry no message. */
+function readCodes(body: CloudflareFailureEnvelope | undefined): Array<number> {
   const codes: Array<number> = [];
-  for (const entry of body.errors) {
-    if (isRecord(entry) && typeof entry.code === 'number' && entry.code !== 0) {
+  for (const entry of body?.errors ?? []) {
+    if (entry.code) {
       codes.push(entry.code);
     }
   }
@@ -80,12 +92,9 @@ export function cloudflareResponseError(
   text: string,
   request: string,
 ): CloudflareApiError {
-  let body: unknown;
-  try {
-    body = JSON.parse(text);
-  } catch {
-    // Not JSON; reported below with the start of the body.
-  }
+  // A 2xx body that is not a successful envelope is a failure too; read it for its errors.
+  const parsed = parseCloudflareEnvelope<unknown>(text);
+  const body = parsed?.success === true ? undefined : parsed;
   const messages = readMessages(body);
   const codes = readCodes(body);
   const retryAfterMs = readRetryAfterMs(response);
@@ -114,16 +123,10 @@ export async function readCloudflareEnvelope<T>(
   request: string,
 ): Promise<CloudflareEnvelope<T>> {
   const text = await response.text();
-  let body: unknown;
-  try {
-    body = JSON.parse(text);
-  } catch {
-    throw cloudflareResponseError(response, text, request);
-  }
-  if (response.ok && isRecord(body) && body.success === true) {
-    // The envelope shape is checked; `result` is typed by the endpoint the caller named.
-    // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-    return body as CloudflareEnvelope<T>;
+  const body = parseCloudflareEnvelope<T>(text);
+  // `result` is typed by the endpoint the caller named.
+  if (response.ok && body?.success === true) {
+    return body;
   }
   throw cloudflareResponseError(response, text, request);
 }
