@@ -618,9 +618,10 @@ export default { fetch: handle };
           name: 'legacy',
           scriptPath: join(temporary, 'legacy.mjs'),
           routes: ['legacy.test/*'],
-          serviceBindings: {
-            __VOID_SANDBOX: { name: 'controller', entrypoint: 'SandboxService' },
-          },
+          // Deployments from before the named entrypoint bind the controller's
+          // default export. They reach a promoted controller after an upgrade,
+          // and again after a rollback to one of them.
+          serviceBindings: { __VOID_SANDBOX: { name: 'controller' } },
         },
       ],
     }),

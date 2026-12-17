@@ -144,12 +144,17 @@ export class SandboxService extends WorkerEntrypoint<ControllerEnv> {
   }
 }
 
-/** The controller's public surface, such as a workers.dev URL, reaches only this. */
-export default {
-  fetch(): Response {
+/**
+ * The default entrypoint. Deployments from before the named `SandboxService`
+ * bind it over RPC, so it keeps `getSandbox` and `deleteSnapshot` for them
+ * after an upgrade or a rollback. Its `fetch` is the controller's public
+ * surface, such as a workers.dev URL, so it never forwards to a sandbox.
+ */
+export default class SandboxDefaultEntrypoint extends SandboxService {
+  override async fetch(): Promise<Response> {
     return new Response('Not found', { status: 404 });
-  },
-} satisfies ExportedHandler;
+  }
+}
 
 /**
  * What only a platform needs on top of the shared lifecycle in
