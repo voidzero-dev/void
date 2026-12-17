@@ -236,18 +236,12 @@ export class SandboxControl extends WorkerEntrypoint<
 
   /**
    * Reserves a snapshot record within the project's snapshot count. Taking a
-   * snapshot needs the same authority as starting a run. An idle snapshot
-   * names the one it `replaces`, which doesn't count.
+   * snapshot needs the same authority as starting a run.
    */
-  async reserveSnapshot(image: string, replaces?: string): Promise<SandboxSnapshotReservation> {
+  async reserveSnapshot(image: string): Promise<SandboxSnapshotReservation> {
     const identity = this.identity();
-    if (
-      !identity ||
-      // oxlint-disable-next-line quality/no-known-value-widening -- Validate RPC arguments at runtime even when TypeScript callers see strings.
-      !validImage(image) ||
-      // oxlint-disable-next-line quality/no-known-value-widening -- Validate RPC arguments at runtime even when TypeScript callers see strings.
-      (replaces !== undefined && !validIdentifier(replaces))
-    ) {
+    // oxlint-disable-next-line quality/no-known-value-widening -- Validate RPC arguments at runtime even when TypeScript callers see strings.
+    if (!identity || !validImage(image)) {
       return { ok: false, reason: 'unavailable' };
     }
     const authority = await this.authorize(identity);
@@ -255,33 +249,23 @@ export class SandboxControl extends WorkerEntrypoint<
       return authority;
     }
     const db = createDb(this.env.HYPERDRIVE.connectionString);
-    return reserveSandboxSnapshot(
-      db,
-      identity,
-      image,
-      authority.limits.sandboxMaxSnapshots,
-      replaces,
-    );
+    return reserveSandboxSnapshot(db, identity, image, authority.limits.sandboxMaxSnapshots);
   }
 
   /**
    * Records the snapshot taken for a reservation (or drops the reservation
-   * when it failed), within the project's snapshot storage. The snapshot it
-   * `replaces` doesn't count, and is marked for deletion.
+   * when it failed), within the project's snapshot storage.
    */
   async commitSnapshot(
     reservation: string,
     snapshot: SandboxSnapshot | null,
-    replaces?: string,
   ): Promise<SandboxControlResult> {
     const identity = this.identity();
     if (
       !identity ||
       // oxlint-disable-next-line quality/no-known-value-widening -- Validate RPC arguments at runtime even when TypeScript callers see strings.
       !validIdentifier(reservation) ||
-      (snapshot !== null && !isSandboxSnapshot(snapshot)) ||
-      // oxlint-disable-next-line quality/no-known-value-widening -- Validate RPC arguments at runtime even when TypeScript callers see strings.
-      (replaces !== undefined && !validIdentifier(replaces))
+      (snapshot !== null && !isSandboxSnapshot(snapshot))
     ) {
       return unavailable;
     }
@@ -304,7 +288,6 @@ export class SandboxControl extends WorkerEntrypoint<
       reservation,
       snapshot,
       sandboxMaxSnapshotBytes,
-      replaces,
     );
   }
 

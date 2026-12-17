@@ -221,8 +221,8 @@ describe('Sandbox runtime', () => {
       const client = await getSandbox('source');
       expect(await client.snapshot({ name: 'base' })).toBe(snapshot);
       expect(invoke).toHaveBeenCalledWith('snapshot', [{ name: 'base' }]);
-      await getSandbox('copy', { snapshot: 'snap-1', snapshotOnIdle: true });
-      expect(configure).toHaveBeenLastCalledWith({ snapshot: 'snap-1', snapshotOnIdle: true });
+      await getSandbox('copy', { snapshot: 'snap-1' });
+      expect(configure).toHaveBeenLastCalledWith({ snapshot: 'snap-1' });
       await expect(getSandbox('copy', { snapshot: 'not a snapshot id' })).rejects.toThrow(
         'Invalid Sandbox snapshot id.',
       );

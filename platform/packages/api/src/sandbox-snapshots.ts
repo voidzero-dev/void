@@ -73,23 +73,12 @@ async function lockProjectSnapshots(tx: Pick<Db, 'execute'>, projectId: string):
   );
 }
 
-/** Leaves out the snapshot a new one replaces, which committing the new one deletes. */
-function excludeReplaced(replaces: string | undefined) {
-  return replaces === undefined
-    ? undefined
-    : sql`${sandboxSnapshots.snapshot_id} IS DISTINCT FROM ${replaces}`;
-}
-
-/**
- * Reserves a record within the project's quota (0 means unlimited). The
- * snapshot `replaces` names doesn't count: committing the new one deletes it.
- */
+/** Reserves a record within the project's quota (0 means unlimited). */
 export async function reserveSandboxSnapshot(
   db: Db,
   owner: SandboxSnapshotOwner,
   image: string,
   maxSnapshots: number,
-  replaces?: string,
 ): Promise<SandboxSnapshotReservation> {
   return db.transaction(async (tx) => {
     await lockProjectSnapshots(tx, owner.projectId);
@@ -100,7 +89,6 @@ export async function reserveSandboxSnapshot(
         and(
           eq(sandboxSnapshots.project_id, owner.projectId),
           inArray(sandboxSnapshots.state, ['pending', 'ready']),
-          excludeReplaced(replaces),
         ),
       );
     if (maxSnapshots !== 0 && count >= maxSnapshots) {
@@ -122,8 +110,6 @@ export async function reserveSandboxSnapshot(
 /**
  * Records a taken snapshot within the project's storage quota, or drops the
  * reservation when `snapshot` is null. A snapshot over the quota is deleted.
- * The snapshot `replaces` names doesn't count toward the quota, and is marked
- * for deletion in the same transaction that records the new one.
  */
 export async function commitSandboxSnapshot(
   db: Db,
@@ -132,7 +118,6 @@ export async function commitSandboxSnapshot(
   reservation: string,
   snapshot: SandboxSnapshot | null,
   maxBytes: number,
-  replaces?: string,
 ): Promise<SandboxControlResult> {
   const reserved = and(
     eq(sandboxSnapshots.id, reservation),
@@ -150,11 +135,7 @@ export async function commitSandboxSnapshot(
       .select({ total: sql<number>`coalesce(sum(${sandboxSnapshots.size}), 0)::bigint` })
       .from(sandboxSnapshots)
       .where(
-        and(
-          eq(sandboxSnapshots.project_id, owner.projectId),
-          eq(sandboxSnapshots.state, 'ready'),
-          excludeReplaced(replaces),
-        ),
+        and(eq(sandboxSnapshots.project_id, owner.projectId), eq(sandboxSnapshots.state, 'ready')),
       );
     const overQuota = maxBytes !== 0 && Number(total) + snapshot.size > maxBytes;
     const [row] = await tx
@@ -169,18 +150,6 @@ export async function commitSandboxSnapshot(
       })
       .where(reserved)
       .returning({ id: sandboxSnapshots.id });
-    if (row && !overQuota && replaces !== undefined && replaces !== snapshot.id) {
-      await tx
-        .update(sandboxSnapshots)
-        .set({ state: 'deleting' })
-        .where(
-          and(
-            eq(sandboxSnapshots.project_id, owner.projectId),
-            eq(sandboxSnapshots.snapshot_id, replaces),
-            eq(sandboxSnapshots.state, 'ready'),
-          ),
-        );
-    }
     return { row, overQuota };
   });
   if (!row) {

@@ -316,13 +316,7 @@ describe('private SandboxControl authority', () => {
   it("reserves a snapshot only with run authority, within the plan's snapshot count", async () => {
     const { control } = setup();
     expect(await control.reserveSnapshot('image')).toEqual({ ok: true, reservation: 'r' });
-    expect(mocks.reserveSnapshot).toHaveBeenCalledWith(
-      expect.anything(),
-      identity,
-      'image',
-      10,
-      undefined,
-    );
+    expect(mocks.reserveSnapshot).toHaveBeenCalledWith(expect.anything(), identity, 'image', 10);
     const row = authority();
     row.owner.suspended_reason = 'abuse';
     mocks.authority.mockResolvedValue([row]);
