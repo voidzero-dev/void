@@ -26,6 +26,7 @@ import { DEPLOYMENT_SEGMENT_LIMIT } from '../../src/asset-segments/store.ts';
 import { computeAssetHash } from '../../src/assets.ts';
 import { getDeployment } from '../../src/db.ts';
 import app from '../../src/index.ts';
+import { PER_ASSET_UPLOAD_LIMIT } from '../../src/middleware/cli-version.ts';
 import {
   cfSuccess,
   clearTables,
@@ -393,5 +394,70 @@ describe('asset segment uploads', () => {
     const response = await segmentUrlsRequest(project, user.jwt, 1, ASSET_SEGMENT_MAX_ASSETS + 1);
 
     expect(response.status).toBe(400);
+  });
+});
+
+describe('per-asset uploads from older CLIs', () => {
+  function preflight(
+    project: Readonly<{ id: string }>,
+    jwt: string,
+    assetCount: number,
+    assetSegments: boolean,
+  ) {
+    const assetManifest: Record<string, { hash: string; size: number }> = {};
+    for (let slot = 0; slot < assetCount; slot++) {
+      assetManifest[`/many/${slot}.txt`] = { hash: slot.toString(16).padStart(32, '0'), size: 1 };
+    }
+    return app.fetch(
+      new Request(`http://localhost/projects/${project.id}/deploy/preflight`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${jwt}`,
+          'Content-Type': 'application/json',
+          'X-Void-CLI-Version': '1.18.0',
+        },
+        body: JSON.stringify({
+          assetManifest,
+          hasWorker: true,
+          ...(assetSegments && { assetSegments }),
+        }),
+      }),
+      env,
+    );
+  }
+
+  it('refuses an older CLI deploying more than the per-asset limit, before any upload', async () => {
+    const user = await createTestUser(env.db, 'many-assets-owner');
+    const project = await createTestProject(env.db, user.id, 'many-assets');
+
+    const response = await preflight(project, user.jwt, PER_ASSET_UPLOAD_LIMIT + 1, false);
+
+    expect(response.status).toBe(426);
+    const body = await response.json<{ error: string; reason: string; message: string }>();
+    expect(body).toMatchObject({
+      error: 'cli_outdated',
+      reason: 'asset_segments_required',
+      minVersion: '1.19.0',
+      clientVersion: '1.18.0',
+    });
+    expect(body.message).toContain('npm i -g void@latest');
+    const segments = await env.db.execute(
+      sql`SELECT 1 FROM asset_segments WHERE project_id = ${project.id}`,
+    );
+    expect(segments.rows).toHaveLength(0);
+  });
+
+  it('admits an older CLI at the per-asset limit, and a segment CLI above it', async () => {
+    const user = await createTestUser(env.db, 'limit-assets-owner');
+    const project = await createTestProject(env.db, user.id, 'limit-assets');
+
+    const atLimit = await preflight(project, user.jwt, PER_ASSET_UPLOAD_LIMIT, false);
+    expect(atLimit.status).toBe(200);
+    expect((await atLimit.json<{ needed: Array<string> }>()).needed).toHaveLength(
+      PER_ASSET_UPLOAD_LIMIT,
+    );
+
+    const segments = await preflight(project, user.jwt, PER_ASSET_UPLOAD_LIMIT + 1, true);
+    expect(segments.status).toBe(200);
   });
 });

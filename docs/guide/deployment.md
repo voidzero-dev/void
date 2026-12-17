@@ -152,6 +152,8 @@ A deployment can include up to 100,000 static asset files, the limit Cloudflare 
 
 Deploy uploads only the files the platform doesn't already have, packed into bundles of up to 8 MiB. A larger file is a bundle of its own. The first deploy after the platform is upgraded to bundles may upload a large project's files once more. If a file in the output changes while the deploy is uploading, the deploy stops. Run `void deploy` again once nothing is writing to the output directory.
 
+A deployment with more than 5,000 static asset files needs void CLI 1.19.0 or later, the first release that uploads bundles. An older CLI uploads one file at a time, which takes too long at that size, so the platform stops the deploy before uploading anything and asks you to upgrade with `npm i -g void@latest`. Older CLIs can still deploy up to 5,000 files.
+
 The platform checks that a new Worker starts before switching traffic when its deployment manifest declares a readiness endpoint. Void records this capability alongside the built Worker, including when Vite manifest generation is disabled. Framework Workers wrapped by the CLI for jobs, queues, or migrations also declare it. Older or custom artifacts can still deploy without this metadata. Pending migrations always require a successful readiness check. If startup fails because a required secret is missing, check `void secret list`, then deploy again.
 
 Project owners can [share access](./project-collaboration.md). To install a platform for your team, start with [Install a Void Platform](./self-hosted-platform.md), which also compares the deployment features of both targets.

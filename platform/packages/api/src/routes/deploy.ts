@@ -43,7 +43,10 @@ import {
 } from '../deployment-execution.ts';
 import type { DeploymentOperation, DeploymentRunBudget } from '../deployment-execution.ts';
 import type { ApiEnv } from '../env.ts';
-import { checkCliVersionOrRespond } from '../middleware/cli-version.ts';
+import {
+  checkCliVersionOrRespond,
+  checkPerAssetUploadOrRespond,
+} from '../middleware/cli-version.ts';
 import { createDeployLogger } from '../observability/logger.ts';
 import type { DeployLogger } from '../observability/logger.ts';
 import { ProjectAccessDeniedError, projectAccessErrorBody } from '../project-access.ts';
@@ -1113,6 +1116,10 @@ app.post('/:id/deploy/preflight', async (context) => {
   }>();
   const { assetManifest } = body;
   const total = Object.keys(assetManifest).length;
+  const perAssetReject = checkPerAssetUploadOrRespond(context, total, body.assetSegments === true);
+  if (perAssetReject) {
+    return perAssetReject;
+  }
   // Both static and Worker deployments require the platform-owned scoped R2
   // copy. Provider asset deduplication and historical KV placement are not
   // evidence that the current serving store has these bytes.
