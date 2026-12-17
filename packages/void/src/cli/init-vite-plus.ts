@@ -126,18 +126,7 @@ function conflictingValue(
   pkg: JsonObject,
   document: Document | undefined,
 ): string | undefined {
-  let existing: unknown = pkg;
-  if (document) {
-    const node = document.getIn(edit.path);
-    existing = isNode(node) ? node.toJSON() : node;
-  } else {
-    for (const key of edit.path) {
-      existing =
-        existing && typeof existing === 'object' && !Array.isArray(existing)
-          ? (existing as JsonObject)[key]
-          : undefined;
-    }
-  }
+  const existing = readSetting(edit.path, pkg, document);
   if (existing === undefined || existing === edit.value) {
     return undefined;
   }
@@ -146,6 +135,64 @@ function conflictingValue(
     return existing.startsWith(VITE_PLUS_CORE_PREFIX) ? undefined : existing;
   }
   return JSON.stringify(existing);
+}
+
+/**
+ * The plain Vite version that the project's overrides or resolutions pin for
+ * every package. npm rejects a direct `vite` dependency with another spec.
+ */
+export function readVitePin(
+  root: string,
+  packageManager: PackageManager,
+  pkg: JsonObject,
+): string | undefined {
+  const pins = PACKAGE_MANAGERS[packageManager].viteOverride.filter(
+    ({ path }) => path[0] === 'overrides' || path[0] === 'resolutions',
+  );
+  const documents = new Map<string, Document>();
+  for (const { file, path } of pins) {
+    let document = documents.get(file);
+    if (file !== 'package.json' && !document) {
+      document = readYamlDocument(root, file);
+      documents.set(file, document);
+    }
+    // pnpm also reads overrides from the `pnpm` field of package.json.
+    const found = [
+      readSetting(path, pkg, document),
+      ...(document ? [readSetting(['pnpm', ...path], pkg, undefined)] : []),
+    ];
+    for (let pin of found) {
+      // npm's nested form pins the package itself under ".".
+      if (pin && typeof pin === 'object' && !Array.isArray(pin)) {
+        pin = (pin as JsonObject)['.'];
+      }
+      if (typeof pin === 'string' && pin !== '$vite' && !pin.startsWith(VITE_PLUS_CORE_PREFIX)) {
+        return pin;
+      }
+    }
+  }
+  return undefined;
+}
+
+/** A setting from package.json, or from a YAML document beside it. */
+function readSetting(
+  path: ReadonlyArray<string>,
+  pkg: JsonObject,
+  document: Document | undefined,
+): JsonObject[string] {
+  let value: JsonObject[string] = pkg;
+  if (document) {
+    const node = document.getIn(path);
+    value = isNode(node) ? node.toJSON() : node;
+  } else {
+    for (const key of path) {
+      value =
+        value && typeof value === 'object' && !Array.isArray(value)
+          ? (value as JsonObject)[key]
+          : undefined;
+    }
+  }
+  return value;
 }
 
 function describeSetting({ path, value }: ResolvedEdit): string {

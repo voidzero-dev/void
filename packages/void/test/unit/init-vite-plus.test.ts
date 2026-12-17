@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it } from 'vite-plus/test';
 import { parse } from 'yaml';
-import { configureVitePlusScaffold } from '../../src/cli/init-vite-plus.ts';
+import { configureVitePlusScaffold, readVitePin } from '../../src/cli/init-vite-plus.ts';
 import { SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES } from '../../src/cli/template.ts';
 
 const roots: Array<string> = [];
@@ -78,4 +78,15 @@ it('fails before overwriting malformed workspace configuration', () => {
     'Could not parse pnpm-workspace.yaml',
   );
   expect(readFileSync(file, 'utf8')).toBe(malformed);
+});
+
+it.each([
+  ['npm', { overrides: { vite: '^8.0.10' } }, '^8.0.10'],
+  ['npm', { overrides: { vite: { '.': '^8.1.0', esbuild: '0.25.0' } } }, '^8.1.0'],
+  ['npm', { overrides: { vite: '$vite' } }, undefined],
+  ['bun', { overrides: { vite: SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES.vite } }, undefined],
+  ['yarn', { resolutions: { vite: '8.4.4' } }, '8.4.4'],
+  ['pnpm', { pnpm: { overrides: { 'vite@*': '^8.2.0' } } }, '^8.2.0'],
+] as const)('reads the %s Vite pin from %j', (packageManager, pkg, pin) => {
+  expect(readVitePin(temporaryProject(), packageManager, pkg)).toBe(pin);
 });

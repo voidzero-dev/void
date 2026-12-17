@@ -58,9 +58,9 @@ Starters include [`@cloudflare/oxlint-config`](https://github.com/cloudflare/oxl
 
 Void preserves existing package-manager versions and lockfiles. New projects without a package-manager configuration use pnpm without pinning a version.
 
-In an existing app, Void adds missing dependencies and scripts and updates the Vite config. If it cannot edit your config, it prints the snippet to add. A project without Vite gets Vite+. A project that already uses Vite or Vite+ keeps it. A workspace package without its own Vite follows the workspace root: it uses the root’s Vite+ versions, or plain Vite in the range Void supports.
+In an existing app, Void adds missing dependencies and scripts and updates the Vite config. If it cannot edit your config, it prints the snippet to add. A project without Vite gets Vite+. A project that already uses Vite or Vite+ keeps it. So does a project whose overrides or resolutions pin a Vite version Void supports: it gets plain Vite in that version. A workspace package without its own Vite follows the workspace root: it uses the root’s Vite+ versions, or plain Vite in the range Void supports.
 
-In a workspace package, Void adds Vite+ to that package’s `package.json` and leaves the workspace root’s overrides, resolutions and Yarn linker setting unchanged, so other packages keep their Vite. If the root pins `vite` with an override or resolution, the pin also applies to the new app.
+In a workspace package, Void adds Vite+ to that package’s `package.json` and leaves the workspace root’s overrides, resolutions and Yarn linker setting unchanged, so other packages keep their Vite. If the root pins an unsupported `vite` version with an override or resolution, the pin also applies to the new app.
 
 In a standalone app or at a workspace root, Void points Vite at Vite+ through an override or resolution and, with Yarn, the `node-modules` linker. If the project already sets a different `vite` override or resolution, or Yarn’s `nodeLinker`, Void keeps it and prints the settings Vite+ needs.
 

@@ -64,7 +64,11 @@ import { migrateFrameworkAdapterPaths } from './framework-config-migrate.ts';
 import { initialCommitCommand, setupGit } from './init-git.ts';
 import { InitReport } from './init-report.ts';
 import { commandInProject, quoteShellArgument } from './init-shell.ts';
-import { configureVitePlusScaffold, resolveVitePlusBootstrapSpec } from './init-vite-plus.ts';
+import {
+  configureVitePlusScaffold,
+  readVitePin,
+  resolveVitePlusBootstrapSpec,
+} from './init-vite-plus.ts';
 import { log, confirm, isCancel, cancel, select, text } from './interactive-prompts.ts';
 import { migrateLegacyVoidConfig } from './migrate.ts';
 import { formatDuration, formatUrl, note, printSuccess } from './output.ts';
@@ -2316,18 +2320,23 @@ function ensureExistingProjectPackage(
     changed = true;
   }
 
-  // A project that already has Vite or Vite+, directly or through its workspace
-  // root, keeps that toolchain.
+  // A project that already has Vite or Vite+, directly, through a Vite pin for
+  // every package, or through its workspace root, keeps that toolchain.
   const ownVite = pickViteDependencies(getPackageDependencies(pkg, DEPENDENCY_FIELDS));
   const workspace = resolveWorkspaceDeferral(root, pkg);
-  const workspaceVite =
-    Object.keys(ownVite).length === 0 && workspace
+  const pinnedVite =
+    viteSetup && Object.keys(ownVite).length === 0
+      ? readSupportedVitePin(root, pkg, packageManager)
+      : undefined;
+  const inheritedVite = pinnedVite
+    ? { vite: pinnedVite }
+    : Object.keys(ownVite).length === 0 && workspace
       ? inheritedViteDependencies(workspace.workspaceRoot)
       : {};
-  const inheritsVite = Object.keys(workspaceVite).length > 0;
+  const inheritsVite = Object.keys(inheritedVite).length > 0;
   const addVitePlus = viteSetup && Object.keys(ownVite).length === 0 && !inheritsVite;
   const viteBin =
-    addVitePlus || 'vite-plus' in ownVite || 'vite-plus' in workspaceVite ? 'vp' : 'vite';
+    addVitePlus || 'vite-plus' in ownVite || 'vite-plus' in inheritedVite ? 'vp' : 'vite';
   if (viteSetup) {
     const scripts = asRecord(pkg.scripts) ?? {};
     pkg.scripts = scripts;
@@ -2354,7 +2363,7 @@ function ensureExistingProjectPackage(
   if (addVitePlus || (viteSetup && inheritsVite)) {
     Object.assign(
       devDependencies,
-      addVitePlus ? pickViteDependencies(SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES) : workspaceVite,
+      addVitePlus ? pickViteDependencies(SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES) : inheritedVite,
     );
     changed = true;
     dependencyAdded = true;
@@ -2402,6 +2411,34 @@ function pickViteDependencies(dependencies: Record<string, string>): Record<stri
   return Object.fromEntries(
     Object.entries(dependencies).filter(([name]) => name === 'vite' || name === 'vite-plus'),
   );
+}
+
+/**
+ * The plain Vite that the install root pins for every package, when it is the
+ * major version Void supports. Adding Vite+ core next to it would make npm
+ * reject the install and the other managers replace the core.
+ */
+function readSupportedVitePin(
+  root: string,
+  pkg: JsonObject,
+  packageManager: PackageManager,
+): string | undefined {
+  const installRoot =
+    packageManager === 'pnpm'
+      ? resolvePnpmConfigRoot(root, pkg)
+      : (resolveWorkspaceDeferral(root, pkg)?.workspaceRoot ?? root);
+  const pin = readVitePin(
+    installRoot,
+    packageManager,
+    installRoot === root ? pkg : (readPackageJson(installRoot) ?? {}),
+  );
+  return pin !== undefined && majorVersion(pin) === majorVersion(getVoidPeerDependencyRange('vite'))
+    ? pin
+    : undefined;
+}
+
+function majorVersion(range: string): string | undefined {
+  return /^\s*(?:[\^~=]|>=?)?\s*v?(\d+)/.exec(range)?.[1];
 }
 
 /**

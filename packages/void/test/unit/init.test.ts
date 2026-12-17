@@ -5468,6 +5468,84 @@ export default config;
     }
   });
 
+  it('keeps plain Vite for a new npm workspace package when the root pins a supported Vite', async () => {
+    const wsroot = mkdtempSync(join(tmpdir(), 'void-init-'));
+    try {
+      writeFileSync(
+        join(wsroot, 'package.json'),
+        JSON.stringify({
+          private: true,
+          workspaces: ['packages/*'],
+          overrides: { vite: '^8.0.10' },
+        }),
+      );
+      writeFileSync(join(wsroot, 'package-lock.json'), '{}');
+      const member = join(wsroot, 'packages', 'api');
+      mkdirSync(join(member, 'src'), { recursive: true });
+      writeFileSync(join(member, 'package.json'), JSON.stringify({ name: 'api' }));
+      mockSelect.mockResolvedValueOnce('none');
+      mockConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
+
+      await runInitCommand(member);
+
+      const pkg = JSON.parse(readFileSync(join(member, 'package.json'), 'utf8'));
+      expect(pkg.devDependencies).toEqual({ void: expect.any(String), vite: '^8.0.10' });
+      expect(pkg.scripts).toEqual({ dev: 'vite', build: 'vite build' });
+    } finally {
+      rmSync(wsroot, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['npm', 'bun', 'yarn', 'pnpm'] as const)(
+    'keeps plain Vite when the %s project pins a supported Vite for every package',
+    async (manager) => {
+      const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+      try {
+        const rootPackage: Record<string, unknown> = {
+          name: 'existing-app',
+          private: true,
+          devDependencies: { vitest: '^4.0.0' },
+        };
+        if (manager === 'pnpm') {
+          writeFileSync(join(root, 'pnpm-workspace.yaml'), 'overrides: { vite: "^8.0.10" }\n');
+          writeFileSync(join(root, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n");
+        } else {
+          rootPackage[manager === 'yarn' ? 'resolutions' : 'overrides'] = { vite: '^8.0.10' };
+          const lockfile = { npm: 'package-lock.json', bun: 'bun.lock', yarn: 'yarn.lock' }[
+            manager
+          ];
+          writeFileSync(join(root, lockfile), '');
+        }
+        writeFileSync(join(root, 'package.json'), JSON.stringify(rootPackage, null, 2) + '\n');
+        mkdirSync(join(root, 'src'));
+        mockSelect.mockResolvedValueOnce('none');
+        mockConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
+
+        await runInitCommand(root);
+
+        const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+        expect(pkg.devDependencies).toEqual({
+          vitest: '^4.0.0',
+          void: expect.any(String),
+          vite: '^8.0.10',
+        });
+        expect(pkg.scripts).toEqual({ dev: 'vite', build: 'vite build' });
+        if (manager !== 'pnpm') {
+          expect(pkg[manager === 'yarn' ? 'resolutions' : 'overrides']).toEqual({
+            vite: '^8.0.10',
+          });
+        }
+        expect(pkg).not.toHaveProperty('devEngines');
+        expect(readFileSync(join(root, 'vite.config.mts'), 'utf8')).toContain(
+          'import { defineConfig } from "vite";',
+        );
+        expect(summaryMessages('→').join('\n')).not.toContain('Vite+ needs');
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
+
   it.each(
     (['pnpm', 'npm', 'bun', 'yarn'] as const).flatMap((manager) =>
       (['workspace root', 'standalone project'] as const).map((kind) => [manager, kind] as const),
