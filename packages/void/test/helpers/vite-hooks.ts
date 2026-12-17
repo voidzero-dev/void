@@ -12,7 +12,11 @@ export function getHookHandler<T>(hook: T | { handler: T } | undefined): T {
 
 export function loadVirtualModule(hook: Plugin['load'], id: string): string {
   const load = getHookHandler(hook);
-  const source = load.call({} as ThisParameterType<typeof load>, id, { rawId: id, attributes: {} });
+  const source = load.call({} as ThisParameterType<typeof load>, id, {
+    rawId: id,
+    attributes: {},
+    phase: 'evaluation',
+  });
   if (typeof source !== 'string') {
     throw new Error(`Expected source from the Vite load hook for ${id}.`);
   }

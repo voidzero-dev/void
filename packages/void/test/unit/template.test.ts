@@ -14,7 +14,7 @@ describe.each(['react', 'vue', 'svelte', 'solid'] as const)('%s starter toolchai
     const config = template.files['vite.config.ts'];
     expect(config).toContain('from "vite-plus"');
     expect(config).toContain(`from "${SCAFFOLD_FRAMEWORKS[framework].adapterPlugin}"`);
-    expect(template.devDependencies['@cloudflare/oxlint-config']).toBe('^0.2.0');
+    expect(template.devDependencies['@cloudflare/oxlint-config']).toBe('^0.3.0');
     expect(template.devDependencies['vite-plus']).toBeDefined();
     expect(config).toContain('from "@cloudflare/oxlint-config/vite-plus"');
     expect(template.scripts).toMatchObject({

@@ -22,7 +22,6 @@ export type { RuntimeEnv };
 
 /** @internal Reuse a resource only within the current runtime request. */
 export function getRuntimeRequestResource<T>(
-  // oxlint-disable-next-line quality/no-object-parameters -- The request cache keys entries by object identity.
   key: object,
   initialize: () => T,
   outsideScope?: () => T,

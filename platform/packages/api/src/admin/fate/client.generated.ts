@@ -68,6 +68,7 @@ export const createFateClient = (options: {
   headers?: HeadersInit | (() => HeadersInit | Promise<HeadersInit>);
   liveRetryMs?: number;
   liveUrl?: string | URL;
+  onFieldError?: (error: import("@nkzw/fate").FieldError) => void;
   onLiveError?: (error: unknown) => void;
   persistence?: import("@nkzw/fate").Persistence;
   url: string | URL;
@@ -75,6 +76,7 @@ export const createFateClient = (options: {
   createClient<[GeneratedClientRoots, GeneratedClientMutations], typeof hydrationScope>({
     hydrationScope,
     mutations,
+    onFieldError: options.onFieldError,
     onLiveError: options.onLiveError,
     persistence: options.persistence,
     roots,
@@ -173,6 +175,7 @@ type GeneratedCreateFateClient = typeof createFateClient;
 declare module 'react-fate/client' {
   interface ClientMutations extends GeneratedClientMutations {}
   interface ClientRoots extends GeneratedClientRoots {}
+  interface ClientTypes extends Record<"AdminAuthEdit" | "AdminAuthNew" | "AdminAuthSettings" | "AdminBuildDetail" | "AdminBuildLogs" | "AdminBuildStatus" | "AdminCliVersions" | "AdminDashboard" | "AdminDeploymentDetail" | "AdminDeploymentLogs" | "AdminDeploymentsPage" | "AdminEmailProject" | "AdminEmailSettings" | "AdminHealth" | "AdminInvitations" | "AdminPlans" | "AdminProjectDetail" | "AdminProjectsPage" | "AdminSecurity" | "AdminSignup" | "AdminTopProject" | "AdminUserDetail" | "AdminUsersPage" | "AdminZeroTrust", true> {}
 
   export function createFateClient(
     ...args: Parameters<GeneratedCreateFateClient>

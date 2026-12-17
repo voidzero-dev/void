@@ -39,7 +39,7 @@ const SCAFFOLD_BASE_DEV_DEPENDENCIES = {
 export const SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES: Readonly<
   Record<'vite' | 'vite-plus' | '@cloudflare/oxlint-config', string>
 > = {
-  '@cloudflare/oxlint-config': '^0.2.0',
+  '@cloudflare/oxlint-config': '^0.3.0',
   vite: vitePlus.dependencies.vite,
   'vite-plus': vitePlus.version,
 };

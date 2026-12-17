@@ -102,6 +102,8 @@ const alwaysRemote = new Set([
 const remoteWithoutSimulator = new Set([
   'vectorize',
   'mtls-certificate',
+  'oidc-token',
+  'federated-credential',
   'dispatch-namespace',
   'realtime-kit',
   'otlp',
