@@ -605,7 +605,7 @@ const HELP_TREE = {
           {
             command: '--artifacts',
             description:
-              'Give each project its own Cloudflare Artifacts namespace. Needs Artifacts: Edit on the runtime token',
+              'Give each project its own Cloudflare Artifacts namespace. Needs Account → Artifacts → Write on the runtime token',
           },
           { command: '--control-plane-domain <domain>', description: 'Optional API hostname' },
           {

@@ -119,7 +119,7 @@ VOID_PLATFORM_RUNTIME_CLOUDFLARE_API_TOKEN=your-runtime-token \
 void platform upgrade your-installation-id --artifacts
 ```
 
-The command checks the permission before saving the change. A new installation created with `void platform install --artifacts` preselects it in the runtime-token link.
+Before saving the change, the command checks that the token can reach Artifacts. That check can't tell Read from Write without changing a repository, so make sure the token has Write: with Read only, project deletion and transfers fail to clean up repositories and tokens. A new installation created with `void platform install --artifacts` preselects it in the runtime-token link.
 
 ## R2 Upload Credentials
 

@@ -44,13 +44,13 @@ export const POST = defineHandler(async (c) => {
 
 export const GET = defineHandler(async (c) => {
   const user = requireAuth(c);
-  const repo = await c.env.ARTIFACTS.get(`notebook-${user.id}`);
+  using repo = await c.env.ARTIFACTS.get(`notebook-${user.id}`);
   const token = await repo.createToken('read', 3600);
   return c.json({ token: token.plaintext, expiresAt: token.expiresAt });
 });
 ```
 
-`create()` returns the only copy of the initial token, so return or store it then. The remote doesn't change, so `GET` mints only a fresh read token that expires after an hour. Prefer read tokens for cloning, and mint a write token only for the session that pushes.
+`create()` returns the only copy of the initial token, so return or store it then. The remote doesn't change, so `GET` mints only a fresh read token that expires after an hour. `using` releases the repository handle when the handler returns. Prefer read tokens for cloning, and mint a write token only for the session that pushes.
 
 Clone with the remote and token:
 
@@ -74,6 +74,6 @@ A Void platform binds `cloudflare.artifacts` once its administrator [turns Artif
 
 Each binding gets its own namespace for your project, and the platform ignores `namespace`. Your code doesn't change: `create()`, `get()`, `fork()`, `delete()`, `createToken()` and `revokeToken()` work as above, and repositories from other projects aren't visible.
 
-Deleting the project deletes its repositories. Transferring it to another owner revokes every token issued for its repositories, so mint new ones after a transfer.
+Deleting the project deletes its repositories. Transferring it to another owner revokes every token issued for its repositories, including any minted just after the transfer, so mint new ones once revocation finishes. The platform does both in the background, a little at a time so it doesn't use up the account's Cloudflare API limit: a few minutes for a handful of repositories, an hour or more for thousands.
 
 All projects share the platform account's Artifacts allowance, and the platform sets no per-plan limit yet. On Workers Free, one busy project can use up the 1,000 daily operations for everyone. Run a platform with Artifacts on Workers Paid.
