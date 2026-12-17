@@ -525,7 +525,7 @@ export default (controller, env) => env.run();`,
   });
 
   it('deletes Void credentials from every dev request the triggers do not answer', async () => {
-    const root = createTempRoot();
+    const root = await createTempRoot();
     const server = await createServer({
       root,
       configFile: false,

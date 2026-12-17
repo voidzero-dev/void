@@ -116,15 +116,15 @@ type Captured = {
  * Worker. Puts the Void build back once the test finishes, for the tests that deploy it as a Void
  * app.
  */
-function restoreBuiltWorkerAfterTest(): void {
+async function restoreBuiltWorkerAfterTest(): Promise<void> {
   const dist = resolveDistDir(fixture);
   const workerDir = join(dist, resolveWorkerDirName(dist));
   const backup = `${workerDir}.backup`;
-  cpSync(workerDir, backup, { recursive: true });
-  onTestFinished(() => {
-    rmSync(workerDir, { recursive: true, force: true });
-    cpSync(backup, workerDir, { recursive: true });
-    rmSync(backup, { recursive: true, force: true });
+  await cp(workerDir, backup, { recursive: true });
+  onTestFinished(async () => {
+    await rm(workerDir, { recursive: true, force: true });
+    await cp(backup, workerDir, { recursive: true });
+    await rm(backup, { recursive: true, force: true });
   });
 }
 
@@ -457,7 +457,7 @@ export default { plugins: [voidPlugin()], build: { manifest: false } };`,
   it('suppresses manifest.pages in framework mode (Class-A framework forced via detectFramework)', async () => {
     // The vinext-pages preset uses the same dist layout as this Void build.
     mockDetectFramework.mockReturnValue({ name: 'vinext-pages', class: 'a' });
-    restoreBuiltWorkerAfterTest();
+    await restoreBuiltWorkerAfterTest();
     const captured = installPlatformMocks();
 
     await runDeploy(fixture, { skipBuild: true });
@@ -502,7 +502,7 @@ export default { plugins: [voidPlugin()], build: { manifest: false } };`,
     async (_, detected) => {
       mockDetectFramework.mockReturnValue(detected);
       if (detected) {
-        restoreBuiltWorkerAfterTest();
+        await restoreBuiltWorkerAfterTest();
       }
       const configPath = join(fixture, 'void.config.ts');
       const original = await readFile(configPath, 'utf8');
