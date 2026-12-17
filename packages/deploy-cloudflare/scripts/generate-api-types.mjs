@@ -114,6 +114,12 @@ const ENDPOINTS = {
   [`${zone}/custom_hostnames/{custom_hostname_id}`]: ['get', 'patch', 'delete'],
 };
 
+/**
+ * Schemas that refer to themselves through their own alias, which TypeScript rejects in a type
+ * literal (TS2502). They are left as `unknown`; callers parse what they read.
+ */
+const OPAQUE_SCHEMAS = ['flagship_JsonValue'];
+
 const METHODS = new Set(['get', 'put', 'post', 'delete', 'patch', 'head', 'options']);
 
 const output = join(
@@ -143,7 +149,7 @@ async function readSpec(localPath) {
   if (!response.ok) {
     throw new Error(`Could not download ${SPEC_URL}: HTTP ${response.status}`);
   }
-  return /** @type {OpenApiDocument} */ (await response.json());
+  return /** @type {OpenApiDocument} */ (JSON.parse(await response.text()));
 }
 
 /** Follow every `$ref` reachable from `value`, adding `#/components/<kind>/<name>` keys to `seen`. */
@@ -215,6 +221,12 @@ function trimSpec(spec) {
   /** @type {Set<string>} */
   const seen = new Set();
   collectRefs(spec, paths, seen);
+  for (const name of OPAQUE_SCHEMAS) {
+    if (spec.components.schemas[name] === undefined) {
+      throw new Error(`OPAQUE_SCHEMAS names ${name}, which the pinned schema does not have`);
+    }
+    spec.components.schemas[name] = { description: 'Any JSON value.' };
+  }
   const components = {};
   for (const ref of [...seen].sort((left, right) => left.localeCompare(right))) {
     const [, , kind, name] = ref.split('/');

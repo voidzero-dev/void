@@ -4087,9 +4087,8 @@ export type components = {
                 [key: string]: components["schemas"]["flagship_JsonValue"];
             };
         };
-        flagship_JsonValue: (string | null) | number | boolean | {
-            [key: string]: components["schemas"]["flagship_JsonValue"];
-        } | components["schemas"]["flagship_JsonValue"][];
+        /** @description Any JSON value. */
+        flagship_JsonValue: unknown;
         flagship_LogicalCondition: {
             clauses: components["schemas"]["flagship_Condition1"][];
             /** @enum {string} */
