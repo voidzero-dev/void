@@ -1,6 +1,6 @@
-import { isRecord } from '@void/deploy-core';
-
-export { isRecord };
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
 
 export function record(value: unknown, label: string): Record<string, unknown> {
   if (!isRecord(value)) {

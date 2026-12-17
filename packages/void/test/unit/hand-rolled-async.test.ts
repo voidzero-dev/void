@@ -1,5 +1,5 @@
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vite-plus/test';
+import { beforeAll, describe, expect, it } from 'vite-plus/test';
 import { findHandRolledAsync, scanHandRolledAsync } from '../helpers/hand-rolled-async.ts';
 import type { HandRolledKind } from '../helpers/hand-rolled-async.ts';
 
@@ -267,6 +267,12 @@ const KEPT: ReadonlyArray<{ file: string; kind: HandRolledKind; count: number; r
     count: 1,
     reason: 'readCapped truncates at the cap instead of throwing',
   },
+  {
+    file: 'platform/packages/security-scanner/src/runner/util.ts',
+    kind: 'local-sleep',
+    count: 1,
+    reason: 'the scanner images build the runner alone, without building workspace packages',
+  },
 ];
 
 describe('findHandRolledAsync', () => {
@@ -317,12 +323,16 @@ describe('findHandRolledAsync', () => {
 });
 
 describe('hand-rolled async plumbing', () => {
-  it('uses @void/deploy-core/async instead of a local timer, pool, retry, sleep or byte loop', async () => {
-    const counts = new Map<string, number>();
+  /** How many copies of each kind every file has, read once for both checks. */
+  const counts = new Map<string, number>();
+  beforeAll(async () => {
     for (const copy of await scanHandRolledAsync(REPO_ROOT)) {
       const key = `${copy.file} ${copy.kind}`;
       counts.set(key, (counts.get(key) ?? 0) + 1);
     }
+  }, 30_000);
+
+  it('uses @void/deploy-core/async instead of a local timer, pool, retry, sleep or byte loop', () => {
     const unexpected: Array<string> = [];
     for (const [key, count] of counts) {
       const kept = KEPT.find((entry) => `${entry.file} ${entry.kind}` === key);
@@ -337,12 +347,7 @@ describe('hand-rolled async plumbing', () => {
     ).toEqual([]);
   });
 
-  it('keeps no stale allowlist entries', async () => {
-    const counts = new Map<string, number>();
-    for (const copy of await scanHandRolledAsync(REPO_ROOT)) {
-      const key = `${copy.file} ${copy.kind}`;
-      counts.set(key, (counts.get(key) ?? 0) + 1);
-    }
+  it('keeps no stale allowlist entries', () => {
     const stale: Array<string> = [];
     for (const entry of KEPT) {
       const count = counts.get(`${entry.file} ${entry.kind}`) ?? 0;
