@@ -9,7 +9,8 @@ import { WORKER_UPLOAD_MAX_AGE_MS } from './deploy/shared.ts';
 import type { WorkerUploadModule } from './deploy/shared.ts';
 import type { DeploymentInput, DeploymentOperation } from './deployment-operation-types.ts';
 import type { ApiEnv } from './env.ts';
-import { InvocationBudget, type DeploymentRunBudget } from './invocation-budget.ts';
+import { InvocationBudget } from './invocation-budget.ts';
+import type { DeploymentRunBudget } from './invocation-budget.ts';
 import {
   deploymentOperations,
   projectDeployCredentials,

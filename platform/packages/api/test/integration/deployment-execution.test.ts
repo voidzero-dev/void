@@ -1628,7 +1628,7 @@ describe('durable execution of directly uploaded Worker modules', () => {
       env.STATIC_ASSETS_R2 as unknown as { setUploadedAt(key: string, uploaded: Date): void }
     ).setUploadedAt(stale, new Date(Date.now() - 25 * 60 * 60 * 1000));
     // An idle fast tick does nothing; a mutating request would have armed it.
-    await armFastMaintenance(env as unknown as ApiEnv['Bindings']);
+    await armFastMaintenance(env);
     await app.scheduled(
       { cron: FAST_CRON, scheduledTime: Date.now(), noRetry() {} },
       env as unknown as ApiEnv['Bindings'],

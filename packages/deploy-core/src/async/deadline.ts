@@ -44,14 +44,18 @@ export function deadline(
 /** Lets Node exit while `timer` is pending. Other runtimes have no such handle. */
 function unref(timer: ReturnType<typeof setTimeout>): void {
   const handle: unknown = timer;
-  if (
+  if (hasUnref(handle)) {
+    handle.unref();
+  }
+}
+
+function hasUnref(handle: unknown): handle is { unref(): void } {
+  return (
     typeof handle === 'object' &&
     handle !== null &&
     'unref' in handle &&
     typeof handle.unref === 'function'
-  ) {
-    handle.unref();
-  }
+  );
 }
 
 /**
