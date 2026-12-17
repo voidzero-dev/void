@@ -400,6 +400,22 @@ describe('SandboxControl with the outbound network policy', () => {
     expect(counter[action]).toHaveBeenCalledTimes(3);
   });
 
+  it('checks internet access on a start that reuses its reservation', async () => {
+    const { control, counter, env } = setup();
+    Object.assign(env, { PLATFORM_OUTBOUND_POLICY: 'on' });
+    expect(await control.started('instance', 'run', true)).toEqual({
+      ok: false,
+      reason: 'redeploy',
+    });
+    expect(await control.started('instance', 'run', true, true)).toEqual({
+      ok: false,
+      reason: 'internet_disabled',
+    });
+    expect(counter.started).not.toHaveBeenCalled();
+    expect(await control.started('instance', 'run', true, false)).toEqual({ ok: true });
+    expect(counter.started).toHaveBeenCalledOnce();
+  });
+
   it('still refuses an unauthorized controller first', async () => {
     const { control, env } = setup({});
     Object.assign(env, { PLATFORM_OUTBOUND_POLICY: 'on' });

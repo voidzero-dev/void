@@ -156,6 +156,18 @@ export class SandboxControl extends WorkerEntrypoint<
     };
   }
 
+  /**
+   * The outbound network policy can't filter a container's traffic, so it
+   * turns off Sandbox internet access. A controller from before admission
+   * protocol 4 doesn't say whether its Sandbox has internet access.
+   */
+  private internetRefusal(internet: boolean | undefined): SandboxControlResult | null {
+    if (this.env.PLATFORM_OUTBOUND_POLICY !== 'on' || internet === false) {
+      return null;
+    }
+    return { ok: false, reason: internet === true ? 'internet_disabled' : 'redeploy' };
+  }
+
   private async admit(
     action: 'reserve' | 'started' | 'heartbeat',
     instance: string,
@@ -167,11 +179,9 @@ export class SandboxControl extends WorkerEntrypoint<
     if (!identity || !validIdentifier(instance) || !validIdentifier(generation)) {
       return unavailable;
     }
-    // The outbound network policy can't filter a container's traffic, so it
-    // turns off Sandbox internet access. A controller from before admission
-    // protocol 4 doesn't say whether its Sandbox has internet access.
-    if (this.env.PLATFORM_OUTBOUND_POLICY === 'on' && internet !== false) {
-      return { ok: false, reason: internet === true ? 'internet_disabled' : 'redeploy' };
+    const refusal = this.internetRefusal(internet);
+    if (refusal) {
+      return refusal;
     }
     const authority = await this.authorize(identity);
     if (!authority.ok) {
@@ -198,7 +208,9 @@ export class SandboxControl extends WorkerEntrypoint<
    * Starts metering a reserved run. When the controller's `reserve` was
    * admitted within the reuse window (`reused`), the run starts without a
    * second authority check; the counter still requires that reservation, and
-   * the next heartbeat checks authority again.
+   * the next heartbeat checks authority again. `internet` is checked on
+   * every call. The arguments stay positional because controllers already
+   * deployed call `started(instance, generation, reused)`.
    */
   async started(
     instance: string,
@@ -213,6 +225,10 @@ export class SandboxControl extends WorkerEntrypoint<
     // oxlint-disable-next-line quality/no-known-value-widening -- Validate RPC arguments at runtime even when TypeScript callers see strings.
     if (!identity || !validIdentifier(instance) || !validIdentifier(generation)) {
       return unavailable;
+    }
+    const refusal = this.internetRefusal(internet);
+    if (refusal) {
+      return refusal;
     }
     // `reserve` just checked the plan's concurrency limit (0 means no limit).
     return this.counter(identity).started(this.instanceId(identity, instance), generation, 0);
