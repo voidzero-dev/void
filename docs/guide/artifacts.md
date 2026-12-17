@@ -7,7 +7,7 @@ outline: deep
 
 Suppose each user of your app gets a notebook they can clone, edit and push back with Git. A Void route can create the repository with [Cloudflare Artifacts](https://developers.cloudflare.com/artifacts/) and give the user a token that works for that repository only. Your app never holds a Cloudflare API token.
 
-Artifacts is in open beta and available on every Workers plan.
+Artifacts is generally available on every Workers plan, Free included.
 
 ## Add the binding {#setup}
 
