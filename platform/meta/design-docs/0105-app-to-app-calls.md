@@ -1,6 +1,6 @@
 ---
 title: App-to-app calls with identity
-status: proposed
+status: accepted
 created: 2026-12-15
 ---
 
@@ -659,8 +659,8 @@ trusted (see [native deploys](#native-cloudflare-deploys)).
 
 ## Decisions
 
-Decisions 1, 2 and 4–10 are approved. Decision 3 was revised after review and needs approval again.
-It narrows what `getUser()` returns on app calls under decision 4.
+All ten decisions are approved. Decision 3 was revised after review and approved again. It narrows
+what `getUser()` returns on app calls under decision 4.
 
 1. **Platform-routed calls through a dispatch entrypoint** (approved), not HTTPS through the edge.
    Calls never meet Access, need no policy change, and reach the callee's current deployment.
@@ -668,7 +668,7 @@ It narrows what `getUser()` returns on app calls under decision 4.
    callee** (approved). The grant lasts 60 seconds. Calls can't be chained, and there's no offline
    delegation. Previews get no app bindings and no grants.
 3. **Forwarding an identity and creating a local account are separate** (revised after review;
-   needs approval). Recommendation: the verified identity is always forwarded, through
+   approved). The verified identity is always forwarded, through
    `getAccessIdentity()`. `getUser()` is `null` on app calls unless the callee sets
    `cloudflareAccess({ appCallUsers: 'existing' })` to match existing users with a verified email,
    or `'create'` to also create accounts. An account with an unverified email moves to Access
