@@ -36,10 +36,11 @@ describe('spawnAsync', () => {
     const result = await spawnAsync(node, ['-e', script], { timeout: 1000, encoding: 'utf8' });
     const elapsed = performance.now() - started;
     const grandchild = Number(result.stdout.trim());
+    // A timeout before the PID is printed gives us 0, which signals the entire process group.
+    expect(Number.isInteger(grandchild)).toBe(true);
+    expect(grandchild).toBeGreaterThan(0);
     try {
       expect(ending(result)).toEqual({ status: null, signal: 'SIGTERM', code: 'ETIMEDOUT' });
-      // The output read before the timeout is kept.
-      expect(grandchild).toBeGreaterThan(0);
       expect(elapsed).toBeLessThan(5000);
     } finally {
       try {
