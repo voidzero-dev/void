@@ -177,6 +177,7 @@ beforeEach(() => {
   clearDevBuffer();
 });
 afterEach(() => {
+  vi.useRealTimers();
   clearDevBuffer();
 });
 
