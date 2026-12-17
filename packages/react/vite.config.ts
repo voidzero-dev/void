@@ -7,6 +7,7 @@ export default defineConfig({
       'src/plugin.ts',
       'src/runtime/pages-client.ts',
       'src/runtime/pages-server.ts',
+      'src/runtime/lazy-render.ts',
     ],
     format: 'esm',
     dts: true,

@@ -281,7 +281,7 @@ vi.mock('../../src/cli/platform-plan.ts', async (importOriginal) => {
       zone: null,
     })),
     formatPlatformInstallPlan: vi.fn(() => 'upgrade plan'),
-    revalidatePlatformInstallAction: vi.fn(),
+    revalidatePlatformInstallActions: vi.fn(),
   };
 });
 

@@ -141,6 +141,7 @@ import { webhookRoutes } from './routes/webhooks.ts';
 import { domainRouteKey } from './routing.ts';
 import { SandboxConcurrencyCounter } from './sandbox-concurrency-counter.ts';
 import { SandboxControl } from './sandbox-control.ts';
+import { sweepSandboxSnapshots } from './sandbox-snapshots.ts';
 import {
   operatorSessions,
   platformAuthAttempts,
@@ -226,7 +227,8 @@ const app = new Hono<ApiEnv>()
   // internals, connection-string fragments, etc. to API clients. The
   // full error is logged for prod diagnosis.
   .onError((err, context) => {
-    console.error('[api] unhandled error:', err);
+    // Workers Logs can keep an error's stack without its message line.
+    console.error('[api] unhandled error:', err.name, err.message, err);
     return context.json({ error: 'Internal Server Error' }, 500);
   })
 
@@ -554,6 +556,7 @@ const app = new Hono<ApiEnv>()
       originalSources: true,
       flagship: getPlatformCapabilities(context.env).flagship === true,
       images: getPlatformCapabilities(context.env).images === true,
+      artifacts: getPlatformCapabilities(context.env).artifacts === true,
       // Manifest v10: placement, subrequest limits, version metadata and a named Workers AI binding.
       workerSettings: true,
       workersAi: getPlatformCapabilities(context.env).ai === true,
@@ -753,9 +756,12 @@ async function runScheduledMaintenance(
     );
   }
 
-  await reconcileProjectCleanupJobs(db, env).catch((error: unknown) =>
-    console.error('[scheduled] project cleanup retry failed:', error),
-  );
+  // A stepped job that made progress ends by itself; failed retries wait for the hourly cron.
+  await reconcileProjectCleanupJobs(db, env)
+    .then((continues) => {
+      fastTier.unfinished ||= continues;
+    })
+    .catch((error: unknown) => console.error('[scheduled] project cleanup retry failed:', error));
   // A presigned module PUT can land after teardown removed its project's store.
   await sweepOrphanWorkerModuleStores(env.STATIC_ASSETS_R2, env.ROUTING, db).catch(
     (error: unknown) => console.error('[scheduled] worker module store sweep failed', error),
@@ -865,6 +871,9 @@ async function runScheduledMaintenance(
   if (capabilities.sandbox) {
     await retrySandboxControllerCleanup(db, env).catch((error: unknown) =>
       console.error('[scheduled] Sandbox controller cleanup failed:', error),
+    );
+    await sweepSandboxSnapshots(db, env).catch((error: unknown) =>
+      console.error('[scheduled] Sandbox snapshot sweep failed:', error),
     );
   }
 

@@ -117,6 +117,7 @@ export class LiveConnection {
             event: 'ready',
             data: {
               maxOperationsPerControlRequest: message.limits.maxOperationsPerControlRequest,
+              generation,
             } satisfies LiveReadyEvent,
           });
           await stream.closed;
@@ -145,6 +146,13 @@ export class LiveConnection {
     if (connection.owner !== message.owner) {
       return controlBatchError('OWNER_MISMATCH', 'live: connection owner mismatch.', 403);
     }
+    // A request can reach this object after the stream it was sent for closed, or still be running
+    // when the stream reconnects. The new stream shares the subscriptions map, so a request for an
+    // older stream must not change it: the client already sends its operations again.
+    const open = () => this.connection === connection && !connection.abort.signal.aborted;
+    if (message.generation !== undefined && message.generation !== connection.generation) {
+      return streamClosedError();
+    }
 
     const results: Array<LiveControlOperationResult> = [];
     for (const operation of message.operations) {
@@ -153,6 +161,9 @@ export class LiveConnection {
         if (existing) {
           existing.active = false;
           await this.unregisterTopics(message.streamId, message.connectionId, [existing]);
+          if (!open()) {
+            return streamClosedError();
+          }
           connection.subscriptions.delete(operation.id);
         }
         results.push({ ok: true, kind: 'unsubscribe', id: operation.id });
@@ -173,6 +184,9 @@ export class LiveConnection {
       }
 
       const topicKey = await topicDigest(message.streamId, operation.topic);
+      if (!open()) {
+        return streamClosedError();
+      }
       const existing = connection.subscriptions.get(operation.id);
       const revision = ++connection.revision;
       const row: SubscriberRow = {
@@ -204,7 +218,11 @@ export class LiveConnection {
             } satisfies RegisterRequest),
           },
         );
-        if (!registration.revoked && !response.ok) {
+        const registered = response.ok ? await response.json<RegisterResponse>() : undefined;
+        if (!open()) {
+          return streamClosedError();
+        }
+        if (!registration.revoked && !registered) {
           results.push({
             ok: false,
             kind: 'subscribe',
@@ -221,16 +239,18 @@ export class LiveConnection {
         if (existing && !registration.revoked) {
           existing.active = false;
           await this.unregisterTopics(message.streamId, message.connectionId, [existing]);
+          if (!open()) {
+            return streamClosedError();
+          }
         }
         // A revoke that reached the row while it was placed, or while the old one was removed, wins.
-        if (registration.revoked) {
+        if (registration.revoked || !registered) {
           if (existing && !existing.active) {
             connection.subscriptions.delete(operation.id);
           }
           results.push({ ok: false, kind: 'subscribe', id: operation.id, error: revokedError() });
           continue;
         }
-        const registered = await response.json<RegisterResponse>();
         connection.subscriptions.set(operation.id, {
           id: operation.id,
           topic: operation.topic,
@@ -391,6 +411,14 @@ function revokedError() {
     code: 'REVOKED',
     message: 'live: access to this topic was revoked.',
   } satisfies { code: LiveControlErrorCode; message: string };
+}
+
+function streamClosedError(): Response {
+  return controlBatchError(
+    'CONNECTION_CLOSED',
+    'live: the stream this request was sent for has closed.',
+    409,
+  );
 }
 
 function controlBatchError(code: LiveControlErrorCode, message: string, status: number): Response {

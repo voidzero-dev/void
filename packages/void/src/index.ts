@@ -35,6 +35,7 @@ import { inferBindingsFromSource } from './inference/walk.ts';
 import { resolveLocalD1Target, writeLocalD1PersistState } from './local-d1.ts';
 import { voidLog, voidWarn } from './log.ts';
 import { pagesDevCssAssetsPlugin } from './pages/dev-css-assets.ts';
+import { pagesRenderImportsPlugin } from './pages/render-imports-plugin.ts';
 import { readVoidDevCredentials, runAiSetupPrompt } from './plugin-ai-setup.ts';
 import { bindingRuntimePlugin } from './plugin-binding-runtime.ts';
 import { createClientStubsPlugin } from './plugin-client-stubs.ts';
@@ -46,6 +47,7 @@ import {
   getOrCreateDevTriggerToken,
   devTriggerSecretGuardPlugin,
   isVitestServer,
+  onServerListening,
   selectVoidCloudflareLogin,
 } from './plugin-dev-config.ts';
 import { devTriggersHintPlugin } from './plugin-dev-triggers-hint.ts';
@@ -833,11 +835,7 @@ export function voidPlugin(options?: {
         server.watcher.on('add', check);
         server.watcher.on('change', check);
       };
-      if (server.httpServer) {
-        server.httpServer.once('listening', attach);
-      } else {
-        attach();
-      }
+      onServerListening(server, attach);
     },
   };
 
@@ -1115,6 +1113,7 @@ export function voidPlugin(options?: {
       serverRuntimeOptimizerPlugin,
       envSchemaPlugin(root),
       ...pagesDevCssAssetsPlugin(root, devTriggerToken),
+      pagesRenderImportsPlugin(root, paths.pagesDir),
       pagesClientInput,
       routingPlugin(root, {
         getApplicationAnalysis,
@@ -1278,6 +1277,7 @@ export function voidPlugin(options?: {
     bindingRuntimePlugin(bindingNames),
     ...(bindings.needsSandbox ? [createSandboxSdkResolvePlugin()] : []),
     ...pagesDevCssAssetsPlugin(root, devTriggerToken),
+    pagesRenderImportsPlugin(root, paths.pagesDir),
     pagesClientInput,
     routes,
     drizzlePlugin(root, true, dialect, {
@@ -1301,6 +1301,7 @@ export function voidPlugin(options?: {
       remoteBindings: options?.remoteBindings,
       viteEnvironment: { name: DEFAULT_WORKER_ENVIRONMENT_NAME },
       config: mergeBindings,
+      sandboxClassName: sandboxConfig?.className,
       finalizeAssets(clientDir, environment, assets) {
         // Vite can create a separate plugin instance for each environment. Use
         // the client instance that recorded this build's immutable asset files.

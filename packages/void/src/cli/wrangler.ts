@@ -696,6 +696,7 @@ export function syncWranglerBindings(
           });
     if (!existingDurableObjectBindings.some((binding) => binding.name === liveConfig.bindingName)) {
       parsed.durable_objects = {
+        ...(parsed.durable_objects ?? {}),
         bindings: [
           ...existingDurableObjectBindings,
           {
@@ -781,7 +782,10 @@ export function syncWranglerDurableObjects(
       : [],
   );
   if (additions.length > 0) {
-    parsed.durable_objects = { bindings: [...existingBindings, ...additions] };
+    parsed.durable_objects = {
+      ...(parsed.durable_objects ?? {}),
+      bindings: [...existingBindings, ...additions],
+    };
     modified = true;
   }
 
@@ -2611,7 +2615,11 @@ function bindingListEntries(
     );
   }
   if (value.bindings === undefined) {
-    if (bindingsRequired) {
+    const strategyOnly =
+      field === 'durable_objects' &&
+      isRecord(value.code_update_strategy) &&
+      Object.keys(value).length === 1;
+    if (bindingsRequired && !strategyOnly) {
       throw bindingSetError(`"${field}" requires a "bindings" array`, 'wrong-shaped field');
     }
     return [];

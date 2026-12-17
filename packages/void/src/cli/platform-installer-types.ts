@@ -24,6 +24,7 @@ import type {
   PlatformCloudflareClient,
   ReadCloudflare,
 } from './platform-cloudflare.ts';
+import type { PlanLimitRuntimeFlag } from './platform-installer-database.ts';
 import type {
   bootstrapPlatformSharedEmail,
   verifyPlatformHealth,
@@ -31,6 +32,7 @@ import type {
 } from './platform-installer-health.ts';
 import type { runPlatformWrangler } from './platform-installer-workers.ts';
 import type { PlatformInstallPlan, PlatformInstallPlanAction } from './platform-plan.ts';
+import type { PendingProjectCleanup } from './platform-teardown.ts';
 import type { PlatformProjectZeroTrustState } from './platform-zero-trust-uninstall.ts';
 
 export type PlatformInstallationSecrets = Readonly<{
@@ -152,6 +154,8 @@ export type PlatformDatabaseLifecycleLock = (() => Promise<void>) & {
   readConnectionSlots?: () => Promise<number>;
   /** Project slugs, which --purge-resources requires to be empty. */
   readProjects?: () => Promise<ReadonlyArray<string>>;
+  /** Cleanup jobs deleted projects left behind, which --purge-resources requires to be empty. */
+  readPendingCleanup?: () => Promise<ReadonlyArray<PendingProjectCleanup>>;
   /** Block Zero Trust writers in the API until the returned release runs. */
   lockProjectZeroTrust?: () => Promise<() => Promise<void>>;
   /** Make API Zero Trust writers refuse until the fence is lifted. */
@@ -161,7 +165,7 @@ export type PlatformDatabaseLifecycleLock = (() => Promise<void>) & {
   requiredSafetyProtocols?: Readonly<{ sandboxDrain: 0 | 1 | 2 | 3 }>;
   assertWorkflowRollbackSafe?: () => Promise<void>;
   assertFlagsRollbackSafe?: () => Promise<void>;
-  assertProjectLimitsRollbackSafe?: () => Promise<void>;
+  assertProjectLimitsRollbackSafe?: (flags: ReadonlyArray<PlanLimitRuntimeFlag>) => Promise<void>;
   verifyDatabase?: (
     runtimeDirectory: string,
     database: PlatformRuntimeDatabaseManifest,
@@ -341,9 +345,10 @@ export type PlatformInstallerDependencies = Readonly<{
    * traffic.
    */
   uploadOutsideChanges?: (configs: ReadonlyArray<Record<string, unknown>>) => Promise<void>;
+  /** Recheck the plan for a batch of Workers right before they deploy. */
   revalidateBeforeWorkerDeploy: (
     manifest: PlatformInstallationManifest,
-    action: PlatformInstallPlanAction,
+    actions: ReadonlyArray<PlatformInstallPlanAction>,
   ) => Promise<void>;
   runtime?: PlatformRuntime;
   verifyExistingOwnership?: (
@@ -403,6 +408,11 @@ export type PlatformWorkerDeploymentOptions = Readonly<{
   ) => Promise<void>;
   onTrafficPublished: () => Promise<void>;
   onUnsafeTraffic: () => Promise<void>;
+  /**
+   * A version uploaded earlier without being deployed. It is promoted instead
+   * of a new upload when it was built on the active version from this config.
+   */
+  liveVersion?: PlatformWorkerLiveVersion | null;
   managedRoutes: ReadonlyArray<string>;
   previousConfig: Record<string, unknown>;
   previousPublicEndpoints: boolean;
@@ -424,6 +434,12 @@ export type PlatformWorkerDeploymentOptions = Readonly<{
   replaceOutsideChanges?: boolean;
   runner: typeof runPlatformWrangler;
   workerExisted: boolean;
+}>;
+
+/** A live version uploaded without deploying it, and the active version it was built on. */
+export type PlatformWorkerLiveVersion = Readonly<{
+  baseVersionId: string;
+  versionId: string;
 }>;
 
 export type ConditionalWorkerCreateState = {

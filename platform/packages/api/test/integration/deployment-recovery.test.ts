@@ -4,7 +4,10 @@ import { getDeployment, getProject } from '../../src/db.ts';
 import { replayDeploymentCutover } from '../../src/deploy/recovery.ts';
 import { settleExpiredDeployment } from '../../src/deployment-recovery.ts';
 import type { ApiEnv } from '../../src/env.ts';
-import { sandboxControllerWorkerName } from '../../src/provisioning/sandbox-controller.ts';
+import {
+  provisionSandboxController,
+  sandboxControllerWorkerName,
+} from '../../src/provisioning/sandbox-controller.ts';
 import { deriveProxyToken } from '../../src/proxy-token.ts';
 import { deployments, domains, projectMigrations, projects, resources } from '../../src/schema.ts';
 import {
@@ -181,6 +184,103 @@ test('removes the candidate service binding before its sandbox controller, prese
   expect(cf.state.hostScripts.has(controllerName)).toBe(false);
   expect((await getProject(env.db, project.id))?.active_deployment_id).toBe(committed.id);
   expect((await getDeployment(env.db, candidate.id))?.status).toBe('failed');
+});
+
+test("moves the project's Sandbox controller back to the live image after an interrupted upload", async () => {
+  const committed = await createTestDeployment(env.db, project.id);
+  const candidate = await createTestDeployment(env.db, project.id, 'uploading');
+  const image = (digit: string) =>
+    'registry.cloudflare.com/account/sandbox@sha256:' + digit.repeat(64);
+  const sandbox = (digit: string) => ({
+    bindingName: 'SANDBOX',
+    className: 'Sandbox',
+    containerName: 'void-sandbox',
+    image: image(digit),
+  });
+  for (const [id, digit] of [
+    [committed.id, 'a'],
+    [candidate.id, 'b'],
+  ] as const) {
+    await env.db
+      .update(deployments)
+      .set({
+        manifest: JSON.stringify({
+          type: 'worker',
+          sandbox: { ...sandbox(digit), runtime: { protocol: 2, controller: committed.id } },
+        }),
+      })
+      .where(eq(deployments.id, id));
+  }
+  await env.db
+    .update(projects)
+    .set({ sandbox_controller_deployment_id: committed.id })
+    .where(eq(projects.id, project.id));
+  const cf = mockCfApi();
+  // The interrupted upload had already moved the project's controller.
+  await provisionSandboxController({
+    accountId: env.CF_ACCOUNT_ID,
+    apiToken: env.CF_API_TOKEN,
+    apiService: 'void-api',
+    counters: env.SANDBOX_CONCURRENCY_COUNTER,
+    identity: {
+      projectId: project.id,
+      deploymentId: committed.id,
+      userId: (await getProject(env.db, project.id))!.user_id,
+      slug: project.slug,
+    },
+    sandbox: sandbox('b'),
+  });
+
+  // A restore that fails keeps the deployment canceling, so recovery retries.
+  const controllerName = sandboxControllerWorkerName(project.id, committed.id);
+  const upstream = globalThis.fetch;
+  let failUpload = true;
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (failUpload && init?.method === 'PUT' && url.endsWith(`/scripts/${controllerName}`)) {
+      return new Response('unavailable', { status: 503 });
+    }
+    return upstream(input, init);
+  });
+  await expect(settle(candidate.id)).rejects.toThrow('Sandbox controller upload failed');
+  expect((await getDeployment(env.db, candidate.id))?.status).toBe('canceling');
+  failUpload = false;
+
+  expect(await settle(candidate.id)).toMatchObject({ terminal: true });
+  expect((await getDeployment(env.db, candidate.id))?.status).toBe('failed');
+  const controllerImages = () =>
+    cf.state.hostScripts.get(sandboxControllerWorkerName(project.id, committed.id))?.metadata
+      .containers;
+  expect(controllerImages()).toEqual([
+    expect.objectContaining({ images: { default: image('a') } }),
+  ]);
+
+  // Replaying the committed deployment, as cutover compensation and rollback
+  // recovery do, also moves the controller back.
+  await provisionSandboxController({
+    accountId: env.CF_ACCOUNT_ID,
+    apiToken: env.CF_API_TOKEN,
+    apiService: 'void-api',
+    counters: env.SANDBOX_CONCURRENCY_COUNTER,
+    identity: {
+      projectId: project.id,
+      deploymentId: committed.id,
+      userId: (await getProject(env.db, project.id))!.user_id,
+      slug: project.slug,
+    },
+    sandbox: sandbox('b'),
+  });
+  await replayDeploymentCutover(
+    env as unknown as ApiEnv['Bindings'],
+    env.db,
+    (await getProject(env.db, project.id))!,
+    (await getDeployment(env.db, committed.id))!,
+    undefined,
+    { restoreCommitted: true },
+  );
+  expect(controllerImages()).toEqual([
+    expect.objectContaining({ images: { default: image('a') } }),
+  ]);
 });
 
 test('preserves an explicit user cancellation after confirmed cleanup', async () => {

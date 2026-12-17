@@ -39,7 +39,7 @@ import {
 } from '../provisioning/release-pack.ts';
 import type { ReleasePackEntry, ReleasePackWriter } from '../provisioning/release-pack.ts';
 import {
-  provisionSandboxController,
+  provisionProjectSandboxController,
   sandboxControllerWorkerName,
 } from '../provisioning/sandbox-controller.ts';
 import { prepareManagedWorkflows } from '../provisioning/workflows.ts';
@@ -615,27 +615,38 @@ export async function uploadDeploymentWorker(input: {
   );
   const customDurableBindings = managedDurableObjectBindings(manifest);
   const websocketBindings = buildWebSocketUploadBindings(manifest.websocket);
+  let sandboxController: string | undefined;
   if (manifest.sandbox) {
     input.currentStep = 'sandbox_container';
     markPhase('sandbox_container');
     input.sandboxControllerAttempted = true;
-    await provisionSandboxController({
+    sandboxController = await provisionProjectSandboxController({
       accountId: context.env.CF_ACCOUNT_ID,
       apiToken: context.env.CF_API_TOKEN,
       apiService: context.env.SANDBOX_CONTROL_SERVICE ?? 'void-api',
-      identity: {
-        projectId,
-        deploymentId: deployment.id,
-        userId: owner.id,
-        slug: project.slug,
-      },
+      counters: context.env.SANDBOX_CONCURRENCY_COUNTER,
+      db: context.get('db'),
+      projectId,
+      deploymentId: deployment.id,
+      userId: owner.id,
+      slug: project.slug,
       sandbox: manifest.sandbox,
     });
+    // Authority and cleanup find the controller a deployment uses here.
+    manifest.sandbox = {
+      ...manifest.sandbox,
+      runtime: { protocol: manifest.sandbox.runtime?.protocol ?? 2, controller: sandboxController },
+    };
+    await context
+      .get('db')
+      .update(deployments)
+      .set({ manifest: JSON.stringify(manifest) })
+      .where(eq(deployments.id, deployment.id));
     await assertDeploymentCanProceed(context.get('db'), deployment.id, projectId);
   }
   const sandboxBindings = buildSandboxUploadBindings(
     manifest.sandbox,
-    sandboxControllerWorkerName(projectId, deployment.id),
+    sandboxController && sandboxControllerWorkerName(projectId, sandboxController),
   );
   const liveBindings = buildLiveUploadBindings(manifest.live);
   // No per-project `send_email` binding is uploaded. The framework's
@@ -809,6 +820,8 @@ export async function uploadDeploymentWorker(input: {
       budgetEndsAt - Date.now() < WORKER_UPLOAD_MIN_ATTEMPT_MS + CF_RETRY.delayMs * 2 ** attempt;
     let cfResponse: Response | undefined;
     let cfBody: string;
+    // The fields of a transport failure this attempt hands to a retry.
+    let retried: Record<string, unknown> | undefined;
     // The request and its response body are retried together: a connection
     // that drops while the body is read fails like one that drops earlier.
     try {
@@ -893,7 +906,8 @@ export async function uploadDeploymentWorker(input: {
         );
       }
       maybeSaved = true;
-      logger.warn('worker_upload', 'attempt_failed', fields);
+      // Logged once the pack write settles, below, so it says whether it stored.
+      retried = fields;
       return undefined;
     } finally {
       // Frees the storage reads of a failed attempt before the backoff.
@@ -915,6 +929,12 @@ export async function uploadDeploymentWorker(input: {
         packStored = await pack.stored();
       }
       watchdog.dispose();
+      if (retried) {
+        logger.warn('worker_upload', 'attempt_failed', {
+          ...retried,
+          ...(writesPack && { packStored }),
+        });
+      }
     }
 
     if (!cfResponse.ok) {
@@ -924,6 +944,7 @@ export async function uploadDeploymentWorker(input: {
         latencyMs: Date.now() - attemptStart,
         status: cfResponse.status,
         bodyPreview: cfBody.slice(0, 500),
+        ...(writesPack && { packStored }),
         ...uploadFields(upload, watchdog, attemptStart, budgetEndsAt),
       };
       // Only 5xx is retried. A 429 stays final: the install shares one API

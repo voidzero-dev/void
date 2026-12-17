@@ -75,6 +75,8 @@ It never removes zones, adopted resources, external PostgreSQL, other Email Rout
 
 Before making changes, `--purge-resources` checks that no projects remain and that it can read the resources it plans to delete. Delete any projects with `void project delete <name>` first.
 
+Deleting a project can leave work for the running platform, such as emptying an [Artifacts](/guide/artifacts) namespace or retrying a deletion Cloudflare refused. Only the platform can finish it, so `--purge-resources` also waits until none is pending. It lists the kinds of work left, how many of each, and the last error. Most finishes within minutes; emptying a large Artifacts namespace can take an hour or more. Rerun the same command once it is done. To uninstall without waiting, delete those Cloudflare resources yourself, remove their rows from the `project_cleanup_jobs` table, then rerun.
+
 Set `CLOUDFLARE_API_TOKEN` to a token with the Edit permissions listed by `--plan`. Browser login cannot delete DNS records or Access resources. Access resources in a separate identity account need permissions in that account; email-enabled platforms also need **Zone → Email Routing Rules → Edit** for the sender domain's zone.
 
 The read checks cannot verify Edit permissions. If a deletion is denied, uninstall may have already disabled traffic or removed resources. Update the token permissions and rerun the command to resume.

@@ -33,11 +33,14 @@ export type WorkerBinding = Readonly<{
     | 'service'
     | 'plain_text'
     | 'hyperdrive'
-    | 'flagship';
+    | 'flagship'
+    | 'artifacts';
   name: string;
   id?: string;
   namespace_id?: string;
   app_id?: string;
+  /** Artifacts namespace; Cloudflare creates it with its first repository. */
+  namespace?: string;
   bucket_name?: string;
   queue_name?: string;
   queue_id?: string;
@@ -127,6 +130,12 @@ export async function provisionBindings(
         const { type, bindingName: name } = resource;
         const app = ensureResource(db, accountId, apiToken, projectId, type, name, existing);
         tasks.push(app.then((row) => ({ type, name, app_id: row.cf_id })));
+        break;
+      }
+      case 'artifacts': {
+        const { type, bindingName: name } = resource;
+        const namespace = ensureResource(db, accountId, apiToken, projectId, type, name, existing);
+        tasks.push(namespace.then((row) => ({ type, name, namespace: row.cf_id })));
         break;
       }
       case 'r2':
@@ -295,7 +304,12 @@ async function ensureResource(
   let createdByUs = false;
 
   try {
-    if (type === 'flagship') {
+    if (type === 'artifacts') {
+      // Cloudflare creates the namespace with its first repository, and each project's name is
+      // its own, so recording the row is the whole provisioning step. Nothing to roll back.
+      // validateManifestShape limits binding names to ones whose namespace Cloudflare accepts.
+      cfId = resourceName;
+    } else if (type === 'flagship') {
       ({ id: cfId, created: createdByUs } = await ensureFlagshipApp(
         accountId,
         apiToken,
@@ -306,7 +320,7 @@ async function ensureResource(
       createdByUs = true;
     }
   } catch (err) {
-    if (type !== 'flagship' && isAlreadyExistsError(err)) {
+    if (type !== 'flagship' && type !== 'artifacts' && isAlreadyExistsError(err)) {
       cfId = await lookupCfResource(type, accountId, apiToken, resourceName);
       if (type === 'd1' && options.readReplication !== undefined) {
         await setD1ReadReplication(accountId, apiToken, cfId, options.readReplication);
@@ -356,6 +370,7 @@ function deleteCfResource(
     case 'durable-object':
     case 'hyperdrive':
     case 'container':
+    case 'artifacts':
       // ensureResource never creates these (createCfResource throws first), so a
       // rollback can't reach here. Resolve so the type switch stays exhaustive.
       return Promise.resolve();
@@ -363,7 +378,7 @@ function deleteCfResource(
 }
 
 async function createCfResource(
-  type: Exclude<Resource['type'], 'flagship'>,
+  type: Exclude<Resource['type'], 'flagship' | 'artifacts'>,
   accountId: string,
   apiToken: string,
   resourceName: string,
@@ -401,7 +416,7 @@ async function createCfResource(
 }
 
 async function lookupCfResource(
-  type: Exclude<Resource['type'], 'flagship'>,
+  type: Exclude<Resource['type'], 'flagship' | 'artifacts'>,
   accountId: string,
   apiToken: string,
   resourceName: string,

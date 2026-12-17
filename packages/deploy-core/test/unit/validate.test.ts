@@ -287,6 +287,67 @@ describe('Images binding', () => {
   });
 });
 
+// Artifacts requires manifest v11 so platforms that predate per-project namespaces refuse the app.
+describe('Artifacts bindings', () => {
+  it.each([3, 9, 10])('requires manifest v11 instead of v%i', (version) => {
+    expect(validateManifestShape({ version, bindings: { artifacts: ['ARTIFACTS'] } })).toContain(
+      'version 11',
+    );
+  });
+  it('accepts several binding names beside other bindings in v11', () => {
+    expect(
+      validateManifestShape({
+        version: 11,
+        bindings: { d1: ['DB'], images: 'IMAGES', artifacts: ['ARTIFACTS', 'TEMPLATES'] },
+      }),
+    ).toBeNull();
+  });
+  it.each([[[]], ['ARTIFACTS'], [[42]], [['__VOID_PROXY']], [['NOT-AN-IDENTIFIER']]])(
+    'rejects the binding names %j',
+    (artifacts) => {
+      expect(validateManifestShape({ version: 11, bindings: { artifacts } })).toContain(
+        'bindings.artifacts',
+      );
+    },
+  );
+  it.each([
+    ['$REPOS', 'must start with a letter'],
+    ['REPOS_', 'not end with "_"'],
+    ['R'.repeat(46), 'at most 45 characters'],
+  ])('rejects %j, whose platform namespace Cloudflare would refuse', (name, reason) => {
+    expect(validateManifestShape({ version: 11, bindings: { artifacts: [name] } })).toContain(
+      reason,
+    );
+  });
+  it('accepts the longest name whose namespace still fits', () => {
+    expect(
+      validateManifestShape({ version: 11, bindings: { artifacts: ['R'.repeat(45), 'R'] } }),
+    ).toBeNull();
+  });
+  it('rejects names that would share a namespace because they differ only in case', () => {
+    expect(
+      validateManifestShape({ version: 11, bindings: { artifacts: ['REPOS', 'repos'] } }),
+    ).toContain('differ by more than case');
+  });
+  it.each([
+    ['itself', { bindings: { artifacts: ['ARTIFACTS', 'ARTIFACTS'] } }],
+    ['a var', { bindings: { artifacts: ['ARTIFACTS'] }, vars: { ARTIFACTS: 'x' } }],
+    ['a KV binding', { bindings: { kv: ['ARTIFACTS'], artifacts: ['ARTIFACTS'] } }],
+    ['the Images binding', { bindings: { images: 'ARTIFACTS', artifacts: ['ARTIFACTS'] } }],
+    [
+      'a Durable Object',
+      {
+        bindings: { artifacts: ['ARTIFACTS'] },
+        durableObjects: {
+          bindings: [{ bindingName: 'ARTIFACTS', className: 'Repo', storage: 'sqlite' }],
+        },
+      },
+    ],
+  ])('rejects a binding name also used by %s', (_owner, fields) => {
+    expect(validateManifestShape({ version: 11, ...fields })).toContain('unique');
+  });
+});
+
 describe('feature flags', () => {
   // An app that adds Images moves to v9 and must keep its flags.
   it('validates flags in v9 as in v8', () => {

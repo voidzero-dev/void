@@ -205,26 +205,25 @@ export function __getWebSocketRoute(pattern: string): WebSocketRouteMeta | undef
   return webSocketRoutes.get(canonicalWebSocketPattern(pattern));
 }
 
-async function serializeServerEvent(schema: StandardSchemaV1, event: unknown): Promise<string> {
+/** A validated server event as a frame: bytes go out as a binary frame, anything else as JSON text. */
+async function serializeServerEvent(
+  schema: StandardSchemaV1,
+  event: unknown,
+): Promise<string | Uint8Array> {
   const result = await schema['~standard'].validate(event);
   if (result.issues) {
     throw new Error(
       `ws: Message validation failed: ${result.issues.map((issue) => issue.message).join('; ')}.`,
     );
   }
-  return JSON.stringify(result.value);
+  return result.value instanceof Uint8Array ? result.value : JSON.stringify(result.value);
 }
 
-function parseIncomingMessage(message: string | ArrayBuffer | ArrayBufferView): string {
-  if (typeof message === 'string') {
-    return message;
-  }
-  if (message instanceof ArrayBuffer) {
-    return new TextDecoder().decode(message);
-  }
-  return new TextDecoder().decode(
-    message.buffer.slice(message.byteOffset, message.byteOffset + message.byteLength),
-  );
+/** The bytes of a binary frame, for a client schema that accepts `Uint8Array`. */
+function frameBytes(message: ArrayBuffer | ArrayBufferView): Uint8Array {
+  return message instanceof ArrayBuffer
+    ? new Uint8Array(message)
+    : new Uint8Array(message.buffer, message.byteOffset, message.byteLength);
 }
 
 function withConnectionAuth<T>(stored: StoredConnection, fn: () => Promise<T> | T): Promise<T> {
@@ -505,14 +504,16 @@ export function createWebSocketDurableObject(
       message: string | ArrayBuffer | ArrayBufferView,
     ): Promise<void> {
       const stored = getStoredConnection(webSocket);
-      const raw = parseIncomingMessage(message);
-
       let parsed: unknown;
-      try {
-        parsed = JSON.parse(raw);
-      } catch {
-        webSocket.close(1007, 'Invalid JSON');
-        return;
+      if (typeof message === 'string') {
+        try {
+          parsed = JSON.parse(message);
+        } catch {
+          webSocket.close(1007, 'Invalid JSON');
+          return;
+        }
+      } else {
+        parsed = frameBytes(message);
       }
 
       const result = await definition.messages.client['~standard'].validate(parsed);

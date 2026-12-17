@@ -60,7 +60,9 @@ export {
   updateDeploymentManifest,
   updateDeploymentStatus,
   beginDeploymentCompensation,
+  holdsDeploymentCompensation,
   releaseDeploymentCompensation,
+  markDeploymentCompensationRetryable,
   beginDeploymentCutover,
   getDeployment,
   deleteRollbackLease,
@@ -112,6 +114,7 @@ export {
   cleanupJobsForResource,
   enqueueProjectCleanupJobs,
   deleteProjectCascade,
+  requestArtifactsTokenRevocation,
 } from './db/resources.ts';
 
 export {

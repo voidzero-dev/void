@@ -1453,6 +1453,41 @@ describe('operator installation-aware system and worker operations', () => {
     });
     expect(cf).not.toHaveBeenCalled();
   });
+  test('blocks a Sandbox manifest without a container name before any Container API call', async () => {
+    const project = await createTestProject(env.db, ownerId, 'sandbox-missing-container-name');
+    const deployment = await createLegacySandboxDeployment(project.id, 'live');
+    await env.db
+      .update(deployments)
+      .set({
+        manifest: JSON.stringify({
+          version: 3,
+          bindings: {},
+          sandbox: {
+            bindingName: 'SANDBOX',
+            className: 'Sandbox',
+            image: 'registry.cloudflare.com/sandbox:1.0.0',
+          },
+        }),
+      })
+      .where(eq(deployments.id, deployment.id));
+    const cf = mockCfApi();
+
+    // Deploys always required a container name, so guessing one could only
+    // name a resource this deployment never created.
+    const response = await req('/system/sandbox-drain', {});
+    expect(response.status).toBe(207);
+    expect(await response.json()).toMatchObject({
+      complete: false,
+      blockers: [
+        expect.objectContaining({
+          kind: 'invalid_manifest',
+          deploymentId: deployment.id,
+          message: expect.stringContaining('sandbox metadata is invalid'),
+        }),
+      ],
+    });
+    expect(cf).not.toHaveBeenCalled();
+  });
   test('refuses to delete an uncorroborated container resource', async () => {
     const project = await createTestProject(env.db, ownerId, 'sandbox-unverified');
     const cf = mockCfApi();

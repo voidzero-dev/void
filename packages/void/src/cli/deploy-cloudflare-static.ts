@@ -285,7 +285,8 @@ export async function resolveCloudflareVoidStaticPreset(
     }) ||
     analysis.jobs.length > 0 ||
     analysis.queues.length > 0 ||
-    analysis.workflows.length > 0;
+    analysis.workflows.length > 0 ||
+    paths.workerExports !== undefined;
   if (hasRuntimeBackend) {
     return null;
   }

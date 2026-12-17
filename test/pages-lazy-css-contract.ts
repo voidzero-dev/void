@@ -1,0 +1,258 @@
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { Page } from 'playwright';
+import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
+import { collectBrowserDiagnostics } from './browser-helpers.ts';
+import {
+  createIsolatedPlayground,
+  killChild,
+  spawnFixtureServer,
+  startServer,
+} from './integration-helpers.ts';
+import { launchPagesBrowser } from './pages-browser.ts';
+
+// Adapter packages typecheck their tests without Void's Worker types, so load the test app at
+// runtime instead of importing its types.
+const { createTestApp } = (await import(
+  join(import.meta.dirname, '../packages/void/src/testing/index.ts')
+)) as {
+  createTestApp: (options: {
+    root: string;
+  }) => Promise<AsyncDisposable & { fetch: (path: string) => Promise<Response> }>;
+};
+
+const shared = {
+  'src/lazy.css': '.lazy-marker { color: rgb(1, 2, 3); }\n',
+  'src/nested.css': '.nested-marker { color: rgb(4, 5, 6); }\n',
+  'src/unused.css': '.unused-marker { color: rgb(7, 8, 9); }\n',
+};
+
+export type PagesLazyCssFixture = {
+  /** The adapter's playground, which brings its installed packages. */
+  playground: string;
+  /** The adapter's Vite plugin, as `import { <name> } from '<module>'`. */
+  plugin: { name: string; module: string };
+  /**
+   * `pages/index.*` renders no lazy components, so the dev server's readiness probe loads none.
+   * `pages/lazy.*` keeps lazy components for `src/Lazy.*` and `src/Unused.*` and renders only
+   * `Lazy`, which imports `./lazy.css` and renders `lazy content`. With `nested`, `Lazy` renders a
+   * lazy `src/Nested.*` in turn, which imports `./nested.css` and renders `nested content`.
+   * `Unused` imports `./unused.css`.
+   */
+  pages: Record<string, string>;
+  /** Whether the server renders the lazy components' markup, not just starts loading them. */
+  rendersLazy: boolean;
+  nested: boolean;
+  /** The pages that render the lazy components, each with its own. Defaults to `/lazy` alone. */
+  routes?: ReadonlyArray<PagesLazyCssRoute>;
+  /**
+   * Files of a workspace package beside the app root, outside it and outside `node_modules`.
+   * Pages import them through `__WORKSPACE__`, such as `__WORKSPACE__/Panel.tsx`.
+   */
+  workspace?: Record<string, string>;
+  /** Checks `/lazy` once it hydrates in `vp dev`. Any console error fails the test. */
+  hydrated?: (page: Page) => Promise<void>;
+};
+
+export type PagesLazyCssRoute = {
+  path: string;
+  /** More markup the page renders on the server. */
+  html?: ReadonlyArray<string>;
+  /** More selectors whose CSS the page links. */
+  css?: ReadonlyArray<string>;
+};
+
+/** Markers of the server-only recording, which the client build must not carry. */
+const RECORDING_MARKERS = ['void.pageRenderModules', 'void.pageImportedModules'];
+
+function clientScripts(directory: string): Array<string> {
+  return readdirSync(directory, { recursive: true, encoding: 'utf8' })
+    .filter((file) => file.endsWith('.js'))
+    .map((file) => readFileSync(join(directory, file), 'utf8'));
+}
+
+/** Every selector in `css`, with whitespace removed so dev and minified output compare alike. */
+function compact(css: string): string {
+  return css.replaceAll(/\s+/g, '');
+}
+
+function expectLazyCss(
+  html: string,
+  css: string,
+  fixture: PagesLazyCssFixture,
+  route: PagesLazyCssRoute,
+): void {
+  const styles = compact(css);
+  expect(styles).toContain('.lazy-marker{');
+  if (fixture.nested) {
+    expect(styles).toContain('.nested-marker{');
+  }
+  // The page keeps a lazy component it never renders, so its CSS stays out.
+  expect(styles).not.toContain('.unused-marker{');
+  if (fixture.rendersLazy) {
+    expect(html).toContain('lazy content');
+    if (fixture.nested) {
+      expect(html).toContain('nested content');
+    }
+  }
+  for (const markup of route.html ?? []) {
+    expect(html).toContain(markup);
+  }
+  for (const selector of route.css ?? []) {
+    expect(styles).toContain(`${selector}{`);
+  }
+}
+
+/**
+ * Two requests that arrive together load a page's lazy components once between them, and both
+ * must render them and link their CSS. A later request renders the components the framework kept.
+ */
+async function eachLazyRequest(
+  fixture: PagesLazyCssFixture,
+  fetchPage: (path: string) => Promise<string>,
+  check: (html: string, route: PagesLazyCssRoute) => Promise<void>,
+) {
+  for (const route of fixture.routes ?? [{ path: '/lazy' }]) {
+    const concurrent = await Promise.all([fetchPage(route.path), fetchPage(route.path)]);
+    for (const html of concurrent) {
+      await check(html, route);
+    }
+    await check(await fetchPage(route.path), route);
+  }
+}
+
+function headOf(html: string): string {
+  return html.slice(0, html.indexOf('</head>'));
+}
+
+/**
+ * Checks that a page's HTML carries the CSS of the lazy components its server render loaded, and
+ * not that of lazy components it didn't, in a production build served by workerd and in `vp dev`.
+ */
+export function definePagesLazyCssContract(fixture: PagesLazyCssFixture): void {
+  describe('CSS for lazy components a page renders on the server', () => {
+    let root: string;
+    let cleanup: () => void;
+    let workspace: string | undefined;
+
+    beforeAll(() => {
+      ({ root, cleanup } = createIsolatedPlayground(
+        fileURLToPath(new URL('..', import.meta.url)),
+        fixture.playground,
+      ));
+      for (const path of [
+        'db',
+        'middleware',
+        'pages',
+        'public',
+        'routes',
+        'src',
+        'void.config.ts',
+      ]) {
+        rmSync(join(root, path), { recursive: true, force: true });
+      }
+      const files = {
+        'vite.config.ts': `import { ${fixture.plugin.name} } from '${fixture.plugin.module}';
+import { voidPlugin } from 'void';
+export default { plugins: [voidPlugin(), ${fixture.plugin.name}()] };
+`,
+        ...shared,
+        ...fixture.pages,
+      };
+      const workspacePath = join(root, '..', `${basename(root)}-workspace`);
+      for (const [path, contents] of Object.entries(files)) {
+        mkdirSync(dirname(join(root, path)), { recursive: true });
+        writeFileSync(
+          join(root, path),
+          contents.replaceAll('__WORKSPACE__', workspacePath.replaceAll('\\', '/')),
+        );
+      }
+      if (fixture.workspace) {
+        workspace = workspacePath;
+        for (const [path, contents] of Object.entries(fixture.workspace)) {
+          mkdirSync(dirname(join(workspace, path)), { recursive: true });
+          writeFileSync(join(workspace, path), contents);
+        }
+      }
+      execFileSync('vp', ['build'], { cwd: root, stdio: 'pipe' });
+    }, 120_000);
+
+    afterAll(() => {
+      cleanup?.();
+      if (workspace) {
+        rmSync(workspace, { recursive: true, force: true });
+      }
+    });
+
+    it('links their stylesheets in a production build', async () => {
+      await using app = await createTestApp({ root });
+      await eachLazyRequest(
+        fixture,
+        async (path) => (await app.fetch(path)).text(),
+        async (html, route) => {
+          const hrefs = [...headOf(html).matchAll(/<link rel="stylesheet" href="([^"]+)"/g)].map(
+            (match) => match[1],
+          );
+          const css = await Promise.all(hrefs.map(async (href) => (await app.fetch(href)).text()));
+          expectLazyCss(html, css.join('\n'), fixture, route);
+        },
+      );
+    });
+
+    it('keeps the recording out of the client build', () => {
+      const scripts = clientScripts(join(root, 'dist/client'));
+      expect(scripts.length).toBeGreaterThan(0);
+      for (const script of scripts) {
+        for (const marker of RECORDING_MARKERS) {
+          expect(script).not.toContain(marker);
+        }
+      }
+    });
+
+    it('inlines their styles in vp dev', async () => {
+      let child: ReturnType<typeof spawnFixtureServer> | undefined;
+      try {
+        const server = await startServer(
+          (port) => (child = spawnFixtureServer(root, 'dev', port)),
+          60_000,
+        );
+        await eachLazyRequest(
+          fixture,
+          async (path) => (await fetch(`${server.base}${path}`)).text(),
+          async (html, route) => {
+            const css = [...headOf(html).matchAll(/<style[^>]*>([^<]*)<\/style>/g)].map(
+              (match) => match[1],
+            );
+            expectLazyCss(html, css.join('\n'), fixture, route);
+          },
+        );
+        const { hydrated } = fixture;
+        if (hydrated) {
+          const browser = await launchPagesBrowser();
+          try {
+            const page = await browser.newPage();
+            const diagnostics = collectBrowserDiagnostics(page);
+            const errors: Array<string> = [];
+            page.on('console', (message) => {
+              if (message.type() === 'error') {
+                errors.push(message.text());
+              }
+            });
+            page.on('pageerror', (error) => errors.push(error.message));
+            await page.goto(`${server.base}/lazy`);
+            await hydrated(page);
+            expect(errors, diagnostics()).toEqual([]);
+          } finally {
+            await browser.close();
+          }
+        }
+      } finally {
+        if (child) {
+          await killChild(child);
+        }
+      }
+    }, 90_000);
+  });
+}

@@ -17,14 +17,19 @@ import {
   createDeployment,
   updateDeploymentStatus,
   releaseDeploymentCompensation,
+  markDeploymentCompensationRetryable,
   updateProjectType,
   getActiveDeployment,
+  beginDeploymentCompensation,
+  getProjectResources,
+  holdsDeploymentCompensation,
   listProjectSecretNames,
   setActiveDeployment,
   markDeploymentRetained,
   getBuild,
   ACTIVE_BUILD_STATUSES,
 } from '../db.ts';
+import type { Tx } from '../db.ts';
 import {
   assertDeploymentExecutionAuthority,
   deploymentInputModule,
@@ -50,6 +55,11 @@ import type { DeployLogger } from '../observability/logger.ts';
 import { resolvePlanLimits, resourceLimitError, workflowScheduleLimitError } from '../plans.ts';
 import { ProjectAccessDeniedError, projectAccessErrorBody } from '../project-access.ts';
 import { ProjectRequiresNormalizationError, requireNormalizedProject } from '../project-state.ts';
+import {
+  DurableObjectHostsNotInPlaceError,
+  finishAfterHostMoves,
+  moveDurableObjectHosts,
+} from '../provisioning/durable-objects.ts';
 import { assertManagedSandboxEntitlement } from '../provisioning/sandbox-controller.ts';
 import { requestRotationIfReplacingUntrustedCode } from '../proxy-token-rotation.ts';
 import { requireProjectRouteCapability } from '../routes/project-access.ts';
@@ -84,6 +94,7 @@ import {
   resolvePersistedDeploymentType,
   databaseTimestampMs,
   CUTOVER_RECOVERY_STALE_MS,
+  hostRestoreDeadline,
   replayDeploymentCutover,
   publishRecentAssetDeployments,
   clearProjectExternalState,
@@ -107,6 +118,22 @@ import type { WorkerInput } from './shared.ts';
 
 const WORKER_UPLOAD_CLAIMED_MESSAGE =
   'this Worker upload belongs to another deployment; run the deploy again';
+
+/**
+ * An abandoned cutover this admission claimed to take over: its hosts move to
+ * `target` outside the lock before the next admission transaction promotes
+ * the cutover (`promote`) or compensates it.
+ */
+type AdmissionTakeover = Readonly<{
+  deploymentId: string;
+  /** The compensation claim, checked by `holdsDeploymentCompensation`. */
+  claim: string;
+  promote: boolean;
+  target: Deployment | null;
+  deadline: number;
+  /** The intent marker the claiming admission wrote, which later ones reuse. */
+  marker: CutoverMarker;
+}>;
 
 /**
  * JSON-mode (manifest-only) deploy handler — direct-to-R2 asset upload flow.
@@ -691,6 +718,12 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
     return capabilityUnavailable(context, 'images');
   }
   if (
+    incomingManifest.bindings.artifacts !== undefined &&
+    !getPlatformCapabilities(context.env).artifacts
+  ) {
+    return capabilityUnavailable(context, 'artifacts');
+  }
+  if (
     incomingManifest.bindings.workersAi !== undefined &&
     !getPlatformCapabilities(context.env).ai
   ) {
@@ -830,9 +863,16 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
   let recoveredSecurityScan: SecurityScanEnqueued | null = null;
   let recoveredDeploymentId: string | null = null;
   let replacedDeploymentId: string | null = null;
+  // A takeover of an abandoned cutover in a project with custom Durable
+  // Objects is claimed in one admission transaction, its hosts move outside
+  // the lock, and the next transaction finishes it.
+  let takeover: AdmissionTakeover | undefined;
+  // Whether this admission is the takeover's last try to find its hosts in
+  // place; before it, one not in place sends them back to the mover.
+  let lastHostAttempt = false;
   const transactionStartedAt = Date.now();
   try {
-    precheckResult = await context.get('db').transaction(async (tx) => {
+    const admission = async (tx: Tx) => {
       recoveredSecurityScan = null;
       recoveredDeploymentId = null;
       if (
@@ -1065,10 +1105,18 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
           const protectedFresh =
             protectedUpdatedAtMs === null ||
             Date.now() - protectedUpdatedAtMs < CUTOVER_RECOVERY_STALE_MS;
+          // This admission's own claim, taken by an earlier transaction that
+          // then moved the hosts.
+          const ownTakeover =
+            takeover?.deploymentId === protectedDeployment.id &&
+            (await holdsDeploymentCompensation(tx, protectedDeployment.id, takeover.claim))
+              ? takeover
+              : undefined;
           // A compensating deployment moves Durable Object hosts back outside
           // the project lock. Taking over then could publish this deploy while
           // a delayed restore still lands on top of it.
           if (
+            !ownTakeover &&
             protectedFresh &&
             (protectedDeployment.status === 'compensating' ||
               (!protectedBuildInactive && !protectedAssetsMissing))
@@ -1079,19 +1127,30 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
           // Take ownership from a request that has exceeded the platform's
           // maximum build lifetime. The old owner validates this marker before
           // every later external/final/compensation step and must stand down.
-          const recoveryMarker: CutoverMarker = {
+          // An admission finishing its own takeover wrote the marker when it
+          // claimed it: Workers KV takes one write per key each second, so it
+          // writes nothing again.
+          const recoveryMarker: CutoverMarker = ownTakeover?.marker ?? {
             projectId,
             ownerId: cutoverOwnerId,
             buildId: intent?.buildId ?? null,
           };
-          await context.env.ROUTING.put(
-            cutoverIntentKey(protectedDeployment.id),
-            JSON.stringify(recoveryMarker),
-          );
+          if (!ownTakeover) {
+            await context.env.ROUTING.put(
+              cutoverIntentKey(protectedDeployment.id),
+              JSON.stringify(recoveryMarker),
+            );
+          }
 
           const committedActive = committedActiveDeploymentId
             ? await getDeployment(tx, committedActiveDeploymentId)
             : null;
+          // Hosts are only verified under the lock. Until the last attempt, one
+          // not in place rolls this admission back and moves them again.
+          const hostsNotInPlace = (error: unknown) =>
+            ownTakeover !== undefined &&
+            !lastHostAttempt &&
+            error instanceof DurableObjectHostsNotInPlaceError;
           const compensateRecovery = async (
             reason: string,
             originalError?: unknown,
@@ -1104,10 +1163,12 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
                   lockedProject,
                   committedActive,
                   lockedProject.type,
-                  { restoreCommitted: true },
+                  { restoreCommitted: true, verifyHosts: true },
                 );
               } else {
-                await clearProjectExternalState(context.env, tx, lockedProject);
+                await clearProjectExternalState(context.env, tx, lockedProject, {
+                  verifyHosts: true,
+                });
               }
               // Write the durable marker before the PostgreSQL transition. If
               // COMMIT acknowledgement is lost, the next recovery knows the
@@ -1118,16 +1179,17 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
                 projectId,
               );
             } catch (compensationError) {
-              await updateDeploymentStatus(
+              if (hostsNotInPlace(compensationError)) {
+                throw compensationError;
+              }
+              // Nothing of this recovery is in flight: it wrote only under the
+              // lock, and a takeover's host moves settled before this admission.
+              // The next deploy may retry it at once.
+              await markDeploymentCompensationRetryable(
                 tx,
                 protectedDeployment.id,
-                'compensating',
                 'cutover recovery compensation incomplete',
-                { force: true },
               );
-              // This recovery wrote only under the lock: the next deploy may
-              // retry it at once.
-              await releaseDeploymentCompensation(tx, protectedDeployment.id);
               recoveryFailedDeploymentId = protectedDeployment.id;
               logger.error('precheck', 'cutover_recovery_compensation_failed', compensationError, {
                 deploymentId: protectedDeployment.id,
@@ -1144,7 +1206,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
             return true;
           };
           let replayProtectedDeployment =
-            protectedDeployment.status === 'cutover' &&
+            (ownTakeover ? ownTakeover.promote : protectedDeployment.status === 'cutover') &&
             !protectedBuildInactive &&
             !protectedAssetsMissing;
           if (
@@ -1154,10 +1216,50 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
           ) {
             replayProtectedDeployment = false;
           }
+          // Hosts move to the release this takeover settles on outside the
+          // lock first: commit the fence and a fresh compensation claim, which
+          // keeps other deploys out, and come back once they are in place. A
+          // takeover that moved them to the cutover it meant to promote and
+          // then cannot promote it moves them back to the committed release
+          // the same way.
+          const switchToCompensation = ownTakeover?.promote && !replayProtectedDeployment;
+          if (
+            (!ownTakeover || switchToCompensation) &&
+            (await getProjectResources(tx, projectId)).some(
+              (resource) => resource.type === 'durable-object',
+            )
+          ) {
+            const claim =
+              ownTakeover?.claim ??
+              (await beginDeploymentCompensation(tx, protectedDeployment.id, [
+                'cutover',
+                'compensating',
+              ]));
+            if (claim === null) {
+              throw new ConcurrentDeployError(protectedDeployment.id);
+            }
+            return {
+              takeover: {
+                deploymentId: protectedDeployment.id,
+                claim,
+                promote: replayProtectedDeployment,
+                target: replayProtectedDeployment ? protectedDeployment : committedActive,
+                deadline: ownTakeover?.deadline ?? hostRestoreDeadline(Date.now(), undefined),
+                marker: recoveryMarker,
+              },
+            } as const;
+          }
           if (replayProtectedDeployment) {
             let replayError: unknown;
             try {
-              await replayDeploymentCutover(context.env, tx, lockedProject, protectedDeployment);
+              await replayDeploymentCutover(
+                context.env,
+                tx,
+                lockedProject,
+                protectedDeployment,
+                undefined,
+                { verifyHosts: true },
+              );
               await assertPersistedDeploymentServingAssetsExist(context.env, protectedDeployment);
               await context.env.ROUTING.put(
                 cutoverReadyKey(protectedDeployment.id),
@@ -1166,8 +1268,20 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
             } catch (error) {
               replayError = error;
             }
+            if (hostsNotInPlace(replayError)) {
+              throw replayError;
+            }
             if (replayError === undefined) {
               await promoteProtectedDeployment();
+            } else if (ownTakeover) {
+              // The hosts are on the cutover: move them back outside the lock.
+              logger.warn('precheck', 'cutover_replay_failed', {
+                deploymentId: protectedDeployment.id,
+                err: replayError instanceof Error ? replayError.message : String(replayError),
+              });
+              return {
+                takeover: { ...ownTakeover, promote: false, target: committedActive },
+              } as const;
             } else {
               await compensateRecovery('cutover replay failed and was compensated', replayError);
             }
@@ -1272,7 +1386,74 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
         owner: lockedAccess.owner,
         ...(reconciledMarkerKeys.length > 0 && { reconciledMarkerKeys }),
       } as const;
-    });
+    };
+    const admit = () => context.get('db').transaction(admission);
+    let attempt = await admit();
+    try {
+      // A takeover that cannot promote its cutover after its last attempt
+      // switches to compensation, which gets attempts of its own.
+      while ('takeover' in attempt && attempt.takeover !== undefined) {
+        const claimed = attempt.takeover;
+        takeover = claimed;
+        attempt = await finishAfterHostMoves(
+          async () => {
+            try {
+              await moveDurableObjectHosts(
+                context.env,
+                context.get('db'),
+                projectId,
+                claimed.target,
+                {
+                  deadline: claimed.deadline,
+                  owns: async () => {
+                    if (
+                      !(await holdsDeploymentCompensation(
+                        context.get('db'),
+                        claimed.deploymentId,
+                        claimed.claim,
+                      ))
+                    ) {
+                      throw new Error('The cutover takeover lost its claim.');
+                    }
+                  },
+                },
+              );
+            } catch (error) {
+              // A move that failed or lost its acknowledgement may still have
+              // landed. The admission under the lock reads every host again.
+              logger.warn('precheck', 'durable_object_restore_failed', {
+                deploymentId: claimed.deploymentId,
+                err: error instanceof Error ? error.message : String(error),
+              });
+            }
+          },
+          (lastAttempt) => {
+            lastHostAttempt = lastAttempt;
+            return admit();
+          },
+          { deploymentId: claimed.deploymentId, deadline: claimed.deadline },
+        );
+      }
+    } finally {
+      // Every host move of the takeover has settled. However the admission
+      // ended, a retry may take the deployment over at once rather than once
+      // the claim is stale. A finished takeover, or one another request took
+      // over, keeps its row.
+      if (takeover) {
+        const released = takeover;
+        await releaseDeploymentCompensation(
+          context.get('db'),
+          released.deploymentId,
+          released.claim,
+        ).catch((error: unknown) => {
+          logger.warn('precheck', 'cutover_takeover_release_failed', {
+            deploymentId: released.deploymentId,
+            err: error instanceof Error ? error.message : String(error),
+          });
+        });
+      }
+    }
+    precheckResult = attempt;
   } catch (err) {
     if (err instanceof ProjectAccessDeniedError) {
       return context.json(projectAccessErrorBody(err), 403);

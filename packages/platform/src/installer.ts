@@ -48,6 +48,8 @@ export type PlatformRuntimeManifest = Readonly<{
   managedWorkflows?: 1;
   /** The API parses plan catalogs that save project limits such as `maxProjects`. */
   projectLimits?: 1;
+  /** The API parses plan catalogs that save Sandbox snapshot limits such as `sandboxMaxSnapshots`. */
+  sandboxSnapshotLimits?: 1;
   /** The runtime honours `runtimeLogs: minimal` (PLATFORM_RUNTIME_LOGS). */
   runtimeLogs?: 1;
   storageLocationHint?: 1;
@@ -57,6 +59,8 @@ export type PlatformRuntimeManifest = Readonly<{
   images?: 1;
   /** The tail Worker serves the outbound network policy (`network.outbound`). */
   outboundPolicy?: 1;
+  /** The API provisions, cleans up and revokes tokens in per-project Artifacts namespaces. */
+  cloudflareArtifacts?: 1;
   /** Durable deployment Queue payload and PostgreSQL operation journal contract. */
   deploymentExecution?: 1;
   /** Version 2 also invalidates administrator credentials when the account's role changes. */
@@ -118,6 +122,9 @@ export function parsePlatformRuntimeManifest(value: unknown): PlatformRuntimeMan
   if (root.projectLimits !== undefined && root.projectLimits !== 1) {
     throw new Error('Unsupported project limit protocol.');
   }
+  if (root.sandboxSnapshotLimits !== undefined && root.sandboxSnapshotLimits !== 1) {
+    throw new Error('Unsupported Sandbox snapshot limit protocol.');
+  }
   if (root.managedWorkflows !== undefined && root.managedWorkflows !== 1) {
     throw new Error('Unsupported managed Workflow protocol.');
   }
@@ -144,6 +151,9 @@ export function parsePlatformRuntimeManifest(value: unknown): PlatformRuntimeMan
   }
   if (root.images !== undefined && root.images !== 1) {
     throw new Error('Unsupported Cloudflare Images protocol.');
+  }
+  if (root.cloudflareArtifacts !== undefined && root.cloudflareArtifacts !== 1) {
+    throw new Error('Unsupported Cloudflare Artifacts protocol.');
   }
   if (root.outboundPolicy !== undefined && root.outboundPolicy !== 1) {
     throw new Error('Unsupported outbound network policy protocol.');
@@ -269,12 +279,14 @@ export function parsePlatformRuntimeManifest(value: unknown): PlatformRuntimeMan
     ...(root.flagship === 1 ? { flagship: 1 as const } : {}),
     ...(root.managedWorkflows === 1 ? { managedWorkflows: 1 as const } : {}),
     ...(root.projectLimits === 1 ? { projectLimits: 1 as const } : {}),
+    ...(root.sandboxSnapshotLimits === 1 ? { sandboxSnapshotLimits: 1 as const } : {}),
     ...(root.appAccessSetup === 1 ? { appAccessSetup: 1 as const } : {}),
     ...(root.storageLocationHint === 1 ? { storageLocationHint: 1 as const } : {}),
     ...(root.runtimeLogs === 1 ? { runtimeLogs: 1 as const } : {}),
     ...(root.securityAudits === 1 ? { securityAudits: 1 as const } : {}),
     ...(root.images === 1 ? { images: 1 as const } : {}),
     ...(root.outboundPolicy === 1 ? { outboundPolicy: 1 as const } : {}),
+    ...(root.cloudflareArtifacts === 1 ? { cloudflareArtifacts: 1 as const } : {}),
     ...(root.deploymentExecution === 1 ? { deploymentExecution: 1 as const } : {}),
     ...(assets ? { assets } : {}),
     ...(root.authenticationProtocolVersion !== undefined

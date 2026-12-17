@@ -73,8 +73,8 @@ const referenceItems: Array<SidebarItem> = [
     items: [
       { text: 'Project Structure', link: '/reference/structure' },
       { text: 'Resource Inference', link: '/reference/resource-inference' },
-      { text: 'HTTP Headers', link: '/reference/headers' },
       { text: 'Cloudflare Keys on a Platform', link: '/reference/cloudflare-platform-support' },
+      { text: 'HTTP Headers', link: '/reference/headers' },
     ],
   },
   {
@@ -368,6 +368,7 @@ export default extendConfig(
               { text: 'Key-Value Storage', link: '/guide/kv' },
               { text: 'Object Storage', link: '/guide/storage' },
               { text: 'Durable State', link: '/guide/durable-state' },
+              { text: 'Git Repositories (Artifacts)', link: '/guide/artifacts' },
               { text: 'Environment Variables', link: '/guide/env-vars' },
             ],
           },

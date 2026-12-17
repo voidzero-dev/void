@@ -31,12 +31,16 @@ import {
   prepareInstallationAuthentication,
 } from './platform-install-preparation.ts';
 import { provisionInstallationServices } from './platform-install-provisioning.ts';
-import { uploadInstallationWorkers } from './platform-install-workers.ts';
+import {
+  orderPlatformWorkersByBindings,
+  uploadInstallationWorkers,
+} from './platform-install-workers.ts';
 import { workerCutoverRollsForward } from './platform-installer-cutover.ts';
 import {
   assertVoidCreatedHyperdriveTrustsDatabase,
   claimPlatformDatabase,
   assertPlatformRuntimeSafety,
+  PLAN_LIMIT_RUNTIME_FLAGS,
 } from './platform-installer-database.ts';
 import { verifyPlatformHealth, verifyPlatformSandboxDrain } from './platform-installer-health.ts';
 import {
@@ -228,7 +232,7 @@ export async function installPlatform(
   const now = dependencies.now ?? (() => new Date().toISOString());
   const cloudflareApiBaseUrl = dependencies.client.apiBaseUrl;
   const pinnedPlatformWrangler =
-    (parallelWorkerUpload: boolean): typeof runPlatformWrangler =>
+    (parallelWorkerUpload?: 'versions.upload'): typeof runPlatformWrangler =>
     (operation, accountId, cwd, capture) =>
       runPlatformWranglerAtApiBase(
         operation,
@@ -239,8 +243,8 @@ export async function installPlatform(
         parallelWorkerUpload,
         dependencies.operatorApiToken,
       );
-  const runPinnedPlatformWrangler = pinnedPlatformWrangler(false);
-  const runParallelPinnedPlatformWrangler = pinnedPlatformWrangler(true);
+  const runPinnedPlatformWrangler = pinnedPlatformWrangler();
+  const runParallelPinnedPlatformWrangler = pinnedPlatformWrangler('versions.upload');
   const resolvedRuntime = dependencies.runtime ?? resolvePlatformRuntime();
   const runtimeDirectory = resolvedRuntime.directory;
   const runtime = resolvedRuntime.manifest;
@@ -283,14 +287,6 @@ export async function installPlatform(
       'platform: This runtime cannot replace an installed email gateway Worker. Use a runtime with email protocol version 1.',
     );
   }
-  const servingKeys: ReadonlyArray<PlatformWorkerKey> = hasEmailGatewayArtifact
-    ? ['api', 'proxy', 'emailGateway', 'dispatch']
-    : ['api', 'proxy', 'dispatch'];
-  // With the outbound network policy on, the others bind the tail Worker as their
-  // outbound Worker, so it goes first and serves the policy before they send it requests.
-  const workerKeys: ReadonlyArray<PlatformWorkerKey> = plan.deployment.network
-    ? ['tail', ...servingKeys]
-    : [...servingKeys.slice(0, -1), 'tail', 'dispatch'];
   if (plan.deployment.authentication.configurable && !runtime.authenticationProtocolVersion) {
     throw new Error(
       'platform: This runtime does not support configurable authentication. Upgrade Void or use a compatible runtime.',
@@ -458,15 +454,16 @@ export async function installPlatform(
       }
       await lock.assertWorkflowRollbackSafe();
     }
-    if (
-      runtime.projectLimits !== 1 &&
-      (state.manifest.projectLimits === 1 ||
-        dependencies.databaseRollbackSource?.manifest.projectLimits === 1)
-    ) {
+    const removedPlanLimitFlags = PLAN_LIMIT_RUNTIME_FLAGS.filter(
+      (flag) =>
+        runtime[flag] !== 1 &&
+        (state.manifest[flag] === 1 || dependencies.databaseRollbackSource?.manifest[flag] === 1),
+    );
+    if (removedPlanLimitFlags.length > 0) {
       if (!lock.assertProjectLimitsRollbackSafe) {
         throw new Error('platform: Cannot check saved plan limits in the platform database.');
       }
-      await lock.assertProjectLimitsRollbackSafe();
+      await lock.assertProjectLimitsRollbackSafe(removedPlanLimitFlags);
     }
   };
   if (upgradePreflightLock) {
@@ -751,6 +748,30 @@ export async function installPlatform(
           deferSecurityScanSchedulerBinding: true,
         })
       : null;
+    const requiresStagedCommit = !preserveDisabled && requiresTrafficGuard;
+    const configs = requiresStagedCommit
+      ? createPlatformWorkerConfigs({
+          ...configInput,
+          privatePreviews: runtime.privatePreviews === 1,
+          publicEndpoints: true,
+          trafficState: requiresSandboxDrain ? 'sandbox-drain' : 'staging',
+        })
+      : enabledConfigs;
+    // Each Worker deploys after the Workers it binds. With the outbound network
+    // policy on, that puts the tail Worker first, so it serves the policy before
+    // the others send it requests. The enabled API also binds the proxy and
+    // dispatch Workers, which bind it back; it gets those bindings only once
+    // they exist, so the order follows the staging bindings.
+    const workerKeys = orderPlatformWorkersByBindings(
+      hasEmailGatewayArtifact
+        ? ['api', 'proxy', 'emailGateway', 'tail', 'dispatch']
+        : ['api', 'proxy', 'tail', 'dispatch'],
+      createPlatformWorkerConfigs({
+        ...configInput,
+        privatePreviews: runtime.privatePreviews === 1,
+        trafficState: 'staging',
+      }),
+    );
     // The Cloudflare CLI asks the operator before it replaces changes made
     // outside Void. Let it ask now: the resources that these configs use
     // exist, and this run has not paused traffic or deployed a Worker.
@@ -791,15 +812,6 @@ export async function installPlatform(
       ...state.secrets,
       workerSecretUpdates: state.workerSecretUpdateIntent?.updates ?? {},
     };
-    const requiresStagedCommit = !preserveDisabled && requiresTrafficGuard;
-    const configs = requiresStagedCommit
-      ? createPlatformWorkerConfigs({
-          ...configInput,
-          privatePreviews: runtime.privatePreviews === 1,
-          publicEndpoints: true,
-          trafficState: requiresSandboxDrain ? 'sandbox-drain' : 'staging',
-        })
-      : enabledConfigs;
     const previousConfigs = createPlatformWorkerConfigs({
       ...configInput,
       privatePreviews: existing?.steps.some(
@@ -835,7 +847,6 @@ export async function installPlatform(
     const uploadOptions = {
       state,
       dependencies,
-      requiresStagedCommit,
       recoveringUnsafeTraffic,
       workerActions,
       workerDeploymentSecrets,
@@ -888,7 +899,6 @@ export async function installPlatform(
         ...uploadOptions,
         workerKeys: ['api'],
         configs: schedulerConfigs,
-        requiresStagedCommit: true,
         provisionsDurableObject: true,
       });
       state.manifest = recordWorkerCutoverResolution(
@@ -904,7 +914,11 @@ export async function installPlatform(
       await writeRemoteInstallationCheckpoint(dependencies.client, state.plan, state.manifest);
       await beginWorkerCutover();
     }
-    await uploadInstallationWorkers({ ...uploadOptions, workerKeys });
+    await uploadInstallationWorkers({
+      ...uploadOptions,
+      workerKeys,
+      ...(requiresStagedCommit ? { liveConfigs: enabledConfigs } : {}),
+    });
     // Second pass: the old API may have saved settings to the database only while
     // the Workers were uploading.
     await publishInstallationAiLogging({
@@ -954,6 +968,7 @@ export async function installPlatform(
         flagship: runtime.flagship,
         managedWorkflows: runtime.managedWorkflows ?? 0,
         projectLimits: runtime.projectLimits,
+        sandboxSnapshotLimits: runtime.sandboxSnapshotLimits,
         schemaVersion: runtime.managedWorkflows === 1 ? 2 : 1,
         platformVersion: version,
         runtime: runtimeProvenance,
@@ -1263,6 +1278,7 @@ export {
   claimPlatformDatabase,
   acquirePlatformDatabaseLifecycleLockConnection,
   readPlatformDatabaseLifecycleManifest,
+  readPendingProjectCleanup,
   readPlatformProjectSlugs,
   readPlatformProjectZeroTrustState,
 } from './platform-installer-database.ts';

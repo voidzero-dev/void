@@ -68,7 +68,7 @@
       "X-Void-Original-URL",
       "X-Void-Routing"
     ],
-    "packages/void/src/runtime/sandbox/container.ts": ["x-void-sandbox-port"],
+    "packages/void/src/runtime/sandbox/container.ts": ["x-void-sandbox-id", "x-void-sandbox-port"],
     "packages/void/src/shared/env.ts": ["x-void-dev-trigger"],
     "packages/void/src/testing/room-build.ts": [
       "x-void-test-",
@@ -174,6 +174,7 @@
       "X-Void-Signature"
     ],
     "platform/packages/api/test/unit/kitchen-sink-acceptance-auth.test.ts": ["x-void-e2e-token"],
+    "platform/packages/api/test/unit/sandbox-controller-fetch.test.ts": ["x-void-sandbox"],
     "platform/packages/api/test/unit/security-scanner-controller-runtime.test.ts": [
       "x-void-scan-id"
     ],

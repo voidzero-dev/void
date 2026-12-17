@@ -758,6 +758,7 @@ export function routingPlugin(
           resolvedConfig?.command === 'build' &&
           !compileOptions.managedDispatch,
         hasQueues: queues.length > 0,
+        workerExports: paths.workerExports,
         remote,
         assetsDir: resolvedConfig?.build.assetsDir,
         webSocketClasses: [
@@ -801,6 +802,7 @@ export function routingPlugin(
       versionMetadataBinding: options.getVersionMetadataBinding?.(),
       remote,
       webSocketClasses: options.websocketTombstones,
+      workerExports: paths.workerExports,
       runtimeEnvPath: compileOptions.runtimeEnvPath,
       runtimeEmailPath,
       envSchemaModule: getEnvSchemaModule(),
@@ -1206,6 +1208,11 @@ export function routingPlugin(
       const handleFileChange = async (path: string, event: 'add' | 'change' | 'unlink') => {
         const normalizedPath = normalizePath(path);
         invalidateSourceAnalysis(normalizedPath);
+        // workerd discovers the named entrypoints when the Worker starts.
+        if (!options.target && paths.workerExportCandidates.includes(normalizedPath)) {
+          await devServer.restart();
+          return;
+        }
         const authConfigChanged = isPotentialAuthConfigPath(normalizedPath);
         if (authConfigChanged) {
           authConfigStale = true;

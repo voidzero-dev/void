@@ -16,16 +16,24 @@ import { resolvePlatformRuntime } from '@void/platform/installer';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 import { Buffer } from '../../src/cli/node-buffer.ts';
 import { hyperdriveOriginFromConnectionString } from '../../src/cli/platform-cloudflare.ts';
-import { verifyPlatformWorkerCutoverVersions } from '../../src/cli/platform-installer-cutover.ts';
+import {
+  readWorkerLiveVersion,
+  recordWorkerLiveVersion,
+  verifyPlatformWorkerCutoverVersions,
+} from '../../src/cli/platform-installer-cutover.ts';
 import type {
   PlatformInstallerDependencies,
   PlatformInstallationSecrets,
+  PlatformWorkerKey,
 } from '../../src/cli/platform-installer-types.ts';
 import {
   createPlatformInstallationSecrets,
   installPlatform,
 } from '../../src/cli/platform-installer.ts';
-import { createPlatformInstallPlan } from '../../src/cli/platform-plan.ts';
+import {
+  createPlatformInstallPlan,
+  revalidatePlatformInstallActions,
+} from '../../src/cli/platform-plan.ts';
 import {
   listInstallationManifests,
   readInstallationRecoverySecrets,
@@ -111,6 +119,11 @@ async function createFakeCloudflare() {
   let clock = Date.parse('2026-10-01T00:00:00.000Z');
   let failBlockedCreate: string | null = null;
   let failUpload: string | null = null;
+  let failActivation: string | null = null;
+  let failCreate: string | null = null;
+  // Each version's uploaded config, and every upload in order.
+  const versionConfigs = new Map<string, Record<string, unknown>>();
+  const uploads: Array<{ worker: string; versionId: string }> = [];
   let loseSchedulerActivationResponse = false;
   const schedulerNamespaces = new Set<string>();
 
@@ -158,7 +171,36 @@ async function createFakeCloudflare() {
     const worker = workers.get(name) ?? { deployments: [], versions: new Map() };
     worker.versions.set(version.id, version);
     workers.set(name, worker);
+    versionConfigs.set(version.id, config);
+    uploads.push({ worker: name, versionId: version.id });
     return version;
+  };
+  // What `triggers deploy` sets on a Worker, which a guarded create also sets.
+  type FakeQueueConsumer = {
+    queue: string;
+    max_batch_size?: number;
+    max_batch_timeout?: number;
+    max_retries?: number;
+    retry_delay?: number;
+  };
+  const triggers = new Map<
+    string,
+    {
+      crons: Array<string>;
+      workersDev: boolean;
+      previewUrls: boolean;
+      consumers: Array<FakeQueueConsumer>;
+    }
+  >();
+  const publishTriggers = (name: string, operation: CloudflareOperation) => {
+    const config = configOf(operation)!;
+    triggers.set(name, {
+      crons: ((config.triggers ?? {}) as { crons?: Array<string> }).crons ?? [],
+      workersDev: config.workers_dev === true,
+      previewUrls: config.preview_urls === true,
+      consumers:
+        ((config.queues ?? {}) as { consumers?: Array<FakeQueueConsumer> }).consumers ?? [],
+    });
   };
   const activate = (name: string, versionId: string) => {
     const version = workers.get(name)!.versions.get(versionId)!;
@@ -177,9 +219,64 @@ async function createFakeCloudflare() {
     });
   };
 
+  // Cloudflare refuses an upload that binds a Worker that does not exist yet.
+  const missingBoundWorker = (operation: CloudflareOperation) => {
+    const config = configOf(operation)!;
+    const services = (config.services ?? []) as Array<{ service: string }>;
+    const tails = (config.tail_consumers ?? []) as Array<{ service: string }>;
+    const namespaces = (config.dispatch_namespaces ?? []) as Array<{
+      outbound?: { service: string };
+    }>;
+    return [
+      ...services.map((binding) => binding.service),
+      ...tails.map((binding) => binding.service),
+      ...namespaces.flatMap((binding) => (binding.outbound ? [binding.outbound.service] : [])),
+    ].find((name) => !workers.has(name));
+  };
+  let checkpointWrites = 0;
+  let uploadsInFlight = 0;
+  let othersInFlight = 0;
+  let peakUploads = 0;
+  // Like the real process gate: up to two uploads run together, and any other
+  // command runs alone. An overlap fails instead of waiting.
   wrangler.run = async (args, opts) => {
+    const upload = args.type === 'worker.deploy' || args.type === 'versions.upload';
+    if (
+      upload ? othersInFlight > 0 || uploadsInFlight >= 2 : uploadsInFlight + othersInFlight > 0
+    ) {
+      throw new Error(
+        `refusing to spawn ${args.type} (${workerOf(args)}) while ${uploadsInFlight} upload(s) and ${othersInFlight} other command(s) are in flight`,
+      );
+    }
+    if (upload) {
+      uploadsInFlight++;
+      peakUploads = Math.max(peakUploads, uploadsInFlight);
+    } else {
+      othersInFlight++;
+    }
+    try {
+      // Long enough for overlapping commands to be observed.
+      await new Promise((resolve) => {
+        setTimeout(resolve, upload ? 5 : 2);
+      });
+      return await runProvider(args, opts);
+    } finally {
+      if (upload) {
+        uploadsInFlight--;
+      } else {
+        othersInFlight--;
+      }
+    }
+  };
+  const runProvider: RunWrangler = async (args, opts) => {
     const worker = workerOf(args);
     commands.push({ args, worker });
+    if (args.type === 'worker.deploy' || args.type === 'versions.upload') {
+      const missing = missingBoundWorker(args);
+      if (missing) {
+        return failed(`binding references missing Worker ${missing}`);
+      }
+    }
     if ('secretsFilePath' in args && args.secretsFilePath) {
       secretUploads.push({
         secrets: JSON.parse(readFileSync(args.secretsFilePath, 'utf8')),
@@ -199,6 +296,7 @@ async function createFakeCloudflare() {
       }
       const version = storeVersion(worker!, args);
       activate(worker!, version.id);
+      publishTriggers(worker!, args);
       return ok({ versionId: version.id });
     }
     if (args.type === 'versions.upload') {
@@ -215,6 +313,10 @@ async function createFakeCloudflare() {
       return ok({ versionId: version.id });
     }
     if (args.type === 'versions.deploy') {
+      if (failActivation === worker) {
+        failActivation = null;
+        return failed('activation failed');
+      }
       expect(args.versions).toHaveLength(1);
       expect(args.versions[0].percentage).toBe(100);
       activate(worker!, args.versions[0].versionId);
@@ -237,14 +339,70 @@ async function createFakeCloudflare() {
       return version ? ok(version) : failed('version not found');
     }
     if (args.type === 'triggers.deploy') {
+      publishTriggers(worker!, args);
       return ok();
     }
     throw new Error(`Unexpected Cloudflare operation: ${args.type}`);
   };
 
+  // The reads that prove a Worker's live triggers already match.
+  const triggerRead = (path: string): unknown => {
+    if (/^\/accounts\/account\/workflows\?page=\d+&per_page=100$/.test(path)) {
+      return [];
+    }
+    const worker = /^\/accounts\/account\/workers\/workers\/([^/]+)$/.exec(path);
+    const schedules = /^\/accounts\/account\/workers\/scripts\/([^/]+)\/schedules$/.exec(path);
+    const consumer = /^\/accounts\/account\/queues\/q-([^/]+)\/consumers\/c-([^/]+)$/.exec(path);
+    if (worker) {
+      const name = decodeURIComponent(worker[1]);
+      const state = triggers.get(name);
+      return state
+        ? {
+            name,
+            subdomain: { enabled: state.workersDev, previews_enabled: state.previewUrls },
+            references: {
+              queues: state.consumers.map((entry) => ({
+                queue_id: `q-${entry.queue}`,
+                queue_consumer_id: `c-${name}`,
+                queue_name: entry.queue,
+              })),
+            },
+          }
+        : undefined;
+    }
+    if (schedules) {
+      const state = triggers.get(decodeURIComponent(schedules[1]));
+      return state ? { schedules: state.crons.map((cron) => ({ cron })) } : undefined;
+    }
+    if (consumer) {
+      const name = decodeURIComponent(consumer[2]);
+      const entry = triggers
+        .get(name)
+        ?.consumers.find((candidate) => candidate.queue === decodeURIComponent(consumer[1]));
+      return entry
+        ? {
+            type: 'worker',
+            script_name: name,
+            queue_name: entry.queue,
+            settings: {
+              batch_size: entry.max_batch_size ?? 10,
+              max_wait_time_ms: (entry.max_batch_timeout ?? 5) * 1000,
+              max_retries: entry.max_retries ?? 3,
+              retry_delay: entry.retry_delay ?? 0,
+            },
+          }
+        : undefined;
+    }
+    return undefined;
+  };
+
   const create =
     (kind: string) =>
     async (_account: string, name: string, ..._rest: Array<unknown>) => {
+      if (failCreate === kind) {
+        failCreate = null;
+        throw new Error(`${kind} create failed`);
+      }
       const resources = named.get(kind) ?? new Map<string, string>();
       named.set(kind, resources);
       // AI Gateways are addressed by name.
@@ -333,13 +491,30 @@ async function createFakeCloudflare() {
       }
     },
     putKvValue: async (_account: string, namespace: string, key: string, value: string) => {
+      if (key === PLATFORM_REMOTE_INSTALLATION_MANIFEST_KEY) {
+        checkpointWrites++;
+      }
       kv.set(`${namespace}/${key}`, value);
     },
     putR2Object: async (_account: string, bucket: string, key: string, value: string) => {
       r2.set(`${bucket}/${key}`, value);
     },
-    // Worker reads fall back to the provider process, which this fake models.
-    request: async (path: string): Promise<never> => {
+    // The Workers API reads the installer sends through its own client.
+    request: async <T>(path: string): Promise<T> => {
+      const live = triggerRead(path);
+      if (live !== undefined) {
+        return live as T;
+      }
+      const match =
+        /^\/accounts\/account\/workers\/scripts\/([^/]+)\/(deployments|versions\/(.+))$/.exec(path);
+      const entry = match ? workers.get(decodeURIComponent(match[1])) : undefined;
+      if (entry && match![2] === 'deployments') {
+        return { deployments: entry.deployments } as T;
+      }
+      const version = entry && match![3] ? entry.versions.get(decodeURIComponent(match![3])) : null;
+      if (version) {
+        return version as T;
+      }
       throw new Error(`No Cloudflare API read expected: ${path}`);
     },
   };
@@ -367,9 +542,24 @@ async function createFakeCloudflare() {
     listWorkerNames: async () => [...workers.keys()],
     listWorkerRoutes: async () => [],
   };
+  // Count every API call the installer makes, including its plan checks.
+  const apiCalls = new Map<string, number>();
+  for (const counted of [client, planningClient] as Array<Record<string, unknown>>) {
+    for (const [name, value] of Object.entries(counted)) {
+      if (typeof value === 'function') {
+        counted[name] = (...args: Array<unknown>) => {
+          apiCalls.set(name, (apiCalls.get(name) ?? 0) + 1);
+          return (value as (...values: Array<unknown>) => unknown)(...args);
+        };
+      }
+    }
+  }
   return {
+    apiCalls,
     client,
     commands,
+    peakUploads: () => peakUploads,
+    checkpointWrites: () => checkpointWrites,
     loseSchedulerActivationResponse: () => {
       loseSchedulerActivationResponse = true;
     },
@@ -378,6 +568,27 @@ async function createFakeCloudflare() {
     },
     failUpload: (worker: string) => {
       failUpload = worker;
+    },
+    failCreate: (kind: string) => {
+      failCreate = kind;
+    },
+    failActivation: (worker: string) => {
+      failActivation = worker;
+    },
+    deleteWorker: (name: string) => {
+      workers.delete(name);
+      triggers.delete(name);
+    },
+    forgetVersion: (name: string, versionId: string) => {
+      workers.get(name)!.versions.delete(versionId);
+    },
+    uploads,
+    versionConfig: (versionId: string) => versionConfigs.get(versionId)!,
+    activeVersion: (name: string) => workers.get(name)!.deployments[0].versions[0].version_id,
+    created: (kind: string) => [...(named.get(kind)?.keys() ?? [])],
+    liveCrons: (name: string) => triggers.get(name)?.crons,
+    clearLiveCrons: (name: string) => {
+      triggers.get(name)!.crons = [];
     },
     kv,
     planningClient,
@@ -417,6 +628,7 @@ function planInstallation(
   cloud: Awaited<ReturnType<typeof createFakeCloudflare>>,
   existing: PlatformInstallationManifest | null,
   sharedEmail = false,
+  options?: Parameters<typeof createPlatformInstallPlan>[3],
 ) {
   return createPlatformInstallPlan(
     cloud.planningClient,
@@ -434,6 +646,7 @@ function planInstallation(
       zoneName: '',
     },
     existing,
+    options,
   );
 }
 
@@ -446,9 +659,15 @@ async function runInstall(
     bootstrapEmail?: PlatformInstallerDependencies['bootstrapEmail'];
     secrets?: PlatformInstallationSecrets;
     verifyHealth?: PlatformInstallerDependencies['verifyHealth'];
+    repairMissing?: boolean;
   } = {},
 ) {
-  const plan = await planInstallation(cloud, existing, options.sharedEmail);
+  const plan = await planInstallation(
+    cloud,
+    existing,
+    options.sharedEmail,
+    options.repairMissing ? { repairMissing: true } : undefined,
+  );
   return installPlatform(
     plan,
     options.secrets ?? installationSecrets(options.sharedEmail),
@@ -470,7 +689,23 @@ async function runInstall(
         previousSchemaDigest: '',
         schemaDigest: '',
       }),
-      revalidateBeforeWorkerDeploy: async () => {},
+      // What the CLI passes to recover Workers a failed run left behind.
+      replanWorkers: async (manifest) =>
+        (
+          await planInstallation(cloud, manifest, options.sharedEmail, {
+            authoritativeProvisionIntents: true,
+            repairMissing: true,
+          })
+        ).actions.filter((action) => action.kind === 'worker'),
+      // What `void platform repair` passes.
+      revalidateBeforeWorkerDeploy: (manifest, actions) =>
+        revalidatePlatformInstallActions(
+          cloud.planningClient,
+          plan,
+          manifest,
+          actions,
+          options.repairMissing ? { repairMissing: true } : undefined,
+        ),
       verifyHealth: options.verifyHealth ?? (async () => {}),
       ...(options.bootstrapEmail ? { bootstrapEmail: options.bootstrapEmail } : {}),
     },
@@ -876,14 +1111,16 @@ it('stages a fresh immutable version of every Worker before enabling a fresh ins
   expect(stagedKeys(result.manifest, 1)).toEqual([...WORKER_KEYS].sort());
   expect(stagedKeys(result.manifest, 2)).toEqual([...WORKER_KEYS].sort());
   expect(workerStepKeys(result.manifest)).toContain('worker-cutover:2:committed');
-  // The tail Worker config is identical in both generations, yet it is still restaged.
+  // The tail Worker config is identical in both generations. It is still
+  // restaged, by deploying its staged version again rather than uploading a copy.
   const tail = result.manifest.deployment.resources.tailWorker;
   expect(
     cloud.commands
       .filter((command) => command.worker === tail)
       .map((command) => command.args.type)
-      .filter((command) => command === 'worker.deploy' || command === 'versions.upload'),
-  ).toEqual(['worker.deploy', 'versions.upload']);
+      .filter((type) => ['worker.deploy', 'versions.upload', 'versions.deploy'].includes(type)),
+  ).toEqual(['worker.deploy', 'versions.deploy']);
+  expect(stagedVersionIds(result.manifest, 2).tail).toBe(stagedVersionIds(result.manifest, 1).tail);
 });
 
 it('enables traffic when resuming after the first Worker create was refused', async () => {
@@ -894,14 +1131,19 @@ it('enables traffic when resuming after the first Worker create was refused', as
   await expect(runInstall(cloud, null)).rejects.toThrow('unexpected mutation');
   const failed = currentManifest();
   expect(failed.status).toBe('failed');
-  expect(workerStepKeys(failed)).toEqual([]);
+  // The tail Worker binds nothing, so its create ran beside the refused one.
+  expect(workerStepKeys(failed)).toEqual(['worker-cutover:1:staged:tail']);
 
   const resumed = await runInstall(cloud, failed);
 
   expect(resumed.manifest.status).toBe('installed');
-  expect(stagedKeys(resumed.manifest, 1)).toEqual([...WORKER_KEYS].sort());
-  expect(stagedKeys(resumed.manifest, 2)).toEqual([...WORKER_KEYS].sort());
-  expect(workerStepKeys(resumed.manifest)).toContain('worker-cutover:2:committed');
+  expect(workerStepKeys(resumed.manifest)).toContain('worker-cutover:1:restored');
+  // The resume stages the Workers the failed run never created and reuses the tail Worker.
+  expect(stagedKeys(resumed.manifest, 2)).toEqual(
+    WORKER_KEYS.filter((key) => key !== 'tail').sort(),
+  );
+  expect(stagedKeys(resumed.manifest, 3)).toEqual([...WORKER_KEYS].sort());
+  expect(workerStepKeys(resumed.manifest)).toContain('worker-cutover:3:committed');
 });
 
 it('sends a replaced runtime token to Workers an interrupted install already deployed', async () => {
@@ -959,17 +1201,17 @@ it('sends a replaced runtime token to Workers an interrupted install already dep
 it('retries a restored enabling generation with every Worker restaged', async () => {
   const cloud = await createFakeCloudflare();
   const plan = await planInstallation(cloud, null);
-  // The tail Worker is created with a guarded deploy, so its first version
-  // upload is the enabling generation. Failing it leaves that generation restored.
-  cloud.failUpload(plan.deployment.resources.tailWorker);
+  // The tail Worker is created with a guarded deploy, so its first activation
+  // is the enabling generation. Failing it leaves that generation restored.
+  cloud.failActivation(plan.deployment.resources.tailWorker);
 
-  await expect(runInstall(cloud, null)).rejects.toThrow('upload failed');
+  await expect(runInstall(cloud, null)).rejects.toThrow('activation failed');
   const failed = currentManifest();
   expect(failed.status).toBe('failed');
   expect(workerStepKeys(failed)).toEqual(
     expect.arrayContaining(['worker-cutover:1:committed', 'worker-cutover:2:restored']),
   );
-  expect(stagedKeys(failed, 2)).not.toContain('tail');
+  expect(stagedKeys(failed, 2)).toContain('tail');
 
   const retried = await runInstall(cloud, failed);
 
@@ -979,6 +1221,212 @@ it('retries a restored enabling generation with every Worker restaged', async ()
   expect(stagedKeys(retried.manifest, 4)).toEqual([...WORKER_KEYS].sort());
   expect(workerStepKeys(retried.manifest)).toContain('worker-cutover:4:committed');
 });
+
+function stagedVersionIds(
+  manifest: PlatformInstallationManifest,
+  generation: number,
+): Record<string, string> {
+  const staged: Record<string, string> = {};
+  const prefix = `worker-cutover:${generation}:staged:`;
+  for (const step of manifest.steps) {
+    if (step.key.startsWith(prefix)) {
+      staged[step.key.slice(prefix.length)] = (
+        JSON.parse(Buffer.from(step.resultHash, 'base64url').toString('utf8')) as {
+          stagedVersionId: string;
+        }
+      ).stagedVersionId;
+    }
+  }
+  return staged;
+}
+
+/** The version each Worker's latest cutover staged, which is the one it serves. */
+function promotedVersionIds(manifest: PlatformInstallationManifest): Record<string, string> {
+  const promoted: Record<string, string> = {};
+  for (const step of manifest.steps) {
+    const match = /^worker-cutover:\d+:staged:(.+)$/.exec(step.key);
+    if (match) {
+      promoted[match[1]] = (
+        JSON.parse(Buffer.from(step.resultHash, 'base64url').toString('utf8')) as {
+          stagedVersionId: string;
+        }
+      ).stagedVersionId;
+    }
+  }
+  return promoted;
+}
+
+function workerNames(manifest: PlatformInstallationManifest): Record<string, string> {
+  const resources = manifest.deployment.resources;
+  return {
+    api: resources.apiWorker,
+    proxy: resources.proxyWorker,
+    emailGateway: resources.emailGatewayWorker,
+    tail: resources.tailWorker,
+    dispatch: resources.dispatchWorker,
+  };
+}
+
+it('promotes the live versions uploaded while deploying Workers, with no upload at activation', async () => {
+  const cloud = await createFakeCloudflare();
+  let uploadsBeforeEnabling: Array<{ worker: string; versionId: string }> | undefined;
+
+  const result = await runInstall(cloud, null, {
+    runtime: (() => {
+      const runtime = resolvePlatformRuntime();
+      return { ...runtime, manifest: { ...runtime.manifest, privatePreviews: 1 as const } };
+    })(),
+    // The first health check runs after deploying Workers, before enabling.
+    verifyHealth: async () => {
+      uploadsBeforeEnabling ??= [...cloud.uploads];
+    },
+  });
+
+  expect(result.manifest.status).toBe('installed');
+  expect(cloud.uploads).toEqual(uploadsBeforeEnabling);
+  const names = workerNames(result.manifest);
+  const promoted = promotedVersionIds(result.manifest);
+  expect(Object.keys(promoted).sort()).toEqual([...WORKER_KEYS].sort());
+  for (const key of WORKER_KEYS) {
+    const lastUpload = [...uploadsBeforeEnabling!]
+      .reverse()
+      .find((upload) => upload.worker === names[key]);
+    expect(promoted[key]).toBe(lastUpload!.versionId);
+    expect(cloud.activeVersion(names[key])).toBe(promoted[key]);
+    expect(readWorkerLiveVersion(result.manifest, key as PlatformWorkerKey)?.versionId).toBe(
+      promoted[key],
+    );
+  }
+  const api = cloud.versionConfig(promoted.api);
+  expect(api.vars).toMatchObject({ PLATFORM_TRAFFIC_STATE: 'enabled' });
+  expect((api.services as Array<{ binding: string }>).map((service) => service.binding)).toEqual(
+    expect.arrayContaining(['PLATFORM_PROXY', 'PREVIEW_DISPATCH']),
+  );
+  for (const key of ['proxy', 'emailGateway', 'dispatch']) {
+    expect(cloud.versionConfig(promoted[key]).vars).toMatchObject({
+      PLATFORM_TRAFFIC_STATE: 'enabled',
+    });
+  }
+});
+
+it('falls back to one command at a time when parallel cutover reads fail', async () => {
+  const cloud = await createFakeCloudflare();
+  let healthChecks = 0;
+  const result = await runInstall(cloud, null, {
+    verifyHealth: async () => {
+      // The second health check immediately precedes final Worker verification.
+      if (++healthChecks === 2) {
+        vi.spyOn(cloud.client, 'request')
+          .mockRejectedValueOnce(new Error('deployment read failed'))
+          .mockRejectedValueOnce(new Error('deployment read failed'));
+      }
+    },
+  });
+
+  expect(result.manifest.status).toBe('installed');
+  const statuses = cloud.commands.filter(({ args }) => args.type === 'deployments.status');
+  expect(new Set(statuses.map(({ worker }) => worker)).size).toBe(2);
+});
+
+it('resumes enabling with the live versions it recorded', async () => {
+  const cloud = await createFakeCloudflare();
+  const verifyHealth = vi
+    .fn()
+    .mockRejectedValueOnce(new Error('health unavailable'))
+    .mockResolvedValue(undefined);
+  await expect(runInstall(cloud, null, { verifyHealth })).rejects.toThrow('health unavailable');
+  const failed = currentManifest();
+  const recorded = Object.fromEntries(
+    WORKER_KEYS.map((key) => [
+      key,
+      readWorkerLiveVersion(failed, key as PlatformWorkerKey)?.versionId,
+    ]),
+  );
+  const uploadsBeforeResume = cloud.uploads.length;
+
+  const resumed = await runInstall(cloud, failed, { verifyHealth });
+
+  expect(resumed.manifest.status).toBe('installed');
+  // The API and proxy versions carry secrets, so they have no content hash to
+  // reuse and are staged again. Their recorded live versions were built on the
+  // replaced versions, so they upload again too.
+  const names = workerNames(failed);
+  const resumedUploads = cloud.uploads.slice(uploadsBeforeResume);
+  expect(resumedUploads.map((upload) => upload.worker).sort()).toEqual(
+    [names.api, names.api, names.proxy, names.proxy].sort(),
+  );
+  const promoted = promotedVersionIds(resumed.manifest);
+  for (const key of ['emailGateway', 'tail', 'dispatch']) {
+    expect(promoted[key]).toBe(recorded[key]);
+  }
+  for (const key of ['api', 'proxy']) {
+    expect(promoted[key]).not.toBe(recorded[key]);
+    expect(resumedUploads.map((upload) => upload.versionId)).toContain(promoted[key]);
+  }
+});
+
+it.each([
+  ['Cloudflare no longer has it', 'missing'],
+  ['it holds other content', 'content'],
+  ['the active version changed since it was uploaded', 'base'],
+] as const)('uploads a recorded live version again when %s', async (_case, tampering) => {
+  const cloud = await createFakeCloudflare();
+  const verifyHealth = vi
+    .fn()
+    .mockRejectedValueOnce(new Error('health unavailable'))
+    .mockResolvedValue(undefined);
+  await expect(runInstall(cloud, null, { verifyHealth })).rejects.toThrow('health unavailable');
+  let failed = currentManifest();
+  const dispatchWorker = failed.deployment.resources.dispatchWorker;
+  const recorded = readWorkerLiveVersion(failed, 'dispatch')!;
+  const stale =
+    tampering === 'missing'
+      ? recorded
+      : tampering === 'content'
+        ? // The staged version is built on the same version but serves no traffic.
+          { ...recorded, versionId: cloud.activeVersion(dispatchWorker) }
+        : { ...recorded, baseVersionId: randomUUID() };
+  if (tampering === 'missing') {
+    cloud.forgetVersion(dispatchWorker, recorded.versionId);
+  } else {
+    failed = recordWorkerLiveVersion(
+      failed,
+      99,
+      'dispatch',
+      stale,
+      dispatchWorker,
+      failed.updatedAt,
+    );
+  }
+  const uploadsBeforeResume = cloud.uploads.length;
+
+  const resumed = await runInstall(cloud, failed, { verifyHealth });
+
+  expect(resumed.manifest.status).toBe('installed');
+  const reuploaded = cloud.uploads
+    .slice(uploadsBeforeResume)
+    .filter((upload) => upload.worker === dispatchWorker);
+  expect(reuploaded).toHaveLength(1);
+  const promoted = promotedVersionIds(resumed.manifest);
+  expect(promoted.dispatch).toBe(reuploaded[0].versionId);
+  expect(promoted.dispatch).not.toBe(stale.versionId);
+  expect(cloud.activeVersion(dispatchWorker)).toBe(promoted.dispatch);
+});
+
+it.each(['api', 'tail'])(
+  'recreates a missing %s Worker before the Workers that bind it',
+  async (key) => {
+    const cloud = await createFakeCloudflare();
+    const installed = await runInstall(cloud, null);
+    const name = workerNames(installed.manifest)[key];
+    cloud.deleteWorker(name);
+
+    const repaired = await runInstall(cloud, installed.manifest, { repairMissing: true });
+
+    expect(repaired.manifest.status).toBe('installed');
+    expect(cloud.activeVersion(name)).toBe(promotedVersionIds(repaired.manifest)[key]);
+  },
+);
 
 it('rechecks the committed immutable versions after shared email routing is prepared', async () => {
   const cloud = await createFakeCloudflare();
@@ -1058,4 +1506,136 @@ it('does not use a restored generation as authority to enable traffic', async ()
     ),
   ).rejects.toThrow('missing a complete immutable-version checkpoint');
   expect(runner).not.toHaveBeenCalled();
+});
+
+it('records every resource created before another create fails, and resumes', async () => {
+  const cloud = await createFakeCloudflare();
+  const plannedQueues = (await planInstallation(cloud, null)).actions.filter(
+    (action) => action.kind === 'queue',
+  );
+  cloud.failCreate('queue');
+
+  await expect(runInstall(cloud, null)).rejects.toThrow('queue create failed');
+  const failed = currentManifest();
+  expect(failed.status).toBe('failed');
+  const recorded = (manifest: PlatformInstallationManifest, kind: string) =>
+    manifest.resources.flatMap((resource) => (resource.kind === kind ? [resource.name] : []));
+  // Every create that finished, including the one beside the failed one, is
+  // checkpointed as created, and none starts after the failure.
+  for (const [fakeKind, kind] of [
+    ['kv', 'kv-namespace'],
+    ['hyperdrive', 'hyperdrive'],
+    ['dispatch', 'dispatch-namespace'],
+    ['queue', 'queue'],
+    ['r2', 'r2-bucket'],
+    ['ai-gateway', 'ai-gateway'],
+  ]) {
+    expect(recorded(failed, kind).sort()).toEqual(cloud.created(fakeKind).sort());
+  }
+  expect(cloud.created('kv').length).toBeGreaterThan(1);
+  expect(cloud.created('queue').length).toBeLessThan(plannedQueues.length);
+
+  const resumed = await runInstall(cloud, failed);
+
+  expect(resumed.manifest.status).toBe('installed');
+  expect(recorded(resumed.manifest, 'queue').sort()).toEqual(cloud.created('queue').sort());
+  expect(recorded(resumed.manifest, 'kv-namespace').sort()).toEqual(cloud.created('kv').sort());
+});
+
+it('publishes triggers only for a Worker whose live triggers differ', async () => {
+  const cloud = await createFakeCloudflare();
+  const runtime = resolvePlatformRuntime();
+  const installed = await runInstall(cloud, null, {
+    runtime: {
+      ...runtime,
+      manifestSha256: '0'.repeat(64),
+      manifest: { ...runtime.manifest, platformVersion: '1.15.0' },
+    },
+  });
+  const { apiWorker } = installed.manifest.deployment.resources;
+  const crons = cloud.liveCrons(apiWorker);
+  expect(crons?.length).toBeGreaterThan(0);
+  cloud.clearLiveCrons(apiWorker);
+  const mark = cloud.commands.length;
+
+  await runInstall(cloud, installed.manifest);
+
+  const published = cloud.commands
+    .slice(mark)
+    .filter((command) => command.args.type === 'triggers.deploy')
+    .map((command) => command.worker);
+  // The first activation restores the API Worker's crons; nothing else differs.
+  expect(published).toEqual([apiWorker]);
+  expect(cloud.liveCrons(apiWorker)).toEqual(crons);
+});
+
+// What a run costs on Cloudflare: Worker uploads, provider commands (each
+// launches the operation process and the Cloudflare CLI), and API calls.
+function cloudflareWork(
+  cloud: Awaited<ReturnType<typeof createFakeCloudflare>>,
+  since: { commands: number; apiCalls: Map<string, number>; checkpointWrites: number },
+) {
+  const commands = cloud.commands.slice(since.commands);
+  const count = (types: ReadonlyArray<string>) =>
+    commands.filter((command) => types.includes(command.args.type)).length;
+  let apiCalls = 0;
+  for (const [name, calls] of cloud.apiCalls) {
+    apiCalls += calls - (since.apiCalls.get(name) ?? 0);
+  }
+  return {
+    uploads: count(['worker.deploy', 'versions.upload']),
+    activations: count(['versions.deploy']),
+    providerReads: count(['deployments.list', 'deployments.status', 'versions.view']),
+    processLaunches: commands.length * 2,
+    peakParallelUploads: cloud.peakUploads(),
+    apiCalls,
+    checkpointWrites: cloud.checkpointWrites() - since.checkpointWrites,
+  };
+}
+
+function cloudflareWorkMark(cloud: Awaited<ReturnType<typeof createFakeCloudflare>>) {
+  return {
+    commands: cloud.commands.length,
+    apiCalls: new Map(cloud.apiCalls),
+    checkpointWrites: cloud.checkpointWrites(),
+  };
+}
+
+it('counts the Cloudflare work of a fresh install and an upgrade', async () => {
+  const cloud = await createFakeCloudflare();
+  const runtime = resolvePlatformRuntime();
+
+  const installed = await runInstall(cloud, null, {
+    runtime: {
+      ...runtime,
+      manifestSha256: '0'.repeat(64),
+      manifest: { ...runtime.manifest, platformVersion: '1.15.0' },
+    },
+  });
+  expect(installed.manifest.status).toBe('installed');
+  const install = cloudflareWork(cloud, { commands: 0, apiCalls: new Map(), checkpointWrites: 0 });
+
+  const mark = cloudflareWorkMark(cloud);
+  const upgraded = await runInstall(cloud, installed.manifest);
+  expect(upgraded.manifest.status).toBe('installed');
+  const upgrade = cloudflareWork(cloud, mark);
+
+  expect(install).toEqual({
+    uploads: 9,
+    activations: 5,
+    providerReads: 0,
+    processLaunches: 28,
+    peakParallelUploads: 2,
+    apiCalls: 232,
+    checkpointWrites: 40,
+  });
+  expect(upgrade).toEqual({
+    uploads: 8,
+    activations: 9,
+    providerReads: 0,
+    processLaunches: 34,
+    peakParallelUploads: 2,
+    apiCalls: 262,
+    checkpointWrites: 28,
+  });
 });
