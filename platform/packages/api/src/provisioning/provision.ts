@@ -32,11 +32,14 @@ export type WorkerBinding = Readonly<{
     | 'service'
     | 'plain_text'
     | 'hyperdrive'
-    | 'flagship';
+    | 'flagship'
+    | 'artifacts';
   name: string;
   id?: string;
   namespace_id?: string;
   app_id?: string;
+  /** Artifacts namespace; Cloudflare creates it with its first repository. */
+  namespace?: string;
   bucket_name?: string;
   queue_name?: string;
   queue_id?: string;
@@ -126,6 +129,12 @@ export async function provisionBindings(
         const { type, bindingName: name } = resource;
         const app = ensureResource(db, accountId, apiToken, projectId, type, name, existing);
         tasks.push(app.then((row) => ({ type, name, app_id: row.cf_id })));
+        break;
+      }
+      case 'artifacts': {
+        const { type, bindingName: name } = resource;
+        const namespace = ensureResource(db, accountId, apiToken, projectId, type, name, existing);
+        tasks.push(namespace.then((row) => ({ type, name, namespace: row.cf_id })));
         break;
       }
       case 'r2':
@@ -265,6 +274,19 @@ export async function provisionBindings(
   return bindings;
 }
 
+/** Cloudflare's rule for an Artifacts namespace name. */
+const ARTIFACTS_NAMESPACE_NAME = /^[a-z0-9]([a-z0-9._-]{0,61}[a-z0-9._])?$/;
+
+/** The project's namespace for one binding, or an error naming the binding that cannot fit. */
+function artifactsNamespaceName(resourceName: string): string {
+  if (!ARTIFACTS_NAMESPACE_NAME.test(resourceName)) {
+    throw new Error(
+      `The Artifacts binding name makes the namespace "${resourceName}", which Cloudflare does not accept: it must be at most 63 characters and must not end with "_". Rename the binding.`,
+    );
+  }
+  return resourceName;
+}
+
 async function ensureResource(
   db: Db,
   accountId: string,
@@ -292,7 +314,11 @@ async function ensureResource(
   let createdByUs = false;
 
   try {
-    if (type === 'flagship') {
+    if (type === 'artifacts') {
+      // Cloudflare creates the namespace with its first repository, and each project's name is
+      // its own, so recording the row is the whole provisioning step. Nothing to roll back.
+      cfId = artifactsNamespaceName(resourceName);
+    } else if (type === 'flagship') {
       ({ id: cfId, created: createdByUs } = await ensureFlagshipApp(
         accountId,
         apiToken,
@@ -303,7 +329,7 @@ async function ensureResource(
       createdByUs = true;
     }
   } catch (err) {
-    if (type !== 'flagship' && isAlreadyExistsError(err)) {
+    if (type !== 'flagship' && type !== 'artifacts' && isAlreadyExistsError(err)) {
       cfId = await lookupCfResource(type, accountId, apiToken, resourceName);
       if (type === 'd1' && options.readReplication !== undefined) {
         await setD1ReadReplication(accountId, apiToken, cfId, options.readReplication);
@@ -353,6 +379,7 @@ function deleteCfResource(
     case 'durable-object':
     case 'hyperdrive':
     case 'container':
+    case 'artifacts':
       // ensureResource never creates these (createCfResource throws first), so a
       // rollback can't reach here. Resolve so the type switch stays exhaustive.
       return Promise.resolve();
@@ -360,7 +387,7 @@ function deleteCfResource(
 }
 
 async function createCfResource(
-  type: Exclude<Resource['type'], 'flagship'>,
+  type: Exclude<Resource['type'], 'flagship' | 'artifacts'>,
   accountId: string,
   apiToken: string,
   resourceName: string,
@@ -398,7 +425,7 @@ async function createCfResource(
 }
 
 async function lookupCfResource(
-  type: Exclude<Resource['type'], 'flagship'>,
+  type: Exclude<Resource['type'], 'flagship' | 'artifacts'>,
   accountId: string,
   apiToken: string,
   resourceName: string,

@@ -83,6 +83,10 @@ export async function readCloudflareEnvelope<T>(
   method: string,
   url: string,
 ): Promise<CfApiResult<T>> {
+  // Some routes, such as deleting an Artifacts namespace, succeed with no envelope.
+  if (response.status === 204) {
+    return { success: true, errors: [], result: null as T };
+  }
   const text = await response.text();
   let body: unknown;
   try {
@@ -1007,5 +1011,107 @@ export async function purgeZoneCache(
       method: 'POST',
       body: JSON.stringify({ files: batch }),
     });
+  }
+}
+
+// --- Artifacts ---
+
+function artifactsNamespaceUrl(accountId: string, namespace: string): string {
+  return `${CF_API_BASE}/${accountId}/artifacts/namespaces/${encodeURIComponent(namespace)}`;
+}
+
+/** Deletes a repository, token or namespace, ignoring one that is already gone. */
+async function deleteArtifactsObject(url: string, apiToken: string): Promise<void> {
+  try {
+    await cfFetchEnvelope<null>(url, apiToken, { method: 'DELETE' });
+  } catch (error) {
+    if (!(error instanceof CloudflareApiError && error.status === 404)) {
+      throw error;
+    }
+  }
+}
+
+/** Every repository name in a namespace; none when the namespace was never used. */
+export async function listArtifactsRepoNames(
+  accountId: string,
+  apiToken: string,
+  namespace: string,
+): Promise<Array<string>> {
+  const names: Array<string> = [];
+  let cursor: string | null | undefined;
+  do {
+    const query = new URLSearchParams({ limit: '200', ...(cursor ? { cursor } : {}) });
+    let page: CfApiResult<ReadonlyArray<{ name: string }> | null>;
+    try {
+      page = await cfFetchEnvelope<ReadonlyArray<{ name: string }> | null>(
+        `${artifactsNamespaceUrl(accountId, namespace)}/repos?${query}`,
+        apiToken,
+      );
+    } catch (error) {
+      // Artifacts creates a namespace on its first repository, so a project that never made
+      // one has no namespace to list.
+      if (error instanceof CloudflareApiError && error.status === 404) {
+        return names;
+      }
+      throw error;
+    }
+    const repos = page.result ?? [];
+    for (const repo of repos) {
+      names.push(repo.name);
+    }
+    cursor = repos.length > 0 ? page.result_info?.cursor : null;
+  } while (cursor);
+  return names;
+}
+
+/**
+ * Deletes every repository in a project's namespace, then the namespace. Cloudflare deletes
+ * repositories asynchronously and refuses to delete a namespace that still holds one (409), so
+ * that error leaves the cleanup job to retry once the deletions finish.
+ */
+export async function deleteArtifactsNamespace(
+  accountId: string,
+  apiToken: string,
+  namespace: string,
+): Promise<void> {
+  const base = artifactsNamespaceUrl(accountId, namespace);
+  for (const name of await listArtifactsRepoNames(accountId, apiToken, namespace)) {
+    await deleteArtifactsObject(`${base}/repos/${encodeURIComponent(name)}`, apiToken);
+  }
+  await deleteArtifactsObject(base, apiToken);
+}
+
+/** Revokes every active Git token on every repository in a project's namespace. */
+export async function revokeArtifactsNamespaceTokens(
+  accountId: string,
+  apiToken: string,
+  namespace: string,
+): Promise<void> {
+  const base = artifactsNamespaceUrl(accountId, namespace);
+  for (const name of await listArtifactsRepoNames(accountId, apiToken, namespace)) {
+    const ids: Array<string> = [];
+    for (let page = 1, pages = 1; page <= pages; page++) {
+      const query = new URLSearchParams({ state: 'active', per_page: '100', page: String(page) });
+      let listed: CfApiResult<ReadonlyArray<{ id: string }> | null>;
+      try {
+        listed = await cfFetchEnvelope<ReadonlyArray<{ id: string }> | null>(
+          `${base}/repos/${encodeURIComponent(name)}/tokens?${query}`,
+          apiToken,
+        );
+      } catch (error) {
+        // Deleted after the repository list was read.
+        if (error instanceof CloudflareApiError && error.status === 404) {
+          break;
+        }
+        throw error;
+      }
+      for (const token of listed.result ?? []) {
+        ids.push(token.id);
+      }
+      pages = listed.result_info?.total_pages ?? 1;
+    }
+    for (const id of ids) {
+      await deleteArtifactsObject(`${base}/tokens/${encodeURIComponent(id)}`, apiToken);
+    }
   }
 }

@@ -19,6 +19,36 @@ import { holdDeletedProjectNames } from './projects.ts';
 
 // --- Resources ---
 
+/**
+ * Queues the revocation of every active Git token in the project's Artifacts namespaces, so a
+ * previous owner's tokens stop working after a transfer. Call inside the transfer's transaction;
+ * a pending job already covers a second transfer, because it revokes whatever is active when it
+ * runs.
+ */
+export async function requestArtifactsTokenRevocation(
+  tx: DbOrTx,
+  projectId: string,
+): Promise<void> {
+  const namespaces = await tx
+    .select({ namespace: resources.cf_id })
+    .from(resources)
+    .where(and(eq(resources.project_id, projectId), eq(resources.type, 'artifacts')));
+  if (namespaces.length === 0) {
+    return;
+  }
+  await tx
+    .insert(projectCleanupJobs)
+    .values(
+      namespaces.map(({ namespace }) => ({
+        target: `artifacts-tokens:${projectId}:${namespace}`,
+        project_id: projectId,
+        kind: 'artifacts-tokens' as const,
+        payload: { namespace },
+      })),
+    )
+    .onConflictDoNothing();
+}
+
 export async function createResource(
   db: Db,
   projectId: string,

@@ -63,6 +63,7 @@ import { METERED_USAGE_KINDS } from '../usage-metered.ts';
 import { cleanupProjectZeroTrust } from '../zero-trust/project.ts';
 import {
   CloudflareApiError,
+  deleteArtifactsNamespace,
   deleteCustomHostname,
   deleteD1Database,
   deleteFlagshipApp,
@@ -70,6 +71,7 @@ import {
   deleteKVNamespace,
   deleteQueue,
   deleteR2Bucket,
+  revokeArtifactsNamespaceTokens,
 } from './cloudflare-api.ts';
 import {
   deleteContainerApplicationIdempotent,
@@ -106,6 +108,8 @@ function deleteCloudflareResource(
       throw new Error('Custom Durable Object deletion requires project ownership verification.');
     case 'container':
       return deleteContainerApplicationIdempotent(accountId, apiToken, resource.cf_id);
+    case 'artifacts':
+      return deleteArtifactsNamespace(accountId, apiToken, resource.cf_id);
     default:
       resourceType satisfies never;
       throw new Error(`Unsupported resource type: ${resourceType}`);
@@ -167,6 +171,7 @@ const RETRYABLE_CLEANUP_JOB_KINDS = [
   'cron',
   'custom-hostname',
   'project-ingress',
+  'artifacts-tokens',
 ] as const satisfies ReadonlyArray<ProjectCleanupJobInput['kind']>;
 
 async function executeCleanupJob(
@@ -240,6 +245,13 @@ async function executeCleanupJob(
         installationId: jobValue(job, 'installationId'),
         aliasKey: jobValue(job, 'aliasKey'),
       });
+      return;
+    case 'artifacts-tokens':
+      await revokeArtifactsNamespaceTokens(
+        env.CF_ACCOUNT_ID,
+        env.CF_API_TOKEN,
+        jobValue(job, 'namespace'),
+      );
       return;
     default:
       throw new Error(`unknown cleanup job kind: ${String((job as { kind: string }).kind)}`);
