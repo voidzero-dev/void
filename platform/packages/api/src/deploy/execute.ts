@@ -1390,49 +1390,69 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
     };
     const admit = () => context.get('db').transaction(admission);
     let attempt = await admit();
-    // A takeover that cannot promote its cutover after its last attempt
-    // switches to compensation, which gets attempts of its own.
-    while ('takeover' in attempt && attempt.takeover !== undefined) {
-      const claimed = attempt.takeover;
-      takeover = claimed;
-      attempt = await finishAfterHostMoves(
-        async () => {
-          try {
-            await moveDurableObjectHosts(
-              context.env,
-              context.get('db'),
-              projectId,
-              claimed.target,
-              {
-                deadline: claimed.deadline,
-                owns: async () => {
-                  if (
-                    !(await holdsDeploymentCompensation(
-                      context.get('db'),
-                      claimed.deploymentId,
-                      claimed.claim,
-                    ))
-                  ) {
-                    throw new Error('The cutover takeover lost its claim.');
-                  }
+    try {
+      // A takeover that cannot promote its cutover after its last attempt
+      // switches to compensation, which gets attempts of its own.
+      while ('takeover' in attempt && attempt.takeover !== undefined) {
+        const claimed = attempt.takeover;
+        takeover = claimed;
+        attempt = await finishAfterHostMoves(
+          async () => {
+            try {
+              await moveDurableObjectHosts(
+                context.env,
+                context.get('db'),
+                projectId,
+                claimed.target,
+                {
+                  deadline: claimed.deadline,
+                  owns: async () => {
+                    if (
+                      !(await holdsDeploymentCompensation(
+                        context.get('db'),
+                        claimed.deploymentId,
+                        claimed.claim,
+                      ))
+                    ) {
+                      throw new Error('The cutover takeover lost its claim.');
+                    }
+                  },
                 },
-              },
-            );
-          } catch (error) {
-            // A move that failed or lost its acknowledgement may still have
-            // landed. The admission under the lock reads every host again.
-            logger.warn('precheck', 'durable_object_restore_failed', {
-              deploymentId: claimed.deploymentId,
-              err: error instanceof Error ? error.message : String(error),
-            });
-          }
-        },
-        (lastAttempt) => {
-          lastHostAttempt = lastAttempt;
-          return admit();
-        },
-        { deploymentId: claimed.deploymentId, deadline: claimed.deadline },
-      );
+              );
+            } catch (error) {
+              // A move that failed or lost its acknowledgement may still have
+              // landed. The admission under the lock reads every host again.
+              logger.warn('precheck', 'durable_object_restore_failed', {
+                deploymentId: claimed.deploymentId,
+                err: error instanceof Error ? error.message : String(error),
+              });
+            }
+          },
+          (lastAttempt) => {
+            lastHostAttempt = lastAttempt;
+            return admit();
+          },
+          { deploymentId: claimed.deploymentId, deadline: claimed.deadline },
+        );
+      }
+    } finally {
+      // Every host move of the takeover has settled. However the admission
+      // ended, a retry may take the deployment over at once rather than once
+      // the claim is stale. A finished takeover, or one another request took
+      // over, keeps its row.
+      if (takeover) {
+        const released = takeover;
+        await releaseDeploymentCompensation(
+          context.get('db'),
+          released.deploymentId,
+          released.claim,
+        ).catch((error: unknown) => {
+          logger.warn('precheck', 'cutover_takeover_release_failed', {
+            deploymentId: released.deploymentId,
+            err: error instanceof Error ? error.message : String(error),
+          });
+        });
+      }
     }
     precheckResult = attempt;
   } catch (err) {

@@ -4552,6 +4552,98 @@ describe('managed native Durable Objects', () => {
         expect(currentRelease(worker)).toBe(winner.id);
       });
 
+      /**
+       * Abandon a deploy of one class with its host on the new release and its
+       * compensation stale, so the next deploy takes it over. `onMovedBack`
+       * runs once the takeover has moved the host back to the first release.
+       */
+      async function abandonCompensation(onMovedBack: () => Promise<void> | void) {
+        const worker = await durableObjectWorkerName(project.id, binding.className);
+        const first = await deploy();
+        const upload = holdHostUpload(worker, 'after');
+        const abandoned = deploy('two');
+        await vi.waitFor(() => expect(upload.reached).toBe(true));
+        const abandonedId = String(currentRelease(worker));
+        await env.db
+          .update(deployments)
+          .set({
+            status: 'compensating',
+            updated_at: new Date(Date.now() - CUTOVER_RECOVERY_STALE_MS - 1).toISOString(),
+          })
+          .where(eq(deployments.id, abandonedId));
+        const stubbed = globalThis.fetch;
+        let movedBack = false;
+        vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+          const response = await stubbed(input, init);
+          if (
+            !movedBack &&
+            init?.method === 'PUT' &&
+            urlOf(input).endsWith(`/scripts/${worker}`) &&
+            currentRelease(worker) === first.id
+          ) {
+            movedBack = true;
+            await onMovedBack();
+          }
+          return response;
+        });
+        return {
+          worker,
+          abandonedId,
+          finish: async () => {
+            upload.release();
+            await abandoned;
+          },
+        };
+      }
+
+      it('lets an immediate retry take over a cutover whose admission failed after the host moves', async () => {
+        // One Workers KV read fails in the admission after the moves settle.
+        let failRead = false;
+        const abandoned = await abandonCompensation(() => {
+          failRead = true;
+        });
+        const get = env.ROUTING.get.bind(env.ROUTING) as (...args: Array<unknown>) => unknown;
+        vi.spyOn(env.ROUTING, 'get').mockImplementation(((...args: Array<unknown>) => {
+          if (failRead) {
+            failRead = false;
+            return Promise.reject(new Error('KV GET failed: 503 Service Unavailable'));
+          }
+          return get(...args);
+        }) as never);
+
+        const failed = await deploy('three');
+
+        expect(failed.response.status).toBe(500);
+        vi.mocked(env.ROUTING.get).mockRestore();
+        const retried = await deploy('four');
+        expect(retried.response.status).toBe(200);
+        expect(retried.id).toBeDefined();
+        expect((await getDeployment(env.db, abandoned.abandonedId))?.status).toBe('failed');
+        expect(currentRelease(abandoned.worker)).toBe(retried.id);
+        await abandoned.finish();
+      });
+
+      it('lets an immediate retry take over a cutover once its suspended owner is reinstated', async () => {
+        // The owner is suspended while the takeover moves hosts back.
+        const abandoned = await abandonCompensation(async () => {
+          await env.db
+            .update(users)
+            .set({ suspended_reason: 'operator_review' })
+            .where(eq(users.id, user.id));
+        });
+
+        const denied = await deploy('three');
+
+        expect(denied.response.status).toBe(403);
+        await env.db.update(users).set({ suspended_reason: null }).where(eq(users.id, user.id));
+        const retried = await deploy('four');
+        expect(retried.response.status).toBe(200);
+        expect(retried.id).toBeDefined();
+        expect((await getDeployment(env.db, abandoned.abandonedId))?.status).toBe('failed');
+        expect(currentRelease(abandoned.worker)).toBe(retried.id);
+        await abandoned.finish();
+      });
+
       it('compensates an abandoned cutover whose hosts never reach it after the last attempt', async () => {
         const first = await deploy('one', [binding, counter]);
         const workers = await Promise.all(
