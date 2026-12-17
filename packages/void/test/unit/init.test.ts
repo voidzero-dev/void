@@ -15,10 +15,12 @@ import Module from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
+import astroCloudflare from '@astrojs/cloudflare/package.json' with { type: 'json' };
 import { isRecord } from '@void/deploy-core';
 import { toSlash } from 'pathslash';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { parse as parseYaml } from 'yaml';
+import { ASTRO_CONFIG } from '../../src/cli/astro-config-patch.ts';
 import { InitReport } from '../../src/cli/init-report.ts';
 import {
   detectProjectState,
@@ -1624,6 +1626,41 @@ function expectVoidDeclared(root: string): void {
     pkg.devDependencies?.void ?? pkg.dependencies?.void ?? pkg.peerDependencies?.void;
   expect(typeof voidSpec).toBe('string');
   expect(voidSpec.length).toBeGreaterThan(0);
+}
+
+const STANDARD_ASTRO_CONFIG =
+  "import { defineConfig } from 'astro/config';\n\nexport default defineConfig({});\n";
+const ASTRO_ADAPTER = astroCloudflare.name;
+/** The oldest Astro that the bundled adapter release runs on. */
+const SUPPORTED_ASTRO = /\d+\.\d+\.\d+/.exec(astroCloudflare.peerDependencies.astro)?.[0] ?? '';
+
+type AstroApp = {
+  /** The packages in `node_modules`, as an install leaves them. */
+  installed?: Record<string, string>;
+  /** The range of Astro that package.json asks for. */
+  astro?: string;
+  devDependencies?: Record<string, string>;
+  build?: string;
+  /** The content of `astro.config.mjs`, or an empty string for an app without one. */
+  config?: string;
+};
+
+function writeAstroApp(root: string, app: AstroApp): void {
+  const manifest = {
+    name: 'astro-app',
+    private: true,
+    scripts: { build: app.build ?? 'astro build' },
+    dependencies: { astro: app.astro ?? `^${SUPPORTED_ASTRO}` },
+    devDependencies: app.devDependencies,
+  };
+  writeFileSync(join(root, 'package.json'), JSON.stringify(manifest, null, 2) + '\n');
+  for (const [name, version] of Object.entries(app.installed ?? { astro: SUPPORTED_ASTRO })) {
+    mkdirSync(join(root, 'node_modules', name), { recursive: true });
+    writeFileSync(join(root, 'node_modules', name, 'package.json'), JSON.stringify({ version }));
+  }
+  if (app.config !== '') {
+    writeFileSync(join(root, 'astro.config.mjs'), app.config ?? STANDARD_ASTRO_CONFIG);
+  }
 }
 
 function writeExistingAstroProject(root: string): void {
@@ -3410,13 +3447,150 @@ jobs:
       expect(pkg.devDependencies.vite).toBeUndefined();
       expect(existsSync(join(root, 'vite.config.ts'))).toBe(false);
       expect(mockNote).toHaveBeenCalledWith(
-        expect.stringContaining('Add `voidPlugin()` to the Astro Vite plugins option'),
+        expect.stringContaining('add the adapter and `voidPlugin()`'),
         'Manual Astro config step',
       );
       expect(mockNote).toHaveBeenCalledWith(
         expect.stringContaining('vite: { plugins: [voidPlugin()] }'),
         'Manual Astro config step',
       );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    ['sets up the config of an Astro app', STANDARD_ASTRO_CONFIG],
+    ['adds the adapter that a complete Astro config needs', ASTRO_CONFIG],
+  ])('%s, with the packages of the Cloudflare adapter', async (_, config) => {
+    const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+    try {
+      writeAstroApp(root, { config });
+      mockSelect.mockResolvedValueOnce('none');
+      mockConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
+
+      await runInitCommand(root);
+
+      const written = readFileSync(join(root, 'astro.config.mjs'), 'utf8');
+      expect(written).toContain("adapter: cloudflare({ configPath: './.void-wrangler.jsonc' })");
+      expect(written).toContain('vite: { plugins: [voidPlugin()] }');
+      expect(JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).devDependencies).toEqual({
+        void: expect.any(String),
+        [ASTRO_ADAPTER]: `^${astroCloudflare.version}`,
+        wrangler: astroCloudflare.peerDependencies.wrangler,
+      });
+      expect(mockNote).not.toHaveBeenCalledWith(expect.anything(), 'Manual Astro config step');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  const installedAdapter = { astro: SUPPORTED_ASTRO, [ASTRO_ADAPTER]: astroCloudflare.version };
+  const declaredAdapter = { [ASTRO_ADAPTER]: `^${astroCloudflare.version}` };
+  it.each<[string, AstroApp]>([
+    ['its Astro is older than the adapter runs on', { installed: { astro: '1.0.0' } }],
+    ['its Astro is a prerelease', { installed: { astro: `${SUPPORTED_ASTRO}-beta.1` } }],
+    [
+      'package.json asks for a range of Astro that init does not read',
+      { astro: '>=1.0.0-beta.0 <1.1.0' },
+    ],
+    [
+      'package.json asks for such a range, and no Astro is installed',
+      { installed: {}, astro: `^${SUPPORTED_ASTRO}+build.1 || ^1.0.0` },
+    ],
+    [
+      'package.json asks for another major of the adapter',
+      { installed: installedAdapter, devDependencies: { [ASTRO_ADAPTER]: '^999.0.0' } },
+    ],
+    [
+      'package.json asks for a tag of the adapter',
+      { installed: installedAdapter, devDependencies: { [ASTRO_ADAPTER]: 'latest' } },
+    ],
+    [
+      'another major of the adapter is installed',
+      {
+        installed: { ...installedAdapter, [ASTRO_ADAPTER]: '999.0.0' },
+        devDependencies: declaredAdapter,
+      },
+    ],
+    [
+      'its Wrangler is older than the adapter runs on',
+      {
+        installed: { astro: SUPPORTED_ASTRO, wrangler: '1.0.0' },
+        devDependencies: { wrangler: '^1.0.0' },
+      },
+    ],
+    [
+      'a script passes another config to Astro, whatever the config in the root holds',
+      {
+        installed: installedAdapter,
+        devDependencies: declaredAdapter,
+        build: 'astro build "--config=site.config.mjs"',
+        config: ASTRO_CONFIG,
+      },
+    ],
+    ['a script passes another root to Astro', { build: 'astro check && astro build --root site' }],
+    ['it has no config file', { config: '' }],
+    [
+      'its adapter is not in the standard form',
+      {
+        installed: installedAdapter,
+        devDependencies: declaredAdapter,
+        config: `import cloudflare from '${ASTRO_ADAPTER}';\n${STANDARD_ASTRO_CONFIG.replace('{}', '{ adapter: cloudflare(globalThis.options) }')}`,
+      },
+    ],
+  ])('prints the manual Astro step and leaves the config of an app when %s', async (_, app) => {
+    const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const configPath = join(root, 'astro.config.mjs');
+    try {
+      writeAstroApp(root, app);
+      const config = existsSync(configPath) ? readFileSync(configPath, 'utf8') : undefined;
+      mockSelect.mockResolvedValueOnce('none');
+      mockConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
+
+      await runInitCommand(root);
+
+      expect(existsSync(configPath) ? readFileSync(configPath, 'utf8') : undefined).toBe(config);
+      expect(JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).devDependencies).toEqual({
+        ...app.devDependencies,
+        void: expect.any(String),
+      });
+      expect(mockNote).toHaveBeenCalledWith(
+        expect.stringContaining(ASTRO_CONFIG.trimEnd()),
+        'Manual Astro config step',
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('installs the adapter of an Astro app that has the setup, and adds nothing', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+    try {
+      // An earlier run added the adapter and Wrangler without an install: init goes by their
+      // ranges, which start at releases that fit.
+      const devDependencies = {
+        ...declaredAdapter,
+        wrangler: astroCloudflare.peerDependencies.wrangler,
+        void: '*',
+      };
+      writeAstroApp(root, {
+        installed: { astro: SUPPORTED_ASTRO, void: '1.0.0' },
+        devDependencies,
+        config: '',
+      });
+      writeFileSync(join(root, 'astro.config.ts'), ASTRO_CONFIG);
+      mockSelect.mockResolvedValueOnce('none');
+      mockConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
+
+      await runInitCommand(root);
+
+      expect(readFileSync(join(root, 'astro.config.ts'), 'utf8')).toBe(ASTRO_CONFIG);
+      expect(JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).devDependencies).toEqual(
+        devDependencies,
+      );
+      expect(mockSpawnSync).toHaveBeenCalledWith('npm', ['install'], expect.anything());
+      expect(mockNote).not.toHaveBeenCalledWith(expect.anything(), 'Manual Astro config step');
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

@@ -2,6 +2,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { parseArgs } from 'node:util';
+import astroCloudflare from '@astrojs/cloudflare/package.json' with { type: 'json' };
 import { isRecord } from '@void/deploy-core';
 import type { PlatformDiscoveryDocument } from '@void/platform';
 import { parse } from 'jsonc-parser';
@@ -50,6 +51,7 @@ import {
 import type { PackageManager } from '../shared/package-managers.ts';
 import { findViteConfig } from '../shared/vite-config.ts';
 import { detectAgents, getOwnVersion, getPackageDir } from './agents.ts';
+import { ASTRO_CONFIG, patchAstroConfig } from './astro-config-patch.ts';
 import { connectCloudflare } from './cloudflare-connect.ts';
 import { maybeSetupDeployProject } from './deploy-setup.ts';
 import { maybeScaffoldEnvTs } from './env-scaffold.ts';
@@ -65,6 +67,7 @@ import { discoverPlatform, saveDiscoveredPlatform } from './platform-cmd.ts';
 import { formatProjectCommand } from './preset.ts';
 import { readDeploymentPlatform, readProjectConfig, writeDeploymentPlatform } from './project.ts';
 import type { DeploymentPlatform } from './project.ts';
+import { parseVersion, satisfiesRange } from './runtime-support.ts';
 import { runBehindSpinner } from './subprocess.ts';
 import {
   createPagesStarterTemplate,
@@ -2272,7 +2275,7 @@ function scaffoldPagesApp(
 function ensureExistingProjectPackage(
   root: string,
   report: InitReport,
-  options: { plainViteSetup?: boolean } = {},
+  options: { plainViteSetup?: boolean; devDependencies?: Record<string, string> } = {},
 ): boolean {
   const packageJsonPath = join(root, 'package.json');
   const voidSpec = resolveScaffoldDependencySpec(root, 'void', getOwnVersion());
@@ -2340,6 +2343,14 @@ function ensureExistingProjectPackage(
     dependencyAdded = true;
     addedPackages.push('vite');
   }
+  for (const [name, spec] of Object.entries(options.devDependencies ?? {})) {
+    if (!hasPackageDependency(pkg, name, DEPENDENCY_FIELDS)) {
+      devDependencies[name] = spec;
+      changed = true;
+      dependencyAdded = true;
+      addedPackages.push(name);
+    }
+  }
 
   if (isPnpmProject(root, pkg)) {
     ensurePnpmAllowBuilds(root, pkg, report);
@@ -2386,12 +2397,11 @@ function noteManualViteConfigSetup(configPath?: string): void {
 function noteManualFrameworkConfigSetup(framework: DetectedFramework): void {
   if (framework.name === 'astro') {
     note(
-      `Detected Astro. Void init does not patch astro.config.* automatically.\n\n` +
-        `Add \`voidPlugin()\` to the Astro Vite plugins option:\n\n` +
-        `import { voidPlugin } from "void";\n\n` +
-        `export default defineConfig({\n` +
-        `  vite: { plugins: [voidPlugin()] },\n` +
-        `});`,
+      `Void init could not finish the Astro setup, so complete it by hand.\n\n` +
+        `Void works with \`${astroCloudflare.name}@${ASTRO_ADAPTER_MAJOR}\`, which needs Astro ${astroCloudflare.peerDependencies.astro}.\n` +
+        `Install it as a dev dependency, then add the adapter and \`voidPlugin()\`\n` +
+        `to the config that your app loads:\n\n` +
+        ASTRO_CONFIG.trimEnd(),
       'Manual Astro config step',
     );
     return;
@@ -2483,12 +2493,92 @@ function ensureExistingProjectViteConfig(
   report.updated(configPath, 'added voidPlugin()');
 }
 
+/** Astro loads the first of these that the project root holds. */
+const ASTRO_CONFIG_FILES = ['mjs', 'js', 'ts', 'mts'].map((ext) => `astro.config.${ext}`);
+/** Void reads the options and the build output of this adapter major, and of no other. */
+const ASTRO_ADAPTER_MAJOR = astroCloudflare.version.split('.')[0];
+/** The tested adapter release, and the Wrangler that it loads: not every package manager installs a peer. */
+const ASTRO_ADAPTER_DEPENDENCIES = {
+  [astroCloudflare.name]: `^${astroCloudflare.version}`,
+  wrangler: astroCloudflare.peerDependencies.wrangler,
+};
+
+/**
+ * Whether the project runs on a stable release of `name` in `range`, and an install keeps it
+ * there. `spec` is what package.json asks for, and has to be a version or a caret range: another
+ * range, a tag or a catalog entry can bring a release that init does not know. The project runs
+ * on the installed release, which has to be in `spec`, or without an install on that version.
+ */
+function releaseFits(root: string, name: string, range: string, spec = ''): boolean {
+  const directory = findInstalledPackage(name, root);
+  const [, caret, wanted = ''] = /^(\^?)(\d+\.\d+\.\d+)$/.exec(spec) ?? [];
+  const release = directory ? String(readPackageJson(directory)?.version) : wanted;
+  const version = release.includes('-') ? null : parseVersion(release);
+  if (version === null || !satisfiesRange(version, range)) {
+    return false;
+  }
+  return release === wanted || (caret === '^' && satisfiesRange(version, spec));
+}
+
+/**
+ * Whether init can tell that the app loads the Astro config in its root, on packages that the
+ * adapter runs on. A script can pass another config or root to Astro.
+ */
+function canSetUpAstroAdapter(root: string): boolean {
+  const pkg = readPackageJson(root) ?? {};
+  const peers = astroCloudflare.peerDependencies;
+  const declared = getPackageDependencies(pkg, DEPENDENCY_FIELDS);
+  const fits = (name: string, range: string) => releaseFits(root, name, range, declared[name]);
+  const otherConfig = Object.values(asRecord(pkg.scripts) ?? {}).some(
+    (script) => typeof script === 'string' && /\bastro\b.*--(config|root)\b/.test(script),
+  );
+  return (
+    !otherConfig &&
+    fits('astro', peers.astro) &&
+    (!(astroCloudflare.name in declared) ||
+      fits(astroCloudflare.name, `^${ASTRO_ADAPTER_MAJOR}.0.0`)) &&
+    (!('wrangler' in declared) || fits('wrangler', peers.wrangler))
+  );
+}
+
+/**
+ * Add the Cloudflare adapter and `voidPlugin()` to an Astro app. The plugin fails every request
+ * without the adapter, so init writes the whole setup or prints the manual step.
+ * Returns whether the project needs an install: for an added dependency, or for the adapter of
+ * the setup when an earlier run left it out.
+ */
+function setupExistingAstroProject(
+  root: string,
+  report: InitReport,
+  framework: DetectedFramework,
+): boolean {
+  const file = ASTRO_CONFIG_FILES.find((candidate) => existsSync(join(root, candidate)));
+  const original = file ? readFileSync(join(root, file), 'utf8') : '';
+  const patched = file ? patchAstroConfig(file, original) : undefined;
+  const updated = canSetUpAstroAdapter(root) ? patched : undefined;
+  const dependencyAdded = ensureExistingProjectPackage(root, report, {
+    plainViteSetup: false,
+    devDependencies: updated === undefined ? {} : ASTRO_ADAPTER_DEPENDENCIES,
+  });
+  if (!file || updated === undefined) {
+    noteManualFrameworkConfigSetup(framework);
+  } else if (updated !== original) {
+    writeFileSync(join(root, file), updated);
+    report.updated(file, 'set up the Cloudflare adapter and voidPlugin()');
+  }
+  const adapterMissing = updated !== undefined && !findInstalledPackage(astroCloudflare.name, root);
+  return dependencyAdded || adapterMissing;
+}
+
 /** Returns whether a dependency was added. */
 function setupExistingProject(
   root: string,
   report: InitReport,
   framework?: DetectedFramework,
 ): boolean {
+  if (framework?.name === 'astro') {
+    return setupExistingAstroProject(root, report, framework);
+  }
   const dependencyAdded = ensureExistingProjectPackage(root, report, {
     plainViteSetup: framework?.class !== 'c',
   });
@@ -2874,7 +2964,10 @@ async function runInitSteps(root: string, report: InitReport, initArgs?: InitArg
   if (framework) {
     setupWranglerConfig(root, framework, report);
   }
-  if (!hadTypedConfig) {
+  // The Astro setup above has written the adapter's path, or has printed the manual step for a
+  // config that init does not edit.
+  const astroConfigHandled = !targeted && !didScaffoldStarter && framework?.name === 'astro';
+  if (!hadTypedConfig && !astroConfigHandled) {
     migrateFrameworkAdapterPaths(root);
   }
 
