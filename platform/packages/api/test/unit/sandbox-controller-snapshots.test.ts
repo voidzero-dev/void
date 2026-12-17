@@ -87,7 +87,13 @@ export class Native extends SandboxController {
   record() { return { starts: this.starts, running: this.#native.running }; }
   failNext() { this.failSnapshot = true; }
   slowNext() { this.slowSnapshot = true; }
-  async idle() { await this.alarm(); return this.record(); }
+  async idle() {
+    // The alarm stops a sandbox only once its inactivity timeout has passed,
+    // and the Workers clock only moves across I/O: let that time pass first.
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await this.alarm();
+    return this.record();
+  }
 }
 export class SandboxService extends Service {
   constructor(ctx, env) { super(ctx, { ...env, __VOID_SANDBOX_CONTROL: control }); }

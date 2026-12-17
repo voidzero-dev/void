@@ -359,6 +359,9 @@ export function stubbed(Base, envFor = (env) => env) {
     get container() { return this.#native; }
     async check() { await this.alarm(); return this.invoke('running', []); }
     async idle() {
+      // The alarm stops a sandbox only once its inactivity timeout has passed,
+      // and the Workers clock only moves across I/O: let that time pass first.
+      await new Promise((resolve) => setTimeout(resolve, 5));
       await this.alarm();
       return { running: this.#native.running, snapshot: 'snap-' + platform.taken };
     }
