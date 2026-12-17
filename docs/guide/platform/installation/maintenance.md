@@ -274,6 +274,8 @@ Keep the earlier runtime files if you need rollback. If the installed version is
 
 Once an installation runs a release whose dispatch deletes every forged `Void-` header, Void refuses a rollback or `upgrade --runtime` to a runtime from before it. Projects deployed since then rely on dispatch to delete those headers, so an older dispatch would let forged ones reach them. See [HTTP Headers](../../../reference/headers.md#trust-levels). Roll forward with `void platform upgrade` instead.
 
+This restriction holds only while everyone managing the installation uses a Void CLI that knows about it. Before you upgrade to that release, update the CLI on every machine and CI job that manages the installation. An older CLI allows these rollbacks, and when it saves the installation's state it drops the record of the release. A current CLI still refuses a rollback afterwards, because it also checks the installed runtime, but it no longer refuses `upgrade --runtime` to an earlier runtime.
+
 Do not roll back to 0.26.0 or earlier after upgrading to a later release. Void does not refuse this rollback, but those releases reject the credentials that later releases give your apps. Every project deployed or rotated since the upgrade loses AI, email, ISR revalidation, remote D1, KV, and R2, and prerendering until you upgrade again. If you have rolled back that far, upgrade again, then run `void platform system rotate-proxy-tokens --all --yes` and check with `--plan` until nothing is pending or failed.
 
 Rolling back can restore prompt and response logging:

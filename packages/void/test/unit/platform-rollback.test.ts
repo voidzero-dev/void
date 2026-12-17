@@ -1,6 +1,7 @@
 import {
   createPlatformDeploymentManifest,
   createPlatformInstallationManifest,
+  parsePlatformInstallationManifest,
 } from '@void/platform';
 import type { PlatformRuntime, PlatformRuntimeMigration } from '@void/platform/installer';
 import { describe, expect, it } from 'vite-plus/test';
@@ -497,5 +498,33 @@ describe('platform post-success rollback', () => {
     expect(() =>
       assertPlatformRollbackCompatibility(installation, stripping, source),
     ).not.toThrow();
+  });
+
+  it('refuses a runtime below the source runtime header strip when an older CLI dropped the field', () => {
+    const target = runtime({
+      digest: 'a'.repeat(64),
+      migrations: [firstMigration],
+      platformVersion: '1.0.0',
+      schemaDigest: 'c'.repeat(64),
+    });
+    const source = runtime({
+      digest: 'b'.repeat(64),
+      headerStrip: 1,
+      migrations: [firstMigration],
+      platformVersion: '1.1.0',
+      rollbackSafeFrom: [{ platformVersion: '1.0.0', schemaDigest: 'c'.repeat(64) }],
+      schemaDigest: 'c'.repeat(64),
+    });
+    // An admin CLI from before the field rewrote the checkpoint without it.
+    const checkpoint = installed(source);
+    const installation = parsePlatformInstallationManifest({
+      ...checkpoint,
+      safetyProtocols: { sandboxDrain: checkpoint.safetyProtocols.sandboxDrain },
+    });
+    expect(installation.safetyProtocols.headerStrip).toBe(0);
+
+    expect(() => assertPlatformRollbackCompatibility(installation, target, source)).toThrow(
+      'predates dispatch stripping forged Void- headers',
+    );
   });
 });
