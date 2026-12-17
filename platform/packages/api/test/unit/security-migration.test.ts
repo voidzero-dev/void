@@ -1,5 +1,4 @@
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
@@ -14,8 +13,8 @@ const MIGRATION = '0065_security_audits';
 
 type JournalEntry = { idx: number; tag: string };
 
-function readMigration(tag: string): string {
-  return readFileSync(resolve(root, `${tag}.sql`), 'utf8');
+async function readMigration(tag: string): Promise<string> {
+  return readFile(resolve(root, `${tag}.sql`), 'utf8');
 }
 
 // An old runtime keeps working: 0065 only adds tables and leaves every existing column as it was.
@@ -32,7 +31,7 @@ it('applies 0065 on top of 0064 without touching existing columns', async () => 
       if (entry.idx >= 65) {
         break;
       }
-      await db.exec(readMigration(entry.tag));
+      await db.exec(await readMigration(entry.tag));
     }
     const catalog = async () =>
       (
@@ -42,7 +41,7 @@ it('applies 0065 on top of 0064 without touching existing columns', async () => 
       ).rows;
     const before = await catalog();
     const oldTables = new Set(before.map((row) => row.table_name));
-    await db.exec(readMigration(MIGRATION));
+    await db.exec(await readMigration(MIGRATION));
     const after = await catalog();
     expect(after.filter((row) => oldTables.has(row.table_name))).toEqual(before);
     expect(after.some((row) => row.table_name === 'security_scans')).toBe(true);
@@ -81,12 +80,16 @@ it('applies 0070 so a scan can record Selected projects only, and keeps the upgr
     platformVersion: '1.14.0',
     schemaDigest: platformDatabaseSchemaDigest(
       compatibility.lineage,
-      released.map((entry) => ({
-        index: entry.idx,
-        tag: entry.tag,
-        timestampMillis: entry.when,
-        sha256: createHash('sha256').update(readMigration(entry.tag)).digest('hex'),
-      })),
+      await Promise.all(
+        released.map(async (entry) => ({
+          index: entry.idx,
+          tag: entry.tag,
+          timestampMillis: entry.when,
+          sha256: createHash('sha256')
+            .update(await readMigration(entry.tag))
+            .digest('hex'),
+        })),
+      ),
     ),
   });
   const db = new PGlite();
@@ -95,7 +98,7 @@ it('applies 0070 so a scan can record Selected projects only, and keeps the upgr
       if (entry.idx >= 70) {
         break;
       }
-      await db.exec(readMigration(entry.tag));
+      await db.exec(await readMigration(entry.tag));
     }
     await db.exec(
       `INSERT INTO users (id, provider_id, login) VALUES ('owner', '1', 'owner');
@@ -107,7 +110,7 @@ it('applies 0070 so a scan can record Selected projects only, and keeps the upgr
       );
     await insert('before', 'all');
     await expect(insert('early', 'selected')).rejects.toMatchObject({ code: '23514' });
-    await db.exec(readMigration('0070_security_selected_mode'));
+    await db.exec(await readMigration('0070_security_selected_mode'));
     await insert('selected', 'selected');
     for (const mode of ['disabled', 'public', 'all']) {
       await insert(mode, mode);

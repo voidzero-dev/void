@@ -1,5 +1,4 @@
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
@@ -19,14 +18,16 @@ it('adds the email ledger without changing tables used by the previous runtime',
   expect(
     platformDatabaseSchemaDigest(
       compatibility.lineage,
-      previous.map((entry) => ({
-        index: entry.idx,
-        tag: entry.tag,
-        timestampMillis: entry.when,
-        sha256: createHash('sha256')
-          .update(readFileSync(resolve(root, `${entry.tag}.sql`)))
-          .digest('hex'),
-      })),
+      await Promise.all(
+        previous.map(async (entry) => ({
+          index: entry.idx,
+          tag: entry.tag,
+          timestampMillis: entry.when,
+          sha256: createHash('sha256')
+            .update(await readFile(resolve(root, `${entry.tag}.sql`)))
+            .digest('hex'),
+        })),
+      ),
     ),
   ).toBe('6de871d9524b082bba675d0d653ade45f95206895a962fea2b9be4b85d486313');
   const db = new PGlite();

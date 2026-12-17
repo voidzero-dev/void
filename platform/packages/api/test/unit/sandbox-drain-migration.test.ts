@@ -1,5 +1,4 @@
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { getTableConfig } from 'drizzle-orm/pg-core';
@@ -24,14 +23,16 @@ describe('Sandbox drain database compatibility', () => {
     const journal = (await readJson(new URL('meta/_journal.json', drizzleRoot))) as {
       entries: Array<{ idx: number; tag: string; when: number }>;
     };
-    const baselineMigrations = journal.entries
-      .filter((entry) => entry.idx <= 36)
-      .map((entry) => ({
-        index: entry.idx,
-        sha256: sha256(readFileSync(new URL(`${entry.tag}.sql`, drizzleRoot))),
-        tag: entry.tag,
-        timestampMillis: entry.when,
-      }));
+    const baselineMigrations = await Promise.all(
+      journal.entries
+        .filter((entry) => entry.idx <= 36)
+        .map(async (entry) => ({
+          index: entry.idx,
+          sha256: sha256(await readFile(new URL(`${entry.tag}.sql`, drizzleRoot))),
+          tag: entry.tag,
+          timestampMillis: entry.when,
+        })),
+    );
     const baselineDigest = sha256(
       JSON.stringify({ lineage: compatibility.lineage, migrations: baselineMigrations }),
     );

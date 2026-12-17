@@ -1,5 +1,4 @@
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
@@ -28,14 +27,16 @@ it('allows upgrading the 0.21.9 schema to the GitHub connection authority migrat
   expect(previous.at(-1)?.tag).toBe('0051_icy_psylocke');
   const schemaDigest = platformDatabaseSchemaDigest(
     compatibility.lineage,
-    previous.map((entry) => ({
-      index: entry.idx,
-      tag: entry.tag,
-      timestampMillis: entry.when,
-      sha256: createHash('sha256')
-        .update(readFileSync(resolve(root, `${entry.tag}.sql`)))
-        .digest('hex'),
-    })),
+    await Promise.all(
+      previous.map(async (entry) => ({
+        index: entry.idx,
+        tag: entry.tag,
+        timestampMillis: entry.when,
+        sha256: createHash('sha256')
+          .update(await readFile(resolve(root, `${entry.tag}.sql`)))
+          .digest('hex'),
+      })),
+    ),
   );
   expect(schemaDigest).toBe('ac70deb5847c71ece9938edd27e5dbc50ce41e16771926c78e757850baf15bfa');
   expect(compatibility.rollbackSafeFrom).toContainEqual({

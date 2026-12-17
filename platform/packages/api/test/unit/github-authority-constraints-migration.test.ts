@@ -1,5 +1,4 @@
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
@@ -145,14 +144,16 @@ it('allows upgrading the 0.23.0 and 0.24.0 schema to the GitHub authority constr
   expect(previous.at(-1)?.tag).toBe('0056_email_shared_recipients');
   const schemaDigest = platformDatabaseSchemaDigest(
     compatibility.lineage,
-    previous.map((entry) => ({
-      index: entry.idx,
-      tag: entry.tag,
-      timestampMillis: entry.when,
-      sha256: createHash('sha256')
-        .update(readFileSync(resolve(root, `${entry.tag}.sql`)))
-        .digest('hex'),
-    })),
+    await Promise.all(
+      previous.map(async (entry) => ({
+        index: entry.idx,
+        tag: entry.tag,
+        timestampMillis: entry.when,
+        sha256: createHash('sha256')
+          .update(await readFile(resolve(root, `${entry.tag}.sql`)))
+          .digest('hex'),
+      })),
+    ),
   );
   expect(schemaDigest).toBe('3e3458ba1268853dc8e9a887270863557c2a4c5a5210f8615d247bf1f4bf6bcc');
   expect(

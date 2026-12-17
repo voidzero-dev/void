@@ -1,5 +1,4 @@
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { platformDatabaseSchemaDigest } from '@void/platform/installer';
@@ -15,14 +14,16 @@ it('upgrades the OAuth schema without elevating existing grants or changing prod
   const previous = journal.entries.filter((entry) => entry.idx < 60);
   const schemaDigest = platformDatabaseSchemaDigest(
     compatibility.lineage,
-    previous.map((entry) => ({
-      index: entry.idx,
-      tag: entry.tag,
-      timestampMillis: entry.when,
-      sha256: createHash('sha256')
-        .update(readFileSync(resolve(root, entry.tag + '.sql')))
-        .digest('hex'),
-    })),
+    await Promise.all(
+      previous.map(async (entry) => ({
+        index: entry.idx,
+        tag: entry.tag,
+        timestampMillis: entry.when,
+        sha256: createHash('sha256')
+          .update(await readFile(resolve(root, entry.tag + '.sql')))
+          .digest('hex'),
+      })),
+    ),
   );
   for (const platformVersion of ['0.28.0', '1.0.0', '1.1.0']) {
     expect(compatibility.rollbackSafeFrom).toContainEqual({ platformVersion, schemaDigest });
@@ -76,14 +77,16 @@ it('normalizes worker project modes without changing deployment pointers and ret
     platformVersion: '0.22.0',
     schemaDigest: platformDatabaseSchemaDigest(
       compatibility.lineage,
-      previous.map((entry) => ({
-        index: entry.idx,
-        tag: entry.tag,
-        timestampMillis: entry.when,
-        sha256: createHash('sha256')
-          .update(readFileSync(resolve(root, `${entry.tag}.sql`)))
-          .digest('hex'),
-      })),
+      await Promise.all(
+        previous.map(async (entry) => ({
+          index: entry.idx,
+          tag: entry.tag,
+          timestampMillis: entry.when,
+          sha256: createHash('sha256')
+            .update(await readFile(resolve(root, `${entry.tag}.sql`)))
+            .digest('hex'),
+        })),
+      ),
     ),
   });
   const db = await createTestPostgres();
@@ -135,14 +138,16 @@ it('allows rollback to the 0.20.3 schema after adding invitation delivery status
   expect(previous.at(-1)?.tag).toBe('0048_project_teams');
   const schemaDigest = platformDatabaseSchemaDigest(
     compatibility.lineage,
-    previous.map((entry) => ({
-      index: entry.idx,
-      tag: entry.tag,
-      timestampMillis: entry.when,
-      sha256: createHash('sha256')
-        .update(readFileSync(resolve(root, `${entry.tag}.sql`)))
-        .digest('hex'),
-    })),
+    await Promise.all(
+      previous.map(async (entry) => ({
+        index: entry.idx,
+        tag: entry.tag,
+        timestampMillis: entry.when,
+        sha256: createHash('sha256')
+          .update(await readFile(resolve(root, `${entry.tag}.sql`)))
+          .digest('hex'),
+      })),
+    ),
   );
   expect(schemaDigest).toBe('089431e230970d03afa429c102613598e88371155cb693c076002c5d632bb0b6');
   expect(compatibility.rollbackSafeFrom).toContainEqual({
@@ -164,14 +169,16 @@ it('allows rollback to the 0.20.3 schema after adding direct member grants', asy
   expect(previous.at(-1)?.tag).toBe('0049_invitation_delivery_status');
   const schemaDigest = platformDatabaseSchemaDigest(
     compatibility.lineage,
-    previous.map((entry) => ({
-      index: entry.idx,
-      tag: entry.tag,
-      timestampMillis: entry.when,
-      sha256: createHash('sha256')
-        .update(readFileSync(resolve(root, `${entry.tag}.sql`)))
-        .digest('hex'),
-    })),
+    await Promise.all(
+      previous.map(async (entry) => ({
+        index: entry.idx,
+        tag: entry.tag,
+        timestampMillis: entry.when,
+        sha256: createHash('sha256')
+          .update(await readFile(resolve(root, `${entry.tag}.sql`)))
+          .digest('hex'),
+      })),
+    ),
   );
   expect(schemaDigest).toBe('408364e61c4b7d83def4030a1c11e8b9b07fc21dd3bffe6529e1b7d3759979b6');
   expect(compatibility.rollbackSafeFrom).toContainEqual({
@@ -193,14 +200,16 @@ it('allows upgrading the 0.21.2 schema after adding project cleanup jobs', async
   expect(previous.at(-1)?.tag).toBe('0050_project_member_direct_grants');
   const schemaDigest = platformDatabaseSchemaDigest(
     compatibility.lineage,
-    previous.map((entry) => ({
-      index: entry.idx,
-      tag: entry.tag,
-      timestampMillis: entry.when,
-      sha256: createHash('sha256')
-        .update(readFileSync(resolve(root, `${entry.tag}.sql`)))
-        .digest('hex'),
-    })),
+    await Promise.all(
+      previous.map(async (entry) => ({
+        index: entry.idx,
+        tag: entry.tag,
+        timestampMillis: entry.when,
+        sha256: createHash('sha256')
+          .update(await readFile(resolve(root, `${entry.tag}.sql`)))
+          .digest('hex'),
+      })),
+    ),
   );
   expect(schemaDigest).toBe('9a9ae6677b795debd4ffaa20a05f533727063c7a21366310a2fe4b17bd918edd');
   expect(compatibility.rollbackSafeFrom).toContainEqual({
@@ -222,14 +231,16 @@ it('allows upgrading the 0.21.3 through 0.21.9 schema after adding project Zero 
   expect(previous.at(-1)?.tag).toBe('0051_icy_psylocke');
   const schemaDigest = platformDatabaseSchemaDigest(
     compatibility.lineage,
-    previous.map((entry) => ({
-      index: entry.idx,
-      tag: entry.tag,
-      timestampMillis: entry.when,
-      sha256: createHash('sha256')
-        .update(readFileSync(resolve(root, `${entry.tag}.sql`)))
-        .digest('hex'),
-    })),
+    await Promise.all(
+      previous.map(async (entry) => ({
+        index: entry.idx,
+        tag: entry.tag,
+        timestampMillis: entry.when,
+        sha256: createHash('sha256')
+          .update(await readFile(resolve(root, `${entry.tag}.sql`)))
+          .digest('hex'),
+      })),
+    ),
   );
   expect(schemaDigest).toBe('ac70deb5847c71ece9938edd27e5dbc50ce41e16771926c78e757850baf15bfa');
   for (const platformVersion of [
@@ -260,14 +271,16 @@ it('allows upgrading the 0.25.0 and 0.26.0 schema after adding the proxy token g
   expect(previous.at(-1)?.tag).toBe('0057_github_authority_constraints');
   const schemaDigest = platformDatabaseSchemaDigest(
     compatibility.lineage,
-    previous.map((entry) => ({
-      index: entry.idx,
-      tag: entry.tag,
-      timestampMillis: entry.when,
-      sha256: createHash('sha256')
-        .update(readFileSync(resolve(root, `${entry.tag}.sql`)))
-        .digest('hex'),
-    })),
+    await Promise.all(
+      previous.map(async (entry) => ({
+        index: entry.idx,
+        tag: entry.tag,
+        timestampMillis: entry.when,
+        sha256: createHash('sha256')
+          .update(await readFile(resolve(root, `${entry.tag}.sql`)))
+          .digest('hex'),
+      })),
+    ),
   );
   expect(schemaDigest).toBe('7581930465664b7c578518bea54f36a83d20fcc47d9528183419033930d7ff4a');
   expect(
@@ -290,16 +303,18 @@ it('retains rollback to 0.27.0 after adding registered OAuth clients', async () 
   );
   const schemaDigest = platformDatabaseSchemaDigest(
     compatibility.lineage,
-    journal.entries
-      .filter((entry: { idx: number }) => entry.idx < 59)
-      .map((entry: { idx: number; tag: string; when: number }) => ({
-        index: entry.idx,
-        tag: entry.tag,
-        timestampMillis: entry.when,
-        sha256: createHash('sha256')
-          .update(readFileSync(resolve(root, entry.tag + '.sql')))
-          .digest('hex'),
-      })),
+    await Promise.all(
+      journal.entries
+        .filter((entry: { idx: number }) => entry.idx < 59)
+        .map(async (entry: { idx: number; tag: string; when: number }) => ({
+          index: entry.idx,
+          tag: entry.tag,
+          timestampMillis: entry.when,
+          sha256: createHash('sha256')
+            .update(await readFile(resolve(root, entry.tag + '.sql')))
+            .digest('hex'),
+        })),
+    ),
   );
   expect(compatibility.rollbackSafeFrom).toContainEqual({
     platformVersion: '0.27.0',
@@ -318,14 +333,16 @@ it('upgrades the 1.1.11 through 1.2.1 schema to outbound-only email routes', asy
   expect(previous.at(-1)?.tag).toBe('0060_private_previews');
   const schemaDigest = platformDatabaseSchemaDigest(
     compatibility.lineage,
-    previous.map((entry) => ({
-      index: entry.idx,
-      tag: entry.tag,
-      timestampMillis: entry.when,
-      sha256: createHash('sha256')
-        .update(readFileSync(resolve(root, entry.tag + '.sql')))
-        .digest('hex'),
-    })),
+    await Promise.all(
+      previous.map(async (entry) => ({
+        index: entry.idx,
+        tag: entry.tag,
+        timestampMillis: entry.when,
+        sha256: createHash('sha256')
+          .update(await readFile(resolve(root, entry.tag + '.sql')))
+          .digest('hex'),
+      })),
+    ),
   );
   for (const platformVersion of ['1.1.11', '1.1.12', '1.2.0', '1.2.1']) {
     expect(compatibility.rollbackSafeFrom).toContainEqual({ platformVersion, schemaDigest });
@@ -419,14 +436,16 @@ it('upgrades the 1.3.0 through 1.5.0 schema to OAuth refresh tokens', async () =
   expect(previous.at(-1)?.tag).toBe('0062_project_email_alias');
   const schemaDigest = platformDatabaseSchemaDigest(
     compatibility.lineage,
-    previous.map((entry) => ({
-      index: entry.idx,
-      tag: entry.tag,
-      timestampMillis: entry.when,
-      sha256: createHash('sha256')
-        .update(readFileSync(resolve(root, entry.tag + '.sql')))
-        .digest('hex'),
-    })),
+    await Promise.all(
+      previous.map(async (entry) => ({
+        index: entry.idx,
+        tag: entry.tag,
+        timestampMillis: entry.when,
+        sha256: createHash('sha256')
+          .update(await readFile(resolve(root, entry.tag + '.sql')))
+          .digest('hex'),
+      })),
+    ),
   );
   expect(schemaDigest).toBe('8bde0b5b35b98112498be2954726223a6a059cbf92302990437e582f57a1fc98');
   for (const platformVersion of ['1.3.0', '1.4.0', '1.5.0']) {
@@ -482,21 +501,23 @@ it('upgrades the 1.6.x and 1.8.0 through 1.11.0 schemas to security audits', asy
     entries: Array<{ idx: number; tag: string; when: number }>;
   };
   const compatibility = JSON.parse(await readFile(resolve(root, 'compatibility.json'), 'utf8'));
-  const digestFor = (entries: Array<{ idx: number; tag: string; when: number }>) =>
+  const digestFor = async (entries: Array<{ idx: number; tag: string; when: number }>) =>
     platformDatabaseSchemaDigest(
       compatibility.lineage,
-      entries.map((entry) => ({
-        index: entry.idx,
-        tag: entry.tag,
-        timestampMillis: entry.when,
-        sha256: createHash('sha256')
-          .update(readFileSync(resolve(root, entry.tag + '.sql')))
-          .digest('hex'),
-      })),
+      await Promise.all(
+        entries.map(async (entry) => ({
+          index: entry.idx,
+          tag: entry.tag,
+          timestampMillis: entry.when,
+          sha256: createHash('sha256')
+            .update(await readFile(resolve(root, entry.tag + '.sql')))
+            .digest('hex'),
+        })),
+      ),
     );
   const schema63 = journal.entries.filter((entry) => entry.idx < 64);
   expect(schema63.at(-1)?.tag).toBe('0063_oauth_refresh_tokens');
-  const digest63 = digestFor(schema63);
+  const digest63 = await digestFor(schema63);
   expect(digest63).toBe('41c9f2abec1a793d64d2acd71aa2fd737c3b3a594bc3d1c3c19b9546da05263c');
   for (const platformVersion of ['1.6.0', '1.6.1', '1.6.2', '1.7.0']) {
     expect(compatibility.rollbackSafeFrom).toContainEqual({
@@ -506,7 +527,7 @@ it('upgrades the 1.6.x and 1.8.0 through 1.11.0 schemas to security audits', asy
   }
   const schema64 = journal.entries.filter((entry) => entry.idx < 65);
   expect(schema64.at(-1)?.tag).toBe('0064_project_ai_logging');
-  const digest64 = digestFor(schema64);
+  const digest64 = await digestFor(schema64);
   expect(digest64).toBe('908e7aab4ad12e872e2e0e7e17bb5072971e9a260fb378f6f6abc43af68ea883');
   for (const platformVersion of ['1.8.0', '1.9.0', '1.9.1', '1.10.0', '1.11.0']) {
     expect(compatibility.rollbackSafeFrom).toContainEqual({
@@ -577,14 +598,16 @@ it('upgrades the 1.13.x schema to project analytics settings', async () => {
   expect(previous.at(-1)?.tag).toBe('0067_workflow_plan_limits');
   const schemaDigest = platformDatabaseSchemaDigest(
     compatibility.lineage,
-    previous.map((entry) => ({
-      index: entry.idx,
-      tag: entry.tag,
-      timestampMillis: entry.when,
-      sha256: createHash('sha256')
-        .update(readFileSync(resolve(root, entry.tag + '.sql')))
-        .digest('hex'),
-    })),
+    await Promise.all(
+      previous.map(async (entry) => ({
+        index: entry.idx,
+        tag: entry.tag,
+        timestampMillis: entry.when,
+        sha256: createHash('sha256')
+          .update(await readFile(resolve(root, entry.tag + '.sql')))
+          .digest('hex'),
+      })),
+    ),
   );
   expect(schemaDigest).toBe('54f7847085cd02c2f0ee8f5ee0fd9efe45a363b6145091624cb693d85276e042');
   for (const platformVersion of ['1.13.0', '1.13.1']) {

@@ -1,5 +1,4 @@
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
@@ -28,14 +27,16 @@ it('declares only the exact canonical 0.22.0 predecessor and fences legacy delet
   expect(snapshot.tables).toHaveProperty('public.email_shared_recipients');
   const schemaDigest = platformDatabaseSchemaDigest(
     compatibility.lineage,
-    baseline.map((entry) => ({
-      index: entry.idx,
-      tag: entry.tag,
-      timestampMillis: entry.when,
-      sha256: createHash('sha256')
-        .update(readFileSync(resolve(root, `${entry.tag}.sql`)))
-        .digest('hex'),
-    })),
+    await Promise.all(
+      baseline.map(async (entry) => ({
+        index: entry.idx,
+        tag: entry.tag,
+        timestampMillis: entry.when,
+        sha256: createHash('sha256')
+          .update(await readFile(resolve(root, `${entry.tag}.sql`)))
+          .digest('hex'),
+      })),
+    ),
   );
   expect(schemaDigest).toBe('bef2a1cfaad1dcad4aca2a4932ef9aa9b9d8025dca495e3b1027902405da902a');
   expect(
