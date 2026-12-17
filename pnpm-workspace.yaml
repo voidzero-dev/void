@@ -169,7 +169,6 @@ overrides:
   'svelte2tsx>typescript:prod': 'catalog:sveltekit'
   vite@*: 'catalog:'
 
-# pnpm appends young versions below. Drop each one once the lockfile no longer uses it.
 minimumReleaseAgeExcludePrune: true
 
 minimumReleaseAgeExclude:
