@@ -437,6 +437,8 @@ describe('per-deploy sandbox integration', () => {
       .update(deployments)
       .set({ retained: false, status: 'failed' })
       .where(eq(deployments.id, deploymentId));
+    // Eviction deletes the deployment's Worker before its controller.
+    cf.state.hostScripts.delete(`user-${project.slug}-${deploymentId}`);
 
     // The project's controller outlives the deployment that created it.
     await retrySandboxControllerCleanup(env.db, env);
