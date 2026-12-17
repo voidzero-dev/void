@@ -2,6 +2,7 @@
 // Native Cloudflare email events use the same proxy, then enact its actions on
 // the original message before returning.
 
+import { BodyTooLarge, deadline, readBytes, within } from '@void/deploy-core/async';
 import {
   EMAIL_MAX_ACTIONS,
   EMAIL_MAX_INBOUND_BYTES,
@@ -21,7 +22,6 @@ import {
   normalizeEmail,
   validateAddressParts,
 } from './mime.ts';
-import { withTimeout } from './protocol.ts';
 import { fitsHeaderLine, replyReferences, threadingId } from './threading.ts';
 import type { Address, Attachment } from './types.ts';
 
@@ -314,44 +314,15 @@ async function readStreamToBytes(
   // Names the limit that was crossed: one reply's cap or the shared budget.
   onOverflow: (total: number) => MimeError = replyTooLarge,
 ): Promise<Uint8Array> {
-  const reader = stream.getReader();
-  const chunks: Array<Uint8Array> = [];
-  let total = 0;
-  const deadline = Date.now() + EMAIL_STREAM_DEADLINE_MS;
+  const signal = deadline(EMAIL_STREAM_DEADLINE_MS, {
+    reason: () => new MimeError('MIME_ERROR', 'email stream timed out'),
+  });
   try {
-    for (;;) {
-      const { value, done } = await withTimeout(
-        deadline - Date.now(),
-        () => reader.read(),
-        () => new MimeError('MIME_ERROR', 'email stream timed out'),
-      );
-      if (done) {
-        break;
-      }
-      total += value.byteLength;
-      if (total > limit) {
-        throw onOverflow(total);
-      }
-      chunks.push(value);
-    }
+    // Cancellation is not awaited: a custom handler stream may never settle it.
+    return await readBytes(stream, { limit, signal });
   } catch (error) {
-    // Do not await cancel: a custom handler stream may never settle it.
-    void reader.cancel().catch(() => {});
-    throw error;
-  } finally {
-    try {
-      reader.releaseLock();
-    } catch {
-      // A timed-out read may still be settling after cancellation.
-    }
+    throw error instanceof BodyTooLarge ? onOverflow(limit + 1) : error;
   }
-  const out = new Uint8Array(total);
-  let offset = 0;
-  for (const c of chunks) {
-    out.set(c, offset);
-    offset += c.byteLength;
-  }
-  return out;
 }
 
 export function bytesToReadableStream(bytes: Uint8Array): ReadableStream<Uint8Array> {
@@ -906,6 +877,10 @@ export function isForwardableEmailMessage(value: unknown): value is ForwardableE
   );
 }
 
+function providerTimedOut(): Error {
+  return new Error('email action provider timed out; outcome unknown, do not retry automatically');
+}
+
 /**
  * Replay recorded actions on a native message, in order. The proxy already
  * made `setReject` terminal and validated the rest. `reply` needs a real
@@ -915,17 +890,15 @@ export async function enactEmailActions(
   message: ForwardableEmailMessage,
   actions: ReadonlyArray<EmailAction>,
 ): Promise<void> {
-  const deadline = Date.now() + INBOUND_ACTION_BATCH_DEADLINE_MS;
+  // The batch running out mid-call leaves that call's outcome unknown too.
+  const batch = deadline(INBOUND_ACTION_BATCH_DEADLINE_MS, { reason: providerTimedOut });
   const submit = async (run: () => Promise<unknown>): Promise<unknown> => {
-    const remaining = Math.min(INBOUND_PROVIDER_DEADLINE_MS, deadline - Date.now());
-    if (remaining <= 0) {
+    if (batch.aborted) {
       throw new Error('email action batch deadline elapsed before provider submission');
     }
-    return withTimeout(
-      remaining,
+    return within(
+      deadline(INBOUND_PROVIDER_DEADLINE_MS, { parent: batch, reason: providerTimedOut }),
       run,
-      () =>
-        new Error('email action provider timed out; outcome unknown, do not retry automatically'),
     );
   };
   for (const action of actions) {

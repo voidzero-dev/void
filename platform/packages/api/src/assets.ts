@@ -1,5 +1,5 @@
 import { extname } from 'node:path/posix';
-import { deadline, mapPool, within } from '@void/deploy-core/async';
+import { deadline, mapPool, sleep, within } from '@void/deploy-core/async';
 import { createHasher } from 'blake3-jit';
 import mime from 'mime';
 import { revokedAssetsPrefix } from './asset-inventory.ts';
@@ -401,17 +401,13 @@ export async function uploadAssetBuckets(
         lastErr instanceof Error ? lastErr.message : lastErr,
       );
 
-      await new Promise((resolve) => {
-        setTimeout(resolve, Math.pow(2, attempts) * retryDelayMs);
-      });
+      await sleep(Math.pow(2, attempts) * retryDelayMs);
 
       if (lastErr instanceof AssetUploadError && lastErr.status === 524) {
         // Gateway error — throttle concurrency + additional backoff
         slots.throttle();
 
-        await new Promise((resolve) => {
-          setTimeout(resolve, Math.pow(2, bucketGatewayErrors) * gatewayDelayMs);
-        });
+        await sleep(Math.pow(2, bucketGatewayErrors) * gatewayDelayMs);
         bucketGatewayErrors++;
         console.warn(
           `[assets] bucket ${bucketIndex + 1} gateway error (524), ` +

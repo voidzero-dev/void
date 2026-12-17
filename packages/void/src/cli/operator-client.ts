@@ -1,3 +1,4 @@
+import { deadline } from '@void/deploy-core/async';
 import { cfAccessHeaders } from '../shared/cf-access.ts';
 import { ensurePlatformAccessToken } from './cf-access.ts';
 import { normalizePlatformApiUrl } from './platform-registry.ts';
@@ -80,97 +81,88 @@ export class OperatorClient {
     for (const [name, value] of Object.entries(options.query ?? {})) {
       url.searchParams.set(name, value);
     }
-    const timeoutController = new AbortController();
-    const timer = setTimeout(() => timeoutController.abort(), timeoutMs);
-    timer.unref();
-    const signal = options.signal
-      ? AbortSignal.any([options.signal, timeoutController.signal])
-      : timeoutController.signal;
+    const signal = deadline(timeoutMs, { parent: options.signal });
+    let response: Response;
     try {
-      let response: Response;
-      try {
-        response = await this.fetcher(url, {
-          method: options.method ?? 'GET',
-          headers: {
-            ...cfAccessHeaders(process.env, this.origin),
-            Authorization: `Bearer ${this.token}`,
-            Accept: 'application/json',
-            ...(options.body ? { 'Content-Type': 'application/json' } : {}),
-          },
-          ...(options.body ? { body: JSON.stringify(options.body) } : {}),
-          redirect: 'manual',
-          signal,
-        });
-      } catch (error) {
-        if (options.signal?.aborted) {
-          throw error;
-        }
-        const next =
-          options.method === 'POST'
-            ? (options.unknownOutcome ??
-              'Its outcome may be unknown; inspect platform state before retrying.')
-            : 'Check connectivity and try again.';
-        if (timeoutController.signal.aborted) {
-          throw new OperatorClientError(
-            `Operator request exceeded the ${timeoutMs / 1000}-second timeout. ${next}`,
-            'request_timeout',
-          );
-        }
+      response = await this.fetcher(url, {
+        method: options.method ?? 'GET',
+        headers: {
+          ...cfAccessHeaders(process.env, this.origin),
+          Authorization: `Bearer ${this.token}`,
+          Accept: 'application/json',
+          ...(options.body ? { 'Content-Type': 'application/json' } : {}),
+        },
+        ...(options.body ? { body: JSON.stringify(options.body) } : {}),
+        redirect: 'manual',
+        signal,
+      });
+    } catch (error) {
+      if (options.signal?.aborted) {
+        throw error;
+      }
+      const next =
+        options.method === 'POST'
+          ? (options.unknownOutcome ??
+            'Its outcome may be unknown; inspect platform state before retrying.')
+          : 'Check connectivity and try again.';
+      if (signal.aborted) {
         throw new OperatorClientError(
-          `Operator request to ${this.origin} failed. ${next}`,
-          'connection_failed',
+          `Operator request exceeded the ${timeoutMs / 1000}-second timeout. ${next}`,
+          'request_timeout',
         );
       }
-      if (response.status >= 300 && response.status < 400) {
-        throw new OperatorClientError(
-          'The operator API redirected the request. Credentials were not forwarded; use the exact platform API origin.',
-          'redirect_rejected',
-          response.status,
-        );
-      }
-      let data: unknown;
-      try {
-        data = await response.json();
-      } catch {
-        throw new OperatorClientError(
-          `Operator API returned invalid JSON (HTTP ${response.status}).${options.method === 'POST' ? ' Inspect platform state before retrying.' : ''}`,
-          'invalid_response',
-          response.status,
-        );
-      }
-      if (!data || typeof data !== 'object' || Array.isArray(data)) {
-        throw new OperatorClientError(
-          'Operator API returned an invalid response object.',
-          'invalid_response',
-          response.status,
-        );
-      }
-      const result = data as Record<string, unknown>;
-      if (!response.ok) {
-        throw new OperatorClientError(
-          typeof result.message === 'string'
-            ? result.message
-            : typeof result.error === 'string'
-              ? result.error === 'Platform disabled' && result.reason === 'maintenance'
-                ? `Operator request failed (HTTP ${response.status}): the platform is paused for an upgrade or repair. Retry when it finishes.`
-                : `Operator request failed (HTTP ${response.status}): ${result.error}.${result.error === 'Platform disabled' ? ' Run `void platform enable`.' : ''}`
-              : `Operator request failed (HTTP ${response.status}).`,
-          typeof result.error === 'string' ? result.error : 'request_failed',
-          response.status,
-          result.details,
-        );
-      }
-      if (result.partial === true || result.ok === false) {
-        throw new OperatorClientError(
-          'The operation did not fully complete. Inspect the partial result before retrying.',
-          'partial_failure',
-          response.status,
-          result,
-        );
-      }
-      return result;
-    } finally {
-      clearTimeout(timer);
+      throw new OperatorClientError(
+        `Operator request to ${this.origin} failed. ${next}`,
+        'connection_failed',
+      );
     }
+    if (response.status >= 300 && response.status < 400) {
+      throw new OperatorClientError(
+        'The operator API redirected the request. Credentials were not forwarded; use the exact platform API origin.',
+        'redirect_rejected',
+        response.status,
+      );
+    }
+    let data: unknown;
+    try {
+      data = await response.json();
+    } catch {
+      throw new OperatorClientError(
+        `Operator API returned invalid JSON (HTTP ${response.status}).${options.method === 'POST' ? ' Inspect platform state before retrying.' : ''}`,
+        'invalid_response',
+        response.status,
+      );
+    }
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      throw new OperatorClientError(
+        'Operator API returned an invalid response object.',
+        'invalid_response',
+        response.status,
+      );
+    }
+    const result = data as Record<string, unknown>;
+    if (!response.ok) {
+      throw new OperatorClientError(
+        typeof result.message === 'string'
+          ? result.message
+          : typeof result.error === 'string'
+            ? result.error === 'Platform disabled' && result.reason === 'maintenance'
+              ? `Operator request failed (HTTP ${response.status}): the platform is paused for an upgrade or repair. Retry when it finishes.`
+              : `Operator request failed (HTTP ${response.status}): ${result.error}.${result.error === 'Platform disabled' ? ' Run `void platform enable`.' : ''}`
+            : `Operator request failed (HTTP ${response.status}).`,
+        typeof result.error === 'string' ? result.error : 'request_failed',
+        response.status,
+        result.details,
+      );
+    }
+    if (result.partial === true || result.ok === false) {
+      throw new OperatorClientError(
+        'The operation did not fully complete. Inspect the partial result before retrying.',
+        'partial_failure',
+        response.status,
+        result,
+      );
+    }
+    return result;
   }
 }

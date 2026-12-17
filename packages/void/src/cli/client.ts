@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { DEPLOY_UPLOAD_URLS_BATCH_LIMIT, canonicalJson, isFlagValue } from '@void/deploy-core';
 import type { FlagValue } from '@void/deploy-core';
-import { errorMessage, retry, sleep } from '@void/deploy-core/async';
+import { deadline, errorMessage, retry, sleep, within } from '@void/deploy-core/async';
 import type { SecurityPackageClaims } from '@void/platform/security-lockfile';
 import { join } from 'pathslash';
 import { cfAccessHeaders } from '../shared/cf-access.ts';
@@ -2002,31 +2002,16 @@ export class PlatformClient {
     let eventCount = 0;
     let lastEventName = '<none>';
     let streamFinished = false;
-    let readTimer: ReturnType<typeof setTimeout> | undefined;
-    const read = async () => {
-      const remaining = observationDeadline - Date.now();
-      if (remaining <= 0) {
-        throw new DeploymentObservationTimeoutError(receipt);
-      }
-      try {
-        return await Promise.race([
-          reader.read(),
-          new Promise<never>((_, reject) => {
-            readTimer = setTimeout(
-              () =>
-                reject(
-                  Date.now() >= observationDeadline
-                    ? new DeploymentObservationTimeoutError(receipt)
-                    : new TypeError('Deployment event stream timed out.'),
-                ),
-              Math.min(DEPLOY_OBSERVATION_TIMEOUT_MS, remaining),
-            );
-          }),
-        ]);
-      } finally {
-        clearTimeout(readTimer);
-      }
-    };
+    const read = () =>
+      within(
+        deadline(Math.min(DEPLOY_OBSERVATION_TIMEOUT_MS, observationDeadline - Date.now()), {
+          reason: () =>
+            Date.now() >= observationDeadline
+              ? new DeploymentObservationTimeoutError(receipt)
+              : new TypeError('Deployment event stream timed out.'),
+        }),
+        () => reader.read(),
+      );
     const parseLine = (line: string): SequencedDeployEvent | null => {
       if (Buffer.byteLength(line) > DEPLOY_EVENT_MAX_BYTES) {
         throw new DeploymentProtocolError('Deployment event exceeds the platform response limit.');
@@ -2115,7 +2100,6 @@ export class PlatformClient {
         throw err;
       }
     } finally {
-      clearTimeout(readTimer);
       if (!streamFinished) {
         // An underlying cancellation can stall; observer cleanup must not wait
         // indefinitely for a closed or broken network connection.

@@ -1,4 +1,5 @@
 import { tokenizeSql } from '@void/deploy-core';
+import { deadline } from '@void/deploy-core/async';
 import { readCloudflareEnvelope } from '../provisioning/cloudflare-api.ts';
 
 const CF_API_BASE = 'https://api.cloudflare.com/client/v4/accounts';
@@ -219,8 +220,7 @@ export async function queryD1(
   checkResponse?: (response: Response) => Promise<Response>,
 ): Promise<D1QueryResponse> {
   const url = `${CF_API_BASE}/${accountId}/d1/database/${databaseId}/query`;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const signal = deadline(timeoutMs);
   let result: ReadonlyArray<D1QueryResponse & { success?: boolean; error?: string }>;
   try {
     const response = await fetch(url, {
@@ -230,7 +230,7 @@ export async function queryD1(
         'Content-Type': 'application/json',
       },
       body: JSON.stringify(query),
-      signal: controller.signal,
+      signal,
     });
     ({ result } = await readCloudflareEnvelope<typeof result>(
       checkResponse ? await checkResponse(response) : response,
@@ -238,14 +238,12 @@ export async function queryD1(
       url,
     ));
   } catch (err) {
-    if (err instanceof Error && err.name === 'AbortError') {
+    if (signal.aborted) {
       const preview = query.sql.length > 80 ? `${query.sql.slice(0, 80)}…` : query.sql;
       // oxlint-disable-next-line preserve-caught-error -- Report the timeout without attaching an unsanitized provider or request error.
       throw new Error(`D1 request timed out after ${timeoutMs}ms (${preview})`);
     }
     throw err;
-  } finally {
-    clearTimeout(timer);
   }
 
   const failed = result.find((entry) => entry.success === false);

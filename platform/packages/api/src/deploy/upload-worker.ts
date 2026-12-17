@@ -1,3 +1,4 @@
+import { deadline } from '@void/deploy-core/async';
 import { eq } from 'drizzle-orm';
 import type { Context } from 'hono';
 import { revokedAssetsPrefix } from '../asset-inventory.ts';
@@ -172,15 +173,11 @@ async function liveReleasePack(
     });
     return undefined;
   }
-  // A timer, not AbortSignal.timeout, so tests can drive it with fake timers.
-  const timeout = new AbortController();
-  const timer = setTimeout(
-    () =>
-      timeout.abort(new DOMException('The live release snapshot read timed out.', 'TimeoutError')),
-    limitMs,
-  );
+  const signal = deadline(limitMs, {
+    reason: () => new DOMException('The live release snapshot read timed out.', 'TimeoutError'),
+  });
   try {
-    const entries = await releasePackEntries(env, projectId, live, timeout.signal);
+    const entries = await releasePackEntries(env, projectId, live, signal);
     return entries && { deploymentId: live, key: releasePackKey(projectId, live), entries };
   } catch (error) {
     logger.warn('worker_upload', 'base_pack_skipped', {
@@ -188,8 +185,6 @@ async function liveReleasePack(
       err: error instanceof Error ? error.message : String(error),
     });
     return undefined;
-  } finally {
-    clearTimeout(timer);
   }
 }
 

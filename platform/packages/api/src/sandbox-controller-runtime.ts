@@ -1,3 +1,4 @@
+import { deadline, within } from '@void/deploy-core/async';
 import { RpcTarget, WorkerEntrypoint } from 'cloudflare:workers';
 import {
   INVALID_SANDBOX_ID_MESSAGE,
@@ -73,18 +74,9 @@ function denied(reason: string): Error {
   }
   return new Error(`VOID_SANDBOX_${DENIALS.has(reason) ? reason : 'unavailable'}`);
 }
-async function bounded<T>(operation: Promise<T>, ms = CONTROL_TIMEOUT_MS): Promise<T> {
-  let timeout: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      operation,
-      new Promise<never>((_, reject) => {
-        timeout = setTimeout(() => reject(denied('unavailable')), ms);
-      }),
-    ]);
-  } finally {
-    clearTimeout(timeout);
-  }
+function bounded<T>(operation: Promise<T>, ms = CONTROL_TIMEOUT_MS): Promise<T> {
+  // Like the Promise.race it replaces, this accepts a stub that answers with a plain value.
+  return within(deadline(ms, { reason: () => denied('unavailable') }), async () => operation);
 }
 
 class SandboxCapability extends RpcTarget {

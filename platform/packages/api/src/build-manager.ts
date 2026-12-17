@@ -1,5 +1,5 @@
 import { Container } from '@cloudflare/containers';
-import { deadline, within } from '@void/deploy-core/async';
+import { deadline, sleep, within } from '@void/deploy-core/async';
 import { Terminal } from '@xterm/headless';
 import voidPackageJson from '../../../../packages/void/package.json' with { type: 'json' };
 import {
@@ -2496,9 +2496,7 @@ export class BuildManager extends Container<ApiEnv['Bindings']> {
       if (retryRemaining <= 0) {
         return;
       }
-      await new Promise((resolve) => {
-        setTimeout(resolve, Math.min(POLL_SECONDS * 1000, retryRemaining));
-      });
+      await sleep(Math.min(POLL_SECONDS * 1000, retryRemaining));
     }
   }
 

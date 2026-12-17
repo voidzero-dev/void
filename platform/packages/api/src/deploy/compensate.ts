@@ -1,3 +1,4 @@
+import { sleep } from '@void/deploy-core/async';
 import { platformProjectHostname, readPlatformApplication } from '@void/platform';
 import { sql as drizzleSql } from 'drizzle-orm';
 import type { Context } from 'hono';
@@ -270,9 +271,7 @@ export async function recoverFailedDeployment(input: {
         });
       }
       if (attempt < 2) {
-        await new Promise((resolve) => {
-          setTimeout(resolve, 25 * 2 ** attempt);
-        });
+        await sleep(25 * 2 ** attempt);
       }
     }
     ambiguousCutoverOutcome ??= durableReadSucceeded ? 'not_committed' : 'unknown';
