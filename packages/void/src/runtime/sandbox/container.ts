@@ -255,6 +255,8 @@ const OPTIONS_KEY = '__voidSandboxOptions';
 const ACTIVITY_KEY = '__voidSandboxActivity';
 // The snapshot `snapshotOnIdle` took before the last idle stop.
 const IDLE_SNAPSHOT_KEY = '__voidSandboxIdleSnapshot';
+// Snapshots this sandbox stopped using whose discard failed, retried later.
+const DISCARD_KEY = '__voidSandboxDiscard';
 // Whether output the app reads counts as use, as well as what holds the
 // sandbox. Off until it's known that Workers RPC sends a process's output
 // only as the app reads it, rather than pumping it regardless.
@@ -357,8 +359,13 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
     if (sameSandboxOptions(this.#options, options)) {
       return;
     }
+    const reseeded = this.#options.snapshot !== options.snapshot;
     this.#options = { ...options };
     await this.ctx.storage.put(OPTIONS_KEY, this.#options);
+    // The idle snapshot descends from the old `snapshot`; a new one replaces it.
+    if (reseeded) {
+      await this.#dropIdleSnapshot();
+    }
     if (this.container.running) {
       await this.container.setInactivityTimeout(this.#backstopMs);
     }
@@ -391,6 +398,11 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
     _replaces?: string,
   ): Promise<SandboxSnapshot> {
     const { id, size, name } = await this.container.snapshotContainer(options);
+    // Apps pass the id back to `getSandbox()` and `deleteSandboxSnapshot()`,
+    // which accept only ids this check does.
+    if (!isSandboxSnapshotId(id)) {
+      throw new Error('VOID_SANDBOX_unavailable');
+    }
     return { id, size, ...(name === undefined ? {} : { name }) };
   }
   /** Deletes an idle snapshot that was replaced or destroyed, where the runtime can. */
@@ -615,17 +627,16 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
   /**
    * The snapshot a start restores. With `snapshotOnIdle`, the last idle
    * snapshot wins: it descends from the `snapshot` option, which only seeds
-   * the first start. An idle snapshot that isn't allowed any more is dropped.
+   * the first start. An idle snapshot that isn't allowed now, as after an
+   * image change, is skipped but kept, so the next idle stop replaces it and
+   * it stops counting toward the platform's limits.
    */
   async #startSnapshot(): Promise<{ id: string; idle: boolean } | undefined> {
     const idle = this.#options.snapshotOnIdle
       ? await this.ctx.storage.get<string>(IDLE_SNAPSHOT_KEY)
       : undefined;
-    if (idle) {
-      if (await this.allowSnapshot(idle)) {
-        return { id: idle, idle: true };
-      }
-      await this.ctx.storage.delete(IDLE_SNAPSHOT_KEY);
+    if (idle && (await this.allowSnapshot(idle))) {
+      return { id: idle, idle: true };
     }
     const explicit = this.#options.snapshot;
     if (!explicit) {
@@ -676,7 +687,7 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
       // An idle snapshot that no longer restores, for example after an image
       // change, gives way to the `snapshot` option or the image.
       console.warn('[void/sandbox] idle snapshot did not restore; starting without it', error);
-      await this.ctx.storage.delete(IDLE_SNAPSHOT_KEY);
+      await this.#dropIdleSnapshot();
       if (this.container.running) {
         await this.container.destroy();
       }
@@ -722,17 +733,59 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
 
   /** Keeps one idle snapshot per sandbox. A failed snapshot keeps the previous one. */
   async #snapshotBeforeIdleStop(): Promise<void> {
+    await this.#retryDiscards();
     try {
+      const epoch = this.#epoch;
       const previous = await this.ctx.storage.get<string>(IDLE_SNAPSHOT_KEY);
       const snapshot = await this.takeSnapshot({ name: 'void-idle' }, previous);
+      // The app destroyed the sandbox while the snapshot was taken, so its
+      // files must not come back on the next start.
+      if (epoch !== this.#epoch) {
+        await this.#discard(snapshot.id);
+        return;
+      }
       await this.ctx.storage.put(IDLE_SNAPSHOT_KEY, snapshot.id);
       if (previous && previous !== snapshot.id) {
-        await this.discardSnapshot(previous).catch((error: unknown) =>
-          console.warn('[void/sandbox] previous idle snapshot remains', error),
-        );
+        await this.#discard(previous);
       }
     } catch (error) {
       console.warn('[void/sandbox] idle snapshot failed; stopping without one', error);
+    }
+  }
+
+  /** Stops restoring the idle snapshot and discards it. */
+  async #dropIdleSnapshot(): Promise<void> {
+    const idle = await this.ctx.storage.get<string>(IDLE_SNAPSHOT_KEY);
+    if (idle) {
+      // The pointer goes first: a sandbox must never restore files it dropped.
+      await this.ctx.storage.delete(IDLE_SNAPSHOT_KEY);
+      await this.#discard(idle);
+    }
+  }
+
+  /**
+   * Discards a snapshot this sandbox no longer uses. One the runtime can't
+   * discard now is kept and retried at the next idle stop or destroy, so it
+   * doesn't keep counting toward the platform's limits.
+   */
+  async #discard(id: string): Promise<void> {
+    try {
+      await this.discardSnapshot(id);
+    } catch (error) {
+      console.warn('[void/sandbox] snapshot discard failed; retrying later', error);
+      const pending = (await this.ctx.storage.get<Array<string>>(DISCARD_KEY)) ?? [];
+      await this.ctx.storage.put(DISCARD_KEY, [...new Set([...pending, id])]);
+    }
+  }
+
+  async #retryDiscards(): Promise<void> {
+    const pending = await this.ctx.storage.get<Array<string>>(DISCARD_KEY);
+    if (!pending?.length) {
+      return;
+    }
+    await this.ctx.storage.delete(DISCARD_KEY);
+    for (const id of pending) {
+      await this.#discard(id);
     }
   }
 
@@ -779,13 +832,8 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
     if (operation === 'destroy') {
       await this.destroy();
       // Destroying a sandbox discards its files, including the idle snapshot.
-      const idle = await this.ctx.storage.get<string>(IDLE_SNAPSHOT_KEY);
-      if (idle) {
-        await this.ctx.storage.delete(IDLE_SNAPSHOT_KEY);
-        await this.discardSnapshot(idle).catch((error: unknown) =>
-          console.warn('[void/sandbox] idle snapshot remains after destroy', error),
-        );
-      }
+      await this.#retryDiscards();
+      await this.#dropIdleSnapshot();
       return;
     }
     if (operation === 'running') {

@@ -137,6 +137,10 @@ describe.each(['native', 'managed'] as const)('%s Sandbox lifecycle', (target) =
     });
   });
 
+  it('rejects a snapshot whose id the app could not pass back', async () => {
+    expect(await call('/snapshot-error/odd')).toBe('SandboxUnavailableError');
+  });
+
   it('rejects with SandboxUnavailableError when a requested snapshot no longer restores', async () => {
     const snapshot = (await call('/snapshot/gone-source')) as { id: string };
     await call(`/break/gone-source/${snapshot.id}`);
@@ -177,7 +181,7 @@ describe.each(['native', 'managed'] as const)('%s Sandbox lifecycle', (target) =
     });
   });
 
-  it('starts fresh when its idle snapshot no longer restores', async () => {
+  it('starts fresh when its idle snapshot no longer restores, and discards it', async () => {
     await call('/idle-run/rebuilt');
     const { snapshot } = (await call('/idle/rebuilt')) as { snapshot: string };
     // As after an image change: the snapshot exists but can't boot.
@@ -186,6 +190,19 @@ describe.each(['native', 'managed'] as const)('%s Sandbox lifecycle', (target) =
       starts: [null, snapshot, null],
       running: true,
     });
+    expect(await call(`/has/rebuilt/${snapshot}`)).toBe(false);
+  });
+
+  it('starts from a new snapshot option instead of the idle snapshot of the old one', async () => {
+    const first = (await call('/snapshot/reseed-a')) as { id: string };
+    const second = (await call('/snapshot/reseed-b')) as { id: string };
+    await call(`/idle-run/reseed/${first.id}`);
+    const { snapshot } = (await call('/idle/reseed')) as { snapshot: string };
+    expect(await call(`/idle-run/reseed/${second.id}`)).toEqual({
+      starts: [first.id, second.id],
+      running: true,
+    });
+    expect(await call(`/has/reseed/${snapshot}`)).toBe(false);
   });
 });
 
@@ -235,8 +252,12 @@ export function stubbed(Base, envFor = (env) => env) {
         this.#sockets.clear();
       },
       setInactivityTimeout: async () => { this.timeouts++; },
-      snapshotContainer: async ({ name } = {}) =>
-        ({ id: 'snap-' + ++platform.taken, size: 1024, ...(name && { name }) }),
+      snapshotContainer: async ({ name } = {}) => ({
+        // A runtime id the app couldn't pass back to getSandbox().
+        id: (this.ctx.id.name?.startsWith('odd') ? 'snap ' : 'snap-') + ++platform.taken,
+        size: 1024,
+        ...(name && { name }),
+      }),
       exec: async (argv) => {
         if (argv[0] === 'sh' && platform.broken.has(this.#booted)) return exited(1);
         // A slow boot: initialization outlasts an alarm.
@@ -328,6 +349,8 @@ export function stubbed(Base, envFor = (env) => env) {
     totalWrites() { return Object.values(this.writes).reduce((sum, count) => sum + count, 0); }
     closesSeen() { return this.closes; }
     breakSnapshot(id) { platform.broken.add(id); }
+    // Managed only: whether the platform still records the snapshot.
+    hasSnapshot(id) { return platform.snapshots.has(id); }
   };
 }
 `,
@@ -347,6 +370,7 @@ export async function handle(request, env) {
   if (route === 'check') return Response.json(await probe.check());
   if (route === 'idle') return Response.json(await probe.idle());
   if (route === 'break') return Response.json((await probe.breakSnapshot(value)) ?? null);
+  if (route === 'has') return Response.json(await probe.hasSnapshot(value));
   if (route === 'alarm') {
     const before = await probe.totalWrites();
     const running = await probe.check();
@@ -444,6 +468,10 @@ export async function handle(request, env) {
     const sandbox = await getSandbox(id);
     return Response.json(await sandbox.snapshot({ name: 'base' }));
   }
+  if (route === 'snapshot-error') {
+    const sandbox = await getSandbox(id);
+    return Response.json(await sandbox.snapshot().then(() => null, (error) => error.name));
+  }
   if (route === 'restore') {
     const sandbox = await getSandbox(id, { snapshot: value });
     await sandbox.run(['true']);
@@ -525,6 +553,7 @@ export class SandboxService extends Service {
   totalWrites(id) { return this.env.SANDBOX.getByName(id).totalWrites(); }
   closesSeen(id) { return this.env.SANDBOX.getByName(id).closesSeen(); }
   breakSnapshot(id, snapshot) { return this.env.SANDBOX.getByName(id).breakSnapshot(snapshot); }
+  hasSnapshot(id, snapshot) { return this.env.SANDBOX.getByName(id).hasSnapshot(snapshot); }
 }
 `,
   );
