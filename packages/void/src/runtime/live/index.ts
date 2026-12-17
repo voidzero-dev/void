@@ -251,8 +251,9 @@ export function defineLiveStream(options: LiveStreamOptions): LiveStream {
     request: Request,
     connectOptions: LiveConnectOptions | undefined,
   ): Promise<{ owner: string | null; user: unknown | null }> {
-    const hasExplicitUser = connectOptions && 'user' in connectOptions;
-    const resolvedUser = hasExplicitUser ? connectOptions.user : (getContextUser(ctx) ?? getUser());
+    // `null` means no user; `undefined` is the same as leaving `user` out.
+    const resolvedUser =
+      connectOptions?.user !== undefined ? connectOptions.user : (getContextUser(ctx) ?? getUser());
     const hookContext: LiveHookContext = {
       request,
       env: ctx.env,

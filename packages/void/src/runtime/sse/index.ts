@@ -51,7 +51,8 @@ export function formatSse(message: SseMessage): string {
     id: message.id,
     retry: message.retry,
   };
-  if ('data' in message) {
+  // `undefined` is the same as leaving `data` out, as in `formatSseText`.
+  if (message.data !== undefined) {
     textMessage.data = serializeData(message.data);
   }
   return formatSseText(textMessage);
@@ -275,8 +276,8 @@ function serializeData(data: unknown): string {
   if (typeof data === 'string') {
     return data;
   }
-  if (data === null || data === undefined) {
-    return data === null ? 'null' : throwDataSerializationError(data);
+  if (data === null) {
+    return 'null';
   }
   if (typeof data === 'function' || typeof data === 'symbol') {
     return throwDataSerializationError(data);

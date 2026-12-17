@@ -119,6 +119,14 @@ describe('eventStream', () => {
     await expect(response.text()).rejects.toThrow('cancelled');
   });
 
+  it('sends an event without a data line for data set to undefined', async () => {
+    expect(formatSse({ event: 'update', data: undefined })).toBe('event: update\n\n');
+    const response = eventStream((stream) => stream.send({ event: 'update', data: undefined }), {
+      keepAlive: false,
+    });
+    expect(await readResponseText(response)).toBe('event: update\n\n');
+  });
+
   it('returns SSE headers and closes finite streams when start returns', async () => {
     const response = eventStream(
       async (stream) => {
