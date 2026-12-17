@@ -20,6 +20,10 @@ import {
   writeHeadOverrideFixture,
 } from '../../../../test/pages-client-contract.ts';
 import {
+  registerSharedFormTests,
+  writeFormContractFixtures,
+} from '../../../../test/pages-form-contract.ts';
+import {
   registerPageIdentityTests,
   writePageIdentityFixture,
 } from '../../../../test/pages-identity-contract.ts';
@@ -115,6 +119,7 @@ beforeAll(async () => {
   fixture = createIsolatedPlayground(ROOT, 'playground/solid-pages');
   writeHeadOverrideFixture(fixture.root, 'solid');
   writePageIdentityFixture(fixture.root, 'solid');
+  writeFormContractFixtures(fixture.root, 'solid');
   writeLiveStatusFixture(fixture.root, 'solid');
   writeFormResultFixture(fixture.root);
   browser = await launchPagesBrowser();
@@ -377,6 +382,8 @@ describe('solid-pages client (preview)', { retry: 2 }, () => {
   });
 
   defineClientTests(() => PREVIEW_BASE);
+  describe.concurrent('shared form behavior', () =>
+    registerSharedFormTests({ getBase: () => PREVIEW_BASE, getBrowser: () => browser }));
   defineSharedIslandTests(
     () => PREVIEW_BASE,
     () => browser,

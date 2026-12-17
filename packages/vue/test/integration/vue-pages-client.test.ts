@@ -22,6 +22,10 @@ import {
   writeHeadOverrideFixture,
 } from '../../../../test/pages-client-contract.ts';
 import {
+  registerSharedFormTests,
+  writeFormContractFixtures,
+} from '../../../../test/pages-form-contract.ts';
+import {
   registerPageIdentityTests,
   writePageIdentityFixture,
 } from '../../../../test/pages-identity-contract.ts';
@@ -57,6 +61,7 @@ beforeAll(async () => {
   fixture = createIsolatedPlayground(ROOT, 'playground/vue-pages');
   writeHeadOverrideFixture(fixture.root, 'vue');
   writePageIdentityFixture(fixture.root, 'vue');
+  writeFormContractFixtures(fixture.root, 'vue');
   writeLiveStatusFixture(fixture.root, 'vue');
   writeFileSync(
     join(fixture.root, 'pages/query-keys.vue'),
@@ -716,6 +721,8 @@ describe('vue-pages client (preview)', { retry: 2 }, () => {
   });
 
   defineClientTests(() => PREVIEW_BASE);
+  describe.concurrent('shared form behavior', () =>
+    registerSharedFormTests({ getBase: () => PREVIEW_BASE, getBrowser: () => browser }));
   defineSharedIslandTests(
     () => PREVIEW_BASE,
     () => browser,

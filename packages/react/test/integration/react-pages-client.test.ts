@@ -21,6 +21,10 @@ import {
   writeHeadOverrideFixture,
 } from '../../../../test/pages-client-contract.ts';
 import {
+  registerSharedFormTests,
+  writeFormContractFixtures,
+} from '../../../../test/pages-form-contract.ts';
+import {
   registerPageIdentityTests,
   writePageIdentityFixture,
 } from '../../../../test/pages-identity-contract.ts';
@@ -288,6 +292,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   );
   writeHeadOverrideFixture(REACT_PAGES_ROOT, 'react');
   writePageIdentityFixture(REACT_PAGES_ROOT, 'react');
+  writeFormContractFixtures(REACT_PAGES_ROOT, 'react');
   writeLiveStatusFixture(REACT_PAGES_ROOT, 'react');
   writeFileSync(
     join(REACT_PAGES_ROOT, 'pages/shallow.server.ts'),
@@ -1962,6 +1967,8 @@ describe('react-pages client (preview)', { retry: 2 }, () => {
   });
 
   defineClientTests(() => PREVIEW_BASE);
+  describe.concurrent('shared form behavior', () =>
+    registerSharedFormTests({ getBase: () => PREVIEW_BASE, getBrowser: () => browser }));
   defineTransitionAwaitTests(
     () => PREVIEW_BASE,
     () => serverOutput(),
