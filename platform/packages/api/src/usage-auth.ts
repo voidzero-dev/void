@@ -1,4 +1,6 @@
 import { PLATFORM_USAGE_PROTOCOL_VERSION } from '@void/platform';
+import { METERED_USAGE, METERED_USAGE_KINDS } from './usage-metered.ts';
+import type { MeteredUsageSource } from './usage-metered.ts';
 
 export const USAGE_PROTOCOL_VERSION = PLATFORM_USAGE_PROTOCOL_VERSION;
 
@@ -6,11 +8,18 @@ export const USAGE_SIGNING_KEY_KV_KEY = '__void:usage-signing-key:v1';
 /** Operational usage intervals and their replay receipts share one validity window. */
 export const SANDBOX_USAGE_RETENTION_MS = 8 * 24 * 60 * 60_000;
 
-/**
- * `proxy-browser` meters Browser Run Quick Actions and `proxy-images` Cloudflare Images
- * transformations that the proxy ran for a project.
- */
-export type UsageEventSource = 'dispatch' | 'sandbox-counter' | 'proxy-browser' | 'proxy-images';
+/** The proxy signs metered usage (`METERED_USAGE`) with the kind's own source. */
+export type UsageEventSource = 'dispatch' | 'sandbox-counter' | MeteredUsageSource;
+
+const USAGE_EVENT_SOURCES: ReadonlySet<unknown> = new Set<UsageEventSource>([
+  'dispatch',
+  'sandbox-counter',
+  ...METERED_USAGE_KINDS.map((kind) => METERED_USAGE[kind].source),
+]);
+
+function isUsageEventSource(value: unknown): value is UsageEventSource {
+  return USAGE_EVENT_SOURCES.has(value);
+}
 
 export type SignedUsageEnvelope<T = unknown> = Readonly<{
   version: 1 | typeof USAGE_PROTOCOL_VERSION;
@@ -109,10 +118,7 @@ export async function verifyUsageEnvelope<T>(
   const envelope = value as Record<string, unknown>;
   if (
     (envelope.version !== 1 && envelope.version !== USAGE_PROTOCOL_VERSION) ||
-    (envelope.source !== 'dispatch' &&
-      envelope.source !== 'sandbox-counter' &&
-      envelope.source !== 'proxy-browser' &&
-      envelope.source !== 'proxy-images') ||
+    !isUsageEventSource(envelope.source) ||
     typeof envelope.eventId !== 'string' ||
     envelope.eventId.length === 0 ||
     envelope.eventId.length > 256 ||

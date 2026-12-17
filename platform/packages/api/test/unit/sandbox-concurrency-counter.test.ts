@@ -853,6 +853,7 @@ export default {
             'sandbox-concurrency-counter.ts',
             'alarm.ts',
             'usage-auth.ts',
+            'usage-metered.ts',
             'cloudflare-read-budget-store.ts',
           ].map(source),
         ],

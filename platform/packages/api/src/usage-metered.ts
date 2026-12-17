@@ -1,14 +1,14 @@
 import type { PlanLimits } from '@void/platform';
 import type { UsageEventSource } from './usage-auth.ts';
-import type { CounterState, UsageEvent } from './usage-counter.ts';
+import type { UsageEvent } from './usage-counter.ts';
 
-type StateKey<T> = {
-  [K in keyof CounterState]-?: CounterState[K] extends T ? K : never;
-}[keyof CounterState];
-
-/** Usage the proxy bills per call; the counter blocks every owned project at the plan limit. */
+/**
+ * Usage the proxy bills per call; the counter blocks every owned project at the plan limit.
+ * `source` is the source of its signed usage envelopes, and `total` and `suspended` name the
+ * counter's persisted state fields, so none of them may change.
+ */
 export type MeteredUsage = Readonly<{
-  source: Exclude<UsageEventSource, 'dispatch' | 'sandbox-counter'>;
+  source: `proxy-${string}`;
   fields: ReadonlyArray<keyof UsageEvent>;
   callId(event: Readonly<Record<string, unknown>>): string | null;
   /** `null` rejects the event. */
@@ -16,8 +16,8 @@ export type MeteredUsage = Readonly<{
   limitKey: keyof PlanLimits;
   /** Units of `amount` per unit of the plan limit. */
   limitScale: number;
-  total: StateKey<number>;
-  suspended: StateKey<boolean>;
+  total: `total${string}`;
+  suspended: `${string}Suspended`;
 }>;
 
 function validCallId(value: unknown): string | null {
@@ -55,6 +55,20 @@ export const METERED_USAGE = {
 export type MeteredUsageKind = keyof typeof METERED_USAGE;
 
 export const METERED_USAGE_KINDS = Object.keys(METERED_USAGE) as Array<MeteredUsageKind>;
+
+export type MeteredUsageSource = (typeof METERED_USAGE)[MeteredUsageKind]['source'];
+
+/**
+ * Each kind's usage this billing period, across every project. Enforcement only: usage
+ * pages read the requests dataset.
+ */
+export type MeteredTotals = {
+  [K in MeteredUsageKind as (typeof METERED_USAGE)[K]['total']]: number;
+};
+/** Each kind's latch for the per-project block keys the proxy checks. */
+export type MeteredLatches = {
+  [K in MeteredUsageKind as (typeof METERED_USAGE)[K]['suspended']]: boolean;
+};
 
 export function meteredUsageKindForSource(source: UsageEventSource): MeteredUsageKind | undefined {
   return METERED_USAGE_KINDS.find((kind) => METERED_USAGE[kind].source === source);
