@@ -231,7 +231,23 @@ test("moves the project's Sandbox controller back to the live image after an int
     sandbox: sandbox('b'),
   });
 
+  // A restore that fails keeps the deployment canceling, so recovery retries.
+  const controllerName = sandboxControllerWorkerName(project.id, committed.id);
+  const upstream = globalThis.fetch;
+  let failUpload = true;
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (failUpload && init?.method === 'PUT' && url.endsWith(`/scripts/${controllerName}`)) {
+      return new Response('unavailable', { status: 503 });
+    }
+    return upstream(input, init);
+  });
+  await expect(settle(candidate.id)).rejects.toThrow('Sandbox controller upload failed');
+  expect((await getDeployment(env.db, candidate.id))?.status).toBe('canceling');
+  failUpload = false;
+
   expect(await settle(candidate.id)).toMatchObject({ terminal: true });
+  expect((await getDeployment(env.db, candidate.id))?.status).toBe('failed');
   const controllerImages = () =>
     cf.state.hostScripts.get(sandboxControllerWorkerName(project.id, committed.id))?.metadata
       .containers;
