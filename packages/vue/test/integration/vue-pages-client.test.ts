@@ -22,6 +22,10 @@ import {
   writeHeadOverrideFixture,
 } from '../../../../test/pages-client-contract.ts';
 import {
+  registerPageIdentityTests,
+  writePageIdentityFixture,
+} from '../../../../test/pages-identity-contract.ts';
+import {
   defineSharedIslandHmrTests,
   defineSharedClientPropsDevTests,
   defineSharedPagePrefetchHmrTest,
@@ -52,6 +56,7 @@ let browser: Browser;
 beforeAll(async () => {
   fixture = createIsolatedPlayground(ROOT, 'playground/vue-pages');
   writeHeadOverrideFixture(fixture.root, 'vue');
+  writePageIdentityFixture(fixture.root, 'vue');
   writeLiveStatusFixture(fixture.root, 'vue');
   writeFileSync(
     join(fixture.root, 'pages/query-keys.vue'),
@@ -349,6 +354,7 @@ function registerClientTests(getBase: () => string, coverage: 'smoke' | 'full') 
   if (coverage === 'smoke') {
     return;
   }
+  registerPageIdentityTests({ getBase, newPage, waitForHydration });
 
   let BASE: string;
   beforeAll(() => {

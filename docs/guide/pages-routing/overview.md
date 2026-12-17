@@ -653,6 +653,32 @@ const inTools = () => router.page?.id.startsWith('(tools)/') ?? false;
 
 While a visit loads, `useNavigation().page` is the destination, before its data arrives. See [Current page](../../reference/api/pages.md#router-page).
 
+### When page state resets {#page-state}
+
+Say `pages/posts/[id]` shows a post with a comment box. A reader types a comment on `/posts/1`, then sorts the comments with a link to `/posts/1?sort=new`. The draft stays. When they follow a link to `/posts/2`, the page starts fresh: an empty comment box, and a `useForm()` bound to post 2.
+
+That's the rule in every adapter. A page's identity is its page component plus its route params. The query string and hash aren't part of it. A navigation to the same identity keeps the page component mounted, whatever started it: a link, a form that redirects back, `router.refresh()`, or back and forward. A navigation to another identity mounts a new instance, so its state, effects and forms start over. Layouts stay mounted either way.
+
+While the page stays mounted, its props, `useParams()`, `usePageQuery()` and `useRouter()` follow the new URL. Read them where they render, rather than copying them into state once.
+
+To decide for one navigation, pass `preserveState` to `Link`, `router.visit()` or `router.refresh()`:
+
+```ts
+import { useRouter } from '@void/react'; // or @void/vue, @void/svelte, @void/solid
+
+const router = useRouter();
+
+// Keep the page mounted while the params change, such as stepping through photos.
+await router.visit('/photos/8', { preserveState: true });
+
+// Start over on the same page, such as after discarding a draft.
+await router.visit('/posts/1', { preserveState: false });
+```
+
+`preserveState: true` keeps the page across params; a different page component still mounts fresh. `preserveState: false` mounts a new instance even for the same page and params.
+
+To keep state across posts without either option, put it in a [layout](./layouts.md). A layout above `pages/posts/[id]` keeps a sidebar's search box while the reader moves from post to post.
+
 ### Matching a URL to a page
 
 To find out which page a link points to without visiting it, call [`matchPage()`](../../reference/api/pages.md#matchpage). For example, an app that saves bookmarks can describe a pasted URL:

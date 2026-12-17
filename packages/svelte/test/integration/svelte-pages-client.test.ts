@@ -20,6 +20,10 @@ import {
   writeHeadOverrideFixture,
 } from '../../../../test/pages-client-contract.ts';
 import {
+  registerPageIdentityTests,
+  writePageIdentityFixture,
+} from '../../../../test/pages-identity-contract.ts';
+import {
   defineSharedIslandHmrTests,
   defineSharedClientPropsDevTests,
   defineSharedPagePrefetchHmrTest,
@@ -43,6 +47,7 @@ let browser: Browser;
 beforeAll(async () => {
   fixture = createIsolatedPlayground(ROOT, 'playground/svelte-pages');
   writeHeadOverrideFixture(fixture.root, 'svelte');
+  writePageIdentityFixture(fixture.root, 'svelte');
   writeLiveStatusFixture(fixture.root, 'svelte');
   writeFileSync(
     join(fixture.root, 'pages/query-keys.svelte'),
@@ -75,6 +80,7 @@ function registerClientTests(getBase: () => string, coverage: 'smoke' | 'full') 
   if (coverage === 'smoke') {
     return;
   }
+  registerPageIdentityTests({ getBase, newPage, waitForHydration });
 
   let BASE: string;
   beforeAll(() => {

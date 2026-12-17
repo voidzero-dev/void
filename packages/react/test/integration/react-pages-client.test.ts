@@ -21,6 +21,10 @@ import {
   writeHeadOverrideFixture,
 } from '../../../../test/pages-client-contract.ts';
 import {
+  registerPageIdentityTests,
+  writePageIdentityFixture,
+} from '../../../../test/pages-identity-contract.ts';
+import {
   defineSharedIslandHmrTests,
   defineSharedClientPropsDevTests,
   defineSharedPagePrefetchHmrTest,
@@ -283,6 +287,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
 }`,
   );
   writeHeadOverrideFixture(REACT_PAGES_ROOT, 'react');
+  writePageIdentityFixture(REACT_PAGES_ROOT, 'react');
   writeLiveStatusFixture(REACT_PAGES_ROOT, 'react');
   writeFileSync(
     join(REACT_PAGES_ROOT, 'pages/shallow.server.ts'),
@@ -980,6 +985,7 @@ function registerClientTests(getBase: () => string, coverage: 'smoke' | 'full') 
   if (coverage === 'smoke') {
     return;
   }
+  registerPageIdentityTests({ getBase, newPage, waitForHydration });
 
   let BASE: string;
   beforeAll(() => {

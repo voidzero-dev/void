@@ -20,6 +20,10 @@ import {
   writeHeadOverrideFixture,
 } from '../../../../test/pages-client-contract.ts';
 import {
+  registerPageIdentityTests,
+  writePageIdentityFixture,
+} from '../../../../test/pages-identity-contract.ts';
+import {
   defineSharedIslandHmrTests,
   defineSharedClientPropsDevTests,
   defineSharedPagePrefetchHmrTest,
@@ -110,6 +114,7 @@ let browser: Browser;
 beforeAll(async () => {
   fixture = createIsolatedPlayground(ROOT, 'playground/solid-pages');
   writeHeadOverrideFixture(fixture.root, 'solid');
+  writePageIdentityFixture(fixture.root, 'solid');
   writeLiveStatusFixture(fixture.root, 'solid');
   writeFormResultFixture(fixture.root);
   browser = await launchPagesBrowser();
@@ -131,6 +136,7 @@ function registerClientTests(getBase: () => string, coverage: 'smoke' | 'full') 
   if (coverage === 'smoke') {
     return;
   }
+  registerPageIdentityTests({ getBase, newPage, waitForHydration });
 
   let BASE: string;
   beforeAll(() => {

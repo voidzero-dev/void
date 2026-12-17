@@ -22,7 +22,7 @@ import {
   submitIslandAction,
   submitAction,
 } from '../../src/pages/client.ts';
-import type { VoidRouterConfig } from '../../src/pages/client.ts';
+import type { PageUpdateOptions, VoidRouterConfig } from '../../src/pages/client.ts';
 import { generateComponentManifest } from '../../src/pages/manifest.ts';
 import { createPageNavigationEngine } from '../../src/pages/navigation-engine.ts';
 import { clientRoutingRules } from '../../src/pages/plugin.ts';
@@ -1460,21 +1460,80 @@ describe('createVoidRouter', () => {
     await expect(createTestRouter()).rejects.toThrow('pages: Missing initial page payload.');
   });
 
-  it.each([
-    [{}, false],
-    [{ method: 'POST' }, true],
-    [{ preserveState: true }, true],
-    [{ method: 'POST', preserveState: false }, false],
-  ] as const)('passes page preservation to the adapter for %j', async (options, preserveState) => {
-    stubClientGlobals();
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async () => pageJson({ component: 'home', props: {} })),
-    );
-    const applyUpdate = vi.fn();
-    const { router } = await createTestRouter({ adapter: { applyUpdate } });
-    await router.visit('/next', options);
-    expect(applyUpdate.mock.calls[0][3]).toEqual({ preserveState });
+  describe('page identity', () => {
+    // A page's identity is its component plus its route params; query and hash don't count.
+    function setup() {
+      const documentStub = stubClientGlobals();
+      window.location.pathname = '/posts/1';
+      documentStub.getElementById.mockImplementation((id: string) => {
+        if (id === '__VOID_PAGE_DATA__') {
+          return {
+            textContent: JSON.stringify({
+              component: 'posts/[id]',
+              props: {},
+              params: { id: '1' },
+              url: '/posts/1',
+            }),
+          };
+        }
+        return id === 'app' ? { getAttribute: vi.fn((): string | null => null) } : null;
+      });
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (url: string) => {
+          const path = url.split('?')[0];
+          const post = /^\/posts\/(\w+)$/.exec(path);
+          return pageJson(
+            post
+              ? { component: 'posts/[id]', props: {}, params: { id: post[1] }, url }
+              : { component: 'about', props: {}, params: {}, url },
+          );
+        }),
+      );
+      const applyUpdate = vi.fn();
+      return createTestRouter({
+        adapter: { applyUpdate },
+        components: { 'posts/[id]': loadComponent, about: loadComponent },
+        matchRoute: (path) => (path.startsWith('/posts/') ? 'posts/[id]' : 'about'),
+      }).then(({ router, initialPageKey }) => ({
+        router,
+        initialPageKey,
+        lastKey: () => (applyUpdate.mock.calls.at(-1)![3] as { pageKey: string }).pageKey,
+      }));
+    }
+
+    it.each([
+      ['a link to other params', '/posts/2', {}, false],
+      ['back/forward to other params', '/posts/2', { _popstate: true }, false],
+      ['a query-only link', '/posts/1?page=2', {}, true],
+      ['a link to the same URL', '/posts/1', {}, true],
+      ['a form post that renders the same page', '/posts/1', { method: 'POST' }, true],
+      ['back/forward to the same page', '/posts/1?ref=back', { _popstate: true }, true],
+      ['preserveState: true across params', '/posts/2', { preserveState: true }, true],
+      ['preserveState: false for the same identity', '/posts/1', { preserveState: false }, false],
+      ['preserveState: true to another page component', '/about', { preserveState: true }, false],
+    ] as const)('%s keeps the instance: %s', async (_case, url, options, kept) => {
+      const { router, initialPageKey, lastKey } = await setup();
+      await router.visit(url, options);
+      expect(lastKey() === initialPageKey).toBe(kept);
+    });
+
+    it('keeps the instance on router.refresh()', async () => {
+      const { router, initialPageKey, lastKey } = await setup();
+      await router.refresh();
+      expect(lastKey()).toBe(initialPageKey);
+    });
+
+    it('compares with the page on screen, not the first one', async () => {
+      const { router, initialPageKey, lastKey } = await setup();
+      await router.visit('/posts/2', { preserveState: true });
+      const kept = lastKey();
+      expect(kept).toBe(initialPageKey);
+      await router.visit('/posts/2?sort=new');
+      expect(lastKey()).toBe(kept);
+      await router.visit('/posts/1');
+      expect(lastKey()).not.toBe(kept);
+    });
   });
 
   it('exposes the rendered page query to usePageQuery()', async () => {
@@ -1595,9 +1654,12 @@ describe('createVoidRouter', () => {
     layout.resolve({ default: layoutComponent });
 
     await expect(visit).resolves.toEqual(pageData);
-    expect(applyUpdate).toHaveBeenCalledWith(pageData, component, [layoutComponent], {
-      preserveState: false,
-    });
+    expect(applyUpdate).toHaveBeenCalledWith(
+      pageData,
+      component,
+      [layoutComponent],
+      expect.objectContaining({ pageKey: expect.any(String) }),
+    );
     expect(pageLoader).toHaveBeenCalledOnce();
     expect(layoutLoader).toHaveBeenCalledOnce();
   });
@@ -2525,7 +2587,7 @@ describe('createVoidRouter', () => {
       expect.objectContaining({ component: 'next' }),
       {},
       [],
-      expect.objectContaining({ preserveState: expect.any(Boolean) }),
+      expect.objectContaining({ pageKey: expect.any(String) }),
     );
     expect(rejectDeferred).toHaveBeenCalledTimes(1);
 
@@ -2843,7 +2905,7 @@ describe('createVoidRouter', () => {
       expect.objectContaining({ component: 'fast' }),
       {},
       [],
-      expect.objectContaining({ preserveState: expect.any(Boolean) }),
+      expect.objectContaining({ pageKey: expect.any(String) }),
     );
   });
 
@@ -2991,7 +3053,7 @@ describe('createVoidRouter', () => {
       expect.objectContaining({ component: 'next' }),
       {},
       [],
-      expect.objectContaining({ preserveState: expect.any(Boolean) }),
+      expect.objectContaining({ pageKey: expect.any(String) }),
     );
 
     fetchMock.mockClear();
@@ -3094,7 +3156,7 @@ describe('createVoidRouter', () => {
       expect.objectContaining({ component: 'docs' }),
       {},
       [],
-      expect.objectContaining({ preserveState: expect.any(Boolean) }),
+      expect.objectContaining({ pageKey: expect.any(String) }),
     );
   });
 
@@ -3155,7 +3217,7 @@ describe('createVoidRouter', () => {
       }),
       expect.anything(),
       [],
-      expect.objectContaining({ preserveState: expect.any(Boolean) }),
+      expect.objectContaining({ pageKey: expect.any(String) }),
     );
     expect(rejectDeferred).not.toHaveBeenCalled();
 
@@ -4254,7 +4316,7 @@ describe('preserveState history updates (#506)', () => {
       expect.objectContaining({ component: 'settings' }),
       expect.anything(),
       expect.anything(),
-      { preserveState: true },
+      expect.objectContaining({ url: '/settings' }),
     );
     expect(history.pushState).toHaveBeenCalledTimes(1);
     expect(history.pushState).toHaveBeenCalledWith(
@@ -4271,7 +4333,7 @@ describe('preserveState history updates (#506)', () => {
 
     await r.visit('/settings?tab=a#top', { preserveState: true, replace: true });
 
-    expect(applyUpdate.mock.calls[0][3]).toEqual({ preserveState: true });
+    expect(applyUpdate.mock.calls[0][3]).toMatchObject({ url: '/settings?tab=a#top' });
     expect(history.pushState).not.toHaveBeenCalled();
     expect(history.replaceState).toHaveBeenCalledWith(
       expect.objectContaining({ __voidScrollKey: expect.any(String) }),
@@ -4289,7 +4351,8 @@ describe('preserveState history updates (#506)', () => {
     await r.refresh();
 
     expect(fetch).toHaveBeenCalledWith('/case?tab=a', expect.anything());
-    expect(applyUpdate.mock.calls[0][3]).toEqual({ preserveState: true });
+    // The same page keeps its instance.
+    expect(applyUpdate.mock.calls[0][3]).toMatchObject({ pageKey: '0' });
     expect(history.pushState).not.toHaveBeenCalled();
     expect(history.replaceState).toHaveBeenCalledWith(
       expect.objectContaining({ __voidScrollKey: expect.any(String) }),
@@ -4304,7 +4367,7 @@ describe('preserveState history updates (#506)', () => {
 
     await r.refresh({ preserveState: undefined, preserveScroll: undefined, replace: undefined });
 
-    expect(applyUpdate.mock.calls[0][3]).toEqual({ preserveState: true });
+    expect(applyUpdate.mock.calls[0][3]).toMatchObject({ pageKey: '0' });
     expect(history.pushState).not.toHaveBeenCalled();
     expect(history.replaceState).toHaveBeenCalled();
   });
@@ -4313,9 +4376,9 @@ describe('preserveState history updates (#506)', () => {
     const { applyUpdate } = setup();
     const r = await router(applyUpdate);
 
-    await r.visit('/settings', { preserveState: true, _popstate: true, _scrollPosition: null });
+    await r.visit('/settings', { _popstate: true, _scrollPosition: null });
 
-    expect(applyUpdate.mock.calls[0][3]).toEqual({ preserveState: true });
+    expect(applyUpdate.mock.calls[0][3]).toMatchObject({ url: '/settings' });
     expect(history.pushState).not.toHaveBeenCalled();
     expect(history.replaceState).not.toHaveBeenCalled();
   });
@@ -4364,10 +4427,17 @@ describe('superseded navigation commits (#507)', () => {
     );
     const updateGates = new Map<string, Promise<void>>();
     const rendered: Array<string> = [];
-    const applyUpdate = vi.fn((pageData: { url?: string }) => {
-      rendered.push(pageData.url ?? '');
-      return updateGates.get(pageData.url ?? '');
-    });
+    const applyUpdate = vi.fn(
+      (
+        pageData: { url?: string },
+        _component: unknown,
+        _layouts: unknown,
+        _update: PageUpdateOptions,
+      ) => {
+        rendered.push(pageData.url ?? '');
+        return updateGates.get(pageData.url ?? '');
+      },
+    );
     const rejectDeferred = vi.fn((_ref: unknown, error: unknown) => error);
     return { documentStub, fetchGates, updateGates, rendered, applyUpdate, rejectDeferred };
   }
@@ -4623,12 +4693,16 @@ describe('superseded navigation commits (#507)', () => {
       expect(r.url.pathname).toBe('/');
       expect(page.documentStub).toMatchObject({ title: 'Home' });
       expect(page.rendered).toEqual(['/b', '']);
+      // The committed page comes back as the instance it had before B replaced it.
+      expect(page.applyUpdate.mock.calls[1]?.[3].pageKey).not.toBe(
+        page.applyUpdate.mock.calls[0]?.[3].pageKey,
+      );
       expect(page.applyUpdate).toHaveBeenNthCalledWith(
         2,
         expect.objectContaining({ component: 'home' }),
         expect.anything(),
         expect.anything(),
-        { preserveState: false },
+        expect.objectContaining({ url: '/' }),
       );
       // Only B's own pending Deferred value is rejected.
       expect(page.rejectDeferred).toHaveBeenCalledTimes(1);
@@ -4668,11 +4742,12 @@ describe('superseded navigation commits (#507)', () => {
       await expect(r.visit('/a', { method: 'post', data: { name: 'x' } })).rejects.toBe(error);
 
       expect(history.pushState).toHaveBeenCalledTimes(1);
+      // The same page keeps its instance, and so the form's state.
       expect(page.applyUpdate).toHaveBeenLastCalledWith(
         committedA,
         expect.anything(),
         expect.anything(),
-        { preserveState: true },
+        expect.objectContaining({ pageKey: page.applyUpdate.mock.calls[0]?.[3].pageKey }),
       );
       expect(window.location.pathname).toBe('/a');
     });

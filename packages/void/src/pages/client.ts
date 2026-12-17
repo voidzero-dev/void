@@ -187,7 +187,7 @@ export type PageUpdateOptions = {
   discardPageData(this: void): void;
 };
 
-export type VoidRouterAdapter = PageNavigationAdapter & {
+export type VoidRouterAdapter<Component = unknown> = PageNavigationAdapter & {
   /**
    * Renders a page. The visit commits (history, head, scroll) once the returned promise
    * resolves, so resolve it when the page is on screen. Resolve `false` when a newer page
@@ -195,8 +195,8 @@ export type VoidRouterAdapter = PageNavigationAdapter & {
    */
   applyUpdate(
     pageData: PageData,
-    component: unknown,
-    layouts: Array<unknown>,
+    component: Component,
+    layouts: Array<Component>,
     options: PageUpdateOptions,
   ): void | boolean | Promise<void | boolean>;
   /**
@@ -207,8 +207,11 @@ export type VoidRouterAdapter = PageNavigationAdapter & {
   showPending?(this: void, ready: Promise<void>): void;
 };
 
-export type VoidRouterConfig = Omit<PageNavigationEngineConfig, 'adapter'> & {
-  adapter: VoidRouterAdapter;
+export type VoidRouterConfig<Component = unknown> = Omit<
+  PageNavigationEngineConfig<Component>,
+  'adapter'
+> & {
+  adapter: VoidRouterAdapter<Component>;
   onRouteChange?: VoidRouterCallbacks['onRouteChange'] | undefined;
   onNavigationChange?: VoidRouterCallbacks['onNavigationChange'] | undefined;
 };
@@ -580,8 +583,8 @@ export function createActionClient(
  * `resolveOn: 'data'` settles a visit once its page data arrives. The page still renders and
  * commits; a failure after that is reported, since the caller has its result.
  */
-function resolveOnData(
-  resource: PageNavigationResource,
+function resolveOnData<Component>(
+  resource: PageNavigationResource<Component>,
   rendered: Promise<PageData | undefined>,
 ): Promise<PageData | undefined> {
   let dataSettled = false;
@@ -608,19 +611,21 @@ function resolveOnData(
   );
 }
 
-export async function createVoidRouter(config: VoidRouterConfig): Promise<{
+export async function createVoidRouter<Component = unknown>(
+  config: VoidRouterConfig<Component>,
+): Promise<{
   router: VoidRouter;
   initialPageData: PageData;
-  initialComponent: unknown;
-  initialLayouts: Array<unknown>;
+  initialComponent: Component;
+  initialLayouts: Array<Component>;
   initialPageKey: string;
   /**
    * The URL the first render uses, which matches prerendered HTML. `commitInitialRender()`
    * reports the browser's URL through `onRouteChange` when it differs.
    */
   initialRouteUrl: string;
-  start(): void;
-  commitInitialRender(): void;
+  start(this: void): void;
+  commitInitialRender(this: void): void;
 }> {
   const engine = await createPageNavigationEngine(config);
   const { adapter } = config;
@@ -632,9 +637,9 @@ export async function createVoidRouter(config: VoidRouterConfig): Promise<{
   let activeNavigationId: number | null = null;
   // The page in the address bar, and the page on screen with its instance key. They differ
   // while a visit has rendered but not committed, and after its commit fails.
-  type RenderedPage = PageNavigationResult & { key: string };
+  type RenderedPage = PageNavigationResult<Component> & { key: string };
   let pageKeyGeneration = 0;
-  let committedPage: PageNavigationResult = {
+  let committedPage: PageNavigationResult<Component> = {
     pageData: initialPageData,
     component: engine.initialComponent,
     layouts: engine.initialLayouts,
@@ -659,7 +664,7 @@ export async function createVoidRouter(config: VoidRouterConfig): Promise<{
 
   /** Renders a page in place of the one on screen; resolves false if it never rendered. */
   async function renderPage(
-    page: PageNavigationResult,
+    page: PageNavigationResult<Component>,
     url: string,
     preserveState: boolean | undefined,
     discardPageData: () => void,
@@ -688,7 +693,7 @@ export async function createVoidRouter(config: VoidRouterConfig): Promise<{
     return shown !== false;
   }
 
-  function discardVisit(resource: PageNavigationResource): () => void {
+  function discardVisit(resource: PageNavigationResource<Component>): () => void {
     return () => {
       resource.dispose();
       engine.flush(resource.fetchUrl);
@@ -699,7 +704,7 @@ export async function createVoidRouter(config: VoidRouterConfig): Promise<{
   }
 
   async function applyNavigationResource(
-    resource: PageNavigationResource,
+    resource: PageNavigationResource<Component>,
   ): Promise<PageData | undefined> {
     activeNavigationId = resource.id;
     setNavigation(navigationStateFor(resource.fetchUrl + resource.hash, resource.method));
@@ -831,7 +836,9 @@ export async function createVoidRouter(config: VoidRouterConfig): Promise<{
     }
   }
 
-  async function applyImmediateResource(resource: PageNavigationResource): Promise<undefined> {
+  async function applyImmediateResource(
+    resource: PageNavigationResource<Component>,
+  ): Promise<undefined> {
     // A hash or shallow visit renders nothing, so it leaves a loading visit alone: the pending
     // indicator, its view transition and its commit all belong to that visit.
     await resource.shell;
