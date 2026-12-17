@@ -230,7 +230,13 @@ export async function deleteSandboxSnapshot(
   if (!row) {
     return { ok: false, reason: 'snapshot_unavailable' };
   }
-  if (await deleteCloudflareSnapshot(env, id)) {
+  // The row is `deleting` and can't be restored. Any delete Cloudflare doesn't
+  // finish now is the sweep's to retry; its errors are the platform's, not the app's.
+  const deleted = await deleteCloudflareSnapshot(env, id).catch((error: unknown) => {
+    console.error('Sandbox snapshot delete failed; the sweep retries it', { id, error });
+    return false;
+  });
+  if (deleted) {
     await db.delete(sandboxSnapshots).where(eq(sandboxSnapshots.id, row.id));
   }
   return { ok: true };

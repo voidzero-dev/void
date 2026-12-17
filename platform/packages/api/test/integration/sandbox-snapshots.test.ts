@@ -240,6 +240,16 @@ describe('Sandbox snapshot store', () => {
     expect(await env.db.select().from(sandboxSnapshots)).toEqual([]);
   });
 
+  it('accepts a delete Cloudflare fails, without passing its error to the app', async () => {
+    const identity = await owner();
+    await take(identity, 'snap-1');
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    snapshotApi(() => 500);
+    expect(await deleteSandboxSnapshot(env.db, env, identity, 'snap-1')).toEqual({ ok: true });
+    const [row] = await env.db.select().from(sandboxSnapshots);
+    expect(row.state).toBe('deleting');
+  });
+
   it('sweeps stale reservations and expired snapshots', async () => {
     const identity = await owner();
     snapshotApi();
