@@ -4,17 +4,25 @@ import { join } from 'pathslash';
 
 /**
  * Files that are never public assets, so no deploy uploads them, whatever `.assetsignore` says.
- * `.git` holds the repository's history and remotes, enough to rebuild the source. `.env` and
- * `.dev.vars` files hold the local secrets Vite and Wrangler read. `.npmrc` can hold registry
- * tokens.
+ * `.git` holds the repository's history and remotes, enough to rebuild the source. `.env*`
+ * covers Vite's `.env` files and direnv's `.envrc`, and `.dev.vars` files hold Wrangler's local
+ * secrets. `.npmrc`, `.yarnrc` and `.yarnrc.yml` can hold registry tokens.
  */
-const PRIVATE_PROJECT_FILES = ['.git', '.env', '.env.*', '.dev.vars', '.dev.vars.*', '.npmrc'];
+export const PRIVATE_PROJECT_FILES: ReadonlyArray<string> = [
+  '.git',
+  '.env*',
+  '.dev.vars',
+  '.dev.vars.*',
+  '.npmrc',
+  '.yarnrc',
+  '.yarnrc.yml',
+];
 
-const privateProjectFiles = ignore().add(PRIVATE_PROJECT_FILES);
+const privateProjectMatcher = ignore().add(PRIVATE_PROJECT_FILES);
 
 /** Whether a slash-separated path relative to an asset directory is a private project file. */
 export function isPrivateProjectFile(relativePath: string): boolean {
-  return privateProjectFiles.ignores(relativePath);
+  return privateProjectMatcher.ignores(relativePath);
 }
 
 /**

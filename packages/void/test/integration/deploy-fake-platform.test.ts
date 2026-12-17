@@ -225,7 +225,11 @@ it('never publishes repository data or local secrets from a static output folder
     '.dev.vars',
     '.dev.vars.staging',
     '.env.local',
+    '.envrc',
+    '.env-prod',
     '.npmrc',
+    '.yarnrc',
+    '.yarnrc.yml',
   ]) {
     mkdirSync(join(site, file, '..'), { recursive: true });
     writeFileSync(join(site, file), 'secret\n');
