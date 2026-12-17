@@ -428,7 +428,7 @@ describe('drizzlePlugin db typing generation', () => {
 
     const dts = readFileSync(join(root, '.void', 'db.d.ts'), 'utf8');
     expect(dts).toContain('import type { DrizzleD1Database } from "void/_db";');
-    expect(dts).toContain('options?: { session?: DbSessionStart }');
+    expect(dts).toContain('options?: { session?: DbSessionStart | undefined }');
     expect(dts).toContain('export type { DbSessionStart } from "void/_db";');
     expect(dts).toContain('export declare function setSession(');
     expect(dts).toContain('export declare function getBookmark<TSchema');

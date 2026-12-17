@@ -237,7 +237,7 @@ export type VoidSocketCloseEvent = {
  */
 export interface WebSocketLike {
   readonly readyState: number;
-  binaryType?: string;
+  binaryType?: string | undefined;
   send(data: string | Uint8Array): void;
   close(code?: number, reason?: string): void;
   addEventListener(
