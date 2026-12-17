@@ -1,7 +1,11 @@
 import { createHash } from 'node:crypto';
 import { open } from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
-import { ASSET_SEGMENT_TARGET_BYTES, ASSET_SEGMENT_URLS_BATCH_LIMIT } from '@void/deploy-core';
+import {
+  ASSET_SEGMENT_MAX_ASSETS,
+  ASSET_SEGMENT_TARGET_BYTES,
+  ASSET_SEGMENT_URLS_BATCH_LIMIT,
+} from '@void/deploy-core';
 import { getContentType } from '@void/edge';
 import type { SpinnerResult } from '@voidzero-dev/vite-plus-prompts';
 import type { PlatformClient } from './client.ts';
@@ -99,8 +103,8 @@ function comparePaths(a: string, b: string): number {
 }
 
 /**
- * Pack `assets` into segments of up to `ASSET_SEGMENT_TARGET_BYTES`, in path order, filling each
- * before starting the next. An asset larger than the target is a segment on its own and does not
+ * Pack `assets` into segments of up to `ASSET_SEGMENT_TARGET_BYTES` and `ASSET_SEGMENT_MAX_ASSETS`,
+ * in path order, filling each before starting the next. An asset larger than the target is a segment on its own and does not
  * cut short the segment being filled. The same assets always pack into the same segments, so a
  * deploy retried after a failure finds its segments already stored.
  */
@@ -112,7 +116,11 @@ export function planAssetSegments(assets: ReadonlyArray<NeededAsset>): Array<Ass
       segments.push({ size: asset.size, assets: [asset] });
       continue;
     }
-    if (!filling || filling.size + asset.size > ASSET_SEGMENT_TARGET_BYTES) {
+    if (
+      !filling ||
+      filling.size + asset.size > ASSET_SEGMENT_TARGET_BYTES ||
+      filling.assets.length === ASSET_SEGMENT_MAX_ASSETS
+    ) {
       filling = { size: 0, assets: [] };
       segments.push(filling);
     }

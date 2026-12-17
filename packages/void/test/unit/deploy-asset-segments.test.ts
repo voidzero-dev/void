@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ASSET_SEGMENT_TARGET_BYTES } from '@void/deploy-core';
+import { ASSET_SEGMENT_MAX_ASSETS, ASSET_SEGMENT_TARGET_BYTES } from '@void/deploy-core';
 import { afterEach, beforeEach, describe, expect, it } from 'vite-plus/test';
 import { planAssetSegments, readAssetFile } from '../../src/cli/asset-upload.ts';
 import type { NeededAsset } from '../../src/cli/asset-upload.ts';
@@ -44,6 +44,21 @@ describe('planAssetSegments', () => {
       expect(segment.size).toBe(segment.assets.reduce((total, entry) => total + entry.size, 0));
     }
     expect(paths(segments)[0]).toEqual(['/f00.bin', '/f01.bin']);
+  });
+
+  it('closes a segment of many small files at the asset limit', () => {
+    // 8 MiB of 64-byte files would be one segment listing 131,072 assets, a
+    // request body over the platform's upload URL limit.
+    const count = 2 * ASSET_SEGMENT_MAX_ASSETS + 1;
+    const assets = Array.from({ length: count }, (_, index) => asset(`/t/${index}.txt`, 64));
+
+    const segments = planAssetSegments(assets);
+
+    expect(segments.map((segment) => segment.assets.length)).toEqual([
+      ASSET_SEGMENT_MAX_ASSETS,
+      ASSET_SEGMENT_MAX_ASSETS,
+      1,
+    ]);
   });
 
   it('puts an asset larger than the target in a segment of its own', () => {

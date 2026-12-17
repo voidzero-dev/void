@@ -71,8 +71,19 @@ export const DEPLOY_ASSET_LIMIT = 100_000;
  */
 export const ASSET_SEGMENT_TARGET_BYTES: number = 8 * 1024 * 1024;
 
-/** Most segments one `POST /projects/:id/deploy/asset-segment-urls` request may name. */
-export const ASSET_SEGMENT_URLS_BATCH_LIMIT = 64;
+/**
+ * Most assets one segment may hold, so a segment of many small files is not
+ * all of a request body: 8 MiB of 64-byte files would list about 131k assets,
+ * about 6 MB of JSON, over the platform's 4 MiB upload URL request limit.
+ */
+export const ASSET_SEGMENT_MAX_ASSETS = 4096;
+
+/**
+ * Most segments one `POST /projects/:id/deploy/asset-segment-urls` request may
+ * name: four full segments, about 1 MB of JSON, which also matches the bytes
+ * the CLI reads ahead before uploading.
+ */
+export const ASSET_SEGMENT_URLS_BATCH_LIMIT = 4;
 
 /**
  * One asset segment the CLI is about to upload: its bytes are its assets in this order, each

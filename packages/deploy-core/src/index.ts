@@ -453,6 +453,7 @@ export type {
   DeployWorkerUploadUrl,
 } from './artifact.ts';
 export {
+  ASSET_SEGMENT_MAX_ASSETS,
   ASSET_SEGMENT_TARGET_BYTES,
   ASSET_SEGMENT_URLS_BATCH_LIMIT,
   DEPLOY_ARTIFACT_VERSION,

@@ -1,4 +1,5 @@
 import {
+  ASSET_SEGMENT_MAX_ASSETS,
   ASSET_SEGMENT_TARGET_BYTES,
   ASSET_SEGMENT_URLS_BATCH_LIMIT,
   DEPLOY_ASSET_LIMIT,
@@ -287,8 +288,12 @@ function assetSegmentProblem(segment: unknown, index: number): string | null {
   if (typeof segment.md5 !== 'string' || !HEX_32_REGEX.test(segment.md5)) {
     return `invalid segments[${index}].md5: must be 32 lowercase hex characters`;
   }
-  if (!Array.isArray(segment.assets) || segment.assets.length === 0) {
-    return `invalid segments[${index}].assets: must be a non-empty array`;
+  if (
+    !Array.isArray(segment.assets) ||
+    segment.assets.length === 0 ||
+    segment.assets.length > ASSET_SEGMENT_MAX_ASSETS
+  ) {
+    return `invalid segments[${index}].assets: must hold 1 to ${ASSET_SEGMENT_MAX_ASSETS} assets`;
   }
   let total = 0;
   for (const asset of segment.assets as Array<unknown>) {

@@ -5,7 +5,11 @@
  * (`meta/design-docs/0107-asset-segments.md`).
  */
 import { createHash } from 'node:crypto';
-import { DEPLOY_UPLOAD_URLS_BATCH_LIMIT } from '@void/deploy-core';
+import {
+  ASSET_SEGMENT_MAX_ASSETS,
+  ASSET_SEGMENT_URLS_BATCH_LIMIT,
+  DEPLOY_UPLOAD_URLS_BATCH_LIMIT,
+} from '@void/deploy-core';
 import type { DeployAssetSegment } from '@void/deploy-core';
 import { sql } from 'drizzle-orm';
 import {
@@ -337,5 +341,57 @@ describe('asset segment uploads', () => {
     // deployment within the limit.
     expect(needed.size).toBeGreaterThanOrEqual(21);
     expect(needed.size).toBeLessThan(list.length);
+  });
+
+  /** A request for `count` segments of `assets` one-byte assets each, with distinct hashes. */
+  function segmentUrlsRequest(
+    project: Readonly<{ id: string }>,
+    jwt: string,
+    count: number,
+    assets: number,
+  ) {
+    let next = 0;
+    const segments = Array.from({ length: count }, () => ({
+      sha256: (++next).toString(16).padStart(64, '0'),
+      md5: '0'.repeat(32),
+      size: assets,
+      assets: Array.from({ length: assets }, () => ({
+        hash: (++next).toString(16).padStart(32, '0'),
+        size: 1,
+      })),
+    }));
+    return app.fetch(
+      new Request(`http://localhost/projects/${project.id}/deploy/asset-segment-urls`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${jwt}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ segments }),
+      }),
+      env,
+    );
+  }
+
+  it('presigns the largest request a CLI sends, within the request size limit', async () => {
+    const user = await createTestUser(env.db, 'largest-owner');
+    const project = await createTestProject(env.db, user.id, 'largest-request');
+
+    const response = await segmentUrlsRequest(
+      project,
+      user.jwt,
+      ASSET_SEGMENT_URLS_BATCH_LIMIT,
+      ASSET_SEGMENT_MAX_ASSETS,
+    );
+
+    expect(response.status).toBe(200);
+    const { uploads } = await response.json<{ uploads: Record<string, unknown> }>();
+    expect(Object.keys(uploads)).toHaveLength(ASSET_SEGMENT_URLS_BATCH_LIMIT);
+  });
+
+  it('rejects a segment holding more assets than the limit', async () => {
+    const user = await createTestUser(env.db, 'crowded-owner');
+    const project = await createTestProject(env.db, user.id, 'crowded-segment');
+
+    const response = await segmentUrlsRequest(project, user.jwt, 1, ASSET_SEGMENT_MAX_ASSETS + 1);
+
+    expect(response.status).toBe(400);
   });
 });
