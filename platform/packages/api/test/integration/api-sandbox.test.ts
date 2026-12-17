@@ -437,6 +437,8 @@ describe('per-deploy sandbox integration', () => {
       .update(deployments)
       .set({ retained: false, status: 'failed' })
       .where(eq(deployments.id, deploymentId));
+    // Eviction deletes the deployment's Worker before its controller.
+    cf.state.hostScripts.delete(`user-${project.slug}-${deploymentId}`);
 
     // The project's controller outlives the deployment that created it.
     await retrySandboxControllerCleanup(env.db, env);
@@ -842,6 +844,12 @@ describe('per-deploy sandbox integration', () => {
     expect(Array.from(cf.state.containerApps.values()).map((a) => a.name)).toEqual([
       v1ContainerName,
     ]);
+    // The tenant Worker still binds the controller when teardown deletes it.
+    expect(
+      cf.state.hostScripts
+        .get(`user-${project.slug}-${done2!.deployment}`)
+        ?.bindings.find((binding) => binding.name === '__VOID_SANDBOX')?.service,
+    ).toBe(sandboxControllerWorkerName(project.id, v1Id));
 
     // Tear down the project.
     const delRes = await app.fetch(
@@ -905,6 +913,39 @@ describe('per-deploy sandbox integration', () => {
     expect(deleted.status).toBe(200);
     expect(cf.state.hostScripts.has(controller)).toBe(false);
     expect(cf.state.containerApps.size).toBe(0);
+  });
+
+  it('logs the message of a teardown error it returns as a 500', async () => {
+    skipOrphanSweepDelay();
+    const user = await createTestUser(env.db, 'sb-td-error-user', 'github', undefined, 'solo');
+    const project = await createTestProject(env.db, user.id, 'sb-td-error');
+    mockCfApi({
+      deleteWorker: (url) =>
+        url.includes('/workers/scripts/void-sb-')
+          ? Response.json(
+              { success: false, errors: [{ code: 10_013, message: 'upstream unavailable' }] },
+              { status: 503 },
+            )
+          : new Response('ok'),
+    });
+    expect(getDoneEvent(await readAllEvents(await deploy(project.id, user.jwt)))).toBeDefined();
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const deleted = await app.fetch(
+      new Request(`http://localhost/projects/${project.id}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${user.jwt}` },
+      }),
+      env,
+    );
+
+    expect(deleted.status).toBe(500);
+    expect(logged).toHaveBeenCalledWith(
+      '[api] unhandled error:',
+      'Error',
+      'Sandbox controller deletion failed (HTTP 503). upstream unavailable',
+      expect.any(Error),
+    );
   });
 
   // ----------------------------------------------------------------------

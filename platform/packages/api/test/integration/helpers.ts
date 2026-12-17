@@ -1659,12 +1659,29 @@ export function mockCfApi(overrides: Partial<CfApiMocks> = {}): MockCfApiHandle 
 
   // Default `deleteWorker` removes the script from state. Unknown scripts
   // also return 200 (idempotent delete); tests that need a 404 install an
-  // override.
+  // override. Like Cloudflare, it refuses to delete a Worker that another
+  // Worker's service binding still targets, unless the delete is forced.
   const defaultDeleteWorker = (url: string): Response => {
     const scriptName = parseScriptNameFromUrl(url);
-    if (scriptName) {
-      state.hostScripts.delete(scriptName);
+    if (!scriptName) {
+      return new Response('ok', { status: 200 });
     }
+    const referrers = [...state.hostScripts].flatMap(([name, script]) =>
+      name !== scriptName &&
+      script.bindings.some(
+        (binding) => binding.type === 'service' && binding.service === scriptName,
+      )
+        ? [`'${name}'`]
+        : [],
+    );
+    if (referrers.length && new URL(url).searchParams.get('force') !== 'true') {
+      return cfError(
+        `Cannot delete service '${scriptName}' because it is still referenced by service bindings in Workers ${referrers.join(', ')}.`,
+        400,
+        10_142,
+      );
+    }
+    state.hostScripts.delete(scriptName);
     return new Response('ok', { status: 200 });
   };
 

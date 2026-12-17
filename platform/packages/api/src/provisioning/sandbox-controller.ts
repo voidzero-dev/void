@@ -682,7 +682,12 @@ export async function deleteSandboxController(
     await deleteContainerApplicationIdempotent(accountId, apiToken, application.id);
   }
   await revokeDeploymentCapacity(counters, db, settings, projectId, deploymentId);
-  const response = await fetch(workerUrl(accountId, workerName), {
+  // Only the project's own Workers bind its controllers. Outside project
+  // deletion, Cloudflare refusing a controller that a Worker still binds keeps
+  // a deployment that can still serve working. Project deletion deletes those
+  // Workers next, so it forces the delete past their bindings.
+  const force = project?.status === 'deleting' ? '?force=true' : '';
+  const response = await fetch(`${workerUrl(accountId, workerName)}${force}`, {
     method: 'DELETE',
     headers: { Authorization: `Bearer ${apiToken}` },
     signal: AbortSignal.timeout(30_000),
