@@ -13,7 +13,8 @@
     "./asset-index-records": "./src/asset-index-records.ts",
     "./isr-store": "./src/isr-store.ts",
     "./usage-auth": "./src/usage-auth.ts",
-    "./proxy-token": "./src/proxy-token.ts"
+    "./proxy-token": "./src/proxy-token.ts",
+    "./platform-gate": "./src/platform-gate.ts"
   },
   "scripts": {
     "check:ai-logging": "node scripts/check-ai-logging.ts",
