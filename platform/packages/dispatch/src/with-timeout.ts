@@ -221,6 +221,22 @@ export async function withDelayedHedge<T>(
   throw winner.outcome.error;
 }
 
+/** What is left of `timeoutMs` since `startedAt`; throws once nothing is. */
+export function remainingTimeoutBudget(
+  startedAt: number,
+  timeoutMs: number,
+  label = 'static-asset',
+): number {
+  if (!(timeoutMs > 0 && Number.isFinite(timeoutMs))) {
+    return timeoutMs;
+  }
+  const remainingMs = timeoutMs - (Date.now() - startedAt);
+  if (remainingMs <= 0) {
+    throw new DispatchTimeoutError(label);
+  }
+  return remainingMs;
+}
+
 /**
  * Resolve the timeout budget (ms) from the raw `DISPATCH_TIMEOUT_MS` env value.
  *

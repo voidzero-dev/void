@@ -30,7 +30,6 @@ import {
   readQueueRoute,
   readRecentAssetDeployments,
   readRoutingEntry,
-  readServingAssetManifest,
   recentAssetDeploymentsKey,
 } from '@voidcloud/api/routing-records';
 import type { RoutingEntry } from '@voidcloud/api/routing-records';
@@ -38,6 +37,19 @@ import { WorkerEntrypoint } from 'cloudflare:workers';
 import { getPath } from 'hono/utils/url';
 import { forwardProjectAccess, projectAccessVerifier } from './access.ts';
 import { readAnalyticsSetting } from './analytics-setting.ts';
+import {
+  findListedAsset,
+  openDeploymentAssetIndex,
+  STATIC_ASSET_HEDGE_DELAY_MS,
+  StaticAssetReadError,
+  staticAssetHedgeDelayMs,
+} from './asset-index.ts';
+import type {
+  DeploymentAsset,
+  DeploymentAssetIndex,
+  ListedDeploymentAsset,
+  ResolvedDeploymentAsset,
+} from './asset-index.ts';
 import type { Env } from './env.ts';
 import { createErrorResponse, createMaintenanceResponse } from './error-page.ts';
 import { applyHeaderRules } from './headers.ts';
@@ -74,7 +86,7 @@ import { PLATFORM_DISABLED_KEY, PLATFORM_DISABLED_VALUE } from './platform-lifec
 import { applicationEdgeCache, resolveProjectHostname } from './project-hostname.ts';
 import { classifyDynamicRequestType, hasExtension, isApiPath } from './request-type.ts';
 import { applyRoutingRules, mergeQueryIntoLocation } from './routing-rules.ts';
-import { resolveStaticPath, resolveAssetContentType, safeDecodePathname } from './static.ts';
+import { getContentType, resolveAssetContentType, safeDecodePathname } from './static.ts';
 import type { AssetConfig } from './static.ts';
 import {
   buildVariantOriginalUrl,
@@ -83,6 +95,7 @@ import {
 } from './variant-key.ts';
 import {
   DispatchTimeoutError,
+  remainingTimeoutBudget,
   resolveTimeoutMs,
   withDelayedHedge,
   withTimeout,
@@ -105,7 +118,6 @@ type QueueRelayHeaders = {
 };
 
 const CLIENT_REVALIDATE_CACHE_CONTROL = 'public, max-age=0, must-revalidate';
-const STATIC_ASSET_HEDGE_DELAY_MS = 1000;
 const RECENT_ASSET_LOOKUP_TIMEOUT_MS = 1000;
 // The recent-deployments list can name a deployment whose manifest write has
 // not reached this location. KV caches a miss like a hit, so these reads use a
@@ -373,88 +385,6 @@ function isLikelyCfAssetStub(response: Response): boolean {
   return contentLength > 0 && contentLength < 200;
 }
 
-function remainingTimeoutBudget(
-  startedAt: number,
-  timeoutMs: number,
-  label = 'static-asset',
-): number {
-  if (!(timeoutMs > 0 && Number.isFinite(timeoutMs))) {
-    return timeoutMs;
-  }
-  const remainingMs = timeoutMs - (Date.now() - startedAt);
-  if (remainingMs <= 0) {
-    throw new DispatchTimeoutError(label);
-  }
-  return remainingMs;
-}
-
-function staticAssetHedgeDelayMs(timeoutMs: number): number {
-  return timeoutMs > 0 && Number.isFinite(timeoutMs)
-    ? Math.min(STATIC_ASSET_HEDGE_DELAY_MS, timeoutMs / 2)
-    : 0;
-}
-
-async function fetchAssetManifest(
-  env: Env,
-  deploymentId: string,
-  projectId: string,
-  timeoutMs: number,
-  cacheTtl = 86_400,
-): Promise<Record<string, string> | null> {
-  const hedgeDelayMs = staticAssetHedgeDelayMs(timeoutMs);
-  try {
-    const raw = await withDelayedHedge(
-      () => env.ROUTING.get(`manifest:${deploymentId}`, { cacheTtl }),
-      {
-        delayMs: hedgeDelayMs,
-        timeoutMs,
-        label: 'static-asset',
-        onHedge: () => {
-          console.warn(
-            JSON.stringify({
-              event: 'wfp-asset-manifest-read-hedge',
-              projectId,
-              deploymentId,
-              delayMs: hedgeDelayMs,
-              ts: Date.now(),
-            }),
-          );
-        },
-      },
-    );
-    if (!raw) {
-      return null;
-    }
-    const manifest = readServingAssetManifest(raw);
-    if (!manifest) {
-      throw new Error('Invalid persisted serving manifest');
-    }
-    return manifest;
-  } catch (error) {
-    console.error(
-      JSON.stringify({
-        event:
-          error instanceof DispatchTimeoutError
-            ? 'wfp-asset-manifest-timeout'
-            : 'wfp-asset-manifest-read-error',
-        projectId,
-        deploymentId,
-        error:
-          error instanceof DispatchTimeoutError
-            ? undefined
-            : error instanceof Error
-              ? error.message
-              : String(error),
-        ts: Date.now(),
-      }),
-    );
-    if (error instanceof DispatchTimeoutError) {
-      throw error;
-    }
-    throw new StaticAssetReadError(error);
-  }
-}
-
 /**
  * Whether the routed deployment answered a hashed-asset path without the asset:
  * a 404, or the HTML shell that `not_found_handling` serves for an unknown path.
@@ -503,23 +433,33 @@ async function serveRecentDeploymentAsset(
       if (deploymentId === routedId) {
         continue;
       }
-      const manifest = await fetchAssetManifest(
-        env,
-        deploymentId,
-        routing.projectId,
-        remainingTimeoutBudget(startedAt, timeoutMs),
-        RECENT_DEPLOYMENT_MANIFEST_CACHE_TTL,
-      ).catch(() => null);
-      const path = manifest?.[pathname] ? pathname : safeDecodePathname(pathname);
-      const hash = manifest?.[path];
-      const buildHash = manifest?.['/.vite/manifest.json'];
-      if (!hash || !buildHash) {
+      let listed: ListedDeploymentAsset | null = null;
+      let buildAsset: DeploymentAsset | undefined;
+      try {
+        const assetIndex = await openDeploymentAssetIndex(
+          env,
+          deploymentId,
+          routing.projectId,
+          remainingTimeoutBudget(startedAt, timeoutMs),
+          RECENT_DEPLOYMENT_MANIFEST_CACHE_TTL,
+        );
+        if (assetIndex) {
+          [listed, buildAsset] = await Promise.all([
+            findListedAsset(assetIndex, pathname),
+            assetIndex.file('/.vite/manifest.json'),
+          ]);
+        }
+      } catch {
+        // A deployment whose index cannot be read is skipped, like one without the file.
+      }
+      if (!listed || !buildAsset) {
         continue;
       }
+      const { path } = listed;
       // The same directory can contain both fingerprinted build outputs and public files.
       const build = await fetchStaticAsset(
         env,
-        buildHash,
+        buildAsset,
         '/.vite/manifest.json',
         routing.projectId,
         deploymentId,
@@ -540,7 +480,7 @@ async function serveRecentDeploymentAsset(
       }
       const asset = await fetchStaticAsset(
         env,
-        hash,
+        listed.asset,
         path,
         routing.projectId,
         deploymentId,
@@ -584,20 +524,20 @@ async function serveWfpAssetFallback(
     return null;
   }
   const startedAt = Date.now();
-  const assetManifest = await fetchAssetManifest(
+  const assetIndex = await openDeploymentAssetIndex(
     env,
     routing.assetManifestId,
     routing.projectId,
     remainingTimeoutBudget(startedAt, timeoutMs),
   );
-  if (!assetManifest) {
+  if (!assetIndex) {
     return null;
   }
   const assetConfig: AssetConfig = routing.assetConfig ?? { not_found_handling: 'none' };
   let resolvedPathname = pathname;
-  let resolved = resolveStaticPath(pathname, assetManifest, assetConfig);
+  let resolved = await assetIndex.resolve(pathname, assetConfig);
   if ((!resolved || resolved.notFound) && fallbackPathname && fallbackPathname !== pathname) {
-    const fallbackResolved = resolveStaticPath(fallbackPathname, assetManifest, assetConfig);
+    const fallbackResolved = await assetIndex.resolve(fallbackPathname, assetConfig);
     if (fallbackResolved && !fallbackResolved.notFound) {
       resolved = fallbackResolved;
       resolvedPathname = fallbackPathname;
@@ -617,7 +557,7 @@ async function serveWfpAssetFallback(
   }
   const assetResponse = await fetchStaticAsset(
     env,
-    resolved.hash,
+    resolved.asset,
     resolved.path,
     routing.projectId,
     routing.assetManifestId,
@@ -958,10 +898,15 @@ const dispatcher = {
             return null;
           }
           const path = resource === 'requests' ? '/usage-limit.html' : '/execution-limit.html';
-          const manifest = await fetchAssetManifest(env, deploymentId, routing.projectId, 2000);
-          const hash = manifest?.[path];
-          return hash
-            ? fetchStaticAsset(env, hash, path, routing.projectId, deploymentId, 2000)
+          const assetIndex = await openDeploymentAssetIndex(
+            env,
+            deploymentId,
+            routing.projectId,
+            2000,
+          );
+          const asset = await assetIndex?.file(path);
+          return asset
+            ? fetchStaticAsset(env, asset, path, routing.projectId, deploymentId, 2000)
             : null;
         },
       );
@@ -1237,14 +1182,16 @@ const dispatcher = {
         // Cache miss — fetch from KV/R2 for static deployments, or invoke worker
         if (routing.staticDeploymentId) {
           const staticAssetStartedAt = Date.now();
-          let assetManifest: Record<string, string> | null;
+          let assetIndex: DeploymentAssetIndex | null;
+          let listed: ListedDeploymentAsset | null;
           try {
-            assetManifest = await fetchAssetManifest(
+            assetIndex = await openDeploymentAssetIndex(
               env,
               routing.staticDeploymentId,
               routing.projectId,
               remainingTimeoutBudget(staticAssetStartedAt, timeoutMs),
             );
+            listed = assetIndex && (await findListedAsset(assetIndex, pathname));
           } catch (err) {
             if (err instanceof DispatchTimeoutError) {
               return meterStaticAssetFailure(PLATFORM_STATIC_ASSET_TIMEOUT);
@@ -1254,34 +1201,22 @@ const dispatcher = {
             }
             throw err;
           }
-          if (!assetManifest) {
+          if (!assetIndex) {
             return meterStaticAssetFailure(PLATFORM_STATIC_ASSET_MISSING);
           }
-          // Manifest keys are decoded on-disk paths, but `pathname` stays
-          // percent-encoded. Try the raw key, then the decoded key (e.g. a
-          // hashed file named `oxc masthead.riv` requested as `oxc%20masthead.riv`).
-          let assetPath = pathname;
-          let hash = assetManifest[pathname];
-          if (!hash) {
-            const decoded = safeDecodePathname(pathname);
-            if (decoded !== pathname && assetManifest[decoded]) {
-              assetPath = decoded;
-              hash = assetManifest[decoded];
-            }
-          }
           let response: Response;
-          if (hash) {
+          if (listed) {
             try {
               const assetResponse = await fetchStaticAsset(
                 env,
-                hash,
-                assetPath,
+                listed.asset,
+                listed.path,
                 routing.projectId,
                 routing.staticDeploymentId,
                 remainingTimeoutBudget(staticAssetStartedAt, timeoutMs),
               );
               if (!assetResponse) {
-                logStaticAssetMissing(routing, assetPath, hash);
+                logStaticAssetMissing(routing, listed.path, listed.asset);
                 return meterStaticAssetFailure(PLATFORM_STATIC_ASSET_MISSING);
               }
               response = assetResponse;
@@ -1817,19 +1752,8 @@ const dispatcher = {
     // KV/R2-backed static serving — no WfP worker needed
     if (routing.staticDeploymentId) {
       const staticAssetStartedAt = Date.now();
-      let assetManifest: Record<string, string> | null;
-      let routedAssetTimeoutMs: number;
-      try {
-        assetManifest = await fetchAssetManifest(
-          env,
-          routing.staticDeploymentId,
-          routing.projectId,
-          timeoutMs,
-        );
-        // The manifest and routed file share a budget. An advisory history read between them
-        // has its own deadline so it cannot exhaust the time left to serve the routed file.
-        routedAssetTimeoutMs = remainingTimeoutBudget(staticAssetStartedAt, timeoutMs);
-      } catch (err) {
+      const assetConfig: AssetConfig = routing.assetConfig ?? {};
+      const assetIndexFailure = (err: unknown) => {
         if (err instanceof DispatchTimeoutError) {
           return meterStaticAssetFailure(PLATFORM_STATIC_ASSET_TIMEOUT);
         }
@@ -1837,18 +1761,33 @@ const dispatcher = {
           return meterStaticAssetFailure(PLATFORM_STATIC_ASSET_ERROR);
         }
         throw err;
+      };
+      let assetIndex: DeploymentAssetIndex | null;
+      let resolved: ResolvedDeploymentAsset | null;
+      let routedAssetTimeoutMs: number;
+      try {
+        assetIndex = await openDeploymentAssetIndex(
+          env,
+          routing.staticDeploymentId,
+          routing.projectId,
+          timeoutMs,
+        );
+        resolved = assetIndex && (await assetIndex.resolve(pathname, assetConfig));
+        // The index and routed file share a budget. An advisory history read between them
+        // has its own deadline so it cannot exhaust the time left to serve the routed file.
+        routedAssetTimeoutMs = remainingTimeoutBudget(staticAssetStartedAt, timeoutMs);
+      } catch (err) {
+        return assetIndexFailure(err);
       }
-      if (!assetManifest) {
+      if (!assetIndex) {
         return meterStaticAssetFailure(PLATFORM_STATIC_ASSET_MISSING);
       }
-      const assetConfig: AssetConfig = routing.assetConfig ?? {};
 
       // Capture pathname before the fallback rewrite potentially mutates it.
       // The edge cache must be keyed on the path seen here (what the client
       // requested, post any pre-asset rewrites), not the rewrite target —
       // otherwise future requests to this path miss the cache entry.
       const fallbackOriginPathname = pathname;
-      let resolved = resolveStaticPath(pathname, assetManifest, assetConfig);
 
       // Requests the shared cache skips (credentials, Range) reach here. The
       // manifest does not list the path when it resolves to nothing or a shell.
@@ -1870,7 +1809,11 @@ const dispatcher = {
           // API both validate destination shape before the manifest lands here.
           pathname = fallback.destination;
           url.pathname = pathname;
-          resolved = resolveStaticPath(pathname, assetManifest, assetConfig);
+          try {
+            resolved = await assetIndex.resolve(pathname, assetConfig);
+          } catch (err) {
+            return assetIndexFailure(err);
+          }
         }
       }
 
@@ -1891,7 +1834,7 @@ const dispatcher = {
       try {
         assetResponse = await fetchStaticAsset(
           env,
-          resolved.hash,
+          resolved.asset,
           resolved.path,
           routing.projectId,
           routing.staticDeploymentId,
@@ -1921,7 +1864,7 @@ const dispatcher = {
         if (resolved.notFound) {
           return meter(createErrorResponse(request, 404, 'Not Found'));
         }
-        logStaticAssetMissing(routing, resolved.path, resolved.hash);
+        logStaticAssetMissing(routing, resolved.path, resolved.asset);
         return meterStaticAssetFailure(PLATFORM_STATIC_ASSET_MISSING);
       }
 
@@ -2431,18 +2374,15 @@ export class PreviewDispatcher extends WorkerEntrypoint<Env> {
   }
 }
 
-class StaticAssetReadError extends Error {
-  constructor(cause: unknown) {
-    super('Static asset storage read failed', { cause });
-    this.name = 'StaticAssetReadError';
-  }
-}
-
-function logStaticAssetMissing(routing: RoutingEntry, pathname: string, hash: string): void {
+function logStaticAssetMissing(
+  routing: RoutingEntry,
+  pathname: string,
+  asset: DeploymentAsset,
+): void {
   console.error(
     JSON.stringify({
       event: 'static-asset-missing',
-      store: hash.startsWith('!') ? 'r2' : 'kv',
+      store: deploymentAssetStore(asset),
       projectId: routing.projectId,
       deploymentId: routing.staticDeploymentId ?? routing.assetManifestId,
       pathname,
@@ -2451,9 +2391,14 @@ function logStaticAssetMissing(routing: RoutingEntry, pathname: string, hash: st
   );
 }
 
+/** Segmented files and `!`-prefixed legacy hashes are in R2; other legacy hashes in KV. */
+function deploymentAssetStore(asset: DeploymentAsset): 'r2' | 'kv' {
+  return asset.segment || asset.hash.startsWith('!') ? 'r2' : 'kv';
+}
+
 /**
- * Fetch a static asset from KV (legacy small files) or R2 (`!`-prefixed modern
- * direct uploads and legacy large files).
+ * Fetch a static asset from an R2 segment (sharded indexes), KV (legacy small
+ * files) or R2 (`!`-prefixed modern direct uploads and legacy large files).
  *
  * The complete scoped→legacy sequence gets one delayed hedge and one absolute
  * timeout. Hedging the sequence (rather than each binding result) means a KV
@@ -2467,7 +2412,7 @@ function logStaticAssetMissing(routing: RoutingEntry, pathname: string, hash: st
  */
 async function fetchStaticAsset(
   env: Env,
-  hash: string,
+  asset: DeploymentAsset,
   path: string,
   projectId?: string,
   deploymentId?: string,
@@ -2478,7 +2423,7 @@ async function fetchStaticAsset(
   let hedged = false;
 
   try {
-    const result = await withDelayedHedge(() => fetchStaticAssetOnce(env, hash, path, projectId), {
+    const result = await withDelayedHedge(() => fetchStaticAssetOnce(env, asset, path, projectId), {
       delayMs: hedgeDelayMs,
       timeoutMs,
       label: 'static-asset',
@@ -2490,7 +2435,7 @@ async function fetchStaticAsset(
         console.warn(
           JSON.stringify({
             event: 'static-asset-read-hedge',
-            store: hash.startsWith('!') ? 'r2' : 'kv',
+            store: deploymentAssetStore(asset),
             projectId,
             deploymentId,
             pathname: path,
@@ -2505,7 +2450,7 @@ async function fetchStaticAsset(
       console.warn(
         JSON.stringify({
           event: 'static-asset-read-hedge-result',
-          store: hash.startsWith('!') ? 'r2' : 'kv',
+          store: deploymentAssetStore(asset),
           projectId,
           deploymentId,
           pathname: path,
@@ -2523,7 +2468,7 @@ async function fetchStaticAsset(
           error instanceof DispatchTimeoutError
             ? 'static-asset-timeout'
             : 'static-asset-read-error',
-        store: hash.startsWith('!') ? 'r2' : 'kv',
+        store: deploymentAssetStore(asset),
         projectId,
         deploymentId,
         pathname: path,
@@ -2547,10 +2492,14 @@ async function fetchStaticAsset(
 
 async function fetchStaticAssetOnce(
   env: Env,
-  hash: string,
+  asset: DeploymentAsset,
   path: string,
   projectId?: string,
 ): Promise<Response | null> {
+  if (asset.segment) {
+    return fetchSegmentAsset(env, asset.hash, asset.segment, path);
+  }
+  const { hash } = asset;
   const isLarge = hash.startsWith('!');
   const cleanHash = isLarge ? hash.slice(1) : hash;
   const scopedKey = projectId ? `assets/${projectId}/${cleanHash}` : null;
@@ -2595,6 +2544,32 @@ async function fetchStaticAssetOnce(
 
   // Try scoped key first, then legacy
   return (scopedKey ? await readKvAsset(scopedKey) : null) ?? readKvAsset(legacyKey);
+}
+
+/**
+ * Serve a file of a sharded index with one ranged read of its segment.
+ * Segments hold no per-file metadata, so the type comes from the path and the
+ * asset hash is the ETag.
+ */
+async function fetchSegmentAsset(
+  env: Env,
+  hash: string,
+  segment: NonNullable<DeploymentAsset['segment']>,
+  path: string,
+): Promise<Response | null> {
+  const headers = {
+    ETag: `"${hash}"`,
+    'Content-Length': String(segment.size),
+    'Content-Type': getContentType(path),
+  };
+  // An empty file has no bytes to read, and R2 rejects a zero-length range.
+  if (segment.size === 0) {
+    return new Response(null, { headers });
+  }
+  const obj = await env.STATIC_ASSETS_R2.get(segment.key, {
+    range: { offset: segment.offset, length: segment.size },
+  });
+  return obj ? new Response(obj.body, { headers }) : null;
 }
 
 /** Get a dispatch worker, applying custom limits if configured. */
@@ -2919,28 +2894,26 @@ async function isKnownStaticAssetPath(
     return undefined;
   }
   try {
-    const manifest = await fetchAssetManifest(
+    const assetIndex = await openDeploymentAssetIndex(
       env,
       routing.assetManifestId,
       routing.projectId,
       Math.min(timeoutMs, STATIC_ASSET_HEDGE_DELAY_MS),
     );
-    if (!manifest) {
+    if (!assetIndex) {
       return undefined;
     }
-    if (Object.hasOwn(manifest, pathname)) {
-      return true;
-    }
-    const decoded = safeDecodePathname(pathname);
-    if (decoded !== pathname && Object.hasOwn(manifest, decoded)) {
+    if (await findListedAsset(assetIndex, pathname)) {
       return true;
     }
     // Not a listed file, but Cloudflare's asset layer may still serve or
     // redirect it from an HTML file, so it is not known to be the worker's.
     const htmlHandling = routing.assetConfig?.html_handling ?? 'auto-trailing-slash';
+    const decoded = safeDecodePathname(pathname);
     if (
       htmlHandling !== 'none' &&
-      (hasHtmlHandlingSource(manifest, pathname) || hasHtmlHandlingSource(manifest, decoded))
+      ((await hasHtmlHandlingSource(assetIndex, pathname)) ||
+        (decoded !== pathname && (await hasHtmlHandlingSource(assetIndex, decoded))))
     ) {
       return undefined;
     }
@@ -2958,7 +2931,10 @@ async function isKnownStaticAssetPath(
  * `/x/index.html`, `/x.html` from `/x/index.html`, and `/x/index.html` from
  * `/x.html`. Every mode except `none` reads these same files.
  */
-function hasHtmlHandlingSource(manifest: Record<string, string>, pathname: string): boolean {
+async function hasHtmlHandlingSource(
+  assetIndex: DeploymentAssetIndex,
+  pathname: string,
+): Promise<boolean> {
   const sources = [`${pathname}.html`, `${pathname}/index.html`];
   if (pathname.endsWith('.html')) {
     const base = pathname.slice(0, -'.html'.length);
@@ -2967,7 +2943,8 @@ function hasHtmlHandlingSource(manifest: Record<string, string>, pathname: strin
       sources.push(`${base.slice(0, -'/index'.length)}.html`);
     }
   }
-  return sources.some((source) => Object.hasOwn(manifest, source));
+  const found = await Promise.all(sources.map((source) => assetIndex.file(source)));
+  return found.some((asset) => asset !== undefined);
 }
 
 /**
