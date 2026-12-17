@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { build } from 'vite';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
+import { DEFAULT_WORKER_COMPAT_DATE } from '../../../../../packages/void/src/shared/browser-compat.ts';
 
 // The Sandbox lifecycle lives in the shared `SandboxContainer`, so native
 // Workers (`VoidPlatformSandbox`) and the managed platform controller must
@@ -123,6 +124,15 @@ describe.each(['native', 'managed'] as const)('%s Sandbox lifecycle', (target) =
   it('disconnects a WebSocket reader that falls too far behind', async () => {
     // 1013: try again later. The sandbox is free to idle afterwards.
     expect(await call('/stall/stalled')).toEqual({ status: 101, closes: [1013], running: false });
+  });
+
+  it('measures text by its bytes when a WebSocket reader falls behind', async () => {
+    // Four 8 MiB messages put the reader 24 MiB behind the one just sent.
+    expect(await call('/stall/stalled-text/text')).toEqual({
+      status: 101,
+      closes: [1013],
+      running: false,
+    });
   });
 
   it('skips option writes and timeout updates when getSandbox() options are unchanged', async () => {
@@ -256,11 +266,13 @@ export function stubbed(Base, envFor = (env) => env) {
         fetch: async () => {
           const [client, server] = Object.values(new WebSocketPair());
           server.accept();
-          if (port === 9000) {
+          // 9000 floods binary messages; 9001 sends five 8 MiB ASCII messages.
+          if (port === 9000 || port === 9001) {
             server.addEventListener('close', (event) => this.closes.push(event.code));
-            const chunk = new Uint8Array(1024 * 1024);
+            const [chunk, count] =
+              port === 9000 ? [new Uint8Array(1024 * 1024), 64] : ['x'.repeat(8 * 1024 * 1024), 5];
             void (async () => {
-              for (let index = 0; index < 64 && server.readyState === 1; index++) {
+              for (let index = 0; index < count && server.readyState === 1; index++) {
                 server.send(chunk);
                 await new Promise((resolve) => setTimeout(resolve, 1));
               }
@@ -405,7 +417,7 @@ export async function handle(request, env) {
     const sandbox = await getSandbox(id, { inactivityTimeoutMs: 50 });
     // Takes the socket but never reads it.
     const upgrade = new Request('http://sandbox/stall', { headers: { upgrade: 'websocket' } });
-    const response = await sandbox.fetch(9000, upgrade);
+    const response = await sandbox.fetch(value === 'text' ? 9001 : 9000, upgrade);
     await wait(300);
     return Response.json({
       status: response.status,
@@ -560,9 +572,11 @@ export default { fetch: handle };
       },
     });
   }
+  // Each Worker runs on the compatibility date it deploys with: a native app on
+  // Void's default, older than the one that answers WebSocket closes itself.
   const worker = {
     modules: true,
-    compatibilityDate: '2026-09-30',
+    compatibilityDate: DEFAULT_WORKER_COMPAT_DATE,
     compatibilityFlags: ['nodejs_compat'],
     modulesRoot: temporary,
   };
@@ -581,6 +595,8 @@ export default { fetch: handle };
         {
           ...worker,
           name: 'controller',
+          // The date provisioning uploads the controller with.
+          compatibilityDate: '2026-09-01',
           scriptPath: join(temporary, 'controller.mjs'),
           durableObjects: { SANDBOX: { className: 'Managed', useSQLite: true } },
         },

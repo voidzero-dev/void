@@ -229,10 +229,24 @@ function operationOptions(value: unknown): SandboxOperationOptions {
   };
 }
 
+/** Closes a socket that may already be closing or closed. */
+function closeQuietly(socket: WebSocket, code?: number, reason?: string): void {
+  try {
+    if (code === undefined) {
+      socket.close();
+    } else {
+      socket.close(code, reason);
+    }
+  } catch {
+    // Already closed.
+  }
+}
+
 /** How often a running sandbox checks whether it's idle. */
 export const SANDBOX_HEARTBEAT_MS = 30_000;
 // Bytes a relayed WebSocket peer may fall behind, beyond the message just sent.
 const RELAY_BACKLOG_BYTES = 16 * 1024 * 1024;
+const utf8 = new TextEncoder();
 const OPTIONS_KEY = '__voidSandboxOptions';
 const ACTIVITY_KEY = '__voidSandboxActivity';
 // Whether output the app reads counts as use, as well as what holds the
@@ -444,18 +458,28 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
   #relay(upstream: WebSocket, release: () => void): WebSocket {
     const [client, server] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket];
     let open = true;
-    const end = (peer: WebSocket, code: number, reason: string) => {
+    // Ends both sides once: answers the side that closed, which compatibility
+    // dates before automatic close replies need, and passes the close on.
+    const end = (from: WebSocket, to: WebSocket, code: number, reason: string) => {
       if (!open) {
         return;
       }
       open = false;
-      // 1005, 1006 and 1015 describe a close and cannot be sent in one.
-      if (code === 1005 || code === 1006 || code === 1015) {
-        peer.close();
-      } else {
-        peer.close(code, reason);
+      try {
+        // 1005, 1006 and 1015 describe a close and can't be sent in one.
+        // 1006 and 1015 mean the connection failed, which the peer sees as 1011.
+        if (code === 1005) {
+          closeQuietly(from);
+          closeQuietly(to);
+        } else if (code === 1006 || code === 1015) {
+          closeQuietly(to, 1011, 'Sandbox WebSocket closed abnormally.');
+        } else {
+          closeQuietly(from, code, reason);
+          closeQuietly(to, code, reason);
+        }
+      } finally {
+        release();
       }
-      release();
     };
     for (const [from, to] of [
       [server, upstream],
@@ -469,14 +493,13 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
         }
         const data = event.data as string | ArrayBuffer;
         to.send(data);
-        const size = typeof data === 'string' ? data.length * 3 : data.byteLength;
+        const size = typeof data === 'string' ? utf8.encode(data).byteLength : data.byteLength;
         if (to.bufferedAmount - size > RELAY_BACKLOG_BYTES) {
-          from.close(1013, 'Sandbox WebSocket peer is too slow.');
-          end(to, 1013, 'Sandbox WebSocket peer is too slow.');
+          end(from, to, 1013, 'Sandbox WebSocket peer is too slow.');
         }
       });
-      from.addEventListener('close', (event) => end(to, event.code, event.reason));
-      from.addEventListener('error', () => end(to, 1011, 'Sandbox WebSocket failed.'));
+      from.addEventListener('close', (event) => end(from, to, event.code, event.reason));
+      from.addEventListener('error', () => end(from, to, 1011, 'Sandbox WebSocket failed.'));
     }
     return client;
   }
