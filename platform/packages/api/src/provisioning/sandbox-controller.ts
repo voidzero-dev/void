@@ -459,6 +459,13 @@ export async function prepareSandboxControllerRestore(
   };
 }
 
+function deploymentWorkerUrl(
+  env: Pick<ApiEnv['Bindings'], 'CF_ACCOUNT_ID' | 'DISPATCH_NAMESPACE'>,
+  workerName: string,
+): string {
+  return `${CF_API_BASE}/${env.CF_ACCOUNT_ID}/workers/dispatch/namespaces/${env.DISPATCH_NAMESPACE ?? DEFAULT_DISPATCH_NAMESPACE}/scripts/${workerName}`;
+}
+
 /**
  * Points a deployment's Worker at another controller, through a settings
  * PATCH that keeps every other binding as it is (no code upload).
@@ -468,7 +475,7 @@ async function bindWorkerToSandboxController(
   workerName: string,
   controllerWorkerName: string,
 ): Promise<void> {
-  const scriptUrl = `${CF_API_BASE}/${env.CF_ACCOUNT_ID}/workers/dispatch/namespaces/${env.DISPATCH_NAMESPACE ?? DEFAULT_DISPATCH_NAMESPACE}/scripts/${workerName}`;
+  const scriptUrl = deploymentWorkerUrl(env, workerName);
   const bindings = await cfFetch<ReadonlyArray<{ name: string; type: string; service?: string }>>(
     `${scriptUrl}/bindings`,
     env.CF_API_TOKEN,
@@ -1002,6 +1009,20 @@ async function revokeDeploymentCapacity(
   }
 }
 
+async function deleteDeploymentWorker(
+  env: Pick<ApiEnv['Bindings'], 'CF_ACCOUNT_ID' | 'CF_API_TOKEN' | 'DISPATCH_NAMESPACE'>,
+  workerName: string,
+): Promise<void> {
+  const response = await fetch(deploymentWorkerUrl(env, workerName), {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${env.CF_API_TOKEN}` },
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (!response.ok && response.status !== 404) {
+    throw new Error(`Deployment Worker deletion failed (HTTP ${response.status}).`);
+  }
+}
+
 async function setCleanupComplete(db: Db, deploymentId: string, complete: boolean): Promise<void> {
   await db
     .update(deployments)
@@ -1011,16 +1032,26 @@ async function setCleanupComplete(db: Db, deploymentId: string, complete: boolea
     .where(eq(deployments.id, deploymentId));
 }
 
-/** Bounded, repeatable recovery for failed provider deletes after deployment eviction. */
+/**
+ * Bounded, repeatable recovery for failed provider deletes after a deployment
+ * stops serving: eviction, a failed or canceled deploy, or a cutover that left
+ * its candidate controller behind.
+ */
 export async function retrySandboxControllerCleanup(
   db: Db,
-  env: Pick<ApiEnv['Bindings'], 'CF_ACCOUNT_ID' | 'CF_API_TOKEN' | 'SANDBOX_CONCURRENCY_COUNTER'>,
+  env: Pick<
+    ApiEnv['Bindings'],
+    'CF_ACCOUNT_ID' | 'CF_API_TOKEN' | 'DISPATCH_NAMESPACE' | 'SANDBOX_CONCURRENCY_COUNTER'
+  >,
 ): Promise<void> {
   const rows = await db
     .select({
       id: deployments.id,
       projectId: deployments.project_id,
       manifest: deployments.manifest,
+      retained: deployments.retained,
+      slug: projects.slug,
+      activeId: projects.active_deployment_id,
     })
     .from(deployments)
     .innerJoin(projects, eq(projects.id, deployments.project_id))
@@ -1046,6 +1077,12 @@ export async function retrySandboxControllerCleanup(
       const manifest = row.manifest ? (JSON.parse(row.manifest) as DeployManifest) : null;
       if (!manifest?.sandbox) {
         throw new Error('Sandbox cleanup requires the deployment sandbox manifest.');
+      }
+      if (!row.retained && row.activeId !== row.id) {
+        // A deployment that no longer serves can still have its Worker, when
+        // the delete that ended it failed. The Worker binds the controller,
+        // and Cloudflare refuses to delete a controller a Worker binds.
+        await deleteDeploymentWorker(env, getProjectDeploymentWorkerName(row.slug, row.id));
       }
       await deleteSandboxController(
         env.CF_ACCOUNT_ID,
