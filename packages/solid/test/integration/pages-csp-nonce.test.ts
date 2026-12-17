@@ -34,5 +34,5 @@ definePagesCspContract({
   page,
   islandPage: page,
   // Solid's hydration bootstrap.
-  frameworkScript: '_$HY',
+  inlineScripts: ['_$HY'],
 });

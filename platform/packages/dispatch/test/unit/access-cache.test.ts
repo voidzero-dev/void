@@ -1,4 +1,4 @@
-import { decodeJwt, exportJWK, generateKeyPair, SignJWT } from 'jose';
+import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vite-plus/test';
 import { ProjectAccessVerifier, projectAccessVerifier } from '../../src/access.ts';
 import type { Env } from '../../src/env.ts';
@@ -72,8 +72,7 @@ function createHarness(mode: 'hashed' | 'isr') {
     list: vi.fn(async () => ({ objects: [], truncated: false })),
   };
   const origin = vi.fn(async (request: Request) => {
-    const assertion = request.headers.get('Cf-Access-Jwt-Assertion');
-    const subject = assertion ? decodeJwt(assertion).sub : 'anonymous';
+    const subject = request.headers.get('Void-Access-Sub') ?? 'anonymous';
     // The app personalizes its response without sending any cache opt-out.
     return new Response(`profile: ${subject}`, {
       headers: { 'Content-Type': mode === 'isr' ? 'text/html' : 'application/json' },

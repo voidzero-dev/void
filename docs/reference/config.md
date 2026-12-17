@@ -88,7 +88,7 @@ Use `auth.providers` to select which built-in auth providers Void should enable 
 }
 ```
 
-If `auth` is omitted but auth is active via imports, Void enables email/password only. For provider-specific options, scopes, plugins, or custom OAuth flows, use a root `auth.ts` with `defineAuth(...)`. To sign visitors in with Cloudflare Access, add [`cloudflareAccess()`](../guide/auth.md#cloudflare-access) there.
+If `auth` is omitted but auth is active via imports, Void enables email/password only. For provider-specific options, scopes, plugins, or custom OAuth flows, use a root `auth.ts` with `defineAuth(...)`. On a Void platform, a protected project whose app sets neither `auth` nor an `auth.ts` signs visitors in with Cloudflare Access; see [Sign-in on a Void platform](../guide/auth.md#void-platform). Setting `auth.providers` keeps the app's own sign-in instead. To sign visitors in with Access, add [`cloudflareAccess()`](../guide/auth.md#cloudflare-access) to `auth.ts`.
 
 Supported values for `auth.providers`:
 
@@ -215,6 +215,55 @@ Site-wide HTML `<head>` defaults for pages mode. Sets a title template, default 
 ```
 
 See [Head Management](../guide/pages-routing/head) for the full merge behavior, `HeadDescriptor` shape, and per-page usage.
+
+### `csp`
+
+A Content Security Policy for every page Void renders. `true` sends the default policy below. An object adjusts it. Omitted or `false`, the default, sends no policy, makes no nonce and serves no report endpoint.
+
+```ts
+csp?: boolean | CspConfig;
+
+type CspConfig = {
+  /** CSP directives in Hono's camelCase form. Each one you list replaces Void's baseline directive. */
+  directives?: CspDirectives;
+  /** Send the policy as Content-Security-Policy-Report-Only. Defaults to false. */
+  reportOnly?: boolean;
+  /** Where browsers send reports: true = '/_void/csp-report' (default), a path or URL, or false for none. */
+  report?: boolean | string;
+};
+```
+
+| Directive         | Default sources                             |
+| ----------------- | ------------------------------------------- |
+| `default-src`     | `'self'`                                    |
+| `script-src`      | `'self' 'nonce-…' 'strict-dynamic'`         |
+| `style-src`       | `'self' 'nonce-…'`                          |
+| `style-src-attr`  | `'unsafe-inline'`                           |
+| `img-src`         | `'self' data: blob:`                        |
+| `font-src`        | `'self'`                                    |
+| `connect-src`     | `'self'`                                    |
+| `object-src`      | `'none'`                                    |
+| `base-uri`        | `'none'`                                    |
+| `frame-ancestors` | `'self'`                                    |
+| `report-uri`      | `/_void/csp-report`, unless `report: false` |
+
+Void adds the request's nonce to `script-src` and `style-src`, the Markdown copy button's hash to `script-src` when the app has Markdown pages, and the dev server's sources in `void dev`. A source with whitespace, `;` or `,`, a `'nonce-…'` source, or Hono's `NONCE` fails the build.
+
+```ts
+// void.config.ts
+import { defineConfig } from 'void/config';
+
+export default defineConfig({
+  csp: {
+    directives: {
+      imgSrc: ["'self'", 'data:', 'blob:', 'https://avatars.githubusercontent.com'],
+    },
+    reportOnly: true,
+  },
+});
+```
+
+See [Content Security Policy](../guide/pages-routing/content-security-policy.md) for reports, per-request changes and `useNonce()`.
 
 ### `output`
 
@@ -376,14 +425,17 @@ cloudflare: {
 
 Void writes a generated Cloudflare config for its tooling and records provisioned resource IDs and append-only migration history in `void.lock.json`. Commit the lock when it changes. Root `wrangler.jsonc` and `wrangler.json` are migrated on `void init` or `void deploy`; Void keeps backup copies under `.void/config-migration/`.
 
+Void sets `assets.run_worker_first` itself for apps that use Void routing, static deploys and Void platforms, so `void.config.ts` can set it only for a framework app on `--platform cloudflare`. See [Static Assets](../guide/edge/static-assets.md#navigation-and-middleware).
+
 A Void platform honors only some of these keys. [Cloudflare Keys on a Void Platform](./cloudflare-platform-support.md) lists each key's status. When the app sets a key the platform can't honor, `void deploy` stops before building and names it:
 
 - When the app uses D1, KV, or R2, the platform binds each resource as `DB`, `KV`, or `STORAGE`, respectively, or uses the name in [`inference.bindings`](#inference-bindings). PostgreSQL and MySQL apps use `HYPERDRIVE`. Other binding names in `d1_databases`, `kv_namespaces`, `r2_buckets`, or `hyperdrive` stop the deploy.
 - `browser` and `images` bind the platform's [Browser Run](../guide/image-generation.md) and [Images](../guide/images.md#void-platform) proxies when the platform enables them.
-- Use [`void/ai`](../guide/ai.md) for Workers AI on a Void platform. Requests go through the platform proxy.
+- [`void/ai`](../guide/ai.md) and a named [`ai` binding](../guide/ai.md#calling-the-binding-directly) both reach Workers AI through the platform proxy.
+- `vars` merge with [`worker.vars`](#worker), and `limits.cpu_ms` works like `worker.limits.cpu_ms`. `limits.subrequests`, Smart Placement (`placement`) and `version_metadata` apply as written, within the platform plan's limits. The platform serves assets itself, so it skips `assets` and refuses `assets.run_worker_first`.
 - The platform provides the Durable Objects defined in `durable-objects/`, WebSocket routes, live updates, and the sandbox, with their migrations and the sandbox's container. Other `durable_objects` bindings and `containers` stop the deploy.
 
-Keys such as `analytics_engine_datasets`, `services`, or `vars` work only with `void deploy --platform cloudflare`. Use [`worker.vars`](#worker) for variables on both. A platform deploy skips keys that don't change what your code receives, such as `account_id`, `routes` and `observability`, and prints the platform's equivalent.
+Keys such as `analytics_engine_datasets` or `services` work only with `void deploy --platform cloudflare`. A platform deploy skips keys that don't change what your code receives, such as `account_id`, `routes` and `observability`, and prints the platform's equivalent.
 
 Bindings declared here are typed on `c.env` after `void prepare` or starting a dev server or build. See [Custom Binding Types](../guide/type-safety.md#custom-binding-types) for an example and RPC type overrides.
 

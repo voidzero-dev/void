@@ -524,10 +524,12 @@ describe('native asset Worker bypass in real Workers', () => {
     for (const file of ['client-abcdefgh.js', 'client.js', 'nested/chunk-abcdefgh.js']) {
       writeFileSync(join(assets, 'static', file), 'export const value = 1;');
     }
+    writeFileSync(join(assets, 'favicon.ico'), 'icon');
     const chunks = ['static/client-abcdefgh.js', 'static/nested/chunk-abcdefgh.js'];
     const plan = resolveAssetWorkerBypass(
       bypassFacts({
         assetsDir: 'static',
+        publicFiles: ['favicon.ico'],
         clientAssets: chunks.map((file) => ({ file, chunk: true })),
       }),
     )!;
@@ -537,6 +539,7 @@ describe('native asset Worker bypass in real Workers', () => {
       '/**',
       '!/static/client-abcdefgh.js',
       '!/static/nested/chunk-abcdefgh.js',
+      '!/favicon.ico',
     ]);
     bypass = new Miniflare(
       convertV4MiniflareOptions({
@@ -564,6 +567,13 @@ describe('native asset Worker bypass in real Workers', () => {
     if (bypassDirectory) {
       rmSync(bypassDirectory, { recursive: true, force: true });
     }
+  });
+
+  it('serves a public file without starting the Worker and keeps normal revalidation', async () => {
+    const response = await bypass!.dispatchFetch('https://app.test/favicon.ico');
+    expect(await response.text()).toBe('icon');
+    expect(response.headers.has('x-void-worker')).toBe(false);
+    expect(response.headers.get('cache-control')).toBe('public, max-age=0, must-revalidate');
   });
 
   it('serves listed chunks immutable without starting the Worker, even with cookies', async () => {

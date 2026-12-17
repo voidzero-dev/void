@@ -3,9 +3,9 @@ import { abortable, uploadPool } from '../concurrency.ts';
 import type { DeployEvent, DeployManifest } from '../types.ts';
 
 /** Pages prewarmed by one deploy. Each costs a dispatch fetch and an R2 write. */
-export const MAX_PRERENDER_PAGES = 1000;
+const MAX_PRERENDER_PAGES = 1000;
 /** A page that has not rendered and been stored by then is skipped. */
-export const PRERENDER_PAGE_TIMEOUT_MS = 30_000;
+const PRERENDER_PAGE_TIMEOUT_MS = 30_000;
 const PRERENDER_CONCURRENCY = 3;
 /** Queued runs persist each event, so progress is reported at most this often. */
 const PRERENDER_PROGRESS_INTERVAL_MS = 5000;

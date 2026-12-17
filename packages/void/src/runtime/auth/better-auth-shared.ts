@@ -23,8 +23,8 @@ import {
   isUnchangedRouteResponse,
 } from '../routing/cache-policy-source.ts';
 import { isUnchangedStaticAsset } from '../routing/static-asset-marker.ts';
-import { authContext } from './index.ts';
 import type { AuthState, VoidAuthConfig } from './index.ts';
+import { withPlatformAccess } from './platform-access.ts';
 import { bindVoidAuthRequest } from './request-plugins.ts';
 import {
   SHARED_CACHE_HEADERS,
@@ -32,6 +32,7 @@ import {
   requestSessionCookies,
   withSessionCookie,
 } from './response.ts';
+import { withAuthState } from './state.ts';
 import { isTrustedRequestOrigin } from './trusted-origin.ts';
 
 export type VoidAuthDialect = 'sqlite' | 'postgresql' | 'mysql';
@@ -738,9 +739,14 @@ export function createVoidAuthRuntime(
       trustedOrigins: [origin],
     };
 
+    const bound = { request, dev: runtime.dev === true };
+    const options = resolveUserConfig(runtime.userConfig, defaults, request, env, dialect);
+    // An app with auth of its own (an `auth.ts`, or `auth.providers` in `void.config.ts`) keeps it
+    // whatever the project's protection; it opts in to Access with `cloudflareAccess()`.
+    const ownAuth = runtime.userConfig !== undefined || (runtime.providers?.length ?? 0) > 0;
     const resolved = bindVoidAuthRequest(
-      resolveUserConfig(runtime.userConfig, defaults, request, env, dialect),
-      { request, dev: runtime.dev === true },
+      ownAuth ? options : withPlatformAccess(options, bound),
+      bound,
     );
     assertSocialProviderSettings(resolved, runtime.providers);
     return runtime.dev !== true && cloudflareClientIp(request)
@@ -832,9 +838,7 @@ export function createVoidAuthRuntime(
 
     // The session lookup's own cookies are already in `result.headers`.
     forwarder.start();
-    await authContext.run({ user: state?.user ?? null, state }, async () => {
-      await next();
-    });
+    await withAuthState({ user: state?.user ?? null, state }, next);
 
     // `auth.api.*` calls skip Better Auth's origin check, so a cross-site form
     // post must not sign the browser in or out through an app route.

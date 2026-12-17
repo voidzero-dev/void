@@ -15,7 +15,6 @@ import { packageNameOfPath } from '@void/platform/security-lockfile';
 import type { SecurityLockfileIndex } from '@void/platform/security-lockfile';
 
 export {
-  packageNameOfPath,
   parseSecurityLockfile,
   parseSecurityPackageClaims,
   SECURITY_LOCKFILE_NAMES,

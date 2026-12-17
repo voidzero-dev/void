@@ -210,6 +210,22 @@ describe('computeDispatchLimits', () => {
     return { ...PLAN_LIMITS.free, ...overrides };
   }
 
+  it('applies a subrequest override, clamped to the plan value', () => {
+    expect(computeDispatchLimits(PLAN_LIMITS.pro, { subRequests: 20 })).toMatchObject({
+      subRequests: 20,
+    });
+    // Rollback replays an older manifest under a smaller plan: clamp, never reject.
+    expect(computeDispatchLimits(PLAN_LIMITS.pro, { subRequests: 5000 })).toMatchObject({
+      subRequests: 1000,
+    });
+    expect(
+      computeDispatchLimits(planWith({ subRequestsPerInvocation: 0 }), { subRequests: 5000 }),
+    ).toMatchObject({ subRequests: 5000 });
+    expect(computeDispatchLimits(PLAN_LIMITS.pro, { subRequests: 0 })).toMatchObject({
+      subRequests: 1000,
+    });
+  });
+
   it('matches the historical inline expression for every plan when the manifest has no limits', () => {
     for (const planLimits of Object.values(PLAN_LIMITS)) {
       const legacy =

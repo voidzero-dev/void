@@ -274,3 +274,55 @@ function defineHead<P = Record<string, unknown>>(
   handler: (c: CloudContext, props: P) => HeadConfig | undefined,
 ): (c: CloudContext, props: P) => HeadConfig | undefined;
 ```
+
+## `requestLocal<T>(init)` {#requestlocal-t-init}
+
+Creates a value that lives for one request. Declare it once at module scope. `init` runs on the first `.get()` in each request. Both methods throw outside a request. See [Request State](../../guide/request-state.md).
+
+```ts
+import { defineHandler, requestLocal } from 'void';
+
+const reads = requestLocal(() => ({ count: 0 }));
+
+export const GET = defineHandler((c) => {
+  reads.get().count++;
+  return c.json(reads.get());
+});
+```
+
+**Signature:**
+
+```ts
+function requestLocal<T>(init: () => T): RequestLocal<T>;
+```
+
+## `RequestLocal<T>` {#requestlocal-t}
+
+```ts
+interface RequestLocal<T> {
+  /** This request's value. Runs `init` on the first read. Throws outside a request. */
+  get(): T;
+  /** Replaces this request's value. Throws outside a request. */
+  set(value: T): void;
+}
+```
+
+## `waitUntil(promise)` {#waituntil-promise}
+
+Keeps the current invocation alive until `promise` settles, without delaying the response. Works in any code that runs during a request, including cron jobs, queue consumers, WebSocket hooks and Durable Object methods. A rejection is logged, not thrown. Throws outside a request. See [Background work](../../guide/server-routing.md#background-work).
+
+```ts
+import { defineHandler, waitUntil } from 'void';
+
+export const POST = defineHandler(async (c) => {
+  const event = await c.req.json<{ name: string }>();
+  waitUntil(fetch('https://analytics.example.com/events', { method: 'POST', body: event.name }));
+  return c.body(null, 204);
+});
+```
+
+**Signature:**
+
+```ts
+function waitUntil(promise: Promise<unknown>): void;
+```

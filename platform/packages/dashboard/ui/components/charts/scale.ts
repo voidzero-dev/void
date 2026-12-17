@@ -2,7 +2,7 @@
 // path strings and the series fold. No DOM and no React, so tests can call it.
 
 /** Categorical chart colors, `--chart-1` to `--chart-6` in `ui/styles/tokens.css`. */
-export const CHART_COLOR_COUNT = 6;
+const CHART_COLOR_COUNT = 6;
 
 /** The CSS color of a series slot, 0-based. */
 export function chartColor(index: number): string {

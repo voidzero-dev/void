@@ -72,6 +72,7 @@ void platform config auth link company
 void platform config auth enable company
 void platform config auth disable github
 void platform config auth admission
+void platform config auth session --lifetime 7d
 void platform config auth protection show
 void platform config auth protection enable --installation <id>
 void platform config auth protection disable --installation <id>
@@ -102,6 +103,13 @@ passes a configured company rule. Select an enabled, company-restricted OIDC or
 Google Workspace method, or an enabled Cloudflare Access gate. In scripts,
 `admission --file <path> --yes` reads a policy such as
 `{"mode":"company","connections":["company"],"access":false}`.
+
+`session --lifetime <duration>` sets how long new login sessions last, from `5m` to
+`30d`, written in minutes (`m`), hours (`h`) or days (`d`). New installations start at
+7 days, including GitHub-only installations once `initialize` creates their settings.
+Installations that already had settings keep their stored lifetime until you change it.
+Sessions that already exist keep their expiry. `list` shows the current lifetime as
+`sessionSeconds`.
 
 `protection enable` creates or connects Cloudflare Access applications independently
 of login methods. Its `--file` accepts the `cloudflareAccess` object described in

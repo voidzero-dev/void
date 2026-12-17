@@ -37,6 +37,7 @@ import { securityAuditsOn, securityScanHoldsInputSql, securityScanInputPrefix } 
 import { SecurityApiError } from './errors.ts';
 import { SECURITY_FINDINGS_CAPPED_NOTE } from './findings.ts';
 import { securityNotesLeftFilesUnread } from './input/build.ts';
+import { readSecurityManifest, securityManifestHasNoWorker } from './manifest.ts';
 import { enqueueSecurityNotification } from './notifications.ts';
 import { lockSecurityPolicyShared, readSecurityPolicyStrict } from './policy.ts';
 import {
@@ -45,12 +46,7 @@ import {
 } from './project-policy.ts';
 import { BYPASS_NEEDS_ADMINISTRATOR, urgentFindingsRefusal } from './public-gate-copy.ts';
 import { bypassSkips, judgeGate, SECURITY_GATE_UNREAD_FILES } from './public-gate-judge.ts';
-import type {
-  GateHeldState,
-  GateJudgeInput,
-  GateScanFacts,
-  GateVerdict,
-} from './public-gate-judge.ts';
+import type { GateJudgeInput, GateScanFacts, GateVerdict } from './public-gate-judge.ts';
 import {
   SECURITY_PUBLIC_REQUEST_OPEN_STATES,
   SECURITY_BYPASSABLE_REQUEST_STATES,
@@ -93,7 +89,7 @@ export async function readGateState(
  * `zeroTrust.publicApproval: admin` on an enabled installation: a request from a project member
  * waits for a platform administrator. Bad Zero Trust data throws, like the Zero Trust change itself.
  */
-export async function publicApprovalRequired(tx: DbOrTx): Promise<boolean> {
+async function publicApprovalRequired(tx: DbOrTx): Promise<boolean> {
   return requiresPublicApproval(await readZeroTrustConfigurationStrict(tx));
 }
 
@@ -231,12 +227,16 @@ async function newestScan(
   return { ...facts, capped, unreadFiles: securityNotesLeftFilesUnread(notes) };
 }
 
-/** Where a new scan reads the code: a snapshot, the held staged deploy input, or the bundle. */
-type LiveInput = Readonly<{ r2Key: string | null; inputPrefix: string | null }>;
+/**
+ * Where a new scan reads the code: a snapshot, the held staged deploy input, or the bundle
+ * (both `null`). `assetsOnly` marks a static or SPA site, wherever its input is.
+ */
+type LiveInput = Readonly<{ r2Key: string | null; inputPrefix: string | null; assetsOnly?: true }>;
 
 /**
  * Whether a scan of the deployment can read its code: an R2 snapshot, the staged deploy
- * input an ended gate scan still holds, or the stored Worker bundle.
+ * input an ended gate scan still holds, or the stored Worker bundle; a static or SPA
+ * deployment needs none: its code is its assets.
  */
 export async function findLiveInput(
   env: Pick<ApiEnv['Bindings'], 'STATIC_ASSETS_R2'>,
@@ -244,6 +244,15 @@ export async function findLiveInput(
   projectId: string,
   deploymentId: string,
 ): Promise<LiveInput | null> {
+  const [deployment] = await db
+    .select({ stored: deployments.bundle_stored, manifest: deployments.manifest })
+    .from(deployments)
+    .where(and(eq(deployments.id, deploymentId), eq(deployments.project_id, projectId)))
+    .limit(1);
+  // Static or SPA: told by the deployment, not by where its input is kept.
+  const assetsOnly =
+    !deployment?.stored && securityManifestHasNoWorker(readSecurityManifest(deployment?.manifest));
+  const site = assetsOnly ? ({ assetsOnly: true } as const) : {};
   const rows = await db
     .select({ key: securityScans.input_r2_key })
     .from(securityScans)
@@ -261,7 +270,7 @@ export async function findLiveInput(
   for (const key of keys) {
     try {
       if (await env.STATIC_ASSETS_R2.head(`${key}modules.json`)) {
-        return { r2Key: key, inputPrefix: null };
+        return { r2Key: key, inputPrefix: null, ...site };
       }
     } catch {
       // An unreadable bucket is the same as no snapshot.
@@ -287,14 +296,9 @@ export async function findLiveInput(
     )
     .limit(1);
   if (staged?.prefix) {
-    return { r2Key: null, inputPrefix: staged.prefix };
+    return { r2Key: null, inputPrefix: staged.prefix, ...site };
   }
-  const [deployment] = await db
-    .select({ stored: deployments.bundle_stored })
-    .from(deployments)
-    .where(and(eq(deployments.id, deploymentId), eq(deployments.project_id, projectId)))
-    .limit(1);
-  return deployment?.stored ? { r2Key: null, inputPrefix: null } : null;
+  return deployment?.stored || assetsOnly ? { r2Key: null, inputPrefix: null, ...site } : null;
 }
 
 // --- Judging ---
@@ -395,6 +399,7 @@ async function judgeRequest(
     zeroTrustReady: options.zeroTrustReady ?? (await zeroTrustReady(tx, projectId)),
     scan,
     hasInput: input !== null,
+    assetsOnly: input?.assetsOnly === true,
     urgent: await openUrgentFindingLabels(tx, projectId),
     unproven: await unprovenFixLabels(tx, projectId, target),
   };
@@ -1096,5 +1101,3 @@ export async function openPublicRequestView(
   const open = await readOpenPublicRequest(db, projectId);
   return open ? publicRequestView(db, open) : null;
 }
-
-export type { GateHeldState };

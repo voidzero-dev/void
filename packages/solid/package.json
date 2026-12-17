@@ -1,6 +1,6 @@
 {
   "name": "@void/solid",
-  "version": "1.15.1",
+  "version": "1.17.1",
   "description": "SolidJS pages, server rendering, forms, and navigation for Void.",
   "homepage": "https://void.cloud",
   "bugs": {
@@ -29,10 +29,6 @@
     "./pages-boundary": {
       "types": "./dist/runtime/PageErrorBoundary.d.mts",
       "import": "./dist/runtime/PageErrorBoundary.mjs"
-    },
-    "./pages-nonce": {
-      "types": "./dist/runtime/nonce-root.d.mts",
-      "default": "./src/runtime/nonce-root.ts"
     }
   },
   "publishConfig": {

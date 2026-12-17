@@ -46,6 +46,7 @@ import {
   getOrCreateDevTriggerToken,
   devTriggerSecretGuardPlugin,
   isVitestServer,
+  onServerListening,
   selectVoidCloudflareLogin,
 } from './plugin-dev-config.ts';
 import { devTriggersHintPlugin } from './plugin-dev-triggers-hint.ts';
@@ -833,11 +834,7 @@ export function voidPlugin(options?: {
         server.watcher.on('add', check);
         server.watcher.on('change', check);
       };
-      if (server.httpServer) {
-        server.httpServer.once('listening', attach);
-      } else {
-        attach();
-      }
+      onServerListening(server, attach);
     },
   };
 
@@ -1121,6 +1118,7 @@ export function voidPlugin(options?: {
         isAuthEnabled: () => false,
         devTriggerToken,
         headConfig: config.head,
+        csp: config.csp,
         prerenderPaths: config.routing?.prerender,
         target: config.target as 'node' | 'bun' | 'deno',
         precompress: precompressesAssets(config),
@@ -1236,6 +1234,7 @@ export function voidPlugin(options?: {
     getVersionMetadataBinding: () => versionMetadataBinding,
     devTriggerToken,
     headConfig: config.head,
+    csp: config.csp,
     prerenderPaths: config.routing?.prerender,
     remoteMode,
     // Merged with `public/_redirects` and `_headers`; managed builds omit them (dispatch owns them).
@@ -1254,8 +1253,6 @@ export function voidPlugin(options?: {
     workflows,
     websocketTombstones,
     onDevAssetRoutingPolicyChange: updateDevAssetRoutingPolicy,
-    // Native builds of eligible apps let Cloudflare serve hashed build files directly.
-    assetWorkerBypass: true,
   });
 
   return [
@@ -1301,7 +1298,7 @@ export function voidPlugin(options?: {
       remoteBindings: options?.remoteBindings,
       viteEnvironment: { name: DEFAULT_WORKER_ENVIRONMENT_NAME },
       config: mergeBindings,
-      finalizeAssets(clientDir, environment) {
+      finalizeAssets(clientDir, environment, assets) {
         // Vite can create a separate plugin instance for each environment. Use
         // the client instance that recorded this build's immutable asset files.
         if (!environment) {
@@ -1309,10 +1306,12 @@ export function voidPlugin(options?: {
         }
         const clientRoutes = environment.config.plugins.find(
           (plugin) => plugin.name === routes.name,
-        ) as
-          | { api: { finalizeCloudflareAssets(clientDir: string, assetsDir: string): void } }
-          | undefined;
-        clientRoutes?.api.finalizeCloudflareAssets(clientDir, environment.config.build.assetsDir);
+        ) as typeof routes | undefined;
+        clientRoutes?.api.finalizeCloudflareAssets(
+          clientDir,
+          environment.config.build.assetsDir,
+          assets,
+        );
       },
     }),
     prerenderPlugin(root, config),

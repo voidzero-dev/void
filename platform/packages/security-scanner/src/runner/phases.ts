@@ -46,7 +46,7 @@ const NOT_CONFIRMED_REASON = 'The verify session did not report this candidate a
  * The share of every per-scan cap a hunt leaves for verify: it gets the last-turn note once
  * the lowest share left (`x-void-scan-budget-left`) is at or below this.
  */
-export const HUNT_RESERVE_FOR_VERIFY = 0.4;
+const HUNT_RESERVE_FOR_VERIFY = 0.4;
 
 /**
  * The reason of a scan a wrap-up ended early: the cap it was near. A spend stop is `token_cap`

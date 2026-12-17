@@ -2,7 +2,7 @@ import { parseUserAgent } from '@void/edge/visit-analytics';
 import type { VisitDevice } from '@void/edge/visit-analytics';
 import type { RoutingEntry } from '@voidcloud/api/routing-records';
 
-export type PageViewKind = 'document' | 'nav';
+type PageViewKind = 'document' | 'nav';
 
 /** The page-view fields of one `void_requests` row (blobs 7-15). */
 export interface PageView {

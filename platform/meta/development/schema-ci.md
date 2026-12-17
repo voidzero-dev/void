@@ -34,6 +34,8 @@ schema. Mutable branch or tag names are rejected.
 Without an explicit SHA, required compatibility checks use the latest successful
 GitHub deployment to `Prod` (or `VOID_PLATFORM_PRODUCTION_ENV`). They require
 read access to deployment history and stop if no completed deployment is found.
+Staging runs six compatibility jobs. Other runs use three. All use the same resolved revision. Each upgrades its own
+populated PostgreSQL database and runs a disjoint subset of that revision's API tests.
 Advancing the production branch does not change the selected baseline. Fork
 workflows that call platform CI must grant `deployments: read` alongside
 `contents: read`.

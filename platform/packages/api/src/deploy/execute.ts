@@ -59,7 +59,7 @@ import type { SecurityScanEnqueued } from '../security/enqueue.ts';
 import { recheckPublicRequestBestEffort } from '../security/public-gate-flow.ts';
 import type { DeployManifest, Deployment, Project } from '../types.ts';
 import {
-  listStoredWorkerModules,
+  missingWorkerModules,
   workerModuleKey,
   writeWorkerModuleIndex,
 } from '../worker-modules.ts';
@@ -690,6 +690,12 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
   ) {
     return capabilityUnavailable(context, 'images');
   }
+  if (
+    incomingManifest.bindings.workersAi !== undefined &&
+    !getPlatformCapabilities(context.env).ai
+  ) {
+    return capabilityUnavailable(context, 'ai');
+  }
 
   // Reject worker files for static manifest types. Without this check a
   // malformed CLI could send `workerFiles` for a `'spa'` / `'static'`
@@ -811,7 +817,13 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
     | { canceling: string }
     | { conflictingFlagSecret: string }
     | { recoveryFailed: string }
-    | { cpuLimit: Readonly<{ requested: number; maximum: number }> }
+    | {
+        planLimit: Readonly<{
+          field: 'limits.cpuMs' | 'limits.subRequests';
+          requested: number;
+          maximum: number;
+        }>;
+      }
     | { resourceLimit: string }
     | { missingWorkerModules: ReadonlyArray<string> };
   // Set only inside the admission transaction; read only after it commits.
@@ -843,10 +855,18 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
         }
       }
       const planLimits = await resolvePlanLimits(tx, lockedAccess.owner.plan);
-      const requestedCpuMs = incomingManifest.limits?.cpuMs;
-      const maxCpuMs = planLimits.maxCpuMsPerRequest;
-      if (requestedCpuMs !== undefined && maxCpuMs > 0 && requestedCpuMs > maxCpuMs) {
-        return { cpuLimit: { requested: requestedCpuMs, maximum: maxCpuMs } } as const;
+      // A plan value of 0 sets no ceiling. Rollback clamps instead; see computeDispatchLimits.
+      for (const [field, requested, maximum] of [
+        ['limits.cpuMs', incomingManifest.limits?.cpuMs, planLimits.maxCpuMsPerRequest],
+        [
+          'limits.subRequests',
+          incomingManifest.limits?.subRequests,
+          planLimits.subRequestsPerInvocation,
+        ],
+      ] as const) {
+        if (requested !== undefined && maximum > 0 && requested > maximum) {
+          return { planLimit: { field, requested, maximum } } as const;
+        }
       }
       // A project runs one deployment at a time (ConcurrentDeployError), and this claim
       // holds the project row lock, so no other deploy adds resources between this count
@@ -1199,20 +1219,16 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
         recoveredCutover ??
         (committedActiveDeploymentId ? await getDeployment(tx, committedActiveDeploymentId) : null);
       // Store modules must still exist. The collector takes this lock too, and
-      // the module index written below protects them once this commits.
+      // the module index written below protects them once this commits. The
+      // lookup reads only the hashes this deploy names, so a store that grows
+      // does not hold this transaction open for longer.
       if (workerInput && storeInput) {
-        const stored = await listStoredWorkerModules(
+        const missing = await missingWorkerModules(
           context.env.STATIC_ASSETS_R2,
           projectId,
+          storeObjects,
           'admission',
         );
-        const missing = [
-          ...new Set(
-            storeObjects.flatMap((object) =>
-              stored.get(object.sha256)?.size === object.size ? [] : [object.sha256],
-            ),
-          ),
-        ];
         if (missing.length > 0) {
           return { missingWorkerModules: missing } as const;
         }
@@ -1332,11 +1348,12 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       409,
     );
   }
-  if ('cpuLimit' in precheckResult) {
+  if ('planLimit' in precheckResult) {
+    const { field, requested, maximum } = precheckResult.planLimit;
     return context.json(
       {
         event: 'error',
-        message: `limits.cpuMs ${precheckResult.cpuLimit.requested} exceeds your plan maximum of ${precheckResult.cpuLimit.maximum}`,
+        message: `${field} ${requested} exceeds your plan maximum of ${maximum}`,
       },
       400,
     );

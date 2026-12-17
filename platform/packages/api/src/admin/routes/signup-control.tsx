@@ -8,13 +8,12 @@ import {
   setOperatorSignup,
 } from '../../operator/access-service.ts';
 import { executeAuditedMutation, operatorAuditIntent } from '../../operator/audit.ts';
-import { configureAuthenticationAdmission } from '../../operator/auth-config.ts';
 import { OperatorError } from '../../operator/common.ts';
 import { getPlatformDisplayName } from '../../platform-identity.ts';
 import { renderFateListPage } from '../fate/render.ts';
 import { renderOperationError } from '../operation-error.tsx';
 import { renderAdminPage } from '../react/server.ts';
-import { admissionFormBody } from './auth-config.tsx';
+import { saveSignupPolicy, saveSignupChange } from './signup-review.ts';
 
 const app = new Hono<ApiEnv>();
 app.onError((error, context) =>
@@ -35,17 +34,7 @@ app.onError((error, context) =>
 
 app.get('/', (context) => renderFateListPage(context, 'signupControl'));
 
-app.post('/policy', async (context) => {
-  const body = admissionFormBody(await context.req.parseBody({ all: true }));
-  return executeAuditedMutation(
-    context,
-    operatorAuditIntent('config/auth/admission', body),
-    async () => {
-      await configureAuthenticationAdmission(context, body);
-      return { response: context.redirect('/admin/signup-control'), succeeded: true };
-    },
-  );
-});
+app.post('/policy', (context) => saveSignupPolicy(context, '/admin/signup-control'));
 
 // Forms carry the state the administrator chose, so a repeated or stale submission cannot invert it.
 app.post('/toggle', async (context) => {
@@ -111,9 +100,12 @@ app.post('/delete', async (context) => {
     body.type === 'identity'
       ? { type: body.type, connectionId: body.connectionId, subject: body.subject }
       : { type: body.type, pattern: body.pattern };
-  return executeAuditedMutation(context, operatorAuditIntent('signup/remove', entry), async () => {
-    await removeOperatorSignup(context, entry);
-    return { response: context.redirect('/admin/signup-control'), succeeded: true };
+  return saveSignupChange(context, {
+    form: body,
+    change: 'Removing this grant',
+    intent: operatorAuditIntent('signup/remove', entry),
+    run: (dryRun, review) => removeOperatorSignup(context, entry, dryRun, 'remove', review),
+    returnTo: '/admin/signup-control',
   });
 });
 

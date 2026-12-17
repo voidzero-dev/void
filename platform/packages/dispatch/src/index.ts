@@ -968,7 +968,7 @@ const dispatcher = {
     // sets it on `workerRequest` with the true original URL. Allowing a client
     // value to flow through would let callers spoof the "original URL" seen by
     // user workers that trust the header. Dispatch owns the Access identity
-    // headers the same way.
+    // headers the same way, and keeps the Access token itself from the project.
     if (
       accessIdentity ||
       request.headers.has('X-Void-Original-URL') ||

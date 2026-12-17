@@ -23,6 +23,8 @@ import {
   managedCloudflareLeftoverNote,
   managedCloudflareRefusal,
   managedCloudflareSkipNotes,
+  managedRunWorkerFirstRefusal,
+  managedVoidConfig,
 } from './cli/managed-cloudflare-config.ts';
 import { resolveManagedCloudflareSettings } from './cli/managed-cloudflare-support.ts';
 import { buildStaticManifest, collectAndHashAssets, collectWorkerFiles } from './cli/package.ts';
@@ -95,14 +97,17 @@ export async function prepareDeployArtifact(
   root: string = process.cwd(),
 ): Promise<PreparedDeployArtifact> {
   root = resolve(root);
-  const config = readConfig(root);
-  if (isNodeTarget(config.target) || config.output === 'static') {
+  const authoredConfig = readConfig(root);
+  if (isNodeTarget(authoredConfig.target) || authoredConfig.output === 'static') {
     throw new Error('Artifact preparation requires a Void Cloudflare Worker build.');
   }
-  const refusal = managedCloudflareRefusal(findRefusedManagedCloudflareKeys(config));
+  const refusal =
+    managedCloudflareRefusal(findRefusedManagedCloudflareKeys(authoredConfig)) ??
+    managedRunWorkerFirstRefusal(authoredConfig);
   if (refusal) {
     throw refusal;
   }
+  const config = managedVoidConfig(authoredConfig);
   function warningsFor(manifest: DeployManifest): Array<string> {
     const { unprovided, leftovers } = checkManagedCloudflareBindings(config, manifest);
     const error = managedCloudflareRefusal(unprovided);
@@ -173,6 +178,7 @@ export async function prepareDeployArtifact(
   const migrations = validateDeployMigrations(
     paths.migrationsDir,
     analysis.migrations,
+    dialect,
     paths.sourceRelative,
   );
   const { schedules, queues } = toManifestSchedulesAndQueues(analysis.jobs, analysis.queues);

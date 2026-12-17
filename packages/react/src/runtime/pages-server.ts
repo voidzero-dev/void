@@ -4,11 +4,10 @@ import { renderToReadableStream, version as reactDomVersion } from 'react-dom/se
 import { createSsrRouter, idleNavigationState } from 'void/pages-client';
 import { renderBodyAttrs, renderHeadToString, renderHtmlAttrs } from 'void/pages-head';
 import type { PageObject } from 'void/pages-protocol';
-import { serializePageData } from 'void/pages-server';
+import { logPageError, serializePageData } from 'void/pages-server';
 import {
   ErrorsContext,
   NavigationContext,
-  NonceContext,
   ParamsContext,
   RouterContext,
   SharedContext,
@@ -46,6 +45,8 @@ export type ReactPagesServerConfig = Readonly<{
   components: Record<string, () => Promise<ComponentModule>>;
   layoutTree: Record<string, Array<string>>;
   requestUrl?: string;
+  /** The request being rendered, for the id in error logs. */
+  request: Request;
   preambleScript?: string;
   /** React's `progressiveChunkSize`. Defaults to keeping every finished boundary inline. */
   progressiveChunkSize?: number;
@@ -82,6 +83,7 @@ export async function renderReactPage({
   components,
   layoutTree,
   requestUrl,
+  request,
   preambleScript = '',
   progressiveChunkSize = Number.POSITIVE_INFINITY,
 }: ReactPagesServerConfig): Promise<ReadableStream<Uint8Array>> {
@@ -97,7 +99,6 @@ export async function renderReactPage({
     element = React.createElement(layoutComponents[i], null, element);
   }
 
-  element = React.createElement(NonceContext.Provider, { value: assetTags.nonce }, element);
   element = React.createElement(
     RouterContext.Provider,
     {
@@ -140,7 +141,7 @@ export async function renderReactPage({
         return DEFERRED_SHELL_DIGEST;
       }
       if (shellSent) {
-        console.error(error);
+        logPageError(request, 500, error, 'streamed render failed');
         return;
       }
       shellError ??= { error };
@@ -189,18 +190,15 @@ export async function renderReactIslandHtml(
   nonce: string | undefined,
 ): Promise<string> {
   const shellDone = new AbortController();
-  const stream = await renderToReadableStream(
-    React.createElement(NonceContext.Provider, { value: nonce }, element),
-    {
-      nonce: reactNonceOption(nonce),
-      signal: shellDone.signal,
-      onError(error) {
-        if (error !== ISLAND_SHELL_DONE) {
-          console.error(error);
-        }
-      },
+  const stream = await renderToReadableStream(element, {
+    nonce: reactNonceOption(nonce),
+    signal: shellDone.signal,
+    onError(error) {
+      if (error !== ISLAND_SHELL_DONE) {
+        console.error(error);
+      }
     },
-  );
+  });
   // Unlike renderToString's `<!--$!-->` marker, an aborted boundary ships React's inline `$RT`
   // and `$RX` scripts on 19.2 and later. They carry the nonce, but an app whose own policy has
   // no nonce gets reports for them. The DOM ends up the same. `prerender` would avoid the

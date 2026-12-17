@@ -1,6 +1,13 @@
 import type { execFile } from 'node:child_process';
 import childProcess from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from 'node:fs';
 import { createServer } from 'node:http';
 import { syncBuiltinESMExports } from 'node:module';
 import { connect } from 'node:net';
@@ -2341,6 +2348,7 @@ it(
       CLOUDFLARE_API_TOKEN: 'synthetic-token',
     };
     const command = createCfCommand({
+      root,
       accountId: 'test-account',
       apiBaseUrl: 'https://api.cloudflare.com/client/v4',
       verifyUploader: () => true,
@@ -2351,6 +2359,41 @@ it(
     expect(result.stdout).not.toContain('UNPINNED_PROJECT_CF_EXECUTED');
     expect(result.stdout.trim()).toBe(`${pinnedCfVersion} void/${voidVersion}`);
     expect(env.CLI_VERSION).toBe('inherited-version void/stale');
+  },
+  REAL_CF_TIMEOUT_MS,
+);
+
+it(
+  "runs every cf command as Void's session, even from a directory bound to another profile",
+  async () => {
+    // cf picks a profile per working directory. Activation runs cf from the build output, so a
+    // binding there must not switch the deploy to another Cloudflare user.
+    const home = mkdtempSync(join(tmpdir(), 'void-cf-profile-home-'));
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'void-cf-profile-project-')));
+    roots.push(home, root);
+    const output = join(root, '.cloudflare', 'output');
+    mkdirSync(output, { recursive: true });
+    mkdirSync(join(home, 'cloudflare', 'profiles'), { recursive: true });
+    writeFileSync(
+      join(home, 'cloudflare', 'profiles', 'directory-bindings.json'),
+      JSON.stringify({ [root]: 'personal', [output]: 'work' }),
+    );
+    vi.stubEnv('XDG_CONFIG_HOME', home);
+    vi.stubEnv('CLOUDFLARE_AUTH_PROFILE', '');
+    try {
+      const command = createCfCommand({
+        root,
+        accountId: 'test-account',
+        apiBaseUrl: 'http://127.0.0.1:1',
+        verifyUploader: () => true,
+        env: () => ({ PATH: process.env.PATH, HOME: home, XDG_CONFIG_HOME: home }),
+      });
+      const result = await command(['auth', 'whoami', '--json'], { cwd: output, capture: true });
+      const identity = JSON.parse(result.stdout) as { profile?: { name?: string } };
+      expect(identity.profile?.name, result.stderr).toBe('personal');
+    } finally {
+      vi.unstubAllEnvs();
+    }
   },
   REAL_CF_TIMEOUT_MS,
 );
@@ -2373,6 +2416,7 @@ serialIt.each([
         `setInterval(() => {}, 1 << 30);\n`,
     );
     const command = createCfCommand({
+      root,
       accountId: 'test-account',
       apiBaseUrl: 'https://api.cloudflare.com/client/v4',
       verifyUploader: () => true,
@@ -3626,7 +3670,10 @@ describe('settings credential before activation', () => {
     expect(commands).not.toContain('workers triggers deploy');
     expect(commands).not.toContain('readiness');
     expect(getToken).toHaveBeenCalledTimes(1);
-    const message = formatCloudflareActivationError(result as Exclude<typeof result, { ok: true }>);
+    const message = formatCloudflareActivationError(
+      result as Exclude<typeof result, { ok: true }>,
+      'account-1',
+    );
     expect(message).toContain('production traffic is unchanged');
     expect(message).toContain(
       'Could not get the Cloudflare session credential for publishing Worker settings (observability, logpush, tail consumers), so no version was uploaded: the session uses a Global API Key (CLOUDFLARE_API_KEY), which this step cannot use.',

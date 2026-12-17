@@ -2,7 +2,7 @@
 import { parseSecurityDigits } from '@void/platform/security-policy';
 import { hasOwnKey } from '../shared/has-own-key.ts';
 
-export const SECURITY_COMMENT_MAX_CHARS = 4000;
+const SECURITY_COMMENT_MAX_CHARS = 4000;
 const SEVERITIES = ['critical', 'high', 'medium', 'low', 'informational'];
 const STATES = new Set(['open', 'resolved', 'all']);
 const REASONS = {

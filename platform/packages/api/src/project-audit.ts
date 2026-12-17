@@ -5,7 +5,7 @@ import { projectAuditEvents, projects } from './schema.ts';
 import type { SecurityPublicRequestState } from './security/schema.ts';
 import type { ProjectMemberRole } from './types.ts';
 
-export const PROJECT_AUDIT_ACTIONS = [
+const PROJECT_AUDIT_ACTIONS = [
   // Team
   'invited',
   'invitation_resent',

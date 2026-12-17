@@ -68,6 +68,8 @@ void project zero-trust reconcile
 
 `status` also tells you whether protection can be changed right now. Making a project public does not change the default for new projects.
 
+Before making a project public, check that the people Access signed in can get back in. If the app has no auth of its own, they have no password. See [When a project becomes public](/guide/auth#when-a-project-becomes-public).
+
 Installation administrators can do the same from the project page in the administrator UI or with `void platform zero-trust project-status|project-protect|project-public|project-reconcile <project-id>`.
 
 Deploys and rollbacks wait until a project's protection change is finished. If one is refused, run `void project zero-trust status` to see why; the owner or a project administrator can run `void project zero-trust reconcile` before you try again. A protected project can have up to 100 custom domains.
@@ -121,6 +123,8 @@ Protection follows the project to every hostname it answers on:
 | The project's `workers.dev` testing URL   | Sign-in required  | Open to anyone |
 | Custom domains, such as `app.example.com` | Sign-in required  | Open to anyone |
 
+On a public project, the app's own sign-in applies. On a protected one, apps that use Void auth with no `auth.ts` or `auth.providers` sign in the visitor Access verified. Apps with auth of their own keep it either way.
+
 Void only covers the `workers.dev` testing URLs of this installation. Other Workers in the account are not affected. On an installation without a domain, the `workers.dev` testing URL is the only project URL, and the shared project application covers only those URLs.
 
 #### The 403 Page
@@ -148,7 +152,7 @@ If a project must accept such requests:
 
 ### What Your App Receives
 
-Void verifies the Access token before a protected project's code runs. It then passes the visitor's identity to your app in headers that only Void sets. Void deletes any copies a client sends, on every request to every project, public or protected. Clients that sign in with `cloudflared access` and its `Cf-Access-Token` header get the same identity.
+Void verifies the Access token before a protected project's code runs. It then removes the token from the request: the `Cf-Access-Jwt-Assertion` header holds a placeholder instead, and the `CF_Authorization` cookie and `Cf-Access-Token` header are gone. Your app's other cookies are passed on unchanged. The visitor's identity arrives in headers that only Void sets. Void deletes any copies a client sends, on every request to every project, public or protected. Clients that sign in with `cloudflared access` and its `Cf-Access-Token` header get the same identity.
 
 | Header                 | Value                                                               |
 | ---------------------- | ------------------------------------------------------------------- |
@@ -177,9 +181,13 @@ export const GET = defineHandler((c) => {
 - The identity belongs to this project. `getAccessIdentity()` returns it only when `Void-Access-Project` matches the project the code is deployed to, so an identity verified on another project's hostname never counts.
 - On `void dev`, set `VOID_DEV_ACCESS_EMAIL` to the email `getAccessIdentity()` should return. `name` and `sub` are `null`. Production builds and the platform ignore it. It works in apps that use Void's routes; framework apps such as Astro don't get a dev identity yet.
 
-To create users and sessions from the identity, use [`cloudflareAccess()`](/guide/auth#cloudflare-access) instead.
+Apps that use Void auth and have no `auth.ts` or `auth.providers` sign the visitor in automatically. See [Sign-in on a Void platform](/guide/auth#void-platform). Other apps can add [`cloudflareAccess()`](/guide/auth#cloudflare-access) to create users and sessions from the identity.
 
-The request still carries the Access token in `Cf-Access-Jwt-Assertion` and the `CF_Authorization` cookie. All protected projects share one Access application, so a token Access issued for one project's hostname is accepted on the others. Until a future platform release stops passing the token on, an owner of another protected project who collects visitors' tokens could replay them to sign in to this project as those visitors. Only protect projects whose owners trust each other.
+Access's cookie is `HttpOnly` on every application Void manages, so your app's scripts in the browser can't read it either.
+
+#### Upgrading Apps That Verify the Token
+
+An app that verifies `Cf-Access-Jwt-Assertion` itself receives the placeholder, so its check fails and it refuses visitors. Replace that check with `getAccessIdentity()`, or with `cloudflareAccess()` if the app uses Void auth. Rebuild apps that use `cloudflareAccess()` with `void` 1.16.0 or later: older builds verify the token themselves and sign every visitor out. Apps that only check whether the header is present keep treating the request as signed in.
 
 ### Access Applications Void Creates
 
@@ -243,6 +251,8 @@ Run `void platform zero-trust status` for the shared application, or `void platf
 ### Editing Applications in the Dashboard
 
 Manage Void’s applications through `void platform zero-trust configure` and the project commands. Editing or deleting them in Cloudflare can block access until you reconcile. Dashboard edits may be replaced the next time Void updates an application.
+
+Turning off the `HttpOnly` cookie setting on one of Void's applications counts as drift. Reconcile turns it back on.
 
 You can edit a selected reusable policy’s rules in Cloudflare. Changes affect every project using that policy. Keep an identity-based Allow policy without Everyone or service tokens, then check it with:
 

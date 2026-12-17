@@ -9,7 +9,7 @@ export const accountSubcommands: Array<SubcommandDef> = [
 ];
 
 export type AccountArgs =
-  | { subcommand: 'login' | 'logout' | 'whoami' | 'token' }
+  | { subcommand: 'login' | 'logout' | 'whoami' | 'token'; everywhere?: boolean }
   | { subcommand: 'link'; connectionId?: string };
 
 export function parseAccountArgs(args: Array<string>): AccountArgs {
@@ -20,11 +20,17 @@ export function parseAccountArgs(args: Array<string>): AccountArgs {
     }
     return { subcommand, ...(extra ? { connectionId: extra } : {}) };
   }
-  if (!subcommand || !['login', 'logout', 'whoami', 'token'].includes(subcommand)) {
+  if (subcommand === 'logout') {
+    if (trailing || (extra !== undefined && extra !== '--everywhere')) {
+      throw new Error('account: Usage: void account logout [--everywhere].');
+    }
+    return { subcommand, everywhere: extra === '--everywhere' };
+  }
+  if (!subcommand || !['login', 'whoami', 'token'].includes(subcommand)) {
     throw new Error('account: Usage: void account <login|link|logout|whoami|token>.');
   }
   if (extra) {
     throw new Error(`account: Unexpected argument '${extra}'.`);
   }
-  return { subcommand: subcommand as AccountArgs['subcommand'] };
+  return { subcommand: subcommand as 'login' | 'whoami' | 'token' };
 }

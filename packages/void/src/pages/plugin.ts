@@ -7,6 +7,12 @@ import type { RoutingConfig } from '../config.ts';
 import { computePagesBuildId, endPagesBuild } from './build-id-source.ts';
 import type { PagesBuildInputs } from './build-id-source.ts';
 import { PAGES_BUILD_ID_DEFINE } from './build-id.ts';
+import {
+  appSetsCodeSplitting,
+  firstLoadChunkGroups,
+  recordClientEntryGraph,
+} from './first-load-chunks.ts';
+import type { ClientEntryGraph } from './first-load-chunks.ts';
 import { clientEntryRootLayout } from './layout-resolution.ts';
 import { escapeRegex } from './manifest.ts';
 import { hotPageModuleCode } from './page-hot.ts';
@@ -137,7 +143,7 @@ function integrationPrefetchContexts(
  * integrations in plugin order and then the app's `prefetch.context`, each once. Loaded the
  * first time a page's `prefetch` runs; `undefined` when there are none.
  */
-export function prefetchContextLoader(
+function prefetchContextLoader(
   integrations: ReadonlyArray<string>,
   appContext: unknown,
   root: string,
@@ -263,6 +269,11 @@ function withPageMatcher(code: string, routingRules: Array<ClientRoutingRule>): 
   ].join('\n');
 }
 
+/** Whether a build's input includes the Pages client entry, which adapters add when a page hydrates. */
+function buildsPagesClient(input: Rolldown.InputOption | undefined): boolean {
+  return typeof input === 'object' && Object.values(input).includes(CLIENT_ENTRY_ID);
+}
+
 /** Shared Vite lifecycle; adapters own their generated code and environment configuration. */
 export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOptions): Plugin {
   let pageScan: PageScanResult | null = null;
@@ -319,6 +330,15 @@ export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOp
     return pendingRescan;
   }
 
+  const clientEntryGraph: ClientEntryGraph = {
+    entries: new Set(),
+    pagesLoad: new Set(),
+    otherEntriesLoad: new Set(),
+    otherEntriesLazy: new Set(),
+  };
+  // The client build's entries that belong to the Pages client, so `common` leaves them out.
+  const pagesClientEntries = new Set(['\0' + CLIENT_ENTRY_ID]);
+
   return {
     name: options.name,
 
@@ -343,15 +363,41 @@ export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOp
       }
       const layout = pageScan && clientEntryRootLayout(pageScan);
       if (layout) {
-        return {
-          ...rolldownOptions,
-          input: { ...input, [ROOT_LAYOUT_INPUT]: `${normalizedPagesDir}/${layout.filePath}` },
-        };
+        const layoutEntry = `${normalizedPagesDir}/${layout.filePath}`;
+        pagesClientEntries.add(layoutEntry);
+        return { ...rolldownOptions, input: { ...input, [ROOT_LAYOUT_INPUT]: layoutEntry } };
       }
     },
 
     async buildStart() {
       await runRescan();
+    },
+
+    buildEnd() {
+      if (this.environment.config.consumer === 'client') {
+        recordClientEntryGraph(this, pagesClientEntries, clientEntryGraph);
+      }
+    },
+
+    // Groups what the first page loads, unless the app chose its own splitting. Rolldown asks for
+    // the output options before it builds, so the groups read the entry graph only once it writes.
+    // A group file runs every module in it as soon as it loads, and the client entry imports the
+    // shell, so what only the root layout imports would run as the entry starts, where a throw
+    // can't be caught. Strict execution order runs each module when its importer does, so those
+    // modules run inside the client's `import()` of the layout, which shows the error page.
+    outputOptions(output) {
+      const { consumer, build } = this.environment.config;
+      if (
+        consumer === 'client' &&
+        buildsPagesClient(build.rolldownOptions.input) &&
+        !appSetsCodeSplitting(output)
+      ) {
+        return {
+          ...output,
+          strictExecutionOrder: output.strictExecutionOrder ?? true,
+          codeSplitting: firstLoadChunkGroups(clientEntryGraph),
+        };
+      }
     },
 
     resolveId: {

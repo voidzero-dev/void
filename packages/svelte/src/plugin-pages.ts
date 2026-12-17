@@ -115,8 +115,6 @@ export async function renderPage(pageObj, assetTags, requestUrl) {
 
   const { html, head } = render(App, {
     csp: { nonce: assetTags.nonce },
-    // useNonce() reads it on the server.
-    context: new Map([["__void_nonce", assetTags.nonce]]),
     props: {
       page: PageComponent,
       pageId: pageObj.component, boundaryManifest, components, server: true,
@@ -224,7 +222,7 @@ const { router, initialPageData, initialComponent, initialLayouts, start, commit
     onNavigationChange(navigation) {
       navigationStore.set(navigation);
     },
-  }).catch(error => { if (Object.keys(boundaryManifest.plans).length) showTerminalPageError(undefined, { error, dev: import.meta.env.DEV }); throw error; });
+  }).catch(error => { showTerminalPageError(undefined, { error, dev: import.meta.env.DEV }); throw error; });
 
 const reactiveRouter = createRouterFacade(router, () => routeUrl, () => routeParams, () => routeQuery);
 

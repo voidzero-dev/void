@@ -26,6 +26,7 @@ const TITLES: Partial<Record<AdminPageId, string>> = {
   deploymentDetail: 'Deployment',
   buildDetail: 'Build',
   cliVersions: 'CLI Versions',
+  signupChangeReview: 'Review access change',
   signupControl: 'Access',
   authSettings: 'Authentication',
   authNew: 'Add login method',

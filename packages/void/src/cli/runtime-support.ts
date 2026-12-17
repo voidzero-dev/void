@@ -79,7 +79,7 @@ function parseRange(range: string): Array<Clause> {
   });
 }
 
-export function satisfiesRange(version: Version, range: string): boolean {
+function satisfiesRange(version: Version, range: string): boolean {
   return parseRange(range).some(
     ({ caret, version: floor }) =>
       compareVersions(version, floor) >= 0 && (!caret || version[0] === floor[0]),

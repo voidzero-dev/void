@@ -281,7 +281,6 @@ export async function renderIslandPage(pageObj, assetTags${appSetup ? ', request
     setup() {
       provide("__void_shared", reactive(pageObj.shared || {}));
       provide("__void_params", reactive(pageObj.params || {}));
-      provide("__void_nonce", assetTags.nonce);
       if (__frontmatter) provide("__void_frontmatter", __frontmatter);
       // No router provided — islands have no Void Router
       return () => {

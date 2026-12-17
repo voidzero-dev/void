@@ -26,11 +26,13 @@ afterEach(async () => {
 // full `vp run test`, with every PGlite worker busy, the first case passed 5 seconds.
 describe('platform database migrations', { timeout: 20_000 }, () => {
   it.each([
-    { lastMigration: 69, policyMode: 'public' },
-    { lastMigration: 70, policyMode: 'selected' },
+    { version: '1.14.0', lastMigration: 69, policyMode: 'public' },
+    { version: '1.14.0', lastMigration: 70, policyMode: 'selected' },
+    { version: '1.15.0', lastMigration: 71, policyMode: 'public' },
+    { version: '1.15.1', lastMigration: 71, policyMode: 'selected' },
   ])(
-    'upgrades a 1.14.0 source build at migration $lastMigration',
-    async ({ lastMigration, policyMode }) => {
+    'upgrades a $version database at migration $lastMigration',
+    async ({ version, lastMigration, policyMode }) => {
       database = await createTestPostgres();
       const { database: target } = readPlatformRuntimeManifest();
       const directory = getPlatformRuntimeDirectory();
@@ -61,7 +63,7 @@ describe('platform database migrations', { timeout: 20_000 }, () => {
         connection,
         directory,
         target,
-        '1.14.0',
+        version,
         true,
       );
       expect(upgrade.appliedMigrations).toBe(target.migrations.length - migrations.length);

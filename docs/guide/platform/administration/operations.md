@@ -42,6 +42,8 @@ Runtime logs include application messages, exceptions, and HTTP status codes. Wi
 
 Logs can become available after a request finishes. Following checks a five-minute overlap to pick up delayed records without printing them again. Records delayed longer than that may need a later historical query.
 
+A deployment that fails with "The deployment ran out of time…" or "reached its time limit…" kept the live deployment serving. Each deployment has 10 minutes for its Worker upload and the steps before it. If the app has custom Durable Object classes, they then move to the new release, up to four at a time, by a deadline 3.5 minutes later. Each group of moves keeps half of the time it has left to undo itself if the deploy fails, so up to four classes fit even when the Worker upload uses all 10 minutes. The message names the step that ran out of time. Deploy again. If it fails at the same step again, the app's Worker bundle is too large to upload in time: reduce the number of server modules, such as language grammars or icon sets that each become their own chunk.
+
 Build logs use the build's ID:
 
 ```sh
@@ -131,6 +133,8 @@ void platform system health --json
 unset VOID_OPERATOR_TOKEN
 ```
 
-Disable shell tracing for the exchange and do not write either token to logs or plaintext files. A full API login session expires after 30 days and can be revoked sooner; renew it through the normal authenticated login flow and update the protected CI secret. A job that runs longer than one hour must repeat the exchange while its full API session is still valid. An expired operator token cannot refresh itself, and Void does not issue permanent service tokens for administrator automation.
+An administrator's `VOID_TOKEN` in CI is a full administrator credential. Keep it out of deploy pipelines, which should use a [project deploy token](../installation/first-deployment.md) instead.
+
+Disable shell tracing for the exchange and do not write either token to logs or plaintext files. A full API login session expires after the platform's [session length](./access.md#session-length) and can be revoked sooner; renew it through the normal authenticated login flow and update the protected CI secret. A job that runs longer than one hour must repeat the exchange while its full API session is still valid. An expired operator token cannot refresh itself, and Void does not issue permanent service tokens for administrator automation.
 
 `auth login --token-stdin` performs the same elevation and saves the one-hour operator token in the system keychain for interactive use. See [operator authentication](../../../reference/cli/platform.md#operator-authentication) for the full command syntax.

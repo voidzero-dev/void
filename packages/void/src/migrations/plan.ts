@@ -38,7 +38,7 @@ function computeMigrationListHash(plans: ReadonlyArray<MigrationExecutionPlan>):
 }
 
 /** Blank out comments, strings and quoted identifiers, keeping offsets stable. */
-export function getExecutableSql(sql: string): string {
+function getExecutableSql(sql: string): string {
   let out = '';
   for (const segment of tokenizeSql(sql)) {
     if (segment.kind === 'sql') {

@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, rmSync } from 'node:fs';
 import {
   getRootConfigPath,
   getWorkerAssetsDir,
@@ -179,7 +179,11 @@ export function cloudflare(options: {
   remoteBindings?: boolean;
   viteEnvironment: NonNullable<PluginConfig['viteEnvironment']>;
   localQueueProducers?: LocalQueueProducers;
-  finalizeAssets?: (clientDir: string, environment: BuildEnvironment | undefined) => void;
+  finalizeAssets?: (
+    clientDir: string,
+    environment: BuildEnvironment | undefined,
+    assets: NonNullable<WorkerConfig['assets']>,
+  ) => void;
 }): Array<Plugin> {
   const root = process.cwd();
   const d1BindingName = options.d1BindingName ?? 'DB';
@@ -427,24 +431,20 @@ export function cloudflare(options: {
             return { ...container, images };
           });
         }
-        writeFileAtomic(join(destination, 'wrangler.json'), `${JSON.stringify(config, null, 2)}\n`);
-        if (native.worker?.entrypoint === join(root, '.void', 'entry.ts')) {
-          recordWorkerReadiness(destination, worker.config.manifest.mainModule);
-        }
-        if (options.finalizeAssets) {
-          options.finalizeAssets(client, builder.environments.client);
-          const finalized = JSON.parse(
-            readFileSync(join(destination, 'wrangler.json'), 'utf8'),
-          ) as WorkerConfig;
-          // Preview and prebuilt uploads must use the same asset routing and cache
-          // headers as the validated dist output, including free static requests.
-          if (worker.config.assets && finalized.assets) {
-            worker.config.assets.runWorkerFirst = finalized.assets.run_worker_first;
+        if (options.finalizeAssets && config.assets) {
+          options.finalizeAssets(client, builder.environments.client, config.assets);
+          // Preview and prebuilt uploads must use the same rules and cache headers.
+          if (worker.config.assets) {
+            worker.config.assets.runWorkerFirst = config.assets.run_worker_first;
             writeFileAtomic(worker.configPath, JSON.stringify(worker.config));
           }
           if (worker.assetsDir && existsSync(client)) {
             cpSync(client, worker.assetsDir, { recursive: true });
           }
+        }
+        writeFileAtomic(join(destination, 'wrangler.json'), `${JSON.stringify(config, null, 2)}\n`);
+        if (native.worker?.entrypoint === join(root, '.void', 'entry.ts')) {
+          recordWorkerReadiness(destination, worker.config.manifest.mainModule);
         }
         if ((native.containers?.length ?? 0) > 0) {
           writeFileAtomic(

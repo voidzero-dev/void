@@ -13,7 +13,7 @@ import { inferWorkflowResourceName } from '../workflows/scan.ts';
 import type { WorkflowModule } from '../workflows/scan.ts';
 import type { InfoArgs } from './info-args.ts';
 
-export type PersistentResourceInfo = {
+type PersistentResourceInfo = {
   file: string;
   definition:
     | 'defineDurableState'
@@ -27,7 +27,7 @@ export type PersistentResourceInfo = {
   route?: string;
 };
 
-export type RecordedResourceInfo = {
+type RecordedResourceInfo = {
   className: string;
   bindingName: string;
   name?: string;
