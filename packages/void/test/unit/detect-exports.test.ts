@@ -4,7 +4,7 @@ import { describe, expect, it, beforeEach, afterEach } from 'vite-plus/test';
 import { packageFixturePath } from '../../../../test/fixture-dir.ts';
 import { detectHttpExports } from '../../src/router/detect-exports.ts';
 
-const TMP = packageFixturePath(import.meta.dirname, '__tmp_detect_test__');
+const TMP = await packageFixturePath(import.meta.dirname, '__tmp_detect_test__');
 
 async function writeRoute(filename: string, content: string): Promise<string> {
   const full = join(TMP, filename);

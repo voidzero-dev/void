@@ -16,7 +16,7 @@ vi.mock('@voidzero-dev/vite-plus-prompts', () => ({
 
 import { parseHeadersFile, parseRedirectsFile } from '../../src/cli/headers.ts';
 
-const tmpDir = packageFixturePath(import.meta.dirname, '.tmp-parse-redirects-test');
+const tmpDir = await packageFixturePath(import.meta.dirname, '.tmp-parse-redirects-test');
 
 async function setup(content?: string) {
   await rm(tmpDir, { recursive: true, force: true });

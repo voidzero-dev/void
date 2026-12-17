@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from 'vite-plus/test';
 import { packageFixturePath } from '../../../../test/fixture-dir.ts';
 import { resolveStaticPageDataBuildOptions } from '../../src/pages/static-data.ts';
 
-const tmpDir = packageFixturePath(import.meta.dirname, '.tmp-static-data-test');
+const tmpDir = await packageFixturePath(import.meta.dirname, '.tmp-static-data-test');
 
 async function setupConfig(content: Record<string, unknown>): Promise<void> {
   await rm(tmpDir, { recursive: true, force: true });

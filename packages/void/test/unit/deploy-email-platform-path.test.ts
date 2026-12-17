@@ -88,7 +88,7 @@ vi.mock('../../src/cli/client', () => ({
   isExpiredTokenError: () => false,
 }));
 
-const tmpDir = packageFixturePath(import.meta.dirname, '.tmp-deploy-email-platform-path');
+const tmpDir = await packageFixturePath(import.meta.dirname, '.tmp-deploy-email-platform-path');
 
 async function makeProject(files: Record<string, string>): Promise<string> {
   await rm(tmpDir, { recursive: true, force: true });

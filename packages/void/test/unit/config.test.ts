@@ -55,7 +55,7 @@ describe('storage.locationHint', () => {
   });
 });
 
-const tmpDir = packageFixturePath(import.meta.dirname, '.tmp-config-test');
+const tmpDir = await packageFixturePath(import.meta.dirname, '.tmp-config-test');
 
 async function setup(content?: string) {
   await rm(tmpDir, { recursive: true, force: true });

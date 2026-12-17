@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { packageFixturePath } from '../../../../test/fixture-dir.ts';
 import { voidVue } from '../../src/plugin.ts';
 
-const TMP = packageFixturePath(import.meta.dirname, '__tmp_vue_plugin__');
+const TMP = await packageFixturePath(import.meta.dirname, '__tmp_vue_plugin__');
 
 type LoadHook = (id: string) => Promise<string | undefined> | string | undefined;
 

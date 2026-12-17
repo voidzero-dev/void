@@ -231,7 +231,7 @@ describe(
     beforeEach(async () => {
       // drizzle-kit loads the schema, which must resolve drizzle-orm from the package.
       root = await mkdtemp(
-        packageFixturePath(join(packageRoot, 'test/unit'), '.tmp-drizzle-casing-'),
+        await packageFixturePath(join(packageRoot, 'test/unit'), '.tmp-drizzle-casing-'),
       );
       await mkdir(join(root, 'db'));
     });

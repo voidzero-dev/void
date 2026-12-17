@@ -49,7 +49,7 @@ vi.mock('cloudflare:email', () => ({
   },
 }));
 
-const TMP = packageFixturePath(import.meta.dirname, '.tmp-email-inbound');
+const TMP = await packageFixturePath(import.meta.dirname, '.tmp-email-inbound');
 
 async function setupRoot(files: Record<string, string>): Promise<string> {
   await rm(TMP, { recursive: true, force: true });

@@ -9,7 +9,7 @@ import {
 } from '../../src/config-write.ts';
 import { readConfig } from '../../src/config.ts';
 
-const root = packageFixturePath(import.meta.dirname, '.tmp-config-write-test');
+const root = await packageFixturePath(import.meta.dirname, '.tmp-config-write-test');
 
 async function setup(source: string): Promise<void> {
   await rm(root, { recursive: true, force: true });

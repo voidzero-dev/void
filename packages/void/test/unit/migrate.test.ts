@@ -7,7 +7,7 @@ import { migrateLegacyVoidConfig, runMigrateCommand } from '../../src/cli/migrat
 import { renderDeploySeedConfig } from '../../src/config-write.ts';
 import { readConfig } from '../../src/config.ts';
 
-const root = packageFixturePath(import.meta.dirname, '.tmp-migrate-test');
+const root = await packageFixturePath(import.meta.dirname, '.tmp-migrate-test');
 
 async function setup(config: string): Promise<void> {
   await rm(root, { recursive: true, force: true });

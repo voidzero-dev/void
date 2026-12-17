@@ -13,7 +13,7 @@ import {
   stashCloudflareDeployPointer,
 } from '../../src/cloudflare-config.ts';
 
-const root = packageFixturePath(import.meta.dirname, '.tmp-cloudflare-config-test');
+const root = await packageFixturePath(import.meta.dirname, '.tmp-cloudflare-config-test');
 
 async function config(source: string): Promise<void> {
   await rm(root, { recursive: true, force: true });

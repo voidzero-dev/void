@@ -6,7 +6,7 @@ import { packageFixturePath } from '../../../../test/fixture-dir.ts';
 import ts from '../../../../test/fixtures/sveltekit-v2/compiler.ts';
 import { mergeVoidSvelteKitTsconfig, withVoidTSConfig } from '../../src/sveltekit.ts';
 
-const TMP = packageFixturePath(import.meta.dirname, '.tmp-sveltekit-tsconfig-test');
+const TMP = await packageFixturePath(import.meta.dirname, '.tmp-sveltekit-tsconfig-test');
 const generatedPath = (...parts: Array<string>) => toSlash(join(TMP, ...parts));
 
 beforeEach(async () => {

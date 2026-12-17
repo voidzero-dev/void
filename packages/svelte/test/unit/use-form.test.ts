@@ -35,7 +35,7 @@ type TestIslandForm = {
 
 // The unit project has no Svelte plugin and resolves `svelte` to its server entry, so compile
 // the rune module and a host component here and point them at Svelte's browser entries.
-const TMP = packageFixturePath(import.meta.dirname, '.tmp-use-form');
+const TMP = await packageFixturePath(import.meta.dirname, '.tmp-use-form');
 const require = createRequire(import.meta.url);
 const svelteDir = dirname(require.resolve('svelte/package.json'));
 const svelteExports: Record<string, string | { browser?: string; default: string }> =

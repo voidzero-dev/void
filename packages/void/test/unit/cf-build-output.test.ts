@@ -1354,7 +1354,7 @@ it.each([
   ['explicit CommonJS', 'commonjs', 'index.mjs'],
   ['ES module', 'module', 'index.js'],
 ])('bundles a generated static Worker and staged assets in %s', async (_label, type, main) => {
-  const root = await mkdtemp(packageFixturePath(import.meta.dirname, '.tmp-cf-static-'));
+  const root = await mkdtemp(await packageFixturePath(import.meta.dirname, '.tmp-cf-static-'));
   roots.push(root);
   await writeFile(join(root, 'package.json'), JSON.stringify({ name: 'static-app', type }));
   await mkdir(join(root, 'node_modules'));

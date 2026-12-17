@@ -14,7 +14,7 @@ import {
 } from '../../src/cli/preset.ts';
 import type { VoidConfig } from '../../src/config.ts';
 
-const TMP = packageFixturePath(import.meta.dirname, '.tmp-preset');
+const TMP = await packageFixturePath(import.meta.dirname, '.tmp-preset');
 
 async function setupProject(opts: {
   pkg?: Record<string, unknown>;

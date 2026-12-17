@@ -238,7 +238,7 @@ describe('hasDeploySchemaDrift', { timeout: driftTestTimeout }, () => {
 
 async function createTempApp(): Promise<string> {
   const root = await mkdtemp(
-    packageFixturePath(join(packageRoot, 'test/unit'), '.tmp-deploy-drift-'),
+    await packageFixturePath(join(packageRoot, 'test/unit'), '.tmp-deploy-drift-'),
   );
   tempDirs.push(root);
   await mkdir(join(root, 'db'), { recursive: true });

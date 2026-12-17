@@ -8,7 +8,9 @@ export async function kitchenSinkSourceFixture(files: Array<string>) {
   const workspace = fileURLToPath(new URL('../../../../../', import.meta.url));
   // Stay under the API package so the public Void imports resolve through its
   // installed workspace dependency, including on a package-only CI build.
-  const root = await mkdtemp(packageFixturePath(import.meta.dirname, '.tmp-kitchen-sink-source-'));
+  const root = await mkdtemp(
+    await packageFixturePath(import.meta.dirname, '.tmp-kitchen-sink-source-'),
+  );
   try {
     // Keep runtime tests independent of the app's build-generated .void config.
     await writeFile(join(root, 'tsconfig.json'), '{}');

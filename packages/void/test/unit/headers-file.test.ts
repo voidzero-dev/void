@@ -5,7 +5,7 @@ import { packageFixturePath } from '../../../../test/fixture-dir.ts';
 import { GENERATED_ASSET_HEADERS_MARKER } from '../../src/asset-worker-bypass.ts';
 import { parseHeadersFile, readGeneratedAssetHeadersFile } from '../../src/cli/headers.ts';
 
-const tmpDir = packageFixturePath(import.meta.dirname, '.tmp-headers-file-test');
+const tmpDir = await packageFixturePath(import.meta.dirname, '.tmp-headers-file-test');
 
 async function setup(content?: string) {
   await rm(tmpDir, { recursive: true, force: true });

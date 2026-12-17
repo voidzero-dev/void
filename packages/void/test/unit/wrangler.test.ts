@@ -31,7 +31,7 @@ import { readConfig } from '../../src/config.ts';
 import type { VoidConfig } from '../../src/config.ts';
 import type { InferredBindings } from '../../src/inference/walk.ts';
 
-const tmpDir = packageFixturePath(import.meta.dirname, '.tmp-wrangler-test');
+const tmpDir = await packageFixturePath(import.meta.dirname, '.tmp-wrangler-test');
 
 async function setup(filename: string, content: string) {
   await rm(tmpDir, { recursive: true, force: true });

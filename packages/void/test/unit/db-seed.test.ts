@@ -76,7 +76,7 @@ async function createProjectRoot(options: {
   migration?: string;
   config?: Record<string, unknown>;
 }): Promise<string> {
-  const root = await mkdtemp(packageFixturePath(import.meta.dirname, '.tmp-db-seed-'));
+  const root = await mkdtemp(await packageFixturePath(import.meta.dirname, '.tmp-db-seed-'));
   const migrationsDir = join(root, 'db', 'migrations');
   await mkdir(join(migrationsDir, 'meta'), { recursive: true });
   await writeFile(

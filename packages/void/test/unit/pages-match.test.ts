@@ -8,7 +8,7 @@ import type { RouteMatcher } from '../../src/pages/match.ts';
 import { clientRoutingRules } from '../../src/pages/plugin.ts';
 import { scanPages } from '../../src/pages/scan.ts';
 
-const TMP = packageFixturePath(import.meta.dirname, '__tmp_pages_match__');
+const TMP = await packageFixturePath(import.meta.dirname, '__tmp_pages_match__');
 
 const PAGES = [
   'index.tsx',

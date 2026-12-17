@@ -150,7 +150,7 @@ vi.mock('../../src/cli/deploy-cloudflare.ts', async (importOriginal) => {
   };
 });
 
-const tmpDir = packageFixturePath(import.meta.dirname, '.tmp-cf-deploy-test');
+const tmpDir = await packageFixturePath(import.meta.dirname, '.tmp-cf-deploy-test');
 
 async function removeProjectFixture(): Promise<void> {
   // Windows can briefly retain handles opened by the real env-schema probe subprocesses.

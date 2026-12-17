@@ -36,7 +36,7 @@ import {
 } from './provision-fixtures.ts';
 
 const { tmpDir, wranglerPath, setup, readConfig, simulateUpdateConfig } =
-  setupProvisionTestDir('resources');
+  await setupProvisionTestDir('resources');
 
 describe('D1 read-replication API', () => {
   it.each([true, false])(

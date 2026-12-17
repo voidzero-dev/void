@@ -8,11 +8,11 @@ import { pagesPlugin } from '../../src/plugin-pages.ts';
 
 definePagesPluginTests(
   pagesPlugin,
-  packageFixturePath(import.meta.dirname, '__tmp_pages_plugin__'),
+  await packageFixturePath(import.meta.dirname, '__tmp_pages_plugin__'),
 );
 
 it('names the Solid entries for the client and the Worker in dev', async () => {
-  const pagesDir = packageFixturePath(import.meta.dirname, '__tmp_pages_dev_config__');
+  const pagesDir = await packageFixturePath(import.meta.dirname, '__tmp_pages_dev_config__');
   await mkdir(pagesDir, { recursive: true });
   await writeFile(join(pagesDir, 'index.tsx'), 'export default () => <h1>Home</h1>;');
   try {

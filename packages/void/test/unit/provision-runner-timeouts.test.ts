@@ -17,10 +17,10 @@ import {
   waitForDead,
 } from './provision-fixtures.ts';
 
-const { tmpDir, wranglerPath, setup } = setupProvisionTestDir('runner-timeouts');
+const { tmpDir, wranglerPath, setup } = await setupProvisionTestDir('runner-timeouts');
 
-describe('createDefaultRunWrangler — hard timeout kills the REAL process', () => {
-  const TIMEOUT_TMP = packageFixturePath(import.meta.dirname, '.tmp-timeout-kill');
+describe('createDefaultRunWrangler — hard timeout kills the REAL process', async () => {
+  const TIMEOUT_TMP = await packageFixturePath(import.meta.dirname, '.tmp-timeout-kill');
   beforeEach(async () => {
     await rm(TIMEOUT_TMP, { recursive: true, force: true });
     await mkdir(TIMEOUT_TMP, { recursive: true });
@@ -105,8 +105,8 @@ describe('createDefaultRunWrangler — hard timeout kills the REAL process', () 
   }, 25_000);
 });
 
-describe('withListerDeadline — the deadline holds in a real process', () => {
-  const LISTER_DEADLINE_TMP = packageFixturePath(import.meta.dirname, '.tmp-lister-deadline');
+describe('withListerDeadline — the deadline holds in a real process', async () => {
+  const LISTER_DEADLINE_TMP = await packageFixturePath(import.meta.dirname, '.tmp-lister-deadline');
   beforeEach(async () => {
     await rm(LISTER_DEADLINE_TMP, { recursive: true, force: true });
     await mkdir(LISTER_DEADLINE_TMP, { recursive: true });
@@ -247,7 +247,9 @@ describe('createDefaultRunWrangler — confirmed child termination + kill classi
     }
   };
   beforeEach(async () => {
-    killClassifyTmp = await mkdtemp(packageFixturePath(import.meta.dirname, '.tmp-kill-classify-'));
+    killClassifyTmp = await mkdtemp(
+      await packageFixturePath(import.meta.dirname, '.tmp-kill-classify-'),
+    );
   });
   afterEach(async () => {
     await rmTmp();

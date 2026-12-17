@@ -18,7 +18,8 @@ import {
   setupProvisionTestDir,
 } from './provision-fixtures.ts';
 
-const { tmpDir, wranglerPath, setup, simulateUpdateConfig } = setupProvisionTestDir('locking');
+const { tmpDir, wranglerPath, setup, simulateUpdateConfig } =
+  await setupProvisionTestDir('locking');
 
 describe('provisionCloudflareResources — whole-provision cross-process lock (proper-lockfile)', () => {
   // proper-lockfile uses a synthetic adjacent identity without creating that pathname;

@@ -6,7 +6,7 @@ import { pathExists } from '../../../../test/path-exists.ts';
 import { migrateLegacyVoidConfig } from '../../src/cli/migrate.ts';
 import { readConfig } from '../../src/config.ts';
 
-const root = packageFixturePath(import.meta.dirname, '.tmp-framework-config-migrate-test');
+const root = await packageFixturePath(import.meta.dirname, '.tmp-framework-config-migrate-test');
 
 async function setup(file: string, source: string): Promise<void> {
   await rm(root, { recursive: true, force: true });

@@ -10,7 +10,7 @@ import cases from '../fixtures/cf-config-cases.json' with { type: 'json' };
 
 // Compare Void's evaluation of the converter's helper calls with the config Cloudflare writes.
 async function reference(raw: Record<string, unknown>, mode = 'production') {
-  const dir = await mkdtemp(packageFixturePath(import.meta.dirname, 'cf-config-'));
+  const dir = await mkdtemp(await packageFixturePath(import.meta.dirname, 'cf-config-'));
   try {
     const configPath = join(dir, 'wrangler.json');
     await writeFile(configPath, JSON.stringify(raw));

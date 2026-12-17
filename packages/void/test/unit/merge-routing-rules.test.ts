@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from 'vite-plus/test';
 import { packageFixturePath } from '../../../../test/fixture-dir.ts';
 import { mergeRoutingRules } from '../../src/cli/headers.ts';
 
-const tmpDir = packageFixturePath(import.meta.dirname, '.tmp-merge-routing-rules');
+const tmpDir = await packageFixturePath(import.meta.dirname, '.tmp-merge-routing-rules');
 
 async function setup(files: { redirects?: string; headers?: string } = {}) {
   await rm(tmpDir, { recursive: true, force: true });

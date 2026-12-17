@@ -17,7 +17,7 @@ import {
 } from '../../src/cli/package.ts';
 import type { InferredBindings } from '../../src/inference/walk.ts';
 
-const TMP = packageFixturePath(import.meta.dirname, '.tmp-package-test');
+const TMP = await packageFixturePath(import.meta.dirname, '.tmp-package-test');
 
 function makeBindings(overrides: Partial<InferredBindings> = {}): InferredBindings {
   return {

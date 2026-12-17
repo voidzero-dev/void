@@ -107,7 +107,10 @@ vi.mock('../../src/cli/deploy-cloudflare', () => ({ runCloudflareDeploy: mockClo
 vi.mock('../../src/cli/installed-void', () => ({ assertInstalledVoidMatchesCli: () => {} }));
 vi.mock('../../src/cli/cloudflare-link', () => ({ maybeLinkCloudflareDeploy: async () => 'none' }));
 
-const tmpDir = packageFixturePath(import.meta.dirname, '.tmp-deploy-managed-ignored-cloudflare');
+const tmpDir = await packageFixturePath(
+  import.meta.dirname,
+  '.tmp-deploy-managed-ignored-cloudflare',
+);
 
 async function makeProject(
   config: Record<string, unknown>,

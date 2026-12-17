@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto';
-import { readFileSync, readdirSync } from 'node:fs';
-import { access, readFile, rename, writeFile } from 'node:fs/promises';
+import { access, readFile, rename, writeFile, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,8 +12,8 @@ import * as schema from '../../src/schema.ts';
 const MIGRATIONS_DIR = fileURLToPath(new URL('../../drizzle', import.meta.url));
 const TEMPLATE_VERSION = '3';
 
-function walkFiles(dir: string): Array<string> {
-  const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
+async function walkFiles(dir: string): Promise<Array<string>> {
+  const entries = (await readdir(dir, { withFileTypes: true })).sort((a, b) =>
     a.name.localeCompare(b.name),
   );
   const files: Array<string> = [];
@@ -22,7 +21,7 @@ function walkFiles(dir: string): Array<string> {
   for (const entry of entries) {
     const path = join(dir, entry.name);
     if (entry.isDirectory()) {
-      files.push(...walkFiles(path));
+      files.push(...(await walkFiles(path)));
       continue;
     }
     if (entry.isFile()) {
@@ -33,19 +32,19 @@ function walkFiles(dir: string): Array<string> {
   return files;
 }
 
-function getTemplateHash(): string {
+async function getTemplateHash(): Promise<string> {
   const hash = createHash('sha256');
   hash.update(TEMPLATE_VERSION);
 
-  for (const file of walkFiles(MIGRATIONS_DIR)) {
+  for (const file of await walkFiles(MIGRATIONS_DIR)) {
     hash.update(relative(MIGRATIONS_DIR, file));
-    hash.update(readFileSync(file));
+    hash.update(await readFile(file));
   }
 
   return hash.digest('hex').slice(0, 16);
 }
 
-const TEMPLATE_BUNDLE_PATH = join(tmpdir(), `void-api-pglite-${getTemplateHash()}.tar`);
+const TEMPLATE_BUNDLE_PATH = join(tmpdir(), `void-api-pglite-${await getTemplateHash()}.tar`);
 
 async function buildTemplateBundle(path: string): Promise<void> {
   const tempPath = `${path}.${process.pid}.${Date.now().toString(36)}.tmp`;

@@ -20,7 +20,9 @@ const noTriggers = {
 
 const roots: Array<string> = [];
 async function fixture(): Promise<string> {
-  const root = await mkdtemp(packageFixturePath(import.meta.dirname, 'tmp-drizzle-generate-'));
+  const root = await mkdtemp(
+    await packageFixturePath(import.meta.dirname, 'tmp-drizzle-generate-'),
+  );
   roots.push(root);
   return root;
 }

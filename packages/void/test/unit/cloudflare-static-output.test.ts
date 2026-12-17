@@ -1,9 +1,9 @@
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { win32 } from 'pathslash';
 import { afterEach, describe, expect, it } from 'vite-plus/test';
+import { pathExists } from '../../../../test/path-exists.ts';
 import { findCloudflareStaticOutputProblem } from '../../src/cli/deploy-cloudflare-static.ts';
 import { isPathInside } from '../../src/path-inside.ts';
 
@@ -23,12 +23,12 @@ afterEach(async () => {
   );
 });
 
-function isCaseInsensitive(directory: string): boolean {
-  const probe = mkdtempSync(join(directory, 'void-case-probe-'));
+async function isCaseInsensitive(directory: string): Promise<boolean> {
+  const probe = await mkdtemp(join(directory, 'void-case-probe-'));
   try {
-    return existsSync(join(directory, basename(probe).toUpperCase()));
+    return await pathExists(join(directory, basename(probe).toUpperCase()));
   } finally {
-    rmSync(probe, { recursive: true });
+    await rm(probe, { recursive: true });
   }
 }
 
@@ -46,7 +46,7 @@ describe('isPathInside', () => {
   });
 });
 
-describe('findCloudflareStaticOutputProblem', () => {
+describe('findCloudflareStaticOutputProblem', async () => {
   it.each([
     '.void/deploy/cloudflare/assets',
     '.void/deploy/cloudflare/assets/public',
@@ -114,7 +114,7 @@ describe('findCloudflareStaticOutputProblem', () => {
 
   // macOS and Windows temp folders are usually case-insensitive; Linux CI's aren't, and there
   // `.VOID` and `.void` are different folders that can't overlap.
-  it.skipIf(!isCaseInsensitive(tmpdir()))(
+  it.skipIf(!(await isCaseInsensitive(tmpdir())))(
     'refuses output inside a differently cased staging directory',
     async () => {
       const root = await makeRoot();

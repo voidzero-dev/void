@@ -15,7 +15,7 @@ import {
 import { scanPages } from '../../src/pages/scan.ts';
 import type { PageScanResult } from '../../src/pages/types.ts';
 
-const TMP = packageFixturePath(import.meta.dirname, '__tmp_pages_islands_rescan__');
+const TMP = await packageFixturePath(import.meta.dirname, '__tmp_pages_islands_rescan__');
 const PAGES_DIR = join(TMP, 'pages');
 
 async function writePage(relativePath: string, source: string): Promise<string> {

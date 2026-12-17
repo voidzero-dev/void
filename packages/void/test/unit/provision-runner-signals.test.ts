@@ -69,8 +69,8 @@ async function waitForPid(pidFile: string, timeoutMs: number): Promise<number | 
   return undefined;
 }
 
-describe('createDefaultRunWrangler — normal close confirms the whole GROUP', () => {
-  const GROUP_CLOSE_TMP = packageFixturePath(import.meta.dirname, '.tmp-group-close');
+describe('createDefaultRunWrangler — normal close confirms the whole GROUP', async () => {
+  const GROUP_CLOSE_TMP = await packageFixturePath(import.meta.dirname, '.tmp-group-close');
   beforeEach(async () => {
     await rm(GROUP_CLOSE_TMP, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
     await mkdir(GROUP_CLOSE_TMP, { recursive: true });
@@ -128,8 +128,8 @@ describe('createDefaultRunWrangler — normal close confirms the whole GROUP', (
   }, 15_000);
 });
 
-describe('createDefaultRunWrangler — signal-path kill failure quarantines the lock (child-process)', () => {
-  const SIGNAL_KILL_TMP = packageFixturePath(import.meta.dirname, '.tmp-signal-kill');
+describe('createDefaultRunWrangler — signal-path kill failure quarantines the lock (child-process)', async () => {
+  const SIGNAL_KILL_TMP = await packageFixturePath(import.meta.dirname, '.tmp-signal-kill');
   beforeEach(async () => {
     await rm(SIGNAL_KILL_TMP, { recursive: true, force: true });
     await mkdir(SIGNAL_KILL_TMP, { recursive: true });
@@ -236,8 +236,8 @@ describe('createDefaultRunWrangler — signal-path kill failure quarantines the 
   }, 30_000);
 });
 
-describe('createDefaultRunWrangler — ONE signal coordinator: repeated signals coalesced, teardown bounded, spawns rejected', () => {
-  const COORDINATOR_TMP = packageFixturePath(import.meta.dirname, '.tmp-signal-coordinator');
+describe('createDefaultRunWrangler — ONE signal coordinator: repeated signals coalesced, teardown bounded, spawns rejected', async () => {
+  const COORDINATOR_TMP = await packageFixturePath(import.meta.dirname, '.tmp-signal-coordinator');
   beforeEach(async () => {
     await rm(COORDINATOR_TMP, { recursive: true, force: true });
     await mkdir(COORDINATOR_TMP, { recursive: true });
@@ -562,8 +562,8 @@ describe('createDefaultRunWrangler — ONE signal coordinator: repeated signals 
   }, 20_000);
 });
 
-describe('createDefaultRunWrangler — post-spawn child `error` events confirm/quarantine', () => {
-  const POST_SPAWN_TMP = packageFixturePath(import.meta.dirname, '.tmp-post-spawn-error');
+describe('createDefaultRunWrangler — post-spawn child `error` events confirm/quarantine', async () => {
+  const POST_SPAWN_TMP = await packageFixturePath(import.meta.dirname, '.tmp-post-spawn-error');
   const spawnedChildren = new Set<import('node:child_process').ChildProcess>();
   beforeEach(async () => {
     await rm(POST_SPAWN_TMP, { recursive: true, force: true });

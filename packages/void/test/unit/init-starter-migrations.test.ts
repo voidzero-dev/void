@@ -61,7 +61,7 @@ async function createStarterApp(
   starterMode: Exclude<ScaffoldStarterMode, 'static'>,
 ): Promise<string> {
   const root = await mkdtemp(
-    packageFixturePath(join(packageRoot, 'test/unit'), '.tmp-init-starter-'),
+    await packageFixturePath(join(packageRoot, 'test/unit'), '.tmp-init-starter-'),
   );
   tempDirs.push(root);
 

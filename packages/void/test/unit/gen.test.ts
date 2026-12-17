@@ -147,7 +147,7 @@ function simulateDrizzleCustom(
   }
 }
 
-const TMP = packageFixturePath(import.meta.dirname, '.tmp-gen-test');
+const TMP = await packageFixturePath(import.meta.dirname, '.tmp-gen-test');
 
 async function read(path: string): Promise<string> {
   return await readFile(join(TMP, path), 'utf8');

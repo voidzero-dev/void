@@ -5,7 +5,7 @@ import { describe, it, expect } from 'vite-plus/test';
 import { packageFixturePath } from '../../../../test/fixture-dir.ts';
 import { assertFlatMigrationLayout, collectMigrations } from '../../src/migrations/collect.ts';
 
-const TMP_DIR = packageFixturePath(import.meta.dirname, '.tmp-collect-test');
+const TMP_DIR = await packageFixturePath(import.meta.dirname, '.tmp-collect-test');
 
 async function setup(files: Record<string, string>) {
   await rm(TMP_DIR, { recursive: true, force: true });

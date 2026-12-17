@@ -21,7 +21,7 @@ import { deriveFromSource } from '../../src/shared/source-analysis-cache.ts';
 vi.mock('tinyglobby', { spy: true });
 vi.mock('../../src/shared/source-analysis-cache.ts', { spy: true });
 
-const TMP = packageFixturePath(import.meta.dirname, '__tmp_pages_scan__');
+const TMP = await packageFixturePath(import.meta.dirname, '__tmp_pages_scan__');
 
 async function writeFile(relativePath: string, content: string): Promise<void> {
   const full = join(TMP, 'pages', relativePath);

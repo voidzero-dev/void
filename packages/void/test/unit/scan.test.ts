@@ -10,7 +10,7 @@ import { readConfig } from '../../src/config.ts';
 import type { RouteEnvironment } from '../../src/router/parse-filename.ts';
 import { scanRoutePatternsSync } from '../../src/router/scan.ts';
 
-const TMP = packageFixturePath(import.meta.dirname, '__tmp_scan_test__');
+const TMP = await packageFixturePath(import.meta.dirname, '__tmp_scan_test__');
 
 async function scanRoutes(root: string, options?: { environment?: RouteEnvironment }) {
   const config = readConfig(root);
