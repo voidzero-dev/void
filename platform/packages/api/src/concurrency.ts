@@ -1,3 +1,5 @@
+import { PLATFORM_API_SUBREQUEST_LIMIT } from '@void/platform';
+
 /**
  * R2 calls one Worker invocation runs at once. Cloudflare lets an invocation
  * have six connections waiting for response headers, R2 `get`, `put`,
@@ -7,14 +9,6 @@
  * hold a slot; a larger pool would still only queue inside the runtime.
  */
 export const R2_CONCURRENCY = 6;
-
-/**
- * Subrequests one API Worker invocation may make: `limits.subrequests` in its
- * wrangler.jsonc, raised from the Workers Paid default of 10,000 so a deploy
- * of `DEPLOY_ASSET_LIMIT` assets fits. Every R2 binding call counts.
- * https://developers.cloudflare.com/workers/platform/limits/#subrequests
- */
-export const WORKER_SUBREQUEST_LIMIT = 250_000;
 
 /** Raised by an {@link R2CallBudget} bucket instead of a call over its limit. */
 export class R2CallBudgetExhausted extends Error {
@@ -33,7 +27,7 @@ export class R2CallBudget {
   #used = 0;
   #reserved = 0;
 
-  constructor(readonly limit: number = WORKER_SUBREQUEST_LIMIT) {}
+  constructor(readonly limit: number = PLATFORM_API_SUBREQUEST_LIMIT) {}
 
   get used(): number {
     return this.#used;
