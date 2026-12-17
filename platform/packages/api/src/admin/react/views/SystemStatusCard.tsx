@@ -21,10 +21,7 @@ const serviceLabels: ServiceLabels = {
 
 export function SystemStatusCard({ checkNames }: { checkNames: ReadonlyArray<string> }) {
   const client = useFateClient();
-  const observer = useMemo(
-    () => client.observeRequest(healthRequest, { mode: 'stale-while-revalidate' }),
-    [client],
-  );
+  const observer = useMemo(() => client.observeRequest(healthRequest), [client]);
   const snapshot = useSyncExternalStore(
     observer.subscribe,
     observer.getSnapshot,

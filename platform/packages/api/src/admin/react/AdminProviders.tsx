@@ -43,6 +43,7 @@ export function AdminProviders({ children }: { children: ReactNode }) {
   const session = shared.adminFateSession ?? 'guest';
   const fate = useMemo(() => {
     const client = createAdminFateClient({
+      requestMode: 'stale-while-revalidate',
       url: typeof window === 'undefined' ? 'http://localhost/admin/fate' : '/admin/fate',
       fetch: (input, init) =>
         fetch(input, {

@@ -32,7 +32,12 @@ it('reuses fresh directory reads per URL and session and refreshes stale data', 
       })),
     });
   });
-  const create = () => createAdminFateClient({ url: 'http://localhost/admin/fate', fetch });
+  const create = () =>
+    createAdminFateClient({
+      url: 'http://localhost/admin/fate',
+      requestMode: 'stale-while-revalidate',
+      fetch,
+    });
   const client = create();
   const read = (path: string, session = client) =>
     session.request(usersPageRequest(path), { mode: pageMode.directory });
@@ -89,7 +94,11 @@ it('renders cached health on the first render without a loading flash or another
       })),
     });
   });
-  const client = createAdminFateClient({ url: 'http://localhost/admin/fate', fetch });
+  const client = createAdminFateClient({
+    url: 'http://localhost/admin/fate',
+    requestMode: 'stale-while-revalidate',
+    fetch,
+  });
   await client.request(healthRequest);
   const props = { client, children: createElement(SystemStatusCard, { checkNames: ['api'] }) };
   const markup = renderToStaticMarkup(createElement(FateClient, props));

@@ -7,7 +7,7 @@ import { ConnectionForm } from './ConnectionForm.tsx';
 import { Layout } from './Layout.tsx';
 import { SectionStack } from './SectionStack.tsx';
 export function AuthEditPage({ path, platformName, username }: AdminPageProps) {
-  const { authEdit: ref } = useRequest(authEditRequest(path), { mode: 'stale-while-revalidate' });
+  const { authEdit: ref } = useRequest(authEditRequest(path));
   const pageData = useView(AuthEditView, ref);
   if (!pageData) {
     throw new Error('Login method is unavailable.');
