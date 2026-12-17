@@ -21,13 +21,11 @@ type CloudflareCredentials = Pick<ApiEnv['Bindings'], 'CF_ACCOUNT_ID' | 'CF_API_
 const SNAPSHOT_TTL = sql`interval '30 days'`;
 /** A reservation whose snapshot never committed is dropped after this. */
 const PENDING_TTL = sql`interval '1 hour'`;
+/** How long a refused commit's denial stays readable for the controller's retry. */
+const DENIAL_TTL = sql`interval '1 hour'`;
 const SWEEP_BATCH = 25;
 
-/**
- * Bounds a snapshot a controller reports. The controller already checked the
- * id with the SDK's `isSandboxSnapshotId`, the one rule for snapshot ids, before
- * it commits; this API Worker doesn't load the SDK.
- */
+/** Bounds a snapshot a controller reports, whose id comes from Cloudflare. */
 export function isSandboxSnapshot(value: unknown): value is SandboxSnapshot {
   const handle = value as Partial<SandboxSnapshot> | null;
   return (
@@ -171,8 +169,15 @@ export async function commitSandboxSnapshot(
   if (!overQuota) {
     return { ok: true };
   }
+  // The row stays `deleting`, which counts toward neither limit, so a commit
+  // retried after a lost reply still answers `snapshots`. Once Cloudflare
+  // confirms the delete, the row only has to outlast that retry: the sweep
+  // drops it on expiry without another delete. Otherwise the sweep retries.
   if (await deleteCloudflareSnapshot(env, snapshot.id).catch(() => false)) {
-    await db.delete(sandboxSnapshots).where(eq(sandboxSnapshots.id, row.id));
+    await db
+      .update(sandboxSnapshots)
+      .set({ expires_at: sql`now() + ${DENIAL_TTL}` })
+      .where(eq(sandboxSnapshots.id, row.id));
   }
   return { ok: false, reason: 'snapshots' };
 }
@@ -254,7 +259,15 @@ export async function sweepSandboxSnapshots(db: Db, env: CloudflareCredentials):
   const deleting = await db
     .select({ id: sandboxSnapshots.id, snapshotId: sandboxSnapshots.snapshot_id })
     .from(sandboxSnapshots)
-    .where(eq(sandboxSnapshots.state, 'deleting'))
+    // A row that expires within the denial window needs no delete: either
+    // Cloudflare confirmed it, or it expires there too. A reservation that
+    // project deletion marked has no expiry and no snapshot yet.
+    .where(
+      and(
+        eq(sandboxSnapshots.state, 'deleting'),
+        sql`(${sandboxSnapshots.expires_at} IS NULL OR ${sandboxSnapshots.expires_at} > now() + ${DENIAL_TTL})`,
+      ),
+    )
     .orderBy(asc(sandboxSnapshots.created_at))
     .limit(SWEEP_BATCH);
   for (const row of deleting) {

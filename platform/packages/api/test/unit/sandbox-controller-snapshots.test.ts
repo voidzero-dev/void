@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
+import { SANDBOX_CONTROLLER_COMPATIBILITY_DATE } from '../../src/constants.ts';
 import {
   buildSandboxWorkers,
   convertV4MiniflareOptions,
@@ -24,7 +25,7 @@ import { WorkerEntrypoint, RpcTarget } from 'cloudflare:workers';
 import { SandboxService as Service, SandboxController } from ${JSON.stringify(join(root, 'platform/packages/api/src/sandbox-controller-runtime.ts'))};
 export { default } from ${JSON.stringify(join(root, 'platform/packages/api/src/sandbox-controller-runtime.ts'))};
 // The platform's snapshot records, shared by every sandbox in this isolate.
-const platform = { snapshots: new Map(), deleted: [], commits: [], full: false, dropReply: false, taken: 0 };
+const platform = { snapshots: new Map(), deleted: [], commits: [], full: false, overLimit: false, dropReply: false, taken: 0 };
 const image = 'registry.example/app@sha256:1';
 const control = {
   reserve: async () => ({ ok: true }),
@@ -36,13 +37,14 @@ const control = {
   // Like the platform, a repeated commit returns the first one's outcome.
   commitSnapshot: async (reservation, snapshot) => {
     platform.commits.push(snapshot?.id ?? null);
-    if (snapshot) platform.snapshots.set(snapshot.id, reservation);
+    // Over the storage limit, the platform refuses the snapshot and deletes it.
+    if (snapshot && !platform.overLimit) platform.snapshots.set(snapshot.id, reservation);
     // As when the reply is lost after the platform recorded the commit.
     if (platform.dropReply) {
       platform.dropReply = false;
       throw new Error('connection lost');
     }
-    return { ok: true };
+    return platform.overLimit && snapshot ? { ok: false, reason: 'snapshots' } : { ok: true };
   },
   authorizeSnapshot: async (id, snapshotImage) =>
     platform.snapshots.get(id) === snapshotImage ? { ok: true } : { ok: false, reason: 'snapshot_unavailable' },
@@ -83,6 +85,7 @@ export class SandboxService extends Service {
   failNext(id) { return this.stub(id).failNext(); }
   platform() { return { ...platform, snapshots: [...platform.snapshots.keys()] }; }
   full(value) { platform.full = value; }
+  overLimit(value) { platform.overLimit = value; }
   dropReply() { platform.dropReply = true; }
 }
 // A platform from before snapshots: its controller has no snapshot operation,
@@ -123,6 +126,7 @@ export default { async fetch(request, env) {
     if (route === 'delete') return Response.json(await deleteSandboxSnapshot(value) ?? null);
     if (route === 'fail-next') return Response.json(await service.failNext(id) ?? null);
     if (route === 'full') return Response.json(await service.full(value === 'on') ?? null);
+    if (route === 'over-limit') return Response.json(await service.overLimit(value === 'on') ?? null);
     return Response.json(await service.platform());
   } catch (error) {
     return Response.json(failure(error));
@@ -133,7 +137,7 @@ export default { async fetch(request, env) {
     await buildSandboxWorkers(temporary, ['controller', 'application']);
     const worker = {
       modules: true,
-      compatibilityDate: '2026-09-30',
+      compatibilityDate: SANDBOX_CONTROLLER_COMPATIBILITY_DATE,
       compatibilityFlags: ['nodejs_compat'],
       modulesRoot: temporary,
     };
@@ -211,6 +215,21 @@ export default { async fetch(request, env) {
     };
     expect(deleted).toContain(id);
     expect(snapshots).not.toContain(id);
+  });
+
+  it('reports an over-limit snapshot as a Sandbox limit when its commit reply was lost', async () => {
+    await call('/over-limit/x/on');
+    await call('/drop-reply');
+    try {
+      expect(await call('/snapshot/over')).toMatchObject({
+        error: 'SandboxLimitError',
+        reason: 'snapshots',
+      });
+    } finally {
+      await call('/over-limit/x/off');
+    }
+    const { commits } = (await call('/platform')) as { commits: Array<string | null> };
+    expect(commits.slice(-2)).toEqual([expect.any(String), commits.at(-1)]);
   });
 
   it('keeps a snapshot whose commit reply was lost', async () => {

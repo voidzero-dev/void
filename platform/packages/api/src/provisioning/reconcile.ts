@@ -5,6 +5,7 @@ import type { ApiEnv } from '../env.ts';
 import { resources as resourceTable } from '../schema.ts';
 import type { DeployManifest } from '../types.ts';
 import { reconcileManagedDurableObjects, verifyManagedDurableObjects } from './durable-objects.ts';
+import { reconcileProjectSandboxController } from './sandbox-controller.ts';
 import { applyWorkflowSettings, prepareWorkflowSettingsChange } from './workflows.ts';
 
 /**
@@ -35,6 +36,7 @@ export async function reconcileManagedResources(
       resources,
     });
   }
+  await reconcileProjectSandboxController(env, db, projectId, deploymentId, manifest);
   const workflows = resources.filter((resource) => resource.type === 'workflow');
   if (!workflows.length) {
     return;

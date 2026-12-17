@@ -39,7 +39,6 @@ import {
   moveDurableObjectHosts,
 } from '../provisioning/durable-objects.ts';
 import { reconcileManagedResources } from '../provisioning/reconcile.ts';
-import { restoreProjectSandboxController } from '../provisioning/sandbox-controller.ts';
 import { requestRotationIfReplacingUntrustedCode } from '../proxy-token-rotation.ts';
 import {
   recentAssetDeploymentsKey,
@@ -428,10 +427,6 @@ export async function replayDeploymentCutover(
     ? await resolveCutoverProxyToken(env, workerName, project.id)
     : null;
 
-  // A deploy moves the project's Sandbox controller to its image at upload,
-  // before it goes live; replaying another deployment moves it back. Its
-  // database reads come before its own and every later external write.
-  await restoreProjectSandboxController(env, db, project, { id: deployment.id, manifest });
   await reconcileManagedResources(
     env,
     db,
