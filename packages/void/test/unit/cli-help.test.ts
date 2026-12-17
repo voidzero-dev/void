@@ -1,5 +1,9 @@
+import { stripVTControlCharacters } from 'node:util';
 import { note } from '@voidzero-dev/vite-plus-prompts';
 import { beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import { defineCommand } from '../../src/cli/cli-command.ts';
+import { printCommandHelp } from '../../src/cli/command-help.ts';
+import { platformOperatorCommands } from '../../src/cli/commands/platform-operator.ts';
 import { getHelpPath, hasHelpPage, printHelpPage } from '../../src/cli/help.ts';
 
 vi.mock('@voidzero-dev/vite-plus-prompts', () => ({
@@ -207,8 +211,18 @@ describe('rendered help advertises the flags the parser honours', () => {
   });
 
   it('lists proxy token rotation under platform system with its scope flags', () => {
-    expect(render(['platform', 'system'])).toContain('rotate-proxy-tokens');
-    const page = render(['platform', 'system', 'rotate-proxy-tokens']);
+    const platform = defineCommand({
+      description: 'Administer Void platforms',
+      subcommands: platformOperatorCommands,
+    });
+    const root = defineCommand({ description: 'Void', subcommands: { platform } });
+    const renderTable = (path: Array<string>) => {
+      vi.mocked(note).mockClear();
+      printCommandHelp(root, path);
+      return vi.mocked(note).mock.calls.map((call) => stripVTControlCharacters(String(call[0])));
+    };
+    expect(renderTable(['platform', 'system']).join('\n')).toContain('rotate-proxy-tokens');
+    const page = renderTable(['platform', 'system', 'rotate-proxy-tokens']).join('\n');
     expect(page).toContain('--project <value>');
     expect(page).toContain('--all');
     expect(page).toContain('Rotate every project');

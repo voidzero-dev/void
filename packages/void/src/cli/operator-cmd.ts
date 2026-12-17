@@ -757,11 +757,6 @@ function aiLoggingProjectId(args: OperatorArgs): string {
 }
 
 export async function runOperatorCommand(args: OperatorArgs): Promise<void> {
-  if (!args.action) {
-    const { printHelpPage } = await import('./help.ts');
-    printHelpPage(['platform', args.group]);
-    return;
-  }
   const origin = resolveOperatorOrigin(args.connection);
   if (args.group === 'auth') {
     return runAuth(origin, args);
