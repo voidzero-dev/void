@@ -49,11 +49,12 @@ export function definePagesPluginTests(
           eventHandlers.push(handler);
           handlers.set(event, eventHandlers);
         },
+        close: async () => {},
       },
       environments: {
         client: { moduleGraph: { getModuleById: (id: string) => ({ id }), invalidateModule } },
       },
-      config: { logger: { error: logError } },
+      config: { root: TMP, server: { watch: null }, logger: { error: logError } },
     });
     return handlers;
   }
