@@ -1298,6 +1298,7 @@ export function voidPlugin(options?: {
       remoteBindings: options?.remoteBindings,
       viteEnvironment: { name: DEFAULT_WORKER_ENVIRONMENT_NAME },
       config: mergeBindings,
+      sandboxClassName: sandboxConfig?.className,
       finalizeAssets(clientDir, environment, assets) {
         // Vite can create a separate plugin instance for each environment. Use
         // the client instance that recorded this build's immutable asset files.
