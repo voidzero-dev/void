@@ -1,5 +1,13 @@
-import { realpathSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  symlink,
+  writeFile,
+  realpath,
+} from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -396,7 +404,7 @@ describe('Class A bare void imports', () => {
   ] as const)(
     'sends bare void in the %s environment to the handler entry: %s',
     async (environment, redirected) => {
-      const root = realpathSync.native(await createTanStackRoot());
+      const root = await realpath(await createTanStackRoot());
       const installed = join(root, 'node_modules/void');
       await mkdir(installed, { recursive: true });
       await writeFile(

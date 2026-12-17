@@ -1,6 +1,5 @@
 import { once } from 'node:events';
-import { realpathSync } from 'node:fs';
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, symlink, writeFile, realpath } from 'node:fs/promises';
 import { createServer, request as httpRequest } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -64,7 +63,7 @@ function sign(claims: JWTPayload = {}): Promise<string> {
 const VOID_DEV_ACCESS_EMAIL = 'developer@example.test';
 
 async function createApp({ platform = false }: { platform?: boolean } = {}): Promise<string> {
-  const root = realpathSync.native(await mkdtemp(join(tmpdir(), 'void-cloudflare-access-')));
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'void-cloudflare-access-')));
   const write = async (path: string, source: string) => {
     const file = join(root, path);
     await mkdir(dirname(file), { recursive: true });

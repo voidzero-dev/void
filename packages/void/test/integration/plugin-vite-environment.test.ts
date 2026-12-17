@@ -1,5 +1,5 @@
-import { existsSync, realpathSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile, realpath } from 'node:fs/promises';
 import module, { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -20,7 +20,7 @@ vi.mock('../../src/codegen/write-if-changed.ts', { spy: true });
 const roots: Array<string> = [];
 
 async function createProjectRoot(prefix = 'void-vite-env-'): Promise<string> {
-  const root = realpathSync.native(await mkdtemp(join(tmpdir(), prefix)));
+  const root = await realpath(await mkdtemp(join(tmpdir(), prefix)));
   roots.push(root);
   await writeFile(
     join(root, 'package.json'),
@@ -115,7 +115,7 @@ describe('voidPlugin Vite environments', () => {
       environments: {
         void_worker: {
           build: {
-            outDir: getWorkerBundleDir(realpathSync.native(root)),
+            outDir: getWorkerBundleDir(await realpath(root)),
           },
         },
       },
@@ -150,7 +150,7 @@ describe('voidPlugin Vite environments', () => {
     expect(config.environments.void_worker.resolve.conditions).toContain('workerd');
     expect(config.environments.void_worker.build).toMatchObject({
       emptyOutDir: false,
-      outDir: getWorkerBundleDir(realpathSync.native(root)),
+      outDir: getWorkerBundleDir(await realpath(root)),
     });
   });
 
@@ -479,7 +479,7 @@ export default defineDurableState({ initialState: { count }, methods: { get(c) {
 
   it('serves the void/db virtual module to SvelteKit server code from an installed void', async () => {
     // Windows runners report a short-name temp path, which Vite refuses to serve.
-    const root = realpathSync.native(await createProjectRoot());
+    const root = await realpath(await createProjectRoot());
     await writeFile(
       join(root, 'package.json'),
       JSON.stringify({ type: 'module', devDependencies: { '@sveltejs/kit': '*', void: '*' } }),
@@ -533,7 +533,7 @@ export default defineDurableState({ initialState: { count }, methods: { get(c) {
   });
 
   it('rejects Cloudflare-only imports from an installed void on the Node target dev server', async () => {
-    const root = realpathSync.native(await createProjectRoot());
+    const root = await realpath(await createProjectRoot());
     await writeFile(
       join(root, 'package.json'),
       JSON.stringify({ type: 'module', devDependencies: { void: '*' } }),
@@ -587,7 +587,7 @@ export default defineDurableState({ initialState: { count }, methods: { get(c) {
   }
 
   it('serves the app void/db to installed ES module packages that depend on void in SvelteKit dev', async () => {
-    const root = realpathSync.native(await createProjectRoot());
+    const root = await realpath(await createProjectRoot());
     await writeFile(
       join(root, 'package.json'),
       JSON.stringify({
@@ -695,7 +695,7 @@ export default defineDurableState({ initialState: { count }, methods: { get(c) {
   });
 
   it('leaves installed packages that depend on void to Node in SvelteKit D1 dev', async () => {
-    const root = realpathSync.native(await createProjectRoot());
+    const root = await realpath(await createProjectRoot());
     await writeFile(
       join(root, 'package.json'),
       JSON.stringify({
@@ -734,7 +734,7 @@ export default defineDurableState({ initialState: { count }, methods: { get(c) {
   });
 
   it('serves the app void/db to installed packages that depend on void in SvelteKit D1 dev with casing', async () => {
-    const root = realpathSync.native(await createProjectRoot());
+    const root = await realpath(await createProjectRoot());
     await writeFile(
       join(root, 'package.json'),
       JSON.stringify({
@@ -1123,7 +1123,7 @@ export default defineDurableState({ initialState: { count }, methods: { get(c) {
   );
 
   it('rejects Cloudflare-only imports from installed packages on the Node target dev server', async () => {
-    const root = realpathSync.native(await createProjectRoot());
+    const root = await realpath(await createProjectRoot());
     await writeFile(
       join(root, 'package.json'),
       JSON.stringify({
@@ -1168,7 +1168,7 @@ export default defineDurableState({ initialState: { count }, methods: { get(c) {
   it('loads a table file outside db/ that imports sql from void/db after a route loads void/db', async () => {
     // #472: db/schema.ts re-exports a table file outside db/, which imports void/db while
     // void/db is still loading db/schema.ts.
-    const root = realpathSync.native(await createProjectRoot());
+    const root = await realpath(await createProjectRoot());
     await mkdir(join(root, 'db'));
     await writeFile(
       join(root, 'db/schema.ts'),
@@ -1215,7 +1215,7 @@ export default defineDurableState({ initialState: { count }, methods: { get(c) {
   describe('Node target builds with an installed void', () => {
     /** An API-only Node-target app whose route imports void and an adapter from node_modules. */
     async function createNodeApp(route: string): Promise<string> {
-      const root = realpathSync.native(await createProjectRoot());
+      const root = await realpath(await createProjectRoot());
       await writeFile(
         join(root, 'package.json'),
         JSON.stringify({
@@ -1334,7 +1334,7 @@ export default defineDurableState({ initialState: { count }, methods: { get(c) {
   ] as const)(
     'sends bare void from %s %s code in the %s environment to the handler entry: %s',
     async (_name, dependency, environment, redirected) => {
-      const root = realpathSync.native(await createProjectRoot());
+      const root = await realpath(await createProjectRoot());
       await writeFile(
         join(root, 'package.json'),
         JSON.stringify({ type: 'module', devDependencies: { [dependency]: '*', void: '*' } }),
@@ -1511,7 +1511,7 @@ describe('Astro server entry', () => {
   }
 
   async function createAstroRoot(database: 'pg' | 'mysql' | undefined): Promise<string> {
-    const root = realpathSync.native(await createProjectRoot());
+    const root = await realpath(await createProjectRoot());
     await writeFile(
       join(root, 'package.json'),
       JSON.stringify({ type: 'module', dependencies: { astro: '*' } }),

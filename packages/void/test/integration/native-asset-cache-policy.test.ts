@@ -1,5 +1,4 @@
-import { realpathSync } from 'node:fs';
-import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -58,7 +57,7 @@ let uncachedAsset: string;
 
 beforeAll(async () => {
   // Match Vite's native realpath before deriving input paths and manifest keys.
-  directory = realpathSync.native(await mkdtemp(join(tmpdir(), 'void-native-asset-policy-')));
+  directory = await realpath(await mkdtemp(join(tmpdir(), 'void-native-asset-policy-')));
   const assets = join(directory, 'client');
   const output = join(directory, 'output');
   const clientRoot = join(directory, 'app');

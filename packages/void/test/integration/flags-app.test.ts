@@ -1,8 +1,7 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { realpathSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile, realpath } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -27,7 +26,7 @@ const route = [
 ].join('\n');
 
 async function app(remote: boolean, devOnly = false): Promise<string> {
-  const root = realpathSync.native(await mkdtemp(join(tmpdir(), 'void-flags-app-')));
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'void-flags-app-')));
   onTestFinished(async () => await rm(root, { recursive: true, force: true }));
   for (const directory of ['node_modules', 'routes', '.void']) {
     await mkdir(join(root, directory));

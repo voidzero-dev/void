@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { readdirSync, realpathSync, statSync } from 'node:fs';
-import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { readdirSync, statSync } from 'node:fs';
+import { mkdir, mkdtemp, readdir, rm, symlink, writeFile, realpath } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -296,7 +296,7 @@ async function buildNitroWorker(
   devRequests?: (fetch: (request: Request) => Response | Promise<Response>) => Promise<void>,
 ): Promise<string> {
   // Windows runners report a short-name temp path, which the bundler refuses to serve.
-  const root = realpathSync.native(await mkdtemp(join(tmpdir(), 'void-nitro-worker-')));
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'void-nitro-worker-')));
   roots.push(root);
   const write = async (path: string, content: string) => {
     await mkdir(dirname(join(root, path)), { recursive: true });

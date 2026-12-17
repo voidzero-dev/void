@@ -1,5 +1,4 @@
-import { realpathSync } from 'node:fs';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
@@ -13,7 +12,7 @@ import { collectPrerenderWorkerModules } from '../../src/prerender.ts';
 const defaultComments = { legal: true, jsdoc: true };
 
 async function createWorkerFixture() {
-  const root = realpathSync.native(await mkdtemp(join(tmpdir(), 'void-worker-minify-')));
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'void-worker-minify-')));
   onTestFinished(async () => {
     vi.restoreAllMocks();
     vi.unstubAllEnvs();

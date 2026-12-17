@@ -1,5 +1,4 @@
-import { realpathSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createBuilder } from 'vite';
@@ -35,7 +34,7 @@ const skipCloudflareRequireConversion: Plugin = {
 
 it('serves the Node built-ins that CommonJS requires in a MySQL Worker build from imports', async () => {
   // Windows runners report a short-name temp path, which Vite refuses to serve.
-  const root = realpathSync.native(await mkdtemp(join(tmpdir(), 'void-worker-require-')));
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'void-worker-require-')));
   roots.push(root);
   await writeFile(join(root, 'package.json'), JSON.stringify({ type: 'module' }));
   await writeFile(

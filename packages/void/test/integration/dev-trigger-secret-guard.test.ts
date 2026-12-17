@@ -1,5 +1,4 @@
-import { realpathSync } from 'node:fs';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile, realpath } from 'node:fs/promises';
 import { request } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -37,7 +36,7 @@ describe('dev server with the dev-trigger secret guard', () => {
   beforeAll(async () => {
     // `.native` expands Windows 8.3 names such as `RUNNER~1` in the CI temp dir;
     // Vite refuses to serve any file under a short-name path.
-    root = realpathSync.native(await mkdtemp(join(tmpdir(), 'void-dev-secret-')));
+    root = await realpath(await mkdtemp(join(tmpdir(), 'void-dev-secret-')));
     await mkdir(join(root, '.void'), { recursive: true });
     await writeFile(join(root, 'index.html'), '<!doctype html><title>app</title>');
     await writeFile(join(root, '.void', 'dev-trigger-token'), TOKEN);

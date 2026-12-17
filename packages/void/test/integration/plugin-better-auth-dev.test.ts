@@ -1,4 +1,3 @@
-import { realpathSync } from 'node:fs';
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -20,7 +19,7 @@ afterEach(async () => {
 
 describe('void dev better-auth module', () => {
   it('loads one OAuth state module for the worker runtime and app code', async () => {
-    const root = realpathSync.native(await mkdtemp(join(tmpdir(), 'void-better-auth-')));
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'void-better-auth-')));
     roots.push(root);
     // The package export is `dist/index.mjs`.
     const betterAuthEntry = fileURLToPath(import.meta.resolve('better-auth'));

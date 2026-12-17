@@ -1,5 +1,4 @@
-import { realpathSync } from 'node:fs';
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, symlink, writeFile, realpath } from 'node:fs/promises';
 import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -18,7 +17,7 @@ const VOID_DEV_ACCESS_EMAIL = 'Developer@Example.test';
  * The vars are the ones a Void platform deploys with a project's Worker.
  */
 async function createApp({ ownAuth = false }: { ownAuth?: boolean } = {}): Promise<string> {
-  const root = realpathSync.native(await mkdtemp(join(tmpdir(), 'void-platform-access-')));
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'void-platform-access-')));
   const write = async (path: string, source: string) => {
     const file = join(root, path);
     await mkdir(dirname(file), { recursive: true });

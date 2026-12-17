@@ -1,5 +1,4 @@
-import { realpathSync } from 'node:fs';
-import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, symlink, writeFile, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -18,7 +17,7 @@ const VOID_DEV_ACCESS_EMAIL = 'developer@example.test';
  * default app gets. The vars are the ones the platform deploys with a project's Worker.
  */
 async function createApp(): Promise<string> {
-  const root = realpathSync.native(await mkdtemp(join(tmpdir(), 'void-access-identity-')));
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'void-access-identity-')));
   const write = async (path: string, source: string) => {
     const file = join(root, path);
     await mkdir(dirname(file), { recursive: true });
@@ -192,7 +191,7 @@ describe('the root void entry outside Vite', () => {
 
   beforeAll(async () => {
     // The built package as a consumer installs it, with no Void plugin to redirect `void`.
-    root = realpathSync.native(await mkdtemp(join(tmpdir(), 'void-root-entry-')));
+    root = await realpath(await mkdtemp(join(tmpdir(), 'void-root-entry-')));
     await mkdir(join(root, 'node_modules'));
     await symlink(packageRoot, join(root, 'node_modules/void'), 'junction');
     await writeFile(join(root, 'package.json'), JSON.stringify({ type: 'module' }));

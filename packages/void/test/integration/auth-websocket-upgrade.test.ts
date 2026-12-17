@@ -1,5 +1,4 @@
-import { realpathSync } from 'node:fs';
-import { rm, mkdtemp, mkdir, writeFile, symlink } from 'node:fs/promises';
+import { rm, mkdtemp, mkdir, writeFile, symlink, realpath } from 'node:fs/promises';
 import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -17,7 +16,7 @@ const cli = join(packageRoot, 'dist/cli/cli.mjs');
  * lookup sets a new session cookie. The room rejects the upgrade with what it saw.
  */
 async function createApp(): Promise<string> {
-  const root = realpathSync.native(await mkdtemp(join(tmpdir(), 'void-auth-ws-upgrade-')));
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'void-auth-ws-upgrade-')));
   const write = async (path: string, source: string) => {
     const file = join(root, path);
     await mkdir(dirname(file), { recursive: true });

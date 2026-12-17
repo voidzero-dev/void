@@ -1,6 +1,14 @@
 import { once } from 'node:events';
-import { realpathSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  symlink,
+  writeFile,
+  realpath,
+} from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -50,7 +58,7 @@ async function buildKitServer(
   }: { hoisted?: boolean; compatibilityDate?: string; kit?: 2 | 3; listsDriver?: boolean } = {},
 ): Promise<KitApp> {
   // Windows runners report a short-name temp path, which Vite refuses to serve.
-  const parent = realpathSync.native(await mkdtemp(join(tmpdir(), 'void-kit-worker-')));
+  const parent = await realpath(await mkdtemp(join(tmpdir(), 'void-kit-worker-')));
   roots.push(parent);
   const root = join(parent, 'app');
   const write = async (path: string, content: string) => {
@@ -75,7 +83,7 @@ async function buildKitServer(
       if (!(await pathExists(source))) {
         return;
       }
-      await symlink(realpathSync.native(source), join(parent, 'node_modules', name), 'junction');
+      await symlink(await realpath(source), join(parent, 'node_modules', name), 'junction');
     };
     await mkdir(join(parent, 'node_modules'));
     for (const name of await readdir(hoistedDir)) {
@@ -100,9 +108,7 @@ async function buildKitServer(
       // Vite then resolves them from the app root.
       for (const name of ['drizzle-orm', database === 'mysql' ? 'mysql2' : 'pg']) {
         await symlink(
-          realpathSync.native(
-            fileURLToPath(new URL(`../../node_modules/${name}`, import.meta.url)),
-          ),
+          await realpath(fileURLToPath(new URL(`../../node_modules/${name}`, import.meta.url))),
           join(root, 'node_modules', name),
           'junction',
         );

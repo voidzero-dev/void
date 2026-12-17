@@ -1,5 +1,4 @@
-import { realpathSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile, realpath } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -25,7 +24,7 @@ import { cloudflare } from '../../src/plugin-cloudflare.ts';
 
 const roots: Array<string> = [];
 async function project(): Promise<string> {
-  const root = realpathSync.native(await mkdtemp(join(tmpdir(), 'void-cf-v2-')));
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'void-cf-v2-')));
   roots.push(root);
   await writeFile(
     join(root, 'package.json'),
