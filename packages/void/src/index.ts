@@ -148,9 +148,9 @@ function withFrameworkNameDefaults(output: Rolldown.OutputOptions = {}): Rolldow
 
 /** Returns the Vite plugins that build and serve a Void app for its configured target. */
 export function voidPlugin(options?: {
-  persistTo?: string;
-  auxiliaryWorkers?: Array<AuxiliaryWorkerConfig>;
-  remoteBindings?: boolean;
+  persistTo?: string | undefined;
+  auxiliaryWorkers?: Array<AuxiliaryWorkerConfig> | undefined;
+  remoteBindings?: boolean | undefined;
 }): Array<Plugin> {
   // Resolve root relative to CWD — this runs at config time
   const root = process.cwd();

@@ -1,12 +1,12 @@
 export type SseMessage = {
   data?: unknown;
-  event?: string;
-  id?: string;
-  retry?: number;
+  event?: string | undefined;
+  id?: string | undefined;
+  retry?: number | undefined;
 };
 
 export type SseTextMessage = Omit<SseMessage, 'data'> & {
-  data?: string;
+  data?: string | undefined;
 };
 
 export type SseStream = {
@@ -20,14 +20,14 @@ export type SseStream = {
 export type SseKeepAliveOptions =
   | boolean
   | {
-      intervalMs?: number;
-      comment?: string;
+      intervalMs?: number | undefined;
+      comment?: string | undefined;
     };
 
 export type EventStreamOptions = {
-  headers?: HeadersInit;
-  keepAlive?: SseKeepAliveOptions;
-  signal?: AbortSignal;
+  headers?: HeadersInit | undefined;
+  keepAlive?: SseKeepAliveOptions | undefined;
+  signal?: AbortSignal | undefined;
 };
 
 type NormalizedKeepAlive = {

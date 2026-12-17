@@ -6,7 +6,7 @@ export type UsageLimitData = {
   resource: 'ai' | 'browser' | 'sandbox' | 'requests' | 'execution';
   reason: 'monthly_quota' | 'rate_limit' | 'concurrency' | 'runtime_budget' | 'cpu';
   message: string;
-  retryAt?: string;
+  retryAt?: string | undefined;
 };
 
 export function readUsageLimit(value: unknown): UsageLimitData | null {

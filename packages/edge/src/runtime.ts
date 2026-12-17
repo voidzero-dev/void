@@ -13,18 +13,18 @@ export type StaticEdgeEnv = Readonly<{
 }>;
 
 export type StaticEdgeConfig = Readonly<{
-  alwaysUseHttps?: boolean;
+  alwaysUseHttps?: boolean | undefined;
   /** Optional native Worker self-metadata used to identify the served version. */
-  versionMetadataBinding?: string;
+  versionMetadataBinding?: string | undefined;
   /**
    * @deprecated Ignored. Cloudflare applies asset handling from the Worker's
    * `assets` config (`not_found_handling`, `html_handling`), which `void deploy`
    * writes. Removed in the next major version.
    */
-  assetConfig?: AssetConfig;
-  headerRules?: ReadonlyArray<HeaderRule>;
-  redirectRules?: ReadonlyArray<RedirectRule>;
-  fallbackRules?: ReadonlyArray<RedirectRule>;
+  assetConfig?: AssetConfig | undefined;
+  headerRules?: ReadonlyArray<HeaderRule> | undefined;
+  redirectRules?: ReadonlyArray<RedirectRule> | undefined;
+  fallbackRules?: ReadonlyArray<RedirectRule> | undefined;
 }>;
 
 export type StaticEdgeHandler = Readonly<{

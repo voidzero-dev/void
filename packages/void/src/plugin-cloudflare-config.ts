@@ -62,11 +62,11 @@ type AuxiliaryConfig =
       context: { entryWorkerConfig: WorkerConfig },
     ) => Partial<WorkerConfig> | void);
 export type AuxiliaryWorkerConfig = (
-  | { configPath: string; config?: AuxiliaryConfig }
-  | { configPath?: string; config: AuxiliaryConfig }
+  | { configPath: string; config?: AuxiliaryConfig | undefined }
+  | { configPath?: string | undefined; config: AuxiliaryConfig }
 ) & {
   viteEnvironment?: PluginConfig['viteEnvironment'];
-  devOnly?: boolean | (() => boolean);
+  devOnly?: boolean | (() => boolean) | undefined;
 };
 
 /** Match the old plugin's patch semantics, including its array concatenation. */

@@ -82,14 +82,14 @@ type PageRenderingSource = {
 };
 
 type PageScanOptions = {
-  trailingSlash?: boolean;
-  output?: 'server' | 'static';
-  paths?: ProjectPaths;
-  pagesDir?: string;
+  trailingSlash?: boolean | undefined;
+  output?: 'server' | 'static' | undefined;
+  paths?: ProjectPaths | undefined;
+  pagesDir?: string | undefined;
   /** Check Void Pages conventions. Off when another framework owns pages/. */
-  checkRoutes?: boolean;
+  checkRoutes?: boolean | undefined;
   /** Keep only pages for this environment (`.dev` / `.prod` suffix). Unset keeps every page. */
-  environment?: RouteEnvironment;
+  environment?: RouteEnvironment | undefined;
 };
 
 type ResolvedPageRendering = {

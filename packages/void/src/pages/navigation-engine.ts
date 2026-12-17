@@ -84,39 +84,39 @@ type NavigationCommitTarget = {
 };
 
 export type VisitOptions = {
-  method?: string;
+  method?: string | undefined;
   data?: unknown;
-  preserveScroll?: boolean;
-  preserveState?: boolean;
-  replace?: boolean;
-  viewTransition?: boolean;
+  preserveScroll?: boolean | undefined;
+  preserveState?: boolean | undefined;
+  replace?: boolean | undefined;
+  viewTransition?: boolean | undefined;
   /** React navigation completion: page data readiness or UI commit (default). */
-  resolveOn?: 'data' | 'commit';
+  resolveOn?: 'data' | 'commit' | undefined;
   /** @internal Used by React Actions to avoid waiting for a commit blocked by the action itself. */
-  _resolveOnShell?: boolean;
+  _resolveOnShell?: boolean | undefined;
   /** @internal Used by popstate handler to pass saved scroll position */
-  _scrollPosition?: { x: number; y: number } | null;
+  _scrollPosition?: { x: number; y: number } | null | undefined;
   /** @internal Used by popstate handler to avoid writing history while traversing */
-  _popstate?: boolean;
+  _popstate?: boolean | undefined;
   /** @internal Used by router.refresh() to refetch the current URL even when it has a hash */
-  _refresh?: boolean;
+  _refresh?: boolean | undefined;
   /**
    * Update the current page's query or hash without fetching page data. Use this for
    * client-only state. Components that read the URL can re-render. Keeps scroll unless
    * `preserveScroll` is false. Combine with `replace` to reuse the current history entry.
    */
-  shallow?: boolean;
+  shallow?: boolean | undefined;
   /** @internal Used by actions: the page query they added to the URL, which redirects leave out */
-  _preservedQuery?: string;
+  _preservedQuery?: string | undefined;
   /** @internal Receives an action result without changing the visit return value. */
-  _onActionResult?: (result: unknown) => void;
+  _onActionResult?: ((result: unknown) => void) | undefined;
   /** @internal The clicked Link's `cacheFor`, for the page prefetch the visit starts. */
-  _prefetchCacheFor?: CacheForInput;
+  _prefetchCacheFor?: CacheForInput | undefined;
 };
 
 export type PrefetchOptions = {
-  method?: string;
-  cacheFor?: CacheForInput;
+  method?: string | undefined;
+  cacheFor?: CacheForInput | undefined;
 };
 
 export type VoidRouterAdapter = {
@@ -124,23 +124,28 @@ export type VoidRouterAdapter = {
   resolveDeferred(ref: unknown, value: unknown): unknown;
   rejectDeferred(ref: unknown, error: string): unknown;
   isLoading(ref: unknown): boolean;
-  onDeferredUpdate?(props: Record<string, unknown>): void;
+  onDeferredUpdate?: ((props: Record<string, unknown>) => void) | undefined;
 };
 
 export type PageNavigationEngineConfig<Component = unknown> = {
-  boundaryManifest?: BoundaryManifest;
-  dev?: boolean;
+  boundaryManifest?: BoundaryManifest | undefined;
+  dev?: boolean | undefined;
   /**
    * Dev only: the newest version of a page module after a hot update. Client entries pass it
    * only under `import.meta.env.DEV`, so builds leave it out.
    */
-  hotPageModule?: (id: string) => PageComponentModule<Component> | undefined;
+  hotPageModule?: ((id: string) => PageComponentModule<Component> | undefined) | undefined;
   adapter: VoidRouterAdapter;
   components: Record<string, () => Promise<PageComponentModule<Component>>>;
   layoutTree: Record<string, Array<string>>;
   routeMeta: Record<
     string,
-    { island?: boolean; prerender?: boolean; boundary?: boolean; clientProps?: boolean }
+    {
+      island?: boolean | undefined;
+      prerender?: boolean | undefined;
+      boundary?: boolean | undefined;
+      clientProps?: boolean | undefined;
+    }
   >;
   /** Page id for a decoded pathname (see `decodePagePath`). */
   matchRoute(path: string): string | null;
@@ -148,20 +153,20 @@ export type PageNavigationEngineConfig<Component = unknown> = {
    * Loads the prefetch context modules, integrations first and the app's last. Each default
    * export is a factory; their results merge, in order, into the `context` a page's `prefetch` receives.
    */
-  prefetchContext?: () => Promise<ReadonlyArray<{ default?: unknown }>>;
+  prefetchContext?: (() => Promise<ReadonlyArray<{ default?: unknown }>>) | undefined;
   /** Static `routing` rules the server applies before it routes, in its order. */
-  routingRules?: ReadonlyArray<ClientRoutingRule>;
-  staticPageData?: boolean;
-  staticPageDataFastPath?: boolean;
+  routingRules?: ReadonlyArray<ClientRoutingRule> | undefined;
+  staticPageData?: boolean | undefined;
+  staticPageDataFastPath?: boolean | undefined;
   viewTransitions: boolean;
   prefetchHoverDelay: number;
   prefetchDefaultCacheFor: CacheForResult;
   /** How Links without a `prefetch` prop prefetch. Defaults to `false`. */
-  prefetchDefaultStrategy?: LinkPrefetchValue;
+  prefetchDefaultStrategy?: LinkPrefetchValue | undefined;
   /** Reuse successful GET page shells on later visits, refreshing stale shells in the background. */
-  cacheVisitedPageData?: boolean;
+  cacheVisitedPageData?: boolean | undefined;
   /** Restore saved scroll positions on back/forward and reload. Defaults to `true`. */
-  scrollRestoration?: boolean;
+  scrollRestoration?: boolean | undefined;
 };
 
 export type PageNavigationResult<Component = unknown> = {

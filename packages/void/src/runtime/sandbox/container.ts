@@ -9,13 +9,13 @@ export type SandboxInstance =
   | 'standard-3'
   | 'standard-4';
 export type SandboxOptions = {
-  inactivityTimeoutMs?: number;
-  enableInternet?: boolean;
-  labels?: Record<string, string>;
+  inactivityTimeoutMs?: number | undefined;
+  enableInternet?: boolean | undefined;
+  labels?: Record<string, string> | undefined;
 };
 export type SandboxExecOptions = ContainerExecOptions & {
-  signal?: AbortSignal;
-  pty?: boolean | { cols?: number; rows?: number };
+  signal?: AbortSignal | undefined;
+  pty?: boolean | { cols?: number | undefined; rows?: number | undefined } | undefined;
 };
 export type SandboxCapability = {
   invoke(operation: string, args: Array<unknown>): Promise<unknown>;

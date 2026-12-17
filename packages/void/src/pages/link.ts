@@ -24,18 +24,18 @@ export type LinkPendingAttributes = {
 /** Props every adapter's Link accepts. Adapters add element attributes and children. */
 export type BaseLinkProps = {
   href: Href;
-  method?: NavigationMethod | Lowercase<NavigationMethod>;
-  data?: Record<string, unknown>;
-  preserveScroll?: boolean;
-  preserveState?: boolean;
-  replace?: boolean;
-  reloadDocument?: boolean;
-  viewTransition?: boolean;
+  method?: NavigationMethod | Lowercase<NavigationMethod> | undefined;
+  data?: Record<string, unknown> | undefined;
+  preserveScroll?: boolean | undefined;
+  preserveState?: boolean | undefined;
+  replace?: boolean | undefined;
+  reloadDocument?: boolean | undefined;
+  viewTransition?: boolean | undefined;
   /** If omitted, the Link uses the app's `prefetch.defaultStrategy`. */
-  prefetch?: LinkPrefetchValue;
-  cacheFor?: CacheForInput;
-  activeMatch?: LinkActiveMatch;
-  onNavigate?: (event: LinkNavigateEvent) => void;
+  prefetch?: LinkPrefetchValue | undefined;
+  cacheFor?: CacheForInput | undefined;
+  activeMatch?: LinkActiveMatch | undefined;
+  onNavigate?: ((event: LinkNavigateEvent) => void) | undefined;
 };
 
 export type LinkStatusOptions = Pick<BaseLinkProps, 'method' | 'data' | 'activeMatch'>;

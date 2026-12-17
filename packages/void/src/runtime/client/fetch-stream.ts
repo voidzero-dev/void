@@ -15,10 +15,10 @@ type InputOf<P extends keyof RouteMap, M extends MethodsOf<P>> = RouteMap[P][M] 
 type StreamOptions<P extends keyof RouteMap, M extends MethodsOf<P>> = BodyOption<InputOf<P, M>> &
   QueryOption<InputOf<P, M>> &
   ParamsOption<InputOf<P, M>> & {
-    method?: M;
-    headers?: HeadersInit;
-    signal?: AbortSignal;
-    baseURL?: string;
+    method?: M | undefined;
+    headers?: HeadersInit | undefined;
+    signal?: AbortSignal | undefined;
+    baseURL?: string | undefined;
   };
 
 /**

@@ -95,7 +95,7 @@ export function getAuth(c: Context): AuthInstance {
 
 export function requireAuth<E extends Env & { Variables: { user: AuthUser | null } }>(
   c: Context<E>,
-  options?: { throwRedirect?: string },
+  options?: { throwRedirect?: string | undefined },
 ): AuthUser {
   const user = c.get('user');
   if (!user) {

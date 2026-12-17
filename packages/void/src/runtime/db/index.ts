@@ -57,7 +57,7 @@ const DEFAULT_BINDING = 'DB';
  */
 export function createDb(
   d1: D1Database,
-  options?: { session?: DbSessionStart },
+  options?: { session?: DbSessionStart | undefined },
 ): DrizzleD1Database {
   return _drizzle(
     // oxlint-disable-next-line quality/no-chained-type-assertions -- Drizzle only uses the query methods shared by D1 databases and sessions.

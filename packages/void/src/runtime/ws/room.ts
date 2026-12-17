@@ -45,8 +45,8 @@ export type RoomHandle<P extends RoomPath> = {
 
 export type RoomOptions<P extends RoomPath> = {
   /** Bindings to read instead of the current runtime env, for code outside a request scope. */
-  env?: RuntimeEnv;
-} & (HasParams<P> extends true ? { params: RouteParamsOf<P> } : { params?: never });
+  env?: RuntimeEnv | undefined;
+} & (HasParams<P> extends true ? { params: RouteParamsOf<P> } : { params?: undefined });
 
 type RoomActionRequest = {
   name: string;

@@ -94,28 +94,36 @@ export type SocketContext<ServerEvent = unknown> = WebSocketBaseContext & {
 
 type RoomHooks<ClientSchema extends StandardSchemaV1, ServerSchema extends StandardSchemaV1> = {
   /** Optional persistent resource name. Pin the name reported by `void info` before moving this route. */
-  readonly name?: string;
+  readonly name?: string | undefined;
   /** Optional instance key; preserve existing keys when renaming route parameters. */
-  readonly key?: WebSocketInstanceKey;
+  readonly key?: WebSocketInstanceKey | undefined;
   readonly messages: {
     client: ClientSchema;
     server: ServerSchema;
   };
-  onBeforeConnect?: (
-    ctx: RoomContext<StandardSchemaV1.InferInput<ServerSchema>>,
-  ) => MaybePromise<Response | void>;
-  onConnect?: (ctx: RoomContext<StandardSchemaV1.InferInput<ServerSchema>>) => MaybePromise<void>;
-  onMessage?: (
-    ctx: RoomContext<StandardSchemaV1.InferInput<ServerSchema>>,
-    event: StandardSchemaV1.InferOutput<ClientSchema>,
-  ) => MaybePromise<void>;
-  onClose?: (
-    ctx: RoomContext<StandardSchemaV1.InferInput<ServerSchema>>,
-    details?: { code: number; reason: string; wasClean: boolean },
-  ) => MaybePromise<void>;
-  onRequest?: (
-    ctx: RoomContext<StandardSchemaV1.InferInput<ServerSchema>>,
-  ) => MaybePromise<Response>;
+  onBeforeConnect?:
+    | ((
+        ctx: RoomContext<StandardSchemaV1.InferInput<ServerSchema>>,
+      ) => MaybePromise<Response | void>)
+    | undefined;
+  onConnect?:
+    | ((ctx: RoomContext<StandardSchemaV1.InferInput<ServerSchema>>) => MaybePromise<void>)
+    | undefined;
+  onMessage?:
+    | ((
+        ctx: RoomContext<StandardSchemaV1.InferInput<ServerSchema>>,
+        event: StandardSchemaV1.InferOutput<ClientSchema>,
+      ) => MaybePromise<void>)
+    | undefined;
+  onClose?:
+    | ((
+        ctx: RoomContext<StandardSchemaV1.InferInput<ServerSchema>>,
+        details?: { code: number; reason: string; wasClean: boolean },
+      ) => MaybePromise<void>)
+    | undefined;
+  onRequest?:
+    | ((ctx: RoomContext<StandardSchemaV1.InferInput<ServerSchema>>) => MaybePromise<Response>)
+    | undefined;
 };
 
 /** Room definition with actions. Required here so `defineRoom()` can type action parameters. */
@@ -142,28 +150,36 @@ export type SocketDefinition<
 > = {
   readonly __kind: 'socket';
   /** Optional persistent resource name. Pin the name reported by `void info` before moving this route. */
-  readonly name?: string;
+  readonly name?: string | undefined;
   /** Optional instance key; preserve existing keys when renaming route parameters. */
-  readonly key?: WebSocketInstanceKey;
+  readonly key?: WebSocketInstanceKey | undefined;
   readonly messages: {
     client: ClientSchema;
     server: ServerSchema;
   };
-  onBeforeConnect?: (
-    ctx: SocketContext<StandardSchemaV1.InferInput<ServerSchema>>,
-  ) => MaybePromise<Response | void>;
-  onConnect?: (ctx: SocketContext<StandardSchemaV1.InferInput<ServerSchema>>) => MaybePromise<void>;
-  onMessage?: (
-    ctx: SocketContext<StandardSchemaV1.InferInput<ServerSchema>>,
-    event: StandardSchemaV1.InferOutput<ClientSchema>,
-  ) => MaybePromise<void>;
-  onClose?: (
-    ctx: SocketContext<StandardSchemaV1.InferInput<ServerSchema>>,
-    details?: { code: number; reason: string; wasClean: boolean },
-  ) => MaybePromise<void>;
-  onRequest?: (
-    ctx: SocketContext<StandardSchemaV1.InferInput<ServerSchema>>,
-  ) => MaybePromise<Response>;
+  onBeforeConnect?:
+    | ((
+        ctx: SocketContext<StandardSchemaV1.InferInput<ServerSchema>>,
+      ) => MaybePromise<Response | void>)
+    | undefined;
+  onConnect?:
+    | ((ctx: SocketContext<StandardSchemaV1.InferInput<ServerSchema>>) => MaybePromise<void>)
+    | undefined;
+  onMessage?:
+    | ((
+        ctx: SocketContext<StandardSchemaV1.InferInput<ServerSchema>>,
+        event: StandardSchemaV1.InferOutput<ClientSchema>,
+      ) => MaybePromise<void>)
+    | undefined;
+  onClose?:
+    | ((
+        ctx: SocketContext<StandardSchemaV1.InferInput<ServerSchema>>,
+        details?: { code: number; reason: string; wasClean: boolean },
+      ) => MaybePromise<void>)
+    | undefined;
+  onRequest?:
+    | ((ctx: SocketContext<StandardSchemaV1.InferInput<ServerSchema>>) => MaybePromise<Response>)
+    | undefined;
 };
 
 export type AnyWebSocketDefinition =
@@ -174,7 +190,7 @@ export function defineRoom<
   ClientSchema extends StandardSchemaV1,
   ServerSchema extends StandardSchemaV1,
 >(
-  definition: RoomHooks<ClientSchema, ServerSchema> & { readonly actions?: never },
+  definition: RoomHooks<ClientSchema, ServerSchema> & { readonly actions?: undefined },
 ): RoomDefinition<ClientSchema, ServerSchema>;
 export function defineRoom<
   ClientSchema extends StandardSchemaV1,
@@ -225,24 +241,30 @@ export interface WebSocketLike {
   addEventListener(type: 'message', listener: (event: { data: string }) => void): void;
   addEventListener(
     type: 'close',
-    listener: (event: { code?: number; reason?: string; wasClean?: boolean }) => void,
+    listener: (event: {
+      code?: number | undefined;
+      reason?: string | undefined;
+      wasClean?: boolean | undefined;
+    }) => void,
   ): void;
   addEventListener(type: 'open' | 'error', listener: (event: unknown) => void): void;
 }
 
 export type ConnectCommonOptions = {
-  baseURL?: string;
-  reconnect?: boolean;
-  reconnectDelayMs?: number;
-  maxReconnectAttempts?: number;
-  protocols?: string | Array<string>;
+  baseURL?: string | undefined;
+  reconnect?: boolean | undefined;
+  reconnectDelayMs?: number | undefined;
+  maxReconnectAttempts?: number | undefined;
+  protocols?: string | Array<string> | undefined;
   /**
    * Creates the socket instead of `new WebSocket(url, protocols)`. Called on every connect
    * and reconnect with the resolved `ws:` or `wss:` URL. Use it where the global WebSocket
    * can't do what you need, such as sending headers from a server runtime. The socket must
    * implement the standard WebSocket API.
    */
-  createWebSocket?: (url: string, protocols?: string | Array<string>) => WebSocketLike;
+  createWebSocket?:
+    | ((url: string, protocols?: string | Array<string>) => WebSocketLike)
+    | undefined;
   /**
    * Milliseconds the tab stays hidden before the socket is released, or `false` to keep it.
    * A released socket closes with 1000 and the status goes `paused`; sends are buffered, and
@@ -250,7 +272,7 @@ export type ConnectCommonOptions = {
    * With `reconnect: false` the socket is never released, since nothing would reopen it.
    * Default `false`.
    */
-  releaseHiddenAfter?: number | false;
+  releaseHiddenAfter?: number | false | undefined;
   /**
    * Checks that an open socket still reaches the room. `'wake'` pings once when the tab becomes
    * visible or the browser comes back online, the moments a socket may be half-open after a
@@ -258,7 +280,7 @@ export type ConnectCommonOptions = {
    * A pong missing after 10 seconds counts as a drop. A server that isn't a Void room must answer
    * the raw text `void:ping` with `void:pong`. Default `false`.
    */
-  heartbeat?: 'wake' | number | false;
+  heartbeat?: 'wake' | number | false | undefined;
 };
 
 /**
@@ -274,7 +296,7 @@ export type VoidSocketStatus =
   | { state: 'closed' };
 
 type ConnectOptions<P extends keyof WebSocketRouteMap> = ConnectCommonOptions &
-  (HasParams<P> extends true ? { params: ParamsOf<P> } : { params?: never });
+  (HasParams<P> extends true ? { params: ParamsOf<P> } : { params?: undefined });
 
 type ListenerSets<Event> = { [K in keyof ListenerMap<Event>]: Set<ListenerMap<Event>[K]> };
 

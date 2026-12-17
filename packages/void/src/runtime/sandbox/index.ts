@@ -16,7 +16,10 @@ export type { SandboxOptions, SandboxExecOptions };
 export const DEFAULT_SANDBOX_ID = 'default';
 export const DEFAULT_SANDBOX_BINDING = 'SANDBOX';
 export const SANDBOX_SERVICE_BINDING = '__VOID_SANDBOX';
-export type VoidSandboxOptions = SandboxOptions & { binding?: string; normalizeId?: boolean };
+export type VoidSandboxOptions = SandboxOptions & {
+  binding?: string | undefined;
+  normalizeId?: boolean | undefined;
+};
 export type SandboxProcess = {
   pid: number;
   isPty: boolean;

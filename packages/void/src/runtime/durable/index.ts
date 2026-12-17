@@ -25,7 +25,7 @@ export type DurableObjectApi<TClass extends NativeDurableClass> = {
 
 /** Register a native Durable Object class without altering its lifecycle or RPC methods. */
 export function defineDurableObject<TClass extends NativeDurableClass>(definition: {
-  name?: string;
+  name?: string | undefined;
   class: TClass;
 }): DurableObjectApi<TClass> {
   if (definition.name !== undefined && !isResourceName(definition.name)) {
@@ -124,15 +124,15 @@ export type DurableStateDefinition<
   TMethods extends DurableStateMethods<TState, TEnv>,
 > = {
   /** Optional persistent resource name. Pin the name reported by `void info` before moving this definition. */
-  name?: string;
+  name?: string | undefined;
   initialState: TState | ((env: TEnv) => TState | Promise<TState>);
   /** Current persisted state version. Defaults to 0. */
-  version?: number;
-  migrations?: ReadonlyArray<DurableStateMigration<TState>>;
+  version?: number | undefined;
+  migrations?: ReadonlyArray<DurableStateMigration<TState>> | undefined;
   methods: TMethods;
-  fetch?: DurableStateMethod<TState, TEnv, [request: Request], Response>;
-  alarm?: DurableStateMethod<TState, TEnv, [], void>;
-  storageKey?: string;
+  fetch?: DurableStateMethod<TState, TEnv, [request: Request], Response> | undefined;
+  alarm?: DurableStateMethod<TState, TEnv, [], void> | undefined;
+  storageKey?: string | undefined;
 };
 
 export type DurableStateApi<TMethods> = {

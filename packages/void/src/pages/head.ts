@@ -1,11 +1,24 @@
 /** Shape of a single page's head metadata. */
 export type HeadDescriptor = {
-  title?: string;
-  meta?: Array<{ name?: string; property?: string; content?: string; charset?: string }>;
-  link?: Array<{ rel: string; href: string; [key: string]: string | undefined }>;
-  script?: Array<{ src?: string; innerHTML?: string; [key: string]: string | undefined }>;
-  htmlAttrs?: Record<string, string>;
-  bodyAttrs?: Record<string, string>;
+  title?: string | undefined;
+  meta?:
+    | Array<{
+        name?: string | undefined;
+        property?: string | undefined;
+        content?: string | undefined;
+        charset?: string | undefined;
+      }>
+    | undefined;
+  link?: Array<{ rel: string; href: string; [key: string]: string | undefined }> | undefined;
+  script?:
+    | Array<{
+        src?: string | undefined;
+        innerHTML?: string | undefined;
+        [key: string]: string | undefined;
+      }>
+    | undefined;
+  htmlAttrs?: Record<string, string> | undefined;
+  bodyAttrs?: Record<string, string> | undefined;
 };
 
 /** Head metadata with title template support, for config, middleware and pages. */
@@ -16,7 +29,7 @@ export type HeadConfig = HeadDescriptor & {
    * middleware value replaces the one from a lower layer; an empty string
    * drops the template.
    */
-  titleTemplate?: string;
+  titleTemplate?: string | undefined;
 };
 
 /** Replace the first `%s` in a title template; an empty or missing template keeps the title. */
@@ -40,10 +53,10 @@ export function resolvePageTitle({
   template,
   wrappers = [],
 }: {
-  page?: string;
-  fallback?: string;
-  template?: string;
-  wrappers?: ReadonlyArray<string>;
+  page?: string | undefined;
+  fallback?: string | undefined;
+  template?: string | undefined;
+  wrappers?: ReadonlyArray<string> | undefined;
 }): string | undefined {
   const title = page === undefined ? fallback : applyTitleTemplate(template, page);
   return title === undefined

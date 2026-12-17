@@ -11,7 +11,7 @@ export type FormModel<Args extends Array<unknown> = []> = Pick<FormStatus, 'pend
 
 /** Router options a `useForm()` submission accepts in adapters whose submit methods take options. */
 export type FormSubmitOptions = Omit<VisitOptions, 'method' | 'data'> & {
-  data?: Record<string, unknown>;
+  data?: Record<string, unknown> | undefined;
 };
 /** Submission state that `useForm()` and `useIslandForm()` report in every adapter. */
 type FormStatus = {

@@ -17,26 +17,26 @@ export type LiveConnectionStatus =
   | { state: 'retrying'; retryAt: number };
 
 export type ConnectLiveStreamOptions = {
-  withCredentials?: boolean;
-  fetch?: typeof fetch;
-  headers?: HeadersInit | (() => HeadersInit | Promise<HeadersInit>);
-  eventSource?: EventSourceConstructor;
-  keepOpen?: boolean;
+  withCredentials?: boolean | undefined;
+  fetch?: typeof fetch | undefined;
+  headers?: HeadersInit | (() => HeadersInit | Promise<HeadersInit>) | undefined;
+  eventSource?: EventSourceConstructor | undefined;
+  keepOpen?: boolean | undefined;
   /**
    * The most the first reconnect or subscription retry waits, in milliseconds. Each retry waits a
    * random time up to that limit, which doubles for each failure in a row, up to 30 seconds. The
    * client also reconnects at once when the browser comes back online or the tab becomes visible.
    * Default `1000`.
    */
-  retryDelay?: number;
-  onError?: (error: Event | Error) => void;
+  retryDelay?: number | undefined;
+  onError?: ((error: Event | Error) => void) | undefined;
   /** Called when the shared stream changes state, starting with the first subscription. */
   onStatus?: ((status: LiveConnectionStatus) => void) | undefined;
   /**
    * Milliseconds a tab stays hidden before its connection is released, or `false` to keep it.
    * Subscriptions pause and resume when the tab is visible again. Default `60_000`.
    */
-  releaseHiddenAfter?: number | false;
+  releaseHiddenAfter?: number | false | undefined;
 };
 
 export type LiveClient = {

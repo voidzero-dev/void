@@ -41,12 +41,12 @@ export class LiveSubscriptionError extends Error {
 export type LiveSubscribeOptions<Data = unknown> = {
   id: string;
   topic: string;
-  lastEventId?: string;
-  onEvent?: (event: LiveClientEvent<Data>) => void;
+  lastEventId?: string | undefined;
+  onEvent?: ((event: LiveClientEvent<Data>) => void) | undefined;
   /** Called on every status change, starting with `connecting`. */
-  onStatus?: (status: LiveSubscriptionStatus) => void;
+  onStatus?: ((status: LiveSubscriptionStatus) => void) | undefined;
   /** Aborting removes the subscription, even while it retries. */
-  signal?: AbortSignal;
+  signal?: AbortSignal | undefined;
 };
 
 /** Sends one control request and returns its results, or throws if it failed as a whole. */

@@ -50,11 +50,11 @@ export type CfBuildOutput = {
 
 export type PrepareCfBuildOutputOptions = {
   /** The app's package root. Defaults to the input directory. */
-  projectRoot?: string;
+  projectRoot?: string | undefined;
   /** The Cloudflare account the build must target. */
-  accountId?: string;
+  accountId?: string | undefined;
   /** The Vite build mode. Native output must match it; legacy output defaults to production. */
-  mode?: string;
+  mode?: string | undefined;
 };
 
 /**

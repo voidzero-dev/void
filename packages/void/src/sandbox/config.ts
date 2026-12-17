@@ -18,13 +18,13 @@ export type SandboxInstanceType =
   | 'standard-4';
 
 export type SandboxConfig = {
-  binding?: string;
-  className?: string;
-  containerName?: string;
-  image?: string;
-  imageBuildContext?: string;
-  platformImage?: string;
-  instanceType?: SandboxInstanceType;
+  binding?: string | undefined;
+  className?: string | undefined;
+  containerName?: string | undefined;
+  image?: string | undefined;
+  imageBuildContext?: string | undefined;
+  platformImage?: string | undefined;
+  instanceType?: SandboxInstanceType | undefined;
 };
 
 export type ResolvedSandboxConfig = {

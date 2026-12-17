@@ -9,10 +9,10 @@ const SOLID_RUNTIME_PACKAGE = '@void/solid';
 
 export type VoidSolidOptions = Readonly<{
   solid?: Parameters<typeof solid>[0];
-  viewTransitions?: boolean;
-  prefetch?: PrefetchConfig;
-  scrollRestoration?: boolean;
-  deployRecovery?: boolean;
+  viewTransitions?: boolean | undefined;
+  prefetch?: PrefetchConfig | undefined;
+  scrollRestoration?: boolean | undefined;
+  deployRecovery?: boolean | undefined;
 }>;
 
 // The runtime entry exports raw `.tsx` source. Without these hints, Vite's SSR

@@ -62,32 +62,32 @@ export function safeJsonStringify(value: unknown): string {
 
 export type PageObject = {
   /** Build-only server document; never bootstraps an interactive Pages root. */
-  documentOnly?: boolean;
+  documentOnly?: boolean | undefined;
   /**
    * The loader asked how the page was requested, so these props are the full page
    * load's. A client navigation fetches its own page data instead of reusing them.
    */
-  documentProps?: true;
+  documentProps?: true | undefined;
   component: string;
   props: Record<string, unknown>;
   params: Record<string, string>;
   /** The loader's validated query when the page opts into sharing it. */
-  query?: Record<string, unknown>;
+  query?: Record<string, unknown> | undefined;
   shared: Record<string, unknown>;
   url: string;
   errors: Record<string, string> | null;
   /** The resolved head, with the `titleTemplate` its title used for client-side titles. */
-  head?: HeadConfig;
+  head?: HeadConfig | undefined;
   /**
    * The head without the page's own `head()`: site and middleware defaults. Sent when
    * it differs from `head` in apps with `clientProps` pages, which render without a
    * request and reset the head to it.
    */
-  defaultHead?: HeadConfig;
-  deferred?: Array<string>;
-  deferredKeys?: Record<string, string>;
+  defaultHead?: HeadConfig | undefined;
+  deferred?: Array<string> | undefined;
+  deferredKeys?: Record<string, string> | undefined;
   /** Error message per failed deferred group in a prefetch payload. */
-  deferredErrors?: Record<string, string>;
+  deferredErrors?: Record<string, string> | undefined;
 };
 
 export type PageRenderResult = string | ReadableStream<Uint8Array>;
@@ -113,34 +113,38 @@ type PageHeadHandler =
 type BoundaryHeadHandler = (c: CloudContext, props: { error: PageError }) => HeadConfig | undefined;
 type PageRequestContext = Context | CloudContext;
 type PageRenderOptions = {
-  renderMode?: PageRenderMode;
+  renderMode?: PageRenderMode | undefined;
   /** Dev server build: rejected deferred props keep their raw error message. */
-  dev?: boolean;
+  dev?: boolean | undefined;
   /**
    * Whether the page publishes the query its loader validated. Off unless the
    * page sets `export const exposeQuery = true`, since a schema's output can be
    * data the loader never chose to send.
    */
-  exposeQuery?: boolean;
-  querySchema?: StandardSchemaV1;
+  exposeQuery?: boolean | undefined;
+  querySchema?: StandardSchemaV1 | undefined;
   /** Send `defaultHead` with the page, for client navigations that render without a request. */
-  defaultHead?: boolean;
-  boundaries?: {
-    notFound?: string;
-    notFoundErrors?: Array<string>;
-    errors: Array<string>;
-    /** Loads a boundary's `.server` companion, by plan id. Added at runtime, never serialized. */
-    loadHeads?: Readonly<Record<string, () => Promise<{ head?: BoundaryHeadHandler }>>>;
-  };
+  defaultHead?: boolean | undefined;
+  boundaries?:
+    | {
+        notFound?: string | undefined;
+        notFoundErrors?: Array<string> | undefined;
+        errors: Array<string>;
+        /** Loads a boundary's `.server` companion, by plan id. Added at runtime, never serialized. */
+        loadHeads?:
+          | Readonly<Record<string, () => Promise<{ head?: BoundaryHeadHandler | undefined }>>>
+          | undefined;
+      }
+    | undefined;
 };
 type AssetTags = {
   css: string;
   preloads: string;
   body: string;
-  devCss?: Array<DevCssAsset>;
-  devCssNonce?: string;
+  devCss?: Array<DevCssAsset> | undefined;
+  devCssNonce?: string | undefined;
   /** The request's CSP nonce from Hono's `secureHeaders`, for inline tags a renderer adds. */
-  nonce?: string;
+  nonce?: string | undefined;
 };
 type RenderPage = (
   pageObj: PageObject,

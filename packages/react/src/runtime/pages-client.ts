@@ -58,28 +58,35 @@ type ReactPageData = PageObject;
 type ReactComponent = ComponentModule['default'];
 
 export type ReactPagesConfig = Readonly<{
-  boundaryManifest?: BoundaryManifest;
-  dev?: boolean;
-  hotPageModule?: (id: string) => ComponentModule | undefined;
+  boundaryManifest?: BoundaryManifest | undefined;
+  dev?: boolean | undefined;
+  hotPageModule?: ((id: string) => ComponentModule | undefined) | undefined;
   components: Record<string, () => Promise<ComponentModule>>;
   layoutTree: Record<string, Array<string>>;
-  routeMeta: Record<string, { island?: boolean; prerender?: boolean; clientProps?: boolean }>;
+  routeMeta: Record<
+    string,
+    {
+      island?: boolean | undefined;
+      prerender?: boolean | undefined;
+      clientProps?: boolean | undefined;
+    }
+  >;
   /** Page id for a decoded pathname. */
   matchRoute(path: string): string | null;
   /** Like `matchRoute`, with the page's params. */
   /** Loads the prefetch context modules whose factories build each page's `prefetch` context. */
-  prefetchContext?: () => Promise<ReadonlyArray<{ default?: unknown }>>;
-  routingRules?: ReadonlyArray<ClientRoutingRule>;
+  prefetchContext?: (() => Promise<ReadonlyArray<{ default?: unknown }>>) | undefined;
+  routingRules?: ReadonlyArray<ClientRoutingRule> | undefined;
   staticPageData: boolean;
   staticPageDataFastPath: boolean;
   viewTransitions: boolean;
   prefetchHoverDelay: number;
   prefetchDefaultCacheFor: CacheForResult;
-  prefetchDefaultStrategy?: LinkPrefetchValue;
-  cacheVisitedPageData?: boolean;
-  scrollRestoration?: boolean;
+  prefetchDefaultStrategy?: LinkPrefetchValue | undefined;
+  cacheVisitedPageData?: boolean | undefined;
+  scrollRestoration?: boolean | undefined;
   /** Show this fallback for client visits whose destination remains pending at the next paint. */
-  navigationFallback?: ComponentType<{ initialPageData: PageObject }>;
+  navigationFallback?: ComponentType<{ initialPageData: PageObject }> | undefined;
 }>;
 
 export type ReactPagesClient = Readonly<{

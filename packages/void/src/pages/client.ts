@@ -116,19 +116,19 @@ export type NavigationState = {
    * idle and for a destination no page matches. Absent from navigation states
    * an app builds itself.
    */
-  page?: RouterPage | null;
+  page?: RouterPage | null | undefined;
 };
 
 export type VoidRouter = {
   _hoverDelay: number;
   /** How Links without a `prefetch` prop prefetch. Absent during SSR. */
-  _prefetchDefaultStrategy?: LinkPrefetchValue;
+  _prefetchDefaultStrategy?: LinkPrefetchValue | undefined;
   readonly url: URL;
   readonly path: string;
   /** Raw query string values of the current URL, unparsed. */
   readonly query: URLSearchParams;
   /** Parsed query of the rendered page, read by `usePageQuery()`. */
-  readonly _pageQuery?: Record<string, unknown>;
+  readonly _pageQuery?: Record<string, unknown> | undefined;
   readonly params: Record<string, string>;
   /**
    * The page the router matched for `url`, after `routing.rewrites`. It follows
@@ -148,9 +148,9 @@ export type VoidRouter = {
    */
   isPrefetched(href: string): boolean;
   /** The rendered visit's page prefetch, including a consumed one-shot prefetch. */
-  readonly prefetchSignal?: AbortSignal;
+  readonly prefetchSignal?: AbortSignal | undefined;
   /** Stable identity shared by this router's facades and prefetch context factories. */
-  readonly prefetchScope?: object;
+  readonly prefetchScope?: object | undefined;
 };
 
 export type VoidRouterAdapter = PageNavigationAdapter & {
@@ -164,8 +164,8 @@ export type VoidRouterAdapter = PageNavigationAdapter & {
 
 export type VoidRouterConfig = Omit<PageNavigationEngineConfig, 'adapter'> & {
   adapter: VoidRouterAdapter;
-  onRouteChange?(url: string): void;
-  onNavigationChange?(navigation: NavigationState): void;
+  onRouteChange?: ((url: string) => void) | undefined;
+  onNavigationChange?: ((navigation: NavigationState) => void) | undefined;
 };
 
 function currentUrl(): string {
@@ -409,7 +409,7 @@ export async function submitAction<TResult = unknown>(
   router: VoidRouter,
   url: string,
   options: VisitOptions,
-  errorOptions?: { throwOnError?: boolean },
+  errorOptions?: { throwOnError?: boolean | undefined },
 ): Promise<ActionResult<PageData | undefined, TResult>> {
   // An action on the page it runs on re-renders that page, so its loader sees the
   // page query and the URL, scroll and history entry stay as they are.
@@ -461,10 +461,10 @@ type ActionMethod = 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 type HasParams<U extends string> = [ResolveActionParams<U>] extends [never] ? false : true;
 
 type ActionOptions<U extends string> = {
-  data?: ResolveActionBody<U>;
-  method?: ActionMethod;
-  preserveScroll?: boolean;
-} & (HasParams<U> extends true ? { params: ResolveActionParams<U> } : { params?: never });
+  data?: ResolveActionBody<U> | undefined;
+  method?: ActionMethod | undefined;
+  preserveScroll?: boolean | undefined;
+} & (HasParams<U> extends true ? { params: ResolveActionParams<U> } : { params?: undefined });
 
 export type ActionClient = {
   setActionRouter(this: void, router: VoidRouter): void;

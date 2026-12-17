@@ -30,7 +30,7 @@ export type WorkflowContext<TEnv = CloudBindings> = {
 
 /** Options for starting one Workflow instance. */
 export type WorkflowCreateOptions<TParams> = Omit<WorkflowInstanceCreateOptions, 'params'> &
-  (undefined extends TParams ? { params?: TParams } : { params: TParams });
+  (undefined extends TParams ? { params?: TParams | undefined } : { params: TParams });
 
 type WorkflowCreateArguments<TParams> = undefined extends TParams
   ? [options?: WorkflowCreateOptions<TParams>]
@@ -185,7 +185,7 @@ function createWorkflowApi<TClass, TParams, TBindingParams = TParams>(
   };
 }
 
-type WorkflowDefinitionBase = { name?: string };
+type WorkflowDefinitionBase = { name?: string | undefined };
 
 // TypeScript must be able to resolve the binding before checking a step that starts its own
 // Workflow. The callback result is forwarded by the entrypoint and never inferred by the API.
