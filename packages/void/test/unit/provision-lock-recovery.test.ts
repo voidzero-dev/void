@@ -18,7 +18,7 @@ describe('acquireProvisionLock — quarantine sidecar gate', () => {
   const lockMutex = `${wranglerPath}.void-provision.lock.lock`;
 
   it('a quarantined mutex is NOT stealable by age while the recorded group lives (fail closed, sidecar atomic)', async () => {
-    setup(JSON.stringify({ name: 'app' }));
+    await setup(JSON.stringify({ name: 'app' }));
     // A live process group stands in for the unconfirmed wrangler child.
     const child = spawnHang();
     try {
@@ -52,7 +52,7 @@ describe('acquireProvisionLock — quarantine sidecar gate', () => {
   }, 15_000);
 
   it('once the recorded group is DEAD, the next acquisition clears the sidecar and proceeds', async () => {
-    setup(JSON.stringify({ name: 'app' }));
+    await setup(JSON.stringify({ name: 'app' }));
     const child = spawnHang();
     const lock = await acquireProvisionLock(wranglerPath);
     lock.quarantine({ pid: child.pid, reason: 'test quarantine' });
@@ -69,7 +69,7 @@ describe('acquireProvisionLock — quarantine sidecar gate', () => {
   }, 15_000);
 
   it('an unreadable/malformed sidecar FAILS CLOSED (cannot verify the recorded owner)', async () => {
-    setup(JSON.stringify({ name: 'app' }));
+    await setup(JSON.stringify({ name: 'app' }));
     await writeFile(sidecar, '{ not json');
     await expect(acquireProvisionLock(wranglerPath, { stale: 2000, retries: 0 })).rejects.toThrow(
       /QUARANTINED.*an unrecorded process/s,
@@ -85,7 +85,7 @@ describe('acquireProvisionLock — the gate runs on EVERY attempt + post-acquire
   it('a waiter that started while the holder was HEALTHY fails closed when the holder quarantines mid-wait', async () => {
     // A gate run only before proper-lockfile's retry loop would let this waiter
     // stale-take the quarantined mutex without seeing the sidecar.
-    setup(JSON.stringify({ name: 'app' }));
+    await setup(JSON.stringify({ name: 'app' }));
     const holder = await acquireProvisionLock(wranglerPath, { stale: 2000 });
     const child = spawnHang();
     try {
@@ -110,7 +110,7 @@ describe('acquireProvisionLock — the gate runs on EVERY attempt + post-acquire
   }, 15_000);
 
   it('the same waiter PROCEEDS (sidecar cleared) once the recorded group is dead', async () => {
-    setup(JSON.stringify({ name: 'app' }));
+    await setup(JSON.stringify({ name: 'app' }));
     const holder = await acquireProvisionLock(wranglerPath, { stale: 2000 });
     const child = spawnHang();
     const waiter = acquireProvisionLock(wranglerPath, {
@@ -132,7 +132,7 @@ describe('acquireProvisionLock — the gate runs on EVERY attempt + post-acquire
 
   it('post-acquire REVALIDATION: a sidecar appearing DURING acquisition releases the fresh lock and fails closed', async () => {
     // A holder quarantines between this attempt's gate and the mkdir that acquires the mutex.
-    setup(JSON.stringify({ name: 'app' }));
+    await setup(JSON.stringify({ name: 'app' }));
     const child = spawnHang();
     try {
       const seamFs = {
@@ -192,7 +192,7 @@ describe('acquireProvisionLock — recovery decisions are serialized + generatio
   it('a held RECOVERY mutex blocks another acquirer from acting on the sidecar at all (decision serialized)', async () => {
     // The whole gate, probe, clear, acquire and revalidate sequence runs under the recovery
     // mutex, so one recoverer cannot act on a read another has invalidated.
-    setup(JSON.stringify({ name: 'app' }));
+    await setup(JSON.stringify({ name: 'app' }));
     const pid = await deadPid();
     await writeFile(
       sidecar,
@@ -223,7 +223,7 @@ describe('acquireProvisionLock — recovery decisions are serialized + generatio
   it("a stale recovery decision cannot delete a NEWER quarantine generation (B's decision detects S1; A's retained mutex stays protected)", async () => {
     // The recovery mutex cannot serialize a main-mutex holder's quarantine write. B decides
     // to clear dead S0, then A's newer live-group S1 replaces the file before B's unlink.
-    setup(JSON.stringify({ name: 'app' }));
+    await setup(JSON.stringify({ name: 'app' }));
     const dead = await deadPid();
     const live = spawnHang();
     try {

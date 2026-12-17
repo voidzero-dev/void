@@ -70,7 +70,7 @@ describe('acquireProvisionLock — durable sidecar is a PRECONDITION for quarant
   });
 
   it('a sidecar-write failure keeps the lock TRACKED (heartbeat running, NOT stealable) and throws a hard error', async () => {
-    setup(JSON.stringify({ name: 'app' }));
+    await setup(JSON.stringify({ name: 'app' }));
     const lock = await acquireProvisionLock(wranglerPath, { stale: 2000 });
     try {
       await mkdir(tmpBlocker);
@@ -95,7 +95,7 @@ describe('acquireProvisionLock — durable sidecar is a PRECONDITION for quarant
   }, 15_000);
 
   it('provision level: a persistence failure surfaces BOTH errors, arms the retention watchdog, and resolves by confirming the child DEAD (mutex released cleanly)', async () => {
-    setup(JSON.stringify({ account_id: 'acct', name: 'app' }));
+    await setup(JSON.stringify({ account_id: 'acct', name: 'app' }));
     // A real child that is already dead stands in for the unconfirmed wrangler group.
     const child = spawnHang();
     const childPid = child.pid!;
@@ -155,7 +155,7 @@ describe('acquireProvisionLock — durable sidecar is a PRECONDITION for quarant
   }, 30_000);
 
   it('while the child LIVES, the watchdog retries persistence with backoff and detaches once it succeeds', async () => {
-    setup(JSON.stringify({ account_id: 'acct', name: 'app' }));
+    await setup(JSON.stringify({ account_id: 'acct', name: 'app' }));
     const live = spawnHang();
     let failPersistence = true;
     const quarantineError = new WranglerQuarantineError(live.pid, 'live child');
@@ -304,7 +304,7 @@ describe('acquireProvisionLock — sidecar DIRECTORY durability failures propaga
   it('ENOSPC on the directory fsync is a PERSISTENCE FAILURE: no detach, lock stays tracked, hard error', async () => {
     // Without a durable directory entry the sidecar can vanish on a crash, so only
     // platform-unsupported codes may be ignored.
-    setup(JSON.stringify({ name: 'app' }));
+    await setup(JSON.stringify({ name: 'app' }));
     const lock = await acquireProvisionLock(wranglerPath, {
       stale: 2000,
       dirDurability: {
@@ -336,7 +336,7 @@ describe('acquireProvisionLock — sidecar DIRECTORY durability failures propaga
   }, 15_000);
 
   it('a platform-unsupported code (EINVAL) is ignored — the quarantine still detaches behind the verified sidecar', async () => {
-    setup(JSON.stringify({ name: 'app' }));
+    await setup(JSON.stringify({ name: 'app' }));
     const lock = await acquireProvisionLock(wranglerPath, {
       stale: 2000,
       dirDurability: {

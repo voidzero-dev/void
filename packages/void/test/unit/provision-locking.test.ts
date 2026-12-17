@@ -34,7 +34,7 @@ describe('provisionCloudflareResources — whole-provision cross-process lock (p
     });
 
   it('a SECOND in-process provision fails fast with a clear hard error (at most one per process)', async () => {
-    setup(
+    await setup(
       JSON.stringify({ account_id: 'acct', hyperdrive: [{ binding: 'HYPERDRIVE', id: 'local' }] }),
     );
     let createCalls = 0;
@@ -77,7 +77,7 @@ describe('provisionCloudflareResources — whole-provision cross-process lock (p
   });
 
   it('leaves no persistent marker files and lets different app configs lock concurrently', async () => {
-    setup(JSON.stringify({ name: 'app-a' }));
+    await setup(JSON.stringify({ name: 'app-a' }));
     const otherDir = join(tmpDir, 'other-app');
     const otherConfig = join(otherDir, 'wrangler.jsonc');
     const otherLockTarget = `${otherConfig}.void-provision.lock`;
@@ -108,7 +108,7 @@ describe('provisionCloudflareResources — whole-provision cross-process lock (p
 
   it('two concurrent provisions in SEPARATE processes race — exactly ONE create, the other reuses, mutex released', async () => {
     // One provision runs per process, so a race needs two real processes.
-    setup(
+    await setup(
       JSON.stringify({ account_id: 'acct', hyperdrive: [{ binding: 'HYPERDRIVE', id: 'local' }] }),
     );
     const probe = join(tmpDir, 'race-probe.mjs');
@@ -168,7 +168,7 @@ describe('provisionCloudflareResources — whole-provision cross-process lock (p
   }, 30_000);
 
   it('recovers a STALE/abandoned lock (old mtime, crashed owner) and proceeds', async () => {
-    setup(
+    await setup(
       JSON.stringify({ account_id: 'acct', hyperdrive: [{ binding: 'HYPERDRIVE', id: 'local' }] }),
     );
     // Simulate a crashed owner's abandoned mutex dir whose mtime is well past the 120s
@@ -199,7 +199,7 @@ describe('provisionCloudflareResources — whole-provision cross-process lock (p
   });
 
   it('always releases the lock even when the provision THROWS (no leak)', async () => {
-    setup(
+    await setup(
       JSON.stringify({ account_id: 'acct', hyperdrive: [{ binding: 'HYPERDRIVE', id: 'local' }] }),
     );
     const { run } = makeRunner([{ match: /^hyperdrive create /, reply: () => fail('', 'boom') }]);
@@ -218,7 +218,7 @@ describe('provisionCloudflareResources — whole-provision cross-process lock (p
   });
 
   it('acquireProvisionLock serializes — a second acquire waits until the first releases, then proceeds; release always frees it', async () => {
-    setup(JSON.stringify({ name: 'app' }));
+    await setup(JSON.stringify({ name: 'app' }));
     const first = await acquireProvisionLock(wranglerPath);
     expect(await pathExists(lockMutex)).toBe(true);
     let secondAcquired = false;
@@ -241,7 +241,7 @@ describe('provisionCloudflareResources — whole-provision cross-process lock (p
   it('a provision via a SYMLINK ALIAS contends on the SAME canonical lock and reuses the id written via the real path', async () => {
     // Without realpath canonicalization each lexical path would get its own mutex,
     // and an alias provision could create a duplicate.
-    setup(
+    await setup(
       JSON.stringify({ account_id: 'acct', hyperdrive: [{ binding: 'HYPERDRIVE', id: 'local' }] }),
     );
     const aliasName = 'wrangler.alias.jsonc';
@@ -295,7 +295,9 @@ describe('provisionCloudflareResources — whole-provision cross-process lock (p
   });
 
   it('a wrangler call blocking past a SHORT stale window does NOT let a second process steal the mutex (async heartbeat keeps it fresh)', async () => {
-    setup(JSON.stringify({ account_id: 'acct', kv_namespaces: [{ binding: 'KV', id: 'local' }] }));
+    await setup(
+      JSON.stringify({ account_id: 'acct', kv_namespaces: [{ binding: 'KV', id: 'local' }] }),
+    );
     const run: RunWrangler = provisionOperationFixture(async (args) => {
       if (isCall(args, 'kv', 'namespace', 'list')) {
         // blocks (async) longer than the probe below, which is past the 2s stale window
@@ -322,7 +324,7 @@ describe('provisionCloudflareResources — whole-provision cross-process lock (p
   }, 15_000);
 
   it('a genuine unlock failure REJECTS the provision (leaked mutex surfaced, not swallowed)', async () => {
-    setup(JSON.stringify({ account_id: 'acct' }));
+    await setup(JSON.stringify({ account_id: 'acct' }));
     const failingFs = {
       ...passthruFs,
       rmdir: (_p: string, cb: (e: Error | null) => void) =>
@@ -337,7 +339,7 @@ describe('provisionCloudflareResources — whole-provision cross-process lock (p
   });
 
   it('a body failure COMBINED with an unlock failure surfaces BOTH (AggregateError)', async () => {
-    setup(
+    await setup(
       JSON.stringify({ account_id: 'acct', hyperdrive: [{ binding: 'HYPERDRIVE', id: 'local' }] }),
     );
     // rmdir fails → the mutex leaks on release; the body also fails (hyperdrive create).
@@ -385,7 +387,7 @@ describe('provisionCloudflareResources — quarantine retains the whole-provisio
   const lockMutex = `${wranglerPath}.void-provision.lock.lock`;
 
   it('a quarantine rejection RETAINS the mutex (not released) and surfaces the quarantine error', async () => {
-    setup(JSON.stringify({ account_id: 'acct', name: 'app' }));
+    await setup(JSON.stringify({ account_id: 'acct', name: 'app' }));
     // A runner whose child could not be confirmed dead — the default runner rejects
     // with a quarantine error in that state; injecting the same rejection exercises the
     // provision-level contract: NO release, mutex retained, error surfaced verbatim.

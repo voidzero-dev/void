@@ -180,7 +180,7 @@ describe('withListerDeadline — the deadline holds in a real process', async ()
 
 describe('provisionCloudflareResources — Hyperdrive lister deadline', () => {
   it('the deadline signal is aborted when the deadline fires (so a real fetch would cancel)', async () => {
-    setup(JSON.stringify({ account_id: 'acct', name: 'app' }));
+    await setup(JSON.stringify({ account_id: 'acct', name: 'app' }));
     let capturedSignal: AbortSignal | undefined;
     const { run } = makeRunner([]);
     await expect(

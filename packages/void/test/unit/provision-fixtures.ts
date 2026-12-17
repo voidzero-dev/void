@@ -2,17 +2,16 @@ import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import {
   mkdir,
-  mkdirSync,
   readFileSync,
   realpath,
   rmdir,
   rmdirSync,
-  rmSync,
   stat,
   utimes,
   writeFileSync,
 } from 'node:fs';
-import { rm } from 'node:fs/promises';
+// `mkdir` from node:fs is the callback API the lock seams pass through.
+import { mkdir as fsMkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { parse as parseJsoncRaw } from 'jsonc-parser';
 import { toSlash } from 'pathslash';
@@ -48,8 +47,8 @@ export interface ProvisionTestDir {
   tmpDir: string;
   wranglerPath: string;
   /** Recreate the project with `content` as its `wrangler.jsonc`. */
-  setup: (content: string) => void;
-  readConfig: () => Record<string, unknown>;
+  setup: (content: string) => Promise<void>;
+  readConfig: () => Promise<Record<string, unknown>>;
   /** Mimic `wrangler <res> create --update-config`: upsert a binding entry by binding. */
   simulateUpdateConfig: (field: string, entry: Record<string, unknown>, path?: string) => void;
 }
@@ -75,13 +74,13 @@ export async function setupProvisionTestDir(name: string): Promise<ProvisionTest
   return {
     tmpDir,
     wranglerPath,
-    setup(content) {
-      rmSync(tmpDir, { recursive: true, force: true });
-      mkdirSync(tmpDir, { recursive: true });
-      writeFileSync(wranglerPath, content);
+    async setup(content) {
+      await rm(tmpDir, { recursive: true, force: true });
+      await fsMkdir(tmpDir, { recursive: true });
+      await writeFile(wranglerPath, content);
     },
-    readConfig() {
-      return parseJsoncRaw(readFileSync(wranglerPath, 'utf8')) as Record<string, unknown>;
+    async readConfig() {
+      return parseJsoncRaw(await readFile(wranglerPath, 'utf8')) as Record<string, unknown>;
     },
     simulateUpdateConfig(field, entry, path = wranglerPath) {
       const cfg = parseJsoncRaw(readFileSync(path, 'utf8')) as Record<string, unknown>;
