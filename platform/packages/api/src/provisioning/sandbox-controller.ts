@@ -166,6 +166,20 @@ export async function provisionProjectSandboxController(input: {
     controller,
     input.deploymentId === controller ? input.sandbox : undefined,
   );
+  // A platform rolled back to a release without per-project controllers
+  // deletes this one and marks its cleanup done. Provisioning may create it
+  // again, so project deletion must find it.
+  await input.db
+    .update(deployments)
+    .set({
+      manifest: sql`jsonb_set(${deployments.manifest}::jsonb, '{sandbox,runtime,cleanupComplete}', 'false'::jsonb)::text`,
+    })
+    .where(
+      and(
+        eq(deployments.id, controller),
+        sql`${deployments.manifest}::jsonb #>> '{sandbox,runtime,cleanupComplete}' = 'true'`,
+      ),
+    );
   await provisionSandboxController({
     accountId: input.accountId,
     apiToken: input.apiToken,

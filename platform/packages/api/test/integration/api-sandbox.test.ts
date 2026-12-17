@@ -868,6 +868,46 @@ describe('per-deploy sandbox integration', () => {
     expect(proj).toBeUndefined();
   });
 
+  it('project teardown deletes a controller recreated after an older platform cleaned it up', async () => {
+    skipOrphanSweepDelay();
+    const user = await createTestUser(env.db, 'sb-again-user', 'github', undefined, 'solo');
+    const project = await createTestProject(env.db, user.id, 'sb-again');
+    const cf = mockCfApi();
+    const deployed = async () => {
+      const done = getDoneEvent(await readAllEvents(await deploy(project.id, user.jwt)));
+      expect(done).toBeDefined();
+      return done!.deployment;
+    };
+    const origin = await deployed();
+    const controller = sandboxControllerWorkerName(project.id, origin);
+
+    // A platform rolled back to a release without per-project controllers
+    // deletes the origin deployment's controller and marks its cleanup done.
+    cf.state.hostScripts.delete(controller);
+    cf.state.containerApps.clear();
+    await env.db
+      .update(deployments)
+      .set({
+        manifest: sql`jsonb_set(${deployments.manifest}::jsonb, '{sandbox,runtime,cleanupComplete}', 'true'::jsonb)::text`,
+      })
+      .where(eq(deployments.id, origin));
+
+    // Back on this release, the next deploy recreates the project's controller.
+    await deployed();
+    expect(cf.state.hostScripts.has(controller)).toBe(true);
+
+    const deleted = await app.fetch(
+      new Request(`http://localhost/projects/${project.id}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${user.jwt}` },
+      }),
+      env,
+    );
+    expect(deleted.status).toBe(200);
+    expect(cf.state.hostScripts.has(controller)).toBe(false);
+    expect(cf.state.containerApps.size).toBe(0);
+  });
+
   // ----------------------------------------------------------------------
   // Sandbox tenant uploads exclude platform usage and account authority.
   // ----------------------------------------------------------------------
