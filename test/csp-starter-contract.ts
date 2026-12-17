@@ -57,11 +57,13 @@ export function defineCspStarterContract({ framework, aboutPage }: CspStarterFra
   beforeAll(async () => {
     // The playground's installed dependencies, with the starter's own files in place of its app.
     fixture = await createIsolatedPlayground(ROOT, `playground/${framework}-pages`);
-    for (const entry of await readdir(fixture.root)) {
-      if (entry !== 'node_modules' && entry !== 'package.json') {
-        await rm(join(fixture.root, entry), { recursive: true, force: true });
-      }
-    }
+    await Promise.all(
+      (await readdir(fixture.root)).map(async (entry) => {
+        if (entry !== 'node_modules' && entry !== 'package.json') {
+          await rm(join(fixture.root, entry), { recursive: true, force: true });
+        }
+      }),
+    );
     const starter = createPagesStarterTemplate({
       framework,
       starterMode: 'static',
@@ -85,10 +87,12 @@ export function defineCspStarterContract({ framework, aboutPage }: CspStarterFra
       'public/static.html': STATIC_HTML,
       'routes/legacy.ts': `import { defineHandler } from 'void';\n\nexport const GET = defineHandler((c) => c.html('<!doctype html><title>legacy</title>'));\n`,
     };
-    for (const [path, content] of Object.entries(files)) {
-      await mkdir(dirname(join(fixture.root, path)), { recursive: true });
-      await writeFile(join(fixture.root, path), content);
-    }
+    await Promise.all(
+      Object.entries(files).map(async ([path, content]) => {
+        await mkdir(dirname(join(fixture.root, path)), { recursive: true });
+        await writeFile(join(fixture.root, path), content);
+      }),
+    );
     browser = await launchPagesBrowser();
   }, 60_000);
 

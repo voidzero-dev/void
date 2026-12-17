@@ -50,9 +50,11 @@ afterAll(async () => {
   state.pg = null;
 });
 afterEach(async () => {
-  for (const root of roots.splice(0)) {
-    await rm(root, { recursive: true, force: true });
-  }
+  await Promise.all(
+    roots.splice(0).map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
 });
 async function project(pg = false) {
   const root = await mkdtemp(join(tmpdir(), 'void-export-'));

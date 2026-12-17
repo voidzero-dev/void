@@ -49,9 +49,11 @@ describe('void db export → stdout', () => {
 
   afterEach(async () => {
     vi.restoreAllMocks();
-    for (const root of roots.splice(0, roots.length)) {
-      await rm(root, { recursive: true, force: true });
-    }
+    await Promise.all(
+      roots.splice(0, roots.length).map(async (root) => {
+        await rm(root, { recursive: true, force: true });
+      }),
+    );
   });
 
   it('streams pure SQL to stdout without a command banner or stderr noise', async () => {

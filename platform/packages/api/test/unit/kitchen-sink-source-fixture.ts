@@ -12,11 +12,13 @@ export async function kitchenSinkSourceFixture(files: Array<string>) {
   try {
     // Keep runtime tests independent of the app's build-generated .void config.
     await writeFile(join(root, 'tsconfig.json'), '{}');
-    for (const file of files) {
-      const target = join(root, file);
-      await mkdir(dirname(target), { recursive: true });
-      await copyFile(join(workspace, 'playground/kitchen-sink', file), target);
-    }
+    await Promise.all(
+      files.map(async (file) => {
+        const target = join(root, file);
+        await mkdir(dirname(target), { recursive: true });
+        await copyFile(join(workspace, 'playground/kitchen-sink', file), target);
+      }),
+    );
     return {
       root,
       cleanup: async () =>

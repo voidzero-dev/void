@@ -107,10 +107,12 @@ export async function loadPagesRenderer(options: {
   vite: Pick<UserConfig, 'resolve' | 'ssr' | 'plugins'>;
 }): Promise<{ renderPage: RenderPage; close: () => Promise<void> }> {
   const { root } = options;
-  for (const [file, source] of Object.entries(options.files)) {
-    await mkdir(dirname(join(root, file)), { recursive: true });
-    await writeFile(join(root, file), source);
-  }
+  await Promise.all(
+    Object.entries(options.files).map(async ([file, source]) => {
+      await mkdir(dirname(join(root, file)), { recursive: true });
+      await writeFile(join(root, file), source);
+    }),
+  );
   const pages = options.pagesPlugin(join(root, 'pages')) as PagesPluginHooks;
   handler(pages.config)({}, { command: options.mode === 'dev' ? 'serve' : 'build' });
   await handler(pages.buildStart).call({});

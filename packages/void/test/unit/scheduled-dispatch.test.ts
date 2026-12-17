@@ -8,9 +8,11 @@ import { compileRouteTable } from '../../src/router/compile.ts';
 
 const roots: Array<string> = [];
 afterEach(async () => {
-  for (const root of roots.splice(0)) {
-    await rm(root, { recursive: true, force: true });
-  }
+  await Promise.all(
+    roots.splice(0).map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
   vi.restoreAllMocks();
 });
 const jobs = [
@@ -151,16 +153,18 @@ it.each(['native', 'framework'])(
         join(root, 'index.mjs'),
         'export default { fetch() { return new Response("app"); } };',
       );
-      for (const job of jobs) {
-        await writeFile(
-          join(root, 'crons', job.filePath),
-          `export default async function(_controller, env) {
+      await Promise.all(
+        jobs.map(async (job) => {
+          await writeFile(
+            join(root, 'crons', job.filePath),
+            `export default async function(_controller, env) {
         if (${JSON.stringify(job.name)} === 'second') await new Promise(resolve => setTimeout(resolve, 2));
         env.calls.push(${JSON.stringify(job.name)});
         if (${JSON.stringify(job.name)} === 'first' && env.fail) throw new Error('first failed');
       }`,
-        );
-      }
+          );
+        }),
+      );
       await generateWrapper(root, 'index.mjs', root, { queues: [], crons: jobs });
       scheduled = (await import(pathToFileURL(join(root, 'index.mjs')).href)).default.scheduled;
     }

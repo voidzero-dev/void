@@ -57,12 +57,16 @@ describe('hosted kitchen-sink smoke fixture', () => {
     const manifest = readDeployManifest(fixture.root);
     expect(manifest.auth).toBe(true);
     expect(manifest.emailProtocolVersion).toBeUndefined();
-    for (const path of ['email/_default.ts', 'email/support+[ticket].ts']) {
-      expect(await pathExists(resolve(fixture.root, path))).toBe(false);
-      expect(
-        await pathExists(resolve(import.meta.dirname, '../../../../playground/kitchen-sink', path)),
-      ).toBe(true);
-    }
+    await Promise.all(
+      ['email/_default.ts', 'email/support+[ticket].ts'].map(async (path) => {
+        expect(await pathExists(resolve(fixture.root, path))).toBe(false);
+        expect(
+          await pathExists(
+            resolve(import.meta.dirname, '../../../../playground/kitchen-sink', path),
+          ),
+        ).toBe(true);
+      }),
+    );
   });
 
   it('preserves outbound email inference without requiring an inbound recipient', async () => {
@@ -87,34 +91,48 @@ export const POST = () => sendEmail({ to: 'test@example.com', subject: 'Test', t
   });
 
   it('preserves the native Sandbox example while removing its hosted routes and links', async () => {
-    for (const path of ['routes/api/sandbox.ts', 'pages/sandbox.vue', 'pages/sandbox.server.ts']) {
-      expect(await pathExists(resolve(fixture.root, path))).toBe(false);
-      expect(
-        await pathExists(resolve(import.meta.dirname, '../../../../playground/kitchen-sink', path)),
-      ).toBe(true);
-    }
-    for (const path of ['pages/layout.vue', 'pages/index.vue']) {
-      expect(await readFile(resolve(fixture.root, path), 'utf8')).not.toContain('href="/sandbox"');
-    }
+    await Promise.all(
+      ['routes/api/sandbox.ts', 'pages/sandbox.vue', 'pages/sandbox.server.ts'].map(
+        async (path) => {
+          expect(await pathExists(resolve(fixture.root, path))).toBe(false);
+          expect(
+            await pathExists(
+              resolve(import.meta.dirname, '../../../../playground/kitchen-sink', path),
+            ),
+          ).toBe(true);
+        },
+      ),
+    );
+    await Promise.all(
+      ['pages/layout.vue', 'pages/index.vue'].map(async (path) => {
+        expect(await readFile(resolve(fixture.root, path), 'utf8')).not.toContain(
+          'href="/sandbox"',
+        );
+      }),
+    );
   });
 
   it('includes the Sandbox example when explicitly enabled without copying local secrets', async () => {
     const sandboxFixture = await prepareKitchenSinkPlatformFixture({ sandbox: true });
     try {
-      for (const path of [
-        'routes/api/sandbox.ts',
-        'pages/sandbox.vue',
-        'pages/sandbox.server.ts',
-        'lib/sandbox-demo.ts',
-        'routes/api/acceptance/sandbox.ts',
-      ]) {
-        expect(await pathExists(resolve(sandboxFixture.root, path))).toBe(true);
-      }
-      for (const path of ['pages/layout.vue', 'pages/index.vue']) {
-        expect(await readFile(resolve(sandboxFixture.root, path), 'utf8')).toContain(
-          'href="/sandbox"',
-        );
-      }
+      await Promise.all(
+        [
+          'routes/api/sandbox.ts',
+          'pages/sandbox.vue',
+          'pages/sandbox.server.ts',
+          'lib/sandbox-demo.ts',
+          'routes/api/acceptance/sandbox.ts',
+        ].map(async (path) => {
+          expect(await pathExists(resolve(sandboxFixture.root, path))).toBe(true);
+        }),
+      );
+      await Promise.all(
+        ['pages/layout.vue', 'pages/index.vue'].map(async (path) => {
+          expect(await readFile(resolve(sandboxFixture.root, path), 'utf8')).toContain(
+            'href="/sandbox"',
+          );
+        }),
+      );
       expect(await pathExists(resolve(sandboxFixture.root, '.env'))).toBe(false);
     } finally {
       await sandboxFixture.cleanup();
@@ -125,16 +143,18 @@ export const POST = () => sendEmail({ to: 'test@example.com', subject: 'Test', t
     expect(await pathExists(resolve(fixture.root, 'routes/api/acceptance/email.ts'))).toBe(false);
     const emailFixture = await prepareKitchenSinkPlatformFixture({ email: true });
     try {
-      for (const path of [
-        'routes/api/acceptance/email.ts',
-        'lib/email-acceptance.ts',
-        'email/support.ts',
-        'email/support+[ticket].ts',
-        'email/support+vip.ts',
-        'email/_default.ts',
-      ]) {
-        expect(await pathExists(resolve(emailFixture.root, path))).toBe(true);
-      }
+      await Promise.all(
+        [
+          'routes/api/acceptance/email.ts',
+          'lib/email-acceptance.ts',
+          'email/support.ts',
+          'email/support+[ticket].ts',
+          'email/support+vip.ts',
+          'email/_default.ts',
+        ].map(async (path) => {
+          expect(await pathExists(resolve(emailFixture.root, path))).toBe(true);
+        }),
+      );
       expect(
         await readFile(resolve(emailFixture.root, 'routes/api/acceptance/email.ts'), 'utf8'),
       ).toContain("typeof secret !== 'string' || !secret");
@@ -155,15 +175,17 @@ export const POST = () => sendEmail({ to: 'test@example.com', subject: 'Test', t
     expect(await pathExists(resolve(fixture.root, 'queues/acceptance-queue.ts'))).toBe(false);
     const runtimeFixture = await prepareKitchenSinkPlatformFixture({ runtime: true });
     try {
-      for (const path of [
-        'queues/acceptance-queue.ts',
-        'lib/queue-acceptance.ts',
-        'routes/api/acceptance/queue.ts',
-        'routes/api/acceptance/runtime.ts',
-        'routes/ws/acceptance.ws.ts',
-      ]) {
-        expect(await pathExists(resolve(runtimeFixture.root, path))).toBe(true);
-      }
+      await Promise.all(
+        [
+          'queues/acceptance-queue.ts',
+          'lib/queue-acceptance.ts',
+          'routes/api/acceptance/queue.ts',
+          'routes/api/acceptance/runtime.ts',
+          'routes/ws/acceptance.ws.ts',
+        ].map(async (path) => {
+          expect(await pathExists(resolve(runtimeFixture.root, path))).toBe(true);
+        }),
+      );
     } finally {
       await runtimeFixture.cleanup();
     }

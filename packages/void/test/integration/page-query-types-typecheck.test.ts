@@ -12,9 +12,11 @@ const voidDist = join(import.meta.dirname, '..', '..', 'dist');
 const roots: Array<string> = [];
 
 afterEach(async () => {
-  for (const root of roots.splice(0)) {
-    await rm(root, { recursive: true, force: true });
-  }
+  await Promise.all(
+    roots.splice(0).map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
 });
 
 const schemaTypes = `
@@ -101,10 +103,12 @@ async function typecheckDeclarationsOnly() {
     'check.ts':
       "import type { RouteUrlArgs } from 'void/routes';\nexport type Args = RouteUrlArgs<never>;\n",
   };
-  for (const [path, content] of Object.entries(files)) {
-    await mkdir(dirname(join(root, path)), { recursive: true });
-    await writeFile(join(root, path), content);
-  }
+  await Promise.all(
+    Object.entries(files).map(async ([path, content]) => {
+      await mkdir(dirname(join(root, path)), { recursive: true });
+      await writeFile(join(root, path), content);
+    }),
+  );
   const tsrs = join(
     dirname(createRequire(import.meta.url).resolve('tsrs/package.json')),
     'bin/tsrs',
@@ -163,10 +167,12 @@ async function typecheck(pages: Array<PageDefinition>, files: Record<string, str
     'routes-base.d.ts': 'export {};',
     ...files,
   };
-  for (const [path, content] of Object.entries(all)) {
-    await mkdir(dirname(join(root, path)), { recursive: true });
-    await writeFile(join(root, path), content);
-  }
+  await Promise.all(
+    Object.entries(all).map(async ([path, content]) => {
+      await mkdir(dirname(join(root, path)), { recursive: true });
+      await writeFile(join(root, path), content);
+    }),
+  );
   const tsrs = join(
     dirname(createRequire(import.meta.url).resolve('tsrs/package.json')),
     'bin/tsrs',

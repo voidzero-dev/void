@@ -812,9 +812,11 @@ describe('platform credential onboarding', () => {
     const savedFiles = (await readdir(directory, { recursive: true })).filter(
       (entry): entry is string => typeof entry === 'string' && /\.(json|enc)$/.test(entry),
     );
-    for (const file of savedFiles) {
-      expect(await readFile(join(directory, file), 'utf8')).not.toContain('management-secret');
-    }
+    await Promise.all(
+      savedFiles.map(async (file) => {
+        expect(await readFile(join(directory, file), 'utf8')).not.toContain('management-secret');
+      }),
+    );
     expect(process.env.CLOUDFLARE_API_TOKEN).toBe('');
     expect(vi.mocked(console.log).mock.calls.flat().join(' ')).not.toContain('management-secret');
   });

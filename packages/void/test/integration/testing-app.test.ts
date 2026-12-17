@@ -16,11 +16,13 @@ const roots: Array<string> = [];
 async function project(files: Record<string, string>) {
   const root = await createPackageFixtureDir(packageRoot, 'testing-app-');
   roots.push(root);
-  for (const [name, source] of Object.entries(files)) {
-    const path = join(root, name);
-    await mkdir(dirname(path), { recursive: true });
-    await writeFile(path, source);
-  }
+  await Promise.all(
+    Object.entries(files).map(async ([name, source]) => {
+      const path = join(root, name);
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(path, source);
+    }),
+  );
   return root;
 }
 
@@ -43,9 +45,11 @@ async function buildProject(files: Record<string, string>, env: Record<string, s
 
 afterAll(async () => {
   vi.unstubAllEnvs();
-  for (const root of roots) {
-    await rm(root, { recursive: true, force: true });
-  }
+  await Promise.all(
+    roots.map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
 });
 
 describe('createTestApp build requirements', () => {

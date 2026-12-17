@@ -202,9 +202,11 @@ async function createRenameProjectRoot(options: {
   const migrationsDir = join(root, 'db', 'migrations');
   await mkdir(migrationsDir, { recursive: true });
 
-  for (const [name, sql] of Object.entries(options.files)) {
-    await writeFile(join(migrationsDir, name), sql);
-  }
+  await Promise.all(
+    Object.entries(options.files).map(async ([name, sql]) => {
+      await writeFile(join(migrationsDir, name), sql);
+    }),
+  );
 
   const withJournal = options.withJournal ?? true;
   if (withJournal) {
@@ -266,9 +268,11 @@ describe('void db drizzle-kit subprocesses', () => {
     vi.restoreAllMocks();
     mockExecFileSync.mockReset();
     mockGetMiniflareDatabasePath.mockReset();
-    for (const root of rootsToClean.splice(0, rootsToClean.length)) {
-      await rm(root, { recursive: true, force: true });
-    }
+    await Promise.all(
+      rootsToClean.splice(0, rootsToClean.length).map(async (root) => {
+        await rm(root, { recursive: true, force: true });
+      }),
+    );
   });
 
   it('passes drizzle-kit arguments without shell interpolation', async () => {
@@ -482,9 +486,11 @@ describe('void db drizzle-kit subprocesses', () => {
     await mkdir(outDir);
     await writeFile(join(outDir, 'routes.d.ts'), 'export {};');
     const staleFiles = ['auth.d.ts', 'better-auth-db.ts', 'better-auth-schema.ts'];
-    for (const file of staleFiles) {
-      await writeFile(join(outDir, file), '');
-    }
+    await Promise.all(
+      staleFiles.map(async (file) => {
+        await writeFile(join(outDir, file), '');
+      }),
+    );
     const tsconfig = join(outDir, 'tsconfig.json');
     await writeFile(
       tsconfig,
@@ -511,9 +517,11 @@ describe('void db drizzle-kit subprocesses', () => {
         },
       },
     });
-    for (const file of staleFiles) {
-      expect(await pathExists(join(outDir, file))).toBe(false);
-    }
+    await Promise.all(
+      staleFiles.map(async (file) => {
+        expect(await pathExists(join(outDir, file))).toBe(false);
+      }),
+    );
   });
 
   it('stops before running drizzle-kit push when auth.ts fails to load', async () => {
@@ -547,9 +555,11 @@ describe('void db reset', () => {
     mockOpenSqliteDatabase.mockReset();
     mockGetAppliedMigrations.mockReset();
     mockWriteJournal.mockReset();
-    for (const root of rootsToClean.splice(0, rootsToClean.length)) {
-      await rm(root, { recursive: true, force: true });
-    }
+    await Promise.all(
+      rootsToClean.splice(0, rootsToClean.length).map(async (root) => {
+        await rm(root, { recursive: true, force: true });
+      }),
+    );
   });
 
   it('SQLite: catches genuine drift before rmSync (dbPath file survives)', async () => {
@@ -674,9 +684,11 @@ describe('void db export', () => {
 
   afterEach(async () => {
     vi.restoreAllMocks();
-    for (const root of rootsToClean.splice(0, rootsToClean.length)) {
-      await rm(root, { recursive: true, force: true });
-    }
+    await Promise.all(
+      rootsToClean.splice(0, rootsToClean.length).map(async (root) => {
+        await rm(root, { recursive: true, force: true });
+      }),
+    );
   });
 
   it('MySQL: exports every table with foreign key checks off', async () => {
@@ -777,9 +789,11 @@ describe('void db execute', () => {
     vi.restoreAllMocks();
     mockGetMiniflareDatabasePath.mockReset();
     mockOpenSqliteDatabase.mockReset();
-    for (const root of rootsToClean.splice(0, rootsToClean.length)) {
-      await rm(root, { recursive: true, force: true });
-    }
+    await Promise.all(
+      rootsToClean.splice(0, rootsToClean.length).map(async (root) => {
+        await rm(root, { recursive: true, force: true });
+      }),
+    );
   });
 
   // `runDbCommand` opens with a blank line, so only non-empty calls carry a table.
@@ -1242,9 +1256,11 @@ describe('void db status', () => {
     mockOpenSqliteDatabase.mockReset();
     mockGetAppliedMigrations.mockReset();
     mockWriteJournal.mockReset();
-    for (const root of rootsToClean.splice(0, rootsToClean.length)) {
-      await rm(root, { recursive: true, force: true });
-    }
+    await Promise.all(
+      rootsToClean.splice(0, rootsToClean.length).map(async (root) => {
+        await rm(root, { recursive: true, force: true });
+      }),
+    );
   });
 
   it('SQLite: corrupted _journal.json exits cleanly via log.error (not uncaught throw)', async () => {
@@ -1348,9 +1364,11 @@ describe('void db rename-migrations', () => {
     mockRenameMigrations.mockReset();
     mockReadDeploymentPlatform.mockReset();
     mockMySqlQuery.mockReset();
-    for (const root of rootsToClean.splice(0, rootsToClean.length)) {
-      await rm(root, { recursive: true, force: true });
-    }
+    await Promise.all(
+      rootsToClean.splice(0, rootsToClean.length).map(async (root) => {
+        await rm(root, { recursive: true, force: true });
+      }),
+    );
   });
 
   it('renames .sql files, journal tags and snapshots together (sqlite)', async () => {

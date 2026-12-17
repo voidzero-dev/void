@@ -11,9 +11,11 @@ const CODE = 'const values = import.meta.env;\n';
 const tempDirs: Array<string> = [];
 
 afterEach(async () => {
-  for (const dir of tempDirs.splice(0)) {
-    await rm(dir, { recursive: true, force: true });
-  }
+  await Promise.all(
+    tempDirs.splice(0).map(async (dir) => {
+      await rm(dir, { recursive: true, force: true });
+    }),
+  );
 });
 
 /** A real `env/public.mjs` and a symlinked directory that points to it. */

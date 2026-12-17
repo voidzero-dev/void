@@ -11,9 +11,11 @@ import { savePlatformConnection } from '../../src/cli/platform-registry.ts';
 const registries: Array<string> = [];
 
 afterEach(async () => {
-  for (const registry of registries.splice(0)) {
-    await rm(registry, { recursive: true, force: true });
-  }
+  await Promise.all(
+    registries.splice(0).map(async (registry) => {
+      await rm(registry, { recursive: true, force: true });
+    }),
+  );
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   vi.useRealTimers();

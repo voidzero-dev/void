@@ -117,9 +117,11 @@ afterEach(async () => {
   vi.restoreAllMocks();
   delete process.env.VOID_API_URL;
   delete process.env.VOID_PLATFORM_REGISTRY_DIR;
-  for (const directory of directories.splice(0)) {
-    await rm(directory, { force: true, recursive: true });
-  }
+  await Promise.all(
+    directories.splice(0).map(async (directory) => {
+      await rm(directory, { force: true, recursive: true });
+    }),
+  );
 });
 
 describe('local database commands with a locked keychain', () => {

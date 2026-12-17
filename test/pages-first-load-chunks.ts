@@ -246,10 +246,12 @@ export const shellName = 'shell';
     'pages/layout.css': '.root-layout { --root-layout: 1; } button { color: red; }\n',
     ...app.files,
   };
-  for (const [file, content] of Object.entries(files)) {
-    await mkdir(dirname(join(root, file)), { recursive: true });
-    await writeFile(join(root, file), content);
-  }
+  await Promise.all(
+    Object.entries(files).map(async ([file, content]) => {
+      await mkdir(dirname(join(root, file)), { recursive: true });
+      await writeFile(join(root, file), content);
+    }),
+  );
   return root;
 }
 

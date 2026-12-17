@@ -27,9 +27,11 @@ afterEach(async () => {
   runAiSetupPrompt.mockClear();
   vi.restoreAllMocks();
   vi.resetModules();
-  for (const root of roots.splice(0)) {
-    await rm(root, { recursive: true, force: true });
-  }
+  await Promise.all(
+    roots.splice(0).map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
 });
 
 /** Starts `void:env` for an app that uses `void/ai`, in a server with the given plugins. */

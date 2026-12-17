@@ -128,9 +128,11 @@ describe('playground/vinext-app build', () => {
       const playground = await createIsolatedPlayground(ROOT, fixture);
       playgrounds.push(playground);
       await mkdir(join(playground.root, 'public/reports'), { recursive: true });
-      for (const name of ['allowed', 'hidden', 'forbidden', 'redirect']) {
-        await writeFile(join(playground.root, `public/reports/${name}.txt`), 'private report');
-      }
+      await Promise.all(
+        ['allowed', 'hidden', 'forbidden', 'redirect'].map(async (name) => {
+          await writeFile(join(playground.root, `public/reports/${name}.txt`), 'private report');
+        }),
+      );
       if (middleware) {
         await writeFile(
           join(playground.root, 'middleware.ts'),

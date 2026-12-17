@@ -36,9 +36,11 @@ async function startServer(page: string, components: ReadonlyArray<string>) {
   const pages = join(root, 'pages');
   await mkdir(pages);
   await mkdir(join(root, 'components'));
-  for (const name of components) {
-    await writeFile(join(root, `components/${name}.vue`), COUNTER);
-  }
+  await Promise.all(
+    components.map(async (name) => {
+      await writeFile(join(root, `components/${name}.vue`), COUNTER);
+    }),
+  );
   await writeFile(join(pages, 'index.island.vue'), page);
   server = await createServer({
     root,

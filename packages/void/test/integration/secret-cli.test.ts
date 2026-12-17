@@ -11,9 +11,11 @@ const envPublicUrl = pathToFileURL(join(packageRoot, 'dist/runtime/env/public.mj
 const roots: Array<string> = [];
 
 afterEach(async () => {
-  for (const root of roots.splice(0)) {
-    await rm(root, { recursive: true, force: true });
-  }
+  await Promise.all(
+    roots.splice(0).map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
 });
 
 it.each(['', 'true'])('rejects secret sync with closed stdin and CI=%s', async (ci) => {

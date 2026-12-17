@@ -28,9 +28,11 @@ const migrations = [
 const roots: Array<string> = [];
 
 afterEach(async () => {
-  for (const root of roots.splice(0)) {
-    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
-  }
+  await Promise.all(
+    roots.splice(0).map(async (root) => {
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    }),
+  );
 });
 
 async function project(parent: string, name: string): Promise<string> {
@@ -171,9 +173,11 @@ it('reuses a committed KV create after the first deploy loses its reply and the 
   const copy = await project(parent, 'relocated');
   const route =
     "import { kv } from 'void/kv'; export const GET = async () => new Response(await kv.get('key'));";
-  for (const root of [original, copy]) {
-    await writeFile(join(root, 'routes/index.ts'), route);
-  }
+  await Promise.all(
+    [original, copy].map(async (root) => {
+      await writeFile(join(root, 'routes/index.ts'), route);
+    }),
+  );
 
   await withProvider(async (api, requests, titles) => {
     const output = await deploy(original, api);
@@ -197,9 +201,11 @@ it('reuses a committed KV create after the first deploy loses its reply and the 
     );
     expect(await pathExists(join(original, 'wrangler.jsonc'))).toBe(false);
 
-    for (const name of ['void.config.ts', 'void.lock.json', '.gitignore']) {
-      await cp(join(original, name), join(copy, name));
-    }
+    await Promise.all(
+      ['void.config.ts', 'void.lock.json', '.gitignore'].map(async (name) => {
+        await cp(join(original, name), join(copy, name));
+      }),
+    );
     expect(await deploy(copy, api)).toContain(
       'Could not verify existing Cloudflare Worker "first-worker"',
     );

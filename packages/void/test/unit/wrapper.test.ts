@@ -63,9 +63,11 @@ async function loadWrappedWorker(root: string): Promise<FixtureWorker> {
 describe('repeated wrapper generation', () => {
   const roots: Array<string> = [];
   afterEach(async () => {
-    for (const root of roots.splice(0)) {
-      await rm(root, { recursive: true, force: true });
-    }
+    await Promise.all(
+      roots.splice(0).map(async (root) => {
+        await rm(root, { recursive: true, force: true });
+      }),
+    );
   });
 
   it('reports the served framework version through its authored metadata binding', async () => {
@@ -399,9 +401,11 @@ describe('selectBundledEntryFilename', () => {
 describe('bundleEntry', () => {
   const roots: Array<string> = [];
   afterEach(async () => {
-    for (const root of roots.splice(0)) {
-      await rm(root, { recursive: true, force: true });
-    }
+    await Promise.all(
+      roots.splice(0).map(async (root) => {
+        await rm(root, { recursive: true, force: true });
+      }),
+    );
   });
 
   it('resolves dependencies with Worker conditions in a production build', async () => {
@@ -422,14 +426,19 @@ describe('bundleEntry', () => {
         files: { 'dev.js': 'modes-development', 'prod.js': 'modes-production' },
       },
     };
-    for (const [name, { exports, files }] of Object.entries(packages)) {
-      const dir = join(root, 'node_modules', name);
-      await mkdir(dir, { recursive: true });
-      await writeFile(join(dir, 'package.json'), JSON.stringify({ name, type: 'module', exports }));
-      for (const [file, value] of Object.entries(files)) {
-        await writeFile(join(dir, file), `export const value = '${value}';\n`);
-      }
-    }
+    await Promise.all(
+      Object.entries(packages).map(async ([name, { exports, files }]) => {
+        const dir = join(root, 'node_modules', name);
+        await mkdir(dir, { recursive: true });
+        await writeFile(
+          join(dir, 'package.json'),
+          JSON.stringify({ name, type: 'module', exports }),
+        );
+        for (const [file, value] of Object.entries(files)) {
+          await writeFile(join(dir, file), `export const value = '${value}';\n`);
+        }
+      }),
+    );
     const entry = join(root, 'build', '_worker.js');
     await mkdir(dirname(entry));
     await writeFile(
@@ -452,9 +461,11 @@ describe('cleanupWrapper', () => {
   const roots: Array<string> = [];
 
   afterEach(async () => {
-    for (const root of roots.splice(0, roots.length)) {
-      await rm(root, { recursive: true, force: true });
-    }
+    await Promise.all(
+      roots.splice(0, roots.length).map(async (root) => {
+        await rm(root, { recursive: true, force: true });
+      }),
+    );
   });
 
   it('preserves the linked project config needed by remote commands', async () => {
@@ -464,10 +475,12 @@ describe('cleanupWrapper', () => {
     const voidDir = join(root, '.void');
     const projectFile = join(voidDir, 'project.json');
     const temporaryDirectories = ['handlers', 'migration-handler', 'isr', 'bundle'];
-    for (const directory of temporaryDirectories) {
-      await mkdir(join(voidDir, directory), { recursive: true });
-      await writeFile(join(voidDir, directory, 'generated.js'), 'export default {};');
-    }
+    await Promise.all(
+      temporaryDirectories.map(async (directory) => {
+        await mkdir(join(voidDir, directory), { recursive: true });
+        await writeFile(join(voidDir, directory, 'generated.js'), 'export default {};');
+      }),
+    );
     await writeFile(projectFile, JSON.stringify({ projectId: 'proj_123', slug: 'speakers' }));
     await writeFile(join(voidDir, 'dev-trigger-token'), 'stable-token');
 
@@ -475,9 +488,11 @@ describe('cleanupWrapper', () => {
 
     expect(await pathExists(projectFile)).toBe(true);
     expect(await readFile(join(voidDir, 'dev-trigger-token'), 'utf8')).toBe('stable-token');
-    for (const directory of temporaryDirectories) {
-      expect(await pathExists(join(voidDir, directory))).toBe(false);
-    }
+    await Promise.all(
+      temporaryDirectories.map(async (directory) => {
+        expect(await pathExists(join(voidDir, directory))).toBe(false);
+      }),
+    );
   });
 });
 
@@ -485,9 +500,11 @@ describe('generated wrapper queue dispatch', () => {
   const roots: Array<string> = [];
 
   afterEach(async () => {
-    for (const root of roots.splice(0, roots.length)) {
-      await rm(root, { recursive: true, force: true });
-    }
+    await Promise.all(
+      roots.splice(0, roots.length).map(async (root) => {
+        await rm(root, { recursive: true, force: true });
+      }),
+    );
     vi.restoreAllMocks();
   });
 
@@ -654,12 +671,14 @@ describe('generated wrapper queue dispatch', () => {
       join(workerDir, 'index.mjs'),
       'export default { fetch() { return new Response("ok"); } };',
     );
-    for (const name of ['jobs', 'staging-jobs']) {
-      await writeFile(
-        join(root, `queues/${name}.ts`),
-        `export default async function(_batch, env) { env.calls.push("${name}"); }`,
-      );
-    }
+    await Promise.all(
+      ['jobs', 'staging-jobs'].map(async (name) => {
+        await writeFile(
+          join(root, `queues/${name}.ts`),
+          `export default async function(_batch, env) { env.calls.push("${name}"); }`,
+        );
+      }),
+    );
 
     // Worker `app-staging`: a suffix match would send `app-staging-jobs` to `staging-jobs`.
     await generateWrapper(workerDir, 'index.mjs', root, {
@@ -753,9 +772,11 @@ describe('generateWrapper with migrations', { timeout: migrationTestTimeout }, (
     await emptyPostgresDataDir();
   }, 30_000);
   afterEach(async () => {
-    for (const root of roots.splice(0)) {
-      await rm(root, { recursive: true, force: true });
-    }
+    await Promise.all(
+      roots.splice(0).map(async (root) => {
+        await rm(root, { recursive: true, force: true });
+      }),
+    );
   });
 
   async function createMigrationFixture(migration?: { name: string; sql: string }): Promise<{
@@ -921,12 +942,14 @@ describe('generateWrapper with migrations', { timeout: migrationTestTimeout }, (
     projectRoot: string,
     packages: Record<string, string>,
   ): Promise<void> {
-    for (const [name, source] of Object.entries(packages)) {
-      await cp(await realpath(source), join(projectRoot, 'node_modules', name), {
-        recursive: true,
-        filter: (path) => !path.endsWith(`${sep}node_modules`),
-      });
-    }
+    await Promise.all(
+      Object.entries(packages).map(async ([name, source]) => {
+        await cp(await realpath(source), join(projectRoot, 'node_modules', name), {
+          recursive: true,
+          filter: (path) => !path.endsWith(`${sep}node_modules`),
+        });
+      }),
+    );
   }
 
   /** The dependencies of `packageName`, as they sit next to its installed copy. */

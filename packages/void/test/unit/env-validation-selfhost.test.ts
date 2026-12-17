@@ -40,9 +40,11 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  for (const root of roots.splice(0, roots.length)) {
-    await rm(root, { recursive: true, force: true });
-  }
+  await Promise.all(
+    roots.splice(0, roots.length).map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
 });
 
 function stubRunner(result: SecretListRunResult): {

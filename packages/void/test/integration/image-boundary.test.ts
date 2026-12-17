@@ -11,9 +11,11 @@ const fixtures: Array<string> = [];
 const { NODE_ENV: _nodeEnv, ...buildEnv } = process.env;
 
 afterEach(async () => {
-  for (const root of fixtures.splice(0)) {
-    await rm(root, { recursive: true, force: true });
-  }
+  await Promise.all(
+    fixtures.splice(0).map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
 });
 
 async function createApp(
@@ -28,17 +30,19 @@ async function createApp(
     join(root, 'node_modules/void'),
     process.platform === 'win32' ? 'junction' : 'dir',
   );
-  for (const [file, source] of Object.entries({
-    'package.json': '{"private":true,"type":"module"}',
-    'vite.config.ts':
-      "import { voidPlugin } from 'void'; export default { plugins: [voidPlugin()] };",
-    'void.config.ts': `export default { target: '${target}', cloudflare: { name: 'image-boundary', compatibility_date: '2026-07-01' } };`,
-    ...files,
-  })) {
-    const path = join(root, file);
-    await mkdir(dirname(path), { recursive: true });
-    await writeFile(path, source);
-  }
+  await Promise.all(
+    Object.entries({
+      'package.json': '{"private":true,"type":"module"}',
+      'vite.config.ts':
+        "import { voidPlugin } from 'void'; export default { plugins: [voidPlugin()] };",
+      'void.config.ts': `export default { target: '${target}', cloudflare: { name: 'image-boundary', compatibility_date: '2026-07-01' } };`,
+      ...files,
+    }).map(async ([file, source]) => {
+      const path = join(root, file);
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(path, source);
+    }),
+  );
   return root;
 }
 

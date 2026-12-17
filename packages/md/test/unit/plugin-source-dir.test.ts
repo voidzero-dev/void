@@ -123,9 +123,11 @@ describe('voidMarkdown sourceDir support', () => {
 
   async function buildConfigFor(pages: Record<string, string>) {
     const root = await createTempRoot();
-    for (const [file, content] of Object.entries(pages)) {
-      await writeFile(join(root, 'src', 'pages', file), content);
-    }
+    await Promise.all(
+      Object.entries(pages).map(async ([file, content]) => {
+        await writeFile(join(root, 'src', 'pages', file), content);
+      }),
+    );
     const config = getHookHandler(createPlugin().config) as (
       config: { root: string },
       env: { command: 'build' },

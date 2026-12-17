@@ -70,36 +70,40 @@ export const GET = defineHandler(c => c.html(${jsxImportSource === 'react' ? `re
     }
     if (jsxImportSource === 'react') {
       await mkdir(join(root, 'pages'));
-      for (const { name, extension } of companionPages) {
-        await writeFile(
-          join(root, `pages/${name}.${extension}`),
-          'export default function Foo({ html }) { return <article dangerouslySetInnerHTML={{ __html: html }} />; }',
-        );
-        await writeFile(
-          join(root, `pages/${name}.server.${extension}`),
-          `import { basename } from 'node:path';
+      await Promise.all(
+        companionPages.map(async ({ name, extension }) => {
+          await writeFile(
+            join(root, `pages/${name}.${extension}`),
+            'export default function Foo({ html }) { return <article dangerouslySetInnerHTML={{ __html: html }} />; }',
+          );
+          await writeFile(
+            join(root, `pages/${name}.server.${extension}`),
+            `import { basename } from 'node:path';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { defineHandler } from 'void';
 export const ssr = true;
 export const prerender = false;
 export const loader = defineHandler(() => ({ html: renderToStaticMarkup(<p>{basename('/private/${name}_COMPANION_SERVER_ONLY')}</p>) }));
 export const actions = { save: defineHandler(c => c.html(renderToStaticMarkup(<strong>${name}_COMPANION_ACTION_ONLY</strong>))) };`,
-        );
-      }
-      for (const [file, text] of environmentPages) {
-        await writeFile(
-          join(root, `pages/${file}.tsx`),
-          'export default function Page({ text }) { return <h1>{text}</h1>; }',
-        );
-        await writeFile(
-          join(root, `pages/${file}.server.tsx`),
-          `import { defineHandler } from 'void';
+          );
+        }),
+      );
+      await Promise.all(
+        environmentPages.map(async ([file, text]) => {
+          await writeFile(
+            join(root, `pages/${file}.tsx`),
+            'export default function Page({ text }) { return <h1>{text}</h1>; }',
+          );
+          await writeFile(
+            join(root, `pages/${file}.server.tsx`),
+            `import { defineHandler } from 'void';
 export const ssr = true;
 export const prerender = false;
 export const loader = defineHandler(() => ({ text: ${JSON.stringify(text)} }));
 export const action = defineHandler(c => c.text(${JSON.stringify(text)}));`,
-        );
-      }
+          );
+        }),
+      );
     }
 
     const dev = await startServer(

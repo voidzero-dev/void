@@ -109,17 +109,21 @@ describe('frameworkTriggersPlugin', () => {
   it('runs every job sharing a schedule once and skips unrelated jobs', async () => {
     const root = await createTempRoot();
     await mkdir(join(root, 'crons'));
-    for (const [name, crons] of [
-      ['first', ['0 * * * *']],
-      ['second', ['0 * * * *', '0 * * * *', '30 * * * *']],
-      ['other', ['*/5 * * * *']],
-    ] as const) {
-      await writeFile(
-        join(root, 'crons', `${name}.mjs`),
-        `export const cron = ${JSON.stringify(crons)};
+    await Promise.all(
+      (
+        [
+          ['first', ['0 * * * *']],
+          ['second', ['0 * * * *', '0 * * * *', '30 * * * *']],
+          ['other', ['*/5 * * * *']],
+        ] as const
+      ).map(async ([name, crons]) => {
+        await writeFile(
+          join(root, 'crons', `${name}.mjs`),
+          `export const cron = ${JSON.stringify(crons)};
 export default (controller, env, ctx) => env.handlers.${name}(controller, env, ctx);`,
-      );
-    }
+        );
+      }),
+    );
     const handle = await loadDevTrigger(root);
     const env = { handlers: { first: vi.fn(), second: vi.fn(), other: vi.fn() } };
     const ctx = { waitUntil: vi.fn(), passThroughOnException: vi.fn() };

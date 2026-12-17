@@ -81,9 +81,11 @@ describe('playground/kitchen-sink build', () => {
 
     expect(runtimeFiles.length).toBeGreaterThan(0);
 
-    for (const file of runtimeFiles) {
-      expect(await readFile(file, 'utf8')).not.toContain('await import(');
-    }
+    await Promise.all(
+      runtimeFiles.map(async (file) => {
+        expect(await readFile(file, 'utf8')).not.toContain('await import(');
+      }),
+    );
   });
 
   it('does not leak __VOID_* credentials into dist/ssr/wrangler.json', async () => {

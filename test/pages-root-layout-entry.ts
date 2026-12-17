@@ -177,10 +177,12 @@ export default defineConfig({ output: 'static', worker: { compatibility_date: '2
 }
 
 async function write(root: string, files: Record<string, string>): Promise<void> {
-  for (const [file, content] of Object.entries(files)) {
-    await mkdir(dirname(join(root, file)), { recursive: true });
-    await writeFile(join(root, file), content);
-  }
+  await Promise.all(
+    Object.entries(files).map(async ([file, content]) => {
+      await mkdir(dirname(join(root, file)), { recursive: true });
+      await writeFile(join(root, file), content);
+    }),
+  );
 }
 
 type ViteManifestChunk = { file: string; isEntry?: boolean; dynamicImports?: Array<string> };

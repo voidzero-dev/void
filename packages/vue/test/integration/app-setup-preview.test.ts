@@ -128,9 +128,11 @@ beforeAll(async () => {
   const config = join(fixture.root, 'vite.config.ts');
   await writeFile(config, withAppSetup(await readFile(config, 'utf8'), './app-setup.ts'));
   await mkdir(join(fixture.root, 'pages'), { recursive: true });
-  for (const [name, source] of Object.entries(files)) {
-    await writeFile(join(fixture.root, name), source);
-  }
+  await Promise.all(
+    Object.entries(files).map(async ([name, source]) => {
+      await writeFile(join(fixture.root, name), source);
+    }),
+  );
   await execFileAsync('vp', ['run', 'build'], { cwd: fixture.root, stdio: 'pipe' });
   server = await startServer((port) => spawnFixtureServer(fixture.root, 'preview', port), 30_000);
   browser = await launchPagesBrowser();

@@ -170,9 +170,11 @@ let t: TestEnv;
 
 beforeAll(async () => {
   root = await createPackageFixtureDir(packageRoot, 'testing-rooms-');
-  for (const directory of ['db/migrations', 'routes/testing', 'lib', 'modules']) {
-    await mkdir(join(root, directory), { recursive: true });
-  }
+  await Promise.all(
+    ['db/migrations', 'routes/testing', 'lib', 'modules'].map(async (directory) => {
+      await mkdir(join(root, directory), { recursive: true });
+    }),
+  );
   // A linked node_modules, as in some workspaces: the build cache lives behind the link.
   await symlink(join(root, 'modules'), join(root, 'node_modules'), 'junction');
   await symlink(packageRoot, join(root, 'node_modules/void'), 'junction');

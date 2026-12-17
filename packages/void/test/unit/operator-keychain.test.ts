@@ -44,9 +44,11 @@ const roots: Array<string> = [];
 afterEach(async () => {
   keychain.failure = null;
   keychain.passwords.clear();
-  for (const root of roots.splice(0)) {
-    await rm(root, { recursive: true, force: true });
-  }
+  await Promise.all(
+    roots.splice(0).map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
 });
 
 it('reports an unreadable keychain to `void platform --json` as keychain_unavailable', async () => {

@@ -172,23 +172,25 @@ serialIt.each([false, true])(
       '{"name":"example-framework","version":"1.2.3","exports":"./index.cjs"}',
     );
     await writeFile(join(dependency, 'index.cjs'), '');
-    for (const [name, pkg] of Object.entries({
-      '@example/esm-framework': { version: '2.0.1', exports: { '.': { import: './index.js' } } },
-      'example-tool': {
-        name: 'example-toolchain',
-        version: '8.0.0',
-        bundledVersions: { 'example-tool': '3.2.1' },
-      },
-      'local-workspace': { version: '1.0.0' },
-      'local-catalog': { version: '1.0.0' },
-      'local-file': { version: '1.0.0' },
-      'local-link': { version: '1.0.0' },
-    })) {
-      const path = join(root, 'node_modules', name);
-      await mkdir(path, { recursive: true });
-      await writeFile(join(path, 'package.json'), JSON.stringify({ name, ...pkg }));
-      await writeFile(join(path, 'index.js'), '');
-    }
+    await Promise.all(
+      Object.entries({
+        '@example/esm-framework': { version: '2.0.1', exports: { '.': { import: './index.js' } } },
+        'example-tool': {
+          name: 'example-toolchain',
+          version: '8.0.0',
+          bundledVersions: { 'example-tool': '3.2.1' },
+        },
+        'local-workspace': { version: '1.0.0' },
+        'local-catalog': { version: '1.0.0' },
+        'local-file': { version: '1.0.0' },
+        'local-link': { version: '1.0.0' },
+      }).map(async ([name, pkg]) => {
+        const path = join(root, 'node_modules', name);
+        await mkdir(path, { recursive: true });
+        await writeFile(join(path, 'package.json'), JSON.stringify({ name, ...pkg }));
+        await writeFile(join(path, 'index.js'), '');
+      }),
+    );
     const extraPackages = atomic
       ? Array.from({ length: 201 }, (_, index) => `example-extra-${index}`)
       : [];

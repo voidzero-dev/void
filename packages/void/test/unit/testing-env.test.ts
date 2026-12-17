@@ -16,21 +16,25 @@ const envs: Array<TestEnv> = [];
 
 afterEach(async () => {
   await Promise.all(envs.splice(0).map((env) => env.dispose()));
-  for (const root of roots.splice(0)) {
-    await rm(root, { recursive: true, force: true });
-  }
+  await Promise.all(
+    roots.splice(0).map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
 });
 
 async function project(files: Record<string, string>): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), 'void-testing-'));
   roots.push(root);
-  for (const [path, contents] of Object.entries({
-    'package.json': '{ "name": "fixture", "type": "module" }',
-    ...files,
-  })) {
-    await mkdir(dirname(join(root, path)), { recursive: true });
-    await writeFile(join(root, path), contents);
-  }
+  await Promise.all(
+    Object.entries({
+      'package.json': '{ "name": "fixture", "type": "module" }',
+      ...files,
+    }).map(async ([path, contents]) => {
+      await mkdir(dirname(join(root, path)), { recursive: true });
+      await writeFile(join(root, path), contents);
+    }),
+  );
   return root;
 }
 

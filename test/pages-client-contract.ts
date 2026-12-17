@@ -2158,9 +2158,11 @@ export async function writeHeadOverrideFixture(
 ): Promise<void> {
   const write = async (dir: string, files: Record<string, string>) => {
     await mkdir(join(root, dir), { recursive: true });
-    for (const [file, source] of Object.entries(files)) {
-      await writeFile(join(root, dir, file), source);
-    }
+    await Promise.all(
+      Object.entries(files).map(async ([file, source]) => {
+        await writeFile(join(root, dir, file), source);
+      }),
+    );
   };
   await write('pages/head-override', {
     ...HEAD_OVERRIDE_SERVER,

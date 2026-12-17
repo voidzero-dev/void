@@ -17,9 +17,11 @@ import { writeInstallationManifest } from '../../src/cli/platform-registry.ts';
 const directories: Array<string> = [];
 afterEach(async () => {
   vi.unstubAllEnvs();
-  for (const directory of directories.splice(0)) {
-    await rm(directory, { recursive: true, force: true });
-  }
+  await Promise.all(
+    directories.splice(0).map(async (directory) => {
+      await rm(directory, { recursive: true, force: true });
+    }),
+  );
 });
 
 function probe(pendingDeployments = 0, admissionClosed = true) {

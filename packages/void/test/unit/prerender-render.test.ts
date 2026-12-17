@@ -22,9 +22,11 @@ const fixture = async () => {
   return root;
 };
 afterEach(async () => {
-  for (const root of roots.splice(0)) {
-    await rm(root, { recursive: true, force: true });
-  }
+  await Promise.all(
+    roots.splice(0).map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
 });
 
 describe('prerender pool', () => {
@@ -37,14 +39,13 @@ describe('prerender pool', () => {
       async (path) => new Response(pageHtml({ path })),
     );
     expect(result.failed).toEqual([]);
-    for (const file of [
-      'index.html',
-      'posts/index.html',
-      'posts/hello/index.html',
-      'café/index.html',
-    ]) {
-      expect(await pathExists(join(root, file)), file).toBe(true);
-    }
+    await Promise.all(
+      ['index.html', 'posts/index.html', 'posts/hello/index.html', 'café/index.html'].map(
+        async (file) => {
+          expect(await pathExists(join(root, file)), file).toBe(true);
+        },
+      ),
+    );
     expect(
       deserializePageData(await readFile(join(root, '_void/pages/posts/index.json'), 'utf8')),
     ).toEqual({

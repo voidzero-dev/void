@@ -266,9 +266,11 @@ async function loadMySqlDbModule(): Promise<MySqlDbModule> {
 }
 
 afterEach(async () => {
-  for (const root of roots.splice(0, roots.length)) {
-    await rm(root, { recursive: true, force: true });
-  }
+  await Promise.all(
+    roots.splice(0, roots.length).map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
   for (const key of fakeStateKeys.splice(0, fakeStateKeys.length)) {
     delete (globalThis as Record<string, unknown>)[key];
   }

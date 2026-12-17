@@ -37,9 +37,11 @@ async function project(): Promise<string> {
 afterEach(async () => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
-  for (const root of roots.splice(0)) {
-    await rm(root, { force: true, recursive: true });
-  }
+  await Promise.all(
+    roots.splice(0).map(async (root) => {
+      await rm(root, { force: true, recursive: true });
+    }),
+  );
 });
 
 describe('Cloudflare v2 compatibility', () => {
@@ -451,10 +453,12 @@ INSERT INTO users VALUES ('${name}');`,
       // cannot keep one, and removes a file an earlier build left.
       expect(await pathExists(join(root, 'dist/ssr.original-sources.json'))).toBe(captured);
       if (!captured) {
-        for (const name of maps) {
-          const map = JSON.parse(await readFile(join(ssr, name), 'utf8')) as object;
-          expect('sourcesContent' in map).toBe(mapsKeepText);
-        }
+        await Promise.all(
+          maps.map(async (name) => {
+            const map = JSON.parse(await readFile(join(ssr, name), 'utf8')) as object;
+            expect('sourcesContent' in map).toBe(mapsKeepText);
+          }),
+        );
         expect(await pathExists(join(root, '.void/original-sources'))).toBe(false);
         return;
       }
@@ -466,14 +470,16 @@ INSERT INTO users VALUES ('${name}');`,
       };
       expect(scan.version).toBe(1);
       expect(Object.keys(scan.maps).sort()).toEqual([...maps].sort());
-      for (const name of maps) {
-        const map = JSON.parse(await readFile(join(ssr, name), 'utf8')) as {
-          sources: Array<string>;
-          sourcesContent?: Array<string>;
-        };
-        expect(map.sourcesContent !== undefined).toBe(mapsKeepText);
-        expect(scan.maps[name]?.sources).toEqual(map.sources);
-      }
+      await Promise.all(
+        maps.map(async (name) => {
+          const map = JSON.parse(await readFile(join(ssr, name), 'utf8')) as {
+            sources: Array<string>;
+            sourcesContent?: Array<string>;
+          };
+          expect(map.sourcesContent !== undefined).toBe(mapsKeepText);
+          expect(scan.maps[name]?.sources).toEqual(map.sources);
+        }),
+      );
       const text = Object.values(scan.maps).flatMap((map) =>
         map.sources.map((source, index) => [source, map.sourcesContent[index]]),
       );

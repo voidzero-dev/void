@@ -73,11 +73,13 @@ export default defineMiddleware(async (c, next) => {
 
   await execFileAsync('vp', ['build'], { cwd: root, stdio: 'pipe' });
 
-  for (const { slug } of pages) {
-    expect(await readFile(join(root, `dist/client/${slug}.html`), 'utf8')).toContain(
-      '<h1>Article</h1>',
-    );
-  }
+  await Promise.all(
+    pages.map(async ({ slug }) => {
+      expect(await readFile(join(root, `dist/client/${slug}.html`), 'utf8')).toContain(
+        '<h1>Article</h1>',
+      );
+    }),
+  );
   const wrangler = JSON.parse(await readFile(join(root, 'dist/ssr/wrangler.json'), 'utf8')) as {
     ratelimits?: unknown;
   };

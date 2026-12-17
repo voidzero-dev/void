@@ -64,9 +64,11 @@ function pageErrorsSuite(framework: PageErrorsFramework): void {
         process.platform === 'win32' ? 'junction' : 'dir',
       );
     }
-    for (const dir of ['pages', 'routes', 'middleware', 'db']) {
-      await rm(join(fixture.root, dir), { recursive: true, force: true });
-    }
+    await Promise.all(
+      ['pages', 'routes', 'middleware', 'db'].map(async (dir) => {
+        await rm(join(fixture.root, dir), { recursive: true, force: true });
+      }),
+    );
     await write(
       'tsconfig.json',
       JSON.stringify({
@@ -1243,23 +1245,25 @@ export const loader = defineHandler(c => {
 
   it('generates a server-only static 404 without request middleware or hydration data', async () => {
     await killChild(child);
-    for (const path of [
-      'pages/hmr',
-      'pages/alpha',
-      'pages/beta',
-      'pages/fatal',
-      'pages/retry.' + extension,
-      'pages/islands',
-      'pages/nested',
-      'pages/crash.' + extension,
-      'pages/client-only.' + extension,
-      'pages/client-only.server.ts',
-      'pages/items',
-      'pages/falsy.' + extension,
-      'pages/island-falsy.island.' + extension,
-    ]) {
-      await rm(join(fixture.root, path), { recursive: true, force: true });
-    }
+    await Promise.all(
+      [
+        'pages/hmr',
+        'pages/alpha',
+        'pages/beta',
+        'pages/fatal',
+        'pages/retry.' + extension,
+        'pages/islands',
+        'pages/nested',
+        'pages/crash.' + extension,
+        'pages/client-only.' + extension,
+        'pages/client-only.server.ts',
+        'pages/items',
+        'pages/falsy.' + extension,
+        'pages/island-falsy.island.' + extension,
+      ].map(async (path) => {
+        await rm(join(fixture.root, path), { recursive: true, force: true });
+      }),
+    );
     await write(
       'void.config.ts',
       "import { defineConfig } from 'void/config'; export default defineConfig({target:'node',output:'static'});",

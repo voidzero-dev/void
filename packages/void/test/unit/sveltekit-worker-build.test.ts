@@ -36,9 +36,11 @@ const COMPATIBILITY_DATE = '2026-02-24';
 const roots: Array<string> = [];
 afterEach(async () => {
   vi.restoreAllMocks();
-  for (const root of roots.splice(0)) {
-    await rm(root, { recursive: true, force: true });
-  }
+  await Promise.all(
+    roots.splice(0).map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
 });
 
 type KitApp = { root: string; compatibilityDate: string };
@@ -106,13 +108,15 @@ async function buildKitServer(
     );
     if (listsDriver) {
       // Vite then resolves them from the app root.
-      for (const name of ['drizzle-orm', database === 'mysql' ? 'mysql2' : 'pg']) {
-        await symlink(
-          await realpath(fileURLToPath(new URL(`../../node_modules/${name}`, import.meta.url))),
-          join(root, 'node_modules', name),
-          'junction',
-        );
-      }
+      await Promise.all(
+        ['drizzle-orm', database === 'mysql' ? 'mysql2' : 'pg'].map(async (name) => {
+          await symlink(
+            await realpath(fileURLToPath(new URL(`../../node_modules/${name}`, import.meta.url))),
+            join(root, 'node_modules', name),
+            'junction',
+          );
+        }),
+      );
     }
   }
   // An app dependency whose workerd build imports a `cloudflare:` module, as capnweb's does.
@@ -224,11 +228,13 @@ export default {
   );
   expect(analyse.status, analyse.stderr).toBe(0);
   // The output holds void/db's drizzle-orm and driver, even where Node could load the app's.
-  for (const file of modules) {
-    expect(await readFile(new URL(file), 'utf8')).not.toMatch(
-      /^(?:import|export)\b[^;]*?\bfrom\s*["'](?:drizzle-orm|pg|mysql2)(?:\/[^"']*)?["']/m,
-    );
-  }
+  await Promise.all(
+    modules.map(async (file) => {
+      expect(await readFile(new URL(file), 'utf8')).not.toMatch(
+        /^(?:import|export)\b[^;]*?\bfrom\s*["'](?:drizzle-orm|pg|mysql2)(?:\/[^"']*)?["']/m,
+      );
+    }),
+  );
   return { root, compatibilityDate };
 }
 

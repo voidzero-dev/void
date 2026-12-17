@@ -84,11 +84,13 @@ afterEach(async () => {
 });
 
 async function writeProjectFiles(files: Record<string, string>) {
-  for (const [path, content] of Object.entries(files)) {
-    const file = join(root, path);
-    await mkdir(dirname(file), { recursive: true });
-    await writeFile(file, content);
-  }
+  await Promise.all(
+    Object.entries(files).map(async ([path, content]) => {
+      const file = join(root, path);
+      await mkdir(dirname(file), { recursive: true });
+      await writeFile(file, content);
+    }),
+  );
 }
 
 /** Deploys a built app to a mocked platform and returns the uploaded manifest. */

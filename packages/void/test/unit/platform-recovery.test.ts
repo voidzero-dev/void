@@ -36,9 +36,11 @@ afterEach(async () => {
   delete process.env.CF_ACCESS_CLIENT_ID;
   delete process.env.CF_ACCESS_CLIENT_SECRET;
   delete process.env.VOID_ACCESS_ORIGIN;
-  for (const directory of directories.splice(0)) {
-    await rm(directory, { force: true, recursive: true });
-  }
+  await Promise.all(
+    directories.splice(0).map(async (directory) => {
+      await rm(directory, { force: true, recursive: true });
+    }),
+  );
 });
 
 function remoteManifest() {

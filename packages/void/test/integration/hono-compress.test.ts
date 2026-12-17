@@ -13,9 +13,11 @@ const message = 'compressible '.repeat(200);
 afterEach(async () => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
-  for (const root of roots.splice(0)) {
-    await rm(root, { recursive: true, force: true });
-  }
+  await Promise.all(
+    roots.splice(0).map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
 });
 
 /**
@@ -61,12 +63,14 @@ async function createApp(moduleType: 'module' | 'commonjs'): Promise<string> {
     ].join('\n'),
   );
   await mkdir(join(root, 'routes', 'api'), { recursive: true });
-  for (const name of ['direct', 'shared']) {
-    await writeFile(
-      join(root, 'routes', 'api', `${name}.ts`),
-      `export const GET = () => ({ message: ${JSON.stringify(message)} });\n`,
-    );
-  }
+  await Promise.all(
+    ['direct', 'shared'].map(async (name) => {
+      await writeFile(
+        join(root, 'routes', 'api', `${name}.ts`),
+        `export const GET = () => ({ message: ${JSON.stringify(message)} });\n`,
+      );
+    }),
+  );
   vi.spyOn(process, 'cwd').mockReturnValue(root);
   // Other test files start Workers at the same time; leave the default inspector port to them.
   vi.stubEnv('VOID_INSPECTOR_PORT', 'false');

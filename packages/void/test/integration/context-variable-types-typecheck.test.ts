@@ -18,9 +18,11 @@ afterAll(async () => {
 });
 
 afterEach(async () => {
-  for (const root of roots.splice(0)) {
-    await rm(root, { recursive: true, force: true });
-  }
+  await Promise.all(
+    roots.splice(0).map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
 });
 
 // A module augmentation applies to the whole program, so each case gets its own project.

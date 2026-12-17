@@ -54,11 +54,13 @@ const TMP = packageFixturePath(import.meta.dirname, '.tmp-email-inbound');
 async function setupRoot(files: Record<string, string>): Promise<string> {
   await rm(TMP, { recursive: true, force: true });
   await mkdir(join(TMP, 'email'), { recursive: true });
-  for (const [path, content] of Object.entries(files)) {
-    const abs = join(TMP, path);
-    await mkdir(join(abs, '..'), { recursive: true });
-    await writeFile(abs, content);
-  }
+  await Promise.all(
+    Object.entries(files).map(async ([path, content]) => {
+      const abs = join(TMP, path);
+      await mkdir(join(abs, '..'), { recursive: true });
+      await writeFile(abs, content);
+    }),
+  );
   return TMP;
 }
 

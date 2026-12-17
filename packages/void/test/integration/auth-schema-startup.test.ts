@@ -25,20 +25,22 @@ afterEach(async () => {
 
 async function freshAuthApp() {
   fixture = await createIsolatedPlayground(repository, 'playground/kitchen-sink');
-  for (const path of [
-    'pages',
-    'routes',
-    'middleware',
-    'db',
-    'crons',
-    'queues',
-    'email',
-    'lib',
-    'env.ts',
-    'index.html',
-  ]) {
-    await rm(join(fixture.root, path), { recursive: true, force: true });
-  }
+  await Promise.all(
+    [
+      'pages',
+      'routes',
+      'middleware',
+      'db',
+      'crons',
+      'queues',
+      'email',
+      'lib',
+      'env.ts',
+      'index.html',
+    ].map(async (path) => {
+      await rm(join(fixture.root, path), { recursive: true, force: true });
+    }),
+  );
   const write = async (path: string, source: string) => {
     const file = join(fixture.root, path);
     await mkdir(join(file, '..'), { recursive: true });

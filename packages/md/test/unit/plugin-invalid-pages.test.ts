@@ -34,9 +34,11 @@ async function createApp(pages: Record<string, string>) {
   tempDirs.push(root);
   const pagesDir = join(root, 'pages');
   await mkdir(pagesDir);
-  for (const [file, content] of Object.entries(pages)) {
-    await writeFile(join(pagesDir, file), content);
-  }
+  await Promise.all(
+    Object.entries(pages).map(async ([file, content]) => {
+      await writeFile(join(pagesDir, file), content);
+    }),
+  );
   return { root, pagesDir };
 }
 

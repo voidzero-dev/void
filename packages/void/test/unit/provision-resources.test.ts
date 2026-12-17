@@ -3568,9 +3568,11 @@ describe('assertNoTransportRedirectInProjectDotenv — the files and keys wrangl
 
   async function writeProjectFiles(files: Record<string, string>): Promise<void> {
     setup(JSON.stringify({ name: 'app' }));
-    for (const [file, content] of Object.entries(files)) {
-      await writeFile(join(tmpDir, file), content);
-    }
+    await Promise.all(
+      Object.entries(files).map(async ([file, content]) => {
+        await writeFile(join(tmpDir, file), content);
+      }),
+    );
   }
 
   it.each<ProjectFiles & { error: RegExp }>([

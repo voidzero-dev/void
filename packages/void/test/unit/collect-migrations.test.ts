@@ -10,9 +10,11 @@ const TMP_DIR = packageFixturePath(import.meta.dirname, '.tmp-collect-test');
 async function setup(files: Record<string, string>) {
   await rm(TMP_DIR, { recursive: true, force: true });
   await mkdir(TMP_DIR, { recursive: true });
-  for (const [name, content] of Object.entries(files)) {
-    await writeFile(join(TMP_DIR, name), content);
-  }
+  await Promise.all(
+    Object.entries(files).map(async ([name, content]) => {
+      await writeFile(join(TMP_DIR, name), content);
+    }),
+  );
 }
 
 async function cleanup() {

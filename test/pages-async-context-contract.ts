@@ -164,17 +164,13 @@ export function definePagesAsyncContextContract(fixture: PagesAsyncContextFixtur
         fileURLToPath(new URL('..', import.meta.url)),
         fixture.playground,
       ));
-      for (const path of [
-        'db',
-        'middleware',
-        'pages',
-        'public',
-        'routes',
-        'src',
-        'void.config.ts',
-      ]) {
-        await rm(join(root, path), { recursive: true, force: true });
-      }
+      await Promise.all(
+        ['db', 'middleware', 'pages', 'public', 'routes', 'src', 'void.config.ts'].map(
+          async (path) => {
+            await rm(join(root, path), { recursive: true, force: true });
+          },
+        ),
+      );
       const files = {
         'vite.config.ts': `import { ${fixture.plugin.name} } from '${fixture.plugin.module}';
 import { voidPlugin } from 'void';
@@ -183,10 +179,12 @@ export default { plugins: [voidPlugin(), ${fixture.plugin.name}()] };
         ...shared,
         ...fixture.pages,
       };
-      for (const [path, contents] of Object.entries(files)) {
-        await mkdir(dirname(join(root, path)), { recursive: true });
-        await writeFile(join(root, path), contents);
-      }
+      await Promise.all(
+        Object.entries(files).map(async ([path, contents]) => {
+          await mkdir(dirname(join(root, path)), { recursive: true });
+          await writeFile(join(root, path), contents);
+        }),
+      );
       await execFileAsync('vp', ['build'], { cwd: root, stdio: 'pipe' });
     }, 120_000);
 

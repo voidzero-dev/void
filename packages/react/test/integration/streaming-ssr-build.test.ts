@@ -30,10 +30,12 @@ export default defineConfig({ worker: { compatibility_date: '2026-02-24' } });
 `,
       'pages/index.tsx': 'export default function Home() { return <h1>Home</h1>; }',
     };
-    for (const [file, content] of Object.entries(files)) {
-      await mkdir(dirname(join(root, file)), { recursive: true });
-      await writeFile(join(root, file), content);
-    }
+    await Promise.all(
+      Object.entries(files).map(async ([file, content]) => {
+        await mkdir(dirname(join(root, file)), { recursive: true });
+        await writeFile(join(root, file), content);
+      }),
+    );
     await execAsync('vp build --configLoader native', { cwd: root, stdio: 'pipe' });
     const bundle = await workerBundleText(root);
     expect(bundle.includes('renderToReadableStream')).toBe(true);

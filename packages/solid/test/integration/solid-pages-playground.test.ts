@@ -97,9 +97,11 @@ export default function FormResultPage() {
 async function writeFormResultFixture(root: string): Promise<void> {
   const dir = join(root, 'pages/form-result');
   await mkdir(dir);
-  for (const [file, source] of Object.entries(FORM_RESULT_PAGE)) {
-    await writeFile(join(dir, file), source);
-  }
+  await Promise.all(
+    Object.entries(FORM_RESULT_PAGE).map(async ([file, source]) => {
+      await writeFile(join(dir, file), source);
+    }),
+  );
 }
 // Both server groups build and serve one isolated copy of the playground, never its source.
 let fixture: IsolatedPlayground;

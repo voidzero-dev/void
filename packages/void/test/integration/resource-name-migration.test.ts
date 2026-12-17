@@ -290,16 +290,18 @@ export default defineRoom({
       await mkdir(nodeModules);
       // Link each package to its real directory so pnpm's relative workspace
       // links do not depend on the temporary app's ancestors on Windows.
-      for (const [name, source] of [
-        ['vite-plus', join(repository, 'node_modules/vite-plus')],
-        ['void', join(repository, 'packages/void')],
-      ]) {
-        await symlink(
-          await realpath(source),
-          join(nodeModules, name),
-          process.platform === 'win32' ? 'junction' : 'dir',
-        );
-      }
+      await Promise.all(
+        [
+          ['vite-plus', join(repository, 'node_modules/vite-plus')],
+          ['void', join(repository, 'packages/void')],
+        ].map(async ([name, source]) => {
+          await symlink(
+            await realpath(source),
+            join(nodeModules, name),
+            process.platform === 'win32' ? 'junction' : 'dir',
+          );
+        }),
+      );
       await writeFile(
         join(directory, 'package.json'),
         JSON.stringify({ name: 'void-resource-name-fixture', private: true, type: 'module' }),

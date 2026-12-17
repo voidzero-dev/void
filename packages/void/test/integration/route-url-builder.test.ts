@@ -18,9 +18,11 @@ const adapterSource = (path: string) => JSON.stringify(join(packageRoot, '..', p
 const roots: Array<string> = [];
 
 afterEach(async () => {
-  for (const root of roots.splice(0)) {
-    await rm(root, { recursive: true, force: true });
-  }
+  await Promise.all(
+    roots.splice(0).map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
 });
 
 // Checked against a fixture generated with routing.typedRoutes on.
@@ -461,10 +463,12 @@ defineMiddleware(async c => c.redirect(destination));
 `,
     ...extraFiles,
   };
-  for (const [path, content] of Object.entries(files)) {
-    await mkdir(dirname(join(root, path)), { recursive: true });
-    await writeFile(join(root, path), content);
-  }
+  await Promise.all(
+    Object.entries(files).map(async ([path, content]) => {
+      await mkdir(dirname(join(root, path)), { recursive: true });
+      await writeFile(join(root, path), content);
+    }),
+  );
   await mkdir(join(root, 'node_modules'));
   await symlink(packageRoot, join(root, 'node_modules/void'), 'junction');
   await symlink(

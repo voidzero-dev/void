@@ -285,9 +285,11 @@ describe('void db migrate', () => {
 
   afterEach(async () => {
     vi.restoreAllMocks();
-    for (const root of roots.splice(0, roots.length)) {
-      await rm(root, { recursive: true, force: true });
-    }
+    await Promise.all(
+      roots.splice(0, roots.length).map(async (root) => {
+        await rm(root, { recursive: true, force: true });
+      }),
+    );
     vi.unstubAllGlobals();
     delete process.env.DATABASE_URL;
   });
@@ -595,9 +597,11 @@ describe('void db restore', () => {
 
   afterEach(async () => {
     vi.restoreAllMocks();
-    for (const root of roots.splice(0, roots.length)) {
-      await rm(root, { recursive: true, force: true });
-    }
+    await Promise.all(
+      roots.splice(0, roots.length).map(async (root) => {
+        await rm(root, { recursive: true, force: true });
+      }),
+    );
   });
 
   it('restores the configured D1 database and names the migrations the next deploy reapplies', async () => {

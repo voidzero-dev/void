@@ -279,9 +279,11 @@ async function readJsonc(path: string): Promise<Record<string, unknown>> {
 
 const roots: Array<string> = [];
 afterEach(async () => {
-  for (const root of roots.splice(0)) {
-    await rm(root, { recursive: true, force: true });
-  }
+  await Promise.all(
+    roots.splice(0).map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
 });
 
 /**

@@ -59,9 +59,11 @@ afterEach(async () => {
   delete process.env.VOID_PLATFORM_REGISTRY_DIR;
   delete process.env.VOID_PROXY_URL;
   delete process.env.VOID_TOKEN;
-  for (const directory of directories.splice(0)) {
-    await rm(directory, { force: true, recursive: true });
-  }
+  await Promise.all(
+    directories.splice(0).map(async (directory) => {
+      await rm(directory, { force: true, recursive: true });
+    }),
+  );
 });
 
 async function connect(apiUrl: string) {

@@ -21,17 +21,21 @@ const roots: Array<string> = [];
 async function fixture(files: Record<string, string>) {
   const root = await mkdtemp(join(tmpdir(), 'void-boundaries-'));
   roots.push(root);
-  for (const [path, text] of Object.entries(files)) {
-    const full = join(root, 'pages', path);
-    await mkdir(join(full, '..'), { recursive: true });
-    await writeFile(full, text);
-  }
+  await Promise.all(
+    Object.entries(files).map(async ([path, text]) => {
+      const full = join(root, 'pages', path);
+      await mkdir(join(full, '..'), { recursive: true });
+      await writeFile(full, text);
+    }),
+  );
   return root;
 }
 afterEach(async () => {
-  for (const root of roots.splice(0)) {
-    await rm(root, { recursive: true, force: true });
-  }
+  await Promise.all(
+    roots.splice(0).map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
 });
 
 describe('Pages boundary inventory', () => {

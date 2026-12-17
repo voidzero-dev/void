@@ -59,10 +59,12 @@ export default defineConfig({ output: 'static', worker: { compatibility_date: '2
       'pages/about.md': '---\ntitle: About\n---\n\n# About\n',
       ...(typeof app.files === 'function' ? app.files(root) : app.files),
     };
-    for (const [file, content] of Object.entries(files)) {
-      await mkdir(dirname(join(root, file)), { recursive: true });
-      await writeFile(join(root, file), content);
-    }
+    await Promise.all(
+      Object.entries(files).map(async ([file, content]) => {
+        await mkdir(dirname(join(root, file)), { recursive: true });
+        await writeFile(join(root, file), content);
+      }),
+    );
     // The native loader keeps the config's imports in the adapter package scope.
     await execAsync('vp build --configLoader native', { cwd: root, stdio: 'pipe' });
   } catch (error) {

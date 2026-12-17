@@ -260,14 +260,16 @@ export async function writeLiveStatusFixture(
   root: string,
   framework: PagesFramework,
 ): Promise<void> {
-  for (const [file, source] of Object.entries({
-    ...LIVE_STATUS_SERVER,
-    ...LIVE_STATUS_PAGES[framework],
-  })) {
-    const path = join(root, file);
-    await mkdir(dirname(path), { recursive: true });
-    await writeFile(path, source);
-  }
+  await Promise.all(
+    Object.entries({
+      ...LIVE_STATUS_SERVER,
+      ...LIVE_STATUS_PAGES[framework],
+    }).map(async ([file, source]) => {
+      const path = join(root, file);
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(path, source);
+    }),
+  );
 }
 
 /** Check that a page renders `void/live/client` subscription status and events in dev. */

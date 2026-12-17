@@ -2459,15 +2459,13 @@ describe('isScaffoldableEmptyProject', () => {
       ]);
       await runInitCommand(root, args);
 
-      for (const entry of [
-        'pages',
-        'public',
-        'vite.config.mts',
-        'void.config.ts',
-        '.void-wrangler.jsonc',
-      ]) {
-        await rm(join(root, entry), { recursive: true, force: true });
-      }
+      await Promise.all(
+        ['pages', 'public', 'vite.config.mts', 'void.config.ts', '.void-wrangler.jsonc'].map(
+          async (entry) => {
+            await rm(join(root, entry), { recursive: true, force: true });
+          },
+        ),
+      );
       expect(isScaffoldableEmptyProject(root)).toBe(true);
       await runInitCommand(root, args);
 
@@ -5170,11 +5168,13 @@ export default config;
       expect(mockLogInfo).toHaveBeenCalledWith(message);
       const prompts = mockConfirm.mock.calls.map(([options]) => String(options?.message));
       expect(prompts.some((prompt) => prompt.startsWith('Scaffold demo code?'))).toBe(false);
-      for (const demoFile of ['db/schema.ts', 'routes/api/posts.ts', 'src/demo.ts']) {
-        if (demoFile !== existingFile) {
-          expect(await pathExists(join(root, demoFile))).toBe(false);
-        }
-      }
+      await Promise.all(
+        ['db/schema.ts', 'routes/api/posts.ts', 'src/demo.ts'].map(async (demoFile) => {
+          if (demoFile !== existingFile) {
+            expect(await pathExists(join(root, demoFile))).toBe(false);
+          }
+        }),
+      );
       expect(drizzleGenerateCalls()).toHaveLength(0);
     } finally {
       await rm(root, { recursive: true, force: true });
@@ -5188,9 +5188,11 @@ export default config;
 
       await runInitWithDemo(root);
 
-      for (const demoFile of ['db/schema.ts', 'routes/api/posts.ts', 'src/demo.ts']) {
-        expect(await pathExists(join(root, demoFile))).toBe(true);
-      }
+      await Promise.all(
+        ['db/schema.ts', 'routes/api/posts.ts', 'src/demo.ts'].map(async (demoFile) => {
+          expect(await pathExists(join(root, demoFile))).toBe(true);
+        }),
+      );
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -5607,9 +5609,11 @@ export default config;
       expect(await initWithWorkspaceYaml(flow)).toBe(flow);
       expect(mockLogWarn).toHaveBeenCalledWith(expect.stringContaining('esbuild: true'));
     } finally {
-      for (const root of roots) {
-        await rm(root, { recursive: true, force: true });
-      }
+      await Promise.all(
+        roots.map(async (root) => {
+          await rm(root, { recursive: true, force: true });
+        }),
+      );
     }
   });
 });

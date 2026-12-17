@@ -31,24 +31,26 @@ describe.each(['node', 'cloudflare'] as const)('trailing-slash Pages on %s', (ta
         routing: { trailingSlash: true },
       }),
     );
-    for (const [directory, param, value] of [
-      ['posts', 'slug', 'hello'],
-      ['files', '...path', 'guides/intro'],
-    ]) {
-      await mkdir(join(fixture.root, 'pages', directory), { recursive: true });
-      const name = param.replace('...', '');
-      const file = join(fixture.root, 'pages', directory, `[${param}]`);
-      await writeFile(
-        `${file}.tsx`,
-        `export default function Page({ value }) { return <h1>{value}</h1>; }`,
-      );
-      await writeFile(
-        `${file}.server.ts`,
-        `export const getPrerenderPaths = () => [{ ${name}: ${JSON.stringify(value)} }];
+    await Promise.all(
+      [
+        ['posts', 'slug', 'hello'],
+        ['files', '...path', 'guides/intro'],
+      ].map(async ([directory, param, value]) => {
+        await mkdir(join(fixture.root, 'pages', directory), { recursive: true });
+        const name = param.replace('...', '');
+        const file = join(fixture.root, 'pages', directory, `[${param}]`);
+        await writeFile(
+          `${file}.tsx`,
+          `export default function Page({ value }) { return <h1>{value}</h1>; }`,
+        );
+        await writeFile(
+          `${file}.server.ts`,
+          `export const getPrerenderPaths = () => [{ ${name}: ${JSON.stringify(value)} }];
 export const loader = (c) => ({ value: c.req.param(${JSON.stringify(name)}) });
 export const action = (c) => c.json({ value: c.req.param(${JSON.stringify(name)}) });`,
-      );
-    }
+        );
+      }),
+    );
     await writeFile(
       join(fixture.root, 'pages/[...fallback].tsx'),
       'export default function Page() { return <h1>Fallback route</h1>; }',
@@ -70,9 +72,11 @@ export default defineMiddleware(async (c, next) => {
 });`,
     );
     await mkdir(join(fixture.root, 'public'), { recursive: true });
-    for (const file of ['asset.js', 'favicon.ico', 'terms.html', 'LICENSE']) {
-      await writeFile(join(fixture.root, 'public', file), 'public file');
-    }
+    await Promise.all(
+      ['asset.js', 'favicon.ico', 'terms.html', 'LICENSE'].map(async (file) => {
+        await writeFile(join(fixture.root, 'public', file), 'public file');
+      }),
+    );
     await execFileAsync('vp', ['build'], { cwd: fixture.root, stdio: 'pipe', timeout: 60_000 });
     for (const mode of ['dev', 'production']) {
       const server = await startServer((port) => {
@@ -121,16 +125,18 @@ export default defineMiddleware(async (c, next) => {
     }
   });
   it('builds directory HTML, page-data indexes and a 404 page', async () => {
-    for (const path of [
-      'index.html',
-      'about/index.html',
-      '_void/pages/about/index.json',
-      'posts/hello/index.html',
-      'files/guides/intro/index.html',
-      '404.html',
-    ]) {
-      expect(await pathExists(join(fixture.root, 'dist/client', path)), path).toBe(true);
-    }
+    await Promise.all(
+      [
+        'index.html',
+        'about/index.html',
+        '_void/pages/about/index.json',
+        'posts/hello/index.html',
+        'files/guides/intro/index.html',
+        '404.html',
+      ].map(async (path) => {
+        expect(await pathExists(join(fixture.root, 'dist/client', path)), path).toBe(true);
+      }),
+    );
     expect(await readFile(join(fixture.root, 'dist/client/about/index.html'), 'utf8')).toContain(
       'about-title',
     );

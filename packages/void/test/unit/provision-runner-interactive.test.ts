@@ -8,9 +8,11 @@ import { createDefaultRunWrangler } from '../../src/cli/provision.ts';
 
 const directories: Array<string> = [];
 afterEach(async () => {
-  for (const directory of directories.splice(0)) {
-    await rm(directory, { recursive: true, force: true });
-  }
+  await Promise.all(
+    directories.splice(0).map(async (directory) => {
+      await rm(directory, { recursive: true, force: true });
+    }),
+  );
 });
 
 // A stand-in for the operation process: it writes a result envelope unless the

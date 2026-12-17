@@ -54,9 +54,11 @@ const runNode = promisify(execFile);
 const roots: Array<string> = [];
 
 afterAll(async () => {
-  for (const root of roots) {
-    await rm(root, { recursive: true, force: true });
-  }
+  await Promise.all(
+    roots.map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
 });
 
 const messagesSchema = `import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
@@ -622,15 +624,17 @@ if (basename(import.meta.url) !== 'message.mjs') throw new Error('Wrong module U
         join(root, 'fixtures', 'not-a-driver.js'),
         "throw new Error('CLI database imports used seed aliases');\n",
       );
-      for (const name of ['seed-fixture', 'seed-value']) {
-        const directory = join(root, 'node_modules', name);
-        await mkdir(directory, { recursive: true });
-        await writeFile(
-          join(directory, 'package.json'),
-          JSON.stringify({ name, type: 'module', exports: './index.js' }),
-        );
-        await writeFile(join(directory, 'index.js'), "export const value = 'package';\n");
-      }
+      await Promise.all(
+        ['seed-fixture', 'seed-value'].map(async (name) => {
+          const directory = join(root, 'node_modules', name);
+          await mkdir(directory, { recursive: true });
+          await writeFile(
+            join(directory, 'package.json'),
+            JSON.stringify({ name, type: 'module', exports: './index.js' }),
+          );
+          await writeFile(join(directory, 'index.js'), "export const value = 'package';\n");
+        }),
+      );
       await writeFile(
         join(root, 'db', 'broken.mjs'),
         "import 'seed-fixture';\nexport const value = 1;\n",

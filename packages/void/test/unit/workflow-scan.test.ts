@@ -15,11 +15,13 @@ const definition = imports + '\nexport default defineWorkflow({ async run() {} }
 async function project(files: Record<string, string>): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), 'void-workflows-'));
   onTestFinished(async () => await rm(root, { recursive: true, force: true }));
-  for (const [name, source] of Object.entries(files)) {
-    const file = join(root, 'workflows', name);
-    await mkdir(dirname(file), { recursive: true });
-    await writeFile(file, source);
-  }
+  await Promise.all(
+    Object.entries(files).map(async ([name, source]) => {
+      const file = join(root, 'workflows', name);
+      await mkdir(dirname(file), { recursive: true });
+      await writeFile(file, source);
+    }),
+  );
   return root;
 }
 

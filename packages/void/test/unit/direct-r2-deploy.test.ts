@@ -89,9 +89,11 @@ beforeEach(async () => {
   workdir = await mkdtemp(join(tmpdir(), 'void-direct-r2-'));
   assetsDir = join(workdir, 'dist');
   await mkdir(assetsDir, { recursive: true });
-  for (const [relPath, content] of Object.entries(fixtureFiles)) {
-    await writeFile(join(assetsDir, relPath.slice(1)), content);
-  }
+  await Promise.all(
+    Object.entries(fixtureFiles).map(async ([relPath, content]) => {
+      await writeFile(join(assetsDir, relPath.slice(1)), content);
+    }),
+  );
 
   originalFetch = globalThis.fetch;
   globalThis.fetch = withPlatformDiscovery(fetchMock);

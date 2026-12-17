@@ -20,9 +20,11 @@ async function createTempProject(config: string): Promise<string> {
 }
 
 afterEach(async () => {
-  for (const root of roots.splice(0, roots.length)) {
-    await rm(root, { recursive: true, force: true });
-  }
+  await Promise.all(
+    roots.splice(0, roots.length).map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
 });
 
 describe('loadVoidConfig', () => {
@@ -61,9 +63,11 @@ describe('loadVoidConfig', () => {
     expect(loadVoidConfig(root)?.value).toEqual({ sourceDir: 'two-b' });
 
     // A truncated or foreign cache entry is ignored, not evaluated.
-    for (const file of await readdir(cache)) {
-      await writeFile(join(cache, file), 'throw new Error("stale cache entry");');
-    }
+    await Promise.all(
+      (await readdir(cache)).map(async (file) => {
+        await writeFile(join(cache, file), 'throw new Error("stale cache entry");');
+      }),
+    );
     expect(loadVoidConfig(root)?.value).toEqual({ sourceDir: 'two-b' });
   });
 

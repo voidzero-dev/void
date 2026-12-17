@@ -45,10 +45,12 @@ export const loader = defineHandler(() => ({ greeting: 'first' }));
 `,
         ...app.files,
       };
-      for (const [file, content] of Object.entries(files)) {
-        await mkdir(dirname(join(root, file)), { recursive: true });
-        await writeFile(join(root, file), content);
-      }
+      await Promise.all(
+        Object.entries(files).map(async ([file, content]) => {
+          await mkdir(dirname(join(root, file)), { recursive: true });
+          await writeFile(join(root, file), content);
+        }),
+      );
 
       const first = await build(root);
       await writeFile(

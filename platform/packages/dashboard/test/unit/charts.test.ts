@@ -176,8 +176,10 @@ describe('chart components', () => {
 
   it('never sets raw HTML', async () => {
     const dir = new URL('../../ui/components/charts/', import.meta.url);
-    for (const file of await readdir(dir)) {
-      expect(await readFile(new URL(file, dir), 'utf8')).not.toContain('dangerouslySetInnerHTML');
-    }
+    await Promise.all(
+      (await readdir(dir)).map(async (file) => {
+        expect(await readFile(new URL(file, dir), 'utf8')).not.toContain('dangerouslySetInnerHTML');
+      }),
+    );
   });
 });

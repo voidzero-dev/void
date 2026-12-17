@@ -121,9 +121,11 @@ describe('void db studio --remote (PostgreSQL)', () => {
 
   afterEach(async () => {
     vi.restoreAllMocks();
-    for (const root of roots.splice(0, roots.length)) {
-      await rm(root, { recursive: true, force: true });
-    }
+    await Promise.all(
+      roots.splice(0, roots.length).map(async (root) => {
+        await rm(root, { recursive: true, force: true });
+      }),
+    );
   });
 
   it('runs drizzle-kit studio with a private config holding the fetched database URL', async () => {
@@ -199,9 +201,11 @@ describe('void db studio --remote (D1)', () => {
 
   afterEach(async () => {
     vi.restoreAllMocks();
-    for (const root of roots.splice(0, roots.length)) {
-      await rm(root, { recursive: true, force: true });
-    }
+    await Promise.all(
+      roots.splice(0, roots.length).map(async (root) => {
+        await rm(root, { recursive: true, force: true });
+      }),
+    );
   });
 
   it('errors with a PostgreSQL/MySQL-only message for D1 and does not call writeDrizzleConfig or execFileSync', async () => {
@@ -241,9 +245,11 @@ describe('void db studio and push (local)', () => {
 
   afterEach(async () => {
     vi.restoreAllMocks();
-    for (const root of roots.splice(0, roots.length)) {
-      await rm(root, { recursive: true, force: true });
-    }
+    await Promise.all(
+      roots.splice(0, roots.length).map(async (root) => {
+        await rm(root, { recursive: true, force: true });
+      }),
+    );
   });
 
   it('local D1 studio exits when no local database exists', async () => {

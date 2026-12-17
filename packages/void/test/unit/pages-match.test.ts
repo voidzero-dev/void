@@ -25,11 +25,13 @@ let matcher: RouteMatcher;
 
 beforeAll(async () => {
   await rm(TMP, { recursive: true, force: true });
-  for (const file of PAGES) {
-    const path = join(TMP, 'pages', file);
-    await mkdir(join(path, '..'), { recursive: true });
-    await writeFile(path, 'export default function Page() { return null; }');
-  }
+  await Promise.all(
+    PAGES.map(async (file) => {
+      const path = join(TMP, 'pages', file);
+      await mkdir(join(path, '..'), { recursive: true });
+      await writeFile(path, 'export default function Page() { return null; }');
+    }),
+  );
   const scan = await scanPages(TMP);
   // oxlint-disable-next-line typescript/no-unsafe-call -- Execute the generated manifest.
   matcher = new Function(

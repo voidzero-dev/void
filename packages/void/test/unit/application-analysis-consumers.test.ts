@@ -32,11 +32,13 @@ async function project(
     'void.json': JSON.stringify(config),
     ...files,
   };
-  for (const [path, code] of Object.entries(allFiles)) {
-    const file = join(root, path);
-    await mkdir(dirname(file), { recursive: true });
-    await writeFile(file, code);
-  }
+  await Promise.all(
+    Object.entries(allFiles).map(async ([path, code]) => {
+      const file = join(root, path);
+      await mkdir(dirname(file), { recursive: true });
+      await writeFile(file, code);
+    }),
+  );
   return root;
 }
 
@@ -64,9 +66,11 @@ async function pluginConfig(root: string): Promise<Record<string, unknown>> {
 
 afterEach(async () => {
   vi.restoreAllMocks();
-  for (const root of roots.splice(0)) {
-    await rm(root, { recursive: true, force: true });
-  }
+  await Promise.all(
+    roots.splice(0).map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
 });
 
 describe('application analysis consumer parity', () => {

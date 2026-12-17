@@ -7,17 +7,21 @@ import { drizzleSnapshotProblem } from '../../scripts/drizzle-snapshot.ts';
 const temporaryDirectories: Array<string> = [];
 
 afterEach(async () => {
-  for (const directory of temporaryDirectories.splice(0)) {
-    await rm(directory, { force: true, recursive: true });
-  }
+  await Promise.all(
+    temporaryDirectories.splice(0).map(async (directory) => {
+      await rm(directory, { force: true, recursive: true });
+    }),
+  );
 });
 
 async function metaDirectory(files: Array<string>) {
   const directory = await mkdtemp(join(tmpdir(), 'void-drizzle-meta-'));
   temporaryDirectories.push(directory);
-  for (const file of files) {
-    await writeFile(join(directory, file), '{}');
-  }
+  await Promise.all(
+    files.map(async (file) => {
+      await writeFile(join(directory, file), '{}');
+    }),
+  );
   return directory;
 }
 

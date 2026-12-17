@@ -13,9 +13,11 @@ const voidDist = join(import.meta.dirname, '..', '..', 'dist');
 const roots: Array<string> = [];
 
 afterEach(async () => {
-  for (const root of roots.splice(0)) {
-    await rm(root, { recursive: true, force: true });
-  }
+  await Promise.all(
+    roots.splice(0).map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
 });
 
 const schema = `const schema = {
@@ -91,10 +93,12 @@ async function typecheck(
   const root = await mkdtemp(join(tmpdir(), 'void-room-action-types-'));
   roots.push(root);
   const routesDir = join(root, 'routes');
-  for (const [path, content] of Object.entries(routes)) {
-    await mkdir(dirname(join(routesDir, path)), { recursive: true });
-    await writeFile(join(routesDir, path), content);
-  }
+  await Promise.all(
+    Object.entries(routes).map(async ([path, content]) => {
+      await mkdir(dirname(join(routesDir, path)), { recursive: true });
+      await writeFile(join(routesDir, path), content);
+    }),
+  );
 
   const websockets = scanWebSocketRoutesSync(root, readProjectPaths(root));
   const { dts } = generateRouteTypes(
@@ -137,10 +141,12 @@ async function typecheck(
     'routes-base.d.ts': 'export {};',
     ...files,
   };
-  for (const [path, content] of Object.entries(all)) {
-    await mkdir(dirname(join(root, path)), { recursive: true });
-    await writeFile(join(root, path), content);
-  }
+  await Promise.all(
+    Object.entries(all).map(async ([path, content]) => {
+      await mkdir(dirname(join(root, path)), { recursive: true });
+      await writeFile(join(root, path), content);
+    }),
+  );
 
   const tsrs = join(
     dirname(createRequire(import.meta.url).resolve('tsrs/package.json')),

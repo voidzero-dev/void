@@ -353,9 +353,11 @@ export async function loader() {
 
   it('generates route types from scratch and queries MySQL in the built Worker', async () => {
     // The preceding dev test writes both directories, but CI builds from a clean checkout.
-    for (const directory of ['.react-router', '.void']) {
-      await rm(join(playground.root, directory), { recursive: true, force: true });
-    }
+    await Promise.all(
+      ['.react-router', '.void'].map(async (directory) => {
+        await rm(join(playground.root, directory), { recursive: true, force: true });
+      }),
+    );
     await execFileAsync('vp', ['run', 'build'], {
       cwd: playground.root,
       stdio: 'pipe',
@@ -363,14 +365,16 @@ export async function loader() {
       shell: process.platform === 'win32',
     });
     expect(await pathExists(join(playground.root, '.void/tsconfig.json'))).toBe(true);
-    for (const route of ['smoke', 'users']) {
-      expect(
-        await pathExists(
-          join(playground.root, '.react-router/types/app/routes/+types', `${route}.ts`),
-        ),
-        `The build should generate ${route} route types`,
-      ).toBe(true);
-    }
+    await Promise.all(
+      ['smoke', 'users'].map(async (route) => {
+        expect(
+          await pathExists(
+            join(playground.root, '.react-router/types/app/routes/+types', `${route}.ts`),
+          ),
+          `The build should generate ${route} route types`,
+        ).toBe(true);
+      }),
+    );
     const server = await start('preview');
     try {
       await expectUsers(server);

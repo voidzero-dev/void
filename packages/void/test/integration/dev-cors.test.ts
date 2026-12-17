@@ -11,9 +11,11 @@ const roots: Array<string> = [];
 
 afterEach(async () => {
   vi.restoreAllMocks();
-  for (const root of roots.splice(0)) {
-    await rm(root, { recursive: true, force: true });
-  }
+  await Promise.all(
+    roots.splice(0).map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
 });
 
 /** An app with the CORS middleware example from the Hono integration guide. */

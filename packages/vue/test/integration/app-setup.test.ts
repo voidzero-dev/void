@@ -170,20 +170,24 @@ import { HTTPException } from 'hono/http-exception';
 throw new HTTPException(404);
 </script><template><p>Missing page</p></template>`,
   );
-  for (const [route, headers] of [
-    ['explicit', {}],
-    ['attachment', { 'Content-Disposition': 'attachment' }],
-  ] as const) {
-    await writeFile(
-      join(pages, `setup-handler/${route}.vue`),
-      `<script setup>
+  await Promise.all(
+    (
+      [
+        ['explicit', {}],
+        ['attachment', { 'Content-Disposition': 'attachment' }],
+      ] as const
+    ).map(async ([route, headers]) => {
+      await writeFile(
+        join(pages, `setup-handler/${route}.vue`),
+        `<script setup>
 import { HTTPException } from 'hono/http-exception';
 throw new HTTPException(404, {
   res: new Response("Download", { status: 404, headers: ${JSON.stringify(headers)} }),
 });
 </script><template><p>Missing page</p></template>`,
-    );
-  }
+      );
+    }),
+  );
   await writeFile(
     join(pages, 'setup-handler/mounted.vue'),
     `<script setup>
@@ -495,16 +499,18 @@ export default function setup(app: App) {
   app.config.errorHandler = (error) => { console.error('App observed', error); };
 }`,
     );
-    for (const filename of ['status-page.vue', 'status-island.island.vue']) {
-      await writeFile(
-        join(app.root, 'pages', filename),
-        `<script setup>
+    await Promise.all(
+      ['status-page.vue', 'status-island.island.vue'].map(async (filename) => {
+        await writeFile(
+          join(app.root, 'pages', filename),
+          `<script setup>
 import { HTTPException } from 'hono/http-exception';
 if (import.meta.env.SSR) throw new HTTPException(503, { message: 'Service paused' });
 </script>
 <template><p>Unexpected success page</p></template>`,
-      );
-    }
+        );
+      }),
+    );
     const appServer = await startServer(
       (port) => spawnFixtureServer(app.root, 'dev', port),
       20_000,

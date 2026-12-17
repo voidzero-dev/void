@@ -191,9 +191,11 @@ describe('void db execute --remote (D1)', () => {
     if (originalFetch) {
       globalThis.fetch = originalFetch;
     }
-    for (const root of roots.splice(0, roots.length)) {
-      await rm(root, { recursive: true, force: true });
-    }
+    await Promise.all(
+      roots.splice(0, roots.length).map(async (root) => {
+        await rm(root, { recursive: true, force: true });
+      }),
+    );
   });
 
   it.each([false, true])(
@@ -788,9 +790,11 @@ describe('void db execute --remote (PostgreSQL)', () => {
     if (originalFetch) {
       globalThis.fetch = originalFetch;
     }
-    for (const root of roots.splice(0, roots.length)) {
-      await rm(root, { recursive: true, force: true });
-    }
+    await Promise.all(
+      roots.splice(0, roots.length).map(async (root) => {
+        await rm(root, { recursive: true, force: true });
+      }),
+    );
   });
 
   it('fetches the database URL via getDatabaseUrl and connects with it', async () => {

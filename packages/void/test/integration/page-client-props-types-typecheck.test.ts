@@ -12,9 +12,11 @@ const packages = join(import.meta.dirname, '..', '..', '..');
 const roots: Array<string> = [];
 
 afterEach(async () => {
-  for (const root of roots.splice(0)) {
-    await rm(root, { recursive: true, force: true });
-  }
+  await Promise.all(
+    roots.splice(0).map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
 });
 
 function page(pattern: string): PageDefinition {
@@ -84,10 +86,12 @@ async function typecheck(servers: Record<string, string>, check: Array<string>) 
   for (const [path, source] of Object.entries(servers)) {
     files[`pages${path}.server.ts`] = source;
   }
-  for (const [path, content] of Object.entries(files)) {
-    await mkdir(dirname(join(root, path)), { recursive: true });
-    await writeFile(join(root, path), content);
-  }
+  await Promise.all(
+    Object.entries(files).map(async ([path, content]) => {
+      await mkdir(dirname(join(root, path)), { recursive: true });
+      await writeFile(join(root, path), content);
+    }),
+  );
   const tsrs = join(
     dirname(createRequire(import.meta.url).resolve('tsrs/package.json')),
     'bin/tsrs',

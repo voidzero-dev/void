@@ -12,10 +12,12 @@ import { scanSummary } from '../helpers/security-status.ts';
 const linked = async () => await linkedProject({ slug: 'acme-web' });
 
 async function write(root: string, files: Record<string, string | Uint8Array>) {
-  for (const [path, data] of Object.entries(files)) {
-    await mkdir(join(root, path, '..'), { recursive: true });
-    await writeFile(join(root, path), data);
-  }
+  await Promise.all(
+    Object.entries(files).map(async ([path, data]) => {
+      await mkdir(join(root, path, '..'), { recursive: true });
+      await writeFile(join(root, path), data);
+    }),
+  );
 }
 
 afterEach(() => {

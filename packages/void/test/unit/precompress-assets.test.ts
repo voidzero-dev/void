@@ -10,9 +10,11 @@ import { precompressAssets } from '../../src/precompress-assets.ts';
 const tempDirs: Array<string> = [];
 
 afterEach(async () => {
-  for (const dir of tempDirs.splice(0)) {
-    await rm(dir, { recursive: true, force: true });
-  }
+  await Promise.all(
+    tempDirs.splice(0).map(async (dir) => {
+      await rm(dir, { recursive: true, force: true });
+    }),
+  );
 });
 
 async function tempDir(): Promise<string> {

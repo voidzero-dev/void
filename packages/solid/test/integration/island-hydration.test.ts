@@ -86,10 +86,12 @@ async function visitFixture(): Promise<{ visit: IslandPageVisit; close(): Promis
     join(import.meta.dirname, '../..'),
     '__tmp_island_hydration_',
   );
-  for (const [file, content] of Object.entries(files)) {
-    await mkdir(dirname(join(root, file)), { recursive: true });
-    await writeFile(join(root, file), content);
-  }
+  await Promise.all(
+    Object.entries(files).map(async ([file, content]) => {
+      await mkdir(dirname(join(root, file)), { recursive: true });
+      await writeFile(join(root, file), content);
+    }),
+  );
   try {
     const visit = await openIslandPage(root, {
       alias: { '@void/solid': join(import.meta.dirname, '../../src/runtime/index.ts') },

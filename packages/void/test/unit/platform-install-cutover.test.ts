@@ -65,9 +65,11 @@ afterEach(async () => {
       server.closeAllConnections();
     });
   }
-  for (const directory of directories.splice(0)) {
-    await rm(directory, { force: true, recursive: true });
-  }
+  await Promise.all(
+    directories.splice(0).map(async (directory) => {
+      await rm(directory, { force: true, recursive: true });
+    }),
+  );
 });
 
 type FakeVersion = {

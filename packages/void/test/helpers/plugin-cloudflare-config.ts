@@ -30,18 +30,22 @@ export async function createVoidProject(
     join(root, 'void.json'),
     JSON.stringify({ worker: { compatibility_date: '2026-02-24' }, ...voidConfig }),
   );
-  for (const [path, content] of Object.entries(files)) {
-    await mkdir(dirname(join(root, path)), { recursive: true });
-    await writeFile(join(root, path), content);
-  }
+  await Promise.all(
+    Object.entries(files).map(async ([path, content]) => {
+      await mkdir(dirname(join(root, path)), { recursive: true });
+      await writeFile(join(root, path), content);
+    }),
+  );
   return root;
 }
 
 /** Removes projects from {@link createVoidProject}; call it from `afterEach`. */
 export async function removeVoidProjects(): Promise<void> {
-  for (const dir of tempDirs.splice(0)) {
-    await rm(dir, { recursive: true, force: true });
-  }
+  await Promise.all(
+    tempDirs.splice(0).map(async (dir) => {
+      await rm(dir, { recursive: true, force: true });
+    }),
+  );
 }
 
 /**

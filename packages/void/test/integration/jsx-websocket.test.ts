@@ -28,22 +28,25 @@ describe.each(
   beforeAll(async () => {
     playground = await createIsolatedPlayground(repository, 'playground/websockets');
     const root = playground.root;
-    for (const directory of ['routes', 'pages', 'middleware']) {
-      await rm(join(root, directory), { recursive: true });
-    }
+    await Promise.all(
+      ['routes', 'pages', 'middleware'].map(async (directory) => {
+        await rm(join(root, directory), { recursive: true });
+      }),
+    );
     await writeFile(join(root, 'void.config.ts'), 'export default {};');
     await writeFile(
       join(root, 'tsconfig.json'),
       JSON.stringify({ compilerOptions: { jsx: 'react-jsx', jsxImportSource } }),
     );
-    for (const { ext, mode } of variants) {
-      await mkdir(join(root, 'routes', ext), { recursive: true });
-      for (const env of ['dev', 'prod']) {
-        const helper = mode === 'room' ? 'defineRoom' : 'defineWebSocket';
-        const send = mode === 'room' ? 'ctx.room.broadcast' : 'ctx.socket.send';
-        await writeFile(
-          join(root, 'routes', ext, `${mode}.${env}.ws.${ext}`),
-          `import * as v from 'valibot';
+    await Promise.all(
+      variants.map(async ({ ext, mode }) => {
+        await mkdir(join(root, 'routes', ext), { recursive: true });
+        for (const env of ['dev', 'prod']) {
+          const helper = mode === 'room' ? 'defineRoom' : 'defineWebSocket';
+          const send = mode === 'room' ? 'ctx.room.broadcast' : 'ctx.socket.send';
+          await writeFile(
+            join(root, 'routes', ext, `${mode}.${env}.ws.${ext}`),
+            `import * as v from 'valibot';
 import { ${helper} } from 'void/ws';
 ${jsxImportSource === 'react' ? "import { renderToStaticMarkup } from 'react-dom/server.edge';" : ''}
 function ChatMessage({ text }) { return <p data-environment="${env}">{text}</p>; }
@@ -57,9 +60,10 @@ export default ${helper}({
     await ${send}({ html: ${jsxImportSource === 'react' ? 'renderToStaticMarkup(element)' : 'element.toString()'} });
   },
 });`,
-        );
-      }
-    }
+          );
+        }
+      }),
+    );
     const { scan } = await analyzeApplication(root, { config: readConfig(root), environment });
     types = generateRouteTypes(scan, join(root, 'routes'), join(root, '.void')).dts;
     const routeTable = join(root, 'generated-routes.ts');

@@ -9,9 +9,11 @@ import { voidPlugin } from '../../src/index.ts';
 const roots: Array<string> = [];
 afterEach(async () => {
   vi.restoreAllMocks();
-  for (const root of roots.splice(0)) {
-    await rm(root, { recursive: true, force: true });
-  }
+  await Promise.all(
+    roots.splice(0).map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
 });
 
 // pnpm installs Vite once per set of peers, so the Vite that runs a build can differ from the one

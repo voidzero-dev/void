@@ -33,10 +33,12 @@ let clientMatch: (path: string) => string | null;
 
 beforeAll(async () => {
   directory = await mkdtemp(join(tmpdir(), 'void-mixed-segments-'));
-  for (const [path, content] of Object.entries(files)) {
-    await mkdir(join(directory, path, '..'), { recursive: true });
-    await writeFile(join(directory, path), content);
-  }
+  await Promise.all(
+    Object.entries(files).map(async ([path, content]) => {
+      await mkdir(join(directory, path, '..'), { recursive: true });
+      await writeFile(join(directory, path), content);
+    }),
+  );
   for (const path of ['middleware', 'client']) {
     await mkdir(join(directory, path));
   }

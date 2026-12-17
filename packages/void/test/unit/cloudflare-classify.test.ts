@@ -40,9 +40,11 @@ function classify(root: string, config: VoidConfig, options: CloudflareDeployApp
 
 afterEach(async () => {
   vi.restoreAllMocks();
-  for (const root of roots.splice(0)) {
-    await rm(root, { recursive: true, force: true });
-  }
+  await Promise.all(
+    roots.splice(0).map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
 });
 
 describe('classifyCloudflareDeployApp', () => {

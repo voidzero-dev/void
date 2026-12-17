@@ -114,11 +114,13 @@ async function installLateWorkerDeps() {
   });
   await writeLateWorkerDep('browser-only', 'export const value = "Browser value";');
   await writeLateWorkerDep('island-only', 'export const value = "Island value";');
-  for (const [file, source] of Object.entries(OPTIMIZER_PROBE_FILES)) {
-    const path = join(REACT_PAGES_ROOT, 'pages', file);
-    await mkdir(join(path, '..'), { recursive: true });
-    await writeFile(path, source);
-  }
+  await Promise.all(
+    Object.entries(OPTIMIZER_PROBE_FILES).map(async ([file, source]) => {
+      const path = join(REACT_PAGES_ROOT, 'pages', file);
+      await mkdir(join(path, '..'), { recursive: true });
+      await writeFile(path, source);
+    }),
+  );
   await writeLateWorkerDep(
     'boundary',
     `import React from 'react';
@@ -1567,9 +1569,11 @@ describe('react-pages client (dev)', () => {
       await killChild(child);
     }
     await rm(LATE_WORKER_DEPS_ROOT, { recursive: true, force: true });
-    for (const file of Object.keys(OPTIMIZER_PROBE_FILES)) {
-      await rm(join(REACT_PAGES_ROOT, 'pages', file), { force: true });
-    }
+    await Promise.all(
+      Object.keys(OPTIMIZER_PROBE_FILES).map(async (file) => {
+        await rm(join(REACT_PAGES_ROOT, 'pages', file), { force: true });
+      }),
+    );
     await rm(join(REACT_PAGES_ROOT, 'pages/optimizer-probe'), { recursive: true, force: true });
   });
 

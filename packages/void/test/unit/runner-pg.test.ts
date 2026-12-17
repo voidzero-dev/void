@@ -42,9 +42,11 @@ describe('applyPgMigrations', () => {
     ];
     try {
       await mkdir(join(root, 'meta'));
-      for (const migration of old) {
-        await writeFile(join(root, migration.name), migration.sql);
-      }
+      await Promise.all(
+        old.map(async (migration) => {
+          await writeFile(join(root, migration.name), migration.sql);
+        }),
+      );
       await writeFile(
         join(root, 'meta/_journal.json'),
         JSON.stringify({

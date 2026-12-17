@@ -666,9 +666,11 @@ describe('gen model', () => {
     expect(tsconfig.files).toEqual(
       expect.arrayContaining(['routes.d.ts', 'db.d.ts', 'queues.d.ts']),
     );
-    for (const file of tsconfig.files) {
-      expect(await pathExists(join(TMP, '.void', file)), file).toBe(true);
-    }
+    await Promise.all(
+      tsconfig.files.map(async (file) => {
+        expect(await pathExists(join(TMP, '.void', file)), file).toBe(true);
+      }),
+    );
   });
 
   it('skips existing files without overwriting', async () => {

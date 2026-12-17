@@ -217,18 +217,20 @@ describe('inferProjectBindings', () => {
 
   it('keeps unrelated hidden directories out of .well-known inference', async () => {
     const root = await createTempRoot();
-    for (const directory of [
-      'routes/.cache',
-      'routes/.well-known/.cache',
-      'routes/nested/.well-known',
-      'pages/.well-known',
-    ]) {
-      await mkdir(join(root, directory), { recursive: true });
-      await writeFile(
-        join(root, directory, 'hidden.tsx'),
-        "import { storage } from 'void/storage';",
-      );
-    }
+    await Promise.all(
+      [
+        'routes/.cache',
+        'routes/.well-known/.cache',
+        'routes/nested/.well-known',
+        'pages/.well-known',
+      ].map(async (directory) => {
+        await mkdir(join(root, directory), { recursive: true });
+        await writeFile(
+          join(root, directory, 'hidden.tsx'),
+          "import { storage } from 'void/storage';",
+        );
+      }),
+    );
     await writeFile(
       join(root, 'routes/.well-known/status.tsx'),
       "import { kv } from 'void/kv'; export const GET = () => <p>Status</p>;",

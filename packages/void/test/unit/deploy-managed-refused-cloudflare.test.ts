@@ -123,11 +123,13 @@ async function makeProject(
     'dist/ssr/index.js': 'export default {};',
     'dist/client/index.html': '<!doctype html>',
   };
-  for (const [rel, content] of Object.entries(files)) {
-    const abs = join(tmpDir, rel);
-    await mkdir(dirname(abs), { recursive: true });
-    await writeFile(abs, content);
-  }
+  await Promise.all(
+    Object.entries(files).map(async ([rel, content]) => {
+      const abs = join(tmpDir, rel);
+      await mkdir(dirname(abs), { recursive: true });
+      await writeFile(abs, content);
+    }),
+  );
   return tmpDir;
 }
 

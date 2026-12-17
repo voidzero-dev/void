@@ -77,17 +77,21 @@ beforeAll(async () => {
     window.value = [host, removed];
   `,
   );
-  for (const name of ['host scoped', 'removed']) {
-    await writeFile(join(clientRoot, name + '.svg'), `<svg><title>${name}</title></svg>`);
-  }
+  await Promise.all(
+    ['host scoped', 'removed'].map(async (name) => {
+      await writeFile(join(clientRoot, name + '.svg'), `<svg><title>${name}</title></svg>`);
+    }),
+  );
   await writeFile(
     join(clientRoot, 'client.css'),
     '@font-face { font-family: test; src: url("./client café.woff2"); } body { color: red; }',
   );
   await writeFile(join(clientRoot, 'client café.woff2'), new Uint8Array(4097));
-  for (const file of ['private', 'custom', 'uncached', 'app-settings']) {
-    await writeFile(join(clientRoot, `${file}.js`), `window.${file.replace('-', '_')} = 1;`);
-  }
+  await Promise.all(
+    ['private', 'custom', 'uncached', 'app-settings'].map(async (file) => {
+      await writeFile(join(clientRoot, `${file}.js`), `window.${file.replace('-', '_')} = 1;`);
+    }),
+  );
   await mkdir(join(clientRoot, 'public'));
   await mkdir(join(clientRoot, 'public/static'));
   await writeFile(
@@ -191,9 +195,11 @@ beforeAll(async () => {
     css: ['static/client-settings.css'],
   });
   expect(stableEntry).not.toHaveProperty('immutableFiles');
-  for (const file of [stableEntry.file, ...stableEntry.css!]) {
-    await writeFile(join(assets, file), await readFile(join(stableOutput, file)));
-  }
+  await Promise.all(
+    [stableEntry.file, ...stableEntry.css!].map(async (file) => {
+      await writeFile(join(assets, file), await readFile(join(stableOutput, file)));
+    }),
+  );
   await writeFile(
     join(assets, '.vite/manifest.json'),
     JSON.stringify({ ...manifest, stable: stableEntry }),
@@ -213,12 +219,14 @@ beforeAll(async () => {
   await mkdir(join(assets, 'files'));
   await writeFile(join(assets, 'files/open.json'), '{"static":"open"}');
   await mkdir(join(assets, 'static'), { recursive: true });
-  for (const file of ['app-settings.json', 'client.js', 'page-abcdefgh.html']) {
-    await writeFile(
-      join(assets, 'static', file),
-      file.endsWith('.html') ? '<html>asset</html>' : 'export const value = 1;',
-    );
-  }
+  await Promise.all(
+    ['app-settings.json', 'client.js', 'page-abcdefgh.html'].map(async (file) => {
+      await writeFile(
+        join(assets, 'static', file),
+        file.endsWith('.html') ? '<html>asset</html>' : 'export const value = 1;',
+      );
+    }),
+  );
   await appendFile(
     join(assets, '_headers'),
     `/${privateAsset}\n  Cache-Control: private, no-store\n/${customAsset}\n  Cache-Control: public, max-age=120\n`,
@@ -513,9 +521,11 @@ describe('native asset Worker bypass in real Workers', () => {
     bypassDirectory = await mkdtemp(join(tmpdir(), 'void-native-asset-bypass-'));
     const assets = join(bypassDirectory, 'client');
     await mkdir(join(assets, 'static', 'nested'), { recursive: true });
-    for (const file of ['client-abcdefgh.js', 'client.js', 'nested/chunk-abcdefgh.js']) {
-      await writeFile(join(assets, 'static', file), 'export const value = 1;');
-    }
+    await Promise.all(
+      ['client-abcdefgh.js', 'client.js', 'nested/chunk-abcdefgh.js'].map(async (file) => {
+        await writeFile(join(assets, 'static', file), 'export const value = 1;');
+      }),
+    );
     await writeFile(join(assets, 'favicon.ico'), 'icon');
     const chunks = ['static/client-abcdefgh.js', 'static/nested/chunk-abcdefgh.js'];
     const plan = resolveAssetWorkerBypass(
@@ -795,9 +805,11 @@ describe('native output: "static" pages in real Workers', () => {
     await mkdir(join(assets, 'assets'), { recursive: true });
     await mkdir(join(assets, '_void', 'pages'), { recursive: true });
     // `output: "static"` prerenders every page, including the ones with a loader.
-    for (const page of ['index', 'about', 'products', 'contact']) {
-      await writeFile(join(assets, `${page}.html`), `<h1>${page} file</h1>`);
-    }
+    await Promise.all(
+      ['index', 'about', 'products', 'contact'].map(async (page) => {
+        await writeFile(join(assets, `${page}.html`), `<h1>${page} file</h1>`);
+      }),
+    );
     await writeFile(join(assets, '_void/pages/about.json'), '{"component":"about"}');
     await writeFile(join(assets, 'vue.svg'), '<svg></svg>');
     // The `/proxy/*` route also answers `/proxy`, so this file must not.

@@ -59,9 +59,11 @@ afterEach(() => {
 });
 // Concurrent tests share this list, so directories are removed when the file ends.
 afterAll(async () => {
-  for (const root of roots.splice(0)) {
-    await rm(root, { recursive: true, force: true });
-  }
+  await Promise.all(
+    roots.splice(0).map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
 });
 
 // Most tests here wait for a real cf child process with their own directory and local API
@@ -133,17 +135,21 @@ it('requires a rebuild of old native artifacts without changing their files', as
     }),
     [join(worker, 'bundle/index.js')]: 'export default { fetch() { return new Response("old") } };',
   };
-  for (const [path, content] of Object.entries(files)) {
-    await writeFile(path, content);
-  }
+  await Promise.all(
+    Object.entries(files).map(async ([path, content]) => {
+      await writeFile(path, content);
+    }),
+  );
   // Dispose even if a regression unexpectedly accepts the old artifact.
   await expect(async () => {
     const prepared = await prepareCfBuildOutput(root);
     await prepared?.dispose();
   }).rejects.toThrow(/rebuild/i);
-  for (const [path, content] of Object.entries(files)) {
-    expect(await readFile(path, 'utf8')).toBe(content);
-  }
+  await Promise.all(
+    Object.entries(files).map(async ([path, content]) => {
+      expect(await readFile(path, 'utf8')).toBe(content);
+    }),
+  );
 });
 
 const nativeDeployConfig = {
@@ -698,9 +704,11 @@ it(
       'bytes.bin': Buffer.from([1, 2, 3]),
       'module.wasm': Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]),
     };
-    for (const [name, contents] of Object.entries(assets)) {
-      await writeFile(join(root, name), contents);
-    }
+    await Promise.all(
+      Object.entries(assets).map(async ([name, contents]) => {
+        await writeFile(join(root, name), contents);
+      }),
+    );
     await writeFile(join(root, 'style.css'), 'body { color: red; }');
     await writeFile(
       join(root, 'index.js'),

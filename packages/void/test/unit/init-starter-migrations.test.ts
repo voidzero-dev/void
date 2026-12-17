@@ -72,11 +72,13 @@ async function createStarterApp(
     adapterPackageSpec: 'workspace:*',
   });
 
-  for (const [filePath, content] of Object.entries(template.files)) {
-    const fullPath = join(root, filePath);
-    await mkdir(dirname(fullPath), { recursive: true });
-    await writeFile(fullPath, content);
-  }
+  await Promise.all(
+    Object.entries(template.files).map(async ([filePath, content]) => {
+      const fullPath = join(root, filePath);
+      await mkdir(dirname(fullPath), { recursive: true });
+      await writeFile(fullPath, content);
+    }),
+  );
 
   const nodeModulesDir = join(root, 'node_modules');
   await mkdir(nodeModulesDir, { recursive: true });

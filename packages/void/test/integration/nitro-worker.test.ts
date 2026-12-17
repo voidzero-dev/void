@@ -17,9 +17,11 @@ import { startFakeMySqlServer } from '../helpers/fake-mysql-server.ts';
 const roots: Array<string> = [];
 
 afterEach(async () => {
-  for (const root of roots.splice(0)) {
-    await rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
-  }
+  await Promise.all(
+    roots.splice(0).map(async (root) => {
+      await rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
+    }),
+  );
 });
 
 // Half of the integration project's test timeout, which Windows triples. A step that stops
@@ -363,13 +365,15 @@ export default defineEventHandler(() => {
       'junction',
     );
     const require = createRequire(fileURLToPath(import.meta.resolve('@cloudflare/vite-plugin')));
-    for (const dependency of ['miniflare', 'wrangler']) {
-      await symlink(
-        dirname(require.resolve(`${dependency}/package.json`)),
-        join(root, 'node_modules', dependency),
-        'junction',
-      );
-    }
+    await Promise.all(
+      ['miniflare', 'wrangler'].map(async (dependency) => {
+        await symlink(
+          dirname(require.resolve(`${dependency}/package.json`)),
+          join(root, 'node_modules', dependency),
+          'junction',
+        );
+      }),
+    );
   }
 
   const trace = createBuildTrace(root);

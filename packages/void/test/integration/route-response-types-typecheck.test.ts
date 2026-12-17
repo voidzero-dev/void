@@ -179,10 +179,12 @@ await fetch('/api/serialization', { method: 'POST', body: { name: 42 } });
   };
 
   try {
-    for (const [path, content] of Object.entries(files)) {
-      await mkdir(dirname(join(root, path)), { recursive: true });
-      await writeFile(join(root, path), content);
-    }
+    await Promise.all(
+      Object.entries(files).map(async ([path, content]) => {
+        await mkdir(dirname(join(root, path)), { recursive: true });
+        await writeFile(join(root, path), content);
+      }),
+    );
     const tsrs = join(
       dirname(createRequire(import.meta.url).resolve('tsrs/package.json')),
       'bin/tsrs',

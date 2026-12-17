@@ -39,9 +39,11 @@ async function createProjectRoot(prefix = 'void-vite-env-'): Promise<string> {
 afterEach(async () => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
-  for (const root of roots.splice(0, roots.length)) {
-    await rm(root, { recursive: true, force: true });
-  }
+  await Promise.all(
+    roots.splice(0, roots.length).map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
 });
 
 describe('voidPlugin Vite environments', () => {
@@ -196,15 +198,19 @@ describe('voidPlugin Vite environments', () => {
     await writeFile(join(root, 'void.config.ts'), "export default { sourceDir: 'src' };");
     await mkdir(join(root, 'src/routes'), { recursive: true });
     await mkdir(join(root, 'durable-objects'));
-    for (const dependency of ['route-dependency', 'durable-dependency', 'production-dependency']) {
-      const pkg = join(root, 'node_modules', dependency);
-      await mkdir(pkg, { recursive: true });
-      await writeFile(
-        join(pkg, 'package.json'),
-        JSON.stringify({ name: dependency, main: 'index.js' }),
-      );
-      await writeFile(join(pkg, 'index.js'), 'module.exports = 42;');
-    }
+    await Promise.all(
+      ['route-dependency', 'durable-dependency', 'production-dependency'].map(
+        async (dependency) => {
+          const pkg = join(root, 'node_modules', dependency);
+          await mkdir(pkg, { recursive: true });
+          await writeFile(
+            join(pkg, 'package.json'),
+            JSON.stringify({ name: dependency, main: 'index.js' }),
+          );
+          await writeFile(join(pkg, 'index.js'), 'module.exports = 42;');
+        },
+      ),
+    );
     await writeFile(
       join(root, 'src/routes/[id].ts'),
       "import value from 'route-dependency'; export const GET = () => Response.json(value);",
@@ -504,9 +510,11 @@ export default defineDurableState({ initialState: { count }, methods: { get(c) {
         exports: { './db': './db.mjs', './_env': './env.mjs', './schema-pg': './schema-pg.mjs' },
       }),
     );
-    for (const file of ['db.mjs', 'env.mjs', 'schema-pg.mjs']) {
-      await writeFile(join(installed, file), 'export {};\n');
-    }
+    await Promise.all(
+      ['db.mjs', 'env.mjs', 'schema-pg.mjs'].map(async (file) => {
+        await writeFile(join(installed, file), 'export {};\n');
+      }),
+    );
     await mkdir(join(root, 'src'));
     await writeFile(
       join(root, 'src/server.ts'),
@@ -616,9 +624,11 @@ export default defineDurableState({ initialState: { count }, methods: { get(c) {
       { type: 'module', exports: { './db': './db.mjs', './schema-pg': './schema-pg.mjs' } },
       '',
     );
-    for (const file of ['db.mjs', 'schema-pg.mjs']) {
-      await writeFile(join(root, 'node_modules/void', file), 'export {};\n');
-    }
+    await Promise.all(
+      ['db.mjs', 'schema-pg.mjs'].map(async (file) => {
+        await writeFile(join(root, 'node_modules/void', file), 'export {};\n');
+      }),
+    );
     await installPackage(
       root,
       'db-lib',
@@ -854,9 +864,11 @@ export default defineDurableState({ initialState: { count }, methods: { get(c) {
     // ES module entries outside a `type: "module"` package.
     await installPackage(root, 'module-db-lib', { module: './index.mjs', ...usesVoid }, '');
     await installPackage(root, 'mjs-db-lib', { exports: './index.mjs', ...usesVoid }, '');
-    for (const name of ['module-db-lib', 'mjs-db-lib']) {
-      await writeFile(join(root, 'node_modules', name, 'index.mjs'), '');
-    }
+    await Promise.all(
+      ['module-db-lib', 'mjs-db-lib'].map(async (name) => {
+        await writeFile(join(root, 'node_modules', name, 'index.mjs'), '');
+      }),
+    );
 
     expect(findVoidDependentPackages(root)).toEqual([
       'db-lib',
@@ -877,14 +889,18 @@ export default defineDurableState({ initialState: { count }, methods: { get(c) {
     // package.json, so the runtime's unqualified resolution finds the package.
     const store = join(root, '.yarn/cache');
     const usesVoid = { type: 'module', exports: './index.js', peerDependencies: { void: '*' } };
-    for (const [name, manifest] of [
-      ['db-lib', { ...usesVoid, dependencies: { 'inner-db-lib': '*' } }],
-      ['inner-db-lib', usesVoid],
-    ] as const) {
-      await mkdir(join(store, name), { recursive: true });
-      await writeFile(join(store, name, 'package.json'), JSON.stringify({ name, ...manifest }));
-      await writeFile(join(store, name, 'index.js'), "export { db } from 'void/db';\n");
-    }
+    await Promise.all(
+      (
+        [
+          ['db-lib', { ...usesVoid, dependencies: { 'inner-db-lib': '*' } }],
+          ['inner-db-lib', usesVoid],
+        ] as const
+      ).map(async ([name, manifest]) => {
+        await mkdir(join(store, name), { recursive: true });
+        await writeFile(join(store, name, 'package.json'), JSON.stringify({ name, ...manifest }));
+        await writeFile(join(store, name, 'index.js'), "export { db } from 'void/db';\n");
+      }),
+    );
     // Yarn's API reads a Windows path with either separator, and the crawler passes
     // forward slashes.
     const inRoot = (path: string) => normalizePath(path).startsWith(normalizePath(root));
@@ -1068,10 +1084,12 @@ export default defineDurableState({ initialState: { count }, methods: { get(c) {
         { ...manifest, peerDependencies: { void: '*' } },
         'exports.db = 1;\n',
       );
-      for (const [path, content] of Object.entries(files)) {
-        await mkdir(join(root, 'node_modules/db-lib', path, '..'), { recursive: true });
-        await writeFile(join(root, 'node_modules/db-lib', path), content);
-      }
+      await Promise.all(
+        Object.entries(files).map(async ([path, content]) => {
+          await mkdir(join(root, 'node_modules/db-lib', path, '..'), { recursive: true });
+          await writeFile(join(root, 'node_modules/db-lib', path), content);
+        }),
+      );
 
       expect(findVoidDependentPackages(root)).toEqual(found ? ['db-lib'] : []);
     },

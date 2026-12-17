@@ -194,9 +194,11 @@ it('refuses explicit static output bindings without scanning unused Durable Obje
   };`,
   );
   await mkdir(join(root, 'durable-objects'));
-  for (const name of ['counter-store.ts', 'counterStore.ts']) {
-    await writeFile(join(root, 'durable-objects', name), 'export default class Store {}');
-  }
+  await Promise.all(
+    ['counter-store.ts', 'counterStore.ts'].map(async (name) => {
+      await writeFile(join(root, 'durable-objects', name), 'export default class Store {}');
+    }),
+  );
   await expect(prepareDeployArtifact(root)).rejects.toThrow(
     "Void platforms don't support cloudflare.durable_objects binding COUNTER in void.config.ts.",
   );

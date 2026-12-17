@@ -28,10 +28,12 @@ afterEach(async () => {
   vi.unstubAllGlobals();
   // Each test stands for its own build process.
   endPagesBuild();
-  for (const root of roots.splice(0)) {
-    await chmod(root, 0o700);
-    await rm(root, { recursive: true, force: true });
-  }
+  await Promise.all(
+    roots.splice(0).map(async (root) => {
+      await chmod(root, 0o700);
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
 });
 
 describe('pagesBuildId', () => {
@@ -172,10 +174,12 @@ describe('computePagesBuildId', () => {
     const root = await createSourceFixture('export default function Page() {}\n');
     const first = buildIdOf(root, [join(root, 'dist')]);
 
-    for (const dir of ['dist', 'node_modules/pkg', '.void', '.wrangler']) {
-      await mkdir(join(root, dir), { recursive: true });
-      await writeFile(join(root, dir, 'generated.js'), 'changed\n');
-    }
+    await Promise.all(
+      ['dist', 'node_modules/pkg', '.void', '.wrangler'].map(async (dir) => {
+        await mkdir(join(root, dir), { recursive: true });
+        await writeFile(join(root, dir, 'generated.js'), 'changed\n');
+      }),
+    );
     await writeFile(join(root, '.env.local'), 'SECRET=1\n');
 
     expect(buildIdOf(root, [join(root, 'dist')])).toBe(first);
