@@ -935,20 +935,32 @@ export async function deployPlatformWorker(
         `platform: Worker ${workerName} changed concurrently during activation. The intervening deployment was restored without deleting deployment history.`,
       );
     }
-    const triggers = await stabilizeCloudflareVersionTriggers({
-      configPath,
-      knownTriggerConfigs: {
-        [uploadedVersionId]: nextTriggers,
-        ...(previousVersionId ? { [previousVersionId]: previousTriggers } : {}),
-      },
-      manageRoutes: false,
-      previousTriggerConfig: previousTriggers,
-      runWrangler: platformWorkerCommandRunner(accountId, directory, readRunner),
-      targetTriggerConfig: nextTriggers,
-      targetVersionId: uploadedVersionId,
-      workerName,
-    });
-    assertPlatformTriggerStabilization(triggers, workerName, uploadedVersionId, 'publish');
+    // A guarded create publishes the new Worker's triggers, and an activated
+    // version often keeps the triggers already live. Publish only what differs.
+    const liveTriggersMatch = options.readCloudflare
+      ? await platformWorkerLiveTriggersMatch({
+          accountId,
+          workerName,
+          desired: nextTriggers,
+          readCloudflare: options.readCloudflare,
+        })
+      : false;
+    if (!liveTriggersMatch) {
+      const triggers = await stabilizeCloudflareVersionTriggers({
+        configPath,
+        knownTriggerConfigs: {
+          [uploadedVersionId]: nextTriggers,
+          ...(previousVersionId ? { [previousVersionId]: previousTriggers } : {}),
+        },
+        manageRoutes: false,
+        previousTriggerConfig: previousTriggers,
+        runWrangler: platformWorkerCommandRunner(accountId, directory, readRunner),
+        targetTriggerConfig: nextTriggers,
+        targetVersionId: uploadedVersionId,
+        workerName,
+      });
+      assertPlatformTriggerStabilization(triggers, workerName, uploadedVersionId, 'publish');
+    }
     if (nextTraffic.customDomains.length > 0) {
       await options.publishCustomDomains(workerName, nextTraffic.customDomains);
     }

@@ -164,6 +164,33 @@ async function createFakeCloudflare() {
     workers.set(name, worker);
     return version;
   };
+  // What `triggers deploy` sets on a Worker, which a guarded create also sets.
+  type FakeQueueConsumer = {
+    queue: string;
+    max_batch_size?: number;
+    max_batch_timeout?: number;
+    max_retries?: number;
+    retry_delay?: number;
+  };
+  const triggers = new Map<
+    string,
+    {
+      crons: Array<string>;
+      workersDev: boolean;
+      previewUrls: boolean;
+      consumers: Array<FakeQueueConsumer>;
+    }
+  >();
+  const publishTriggers = (name: string, operation: CloudflareOperation) => {
+    const config = configOf(operation)!;
+    triggers.set(name, {
+      crons: ((config.triggers ?? {}) as { crons?: Array<string> }).crons ?? [],
+      workersDev: config.workers_dev === true,
+      previewUrls: config.preview_urls === true,
+      consumers:
+        ((config.queues ?? {}) as { consumers?: Array<FakeQueueConsumer> }).consumers ?? [],
+    });
+  };
   const activate = (name: string, versionId: string) => {
     const version = workers.get(name)!.versions.get(versionId)!;
     if (version.declaresScheduler) {
@@ -242,6 +269,7 @@ async function createFakeCloudflare() {
       }
       const version = storeVersion(worker!, args);
       activate(worker!, version.id);
+      publishTriggers(worker!, args);
       return ok({ versionId: version.id });
     }
     if (args.type === 'versions.upload') {
@@ -280,9 +308,61 @@ async function createFakeCloudflare() {
       return version ? ok(version) : failed('version not found');
     }
     if (args.type === 'triggers.deploy') {
+      publishTriggers(worker!, args);
       return ok();
     }
     throw new Error(`Unexpected Cloudflare operation: ${args.type}`);
+  };
+
+  // The reads that prove a Worker's live triggers already match.
+  const triggerRead = (path: string): unknown => {
+    if (/^\/accounts\/account\/workflows\?page=\d+&per_page=100$/.test(path)) {
+      return [];
+    }
+    const worker = /^\/accounts\/account\/workers\/workers\/([^/]+)$/.exec(path);
+    const schedules = /^\/accounts\/account\/workers\/scripts\/([^/]+)\/schedules$/.exec(path);
+    const consumer = /^\/accounts\/account\/queues\/q-([^/]+)\/consumers\/c-([^/]+)$/.exec(path);
+    if (worker) {
+      const name = decodeURIComponent(worker[1]);
+      const state = triggers.get(name);
+      return state
+        ? {
+            name,
+            subdomain: { enabled: state.workersDev, previews_enabled: state.previewUrls },
+            references: {
+              queues: state.consumers.map((entry) => ({
+                queue_id: `q-${entry.queue}`,
+                queue_consumer_id: `c-${name}`,
+                queue_name: entry.queue,
+              })),
+            },
+          }
+        : undefined;
+    }
+    if (schedules) {
+      const state = triggers.get(decodeURIComponent(schedules[1]));
+      return state ? { schedules: state.crons.map((cron) => ({ cron })) } : undefined;
+    }
+    if (consumer) {
+      const name = decodeURIComponent(consumer[2]);
+      const entry = triggers
+        .get(name)
+        ?.consumers.find((candidate) => candidate.queue === decodeURIComponent(consumer[1]));
+      return entry
+        ? {
+            type: 'worker',
+            script_name: name,
+            queue_name: entry.queue,
+            settings: {
+              batch_size: entry.max_batch_size ?? 10,
+              max_wait_time_ms: (entry.max_batch_timeout ?? 5) * 1000,
+              max_retries: entry.max_retries ?? 3,
+              retry_delay: entry.retry_delay ?? 0,
+            },
+          }
+        : undefined;
+    }
+    return undefined;
   };
 
   const create =
@@ -390,6 +470,10 @@ async function createFakeCloudflare() {
     },
     // The Workers API reads the installer sends through its own client.
     request: async <T>(path: string): Promise<T> => {
+      const live = triggerRead(path);
+      if (live !== undefined) {
+        return live as T;
+      }
       const match =
         /^\/accounts\/account\/workers\/scripts\/([^/]+)\/(deployments|versions\/(.+))$/.exec(path);
       const entry = match ? workers.get(decodeURIComponent(match[1])) : undefined;
@@ -458,6 +542,10 @@ async function createFakeCloudflare() {
       failCreate = kind;
     },
     created: (kind: string) => [...(named.get(kind)?.keys() ?? [])],
+    liveCrons: (name: string) => triggers.get(name)?.crons,
+    clearLiveCrons: (name: string) => {
+      triggers.get(name)!.crons = [];
+    },
     kv,
     planningClient,
     secretUploads,
@@ -1182,6 +1270,33 @@ it('records every resource that was created when another create fails, and resum
   expect(recorded(resumed.manifest, 'kv-namespace').sort()).toEqual(cloud.created('kv').sort());
 });
 
+it('publishes triggers only for a Worker whose live triggers differ', async () => {
+  const cloud = await createFakeCloudflare();
+  const runtime = resolvePlatformRuntime();
+  const installed = await runInstall(cloud, null, {
+    runtime: {
+      ...runtime,
+      manifestSha256: '0'.repeat(64),
+      manifest: { ...runtime.manifest, platformVersion: '1.15.0' },
+    },
+  });
+  const { apiWorker } = installed.manifest.deployment.resources;
+  const crons = cloud.liveCrons(apiWorker);
+  expect(crons?.length).toBeGreaterThan(0);
+  cloud.clearLiveCrons(apiWorker);
+  const mark = cloud.commands.length;
+
+  await runInstall(cloud, installed.manifest);
+
+  const published = cloud.commands
+    .slice(mark)
+    .filter((command) => command.args.type === 'triggers.deploy')
+    .map((command) => command.worker);
+  // The first activation restores the API Worker's crons; nothing else differs.
+  expect(published).toEqual([apiWorker]);
+  expect(cloud.liveCrons(apiWorker)).toEqual(crons);
+});
+
 // What a run costs on Cloudflare: Worker uploads, provider commands (each
 // launches the operation process and the Cloudflare CLI), and API calls.
 function cloudflareWork(
@@ -1237,18 +1352,18 @@ it('counts the Cloudflare work of a fresh install and an upgrade', async () => {
     uploads: 10,
     activations: 5,
     providerReads: 0,
-    processLaunches: 50,
+    processLaunches: 30,
     peakParallelUploads: 2,
-    apiCalls: 174,
+    apiCalls: 200,
     checkpointWrites: 28,
   });
   expect(upgrade).toEqual({
     uploads: 9,
     activations: 9,
     providerReads: 0,
-    processLaunches: 56,
+    processLaunches: 36,
     peakParallelUploads: 2,
-    apiCalls: 214,
+    apiCalls: 237,
     checkpointWrites: 23,
   });
 });
