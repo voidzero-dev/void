@@ -23,7 +23,8 @@ export async function createTestPostgres(): Promise<PGlite> {
 /**
  * A PGlite database as the installer's `pg` connection sees PostgreSQL: `pg`
  * sends a query without values over the simple protocol, which runs several
- * statements. This returns the last statement's result.
+ * statements. For several statements `pg` returns an array with one result
+ * each; the installer reads none of those, so this returns only the last.
  */
 export function pgQueryConnection(database: PGlite) {
   return {
