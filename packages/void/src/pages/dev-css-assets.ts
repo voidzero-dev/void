@@ -1,7 +1,7 @@
 import { isRecord } from '@void/deploy-core';
 import { join } from 'pathslash';
 import { normalizePath, parseSync } from 'vite';
-import type { EnvironmentModuleNode, Plugin, ViteDevServer } from 'vite';
+import type { EnvironmentModuleNode, Plugin, TransformResult, ViteDevServer } from 'vite';
 import { Buffer } from '../cli/node-buffer.ts';
 import { staticModuleReferences } from '../shared/module-references.ts';
 import type { DevCssAsset } from './types.ts';
@@ -13,15 +13,13 @@ const DEV_CSS_ASSET_GUARD_VALUE = 'pages-css';
 
 type DevCssRootPhases = Array<Array<string>>;
 
-type OrderedEdgeStore = {
-  version: number;
-  set(importer: string, edges: Array<string>): void;
-  getForNode(node: EnvironmentModuleNode): Array<string> | undefined;
-};
-
 const CSS_REQUEST_RE = /\.(?:css|scss|sass|less|styl|stylus|pcss|postcss)(?:$|[?#])/;
 const STYLE_QUERY_RE = /[?&](?:vue|svelte|island-style)\b.*[?&]type=style\b|[?&]type=style\b/;
 const CSS_BYPASS_RE = /[?&](?:raw|url|worker|sharedworker)\b/;
+// Vite's own URL query patterns (`removeTimestampQuery`, `removeImportQuery`).
+const TIMESTAMP_QUERY_RE = /(\?|&)t=\d{13}(?:&|$)/;
+const IMPORT_QUERY_RE = /(\?|&)import=?(?:&|$)/;
+const TRAILING_SEPARATOR_RE = /[?&]$/;
 const SKIPPABLE_VIRTUAL_URL_RE =
   /^(?:\/@id\/__x00__)?virtual:void-client-(?:browser|worker)(?:$|[?#])/;
 
@@ -81,6 +79,11 @@ function isCssRequest(url: string): boolean {
 
 function isOptimizedDepUrl(url: string): boolean {
   return normalizePath(url).startsWith('/node_modules/.vite/deps/');
+}
+
+/** The HMR client that import analysis injects; it carries no page CSS. */
+function isViteClientUrl(url: string): boolean {
+  return url.startsWith('/@vite/');
 }
 
 function isSkippableVirtualUrl(url: string): boolean {
@@ -165,100 +168,105 @@ export function extractInlineCss(code: string): string {
   return result.css;
 }
 
-function createOrderedEdgeStore(root: string): OrderedEdgeStore {
-  let version = 0;
-  const byKey = new Map<string, Array<string>>();
+/**
+ * Turns an import URL in code Vite serves back into the module URL that the module graph and
+ * `transformRequest` use, as Vite's own request handling does: without `base` and the `?t=`
+ * and `?import` queries that import analysis adds for the browser.
+ */
+function servedUrlToModuleUrl(url: string, base: string): string {
+  const devBase = base.endsWith('/') ? base : base + '/';
+  const path = url === base ? '/' : url.startsWith(devBase) ? url.slice(devBase.length - 1) : url;
+  return path
+    .replace(TIMESTAMP_QUERY_RE, '$1')
+    .replace(TRAILING_SEPARATOR_RE, '')
+    .replace(IMPORT_QUERY_RE, '$1')
+    .replace(TRAILING_SEPARATOR_RE, '');
+}
 
-  const aliasesForId = (id: string): Array<string> => {
-    const normalized = normalizePath(id);
-    const aliases = new Set<string>([normalized, normalizeDevCssUrl(normalized, root)]);
-    if (normalized.startsWith('/@id/__x00__')) {
-      aliases.add(normalized.replace('/@id/__x00__', '\0'));
+type DevCssCollection = {
+  assets: Array<DevCssAsset>;
+  /** Each module the collection read, with the transform result it read. */
+  inputs: Map<EnvironmentModuleNode, TransformResult | null>;
+};
+
+/** Vite replaces or clears a module's transform result whenever the module is invalidated. */
+function isCollectionCurrent(collection: DevCssCollection): boolean {
+  for (const [node, result] of collection.inputs) {
+    if (result === null || node.transformResult !== result) {
+      return false;
     }
-    return [...aliases];
-  };
-
-  return {
-    get version() {
-      return version;
-    },
-    set(importer, edges) {
-      version++;
-      for (const key of aliasesForId(importer)) {
-        byKey.set(key, edges);
-      }
-    },
-    getForNode(node) {
-      const keys = [node.url, node.id].filter(
-        (value): value is string => typeof value === 'string',
-      );
-      for (const key of keys) {
-        const direct = byKey.get(normalizePath(key));
-        if (direct) {
-          return direct;
-        }
-        const url = normalizeDevCssUrl(key, root);
-        const byUrl = byKey.get(url) ?? byKey.get(normalizeRequestUrl(url));
-        if (byUrl) {
-          return byUrl;
-        }
-      }
-
-      const staticUrls = (node as EnvironmentModuleNode & { staticImportedUrls?: Set<string> })
-        .staticImportedUrls;
-      return staticUrls ? [...staticUrls] : undefined;
-    },
-  };
+  }
+  return true;
 }
 
 class DevCssProvider {
-  private readonly cache = new Map<string, Array<DevCssAsset>>();
-  private graphVersion = 0;
+  private readonly cache = new Map<string, DevCssCollection>();
+  private readonly staticImportUrls = new WeakMap<TransformResult, Array<string>>();
 
   constructor(
     private server: ViteDevServer,
     private root: string,
-    private edgeStore: OrderedEdgeStore,
   ) {}
 
-  invalidate(): void {
-    this.graphVersion++;
-    this.cache.clear();
+  /** Static imports and re-exports in the code Vite serves, in source order, as module URLs. */
+  private readStaticImportUrls(
+    node: EnvironmentModuleNode,
+    result: TransformResult,
+  ): Array<string> | undefined {
+    const cached = this.staticImportUrls.get(result);
+    if (cached) {
+      return cached;
+    }
+    let parsed: ReturnType<typeof parseSync>;
+    try {
+      // Import analysis has already compiled the module and rewritten its specifiers to URLs.
+      parsed = parseSync(node.id ?? node.url, result.code, { lang: 'js' });
+    } catch {
+      return undefined;
+    }
+    if (parsed.errors.length > 0) {
+      return undefined;
+    }
+    const urls = staticModuleReferences(parsed, result.code)
+      // Local imports are root-relative URLs; external and data: URLs stay as authored.
+      .filter(({ source }) => source.startsWith('/') && !source.startsWith('//'))
+      .map(({ source }) => servedUrlToModuleUrl(source, this.server.config.base));
+    this.staticImportUrls.set(result, urls);
+    return urls;
   }
 
   async collect(rootPhases: DevCssRootPhases): Promise<Array<DevCssAsset>> {
     const normalizedPhases = rootPhases.map((phase) =>
       phase.map((root) => normalizeDevCssUrl(root, this.root)),
     );
-    const cacheKey = JSON.stringify({
-      roots: normalizedPhases,
-      graphVersion: this.graphVersion,
-      edgeVersion: this.edgeStore.version,
-    });
+    const cacheKey = JSON.stringify(normalizedPhases);
     const cached = this.cache.get(cacheKey);
-    if (cached) {
-      return cached;
+    if (cached && isCollectionCurrent(cached)) {
+      return cached.assets;
     }
+    this.cache.delete(cacheKey);
 
     const environment = this.server.environments.client;
     const graph = environment.moduleGraph;
-    const seen = new Set<EnvironmentModuleNode>();
+    const inputs: DevCssCollection['inputs'] = new Map();
+    // A failed transform leaves nothing to check the cached result against.
+    let cacheable = true;
     const seenCssUrls = new Set<string>();
     const cssUrls: Array<string> = [];
     const cssViteDevIds = new Map<string, string>();
     const transformedCss = new Map<string, string>();
 
-    const addByUrl = async (rawUrl: string): Promise<void> => {
-      const url = normalizeDevCssUrl(rawUrl, this.root);
-      if (isOptimizedDepUrl(url)) {
+    const addByUrl = async (url: string): Promise<void> => {
+      if (isOptimizedDepUrl(url) || isViteClientUrl(url)) {
         return;
       }
       const requestUrl = normalizeRequestUrl(url);
-      let result: { code: string } | null | undefined;
+      let result: TransformResult | null;
       try {
         result = await environment.transformRequest(requestUrl);
       } catch (error) {
         if (!isSkippableVirtualUrl(url)) {
+          cacheable = false;
           this.server.config.logger.warnOnce(
             `[void] Skipping dev CSS traversal for ${url}: ${error instanceof Error ? error.message : String(error)}`,
           );
@@ -269,25 +277,28 @@ class DevCssProvider {
         (await graph.getModuleByUrl(url)) ??
         (requestUrl !== url ? await graph.getModuleByUrl(requestUrl) : undefined);
       if (node) {
-        await visit(node, result?.code);
+        await visit(node, node.transformResult ?? result);
       }
     };
 
-    const visit = async (node: EnvironmentModuleNode, transformedCode?: string): Promise<void> => {
-      if (seen.has(node)) {
+    const visit = async (
+      node: EnvironmentModuleNode,
+      result: TransformResult | null,
+    ): Promise<void> => {
+      if (inputs.has(node)) {
         return;
       }
-      seen.add(node);
 
       if (isCssRequest(node.url)) {
+        inputs.set(node, node.transformResult);
         if (!seenCssUrls.has(node.url)) {
           seenCssUrls.add(node.url);
           cssUrls.push(node.url);
         }
-        if (transformedCode) {
+        if (result?.code) {
           let output: ReturnType<typeof parseCssOutput> | undefined;
           try {
-            output = parseCssOutput(transformedCode);
+            output = parseCssOutput(result.code);
           } catch {
             // Some CSS-like modules only become extractable with ?inline.
           }
@@ -304,8 +315,9 @@ class DevCssProvider {
       if (isOptimizedDepUrl(node.url)) {
         return;
       }
+      inputs.set(node, node.transformResult);
 
-      const staticUrls = this.edgeStore.getForNode(node);
+      const staticUrls = result ? this.readStaticImportUrls(node, result) : undefined;
       if (!staticUrls) {
         this.server.config.logger.warnOnce(
           `[void] Missing ordered static import metadata for ${node.url}; skipping broad dev CSS traversal.`,
@@ -342,17 +354,20 @@ class DevCssProvider {
           css: extractInlineCss(result.code),
         });
       } catch (error) {
+        cacheable = false;
         this.server.config.logger.warnOnce(
           `[void] Skipping dev CSS asset for ${url}: ${error instanceof Error ? error.message : String(error)}`,
         );
       }
     }
 
-    this.cache.set(cacheKey, assets);
-    if (this.cache.size > 100) {
-      const oldest = this.cache.keys().next().value;
-      if (oldest) {
-        this.cache.delete(oldest);
+    if (cacheable) {
+      this.cache.set(cacheKey, { assets, inputs });
+      if (this.cache.size > 100) {
+        const oldest = this.cache.keys().next().value;
+        if (oldest) {
+          this.cache.delete(oldest);
+        }
       }
     }
     return assets;
@@ -405,7 +420,6 @@ function getInternalDevOrigin(server: ViteDevServer): string {
 }
 
 export function pagesDevCssAssetsPlugin(root: string, token: string): Array<Plugin> {
-  const edgeStore = createOrderedEdgeStore(root);
   let viteServer: ViteDevServer | null = null;
 
   return [
@@ -522,11 +536,7 @@ export async function getVoidPagesDevCss(request, env, payload) {
 
       configureServer(server) {
         viteServer = server;
-        const provider = new DevCssProvider(server, root, edgeStore);
-        const invalidate = () => provider.invalidate();
-        server.watcher.on('add', invalidate);
-        server.watcher.on('change', invalidate);
-        server.watcher.on('unlink', invalidate);
+        const provider = new DevCssProvider(server, root);
 
         server.middlewares.use(async (req, res, next) => {
           if (!req.url) {
@@ -575,39 +585,6 @@ export async function getVoidPagesDevCss(request, env, payload) {
             res.end(JSON.stringify({ assets: [] }));
           }
         });
-      },
-    },
-    {
-      name: 'void:pages-dev-css-static-edges',
-      apply: 'serve',
-      enforce: 'post',
-
-      async transform(code, id) {
-        if (this.environment?.name !== 'client') {
-          return;
-        }
-        if (id.includes('/node_modules/.vite/')) {
-          return;
-        }
-        let parsed: ReturnType<typeof parseSync>;
-        try {
-          // Client transforms have already compiled TS, JSX, and framework components.
-          parsed = parseSync(id, code, { lang: 'js' });
-          if (parsed.errors.length > 0) {
-            return;
-          }
-        } catch {
-          return;
-        }
-        const edges: Array<string> = [];
-        for (const { source } of staticModuleReferences(parsed, code)) {
-          const resolved = await this.resolve(source, id, { skipSelf: true });
-          if (resolved?.id) {
-            edges.push(normalizeDevCssUrl(resolved.id, root));
-          }
-        }
-        edgeStore.set(id, edges);
-        return;
       },
     },
   ];
