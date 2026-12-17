@@ -1,20 +1,20 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { build } from 'vite';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import { DEFAULT_WORKER_COMPAT_DATE } from '../../../../../packages/void/src/shared/browser-compat.ts';
+import {
+  buildSandboxWorkers,
+  convertV4MiniflareOptions,
+  Miniflare,
+  root,
+} from './sandbox-workers.ts';
 
 // The Sandbox lifecycle lives in the shared `SandboxContainer`, so native
 // Workers (`VoidPlatformSandbox`) and the managed platform controller must
 // behave the same. Every case here runs against both, through the SDK an app
 // imports, with only the container itself stubbed.
 
-const root = join(import.meta.dirname, '..', '..', '..', '..', '..');
-// Reuse the core SDK's declared Miniflare test dependency.
-const require = createRequire(join(root, 'packages/void/package.json'));
-const { Miniflare, convertV4MiniflareOptions } = await import(require.resolve('miniflare'));
 const temporary = mkdtempSync(join(tmpdir(), 'void-sandbox-lifecycle-'));
 const source = (path: string) => JSON.stringify(join(root, path));
 type TestSocket = WebSocket & { accept(): void };
@@ -550,28 +550,7 @@ import { handle } from './handler.ts';
 export default { fetch: handle };
 `,
   );
-  for (const name of ['native', 'controller', 'managed', 'legacy']) {
-    await build({
-      configFile: false,
-      logLevel: 'silent',
-      resolve: {
-        alias: {
-          'void/_sandbox-container': join(root, 'packages/void/src/runtime/sandbox/container.ts'),
-        },
-      },
-      ssr: { noExternal: true },
-      build: {
-        ssr: join(temporary, `${name}.ts`),
-        outDir: temporary,
-        emptyOutDir: false,
-        target: 'esnext',
-        rollupOptions: {
-          external: [/^cloudflare:/, /^node:/],
-          output: { entryFileNames: `${name}.mjs`, codeSplitting: false },
-        },
-      },
-    });
-  }
+  await buildSandboxWorkers(temporary, ['native', 'controller', 'managed', 'legacy']);
   // Each Worker runs on the compatibility date it deploys with: a native app on
   // Void's default, older than the one that answers WebSocket closes itself.
   const worker = {
