@@ -651,8 +651,9 @@ describe('project CI credential ownership', () => {
         env,
       );
       expect(missingResponse.status).toBe(404);
+      // project-tokens.ts moves to coded errors with the platform token change.
       expect(await missingResponse.json()).toEqual({
-        error: 'project_not_found',
+        error: 'project not found',
         message: expect.any(String),
       });
     }
