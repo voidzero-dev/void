@@ -213,7 +213,73 @@ describe.each(['native', 'managed'] as const)('%s Sandbox lifecycle', (target) =
       starts: [first.id, second.id],
       running: true,
     });
-    expect(await call(`/has/reseed/${snapshot}`)).toBe(false);
+    // Kept until the next idle stop replaces it.
+    expect(await call(`/has/reseed/${snapshot}`)).toBe(target === 'managed');
+  });
+
+  it('starts from a snapshot option that changed while the sandbox ran', async () => {
+    const first = (await call('/snapshot/running-a')) as { id: string };
+    const second = (await call('/snapshot/running-b')) as { id: string };
+    await call(`/idle-run/running-reseed/${first.id}`);
+    // The running container keeps the old files; its idle snapshot does too.
+    expect(await call(`/idle-run/running-reseed/${second.id}`)).toEqual({
+      starts: [first.id],
+      running: true,
+    });
+    await call('/idle/running-reseed');
+    expect(await call(`/idle-run/running-reseed/${second.id}`)).toEqual({
+      starts: [first.id, second.id],
+      running: true,
+    });
+  });
+
+  it('keeps the idle snapshot across a call that passes no snapshot option', async () => {
+    const seed = (await call('/snapshot/kept-source')) as { id: string };
+    await call(`/idle-run/kept/${seed.id}`);
+    const { snapshot } = (await call('/idle/kept')) as { snapshot: string };
+    await call('/idle-options/kept');
+    expect(await call(`/idle-run/kept/${seed.id}`)).toEqual({
+      starts: [seed.id, snapshot],
+      running: true,
+    });
+  });
+
+  it('keeps the idle snapshot when initialization fails after it restored', async () => {
+    await call('/idle-run/flaky');
+    const { snapshot } = (await call('/idle/flaky')) as { snapshot: string };
+    await call('/fail-init/flaky');
+    expect(await call('/idle-run/flaky')).toMatchObject({
+      error: expect.any(String),
+      starts: [null, snapshot],
+      running: false,
+    });
+    // The next request retries the same snapshot.
+    expect(await call('/idle-run/flaky')).toEqual({
+      starts: [null, snapshot, snapshot],
+      running: true,
+    });
+    expect(await call(`/has/flaky/${snapshot}`)).toBe(target === 'managed');
+  });
+
+  it('keeps running when the app uses the sandbox while its idle snapshot is taken', async () => {
+    const { running, taken } = (await call('/idle-busy/busy-idle')) as {
+      running: boolean;
+      taken: number;
+    };
+    expect(running).toBe(true);
+    // The snapshot is kept for the stop that comes later.
+    expect(await call(`/has/busy-idle/snap-${taken}`)).toBe(target === 'managed');
+  });
+
+  it('takes and stores no idle snapshot without snapshotOnIdle', async () => {
+    const result = (await call('/idle-off/plain-idle')) as {
+      running: boolean;
+      starts: Array<string | null>;
+      taken: number;
+      keys: Array<string>;
+    };
+    expect(result).toMatchObject({ running: false, starts: [null, null], taken: 0 });
+    expect(result.keys.filter((key) => /Snapshot|Seed|Discard/.test(key))).toEqual([]);
   });
 });
 
@@ -237,7 +303,9 @@ beforeAll(async () => {
 // The container both targets drive. Module state is per isolate.
 // A container outlives a restart of its Durable Object, so whether it runs
 // is kept here rather than on the object.
-export const platform = { snapshots: new Map(), taken: 0, broken: new Set(), running: new Set() };
+export const platform = {
+  snapshots: new Map(), taken: 0, broken: new Set(), running: new Set(), failInit: new Set(),
+};
 const exited = (code) => ({
   pid: 1, stdin: null, stdout: null, stderr: null, exitCode: Promise.resolve(code),
   output: async () => ({ exitCode: code, stdout: new ArrayBuffer(0), stderr: new ArrayBuffer(0) }),
@@ -253,10 +321,12 @@ export function stubbed(Base, envFor = (env) => env) {
     #sockets = new Set();
     #native = {
       running: false, images: { default: 'custom' },
+      // A snapshot that no longer restores, as after an image change, never
+      // comes up: the container stops, and exec finds nothing running.
       start: (options) => {
         this.#booted = options.containerSnapshot?.id;
         this.starts.push(this.#booted ?? null);
-        this.#native.running = true;
+        this.#native.running = !platform.broken.has(this.#booted);
       },
       // Stopping a container drops its TCP connections.
       destroy: async () => {
@@ -265,13 +335,17 @@ export function stubbed(Base, envFor = (env) => env) {
         this.#sockets.clear();
       },
       setInactivityTimeout: async () => { this.timeouts++; },
-      snapshotContainer: async ({ name } = {}) => ({
-        id: 'snap-' + ++platform.taken,
-        size: 1024,
-        ...(name && { name }),
-      }),
+      snapshotContainer: async ({ name } = {}) => {
+        // A slow snapshot: the app can use the sandbox while it's taken.
+        if (this.ctx.id.name?.startsWith('busy')) {
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        return { id: 'snap-' + ++platform.taken, size: 1024, ...(name && { name }) };
+      },
       exec: async (argv) => {
-        if (argv[0] === 'sh' && platform.broken.has(this.#booted)) return exited(1);
+        if (!this.#native.running) throw new Error('The container is not running.');
+        // Initialization fails once in a container that came up.
+        if (argv[0] === 'sh' && platform.failInit.delete(this.ctx.id.name)) return exited(1);
         // A slow boot: initialization outlasts an alarm.
         if (argv[0] === 'sh' && this.ctx.id.name?.startsWith('slow')) {
           await new Promise((resolve) => setTimeout(resolve, 200));
@@ -368,6 +442,9 @@ export function stubbed(Base, envFor = (env) => env) {
     record() { return { starts: this.starts, running: this.#native.running }; }
     counts() { return { options: this.writes.__voidSandboxOptions ?? 0, timeouts: this.timeouts }; }
     totalWrites() { return Object.values(this.writes).reduce((sum, count) => sum + count, 0); }
+    writtenKeys() { return Object.keys(this.writes); }
+    snapshotsTaken() { return platform.taken; }
+    failInitialization() { platform.failInit.add(this.ctx.id.name); }
     closesSeen() { return this.closes; }
     breakSnapshot(id) { platform.broken.add(id); }
     // As a redeploy or runtime restart does: memory, and every hold, is lost.
@@ -532,8 +609,43 @@ export async function handle(request, env) {
       snapshotOnIdle: true,
       ...(value && { snapshot: value }),
     });
-    await sandbox.run(['true']);
+    try {
+      await sandbox.run(['true']);
+    } catch (error) {
+      return Response.json({ error: error.name, ...(await probe.record()) });
+    }
     return Response.json(await probe.record());
+  }
+  // A call site that passes other options, without running anything.
+  if (route === 'idle-options') {
+    await getSandbox(id, { inactivityTimeoutMs: 1, snapshotOnIdle: true });
+    return Response.json(null);
+  }
+  if (route === 'fail-init') return Response.json((await probe.failInitialization()) ?? null);
+  if (route === 'idle-busy') {
+    const sandbox = await getSandbox(id, { inactivityTimeoutMs: 1, snapshotOnIdle: true });
+    await sandbox.run(['true']);
+    const idle = probe.idle();
+    await wait(50);
+    // The app starts work, and waits for it, while the snapshot is taken.
+    const process = await sandbox.exec(['sleep', 'infinity']);
+    const exit = process.exitCode.catch(() => {});
+    const { running } = await idle;
+    void exit;
+    return Response.json({ running, taken: await probe.snapshotsTaken() });
+  }
+  if (route === 'idle-off') {
+    const sandbox = await getSandbox(id, { inactivityTimeoutMs: 1 });
+    const before = await probe.snapshotsTaken();
+    await sandbox.run(['true']);
+    const { running } = await probe.idle();
+    await getSandbox(id, { inactivityTimeoutMs: 1 }).then((again) => again.run(['true']));
+    return Response.json({
+      running,
+      starts: (await probe.record()).starts,
+      taken: (await probe.snapshotsTaken()) - before,
+      keys: await probe.writtenKeys(),
+    });
   }
   return new Response('Not found', { status: 404 });
 }
@@ -587,6 +699,9 @@ export class SandboxService extends Service {
   breakSnapshot(id, snapshot) { return this.env.SANDBOX.getByName(id).breakSnapshot(snapshot); }
   restart(id) { return this.env.SANDBOX.getByName(id).restart(); }
   hasSnapshot(id, snapshot) { return this.env.SANDBOX.getByName(id).hasSnapshot(snapshot); }
+  writtenKeys(id) { return this.env.SANDBOX.getByName(id).writtenKeys(); }
+  snapshotsTaken(id) { return this.env.SANDBOX.getByName(id).snapshotsTaken(); }
+  failInitialization(id) { return this.env.SANDBOX.getByName(id).failInitialization(); }
 }
 `,
   );

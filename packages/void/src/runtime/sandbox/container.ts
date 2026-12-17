@@ -275,8 +275,13 @@ const RELAY_BACKLOG_BYTES = 16 * 1024 * 1024;
 const utf8 = new TextEncoder();
 const OPTIONS_KEY = '__voidSandboxOptions';
 const ACTIVITY_KEY = '__voidSandboxActivity';
-// The snapshot `snapshotOnIdle` took before the last idle stop.
+// The snapshot `snapshotOnIdle` took before the last idle stop, with the
+// `snapshot` option its files descend from.
 const IDLE_SNAPSHOT_KEY = '__voidSandboxIdleSnapshot';
+type SandboxIdleSnapshot = { id: string; seed?: string };
+// The `snapshot` option the running container started from. It can change
+// while the container runs; an idle snapshot descends from this one.
+const SEED_KEY = '__voidSandboxSeed';
 // Snapshots this sandbox stopped using whose discard failed, retried later.
 const DISCARD_KEY = '__voidSandboxDiscard';
 // Whether output the app reads counts as use, as well as what holds the
@@ -344,11 +349,13 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
   #lastActivity: number | undefined;
   #savedActivity: number | undefined;
   #run: SandboxRun = {};
+  #seed: string | undefined;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.#ready = ctx.blockConcurrencyWhile(async () => {
       this.#options = (await ctx.storage.get<SandboxOptions>(OPTIONS_KEY)) ?? {};
+      this.#seed = await ctx.storage.get<string>(SEED_KEY);
       // After a restart the stored time is the best record of use: the alarm
       // saves the time while anything holds the sandbox, so it trails the
       // lost one by at most one alarm. A restart has ended every hold.
@@ -382,13 +389,8 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
     if (sameSandboxOptions(this.#options, options)) {
       return;
     }
-    const reseeded = this.#options.snapshot !== options.snapshot;
     this.#options = { ...options };
     await this.ctx.storage.put(OPTIONS_KEY, this.#options);
-    // The idle snapshot descends from the old `snapshot`; a new one replaces it.
-    if (reseeded) {
-      await this.#dropIdleSnapshot();
-    }
     if (this.container.running) {
       await this.container.setInactivityTimeout(this.#backstopMs);
     }
@@ -662,19 +664,20 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
   }
   /**
    * The snapshot a start restores. With `snapshotOnIdle`, the last idle
-   * snapshot wins: it descends from the `snapshot` option, which only seeds
-   * the first start. An idle snapshot that isn't allowed now, as after an
-   * image change, is skipped but kept, so the next idle stop replaces it and
-   * it stops counting toward the platform's limits.
+   * snapshot wins when it descends from the current `snapshot` option, which
+   * then only seeds the first start. One from another `snapshot`, or that
+   * isn't allowed now, as after an image change, is skipped but kept: the
+   * next idle stop replaces it, and `getSandbox()` calls that pass other
+   * options in between don't lose it.
    */
   async #startSnapshot(): Promise<{ id: string; idle: boolean } | undefined> {
-    const idle = this.#options.snapshotOnIdle
-      ? await this.ctx.storage.get<string>(IDLE_SNAPSHOT_KEY)
-      : undefined;
-    if (idle && (await this.allowSnapshot(idle))) {
-      return { id: idle, idle: true };
-    }
     const explicit = this.#options.snapshot;
+    const idle = this.#options.snapshotOnIdle
+      ? await this.ctx.storage.get<SandboxIdleSnapshot>(IDLE_SNAPSHOT_KEY)
+      : undefined;
+    if (idle && idle.seed === explicit && (await this.allowSnapshot(idle.id))) {
+      return { id: idle.id, idle: true };
+    }
     if (!explicit) {
       return undefined;
     }
@@ -707,10 +710,19 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
     if (epoch !== this.#epoch) {
       throw new Error('Sandbox startup was cancelled.');
     }
+    if (!this.container.running && this.#seed !== this.#options.snapshot) {
+      this.#seed = this.#options.snapshot;
+      await (this.#seed === undefined
+        ? this.ctx.storage.delete(SEED_KEY)
+        : this.ctx.storage.put(SEED_KEY, this.#seed));
+    }
     try {
       await this.#boot(epoch, snapshot?.id);
     } catch (error) {
-      if (!snapshot || epoch !== this.#epoch) {
+      // Only a container that didn't come up from the snapshot means the
+      // snapshot didn't restore. Any other failure, such as initialization
+      // timing out, keeps the snapshot for the next start to retry.
+      if (!snapshot || epoch !== this.#epoch || this.container.running) {
         throw error;
       }
       // A snapshot the app asked for must not quietly become an empty
@@ -772,18 +784,20 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
     await this.#retryDiscards();
     try {
       const epoch = this.#epoch;
-      const previous = await this.ctx.storage.get<string>(IDLE_SNAPSHOT_KEY);
-      const snapshot = await this.takeSnapshot({ name: 'void-idle' }, previous);
+      const previous = await this.ctx.storage.get<SandboxIdleSnapshot>(IDLE_SNAPSHOT_KEY);
+      // The runtime deletes the snapshot this one replaces, where it can.
+      const snapshot = await this.takeSnapshot({ name: 'void-idle' }, previous?.id);
       // The app destroyed the sandbox while the snapshot was taken, so its
       // files must not come back on the next start.
       if (epoch !== this.#epoch) {
         await this.#discard(snapshot.id);
         return;
       }
-      await this.ctx.storage.put(IDLE_SNAPSHOT_KEY, snapshot.id);
-      if (previous && previous !== snapshot.id) {
-        await this.#discard(previous);
+      const idle: SandboxIdleSnapshot = { id: snapshot.id };
+      if (this.#seed !== undefined) {
+        idle.seed = this.#seed;
       }
+      await this.ctx.storage.put(IDLE_SNAPSHOT_KEY, idle);
     } catch (error) {
       console.warn('[void/sandbox] idle snapshot failed; stopping without one', error);
     }
@@ -791,11 +805,11 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
 
   /** Stops restoring the idle snapshot and discards it. */
   async #dropIdleSnapshot(): Promise<void> {
-    const idle = await this.ctx.storage.get<string>(IDLE_SNAPSHOT_KEY);
+    const idle = await this.ctx.storage.get<SandboxIdleSnapshot>(IDLE_SNAPSHOT_KEY);
     if (idle) {
       // The pointer goes first: a sandbox must never restore files it dropped.
       await this.ctx.storage.delete(IDLE_SNAPSHOT_KEY);
-      await this.#discard(idle);
+      await this.#discard(idle.id);
     }
   }
 
