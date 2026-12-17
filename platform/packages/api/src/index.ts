@@ -755,9 +755,12 @@ async function runScheduledMaintenance(
     );
   }
 
-  await reconcileProjectCleanupJobs(db, env).catch((error: unknown) =>
-    console.error('[scheduled] project cleanup retry failed:', error),
-  );
+  // A stepped job that made progress ends by itself; failed retries wait for the hourly cron.
+  await reconcileProjectCleanupJobs(db, env)
+    .then((continues) => {
+      fastTier.unfinished ||= continues;
+    })
+    .catch((error: unknown) => console.error('[scheduled] project cleanup retry failed:', error));
   // A presigned module PUT can land after teardown removed its project's store.
   await sweepOrphanWorkerModuleStores(env.STATIC_ASSETS_R2, env.ROUTING, db).catch(
     (error: unknown) => console.error('[scheduled] worker module store sweep failed', error),
