@@ -152,8 +152,9 @@ export function resolveCliCommand(root: CliCommand, argv: ReadonlyArray<string>)
       rest.push(arg);
     } else if (arg.startsWith('-') && arg !== '-') {
       const types = optionTypes(command, arg.split('=', 1)[0]);
-      if (arg.startsWith('--') && types.size === 0) {
-        // No command below takes it, so report it before a following value reads as a command.
+      // No command below takes it, so report it before a following value reads as a command.
+      // `--json` also picks the error format, so `void db --json` still asks for a command.
+      if (arg.startsWith('--') && arg !== '--json' && types.size === 0) {
         throw new Error(`${path[0] ?? 'cli'}: Unknown option '${arg.split('=', 1)[0]}'.`);
       }
       rest.push(arg);

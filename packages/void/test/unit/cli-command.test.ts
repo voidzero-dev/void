@@ -92,6 +92,7 @@ describe('parseCliArgs', () => {
 
   it('reports an unknown option before its value can read as a subcommand name', () => {
     expect(() => parse('group', '--since', '1d')).toThrow("group: Unknown option '--since'.");
+    expect(() => parse('group', '--json')).toThrow('group: Usage: void group <add>.');
     expect(() => parse('group', '--since=1d', 'add', 'a')).toThrow(
       "group: Unknown option '--since'.",
     );
