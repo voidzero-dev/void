@@ -30,7 +30,11 @@ import { readAuthSettings, readEnabledLoginConnections } from './auth/configurat
 import { purgeExpiredOAuthRequests } from './auth/oauth.ts';
 import { BuildManager, BuildManagerLarge } from './build-manager.ts';
 import { BuildScheduler } from './build-scheduler.ts';
-import { capabilityMiddleware, getPlatformCapabilities } from './capabilities.ts';
+import {
+  capabilityMiddleware,
+  deployCapabilities,
+  getPlatformCapabilities,
+} from './capabilities.ts';
 import { CronScheduler } from './cron-scheduler.ts';
 import {
   createDb,
@@ -548,12 +552,10 @@ const app = new Hono<ApiEnv>()
       d1ReadReplication: true,
       browserRun: true,
       originalSources: true,
-      flagship: getPlatformCapabilities(context.env).flagship === true,
-      images: getPlatformCapabilities(context.env).images === true,
-      artifacts: getPlatformCapabilities(context.env).artifacts === true,
       // Manifest v10: placement, subrequest limits, version metadata and a named Workers AI binding.
       workerSettings: true,
-      workersAi: getPlatformCapabilities(context.env).ai === true,
+      // flagship, images, artifacts and workersAi: one field per PLATFORM_FEATURES deployCapability.
+      ...deployCapabilities(context.env),
       migrationProtocolVersion: 2,
       supportedClassifierVersions: [1],
     }),

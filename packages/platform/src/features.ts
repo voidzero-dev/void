@@ -14,6 +14,9 @@ export type PlatformFeatureFlag = Readonly<{
   maintenanceDescription: string;
 }>;
 
+/** A field of the API's deploy `/capabilities` response that reports a capability. */
+export type PlatformDeployCapability = 'artifacts' | 'flagship' | 'images' | 'workersAi';
+
 /** A permission group on the token-creation page, by its key in Cloudflare's dashboard. */
 export type PlatformTokenPermission = Readonly<{ key: string; type: 'edit' | 'read' | 'purge' }>;
 
@@ -55,7 +58,7 @@ export type PlatformFeature = PlatformDeploymentEntry &
     /** Permission groups the runtime token needs while the feature is on. */
     runtimeTokenPermissions?: ReadonlyArray<PlatformTokenPermission>;
     /** The field of the API's deploy `/capabilities` response that reports the capability. */
-    deployCapability?: string;
+    deployCapability?: PlatformDeployCapability;
   }>;
 
 /** A deployment manifest setting that is not a capability but moves the schema version. */
@@ -97,7 +100,7 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
     runtimeTokenPermissions: [{ key: 'ssl_and_certificates', type: 'edit' }],
   },
   email: {
-    label: 'platform email',
+    label: 'email',
     default: false,
     hosted: true,
     schemaVersion: 1,
