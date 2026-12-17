@@ -107,6 +107,14 @@ export const VoidHeader = {
     direction: 'request',
     public: false,
   },
+  /** The managed app names the sandbox for its platform controller. */
+  SandboxId: {
+    name: 'x-void-sandbox-id',
+    next: 'Void-Sandbox-Id',
+    level: 'asserted',
+    direction: 'request',
+    public: false,
+  },
   /** The Worker names the container port for its Sandbox Durable Object. */
   SandboxPort: {
     name: 'x-void-sandbox-port',
