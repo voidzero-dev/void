@@ -115,7 +115,11 @@ export function listDirectoryFiles(dir: string): Array<string> {
 
 /** Whether `dir` is a directory (or a link to one). */
 export function isSourceDirectory(dir: string): boolean {
-  return entriesOf(toSlash(dir)) !== null;
+  const normalized = toSlash(dir);
+  // Unwatched, one stat is cheaper than listing the directory.
+  return treeFor(normalized)
+    ? entriesOf(normalized) !== null
+    : statSync(normalized, { throwIfNoEntry: false })?.isDirectory() === true;
 }
 
 /** Whether a glob without `dot: true` would skip `path`: one of its segments starts with `.`. */
@@ -131,7 +135,10 @@ export function isWatchedSource(path: string): boolean {
 /** Whether `path` is a file (or a link to one), answered from the watched tree when there is one. */
 export function isSourceFile(path: string): boolean {
   const normalized = toSlash(path);
-  return entriesOf(dirname(normalized))?.get(basename(normalized)) === 'file';
+  // Unwatched, one stat is cheaper than listing the directory, which a build does per page.
+  return treeFor(normalized)
+    ? entriesOf(dirname(normalized))?.get(basename(normalized)) === 'file'
+    : statSync(normalized, { throwIfNoEntry: false })?.isFile() === true;
 }
 
 /** A link to a directory is followed with a guard against cycles, so tell the two apart. */
