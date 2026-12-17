@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import { DEFAULT_WORKER_COMPAT_DATE } from '../../../../../packages/void/src/shared/browser-compat.ts';
+import { SANDBOX_CONTROLLER_COMPATIBILITY_DATE } from '../../src/constants.ts';
 import {
   buildSandboxWorkers,
   convertV4MiniflareOptions,
@@ -151,10 +152,6 @@ describe.each(['native', 'managed'] as const)('%s Sandbox lifecycle', (target) =
     });
   });
 
-  it('rejects a snapshot whose id the app could not pass back', async () => {
-    expect(await call('/snapshot-error/odd')).toBe('SandboxUnavailableError');
-  });
-
   it('rejects with SandboxUnavailableError when a requested snapshot no longer restores', async () => {
     const snapshot = (await call('/snapshot/gone-source')) as { id: string };
     await call(`/break/gone-source/${snapshot.id}`);
@@ -214,8 +211,7 @@ export function stubbed(Base, envFor = (env) => env) {
       },
       setInactivityTimeout: async () => { this.timeouts++; },
       snapshotContainer: async ({ name } = {}) => ({
-        // A runtime id the app couldn't pass back to getSandbox().
-        id: (this.ctx.id.name?.startsWith('odd') ? 'snap ' : 'snap-') + ++platform.taken,
+        id: 'snap-' + ++platform.taken,
         size: 1024,
         ...(name && { name }),
       }),
@@ -442,10 +438,6 @@ export async function handle(request, env) {
     const sandbox = await getSandbox(id);
     return Response.json(await sandbox.snapshot({ name: 'base' }));
   }
-  if (route === 'snapshot-error') {
-    const sandbox = await getSandbox(id);
-    return Response.json(await sandbox.snapshot().then(() => null, (error) => error.name));
-  }
   if (route === 'restore') {
     const sandbox = await getSandbox(id, { snapshot: value });
     await sandbox.run(['true']);
@@ -575,7 +567,7 @@ export default { fetch: handle };
           ...worker,
           name: 'controller',
           // The date provisioning uploads the controller with.
-          compatibilityDate: '2026-09-01',
+          compatibilityDate: SANDBOX_CONTROLLER_COMPATIBILITY_DATE,
           scriptPath: join(temporary, 'controller.mjs'),
           durableObjects: { SANDBOX: { className: 'Managed', useSQLite: true } },
         },

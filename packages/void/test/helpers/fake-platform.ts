@@ -12,6 +12,7 @@ import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { DEPLOY_UPLOAD_URLS_BATCH_LIMIT } from '@void/deploy-core';
 import { Buffer } from '../../src/cli/node-buffer.ts';
 
 /** A deploy event as the platform streams it. The CLI validates the shape. */
@@ -36,6 +37,8 @@ export type FakePlatformScenario = {
   conflict?: FakeRunningDeployment;
   /** Delay for each direct-to-R2 upload. */
   uploadDelayMs?: number;
+  /** The project has no assets yet, so preflight reports every asset as new. */
+  firstDeploy?: true;
   /**
    * The API stops answering this long after the deploy stream opens: the stream sends
    * nothing and event polling gets 503, until `durationMs` later.
@@ -535,7 +538,7 @@ export async function startFakePlatform(options: FakePlatformOptions): Promise<F
       const paths = Object.keys(body.assetManifest);
       assetTotal = paths.length;
       // Arbitrary: a third of the assets are new, like a redeploy where most files are unchanged.
-      const needed = paths.filter((_, index) => index % 3 === 0);
+      const needed = scenario.firstDeploy ? paths : paths.filter((_, index) => index % 3 === 0);
       return sendJson(res, 200, {
         needed,
         total: paths.length,
@@ -546,6 +549,12 @@ export async function startFakePlatform(options: FakePlatformOptions): Promise<F
       const body = JSON.parse((await readBody(req)).toString()) as {
         assets: Array<{ blake3: string }>;
       };
+      // The platform presigns a limited number of assets per request.
+      if (body.assets.length > DEPLOY_UPLOAD_URLS_BATCH_LIMIT) {
+        return sendJson(res, 400, {
+          error: `assets[] has ${body.assets.length} entries, exceeds the ${DEPLOY_UPLOAD_URLS_BATCH_LIMIT} per-request limit`,
+        });
+      }
       const urls: Record<string, { url: string; headers: Record<string, string> }> = {};
       for (const asset of body.assets) {
         urls[asset.blake3] = { url: `${origin}/__r2/assets/${asset.blake3}`, headers: {} };

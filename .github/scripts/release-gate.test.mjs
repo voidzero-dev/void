@@ -55,7 +55,7 @@ function fixture(published = false) {
   const names = ['Verified packages 42'];
   for (const os of ['ubuntu-latest', 'macos-latest']) {
     for (const pm of os === 'macos-latest' ? ['npm+pnpm'] : ['npm', 'pnpm']) {
-      for (const target of ['react', 'vue', 'svelte', 'solid', 'vite-plus']) {
+      for (const target of ['react', 'vue', 'svelte', 'solid']) {
         names.push('Packed (' + os + ', ' + pm + ', ' + target + ')');
       }
     }

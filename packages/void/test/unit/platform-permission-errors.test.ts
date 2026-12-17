@@ -16,6 +16,7 @@ const owner = 'Only the project owner';
 const reader = 'project membership (reader or higher)';
 
 describe('PlatformClient permission errors', () => {
+  const asset = { blake3: 'aabbccdd', md5: '11223344', size: 17, contentType: 'text/plain' };
   const cases: Array<[string, (client: PlatformClient) => Promise<unknown>, string]> = [
     ['list secrets', (c) => c.listSecrets(project), collaborator],
     ['set secret', (c) => c.setSecret(project, 'NAME', 'private-value'), collaborator],
@@ -33,7 +34,7 @@ describe('PlatformClient permission errors', () => {
     ['rollback', (c) => c.rollback(project, 'deploy_1'), collaborator],
     ['cancel', (c) => c.cancelDeployment(project, 'deploy_1'), collaborator],
     ['purge', (c) => c.purgeCache(project), collaborator],
-    ['upload URLs', (c) => c.requestUploadUrls(project, []), collaborator],
+    ['upload URLs', (c) => c.requestUploadUrls(project, [asset]), collaborator],
     ['prerender credential', (c) => c.createPrerenderToken(project), collaborator],
     ['team roster', (c) => c.listProjectMembers(project), reader],
     ['team invitation list', (c) => c.listProjectInvitations(project), admin],

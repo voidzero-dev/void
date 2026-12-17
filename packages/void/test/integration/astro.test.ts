@@ -33,6 +33,57 @@ async function readWranglerConfig(root: string): Promise<WranglerFixtureConfig> 
   ) as WranglerFixtureConfig;
 }
 
+it('builds the Astro Worker from the config that void init sets up', async () => {
+  const playground = await createIsolatedPlayground(ROOT, PLAYGROUND);
+  const { root } = playground;
+  const init = async () => {
+    const cli = join(ROOT, 'packages/void/dist/cli/cli.mjs');
+    await execFileAsync(process.execPath, [cli, 'init', '--deploy', 'none', '--no-install'], {
+      cwd: root,
+      stdio: 'pipe',
+    });
+    return await Promise.all(
+      ['astro.config.mjs', 'package.json'].map((file) => readFile(join(root, file), 'utf8')),
+    );
+  };
+  try {
+    await writeFile(
+      join(root, 'astro.config.mjs'),
+      "import { defineConfig } from 'astro/config';\n\nexport default defineConfig({});\n",
+    );
+    // A new app asks for Astro with a caret range, and has no adapter yet.
+    const read = async (file: string) =>
+      JSON.parse(await readFile(join(root, file), 'utf8')) as Record<string, unknown>;
+    const astro = String((await read('node_modules/astro/package.json')).version);
+    const dependencies = { astro: `^${astro}` };
+    await writeFile(
+      join(root, 'package.json'),
+      JSON.stringify({ ...(await read('package.json')), dependencies }, null, 2),
+    );
+    const setup = await init();
+    expect(setup[0].match(/voidPlugin\(\)/g)).toHaveLength(1);
+    expect(await init()).toEqual(setup);
+    await execFileAsync(
+      process.execPath,
+      [join(root, 'node_modules/astro/bin/astro.mjs'), 'build'],
+      {
+        cwd: root,
+        stdio: 'pipe',
+        env: { ...process.env, ASTRO_DISABLE_UPDATE_CHECK: 'true', VOID_INSPECTOR_PORT: 'false' },
+      },
+    );
+    expect(await pathExists(join(root, 'dist/server/entry.mjs'))).toBe(true);
+    // The Worker has the bindings of void.config.ts only if the adapter reads the generated file.
+    const worker = JSON.parse(
+      await readFile(join(root, 'dist/server/wrangler.json'), 'utf8'),
+    ) as WranglerFixtureConfig;
+    expect(worker.d1_databases?.map((database) => database.binding)).toContain('DB');
+    expect(worker.kv_namespaces?.map((namespace) => namespace.binding)).toContain('KV');
+  } finally {
+    await playground.cleanup();
+  }
+});
+
 describe('playground/astro dev', async () => {
   const sourceGitignorePath = join(ROOT, PLAYGROUND, '.gitignore');
   const sourceGitignore = await readFile(sourceGitignorePath, 'utf8');

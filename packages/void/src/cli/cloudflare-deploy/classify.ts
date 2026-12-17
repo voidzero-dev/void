@@ -14,10 +14,11 @@ import { WRANGLER_CONFIG_FILES } from '../../shared/wrangler-config-files.ts';
 import { validateSsrEntry } from '../../ssr/entry.ts';
 import { FRAMEWORK_WORKFLOWS_ERROR } from '../../workflows/platform.ts';
 import { CANDIDATE_FILE } from '../cloudflare-candidate.ts';
+import { hasConfiguredVoidWorkerRoutingRules } from '../deploy-artifact-validation.ts';
 import { log } from '../deploy-helpers.ts';
 import { deriveWorkerName } from '../deploy-resources.ts';
 import { getErrorMessage } from '../output.ts';
-import { detectPreset, hasBackendFiles, isStaticAppType } from '../preset.ts';
+import { detectPreset, hasBackendFiles, isStaticAppType, usesWorkerEntry } from '../preset.ts';
 import {
   LATEST_KNOWN_COMPAT_DATE,
   syncWranglerDurableObjects,
@@ -60,7 +61,7 @@ export function classifyCloudflareDeployApp(
   // Infer a static preset only when neither the config nor a framework determines
   // the app type, just as in the static deployment path.
   const staticPreset =
-    framework || configuredAppType
+    framework || configuredAppType || voidConfig.cloudflare?.main
       ? null
       : detectPreset(root, { dir: options.dir, spa: options.spa });
   if (staticPreset || isStaticAppType(configuredAppType) || options.dir || options.spa) {
@@ -74,11 +75,20 @@ export function classifyCloudflareDeployApp(
     );
   }
 
+  if (
+    usesWorkerEntry(application) &&
+    (hasConfiguredVoidWorkerRoutingRules(voidConfig.routing) || voidConfig.routing?.alwaysUseHttps)
+  ) {
+    return unsupported(
+      'deploy: cloudflare.main owns the request handler. Move Void routing rules and HTTPS redirects into your Worker or Cloudflare zone.',
+    );
+  }
+
   if (framework && application.workflows.length > 0) {
     return unsupported(FRAMEWORK_WORKFLOWS_ERROR);
   }
 
-  if (!framework && !hasBackendFiles(root)) {
+  if (!framework && !voidConfig.cloudflare?.main && !hasBackendFiles(root)) {
     return unsupported(
       [
         'deploy: --platform cloudflare found no Void backend to deploy.',

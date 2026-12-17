@@ -381,11 +381,6 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
   }
   protected async takeSnapshot(options: SandboxSnapshotOptions): Promise<SandboxSnapshot> {
     const { id, size, name } = await this.container.snapshotContainer(options);
-    // Apps pass the id back to `getSandbox()` and `deleteSandboxSnapshot()`,
-    // which accept only ids this check does.
-    if (!isSandboxSnapshotId(id)) {
-      throw new Error('VOID_SANDBOX_unavailable');
-    }
     return { id, size, ...(name === undefined ? {} : { name }) };
   }
 
@@ -493,6 +488,11 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
         }
         const data = event.data as string | ArrayBuffer;
         to.send(data);
+        // The backlog includes the frame just sent. Measure it only near the
+        // limit, since encoding every text frame costs a copy.
+        if (to.bufferedAmount <= RELAY_BACKLOG_BYTES) {
+          return;
+        }
         const size = typeof data === 'string' ? utf8.encode(data).byteLength : data.byteLength;
         if (to.bufferedAmount - size > RELAY_BACKLOG_BYTES) {
           end(from, to, 1013, 'Sandbox WebSocket peer is too slow.');

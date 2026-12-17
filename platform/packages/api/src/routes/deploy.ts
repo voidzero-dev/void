@@ -1,3 +1,4 @@
+import { DEPLOY_ASSET_LIMIT, DEPLOY_UPLOAD_URLS_BATCH_LIMIT } from '@void/deploy-core';
 import { sql as drizzleSql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
@@ -11,7 +12,6 @@ import { requireActiveDeployAccess } from '../deploy/recovery.ts';
 import {
   CLOUDFLARE_WORKER_SIZE_LIMIT_BYTES,
   HEX_32_REGEX,
-  MAX_UPLOAD_URLS_BATCH,
   moduleContentType,
   originalSourcesProblem,
   workerUploadModulesProblem,
@@ -162,10 +162,10 @@ app.post('/:id/deploy/upload-urls', async (context) => {
   if (!Array.isArray(body.assets)) {
     return context.json({ error: 'request body must include an `assets` array' }, 400);
   }
-  if (body.assets.length > MAX_UPLOAD_URLS_BATCH) {
+  if (body.assets.length > DEPLOY_UPLOAD_URLS_BATCH_LIMIT) {
     return context.json(
       {
-        error: `assets[] has ${body.assets.length} entries, exceeds the ${MAX_UPLOAD_URLS_BATCH} per-request limit`,
+        error: `assets[] has ${body.assets.length} entries, exceeds the ${DEPLOY_UPLOAD_URLS_BATCH_LIMIT} per-request limit`,
       },
       400,
     );
@@ -939,7 +939,7 @@ app.post('/:id/deploy/preflight', async (context) => {
   // copy. Provider asset deduplication and historical KV placement are not
   // evidence that the current serving store has these bytes.
   const valid =
-    total <= MAX_UPLOAD_URLS_BATCH &&
+    total <= DEPLOY_ASSET_LIMIT &&
     Object.values(assetManifest).every(
       (entry) =>
         entry &&

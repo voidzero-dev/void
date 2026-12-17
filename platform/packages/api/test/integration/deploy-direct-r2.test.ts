@@ -8,6 +8,7 @@
  *   - `POST /:id/deploy` (Content-Type: application/json) — manifest-only
  *     deploy whose asset bytes are already in R2 from prior direct PUTs.
  */
+import { DEPLOY_UPLOAD_URLS_BATCH_LIMIT } from '@void/deploy-core';
 import { eq, sql } from 'drizzle-orm';
 import {
   describe,
@@ -682,6 +683,46 @@ describe('POST /projects/:id/deploy (JSON mode — direct-to-R2)', () => {
       '/index.html': `!${indexHash}`,
       '/assets/style.css': `!${cssHash}`,
     });
+  });
+
+  // An app may list more assets than one upload-urls request presigns; the CLI
+  // presigns them in several requests and deploys them together.
+  it('static deploy with more assets than one upload-urls request reaches live', async () => {
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id, 'jm-static-many');
+    mockCfApi();
+    const count = DEPLOY_UPLOAD_URLS_BATCH_LIMIT + 1;
+    const assetManifest: Record<string, { blake3: string; md5: string; size: number }> = {};
+    for (let index = 0; index < count; index++) {
+      const bytes = new TextEncoder().encode(`<svg id="${index}"/>`);
+      const blake3 = HASH(0x10_00_00 + index);
+      await stageAssetInR2(env.STATIC_ASSETS_R2, project.id, blake3, bytes);
+      assetManifest[`/icons/${index}.svg`] = {
+        blake3,
+        md5: MD5(0x20_00_00 + index),
+        size: bytes.byteLength,
+      };
+    }
+
+    const res = await app.fetch(
+      new Request(`http://localhost/projects/${project.id}/deploy`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${user.jwt}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          manifest: v2Manifest({ type: 'spa' }),
+          assetManifest,
+          source: null,
+          commit: null,
+          preflight: null,
+        }),
+      }),
+      env,
+    );
+
+    expect(res.status).toBe(200);
+    const events = await readAllEvents(res);
+    const done = events.find((e) => isEvent(e, 'done')) as unknown as { assets: number };
+    expect(done.assets).toBe(count);
   });
 
   // Regression: a successful static deploy must opportunistically sweep

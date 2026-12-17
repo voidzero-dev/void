@@ -9,6 +9,7 @@ import {
   resolveCloudflareStaticPreset,
   resolveCloudflareVoidStaticPreset,
 } from '../../src/cli/deploy-cloudflare-static.ts';
+import { usesWorkerEntry } from '../../src/cli/preset.ts';
 import { syncWranglerDurableObjects } from '../../src/cli/wrangler.ts';
 import type { VoidConfig } from '../../src/config.ts';
 
@@ -48,10 +49,26 @@ afterEach(async () => {
 });
 
 describe('classifyCloudflareDeployApp', () => {
-  it('selects a Worker for an app whose only backend is a Workflow', async () => {
-    const root = await project();
-    await writeFile(join(root, 'package.json'), JSON.stringify({ devDependencies: { vite: '*' } }));
-    await addWorkflow(root);
+  it('keeps generated auth when an app has a Cloudflare main and no routes', () => {
+    const root = project();
+    const config = { cloudflare: { main: 'worker.ts' }, auth: {} };
+    expect(usesWorkerEntry(analyzeApplicationSync(root, { config }))).toBe(false);
+  });
+
+  it.each([{ alwaysUseHttps: true }, { redirects: { '/old': '/' } }])(
+    'rejects Void routing settings owned by an existing Worker (%o)',
+    (routing) => {
+      expect(classify(project(), { cloudflare: { main: 'worker.ts' }, routing })).toMatchObject({
+        supported: false,
+        reason: expect.stringContaining('routing'),
+      });
+    },
+  );
+
+  it('selects a Worker for an app whose only backend is a Workflow', () => {
+    const root = project();
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ devDependencies: { vite: '*' } }));
+    addWorkflow(root);
 
     expect(resolveCloudflareStaticPreset(root, {}, {})).toBeNull();
     expect(classify(root, {})).toEqual({ supported: true });

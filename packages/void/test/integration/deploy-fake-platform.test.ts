@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
+import { DEPLOY_UPLOAD_URLS_BATCH_LIMIT } from '@void/deploy-core';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 import { pathExists } from '../../../../test/path-exists.ts';
 import { deployTimingsPath, readDeployHistory } from '../../src/cli/deploy-timings.ts';
@@ -95,6 +96,30 @@ it('deploys a static site to the fake platform', async () => {
   expect(paths).toContain(`POST /projects/${fake.projectId}/deploy`);
   expect([...paths].some((request) => request.startsWith('PUT /__r2/assets/'))).toBe(true);
 });
+
+it('uploads more assets than the platform presigns in one request', async () => {
+  const { fake, site } = await linkFakePlatform({
+    ...successScenario(),
+    firstDeploy: true,
+    uploadDelayMs: 0,
+  });
+  const count = DEPLOY_UPLOAD_URLS_BATCH_LIMIT + 1;
+  for (let index = 0; index < count; index++) {
+    writeFileSync(join(site, `icon-${index}.svg`), `<svg id="${index}"/>\n`);
+  }
+
+  await runDeploy(root, { dir: site, skipBuild: true });
+
+  expect(stripVTControlCharacters(output.output())).toContain('Successfully deployed');
+  const presigns = fake.requests.filter(
+    (request) => request === `POST /projects/${fake.projectId}/deploy/upload-urls`,
+  );
+  expect(presigns).toHaveLength(2);
+  const puts = fake.requests.filter((request) => request.startsWith('PUT /__r2/assets/'));
+  // The 6 pages the helper writes, plus the icons.
+  expect(puts).toHaveLength(count + 6);
+  // Writing, hashing and uploading 5,000 files takes several seconds.
+}, 60_000);
 
 it("keeps each successful deploy's phase times for the next estimate", async () => {
   const { fake, site } = await linkFakePlatform(successScenario());

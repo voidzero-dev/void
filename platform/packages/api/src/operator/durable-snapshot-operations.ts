@@ -1,10 +1,6 @@
+import { PLATFORM_API_SUBREQUEST_LIMIT } from '@void/platform';
 import { and, asc, eq, gt, gte } from 'drizzle-orm';
-import {
-  R2_CONCURRENCY,
-  R2CallBudget,
-  R2CallBudgetExhausted,
-  WORKER_SUBREQUEST_LIMIT,
-} from '../concurrency.ts';
+import { R2_CONCURRENCY, R2CallBudget, R2CallBudgetExhausted } from '../concurrency.ts';
 import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import {
@@ -49,7 +45,7 @@ export async function materializeDurableSnapshots(
     dryRun = false,
     cursor,
     budgetMs = MATERIALIZE_BUDGET_MS,
-    subrequestLimit = WORKER_SUBREQUEST_LIMIT,
+    subrequestLimit = PLATFORM_API_SUBREQUEST_LIMIT,
   }: { dryRun?: boolean; cursor?: string; budgetMs?: number; subrequestLimit?: number } = {},
 ) {
   const deadline = Date.now() + budgetMs;

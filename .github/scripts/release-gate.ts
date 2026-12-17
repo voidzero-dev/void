@@ -222,7 +222,7 @@ export async function verifyCandidate(
     for (const pm of os === 'macos-latest' ? ['npm+pnpm'] : ['npm', 'pnpm']) {
       requireJobs(
         packed.jobs,
-        ['react', 'vue', 'svelte', 'solid', 'vite-plus'].map(
+        ['react', 'vue', 'svelte', 'solid'].map(
           (target) => 'Packed (' + os + ', ' + pm + ', ' + target + ')',
         ),
       );

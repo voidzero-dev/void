@@ -1,14 +1,8 @@
+import { DEPLOY_UPLOAD_URLS_BATCH_LIMIT } from '@void/deploy-core';
 import { platformProjectHostname, readPlatformApplication } from '@void/platform';
 import type { ApiEnv } from '../env.ts';
 import type { Project } from '../types.ts';
 import { isCfAssetPlainText } from './migrations.ts';
-
-// Cap on the number of presign requests in a single batch. Presigning is
-// CPU-light (one HMAC chain per call) but unbounded fanout still costs
-// memory and lets a malformed CLI burn server CPU without bound. 5000 is
-// well above the largest realistic dist/ asset count. Asset manifests on the
-// JSON-mode deploy share the same cap for symmetry.
-export const MAX_UPLOAD_URLS_BATCH = 5000;
 
 export const DEFAULT_TAIL_SERVICE_NAME = 'void-tail';
 
@@ -264,10 +258,14 @@ export function workerUploadModulesProblem(
   value: unknown,
   label: string,
 ): WorkerUploadProblem | null {
-  if (!Array.isArray(value) || value.length === 0 || value.length > MAX_UPLOAD_URLS_BATCH) {
+  if (
+    !Array.isArray(value) ||
+    value.length === 0 ||
+    value.length > DEPLOY_UPLOAD_URLS_BATCH_LIMIT
+  ) {
     return {
       status: 400,
-      message: `${label} must be an array of 1 to ${MAX_UPLOAD_URLS_BATCH} modules`,
+      message: `${label} must be an array of 1 to ${DEPLOY_UPLOAD_URLS_BATCH_LIMIT} modules`,
     };
   }
   const names = new Set<string>();

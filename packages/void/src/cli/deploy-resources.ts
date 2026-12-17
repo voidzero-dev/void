@@ -8,7 +8,7 @@ import { basename, join } from 'pathslash';
 import type { ApplicationAnalysis } from '../application-analysis.ts';
 import { analyzeApplication, completeApplicationAnalysis } from '../application-routing.ts';
 import { MATERIALIZED_CLOUDFLARE_FILE } from '../cloudflare-config.ts';
-import type { DatabaseDialect, VoidConfig } from '../config.ts';
+import type { CloudflareConfig, DatabaseDialect, VoidConfig } from '../config.ts';
 import { collectRevalidate, hasRevalidate } from '../isr-config.ts';
 import { scopedCloudflareQueueName } from '../queues/cloudflare-names.ts';
 import { hasEmailHandlers } from '../router/email.ts';
@@ -19,6 +19,7 @@ import {
 } from '../shared/browser-compat.ts';
 import { DEFAULT_VOID_AI_BINDING } from './deploy-binding-snapshot.ts';
 import type { CloudflareAuthSecretFailureReason } from './deploy-types.ts';
+import { usesWorkerEntry } from './preset.ts';
 import { isRealD1Id, isRealKvId } from './provision.ts';
 import type { DesiredResourceSet, ProvisionDriftEntry } from './provision.ts';
 
@@ -207,6 +208,7 @@ export async function computeDesiredCloudflareResources(
   analysis: ApplicationAnalysis;
   /** Cron schedules the build emits into `triggers.crons`. */
   expectedCrons: Array<string>;
+  expectedQueues?: CloudflareConfig['queues'];
   /** Inbound `email/` handlers or an outbound `void/email` import. */
   needsEmail: boolean;
   emailHandlers: EmailHandlersScan;
@@ -329,7 +331,10 @@ export async function computeDesiredCloudflareResources(
 
   assertDistinctKvNamespaces(desired.kvNamespaces, config, configPath);
 
-  const expectedCrons = [...new Set(analysis.jobs.flatMap((job) => job.crons))];
+  const standalone = usesWorkerEntry(analysis);
+  const expectedCrons = standalone
+    ? (voidConfig.cloudflare?.triggers?.crons ?? [])
+    : [...new Set(analysis.jobs.flatMap((job) => job.crons))];
   const emailHandlers = analysis.email;
 
   return {
@@ -347,6 +352,7 @@ export async function computeDesiredCloudflareResources(
         ? (bindingNames?.browser ?? 'BROWSER')
         : undefined,
     expectedCrons,
+    expectedQueues: standalone ? voidConfig.cloudflare?.queues : undefined,
     needsEmail: bindings.needsEmail === true || hasEmailHandlers(emailHandlers),
     emailHandlers,
     needsSandbox: bindings.needsSandbox,

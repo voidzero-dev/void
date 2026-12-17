@@ -769,6 +769,7 @@ export async function preflightCloudflareWorker(input: {
       aiBindingName: source.aiBindingName,
       inferredBrowserBinding: source.inferredBrowserBinding,
       expectedCrons,
+      expectedQueues: source.expectedQueues,
       expectedContainers: reconstructExpectedContainers(
         voidConfig,
         root,
