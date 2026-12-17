@@ -693,7 +693,8 @@ export async function prepareCfFrameworkBuildOutput(options: {
 
   const publicAssets = mkdtempSync(join(tmpdir(), 'void-cf-framework-assets-'));
   try {
-    const ignored = cloudflareAssetIgnore(sourceAssets);
+    // cf reads the framework's root _headers and _redirects from the prebuilt assets.
+    const ignored = cloudflareAssetIgnore(sourceAssets, { keepRoutingFiles: true });
     const realAssets = realpathSync(sourceAssets);
     for (const file of readdirSync(sourceAssets, { recursive: true, withFileTypes: true })) {
       if (file.isDirectory()) {
@@ -701,8 +702,7 @@ export async function prepareCfFrameworkBuildOutput(options: {
       }
       const absolute = join(file.parentPath, file.name);
       const name = relative(sourceAssets, absolute).replaceAll('\\', '/');
-      // cf reads the framework's own root _headers and _redirects from the prebuilt assets.
-      if (name !== '_headers' && name !== '_redirects' && ignored.ignores(name)) {
+      if (ignored.ignores(name)) {
         continue;
       }
       const destination = join(publicAssets, name);

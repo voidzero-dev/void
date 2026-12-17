@@ -188,7 +188,7 @@ function computeMd5(content: Buffer): string {
  * deploy-internal patterns.
  */
 function createAssetsIgnoreFunction(dir: string, extraPatterns: Array<string> = []) {
-  const ignored = cloudflareAssetIgnore(dir, extraPatterns);
+  const ignored = cloudflareAssetIgnore(dir, { extraPatterns });
   // ignore library expects relative paths without leading /
   const isIgnored = (relativePath: string) =>
     ignored.ignores(relativePath.startsWith('/') ? relativePath.slice(1) : relativePath);
