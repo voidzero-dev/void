@@ -63,6 +63,11 @@ describe('formatSseText', () => {
     ).toBe('id: evt_1\nevent: post.update\ndata: {"id":"123","likes":10}\n\n');
   });
 
+  it('leaves out data set to undefined and keeps an empty string as a data line', () => {
+    expect(formatSseText({ event: 'update', data: undefined })).toBe('event: update\n\n');
+    expect(formatSseText({ event: 'update', data: '' })).toBe('event: update\ndata: \n\n');
+  });
+
   it('uses the same control-field validation as formatSse', () => {
     expect(() => formatSseText({ id: 'bad\nid', data: 'hello' })).toThrow('id must not contain');
   });

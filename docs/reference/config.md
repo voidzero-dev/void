@@ -224,7 +224,7 @@ A Content Security Policy for every page Void renders. `true` sends the default 
 csp?: boolean | CspConfig;
 
 type CspConfig = {
-  /** CSP directives in Hono's camelCase form. Each one you list replaces Void's baseline directive. */
+  /** CSP directives in Hono's camelCase form. Each one you list replaces Void's baseline directive; `undefined` keeps it. */
   directives?: CspDirectives;
   /** Send the policy as Content-Security-Policy-Report-Only. Defaults to false. */
   reportOnly?: boolean;

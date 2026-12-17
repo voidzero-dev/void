@@ -151,6 +151,10 @@ export function cspConfigProblems(value: unknown, where = 'csp'): Array<string> 
     return [...problems, `${where}.directives must be an object.`];
   }
   for (const [name, sources] of Object.entries(directives)) {
+    // A directive set to `undefined` is left out, like one the config doesn't list.
+    if (sources === undefined) {
+      continue;
+    }
     const at = `${where}.directives.${name}`;
     if (!DIRECTIVE_NAME.test(name)) {
       problems.push(`${at}: write directive names in camelCase, such as scriptSrc.`);
@@ -178,8 +182,12 @@ export function cspConfigProblems(value: unknown, where = 'csp'): Array<string> 
 /** The baseline with the app's policy over it, as `c.get('csp')` returns it. */
 export function resolveCspConfig(config: true | CspConfig): ResolvedCspConfig {
   const own = config === true ? {} : config;
+  // A directive set to `undefined` leaves the baseline directive in place.
+  const listed = Object.entries(own.directives ?? {}).filter(
+    ([, sources]) => sources !== undefined,
+  );
   return {
-    directives: { ...CSP_BASELINE, ...own.directives },
+    directives: { ...CSP_BASELINE, ...Object.fromEntries(listed) },
     reportOnly: own.reportOnly ?? false,
     report: own.report ?? true,
   };

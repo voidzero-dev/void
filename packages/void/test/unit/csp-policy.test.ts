@@ -100,6 +100,14 @@ describe('csp config validation', () => {
     ).toEqual([]);
   });
 
+  it('treats a directive set to undefined as one the config leaves out', () => {
+    const csp = { directives: { imgSrc: undefined, frameSrc: ['https://example.com'] } };
+    expect(() => validateConfig({ csp })).not.toThrow();
+    const [, value] = cspHeader(csp, { nonce: NONCE });
+    expect(value).toContain("img-src 'self' data: blob:;");
+    expect(value).toContain('frame-src https://example.com;');
+  });
+
   it("fails the build on Hono's NONCE, a nonce source or a source with a separator", () => {
     const NONCE_FN = () => "'nonce-x'";
     expect(() =>

@@ -78,7 +78,8 @@ export function formatSseText(message: SseTextMessage): string {
     lines.push(`retry: ${retry}`);
   }
 
-  if ('data' in message) {
+  // `undefined` is the same as leaving `data` out. An empty string is still a data line.
+  if (message.data !== undefined) {
     if (typeof message.data !== 'string') {
       throw new Error('sse: data must be a string.');
     }
