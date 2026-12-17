@@ -114,6 +114,7 @@ async function createFakeCloudflare() {
   let clock = Date.parse('2026-10-01T00:00:00.000Z');
   let failBlockedCreate: string | null = null;
   let failUpload: string | null = null;
+  let failCreate: string | null = null;
   let loseSchedulerActivationResponse = false;
   const schedulerNamespaces = new Set<string>();
 
@@ -287,6 +288,10 @@ async function createFakeCloudflare() {
   const create =
     (kind: string) =>
     async (_account: string, name: string, ..._rest: Array<unknown>) => {
+      if (failCreate === kind) {
+        failCreate = null;
+        throw new Error(`${kind} create failed`);
+      }
       const resources = named.get(kind) ?? new Map<string, string>();
       named.set(kind, resources);
       // AI Gateways are addressed by name.
@@ -449,6 +454,10 @@ async function createFakeCloudflare() {
     failUpload: (worker: string) => {
       failUpload = worker;
     },
+    failCreate: (kind: string) => {
+      failCreate = kind;
+    },
+    created: (kind: string) => [...(named.get(kind)?.keys() ?? [])],
     kv,
     planningClient,
     secretUploads,
@@ -1146,6 +1155,33 @@ it('does not use a restored generation as authority to enable traffic', async ()
   expect(runner).not.toHaveBeenCalled();
 });
 
+it('records every resource that was created when another create fails, and resumes', async () => {
+  const cloud = await createFakeCloudflare();
+  const plannedQueues = (await planInstallation(cloud, null)).actions.filter(
+    (action) => action.kind === 'queue',
+  );
+  cloud.failCreate('queue');
+
+  await expect(runInstall(cloud, null)).rejects.toThrow('queue create failed');
+  const failed = currentManifest();
+  expect(failed.status).toBe('failed');
+  const recorded = (manifest: PlatformInstallationManifest, kind: string) =>
+    manifest.resources.flatMap((resource) => (resource.kind === kind ? [resource.name] : []));
+  // The other creates ran beside the failed one and are checkpointed as created.
+  expect(recorded(failed, 'kv-namespace').sort()).toEqual(cloud.created('kv').sort());
+  expect(recorded(failed, 'hyperdrive')).toEqual(cloud.created('hyperdrive'));
+  expect(recorded(failed, 'dispatch-namespace')).toEqual(cloud.created('dispatch'));
+  expect(cloud.created('kv').length).toBeGreaterThan(1);
+  expect(recorded(failed, 'queue').sort()).toEqual(cloud.created('queue').sort());
+  expect(cloud.created('queue')).toHaveLength(plannedQueues.length - 1);
+
+  const resumed = await runInstall(cloud, failed);
+
+  expect(resumed.manifest.status).toBe('installed');
+  expect(recorded(resumed.manifest, 'queue').sort()).toEqual(cloud.created('queue').sort());
+  expect(recorded(resumed.manifest, 'kv-namespace').sort()).toEqual(cloud.created('kv').sort());
+});
+
 // What a run costs on Cloudflare: Worker uploads, provider commands (each
 // launches the operation process and the Cloudflare CLI), and API calls.
 function cloudflareWork(
@@ -1203,8 +1239,8 @@ it('counts the Cloudflare work of a fresh install and an upgrade', async () => {
     providerReads: 0,
     processLaunches: 50,
     peakParallelUploads: 2,
-    apiCalls: 188,
-    checkpointWrites: 42,
+    apiCalls: 174,
+    checkpointWrites: 28,
   });
   expect(upgrade).toEqual({
     uploads: 9,

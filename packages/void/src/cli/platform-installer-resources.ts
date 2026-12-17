@@ -50,6 +50,7 @@ export async function reconcilePlatformInstallationResources(
   writeRemoteInstallationCheckpoint: InstallationCheckpointWriter,
   onManifestChange: (manifest: PlatformInstallationManifest) => void,
 ): Promise<PlatformInstallationManifest> {
+  const creates: Array<PlatformInstallPlanAction> = [];
   for (const action of plan.actions) {
     if (action.key === 'routing-kv' || action.kind === 'zone' || action.kind === 'worker') {
       continue;
@@ -105,32 +106,54 @@ export async function reconcilePlatformInstallationResources(
       }
       continue;
     }
+    creates.push(action);
+  }
+  if (creates.length === 0) {
+    return manifest;
+  }
+
+  // These resources do not depend on each other. Checkpoint every intent, create
+  // them together, then checkpoint every one that was created, even when another
+  // failed, so a resume knows exactly which exist.
+  for (const action of creates) {
     manifest = recordProvisionIntent(manifest, action, now());
-    onManifestChange(manifest);
-    writeInstallationManifest(manifest);
-    await writeRemoteInstallationCheckpoint(dependencies.client, plan, manifest);
-    const resource = await createResource(
-      dependencies.client,
-      plan,
-      action,
-      secrets.databaseUrl,
-      zoneId,
-    );
+  }
+  onManifestChange(manifest);
+  writeInstallationManifest(manifest);
+  await writeRemoteInstallationCheckpoint(dependencies.client, plan, manifest);
+  const created = await Promise.allSettled(
+    creates.map((action) =>
+      createResource(dependencies.client, plan, action, secrets.databaseUrl, zoneId),
+    ),
+  );
+  let failure: PromiseRejectedResult | undefined;
+  for (const [index, result] of created.entries()) {
+    if (result.status === 'rejected') {
+      failure ??= result;
+      continue;
+    }
+    const action = creates[index];
     manifest = recordResource(
       manifest,
       action,
-      resource.id,
+      result.value.id,
       'created',
       now(),
       secrets.databaseUrl,
-      action.kind === 'hyperdrive' ? externalHyperdriveOriginHash : resource.fingerprint,
+      action.kind === 'hyperdrive' ? externalHyperdriveOriginHash : result.value.fingerprint,
     );
-    onManifestChange(manifest);
-    writeInstallationManifest(manifest);
-    await writeR2OwnershipMarkerIfNeeded(dependencies.client, plan, manifest, action);
-    await writeRemoteInstallationCheckpoint(dependencies.client, plan, manifest);
   }
-
+  onManifestChange(manifest);
+  writeInstallationManifest(manifest);
+  await Promise.all(
+    creates.map((action) =>
+      writeR2OwnershipMarkerIfNeeded(dependencies.client, plan, manifest, action),
+    ),
+  );
+  await writeRemoteInstallationCheckpoint(dependencies.client, plan, manifest);
+  if (failure) {
+    throw failure.reason;
+  }
   return manifest;
 }
 
