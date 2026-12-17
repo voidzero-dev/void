@@ -4,13 +4,16 @@ import {
   check,
   doublePrecision,
   index,
+  integer,
   jsonb,
   pgTable,
   primaryKey,
   text,
   timestamp,
+  unique,
 } from 'drizzle-orm/pg-core';
-import { projects } from '../schema.ts';
+import type { AnyPgColumn } from 'drizzle-orm/pg-core';
+import { projects, users } from '../schema.ts';
 
 // ---------------------------------------------------------------------------
 // Void Insights rollups (design doc 0101). Analytics Engine stays the only raw
@@ -161,5 +164,207 @@ export const insightLists = pgTable(
     primaryKey({ columns: [table.project_id, table.list, table.range] }),
     check('insight_lists_list_check', sql`${table.list} IN (${quotedList(INSIGHT_LISTS)})`),
     check('insight_lists_range_check', sql`${table.range} IN (${quotedList(INSIGHT_LIST_RANGES)})`),
+  ],
+);
+
+// ---------------------------------------------------------------------------
+// Tier 2 custom reports (design doc 0101 "Phase 8 as built"). A report is a
+// saved Void SQL query; each revision is one version of its SQL, and runs are
+// capped result snapshots. The compiler is the security boundary; approval
+// is only a cost gate. Every table cascades with its project.
+// ---------------------------------------------------------------------------
+
+export const CUSTOM_REPORT_STATES = [
+  'draft',
+  'estimating',
+  'pending',
+  'active',
+  'paused',
+  'rejected',
+] as const;
+export type CustomReportState = (typeof CUSTOM_REPORT_STATES)[number];
+
+export const CUSTOM_REPORT_PAUSE_REASONS = ['owner', 'admin', 'failing', 'over_cap'] as const;
+export type CustomReportPauseReason = (typeof CUSTOM_REPORT_PAUSE_REASONS)[number];
+
+export const CUSTOM_REPORT_DECISIONS = ['approved', 'rejected', 'auto'] as const;
+export const CUSTOM_REPORT_RUN_KINDS = ['scheduled', 'manual', 'preview', 'estimate'] as const;
+export type CustomReportRunKind = (typeof CUSTOM_REPORT_RUN_KINDS)[number];
+export const CUSTOM_REPORT_RUN_STATUSES = ['ok', 'truncated', 'failed', 'skipped'] as const;
+export type CustomReportRunStatus = (typeof CUSTOM_REPORT_RUN_STATUSES)[number];
+export const CUSTOM_REPORT_OWNER_EVENTS = ['preview', 'submit'] as const;
+
+/**
+ * One saved report. `state` follows the newest revision (draft, estimating,
+ * pending, rejected) or reads `active` / `paused` once that revision is
+ * approved. The scheduler runs `approved_revision_id` with the approved
+ * `tier`, `window_seconds` and `row_cap` while `paused_reason` is NULL, so an
+ * edited report keeps running its approved revision until the new one is
+ * approved. The two revision pointers use ON DELETE SET NULL to break the
+ * circular foreign key.
+ */
+export const customReports = pgTable(
+  'custom_reports',
+  {
+    id: text('id').primaryKey(),
+    project_id: text('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    state: text('state').notNull().default('draft').$type<CustomReportState>(),
+    tier: text('tier'),
+    window_seconds: integer('window_seconds'),
+    row_cap: integer('row_cap'),
+    approved_revision_id: text('approved_revision_id').references(
+      (): AnyPgColumn => customReportRevisions.id,
+      { onDelete: 'set null' },
+    ),
+    current_revision_id: text('current_revision_id').references(
+      (): AnyPgColumn => customReportRevisions.id,
+      { onDelete: 'set null' },
+    ),
+    paused_reason: text('paused_reason').$type<CustomReportPauseReason>(),
+    consecutive_failures: integer('consecutive_failures').notNull().default(0),
+    next_run_at: timestamp('next_run_at', { mode: 'string', withTimezone: true }),
+    approved_at: timestamp('approved_at', { mode: 'string', withTimezone: true }),
+    created_by: text('created_by').references(() => users.id, { onDelete: 'set null' }),
+    created_at: timestamp('created_at', { mode: 'string', withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updated_at: timestamp('updated_at', { mode: 'string', withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    unique('custom_reports_project_name').on(table.project_id, table.name),
+    index('idx_custom_reports_state').on(table.state),
+    index('idx_custom_reports_next_run').on(table.next_run_at),
+    check(
+      'custom_reports_state_check',
+      sql`${table.state} IN (${quotedList(CUSTOM_REPORT_STATES)})`,
+    ),
+    check(
+      'custom_reports_paused_reason_check',
+      sql`${table.paused_reason} IS NULL OR ${table.paused_reason} IN (${quotedList(CUSTOM_REPORT_PAUSE_REASONS)})`,
+    ),
+  ],
+);
+
+/**
+ * One version of a report's SQL. `compiled_sql` is kept for the admin review
+ * only: every run compiles `void_sql` again with the current window and mode.
+ * `tier` and `window_seconds` are what the owner asked for; approval copies
+ * them (or the administrator's values) onto the report.
+ */
+export const customReportRevisions = pgTable(
+  'custom_report_revisions',
+  {
+    id: text('id').primaryKey(),
+    project_id: text('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'cascade' }),
+    report_id: text('report_id')
+      .notNull()
+      .references((): AnyPgColumn => customReports.id, { onDelete: 'cascade' }),
+    void_sql: text('void_sql').notNull(),
+    compiled_sql: text('compiled_sql').notNull(),
+    columns: jsonb('columns').notNull(),
+    sensitive_columns: text('sensitive_columns')
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
+    tier: text('tier').notNull(),
+    window_seconds: integer('window_seconds').notNull(),
+    estimate: jsonb('estimate'),
+    submitted_by: text('submitted_by').references(() => users.id, { onDelete: 'set null' }),
+    submitted_at: timestamp('submitted_at', { mode: 'string', withTimezone: true }),
+    decision: text('decision').$type<(typeof CUSTOM_REPORT_DECISIONS)[number]>(),
+    decided_by: text('decided_by').references(() => users.id, { onDelete: 'set null' }),
+    decided_at: timestamp('decided_at', { mode: 'string', withTimezone: true }),
+    note: text('note'),
+    created_by: text('created_by').references(() => users.id, { onDelete: 'set null' }),
+    created_at: timestamp('created_at', { mode: 'string', withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    index('idx_custom_report_revisions_report').on(table.report_id, table.created_at),
+    check(
+      'custom_report_revisions_decision_check',
+      sql`${table.decision} IS NULL OR ${table.decision} IN (${quotedList(CUSTOM_REPORT_DECISIONS)})`,
+    ),
+  ],
+);
+
+/**
+ * One run of a revision: a scheduled run, a preview, or the submit-time
+ * estimate. `result` holds `{ columns, rows }` (at most 1 MiB); a skipped or
+ * failed run has none. `sensitive` runs are not served while the platform
+ * records minimal runtime logs, and the hourly prune clears their result.
+ */
+export const customReportRuns = pgTable(
+  'custom_report_runs',
+  {
+    id: text('id').primaryKey(),
+    project_id: text('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'cascade' }),
+    report_id: text('report_id')
+      .notNull()
+      .references(() => customReports.id, { onDelete: 'cascade' }),
+    revision_id: text('revision_id')
+      .notNull()
+      .references(() => customReportRevisions.id, { onDelete: 'cascade' }),
+    kind: text('kind').notNull().$type<CustomReportRunKind>(),
+    window_from: timestamp('window_from', { mode: 'string', withTimezone: true }).notNull(),
+    window_to: timestamp('window_to', { mode: 'string', withTimezone: true }).notNull(),
+    started_at: timestamp('started_at', { mode: 'string', withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    finished_at: timestamp('finished_at', { mode: 'string', withTimezone: true }),
+    status: text('status').notNull().$type<CustomReportRunStatus>(),
+    error: text('error'),
+    rows: integer('rows').notNull().default(0),
+    bytes: integer('bytes').notNull().default(0),
+    elapsed_ms: integer('elapsed_ms'),
+    sensitive: boolean('sensitive').notNull().default(false),
+    estimated: boolean('estimated').notNull().default(false),
+    result: jsonb('result'),
+  },
+  (table) => [
+    index('idx_custom_report_runs_report').on(table.report_id, table.started_at),
+    index('idx_custom_report_runs_window_to').on(table.window_to),
+    check(
+      'custom_report_runs_kind_check',
+      sql`${table.kind} IN (${quotedList(CUSTOM_REPORT_RUN_KINDS)})`,
+    ),
+    check(
+      'custom_report_runs_status_check',
+      sql`${table.status} IN (${quotedList(CUSTOM_REPORT_RUN_STATUSES)})`,
+    ),
+  ],
+);
+
+/**
+ * Previews and submits per owner, for the hourly quotas. Kept per owner, not
+ * per project, so deleting a report or a project never resets a quota. The
+ * hourly prune removes events older than 2 hours.
+ */
+export const customReportOwnerEvents = pgTable(
+  'custom_report_owner_events',
+  {
+    id: text('id').primaryKey(),
+    owner_id: text('owner_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    kind: text('kind').notNull().$type<(typeof CUSTOM_REPORT_OWNER_EVENTS)[number]>(),
+    at: timestamp('at', { mode: 'string', withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('idx_custom_report_owner_events').on(table.owner_id, table.kind, table.at),
+    check(
+      'custom_report_owner_events_kind_check',
+      sql`${table.kind} IN (${quotedList(CUSTOM_REPORT_OWNER_EVENTS)})`,
+    ),
   ],
 );

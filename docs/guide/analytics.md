@@ -91,6 +91,55 @@ Use `--by path` or `--by ua` for a single grouping. The default is 100 rows. Rai
 
 To see single requests with their path and user agent, including assets and API calls, run `void project requests`.
 
+## Custom reports
+
+When the eight reports don't answer your question, save your own SQL and let the platform run it on a schedule. Say you want to know which crawlers read your docs pages, without counting images and scripts. Write the query in a file.
+
+```sql [agent-files.sql]
+SELECT path, user_agent, count() AS hits
+FROM requests
+WHERE host = 'docs.example.com' AND status = 200 AND content != 'asset'
+GROUP BY path, user_agent
+ORDER BY hits DESC
+LIMIT 1000
+```
+
+Save it as a draft, try it on the last hour, then submit it.
+
+```sh
+void project reports create agent-files --file agent-files.sql
+void project reports preview agent-files
+void project reports submit agent-files
+```
+
+The preview prints at most 100 rows. After you submit, the platform estimates how much data the query reads, then starts it, by default every hour over the last 7 days. Add `--tier` (`5m`, `15m`, `30m`, `1h` or `1d`) and `--window` (up to `90d`) to `create` or `edit` to change that. On a self-hosted platform an administrator approves each report first, unless they turned on auto-approval.
+
+Read the newest result, or save it for a spreadsheet:
+
+```sh
+void project reports show agent-files
+void project reports export agent-files --out agent-files.csv
+```
+
+A report is one `SELECT` from the `requests` table, with `WHERE`, `GROUP BY`, `HAVING`, `ORDER BY` and `LIMIT` (up to 10,000 rows). The platform adds your project and the time window; a `time` condition can only narrow it. Run `void project reports check --file agent-files.sql` to compile a query and list its columns without reading data. Errors name the line and column.
+
+| Columns                                              | What they hold                                                                                     |
+| ---------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `time`                                               | When the request arrived (UTC)                                                                     |
+| `host`, `path`, `method`, `status`                   | The request and its answer; `path` has no query string                                             |
+| `type`, `content`, `cache`                           | Request type; `content` is `page`, `markdown`, `llms`, `robots`, `api`, `data`, `asset` or `other` |
+| `duration_ms`, `bytes`                               | Server response time and response size                                                             |
+| `user_agent`, `bot`, `bot_group`                     | The raw user agent and the recognized crawler                                                      |
+| `country`, `device`, `browser`                       | Where the request came from                                                                        |
+| `is_view`, `view_kind`, `page_path`, `referrer_host` | Page views and where they came from                                                                |
+| `is_visit`, `deploy`, `is_preview`                   | The visit flag, the deploy that answered, preview requests (left out unless you read `is_preview`) |
+
+Use `count()`, `countIf`, `sum`, `sumIf`, `avg`, `avgIf`, `min`, `max` and `quantile(0.95, duration_ms)`, and string and time functions such as `lower`, `startsWith` and `toStartOfHour`. Grouped numbers are estimates from sampled traffic. String values can't contain a quote or a backslash.
+
+Your plan sets how many reports may run across all your projects, how often, and how many previews and submits you get each hour. `void project reports` lists your reports with these limits. A report that fails 5 runs in a row pauses; run `void project reports resume <name>` after fixing it. Results are kept for 91 days. Editing a report saves a new draft. The approved version keeps running until you submit the new one. [CLI options](/reference/cli/project#void-project-reports)
+
+Members with the reader role can see and export reports. Creating, previewing, submitting, pausing and deleting need the settings permission. On a platform with [minimal runtime logs](#platforms-that-record-no-paths), queries can't read `path`, `page_path`, `referrer_host` or `user_agent`, and earlier results that used them are hidden.
+
 ## What counts as a page view
 
 Opening `/blog/hello` and reloading it counts as two views. Void counts successful HTML requests, including a browser revalidation that returns `304`. In a [Pages app](/guide/pages-routing/overview), following a link also counts when the browser requests the next page's data.

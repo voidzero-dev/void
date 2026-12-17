@@ -72,6 +72,7 @@ Use this page as a command reference. If you are setting up a project for the fi
 | `void project link`                                        | Link directory to a project                                                   |
 | `void project logs`                                        | Show runtime logs from deployed project                                       |
 | `void project analytics`                                   | Show page views, referrers, bots, errors and more (`--report`, `on`/`off`)    |
+| `void project reports`                                     | Save SQL reports, run them on a schedule, export results                      |
 | `void project requests`                                    | Show recent requests (status, timing, path, user agent)                       |
 | `void project rollback`                                    | Roll back to a previous deployment                                            |
 | `void project cancel`                                      | Cancel an active deployment                                                   |

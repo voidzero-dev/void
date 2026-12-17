@@ -48,6 +48,13 @@ export interface CompileReportOptions {
   minimal: boolean;
   /** Row cap for this run (admin row cap, or 100 for a preview). Defaults to 10,000. */
   maxRows?: number;
+  /**
+   * `estimate`: the scan-size query of the submit-time estimate. It keeps the
+   * forced predicates and the user WHERE and selects only
+   * `count() AS c1 , SUM ( _sample_interval ) AS c2` (rows stored, requests
+   * they stand for); GROUP BY, HAVING and ORDER BY are dropped.
+   */
+  shape?: 'report' | 'estimate';
 }
 
 export type ReportColumnInfo = CheckedColumn;
@@ -64,6 +71,8 @@ export interface CompiledReport {
   includesPreview: boolean;
   /** The LIMIT the SQL carries. */
   limit: number;
+  /** Grouped or aggregated: the numbers are sample weighted estimates. */
+  aggregated: boolean;
 }
 
 export interface ReportCompileError {
@@ -135,15 +144,33 @@ export function compileReport(source: string, options: CompileReportOptions): Co
     throw error;
   }
 
+  const estimate = options.shape === 'estimate';
   try {
     const tokens: Array<string> = ['SELECT'];
-    checked.select.forEach((item, index) => {
-      if (index > 0) {
-        tokens.push(',');
-      }
-      emitIr(item.ir, tokens);
-      tokens.push('AS', item.column.alias);
-    });
+    if (estimate) {
+      tokens.push(
+        'count',
+        '(',
+        ')',
+        'AS',
+        'c1',
+        ',',
+        'SUM',
+        '(',
+        '_sample_interval',
+        ')',
+        'AS',
+        'c2',
+      );
+    } else {
+      checked.select.forEach((item, index) => {
+        if (index > 0) {
+          tokens.push(',');
+        }
+        emitIr(item.ir, tokens);
+        tokens.push('AS', item.column.alias);
+      });
+    }
     // The forced predicates, always first.
     tokens.push(
       'FROM',
@@ -181,6 +208,24 @@ export function compileReport(source: string, options: CompileReportOptions): Co
       assertBalanced(group, true);
       tokens.push('AND', ...group);
     }
+    if (estimate) {
+      tokens.push('LIMIT', '1', 'FORMAT', 'JSON');
+      const sql = tokens.join(' ');
+      assertEmittedSql(tokens, sql);
+      return {
+        ok: true,
+        sql,
+        columns: [
+          { name: 'stored_rows', alias: 'c1', type: 'number' },
+          { name: 'represented', alias: 'c2', type: 'number' },
+        ],
+        sensitive: checked.sensitiveColumns.length > 0,
+        sensitiveColumns: checked.sensitiveColumns,
+        includesPreview: checked.includesPreview,
+        limit: 1,
+        aggregated: true,
+      };
+    }
     if (checked.groupBy.length > 0) {
       tokens.push('GROUP', 'BY');
       checked.groupBy.forEach((key, index) => {
@@ -215,6 +260,7 @@ export function compileReport(source: string, options: CompileReportOptions): Co
       sensitiveColumns: checked.sensitiveColumns,
       includesPreview: checked.includesPreview,
       limit: checked.limit,
+      aggregated: checked.aggregated,
     };
   } catch (error) {
     if (error instanceof ReportSqlEmitError) {

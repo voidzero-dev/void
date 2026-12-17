@@ -5,6 +5,8 @@ import type {
   VisitTraffic,
 } from './analytics-api-types.ts';
 import type { CliInput } from './cli-command.ts';
+import { toReportsArgs } from './project-reports-args.ts';
+import type { ProjectReportsArgs } from './project-reports-args.ts';
 import { toSecurityArgs } from './project-security-args.ts';
 import type { ProjectSecurityArgs } from './project-security-args.ts';
 
@@ -56,6 +58,7 @@ export type ProjectArgs =
   | ProjectZeroTrustArgs
   | ProjectSecurityArgs
   | ProjectAnalyticsArgs
+  | ProjectReportsArgs
   | {
       subcommand: 'team';
       action: 'list' | 'invitations' | 'leave';
@@ -332,6 +335,8 @@ export function toProjectArgs(input: CliInput): ProjectArgs {
       };
     case 'analytics':
       return toAnalyticsArgs(action as 'on' | 'off' | undefined, input, base);
+    case 'reports':
+      return toReportsArgs(input);
     case 'requests': {
       const status = string('status') ?? '';
       if (status && !STATUS_FILTER.test(status)) {

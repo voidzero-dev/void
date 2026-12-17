@@ -2,6 +2,7 @@ import type { VisitRangeId } from '@void/edge/visit-analytics';
 import type { InsightReportName, VisitTraffic } from '../analytics-api-types.ts';
 import { defineCommand, refuseRepeatedOptions } from '../cli-command.ts';
 import type { CliCommand, CliInput, CliOption } from '../cli-command.ts';
+import type { ReportTier } from '../reports-api-types.ts';
 
 const projectOption = {
   project: { type: 'string', value: '<name>', description: 'Project name override' },
@@ -453,6 +454,160 @@ const analyticsCommand = refuseRepeatedOptions(
   }),
 );
 
+const reportFileOption = {
+  file: { type: 'string', value: '<path>', description: 'The .sql file (at most 8 KiB)' },
+} as const satisfies Record<string, CliOption>;
+
+const reportTierOption = {
+  tier: {
+    type: 'string',
+    value: '<tier>',
+    choices: ['5m', '15m', '30m', '1h', '1d'] satisfies ReadonlyArray<ReportTier>,
+    description: 'Run every 5m, 15m, 30m, 1h or 1d (default: 1h)',
+  },
+} as const satisfies Record<string, CliOption>;
+
+const reportWindowOption = {
+  window: {
+    type: 'string',
+    value: '<window>',
+    description: 'Rows of the last 7d (default) up to 90d',
+  },
+} as const satisfies Record<string, CliOption>;
+
+// Any repeated option is refused, as in analytics.
+const reportsCommand = refuseRepeatedOptions(
+  defineCommand({
+    description: 'Save SQL reports over request data and run them on a schedule',
+    summary:
+      'Save SQL reports over the request data of a project hosted on a Void platform, and run them on a schedule. A report is one SELECT over the requests table, written in Void SQL; the platform adds the project and time window. Save it as a draft, preview it (at most 100 rows, counted toward an hourly limit), then submit it. The platform estimates its cost, then starts it or asks an administrator to approve it. Results are kept 91 days.',
+    usage: ['void project reports <command> [<name>] [options]'],
+    options: projectJsonOptions,
+    examples: [
+      ['void project reports create agent-files --file agent-files.sql', 'Save a draft'],
+      ['void project reports preview agent-files', 'Run it once over the last hour'],
+      ['void project reports submit agent-files', 'Run it every hour'],
+      ['void project reports export agent-files --out agent-files.csv', 'Save the latest result'],
+    ],
+    subcommands: {
+      list: defineCommand({
+        description: 'List reports, their state and last result, and the plan limits',
+        options: projectJsonOptions,
+        run: runProject,
+      }),
+      show: defineCommand({
+        description: 'Show the SQL, the schedule, the estimate and the latest result',
+        args: ['<name>'],
+        options: projectJsonOptions,
+        run: runProject,
+      }),
+      create: defineCommand({
+        description: 'Save a new report as a draft',
+        args: ['<name>'],
+        usage: ['void project reports create <name> --file <query.sql> [options]'],
+        options: {
+          ...reportFileOption,
+          ...reportTierOption,
+          ...reportWindowOption,
+          ...projectJsonOptions,
+        },
+        run: runProject,
+      }),
+      edit: defineCommand({
+        description: 'Save a new draft (--file, --tier, --window) or rename it (--rename)',
+        args: ['<name>'],
+        options: {
+          ...reportFileOption,
+          // A setting left out keeps its current value.
+          tier: {
+            ...reportTierOption.tier,
+            description: 'Run every 5m, 15m, 30m, 1h or 1d (default: unchanged)',
+          },
+          window: {
+            ...reportWindowOption.window,
+            description: 'Rows of a window up to 90d (default: unchanged)',
+          },
+          rename: { type: 'string', value: '<name>', description: 'The new report name' },
+          ...projectJsonOptions,
+        },
+        run: runProject,
+      }),
+      check: defineCommand({
+        description: 'Compile the SQL and list its columns, without reading data',
+        usage: ['void project reports check --file <query.sql> [options]'],
+        options: { ...reportFileOption, ...reportWindowOption, ...projectJsonOptions },
+        run: runProject,
+      }),
+      preview: defineCommand({
+        description: 'Run the draft once over a short window (default 1h, up to 24h)',
+        args: ['<name>'],
+        options: {
+          window: {
+            type: 'string',
+            value: '<window>',
+            description: 'Rows of the last 1h (default) up to 24h',
+          },
+          ...projectJsonOptions,
+        },
+        run: runProject,
+      }),
+      submit: defineCommand({
+        description: 'Ask the platform to run the draft on its schedule',
+        args: ['<name>'],
+        options: projectJsonOptions,
+        run: runProject,
+      }),
+      pause: defineCommand({
+        description: 'Stop the scheduled runs',
+        args: ['<name>'],
+        options: projectJsonOptions,
+        run: runProject,
+      }),
+      resume: defineCommand({
+        description: 'Start the scheduled runs again',
+        args: ['<name>'],
+        options: projectJsonOptions,
+        run: runProject,
+      }),
+      delete: defineCommand({
+        description: 'Delete the report and its stored results',
+        args: ['<name>'],
+        usage: ['void project reports delete <name> --yes [options]'],
+        options: {
+          yes: { type: 'boolean', description: 'Delete without asking' },
+          ...projectJsonOptions,
+        },
+        run: runProject,
+      }),
+      export: defineCommand({
+        description: 'Print the latest result as CSV or JSON',
+        args: ['<name>'],
+        options: {
+          format: {
+            type: 'string',
+            value: '<format>',
+            choices: ['csv', 'json'],
+            description: 'csv (default) or json',
+          },
+          out: {
+            type: 'string',
+            value: '<path>',
+            description: 'Write the file instead of printing it',
+          },
+          run: {
+            type: 'string',
+            value: '<id>',
+            description: 'One run instead of the latest result',
+          },
+          ...projectJsonOptions,
+        },
+        run: runProject,
+      }),
+    },
+    run: runProject,
+  }),
+);
+
 export const projectCommand: CliCommand = defineCommand({
   description: 'Manage Void projects and deployments',
   subcommands: {
@@ -503,6 +658,7 @@ export const projectCommand: CliCommand = defineCommand({
       run: runProject,
     }),
     analytics: analyticsCommand,
+    reports: reportsCommand,
     requests: defineCommand({
       description: 'Show recent requests (status, timing, path, user agent)',
       summary:

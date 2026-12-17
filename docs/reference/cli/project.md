@@ -334,6 +334,55 @@ Zone counts cover the whole host, including paths served by other Workers. For a
 
 When an app spans several zones, `--by` combines the top 1,000 rows from each. Rows outside a zone’s top 1,000 can be missing or undercounted. The CLI flags a partial report. In JSON output, check `partial`.
 
+## `void project reports` {#void-project-reports}
+
+```
+void project reports [list] [--project <name>] [--json]
+void project reports show <name> [--project <name>] [--json]
+void project reports create <name> --file <query.sql> [--tier <tier>] [--window <window>] [--project <name>] [--json]
+void project reports edit <name> [--file <query.sql>] [--tier <tier>] [--window <window>] [--rename <name>] [--project <name>] [--json]
+void project reports check --file <query.sql> [--window <window>] [--project <name>] [--json]
+void project reports preview <name> [--window <window>] [--project <name>] [--json]
+void project reports <submit|pause|resume> <name> [--project <name>] [--json]
+void project reports delete <name> --yes [--project <name>] [--json]
+void project reports export <name> [--format csv|json] [--out <path>] [--run <id>] [--project <name>]
+```
+
+Save a SQL query over your project's requests and run it on a schedule. To see which crawlers read your docs pages each hour, write the query to `agent-files.sql` and run:
+
+```sh
+void project reports create agent-files --file agent-files.sql
+void project reports preview agent-files
+void project reports submit agent-files
+```
+
+| Command   | What it does                                                                                      |
+| --------- | ------------------------------------------------------------------------------------------------- |
+| `list`    | Lists reports with their state, schedule and last result, and your plan's limits. The default.    |
+| `show`    | Prints the SQL, the schedule, the estimate, an administrator's note and the latest result.        |
+| `create`  | Saves a new report as a draft. The SQL must compile.                                              |
+| `edit`    | Saves a new draft or renames the report. The approved version keeps running until you submit.     |
+| `check`   | Compiles a file and lists its columns, without reading data.                                      |
+| `preview` | Runs the draft once and prints at most 100 rows. Counts toward your previews per hour.            |
+| `submit`  | Sends the draft for an estimate. The platform then starts it or asks an administrator to approve. |
+| `pause`   | Stops the scheduled runs. `resume` starts them again if your plan still has room.                 |
+| `delete`  | Deletes the report and its stored results. Needs `--yes`.                                         |
+| `export`  | Prints the latest result as CSV (default) or JSON, or writes it with `--out`.                     |
+
+| Flag                | Purpose                                                                          | Default            |
+| ------------------- | -------------------------------------------------------------------------------- | ------------------ |
+| `--file <path>`     | The `.sql` file, at most 8 KiB.                                                  |                    |
+| `--tier <tier>`     | How often it runs: `5m`, `15m`, `30m`, `1h` or `1d`. Your plan may allow fewer.  | `1h`               |
+| `--window <window>` | Rows it reads, such as `24h` or `30d`, up to `90d`. A preview reads up to `24h`. | `7d`, preview `1h` |
+| `--rename <name>`   | `edit`: the new name.                                                            |                    |
+| `--format <format>` | `export`: `csv` or `json`.                                                       | `csv`              |
+| `--out <path>`      | `export`: write the file instead of printing it.                                 | stdout             |
+| `--run <id>`        | `export`: one earlier run, from `--json` output.                                 | latest result      |
+| `--project <name>`  | Use a project other than the linked one.                                         | linked project     |
+| `--json`            | Print the platform's answer as JSON.                                             | off                |
+
+Report names use letters, digits, `-`, `_` and `.`. A CSV export marks text cells that start with `=`, `+`, `-`, `@`, a tab or a carriage return with a leading `'`, so a spreadsheet does not run them. For the query language, the columns and the limits, see [Custom reports](/guide/analytics#custom-reports). Custom reports need a project hosted on a Void platform.
+
 ## `void project rollback [deployId]` {#void-project-rollback-deployid}
 
 ```

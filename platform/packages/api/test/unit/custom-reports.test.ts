@@ -1,0 +1,203 @@
+import { describe, expect, it } from 'vite-plus/test';
+import {
+  defaultTier2Caps,
+  formatWindow,
+  parseWindowText,
+  tier2CapsFor,
+  tier2Share,
+} from '../../src/analytics/custom-reports/caps.ts';
+import {
+  buildSnapshot,
+  exportFileName,
+  nextRunAt,
+  runOffsetMs,
+  snapshotCsv,
+} from '../../src/analytics/custom-reports/result.ts';
+import { compileReport } from '../../src/analytics/report-sql/index.ts';
+import type { CompiledReport } from '../../src/analytics/report-sql/index.ts';
+
+const HOUR_MS = 3_600_000;
+
+describe('Tier 2 caps', () => {
+  it('uses the plan defaults: free gets 2 reports at 1h or 1d and no boost', () => {
+    expect(defaultTier2Caps('free', false)).toMatchObject({
+      reports: 2,
+      tiers: ['1h', '1d'],
+      runsPerDay: 48,
+      boost: false,
+    });
+    expect(defaultTier2Caps('solo', false).tiers).toEqual(['15m', '30m', '1h', '1d']);
+    expect(defaultTier2Caps('pro', false)).toMatchObject({ reports: 20, runsPerDay: 2000 });
+    // Every self-hosted plan is unlimited in count and allows every tier.
+    expect(defaultTier2Caps('free', true)).toMatchObject({
+      reports: 0,
+      tiers: ['5m', '15m', '30m', '1h', '1d'],
+      boost: true,
+    });
+  });
+
+  it('reads stored entries field by field and ignores bad fields', () => {
+    const stored = {
+      free: { reports: 3, tiers: ['1d', 'weekly'], runsPerDay: -1, boost: 'yes' },
+      constructor: { reports: 9 },
+    };
+    expect(tier2CapsFor(stored, 'free', false)).toMatchObject({
+      reports: 3,
+      tiers: ['1d'],
+      runsPerDay: 48,
+      boost: false,
+    });
+    expect(tier2CapsFor(stored, 'pro', false).reports).toBe(20);
+    expect(tier2CapsFor('not an object', 'free', false).reports).toBe(2);
+  });
+
+  it('gives Tier 2 only what the Insights peak, the boost and the headroom leave', () => {
+    const capacity = { scheduledWindow: 150, boostCap: 30, tier2Per5Min: 60 };
+    expect(tier2Share(capacity, 20)).toBe(60);
+    expect(tier2Share(capacity, 70)).toBe(40);
+    expect(tier2Share(capacity, 110)).toBe(0);
+    expect(tier2Share(capacity, 400)).toBe(0);
+  });
+
+  it('parses windows by hand', () => {
+    expect(parseWindowText('30m')).toBe(1800);
+    expect(parseWindowText('24h')).toBe(86_400);
+    expect(parseWindowText('90d')).toBe(90 * 86_400);
+    for (const bad of ['', 'h', '0h', '07d', '1w', '1.5h', '-1h', ' 1h', '1H', '1234567d', 7]) {
+      expect(parseWindowText(bad), String(bad)).toBeNull();
+    }
+    expect(formatWindow(7 * 86_400)).toBe('7d');
+    expect(formatWindow(3600)).toBe('1h');
+    expect(formatWindow(1800)).toBe('30m');
+  });
+});
+
+function compiled(sql: string): CompiledReport {
+  const result = compileReport(sql, {
+    dataset: 'void_requests',
+    projectId: 'proj_abcdefghijkl',
+    from: new Date('2026-12-07T00:00:00.000Z'),
+    to: new Date('2026-12-14T00:00:00.000Z'),
+    minimal: false,
+  });
+  if (!result.ok) {
+    throw new Error(result.errors[0]?.message);
+  }
+  return result;
+}
+
+describe('snapshots and CSV', () => {
+  it('maps coded columns to names and numbers to numbers', () => {
+    const report = compiled(
+      'SELECT content, cache, is_visit, count() AS hits FROM requests GROUP BY content, cache, is_visit',
+    );
+    const { snapshot } = buildSnapshot(report.columns, [
+      { c1: 7, c2: '2', c3: 1, c4: '42' },
+      { c1: 99, c2: null, c3: 0, c4: 'x' },
+    ]);
+    expect(snapshot.columns).toEqual([
+      { name: 'content', type: 'string' },
+      { name: 'cache', type: 'string' },
+      { name: 'is_visit', type: 'bool' },
+      { name: 'hits', type: 'number' },
+    ]);
+    expect(snapshot.rows).toEqual([
+      ['asset', 'hit', true, 42],
+      ['99', null, false, null],
+    ]);
+  });
+
+  it('drops whole rows from the end to stay within the byte limit', () => {
+    const report = compiled('SELECT path, count() AS hits FROM requests GROUP BY path');
+    const data = Array.from({ length: 100 }, (_, index) => ({ c1: `/p/${index}`, c2: index }));
+    const full = buildSnapshot(report.columns, data);
+    expect(full.truncated).toBe(false);
+    expect(JSON.stringify(full.snapshot).length).toBe(full.bytes);
+    const small = buildSnapshot(report.columns, data, 400);
+    expect(small.truncated).toBe(true);
+    expect(small.bytes).toBeLessThanOrEqual(400);
+    expect(JSON.stringify(small.snapshot).length).toBe(small.bytes);
+    expect(small.snapshot.rows.at(-1)?.[0]).toBe(`/p/${small.snapshot.rows.length - 1}`);
+  });
+
+  it('guards only string cells that start like a formula', () => {
+    const csv = snapshotCsv({
+      columns: [
+        { name: 'text', type: 'string' },
+        { name: 'n', type: 'number' },
+      ],
+      rows: [
+        ['=1+1', -3],
+        ['+cmd', 4],
+        ['-x', 0],
+        ['@sum', null],
+        ['\tlead', 1],
+        ['\rlead', 1],
+        ['plain, "quoted"\nline', 2],
+        [null, -0.5],
+      ],
+    });
+    expect(csv.split('\r\n')).toEqual([
+      'text,n',
+      `'=1+1,-3`,
+      `'+cmd,4`,
+      `'-x,0`,
+      `'@sum,`,
+      `'\tlead,1`,
+      `"'\rlead",1`,
+      `"plain, ""quoted""\nline",2`,
+      ',-0.5',
+      '',
+    ]);
+  });
+
+  it('builds safe file names', () => {
+    expect(exportFileName('agent-files', 'csv')).toBe('agent-files.csv');
+    expect(exportFileName('a"b\r\nc.d', 'json')).toBe('a-b--c-d.json');
+    expect(exportFileName('', 'csv')).toBe('report.csv');
+  });
+});
+
+describe('schedule', () => {
+  it('spreads reports over the period on 5-minute slots and returns a later time', () => {
+    const offsets = new Set<number>();
+    for (let index = 0; index < 200; index++) {
+      const offset = runOffsetMs(`crp_${index}`, '1h');
+      expect(offset % 300_000).toBe(0);
+      expect(offset).toBeLessThan(HOUR_MS);
+      offsets.add(offset);
+    }
+    expect(offsets.size).toBeGreaterThan(6);
+    expect(runOffsetMs('crp_any', '5m')).toBe(0);
+    const after = Date.UTC(2026, 11, 14, 10, 7);
+    const next = nextRunAt('crp_1', '1h', after);
+    expect(next).toBeGreaterThan(after);
+    expect(next - after).toBeLessThanOrEqual(HOUR_MS);
+    expect((next - runOffsetMs('crp_1', '1h')) % HOUR_MS).toBe(0);
+    expect(nextRunAt('crp_1', '1h', next)).toBe(next + HOUR_MS);
+  });
+});
+
+describe('estimate shape', () => {
+  it('counts stored and represented rows under the same forced predicates', () => {
+    const result = compileReport(
+      "SELECT path, count() AS hits FROM requests WHERE host = 'docs.example.com' GROUP BY path ORDER BY hits DESC",
+      {
+        dataset: 'void_requests',
+        projectId: 'proj_abcdefghijkl',
+        from: new Date('2026-12-07T00:00:00.000Z'),
+        to: new Date('2026-12-14T00:00:00.000Z'),
+        minimal: false,
+        shape: 'estimate',
+      },
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) {
+      return;
+    }
+    expect(result.sql).toBe(
+      "SELECT count ( ) AS c1 , SUM ( _sample_interval ) AS c2 FROM void_requests WHERE blob1 = 'proj_abcdefghijkl' AND blob2 != 'browser' AND timestamp >= toDateTime ( '2026-12-07 00:00:00' ) AND timestamp < toDateTime ( '2026-12-14 00:00:00' ) AND double10 = 0 AND ( ( blob18 = 'docs.example.com' ) ) LIMIT 1 FORMAT JSON",
+    );
+    expect(result.columns.map((column) => column.name)).toEqual(['stored_rows', 'represented']);
+  });
+});

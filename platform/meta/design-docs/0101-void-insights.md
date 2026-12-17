@@ -363,6 +363,62 @@ GET /projects ──▶ insight_core 5m rows: 20-bucket sparkline, requests5m, h
   map, and a pre-v2 deploy time split. Change values compare whole hours or UTC days; 90d
   change is null unless retention covers 181 days.
 
+## Phase 8 as built (API, scheduler, CLI)
+
+Tier 2 custom reports. The dashboard pages (project Reports tab, admin queue page and the
+plans form) are the next step; the admin POST routes and the Fate readers they need exist.
+
+```
+create/edit ─▶ draft ─submit─▶ estimating ─(Tier 2 lane: 1 count+SUM(_sample_interval) read)─▶
+   ├─ hosted, fits caps + share ─▶ active (decision auto, row cap 10k)
+   ├─ self-hosted, autoApprove off (default) ─▶ pending ─admin approve(revId)─▶ active
+   │                                            └─ revId no longer current/pending ─▶ 409
+   └─ estimate compile fails (minimal mode) ─▶ draft
+active ─5 failures─▶ paused(failing) · plan downgrade ─▶ newest paused(over_cap)
+```
+
+- Tables (migration 0073): `custom_reports` (state, approved tier/window/row cap,
+  `approved_revision_id` and `current_revision_id` SET NULL, `next_run_at`),
+  `custom_report_revisions` (Void SQL, compiled SQL, columns, sensitive columns, requested
+  tier/window, estimate, decision), `custom_report_runs` (kind scheduled/manual/preview/
+  estimate, window, status, rows, bytes, `sensitive`, `estimated`, `result` jsonb ≤ 1 MiB).
+  All carry `project_id` with CASCADE. `custom_report_owner_events` (owner_id → users
+  CASCADE) holds the preview/submit quota, so deleting a report or project does not refill
+  it. Max 50 reports per project; 50 revisions kept per report plus current and approved.
+- Routes: `/projects/:id/reports` (list, create, `check`), `/:rid` (get, PATCH, DELETE),
+  `/:rid/preview|submit|pause|resume`, `/:rid/runs`, `/:rid/runs/latest|:runId`
+  (`?format=csv|json` → attachment, `nosniff`, `no-store`). Every lookup is scoped by
+  project, report and run. Read = `read` capability; every write = `settings`.
+  Create/PATCH refuse SQL that does not compile (422 with line and column per error).
+- Preview: compile, then the owner's hourly quota, then one unit of the 300 user window,
+  at most 24h and 100 rows. Kept 24 h for counting; only the newest 3 per report keep
+  their rows.
+- Caps: `plans:insights-caps` per plan id, field by field over the defaults (hosted free:
+  2 reports, 1h/1d, 48 runs/day, 10 previews and 5 submits/hour, no boost; solo: 5,
+  15m-1d, 500; pro: 20, all tiers, 2000; other hosted plans and every self-hosted plan:
+  any number, all tiers). The deploy boost now reads `caps.boost`.
+- Tier 2 lane in `runInsightsTick`: after the boost lane, before catch-up. It runs only
+  after a poke (submit, resume, admin approve, hourly cron) or when `dueAt` has come, so a
+  quiet tick opens no Postgres connection. Share = min(`tier2Per5Min`, window − ordinary
+  Insights peak − boost cap − 10), and per window it spends at most share minus Tier 2
+  calls in the last 310 s, `tier2PerDay` − today's calls, and the tick's own room. Jobs
+  are ordered round-robin by owner from a stored cursor. A slot missed by more than one
+  period writes one `skipped` run and moves to the current slot. Tier 2 calls are kept in
+  their own record, not in the Insights call record, so they never count against the
+  Insights soft cap.
+- Schedule: `next_run_at = k × period + hash(report id) mod (period / 5 min) × 5 min`.
+- Retention (hourly cron, 500-row batches): runs whose window ended over 91 days ago;
+  failed/skipped/estimate runs after 7 days; scheduled runs past the newest 30 or 5 MiB per
+  report; owner events after 2 h. Minimal mode clears `result` of every sensitive run, and
+  every route serves a sensitive run as `hidden: 'not_recorded'` (CSV/JSON → 409).
+- Admin: `/admin/insights/reports/:rid/revisions/:revId/approve|reject`,
+  `/reports/:rid/pause|resume`, `/settings` (`insights:capacity`, strict ranges),
+  `/caps`. All audited; the audit target never records SQL or the note. Approve also
+  checks the owner's caps and the platform share (422), since enforcement would pause it.
+- CLI: `void project reports list|show|create|edit|check|preview|submit|pause|resume|
+  delete|export`, by report name. Every platform string goes through cleanLine/cleanBlock;
+  `export` writes the file as sent to `--out` or a pipe and cleans it on a terminal.
+
 ## Risks still open
 
 - Shard size and the daily pass at platform scale (check 2), and read-time sampling on busy

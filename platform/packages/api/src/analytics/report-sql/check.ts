@@ -42,6 +42,8 @@ export interface CheckedQuery {
   limit: number;
   sensitiveColumns: Array<string>;
   includesPreview: boolean;
+  /** Grouped or aggregated: every number is sample weighted, so an estimate. */
+  aggregated: boolean;
 }
 
 export interface CheckOptions {
@@ -300,6 +302,7 @@ class Checker {
       limit,
       sensitiveColumns: [...this.sensitive].sort(),
       includesPreview: this.includesPreview,
+      aggregated,
     };
   }
 

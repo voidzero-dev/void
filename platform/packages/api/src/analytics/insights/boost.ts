@@ -8,13 +8,21 @@
 import { sql } from 'drizzle-orm';
 import type { DbOrTx } from '../../db.ts';
 import type { ApiEnv } from '../../env.ts';
+import { tier2CapsFor } from '../custom-reports/caps.ts';
 import { isSelfHostedPlatform } from './capacity.ts';
 import { insightsScheduler } from './scheduler.ts';
 import type { BoostDecision } from './scheduler.ts';
 
-/** Hosted free plans have no boost; every other plan and self-hosted installs do. */
-export function deployBoostAllowed(plan: string, selfHosted: boolean): boolean {
-  return selfHosted || plan !== 'free';
+/**
+ * The `boost` field of the owner's plan in 'plans:insights-caps'. By default
+ * hosted free plans have no boost; every other plan and self-hosted installs do.
+ */
+export function deployBoostAllowed(
+  plan: string,
+  selfHosted: boolean,
+  storedCaps: unknown = null,
+): boolean {
+  return tier2CapsFor(storedCaps, plan, selfHosted).boost;
 }
 
 /**
@@ -31,11 +39,12 @@ export async function requestInsightsDeployBoost(
     return null;
   }
   try {
-    const result = await db.execute<{ owner_id: string; plan: string }>(sql`
-      SELECT u.id AS owner_id, u.plan FROM projects p JOIN users u ON u.id = p.user_id
+    const result = await db.execute<{ owner_id: string; plan: string; caps: unknown }>(sql`
+      SELECT u.id AS owner_id, u.plan, s.value AS caps FROM projects p JOIN users u ON u.id = p.user_id
+      LEFT JOIN platform_settings s ON s.key = 'plans:insights-caps'
       WHERE p.id = ${projectId}`);
     const owner = result.rows[0];
-    if (!owner || !deployBoostAllowed(owner.plan, isSelfHostedPlatform(env))) {
+    if (!owner || !deployBoostAllowed(owner.plan, isSelfHostedPlatform(env), owner.caps)) {
       return null;
     }
     const response = await stub.fetch('https://insights-scheduler/boost', {

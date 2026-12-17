@@ -77,6 +77,15 @@ export async function runProjectCommand(root: string, args: ProjectArgs): Promis
     const { runAnalyticsCommand } = await import('./analytics.ts');
     return runAnalyticsCommand(root, args);
   }
+  if (args.subcommand === 'reports') {
+    if (cloudflare) {
+      throw new Error(
+        'project: Custom reports are available only for projects hosted on a Void platform.',
+      );
+    }
+    const { runProjectReportsCommand } = await import('./project-reports.ts');
+    return runProjectReportsCommand(root, args);
+  }
   if (args.subcommand === 'requests') {
     if (cloudflare) {
       throw new Error(

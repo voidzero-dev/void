@@ -27,6 +27,13 @@ import type { ApiEnv } from '../../env.ts';
 import { isProjectId } from '../../id.ts';
 import { getRequestsDataset, queryAnalyticsEngine } from '../../routes/usage.ts';
 import {
+  emptyTier2Counts,
+  emptyTier2State,
+  normalizeTier2State,
+  runTier2Lane,
+} from '../custom-reports/runner.ts';
+import type { Tier2LaneCounts, Tier2State } from '../custom-reports/runner.ts';
+import {
   defaultInsightsCapacity,
   isSelfHostedPlatform,
   parseInsightsCapacity,
@@ -119,6 +126,8 @@ const FLOOR_STEP = 4;
 
 const STATE_KEY = 'insights:state';
 const CAPACITY_KEY = 'insights:capacity';
+/** The last Tier 2 poke (epoch ms), kept apart from the state so a tick never overwrites it. */
+const TIER2_POKE_KEY = 'insights:tier2-poke';
 
 export type InsightsGap = Readonly<{
   family: 'core' | 'settle' | 'dims';
@@ -148,6 +157,8 @@ export type InsightsTickReport = {
   newProjects: LaneCount;
   boost: LaneCount;
   catchUp: LaneCount;
+  /** Tier 2 custom reports: estimates and scheduled runs. */
+  tier2: Tier2LaneCounts;
   rowsWritten: number;
   splits: number;
   /** Degrade ladder step (0 = none) and the tiers it left. */
@@ -198,6 +209,8 @@ export type InsightsState = {
   pruneFor: number | null;
   /** The UTC day start whose prune finished. */
   pruneDay: number | null;
+  /** Tier 2 lane: due time, round-robin cursor, its own call record and daily count. */
+  tier2: Tier2State;
 };
 
 export function emptyInsightsState(): InsightsState {
@@ -219,6 +232,7 @@ export function emptyInsightsState(): InsightsState {
     lists: [],
     pruneFor: null,
     pruneDay: null,
+    tier2: emptyTier2State(),
   };
 }
 
@@ -229,6 +243,7 @@ export function normalizeInsightsState(stored: Partial<InsightsState>): Insights
     Array.isArray(stored.shards) && stored.shards.length > 0
       ? stored.shards.map((shard) => normalizeShard(shard))
       : [newShard({ lo: null, hi: null })];
+  state.tier2 = normalizeTier2State(stored.tier2);
   return state;
 }
 
@@ -258,6 +273,10 @@ export type InsightsTickDeps = Readonly<{
   query(sql: string): Promise<InsightsAnswer>;
   /** Opened only when a shard has rows to write, or Postgres-only work is due. */
   db(): Db;
+  /** The last Tier 2 poke (a route or the hourly cron); the lane reads Postgres after one. */
+  tier2PokedAt?: number | null;
+  /** Self-hosted installs take other default Tier 2 caps. */
+  selfHosted?: boolean;
 }>;
 
 export type InsightsTickResult = Readonly<{
@@ -520,6 +539,7 @@ export async function runInsightsTick(deps: InsightsTickDeps): Promise<InsightsT
     newProjects: laneCount(),
     boost: laneCount(),
     catchUp: laneCount(),
+    tier2: emptyTier2Counts(),
     rowsWritten: 0,
     splits: 0,
     degradeStep: ladder.step,
@@ -987,7 +1007,10 @@ export async function runInsightsTick(deps: InsightsTickDeps): Promise<InsightsT
 
   // --- Low lanes: new projects, deploy boost, catch-up and backfill --------
   const softRoom = () =>
-    Math.min(cap.cap - report.calls, capacity.insightsSoftCap - (windowBefore + report.calls));
+    Math.min(
+      cap.cap - report.calls,
+      capacity.insightsSoftCap - (windowBefore + report.calls - report.tier2.calls),
+    );
   state.newProjects = state.newProjects.filter(
     (entry) => entry.firstSeen + NEW_PROJECT_WINDOW_MS > boundary,
   );
@@ -1045,6 +1068,45 @@ export async function runInsightsTick(deps: InsightsTickDeps): Promise<InsightsT
     }
     if (boostUsed > 0) {
       state.boostCalls.push([now, boostUsed]);
+    }
+
+    // Tier 2: inside its share of what Insights and the boost leave, round-robin by owner.
+    try {
+      const lane = await runTier2Lane({
+        now,
+        boundary,
+        state: state.tier2,
+        pokedAt: deps.tier2PokedAt ?? null,
+        capacity,
+        plannedPeak: report.plannedPeak,
+        ordinaryPeak: ladder.peak,
+        dataset: deps.dataset,
+        minimal,
+        selfHosted: deps.selfHosted === true,
+        tickRoom: () => cap.cap - report.calls,
+        take,
+        query: async (sql) => {
+          const answer = await deps.query(sql);
+          if (answer.ratelimit) {
+            state.ratelimit = {
+              header: answer.ratelimit,
+              remaining: ratelimitRemaining(answer.ratelimit),
+              at: now,
+            };
+          }
+          return answer;
+        },
+        db: openDb,
+        stopped,
+      });
+      report.tier2 = lane.counts;
+      if (lane.blockedSeconds !== null) {
+        blockedUntil = Math.max(blockedUntil, now + lane.blockedSeconds * 1000);
+        report.held = 'blocked';
+      }
+    } catch (error) {
+      console.error('[insights] the Tier 2 lane failed', error);
+      failed = true;
     }
 
     // Catch-up and backfill: newest first, only from what is left.
@@ -1197,12 +1259,15 @@ export async function runInsightsTick(deps: InsightsTickDeps): Promise<InsightsT
     failed = true;
   }
 
-  if (report.calls > 0) {
-    state.calls.push([now, report.calls]);
+  // Tier 2 calls have their own record (state.tier2.calls), so they never count against
+  // the Insights soft cap or the catch-up lane.
+  const insightsCalls = report.calls - report.tier2.calls;
+  if (insightsCalls > 0) {
+    state.calls.push([now, insightsCalls]);
   }
   state.calls = state.calls.filter(([at]) => at > now - HOUR_MS);
   state.gaps = state.gaps.slice(-MAX_GAPS);
-  report.windowCalls = windowBefore + report.calls;
+  report.windowCalls = windowBefore + insightsCalls;
   if (blockedUntil > 0) {
     state.pausedUntil = Math.max(state.pausedUntil, blockedUntil);
   }
@@ -1391,6 +1456,14 @@ export class InsightsScheduler extends DurableObject<ApiEnv['Bindings']> {
           parseInsightsCapacity(body.capacity, this.selfHosted()),
         );
       }
+      // The hourly poke also makes the Tier 2 lane look at Postgres once (a backstop).
+      await this.ctx.storage.put(TIER2_POKE_KEY, Date.now());
+      await this.armSoon();
+      return Response.json({ ok: true });
+    }
+    if (request.method === 'POST' && url.pathname === '/tier2') {
+      // A report was submitted, approved or resumed: the next tick reads the due work.
+      await this.ctx.storage.put(TIER2_POKE_KEY, Date.now());
       await this.armSoon();
       return Response.json({ ok: true });
     }
@@ -1428,6 +1501,11 @@ export class InsightsScheduler extends DurableObject<ApiEnv['Bindings']> {
         ),
         pausedUntil: state.pausedUntil,
         ratelimit: state.ratelimit,
+        tier2: {
+          dueAt: state.tier2.dueAt,
+          dayCalls: state.tier2.dayCalls,
+          windowCalls: recentCalls(state.tier2.calls, Date.now()),
+        },
         gaps: state.gaps,
         drift: state.drift,
         lastTick: state.lastTick,
@@ -1478,6 +1556,8 @@ export class InsightsScheduler extends DurableObject<ApiEnv['Bindings']> {
         budget,
         query: (sql) => queryInsightsAnalytics(this.env, budget, sql),
         db: () => createDb(this.env.HYPERDRIVE.connectionString),
+        tier2PokedAt: (await this.ctx.storage.get<number>(TIER2_POKE_KEY)) ?? null,
+        selfHosted: this.selfHosted(),
       });
       await this.ctx.storage.put(STATE_KEY, result.state);
       await this.ctx.storage.setAlarm(result.nextAlarm);
