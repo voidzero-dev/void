@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { expect, it, onTestFinished } from 'vite-plus/test';
 import {
@@ -11,14 +11,14 @@ import {
 const repository = join(import.meta.dirname, '../../../..');
 
 it('starts the dev server without Docker and rejects Sandbox calls with a clear error', async () => {
-  const fixture = createIsolatedPlayground(repository, 'playground/ssr');
+  const fixture = await createIsolatedPlayground(repository, 'playground/ssr');
   onTestFinished(fixture.cleanup);
-  const write = (path: string, source: string) => {
+  const write = async (path: string, source: string) => {
     const file = join(fixture.root, path);
-    mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file, source);
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, source);
   };
-  write(
+  await write(
     'routes/api/sandbox.ts',
     `import { defineHandler } from 'void';
 import { getSandbox, SandboxUnavailableError } from 'void/sandbox';
@@ -36,7 +36,7 @@ export const GET = defineHandler(async (c) => {
 });
 `,
   );
-  write(
+  await write(
     'routes/api/ping.ts',
     `import { defineHandler } from 'void';
 export const GET = defineHandler((c) => c.text('pong'));

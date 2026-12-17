@@ -1602,7 +1602,7 @@ describe('uninstall --purge-resources', () => {
 
   it('refuses before any change while deleted projects still have cleanup jobs, in the plan too', async () => {
     const manifest = installedManifest();
-    persistInstallation(manifest, directories);
+    await persistInstallation(manifest, directories);
     const fake = cloudflare(manifest);
     // The last project was just deleted; the running platform still owes its cleanup.
     const pending = dependencies({

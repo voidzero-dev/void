@@ -60,7 +60,7 @@ export const slow = defineLiveStream({
 });
 `,
     );
-    write(
+    await write(
       'routes/api/slow.ts',
       `import { defineHandler } from 'void';
 import { slow } from '../../src/live.ts';

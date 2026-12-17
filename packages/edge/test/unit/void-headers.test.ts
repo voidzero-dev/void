@@ -1,4 +1,4 @@
-import { globSync, readFileSync } from 'node:fs';
+import { glob, readFile } from 'node:fs/promises';
 import { join, relative, resolve, sep } from 'node:path';
 import { parseSync } from 'vite';
 import { describe, expect, it } from 'vite-plus/test';
@@ -102,7 +102,7 @@ function isHeaderPosition(node: AstNode, parents: ReadonlyArray<AstNode>): boole
  * code may spell one only if it is registered, so tests can't exercise a header the registry
  * doesn't know. Pass `text` to scan source that isn't on disk.
  */
-function scan(file: string, production: boolean, text = readFileSync(join(root, file), 'utf8')) {
+function scan(file: string, production: boolean, text: string) {
   // Parsing is most of this test's time, so skip files that can't hold a violation.
   if (
     !(
@@ -173,8 +173,8 @@ function scan(file: string, production: boolean, text = readFileSync(join(root, 
 /** File → the exact names it may still spell. Each phase removes the names it migrates. */
 type Baseline = Readonly<Record<string, ReadonlyArray<string>>>;
 
-const readBaseline = (): Baseline =>
-  (JSON.parse(readFileSync(join(root, baselineFile), 'utf8')) as { files: Baseline }).files;
+const readBaseline = async (): Promise<Baseline> =>
+  (JSON.parse(await readFile(join(root, baselineFile), 'utf8')) as { files: Baseline }).files;
 
 /**
  * Violations the baseline doesn't list, and baseline names no longer found. A new name in a
@@ -192,15 +192,19 @@ function compareToBaseline(violations: ReadonlyArray<Violation>, baseline: Basel
   };
 }
 
-function listFiles(patterns: ReadonlyArray<string>): Array<string> {
-  return globSync(patterns, {
+async function listFiles(patterns: ReadonlyArray<string>): Promise<Array<string>> {
+  const paths: Array<string> = [];
+  for await (const path of glob(patterns, {
     cwd: root,
     exclude: (path) =>
       /(?:^|[\\/])(?:node_modules|dist|fixtures|\.void|\.wrangler)(?:[\\/]|$)/.test(String(path)),
-  })
-    .map((path) => relative(root, resolve(root, path)).split(sep).join('/'))
-    .filter((path) => !registryFiles.has(path) && !path.endsWith('.d.ts'))
-    .sort();
+  })) {
+    const file = relative(root, resolve(root, path)).split(sep).join('/');
+    if (!registryFiles.has(file) && !file.endsWith('.d.ts')) {
+      paths.push(file);
+    }
+  }
+  return paths.sort();
 }
 
 const SOURCE = ['packages/*/src/**/*.{ts,tsx,mts}', 'platform/packages/*/src/**/*.{ts,tsx,mts}'];
@@ -229,12 +233,20 @@ describe('Void header registry', () => {
   });
 
   // Parses every production and test source in the repository, hence the longer timeout.
-  it('is the only place Void spells a reserved header name', () => {
+  it('is the only place Void spells a reserved header name', async () => {
+    const scanFiles = async (files: ReadonlyArray<string>, production: boolean) =>
+      (
+        await Promise.all(
+          files.map(async (file) =>
+            scan(file, production, await readFile(join(root, file), 'utf8')),
+          ),
+        )
+      ).flat();
     const violations = [
-      ...[...listFiles(SOURCE), ...listFiles(SCRIPTS)].flatMap((file) => scan(file, true)),
-      ...listFiles(TESTS).flatMap((file) => scan(file, false)),
+      ...(await scanFiles([...(await listFiles(SOURCE)), ...(await listFiles(SCRIPTS))], true)),
+      ...(await scanFiles(await listFiles(TESTS), false)),
     ];
-    const { unexpected, stale } = compareToBaseline(violations, readBaseline());
+    const { unexpected, stale } = compareToBaseline(violations, await readBaseline());
     expect(
       unexpected,
       'Name Void headers through VoidHeader or PlatformHeader in @void/edge',
@@ -243,19 +255,19 @@ describe('Void header registry', () => {
     expect(stale, `Remove these from ${baselineFile}`).toEqual([]);
   }, 60_000);
 
-  it('fails on a new header name in a file the baseline already lists', () => {
+  it('fails on a new header name in a file the baseline already lists', async () => {
     const file = 'platform/packages/dispatch/src/index.ts';
-    const baseline = readBaseline();
+    const baseline = await readBaseline();
     expect(baseline[file]).toBeDefined();
-    const text = `${readFileSync(join(root, file), 'utf8')}\nh.get('X-Void-Brand-New-Trusted');\n`;
+    const text = `${await readFile(join(root, file), 'utf8')}\nh.get('X-Void-Brand-New-Trusted');\n`;
     const { unexpected } = compareToBaseline(scan(file, true, text), baseline);
     expect(unexpected.map((entry) => entry.split(' ').at(-1))).toEqual([
       'X-Void-Brand-New-Trusted',
     ]);
   });
 
-  it('lists every public header on the reference page under its current name', () => {
-    const page = readFileSync(join(root, 'docs/reference/headers.md'), 'utf8').toLowerCase();
+  it('lists every public header on the reference page under its current name', async () => {
+    const page = (await readFile(join(root, 'docs/reference/headers.md'), 'utf8')).toLowerCase();
     const missing = specs.flatMap((spec) =>
       spec.public && !page.includes(`\`${spec.name.toLowerCase()}\``) ? [spec.name] : [],
     );
