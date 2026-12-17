@@ -1,6 +1,5 @@
 import { spawn } from 'node:child_process';
-import { performance } from 'node:perf_hooks';
-import { describe, expect, it } from 'vite-plus/test';
+import { describe, expect, it, vi } from 'vite-plus/test';
 import { killChild } from '../../../../test/integration-helpers.ts';
 
 // A server with two children that exits as soon as one of them does, like a package manager
@@ -27,11 +26,16 @@ describe('killChild', () => {
       }
     }
 
-    const started = performance.now();
-    await killChild(child);
+    // Without the `exit` event, `killChild` returns after a 5-second timer. With that timer
+    // frozen, a missed event leaves it pending until the test times out, however long the process
+    // tree walk takes on a busy machine.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await killChild(child);
+    } finally {
+      vi.useRealTimers();
+    }
 
     expect(child.exitCode !== null || child.signalCode !== null).toBe(true);
-    // `killChild` falls back to SIGKILL after 5 seconds without an `exit` event.
-    expect(performance.now() - started).toBeLessThan(4000);
-  }, 15_000);
+  }, 30_000);
 });
