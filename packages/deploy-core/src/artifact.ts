@@ -52,6 +52,20 @@ export type DeployWorkerStoreModule = DeployWorkerModule & {
 export type DeployOriginalSources = { size: number; sha256: string };
 
 /**
+ * Most entries one `POST /projects/:id/deploy/upload-urls` or
+ * `worker-upload-urls` request may name. The CLI sends a larger asset upload
+ * as several requests of at most this many assets.
+ */
+export const DEPLOY_UPLOAD_URLS_BATCH_LIMIT = 5000;
+
+/**
+ * Most assets one deployment may list: the static assets Cloudflare accepts
+ * per Worker version on Workers for Platforms.
+ * https://developers.cloudflare.com/workers/platform/limits/#static-assets
+ */
+export const DEPLOY_ASSET_LIMIT = 100_000;
+
+/**
  * Request body of `POST /projects/:id/deploy/worker-upload-urls`. With
  * `store: true`, sent only to platforms that advertise `workerModuleStore`,
  * every module carries its MD5 and the platform answers with a
