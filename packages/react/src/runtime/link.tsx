@@ -72,14 +72,19 @@ function useStatus(match: LinkStatusMatch, pending: boolean): LinkStatus {
   return useMemo(() => ({ current, active, pending }), [active, current, pending]);
 }
 
-function LinkContent({
-  match,
-  render,
-}: {
+type LinkContentProps = {
   match: LinkStatusMatch;
   render: (status: LinkStatus) => JSX.Element;
-}): JSX.Element {
+};
+
+function LinkContent({ match, render }: LinkContentProps): JSX.Element {
   const status = useStatus(match, useLinkPending(match));
+  return useMemo(() => render(status), [render, status]);
+}
+
+/** Render-prop children can act on pending, so it must commit with the visit, as in hooks. */
+function RenderPropLinkContent({ match, render }: LinkContentProps): JSX.Element {
+  const status = useStatus(match, match.pending(useNavigation()));
   return useMemo(() => render(status), [render, status]);
 }
 
@@ -294,8 +299,10 @@ export function Link({
     [style],
   );
 
+  const Content = typeof children === 'function' ? RenderPropLinkContent : LinkContent;
+
   return (
-    <LinkContent
+    <Content
       match={statusMatch}
       render={(status) => {
         const attributes = linkStatusAttributes(status);

@@ -4,6 +4,7 @@ import {
   act,
   createElement,
   Fragment,
+  Profiler,
   startTransition,
   useContext,
   useEffect,
@@ -184,13 +185,16 @@ it('re-renders only the store readers whose selection a visit changes', () => {
   const hrefs = ['/posts/1', '/posts/2', '/posts/3'];
   const renders = new Map<string, number>();
   const states: Array<string> = [];
-  const countedLink = (href: string): LinkProps => ({
-    href,
-    children: () => {
-      renders.set(href, (renders.get(href) ?? 0) + 1);
-      return href;
-    },
-  });
+  const countedLink = (href: string) =>
+    createElement(
+      Profiler,
+      {
+        key: href,
+        id: href,
+        onRender: () => renders.set(href, (renders.get(href) ?? 0) + 1),
+      },
+      createElement(Link, { href }, href),
+    );
   const contextStates: Array<string> = [];
   function NavigationProbe() {
     const { state } = useNavigation();
@@ -222,7 +226,7 @@ it('re-renders only the store readers whose selection a visit changes', () => {
             null,
             createElement(NavigationProbe),
             createElement(ContextProbe),
-            hrefs.map((href) => createElement(Link, { key: href, ...countedLink(href) })),
+            hrefs.map(countedLink),
           ),
         ),
       );
@@ -391,6 +395,56 @@ it('commits useNavigation() with the update that starts a visit', () => {
     });
     act(() => start());
     expect(effects).toEqual(['false/idle', 'true/loading']);
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+it('commits a render-prop Link with the update that starts a visit', () => {
+  const router = createSsrRouter('/posts');
+  let start!: () => void;
+  const expose = (next: () => void) => {
+    start = next;
+  };
+  const effects: Array<string> = [];
+  function Status({ started, pending }: { started: boolean; pending: boolean }) {
+    useEffect(() => {
+      effects.push(started + '/' + pending);
+    }, [started, pending]);
+    return null;
+  }
+  function Router() {
+    const [navigation, setNavigation] = useState(idleNavigationState);
+    const [started, setStarted] = useState(false);
+    useLayoutEffect(() =>
+      expose(() => {
+        setStarted(true);
+        setNavigation({
+          state: 'loading',
+          location: new URL('/posts/2', router.url),
+          method: 'GET',
+        });
+      }),
+    );
+    const props: LinkProps = {
+      href: '/posts/2',
+      children: ({ pending }) => createElement(Status, { started, pending }),
+    };
+    return createElement(
+      RouterNavigationProvider,
+      { value: navigation },
+      createElement(Link, props),
+    );
+  }
+  const root = createRoot(document.createElement('div'));
+  try {
+    act(() => {
+      root.render(
+        createElement(RouterContext.Provider, { value: router }, createElement(Router, null)),
+      );
+    });
+    act(() => start());
+    expect(effects).toEqual(['false/false', 'true/true']);
   } finally {
     act(() => root.unmount());
   }
