@@ -205,7 +205,7 @@ it(
     const strategy = { mode: 'deferred', max_delay: 3600 };
     const metadata = {
       ...nativeDeployConfig,
-      durable_objects: { bindings: [], code_update_strategy: strategy },
+      durable_objects: { code_update_strategy: strategy },
     };
     const path = join(root, 'wrangler.json');
     writeFileSync(path, JSON.stringify(metadata));

@@ -2615,7 +2615,11 @@ function bindingListEntries(
     );
   }
   if (value.bindings === undefined) {
-    if (bindingsRequired) {
+    const strategyOnly =
+      field === 'durable_objects' &&
+      isRecord(value.code_update_strategy) &&
+      Object.keys(value).length === 1;
+    if (bindingsRequired && !strategyOnly) {
       throw bindingSetError(`"${field}" requires a "bindings" array`, 'wrong-shaped field');
     }
     return [];

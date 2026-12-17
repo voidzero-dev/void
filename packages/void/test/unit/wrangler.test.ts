@@ -901,6 +901,21 @@ describe('writeProvisionedWranglerConfig', () => {
     expect(readRaw('wrangler.jsonc')).toContain('// Keep unrelated bindings untouched.');
   });
 
+  it('adds the first WebSocket binding to a strategy-only configuration', () => {
+    const strategy = { mode: 'deferred' };
+    setup(
+      'wrangler.jsonc',
+      JSON.stringify({ durable_objects: { code_update_strategy: strategy } }),
+    );
+    writeProvisionedWranglerConfig(tmpDir, {
+      webSockets: [{ bindingName: 'CHAT', className: 'ChatWs', filePath: 'chat.ws.ts' }],
+    });
+    expect(parseRaw('wrangler.jsonc').durable_objects).toEqual({
+      bindings: [{ name: 'CHAT', class_name: 'ChatWs' }],
+      code_update_strategy: strategy,
+    });
+  });
+
   it('keeps an existing legacy WebSocket namespace authoritative', () => {
     const config = `{
   "durable_objects": {
