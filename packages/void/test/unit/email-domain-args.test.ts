@@ -1,10 +1,7 @@
 import { describe, expect, it } from 'vite-plus/test';
 import { parseEmailArgs } from '../../src/cli/email-args.ts';
 
-/**
- * The nested `void email domain <verb>` group. `runSubcommandGroup` handles one level,
- * so the group parses its own positionals: verb first, domain second.
- */
+/** The nested `void email domain <verb>` group: one subcommand per verb. */
 describe('parseEmailArgs — domain group', () => {
   it('parses domain add with a domain', () => {
     expect(parseEmailArgs(['domain', 'add', 'acme.com'])).toEqual({
@@ -56,7 +53,7 @@ describe('parseEmailArgs — domain group', () => {
 
   it('errors on a missing or unknown domain verb', () => {
     expect(() => parseEmailArgs(['domain'])).toThrow(
-      'email: Usage: void email domain <add|status|list|sync|rotate-secret|remove> [<domain>] [--project <name>].',
+      'email: Usage: void email domain <add|status|list|sync|rotate-secret|remove>.',
     );
     expect(() => parseEmailArgs(['domain', 'frobnicate', 'acme.com'])).toThrow(
       /Usage: void email domain/,
@@ -73,16 +70,16 @@ describe('parseEmailArgs — domain group', () => {
 
   it('errors when domain list receives a domain', () => {
     expect(() => parseEmailArgs(['domain', 'list', 'acme.com'])).toThrow(
-      'email: `void email domain list` takes no domain argument.',
+      "email: Unexpected argument 'acme.com'.",
     );
   });
 
-  it('errors on extra positionals, naming them like the allow rule does', () => {
+  it('errors on extra positionals', () => {
     expect(() => parseEmailArgs(['domain', 'add', 'a.com', 'b.com'])).toThrow(
-      /`void email domain add` takes exactly one domain argument \(got 2: "a.com", "b.com"\)/,
+      "email: Unexpected argument 'b.com'.",
     );
     expect(() => parseEmailArgs(['domain', 'status', 'a.com', 'b.com', 'c.com'])).toThrow(
-      /takes exactly one domain argument \(got 3/,
+      "email: Unexpected argument 'b.com'.",
     );
   });
 

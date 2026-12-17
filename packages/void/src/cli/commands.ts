@@ -9,6 +9,7 @@ import { cloudflareCommand } from './commands/cloudflare.ts';
 import { connectCommand } from './commands/connect.ts';
 import { deployCommand } from './commands/deploy.ts';
 import { domainCommand } from './commands/domain.ts';
+import { emailCommand } from './commands/email.ts';
 import { envCommand } from './commands/env.ts';
 import { flagsCommand } from './commands/flags.ts';
 import { helpCommand } from './commands/help.ts';
@@ -32,6 +33,7 @@ export const voidCommand: CliCommand = defineCommand({
     secret: secretCommand,
     flags: flagsCommand,
     domain: domainCommand,
+    email: emailCommand,
     build: buildCommand,
     env: envCommand,
     prepare: prepareCommand,
