@@ -4876,6 +4876,50 @@ describe('managed native Durable Objects', () => {
       expect(currentRelease(worker)).toBe(second.id);
     });
 
+    it('lets a retried rollback adopt its lease at once when the drain fails after moving hosts back', async () => {
+      const worker = await durableObjectWorkerName(project.id, binding.className);
+      const first = await deploy();
+      const second = await deploy('two');
+      // The rollback moves the host to the first release, then stops answering.
+      const upload = holdHostUpload(worker, 'after');
+      const abandoned = rollback(first.id!);
+      await vi.waitFor(() => expect(upload.reached).toBe(true));
+      const lease = (
+        await env.db.select().from(deployments).where(eq(deployments.source, 'rollback-lease'))
+      )[0];
+      await env.db
+        .update(deployments)
+        .set({ updated_at: new Date(Date.now() - 31 * 60 * 1000).toISOString() })
+        .where(eq(deployments.id, lease.id));
+      // The host goes back, then the locked finish fails to start.
+      let failedFinish = false;
+      trackProjectLocks(() => {
+        if (!failedFinish && currentRelease(worker) === second.id) {
+          failedFinish = true;
+          throw new Error('connection reset');
+        }
+      });
+
+      await expect(
+        settleDeploymentForSandboxDrain(env as unknown as ApiEnv['Bindings'], env.db, lease.id),
+      ).rejects.toThrow('connection reset');
+
+      expect(failedFinish).toBe(true);
+      const [released] = await env.db
+        .select()
+        .from(deployments)
+        .where(eq(deployments.id, lease.id));
+      expect(JSON.parse(released.manifest!)).toMatchObject({ state: 'retryable' });
+      vi.mocked(env.db.transaction).mockRestore();
+      upload.release();
+      await abandoned;
+      // A retry of the rollback adopts the lease at once, not once it is stale.
+      const retried = await rollback(first.id!);
+      expect(retried.status).toBe(200);
+      expect(await activeDeploymentId()).toBe(first.id);
+      expect(currentRelease(worker)).toBe(first.id);
+    }, 20_000);
+
     it('writes nothing under the lock once another request adopts the rollback lease it recovers', async () => {
       const worker = await durableObjectWorkerName(project.id, binding.className);
       const first = await deploy();
@@ -4940,6 +4984,11 @@ describe('managed native Durable Objects', () => {
       expect(tookOver).toBe(true);
       expect(settlement.state).toBe('waiting');
       expect(routingWrites).toEqual([]);
+      const [adopted] = await env.db.select().from(deployments).where(eq(deployments.id, lease.id));
+      expect(JSON.parse(adopted.manifest!)).toMatchObject({
+        ownerId: 'another-request',
+        state: 'running',
+      });
       upload.release();
       await abandoned;
     });
@@ -4952,6 +5001,7 @@ describe('managed native Durable Objects', () => {
       // recovery claims the deployment.
       failPublication = true;
       let compensating: string | undefined;
+      const takenAt = new Date(Date.now() + 1000).toISOString();
       const stubbed = globalThis.fetch;
       vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
         const response = await stubbed(input, init);
@@ -4968,7 +5018,7 @@ describe('managed native Durable Objects', () => {
           compensating = row.id;
           await env.db
             .update(deployments)
-            .set({ updated_at: new Date(Date.now() + 1000).toISOString() })
+            .set({ updated_at: takenAt })
             .where(eq(deployments.id, row.id));
         }
         return response;
@@ -4994,8 +5044,11 @@ describe('managed native Durable Objects', () => {
       expect(failed.id).toBeUndefined();
       expect(compensating).toBeDefined();
       expect(routingWrites).toEqual([]);
-      // The recovery that took over settles the deployment.
-      expect((await getDeployment(env.db, compensating!))?.status).toBe('compensating');
+      // The recovery that took over settles the deployment: this one neither
+      // finished it nor released the other's claim.
+      const takenOver = await getDeployment(env.db, compensating!);
+      expect(takenOver?.status).toBe('compensating');
+      expect(databaseTimestampMs(takenOver!.updated_at)).toBe(Date.parse(takenAt));
       expect(await activeDeploymentId()).toBe(first.id);
     });
 
