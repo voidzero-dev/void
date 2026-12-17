@@ -5,6 +5,7 @@ const mocks = vi.hoisted(() => ({
   checkpoint: vi.fn(),
   capability: vi.fn(),
   download: vi.fn(),
+  verified: vi.fn(async (bytes: Uint8Array) => bytes[0] !== 0),
   reserveSnapshot: vi.fn(async () => ({ ok: true, reservation: 'r' })),
   deleteSnapshot: vi.fn(async () => ({ ok: true })),
 }));
@@ -16,6 +17,7 @@ vi.mock('../../src/sandbox-snapshots.ts', () => ({
 vi.mock('../../src/sandbox-helper.ts', () => ({
   SANDBOX_HELPER_LAYER: 'layer',
   downloadSandboxHelper: mocks.download,
+  isVerifiedSandboxHelper: mocks.verified,
 }));
 vi.mock('../../src/plans.ts', async () => {
   const { getPlanLimits } = await import('../../src/tiers.ts');
@@ -292,6 +294,14 @@ describe('private SandboxControl authority', () => {
 
   it('downloads the Sandbox helper once and stores it for later starts', async () => {
     const { control, routing } = setup();
+    mocks.download.mockResolvedValue(new Uint8Array([4, 5]));
+    expect(await control.sandboxHelper()).toEqual(new Uint8Array([4, 5]));
+    expect(routing.put).toHaveBeenCalledWith('sandbox-helper:layer', new Uint8Array([4, 5]));
+  });
+
+  it('replaces a stored Sandbox helper that fails verification', async () => {
+    const { control, routing } = setup();
+    routing.get.mockResolvedValue(new Uint8Array([0, 1]).buffer);
     mocks.download.mockResolvedValue(new Uint8Array([4, 5]));
     expect(await control.sandboxHelper()).toEqual(new Uint8Array([4, 5]));
     expect(routing.put).toHaveBeenCalledWith('sandbox-helper:layer', new Uint8Array([4, 5]));

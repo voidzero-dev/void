@@ -63,6 +63,10 @@ type Lease = {
 };
 const LEASE_KEY = '__voidSandboxLease';
 const CONTROL_TIMEOUT_MS = 5000;
+// The platform may download the helper on a cold cache, which it bounds at
+// 30 seconds. Waiting longer than that keeps the controller from starting a
+// second download alongside it.
+const HELPER_TIMEOUT_MS = 35_000;
 // Operations reuse an admission this recent instead of checking again.
 const ADMISSION_REUSE_MS = SANDBOX_HEARTBEAT_MS / 2;
 // A heartbeat that fails without an answer (a timeout or transport error) is
@@ -76,13 +80,13 @@ const DENIALS = new Set(['concurrency', 'runtime_budget', 'snapshots', 'snapshot
 function denied(reason: string): Error {
   return new Error(`VOID_SANDBOX_${DENIALS.has(reason) ? reason : 'unavailable'}`);
 }
-async function bounded<T>(operation: Promise<T>): Promise<T> {
+async function bounded<T>(operation: Promise<T>, ms = CONTROL_TIMEOUT_MS): Promise<T> {
   let timeout: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
       operation,
       new Promise<never>((_, reject) => {
-        timeout = setTimeout(() => reject(denied('unavailable')), CONTROL_TIMEOUT_MS);
+        timeout = setTimeout(() => reject(denied('unavailable')), ms);
       }),
     ]);
   } finally {
@@ -130,7 +134,7 @@ export class SandboxService extends WorkerEntrypoint<ControllerEnv> {
     }
   }
   // WebSocket upgrades cannot travel over RPC. The app names a sandbox, which
-  // resolves within this deployment's namespace, and the Durable Object checks
+  // resolves within this project's controller namespace, and the Durable Object checks
   // the port.
   async fetch(request: Request): Promise<Response> {
     const id = request.headers.get(SANDBOX_ID_HEADER);
@@ -304,7 +308,7 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
    */
   async #helper(): Promise<Uint8Array<ArrayBuffer>> {
     try {
-      return await bounded(this.env.__VOID_SANDBOX_CONTROL.sandboxHelper());
+      return await bounded(this.env.__VOID_SANDBOX_CONTROL.sandboxHelper(), HELPER_TIMEOUT_MS);
     } catch (error) {
       console.warn('[void/sandbox] platform helper unavailable; downloading it', error);
       return downloadSandboxHelper();

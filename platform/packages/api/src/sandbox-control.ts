@@ -9,7 +9,11 @@ import { resolvePlanLimits } from './plans.ts';
 import { sandboxBlockKey } from './routing.ts';
 import type { SandboxControlResult } from './sandbox-concurrency-counter.ts';
 import { readSandboxDrainCheckpoint } from './sandbox-drain.ts';
-import { downloadSandboxHelper, SANDBOX_HELPER_LAYER } from './sandbox-helper.ts';
+import {
+  downloadSandboxHelper,
+  isVerifiedSandboxHelper,
+  SANDBOX_HELPER_LAYER,
+} from './sandbox-helper.ts';
 import {
   authorizeSandboxSnapshot,
   commitSandboxSnapshot,
@@ -217,7 +221,8 @@ export class SandboxControl extends WorkerEntrypoint<
   /**
    * The verified Sandbox helper binary for Node-image sandboxes. The platform
    * downloads it once per layer digest and keeps it in routing KV, so
-   * container starts don't depend on Docker Hub.
+   * container starts don't depend on Docker Hub. A stored copy that doesn't
+   * match the pinned digest is replaced.
    */
   async sandboxHelper(): Promise<Uint8Array<ArrayBuffer>> {
     if (!this.identity()) {
@@ -226,7 +231,7 @@ export class SandboxControl extends WorkerEntrypoint<
     const key = `sandbox-helper:${SANDBOX_HELPER_LAYER}`;
     // The key names immutable bytes, so edge caches may keep them.
     const stored = await this.env.ROUTING.get(key, { type: 'arrayBuffer', cacheTtl: 86_400 });
-    if (stored) {
+    if (stored && (await isVerifiedSandboxHelper(new Uint8Array(stored)))) {
       return new Uint8Array(stored);
     }
     const helper = await downloadSandboxHelper();

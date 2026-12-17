@@ -49,17 +49,19 @@ export class Native extends SandboxController {
       heartbeat: async () => ({ ok: true }), stopped: async () => {},
       sandboxHelper: async () => {
         // An older platform, after a rollback, has no such method.
-        if (this.oldPlatform) throw new TypeError('The RPC receiver does not implement the method "sandboxHelper".');
+        if (this.platform === 'old') throw new TypeError('The RPC receiver does not implement the method "sandboxHelper".');
+        // A cold platform cache: the platform downloads the helper first.
+        await new Promise((resolve) => setTimeout(resolve, 5500));
         return new TextEncoder().encode('test sandbox helper');
       },
     } });
   }
   get container() { return this.#native; }
-  useImage(image, oldPlatform) { this.env.__VOID_SANDBOX_IMAGE = image; this.oldPlatform = oldPlatform; }
+  useImage(image, platform) { this.env.__VOID_SANDBOX_IMAGE = image; this.platform = platform; }
   helper() { return this.installed; }
 }
 export class SandboxService extends Service {
-  async useImage(id, image, oldPlatform) { return this.env.SANDBOX.getByName(id).useImage(image, oldPlatform); }
+  async useImage(id, image, platform) { return this.env.SANDBOX.getByName(id).useImage(image, platform); }
   async helper(id) { return this.env.SANDBOX.getByName(id).helper(); }
 }
 `,
@@ -72,7 +74,7 @@ export default { async fetch(request, env) {
   const [, route, id] = new URL(request.url).pathname.split('/');
   const service = env.__VOID_SANDBOX;
   if (route === 'helper' || route === 'old-platform') {
-    await service.useImage(id, 'cloudflare/debian-trixie', route === 'old-platform');
+    await service.useImage(id, 'cloudflare/debian-trixie', route === 'old-platform' ? 'old' : 'current');
     const sandbox = await getSandbox(id);
     try {
       const { exitCode } = await sandbox.run(['true']);
@@ -154,11 +156,11 @@ export default { async fetch(request, env) {
     outbound.length = 0;
   });
 
-  it("installs the platform's copy of the helper without downloading it", async () => {
+  it("waits for the platform's copy of the helper instead of downloading it", async () => {
     expect(await call('/helper/managed-image')).toEqual({
       exitCode: 0,
       installed: 'test sandbox helper',
     });
     expect(outbound).toEqual([]);
-  });
+  }, 15_000);
 });
