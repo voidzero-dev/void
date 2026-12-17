@@ -182,6 +182,23 @@ it('does not warn about a long step while the executor reports', async () => {
   expect(shown).not.toContain('has not reported');
 });
 
+it.each([
+  { name: 'detected from a root index.html', dir: undefined },
+  { name: 'passed as --dir .', dir: '.' },
+])('refuses to publish the project root $name before preflight', async ({ dir }) => {
+  const { fake } = await linkFakePlatform(successScenario());
+  writeFileSync(join(root, 'index.html'), '<h1>Home</h1>\n');
+  mkdirSync(join(root, '.git'));
+  writeFileSync(join(root, '.git', 'config'), '[remote "origin"]\n');
+
+  await expect(runDeploy(root, { dir, skipBuild: true })).rejects.toThrow(
+    /is the project root .*void deploy --dir public/s,
+  );
+
+  expect(fake.preflightAssetPaths).toEqual([]);
+  expect(fake.requests).not.toContain(`POST /projects/${fake.projectId}/deploy`);
+});
+
 it('never publishes repository data or local secrets from a static output folder', async () => {
   const { fake, site } = await linkFakePlatform(successScenario());
   for (const file of [
