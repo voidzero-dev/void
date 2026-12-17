@@ -712,23 +712,23 @@ async function revokeDeploymentCapacity(
   projectId: string,
   deploymentId: string,
 ): Promise<void> {
-  let userId = settings ? plainTextBinding(settings, '__VOID_USER_ID') : undefined;
+  const boundUserId = settings ? plainTextBinding(settings, '__VOID_USER_ID') : undefined;
   const [owner] = await db
     .select({ userId: projects.user_id })
     .from(deployments)
     .innerJoin(projects, eq(projects.id, deployments.project_id))
     .where(and(eq(deployments.id, deploymentId), eq(deployments.project_id, projectId)))
     .limit(1);
-  const databaseUserId = owner?.userId;
-  if (databaseUserId && userId && userId !== databaseUserId) {
-    throw new Error('Sandbox controller owner binding differs from the deployment owner.');
-  }
-  userId ??= databaseUserId;
-  if (!userId) {
+  // A transfer whose rebind failed leaves the controller bound to the
+  // previous owner, so its runs may count against either account.
+  const userIds = new Set([boundUserId, owner?.userId].filter((id): id is string => !!id));
+  if (userIds.size === 0) {
     throw new Error('Cannot release Sandbox capacity without the deployment owner identity.');
   }
-  const counter = counters.get(counters.idFromName(`account:${userId}`));
-  await counter.revokeDeployment(projectId, deploymentId);
+  for (const userId of userIds) {
+    const counter = counters.get(counters.idFromName(`account:${userId}`));
+    await counter.revokeDeployment(projectId, deploymentId);
+  }
 }
 
 async function setCleanupComplete(db: Db, deploymentId: string, complete: boolean): Promise<void> {
