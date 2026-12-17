@@ -57,9 +57,7 @@ export function EmailSettingsPage({
 }
 
 function EnabledEmailSettingsPage({ path, platformName, username }: AdminPageProps) {
-  const { emailSettings: ref } = useRequest(emailSettingsRequest(path), {
-    mode: 'stale-while-revalidate',
-  });
+  const { emailSettings: ref } = useRequest(emailSettingsRequest(path));
   const pageData = useView(EmailSettingsView, ref);
   if (!pageData) {
     throw new Error('Email settings are unavailable.');

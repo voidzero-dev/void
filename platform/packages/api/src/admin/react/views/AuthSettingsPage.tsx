@@ -22,9 +22,7 @@ const LOGIN_KINDS = [
 ] as const satisfies ReadonlyArray<{ kind: PlatformLoginConfiguration['kind']; label: string }>;
 
 export function AuthSettingsPage({ path, platformName, username }: AdminPageProps) {
-  const { authSettings: ref } = useRequest(authSettingsRequest(path), {
-    mode: 'stale-while-revalidate',
-  });
+  const { authSettings: ref } = useRequest(authSettingsRequest(path));
   const pageData = useView(AuthSettingsView, ref);
   if (!pageData) {
     throw new Error('Authentication settings are unavailable.');

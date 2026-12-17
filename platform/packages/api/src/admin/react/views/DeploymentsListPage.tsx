@@ -1,7 +1,7 @@
 /** @jsxImportSource react */
 
 import { useRequest, useView } from 'react-fate';
-import { DeploymentsPageView, deploymentsPageRequest } from '../../fate/views.ts';
+import { DeploymentsPageView, deploymentsPageRequest, pageMode } from '../../fate/views.ts';
 import type { AdminPageProps } from '../page-utils.ts';
 import { useResettableState } from '../use-resettable-state.ts';
 import { DeploymentTable } from './DeploymentTable.tsx';
@@ -12,7 +12,7 @@ import { SectionStack } from './SectionStack.tsx';
 
 export function DeploymentsListPage({ path, platformName, username }: AdminPageProps) {
   const { deploymentsPage: ref } = useRequest(deploymentsPageRequest(path), {
-    mode: 'stale-while-revalidate',
+    mode: pageMode.activity,
   });
   const pageData = useView(DeploymentsPageView, ref);
   if (!pageData) {

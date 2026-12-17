@@ -5,7 +5,7 @@ import type { TableColumn } from '@astryxdesign/core/Table';
 import { Heading, Text } from '@astryxdesign/core/Text';
 import { useRequest, useView } from 'react-fate';
 import type { CliVersionDeploymentStats } from '../../../db.ts';
-import { CliVersionsView, cliVersionsRequest } from '../../fate/views.ts';
+import { CliVersionsView, cliVersionsRequest, pageMode } from '../../fate/views.ts';
 import type { AdminPageProps } from '../page-utils.ts';
 import { formatDateTime, formatNumber } from './format.ts';
 import { Layout } from './Layout.tsx';
@@ -82,7 +82,7 @@ function CliVersionTable({
 
 export function CliVersionsPage({ path, platformName, username }: AdminPageProps) {
   const { cliVersions: ref } = useRequest(cliVersionsRequest(path), {
-    mode: 'stale-while-revalidate',
+    mode: pageMode.catalog,
   });
   const pageData = useView(CliVersionsView, ref);
   if (!pageData) {

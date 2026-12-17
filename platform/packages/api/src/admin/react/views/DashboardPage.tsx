@@ -11,11 +11,11 @@ import {
 } from '@astryxdesign/core/Table';
 import { Heading, Text } from '@astryxdesign/core/Text';
 import { Link } from '@void/react';
-import { Suspense, useSyncExternalStore } from 'react';
+import { Component, Suspense, useSyncExternalStore } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 import { useListView, useRequest, useView } from 'react-fate';
 import type { Deferred, ViewRef } from 'react-fate';
-import { DashboardView, dashboardRequest, TopProjectView } from '../../fate/views.ts';
+import { DashboardView, dashboardRequest, TopProjectView, pageMode } from '../../fate/views.ts';
 import { AdminCard } from './AdminCard.tsx';
 import { DeploymentTable } from './DeploymentTable.tsx';
 import { formatDateTime, formatNumber } from './format.ts';
@@ -63,36 +63,32 @@ function TopProjectsWidget({
   tz?: string;
 }) {
   const [projects] = useListView({ items: { node: TopProjectView } }, topProjects);
-  return (
-    <AdminCard title="Top Projects by Traffic (last hour)">
-      {projects.length > 0 ? (
-        <Table className="void-admin-top-projects-table" hasHover>
-          <TableHeader>
-            <TableRow>
-              <TableHeaderCell>#</TableHeaderCell>
-              <TableHeaderCell>Project</TableHeaderCell>
-              <TableHeaderCell>Owner</TableHeaderCell>
-              <TableHeaderCell>Requests</TableHeaderCell>
-              <TableHeaderCell>Bandwidth</TableHeaderCell>
-              <TableHeaderCell>Last Seen</TableHeaderCell>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {projects.map(({ node }, index) => (
-              <TopProjectTableRow
-                key={node.id}
-                projectRef={node}
-                index={index}
-                siteDomain={siteDomain}
-                tz={tz}
-              />
-            ))}
-          </TableBody>
-        </Table>
-      ) : (
-        <Text type="supporting">No recent project traffic in the last hour.</Text>
-      )}
-    </AdminCard>
+  return projects.length > 0 ? (
+    <Table className="void-admin-top-projects-table" hasHover>
+      <TableHeader>
+        <TableRow>
+          <TableHeaderCell>#</TableHeaderCell>
+          <TableHeaderCell>Project</TableHeaderCell>
+          <TableHeaderCell>Owner</TableHeaderCell>
+          <TableHeaderCell>Requests</TableHeaderCell>
+          <TableHeaderCell>Bandwidth</TableHeaderCell>
+          <TableHeaderCell>Last Seen</TableHeaderCell>
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {projects.map(({ node }, index) => (
+          <TopProjectTableRow
+            key={node.id}
+            projectRef={node}
+            index={index}
+            siteDomain={siteDomain}
+            tz={tz}
+          />
+        ))}
+      </TableBody>
+    </Table>
+  ) : (
+    <Text type="supporting">No recent project traffic in the last hour.</Text>
   );
 }
 
@@ -144,6 +140,22 @@ function TopProjectTableRow({
   );
 }
 
+class TrafficBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  render() {
+    return this.state.failed ? (
+      <Text type="supporting">Traffic data is unavailable.</Text>
+    ) : (
+      this.props.children
+    );
+  }
+}
+
 function DeferredTopProjects({
   topProjects,
   siteDomain,
@@ -155,26 +167,26 @@ function DeferredTopProjects({
 }) {
   const mounted = useSyncExternalStore(subscribeToClientRender, isClientRender, isServerRender);
   const fallback = (
-    <AdminCard title="Top Projects by Traffic (last hour)">
-      <div className="void-admin-card-loading">
-        <Skeleton width="100%" height={48} />
-        <Skeleton width="100%" height={48} index={1} />
-      </div>
-    </AdminCard>
+    <div className="void-admin-card-loading">
+      <Skeleton width="100%" height={48} />
+      <Skeleton width="100%" height={48} index={1} />
+    </div>
   );
   if (!mounted) {
     return fallback;
   }
   return (
-    <AdminSuspense fallback={fallback}>
-      <TopProjectsWidget topProjects={topProjects} siteDomain={siteDomain} tz={tz} />
-    </AdminSuspense>
+    <TrafficBoundary>
+      <AdminSuspense fallback={fallback}>
+        <TopProjectsWidget topProjects={topProjects} siteDomain={siteDomain} tz={tz} />
+      </AdminSuspense>
+    </TrafficBoundary>
   );
 }
 
 export function DashboardPage({ platformName, username, healthCheckNames }: DashboardProps) {
   const { dashboard: dashboardRef } = useRequest(dashboardRequest, {
-    mode: 'stale-while-revalidate',
+    mode: pageMode.dashboard,
   });
   const dashboard = useView(DashboardView, dashboardRef);
   if (!dashboard) {
@@ -202,11 +214,13 @@ export function DashboardPage({ platformName, username, healthCheckNames }: Dash
         </AdminCard>
       </div>
       <PageStack className="void-admin-dashboard-sections">
-        <DeferredTopProjects
-          topProjects={dashboard.topProjects}
-          siteDomain={dashboard.siteDomain}
-          tz={dashboard.tz}
-        />
+        <AdminCard title="Top Projects by Traffic (last hour)">
+          <DeferredTopProjects
+            topProjects={dashboard.topProjects}
+            siteDomain={dashboard.siteDomain}
+            tz={dashboard.tz}
+          />
+        </AdminCard>
         <AdminCard title="Latest Projects">
           <ProjectsTable
             projects={dashboard.projects}

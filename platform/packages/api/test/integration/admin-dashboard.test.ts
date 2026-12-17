@@ -19,6 +19,8 @@ import {
   deploymentDetailRequest,
   userSuggestionsRequest,
 } from '../../src/admin/fate/views.ts';
+// oxlint-disable-next-line import/no-namespace -- Simulate an unavailable optional project section.
+import * as securityData from '../../src/admin/security-data.ts';
 import { PLAN_AI_LOGGING_SETTING } from '../../src/ai-logging-policy.ts';
 import { setProjectAiLogging } from '../../src/ai-logging.ts';
 import { createResource, respondToProjectInvitation } from '../../src/db.ts';
@@ -132,13 +134,40 @@ function fateQuery(name: string, path: string, select: Array<string>): RequestIn
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
-      version: 1,
+      version: 4,
       operations: [{ id: 'page', kind: 'query', name, args: { path }, select }],
     }),
   };
 }
 
 describe('auth middleware', () => {
+  test('limits both batched operations and the cost of a single admin Fate read', async () => {
+    const admin = await createTestUser(env.db, 'batch-admin', 'github', undefined, 'free', 'admin');
+    const read = (count: number, ids: Array<string>) =>
+      req('/admin/fate', admin.adminJwt, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          version: 4,
+          operations: Array.from({ length: count }, (_, i) => ({
+            id: String(i),
+            kind: 'byId',
+            type: 'AdminDashboard',
+            ids,
+            select: ['id'],
+          })),
+        }),
+      });
+
+    expect((await read(2, ['overview'])).status).toBe(200);
+    expect((await read(33, ['overview'])).status).toBe(413);
+    const costly = await read(
+      1,
+      Array.from({ length: 600 }, (_, i) => String(i)),
+    );
+    expect(await costly.text()).toContain('BAD_REQUEST');
+  });
+
   test('resolves client memo dependencies through the real Fate endpoint and keeps local mutations off the wire', async () => {
     const admin = await createTestUser(
       env.db,
@@ -187,7 +216,16 @@ describe('auth middleware', () => {
       'error',
     );
     expect(requests.join('\n')).not.toMatch(/suggestions|manifestJson|logFilter|logRange|logLimit/);
-    expect(requests[0]).toContain('users');
+    expect(JSON.parse(requests[0])).toMatchObject({
+      version: 4,
+      operations: [
+        {
+          name: 'usersPage',
+          args: { path: '/admin/users?search=client-fields-member' },
+          select: expect.arrayContaining(['users']),
+        },
+      ],
+    });
     expect(requests[1]).toContain('manifest');
   });
 
@@ -198,6 +236,28 @@ describe('auth middleware', () => {
     const response = await req(path);
     expect(response.status).toBe(308);
     expect(response.headers.get('Location')).toBe(destination);
+  });
+
+  test('rejects an old dashboard protocol before running a resolver', async () => {
+    const admin = await createTestUser(
+      env.db,
+      'old-dashboard',
+      'github',
+      undefined,
+      'free',
+      'admin',
+    );
+    const health = vi.spyOn(systemOperations, 'systemHealth');
+    const response = await req('/admin/fate', admin.adminJwt, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        version: 3,
+        operations: [{ id: 'health', kind: 'query', name: 'health', select: ['id', 'allOk'] }],
+      }),
+    });
+    expect(response.status).toBe(400);
+    expect(health).not.toHaveBeenCalled();
   });
 
   test('protects the admin Fate endpoint with admin auth and same-origin CSRF', async () => {
@@ -418,7 +478,7 @@ describe('auth middleware', () => {
     const html = await htmlResponse.text();
     expect(html).toContain('id="__VOID_PAGE_DATA__"');
     expect(html).toContain('<div id="app">');
-    expect(html).toContain('src="/admin/client.js"');
+    expect(html).toContain('src="/admin/client.js?fate=4"');
     expect(html).toContain('href="/admin/style.css"');
     expect(html).toContain('class="astryx-app-shell');
     expect(htmlResponse.headers.get('Cache-Control')).toBe('private, no-store');
@@ -431,6 +491,88 @@ describe('auth middleware', () => {
     expect(navigation.headers.get('Cache-Control')).toBe('private, no-store');
     expect((await navigation.json<{ component: string }>()).component).toBe('users');
   });
+
+  test('keeps the project usable if only its security section fails', async () => {
+    const admin = await createTestUser(
+      env.db,
+      'project-admin',
+      'github',
+      undefined,
+      'free',
+      'admin',
+    );
+    const project = await createTestProject(env.db, admin.id, 'partial-project');
+    const path = `/admin/projects/${project.id}`;
+    const security = vi
+      .spyOn(securityData, 'loadProjectSecurity')
+      .mockRejectedValue(new Error('internal failure'));
+    const response = await req(path, admin.adminJwt);
+    const html = await response.text();
+    expect(response.status).toBe(200);
+    expect(visibleMarkup(html)).toContain(project.slug);
+    expect(visibleMarkup(html)).toContain('Security details are unavailable.');
+    expect(html).not.toContain('internal failure');
+    expect(security).toHaveBeenCalledTimes(1);
+    await req('/admin/fate', admin.adminJwt, fateQuery('projectDetail', path, ['id', 'project']));
+    expect(security).toHaveBeenCalledTimes(1);
+  });
+
+  test('does not overwrite Live Tail when an earlier log history request finishes', async () => {
+    const admin = await createTestUser(env.db, 'tail-admin', 'github', undefined, 'free', 'admin');
+    const project = await createTestProject(env.db, admin.id, 'tail-project');
+    const deployment = await createTestDeployment(env.db, project.id, 'live');
+    const browser = await chromium.launch();
+    let releaseHistory!: () => void;
+    const history = new Promise<void>((resolve) => {
+      releaseHistory = resolve;
+    });
+    try {
+      const page = await browser.newPage();
+      page.setDefaultTimeout(8000);
+      await page
+        .context()
+        .addCookies([{ name: 'admin_token', value: admin.adminJwt, url: 'http://localhost' }]);
+      await routeAdminToApp(page, { ...env, DEV_AUTH_BYPASS: 'true' });
+      let polls = 0;
+      await page.route('**/admin/fate', async (route) => {
+        const { operations } = route.request().postDataJSON() as {
+          operations: Array<{ id: string; name: string; args: { since: string; limit: number } }>;
+        };
+        const [operation] = operations;
+        if (operation.name !== 'deploymentLogs') {
+          return route.fallback();
+        }
+        const { since, limit } = operation.args;
+        const live = since === '1m';
+        if (!live) {
+          await history;
+        }
+        const data = {
+          id: JSON.stringify([deployment.id, since, limit]),
+          runtimeLogs: 'full',
+          data: [{ timestamp: 1, outcome: live ? `live-${++polls}` : 'history' }],
+        };
+        await route.fulfill({
+          json: { version: 4, results: [{ id: operation.id, ok: true, data }] },
+        });
+      });
+      const started = page.waitForRequest(
+        (request) => !!request.postData()?.includes('"deploymentLogs"'),
+      );
+      await page.goto(`http://localhost/admin/deployments/${deployment.id}`);
+      await started;
+      await page.getByRole('button', { name: 'Live Tail' }).click();
+      const logs = page.locator('#log-entries');
+      await logs.getByText('live-1').waitFor();
+      releaseHistory();
+      await logs.getByText('live-2').waitFor();
+      expect(await logs.textContent()).toContain('live-1');
+      expect(await logs.textContent()).not.toContain('history');
+    } finally {
+      releaseHistory();
+      await browser.close();
+    }
+  }, 20_000);
 
   test('keeps runtime-log client fields when navigating away and back', async () => {
     const admin = await createTestUser(
@@ -1165,7 +1307,7 @@ describe('GET /admin/ (dashboard)', () => {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
-          version: 1,
+          version: 4,
           operations: [
             { id: 'health', kind: 'query', name: 'health', select: ['id', 'checks', 'checkedAt'] },
           ],
@@ -1205,6 +1347,44 @@ describe('GET /admin/ (dashboard)', () => {
     expect(html).toContain('Top Projects by Traffic (last hour)');
     vi.restoreAllMocks();
   });
+
+  test('keeps the dashboard navigable when deferred traffic fails and reuses prefetched users', async () => {
+    const admin = await createTestUser(
+      env.db,
+      'traffic-admin',
+      'github',
+      undefined,
+      'free',
+      'admin',
+    );
+    mockCfApi({ analyticsQuery: () => new Response('unavailable', { status: 503 }) });
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage();
+      page.setDefaultTimeout(5000);
+      await page
+        .context()
+        .addCookies([{ name: 'admin_token', value: admin.adminJwt, url: 'http://localhost' }]);
+      await routeAdminToApp(page, env);
+      let reads = 0;
+      page.on('request', (request) => {
+        if (request.url().endsWith('/admin/fate') && request.postData()?.includes('"usersPage"')) {
+          reads++;
+        }
+      });
+      await page.goto('http://localhost/admin/');
+      await page.getByText('Traffic data is unavailable.').waitFor();
+      const users = page.locator('.void-admin-metrics').getByRole('heading', { name: 'Users' });
+      await users.hover();
+      await expect.poll(() => reads).toBe(1);
+      expect(page.url()).toBe('http://localhost/admin/');
+      await users.click();
+      await page.locator('.void-admin-user-link').filter({ hasText: 'traffic-admin' }).waitFor();
+      expect(reads).toBe(1);
+    } finally {
+      await browser.close();
+    }
+  }, 15_000);
 
   test('keeps tables readable and settings cards within the viewport', async () => {
     const admin = await createTestUser(
@@ -1639,7 +1819,7 @@ describe('GET /admin/ (dashboard)', () => {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
-        version: 1,
+        version: 4,
         operations: [
           {
             id: 'top-projects',
@@ -1693,7 +1873,7 @@ describe('GET /admin/ (dashboard)', () => {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
-        version: 1,
+        version: 4,
         operations: [
           {
             id: 'top-projects',
@@ -3636,7 +3816,7 @@ describe('GET /admin/deployments/:id/logs', () => {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
-        version: 1,
+        version: 4,
         operations: [
           {
             id: 'logs',
@@ -3687,7 +3867,7 @@ describe('GET /admin/deployments/:id/logs', () => {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({
-            version: 1,
+            version: 4,
             operations: [
               {
                 id: 'logs',
@@ -3771,7 +3951,7 @@ describe('GET /admin/deployments/:id (logs section)', () => {
         html.match(/<script id="__VOID_PAGE_DATA__"[^>]*>([\s\S]*?)<\/script>/)![1],
       ),
     ).toMatchObject({ component: 'deploymentDetail' });
-    expect(html).toContain('src="/admin/client.js"');
+    expect(html).toContain('src="/admin/client.js?fate=4"');
   });
 
   test('does not render logs section for failed deployment', async () => {

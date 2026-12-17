@@ -109,8 +109,7 @@ export async function getTopProjectsLastHour(db: Db, env: ApiEnv['Bindings']) {
     return [];
   }
 
-  // One unit from the shared Cloudflare read budget. Like an Analytics Engine
-  // error, a busy platform shows no top projects instead of failing the overview.
+  // Distinguish unavailable analytics from an hour with no traffic.
   let topTraffic: Awaited<ReturnType<typeof queryTopProjectTraffic>>;
   try {
     topTraffic = await queryTopProjectTraffic(
@@ -123,9 +122,12 @@ export async function getTopProjectsLastHour(db: Db, env: ApiEnv['Bindings']) {
     );
   } catch (error) {
     if (error instanceof PlatformBusyError) {
-      return [];
+      return null;
     }
     throw error;
+  }
+  if (topTraffic === null) {
+    return null;
   }
   if (topTraffic.length === 0) {
     return [];
@@ -228,7 +230,7 @@ export async function systemOverview(db: Db, env: ApiEnv['Bindings']) {
     systemOverviewBase(db, env),
     getTopProjectsLastHour(db, env),
   ]);
-  return { ...base, topProjects };
+  return { ...base, topProjects: topProjects ?? [] };
 }
 
 export async function systemOverviewBase(db: Db, env: ApiEnv['Bindings']) {

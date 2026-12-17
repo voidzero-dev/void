@@ -7,7 +7,7 @@ import { ConnectionForm } from './ConnectionForm.tsx';
 import { Layout } from './Layout.tsx';
 import { SectionStack } from './SectionStack.tsx';
 export function AuthNewPage({ path, platformName, username }: AdminPageProps) {
-  const { authNew: ref } = useRequest(authNewRequest(path), { mode: 'stale-while-revalidate' });
+  const { authNew: ref } = useRequest(authNewRequest(path));
   const pageData = useView(AuthNewView, ref);
   if (!pageData) {
     throw new Error('Login method is unavailable.');
