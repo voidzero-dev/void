@@ -1,5 +1,4 @@
-import { mkdtempSync } from 'node:fs';
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -15,7 +14,7 @@ import type { ScanResult } from '../../src/router/scan.ts';
  * compile-time `dev` flag may pick the rule.
  */
 
-const temporary = mkdtempSync(join(tmpdir(), 'void-trigger-auth-'));
+const temporary = await mkdtemp(join(tmpdir(), 'void-trigger-auth-'));
 const DEV_TOKEN = 'dev-trigger-token';
 const PROXY_TOKEN = 'proxy-token';
 

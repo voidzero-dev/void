@@ -1,5 +1,4 @@
-import { mkdtempSync } from 'node:fs';
-import { rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
@@ -10,7 +9,7 @@ import {
   root,
 } from './sandbox-workers.ts';
 
-const temporary = mkdtempSync(join(tmpdir(), 'void-controller-admission-'));
+const temporary = await mkdtemp(join(tmpdir(), 'void-controller-admission-'));
 let runtime: { dispatchFetch(url: string): Promise<Response>; dispose(): Promise<void> };
 
 const call = async (path: string) =>

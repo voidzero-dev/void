@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { URL } from 'node:url';
 import { fileURLToPath } from 'node:url';
@@ -262,7 +261,7 @@ function parseJsonc(source: string): Record<string, unknown> {
 }
 
 const wranglerConfig = parseJsonc(
-  readFileSync(fileURLToPath(new URL('../../wrangler.jsonc', import.meta.url)), 'utf8'),
+  await readFile(fileURLToPath(new URL('../../wrangler.jsonc', import.meta.url)), 'utf8'),
 );
 
 describe('proxy wrangler config', () => {

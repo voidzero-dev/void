@@ -1,5 +1,4 @@
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { createServer, request as httpRequest } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -40,10 +39,12 @@ import {
 // Running them concurrently overlaps those waits; every test still spawns its own process.
 const it = serialIt.concurrent;
 
-const voidVersion = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'))
-  .version as string;
-const cfVersion = JSON.parse(readFileSync(new URL(import.meta.resolve('cf/package.json')), 'utf8'))
-  .version as string;
+const voidVersion = JSON.parse(
+  await readFile(new URL('../../package.json', import.meta.url), 'utf8'),
+).version as string;
+const cfVersion = JSON.parse(
+  await readFile(new URL(import.meta.resolve('cf/package.json')), 'utf8'),
+).version as string;
 
 function unproxiedEnv(api: string): NodeJS.ProcessEnv {
   return {

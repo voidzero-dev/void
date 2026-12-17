@@ -1,5 +1,4 @@
-import { mkdtempSync } from 'node:fs';
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { kCurrentWorker, Miniflare, convertV4MiniflareOptions } from 'miniflare';
@@ -9,7 +8,7 @@ import { compileRouteTable, compileWorkerEntry } from '../../src/router/compile.
 import type { ScanResult } from '../../src/router/scan.ts';
 
 const root = join(import.meta.dirname, '..', '..', '..', '..');
-const temporary = mkdtempSync(join(tmpdir(), 'void-room-actions-'));
+const temporary = await mkdtemp(join(tmpdir(), 'void-room-actions-'));
 const output = join(temporary, 'dist');
 const routeTablePath = join(temporary, 'virtual-void-routes.ts');
 const workerPath = join(temporary, 'worker.ts');

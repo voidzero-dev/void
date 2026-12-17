@@ -1,5 +1,4 @@
-import { mkdtempSync } from 'node:fs';
-import { rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
@@ -7,7 +6,7 @@ import { build } from 'vite';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 
 const src = resolve(import.meta.dirname, '../../src');
-const temporary = mkdtempSync(join(tmpdir(), 'void-stream-abort-'));
+const temporary = await mkdtemp(join(tmpdir(), 'void-stream-abort-'));
 let runtime: Miniflare;
 
 // workerd's native streams, unlike Node's, do not stop a pending read when

@@ -1,5 +1,4 @@
 import { once } from 'node:events';
-import { readFileSync } from 'node:fs';
 import { mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
@@ -34,9 +33,9 @@ async function readWranglerConfig(root: string): Promise<WranglerFixtureConfig> 
   ) as WranglerFixtureConfig;
 }
 
-describe('playground/astro dev', () => {
+describe('playground/astro dev', async () => {
   const sourceGitignorePath = join(ROOT, PLAYGROUND, '.gitignore');
-  const sourceGitignore = readFileSync(sourceGitignorePath, 'utf8');
+  const sourceGitignore = await readFile(sourceGitignorePath, 'utf8');
   let playground: IsolatedPlayground;
   let child: ReturnType<typeof spawn> | undefined;
 

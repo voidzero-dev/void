@@ -1,5 +1,4 @@
-import { mkdtempSync } from 'node:fs';
-import { rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
@@ -8,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import { compileWorkerEntry } from '../../src/router/compile.ts';
 
 const root = join(import.meta.dirname, '..', '..', '..', '..');
-const temporary = mkdtempSync(join(tmpdir(), 'void-durable-rpc-'));
+const temporary = await mkdtemp(join(tmpdir(), 'void-durable-rpc-'));
 const output = join(temporary, 'dist');
 type Runtime = { dispatchFetch(url: string): Promise<Response>; dispose(): Promise<void> };
 let runtime: Runtime;

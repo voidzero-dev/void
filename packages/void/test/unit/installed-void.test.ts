@@ -1,5 +1,4 @@
-import { readFileSync } from 'node:fs';
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vite-plus/test';
@@ -9,7 +8,7 @@ import { assertInstalledVoidMatchesCli } from '../../src/cli/installed-void.ts';
 
 let root: string;
 const cliVersion = (
-  JSON.parse(readFileSync(join(getPackageDir(), 'package.json'), 'utf8')) as {
+  JSON.parse(await readFile(join(getPackageDir(), 'package.json'), 'utf8')) as {
     version: string;
   }
 ).version;

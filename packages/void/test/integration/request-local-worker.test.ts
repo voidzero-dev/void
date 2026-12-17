@@ -1,5 +1,4 @@
-import { mkdtempSync } from 'node:fs';
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -20,7 +19,7 @@ import { createTestApp } from '../../src/testing/index.ts';
 const source = (file: string) =>
   fileURLToPath(new URL(`../../src/runtime/${file}`, import.meta.url));
 
-const directory = mkdtempSync(join(tmpdir(), 'void-request-scope-'));
+const directory = await mkdtemp(join(tmpdir(), 'void-request-scope-'));
 let runtime: Miniflare;
 let url: URL;
 
@@ -388,13 +387,19 @@ export default function TrailPage({ loaded, streamed }: Props) {
       fileURLToPath(new URL('../../../..', import.meta.url)),
       'playground/react-pages',
     ));
-    for (const path of ['db', 'middleware', 'pages', 'public', 'routes', 'src', 'void.config.ts']) {
-      await rm(join(root, path), { recursive: true, force: true });
-    }
-    for (const [path, contents] of Object.entries(pages)) {
-      await mkdir(dirname(join(root, path)), { recursive: true });
-      await writeFile(join(root, path), contents);
-    }
+    await Promise.all(
+      ['db', 'middleware', 'pages', 'public', 'routes', 'src', 'void.config.ts'].map(
+        async (path) => {
+          await rm(join(root, path), { recursive: true, force: true });
+        },
+      ),
+    );
+    await Promise.all(
+      Object.entries(pages).map(async ([path, contents]) => {
+        await mkdir(dirname(join(root, path)), { recursive: true });
+        await writeFile(join(root, path), contents);
+      }),
+    );
     await execFileAsync('vp', ['build'], { cwd: root, stdio: 'pipe' });
   }, 120_000);
 

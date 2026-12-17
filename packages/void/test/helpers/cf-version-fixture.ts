@@ -1,5 +1,4 @@
-import { readFileSync } from 'node:fs';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import type { Server } from 'node:http';
 import { syncBuiltinESMExports } from 'node:module';
 import type { AddressInfo } from 'node:net';
@@ -17,12 +16,12 @@ type PreparedOutput = NonNullable<Awaited<ReturnType<typeof prepareCfBuildOutput
 const outputRoots = new WeakMap<PreparedOutput, string>();
 const cleanups: Array<() => unknown> = [];
 const pinnedCfVersion: string = (
-  JSON.parse(readFileSync(fileURLToPath(import.meta.resolve('cf/package.json')), 'utf8')) as {
+  JSON.parse(await readFile(fileURLToPath(import.meta.resolve('cf/package.json')), 'utf8')) as {
     version: string;
   }
 ).version;
 const voidVersion: string = (
-  JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as {
+  JSON.parse(await readFile(new URL('../../package.json', import.meta.url), 'utf8')) as {
     version: string;
   }
 ).version;
@@ -46,9 +45,11 @@ afterAll(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) {
     await cleanup();
   }
-  for (const root of roots.splice(0)) {
-    await rm(root, { recursive: true, force: true });
-  }
+  await Promise.all(
+    roots.splice(0).map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
 });
 
 /** Serve a fake Cloudflare API until the test ends and return its base URL. */

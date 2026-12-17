@@ -1,5 +1,4 @@
-import { mkdtempSync } from 'node:fs';
-import { rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
@@ -16,7 +15,7 @@ import {
 // behave the same. Every case here runs against both, through the SDK an app
 // imports, with only the container itself stubbed.
 
-const temporary = mkdtempSync(join(tmpdir(), 'void-sandbox-lifecycle-'));
+const temporary = await mkdtemp(join(tmpdir(), 'void-sandbox-lifecycle-'));
 const source = (path: string) => JSON.stringify(join(root, path));
 type TestSocket = WebSocket & { accept(): void };
 type TestResponse = Response & { webSocket: TestSocket | null };

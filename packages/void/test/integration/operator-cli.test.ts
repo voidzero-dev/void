@@ -1,11 +1,12 @@
 import { spawn } from 'node:child_process';
-import { closeSync, existsSync, openSync } from 'node:fs';
+import { closeSync, openSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vite-plus/test';
+import { pathExists } from '../../../../test/path-exists.ts';
 
 const CLI_ENTRY = join(import.meta.dirname, '..', '..', 'dist', 'cli', 'cli.mjs');
 let directory: string;
@@ -131,7 +132,7 @@ function runPty(args: Array<string>): Promise<{ output: string; code: number }> 
   });
 }
 
-describe('operator CLI (real subprocess and HTTP)', () => {
+describe('operator CLI (real subprocess and HTTP)', async () => {
   it('ignores repository platform metadata and emits clean paginated JSON', async () => {
     await mkdir(join(directory, '.void'));
     await writeFile(
@@ -151,7 +152,7 @@ describe('operator CLI (real subprocess and HTTP)', () => {
       authorization: 'Bearer test-operator',
     });
   });
-  it.runIf(process.platform !== 'win32' && existsSync('/usr/bin/script'))(
+  it.runIf(process.platform !== 'win32' && (await pathExists('/usr/bin/script')))(
     'honors leading operator flags in a real pseudo-terminal',
     async () => {
       const result = await runPty(['--json', 'user', 'list']);

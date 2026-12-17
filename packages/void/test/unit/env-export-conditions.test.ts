@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vite-plus/test';
 
@@ -22,7 +22,7 @@ function resolveConditional(entry: ExportEntry, conditions: ReadonlySet<string>)
   return null;
 }
 
-const pkg = JSON.parse(readFileSync(join(__dirname, '../../package.json'), 'utf8')) as {
+const pkg = JSON.parse(await readFile(join(__dirname, '../../package.json'), 'utf8')) as {
   exports: Record<string, ExportEntry>;
 };
 

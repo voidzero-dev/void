@@ -1,11 +1,10 @@
-import { readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
 import { expect, it } from 'vite-plus/test';
 
 const root = resolve(import.meta.dirname, '../../drizzle');
-const journal = JSON.parse(readFileSync(resolve(root, 'meta/_journal.json'), 'utf8')) as {
+const journal = JSON.parse(await readFile(resolve(root, 'meta/_journal.json'), 'utf8')) as {
   entries: Array<{ idx: number; tag: string }>;
 };
 const migration = journal.entries.find((entry) => entry.tag.endsWith('_project_audit_events'))!;

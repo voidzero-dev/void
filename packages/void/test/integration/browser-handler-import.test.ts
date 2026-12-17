@@ -1,5 +1,4 @@
-import { mkdtempSync, realpathSync } from 'node:fs';
-import { mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer as createHttpServer } from 'node:http';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -16,7 +15,7 @@ import { launchPagesBrowser } from '../../../../test/pages-browser.ts';
 // Page code shares its imports with server code: a page module imports `defer` beside its
 // loader. The browser bundle must load without server-only modules such as node:async_hooks.
 // Expand Windows short names like RUNNER~1 so Vite sees the same root for both HTML inputs.
-const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'void-browser-imports-')));
+const root = await realpath(await mkdtemp(join(tmpdir(), 'void-browser-imports-')));
 const handlerFile = fileURLToPath(new URL('../../dist/runtime/handler/index.mjs', import.meta.url));
 
 /** The Void plugin points bare `void` at the handler entry, in the browser as on the server. */
@@ -40,13 +39,15 @@ async function writeApp(): Promise<void> {
     join(root, 'node_modules', 'void'),
     process.platform === 'win32' ? 'junction' : 'dir',
   );
-  for (const [index, [specifier, source]] of Object.entries(pages).entries()) {
-    await writeFile(join(root, `page${index}.ts`), source);
-    await writeFile(
-      join(root, `page${index}.html`),
-      `<!doctype html><title>${specifier}</title><script type="module" src="./page${index}.ts"></script>`,
-    );
-  }
+  await Promise.all(
+    Array.from(Object.entries(pages).entries(), async ([index, [specifier, source]]) => {
+      await writeFile(join(root, `page${index}.ts`), source);
+      await writeFile(
+        join(root, `page${index}.html`),
+        `<!doctype html><title>${specifier}</title><script type="module" src="./page${index}.ts"></script>`,
+      );
+    }),
+  );
 }
 
 const input = Object.keys(pages).map((_specifier, index) => join(root, `page${index}.html`));

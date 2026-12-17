@@ -1,5 +1,4 @@
-import { mkdtempSync, writeFileSync } from 'node:fs';
-import { rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,12 +12,12 @@ import { createCloudflareProcessRunner } from '../../src/cli/cloudflare-process.
 import { withDeployEstimate } from '../../src/cli/deploy-progress.ts';
 import type { DeployProgress } from '../../src/cli/deploy-progress.ts';
 
-const directory = mkdtempSync(join(tmpdir(), 'void-cf-process-'));
+const directory = await mkdtemp(join(tmpdir(), 'void-cf-process-'));
 const child = join(directory, 'operation-child.mjs');
 const marker = join(directory, 'still-running');
 
 // Stands in for the bundled operation process, which runs cf. FAKE_MODE picks the behavior.
-writeFileSync(
+await writeFile(
   child,
   `
 import { spawn } from 'node:child_process';

@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs';
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -8,7 +7,7 @@ import { spawnAsync } from '../../../../../test/child-process.ts';
 
 const repositoryRoot = resolve(import.meta.dirname, '../../../../..');
 const apiRoot = join(repositoryRoot, 'platform/packages/api');
-const dockerfile = readFileSync(join(apiRoot, 'container/Dockerfile'), 'utf8');
+const dockerfile = await readFile(join(apiRoot, 'container/Dockerfile'), 'utf8');
 const copies = Array.from(
   dockerfile.matchAll(/^COPY (\S+) (\S+)$/gm),
   ([, source, destination]) => ({ source, destination }),
@@ -23,16 +22,18 @@ it.each(['0.20.0', '0.20.1', '0.21.0-rc.2'])(
         'packages/void/package.json',
         'platform/packages/api/container/build-agent.mjs',
       ]);
-      for (const { source, destination } of copies) {
-        const target = join(directory, destination);
-        await mkdir(dirname(target), { recursive: true });
-        if (source === 'packages/void/package.json') {
-          const manifest = JSON.parse(await readFile(join(repositoryRoot, source), 'utf8'));
-          await writeFile(target, JSON.stringify({ ...manifest, version }));
-        } else {
-          await copyFile(join(repositoryRoot, source), target);
-        }
-      }
+      await Promise.all(
+        copies.map(async ({ source, destination }) => {
+          const target = join(directory, destination);
+          await mkdir(dirname(target), { recursive: true });
+          if (source === 'packages/void/package.json') {
+            const manifest = JSON.parse(await readFile(join(repositoryRoot, source), 'utf8'));
+            await writeFile(target, JSON.stringify({ ...manifest, version }));
+          } else {
+            await copyFile(join(repositoryRoot, source), target);
+          }
+        }),
+      );
       const entrypoint = JSON.parse(/^CMD (.+)$/m.exec(dockerfile)![1]) as Array<string>;
       expect(entrypoint[0]).toBe('node');
       const agentUrl = pathToFileURL(join(directory, entrypoint[1])).href;

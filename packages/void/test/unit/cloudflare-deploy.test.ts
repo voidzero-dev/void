@@ -1,4 +1,3 @@
-import { readFileSync, readdirSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -162,11 +161,13 @@ async function removeProjectFixture(): Promise<void> {
 async function makeProject(files: Record<string, string>): Promise<string> {
   await removeProjectFixture();
   await mkdir(tmpDir, { recursive: true });
-  for (const [rel, content] of Object.entries(files)) {
-    const abs = join(tmpDir, rel);
-    await mkdir(dirname(abs), { recursive: true });
-    await writeFile(abs, content);
-  }
+  await Promise.all(
+    Object.entries(files).map(async ([rel, content]) => {
+      const abs = join(tmpDir, rel);
+      await mkdir(dirname(abs), { recursive: true });
+      await writeFile(abs, content);
+    }),
+  );
   return tmpDir;
 }
 
@@ -9067,11 +9068,14 @@ describe('runCloudflareDeploy — config laundering by a build-adjacent probe', 
   });
 });
 
-describe('runCloudflareDeploy — env-schema probe loads lazily', () => {
-  const deploySource = readdirSync(join(import.meta.dirname, '../../src/cli'))
-    .filter((file) => file === 'deploy.ts' || (file.startsWith('deploy-') && file.endsWith('.ts')))
-    .map((file) => readFileSync(join(import.meta.dirname, '../../src/cli', file), 'utf8'))
-    .join('\n');
+describe('runCloudflareDeploy — env-schema probe loads lazily', async () => {
+  const cliDirectory = join(import.meta.dirname, '../../src/cli');
+  const deployFiles = (await readdir(cliDirectory)).filter(
+    (file) => file === 'deploy.ts' || (file.startsWith('deploy-') && file.endsWith('.ts')),
+  );
+  const deploySource = (
+    await Promise.all(deployFiles.map((file) => readFile(join(cliDirectory, file), 'utf8')))
+  ).join('\n');
 
   it('loads the env-schema probe via a dynamic import() (never a static module-scope import)', () => {
     // deploy.ts must only `import type` from the probe at module scope; the runtime helper
@@ -12366,11 +12370,13 @@ describe('hashWranglerUploader — content hash of the wrangler uploader bundle 
   ): Promise<(root: string) => Array<string>> {
     await rm(distDir, { recursive: true, force: true });
     await mkdir(distDir, { recursive: true });
-    for (const [name, content] of Object.entries(files)) {
-      const abs = join(distDir, name);
-      await mkdir(dirname(abs), { recursive: true });
-      await writeFile(abs, content);
-    }
+    await Promise.all(
+      Object.entries(files).map(async ([name, content]) => {
+        const abs = join(distDir, name);
+        await mkdir(dirname(abs), { recursive: true });
+        await writeFile(abs, content);
+      }),
+    );
     return () => [process.execPath, join(distDir, 'cli.js')];
   }
 

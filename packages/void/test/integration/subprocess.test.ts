@@ -1,7 +1,6 @@
 import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -258,39 +257,42 @@ describe.skipIf(process.platform === 'win32')('stopCommand (real processes)', ()
   });
 });
 
-describe.skipIf(process.platform === 'win32')('isProcessGroupRunning (real processes)', () => {
-  // Linux reads /proc and other systems read `ps`. Linux has both, so cover both there.
-  const readers = [
-    ...(process.platform === 'linux' ? [['/proc', 'linux']] : []),
-    ...(existsSync('/bin/ps') ? [['ps', 'darwin']] : []),
-  ] as Array<[string, NodeJS.Platform]>;
+describe.skipIf(process.platform === 'win32')(
+  'isProcessGroupRunning (real processes)',
+  async () => {
+    // Linux reads /proc and other systems read `ps`. Linux has both, so cover both there.
+    const readers = [
+      ...(process.platform === 'linux' ? [['/proc', 'linux']] : []),
+      ...((await pathExists('/bin/ps')) ? [['ps', 'darwin']] : []),
+    ] as Array<[string, NodeJS.Platform]>;
 
-  it.each(readers)('finds a running process in %s', (_reader, platform) => {
-    const child = spawn('sleep', ['30'], { detached: true, stdio: 'ignore' });
-    started.push(child);
-
-    expect(isProcessGroupRunning(child.pid!, platform)).toBe(true);
-  });
-
-  it.each(readers)(
-    'does not count in %s a process that has exited but that Node has not collected',
-    async (_reader, platform) => {
-      const done = join(root, 'done');
-      const child = spawn('sh', ['-c', 'echo done > "$0"', done], {
-        detached: true,
-        stdio: 'ignore',
-      });
+    it.each(readers)('finds a running process in %s', (_reader, platform) => {
+      const child = spawn('sleep', ['30'], { detached: true, stdio: 'ignore' });
       started.push(child);
-      // Wait without the event loop, as an `exit` listener does.
-      for (let waited = 0; !(await pathExists(done)) && waited < 5000; waited += 10) {
-        sleepSync(10);
-      }
-      sleepSync(100);
 
-      // Node has not seen the exit, and the process still answers a signal.
-      expect(child.exitCode).toBeNull();
-      expect(() => process.kill(child.pid!, 0)).not.toThrow();
-      expect(isProcessGroupRunning(child.pid!, platform)).toBe(false);
-    },
-  );
-});
+      expect(isProcessGroupRunning(child.pid!, platform)).toBe(true);
+    });
+
+    it.each(readers)(
+      'does not count in %s a process that has exited but that Node has not collected',
+      async (_reader, platform) => {
+        const done = join(root, 'done');
+        const child = spawn('sh', ['-c', 'echo done > "$0"', done], {
+          detached: true,
+          stdio: 'ignore',
+        });
+        started.push(child);
+        // Wait without the event loop, as an `exit` listener does.
+        for (let waited = 0; !(await pathExists(done)) && waited < 5000; waited += 10) {
+          sleepSync(10);
+        }
+        sleepSync(100);
+
+        // Node has not seen the exit, and the process still answers a signal.
+        expect(child.exitCode).toBeNull();
+        expect(() => process.kill(child.pid!, 0)).not.toThrow();
+        expect(isProcessGroupRunning(child.pid!, platform)).toBe(false);
+      },
+    );
+  },
+);

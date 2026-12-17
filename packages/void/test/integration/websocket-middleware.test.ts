@@ -1,6 +1,5 @@
 import { once } from 'node:events';
-import { mkdtempSync } from 'node:fs';
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -22,7 +21,7 @@ import { scanDirectoryMiddleware } from '../../src/router/directory-middleware.t
 import type { ScanResult } from '../../src/router/scan.ts';
 
 const root = join(import.meta.dirname, '..', '..', '..', '..');
-const temporary = mkdtempSync(join(tmpdir(), 'void-websocket-middleware-'));
+const temporary = await mkdtemp(join(tmpdir(), 'void-websocket-middleware-'));
 const output = join(temporary, 'dist');
 const routeTablePath = join(temporary, 'virtual-void-routes.ts');
 const workerPath = join(temporary, 'worker.ts');
@@ -113,10 +112,11 @@ export default {
       httpRoutePath,
       'export function GET(c) { c.header("x-http-handler", "GET"); return c.text("HTTP route"); }\n',
     );
-    for (const mode of ['socket', 'room'] as const) {
-      await writeFile(
-        join(routesDir, `${mode}.ws.ts`),
-        `const schema = { "~standard": { version: 1, vendor: "test", validate: value => ({ value }) } };
+    await Promise.all(
+      (['socket', 'room'] as const).map(async (mode) => {
+        await writeFile(
+          join(routesDir, `${mode}.ws.ts`),
+          `const schema = { "~standard": { version: 1, vendor: "test", validate: value => ({ value }) } };
 export default {
   __kind: ${JSON.stringify(mode)},
   messages: { client: schema, server: schema },
@@ -126,8 +126,9 @@ export default {
     return Response.json({ kind: ${JSON.stringify(mode)}, id: ctx.id, params: ctx.params, method: ctx.request.method, requests${mode === 'room' ? ', active: Array.from(ctx.room.getConnections()).length' : ''} }, { headers: { "x-ws-on-request": ${JSON.stringify(mode)} } });
   },
 };\n`,
-      );
-    }
+        );
+      }),
+    );
     await writeFile(
       join(routesDir, 'upgrade-only', '[id].ws.ts'),
       `const schema = { "~standard": { version: 1, vendor: "test", validate: value => ({ value }) } };
@@ -143,9 +144,11 @@ export default { __kind: "socket", messages: { client: schema, server: schema } 
   await next();
   c.header('x-directory-guard', 'passed');
 };`;
-    for (const dir of ['chat', 'upgrade-only']) {
-      await writeFile(join(routesDir, dir, '_middleware.ts'), directoryGuard);
-    }
+    await Promise.all(
+      ['chat', 'upgrade-only'].map(async (dir) => {
+        await writeFile(join(routesDir, dir, '_middleware.ts'), directoryGuard);
+      }),
+    );
     await writeFile(
       join(routesDir, 'chat', 'check.ts'),
       'export const GET = (c) => c.text("nested HTTP");',
