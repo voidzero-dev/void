@@ -2605,20 +2605,20 @@ describe('isScaffoldableEmptyProject', () => {
         await readFile(join(root, 'db', 'migrations', 'meta', '_journal.json'), 'utf8'),
       ).toContain('"entries"');
 
-      expect(() => readFileSync(join(root, 'routes', 'api', 'hello.get.ts'), 'utf8')).toThrow(
+      await expect(readFile(join(root, 'routes', 'api', 'hello.get.ts'), 'utf8')).rejects.toThrow(
         /ENOENT/,
       );
-      expect(() => readFileSync(join(root, 'index.html'), 'utf8')).toThrow(/ENOENT/);
-      expect(() => readFileSync(join(root, 'src', 'main.ts'), 'utf8')).toThrow(/ENOENT/);
+      await expect(readFile(join(root, 'index.html'), 'utf8')).rejects.toThrow(/ENOENT/);
+      await expect(readFile(join(root, 'src', 'main.ts'), 'utf8')).rejects.toThrow(/ENOENT/);
       expect(readConfig(root)).toEqual({
         routing: { typedRoutes: true },
         worker: {
           compatibility_date: LATEST_KNOWN_COMPAT_DATE,
         },
       });
-      expect(() =>
-        readFileSync(join(root, 'db', 'migrations', '0000_initial.sql'), 'utf8'),
-      ).toThrow(/ENOENT/);
+      await expect(
+        readFile(join(root, 'db', 'migrations', '0000_initial.sql'), 'utf8'),
+      ).rejects.toThrow(/ENOENT/);
 
       const tsconfig = JSON.parse(await readFile(join(root, 'tsconfig.json'), 'utf8'));
       expect(tsconfig.compilerOptions.jsx).toBe('react-jsx');
@@ -2816,13 +2816,13 @@ describe('isScaffoldableEmptyProject', () => {
       expect(page).not.toContain('useForm');
       expect(page).not.toContain('<Form');
 
-      expect(() => readFileSync(join(root, 'pages', 'index.server.ts'), 'utf8')).toThrow();
-      expect(() => readFileSync(join(root, 'routes', 'api', 'hello.ts'), 'utf8')).toThrow();
-      expect(() => readFileSync(join(root, 'db', 'schema.ts'), 'utf8')).toThrow();
-      expect(() => readFileSync(join(root, 'db', 'seed.ts'), 'utf8')).toThrow();
-      expect(() =>
-        readFileSync(join(root, 'db', 'migrations', '0000_generated.sql'), 'utf8'),
-      ).toThrow();
+      await expect(readFile(join(root, 'pages', 'index.server.ts'), 'utf8')).rejects.toThrow();
+      await expect(readFile(join(root, 'routes', 'api', 'hello.ts'), 'utf8')).rejects.toThrow();
+      await expect(readFile(join(root, 'db', 'schema.ts'), 'utf8')).rejects.toThrow();
+      await expect(readFile(join(root, 'db', 'seed.ts'), 'utf8')).rejects.toThrow();
+      await expect(
+        readFile(join(root, 'db', 'migrations', '0000_generated.sql'), 'utf8'),
+      ).rejects.toThrow();
       expect(readConfig(root)).toEqual({
         routing: { typedRoutes: true },
         worker: {

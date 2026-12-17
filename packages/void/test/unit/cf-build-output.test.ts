@@ -1,5 +1,14 @@
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile, chmod } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+  chmod,
+} from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -370,7 +379,7 @@ it.each(['native', 'legacy'])(
         expect(Object.keys(built.workers.default.config.manifest!.modules)).not.toContain(
           'package.json',
         );
-        expect(existsSync(join(getWorkerBundleDir(prepared.directory), 'node_modules'))).toBe(
+        expect(await pathExists(join(getWorkerBundleDir(prepared.directory), 'node_modules'))).toBe(
           false,
         );
         const dryRun = await expectCfDryRun(prepared.directory);
@@ -417,7 +426,7 @@ it(
       join(getWorkerBundleDir(root), 'assets/font.woff2'),
       join(getWorkerBundleDir(root), 'index.js.map'),
     ];
-    const before = paths.map((path) => readFileSync(path));
+    const before = await Promise.all(paths.map((path) => readFile(path)));
     await withPrepared(prepareCfBuildOutput(root), async (prepared) => {
       const result = await readBuildOutput(prepared.directory);
       expect(result.rootConfig).toMatchObject({
@@ -454,7 +463,7 @@ it(
       ).toContain('native');
       await expectCfDryRun(prepared.directory);
     });
-    expect(paths.map((path) => readFileSync(path))).toEqual(before);
+    expect(await Promise.all(paths.map((path) => readFile(path)))).toEqual(before);
   },
   CF_BUILD_TIMEOUT_MS,
 );
@@ -674,7 +683,7 @@ it(
   'preserves additional module types from a real Cloudflare Vite build',
   async () => {
     // Match Vite's native realpath so Windows short-path aliases use one build root.
-    const root = realpathSync.native(await mkdtemp(join(tmpdir(), 'void-cf-additional-modules-')));
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'void-cf-additional-modules-')));
     roots.push(root);
     await writeFile(join(root, 'package.json'), JSON.stringify({ type: 'module' }));
     const assets = {
@@ -838,9 +847,9 @@ it(
         expect(built.workers.default.config.manifest?.mainModule).toBe('index.js');
         const assets = getWorkerAssetsDir(prepared.directory);
         expect(await readFile(join(assets, 'index.html'), 'utf8')).toContain('public');
-        expect(existsSync(join(assets, '_worker.js'))).toBe(false);
-        expect(existsSync(join(assets, '__original.js'))).toBe(false);
-        expect(existsSync(join(assets, '.assetsignore'))).toBe(false);
+        expect(await pathExists(join(assets, '_worker.js'))).toBe(false);
+        expect(await pathExists(join(assets, '__original.js'))).toBe(false);
+        expect(await pathExists(join(assets, '.assetsignore'))).toBe(false);
         await expectCfDryRun(prepared.directory);
       },
     );
@@ -910,9 +919,11 @@ it(
         const built = await readBuildOutput(prepared.directory);
         const { modules } = built.workers.default.config.manifest!;
         const bundle = getWorkerBundleDir(prepared.directory);
-        const additional = Object.keys(modules)
-          .filter((name) => modules[name].type !== 'esm')
-          .map((name) => [modules[name].type, readFileSync(join(bundle, name))]);
+        const additional = await Promise.all(
+          Object.keys(modules)
+            .filter((name) => modules[name].type !== 'esm')
+            .map(async (name) => [modules[name].type, await readFile(join(bundle, name))]),
+        );
         expect(additional).toHaveLength(6);
         expect(await readFile(join(bundle, 'index.js'), 'utf8')).toContain(
           '__VOID_MODULE__0__VOID_MODULE__',
@@ -1283,7 +1294,7 @@ it('copies an internal symlinked Worker module into the prebuilt artifact', asyn
     async (prepared) => {
       const built = await readBuildOutput(prepared.directory);
       expect(built.workers.default.config.manifest?.modules['chunk.js']).toEqual({ type: 'esm' });
-      expect(existsSync(join(getWorkerBundleDir(prepared.directory), 'chunk.js'))).toBe(true);
+      expect(await pathExists(join(getWorkerBundleDir(prepared.directory), 'chunk.js'))).toBe(true);
     },
   );
 });
@@ -1491,7 +1502,7 @@ it(
         expect(built.workers.default.config.manifest?.mainModule).toBe('index.js');
         const assets = getWorkerAssetsDir(prepared.directory);
         expect(await readFile(join(assets, 'index.html'), 'utf8')).toContain('public');
-        expect(existsSync(join(assets, '_worker.js'))).toBe(false);
+        expect(await pathExists(join(assets, '_worker.js'))).toBe(false);
       },
     );
   },

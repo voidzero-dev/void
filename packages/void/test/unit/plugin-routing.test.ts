@@ -1,5 +1,5 @@
-import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -916,12 +916,14 @@ describe('routingPlugin', () => {
       resolveConfig(plugin, 'serve');
       await runBuildStart(plugin);
       const { emit, invalidated } = await startDevServer(plugin, ['virtual:void-routes']);
-      const outputs = files.map((file) => {
-        const path = join(root, '.void', file);
-        const content = readFileSync(path, 'utf8');
-        rmSync(path);
-        return { path, content };
-      });
+      const outputs = await Promise.all(
+        files.map(async (file) => {
+          const path = join(root, '.void', file);
+          const content = await readFile(path, 'utf8');
+          await rm(path);
+          return { path, content };
+        }),
+      );
       await writeFile(routePath, 'export const GET = () => new Response("updated");');
       await emit('change', routePath);
       for (const { path, content } of outputs) {
@@ -990,7 +992,7 @@ describe('routingPlugin', () => {
   it('regenerates auth files when the auth config or a file it imports changes', async () => {
     // Vite's module graph keys files by real path, as the watcher reports them for a real root;
     // `.native` also expands Windows short names, as Vite does.
-    const root = realpathSync.native(await createTempRoot());
+    const root = await realpath(await createTempRoot());
     const routePath = join(root, 'routes', 'health.ts');
     await writeFile(routePath, 'export const GET = () => new Response();');
     const authPath = readProjectPaths(root).authConfigCandidates[0];
@@ -1448,13 +1450,20 @@ describe('routingPlugin native asset Worker bypass', () => {
     expect(headers).not.toContain('old-12345678');
   });
 
-  it.each<[string, (root: string) => void, Parameters<typeof runClientBuild>[1]?, string?]>([
-    ['managed builds', () => vi.stubEnv('VOID_DEPLOY_PROJECT_ID', 'project-id')],
+  it.each<
+    [string, (root: string) => Promise<void> | void, Parameters<typeof runClientBuild>[1]?, string?]
+  >([
+    [
+      'managed builds',
+      () => {
+        vi.stubEnv('VOID_DEPLOY_PROJECT_ID', 'project-id');
+      },
+    ],
     [
       'global middleware',
-      (root) => {
-        mkdirSync(join(root, 'middleware'));
-        writeFileSync(
+      async (root) => {
+        await mkdir(join(root, 'middleware'));
+        await writeFile(
           join(root, 'middleware', '01.log.ts'),
           'export default async (_c, next) => next();\n',
         );
@@ -1467,33 +1476,36 @@ describe('routingPlugin native asset Worker bypass', () => {
     ],
     [
       'a public _headers file',
-      (root) => {
-        mkdirSync(join(root, 'public'));
-        writeFileSync(join(root, 'public', '_headers'), '');
+      async (root) => {
+        await mkdir(join(root, 'public'));
+        await writeFile(join(root, 'public', '_headers'), '');
       },
     ],
     ['a non-root base', () => {}, {}, '/app/'],
     [
       'a route under the assets folder',
-      (root) => {
-        mkdirSync(join(root, 'routes', 'assets'));
-        writeFileSync(join(root, 'routes', 'assets', '[id].ts'), 'export const GET = () => "";\n');
+      async (root) => {
+        await mkdir(join(root, 'routes', 'assets'));
+        await writeFile(
+          join(root, 'routes', 'assets', '[id].ts'),
+          'export const GET = () => "";\n',
+        );
       },
     ],
     [
       'a page under the assets folder',
-      (root) => {
-        mkdirSync(join(root, 'pages', 'assets'), { recursive: true });
-        writeFileSync(join(root, 'pages', 'assets', '[id].tsx'), 'export default () => null;\n');
+      async (root) => {
+        await mkdir(join(root, 'pages', 'assets'), { recursive: true });
+        await writeFile(join(root, 'pages', 'assets', '[id].tsx'), 'export default () => null;\n');
       },
     ],
     ['a redirect rule', () => {}, { routing: { redirects: { '/old': '/new' } } }],
     ['a fallback rule', () => {}, { routing: { fallbacks: { '/*': '/index.html' } } }],
     [
       'a public _redirects file',
-      (root) => {
-        mkdirSync(join(root, 'public'));
-        writeFileSync(join(root, 'public', '_redirects'), '');
+      async (root) => {
+        await mkdir(join(root, 'public'));
+        await writeFile(join(root, 'public', '_redirects'), '');
       },
     ],
     [
@@ -1504,7 +1516,7 @@ describe('routingPlugin native asset Worker bypass', () => {
     ['a prerender path under the assets folder', () => {}, { prerenderPaths: ['/assets/page'] }],
   ])('leaves the output unchanged for %s', async (_name, prepare, options, base) => {
     const root = await createBuildRoot();
-    prepare(root);
+    await prepare(root);
     expect(await runClientBuild(root, options, base)).toEqual(['/**']);
     expect(await pathExists(headersPath(root))).toBe(false);
   });

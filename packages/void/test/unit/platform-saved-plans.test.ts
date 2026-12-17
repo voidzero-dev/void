@@ -1,5 +1,4 @@
-import { chmodSync, readFileSync, writeFileSync } from 'node:fs';
-import { mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { toSlash } from 'pathslash';
@@ -150,27 +149,27 @@ describe('saved platform install choices', () => {
     };
     type PlanCorruption = [
       name: string,
-      corrupt: (path: string) => void,
+      corrupt: (path: string) => Promise<void>,
       reason: (path: string) => string,
     ];
     const unreadable: PlanCorruption = [
       'an unreadable',
-      (path) => chmodSync(path, 0o000),
+      (path) => chmod(path, 0o000),
       (path) => `EACCES: permission denied, open '${path}'`,
     ];
     const corruptions: Array<PlanCorruption> = [
       [
         'mismatched',
-        (path) => {
-          const value = JSON.parse(readFileSync(path, 'utf8')) as { arguments: Array<string> };
+        async (path) => {
+          const value = JSON.parse(await readFile(path, 'utf8')) as { arguments: Array<string> };
           value.arguments[value.arguments.indexOf('account')] = 'another-account';
-          writeFileSync(path, JSON.stringify(value));
+          await writeFile(path, JSON.stringify(value));
         },
         () => 'Plan identity does not match its file.',
       ],
-      ['truncated', (path) => writeFileSync(path, '{'), jsonError('{')],
-      ['empty', (path) => writeFileSync(path, ''), jsonError('')],
-      ['an invalid', (path) => writeFileSync(path, '[]'), () => 'Expected an installation plan.'],
+      ['truncated', (path) => writeFile(path, '{'), jsonError('{')],
+      ['empty', (path) => writeFile(path, ''), jsonError('')],
+      ['an invalid', (path) => writeFile(path, '[]'), () => 'Expected an installation plan.'],
       // Windows has no POSIX read permission to remove, and root reads any file.
       ...(process.platform === 'win32' || process.getuid?.() === 0 ? [] : [unreadable]),
     ];
@@ -186,7 +185,7 @@ describe('saved platform install choices', () => {
           'Other',
           directory,
         );
-        corrupt(path);
+        await corrupt(path);
 
         expect(listSavedPlatformInstallPlans(directory).map((plan) => plan.id)).toEqual([other.id]);
         expect(warn).toHaveBeenCalledExactlyOnceWith(

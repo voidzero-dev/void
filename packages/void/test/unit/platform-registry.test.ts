@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
-import { renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises';
+import { renameSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { hostname, tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import {
@@ -282,7 +282,7 @@ describe('platform registry', () => {
       // A taker guards its removal of a stale file with a file named for that exact file.
       async function guardPathFor(path: string): Promise<string> {
         const id = createHash('sha256')
-          .update(`${statSync(path, { bigint: true }).ino}\n${await readFile(path, 'utf8')}`)
+          .update(`${(await stat(path, { bigint: true })).ino}\n${await readFile(path, 'utf8')}`)
           .digest('hex')
           .slice(0, 16);
         return `${path}.takeover-${id}`;
@@ -789,7 +789,7 @@ describe('platform registry', () => {
     promoteInstallationSecrets(manifest, directory);
     const recoveryPath = join(directory, 'account_123', 'example-a1b2c3d4.recovery.enc');
     if (process.platform !== 'win32') {
-      expect(statSync(recoveryPath).mode & 0o777).toBe(0o600);
+      expect((await stat(recoveryPath)).mode & 0o777).toBe(0o600);
     }
     expect(await readFile(recoveryPath, 'utf8')).not.toContain('postgres://secret');
     expect(readInstallationRecoverySecrets(manifest, directory)).toEqual({

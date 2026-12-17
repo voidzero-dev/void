@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -1697,8 +1697,8 @@ describe('void db rename-migrations', () => {
   it.each([
     {
       name: 'a root Wrangler config with a D1 database id',
-      write(root: string): void {
-        writeFileSync(
+      async write(root: string): Promise<void> {
+        await writeFile(
           join(root, 'wrangler.jsonc'),
           JSON.stringify({
             d1_databases: [
@@ -1714,15 +1714,15 @@ describe('void db rename-migrations', () => {
     },
     {
       name: 'void.lock.json with a Hyperdrive id',
-      write(root: string): void {
-        rmSync(join(root, 'void.json'));
-        writeFileSync(join(root, 'void.config.ts'), "export default { database: 'pg' };\n");
-        writeFileSync(
+      async write(root: string): Promise<void> {
+        await rm(join(root, 'void.json'));
+        await writeFile(join(root, 'void.config.ts'), "export default { database: 'pg' };\n");
+        await writeFile(
           join(root, '.env'),
           'DATABASE_URL="postgresql://postgres@127.0.0.1:5432/app"\n',
         );
         const resolved = { hyperdrive: [{ binding: 'HYPERDRIVE', id: 'a'.repeat(32) }] };
-        writeFileSync(
+        await writeFile(
           join(root, 'void.lock.json'),
           JSON.stringify({ version: 1, source: {}, resolved, text: JSON.stringify(resolved) }),
         );
@@ -1733,7 +1733,7 @@ describe('void db rename-migrations', () => {
       files: { '0001_a.sql': '-- a\n', '0002_b.sql': '-- b\n' },
       withJournal: false,
     });
-    write(root);
+    await write(root);
 
     await expect(runDbCommand(root, { action: 'rename-migrations' })).rejects.toThrow(
       'process.exit:1',
