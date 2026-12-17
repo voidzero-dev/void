@@ -1,5 +1,4 @@
 import {
-  hasAccessIdentityHeaders,
   isClientManifest,
   isStaleBuildReload,
   matchLiteralPattern,
@@ -8,6 +7,12 @@ import {
   PAGES_PROTOCOL_VERSION,
   redirectToHttps,
 } from '@void/edge';
+import { PlatformHeader } from '@void/edge/platform-headers';
+import {
+  checkVoidCredential,
+  isStrippedAtVoidEdge,
+  stripAtVoidEdge,
+} from '@void/edge/void-header-strip';
 import {
   clientRevalidateResponse,
   isEventStreamResponse,
@@ -50,7 +55,6 @@ import {
   isSharedCacheableResponse,
   markPagesJsonCachePolicy,
   usesCspNonce,
-  SHARED_CACHE_POLICY_HEADER,
   markSharedCachePolicy,
   resolveRevalidateTtl,
   resolvePageTtl,
@@ -779,6 +783,19 @@ const dispatcher = {
     privatePreview = false,
   ): Promise<Response> {
     env = await resolvePlatformApplicationEnvironment(env);
+    // Record 0103: dispatch checks the one credential it reads, then strips every credential and
+    // every header a Void hop asserts. Dispatch sets its own after this, so app code only sees the
+    // copies dispatch verified and never a secret.
+    const installerProbe = checkVoidCredential(
+      request.headers,
+      PlatformHeader.ProbeAuth,
+      env.PLATFORM_HEALTH_PROBE_TOKEN,
+    );
+    if ([...request.headers.keys()].some((name) => isStrippedAtVoidEdge(name, 'request'))) {
+      request = rebuildRequest(request, request.url, (headers) => {
+        stripAtVoidEdge(headers, 'request');
+      });
+    }
     const url = new URL(request.url);
     if (
       !env.PLATFORM_INSTALLATION_ID &&
@@ -790,11 +807,7 @@ const dispatcher = {
     // The installer proves the complete cutover while the public routing gate
     // remains closed. This endpoint exposes no application data and is already
     // reserved for the installer's exact health-check header.
-    if (
-      env.PLATFORM_HEALTH_PROBE_TOKEN &&
-      url.pathname === '/health' &&
-      request.headers.get('X-Void-Platform-Probe') === env.PLATFORM_HEALTH_PROBE_TOKEN
-    ) {
+    if (installerProbe && url.pathname === '/health') {
       return Response.json({
         ok: true,
         ...(env.PLATFORM_APPLICATION ? { installationId: env.PLATFORM_INSTALLATION_ID } : {}),
@@ -963,19 +976,8 @@ const dispatcher = {
       );
     }
 
-    // Strip any client-supplied X-Void-Original-URL on entry. Dispatch owns this
-    // header: the only legitimate source is a dispatch-side rewrite below, which
-    // sets it on `workerRequest` with the true original URL. Allowing a client
-    // value to flow through would let callers spoof the "original URL" seen by
-    // user workers that trust the header. Dispatch owns the Access identity
-    // headers the same way, and keeps the Access token itself from the project.
-    if (
-      accessIdentity ||
-      request.headers.has('X-Void-Original-URL') ||
-      hasAccessIdentityHeaders(request.headers)
-    ) {
+    if (accessIdentity) {
       request = rebuildRequest(request, request.url, (headers) => {
-        headers.delete('X-Void-Original-URL');
         forwardProjectAccess(headers, accessIdentity, routing.projectId);
       });
     }
@@ -1046,12 +1048,11 @@ const dispatcher = {
           }),
         );
       }
+      // Cache API and upstream responses have immutable headers. Strip what the runtime asserts
+      // to dispatch, such as its no-match signal and the shared cache stamp, only from this
+      // writable client response.
       const res = new Response(response.body, response);
-      res.headers.delete('X-Void-No-Match');
-      res.headers.delete('X-Void-Asset-Miss');
-      // Cache API and upstream responses have immutable headers. Strip the
-      // internal cache marker only from this writable client response.
-      res.headers.delete(SHARED_CACHE_POLICY_HEADER);
+      stripAtVoidEdge(res.headers, 'response');
       res.headers.set('X-Hosted-By', 'void.cloud');
       return res;
     };
@@ -1709,7 +1710,6 @@ const dispatcher = {
 
             const clientHeaders = new Headers(cacheHeaders);
             clientHeaders.set('Cache-Control', CLIENT_REVALIDATE_CACHE_CONTROL);
-            clientHeaders.delete(SHARED_CACHE_POLICY_HEADER);
             const clientResponse = new Response(workerResponse.body, {
               status: workerResponse.status,
               headers: clientHeaders,
@@ -2225,15 +2225,7 @@ const dispatcher = {
         }
       }
 
-      // Strip internal header before returning to client
-      if (response.headers.has('x-void-page-data')) {
-        const stripped = new Response(response.body, response);
-        stripped.headers.delete('x-void-page-data');
-        return meter(
-          applyHeaderRules(stripped, pathname, routing.headerRules),
-          responseFailureKind,
-        );
-      }
+      // `meter()` strips `x-void-page-data` with every other asserted response header.
       return meter(applyHeaderRules(response, pathname, routing.headerRules), responseFailureKind);
     } catch (err) {
       if (err instanceof DispatchTimeoutError) {

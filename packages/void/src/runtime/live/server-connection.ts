@@ -53,10 +53,11 @@ type ActiveConnection = {
    */
   revision: number;
   /**
-   * Subscribe revisions whose topic registration hasn't answered yet, and whether a revoke reached
-   * them meanwhile. The topic may already deliver to them, so they aren't stale.
+   * Subscribe revisions whose topic registration hasn't answered yet, their subscription id, and
+   * whether a revoke reached them meanwhile. The topic may already deliver to them, so they aren't
+   * stale, and their id holds a slot under the connection's subscription limit.
    */
-  registering: Map<number, { revoked: boolean }>;
+  registering: Map<number, { id: string; revoked: boolean }>;
   limits: LiveLimits;
 };
 
@@ -170,10 +171,14 @@ export class LiveConnection {
         continue;
       }
 
-      if (
-        !connection.subscriptions.has(operation.id) &&
-        activeSubscriptionCount(connection) >= message.limits.maxSubscriptionsPerConnection
-      ) {
+      const topicKey = await topicDigest(message.streamId, operation.topic);
+      if (!open()) {
+        return streamClosedError();
+      }
+      // Check the limit and reserve the slot below with no await between them, so a control
+      // request running alongside this one can't take the same slot.
+      const slots = subscriptionSlots(connection);
+      if (!slots.has(operation.id) && slots.size >= message.limits.maxSubscriptionsPerConnection) {
         results.push({
           ok: false,
           kind: 'subscribe',
@@ -183,10 +188,6 @@ export class LiveConnection {
         continue;
       }
 
-      const topicKey = await topicDigest(message.streamId, operation.topic);
-      if (!open()) {
-        return streamClosedError();
-      }
       const existing = connection.subscriptions.get(operation.id);
       const revision = ++connection.revision;
       const row: SubscriberRow = {
@@ -200,7 +201,7 @@ export class LiveConnection {
         lastSeenAt: Date.now(),
         owner: connection.owner,
       };
-      const registration = { revoked: false };
+      const registration = { id: operation.id, revoked: false };
       // The topic may deliver to the row or revoke it as soon as it's stored, so it counts as
       // live until the subscription below is active.
       connection.registering.set(revision, registration);
@@ -425,14 +426,22 @@ function controlBatchError(code: LiveControlErrorCode, message: string, status: 
   return Response.json({ accepted: false, error: { code, message } }, { status });
 }
 
-function activeSubscriptionCount(connection: ActiveConnection): number {
-  let count = 0;
+/**
+ * The subscription ids that count against the connection's limit: active ones, and ones whose
+ * subscribe is still registering. An inactive entry, such as one carried over from the previous
+ * stream, holds no slot until it subscribes again.
+ */
+function subscriptionSlots(connection: ActiveConnection): Set<string> {
+  const slots = new Set<string>();
   for (const subscription of connection.subscriptions.values()) {
     if (subscription.active) {
-      count++;
+      slots.add(subscription.id);
     }
   }
-  return count;
+  for (const registration of connection.registering.values()) {
+    slots.add(registration.id);
+  }
+  return slots;
 }
 
 function isStaleSubscriber(row: SubscriberRow, connection: ActiveConnection): boolean {

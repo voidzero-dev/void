@@ -1,4 +1,6 @@
 import { isRecord } from '@void/deploy-core';
+import { PlatformHeader } from '@void/edge/platform-headers';
+import { checkVoidCredential } from '@void/edge/void-header-strip';
 import { verifyEmailReceipt } from '@void/platform/email-protocol';
 import { isProjectId } from '@voidcloud/api/id';
 import { Hono } from 'hono';
@@ -24,12 +26,13 @@ import type { JwtPayload, ProxyBody, ProxyEnv } from './types.ts';
 const app = new Hono<ProxyEnv>();
 
 app.use('/*', async (context, next) => {
-  const healthProbeToken = context.env.PLATFORM_HEALTH_PROBE_TOKEN;
   const installerProbe =
-    healthProbeToken !== undefined &&
-    healthProbeToken !== '' &&
     context.req.path === '/health' &&
-    context.req.header('X-Void-Platform-Probe') === healthProbeToken;
+    checkVoidCredential(
+      context.req.raw.headers,
+      PlatformHeader.ProbeAuth,
+      context.env.PLATFORM_HEALTH_PROBE_TOKEN,
+    );
   if (!installerProbe && (await isPlatformDisabled(context.env))) {
     return context.json({ error: 'Platform disabled' }, 503);
   }

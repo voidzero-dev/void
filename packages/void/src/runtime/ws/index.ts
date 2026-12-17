@@ -232,13 +232,18 @@ export type VoidSocketCloseEvent = {
 
 /**
  * The WebSocket members `connect()` uses. Any standard WebSocket implementation, such as
- * the browser's or undici's, satisfies it.
+ * the browser's or undici's, satisfies it. `connect()` sets `binaryType` to `'arraybuffer'`,
+ * so a binary message arrives as an `ArrayBuffer`.
  */
 export interface WebSocketLike {
   readonly readyState: number;
-  send(data: string): void;
+  binaryType?: string;
+  send(data: string | Uint8Array): void;
   close(code?: number, reason?: string): void;
-  addEventListener(type: 'message', listener: (event: { data: string }) => void): void;
+  addEventListener(
+    type: 'message',
+    listener: (event: { data: string | ArrayBuffer }) => void,
+  ): void;
   addEventListener(
     type: 'close',
     listener: (event: {
@@ -405,6 +410,7 @@ export class VoidSocket<P extends keyof WebSocketRouteMap & string> {
       return;
     }
     this.socket = socket;
+    socket.binaryType = 'arraybuffer';
     // A socket this client let go of, after a release or a missed pong, reports nothing.
     const current =
       <Event>(listener: (event: Event) => void) =>
@@ -419,7 +425,7 @@ export class VoidSocket<P extends keyof WebSocketRouteMap & string> {
         // Flush first: a status or open listener that sends or closes comes after what was queued.
         const queued = this.buffer.splice(0);
         for (const item of queued) {
-          socket.send(JSON.stringify(item));
+          socket.send(encodeClientEvent(item));
         }
         this.policy.healthy();
         this.policy.opened();
@@ -431,7 +437,11 @@ export class VoidSocket<P extends keyof WebSocketRouteMap & string> {
 
     socket.addEventListener(
       'message',
-      current((event: { data: string }) => {
+      current((event: { data: string | ArrayBuffer }) => {
+        if (typeof event.data !== 'string') {
+          this.emit('message', new Uint8Array(event.data) as ServerEventOf<P>);
+          return;
+        }
         if (event.data === HEARTBEAT_PONG) {
           this.clearPong();
           this.schedulePing();
@@ -561,7 +571,7 @@ export class VoidSocket<P extends keyof WebSocketRouteMap & string> {
 
   send(event: ClientEventOf<P>): void {
     if (this.socket?.readyState === 1) {
-      this.socket.send(JSON.stringify(event));
+      this.socket.send(encodeClientEvent(event));
       return;
     }
     this.buffer.push(event);
@@ -582,6 +592,11 @@ export class VoidSocket<P extends keyof WebSocketRouteMap & string> {
       this.listeners[type].delete(handler as never);
     };
   }
+}
+
+/** Bytes go out as a binary frame, for a room whose client schema accepts `Uint8Array`; anything else as JSON text. */
+function encodeClientEvent(event: unknown): string | Uint8Array {
+  return event instanceof Uint8Array ? event : JSON.stringify(event);
 }
 
 function sameStatus(current: VoidSocketStatus, next: VoidSocketStatus): boolean {

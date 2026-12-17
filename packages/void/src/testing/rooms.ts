@@ -250,7 +250,11 @@ export async function createRoomDriver(
         seen: new Set(),
       };
       socket.addEventListener('message', (event) => {
-        const data = JSON.parse(String(event.data)) as unknown;
+        if (typeof event.data !== 'string') {
+          connection.received.push(new Uint8Array(event.data));
+          return;
+        }
+        const data = JSON.parse(event.data) as unknown;
         const settled = (data as { __voidTestSettled?: number } | null)?.__voidTestSettled;
         if (typeof settled !== 'number') {
           connection.received.push(data);
@@ -276,7 +280,8 @@ export async function createRoomDriver(
             throw new Error('testing: This connection is closed.');
           }
           connection.sent++;
-          socket.send(JSON.stringify(event));
+          // Copied so the view has a plain ArrayBuffer, as Miniflare's socket requires.
+          socket.send(event instanceof Uint8Array ? new Uint8Array(event) : JSON.stringify(event));
           await settle(path, params);
         },
         async close(code = 1000, reason = '') {

@@ -1647,6 +1647,16 @@ export function formatPlatformInstallPlan(
               ? `On, denying ${plan.deployment.network.outbound.deny.join(', ') || 'only platform hostnames'}`
               : 'Off'
           }${previous && !previous.network !== !plan.deployment.network ? ` (was ${previous.network ? 'on' : 'off'})` : ''}`,
+          // The installed release isn't known here, and an installation that
+          // turned the policy on before Sandboxes were refused internet access
+          // needs this warning on its next upgrade too.
+          ...(plan.deployment.network
+            ? [
+                pc.yellow(
+                  'Sandboxes have no internet access while the policy is on. Sandboxes started before a platform release enforced this stop within about 30 seconds, and Sandboxes in older deployments are refused until their projects redeploy.',
+                ),
+              ]
+            : []),
         ]
       : []),
     ...(plan.deployment.storageLocationHint || previous?.storageLocationHint

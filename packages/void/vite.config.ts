@@ -139,6 +139,7 @@ export default defineConfig({
       'src/runtime/sandbox/container.ts',
       'src/runtime/remote/index.ts',
       'src/runtime/remote/binding-handler.ts',
+      'src/runtime/routing/void-header-boundary.ts',
       'src/runtime/db/migrations/d1-handler.ts',
       'src/runtime/db/migrations/postgres-handler.ts',
       'src/runtime/db/migrations/mysql-handler.ts',

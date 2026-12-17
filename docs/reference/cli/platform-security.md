@@ -36,7 +36,7 @@ To scan a protected project on every deployment while the rest of your platform 
 void platform security policy --project <project-id> always
 ```
 
-To scan only the projects you choose, give each one the `always` rule and set the mode to `selected`. Other projects, including new ones, are not scanned, except the scan before going public when that is on.
+To scan only the projects you choose, give each one the `always` rule and set the mode to `selected`. Other projects, including new ones, are not scanned, except the scan before going public when that is on. A static or SPA site is never scanned, and its rule cannot be `always`.
 
 ```sh
 void platform security policy --project <project-id> always

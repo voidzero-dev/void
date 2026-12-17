@@ -74,6 +74,7 @@ const referenceItems: Array<SidebarItem> = [
       { text: 'Project Structure', link: '/reference/structure' },
       { text: 'Resource Inference', link: '/reference/resource-inference' },
       { text: 'Cloudflare Keys on a Platform', link: '/reference/cloudflare-platform-support' },
+      { text: 'HTTP Headers', link: '/reference/headers' },
     ],
   },
   {

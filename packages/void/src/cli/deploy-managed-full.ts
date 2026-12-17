@@ -490,6 +490,9 @@ export async function runFullDeploy(
         validatedMigrations !== undefined &&
         validatedMigrations.length > 0,
       migrationDialect: dialect,
+      // Always wrap: the wrapper takes the project token that platform binding calls carry before
+      // the framework sees it (record 0103), and answers the readiness probe.
+      readiness: true,
     };
     if (needsWrapper(wrapperFeatures)) {
       log.step('Generating wrapper...');

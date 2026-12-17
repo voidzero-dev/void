@@ -175,6 +175,19 @@ describe('HTTPS redirects', () => {
     expect(await response.json()).toEqual({ ok: true });
   });
 
+  // Dispatch strips asserted headers first; the probe is not one, so it still answers.
+  it('answers the installer health probe alongside a forged asserted header', async () => {
+    const response = await app.fetch(
+      new Request('https://test.void.app/health', {
+        headers: { 'X-Void-Platform-Probe': 'probe-token', 'Void-Future': 'forged' },
+      }),
+      createEnv(false, true, 'probe-token'),
+      createCtx(),
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ ok: true });
+  });
+
   it('preserves the legacy HTTP admin health probe', async () => {
     const response = await app.fetch(
       new Request('http://test.void.app/health', {

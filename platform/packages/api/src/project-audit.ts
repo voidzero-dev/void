@@ -1,4 +1,4 @@
-import { count, desc, eq, sql } from 'drizzle-orm';
+import { count, desc, eq, getTableColumns, sql } from 'drizzle-orm';
 import type { DbOrTx } from './db.ts';
 import { generateId } from './id.ts';
 import { projectAuditEvents, projects } from './schema.ts';
@@ -110,12 +110,13 @@ export async function readProjectAuditLog(
   page: Readonly<{ page: number; limit: number; offset: number }>,
 ) {
   const where = eq(projectAuditEvents.project_id, projectId);
+  const { seq, ...columns } = getTableColumns(projectAuditEvents);
   const [entries, totals] = await Promise.all([
     db
-      .select()
+      .select(columns)
       .from(projectAuditEvents)
       .where(where)
-      .orderBy(desc(projectAuditEvents.created_at), desc(projectAuditEvents.id))
+      .orderBy(desc(projectAuditEvents.created_at), desc(seq))
       .limit(page.limit)
       .offset(page.offset),
     db.select({ total: count() }).from(projectAuditEvents).where(where),

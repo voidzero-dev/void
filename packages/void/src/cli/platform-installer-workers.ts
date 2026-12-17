@@ -468,10 +468,21 @@ export function platformWorkerApiReadRunner(
   readCloudflare: ReadCloudflare,
   fallback: typeof runPlatformWrangler,
 ): typeof runPlatformWrangler {
+  // Cutover checks share this runner. API reads can overlap, but the process
+  // runner requires each fallback command to run alone, even after a failure.
+  let fallbackQueue = Promise.resolve();
+  const runFallback: typeof runPlatformWrangler = (...args) => {
+    const result = fallbackQueue.then(() => fallback(...args));
+    fallbackQueue = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
+  };
   return async (operation, account, cwd, capture) => {
     const workerName = 'workerName' in operation ? operation.workerName : undefined;
     if (!workerName) {
-      return fallback(operation, account, cwd, capture);
+      return runFallback(operation, account, cwd, capture);
     }
     const base = `/accounts/${encodeURIComponent(accountId)}/workers/scripts/${encodeURIComponent(workerName)}`;
     try {
@@ -503,7 +514,7 @@ export function platformWorkerApiReadRunner(
       // A failed read is not evidence of ownership or deployment lineage.
       // Keep the same provider check through the scoped operation runner.
     }
-    return fallback(operation, account, cwd, capture);
+    return runFallback(operation, account, cwd, capture);
   };
 }
 

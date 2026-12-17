@@ -224,6 +224,16 @@ describe('pages dev CSS assets', () => {
     );
   });
 
+  it('uses Vite filesystem URLs for modules outside a Windows project', () => {
+    expect(normalizeDevCssUrl('../shared/Chart.tsx', 'D:/work/app')).toBe(
+      '/@fs/D:/work/shared/Chart.tsx',
+    );
+    expect(normalizeDevCssUrl('C:/shared/chart.css?inline#x', 'D:/work/app')).toBe(
+      '/@fs/C:/shared/chart.css?inline#x',
+    );
+    expect(normalizeDevCssUrl('D:/work/app/src/page.css', 'D:/work/app')).toBe('/src/page.css');
+  });
+
   it('appends inline without dropping existing query or hash', () => {
     expect(appendInlineQuery('/src/page.vue?vue&type=style&index=0.css#x')).toBe(
       '/src/page.vue?vue=&type=style&index=0.css&inline=#x',

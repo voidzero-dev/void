@@ -694,6 +694,10 @@ export async function installPlatform(
       authenticationProtocolTransition ||
       shouldBootstrapSharedEmail ||
       requiresSandboxDrain ||
+      // Record 0103: the new API deploys projects with `__VOID_ACCESS_IDENTITY: '2'`, which trusts
+      // dispatch to strip asserted headers. The old dispatch doesn't, so no project may deploy or
+      // serve until the new dispatch is live. Activation records the new level.
+      state.manifest.safetyProtocols.headerStrip < runtime.safetyProtocols.headerStrip ||
       (!!state.plan.deployment.appAccess &&
         !state.manifest.steps.some((step) => step.key === 'app-access-initialized:v1'));
     const configInput = {
