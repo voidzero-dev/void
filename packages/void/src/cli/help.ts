@@ -602,6 +602,11 @@ const HELP_TREE = {
             command: '--images',
             description: 'Let projects bind Cloudflare Images, metered by plan',
           },
+          {
+            command: '--artifacts',
+            description:
+              'Give each project its own Cloudflare Artifacts namespace. Needs Artifacts: Edit on the runtime token',
+          },
           { command: '--control-plane-domain <domain>', description: 'Optional API hostname' },
           {
             command: '--no-control-plane-domain',
@@ -1750,7 +1755,7 @@ function lifecycleHelp(
   return {
     summary,
     usage: [
-      `void platform ${command} [id] [--plan]${command === 'disable' ? '' : ' [--runtime <path>]'}${command === 'upgrade' || command === 'repair' ? ' [--dashboard-url <origin>] [--custom-domains] [--security-audits] [--images]' : ''}${command === 'upgrade' ? ' [--control-plane-domain <hostname>] [--runtime-logs <full|minimal>] [--outbound <on|off>] [--outbound-deny <list>] [--storage-location <hint|automatic>]' : ''}${command === 'repair' ? ' [--auth-config <path>]' : ''} [--yes]`,
+      `void platform ${command} [id] [--plan]${command === 'disable' ? '' : ' [--runtime <path>]'}${command === 'upgrade' || command === 'repair' ? ' [--dashboard-url <origin>] [--custom-domains] [--security-audits] [--images] [--artifacts]' : ''}${command === 'upgrade' ? ' [--control-plane-domain <hostname>] [--runtime-logs <full|minimal>] [--outbound <on|off>] [--outbound-deny <list>] [--storage-location <hint|automatic>]' : ''}${command === 'repair' ? ' [--auth-config <path>]' : ''} [--yes]`,
     ],
     options: [
       { command: '--plan', description: 'Print the exact plan without making changes' },
@@ -1781,6 +1786,11 @@ function lifecycleHelp(
             {
               command: '--images',
               description: 'Let projects bind Cloudflare Images; omission keeps the saved setting',
+            },
+            {
+              command: '--artifacts',
+              description:
+                'Give each project its own Cloudflare Artifacts namespace; omission keeps the saved setting',
             },
           ]
         : []),

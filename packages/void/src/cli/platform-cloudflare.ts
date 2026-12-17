@@ -220,6 +220,8 @@ export async function verifyPlatformRuntimeTokenPermissions(
   input: {
     accountId: string;
     applicationDomain: string;
+    /** Projects get Artifacts namespaces, which the API cleans up with this token. */
+    artifacts?: boolean;
     customDomains: boolean;
     /** Where the token came from, so a failure can name it. */
     credential?: PlatformCredentialLabel;
@@ -259,6 +261,16 @@ export async function verifyPlatformRuntimeTokenPermissions(
   };
 
   await check('Account → Hyperdrive → Write', () => client.listHyperdriveConfigs(input.accountId));
+
+  // A read cannot prove Edit access, but it finds a token without the Artifacts permission
+  // before project deletion and transfers need it.
+  if (input.artifacts) {
+    await check('Account → Artifacts → Edit', () =>
+      client.request(
+        `/accounts/${encodeURIComponent(input.accountId)}/artifacts/namespaces?limit=1`,
+      ),
+    );
+  }
 
   if (input.emailZoneId) {
     try {

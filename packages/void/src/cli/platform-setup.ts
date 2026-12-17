@@ -318,6 +318,7 @@ export type PlatformInstallCommandOptions = {
   customDomains?: boolean;
   securityAudits?: boolean;
   images?: boolean;
+  artifacts?: boolean;
   dedicatedZone: boolean;
   workersDev: boolean;
   authConfig?: string;
@@ -383,6 +384,9 @@ export function platformInstallCommandArguments(
   }
   if (options.images) {
     parts.push('--images');
+  }
+  if (options.artifacts) {
+    parts.push('--artifacts');
   }
   flag('--runtime', options.runtime);
   flag('--runtime-logs', options.runtimeLogs ?? '');
