@@ -109,10 +109,10 @@ describe('cf-customer client', () => {
 
       const { url, init } = lastCall(fetchMock);
       expect(url).toBe(`${CF_CUSTOMER_API_BASE}/user/tokens/verify`);
-      expect(init.method).toBeUndefined();
+      expect(init.method).toBe('GET');
+      // A bodiless request carries no Content-Type.
       expect(Object.fromEntries(new Headers(init.headers))).toEqual({
         authorization: `Bearer ${CREDENTIAL}`,
-        'content-type': 'application/json',
       });
       expect(init.body).toBeUndefined();
       expect(result).toEqual({ id: 'tok_1', status: 'active', expires_on: '2027-01-01T00:00:00Z' });
@@ -173,7 +173,7 @@ describe('cf-customer client', () => {
 
       const { url, init } = lastCall(fetchMock);
       expect(url).toBe(`${CF_CUSTOMER_API_BASE}/zones?name=acme.com`);
-      expect(init.method).toBeUndefined();
+      expect(init.method).toBe('GET');
       expect(zone).toEqual({ id: ZONE, name: 'acme.com', account: { id: ACCOUNT } });
     });
 
@@ -243,7 +243,7 @@ describe('cf-customer client', () => {
       expect(url).toBe(
         `${CF_CUSTOMER_API_BASE}/zones/${ZONE}/email/sending/subdomains?page=1&per_page=50`,
       );
-      expect(init.method).toBeUndefined();
+      expect(init.method).toBe('GET');
       // A short page (<50 rows) is the last page — exactly one request.
       expect(fetchMock).toHaveBeenCalledTimes(1);
       expect(result).toEqual([
@@ -488,7 +488,7 @@ describe('cf-customer client', () => {
 
       const { url, init } = lastCall(fetchMock);
       expect(url).toBe(`${CF_CUSTOMER_API_BASE}/zones/${ZONE}/email/routing/rules/catch_all`);
-      expect(init.method).toBeUndefined();
+      expect(init.method).toBe('GET');
       expect(result).toEqual({ enabled: true, workerName: RELAY });
     });
 
@@ -535,7 +535,7 @@ describe('cf-customer client', () => {
 
       const { url, init } = lastCall(fetchMock);
       expect(url).toBe(`${CF_CUSTOMER_API_BASE}/zones/${ZONE}/email/routing`);
-      expect(init.method).toBeUndefined();
+      expect(init.method).toBe('GET');
       expect(result).toEqual(settings);
     });
   });
@@ -551,8 +551,10 @@ describe('cf-customer client', () => {
 
       const { url, init } = lastCall(fetchMock);
       expect(url).toBe(`${CF_CUSTOMER_API_BASE}/accounts/${ACCOUNT}/workers/scripts/${RELAY}`);
-      expect(init.method).toBeUndefined();
-      expect(init.headers).toEqual({ Authorization: `Bearer ${CREDENTIAL}` });
+      expect(init.method).toBe('GET');
+      expect(Object.fromEntries(new Headers(init.headers))).toEqual({
+        authorization: `Bearer ${CREDENTIAL}`,
+      });
     });
 
     it('throws CloudflareApiError on other statuses', async () => {

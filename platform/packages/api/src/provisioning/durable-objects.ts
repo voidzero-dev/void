@@ -11,6 +11,8 @@ import {
   resolveAssetTypes,
 } from '../assets.ts';
 import type { AssetManifestEntry, AssetUploadSlots } from '../assets.ts';
+import { deleteDispatchScript } from '../cf-api.ts';
+import { platformCloudflareApi } from '../cloudflare-client.ts';
 import type { R2CallBudget } from '../concurrency.ts';
 import { R2_CONCURRENCY, uploadPool } from '../concurrency.ts';
 import { DEFAULT_DISPATCH_NAMESPACE } from '../constants.ts';
@@ -1437,5 +1439,11 @@ export async function deleteManagedDurableObject(
     return;
   }
   verify(env, projectId, { ...resource, type: 'durable-object' } as Resource, bindings);
-  await cfFetch(url(env, worker) + '?force=true', env.CF_API_TOKEN, { method: 'DELETE' });
+  await deleteDispatchScript(
+    platformCloudflareApi(env.CF_API_TOKEN),
+    env.CF_ACCOUNT_ID,
+    namespace(env),
+    worker,
+    { force: true },
+  );
 }

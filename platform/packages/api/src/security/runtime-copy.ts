@@ -6,7 +6,10 @@
  * Names carry installation, scan and attempt, so leftovers are found from Cloudflare's own
  * lists. The live app is never touched beyond one `sqlite_master` read.
  */
+import { apiPath } from '@void/deploy-cloudflare/api';
 import { and, eq, sql } from 'drizzle-orm';
+import { deleteDispatchScript } from '../cf-api.ts';
+import { platformCloudflareApi } from '../cloudflare-client.ts';
 import type { Db } from '../db.ts';
 import { getProjectResources } from '../db/resources.ts';
 import { getProjectSecrets } from '../db/secrets.ts';
@@ -257,17 +260,24 @@ export async function createSecurityRuntimeCopy(
       );
     }
     uploaded = true;
-    const response = await fetch(securityCopyScriptUrl(target, plan.script), {
-      method: 'PUT',
-      headers: { Authorization: `Bearer ${target.apiToken}` },
-      body: form,
-      signal: AbortSignal.timeout(60_000),
-    });
-    if (!response.ok) {
-      throw new Error(
-        `runtime copy upload failed (HTTP ${response.status}): ${(await response.text()).slice(0, 300)}`,
+    await platformCloudflareApi(target.apiToken)
+      .requestResponse(
+        'PUT',
+        apiPath`/accounts/${target.accountId}/workers/dispatch/namespaces/${target.namespace}/scripts/${plan.script}`,
+        { form },
+      )
+      .then(
+        (response) => response.body?.cancel(),
+        (error: unknown) => {
+          if (error instanceof CloudflareApiError) {
+            throw new Error(
+              `runtime copy upload failed (HTTP ${error.status}): ${error.message.slice(0, 300)}`,
+              { cause: error },
+            );
+          }
+          throw error;
+        },
       );
-    }
     return { script: plan.script, schema, costNano, ms: Date.now() - started };
   } catch (error) {
     await rollback(target, plan.script, uploaded, created);
@@ -352,8 +362,13 @@ async function deleteStore(target: SecurityCopyTarget, store: CreatedStore): Pro
 }
 
 async function deleteCopyScript(target: SecurityCopyTarget, script: string): Promise<void> {
-  const url = `${securityCopyScriptUrl(target, script)}?force=true`;
-  await unless404(() => cfFetch(url, target.apiToken, { method: 'DELETE' }), null);
+  await deleteDispatchScript(
+    platformCloudflareApi(target.apiToken),
+    target.accountId,
+    target.namespace,
+    script,
+    { force: true },
+  );
 }
 
 type SecurityCopyResources = Readonly<{

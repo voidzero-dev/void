@@ -1,8 +1,10 @@
 import { platformProjectHostname, readPlatformApplication } from '@void/platform';
 import { sql as drizzleSql } from 'drizzle-orm';
 import type { Context } from 'hono';
-import { deleteDispatchScript, retryWithBackoff } from '../cf-api.ts';
+import { deleteDispatchScript, dispatchScriptCleanupJob, retryWithBackoff } from '../cf-api.ts';
+import { platformCloudflareApi } from '../cloudflare-client.ts';
 import {
+  enqueueProjectCleanupJobs,
   getProject,
   getDeployment,
   updateDeploymentStatus,
@@ -156,6 +158,27 @@ export async function recoverFailedDeployment(input: {
       }),
     );
   }
+
+  // Deletes this attempt's Worker. A failed delete, a rate limit included, goes on the
+  // scheduled cleanup ledger, which retries it until it lands, so the failed candidate is
+  // never left behind because one call did not get through.
+  const deleteCandidateWorker = async (failureEvent: string): Promise<void> => {
+    try {
+      await deleteDispatchScript(
+        platformCloudflareApi(context.env.CF_API_TOKEN),
+        context.env.CF_ACCOUNT_ID,
+        dispatchNamespace,
+        workerName,
+      );
+    } catch (error) {
+      logger.error('catch', failureEvent, error, { workerName });
+      await enqueueProjectCleanupJobs(context.get('db'), [
+        dispatchScriptCleanupJob(projectId, dispatchNamespace, workerName),
+      ]).catch((queueError: unknown) =>
+        logger.error('catch', 'worker_cleanup_enqueue_failed', queueError, { workerName }),
+      );
+    }
+  };
 
   const cleanupSandboxController = async (): Promise<void> => {
     if (sandboxControllerAttempted && manifest.sandbox) {
@@ -552,15 +575,7 @@ export async function recoverFailedDeployment(input: {
       }
     }
     if (workerUploaded && workerUploadUrl) {
-      await fetch(workerUploadUrl, {
-        method: 'DELETE',
-        headers: { Authorization: `Bearer ${context.env.CF_API_TOKEN}` },
-        signal: AbortSignal.timeout(30_000),
-      }).catch((e: unknown) =>
-        logger.error('catch', 'orphan_worker_delete_failed', e, {
-          workerName,
-        }),
-      );
+      await deleteCandidateWorker('orphan_worker_delete_failed');
     }
     await cleanupSandboxController();
 
@@ -655,16 +670,7 @@ export async function recoverFailedDeployment(input: {
     await restoreTrackedRouting().catch((e: unknown) =>
       logger.error('catch', 'routing_rollback_failed', e),
     );
-    await deleteDispatchScript(
-      context.env.CF_ACCOUNT_ID,
-      context.env.CF_API_TOKEN,
-      dispatchNamespace,
-      workerName,
-    ).catch((e: unknown) =>
-      logger.error('catch', 'worker_script_cleanup_failed', e, {
-        workerName,
-      }),
-    );
+    await deleteCandidateWorker('worker_script_cleanup_failed');
     await cleanupSandboxController();
     await clearIsrCache(
       createIsrStore(context.env.STATIC_ASSETS_R2, context.env.ISR_CACHE),

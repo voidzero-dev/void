@@ -522,11 +522,11 @@ describe('flag names and write authorization', () => {
     const path = '/projects/' + project.id + '/flags/probe';
     const provider = mockFlagship((url, init) => {
       expect(url).toContain('/flagship/apps/' + APP_ID + '/flags');
-      if (!init?.method) {
+      if ((init?.method ?? 'GET') === 'GET') {
         return cfError('Flag not found', 404);
       }
-      expect(init.method).toBe('POST');
-      const body = JSON.parse(String(init.body));
+      expect(init?.method).toBe('POST');
+      const body = JSON.parse(String(init?.body));
       return cfSuccess({ ...body, type: 'boolean' });
     });
 

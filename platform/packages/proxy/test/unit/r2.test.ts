@@ -128,12 +128,11 @@ describe('R2 proxy endpoints', () => {
       expect(res.headers.get('etag')).toBe('"abc123"');
       expect(await res.text()).toBe('file-content');
 
-      expect(globalThis.fetch).toHaveBeenCalledWith(
+      const [url, init] = vi.mocked(globalThis.fetch).mock.calls[0];
+      expect(url).toBe(
         'https://api.cloudflare.com/client/v4/accounts/test-account/r2/buckets/my-bucket/objects/avatar.png',
-        expect.objectContaining({
-          headers: { Authorization: 'Bearer test-token' },
-        }),
       );
+      expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer test-token');
     });
 
     it('returns null for missing object (404)', async () => {

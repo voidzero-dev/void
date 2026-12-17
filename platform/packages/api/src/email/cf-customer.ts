@@ -1,7 +1,9 @@
 /** Customer Cloudflare API client for email routing and sending. */
 
+import { CloudflareApiError } from '@void/deploy-cloudflare/api';
+import type { CloudflareApiMethod } from '@void/deploy-cloudflare/api';
 import { isRecord } from '@void/deploy-core';
-import { CloudflareApiError, readCloudflareEnvelope } from '../provisioning/cloudflare-api.ts';
+import { platformCloudflareApi } from '../cloudflare-client.ts';
 import {
   RELAY_ACCOUNT_BINDING,
   RELAY_GATEWAY_ORIGIN_BINDING,
@@ -15,31 +17,15 @@ const LIST_PAGE_SIZE = 50;
 const LIST_ENTRY_CAP = 1000;
 const LIST_PAGE_CAP = LIST_ENTRY_CAP / LIST_PAGE_SIZE;
 
-/**
- * cfFetch with a customer credential: same envelope handling and typed error,
- * but FormData bodies keep their multipart Content-Type.
- */
-async function cfCustomerFetch<T>(
-  url: string,
-  credential: string,
-  init?: RequestInit,
-  checkResponse?: (response: Response) => Promise<Response>,
-) {
-  const headers = new Headers(init?.headers);
-  if (!headers.has('Authorization')) {
-    headers.set('Authorization', `Bearer ${credential}`);
-  }
-  if (!(init?.body instanceof FormData) && !headers.has('Content-Type')) {
-    headers.set('Content-Type', 'application/json');
-  }
-  const response = await fetch(url, {
-    ...init,
-    signal: init?.signal ?? AbortSignal.timeout(15_000),
-    headers,
-  });
-  await checkResponse?.(response);
-  return readCloudflareEnvelope<T>(response, init?.method ?? 'GET', url);
-}
+/** A customer credential's requests time out sooner than the platform's own. */
+const CF_CUSTOMER_DEADLINE_MS = 15_000;
+
+/** One request through the customer client: a method and an optional JSON or multipart body. */
+type CfCustomerRequest = Readonly<{
+  method?: CloudflareApiMethod;
+  json?: unknown;
+  form?: FormData;
+}>;
 
 type CfTokenVerification = Readonly<{
   id: string;
@@ -218,11 +204,16 @@ export function createCfCustomerClient(
   options: CfCustomerClientOptions = {},
 ): CfCustomerClient {
   const { beforeRequest, checkResponse } = options;
-  const callEnvelope = async <T>(path: string, init?: RequestInit) => {
+  const api = platformCloudflareApi(credential, { deadlineMs: CF_CUSTOMER_DEADLINE_MS });
+  const callEnvelope = async <T>(path: string, init: CfCustomerRequest = {}) => {
     await beforeRequest?.();
-    return cfCustomerFetch<T>(`${CF_CUSTOMER_API_BASE}${path}`, credential, init, checkResponse);
+    return api.requestEnvelope<T>(init.method ?? 'GET', path, {
+      ...(init.json === undefined ? {} : { json: init.json }),
+      ...(init.form ? { form: init.form } : {}),
+      ...(checkResponse ? { inspectResponse: checkResponse } : {}),
+    });
   };
-  const call = async <T>(path: string, init?: RequestInit): Promise<T> =>
+  const call = async <T>(path: string, init?: CfCustomerRequest): Promise<T> =>
     (await callEnvelope<T>(path, init)).result;
   /**
    * Reads every page of a list, up to 1,000 entries. The envelope's page totals say
@@ -294,14 +285,14 @@ export function createCfCustomerClient(
     enableRouting: async (zoneId, name) => {
       await call(`/zones/${zoneId}/email/routing/dns`, {
         method: 'POST',
-        ...(name === undefined ? {} : { body: JSON.stringify({ name }) }),
+        ...(name === undefined ? {} : { json: { name } }),
       });
     },
 
     onboardSending: async (zoneId, name) => {
       await call(`/zones/${zoneId}/email/sending/subdomains`, {
         method: 'POST',
-        body: JSON.stringify({ name }),
+        json: { name },
       });
     },
 
@@ -329,7 +320,7 @@ export function createCfCustomerClient(
     previewSending: async (zoneId, name) => {
       const preview = await call<{ errors?: unknown }>(
         `/zones/${zoneId}/email/sending/subdomains/preview`,
-        { method: 'POST', body: JSON.stringify({ name }) },
+        { method: 'POST', json: { name } },
       );
       const issues: Array<CfSendingIssue> = [];
       for (const row of Array.isArray(preview?.errors) ? (preview.errors as Array<unknown>) : []) {
@@ -348,18 +339,17 @@ export function createCfCustomerClient(
     },
 
     relayScriptExists: async (accountId, scriptName) => {
-      const response = await fetch(
-        `${CF_CUSTOMER_API_BASE}/accounts/${accountId}/workers/scripts/${scriptName}`,
-        { headers: { Authorization: `Bearer ${credential}` }, signal: AbortSignal.timeout(15_000) },
-      );
-      if (response.status === 404) {
-        return false;
-      }
-      if (!response.ok) {
-        throw new CloudflareApiError(
-          `Cloudflare API error: script lookup failed with HTTP ${response.status}`,
-          response.status,
+      let response: Response;
+      try {
+        response = await api.requestResponse(
+          'GET',
+          `/accounts/${accountId}/workers/scripts/${scriptName}`,
         );
+      } catch (error) {
+        if (error instanceof CloudflareApiError && error.status === 404) {
+          return false;
+        }
+        throw error;
       }
       // The answer is the worker's source — the customer's code. Only
       // existence matters; never read it into memory.
@@ -398,14 +388,14 @@ export function createCfCustomerClient(
       );
       await call(`/accounts/${accountId}/workers/scripts/${scriptName}`, {
         method: 'PUT',
-        body: formData,
+        form: formData,
       });
     },
 
     putRelaySecret: async (accountId, scriptName, secret) => {
       await call(`/accounts/${accountId}/workers/scripts/${scriptName}/secrets`, {
         method: 'PUT',
-        body: JSON.stringify({ name: RELAY_SECRET_BINDING, text: secret, type: 'secret_text' }),
+        json: { name: RELAY_SECRET_BINDING, text: secret, type: 'secret_text' },
       });
     },
 
@@ -427,18 +417,18 @@ export function createCfCustomerClient(
     enableScriptSubdomain: async (accountId, scriptName) => {
       await call(`/accounts/${accountId}/workers/scripts/${scriptName}/subdomain`, {
         method: 'POST',
-        body: JSON.stringify({ enabled: true, previews_enabled: false }),
+        json: { enabled: true, previews_enabled: false },
       });
     },
 
     setCatchAll: async (zoneId, relayWorkerName) => {
       await call(`/zones/${zoneId}/email/routing/rules/catch_all`, {
         method: 'PUT',
-        body: JSON.stringify({
+        json: {
           matchers: [{ type: 'all' }],
           actions: [{ type: 'worker', value: [relayWorkerName] }],
           enabled: true,
-        }),
+        },
       });
     },
 
@@ -491,12 +481,12 @@ export function createCfCustomerClient(
           `/zones/${zoneId}/email/routing/rules${ruleId ? `/${encodeURIComponent(ruleId)}` : ''}`,
           {
             method: ruleId ? 'PUT' : 'POST',
-            body: JSON.stringify({
+            json: {
               name: input.name,
               enabled: true,
               matchers: [{ type: 'literal', field: 'to', value: input.address }],
               actions: [{ type: 'worker', value: [input.workerName] }],
-            }),
+            },
           },
         ),
       ),
@@ -515,18 +505,18 @@ export function createCfCustomerClient(
     enableSubaddressing: async (zoneId) => {
       await call(`/zones/${zoneId}/email/routing`, {
         method: 'PATCH',
-        body: JSON.stringify({ support_subaddress: true }),
+        json: { support_subaddress: true },
       });
     },
 
     resetCatchAll: async (zoneId) => {
       await call(`/zones/${zoneId}/email/routing/rules/catch_all`, {
         method: 'PUT',
-        body: JSON.stringify({
+        json: {
           matchers: [{ type: 'all' }],
           actions: [{ type: 'drop' }],
           enabled: false,
-        }),
+        },
       });
     },
 

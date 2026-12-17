@@ -1364,6 +1364,9 @@ importers:
 
   platform/packages/proxy:
     dependencies:
+      '@void/deploy-cloudflare':
+        specifier: workspace:*
+        version: link:../../../packages/deploy-cloudflare
       '@void/deploy-core':
         specifier: workspace:*
         version: link:../../../packages/deploy-core

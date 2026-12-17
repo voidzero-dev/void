@@ -1,6 +1,6 @@
-import { CF_API_BASE, CloudflareApiError } from './provisioning/cloudflare-api.ts';
+import { apiPath, CloudflareApiError, isCloudflareNotFound } from '@void/deploy-cloudflare/api';
+import { platformCloudflareApi } from './cloudflare-client.ts';
 import type { RotationBudget } from './proxy-token-rotation.ts';
-import { parseRetryAfter } from './retry-after.ts';
 
 /**
  * Cloudflare calls a proxy token rotation makes against tenant Workers: read a
@@ -19,8 +19,6 @@ const REQUEST_TIMEOUT_MS = 60_000;
  */
 const MIN_REQUEST_MS = 5000;
 const DEFAULT_RETRY_AFTER_SECONDS = 60;
-/** Cloudflare's "script not found" error code. */
-const SCRIPT_NOT_FOUND_CODE = 10_007;
 
 export class CloudflareRateLimitError extends Error {
   readonly retryAfterSeconds: number;
@@ -70,12 +68,6 @@ export type RotationCloudflareClient = Readonly<{
   ): Promise<ReadonlyArray<ScriptBinding> | null>;
 }>;
 
-type CfEnvelope<T> = Readonly<{
-  success: boolean;
-  errors?: ReadonlyArray<{ code: number; message: string }>;
-  result: T;
-}>;
-
 export function createRotationCloudflareClient(
   input: Readonly<{
     accountId: string;
@@ -85,51 +77,32 @@ export function createRotationCloudflareClient(
     fetch?: typeof fetch;
   }>,
 ): RotationCloudflareClient {
-  const send = input.fetch ?? ((url, init) => fetch(url, init));
-  const scriptsUrl = `${CF_API_BASE}/${input.accountId}/workers/dispatch/namespaces/${input.dispatchNamespace}/scripts`;
+  const api = platformCloudflareApi(input.apiToken, input.fetch ? { fetch: input.fetch } : {});
+  const scriptPath = (scriptName: string, leaf: 'bindings' | 'settings') =>
+    apiPath`/accounts/${input.accountId}/workers/dispatch/namespaces/${input.dispatchNamespace}/scripts/${scriptName}/${leaf}`;
 
-  async function request<T>(method: string, path: string, body?: BodyInit): Promise<T> {
+  async function request<T>(method: 'GET' | 'PATCH', path: string, form?: FormData): Promise<T> {
     const { budget } = input;
     const remainingMs = budget.deadline - Date.now();
     if (budget.cfCallsRemaining <= 0 || remainingMs < MIN_REQUEST_MS) {
       throw new RotationBudgetExhaustedError();
     }
     budget.cfCallsRemaining -= 1;
-    const headers: Record<'Authorization', string> & Partial<Record<'Content-Type', string>> = {
-      Authorization: `Bearer ${input.apiToken}`,
-    };
-    if (body !== undefined && !(body instanceof FormData)) {
-      headers['Content-Type'] = 'application/json';
-    }
-    const response = await send(`${scriptsUrl}${path}`, {
-      method,
-      headers,
-      body,
-      signal: AbortSignal.timeout(Math.min(REQUEST_TIMEOUT_MS, remainingMs)),
-    });
-    if (response.status === 429) {
-      throw new CloudflareRateLimitError(
-        parseRetryAfter(response.headers.get('Retry-After'), DEFAULT_RETRY_AFTER_SECONDS),
-      );
-    }
-    let json: CfEnvelope<T>;
     try {
-      json = await response.json<CfEnvelope<T>>();
-    } catch {
-      throw new CloudflareApiError(
-        `Cloudflare API error: HTTP ${response.status} ${method} ${path}`,
-        response.status,
-      );
+      return await api.request<T>(method, path, {
+        ...(form ? { form } : {}),
+        deadlineMs: Math.min(REQUEST_TIMEOUT_MS, remainingMs),
+      });
+    } catch (error) {
+      if (error instanceof CloudflareApiError && error.status === 429) {
+        throw new CloudflareRateLimitError(
+          error.retryAfterMs === undefined
+            ? DEFAULT_RETRY_AFTER_SECONDS
+            : Math.ceil(error.retryAfterMs / 1000),
+        );
+      }
+      throw error;
     }
-    if (!json.success) {
-      const errors = json.errors ?? [];
-      throw new CloudflareApiError(
-        `Cloudflare API error: ${errors.map((error) => error.message).join(', ')}`,
-        response.status,
-        errors.map((error) => error.code),
-      );
-    }
-    return json.result;
   }
 
   return {
@@ -137,13 +110,10 @@ export function createRotationCloudflareClient(
       try {
         return await request<ReadonlyArray<ScriptBinding>>(
           'GET',
-          `/${encodeURIComponent(scriptName)}/bindings`,
+          scriptPath(scriptName, 'bindings'),
         );
       } catch (error) {
-        if (
-          error instanceof CloudflareApiError &&
-          (error.status === 404 || error.codes.includes(SCRIPT_NOT_FOUND_CODE))
-        ) {
+        if (isCloudflareNotFound(error)) {
           return null;
         }
         throw error;
@@ -157,7 +127,7 @@ export function createRotationCloudflareClient(
       );
       const result = await request<{ bindings?: ReadonlyArray<ScriptBinding> } | null>(
         'PATCH',
-        `/${encodeURIComponent(scriptName)}/settings`,
+        scriptPath(scriptName, 'settings'),
         form,
       );
       return Array.isArray(result?.bindings) ? result.bindings : null;

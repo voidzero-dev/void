@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from 'vite-plus/test';
+import { CloudflareApiTimeoutError } from '@void/deploy-cloudflare/api';
+import { describe, expect, it, onTestFinished, vi } from 'vite-plus/test';
 import { CloudflareApiError } from '../../src/provisioning/cloudflare-api.ts';
 import {
   buildProxyTokenBindingsPatch,
@@ -68,7 +69,7 @@ describe('createRotationCloudflareClient', () => {
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe(`${SCRIPT_URL}/bindings`);
     expect(init?.method).toBe('GET');
-    expect(init?.headers).toStrictEqual({ Authorization: `Bearer ${API_TOKEN}` });
+    expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${API_TOKEN}`);
     expect(init?.signal).toBeInstanceOf(AbortSignal);
   });
 
@@ -86,7 +87,7 @@ describe('createRotationCloudflareClient', () => {
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe(`${SCRIPT_URL}/settings`);
     expect(init?.method).toBe('PATCH');
-    expect(init?.headers).toStrictEqual({ Authorization: `Bearer ${API_TOKEN}` });
+    expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${API_TOKEN}`);
     const form = init?.body;
     expect(form).toBeInstanceOf(FormData);
     expect([...(form as FormData).keys()]).toStrictEqual(['settings']);
@@ -186,13 +187,25 @@ describe('createRotationCloudflareClient', () => {
   });
 
   it('times a call out at the run deadline when it comes before the request timeout', async () => {
-    const timeout = vi.spyOn(AbortSignal, 'timeout');
-    const fetchMock = vi.fn<typeof fetch>(async () => cfSuccess(BINDINGS));
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const fetchMock = vi.fn<typeof fetch>(
+      (_input, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(init.signal!.reason), {
+            once: true,
+          });
+        }),
+    );
     const runBudget = { cfCallsRemaining: 5, deadline: Date.now() + 20_000 };
-    await client(fetchMock, runBudget).getScriptBindings(SCRIPT);
-    const [ms] = timeout.mock.calls[0] ?? [];
-    expect(ms).toBeGreaterThan(15_000);
-    expect(ms).toBeLessThanOrEqual(20_000);
-    timeout.mockRestore();
+    const read = client(fetchMock, runBudget)
+      .getScriptBindings(SCRIPT)
+      .catch((caught: unknown) => caught);
+    await vi.advanceTimersByTimeAsync(19_999);
+    expect(fetchMock.mock.calls[0]?.[1]?.signal?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await read).toBeInstanceOf(CloudflareApiTimeoutError);
   });
 });

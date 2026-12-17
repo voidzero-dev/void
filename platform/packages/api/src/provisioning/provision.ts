@@ -1,3 +1,4 @@
+import { isCloudflareAlreadyExists } from '@void/deploy-cloudflare/api';
 import { createDeployIntent, isR2LocationHint } from '@void/deploy-core';
 import type { R2LocationHint } from '@void/deploy-core';
 import { ACCESS_IDENTITY_BINDING } from '@void/edge';
@@ -320,7 +321,7 @@ async function ensureResource(
       createdByUs = true;
     }
   } catch (err) {
-    if (type !== 'flagship' && type !== 'artifacts' && isAlreadyExistsError(err)) {
+    if (type !== 'flagship' && type !== 'artifacts' && isCloudflareAlreadyExists(err)) {
       cfId = await lookupCfResource(type, accountId, apiToken, resourceName);
       if (type === 'd1' && options.readReplication !== undefined) {
         await setD1ReadReplication(accountId, apiToken, cfId, options.readReplication);
@@ -447,12 +448,4 @@ async function lookupCfResource(
     case 'container':
       throw new Error('Container resources are provisioned during sandbox deployment');
   }
-}
-
-function isAlreadyExistsError(err: unknown): boolean {
-  if (!(err instanceof Error)) {
-    return false;
-  }
-  const msg = err.message.toLowerCase();
-  return msg.includes('already exists') || msg.includes('already been created');
 }

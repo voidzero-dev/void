@@ -12,12 +12,15 @@
  */
 
 import type { ReadBudget } from '../cloudflare-read-budget.ts';
-import { cfFetch, CF_API_BASE, CloudflareApiError } from './cloudflare-api.ts';
+import {
+  cfFetch,
+  CF_API_BASE,
+  CloudflareApiError,
+  isCloudflareAlreadyExists,
+} from './cloudflare-api.ts';
 
-// CF Email Routing returns "destination address X already exists" or
-// similar wording when re-registering an account-level address. Keep a text
-// fallback for provider variants that omit the documented numeric code.
-const ALREADY_EXISTS_PATTERN = /already exists|destination already/i;
+/** Email Routing's code for an address that is already on the account. */
+const DESTINATION_EXISTS_CODE = 10_037;
 
 export interface CfDestinationAddress {
   /** CF's account-scoped UUID for the destination. */
@@ -113,11 +116,8 @@ export async function deleteDestination(
  * failures must surface, not swallow.
  */
 export function isAlreadyExistsError(err: unknown): boolean {
-  if (!(err instanceof Error)) {
-    return false;
-  }
-  if (err instanceof CloudflareApiError && err.codes.includes(10_037)) {
-    return true;
-  }
-  return ALREADY_EXISTS_PATTERN.test(err.message);
+  return (
+    isCloudflareAlreadyExists(err) ||
+    (err instanceof CloudflareApiError && err.codes.includes(DESTINATION_EXISTS_CODE))
+  );
 }

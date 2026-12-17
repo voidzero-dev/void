@@ -1,6 +1,13 @@
+import { apiPath } from '@void/deploy-cloudflare/api';
 import { Hono } from 'hono';
 import { asString, isQueryValue } from './body.ts';
-import { CLOUDFLARE_API, INVALID_REST_KEY, restObjectUrl } from './cloudflare-rest.ts';
+import {
+  INVALID_REST_KEY,
+  isRestNotFound,
+  proxyCloudflareApi,
+  restFallbackFailure,
+  restObjectPath,
+} from './cloudflare-rest.ts';
 import { dispatchToWorker } from './dispatch.ts';
 import { resolveResource } from './resolve.ts';
 import type { ProxyEnv } from './types.ts';
@@ -75,10 +82,6 @@ export function r2DownloadBlocks(body: ReadableStream<unknown>, headers: Headers
   );
 }
 
-function cfHeaders(token: string) {
-  return { Authorization: `Bearer ${token}` };
-}
-
 r2.post('/get', async (context) => {
   const body = context.get('body');
   const projectId = context.get('projectId');
@@ -111,19 +114,20 @@ r2.post('/get', async (context) => {
     return context.json({ error: `unknown binding "${binding}"` }, 404);
   }
 
-  const url = restObjectUrl(context.env.CF_ACCOUNT_ID, 'r2', bucket, key);
-  if (!url) {
+  const path = restObjectPath(context.env.CF_ACCOUNT_ID, 'r2', bucket, key);
+  if (!path) {
     return context.json({ error: INVALID_REST_KEY }, 400);
   }
 
-  const cfRes = await fetch(url, { headers: cfHeaders(context.env.CF_API_TOKEN) });
-
-  if (cfRes.status === 404) {
-    return context.json(null);
-  }
-
-  if (!cfRes.ok) {
-    return context.json({ error: 'R2 get failed', status: cfRes.status }, 502);
+  // The object streams to the tenant, who bounds its read; the request is bounded to its headers.
+  let cfRes: Response;
+  try {
+    cfRes = await proxyCloudflareApi(context.env).requestResponse('GET', path);
+  } catch (error) {
+    if (isRestNotFound(error)) {
+      return context.json(null);
+    }
+    return restFallbackFailure(context, 'R2 get', error);
   }
 
   // Stream the object body back, preserve metadata in headers
@@ -191,22 +195,21 @@ r2.on('POST', ['/put', '/put-conditional'], async (context) => {
     ? Uint8Array.from(atob(base64), (ch) => ch.charCodeAt(0))
     : new TextEncoder().encode(String(body.value ?? ''));
 
-  const url = restObjectUrl(context.env.CF_ACCOUNT_ID, 'r2', bucket, key);
-  if (!url) {
+  const path = restObjectPath(context.env.CF_ACCOUNT_ID, 'r2', bucket, key);
+  if (!path) {
     return context.json({ error: INVALID_REST_KEY }, 400);
   }
 
-  const cfRes = await fetch(url, {
-    method: 'PUT',
-    headers: {
-      ...cfHeaders(context.env.CF_API_TOKEN),
-      'Content-Type': asString(body.contentType) ?? 'application/octet-stream',
-    },
-    body: data,
-  });
-
-  if (!cfRes.ok) {
-    return context.json({ error: 'R2 put failed', status: cfRes.status }, 502);
+  try {
+    const cfRes = await proxyCloudflareApi(context.env).requestResponse('PUT', path, {
+      rawBody: {
+        body: data,
+        contentType: asString(body.contentType) ?? 'application/octet-stream',
+      },
+    });
+    void cfRes.body?.cancel().catch(() => {});
+  } catch (error) {
+    return restFallbackFailure(context, 'R2 put', error);
   }
 
   return context.json({ success: true });
@@ -253,22 +256,24 @@ r2.post('/delete', async (context) => {
   }
 
   // Refuse the whole batch before deleting anything.
-  const urls: Array<string> = [];
+  const paths: Array<string> = [];
   for (const key of keys) {
-    const url = restObjectUrl(context.env.CF_ACCOUNT_ID, 'r2', bucket, key);
-    if (!url) {
+    const path = restObjectPath(context.env.CF_ACCOUNT_ID, 'r2', bucket, key);
+    if (!path) {
       return context.json({ error: INVALID_REST_KEY }, 400);
     }
-    urls.push(url);
+    paths.push(path);
   }
 
-  for (const url of urls) {
-    const cfRes = await fetch(url, {
-      method: 'DELETE',
-      headers: cfHeaders(context.env.CF_API_TOKEN),
-    });
-    if (!cfRes.ok && cfRes.status !== 404) {
-      return context.json({ error: 'R2 delete failed', status: cfRes.status }, 502);
+  const api = proxyCloudflareApi(context.env);
+  for (const path of paths) {
+    try {
+      const cfRes = await api.requestResponse('DELETE', path);
+      void cfRes.body?.cancel().catch(() => {});
+    } catch (error) {
+      if (!isRestNotFound(error)) {
+        return restFallbackFailure(context, 'R2 delete', error);
+      }
     }
   }
 
@@ -306,46 +311,36 @@ r2.post('/list', async (context) => {
     return context.json({ error: `unknown binding "${binding}"` }, 404);
   }
 
-  const params = new URLSearchParams();
-  const prefix = asString(body.prefix);
-  if (prefix) {
-    params.set('prefix', prefix);
+  let page;
+  try {
+    page = await proxyCloudflareApi(context.env).requestEnvelope<ReadonlyArray<{
+      key: string;
+      size: number;
+      last_modified?: string;
+    }> | null>(
+      'GET',
+      apiPath`/accounts/${context.env.CF_ACCOUNT_ID}/r2/buckets/${bucket}/objects`,
+      {
+        query: {
+          prefix: asString(body.prefix) || undefined,
+          per_page: isQueryValue(body.limit) ? String(body.limit) : undefined,
+          cursor: asString(body.cursor) || undefined,
+          delimiter: asString(body.delimiter) || undefined,
+        },
+      },
+    );
+  } catch (error) {
+    return restFallbackFailure(context, 'R2 list', error);
   }
-  if (isQueryValue(body.limit)) {
-    params.set('per_page', String(body.limit));
-  }
-  const cursor = asString(body.cursor);
-  if (cursor) {
-    params.set('cursor', cursor);
-  }
-  const delimiter = asString(body.delimiter);
-  if (delimiter) {
-    params.set('delimiter', delimiter);
-  }
-  const queryString = params.toString() ? `?${params.toString()}` : '';
-
-  const cfRes = await fetch(
-    `${CLOUDFLARE_API}/accounts/${context.env.CF_ACCOUNT_ID}/r2/buckets/${bucket}/objects${queryString}`,
-    { headers: cfHeaders(context.env.CF_API_TOKEN) },
-  );
-
-  if (!cfRes.ok) {
-    return context.json({ error: 'R2 list failed', status: cfRes.status }, 502);
-  }
-
-  const data = await cfRes.json<{
-    result?: ReadonlyArray<{ key: string; size: number; last_modified?: string }>;
-    result_info?: { cursor?: string };
-  }>();
 
   return context.json({
-    objects: (data.result ?? []).map((object) => ({
+    objects: (page.result ?? []).map((object) => ({
       key: object.key,
       size: object.size,
       lastModified: object.last_modified ?? '',
     })),
-    truncated: !!data.result_info?.cursor,
-    cursor: data.result_info?.cursor ?? null,
+    truncated: !!page.result_info?.cursor,
+    cursor: page.result_info?.cursor ?? null,
   });
 });
 
@@ -381,22 +376,19 @@ r2.post('/head', async (context) => {
     return context.json({ error: `unknown binding "${binding}"` }, 404);
   }
 
-  const url = restObjectUrl(context.env.CF_ACCOUNT_ID, 'r2', bucket, key);
-  if (!url) {
+  const path = restObjectPath(context.env.CF_ACCOUNT_ID, 'r2', bucket, key);
+  if (!path) {
     return context.json({ error: INVALID_REST_KEY }, 400);
   }
 
-  const cfRes = await fetch(url, {
-    method: 'HEAD',
-    headers: cfHeaders(context.env.CF_API_TOKEN),
-  });
-
-  if (cfRes.status === 404) {
-    return context.json(null);
-  }
-
-  if (!cfRes.ok) {
-    return context.json({ error: 'R2 head failed', status: cfRes.status }, 502);
+  let cfRes: Response;
+  try {
+    cfRes = await proxyCloudflareApi(context.env).requestResponse('HEAD', path);
+  } catch (error) {
+    if (isRestNotFound(error)) {
+      return context.json(null);
+    }
+    return restFallbackFailure(context, 'R2 head', error);
   }
 
   return context.json({

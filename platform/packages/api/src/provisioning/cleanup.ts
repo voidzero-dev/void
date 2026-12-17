@@ -14,6 +14,8 @@ import {
 import { Context } from 'hono';
 import { aiLoggingKey } from '../ai-logging-policy.ts';
 import { deleteProjectAssets, deleteWorkerBundle } from '../assets.ts';
+import { deleteDispatchScript, dispatchScriptCleanupJob } from '../cf-api.ts';
+import { platformCloudflareApi } from '../cloudflare-client.ts';
 import { DEFAULT_DISPATCH_NAMESPACE } from '../constants.ts';
 import { clearCronScheduler } from '../cron-scheduler-client.ts';
 import {
@@ -218,19 +220,14 @@ async function executeCleanupJob(
         }),
       );
       return;
-    case 'worker': {
-      const namespace = jobValue(job, 'namespace');
-      const name = jobValue(job, 'name');
-      const response = await fetch(
-        `https://api.cloudflare.com/client/v4/accounts/${env.CF_ACCOUNT_ID}/workers/dispatch/namespaces/${namespace}/scripts/${name}`,
-        { method: 'DELETE', headers: { Authorization: `Bearer ${env.CF_API_TOKEN}` } },
+    case 'worker':
+      await deleteDispatchScript(
+        platformCloudflareApi(env.CF_API_TOKEN),
+        env.CF_ACCOUNT_ID,
+        jobValue(job, 'namespace'),
+        jobValue(job, 'name'),
       );
-      if (!response.ok && response.status !== 404) {
-        throw new Error(`Worker delete returned HTTP ${response.status}: ${await response.text()}`);
-      }
-      void response.body?.cancel().catch(() => {});
       return;
-    }
     case 'worker-bundle':
       await deleteWorkerBundle(
         env.STATIC_ASSETS_R2,
@@ -574,11 +571,7 @@ async function cleanupBestEffortResources(
   ]);
 
   const dispatchNamespace = context.env.DISPATCH_NAMESPACE ?? DEFAULT_DISPATCH_NAMESPACE;
-  const workerJob = (name: string) =>
-    cleanupJob(projectId, 'worker', `${dispatchNamespace}:${name}`, {
-      namespace: dispatchNamespace,
-      name,
-    });
+  const workerJob = (name: string) => dispatchScriptCleanupJob(projectId, dispatchNamespace, name);
 
   // Names another project can claim go first, before any work that grows with
   // the project's history, so that work can never starve them. The legacy
