@@ -25,7 +25,10 @@ export {
   editIslandSource,
   type IslandSourceEdit,
 } from './island-imports.ts';
+// The project model, for Void's own packages; apps never import these.
+export { onProjectChange } from '../project/index.ts';
 export { readProjectPages } from '../project/pages.ts';
+export { hasDotSegment, listSourceFiles } from '../project/source-tree.ts';
 
 type VoidMdPluginApi = {
   clientEntryId?: string;
