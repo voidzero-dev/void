@@ -208,6 +208,11 @@ export type CloudflareWorkerContainer = Readonly<{
   images?: Readonly<Record<string, string>>;
 }>;
 
+/** How Durable Objects move to new code when a version is deployed. */
+export type CloudflareWorkerCodeUpdateStrategy = Readonly<
+  { mode: 'immediate' } | { mode: 'deferred'; max_delay?: number }
+>;
+
 export type CloudflarePackageDependency = Readonly<{
   name: string;
   packageJsonVersion: string;
@@ -239,7 +244,7 @@ export type CloudflareWorkerScript = Readonly<{
   tags?: ReadonlyArray<string>;
   annotations?: Readonly<{ 'workers/message'?: string; 'workers/tag'?: string }>;
   usageModel?: 'standard' | 'bundled' | 'unbound';
-  codeUpdateStrategy?: string;
+  codeUpdateStrategy?: CloudflareWorkerCodeUpdateStrategy;
   packageDependencies?: ReadonlyArray<CloudflarePackageDependency>;
 }>;
 

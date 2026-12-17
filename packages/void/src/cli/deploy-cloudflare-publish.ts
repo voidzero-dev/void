@@ -1,16 +1,16 @@
 import { activateCloudflareVersion, parseRootWranglerConfig } from '@void/deploy-cloudflare';
 import type { detectFramework } from '../plugin-inference.ts';
 import { readVersionMetadataBinding } from '../shared/version-metadata.ts';
-import { createActiveSecretPinner } from './cf-version-runner.ts';
 import { clearCloudflareCandidate } from './cloudflare-candidate.ts';
 import type { CloudflareCandidateReceipt } from './cloudflare-candidate.ts';
 import type { CloudflareChildReporter } from './cloudflare-child-report.ts';
+import { createActiveSecretPinner } from './cloudflare-worker-upload.ts';
 import type { CloudflareBuild } from './deploy-cloudflare-build.ts';
 import {
   activateCloudflareVersionWithProgress,
   assertCloudflareDeployTargetUnchanged,
   cloudflareCandidateActivationOptions,
-  createCfActivationRunner,
+  createCloudflareActivationRunner,
   recordCloudflareActivation,
   reportCloudflareActivationFailure,
   describeCloudflareActivationError,
@@ -86,16 +86,12 @@ export async function publishCloudflareWorker(input: {
     log.error('deploy: cf could not prepare the built Worker for deployment.');
     return exit(1);
   }
-  const activationRunner = createCfActivationRunner({
+  const activationRunner = createCloudflareActivationRunner({
     root,
-    cfOutput,
+    buildOutput: cfOutput,
     accountId,
     apiBaseUrl,
-    workerName,
-    configPath: generatedConfigPath,
     runWrangler,
-    cfUploaderIsPinned,
-    verifyCompatibilityRunner: assertUploaderStillPinned,
     reporter,
   });
   const pinActiveSecrets = createActiveSecretPinner({

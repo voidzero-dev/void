@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { dirname } from 'pathslash';
+import { Buffer } from './node-buffer.ts';
 
 /** A daemon that does not answer must not keep back the report of a failed build. */
 const DAEMON_TIMEOUT_MS = 5000;
@@ -64,7 +65,7 @@ async function describeBuildFailure(build: DockerResult, dockerfile: string): Pr
   return `Sandbox image preparation failed: \`docker build\` exited with code ${build} for ${dockerfile}. See the Docker output above.`;
 }
 
-/** Build locally; the pinned cf uploader pushes this tag to the managed registry. */
+/** Build locally; the upload exports this tag with `docker save` and pushes it to the account registry. */
 export async function buildContainerImage(
   dockerfile: string,
   buildContext: string = dirname(dockerfile),
@@ -89,4 +90,43 @@ export async function buildContainerImage(
       await docker(['image', 'rm', localReference], { quiet: true });
     },
   };
+}
+
+/** The `docker save` archive of a local image, which the registry push reads instead of `docker push`. */
+export async function saveContainerImage(reference: string): Promise<Uint8Array<ArrayBuffer>> {
+  return await new Promise((resolve, reject) => {
+    const child = spawn(process.env.WRANGLER_DOCKER_BIN ?? 'docker', ['save', reference], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+    const chunks: Array<Buffer> = [];
+    const errors: Array<Buffer> = [];
+    child.stdout.on('data', (chunk: Buffer) => chunks.push(chunk));
+    child.stderr.on('data', (chunk: Buffer) => errors.push(chunk));
+    child.once('error', (cause) => {
+      reject(
+        new Error(
+          `Container image export failed: the Docker CLI could not be started (${cause.message}).`,
+        ),
+      );
+    });
+    child.once('close', (code, signal) => {
+      if (code === 0) {
+        const archive = new Uint8Array(chunks.reduce((size, chunk) => size + chunk.byteLength, 0));
+        let offset = 0;
+        for (const chunk of chunks) {
+          archive.set(chunk, offset);
+          offset += chunk.byteLength;
+        }
+        resolve(archive);
+        return;
+      }
+      const diagnostic = Buffer.concat(errors).toString('utf8').trim();
+      reject(
+        new Error(
+          `Container image export failed: \`docker save ${reference}\` ${signal ? `was stopped by ${signal}` : `exited with code ${code}`}.${diagnostic ? ` ${diagnostic}` : ''}`,
+        ),
+      );
+    });
+  });
 }

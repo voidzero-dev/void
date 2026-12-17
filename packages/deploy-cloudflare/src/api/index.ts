@@ -85,6 +85,7 @@ export {
   type CloudflareUnsafeWorkerBinding,
   type CloudflareWorkerAssets,
   type CloudflareWorkerBinding,
+  type CloudflareWorkerCodeUpdateStrategy,
   type CloudflareWorkerContainer,
   type CloudflareWorkerMetadata,
   type CloudflareWorkerMigrations,

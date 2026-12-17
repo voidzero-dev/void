@@ -12,19 +12,14 @@ import {
 } from '@void/deploy-cloudflare';
 import type {
   ApprovedCloudflareKvBinding,
-  CloudflareCommandRunner,
   ExistingCloudflareWorker,
   activateCloudflareVersion,
 } from '@void/deploy-cloudflare';
+import type { CloudflareApi } from '@void/deploy-cloudflare/api';
 import { join } from 'pathslash';
 import { materializeCloudflareConfig } from '../cloudflare-config.ts';
 import { trustedCloudflareWorkerAccessHeaders } from '../shared/cf-access.ts';
 import type { CfBuildOutput } from './cf-build-output.ts';
-import {
-  createCfCommand,
-  createCfResourceVerifier,
-  createCfVersionRunner,
-} from './cf-version-runner.ts';
 import {
   CloudflareAuthenticationError,
   ensureCloudflareAuthentication,
@@ -36,7 +31,7 @@ import {
   recordCloudflareCandidateUpload,
 } from './cloudflare-candidate.ts';
 import type { CloudflareCandidateReceipt } from './cloudflare-candidate.ts';
-import { observeCfCommand, observeCloudflareRunner } from './cloudflare-child-report.ts';
+import { observeCloudflareRunner } from './cloudflare-child-report.ts';
 import type { CloudflareChildReporter } from './cloudflare-child-report.ts';
 import {
   assertCloudflareLinkUnchanged,
@@ -44,6 +39,10 @@ import {
   recordCloudflareCandidate,
 } from './cloudflare-link.ts';
 import type { CloudflareLink } from './cloudflare-link.ts';
+import {
+  remainingCloudflareTimeMs,
+  withCloudflareOperationDeadline,
+} from './cloudflare-operation-timeout.ts';
 import {
   createCloudflareEmptyCronPublisher,
   createCloudflareEmptyDomainPublisher,
@@ -54,6 +53,11 @@ import {
   resolveCloudflareReadinessAccessOrigin,
   resolveCloudflareWorkersDevSubdomain,
 } from './cloudflare-readiness.ts';
+import { cloudflareApiForProject } from './cloudflare-session.ts';
+import {
+  isCloudflareWorkerOperation,
+  runCloudflareWorkerOperation,
+} from './cloudflare-worker-operations.ts';
 import {
   assertWranglerUploaderUnchanged,
   hashCfUploader,
@@ -66,12 +70,11 @@ import {
   formatCloudflareAccountAccessDenied,
   isCloudflareAccessDenied,
   readCloudflareDeploySession,
-  readWranglerAuthToken,
 } from './deploy-cloudflare-auth.ts';
 import { log } from './deploy-helpers.ts';
 import { withDeployEstimate } from './deploy-progress.ts';
 import type { DeployProgress } from './deploy-progress.ts';
-import { deployChildEnv, resolveDeployTransport } from './deploy-transport.ts';
+import { resolveDeployTransport } from './deploy-transport.ts';
 import type { CloudflareDeployDeps, DeployWranglerRun } from './deploy-types.ts';
 import type { CliLogger } from './log-file.ts';
 import { createSpinner, getErrorMessage } from './output.ts';
@@ -302,52 +305,55 @@ export function assertCloudflareDeployTargetUnchanged(options: {
   }
 }
 
-/** Route activation through the pinned cf uploader, or the injected runner when there is no cf output. */
-export function createCfActivationRunner(options: {
+/**
+ * Run the Worker operations of a deploy with a prepared Build Output against the Cloudflare API,
+ * and every other operation through `runWrangler`. Without a Build Output, `runWrangler` runs all.
+ */
+export function createCloudflareActivationRunner(options: {
   root: string;
-  cfOutput: CfBuildOutput | null;
+  buildOutput: CfBuildOutput | null;
   accountId: string;
   apiBaseUrl: string;
-  workerName: string;
-  configPath: string;
+  /** Already observed by the connection. */
   runWrangler: DeployWranglerRun;
-  cfUploaderIsPinned: () => boolean;
-  verifyCompatibilityRunner: () => boolean;
-  /** The deploy's reporter; `runWrangler` is already observed by the connection. */
   reporter: CloudflareChildReporter;
-}): CloudflareCommandRunner | DeployWranglerRun {
-  const { cfOutput, accountId, apiBaseUrl, configPath, runWrangler } = options;
-  if (!cfOutput) {
+}): DeployWranglerRun {
+  const { root, buildOutput, accountId, apiBaseUrl, runWrangler } = options;
+  if (!buildOutput) {
     return runWrangler;
   }
-  const runCf = observeCfCommand(
-    createCfCommand({
-      root: options.root,
-      accountId,
-      apiBaseUrl,
-      env: deployChildEnv,
-      verifyUploader: options.cfUploaderIsPinned,
+  let api: Promise<CloudflareApi> | undefined;
+  const runWorkerOperation = observeCloudflareRunner(
+    withCloudflareOperationDeadline(async (operation) => {
+      if (!isCloudflareWorkerOperation(operation)) {
+        throw new Error(`Unsupported Cloudflare activation operation: ${operation.type}`);
+      }
+      api ??= cloudflareApiForProject(root, { apiBaseUrl });
+      let client: CloudflareApi;
+      try {
+        client = await api;
+      } catch (error) {
+        api = undefined;
+        const message = getErrorMessage(error);
+        return { status: 1, stdout: '', stderr: message, errors: [{ message }] };
+      }
+      return runCloudflareWorkerOperation(
+        {
+          api: client,
+          accountId,
+          root,
+          buildOutput,
+          signal: AbortSignal.timeout(remainingCloudflareTimeMs()),
+        },
+        operation,
+      );
     }),
     options.reporter,
   );
-  return createCfVersionRunner({
-    output: cfOutput,
-    workerName: options.workerName,
-    runCf,
-    clearWorkflowSchedules: runWrangler,
-    pinnedUpload: {
-      accountId,
-      apiBaseUrl,
-      getToken: () => readWranglerAuthToken(runWrangler, configPath),
-      verifyUploader: options.cfUploaderIsPinned,
-    },
-    verifyResources: createCfResourceVerifier({
-      configPath,
-      runCf,
-      runWrangler,
-      verifyCompatibilityRunner: options.verifyCompatibilityRunner,
-    }),
-  });
+  return (operation, command) =>
+    isCloudflareWorkerOperation(operation)
+      ? runWorkerOperation(operation, command)
+      : runWrangler(operation, command);
 }
 
 /** Pin the active version when its local Workflow qualifies a removal for atomic publication. */

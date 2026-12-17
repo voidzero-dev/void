@@ -41,14 +41,15 @@ import {
   prepareCfStaticBuildOutput,
 } from '../../src/cli/cf-build-output.ts';
 import type { CfBuildOutput } from '../../src/cli/cf-build-output.ts';
-import { createCfVersionRunner } from '../../src/cli/cf-version-runner.ts';
 import { prepareNativeWorkerDeploy } from '../../src/cli/cf-worker-deploy-output.ts';
+import { runCloudflareWorkerOperation } from '../../src/cli/cloudflare-worker-operations.ts';
 import { resolveGeneratedDeployConfigPathDefault } from '../../src/cli/deploy-artifact-validation.ts';
 import { deployPointerPath } from '../../src/cli/deploy-binding-snapshot.ts';
 import { Buffer } from '../../src/cli/node-buffer.ts';
 import { writeWranglerPublishedTrafficSnapshot } from '../../src/cli/wrangler.ts';
 import { materializeCloudflareConfig } from '../../src/cloudflare-config.ts';
 import { prepareCfBuildOutput } from '../../src/deploy.ts';
+import { fakeCloudflareApi } from '../helpers/cloudflare-api-fake.ts';
 
 const roots: Array<string> = [];
 // These tests start a real cf CLI process (and one also runs a Vite build).
@@ -280,24 +281,35 @@ it('rechecks the staged native settings on each upload attempt', async () => {
   writeFileSync(configPath, JSON.stringify(nativeDeployConfig));
   const staged = await prepareNativeWorkerDeploy(root, configPath, 'account-id');
   let uploads = 0;
-  const runner = createCfVersionRunner({
-    output: staged.output,
-    workerName: nativeDeployConfig.name,
-    verifyResources: async () => ({ status: 0, stdout: '', stderr: '' }),
-    runCf: () => {
+  const { api } = fakeCloudflareApi(({ method, path }) => {
+    if (method === 'GET' && path.endsWith('/settings')) {
+      return { bindings: [{ type: 'secret_text', name: 'TOKEN' }] };
+    }
+    if (method === 'POST' && path.endsWith('/assets-upload-session')) {
+      return { jwt: 'asset-token', buckets: [] };
+    }
+    if (method === 'POST' && path.endsWith('/workers/workers')) {
+      return {};
+    }
+    if (method === 'POST' && path.endsWith('/versions')) {
       uploads++;
-      return { status: 0, stdout: '', stderr: '', data: { versionId: 'first' } };
-    },
+      return { id: '00000000-0000-4000-8000-000000000001', urls: [] };
+    }
+    return undefined;
   });
+  const runner = (operation: Parameters<typeof runCloudflareWorkerOperation>[1]) =>
+    runCloudflareWorkerOperation(
+      { api, accountId: 'account-id', root, buildOutput: staged.output },
+      operation,
+    );
   try {
     const target = { workerName: nativeDeployConfig.name };
-    const command = { capture: true };
-    expect((await runner({ type: 'versions.upload', ...target }, command)).status).toBe(0);
+    expect(await runner({ type: 'versions.upload', ...target })).toMatchObject({ status: 0 });
     const workerPath = getWorkerConfigPath(staged.output.directory);
     const config = JSON.parse(readFileSync(workerPath, 'utf8'));
     writeFileSync(workerPath, JSON.stringify({ ...config, compatibilityDate: '2026-01-01' }));
     for (const type of ['worker.deploy', 'versions.upload'] as const) {
-      expect(await runner({ type, ...target }, command)).toMatchObject({
+      expect(await runner({ type, ...target })).toMatchObject({
         status: 1,
         stderr: expect.stringContaining('staged Cloudflare deployment settings changed'),
       });

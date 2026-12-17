@@ -2,7 +2,6 @@ import { cloudflareCommandDiagnostic } from '@void/deploy-cloudflare';
 import type { CloudflareCommandResult, CloudflareOperation } from '@void/deploy-cloudflare';
 import { redactMessage } from '../shared/env-mask.ts';
 import { WRANGLER_AUTH_CREDENTIAL_ENV_VARS } from '../shared/untrusted-env.ts';
-import type { CfCommand } from './cf-version-api.ts';
 import { isCleanCloudflareExit } from './cloudflare-process.ts';
 import type { DeployWranglerRun } from './deploy-types.ts';
 import type { CliLogger } from './log-file.ts';
@@ -135,18 +134,6 @@ export function formatCloudflareChildFailure(
   return diagnostic ? `${cause}\n${diagnostic}` : cause;
 }
 
-/** `cf` plus up to three leading subcommand words, so values and flags stay out of the log. */
-export function cfOperationName(args: ReadonlyArray<string>): string {
-  const words: Array<string> = [];
-  for (const arg of args) {
-    if (words.length === 3 || arg.startsWith('-')) {
-      break;
-    }
-    words.push(arg);
-  }
-  return ['cf', ...words].join(' ');
-}
-
 function logCloudflareOp(
   reporter: CloudflareChildReporter,
   op: string,
@@ -212,25 +199,6 @@ export function observeCloudflareRunner(
     }
     const scrubbed = scrubCloudflareResult(result, reporter.redactor);
     logCloudflareOp(reporter, operation.type, startedAt, { result: scrubbed });
-    return scrubbed;
-  };
-}
-
-/** Observe the pinned cf CLI the same way. */
-export function observeCfCommand(run: CfCommand, reporter: CloudflareChildReporter): CfCommand {
-  return async (args, opts) => {
-    const op = cfOperationName(args);
-    const startedAt = Date.now();
-    let result: CloudflareCommandResult;
-    try {
-      result = await run(args, opts);
-    } catch (error) {
-      const thrown = scrubCloudflareError(error, reporter.redactor);
-      logCloudflareOp(reporter, op, startedAt, { thrown });
-      throw thrown;
-    }
-    const scrubbed = scrubCloudflareResult(result, reporter.redactor);
-    logCloudflareOp(reporter, op, startedAt, { result: scrubbed });
     return scrubbed;
   };
 }

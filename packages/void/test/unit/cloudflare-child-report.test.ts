@@ -1,12 +1,10 @@
 import { cloudflareCommandDiagnostic } from '@void/deploy-cloudflare';
 import { describe, expect, it } from 'vite-plus/test';
 import {
-  cfOperationName,
   createCloudflareChildReporter,
   createCredentialRedactor,
   describeCloudflareChildFailure,
   formatCloudflareChildFailure,
-  observeCfCommand,
   observeCloudflareRunner,
   scrubCloudflareResult,
 } from '../../src/cli/cloudflare-child-report.ts';
@@ -143,18 +141,18 @@ describe('observeCloudflareRunner', () => {
     expect(calls[0][1]).toMatchObject({ ok: false, diagnostic: 'helper crashed' });
   });
 
-  it('logs a signal and names cf commands without their values or flags', async () => {
+  it('logs a signal under the operation type', async () => {
     const { log, calls } = recordingLog();
-    const run = observeCfCommand(
+    const run = observeCloudflareRunner(
       () => ({ status: 1, stdout: '', stderr: '', signal: 'SIGKILL' }),
       createCloudflareChildReporter(log, {}),
     );
-    await run(['workers', 'triggers', 'deploy', '--prebuilt'], { cwd: '/', capture: true });
+    await run({ type: 'triggers.deploy', workerName: 'app' }, { capture: true });
     expect(calls).toEqual([
       [
         'cloudflare_op',
         {
-          op: 'cf workers triggers deploy',
+          op: 'triggers.deploy',
           ok: false,
           status: 1,
           signal: 'SIGKILL',
@@ -162,8 +160,6 @@ describe('observeCloudflareRunner', () => {
         },
       ],
     ]);
-    expect(cfOperationName(['secret', '--name', 'X'])).toBe('cf secret');
-    expect(cfOperationName(['a', 'b', 'c', 'd'])).toBe('cf a b c');
   });
 });
 

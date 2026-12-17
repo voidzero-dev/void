@@ -72,7 +72,7 @@ async function deferWorkflowSchedules(
   config: Record<string, unknown>,
   names: ReadonlyArray<string>,
 ) {
-  const { exportsFromOutput } = await import('./cf-version-api.ts');
+  const { exportsFromOutput } = await import('./cloudflare-worker-upload.ts');
   const unsafe = isRecord(config.unsafe) ? config.unsafe : {};
   const metadata = isRecord(unsafe.metadata) ? unsafe.metadata : {};
   // Keep the version exports byte-for-byte compatible with the next staged upload.

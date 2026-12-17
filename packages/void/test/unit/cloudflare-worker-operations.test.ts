@@ -1,0 +1,1003 @@
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  getWorkerConfigPath,
+  readBuildOutput,
+  writeContainerConfig,
+} from '@cloudflare/build-output-utils';
+import { BuildOutputContainerConfigSchema } from '@cloudflare/config';
+import { cloudflareAssetHash } from '@void/deploy-cloudflare/api';
+import { createHasher } from 'blake3-jit';
+import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
+import { prepareCfStaticBuildOutput } from '../../src/cli/cf-build-output.ts';
+import type { CfBuildOutput } from '../../src/cli/cf-build-output.ts';
+import { runCloudflareWorkerOperation } from '../../src/cli/cloudflare-worker-operations.ts';
+import type { CloudflareWorkerOperation } from '../../src/cli/cloudflare-worker-operations.ts';
+import {
+  createActiveSecretPinner,
+  exportsFromOutput,
+} from '../../src/cli/cloudflare-worker-upload.ts';
+import { Buffer } from '../../src/cli/node-buffer.ts';
+import { expectSameJson, output, roots } from '../helpers/cf-version-fixture.ts';
+import { cloudflareApiFailure, fakeCloudflareApi } from '../helpers/cloudflare-api-fake.ts';
+import type { FakeCloudflareRequest } from '../helpers/cloudflare-api-fake.ts';
+
+const ACCOUNT = 'account-id';
+const ACTIVE = '11111111-1111-4111-8111-111111111111';
+const UPLOADED = '22222222-2222-4222-8222-222222222222';
+const SCRIPTS = `/accounts/${ACCOUNT}/workers/scripts/void-test`;
+const WORKERS = `/accounts/${ACCOUNT}/workers/workers/void-test`;
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+function run(
+  route: (request: FakeCloudflareRequest) => unknown,
+  operation: CloudflareWorkerOperation,
+  buildOutput?: CfBuildOutput,
+  extra: { root?: string; save?: (reference: string) => Promise<Uint8Array<ArrayBuffer>> } = {},
+) {
+  const { api, requests } = fakeCloudflareApi(route);
+  const result = runCloudflareWorkerOperation(
+    {
+      api,
+      accountId: ACCOUNT,
+      root: extra.root ?? tmpdir(),
+      ...(buildOutput ? { buildOutput } : {}),
+      ...(extra.save ? { containerImages: { save: extra.save } } : {}),
+    },
+    operation,
+  );
+  return { result, requests };
+}
+
+const target = { workerName: 'void-test' };
+
+describe('deployments', () => {
+  it('reads the latest deployment, and a Worker without one as missing', async () => {
+    const deployment = { id: 'live', versions: [{ version_id: ACTIVE, percentage: 100 }] };
+    const live = run(() => ({ deployments: [deployment, { id: 'older', versions: [] }] }), {
+      type: 'deployments.status',
+      ...target,
+    });
+    expect(await live.result).toEqual({ status: 0, stdout: '', stderr: '', data: deployment });
+    expect(live.requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
+      `GET ${SCRIPTS}/deployments`,
+    ]);
+
+    const empty = run(() => ({ deployments: [] }), { type: 'deployments.status', ...target });
+    expect(await empty.result).toMatchObject({
+      status: 1,
+      stderr: 'The Worker void-test has no deployments.',
+      errorCode: 10_007,
+      failure: 'not-found',
+    });
+
+    const list = run(() => ({ deployments: [deployment] }), {
+      type: 'deployments.list',
+      ...target,
+    });
+    expect((await list.result).data).toEqual([deployment]);
+  });
+
+  it('reports a missing Worker with its code, as cf printed it', async () => {
+    const { result } = run(() => cloudflareApiFailure(404, 10_007, 'This Worker does not exist'), {
+      type: 'deployments.status',
+      ...target,
+    });
+    expect(await result).toMatchObject({
+      status: 1,
+      stderr: 'This Worker does not exist [code: 10007]',
+      errorCode: 10_007,
+      failure: 'not-found',
+      errors: [{ code: 10_007, message: 'This Worker does not exist' }],
+    });
+  });
+
+  it('validates traffic splits and sends the deployment with its annotations', async () => {
+    const deferred = { mode: 'deferred', max_delay: 30 } as const;
+    const prepared = await output({
+      durable_objects: { bindings: [], code_update_strategy: deferred },
+    });
+    try {
+      const invalid = run(() => undefined, {
+        type: 'versions.deploy',
+        ...target,
+        versions: [{ versionId: ACTIVE, percentage: 60 }],
+      });
+      expect(await invalid.result).toMatchObject({
+        status: 1,
+        stderr: 'The Cloudflare deployment percentages were invalid.',
+      });
+      expect(invalid.requests).toEqual([]);
+
+      const versions = [
+        { versionId: ACTIVE, percentage: 100 },
+        { versionId: UPLOADED, percentage: 0 },
+      ];
+      const deployed = run(
+        ({ method }) => (method === 'POST' ? { id: 'staging' } : undefined),
+        {
+          type: 'versions.deploy',
+          ...target,
+          versions,
+          message: 'void:metadata',
+          bypassDeploymentChecks: true,
+        },
+        prepared,
+      );
+      expect(await deployed.result).toMatchObject({ status: 0, data: { id: 'staging' } });
+      const [request] = deployed.requests;
+      expect(`${request.method} ${request.path}?${request.query}`).toBe(
+        `POST ${SCRIPTS}/deployments?force=true`,
+      );
+      expect(request.json).toEqual({
+        strategy: 'percentage',
+        versions: [
+          { version_id: ACTIVE, percentage: 100 },
+          { version_id: UPLOADED, percentage: 0 },
+        ],
+        code_update_strategy: deferred,
+        annotations: { 'workers/message': 'void:metadata' },
+      });
+    } finally {
+      await prepared.dispose();
+    }
+  });
+});
+
+describe('versions', () => {
+  const page = (first: number, length = 10) =>
+    Array.from({ length }, (_, index) => ({
+      id: `v${first + index}`,
+      number: first + index,
+      annotations: { 'workers/message': `m${first + index}` },
+    }));
+
+  it('returns the ten most recent versions oldest first, from either list order', async () => {
+    // Oldest first: pages run 1-10, 11-20, 21-23.
+    const ascending = run(
+      ({ query }) => ({ 1: page(1), 2: page(11), 3: page(21, 3) })[Number(query.get('page'))],
+      { type: 'versions.list', ...target },
+    );
+    const result = await ascending.result;
+    expect((result.data as Array<{ number: number }>).map(({ number }) => number)).toEqual([
+      14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
+    ]);
+    expect(ascending.requests.map(({ path, query }) => `${path}?${query}`)).toEqual([
+      `${WORKERS}/versions?page=1&per_page=10`,
+      `${WORKERS}/versions?page=2&per_page=10`,
+      `${WORKERS}/versions?page=3&per_page=10`,
+    ]);
+    // Newest first: the first page already holds the most recent ten.
+    const descending = run(
+      ({ query }) => (query.get('page') === '1' ? page(14).reverse() : page(4).reverse()),
+      { type: 'versions.list', ...target },
+    );
+    expect(((await descending.result).data as Array<{ id: string }>)[0]).toMatchObject({
+      id: 'v14',
+      annotations: { 'workers/message': 'm14' },
+    });
+  });
+
+  it('marks a version list whose pages overlap as a changed history', async () => {
+    // A write between the reads moved page 2 up to overlap page 1.
+    const { result } = run(({ query }) => (query.get('page') === '1' ? page(5) : page(10)), {
+      type: 'versions.list',
+      ...target,
+    });
+    expect(await result).toMatchObject({
+      status: 1,
+      stderr: 'The Cloudflare Worker version history changed during inspection.',
+      failure: 'version-history-changed',
+    });
+  });
+
+  it('views a version with its resources and, on request, its modules', async () => {
+    const resources = {
+      bindings: [{ name: 'AUTH_SECRET', type: 'secret_text' }],
+      script: { handlers: ['fetch'] },
+      script_runtime: { usage_model: 'standard' },
+    };
+    const { result, requests } = run(
+      ({ path }) =>
+        path.startsWith(SCRIPTS)
+          ? { id: ACTIVE, resources }
+          : { id: ACTIVE, number: 3, main_module: 'index.js', modules: [] },
+      { type: 'versions.view', ...target, versionId: ACTIVE, includeSource: true },
+    );
+    expect((await result).data).toEqual({
+      id: ACTIVE,
+      number: 3,
+      main_module: 'index.js',
+      modules: [],
+      // Cloudflare omits `bindings` for a version that has none.
+      bindings: [],
+      resources,
+    });
+    expect(requests.map(({ path, query }) => `${path}?${query}`).sort()).toEqual([
+      `${SCRIPTS}/versions/${ACTIVE}?`,
+      `${WORKERS}/versions/${ACTIVE}?include=modules`,
+    ]);
+  });
+});
+
+/** A fake Workers API for uploads: assets in one bucket each, then the version. */
+function uploadRoute(
+  options: { settings?: Array<{ name: string; type: string }>; active?: Array<unknown> } = {},
+) {
+  return (request: FakeCloudflareRequest) => {
+    const { method, path, json } = request;
+    if (path.endsWith('/assets-upload-session')) {
+      const manifest = (json as { manifest: Record<string, { hash: string }> }).manifest;
+      return {
+        jwt: 'asset-token',
+        buckets: Object.values(manifest).map(({ hash }) => [hash]),
+      };
+    }
+    if (path.endsWith('/workers/assets/upload')) {
+      return request.headers.get('authorization') === 'Bearer asset-token'
+        ? { jwt: 'completion-token' }
+        : undefined;
+    }
+    if (method === 'GET' && path === `${SCRIPTS}/settings`) {
+      return { bindings: options.settings ?? [] };
+    }
+    if (method === 'GET' && path === `${WORKERS}/versions/${ACTIVE}`) {
+      return { id: ACTIVE, bindings: options.active ?? [] };
+    }
+    if (method === 'POST' && path === `/accounts/${ACCOUNT}/workers/workers`) {
+      return cloudflareApiFailure(409, 10_014, 'A Worker with this name already exists');
+    }
+    if (method === 'POST' && path === `${WORKERS}/versions`) {
+      return { id: UPLOADED, urls: [`https://22222222-void-test.example.workers.dev`] };
+    }
+    return undefined;
+  };
+}
+
+function uploadBody(requests: Array<FakeCloudflareRequest>) {
+  const upload = requests.find(
+    ({ method, path }) => method === 'POST' && path === `${WORKERS}/versions`,
+  );
+  expect(upload).toBeDefined();
+  return { request: upload!, body: upload!.json as Record<string, unknown> };
+}
+
+describe('uploads', () => {
+  it('uploads a version through the Workers API, keeping the latest secrets', async () => {
+    const prepared = await output(
+      {
+        secrets: { required: ['AUTH_SECRET'] },
+        vars: { MODE: 'production' },
+        keep_vars: true,
+        assets: { directory: '../client', binding: 'ASSETS', not_found_handling: 'none' },
+      },
+      true,
+    );
+    try {
+      const { result, requests } = run(
+        uploadRoute({
+          settings: [
+            { name: 'AUTH_SECRET', type: 'secret_text' },
+            { name: 'SIGNING_KEY', type: 'secret_key' },
+            { name: 'DASHBOARD_VAR', type: 'plain_text' },
+            { name: 'MODE', type: 'plain_text' },
+          ],
+        }),
+        { type: 'versions.upload', ...target, message: 'void:metadata', interactive: true },
+        prepared,
+      );
+      expect(await result).toEqual({
+        status: 0,
+        stdout: '',
+        stderr: '',
+        data: {
+          versionId: UPLOADED,
+          previewUrl: 'https://22222222-void-test.example.workers.dev',
+        },
+      });
+      // An app without paid features makes no Container, Workflow or entitlement request.
+      expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
+        `GET ${SCRIPTS}/settings`,
+        `POST ${SCRIPTS}/assets-upload-session`,
+        ...Array(5).fill(`POST /accounts/${ACCOUNT}/workers/assets/upload`),
+        `POST ${WORKERS}/versions`,
+      ]);
+      const { request, body } = uploadBody(requests);
+      expect(request.query.get('deploy')).toBeNull();
+      expect(body.bindings).toEqual(
+        expect.arrayContaining([
+          { name: 'MODE', type: 'plain_text', text: 'production' },
+          { name: 'ASSETS', type: 'assets' },
+          // No version: Cloudflare inherits from the latest version, as cf's keep_bindings did.
+          { name: 'AUTH_SECRET', type: 'inherit' },
+          { name: 'SIGNING_KEY', type: 'inherit' },
+          { name: 'DASHBOARD_VAR', type: 'inherit' },
+        ]),
+      );
+      expect(body.bindings).toHaveLength(5);
+      expect(body.annotations).toEqual({ 'workers/message': 'void:metadata' });
+      expect(body.assets).toEqual({
+        jwt: 'completion-token',
+        config: { not_found_handling: 'none' },
+      });
+      expect(body.modules).toEqual([
+        {
+          name: 'index.js',
+          content_type: 'application/javascript+module',
+          content_base64: Buffer.from(
+            'export default { fetch: () => new Response("ok") };',
+          ).toString('base64'),
+        },
+      ]);
+
+      // Assets are hashed with BLAKE3, so the first native deploy after this re-uploads them.
+      const session = requests.find(({ path }) => path.endsWith('/assets-upload-session'));
+      const manifest = (session!.json as { manifest: Record<string, { hash: string }> }).manifest;
+      const html = Buffer.from('<h1>Public</h1>');
+      expect(manifest['/index.html']).toEqual({
+        hash: cloudflareAssetHash(html, '.html', createHasher),
+        size: html.byteLength,
+      });
+      expect(Object.keys(manifest).sort()).toEqual([
+        '/image.png',
+        '/index.html',
+        '/module.js',
+        '/opaque.unknown',
+        '/style.css',
+      ]);
+      const types = new Map<string, string>();
+      for (const upload of requests.filter(({ path }) => path.endsWith('/assets/upload'))) {
+        for (const [hash, file] of upload.form!.entries()) {
+          types.set(hash, (file as File).type);
+        }
+      }
+      expect(types.get(manifest['/style.css'].hash)).toBe('text/css');
+      expect(types.get(manifest['/opaque.unknown'].hash)).toBe('application/null');
+    } finally {
+      await prepared.dispose();
+    }
+  });
+
+  it('inherits secrets from the live version once they are pinned', async () => {
+    const prepared = await output({
+      secrets: { required: ['AUTH_SECRET'] },
+      keep_vars: true,
+    });
+    try {
+      const pin = createActiveSecretPinner({
+        output: prepared,
+        handoffPending: false,
+        requiredNames: ['AUTH_SECRET'],
+      });
+      expect(
+        await pin!(ACTIVE, [
+          { name: 'AUTH_SECRET', type: 'secret_text' },
+          { name: 'KEY', type: 'secret_key' },
+        ]),
+      ).toBe(true);
+      const { result, requests } = run(
+        uploadRoute({
+          active: [
+            { name: 'AUTH_SECRET', type: 'secret_text' },
+            { name: 'KEY', type: 'secret_key' },
+            { name: 'DASHBOARD_VAR', type: 'plain_text' },
+            // A secret the deploy did not pin stays out.
+            { name: 'UNPINNED', type: 'secret_text' },
+          ],
+        }),
+        { type: 'versions.upload', ...target },
+        prepared,
+      );
+      expect((await result).status).toBe(0);
+      expect(requests.some(({ path }) => path.endsWith('/settings'))).toBe(false);
+      expect(uploadBody(requests).body.bindings).toEqual([
+        { name: 'AUTH_SECRET', type: 'inherit', version_id: ACTIVE },
+        { name: 'KEY', type: 'inherit', version_id: ACTIVE },
+        { name: 'DASHBOARD_VAR', type: 'inherit', version_id: ACTIVE },
+      ]);
+    } finally {
+      await prepared.dispose();
+    }
+  });
+
+  it('refuses an upload whose required secret has no value anywhere', async () => {
+    const prepared = await output({ secrets: { required: ['AUTH_SECRET'] } });
+    try {
+      const { result, requests } = run(
+        uploadRoute(),
+        { type: 'versions.upload', ...target },
+        prepared,
+      );
+      expect(await result).toMatchObject({
+        status: 1,
+        stderr: 'Cloudflare secret AUTH_SECRET has no value to upload.',
+      });
+      expect(requests.some(({ method }) => method === 'POST')).toBe(false);
+    } finally {
+      await prepared.dispose();
+    }
+  });
+
+  it('creates the Worker before deploying a version to all traffic', async () => {
+    const deferred = { mode: 'deferred', max_delay: 30 } as const;
+    const prepared = await output({
+      durable_objects: { bindings: [], code_update_strategy: deferred },
+      workers_dev: false,
+      preview_urls: true,
+    });
+    try {
+      const { result, requests } = run(
+        uploadRoute(),
+        { type: 'worker.deploy', ...target, message: 'first' },
+        prepared,
+      );
+      expect((await result).status).toBe(0);
+      expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
+        `POST /accounts/${ACCOUNT}/workers/workers`,
+        `GET ${SCRIPTS}/settings`,
+        `POST ${WORKERS}/versions`,
+      ]);
+      // A 409 means the Worker exists, perhaps created by a concurrent deploy.
+      expect(requests[0].json).toEqual({
+        name: 'void-test',
+        subdomain: { enabled: false, previews_enabled: true },
+      });
+      const { request, body } = uploadBody(requests);
+      expect(request.query.get('deploy')).toBe('true');
+      expect(body.code_update_strategy).toEqual(deferred);
+    } finally {
+      await prepared.dispose();
+    }
+  });
+
+  it('refuses an assets directory other than the prepared one', async () => {
+    const prepared = await output();
+    try {
+      const { result } = run(
+        uploadRoute(),
+        { type: 'versions.upload', ...target, assetsDirectory: '/elsewhere' },
+        prepared,
+      );
+      expect(await result).toMatchObject({
+        status: 1,
+        stderr: 'The Cloudflare version upload target changed.',
+      });
+    } finally {
+      await prepared.dispose();
+    }
+  });
+
+  it('stages a prebuilt platform Worker from its config', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'void-worker-ops-'));
+    roots.push(root);
+    writeFileSync(join(root, 'worker.js'), 'export default { fetch() {} };');
+    writeFileSync(
+      join(root, 'wrangler.json'),
+      JSON.stringify({
+        name: 'void-test',
+        account_id: ACCOUNT,
+        main: 'worker.js',
+        no_bundle: true,
+        compatibility_date: '2026-09-29',
+      }),
+    );
+    const { result, requests } = run(
+      uploadRoute(),
+      {
+        type: 'versions.upload',
+        configPath: 'wrangler.json',
+      },
+      undefined,
+      { root },
+    );
+    expect((await result).status).toBe(0);
+    expect(uploadBody(requests).body).toMatchObject({
+      main_module: 'index.js',
+      compatibility_date: '2026-09-29',
+      modules: [
+        {
+          name: 'index.js',
+          content_base64: Buffer.from('export default { fetch() {} };').toString('base64'),
+        },
+      ],
+    });
+  });
+});
+
+describe('exports', () => {
+  it('converts Container and transfer exports as cf does', () => {
+    // Order and field names must match cf's wire format, including Workflow settings.
+    expectSameJson(
+      exportsFromOutput(
+        {
+          Flow: {
+            type: 'workflow',
+            name: 'flow',
+            defaultRetention: { successRetention: 1, errorRetention: '2 days' },
+          },
+          Box: { type: 'durable-object', state: 'created', storage: 'sqlite', container: 'box' },
+          Incoming: {
+            type: 'durable-object',
+            state: 'expecting-transfer',
+            storage: 'sqlite',
+            transferFrom: 'source-worker',
+          },
+          Entry: { type: 'worker' },
+        },
+        [],
+      ),
+      {
+        Entry: { type: 'worker' },
+        Box: { type: 'durable-object', storage: 'sqlite', container: 'box' },
+        Incoming: {
+          type: 'durable-object',
+          state: 'expecting-transfer',
+          storage: 'sqlite',
+          transfer_from: 'source-worker',
+        },
+        Flow: {
+          type: 'workflow',
+          name: 'flow',
+          default_retention: { success_retention: 1, error_retention: '2 days' },
+        },
+      },
+    );
+    expect(exportsFromOutput({}, [])).toBeUndefined();
+  });
+});
+
+describe('Containers', () => {
+  const encoder = new TextEncoder();
+  const sha = (bytes: string) => createHash('sha256').update(bytes).digest('hex');
+
+  /** A minimal `docker save` archive: one regular file per entry. */
+  function tar(files: Record<string, string>): Uint8Array<ArrayBuffer> {
+    const chunks: Array<Uint8Array> = [];
+    for (const [name, content] of Object.entries(files)) {
+      const body = encoder.encode(content);
+      const header = new Uint8Array(512);
+      header.set(encoder.encode(name), 0);
+      header.set(encoder.encode('0000644\0'), 100);
+      header.set(encoder.encode(`${body.byteLength.toString(8).padStart(11, '0')}\0`), 124);
+      header.set(encoder.encode('        '), 148);
+      header[156] = '0'.charCodeAt(0);
+      header.set(encoder.encode('ustar\u000000'), 257);
+      const checksum = header.reduce((sum, byte) => sum + byte, 0);
+      header.set(encoder.encode(`${checksum.toString(8).padStart(6, '0')}\0 `), 148);
+      chunks.push(header, body, new Uint8Array((512 - (body.byteLength % 512)) % 512));
+    }
+    chunks.push(new Uint8Array(1024));
+    const out = new Uint8Array(chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0));
+    let offset = 0;
+    for (const chunk of chunks) {
+      out.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return out;
+  }
+
+  it('pushes a local image from docker save to the account registry, then prepares it', async () => {
+    const remote = `registry.cloudflare.com/${ACCOUNT}/sandbox@sha256:${'d'.repeat(64)}`;
+    const prepared = await output({
+      durable_objects: { bindings: [{ name: 'SANDBOX', class_name: 'Sandbox' }] },
+      migrations: [{ tag: 'v1', new_sqlite_classes: ['Sandbox'] }],
+      containers: [
+        {
+          name: 'sandbox',
+          class_name: 'Sandbox',
+          scheduling_policy: 'durable_object',
+          images: { default: { image: remote } },
+        },
+      ],
+    });
+    try {
+      const built = await readBuildOutput(prepared.directory);
+      await writeContainerConfig({
+        root: prepared.directory,
+        directoryName: 'sandbox',
+        config: BuildOutputContainerConfigSchema.parse({
+          ...built.containers[0].config,
+          images: { default: { localReference: 'void-sandbox:fixture' } },
+        }),
+      });
+      const config = '{"architecture":"amd64","os":"linux"}';
+      const archive = tar({
+        'manifest.json': JSON.stringify([
+          { Config: `${sha(config)}.json`, RepoTags: ['void-sandbox:fixture'], Layers: ['l.tar'] },
+        ]),
+        [`${sha(config)}.json`]: config,
+        'l.tar': 'layer-bytes',
+      });
+      const saved: Array<string> = [];
+      const registry: Array<string> = [];
+      vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
+        const request = new Request(input, init);
+        const url = new URL(request.url);
+        registry.push(`${request.method} ${url.host}${url.pathname}`);
+        if (request.method === 'HEAD') {
+          return new Response(null, { status: 404 });
+        }
+        if (request.method === 'POST') {
+          return new Response(null, {
+            status: 202,
+            headers: { location: `${url.pathname}upload-1` },
+          });
+        }
+        if (url.pathname.includes('/manifests/')) {
+          const bytes = new Uint8Array(await request.arrayBuffer());
+          return new Response(null, {
+            status: 201,
+            headers: {
+              'docker-content-digest': `sha256:${createHash('sha256').update(bytes).digest('hex')}`,
+            },
+          });
+        }
+        return new Response(null, { status: 201 });
+      });
+      const namespace = 'c'.repeat(32);
+      let image = '';
+      let application: Record<string, unknown> | undefined;
+      const { result, requests } = run(
+        (request) => {
+          const { method, path, json } = request;
+          if (path.endsWith('/registries/registry.cloudflare.com/credentials')) {
+            return { username: 'v1', password: 'registry-password' };
+          }
+          if (path.endsWith('/image-preparations')) {
+            image = (json as { image: string }).image;
+            return { image, status: 'ready' };
+          }
+          if (path === `${SCRIPTS}/versions/${UPLOADED}`) {
+            return {
+              id: UPLOADED,
+              resources: {
+                bindings: [
+                  {
+                    name: 'SANDBOX',
+                    type: 'durable_object_namespace',
+                    class_name: 'Sandbox',
+                    namespace_id: namespace,
+                  },
+                ],
+                script_runtime: {
+                  containers: [
+                    { name: 'sandbox', class_name: 'Sandbox', images: { default: image } },
+                  ],
+                },
+              },
+            };
+          }
+          if (path.endsWith(`/containers/applications/${namespace}`)) {
+            return application ?? cloudflareApiFailure(404, 1000, 'not found');
+          }
+          if (method === 'POST' && path.endsWith('/containers/applications')) {
+            application = { ...(json as object), id: namespace };
+            return application;
+          }
+          return uploadRoute()(request);
+        },
+        { type: 'versions.upload', ...target },
+        prepared,
+        {
+          save: async (reference) => {
+            saved.push(reference);
+            return archive;
+          },
+        },
+      );
+      const outcome = await result;
+      expect(outcome.stderr).toBe('');
+      expect(outcome).toMatchObject({ status: 0, data: { versionId: UPLOADED } });
+      expect(saved).toEqual(['void-sandbox:fixture']);
+      expect(image).toMatch(
+        new RegExp(`^registry\\.cloudflare\\.com/${ACCOUNT}/void-sandbox@sha256:[0-9a-f]{64}$`),
+      );
+      expect(registry).toContain(
+        `PUT registry.cloudflare.com/v2/${ACCOUNT}/void-sandbox/manifests/fixture`,
+      );
+      expect(uploadBody(requests).body.containers).toEqual([
+        { name: 'sandbox', class_name: 'Sandbox', images: { default: image } },
+      ]);
+      expect(application).toMatchObject({
+        name: 'sandbox',
+        scheduling_policy: 'durable_object',
+        durable_objects: { namespace_id: namespace },
+      });
+    } finally {
+      await prepared.dispose();
+    }
+  });
+});
+
+describe('triggers', () => {
+  function snapshot(config: Record<string, unknown>): string {
+    const root = mkdtempSync(join(tmpdir(), 'void-worker-triggers-'));
+    roots.push(root);
+    const path = join(root, 'wrangler.json');
+    writeFileSync(path, JSON.stringify({ name: 'void-test', account_id: ACCOUNT, ...config }));
+    return path;
+  }
+
+  it('applies every trigger kind and the Worker settings, as cf triggers deploy did', async () => {
+    const configPath = snapshot({
+      workers_dev: false,
+      preview_urls: true,
+      routes: [
+        'example.com/api/*',
+        { pattern: 'app.example.com', custom_domain: true, zone_name: 'example.com' },
+      ],
+      triggers: { crons: ['0 * * * *'] },
+      queues: { consumers: [{ queue: 'jobs', max_batch_size: 5, max_batch_timeout: 2 }] },
+      workflows: [{ name: 'bound', binding: 'FLOW', class_name: 'Bound' }],
+      exports: { Nightly: { type: 'workflow', name: 'nightly', schedules: ['0 3 * * *'] } },
+      observability: { enabled: true },
+    });
+    const { result, requests } = run(
+      ({ method, path }) => {
+        if (method === 'GET' && path === `/accounts/${ACCOUNT}/queues`) {
+          return [
+            {
+              queue_id: 'queue-id',
+              consumers: [{ type: 'worker', script: 'void-test', consumer_id: 'consumer-id' }],
+            },
+          ];
+        }
+        return method === 'GET' ? undefined : {};
+      },
+      { type: 'triggers.deploy', configPath, ...target },
+    );
+    expect(await result).toEqual({ status: 0, stdout: '', stderr: '' });
+    const sent = new Map(requests.map((request) => [`${request.method} ${request.path}`, request]));
+    expect(sent.get(`POST ${SCRIPTS}/subdomain`)?.json).toEqual({
+      enabled: false,
+      previews_enabled: true,
+    });
+    expect(
+      sent.get(`POST ${SCRIPTS}/subdomain`)?.headers.get('cloudflare-workers-script-api-date'),
+    ).toBe('2025-08-01');
+    expect(sent.get(`PUT ${SCRIPTS}/routes`)?.json).toEqual([{ pattern: 'example.com/api/*' }]);
+    expect(sent.get(`PUT ${SCRIPTS}/domains/records`)?.json).toMatchObject({
+      override_scope: true,
+      origins: [{ hostname: 'app.example.com', zone_name: 'example.com' }],
+    });
+    expect(sent.get(`PUT ${SCRIPTS}/schedules`)?.json).toEqual([{ cron: '0 * * * *' }]);
+    expect(
+      sent.get(`PUT /accounts/${ACCOUNT}/queues/queue-id/consumers/consumer-id`)?.json,
+    ).toEqual({
+      type: 'worker',
+      script_name: 'void-test',
+      settings: { batch_size: 5, max_wait_time_ms: 2000 },
+    });
+    expect(sent.get(`PUT /accounts/${ACCOUNT}/workflows/bound`)?.json).toEqual({
+      script_name: 'void-test',
+      class_name: 'Bound',
+    });
+    expect(sent.get(`PUT /accounts/${ACCOUNT}/workflows/nightly`)?.json).toEqual({
+      script_name: 'void-test',
+      class_name: 'Nightly',
+      schedules: [{ cron: '0 3 * * *' }],
+    });
+    expect(sent.get(`PATCH ${SCRIPTS}/script-settings`)?.json).toMatchObject({
+      observability: { enabled: true },
+    });
+    // No `addresses`: Email Routing is left as it is.
+    expect(requests.some(({ path }) => path.includes('/email/'))).toBe(false);
+  });
+
+  it('keeps routes, schedules and the subdomain the snapshot does not manage', async () => {
+    const configPath = snapshot({});
+    const { result, requests } = run(() => ({}), {
+      type: 'triggers.deploy',
+      configPath,
+      ...target,
+    });
+    expect((await result).status).toBe(0);
+    expect(requests).toEqual([]);
+  });
+
+  it('reports each failed trigger kind and keeps the ones that applied', async () => {
+    const configPath = snapshot({
+      routes: [],
+      triggers: { crons: [] },
+      exports: { Nightly: { type: 'workflow', name: 'nightly', schedules: ['0 3 * * *'] } },
+    });
+    const { result, requests } = run(
+      ({ path }) =>
+        path.endsWith('/workflows/nightly')
+          ? cloudflareApiFailure(400, 10_208, 'Scheduled Workflows need a paid plan')
+          : {},
+      { type: 'triggers.deploy', configPath, ...target },
+    );
+    expect(await result).toMatchObject({
+      status: 1,
+      stderr: `Trigger configuration for "void-test" was only partially updated:
+
+  Workflows:
+    - Workflow "nightly": Workflow "nightly" has "schedules" configured, but scheduled Workflows require a paid Workers plan.
+
+Successful trigger changes were not rolled back.`,
+    });
+    expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
+      `POST ${SCRIPTS}/subdomain`,
+      `PUT ${SCRIPTS}/schedules`,
+      `PUT /accounts/${ACCOUNT}/workflows/nightly`,
+    ]);
+  });
+
+  it('plans Email Routing for the deployed Worker and applies the plan', async () => {
+    const configPath = snapshot({ addresses: ['hello@example.com', '*@example.com'] });
+    const { result, requests } = run(
+      ({ path }) => {
+        if (path.endsWith('/workers/services/void-test')) {
+          return { default_environment: { script: { tag: 'worker-tag' } } };
+        }
+        if (path.endsWith('/email/routing/rules/plan')) {
+          return {
+            zones: [
+              {
+                zone_id: 'zone',
+                changes: [
+                  { type: 'added', target: 'hello@example.com' },
+                  { type: 'updated', target: '*@example.com', remote: { id: 'catch' } },
+                ],
+              },
+            ],
+          };
+        }
+        return {};
+      },
+      { type: 'triggers.deploy', configPath, ...target },
+    );
+    expect((await result).status).toBe(0);
+    const plan = requests.find(({ path }) => path.endsWith('/plan'));
+    expect(plan?.json).toEqual({
+      owner_worker_tag: 'worker-tag',
+      rules: [
+        {
+          matchers: [{ type: 'literal', field: 'to', value: 'hello@example.com' }],
+          actions: [{ type: 'worker', value: ['void-test'] }],
+        },
+      ],
+      catch_all_rules: [
+        {
+          target: '*@example.com',
+          rule: {
+            matchers: [{ type: 'all' }],
+            actions: [{ type: 'worker', value: ['void-test'] }],
+          },
+        },
+      ],
+    });
+    expect(requests.map(({ method, path }) => `${method} ${path}`).slice(-2)).toEqual([
+      'POST /zones/zone/email/routing/rules',
+      'PUT /zones/zone/email/routing/rules/catch_all',
+    ]);
+  });
+});
+
+describe('Previews', () => {
+  it('creates a Preview and deploys the prepared output to it as multipart', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'void-worker-preview-'));
+    roots.push(root);
+    mkdirSync(join(root, 'public'));
+    writeFileSync(join(root, 'public', 'index.html'), '<h1>Preview</h1>');
+    writeFileSync(
+      join(root, 'index.js'),
+      'export default { fetch() { return new Response("") } };',
+    );
+    const configPath = join(root, 'wrangler.json');
+    writeFileSync(
+      configPath,
+      JSON.stringify({
+        name: 'void-test',
+        main: 'index.js',
+        compatibility_date: '2026-09-29',
+        assets: { binding: 'ASSETS', html_handling: 'auto-trailing-slash' },
+        vars: { MODE: 'preview' },
+      }),
+    );
+    const prepared = await prepareCfStaticBuildOutput({
+      projectRoot: root,
+      configPath,
+      assetsDirectory: join(root, 'public'),
+      accountId: ACCOUNT,
+      isPreview: true,
+    });
+    expect(prepared).not.toBeNull();
+    try {
+      const { result, requests } = run(
+        (request) => {
+          const { method, path } = request;
+          if (method === 'GET' && path === `${WORKERS}/previews/feature`) {
+            return cloudflareApiFailure(404, 10_025, 'Preview not found');
+          }
+          if (method === 'POST' && path === `${WORKERS}/previews`) {
+            return {
+              id: 'preview-id',
+              name: 'feature',
+              urls: ['https://feature-void-test.example.workers.dev/'],
+            };
+          }
+          if (method === 'POST' && path === `${WORKERS}/previews/preview-id/deployments`) {
+            return { id: 'deployment-id', urls: ['https://abc-void-test.example.workers.dev'] };
+          }
+          return uploadRoute()(request);
+        },
+        { type: 'previews.deploy', ...target, previewName: 'feature' },
+        prepared!,
+      );
+      expect(await result).toEqual({
+        status: 0,
+        stdout: '',
+        stderr: '',
+        data: {
+          previewId: 'preview-id',
+          previewName: 'feature',
+          deploymentId: 'deployment-id',
+          previewUrl: 'https://feature-void-test.example.workers.dev',
+          deploymentUrl: 'https://abc-void-test.example.workers.dev',
+        },
+      });
+      const deployment = requests.find(({ path }) => path.endsWith('/deployments'));
+      const metadata = JSON.parse(String(deployment!.form!.get('metadata')));
+      expect(metadata).toMatchObject({
+        main_module: expect.any(String),
+        compatibility_date: '2026-09-29',
+        assets: { jwt: 'completion-token', config: { html_handling: 'auto-trailing-slash' } },
+        env: {
+          MODE: { type: 'plain_text', text: 'preview' },
+          ASSETS: { type: 'assets' },
+        },
+      });
+      const files = deployment!.form!.getAll('files') as Array<File>;
+      expect(files.map(({ name }) => name)).toContain(metadata.main_module);
+      // A new Preview has no earlier deployment to inherit secrets from.
+      expect(requests.some(({ path }) => path.endsWith('/deployments/latest'))).toBe(false);
+    } finally {
+      await prepared!.dispose();
+    }
+  });
+
+  it('refuses output that was not built for a Preview', async () => {
+    const prepared = await output();
+    try {
+      const { result, requests } = run(
+        () => ({}),
+        {
+          type: 'previews.deploy',
+          ...target,
+          previewName: 'feature',
+        },
+        prepared,
+      );
+      expect(await result).toMatchObject({
+        status: 1,
+        stderr: 'Build Output was not created by a Preview build.',
+      });
+      expect(requests).toEqual([]);
+    } finally {
+      await prepared.dispose();
+    }
+  });
+});
+
+it('keeps the Build Output config unchanged by an upload', async () => {
+  const prepared = await output({ secrets: { required: ['AUTH_SECRET'] } });
+  try {
+    const before = readFileSync(getWorkerConfigPath(prepared.directory), 'utf8');
+    const { result } = run(
+      uploadRoute({ settings: [{ name: 'AUTH_SECRET', type: 'secret_text' }] }),
+      { type: 'versions.upload', ...target, message: 'x'.repeat(5000) },
+      prepared,
+    );
+    expect((await result).status).toBe(0);
+    expect(readFileSync(getWorkerConfigPath(prepared.directory), 'utf8')).toBe(before);
+  } finally {
+    await prepared.dispose();
+  }
+});

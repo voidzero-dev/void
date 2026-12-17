@@ -28,7 +28,6 @@ import { hasEmailHandlers } from '../router/email.ts';
 import { selectNativeVersionMetadataBinding } from '../shared/version-metadata.ts';
 import { validateSsrEntry } from '../ssr/entry.ts';
 import { prepareCfStaticBuildOutput } from './cf-build-output.ts';
-import { createActiveSecretPinner } from './cf-version-runner.ts';
 import { clearCloudflareCandidate } from './cloudflare-candidate.ts';
 import type { CloudflareCandidateReceipt } from './cloudflare-candidate.ts';
 import type { CloudflareChildReporter } from './cloudflare-child-report.ts';
@@ -36,6 +35,7 @@ import { readCloudflareLink } from './cloudflare-link.ts';
 import type { CloudflareLink } from './cloudflare-link.ts';
 import { requireFlagshipAppId } from './cloudflare-operations.ts';
 import { checkCloudflarePreviewRequest, runCloudflareStaticPreview } from './cloudflare-preview.ts';
+import { createActiveSecretPinner } from './cloudflare-worker-upload.ts';
 import { deduplicateGeneratedCompatibilityFlags } from './deploy-artifact-validation.ts';
 import { deployPointerPath } from './deploy-binding-snapshot.ts';
 import { buildOrExit, runDeployBuild } from './deploy-build.ts';
@@ -48,7 +48,7 @@ import {
   cloudflareCandidateActivationOptions,
   confirmCloudflareDeployAuthentication,
   connectCloudflareDeployAccount,
-  createCfActivationRunner,
+  createCloudflareActivationRunner,
   recordCloudflareActivation,
   reportCloudflareActivationFailure,
   describeCloudflareActivationError,
@@ -664,16 +664,12 @@ export async function runCloudflareStaticDeploy(
     log.error('deploy: cf could not prepare the static Worker for deployment.');
     return exit(1);
   }
-  const activationRunner = createCfActivationRunner({
+  const activationRunner = createCloudflareActivationRunner({
     root,
-    cfOutput,
+    buildOutput: cfOutput,
     accountId,
     apiBaseUrl,
-    workerName,
-    configPath: staticConfigPath,
     runWrangler,
-    cfUploaderIsPinned,
-    verifyCompatibilityRunner: assertUploaderStillPinned,
     reporter,
   });
   const typeLabel = preset.appType === 'spa' ? 'Static SPA' : 'Static Site';

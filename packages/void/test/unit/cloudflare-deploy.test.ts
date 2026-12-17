@@ -33,6 +33,7 @@ import ignore from 'ignore';
 import { toSlash } from 'pathslash';
 import {
   afterAll,
+  assert,
   afterEach,
   beforeEach,
   describe,
@@ -51,9 +52,13 @@ import {
   operationFixtureRequest,
 } from '../../../deploy-cloudflare/test/operation-fixture.ts';
 import { GENERATED_ASSET_HEADERS_MARKER } from '../../src/asset-worker-bypass.ts';
-import { createCfVersionRunner } from '../../src/cli/cf-version-runner.ts';
+import { prepareCfBuildOutput } from '../../src/cli/cf-build-output.ts';
 import { readCloudflareLink } from '../../src/cli/cloudflare-link.ts';
 import { createCloudflareProcessRunner } from '../../src/cli/cloudflare-process.ts';
+import {
+  isCloudflareWorkerOperation,
+  runCloudflareWorkerOperation,
+} from '../../src/cli/cloudflare-worker-operations.ts';
 import { verifyGeneratedDeployConfig } from '../../src/cli/deploy-artifact-validation.ts';
 import {
   assertWranglerUploaderUnchanged,
@@ -129,6 +134,7 @@ import {
   persistCloudflareConfig,
 } from '../../src/cloudflare-config.ts';
 import { readConfig } from '../../src/config.ts';
+import { fakeCloudflareApi } from '../helpers/cloudflare-api-fake.ts';
 import { listen, tokenEnv } from '../helpers/cloudflare-operation-process.ts';
 
 // `runDeploy` calls `runCloudflareDeploy` without deps. A test that starts from `runDeploy` sets
@@ -240,36 +246,47 @@ it('does not change traffic when another Cloudflare deployment has the staged sp
     { version_id: candidate, percentage: 0 },
   ];
   const writes: Array<Array<{ version_id: string; percentage: number }>> = [];
-  const runWrangler = createCfVersionRunner({
-    output: { directory: root, dispose: async () => {} },
-    workerName: 'site',
-    verifyResources: async () => cleanExit,
-    runCf: (args) => {
-      const command = args.slice(1, 3).join(' ');
-      if (command === 'deployments list') {
+  const built = join(root, 'dist');
+  mkdirSync(built);
+  writeFileSync(join(built, 'index.js'), 'export default { fetch: () => new Response("ok") };');
+  writeFileSync(
+    join(built, 'wrangler.json'),
+    JSON.stringify({ name: 'site', main: 'index.js', compatibility_date: '2026-09-29' }),
+  );
+  const buildOutput = await prepareCfBuildOutput(built, 'account-id');
+  assert(buildOutput);
+  onTestFinished(() => buildOutput.dispose());
+  const { api } = fakeCloudflareApi(({ method, path, json }) => {
+    if (path.endsWith('/workers/scripts/site/deployments')) {
+      if (method === 'GET') {
         return {
-          ...cleanExit,
-          stdout: JSON.stringify({
-            deployments: [
-              {
-                id: writes.length ? 'other-deployment' : 'live-deployment',
-                versions: writes.at(-1) ?? [{ version_id: live, percentage: 100 }],
-              },
-            ],
-          }),
+          deployments: [
+            {
+              id: writes.length ? 'other-deployment' : 'live-deployment',
+              versions: writes.at(-1) ?? [{ version_id: live, percentage: 100 }],
+            },
+          ],
         };
       }
-      if (command === 'versions create') {
-        return { ...cleanExit, stdout: JSON.stringify({ versionId: candidate }) };
-      }
-      if (command === 'deployments create') {
-        const versions = JSON.parse(args[args.indexOf('--versions') + 1]) as typeof stagedTraffic;
-        writes.push(versions);
-        return { ...cleanExit, stdout: JSON.stringify({ id: 'void-staging', versions }) };
-      }
-      throw new Error(`Unexpected cf command: ${command}`);
-    },
+      const { versions } = json as { versions: typeof stagedTraffic };
+      writes.push(versions);
+      return { id: 'void-staging', versions };
+    }
+    if (method === 'GET' && path.endsWith('/workers/scripts/site/settings')) {
+      return { bindings: [] };
+    }
+    if (method === 'POST' && path.endsWith('/workers/workers/site/versions')) {
+      return { id: candidate, urls: [] };
+    }
+    return undefined;
   });
+  const runWrangler: DeployWranglerRun = (operation) => {
+    assert(isCloudflareWorkerOperation(operation));
+    return runCloudflareWorkerOperation(
+      { api, accountId: 'account-id', root, buildOutput },
+      operation,
+    );
+  };
 
   const result = await activateCloudflareVersionPrimitive({
     runWrangler,
@@ -1773,7 +1790,7 @@ it.each([
     });
     const [cloudflareDeployHelpers, cfVersionRunner] = await Promise.all([
       import('../../src/cli/deploy-cloudflare-helpers.ts'),
-      import('../../src/cli/cf-version-runner.ts'),
+      import('../../src/cli/cloudflare-worker-upload.ts'),
     ]);
     const connect = cloudflareDeployHelpers.connectCloudflareDeployAccount;
     const connectAccount = vi
@@ -9469,7 +9486,7 @@ describe('runCloudflareDeploy — framework artifact guard', () => {
     });
     const [helpers, versionRunner] = await Promise.all([
       import('../../src/cli/deploy-cloudflare-helpers.ts'),
-      import('../../src/cli/cf-version-runner.ts'),
+      import('../../src/cli/cloudflare-worker-upload.ts'),
     ]);
     const connect = helpers.connectCloudflareDeployAccount;
     const connectionSpy = vi.spyOn(helpers, 'connectCloudflareDeployAccount');
