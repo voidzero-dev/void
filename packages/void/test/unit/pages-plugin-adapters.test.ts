@@ -281,6 +281,7 @@ describe.each(adapters)('$name Pages plugin contract', (adapter) => {
         on(event: string, callback: (path: string) => Promise<void>) {
           return events.set(event, callback);
         },
+        close: async () => {},
       },
       environments: Object.fromEntries(
         ['client', 'void_worker'].map((name, index) => [
@@ -295,7 +296,7 @@ describe.each(adapters)('$name Pages plugin contract', (adapter) => {
           },
         ]),
       ),
-      config: { logger: { error: vi.fn() } },
+      config: { root, server: { watch: null }, logger: { error: vi.fn() } },
     });
 
     const added = write(`added.${adapter.extension}`);

@@ -33,7 +33,11 @@ function fakeServer() {
     getModuleById: (id: string) => ({ id }),
     invalidateModule: (mod: { id: string }) => invalidated.push(mod.id),
   };
-  const server = { watcher, environments: { client: { moduleGraph } } } as unknown as ViteDevServer;
+  const server = {
+    watcher: Object.assign(watcher, { close: async () => {} }),
+    environments: { client: { moduleGraph } },
+    config: { root: TMP, server: { watch: null }, logger: { error: () => {} } },
+  } as unknown as ViteDevServer;
   return { server, watcher, invalidated };
 }
 

@@ -27,14 +27,20 @@ function attach(server: ViteDevServer): ProjectWatch {
     invalidateProjectPages(normalizePath(config.root));
   };
   forget();
-  const notify = (change: ProjectChange) => {
+  // Settles once every listener has; the watcher ignores it, but callers driving events can wait.
+  const notify = async (change: ProjectChange): Promise<void> => {
+    const pending: Array<Promise<void>> = [];
     for (const listener of watch.listeners) {
       try {
-        listener(change)?.catch((error: unknown) => logListenerError(server, error));
+        const result = listener(change);
+        if (result) {
+          pending.push(result.catch((error: unknown) => logListenerError(server, error)));
+        }
       } catch (error) {
         logListenerError(server, error);
       }
     }
+    await Promise.all(pending);
   };
   // The project's caches are updated before any listener runs, so each one reads current files.
   for (const event of ['add', 'change', 'unlink'] as const) {
@@ -45,7 +51,7 @@ function attach(server: ViteDevServer): ProjectWatch {
       }
       invalidateSourceAnalysis(path);
       invalidateProjectPages(path);
-      notify({ event, path });
+      return notify({ event, path });
     });
   }
   for (const event of ['addDir', 'unlinkDir'] as const) {

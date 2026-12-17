@@ -87,8 +87,9 @@ function fakeDevServer(
   const logError = vi.fn();
   const modules = new Map(moduleIds.map((id) => [id, { id }]));
   const server = {
-    config: { logger: { error: logError } },
+    config: { root: tmpdir(), server: { watch: null }, logger: { error: logError } },
     watcher: {
+      close: async () => {},
       on(event: string, handler: (path: string) => Promise<void> | void) {
         handlers.set(event, [...(handlers.get(event) ?? []), handler]);
       },

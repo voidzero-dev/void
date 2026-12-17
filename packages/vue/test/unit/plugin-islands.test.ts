@@ -50,7 +50,8 @@ function setupPlugin(options?: { dev?: boolean }) {
     invalidateModule: () => {},
   };
   const mockServer = {
-    watcher,
+    watcher: Object.assign(watcher, { close: async () => {} }),
+    config: { root: TMP, server: { watch: null }, logger: { error: () => {} } },
     environments: { client: { moduleGraph: mockModuleGraph } },
     middlewares: { use: () => {} },
   };
