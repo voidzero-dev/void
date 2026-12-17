@@ -203,6 +203,7 @@ export async function prepareCloudflareFrameworkArtifact(options: {
             ...['js', 'mjs'].flatMap((ext) => [`__original.${ext}`, `__void_handlers.${ext}`]),
             '__void_isr*.mjs',
             '__void_migration_handler*.mjs',
+            '__void_runtime_entry*.mjs',
           ],
         }
       : {}),

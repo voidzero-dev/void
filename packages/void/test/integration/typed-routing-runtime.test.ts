@@ -52,6 +52,10 @@ describe('typed routing in generated Workers', () => {
         `export function GET(c) { return { path: c.req.path, original: c.originalUrl()?.pathname, rewritten: c.isRewritten(), public: c.env.PUBLIC, hidden: c.env.__VOID_PROXY_TOKEN }; }\n`,
       );
       await writeFile(
+        join(routes, 'identity.ts'),
+        `export function GET(c) { return { email: c.req.header('Void-Access-Email') ?? null }; }\n`,
+      );
+      await writeFile(
         join(routes, 'move.ts'),
         `export function GET(c) { return c.rewrite('/hello'); }\n`,
       );
@@ -311,7 +315,13 @@ renderPage.preamble = () => ${JSON.stringify(preambleScript)};`;
       ).toBe('saved');
       const missing = await runtime.dispatchFetch('https://app.test/unknown');
       expect(missing.status).toBe(404);
-      expect(missing.headers.get('X-Void-No-Match')).toBe('1');
+      // Outside a platform no dispatch reads the runtime's fallback signal, so it never leaves.
+      expect(missing.headers.has('X-Void-No-Match')).toBe(false);
+      // And nothing strips a forged identity in front of the Worker, so the Worker does.
+      const identity = await runtime.dispatchFetch('https://app.test/identity', {
+        headers: { 'Void-Access-Email': 'ceo@example.com' },
+      });
+      expect(await identity.json()).toEqual({ email: null });
       expect(await (await runtime.dispatchFetch('https://app.test/__void/ready')).json()).toEqual({
         ready: true,
       });

@@ -1,11 +1,13 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build } from 'vite';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vite-plus/test';
 import { compileRouteTable, compileWorkerEntry } from '../../src/router/compile.ts';
 import type { ScanResult } from '../../src/router/scan.ts';
+
+const realRuntimeEnv = fileURLToPath(new URL('../../src/runtime/env/runtime.ts', import.meta.url));
 
 /**
  * Manual trigger auth for `/__void/scheduled` and `/__void/queue` is fixed
@@ -32,7 +34,11 @@ async function buildWorker(name: string, dev: boolean): Promise<Worker> {
   await writeFile(join(cronsDir, 'sync.ts'), 'export default async () => {};\n');
   await writeFile(join(queuesDir, 'emails.ts'), 'export default async () => {};\n');
   const runtimeEnvPath = join(dir, 'runtime-env.ts');
-  await writeFile(runtimeEnvPath, 'export function withRuntimeEnv(_env, fn) { return fn(); }\n');
+  // The real one: it opens the request scope where the runtime's entry records credentials.
+  await writeFile(
+    runtimeEnvPath,
+    `export { withRuntimeEnv } from ${JSON.stringify(realRuntimeEnv)};\n`,
+  );
   const routeTablePath = join(dir, 'virtual-void-routes.ts');
   const workerPath = join(dir, 'worker.ts');
 

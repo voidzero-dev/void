@@ -89,7 +89,7 @@ Use the installation slug shown beside its name in `void platform list`. Install
 
 `upgrade --runtime-logs <full|minimal>` changes what runtime logs record; without it, upgrades keep the current setting. See [Choose what runtime logs record](../../guide/platform/installation/setup.md#runtime-logs).
 
-`upgrade --outbound <on|off>` turns the outbound network policy on or off, and `upgrade --outbound-deny <list>` replaces its deny list and turns it on. Without them, upgrades keep the current setting. See [Outbound network policy](../../guide/platform/administration/operations.md#outbound-network-policy).
+`upgrade --outbound <on|off>` turns the outbound network policy on or off, and `upgrade --outbound-deny <list>` replaces its deny list and turns it on. The policy also turns off Sandbox internet access. Without them, upgrades keep the current setting. See [Outbound network policy](../../guide/platform/administration/operations.md#outbound-network-policy).
 
 `upgrade --storage-location <hint|automatic>` changes the default location hint for new project R2 buckets. Omission keeps the current setting; `automatic` clears it. Existing buckets stay in place. See [Choose a default storage location](../../guide/platform/installation/setup.md#choose-a-default-storage-location).
 
@@ -126,7 +126,7 @@ Platform migrations only move forward. Void checks compatibility before updating
 
 An upgrade completes after the new Workers pass health checks. If rollout fails, Void attempts to restore the previous Workers. Retrying does not repeat completed migrations.
 
-For rollback, pass the earlier runtime directory with `--runtime`. If the installed version is a custom build, also supply its files with `--from-runtime`.
+For rollback, pass the earlier runtime directory with `--runtime`. If the installed version is a custom build, also supply its files with `--from-runtime`. Rollback refuses a runtime that would remove a safety guarantee the installation has, such as dispatch deleting forged [`Void-` headers](../headers.md#trust-levels); roll forward instead.
 
 Preview uninstall with `--plan`. By default, uninstall retains data. Use `--purge-data` to remove eligible data resources, or `--purge-resources` to remove installer-owned infrastructure as well. Zones, adopted resources, and external PostgreSQL are retained. The legacy `--keep-zone` flag has no effect.
 

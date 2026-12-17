@@ -30,7 +30,9 @@ export type SandboxControlResult =
         | 'runtime_budget'
         | 'unavailable'
         | 'snapshots'
-        | 'snapshot_unavailable';
+        | 'snapshot_unavailable'
+        | 'internet_disabled'
+        | 'redeploy';
     };
 
 type Entry = {

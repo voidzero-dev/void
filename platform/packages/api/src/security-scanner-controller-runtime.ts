@@ -22,8 +22,9 @@
 // deny, else a TLS client hangs ~8 s; scan code starts through stdin and a short argv;
 // nothing reads /run/cloudchamber.
 
-import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
+import { stripAtVoidEdge } from '@void/edge/void-header-strip';
 /// <reference path="./security-scanner-controller-modules.d.ts" />
+import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
 import runnerSource from 'void:security-scanner-runner-source';
 import { COPY_HEADER, COPY_HOST, runtimeCopyScriptName } from './security/runtime-copy-names.ts';
 
@@ -333,8 +334,10 @@ export class CopyOutbound extends WorkerEntrypoint<ControllerEnv, CopyOutboundPr
       return copyUnavailable('this controller has no copy namespace');
     }
     const url = new URL(request.url);
+    // Scans see what production dispatch forwards and returns.
     const headers = new Headers(request.headers);
     headers.delete(COPY_HEADER);
+    stripAtVoidEdge(headers, 'request');
     const target = new URL(`${url.pathname}${url.search}`, `https://${COPY_HOST}`);
     const init: RequestInit = {
       method: request.method,
@@ -353,6 +356,7 @@ export class CopyOutbound extends WorkerEntrypoint<ControllerEnv, CopyOutboundPr
       return copyUnavailable(error instanceof Error ? error.message.slice(0, 200) : 'error');
     }
     const out = new Response(response.body, response);
+    stripAtVoidEdge(out.headers, 'response');
     out.headers.set(COPY_HEADER, 'dispatched');
     return out;
   }

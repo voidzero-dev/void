@@ -23,8 +23,10 @@ import { readSecurityPlanCapCell, securityPlanCapSql } from './plan-caps.ts';
 import { installationZeroTrustProtects, readSecurityPolicyLenient } from './policy.ts';
 import {
   readSecurityProjectPolicyOverride,
+  SECURITY_NO_SOURCE_SKIP_REASON,
   SECURITY_NOT_SELECTED_SKIP_REASON,
   SECURITY_PROJECT_POLICY_SKIP_REASON,
+  securityProjectHasNoSource,
 } from './project-policy.ts';
 import { projectSecuritySettings, securityScans } from './schema.ts';
 import type { SecurityScanTrigger } from './schema.ts';
@@ -167,7 +169,7 @@ export async function readSecurityScanQueue(
 
 export type SecurityClaimOutcome =
   | Readonly<{ kind: 'claimed'; attempt: number; times: ReturnType<typeof securityScanTimes> }>
-  /** Ended at claim: `skipped:protected`, `skipped:project_policy`, `skipped:not_selected`, `skipped:backlog` or `canceled`. */
+  /** Ended at claim: `skipped:protected`, `skipped:project_policy`, `skipped:not_selected`, `skipped:no_source`, `skipped:backlog` or `canceled`. */
   | Readonly<{ kind: 'ended'; status: 'skipped' | 'canceled'; reason: string }>
   /** Another scan of the project is running; the row stays queued. */
   | Readonly<{ kind: 'busy' }>
@@ -232,6 +234,7 @@ export async function claimSecurityScan(
           publicRequestId: securityScans.public_request_id,
           firstQueuedAt: securityScans.first_queued_at,
           projectStatus: projects.status,
+          projectType: projects.type,
           suspended: users.suspended_reason,
         })
         .from(securityScans)
@@ -250,7 +253,13 @@ export async function claimSecurityScan(
       if (end) {
         await tx
           .update(securityScans)
-          .set({ status: end.status, status_reason: end.reason, finished_at: sql`now()` })
+          .set({
+            status: end.status,
+            status_reason: end.reason,
+            finished_at: sql`now()`,
+            // A static site's row no longer holds its staged input, even for an open request.
+            ...(end.reason === SECURITY_NO_SOURCE_SKIP_REASON ? { input_prefix: null } : {}),
+          })
           .where(and(eq(securityScans.id, input.scanId), eq(securityScans.status, 'queued')));
         return end;
       }
@@ -286,7 +295,8 @@ function ended(status: 'skipped' | 'canceled', reason: string) {
  * A deleting project or a suspended owner cancels; a 24 h wait skips (`backlog`). A
  * non-gate scan is skipped by the project rule `never` (M34), under `selected` when its
  * rule is not `always` (`not_selected`), or under `public` when the project is now
- * protected and its rule is not `always` (spec §5.4). Gate scans run (§5.5).
+ * protected and its rule is not `always` (spec §5.4). Gate scans run (§5.5). A static or
+ * SPA site's scan of any kind is skipped (`no_source`): it has no source code.
  */
 async function claimRefusal(
   tx: DbOrTx,
@@ -297,6 +307,7 @@ async function claimRefusal(
     publicRequestId: string | null;
     firstQueuedAt: string | null;
     projectStatus: string;
+    projectType: string;
     suspended: string | null;
   }>,
   now: number,
@@ -309,6 +320,10 @@ async function claimRefusal(
   }
   if (row.firstQueuedAt !== null && now - Date.parse(row.firstQueuedAt) > MAX_QUEUE_WAIT_MS) {
     return ended('skipped', 'backlog');
+  }
+  // Queued before the project went static, or before static sites were left out.
+  if (securityProjectHasNoSource(row.projectType)) {
+    return ended('skipped', SECURITY_NO_SOURCE_SKIP_REASON);
   }
   // A fallback of a gate scan (M26) runs for the same public request.
   if (row.trigger === 'gate' || (row.trigger === 'fallback' && row.publicRequestId !== null)) {

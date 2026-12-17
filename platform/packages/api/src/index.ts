@@ -92,6 +92,7 @@ import { platformAppAccess, platformAppAccessTurnOff } from './platform-app-acce
 import { platformDomainActivation } from './platform-domain-activation.ts';
 import { platformDomainPreflight } from './platform-domain-preflight.ts';
 import { getPlatformApiUrl, getPlatformDisplayName } from './platform-identity.ts';
+import { hasInstallerProbe } from './platform-probe.ts';
 import { processPlatformQueue } from './platform-queue.ts';
 import { tryActivateDomain } from './provisioning/activate-domain.ts';
 import { reconcileProjectCleanupJobs, reapExpiredPreviews } from './provisioning/cleanup.ts';
@@ -235,11 +236,8 @@ const app = new Hono<ApiEnv>()
   // Lifecycle disablement lives in installation-owned KV, so it also gates
   // workers.dev without mutating a reusable Worker script name.
   .use('*', async (context, next) => {
-    const healthProbeToken = context.env.PLATFORM_HEALTH_PROBE_TOKEN;
     const installerProbe =
-      healthProbeToken !== undefined &&
-      healthProbeToken !== '' &&
-      context.req.header('X-Void-Platform-Probe') === healthProbeToken &&
+      hasInstallerProbe(context.req.raw, context.env) &&
       (context.req.path === '/health' ||
         context.req.path === '/.well-known/void-platform' ||
         context.req.path === '/internal/platform/sandbox-drain' ||
@@ -439,10 +437,8 @@ const app = new Hono<ApiEnv>()
   .post('/internal/platform/domain-preflight', platformDomainPreflight)
   .post('/internal/platform/domain-activate', platformDomainActivation)
   .post('/internal/platform/email-bootstrap', async (context) => {
-    const healthProbeToken = context.env.PLATFORM_HEALTH_PROBE_TOKEN;
     if (
-      !healthProbeToken ||
-      context.req.header('X-Void-Platform-Probe') !== healthProbeToken ||
+      !hasInstallerProbe(context.req.raw, context.env) ||
       !context.env.PLATFORM_INSTALLATION_ID ||
       !getPlatformCapabilities(context.env).email
     ) {
@@ -519,8 +515,7 @@ const app = new Hono<ApiEnv>()
     }
   })
   .get('/internal/platform/sandbox-drain', async (context) => {
-    const healthProbeToken = context.env.PLATFORM_HEALTH_PROBE_TOKEN;
-    if (!healthProbeToken || context.req.header('X-Void-Platform-Probe') !== healthProbeToken) {
+    if (!hasInstallerProbe(context.req.raw, context.env)) {
       return context.json({ error: 'not found' }, 404);
     }
     try {
@@ -539,8 +534,7 @@ const app = new Hono<ApiEnv>()
     }
   })
   .get('/__void/platform/deployment-execution', async (context) => {
-    const token = context.env.PLATFORM_HEALTH_PROBE_TOKEN;
-    if (!token || context.req.header('X-Void-Platform-Probe') !== token) {
+    if (!hasInstallerProbe(context.req.raw, context.env)) {
       return context.json({ error: 'not found' }, 404);
     }
     return context.json(

@@ -46,6 +46,7 @@ import {
   securityBindings,
   securityOff,
   setProjectRule,
+  setProjectType,
   storedLiveProject,
   storedSecurityPolicy,
 } from './security-fixtures.ts';
@@ -420,6 +421,39 @@ describe('operator security routes', () => {
       error: 'security_not_in_scope',
       message: 'other-app is not scanned: the platform scans selected projects only.',
     });
+  });
+
+  it('refuses the Always rule and a rescan for a static or SPA site', async () => {
+    await saveSecurityPolicy(env, {
+      mode: 'selected',
+      revision: 3,
+      entitlement: freshEntitlement(),
+    });
+    const { project } = await storedLiveProject(env, 'docs-site');
+    await setProjectType(env, project.id, 'spa');
+    const reason = 'docs-site is not scanned: a static or SPA site has no source code to scan.';
+    for (const body of [{ override: 'always' }, { override: 'always', dryRun: true }]) {
+      const rule = await call(`/projects/${project.id}/security/policy`, { body });
+      expect(rule).toMatchObject({
+        status: 409,
+        body: {
+          error: 'security_not_in_scope',
+          message:
+            'docs-site is a static or SPA site with no source code to scan, so its rule cannot be Always.',
+        },
+      });
+    }
+    expect(
+      await call(`/projects/${project.id}/security/policy`, { body: { override: 'never' } }),
+    ).toMatchObject({ status: 200 });
+    // An Always rule saved earlier does not make it scanned either.
+    await setProjectRule(env, project.id, 'always');
+    const rescan = await call(`/projects/${project.id}/security/scans`, { body: {} });
+    expect(rescan).toMatchObject({
+      status: 409,
+      body: { error: 'security_not_in_scope', message: reason },
+    });
+    expect(await env.db.select().from(securityScans)).toEqual([]);
   });
 
   it('rescans a project chosen after it deployed under Selected projects only', async () => {

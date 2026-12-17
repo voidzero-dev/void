@@ -148,12 +148,26 @@ describe('platform runtime manifest', () => {
         safetyProtocols: { sandboxDrain: 4 },
       }),
     ).toThrow('safetyProtocols.sandboxDrain must be 0, 1, 2, or 3');
+    expect(() =>
+      parsePlatformRuntimeManifest({
+        ...manifest,
+        safetyProtocols: { sandboxDrain: 3, headerStrip: 2 },
+      }),
+    ).toThrow('safetyProtocols.headerStrip must be 0 or 1');
+    // Runtimes released before the Void header strip declare only `sandboxDrain`.
+    expect(
+      parsePlatformRuntimeManifest({ ...manifest, safetyProtocols: { sandboxDrain: 3 } })
+        .safetyProtocols,
+    ).toEqual({ sandboxDrain: 3, headerStrip: 0 });
     const { usageProtocolVersion: _usageProtocolVersion, ...legacy } = manifest;
     expect(parsePlatformRuntimeManifest(legacy).usageProtocolVersion).toBe(0);
     const { assets: _assets, ...legacyAssets } = manifest;
     expect(parsePlatformRuntimeManifest(legacyAssets).assets).toBeUndefined();
     const { safetyProtocols: _safetyProtocols, ...legacySafety } = manifest;
-    expect(parsePlatformRuntimeManifest(legacySafety).safetyProtocols).toEqual({ sandboxDrain: 0 });
+    expect(parsePlatformRuntimeManifest(legacySafety).safetyProtocols).toEqual({
+      sandboxDrain: 0,
+      headerStrip: 0,
+    });
     const { emailGateway: _gateway, ...fourArtifacts } = manifest.artifacts;
     const { emailProtocolVersion: _emailProtocolVersion, ...preEmailRuntime } = manifest;
     expect(() => parsePlatformRuntimeManifest(preEmailRuntime)).toThrow(

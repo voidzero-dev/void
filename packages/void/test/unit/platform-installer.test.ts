@@ -5730,6 +5730,40 @@ describe('platform installer', () => {
     });
   });
 
+  // Record 0103: the new API deploys projects trusting dispatch to strip asserted headers, so
+  // nothing may deploy or serve while the old dispatch still runs.
+  it('pauses traffic for an upgrade that crosses the Void header strip', async () => {
+    const { secrets, upgradedPlan, upgradeClient, upgraded } = await upgradedPlatform();
+    expect(upgraded.manifest.safetyProtocols.headerStrip).toBe(1);
+    const beforeStrip = {
+      ...upgraded.manifest,
+      safetyProtocols: { ...upgraded.manifest.safetyProtocols, headerStrip: 0 as const },
+    };
+    const events: Array<string> = [];
+    const result = await installPlatform(upgradedPlan, secrets, beforeStrip, {
+      acquireDatabaseLifecycleLock,
+      claimDatabase,
+      client: {
+        ...upgradeClient,
+        putKvValue: async (_account, _namespace, key) => {
+          events.push(`put:${key}`);
+        },
+      },
+      deployWorker: async (config) => {
+        events.push(`deploy:${String(config.name)}`);
+      },
+      prepareDatabase,
+      revalidateBeforeWorkerDeploy: async () => {},
+      runtime: resolvePlatformRuntime(getPlatformRuntimeDirectory()),
+      verifyHealth: async () => {},
+    });
+
+    const pause = events.indexOf(`put:${PLATFORM_DISABLED_KEY}`);
+    expect(pause).toBeGreaterThan(-1);
+    expect(pause).toBeLessThan(events.findIndex((event) => event.startsWith('deploy:')));
+    expect(result.manifest.safetyProtocols.headerStrip).toBe(1);
+  });
+
   it('resumes an interrupted Worker secret rotation and commits the next one', async () => {
     const {
       directory,
@@ -5851,7 +5885,7 @@ describe('platform installer', () => {
       resumedWorkerSecrets,
       {
         ...sourceManifest,
-        safetyProtocols: { sandboxDrain: 0 },
+        safetyProtocols: { sandboxDrain: 0, headerStrip: 0 },
         steps: interruptedManifest.steps,
       },
       {
@@ -5881,7 +5915,7 @@ describe('platform installer', () => {
       },
     );
     expect(emptyCoreUpgrade.waitingForSandboxDrain).toBe(false);
-    expect(emptyCoreUpgrade.manifest.safetyProtocols).toEqual({ sandboxDrain: 3 });
+    expect(emptyCoreUpgrade.manifest.safetyProtocols).toEqual({ sandboxDrain: 3, headerStrip: 1 });
     expect(emptyCoreUpgrade.manifest.deployment).toMatchObject({
       schemaVersion: 3,
       authentication: { configurable: true, providers: ['google', 'oidc'] },
@@ -5958,7 +5992,7 @@ describe('platform installer', () => {
     const waitingForSandboxDrain = await installPlatform(
       upgradedPlan,
       secrets,
-      { ...sourceManifest, safetyProtocols: { sandboxDrain: 0 } },
+      { ...sourceManifest, safetyProtocols: { sandboxDrain: 0, headerStrip: 0 } },
       {
         acquireDatabaseLifecycleLock,
         claimDatabase,
@@ -6209,7 +6243,7 @@ describe('platform installer', () => {
                     : database,
                 safetyProtocols:
                   reason === 'unsupported Sandbox protocol'
-                    ? { sandboxDrain: 0 }
+                    ? { sandboxDrain: 0, headerStrip: 1 }
                     : runtime.manifest.safetyProtocols,
               },
             },
@@ -6779,7 +6813,7 @@ describe('platform installer', () => {
     const { secrets, upgradedPlan, upgradeClient, upgraded } = await upgradedPlatform();
     const legacyDisabled = {
       ...setInstallationDesiredState(upgraded.manifest, 'disabled', '2026-09-14T00:00:03.500Z'),
-      safetyProtocols: { sandboxDrain: 0 as const },
+      safetyProtocols: { sandboxDrain: 0 as const, headerStrip: 0 as const },
       status: 'disabled' as const,
     };
     const disabledLegacyUpgrade = await installPlatform(upgradedPlan, secrets, legacyDisabled, {

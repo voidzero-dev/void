@@ -1,13 +1,12 @@
 import { normalizeApplicationDomain } from '@void/platform';
 import type { Context } from 'hono';
 import type { ApiEnv } from './env.ts';
+import { hasInstallerProbe } from './platform-probe.ts';
 
 /** Verify the deployed credential without exporting it or changing any application cache entry. */
 export async function platformDomainPreflight(context: Context<ApiEnv>): Promise<Response> {
-  const token = context.env.PLATFORM_HEALTH_PROBE_TOKEN;
   if (
-    !token ||
-    context.req.header('X-Void-Platform-Probe') !== token ||
+    !hasInstallerProbe(context.req.raw, context.env) ||
     !context.env.PLATFORM_APPLICATION ||
     !context.env.PLATFORM_INSTALLATION_ID
   ) {

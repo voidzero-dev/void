@@ -26,7 +26,7 @@ import { prepareSecurityScanInput } from '../../src/security/input/prepare.ts';
 import { resolveSecurityFinding } from '../../src/security/project-findings.ts';
 import { bypassPublicRequest, recheckPublicRequest } from '../../src/security/public-gate-flow.ts';
 import { blobWorkerModule } from '../../src/worker-upload.ts';
-import { clearTables, setupEnv, teardownEnv } from './helpers.ts';
+import { clearTables, createTestDeployment, setupEnv, teardownEnv } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
 import {
   freshEntitlement,
@@ -36,6 +36,7 @@ import {
   scanResult,
   schedulerStub,
   securityBindings,
+  setProjectType,
 } from './security-fixtures.ts';
 import {
   askPublic as ask,
@@ -194,84 +195,62 @@ describe('public gate (I6)', () => {
     expect((await ztRow(s)).desired_protected).toBe(true);
   });
 
-  it('gate-scans a static site with no scan yet: its code is its assets', async () => {
+  it('a static or SPA site goes public with no scan: it has no source code', async () => {
     const s = await setup();
-    await env.db
-      .update(deployments)
-      .set({ manifest: JSON.stringify({ version: 3, type: 'static', bindings: {} }) })
-      .where(eq(deployments.id, s.deployment.id));
-    expect((await ask(s)).publicRequest?.state).toBe('waiting_scan');
-    expect(await gateScans(s)).toMatchObject([
-      { trigger: 'gate', status: 'queued', input_r2_key: null, input_prefix: null },
-    ]);
+    await setProjectType(env, s.project.id, 'static');
+    const asked = await ask(s);
+    expect(asked.held).toBe(false);
+    expect((await ztRow(s)).desired_protected).toBe(false);
+    expect(await gateScans(s)).toEqual([]);
+  });
+
+  it('a static site that is deploying waits until the deploy settles', async () => {
+    const s = await setup();
+    await setProjectType(env, s.project.id, 'static');
+    // The deploy may make it a Worker app: its route can switch before the type does.
+    const next = await createTestDeployment(env.db, s.project.id, 'pending');
+    await env.db.update(deployments).set({ status: 'cutover' }).where(eq(deployments.id, next.id));
+    expect((await ask(s)).publicRequest).toMatchObject({
+      state: 'waiting_scan',
+      held_reason: 'deployment_moving',
+    });
+    expect((await ztRow(s)).desired_protected).toBe(true);
+    // It went live as a static site again: the request passes with no scan.
+    await env.db.update(deployments).set({ status: 'live' }).where(eq(deployments.id, next.id));
+    expect((await recheckPublicRequest(s.platform, env.db, s.project.id))?.state).toBe('passed');
+    expect(await gateScans(s)).toEqual([]);
+  });
+
+  it('a static site with admin approval waits for the approval only', async () => {
+    const s = await setupGate(env, { zeroTrust: { publicApproval: 'admin' } });
+    await setProjectType(env, s.project.id, 'spa');
+    expect((await ask(s)).publicRequest).toMatchObject({
+      state: 'waiting_approval',
+      held_reason: 'approval',
+    });
+    expect(await gateScans(s)).toEqual([]);
     expect((await ztRow(s)).desired_protected).toBe(true);
   });
 
-  it.each([
-    ['a static site scans its assets again', true],
-    ['a Worker with its bundle still needs a deploy', false],
-  ])('a scan that ended input_missing before the fix: %s', async (_name, assetsOnly) => {
+  it('an open request of a project that turned static passes at the next re-check', async () => {
     const s = await setup();
-    await env.db
-      .update(deployments)
-      .set(
-        assetsOnly
-          ? { manifest: JSON.stringify({ version: 3, type: 'static', bindings: {} }) }
-          : { bundle_stored: true },
-      )
-      .where(eq(deployments.id, s.deployment.id));
-    await endedScan(s, 'ss_missing', { failure_cause: 'project', status_reason: 'input_missing' });
-    const held = assetsOnly ? 'held_no_result' : 'needs_deploy';
-    expect((await ask(s)).publicRequest?.state).toBe(held);
-    expect((await ask(s)).publicRequest?.state).toBe(assetsOnly ? 'waiting_scan' : held);
-    expect((await gateScans(s)).filter((scan) => scan.status === 'queued')).toMatchObject(
-      assetsOnly ? [{ trigger: 'gate', input_r2_key: null, input_prefix: null }] : [],
-    );
+    expect((await ask(s)).publicRequest?.state).toBe('needs_deploy');
+    await setProjectType(env, s.project.id, 'static');
+    expect((await recheckPublicRequest(s.platform, env.db, s.project.id))?.state).toBe('passed');
+    expect((await ztRow(s)).desired_protected).toBe(false);
+    expect(await gateScans(s)).toEqual([]);
   });
 
-  it('a static site whose open request holds its staged input scans its assets again', async () => {
+  it('a Worker scan that ended input_missing still needs a deploy', async () => {
     const s = await setup();
     await env.db
       .update(deployments)
-      .set({ manifest: JSON.stringify({ version: 3, type: 'static', bindings: {} }) })
+      .set({ bundle_stored: true })
       .where(eq(deployments.id, s.deployment.id));
-    // A queued static deploy keeps a staged input with no modules.
-    const prefix = await stageDeploymentInput(env, s.project.id, s.deployment.id, {});
-    await insertRunningScan(env, 'ss_deploy', s.project.id, s.deployment.id, {
-      input_prefix: prefix,
-    });
-    expect((await ask(s)).publicRequest?.state).toBe('waiting_scan');
-    // The deploy scan then ends as it did before static sites were read.
-    await env.db
-      .update(securityScans)
-      .set({ status: 'failed', status_reason: 'input_missing', failure_cause: 'project' })
-      .where(eq(securityScans.id, 'ss_deploy'));
-    expect((await recheckPublicRequest(s.platform, env.db, s.project.id))?.state).toBe(
-      'held_no_result',
-    );
-    expect((await ask(s)).publicRequest?.state).toBe('waiting_scan');
-    const [retry] = (await gateScans(s)).filter((scan) => scan.status === 'queued');
-    expect(retry).toMatchObject({ trigger: 'gate', input_prefix: prefix });
-    await env.db
-      .update(securityScans)
-      .set({
-        status: 'running',
-        attempt: 1,
-        engine: 'void_loop',
-        model_used: '@cf/test/model',
-        lease_until: new Date(Date.now() + 60 * 60_000).toISOString(),
-        started_at: new Date().toISOString(),
-      })
-      .where(eq(securityScans.id, retry.id));
-    expect(await prepareSecurityScanInput(s.platform, env.db, retry.id, 1)).not.toBeNull();
-    expect(await gateScans(s)).toContainEqual(
-      expect.objectContaining({
-        id: retry.id,
-        status: 'running',
-        input_prefix: null,
-        input_r2_key: securityScanInputPrefix(s.project.id, s.deployment.id),
-      }),
-    );
+    await endedScan(s, 'ss_missing', { failure_cause: 'project', status_reason: 'input_missing' });
+    expect((await ask(s)).publicRequest?.state).toBe('needs_deploy');
+    expect((await ask(s)).publicRequest?.state).toBe('needs_deploy');
+    expect((await gateScans(s)).filter((scan) => scan.status === 'queued')).toEqual([]);
   });
 
   it('a failed scan is no pass: asking again queues one new gate scan (I10)', async () => {

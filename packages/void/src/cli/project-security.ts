@@ -297,6 +297,9 @@ export function scanStatusCopy(status: ProjectSecurityStatus, projectId?: string
       if (reason === 'not_selected') {
         return 'Not scanned: the platform scans selected projects only.';
       }
+      if (reason === 'no_source') {
+        return 'Not scanned: a static or SPA site has no source code to scan.';
+      }
       return `Not scanned (${reason}).`;
     default:
       return null;

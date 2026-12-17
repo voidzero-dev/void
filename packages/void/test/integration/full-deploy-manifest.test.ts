@@ -111,6 +111,23 @@ type Captured = {
 
 // Every static asset is reported as present, so only Worker modules are uploaded. The platform
 // keeps original sources unless `originalSources` is false (a platform from before them).
+/**
+ * A framework-mode deploy wraps the shared built Worker in place, as it always wraps a framework
+ * Worker. Puts the Void build back once the test finishes, for the tests that deploy it as a Void
+ * app.
+ */
+function restoreBuiltWorkerAfterTest(): void {
+  const dist = resolveDistDir(fixture);
+  const workerDir = join(dist, resolveWorkerDirName(dist));
+  const backup = `${workerDir}.backup`;
+  cpSync(workerDir, backup, { recursive: true });
+  onTestFinished(() => {
+    rmSync(workerDir, { recursive: true, force: true });
+    cpSync(backup, workerDir, { recursive: true });
+    rmSync(backup, { recursive: true, force: true });
+  });
+}
+
 function installPlatformMocks(
   role: ProjectRole = 'owner',
   { originalSources = true }: { originalSources?: boolean } = {},
@@ -440,6 +457,7 @@ export default { plugins: [voidPlugin()], build: { manifest: false } };`,
   it('suppresses manifest.pages in framework mode (Class-A framework forced via detectFramework)', async () => {
     // The vinext-pages preset uses the same dist layout as this Void build.
     mockDetectFramework.mockReturnValue({ name: 'vinext-pages', class: 'a' });
+    restoreBuiltWorkerAfterTest();
     const captured = installPlatformMocks();
 
     await runDeploy(fixture, { skipBuild: true });
@@ -447,6 +465,8 @@ export default { plugins: [voidPlugin()], build: { manifest: false } };`,
     expect(captured.finalizeBody).not.toBeNull();
     expect(captured.finalizeBody!.manifest).toBeDefined();
     expect(captured.finalizeBody!.manifest?.pages).toBeUndefined();
+    // Every framework Worker is wrapped, so the wrapper takes credentials and answers readiness.
+    expect(captured.finalizeBody!.manifest).toMatchObject({ workerReadiness: true });
   });
 
   it('sends custom inference.bindings names in the manifest bindings', async () => {
@@ -481,6 +501,9 @@ export default { plugins: [voidPlugin()], build: { manifest: false } };`,
     'includes configured worker.vars and HTTPS policy in the %s deployment request',
     async (_, detected) => {
       mockDetectFramework.mockReturnValue(detected);
+      if (detected) {
+        restoreBuiltWorkerAfterTest();
+      }
       const configPath = join(fixture, 'void.config.ts');
       const original = await readFile(configPath, 'utf8');
       const dotenvPath = join(fixture, '.env');

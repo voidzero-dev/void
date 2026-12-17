@@ -82,6 +82,7 @@ async function readiness(entry: string, env: Record<string, unknown>): Promise<R
     '__voidHandleInternalRoute',
     '__voidCollectPrerenderPaths',
     '__voidRenderStaticNotFound',
+    '__voidDevAuth',
     `return (${source});`,
   )(
     createWorkerFetch,
@@ -93,6 +94,7 @@ async function readiness(entry: string, env: Record<string, unknown>): Promise<R
     async () => null,
     async () => [],
     async () => new Response(null, { status: 204 }),
+    undefined,
   ) as ReturnType<typeof createWorkerFetch>;
   return fetch(
     new Request('https://app.test/__void/ready', {

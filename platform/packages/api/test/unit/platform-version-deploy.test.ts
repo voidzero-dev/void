@@ -35,7 +35,16 @@ describe('hosted platform version', () => {
     ]);
   });
 
-  it.each(['dispatch', 'proxy', 'tail', 'dashboard'])('leaves the %s deploy unchanged', (name) => {
+  // `worker rollback dispatch` refuses untagged versions, which predate the Void header strip.
+  it('tags the dispatch deploy with the release version', () => {
+    expect(platformVersionDeployArgs(workerDirectory('dispatch'), false, '0.23.0')).toEqual([
+      '--tag',
+      '0.23.0',
+    ]);
+    expect(platformVersionDeployArgs(workerDirectory('dispatch'), true, '0.23.0')).toEqual([]);
+  });
+
+  it.each(['proxy', 'tail', 'dashboard'])('leaves the %s deploy unchanged', (name) => {
     expect(platformVersionDeployArgs(workerDirectory(name), false, '0.23.0')).toEqual([]);
   });
 

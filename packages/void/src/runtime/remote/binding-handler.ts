@@ -55,21 +55,13 @@ function r2DeleteKeys(body: { key?: string; keys?: Array<string> }): Array<strin
  * Deployed user workers expose this so the proxy can dispatch D1/KV/R2 operations
  * via Workers for Platforms instead of the Cloudflare REST API (~1-5ms vs ~50-200ms).
  *
- * Authenticated via `x-void-internal` header against `env.__VOID_PROXY_TOKEN`.
+ * The caller admits only requests that proved the project token (`__VOID_PROXY_TOKEN`) at the
+ * runtime's entry, which deleted the header before app code ran (record 0103).
  * Response formats match the proxy's REST API responses, so ProxyClient
  * handles both paths.
  */
 export function createBindingHandler(env: Record<string, unknown>): Hono {
   const app = new Hono();
-
-  app.use('*', async (c, next) => {
-    const token = c.req.header('x-void-internal');
-    const expected = env.__VOID_PROXY_TOKEN as string | undefined;
-    if (!token || !expected || token !== expected) {
-      return c.json({ error: 'unauthorized' }, 403);
-    }
-    await next();
-  });
 
   // --- D1 ---
 

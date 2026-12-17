@@ -365,4 +365,22 @@ describe('void project security output', () => {
       'Not scanned: the platform scans selected projects only.',
     );
   });
+
+  it('explains that a static or SPA site is not scanned', () => {
+    const policy = {
+      mode: 'all',
+      applies: false,
+      reason: 'a static or SPA site has no source code to scan',
+      publicGate: false,
+      override: 'inherit' as const,
+    };
+    const lastScan = scanSummary({ status: 'skipped', statusReason: 'no_source' });
+    const lines = formatStatus('acme-docs', securityStatus({ policy, lastScan }));
+    expect(lines.find((text) => text.startsWith('  Policy'))).toBe(
+      '  Policy     does not apply: a static or SPA site has no source code to scan',
+    );
+    expect(scanStatusCopy(securityStatus({ policy, lastScan }))).toBe(
+      'Not scanned: a static or SPA site has no source code to scan.',
+    );
+  });
 });

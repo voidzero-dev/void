@@ -1,6 +1,7 @@
 import {
   createPlatformDeploymentManifest,
   createPlatformInstallationManifest,
+  parsePlatformInstallationManifest,
 } from '@void/platform';
 import type { PlatformRuntime, PlatformRuntimeMigration } from '@void/platform/installer';
 import { describe, expect, it } from 'vite-plus/test';
@@ -25,6 +26,7 @@ function runtime(input: {
   migrations: ReadonlyArray<PlatformRuntimeMigration>;
   platformVersion: string;
   rollbackSafeFrom?: ReadonlyArray<{ platformVersion: string; schemaDigest: string }>;
+  headerStrip?: 0 | 1;
   safety?: 0 | 1;
   schemaDigest: string;
   usageProtocolVersion?: 0 | 1 | 2;
@@ -42,7 +44,7 @@ function runtime(input: {
         schemaDigest: input.schemaDigest,
       },
       platformVersion: input.platformVersion,
-      safetyProtocols: { sandboxDrain: input.safety ?? 1 },
+      safetyProtocols: { sandboxDrain: input.safety ?? 1, headerStrip: input.headerStrip ?? 0 },
       schemaVersion: 2,
       sourceRevision: null,
       usageProtocolVersion: input.usageProtocolVersion ?? 1,
@@ -431,10 +433,18 @@ describe('platform post-success rollback', () => {
     });
 
     expect(() =>
-      assertPlatformRuntimeSafety(legacy.manifest, { sandboxDrain: 0 }, { sandboxDrain: 1 }),
+      assertPlatformRuntimeSafety(
+        legacy.manifest,
+        { sandboxDrain: 0, headerStrip: 0 },
+        { sandboxDrain: 1 },
+      ),
     ).toThrow('Refusing to upload or activate');
     expect(() =>
-      assertPlatformRuntimeSafety(legacy.manifest, { sandboxDrain: 1 }, { sandboxDrain: 0 }),
+      assertPlatformRuntimeSafety(
+        legacy.manifest,
+        { sandboxDrain: 1, headerStrip: 0 },
+        { sandboxDrain: 0 },
+      ),
     ).toThrow('sandbox-drain safety protocol');
 
     const drainWithoutAdmissionBarrier = runtime({
@@ -447,9 +457,74 @@ describe('platform post-success rollback', () => {
     expect(() =>
       assertPlatformRuntimeSafety(
         drainWithoutAdmissionBarrier.manifest,
-        { sandboxDrain: 1 },
+        { sandboxDrain: 1, headerStrip: 0 },
         { sandboxDrain: 2 },
       ),
     ).toThrow('Refusing to upload or activate');
+  });
+
+  // Record 0103: projects deployed after the strip trust dispatch to have removed forged
+  // `Void-*` headers, so no runtime whose dispatch doesn't strip may replace it.
+  it('refuses a runtime below the installed Void header strip', () => {
+    const target = runtime({
+      digest: 'a'.repeat(64),
+      migrations: [firstMigration],
+      platformVersion: '1.0.0',
+      schemaDigest: 'c'.repeat(64),
+    });
+    const source = runtime({
+      digest: 'b'.repeat(64),
+      headerStrip: 1,
+      migrations: [firstMigration],
+      platformVersion: '1.1.0',
+      rollbackSafeFrom: [{ platformVersion: '1.0.0', schemaDigest: 'c'.repeat(64) }],
+      schemaDigest: 'c'.repeat(64),
+    });
+    const installation = installed(source);
+
+    expect(() => assertPlatformRollbackCompatibility(installation, target, source)).toThrow(
+      'Roll forward with `void platform upgrade` instead',
+    );
+    expect(() =>
+      assertPlatformRuntimeSafety(target.manifest, installation.safetyProtocols),
+    ).toThrow('predates dispatch stripping forged Void- headers');
+    const stripping = {
+      ...target,
+      manifest: {
+        ...target.manifest,
+        safetyProtocols: { sandboxDrain: 1, headerStrip: 1 } as const,
+      },
+    };
+    expect(() =>
+      assertPlatformRollbackCompatibility(installation, stripping, source),
+    ).not.toThrow();
+  });
+
+  it('refuses a runtime below the source runtime header strip when an older CLI dropped the field', () => {
+    const target = runtime({
+      digest: 'a'.repeat(64),
+      migrations: [firstMigration],
+      platformVersion: '1.0.0',
+      schemaDigest: 'c'.repeat(64),
+    });
+    const source = runtime({
+      digest: 'b'.repeat(64),
+      headerStrip: 1,
+      migrations: [firstMigration],
+      platformVersion: '1.1.0',
+      rollbackSafeFrom: [{ platformVersion: '1.0.0', schemaDigest: 'c'.repeat(64) }],
+      schemaDigest: 'c'.repeat(64),
+    });
+    // An admin CLI from before the field rewrote the checkpoint without it.
+    const checkpoint = installed(source);
+    const installation = parsePlatformInstallationManifest({
+      ...checkpoint,
+      safetyProtocols: { sandboxDrain: checkpoint.safetyProtocols.sandboxDrain },
+    });
+    expect(installation.safetyProtocols.headerStrip).toBe(0);
+
+    expect(() => assertPlatformRollbackCompatibility(installation, target, source)).toThrow(
+      'predates dispatch stripping forged Void- headers',
+    );
   });
 });

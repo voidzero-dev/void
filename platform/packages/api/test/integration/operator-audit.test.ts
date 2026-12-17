@@ -77,7 +77,13 @@ function cloudflareWorkerStub(failScript?: string) {
     if (url.endsWith('/versions')) {
       return Response.json({
         success: true,
-        result: { items: [{ id: 'previous' }, { id: 'current' }] },
+        // Dispatch rollbacks need a release tag (record 0103's rollback floor).
+        result: {
+          items: [
+            { id: 'previous', annotations: { 'workers/tag': '1.18.0' } },
+            { id: 'current', annotations: { 'workers/tag': '1.18.0' } },
+          ],
+        },
       });
     }
     if (url.endsWith('/deployments')) {

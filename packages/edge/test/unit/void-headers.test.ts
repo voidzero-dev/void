@@ -31,6 +31,12 @@ function namesOf(spec: VoidHeaderSpec): Array<string> {
 }
 
 const registered = new Set(specs.flatMap(namesOf));
+/**
+ * An asserted and a credential name no entry will use. Tests may spell them to prove that a prefix
+ * rule, not a list of names, strips a header Void hasn't registered yet. Production code still may
+ * not.
+ */
+const UNREGISTERED_TEST_HEADERS = new Set(['void-future', 'x-void-auth-future']);
 const enforced = new Set(specs.filter((spec) => spec.level !== 'standard').flatMap(namesOf));
 
 const HEADER_METHODS = new Set(['get', 'set', 'has', 'delete', 'append', 'getAll', 'header']);
@@ -126,7 +132,9 @@ function scan(file: string, production: boolean, text: string) {
       const found = production
         ? [...piece.matchAll(ENFORCED_ANYWHERE), ...piece.matchAll(CANONICAL_ANYWHERE)]
         : [...piece.matchAll(CANONICAL_ANYWHERE)].filter(
-            (match) => !registered.has(match[0].toLowerCase()),
+            (match) =>
+              !registered.has(match[0].toLowerCase()) &&
+              !UNREGISTERED_TEST_HEADERS.has(match[0].toLowerCase()),
           );
       for (const match of found) {
         names.add(match[0]);

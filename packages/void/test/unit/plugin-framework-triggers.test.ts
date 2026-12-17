@@ -1,4 +1,6 @@
 import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { createServer as createHttpServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -445,8 +447,9 @@ export default (controller, env) => env.run();`,
         expect(await response?.json()).toEqual(
           authorized ? { ok: true } : { error: 'unauthorized' },
         );
+        // A refused request's body is invalid JSON, so a 401 rather than a parse error shows that
+        // the token was checked first.
         expect(run).toHaveBeenCalledTimes(authorized ? 1 : 0);
-        expect(request.bodyUsed).toBe(authorized);
       }
     },
   );
@@ -519,6 +522,57 @@ export default (controller, env) => env.run();`,
     } finally {
       await server.close();
     }
+  });
+
+  it('deletes Void credentials from every dev request the triggers do not answer', async () => {
+    const root = createTempRoot();
+    const server = await createServer({
+      root,
+      configFile: false,
+      logLevel: 'silent',
+      optimizeDeps: { noDiscovery: true },
+      server: { middlewareMode: true, ws: false, watch: null },
+      plugins: [
+        frameworkTriggersPlugin(root, { devTriggerToken: 'tk' }),
+        // Stands in for the framework: answers with the credentials it received.
+        {
+          name: 'framework',
+          configureServer(vite) {
+            vite.middlewares.use((req, res) => {
+              const raw = req.rawHeaders.filter((_, index) => index % 2 === 0);
+              res.end(JSON.stringify({ headers: Object.keys(req.headers), raw }));
+            });
+          },
+        },
+      ],
+    });
+    const http = createHttpServer(server.middlewares);
+    await new Promise<void>((resolve) => {
+      http.listen(0, '127.0.0.1', resolve);
+    });
+    onTestFinished(async () => {
+      http.close();
+      await server.close();
+    });
+    const { port } = http.address() as AddressInfo;
+    const seen = async (method: string, path: string) => {
+      const response = await fetch(`http://127.0.0.1:${port}${path}`, {
+        method,
+        headers: { 'x-void-dev-trigger': 'tk', 'x-void-internal': 'secret', 'x-app': '1' },
+      });
+      const { headers, raw } = await response.json<{
+        headers: Array<string>;
+        raw: Array<string>;
+      }>();
+      return [...headers, ...raw.map((name) => name.toLowerCase())].filter(
+        (name) => name !== 'x-app' && name.startsWith('x-'),
+      );
+    };
+
+    expect(await seen('GET', '/page')).toEqual([]);
+    expect(await seen('POST', '/__void/scheduled/extra')).toEqual([]);
+    // The trigger routes take the token themselves.
+    expect(await seen('POST', '/__void/scheduled')).toContain('x-void-dev-trigger');
   });
 });
 
