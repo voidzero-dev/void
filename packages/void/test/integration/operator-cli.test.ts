@@ -1,6 +1,5 @@
 import { spawn } from 'node:child_process';
-import { closeSync, openSync } from 'node:fs';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, open, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { Server } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -99,14 +98,14 @@ function shellQuote(value: string): string {
   return `'${value.replaceAll("'", `'\\''`)}'`;
 }
 
-function runPty(args: Array<string>): Promise<{ output: string; code: number }> {
-  return new Promise((resolve, reject) => {
+async function runPty(args: Array<string>): Promise<{ output: string; code: number }> {
+  const input = await open('/dev/null', 'r');
+  const result = new Promise<{ output: string; code: number }>((resolve, reject) => {
     const command = [process.execPath, CLI_ENTRY, 'platform', ...args];
     const scriptArgs =
       process.platform === 'darwin'
         ? ['-q', '-e', '/dev/null', ...command]
         : ['-q', '-e', '-c', command.map(shellQuote).join(' '), '/dev/null'];
-    const input = openSync('/dev/null', 'r');
     const child = spawn('/usr/bin/script', scriptArgs, {
       cwd: directory,
       env: {
@@ -117,9 +116,8 @@ function runPty(args: Array<string>): Promise<{ output: string; code: number }> 
         VOID_API_URL: origin,
         VOID_OPERATOR_TOKEN: 'test-operator',
       },
-      stdio: [input, 'pipe', 'pipe'],
+      stdio: [input.fd, 'pipe', 'pipe'],
     });
-    closeSync(input);
     let output = '';
     child.stdout!.on('data', (data) => {
       output += String(data);
@@ -130,6 +128,10 @@ function runPty(args: Array<string>): Promise<{ output: string; code: number }> 
     child.on('error', reject);
     child.on('close', (code) => resolve({ output, code: code ?? 1 }));
   });
+  // The child has its own copy of the descriptor once spawned. Promise.all observes the result
+  // right away, so a spawn error is never an unhandled rejection while the handle closes.
+  const [value] = await Promise.all([result, input.close()]);
+  return value;
 }
 
 describe('operator CLI (real subprocess and HTTP)', async () => {

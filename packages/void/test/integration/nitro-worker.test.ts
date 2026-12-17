@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { readdirSync, statSync } from 'node:fs';
-import { mkdir, mkdtemp, readdir, rm, symlink, writeFile, realpath } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, stat, symlink, writeFile, realpath } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -35,15 +34,15 @@ const STEP_TIMEOUT_MS = (process.platform === 'win32' ? 3 : 1) * 60_000;
 async function withinStepTimeout<T>(
   name: string,
   step: () => Promise<T>,
-  report?: () => string,
+  report?: () => Promise<string>,
 ): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
       step(),
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => {
-          const details = report ? `\n${report()}` : '';
+        timer = setTimeout(async () => {
+          const details = report ? `\n${await report()}` : '';
           reject(new Error(`${name} did not finish in ${STEP_TIMEOUT_MS} ms.${details}`));
         }, STEP_TIMEOUT_MS);
       }),
@@ -183,14 +182,17 @@ function createBuildTrace(root: string) {
   };
 
   /** Each file of void's driver builds, with when it was last written. */
-  const driverFiles = () => {
+  const driverFiles = async () => {
     if (driverDir === undefined) {
       return [];
     }
     const dir = driverDir;
     try {
-      const files = readdirSync(dir, { recursive: true, encoding: 'utf8' }).map(
-        (file) => `  [${Math.round(statSync(join(dir, file)).mtimeMs) - startedAt}ms] ${file}`,
+      const files = await Promise.all(
+        (await readdir(dir, { recursive: true, encoding: 'utf8' })).map(
+          async (file) =>
+            `  [${Math.round((await stat(join(dir, file))).mtimeMs) - startedAt}ms] ${file}`,
+        ),
       );
       return [`Files in ${show(dir)}, by last write:`, ...files];
     } catch {
@@ -233,7 +235,7 @@ function createBuildTrace(root: string) {
         ];
       });
     },
-    report: () => {
+    report: async () => {
       const open = [...running].sort((a, b) => a.start - b.start);
       const more = open.length - TRACE_TAIL;
       const list = (title: string, lines: Array<string>) => [
@@ -247,7 +249,7 @@ function createBuildTrace(root: string) {
         ...list('Build steps:', steps),
         ...list('Last parsed modules, and plugin calls that failed or were slow:', records),
         ...list("Last results of void's plugins:", voidResults),
-        ...driverFiles(),
+        ...(await driverFiles()),
         `Active resources: ${resources()}`,
       ].join('\n');
     },
