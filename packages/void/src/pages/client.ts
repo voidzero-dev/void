@@ -9,6 +9,7 @@ import type {
 } from 'void/routes';
 import { toUrlString } from '../runtime/routing/route-url.ts';
 import { interpolateRouteParams } from '../runtime/routing/route-url.ts';
+import { withoutUnsetOptions } from '../shared/unset-options.ts';
 import { withPageQuery } from './action-key.ts';
 import {
   VoidActionError,
@@ -76,7 +77,7 @@ export {
   parseFormResetArgs,
   type FormResetOptions,
 } from './form-reset.ts';
-export { interpolateRouteParams };
+export { interpolateRouteParams, withoutUnsetOptions };
 export { toUrlString };
 export {
   createPageNavigationEngine,
@@ -404,10 +405,10 @@ export function refreshPage(
 ): Promise<unknown> {
   const { pathname, search, hash } = window.location;
   return router.visit(pathname + search + hash, {
-    ...options,
-    preserveState: options.preserveState ?? true,
-    preserveScroll: options.preserveScroll ?? true,
-    replace: options.replace ?? true,
+    preserveState: true,
+    preserveScroll: true,
+    replace: true,
+    ...withoutUnsetOptions(options),
     _refresh: true,
   });
 }

@@ -100,9 +100,9 @@ describe('csp config validation', () => {
     ).toEqual([]);
   });
 
-  it('treats a directive set to undefined as one the config leaves out', () => {
+  // void.config.ts drops such keys when it loads; middleware can still set one.
+  it('keeps the baseline for a directive set to undefined', () => {
     const csp = { directives: { imgSrc: undefined, frameSrc: ['https://example.com'] } };
-    expect(() => validateConfig({ csp })).not.toThrow();
     const [, value] = cspHeader(csp, { nonce: NONCE });
     expect(value).toContain("img-src 'self' data: blob:;");
     expect(value).toContain('frame-src https://example.com;');

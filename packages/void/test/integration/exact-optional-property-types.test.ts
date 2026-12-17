@@ -8,6 +8,7 @@ import { API, SignatureKind, SymbolFlags, TypeFlags } from 'typescript/unstable/
 import type { Checker, Type } from 'typescript/unstable/sync';
 import { expect, it } from 'vite-plus/test';
 import { generateRouteTypes } from '../../src/codegen/route-types.ts';
+import { readConfig } from '../../src/config.ts';
 
 // Apps that turn on `exactOptionalPropertyTypes` can pass `undefined` to an optional field only
 // when the field is typed `field?: T | undefined`. These tests compile the built packages.
@@ -179,6 +180,70 @@ it('types every optional field of a public input to accept undefined', () => {
       });
     }
   }
+  const walk = walkPublicInputs(entryFiles);
+  // Over 700 when written. A walk that stops reaching the options would pass vacuously.
+  expect(walk.optionalFields.length).toBeGreaterThan(500);
+  expect(walk.rejectingUndefined.sort()).toEqual([]);
+});
+
+it('loads void.config.ts with any optional field set to undefined', () => {
+  const walk = walkPublicInputs([
+    { label: 'void/config', file: join(packagesDir, 'void', 'dist', 'config-entry.d.mts') },
+  ]);
+  // Fields reached through plain property chains, such as `inference.bindings.email`.
+  const fields = walk.optionalFields.flatMap((path) => {
+    const chain = /^void\/config#defineConfig\(config\)((?:\.[A-Za-z_$][\w$]*)+)$/.exec(path)?.[1];
+    return chain ? [chain.slice(1).split('.')] : [];
+  });
+  // Over 100 when written.
+  expect(fields.length).toBeGreaterThan(80);
+  const root = mkdtempSync(join(tmpdir(), 'void-exact-optional-config-'));
+  try {
+    const rejected: Array<string> = [];
+    for (const field of fields) {
+      writeFileSync(join(root, 'void.config.ts'), `export default ${undefinedAt(field)};\n`);
+      try {
+        readConfig(root, { fsCache: false });
+      } catch (error) {
+        rejected.push(`${field.join('.')}: ${(error as Error).message}`);
+      }
+    }
+    expect(rejected).toEqual([]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it('runs void prepare with every inference binding set to undefined', () => {
+  const root = mkdtempSync(join(tmpdir(), 'void-exact-optional-prepare-'));
+  try {
+    const bindings = ['db', 'kv', 'storage', 'ai', 'email', 'browser'];
+    writeFileSync(
+      join(root, 'void.config.ts'),
+      `export default { inference: { bindings: { ${bindings.map((name) => `${name}: undefined`).join(', ')} } } };\n`,
+    );
+    const result = spawnSync(
+      process.execPath,
+      [join(packagesDir, 'void', 'dist', 'cli', 'cli.mjs'), 'prepare'],
+      {
+        cwd: root,
+        encoding: 'utf8',
+        env: { PATH: process.env.PATH, HOME: root, USERPROFILE: root },
+      },
+    );
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+/** A config literal that sets `field` to `undefined`, such as `{ "csp": { "reportOnly": undefined } }`. */
+function undefinedAt(field: Array<string>): string {
+  return field.reduceRight((inner, key) => `{ ${JSON.stringify(key)}: ${inner} }`, 'undefined');
+}
+
+/** Walks the exported values of `entryFiles`, as an app compiled against the built packages sees them. */
+function walkPublicInputs(entryFiles: Array<{ label: string; file: string }>): PublicInputWalk {
   const root = mkdtempSync(join(tmpdir(), 'void-exact-optional-inputs-'));
   writeFileSync(
     join(root, 'tsconfig.json'),
@@ -214,14 +279,12 @@ it('types every optional field of a public input to accept undefined', () => {
         }
       }
     }
-    // Over 700 when written. A walk that stops reaching the options would pass vacuously.
-    expect(walk.optionalFieldCount).toBeGreaterThan(500);
-    expect(walk.rejectingUndefined.sort()).toEqual([]);
+    return walk;
   } finally {
     api.close();
     rmSync(root, { recursive: true, force: true });
   }
-});
+}
 
 /**
  * Walks the types reachable from exported values, tracking whether each one is passed into Void
@@ -230,7 +293,7 @@ it('types every optional field of a public input to accept undefined', () => {
  */
 class PublicInputWalk {
   readonly rejectingUndefined: Array<string> = [];
-  optionalFieldCount = 0;
+  readonly optionalFields: Array<string> = [];
   private readonly checker: Checker;
   private readonly undefinedId: number;
   private readonly seen = new Set<string>();
@@ -373,7 +436,7 @@ class PublicInputWalk {
       const propertyType = checker.getTypeOfSymbol(property);
       const propertyPath = `${path}.${property.name}`;
       if (input && property.flags & SymbolFlags.Optional && propertyType) {
-        this.optionalFieldCount++;
+        this.optionalFields.push(propertyPath);
         if (!this.acceptsUndefined(propertyType)) {
           this.rejectingUndefined.push(propertyPath);
         }

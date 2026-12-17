@@ -12,6 +12,7 @@ import {
   omitFormErrors,
   parseFormResetArgs,
   submitAction,
+  withoutUnsetOptions,
 } from 'void/pages-client';
 import type {
   FormResetOptions,
@@ -168,8 +169,8 @@ export function useForm(
         interpolateRouteParams(url, options?.params),
         {
           method,
-          ...opts,
-          data: opts.data ?? submittedData,
+          data: submittedData,
+          ...withoutUnsetOptions(opts),
         },
         options,
       );
