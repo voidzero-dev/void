@@ -149,7 +149,7 @@ test('database admission rejects protocol zero after the v2 barrier is armed', a
     .select({ admissionProtocol: deployments.admission_protocol })
     .from(deployments)
     .where(eq(deployments.id, 'dpl_v2_admission'));
-  expect(admitted?.admissionProtocol).toBe(3);
+  expect(admitted?.admissionProtocol).toBe(4);
 });
 
 test.runIf(Boolean(process.env.VOID_TEST_DATABASE_URL))(

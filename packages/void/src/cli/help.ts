@@ -1809,7 +1809,7 @@ function lifecycleHelp(
             {
               command: '--outbound <on|off>',
               description:
-                'Send project fetch() subrequests through the outbound network policy; omission keeps the saved setting',
+                'Send project fetch() subrequests through the outbound network policy and turn off Sandbox internet access; omission keeps the saved setting',
             },
             {
               command: '--outbound-deny <list>',

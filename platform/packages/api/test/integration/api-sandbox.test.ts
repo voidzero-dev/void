@@ -1205,4 +1205,53 @@ describe('project Sandbox controller', () => {
     expect(await reserve(live)).toEqual({ ok: true });
     expect(await reserve(older)).toEqual({ ok: false, reason: 'unavailable' });
   });
+
+  it('records that deployments served by a reinstalled project controller report internet access', async () => {
+    const user = await createTestUser(env.db, 'sb-protocol-user', 'github', undefined, 'solo');
+    const project = await createTestProject(env.db, user.id, 'sb-protocol');
+    mockCfApi();
+    const deployed = async () => {
+      const done = getDoneEvent(await readAllEvents(await deploy(project.id, user.jwt)));
+      expect(done).toBeDefined();
+      return done!.deployment;
+    };
+    const setProtocol = (deploymentId: string, protocol: number) =>
+      env.db
+        .update(deployments)
+        .set({ admission_protocol: protocol })
+        .where(eq(deployments.id, deploymentId));
+    const protocols = async () =>
+      Object.fromEntries(
+        (
+          await env.db
+            .select({ id: deployments.id, protocol: deployments.admission_protocol })
+            .from(deployments)
+            .where(eq(deployments.project_id, project.id))
+        ).map((row) => [row.id, row.protocol]),
+      );
+    const warnings = async () => {
+      const response = await app.fetch(
+        new Request(`http://localhost/projects/${project.id}/deployments`, {
+          headers: { Authorization: `Bearer ${user.jwt}` },
+        }),
+        { ...env, PLATFORM_OUTBOUND_POLICY: 'on' },
+      );
+      return (await response.json<{ warnings?: Array<string> }>()).warnings;
+    };
+
+    // A deployment from before controllers reported internet access.
+    const first = await deployed();
+    await setProtocol(first, 3);
+    expect(await warnings()).toHaveLength(1);
+    // The next deploy reinstalls the project's controller with current code.
+    const second = await deployed();
+    expect(await protocols()).toEqual({ [first]: 4, [second]: 4 });
+
+    // So does a rollback. A deployment refused before protocol 3 stays refused.
+    await setProtocol(first, 3);
+    await setProtocol(second, 2);
+    expect((await rollback(project.id, user.jwt, first)).status).toBe(200);
+    expect(await protocols()).toEqual({ [first]: 4, [second]: 2 });
+    expect(await warnings()).toBeUndefined();
+  });
 });
