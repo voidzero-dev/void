@@ -15,7 +15,7 @@ import { resolveCloudflareStaticPreset } from '../../src/cli/deploy-cloudflare-s
 import { readConfig } from '../../src/config.ts';
 import { CLOUDFLARE_DEPLOY_BUILD_ENV } from '../../src/shared/env.ts';
 
-it('deploys an existing module Worker with its own handlers and bindings', async () => {
+it('deploys an existing module Worker with its own handlers, bindings and module rules', async () => {
   const fixture = createIsolatedPlayground(
     join(import.meta.dirname, '../../../..'),
     'playground/websockets',
@@ -38,6 +38,10 @@ it('deploys an existing module Worker with its own handlers and bindings', async
     },
     migrations: [{ tag: 'v1', new_sqlite_classes: ['Room'] }],
     version_metadata: { binding: 'VERSION' },
+    rules: [
+      { type: 'Text', globs: ['**/*.min.css', '**/*.min.js'], fallthrough: true },
+      { type: 'Data', globs: ['**/*.min.woff2'], fallthrough: true },
+    ],
   };
   writeFileSync(
     join(root, 'void.config.ts'),
@@ -47,18 +51,24 @@ it('deploys an existing module Worker with its own handlers and bindings', async
     join(root, 'vite.config.ts'),
     "import {voidPlugin} from 'void'; export default {plugins:[voidPlugin()]};",
   );
+  writeFileSync(join(root, 'style.min.css'), 'body{}');
+  writeFileSync(join(root, 'hello.min.js'), 'plain text');
+  writeFileSync(join(root, 'font.min.woff2'), new Uint8Array([0, 255, 1]));
   writeFileSync(
     join(root, 'worker.ts'),
     `
     import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
+    import css from './style.min.css';
+    import text from './hello.min.js';
+    import font from './font.min.woff2';
     export class Room extends DurableObject {}
-    export class Greeting extends WorkerEntrypoint { hello() { return "plain text" } }
+    export class Greeting extends WorkerEntrypoint { hello() { return text } }
     export default {
       async fetch(req,env,ctx) {
         if (new URL(req.url).pathname === '/__void/ready') {
           return Response.json({ ready: true, versionId: env.VERSION.id, owner: 'app' });
         }
-        return Response.json([env.MESSAGE, await ctx.exports.Greeting.hello(), typeof env.ASSETS.get]);
+        return Response.json([env.MESSAGE, css, await ctx.exports.Greeting.hello(), font instanceof ArrayBuffer, ...new Uint8Array(font), typeof env.ASSETS.get]);
       },
       scheduled() {}
     };`,
@@ -98,7 +108,12 @@ it('deploys an existing module Worker with its own handlers and bindings', async
   onTestFinished(() => killChild(server.child));
   expect(await (await fetch(server.base + '/')).json()).toEqual([
     'hello',
+    'body{}',
     'plain text',
+    true,
+    0,
+    255,
+    1,
     'function',
   ]);
   expect(await (await fetch(server.base + '/__void/ready')).json()).toMatchObject({

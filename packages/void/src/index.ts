@@ -93,6 +93,7 @@ import {
   DEFAULT_WORKER_ENVIRONMENT_NAME,
   createSandboxSdkResolvePlugin,
 } from './plugin-worker-environment.ts';
+import { cloudflareWithModuleRules } from './plugin-worker-modules.ts';
 import { assertNoRootSourceConventionConflicts } from './project-paths.ts';
 import { hasEmailHandlers } from './router/email.ts';
 import { isRouteEnabledForEnvironment } from './router/parse-filename.ts';
@@ -859,7 +860,7 @@ export function voidPlugin(options?: {
       envPlugin,
       envSchemaPlugin(root, { onSchema: applyEnvSchema }),
       serverRuntimeOptimizerPlugin,
-      ...cloudflare(cloudflareOptions),
+      ...cloudflareWithModuleRules(root, cloudflareOptions),
       workerMinifyPlugin,
       implicitDeployGuard,
     ];
