@@ -400,12 +400,11 @@ export async function runFullDeploy(
     notFound: voidConfig.routing?.notFound,
   });
 
-  // Preflight: hash assets and check which ones changed.
-  // `assetFiles` carries the in-memory buffer cache through to the upload
-  // step so each asset is read from disk exactly once.
+  // Preflight: hash assets and check which ones changed. The upload reads
+  // the needed ones from `assetPaths` and checks they still match.
   s.start('Checking for changes...');
   cliLog?.info('preflight_start', { dir: clientDir });
-  const { assetManifest, assetFiles } = await collectAndHashAssets(clientDir, onProgress);
+  const { assetManifest, assetPaths } = await collectAndHashAssets(clientDir, onProgress);
   const { needed, skipped } = await client.preflight(config.projectId, assetManifest, true);
   s.clear();
   cliLog?.info('preflight_end', {
@@ -525,7 +524,7 @@ export async function runFullDeploy(
     projectId: config.projectId,
     manifest,
     assetManifest,
-    assetFiles,
+    assetPaths,
     needed,
     gitMetadata,
     preflightUsed: skipped > 0,

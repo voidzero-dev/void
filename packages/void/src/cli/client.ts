@@ -1,5 +1,10 @@
 import { readFileSync } from 'node:fs';
-import { DEPLOY_UPLOAD_URLS_BATCH_LIMIT, canonicalJson, isFlagValue } from '@void/deploy-core';
+import {
+  ASSET_SEGMENT_URLS_BATCH_LIMIT,
+  DEPLOY_UPLOAD_URLS_BATCH_LIMIT,
+  canonicalJson,
+  isFlagValue,
+} from '@void/deploy-core';
 import type { FlagValue } from '@void/deploy-core';
 import type { SecurityPackageClaims } from '@void/platform/security-lockfile';
 import { join } from 'pathslash';
@@ -42,6 +47,8 @@ import type {
   SecuritySeverityChange,
 } from './security-api-types.ts';
 import type {
+  DeployAssetSegment,
+  DeployAssetSegmentUrlsResponse,
   DeployAssetUploadRequest,
   DeployEvent,
   DeployOriginalSources,
@@ -80,14 +87,15 @@ const platformVersionProbes = new Map<string, Promise<PlatformVersionProbe>>();
 
 /**
  * What public discovery says about the platform version:
- * - `version`: the reported `platformVersion`, and whether the platform
- *   keeps Worker modules in its content-addressed module store
+ * - `version`: the reported `platformVersion`, whether the platform keeps
+ *   Worker modules in its content-addressed module store, and whether it
+ *   stores assets in segments
  * - `missing`: discovery answered 404, so the platform predates discovery
  * - `unknown`: no usable answer (network error, timeout, disabled platform,
  *   Access login page, or an invalid document)
  */
 type PlatformVersionProbe =
-  | { kind: 'version'; version: string; workerModuleStore: boolean }
+  | { kind: 'version'; version: string; workerModuleStore: boolean; assetSegments: boolean }
   | { kind: 'missing' }
   | { kind: 'unknown' };
 
@@ -962,6 +970,16 @@ export class PlatformClient {
   }
 
   /**
+   * Whether discovery says the platform stores assets in segments, so preflight may ask for
+   * `assetSegments` and the deploy uploads bundles. False when discovery omits the field or gave
+   * no usable answer: every platform this CLI supports accepts one upload per asset.
+   */
+  async supportsAssetSegments(): Promise<boolean> {
+    const probe = await this.platformProbe();
+    return probe.kind === 'version' && probe.assetSegments;
+  }
+
+  /**
    * The platform's `/capabilities`, fetched once per client so a deploy's checks share one
    * request; `null` from a platform that predates the route.
    */
@@ -1050,6 +1068,7 @@ export class PlatformClient {
         kind: 'version',
         version: discovery.platformVersion,
         workerModuleStore: discovery.workerModuleStore === true,
+        assetSegments: discovery.assetSegments === true,
       };
     } catch {
       return { kind: 'unknown' };
@@ -1685,6 +1704,8 @@ export class PlatformClient {
     hasWorker?: boolean,
   ): Promise<{ needed: Array<string>; total: number; skipped: number }> {
     const total = Object.keys(assetManifest).length;
+    // A segment platform may then also ask for stored assets it wants packed into new segments.
+    const assetSegments = await this.supportsAssetSegments();
     try {
       const res = await this.request(`${this.baseUrl}/projects/${projectId}/deploy/preflight`, {
         method: 'POST',
@@ -1692,7 +1713,11 @@ export class PlatformClient {
           'Content-Type': 'application/json',
           ...this.authHeaders,
         },
-        body: JSON.stringify({ assetManifest, ...(hasWorker && { hasWorker }) }),
+        body: JSON.stringify({
+          assetManifest,
+          ...(hasWorker && { hasWorker }),
+          ...(assetSegments && { assetSegments }),
+        }),
       });
 
       if (!res.ok) {
@@ -1769,6 +1794,59 @@ export class PlatformClient {
       urls: Record<string, { url: string; headers: Record<string, string> }>;
     }>();
     return json.urls;
+  }
+
+  /**
+   * Requests presigned conditional PUTs for asset segments, keyed by SHA-256. Only platforms that
+   * advertise `assetSegments` accept this. Segments the platform already stores get no entry. The
+   * platform names at most `ASSET_SEGMENT_URLS_BATCH_LIMIT` segments per request, so more are sent
+   * as several requests.
+   */
+  async requestAssetSegmentUrls(
+    projectId: string,
+    segments: ReadonlyArray<DeployAssetSegment>,
+  ): Promise<DeployAssetSegmentUrlsResponse['uploads']> {
+    const url = `${this.baseUrl}/projects/${projectId}/deploy/asset-segment-urls`;
+    const uploads: DeployAssetSegmentUrlsResponse['uploads'] = {};
+    for (let start = 0; start < segments.length; start += ASSET_SEGMENT_URLS_BATCH_LIMIT) {
+      const batch = segments.slice(start, start + ASSET_SEGMENT_URLS_BATCH_LIMIT);
+      this.cliLog?.info('asset_segment_urls_post', { url, segmentCount: batch.length });
+      const res = await this.request(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...this.authHeaders },
+        body: JSON.stringify({ segments: batch }),
+      });
+      this.cliLog?.info('asset_segment_urls_response', {
+        status: res.status,
+        cfRay: res.headers.get('cf-ray'),
+      });
+      if (!res.ok) {
+        await throwPlatformApiError('Failed to request asset upload URLs', res, 'deploy');
+      }
+      // Each URL is signed for one segment, so an entry for a segment the CLI did not ask for,
+      // or one without a URL, must not start.
+      const json = await res.json<Partial<DeployAssetSegmentUrlsResponse> | null>();
+      const requested = new Set(batch.map((segment) => segment.sha256));
+      const answered = json?.uploads;
+      if (
+        typeof answered !== 'object' ||
+        answered === null ||
+        Array.isArray(answered) ||
+        !Object.entries(answered).every(
+          ([sha256, entry]) =>
+            requested.has(sha256) &&
+            typeof entry?.url === 'string' &&
+            typeof entry.headers === 'object' &&
+            entry.headers !== null &&
+            !Array.isArray(entry.headers) &&
+            Object.values(entry.headers).every((value) => typeof value === 'string'),
+        )
+      ) {
+        throw new Error('Invalid asset upload URLs from platform.');
+      }
+      Object.assign(uploads, answered);
+    }
+    return uploads;
   }
 
   /**

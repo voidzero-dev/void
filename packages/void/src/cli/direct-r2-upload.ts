@@ -140,14 +140,15 @@ export type DirectR2PutItem = {
   path: string;
   /** Asset BLAKE3 storage hash or Worker module SHA-256, for log correlation. */
   hash: string;
+  /** Bytes `body` returns, counted against the in-flight budget before it is called. */
+  size: number;
   /**
-   * Bytes to upload. Cleared (set to `undefined`) by `uploadAssetsToR2` after a
-   * successful PUT so the buffer becomes eligible for GC as soon as the
-   * upload is acknowledged. Callers should not read `body` after the upload
-   * completes.
+   * The bytes to upload, asked for only once the PUT may start, so only open PUTs hold their
+   * bodies. An asset read from disk here keeps memory bounded whatever the build size. An error
+   * fails the upload like a rejected PUT.
    */
-  body: Buffer | undefined;
-  /** Presigned URL from `requestUploadUrls` or `requestWorkerUploadUrls`. */
+  body: () => Uint8Array | Promise<Uint8Array>;
+  /** Presigned URL from `requestUploadUrls`, `requestAssetSegmentUrls` or the Worker upload URLs. */
   url: string;
   /** Headers the platform required us to send (e.g. Content-Md5, Content-Type). */
   headers: Record<string, string>;
@@ -170,10 +171,9 @@ export type DirectR2PutItem = {
  * Logs `r2_put_start` / `r2_put_end` per asset, plus `r2_put_retry` on
  * each retry attempt. Per-asset durations help identify slow uploads.
  *
- * Memory: each successful PUT clears `item.body` and invokes `onAfterPut`
- * so the caller can drop its own ref (e.g. delete from the in-memory
- * `assetFiles` cache). For huge deploys this keeps peak memory bounded by
- * the upload concurrency rather than the total bundle size.
+ * Memory: a body is read only once its PUT fits the byte budget and dropped when it ends, so
+ * bodies the caller does not hold itself stay within `R2_PUT_MAX_BYTES_IN_FLIGHT`, plus one larger
+ * item. `onAfterPut` runs after each successful PUT, for progress.
  */
 export async function uploadAssetsToR2(
   items: Array<DirectR2PutItem>,
@@ -219,14 +219,14 @@ export async function uploadAssetsToR2(
           if (i >= items.length) {
             return;
           }
-          const size = items[i].body?.length ?? 0;
+          const size = items[i].size;
           await reserve(size);
           if (firstError !== null) {
             release(size);
             return;
           }
           try {
-            await uploadOne(items[i], cliLog, fetchImpl);
+            await uploadOne(items[i], await items[i].body(), cliLog, fetchImpl);
           } catch (err) {
             if (firstError === null) {
               firstError = err;
@@ -235,11 +235,6 @@ export async function uploadAssetsToR2(
           } finally {
             release(size);
           }
-          // Drop refs to the asset bytes now that R2 has them. Both the
-          // local `body` ref on the item and any caller-side ref (via
-          // `onAfterPut`) are released so the buffer becomes eligible
-          // for GC under bounded concurrency.
-          items[i].body = undefined;
           onAfterPut?.(items[i]);
         }
       })(),
@@ -254,16 +249,10 @@ export async function uploadAssetsToR2(
 
 async function uploadOne(
   item: DirectR2PutItem,
+  body: Uint8Array,
   cliLog: CliLogger | undefined,
   fetchImpl: typeof fetch,
 ): Promise<void> {
-  // Capture the body up-front. The pool only clears `item.body` AFTER
-  // `uploadOne` returns successfully, so it is guaranteed defined here for
-  // all attempts of this single PUT.
-  if (!item.body) {
-    throw new Error(`internal: uploadOne invoked for ${item.path} with no body`);
-  }
-  const body = item.body;
   const startedAt = Date.now();
   cliLog?.info('r2_put_start', {
     hash: item.hash,

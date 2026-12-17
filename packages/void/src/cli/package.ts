@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync } from 'node:fs';
 import {
   FLAGS_MANIFEST_VERSION,
   DURABLE_OBJECTS_MANIFEST_VERSION,
@@ -7,7 +7,7 @@ import {
   STORAGE_MANIFEST_VERSION,
 } from '@void/deploy-core';
 import type { StorageConfig, WorkflowDefinition } from '@void/deploy-core';
-import { hash as blake3hash } from 'blake3-jit';
+import { hash as blake3hash, createHasher } from 'blake3-jit';
 import ignore from 'ignore';
 import { extname, join, relative } from 'pathslash';
 import { needsApplicationDatabase } from '../application-features.ts';
@@ -168,19 +168,58 @@ export function computeAssetHash(content: Buffer, filePath: string): string {
   return Buffer.from(blake3hash(input)).toString('hex').slice(0, 32);
 }
 
+/** What `hashAssetFile` learns about one asset file. */
+export type AssetFileDigest = { blake3: string; md5: string; size: number };
+
 /**
- * Compute MD5 of raw content as a 32-char lowercase hex string.
- *
- * Used as the wire-level upload-integrity primitive on direct-to-R2 PUTs:
- * R2's S3 compatibility layer enforces `Content-MD5` (RFC 1864) on PutObject,
- * so the upload itself fails if uploaded bytes don't match the declared MD5.
- * MD5 collision resistance is acceptable here because (a) this hash is purely
- * an upload-integrity primitive (BLAKE3 remains the canonical content key),
- * and (b) project-scoped storage (`assets/${projectId}/${blake3}`) means any
- * collision attack is exploitable only against the attacker's own project.
+ * Bytes `hashAssetFile` reads at once. A multiple of 3, so a full chunk encodes to base64 with no
+ * padding and the pieces concatenate to the base64 of the whole file.
  */
-function computeMd5(content: Buffer): string {
-  return createHash('md5').update(content).digest('hex');
+const ASSET_HASH_CHUNK_BYTES = 3 * 512 * 1024;
+
+/** Reused across files: hashing is synchronous, so only one file uses it at a time. */
+let assetHashChunk: Buffer | undefined;
+
+/**
+ * `computeAssetHash`, plus the MD5 and size, of the file at `filePath`, read in chunks so a large
+ * build is never held in memory. A file that fits in one chunk, as most assets do, is hashed in
+ * one call: a streaming BLAKE3 hasher costs about 50 times more to set up than the hash itself.
+ *
+ * The MD5 is only an upload-integrity check: R2 enforces the signed `Content-MD5` on each PUT, and
+ * BLAKE3 stays the content key, so a collision could only affect the attacker's own project.
+ */
+export function hashAssetFile(filePath: string): AssetFileDigest {
+  const chunk = (assetHashChunk ??= Buffer.allocUnsafe(ASSET_HASH_CHUNK_BYTES));
+  const md5 = createHash('md5');
+  let blake3: ReturnType<typeof createHasher> | undefined;
+  let size = 0;
+  let filled = 0;
+  const fd = openSync(filePath, 'r');
+  try {
+    while (true) {
+      const read = readSync(fd, chunk, filled, chunk.length - filled, null);
+      if (read === 0) {
+        break;
+      }
+      md5.update(chunk.subarray(filled, filled + read));
+      size += read;
+      filled += read;
+      if (filled === chunk.length) {
+        blake3 ??= createHasher();
+        blake3.update(textEncoder.encode(chunk.toString('base64')));
+        filled = 0;
+      }
+    }
+  } finally {
+    closeSync(fd);
+  }
+  const rest = textEncoder.encode(chunk.toString('base64', 0, filled) + extname(filePath).slice(1));
+  const digest = blake3 ? blake3.update(rest).finalize() : blake3hash(rest);
+  return {
+    blake3: Buffer.from(digest).toString('hex').slice(0, 32),
+    md5: md5.digest('hex'),
+    size,
+  };
 }
 
 /**
@@ -238,11 +277,9 @@ function checkWorkerJsAsset(relativePath: string, assetsIgnoreFilePresent: boole
 }
 
 /**
- * Collect all files in a directory, compute hashes, and return both the
- * manifest (for preflight) and the raw file map (for selective packaging).
- *
- * Each file is read from disk exactly once. Both BLAKE3 (storage key) and
- * MD5 (R2 upload-integrity) digests are derived from that single buffer.
+ * Collect all files in a directory and hash them for the deploy manifest. Returns the manifest and
+ * where each asset path lives on disk, never the bytes: the upload reads only the assets the
+ * platform needs, when it sends them, so a large build is not held in memory.
  */
 export async function collectAndHashAssets(
   dir: string,
@@ -250,10 +287,11 @@ export async function collectAndHashAssets(
   opts: { ignorePatterns?: Array<string> } = {},
 ): Promise<{
   assetManifest: Record<string, DeployAssetManifestEntry>;
-  assetFiles: Map<string, Buffer>;
+  /** Asset path (with a leading `/`) to the absolute file path it was hashed from. */
+  assetPaths: Map<string, string>;
 }> {
   const assetManifest: Record<string, DeployAssetManifestEntry> = {};
-  const assetFiles = new Map<string, Buffer>();
+  const assetPaths = new Map<string, string>();
 
   try {
     const { isIgnored, assetsIgnoreFilePresent } = createAssetsIgnoreFunction(
@@ -268,16 +306,15 @@ export async function collectAndHashAssets(
       // `collectAssetFiles` already skipped ignored paths.
       const relativePath = '/' + relative(dir, filePath);
       checkWorkerJsAsset(relativePath, assetsIgnoreFilePresent);
-      const content = readFileSync(filePath);
-      const blake3 = computeAssetHash(content, filePath);
+      const { blake3, md5, size } = hashAssetFile(filePath);
       assetManifest[relativePath] = {
         blake3,
-        md5: computeMd5(content),
-        size: content.length,
+        md5,
+        size,
         // Deprecated v1 alias of `blake3` for consumers still reading `entry.hash`.
         hash: blake3,
       };
-      assetFiles.set(relativePath, content);
+      assetPaths.set(relativePath, filePath);
     }
   } catch (err) {
     // Only swallow directory-not-found errors; re-throw everything else
@@ -288,7 +325,7 @@ export async function collectAndHashAssets(
     // Directory doesn't exist — no assets
   }
 
-  return { assetManifest, assetFiles };
+  return { assetManifest, assetPaths };
 }
 
 /** Optional overrides for binding names and worker metadata. */

@@ -1,11 +1,13 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
-import { DEPLOY_UPLOAD_URLS_BATCH_LIMIT } from '@void/deploy-core';
+import { ASSET_SEGMENT_TARGET_BYTES, DEPLOY_UPLOAD_URLS_BATCH_LIMIT } from '@void/deploy-core';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 import { deployTimingsPath, readDeployHistory } from '../../src/cli/deploy-timings.ts';
 import { runDeploy } from '../../src/cli/deploy.ts';
+import { Buffer } from '../../src/cli/node-buffer.ts';
 import { savePlatformConnection } from '../../src/cli/platform-registry.ts';
 import { captureOutput } from '../helpers/cli-command.ts';
 import {
@@ -43,9 +45,15 @@ afterEach(async () => {
 /** Start the fake platform, link the app to it and return it with the site folder to deploy. */
 async function linkFakePlatform(
   scenario: FakePlatformScenario,
+  { onPreflight }: { onPreflight?: (site: string) => void } = {},
 ): Promise<{ fake: FakePlatform; site: string }> {
+  const site = join(root, 'site');
   // A hundredth of the scenario's real-time pacing.
-  const fake = await startFakePlatform({ scenario, timeScale: 0.01 });
+  const fake = await startFakePlatform({
+    scenario,
+    timeScale: 0.01,
+    onPreflight: () => onPreflight?.(site),
+  });
   platform = fake;
   vi.stubEnv('VOID_API_URL', fake.url);
   savePlatformConnection({
@@ -66,7 +74,6 @@ async function linkFakePlatform(
       platformUrl: fake.url,
     }),
   );
-  const site = join(root, 'site');
   mkdirSync(site);
   for (let index = 0; index < 6; index++) {
     writeFileSync(join(site, `page-${index}.html`), `<h1>Page ${index}</h1>\n`);
@@ -94,6 +101,78 @@ it('deploys a static site to the fake platform', async () => {
   expect(paths).toContain(`POST /projects/${fake.projectId}/deploy/upload-urls`);
   expect(paths).toContain(`POST /projects/${fake.projectId}/deploy`);
   expect([...paths].some((request) => request.startsWith('PUT /__r2/assets/'))).toBe(true);
+  // A platform without asset segments gets the per-asset protocol.
+  expect(fake.preflightRequests[0]).not.toHaveProperty('assetSegments');
+  expect(fake.segmentPuts).toEqual([]);
+});
+
+/** The key of the segment holding `names` in `site`: the SHA-256 of their bytes in this order. */
+function segmentKey(site: string, names: Array<string>): string {
+  const hash = createHash('sha256');
+  for (const name of names) {
+    hash.update(readFileSync(join(site, name)));
+  }
+  return hash.digest('hex');
+}
+
+const segmentScenario = (): FakePlatformScenario => ({
+  ...successScenario(),
+  firstDeploy: true,
+  uploadDelayMs: 0,
+  assetSegments: true,
+});
+
+it('uploads assets in bundles to a platform that stores segments', async () => {
+  const { fake, site } = await linkFakePlatform(segmentScenario());
+  // Larger than a segment, so it is a segment of its own.
+  writeFileSync(join(site, 'video.mp4'), Buffer.alloc(ASSET_SEGMENT_TARGET_BYTES + 1, 7));
+  // The same bytes as page-0.html, so they are uploaded once.
+  writeFileSync(join(site, 'twin.html'), '<h1>Page 0</h1>\n');
+
+  await runDeploy(root, { dir: site, skipBuild: true });
+
+  expect(stripVTControlCharacters(output.output())).toContain('Successfully deployed');
+  expect(fake.preflightRequests).toMatchObject([{ assetSegments: true }]);
+  expect(fake.requests).toContain(`POST /projects/${fake.projectId}/deploy/asset-segment-urls`);
+  expect(fake.requests).not.toContain(`POST /projects/${fake.projectId}/deploy/upload-urls`);
+  expect(fake.requests.some((request) => request.startsWith('PUT /__r2/assets/'))).toBe(false);
+  // The pages fill one segment in path order; the fake checked each body against its key.
+  const pages = Array.from({ length: 6 }, (_, index) => `page-${index}.html`);
+  expect(fake.segmentPuts).toHaveLength(2);
+  expect(fake.segmentPuts).toEqual(
+    expect.arrayContaining([
+      { key: segmentKey(site, pages), status: 200, size: expect.any(Number) },
+      { key: segmentKey(site, ['video.mp4']), status: 200, size: ASSET_SEGMENT_TARGET_BYTES + 1 },
+    ]),
+  );
+});
+
+it('packs the same assets into the same segments, so a second deploy uploads none', async () => {
+  const { fake, site } = await linkFakePlatform(segmentScenario());
+
+  await runDeploy(root, { dir: site, skipBuild: true });
+  await runDeploy(root, { dir: site, skipBuild: true });
+
+  const presigns = fake.requests.filter(
+    (request) => request === `POST /projects/${fake.projectId}/deploy/asset-segment-urls`,
+  );
+  expect(presigns).toHaveLength(2);
+  expect(fake.segmentPuts).toHaveLength(1);
+});
+
+it.each<[string, FakePlatformScenario]>([
+  ['in bundles', segmentScenario()],
+  ['one at a time', { ...successScenario(), firstDeploy: true, uploadDelayMs: 0 }],
+])('fails the deploy when an asset changes after it was hashed (%s)', async (_case, scenario) => {
+  const { fake, site } = await linkFakePlatform(scenario, {
+    onPreflight: (dir) => writeFileSync(join(dir, 'page-3.html'), '<h1>Edited</h1>\n'),
+  });
+
+  await expect(runDeploy(root, { dir: site, skipBuild: true })).rejects.toThrow(
+    'deploy: The asset /page-3.html changed on disk during the deploy',
+  );
+  expect(fake.segmentPuts).toEqual([]);
+  expect(fake.deployRequests).toEqual([]);
 });
 
 it('uploads more assets than the platform presigns in one request', async () => {
