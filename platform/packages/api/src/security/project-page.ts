@@ -31,6 +31,8 @@ import {
 } from './project-findings.ts';
 import type { SecurityFindingEventView, SecurityFindingView } from './project-findings.ts';
 import {
+  SECURITY_NO_SOURCE_REASON,
+  SECURITY_NO_SOURCE_SKIP_REASON,
   SECURITY_NOT_SELECTED_SKIP_REASON,
   SECURITY_PROJECT_POLICY_SKIP_REASON,
 } from './project-policy.ts';
@@ -487,6 +489,9 @@ function scanStatusCopy(data: SecurityPageData): string | null {
       }
       if (reason === SECURITY_NOT_SELECTED_SKIP_REASON) {
         return 'Not scanned: the platform scans selected projects only.';
+      }
+      if (reason === SECURITY_NO_SOURCE_SKIP_REASON) {
+        return `Not scanned: ${SECURITY_NO_SOURCE_REASON}.`;
       }
       return `Not scanned (${reason}).`;
     default:
