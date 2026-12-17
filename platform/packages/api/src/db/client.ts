@@ -1,3 +1,4 @@
+import { errorMessage } from '@void/deploy-core/async';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import type pg from 'pg';
@@ -87,10 +88,6 @@ export function createDb(connectionString: string) {
 
 function transactionClient(tx: unknown): pg.ClientBase | undefined {
   return (tx as { session?: { client?: pg.ClientBase } }).session?.client;
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 /** Query surface shared by database clients and transaction handles. */
