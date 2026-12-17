@@ -2505,9 +2505,9 @@ const ASTRO_ADAPTER_DEPENDENCIES = {
 
 /**
  * Whether the project runs on a stable release of `name` in `range`, and an install keeps it
- * there. `spec` is what package.json asks for, and init reads a version or a caret range in it.
- * The project runs on the installed release, which has to be in `spec` unless `spec` names no
- * version, as a tag or a catalog entry does. Without an install, it runs on the version in `spec`.
+ * there. `spec` is what package.json asks for, and has to be a version or a caret range: another
+ * range, a tag or a catalog entry can bring a release that init does not know. The project runs
+ * on the installed release, which has to be in `spec`, or without an install on that version.
  */
 function releaseFits(root: string, name: string, range: string, spec = ''): boolean {
   const directory = findInstalledPackage(name, root);
@@ -2517,7 +2517,7 @@ function releaseFits(root: string, name: string, range: string, spec = ''): bool
   if (version === null || !satisfiesRange(version, range)) {
     return false;
   }
-  return release === wanted || !/\d/.test(spec) || (caret === '^' && satisfiesRange(version, spec));
+  return release === wanted || (caret === '^' && satisfiesRange(version, spec));
 }
 
 /**
@@ -2544,7 +2544,8 @@ function canSetUpAstroAdapter(root: string): boolean {
 /**
  * Add the Cloudflare adapter and `voidPlugin()` to an Astro app. The plugin fails every request
  * without the adapter, so init writes the whole setup or prints the manual step.
- * Returns whether a dependency was added.
+ * Returns whether the project needs an install: for an added dependency, or for the adapter of
+ * the setup when an earlier run left it out.
  */
 function setupExistingAstroProject(
   root: string,
@@ -2565,7 +2566,8 @@ function setupExistingAstroProject(
     writeFileSync(join(root, file), updated);
     report.updated(file, 'set up the Cloudflare adapter and voidPlugin()');
   }
-  return dependencyAdded;
+  const adapterMissing = updated !== undefined && !findInstalledPackage(astroCloudflare.name, root);
+  return dependencyAdded || adapterMissing;
 }
 
 /** Returns whether a dependency was added. */

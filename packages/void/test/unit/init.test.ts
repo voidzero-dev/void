@@ -1650,7 +1650,7 @@ function writeAstroApp(root: string, app: AstroApp): void {
     name: 'astro-app',
     private: true,
     scripts: { build: app.build ?? 'astro build' },
-    dependencies: { astro: app.astro ?? '*' },
+    dependencies: { astro: app.astro ?? `^${SUPPORTED_ASTRO}` },
     devDependencies: app.devDependencies,
   };
   writeFileSync(join(root, 'package.json'), JSON.stringify(manifest, null, 2) + '\n');
@@ -3503,6 +3503,10 @@ jobs:
       { installed: installedAdapter, devDependencies: { [ASTRO_ADAPTER]: '^999.0.0' } },
     ],
     [
+      'package.json asks for a tag of the adapter',
+      { installed: installedAdapter, devDependencies: { [ASTRO_ADAPTER]: 'latest' } },
+    ],
+    [
       'another major of the adapter is installed',
       {
         installed: { ...installedAdapter, [ASTRO_ADAPTER]: '999.0.0' },
@@ -3560,17 +3564,18 @@ jobs:
     }
   });
 
-  it('adds nothing to an Astro app that has the setup', async () => {
+  it('installs the adapter of an Astro app that has the setup, and adds nothing', async () => {
     const root = mkdtempSync(join(tmpdir(), 'void-init-'));
     try {
-      // Nothing is installed: init goes by the ranges, which start at releases that fit.
+      // An earlier run added the adapter and Wrangler without an install: init goes by their
+      // ranges, which start at releases that fit.
       const devDependencies = {
         ...declaredAdapter,
         wrangler: astroCloudflare.peerDependencies.wrangler,
+        void: '*',
       };
       writeAstroApp(root, {
-        installed: {},
-        astro: `^${SUPPORTED_ASTRO}`,
+        installed: { astro: SUPPORTED_ASTRO, void: '1.0.0' },
         devDependencies,
         config: '',
       });
@@ -3581,10 +3586,10 @@ jobs:
       await runInitCommand(root);
 
       expect(readFileSync(join(root, 'astro.config.ts'), 'utf8')).toBe(ASTRO_CONFIG);
-      expect(JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).devDependencies).toEqual({
-        ...devDependencies,
-        void: expect.any(String),
-      });
+      expect(JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).devDependencies).toEqual(
+        devDependencies,
+      );
+      expect(mockSpawnSync).toHaveBeenCalledWith('npm', ['install'], expect.anything());
       expect(mockNote).not.toHaveBeenCalledWith(expect.anything(), 'Manual Astro config step');
     } finally {
       rmSync(root, { recursive: true, force: true });

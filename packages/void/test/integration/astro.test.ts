@@ -58,6 +58,15 @@ it('builds the Astro Worker from the config that void init sets up', () => {
       join(root, 'astro.config.mjs'),
       "import { defineConfig } from 'astro/config';\n\nexport default defineConfig({});\n",
     );
+    // A new app asks for Astro with a caret range, and has no adapter yet.
+    const read = (file: string) =>
+      JSON.parse(readFileSync(join(root, file), 'utf8')) as Record<string, unknown>;
+    const astro = String(read('node_modules/astro/package.json').version);
+    const dependencies = { astro: `^${astro}` };
+    writeFileSync(
+      join(root, 'package.json'),
+      JSON.stringify({ ...read('package.json'), dependencies }, null, 2),
+    );
     const setup = init();
     expect(setup[0].match(/voidPlugin\(\)/g)).toHaveLength(1);
     expect(init()).toEqual(setup);
