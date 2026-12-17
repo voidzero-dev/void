@@ -116,19 +116,19 @@ export type NavigationState = {
    * idle and for a destination no page matches. Absent from navigation states
    * an app builds itself.
    */
-  page?: RouterPage | null | undefined;
+  page?: RouterPage | null;
 };
 
 export type VoidRouter = {
   _hoverDelay: number;
   /** How Links without a `prefetch` prop prefetch. Absent during SSR. */
-  _prefetchDefaultStrategy?: LinkPrefetchValue | undefined;
+  _prefetchDefaultStrategy?: LinkPrefetchValue;
   readonly url: URL;
   readonly path: string;
   /** Raw query string values of the current URL, unparsed. */
   readonly query: URLSearchParams;
   /** Parsed query of the rendered page, read by `usePageQuery()`. */
-  readonly _pageQuery?: Record<string, unknown> | undefined;
+  readonly _pageQuery?: Record<string, unknown>;
   readonly params: Record<string, string>;
   /**
    * The page the router matched for `url`, after `routing.rewrites`. It follows
@@ -148,9 +148,9 @@ export type VoidRouter = {
    */
   isPrefetched(href: string): boolean;
   /** The rendered visit's page prefetch, including a consumed one-shot prefetch. */
-  readonly prefetchSignal?: AbortSignal | undefined;
+  readonly prefetchSignal?: AbortSignal;
   /** Stable identity shared by this router's facades and prefetch context factories. */
-  readonly prefetchScope?: object | undefined;
+  readonly prefetchScope?: object;
 };
 
 export type VoidRouterAdapter = PageNavigationAdapter & {
@@ -164,8 +164,15 @@ export type VoidRouterAdapter = PageNavigationAdapter & {
 
 export type VoidRouterConfig = Omit<PageNavigationEngineConfig, 'adapter'> & {
   adapter: VoidRouterAdapter;
-  onRouteChange?: ((url: string) => void) | undefined;
-  onNavigationChange?: ((navigation: NavigationState) => void) | undefined;
+  onRouteChange?: VoidRouterCallbacks['onRouteChange'] | undefined;
+  onNavigationChange?: VoidRouterCallbacks['onNavigationChange'] | undefined;
+};
+
+// Method types keep the bivariant parameter check the callbacks had as optional methods, while
+// the properties also accept `undefined`.
+type VoidRouterCallbacks = {
+  onRouteChange(url: string): void;
+  onNavigationChange(navigation: NavigationState): void;
 };
 
 function currentUrl(): string {

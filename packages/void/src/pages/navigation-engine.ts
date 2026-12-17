@@ -124,7 +124,14 @@ export type VoidRouterAdapter = {
   resolveDeferred(ref: unknown, value: unknown): unknown;
   rejectDeferred(ref: unknown, error: string): unknown;
   isLoading(ref: unknown): boolean;
-  onDeferredUpdate?: ((props: Record<string, unknown>) => void) | undefined;
+  onDeferredUpdate?: VoidRouterAdapterMethods['onDeferredUpdate'] | undefined;
+};
+
+// An optional method can't also accept `undefined`, so optional callbacks are properties whose
+// types come from these methods. A method type keeps TypeScript's bivariant parameter check, so
+// a callback taking a narrower argument still type-checks.
+type VoidRouterAdapterMethods = {
+  onDeferredUpdate(props: Record<string, unknown>): void;
 };
 
 export type PageNavigationEngineConfig<Component = unknown> = {
