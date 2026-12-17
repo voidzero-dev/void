@@ -1319,13 +1319,13 @@ async function uploadTargeted(
       atomic,
       verifyUploader: () => true,
     });
-    return {
-      result: await upload.then(
-        (value) => ({ value }),
-        (error: unknown) => ({ error }),
-      ),
-      uploads,
-    };
+    let result: { value: Awaited<typeof upload>; error?: undefined } | { error: unknown };
+    try {
+      result = { value: await upload };
+    } catch (error) {
+      result = { error };
+    }
+    return { result, uploads };
   } finally {
     await prepared.dispose();
   }

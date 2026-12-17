@@ -64,11 +64,8 @@ async function buildEntry(
   };
   // The app builder resolves the config again for each environment, in the
   // same process, as `vite build` does with the Cloudflare plugin.
-  const output = app
-    ? await createBuilder({ ...inline, builder: {} }).then((builder) =>
-        builder.build(builder.environments.client),
-      )
-    : await build(inline);
+  const builder = app ? await createBuilder({ ...inline, builder: {} }) : undefined;
+  const output = builder ? await builder.build(builder.environments.client) : await build(inline);
   return [output]
     .flat()
     .flatMap((result) => ('output' in result ? result.output : []))

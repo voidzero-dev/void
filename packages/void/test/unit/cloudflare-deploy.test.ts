@@ -3935,14 +3935,12 @@ describe('computeDesiredCloudflareResources — KV bindings may not share a name
         { binding: 'ISR_CACHE', id: REAL_KV_ID },
       ],
     });
-    const error = await computeDesiredCloudflareResources(
-      root,
-      readConfig(root),
-      join(root, 'wrangler.jsonc'),
-    ).then(
-      () => undefined,
-      (err: unknown) => err as Error,
-    );
+    let error: Error | undefined;
+    try {
+      await computeDesiredCloudflareResources(root, readConfig(root), join(root, 'wrangler.jsonc'));
+    } catch (err) {
+      error = err as Error;
+    }
     expect(error).toBeInstanceOf(Error);
     expect(error?.message).toContain('"KV"');
     expect(error?.message).toContain('"ISR_CACHE"');

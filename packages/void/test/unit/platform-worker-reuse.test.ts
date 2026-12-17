@@ -279,10 +279,14 @@ async function attemptReuse(input: {
       runner,
       workerExisted,
     });
-    const outcome = await operation.then(
-      (value) => ({ error: null, value }),
-      (error: unknown) => ({ error, value: null }),
-    );
+    let outcome:
+      | { error: null; value: Awaited<typeof operation> }
+      | { error: unknown; value: null };
+    try {
+      outcome = { error: null, value: await operation };
+    } catch (error) {
+      outcome = { error, value: null };
+    }
     return {
       calls,
       onTrafficPublished,

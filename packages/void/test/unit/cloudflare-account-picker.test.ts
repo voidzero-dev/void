@@ -211,10 +211,12 @@ it('keeps each command’s own error when several accounts are listed without a 
 it('tells connect how to reach an account the session cannot access', async () => {
   vi.stubEnv('CLOUDFLARE_ACCOUNT_ID', 'three');
 
-  const error = await connectCloudflare(root, true).then(
-    () => undefined,
-    (failure: unknown) => failure,
-  );
+  let error: unknown;
+  try {
+    await connectCloudflare(root, true);
+  } catch (failure) {
+    error = failure;
+  }
 
   expect(stripVTControlCharacters(String(error))).toBe(
     `Error: connect: The signed-in Cloudflare session cannot access account three. ${LOGIN_NOTE}`,

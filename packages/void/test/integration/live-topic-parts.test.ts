@@ -178,15 +178,17 @@ export const DELETE = defineHandler(async (c) => {
 
     // Resubscribing the same id while publishes to its topic are in flight must leave it live.
     // A topic with one subscriber publishes quickly enough to land inside the replacement.
-    const resubscribe = () =>
-      fetch(`${url}?owner=user:0`, {
+    const resubscribe = async () => {
+      const response = await fetch(`${url}?owner=user:0`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
           connectionId: 'connection-00000000',
           operations: [{ kind: 'subscribe', id: 'solo', topic: 'solo' }],
         }),
-      }).then((response) => response.json<{ results: Array<{ ok: boolean }> }>());
+      });
+      return response.json<{ results: Array<{ ok: boolean }> }>();
+    };
     expect((await resubscribe()).results[0].ok).toBe(true);
     for (let round = 0; round < 5; round++) {
       const [{ results }] = await Promise.all([

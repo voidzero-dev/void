@@ -930,31 +930,33 @@ describe('installer upload after the operator agrees', () => {
             throw new Error(`Unexpected command: ${operation.type}`);
         }
       };
-      const error = await deployPlatformWorker(
-        config,
-        { SECRET: 'value' },
-        {
-          apiBaseUrl: 'https://api.cloudflare.com/client/v4',
-          inspectNewWorker: async () => 'owned',
-          managedRoutes: [],
-          onStaged: async () => {},
-          onTrafficPublished: async () => {},
-          onUnsafeTraffic: async () => {},
-          preservedRoutes: [],
-          previousConfig: config,
-          previousPublicEndpoints: true,
-          publishCustomDomains: async () => {},
-          publishRoutes: async () => {},
-          ...(readCloudflare ? { readCloudflare } : {}),
-          retainNewWorker: async () => {},
-          ...(replaceOutsideChanges ? { replaceOutsideChanges } : {}),
-          runner,
-          workerExisted: true,
-        },
-      ).then(
-        () => null,
-        (failure: unknown) => failure as Error,
-      );
+      let error: Error | null = null;
+      try {
+        await deployPlatformWorker(
+          config,
+          { SECRET: 'value' },
+          {
+            apiBaseUrl: 'https://api.cloudflare.com/client/v4',
+            inspectNewWorker: async () => 'owned',
+            managedRoutes: [],
+            onStaged: async () => {},
+            onTrafficPublished: async () => {},
+            onUnsafeTraffic: async () => {},
+            preservedRoutes: [],
+            previousConfig: config,
+            previousPublicEndpoints: true,
+            publishCustomDomains: async () => {},
+            publishRoutes: async () => {},
+            ...(readCloudflare ? { readCloudflare } : {}),
+            retainNewWorker: async () => {},
+            ...(replaceOutsideChanges ? { replaceOutsideChanges } : {}),
+            runner,
+            workerExisted: true,
+          },
+        );
+      } catch (failure) {
+        error = failure as Error;
+      }
       return { commands, error };
     } finally {
       await rm(directory, { force: true, recursive: true });

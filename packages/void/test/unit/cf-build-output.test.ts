@@ -137,11 +137,10 @@ it('requires a rebuild of old native artifacts without changing their files', as
     await writeFile(path, content);
   }
   // Dispose even if a regression unexpectedly accepts the old artifact.
-  await expect(
-    prepareCfBuildOutput(root).then(async (prepared) => {
-      await prepared?.dispose();
-    }),
-  ).rejects.toThrow(/rebuild/i);
+  await expect(async () => {
+    const prepared = await prepareCfBuildOutput(root);
+    await prepared?.dispose();
+  }).rejects.toThrow(/rebuild/i);
   for (const [path, content] of Object.entries(files)) {
     expect(await readFile(path, 'utf8')).toBe(content);
   }
@@ -266,9 +265,10 @@ it.each([{}, { binding: 'ASSETS' }])(
     await writeFile(workerPath, JSON.stringify(config));
     await rm(getWorkerAssetsDir(root), { recursive: true });
 
-    await expect(
-      prepareNativeWorkerDeploy(root, path, 'account-id').then((staged) => staged.output.dispose()),
-    ).rejects.toThrow(/missing its assets directory/);
+    await expect(async () => {
+      const staged = await prepareNativeWorkerDeploy(root, path, 'account-id');
+      await staged.output.dispose();
+    }).rejects.toThrow(/missing its assets directory/);
   },
 );
 

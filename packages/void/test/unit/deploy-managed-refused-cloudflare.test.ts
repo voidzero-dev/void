@@ -139,10 +139,13 @@ async function deployToManagedPlatform(
 ): Promise<string> {
   const root = await makeProject(config, sources);
   // The first upload call stops an accepted deploy without a network.
-  const error = await runDeploy(root, { projectSlug: 'my-app', ...options }).then(
-    () => new Error('deploy finished'),
-    (thrown: unknown) => thrown as Error,
-  );
+  let error: Error;
+  try {
+    await runDeploy(root, { projectSlug: 'my-app', ...options });
+    error = new Error('deploy finished');
+  } catch (thrown) {
+    error = thrown as Error;
+  }
   if (/stop-here/.test(error.message)) {
     return '';
   }

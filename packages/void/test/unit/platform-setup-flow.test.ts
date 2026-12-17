@@ -1865,10 +1865,12 @@ describe('platform credential onboarding', () => {
       ),
     );
 
-    const failure = await runPlatformLifecycleCommand(parsePlatformArgs(['install'])).then(
-      () => null,
-      (error: unknown) => error as Error,
-    );
+    let failure: Error | null = null;
+    try {
+      await runPlatformLifecycleCommand(parsePlatformArgs(['install']));
+    } catch (error) {
+      failure = error as Error;
+    }
 
     expect(failure?.message).toContain(
       'Cloudflare denied: Account → Email Routing Addresses → Edit (HTTP 403)',

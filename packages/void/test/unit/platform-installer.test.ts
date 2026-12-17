@@ -2791,13 +2791,18 @@ describe('platform installer', () => {
           },
           { status: 503 },
         )) as typeof fetch;
-    const failure = (fields: Record<string, unknown>) =>
-      bootstrapPlatformSharedEmail('https://api.example.com', 'probe-token', blocked(fields)).then(
-        () => {
-          throw new Error('Expected readiness failure');
-        },
-        String,
-      );
+    const failure = async (fields: Record<string, unknown>) => {
+      try {
+        await bootstrapPlatformSharedEmail(
+          'https://api.example.com',
+          'probe-token',
+          blocked(fields),
+        );
+      } catch (error) {
+        return String(error);
+      }
+      throw new Error('Expected readiness failure');
+    };
 
     it.each([
       ['routing_enable', 'Zone → Zone Settings → Edit'],
@@ -5579,40 +5584,42 @@ describe('platform installer', () => {
       };
       const events: Array<string> = [];
       const created: Array<string> = [];
-      const error = await installPlatform(plan, secrets, source, {
-        acquireDatabaseLifecycleLock,
-        claimDatabase,
-        client: {
-          ...upgradeClient,
-          createKvNamespace: async (account, name) => {
-            const namespace = await upgradeClient.createKvNamespace(account, name);
-            created.push(namespace.id);
-            events.push(`create:${name}`);
-            return namespace;
+      let error: Error | null = null;
+      try {
+        await installPlatform(plan, secrets, source, {
+          acquireDatabaseLifecycleLock,
+          claimDatabase,
+          client: {
+            ...upgradeClient,
+            createKvNamespace: async (account, name) => {
+              const namespace = await upgradeClient.createKvNamespace(account, name);
+              created.push(namespace.id);
+              events.push(`create:${name}`);
+              return namespace;
+            },
+            putKvValue: async (_account, _namespace, key) => {
+              events.push(`put:${key}`);
+            },
           },
-          putKvValue: async (_account, _namespace, key) => {
-            events.push(`put:${key}`);
+          deployWorker: async (config) => {
+            events.push(`deploy:${String(config.name)}`);
           },
-        },
-        deployWorker: async (config) => {
-          events.push(`deploy:${String(config.name)}`);
-        },
-        onProgress: (message) => {
-          events.push(`progress:${message}`);
-        },
-        prepareDatabase,
-        replaceOutsideChanges: [deployment.resources.apiWorker],
-        revalidateBeforeWorkerDeploy: async () => {},
-        runtime: resolvePlatformRuntime(getPlatformRuntimeDirectory()),
-        uploadOutsideChanges: async (configs) => {
-          events.push('outside-change-upload');
-          await uploadOutsideChanges(configs);
-        },
-        verifyHealth: async () => {},
-      }).then(
-        () => null,
-        (failure: unknown) => failure as Error,
-      );
+          onProgress: (message) => {
+            events.push(`progress:${message}`);
+          },
+          prepareDatabase,
+          replaceOutsideChanges: [deployment.resources.apiWorker],
+          revalidateBeforeWorkerDeploy: async () => {},
+          runtime: resolvePlatformRuntime(getPlatformRuntimeDirectory()),
+          uploadOutsideChanges: async (configs) => {
+            events.push('outside-change-upload');
+            await uploadOutsideChanges(configs);
+          },
+          verifyHealth: async () => {},
+        });
+      } catch (failure) {
+        error = failure as Error;
+      }
       return { created, deployment, directory, error, events, source };
     }
 

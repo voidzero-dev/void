@@ -159,10 +159,12 @@ describe('deriveSelfHostSchemaFacts — env-insensitive schema facts', () => {
     vi.stubEnv('VOID_ENV_UNMASK', '1');
     _resetUnmaskCacheForTests();
     try {
-      const error = await deriveSelfHostSchemaFacts(root).then(
-        () => null,
-        (e: unknown) => e,
-      );
+      let error: unknown = null;
+      try {
+        await deriveSelfHostSchemaFacts(root);
+      } catch (e) {
+        error = e;
+      }
 
       expect(error).toBeInstanceOf(SelfHostSchemaError);
       expect((error as SelfHostSchemaError).reason).toBe('schema-validation-error');
@@ -182,10 +184,12 @@ describe('deriveSelfHostSchemaFacts — env-insensitive schema facts', () => {
     vi.stubEnv('VOID_ENV_UNMASK', '1');
     _resetUnmaskCacheForTests();
     try {
-      const error = await deriveSelfHostSchemaFacts(root).then(
-        () => null,
-        (e: unknown) => e,
-      );
+      let error: unknown = null;
+      try {
+        await deriveSelfHostSchemaFacts(root);
+      } catch (e) {
+        error = e;
+      }
 
       expect(error).toBeInstanceOf(SelfHostSchemaError);
       expect((error as SelfHostSchemaError).reason).toBe('schema-load-failed');
@@ -336,15 +340,17 @@ describe('dischargeSelfHostEnvContext — ground-truth secret gate', () => {
     const ctx = deriveSelfHostEnvContextFromVars({}, requiredStripe);
     const { run } = stubRunner(okList([]));
 
-    const error = await dischargeSelfHostEnvContext(ctx, {
-      root,
-      configPath,
-      accountId: 'acct-1',
-      runWrangler: run,
-    }).then(
-      () => null,
-      (e: unknown) => e,
-    );
+    let error: unknown = null;
+    try {
+      await dischargeSelfHostEnvContext(ctx, {
+        root,
+        configPath,
+        accountId: 'acct-1',
+        runWrangler: run,
+      });
+    } catch (e) {
+      error = e;
+    }
 
     expect(error).toBeInstanceOf(SelfHostEnvValidationError);
     const envError = error as SelfHostEnvValidationError;
@@ -379,14 +385,16 @@ describe('dischargeSelfHostEnvContext — ground-truth secret gate', () => {
     ctx.invalidKeys = ['OPT_URL'];
     const { run, calls } = stubRunner(okList(['OPT_URL']));
 
-    const error = await dischargeSelfHostEnvContext(ctx, {
-      root,
-      configPath: CONFIG_PATH,
-      runWrangler: run,
-    }).then(
-      () => null,
-      (e: unknown) => e,
-    );
+    let error: unknown = null;
+    try {
+      await dischargeSelfHostEnvContext(ctx, {
+        root,
+        configPath: CONFIG_PATH,
+        runWrangler: run,
+      });
+    } catch (e) {
+      error = e;
+    }
 
     expect(error).toBeInstanceOf(SelfHostEnvValidationError);
     const envError = error as SelfHostEnvValidationError;
@@ -420,15 +428,17 @@ describe('dischargeSelfHostEnvContext — ground-truth secret gate', () => {
       const ctx = deriveSelfHostEnvContextFromVars({}, requiredStripe);
       const { run, calls } = stubRunner(okList(['STRIPE_KEY']));
 
-      const error = await dischargeSelfHostEnvContext(ctx, {
-        root,
-        configPath,
-        accountId: 'account-Y',
-        runWrangler: run,
-      }).then(
-        () => null,
-        (e: unknown) => e,
-      );
+      let error: unknown = null;
+      try {
+        await dischargeSelfHostEnvContext(ctx, {
+          root,
+          configPath,
+          accountId: 'account-Y',
+          runWrangler: run,
+        });
+      } catch (e) {
+        error = e;
+      }
 
       expect(error).toBeInstanceOf(SelfHostSecretListError);
       expect(error).not.toBeInstanceOf(SelfHostEnvValidationError);
@@ -446,16 +456,18 @@ describe('dischargeSelfHostEnvContext — ground-truth secret gate', () => {
       const ctx = deriveSelfHostEnvContextFromVars({}, requiredStripe);
       const { run, calls } = stubRunner(okList(['STRIPE_KEY']));
 
-      const error = await dischargeSelfHostEnvContext(ctx, {
-        root,
-        configPath,
-        accountId: 'acct-1',
-        workerName: 'app',
-        runWrangler: run,
-      }).then(
-        () => null,
-        (e: unknown) => e,
-      );
+      let error: unknown = null;
+      try {
+        await dischargeSelfHostEnvContext(ctx, {
+          root,
+          configPath,
+          accountId: 'acct-1',
+          workerName: 'app',
+          runWrangler: run,
+        });
+      } catch (e) {
+        error = e;
+      }
 
       expect(error).toBeInstanceOf(SelfHostSecretListError);
       expect(error).not.toBeInstanceOf(SelfHostEnvValidationError);
@@ -549,14 +561,16 @@ describe('dischargeSelfHostEnvContext — ground-truth secret gate', () => {
       const root = await createTempProject({ withEnvTs: false });
       const ctx = deriveSelfHostEnvContextFromVars({}, requiredStripe);
       const { run } = stubRunner(result);
-      const error = await dischargeSelfHostEnvContext(ctx, {
-        root,
-        configPath: CONFIG_PATH,
-        runWrangler: run,
-      }).then(
-        () => null,
-        (e: unknown) => e,
-      );
+      let error: unknown = null;
+      try {
+        await dischargeSelfHostEnvContext(ctx, {
+          root,
+          configPath: CONFIG_PATH,
+          runWrangler: run,
+        });
+      } catch (e) {
+        error = e;
+      }
       expect(error).toBeInstanceOf(SelfHostSecretListError);
       expect(error).not.toBeInstanceOf(SelfHostEnvValidationError);
       return error as SelfHostSecretListError;
@@ -623,14 +637,16 @@ describe('dischargeSelfHostEnvContext — ground-truth secret gate', () => {
     it('a rejecting seam is wrapped as a hard failure (never echoes the rejection message)', async () => {
       const root = await createTempProject({ withEnvTs: false });
       const ctx = deriveSelfHostEnvContextFromVars({}, requiredStripe);
-      const error = await dischargeSelfHostEnvContext(ctx, {
-        root,
-        configPath: CONFIG_PATH,
-        runWrangler: () => Promise.reject(new Error('boom')),
-      }).then(
-        () => null,
-        (e: unknown) => e,
-      );
+      let error: unknown = null;
+      try {
+        await dischargeSelfHostEnvContext(ctx, {
+          root,
+          configPath: CONFIG_PATH,
+          runWrangler: () => Promise.reject(new Error('boom')),
+        });
+      } catch (e) {
+        error = e;
+      }
       expect(error).toBeInstanceOf(SelfHostSecretListError);
       expect((error as Error).message).toContain('reason: spawn-error');
       expect((error as Error).message).not.toContain('boom');
@@ -692,14 +708,16 @@ describe('dischargeSelfHostEnvContext — ground-truth secret gate', () => {
         vi.stubEnv('VOID_ENV_UNMASK', '1');
         _resetUnmaskCacheForTests();
         try {
-          const error = (await dischargeSelfHostEnvContext(ctx, {
-            root,
-            configPath: CONFIG_PATH,
-            runWrangler: run,
-          }).then(
-            () => null,
-            (e: unknown) => e,
-          )) as SelfHostSecretListError;
+          let error = null as unknown as SelfHostSecretListError;
+          try {
+            await dischargeSelfHostEnvContext(ctx, {
+              root,
+              configPath: CONFIG_PATH,
+              runWrangler: run,
+            });
+          } catch (e) {
+            error = e as SelfHostSecretListError;
+          }
 
           expect(error).toBeInstanceOf(SelfHostSecretListError);
           expect(error.message).toContain(`reason: ${reason}`);
@@ -732,14 +750,16 @@ describe('dischargeSelfHostEnvContext — ground-truth secret gate', () => {
         errorCode: 10_007,
       });
 
-      const error = (await dischargeSelfHostEnvContext(ctx, {
-        root,
-        configPath: CONFIG_PATH,
-        runWrangler: run,
-      }).then(
-        () => null,
-        (e: unknown) => e,
-      )) as SelfHostFirstDeployError;
+      let error = null as unknown as SelfHostFirstDeployError;
+      try {
+        await dischargeSelfHostEnvContext(ctx, {
+          root,
+          configPath: CONFIG_PATH,
+          runWrangler: run,
+        });
+      } catch (e) {
+        error = e as SelfHostFirstDeployError;
+      }
 
       expect(error).toBeInstanceOf(SelfHostFirstDeployError);
       expect(error).toBeInstanceOf(SelfHostSecretListError);

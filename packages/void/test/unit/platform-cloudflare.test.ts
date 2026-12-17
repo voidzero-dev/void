@@ -2017,13 +2017,14 @@ describe('naming the Cloudflare credential in errors', () => {
           )
         : Response.json({ success: true, result: [] });
     };
-  const failure = (promise: Promise<unknown>) =>
-    promise.then(
-      () => {
-        throw new Error('expected a failure');
-      },
-      (error: unknown) => error as PlatformCloudflareApiError,
-    );
+  const failure = async (promise: Promise<unknown>) => {
+    try {
+      await promise;
+    } catch (error) {
+      return error as PlatformCloudflareApiError;
+    }
+    throw new Error('expected a failure');
+  };
 
   it.each([
     [

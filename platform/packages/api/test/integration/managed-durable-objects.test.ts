@@ -2689,11 +2689,11 @@ describe('managed native Durable Objects', () => {
         restoredBeforeLive = true;
       }
     }) as never);
-    const winner = await env.db
+    await env.db
       .update(deployments)
       .set({ updated_at: new Date(Date.now() - CUTOVER_RECOVERY_STALE_MS - 1).toISOString() })
-      .where(eq(deployments.id, supersededId))
-      .then(() => deploy('three'));
+      .where(eq(deployments.id, supersededId));
+    const winner = await deploy('three');
 
     expect((await superseded).id).toBeUndefined();
     expect(restoredBeforeLive).toBe(true);
