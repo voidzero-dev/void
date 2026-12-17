@@ -85,6 +85,8 @@ export const GET = defineHandler(() => ({ items: [] as Array<string> }));
 import { cloudflareAccess } from 'void/auth/cloudflare-access';
 import { fetch } from 'void/client';
 import { createVoidRouter } from 'void/pages-client';
+import { routeUrl } from 'void/routes';
+import type { ActionFormOptions } from 'void/routes';
 import type {
   NavigationState,
   RouterPage,
@@ -95,6 +97,7 @@ import type {
 declare const name: string | undefined;
 declare const signal: AbortSignal | undefined;
 declare const preserveScroll: boolean | undefined;
+declare const hash: string | undefined;
 declare const router: VoidRouter;
 declare const config: VoidRouterConfig;
 declare const navigation: NavigationState;
@@ -106,6 +109,13 @@ cloudflareAccess({
 });
 await fetch('/api/items', { signal });
 await router.visit('/next', { preserveScroll, replace: undefined });
+// The route types void prepare generates take undefined too.
+routeUrl('/api/items', { hash, query: undefined, params: undefined });
+const formOptions: ActionFormOptions<'/notes?create'> = {
+  resetOnSuccess: preserveScroll,
+  throwOnError: undefined,
+  params: undefined,
+};
 
 // Callbacks that take a narrower argument than Void declares keep compiling.
 declare function showStatus(navigation: NavigationState & { page: RouterPage | null }): void;

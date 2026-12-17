@@ -11,7 +11,7 @@ const DIALECT_DB_TYPES = {
   sqlite: {
     type: 'DrizzleD1Database',
     from: 'void/_db',
-    arg: 'd1: D1Database, options?: { session?: DbSessionStart }',
+    arg: 'd1: D1Database, options?: { session?: DbSessionStart | undefined }',
   },
   postgresql: { type: 'NodePgDatabase', from: 'void/_db-pg', arg: 'connectionString: string' },
   mysql: { type: 'MySql2Database', from: 'void/_db-mysql', arg: 'connectionString: string' },
