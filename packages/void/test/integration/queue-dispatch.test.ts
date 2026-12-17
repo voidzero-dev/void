@@ -1,11 +1,13 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build } from 'vite';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vite-plus/test';
 import { compileRouteTable, compileWorkerEntry } from '../../src/router/compile.ts';
 import type { ScanResult } from '../../src/router/scan.ts';
+
+const realRuntimeEnv = fileURLToPath(new URL('../../src/runtime/env/runtime.ts', import.meta.url));
 
 const temporary = mkdtempSync(join(tmpdir(), 'void-queue-dispatch-'));
 const output = join(temporary, 'dist');
@@ -68,7 +70,11 @@ describe('generated queue dispatch', () => {
       join(queuesDir, 'nodefault.ts'),
       'export const handler = async () => {};\nexport const config = {};\n',
     );
-    writeFileSync(runtimeEnvPath, 'export function withRuntimeEnv(_env, fn) { return fn(); }\n');
+    // The real one: it opens the request scope where the runtime's entry records credentials.
+    writeFileSync(
+      runtimeEnvPath,
+      `export { withRuntimeEnv } from ${JSON.stringify(realRuntimeEnv)};\n`,
+    );
 
     const scan: ScanResult = {
       routes: [],

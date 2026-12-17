@@ -7,7 +7,12 @@ import {
   PAGES_PROTOCOL_VERSION,
   redirectToHttps,
 } from '@void/edge';
-import { isAssertedVoidHeader, stripAtVoidEdge } from '@void/edge/void-header-strip';
+import { PlatformHeader } from '@void/edge/platform-headers';
+import {
+  checkVoidCredential,
+  isStrippedAtVoidEdge,
+  stripAtVoidEdge,
+} from '@void/edge/void-header-strip';
 import {
   clientRevalidateResponse,
   isEventStreamResponse,
@@ -777,14 +782,20 @@ const dispatcher = {
     ctx: ExecutionContext,
     privatePreview = false,
   ): Promise<Response> {
-    // Record 0103: no client may send a header that a Void hop asserts. Dispatch sets its own
-    // after this, so app code only sees the copies dispatch verified.
-    if ([...request.headers.keys()].some((name) => isAssertedVoidHeader(name, 'request'))) {
+    env = await resolvePlatformApplicationEnvironment(env);
+    // Record 0103: dispatch checks the one credential it reads, then strips every credential and
+    // every header a Void hop asserts. Dispatch sets its own after this, so app code only sees the
+    // copies dispatch verified and never a secret.
+    const installerProbe = checkVoidCredential(
+      request.headers,
+      PlatformHeader.ProbeAuth,
+      env.PLATFORM_HEALTH_PROBE_TOKEN,
+    );
+    if ([...request.headers.keys()].some((name) => isStrippedAtVoidEdge(name, 'request'))) {
       request = rebuildRequest(request, request.url, (headers) => {
         stripAtVoidEdge(headers, 'request');
       });
     }
-    env = await resolvePlatformApplicationEnvironment(env);
     const url = new URL(request.url);
     if (
       !env.PLATFORM_INSTALLATION_ID &&
@@ -796,11 +807,7 @@ const dispatcher = {
     // The installer proves the complete cutover while the public routing gate
     // remains closed. This endpoint exposes no application data and is already
     // reserved for the installer's exact health-check header.
-    if (
-      env.PLATFORM_HEALTH_PROBE_TOKEN &&
-      url.pathname === '/health' &&
-      request.headers.get('X-Void-Platform-Probe') === env.PLATFORM_HEALTH_PROBE_TOKEN
-    ) {
+    if (installerProbe && url.pathname === '/health') {
       return Response.json({
         ok: true,
         ...(env.PLATFORM_APPLICATION ? { installationId: env.PLATFORM_INSTALLATION_ID } : {}),

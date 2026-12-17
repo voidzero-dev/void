@@ -41,6 +41,11 @@ import { toUrlString } from './route-url.ts';
 import { stripSegmentParams } from './segment-params.ts';
 import type { SegmentParams } from './segment-params.ts';
 import { isUnchangedStaticAsset, markStaticAsset } from './static-asset-marker.ts';
+import {
+  enterVoidRuntime,
+  recordRuntimeCredentials,
+  stripUntrustedVoidResponseHeaders,
+} from './void-header-boundary.ts';
 import { intentionalNotFoundRequests } from './worker.ts';
 export { createErrorRenderer } from './errors.ts';
 
@@ -51,6 +56,23 @@ export { createErrorRenderer } from './errors.ts';
  */
 export function withNodeRequest<T>(fn: () => T): T {
   return getRequestScope() ? fn() : openRequest(fn, true);
+}
+
+/**
+ * @internal A Node target's request, from the built server or the dev server: the runtime's entry
+ * (record 0103), then `app` inside a request scope that records the credentials it proved.
+ */
+export function serveNodeRequest(
+  app: { fetch(request: Request, env: Record<string, unknown>): Response | Promise<Response> },
+  request: Request,
+  env: Record<string, unknown>,
+  devAuth: string | undefined,
+): Promise<Response> {
+  const entry = enterVoidRuntime(request, env, { devAuth, stripAsserted: true });
+  return withNodeRequest(async () => {
+    recordRuntimeCredentials(entry.credentials);
+    return stripUntrustedVoidResponseHeaders(await app.fetch(entry.request, env), env);
+  });
 }
 // Generated routes take Hono from here. Importing it by file path instead gives a dev Worker a
 // second copy beside the one this runtime imports, loaded as one request for each Hono file.
@@ -873,10 +895,7 @@ export {
   filterInternalBindings,
   prerenderPathsResponse,
 } from './worker.ts';
-export {
-  stripUntrustedVoidHeaders,
-  stripUntrustedVoidResponseHeaders,
-} from './void-header-boundary.ts';
+export { hasRuntimeCredential } from './void-header-boundary.ts';
 export { createClientAssetTags, createManifestLoader } from './assets.ts';
 export { createSsrFallback, createAssetNotFound } from './pages.ts';
 export { buildPrerenderPath } from './prerender-path.ts';

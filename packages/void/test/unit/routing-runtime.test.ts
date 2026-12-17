@@ -21,7 +21,9 @@ import {
   createHttpRouteHandler,
   createModuleLoader,
   createRoutingRuntime,
+  hasRuntimeCredential,
   isDirectoryDenial,
+  serveNodeRequest,
 } from '../../src/runtime/routing/index.ts';
 import type {
   RoutingContext,
@@ -688,15 +690,18 @@ describe('Void header boundary', () => {
       'Void-Future': null,
       'X-Void-Original-URL': null,
       'X-Void-Auth-Session': null,
-      // Credentials are taken by their readers before anything strips them, in a later phase.
-      'X-Void-Auth-Project': 'secret',
+      'X-Void-Auth-Project': null,
       'X-VoidPages': '1',
     });
   });
 
-  it('trusts what a dispatch that strips asserted headers forwards', async () => {
+  it('trusts the asserted headers a dispatch that strips them forwards, but never a credential', async () => {
     const response = await seen(names)(request(), { __VOID_ACCESS_IDENTITY: '2' }, context);
-    expect(await response.json()).toEqual(forged);
+    expect(await response.json()).toEqual({
+      ...forged,
+      'X-Void-Auth-Session': null,
+      'X-Void-Auth-Project': null,
+    });
   });
 
   it('keeps what an older dispatch strips and sets itself', async () => {
@@ -706,7 +711,7 @@ describe('Void header boundary', () => {
       'Void-Future': null,
       'X-Void-Original-URL': 'https://app.test/admin',
       'X-Void-Auth-Session': null,
-      'X-Void-Auth-Project': 'secret',
+      'X-Void-Auth-Project': null,
       'X-VoidPages': '1',
     });
   });
@@ -733,6 +738,33 @@ describe('Void header boundary', () => {
       context,
     );
     expect(response.headers.get('X-Void-No-Match')).toBe('1');
+  });
+
+  it('takes the dev token on the Node server and hides every credential from app code', async () => {
+    const app = new Hono();
+    app.get('/app', (c) =>
+      c.json({
+        headers: [...c.req.raw.headers.keys()].filter((name) => name in lowercased),
+        dev: hasRuntimeCredential('dev'),
+        project: hasRuntimeCredential('project'),
+      }),
+    );
+    const credentials = {
+      'x-void-internal': 'project',
+      'x-void-dev-trigger': 'dev',
+      'X-Void-Auth-Project': 'project',
+      'X-Void-Platform-Probe': 'probe',
+    };
+    const lowercased = Object.fromEntries(
+      Object.keys(credentials).map((name) => [name.toLowerCase(), true]),
+    );
+    const response = await serveNodeRequest(
+      app,
+      new Request('http://localhost/app', { headers: credentials }),
+      { __VOID_PROXY_TOKEN: 'project' },
+      'dev',
+    );
+    expect(await response.json()).toEqual({ headers: [], dev: true, project: true });
   });
 });
 

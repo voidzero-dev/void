@@ -4,6 +4,7 @@ import {
   validateManifestShape,
 } from '@void/deploy-core';
 import type { DeployArtifact } from '@void/deploy-core';
+import { stripAtVoidEdge } from '@void/edge/void-header-strip';
 import { and, count, eq, gt, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
@@ -355,16 +356,14 @@ app.all('/preview-serve/:id', async (context) => {
   ) {
     throw new OAuthError('access_denied', 'Invalid preview request origin.', 403);
   }
+  // The visitor's own credentials stay with the API: its session, Access token and any Void
+  // credential (record 0103).
   for (const key of context.req.raw.headers.keys()) {
-    if (
-      key === 'cookie' ||
-      key === 'authorization' ||
-      key.startsWith('cf-access-') ||
-      key.startsWith('x-void-')
-    ) {
+    if (key === 'cookie' || key === 'authorization' || key.startsWith('cf-access-')) {
       headers.delete(key);
     }
   }
+  stripAtVoidEdge(headers, 'request');
   headers.set('Host', url.host);
   const response = await context.env.PREVIEW_DISPATCH.fetch(
     new Request(url, {

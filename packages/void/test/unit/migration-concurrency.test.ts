@@ -8,6 +8,11 @@ import type {
   MigrationResponse,
 } from '../../src/runtime/db/migrations/d1-handler.ts';
 
+/** The handler as the runtime's entry calls it after the request proved the project token. */
+function proven(handle: (request: Request, authorized: boolean) => Promise<Response>) {
+  return (request: Request) => handle(request, true);
+}
+
 const databases: Array<DatabaseSync> = [];
 afterEach(() => {
   for (const database of databases.splice(0)) {
@@ -86,11 +91,13 @@ function createDatabase(
     },
   } as unknown as D1Database;
   const handler = (migrations: Array<MigrationEntry>) =>
-    createMigrationHandler(
-      { DB: db, __VOID_PROXY_TOKEN: 'test-token' },
-      migrations,
-      undefined,
-      buildMigrationPlanBundle(migrations),
+    proven(
+      createMigrationHandler(
+        { DB: db, __VOID_PROXY_TOKEN: 'test-token' },
+        migrations,
+        undefined,
+        buildMigrationPlanBundle(migrations),
+      ),
     );
   return { sqlite, handler };
 }
@@ -99,14 +106,11 @@ const migrations = [{ name: '0001_debit.sql', sql: 'UPDATE balance SET amount = 
 function apply(attemptId: string) {
   return new Request('https://example.test/__void/migrate/app', {
     method: 'POST',
-    headers: { 'x-void-internal': 'test-token' },
     body: JSON.stringify({ attemptId }),
   });
 }
 function reconcile(attemptId: string) {
-  return new Request(`https://example.test/__void/migrate/app/attempt/${attemptId}`, {
-    headers: { 'x-void-internal': 'test-token' },
-  });
+  return new Request(`https://example.test/__void/migrate/app/attempt/${attemptId}`, {});
 }
 
 describe('D1 migration ownership', () => {
