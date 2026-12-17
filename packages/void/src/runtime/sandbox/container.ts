@@ -282,7 +282,7 @@ function untilBodyEnds(response: Response & { body: ReadableStream }, done: () =
  * - **Idle**: no hold is open and `inactivityTimeoutMs` has passed since the
  *   last one began or ended (`#idle`). The alarm stops idle sandboxes.
  * - **Persisted**: the last activity time, written at startup and by the
- *   alarm. Holds never wait on storage.
+ *   alarm, which renews it while a hold is open. Holds never wait on storage.
  *
  * Subclasses add admission through `beforeStart`, `afterStart`, `beforeUse`,
  * `heartbeat` and `stopped`, and snapshot ownership through `allowSnapshot`,
@@ -304,8 +304,9 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
     super(ctx, env);
     this.#ready = ctx.blockConcurrencyWhile(async () => {
       this.#options = (await ctx.storage.get<SandboxOptions>(OPTIONS_KEY)) ?? {};
-      // After a restart the stored time is the best record of use. It trails
-      // the lost one by at most one alarm, and a restart has ended every hold.
+      // After a restart the stored time is the best record of use: the alarm
+      // saves the time while anything holds the sandbox, so it trails the
+      // lost one by at most one alarm. A restart has ended every hold.
       const activity = await ctx.storage.get<unknown>(ACTIVITY_KEY);
       // Controllers before the shared lifecycle stored `{ lastActivity }`; a
       // promoted controller keeps that storage. Rewrite it on the next alarm.
@@ -688,6 +689,11 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
       if (this.#idle()) {
         await this.destroy();
         return;
+      }
+      // A hold that outlasts the timeout must survive a restart, which ends
+      // the hold before the app can take it again.
+      if (this.#holds > 0) {
+        this.#lastActivity = Date.now();
       }
       await this.#saveActivity();
       await this.heartbeat();

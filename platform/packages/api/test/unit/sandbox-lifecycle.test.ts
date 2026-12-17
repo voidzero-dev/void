@@ -68,6 +68,10 @@ describe.each(['native', 'managed'] as const)('%s Sandbox lifecycle', (target) =
     expect(await call('/slow/slow-start')).toEqual({ result: 0, running: true });
   });
 
+  it('keeps a sandbox held past its timeout running after a restart', async () => {
+    expect(await call('/outlast/outlasting')).toBe(true);
+  });
+
   it('keeps a sandbox running while the app waits for a process to exit', async () => {
     expect(await call('/waiting/waiter')).toBe(true);
   });
@@ -169,7 +173,9 @@ beforeAll(async () => {
     join(temporary, 'stub.ts'),
     `
 // The container both targets drive. Module state is per isolate.
-export const platform = { snapshots: new Map(), taken: 0, broken: new Set() };
+// A container outlives a restart of its Durable Object, so whether it runs
+// is kept here rather than on the object.
+export const platform = { snapshots: new Map(), taken: 0, broken: new Set(), running: new Set() };
 const exited = (code) => ({
   pid: 1, stdin: null, stdout: null, stderr: null, exitCode: Promise.resolve(code),
   output: async () => ({ exitCode: code, stdout: new ArrayBuffer(0), stderr: new ArrayBuffer(0) }),
@@ -277,6 +283,10 @@ export function stubbed(Base, envFor = (env) => env) {
     };
     constructor(ctx, env) {
       super(ctx, envFor(env));
+      Object.defineProperty(this.#native, 'running', {
+        get: () => platform.running.has(ctx.id.name),
+        set: (running) => platform.running[running ? 'add' : 'delete'](ctx.id.name),
+      });
       const put = ctx.storage.put.bind(ctx.storage);
       ctx.storage.put = (key, value) => {
         this.writes[key] = (this.writes[key] ?? 0) + 1;
@@ -290,6 +300,8 @@ export function stubbed(Base, envFor = (env) => env) {
     totalWrites() { return Object.values(this.writes).reduce((sum, count) => sum + count, 0); }
     closesSeen() { return this.closes; }
     breakSnapshot(id) { platform.broken.add(id); }
+    // As a redeploy or runtime restart does: memory, and every hold, is lost.
+    restart() { this.ctx.abort('restart'); }
   };
 }
 `,
@@ -332,6 +344,19 @@ export async function handle(request, env) {
       result = await process.exitCode;
     }
     return Response.json({ result, writes: (await probe.totalWrites()) - before });
+  }
+  if (route === 'outlast') {
+    const sandbox = await getSandbox(id, { inactivityTimeoutMs: 100 });
+    const process = await sandbox.exec(['sleep', 'infinity']);
+    const exit = process.exitCode.catch(() => {});
+    // The wait holds the sandbox past its timeout, across an alarm.
+    await wait(150);
+    await probe.check();
+    await probe.restart().catch(() => {});
+    void exit;
+    // A native stub that saw the restart is broken; a new one reaches the new object.
+    const after = env.__VOID_SANDBOX ? probe : env.SANDBOX.getByName(id);
+    return Response.json(await after.check());
   }
   if (route === 'waiting') {
     const sandbox = await getSandbox(id, { inactivityTimeoutMs: 50 });
@@ -479,6 +504,7 @@ export class SandboxService extends Service {
   totalWrites(id) { return this.env.SANDBOX.getByName(id).totalWrites(); }
   closesSeen(id) { return this.env.SANDBOX.getByName(id).closesSeen(); }
   breakSnapshot(id, snapshot) { return this.env.SANDBOX.getByName(id).breakSnapshot(snapshot); }
+  restart(id) { return this.env.SANDBOX.getByName(id).restart(); }
 }
 `,
   );
