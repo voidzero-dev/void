@@ -1,5 +1,6 @@
 import { Files } from '@cloudflare/sandbox';
 import { DurableObject, RpcTarget } from 'cloudflare:workers';
+import { withoutUnsetOptions } from '../../shared/unset-options.ts';
 
 export type SandboxInstance =
   | 'lite'
@@ -202,11 +203,7 @@ type SandboxOperationOptions = {
  * `undefined` must not override a default such as exec's `/workspace` working directory.
  */
 function operationOptions(value: unknown): SandboxOperationOptions {
-  const { abort, ...options } = Object.fromEntries(
-    Object.entries((value ?? {}) as Record<string, unknown>).filter(
-      ([, option]) => option !== undefined,
-    ),
-  );
+  const { abort, ...options } = withoutUnsetOptions((value ?? {}) as Record<string, unknown>);
   if (abort === undefined) {
     return { options, finish() {} };
   }
