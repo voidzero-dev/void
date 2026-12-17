@@ -820,6 +820,8 @@ export async function uploadDeploymentWorker(input: {
       budgetEndsAt - Date.now() < WORKER_UPLOAD_MIN_ATTEMPT_MS + CF_RETRY.delayMs * 2 ** attempt;
     let cfResponse: Response | undefined;
     let cfBody: string;
+    // The fields of a transport failure this attempt hands to a retry.
+    let retried: Record<string, unknown> | undefined;
     // The request and its response body are retried together: a connection
     // that drops while the body is read fails like one that drops earlier.
     try {
@@ -904,7 +906,8 @@ export async function uploadDeploymentWorker(input: {
         );
       }
       maybeSaved = true;
-      logger.warn('worker_upload', 'attempt_failed', fields);
+      // Logged once the pack write settles, below, so it says whether it stored.
+      retried = fields;
       return undefined;
     } finally {
       // Frees the storage reads of a failed attempt before the backoff.
@@ -926,6 +929,12 @@ export async function uploadDeploymentWorker(input: {
         packStored = await pack.stored();
       }
       watchdog.dispose();
+      if (retried) {
+        logger.warn('worker_upload', 'attempt_failed', {
+          ...retried,
+          ...(writesPack && { packStored }),
+        });
+      }
     }
 
     if (!cfResponse.ok) {
@@ -935,6 +944,7 @@ export async function uploadDeploymentWorker(input: {
         latencyMs: Date.now() - attemptStart,
         status: cfResponse.status,
         bodyPreview: cfBody.slice(0, 500),
+        ...(writesPack && { packStored }),
         ...uploadFields(upload, watchdog, attemptStart, budgetEndsAt),
       };
       // Only 5xx is retried. A 429 stays final: the install shares one API

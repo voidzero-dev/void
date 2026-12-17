@@ -243,6 +243,9 @@ export function inferProjectBindings(
     }
   }
 
+  if (!scanDirs && paths.workerExports) {
+    addFile(paths.workerExports);
+  }
   const ssrEntry = getSsrServerEntryPath(root, paths);
   if (ssrEntry) {
     addFile(ssrEntry);

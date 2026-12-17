@@ -30,7 +30,7 @@ import type { ModuleType } from '@cloudflare/config';
 import ignore from 'ignore';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'pathslash';
 import type { Plugin } from 'vite';
-import { migrateBuiltWranglerConfig, record } from './cf-config-migrate.ts';
+import { codeUpdateStrategy, migrateBuiltWranglerConfig, record } from './cf-config-migrate.ts';
 import { buildContainerImage } from './container-image.ts';
 import { readGeneratedWranglerConfigFile } from './generated-wrangler-config.ts';
 import { WORKER_CONDITIONS } from './worker-conditions.ts';
@@ -39,6 +39,7 @@ export interface CfBuildOutput {
   directory: string;
   assetsDirectory?: string;
   forwardAssetRedirects?: boolean;
+  codeUpdateStrategy?: ReturnType<typeof codeUpdateStrategy>;
   verifySettings?: () => Promise<void>;
   activeSecrets?: {
     versionId: string;
@@ -255,6 +256,7 @@ export async function prepareCfBuildOutput(
   ) {
     return null;
   }
+  const strategy = codeUpdateStrategy(record(record(raw.env)?.production) ?? raw);
   const config = migrateBuiltWranglerConfig(raw);
   if (!config.worker) {
     throw new Error('cf did not produce a Worker configuration.');
@@ -312,6 +314,7 @@ export async function prepareCfBuildOutput(
     await readBuildOutput(directory);
     return {
       directory,
+      codeUpdateStrategy: strategy,
       ...(typeof assetsDirectory === 'string'
         ? { assetsDirectory: resolve(source, assetsDirectory) }
         : {}),

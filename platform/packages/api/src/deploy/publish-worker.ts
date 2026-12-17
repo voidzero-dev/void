@@ -12,6 +12,7 @@ import type { AssetManifestEntry } from '../assets.ts';
 import { deleteDispatchScript } from '../cf-api.ts';
 import { clearCronScheduler, syncCronScheduler } from '../cron-scheduler-client.ts';
 import {
+  getActiveDeployment,
   getDeployment,
   getProject,
   updateDeploymentStatus,
@@ -33,7 +34,10 @@ import {
   findContainerApplication,
   perDeployContainerApplicationName,
 } from '../provisioning/containers.ts';
-import { reconcileManagedDurableObjects } from '../provisioning/durable-objects.ts';
+import {
+  moveDurableObjectHosts,
+  reconcileManagedDurableObjects,
+} from '../provisioning/durable-objects.ts';
 import type { provisionBindings } from '../provisioning/provision.ts';
 import { reconcileManagedResources } from '../provisioning/reconcile.ts';
 import {
@@ -73,6 +77,7 @@ import {
   commitCutoverLive,
   cutoverIntentKey,
   cutoverReadyKey,
+  hostRestoreDeadline,
   parseCutoverMarker,
 } from './recovery.ts';
 import type { CutoverMarker, requireActiveDeployAccess } from './recovery.ts';
@@ -406,9 +411,11 @@ export async function publishWorkerDeployment(input: {
   // Without the lock, another deployment can take over this cutover and go live
   // while an upload is still in flight, so the upload lands after it. This
   // deployment checks it still owns the cutover before each batch of hosts.
-  // Once it finds it does not, it moves no more hosts and puts the moved ones
-  // back on the committed release under the lock: compensation stands down for a
-  // deployment that lost ownership, so nothing else would.
+  // Once it finds it does not, it moves no more hosts and puts the moved ones back
+  // under the lock: compensation stands down for a deployment that lost
+  // ownership, so nothing else would. Having lost its cutover, it holds no
+  // claim, so only the lock keeps the deployment that took over from going
+  // live while these moves run.
   const restoreHostsIfSuperseded = async (error: unknown): Promise<never> => {
     await context
       .get('db')
@@ -428,21 +435,30 @@ export async function publishWorkerDeployment(input: {
           return;
         }
         const lockedProject = await getProject(tx, projectId);
-        const committed = lockedProject?.active_deployment_id
-          ? await getDeployment(tx, lockedProject.active_deployment_id)
-          : null;
-        // Put back only the hosts that still run this release. The deployment
-        // that took over may already have moved the rest to its own release,
-        // in a fence that commits before it goes live. The project still
-        // points at the release it replaces, so moving those hosts back to it
-        // would send the new release live on old hosts.
-        await reconcileManagedDurableObjects(
+        if (!lockedProject || lockedProject.status === 'deleting') {
+          return;
+        }
+        // Put back only the hosts that still run this release, onto the
+        // release of the deployment that took over the cutover, or else the
+        // committed one. The takeover moves the other hosts in a fence that
+        // commits before it goes live, while the project still points at the
+        // release it replaces. A host this deployment's last upload reached
+        // after that fence goes to the takeover too, not back to that release.
+        const takeover = await getActiveDeployment(tx, projectId);
+        await moveDurableObjectHosts(
           context.env,
           tx,
           projectId,
-          committed?.id ?? null,
-          committed?.manifest ? (JSON.parse(committed.manifest) as DeployManifest) : null,
-          { onlyFrom: deployment.id, restoreEach: true },
+          takeover?.status === 'cutover' && takeover.id !== deployment.id
+            ? takeover
+            : lockedProject.active_deployment_id
+              ? await getDeployment(tx, lockedProject.active_deployment_id)
+              : null,
+          {
+            deadline: hostRestoreDeadline(Date.now(), input.deadline),
+            owns: async () => {},
+            onlyFrom: deployment.id,
+          },
         );
       })
       .catch((restoreError: unknown) => {

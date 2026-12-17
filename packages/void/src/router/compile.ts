@@ -1,5 +1,7 @@
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { basename, relative } from 'pathslash';
+import { normalizePath, parseSync } from 'vite';
 import type { VoidAuthProvider } from '../auth/providers.ts';
 import type { DevRedirectRule, HeaderRule } from '../cli/types.ts';
 import type { MySqlAuthDateType, NotFoundHandling } from '../config.ts';
@@ -1369,6 +1371,7 @@ const serveWithAssets = __createAssetFallback(${JSON.stringify({ assetsDir, serv
 }
 
 export interface WorkerEntryOptions {
+  workerExports?: string;
   /** Native readiness proves the actual served Worker version through this binding. */
   versionMetadataBinding?: string;
   /**
@@ -1520,6 +1523,43 @@ export function compileWorkerEntry(options: WorkerEntryOptions = {}): string {
       ? `export { VoidLiveStreamDurableObject };\n__setLiveBindingName(${JSON.stringify(liveBindingName)});\n${liveModeCall}`
       : `export { VoidLiveStreamDurableObject as ${liveClassName} };\n__setLiveBindingName(${JSON.stringify(liveBindingName)});\n${liveModeCall}`
     : '';
+  // An explicit export shadows a star re-export in ESM. Reject collisions before
+  // a user-supplied class silently disappears from the Worker.
+  const file = options.workerExports;
+  if (file) {
+    const reserved = new Set([
+      ...webSocketClasses,
+      ...durableObjects.map(({ className }) => className),
+      ...workflows.map(({ className }) => className),
+      ...(hasLive ? [liveClassName] : []),
+      ...(hasSandbox ? [sandboxClassName] : []),
+    ]);
+    for (const { entries } of parseSync(file, readFileSync(file, 'utf8')).module.staticExports) {
+      for (const { isType, exportName } of entries) {
+        if (isType) {
+          continue;
+        }
+        if (exportName.kind === 'Default' || exportName.name === 'default') {
+          throw new Error(
+            basename(file) + ': Void provides the default Worker export. Use named exports.',
+          );
+        }
+        if (!exportName.name) {
+          throw new Error(
+            basename(file) + ': list each named export explicitly instead of using export *.',
+          );
+        }
+        if (reserved.has(exportName.name)) {
+          throw new Error(
+            basename(file) +
+              ': Void already exports ' +
+              exportName.name +
+              '. Use a different name.',
+          );
+        }
+      }
+    }
+  }
   const workflowOptions = [
     isr && 'isrDeploymentId: __voidIsrDeploymentId',
     envSchemaModule && 'validateEnv: _validateEnvOnce',
@@ -1715,6 +1755,7 @@ ${liveExport}
 ${sandboxExport}
 ${resourceExports(durableObjects, 'durable-objects')}
 ${resourceExports(workflows, 'workflows')}
+${file ? `export * from ${JSON.stringify(normalizePath(file))};` : ''}
 ${entryClass}`;
 }
 

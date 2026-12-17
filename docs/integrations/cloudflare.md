@@ -84,6 +84,27 @@ Commit `void.lock.json` when Void records resource IDs or Durable Object migrati
 
 Declare environment variables in `env.ts`, put local values in `.env`, and set production server values with `void secret put`. See [Environment Variables](../guide/env-vars.md).
 
+## Named Worker exports
+
+To let another Worker call your app over RPC, export a class from `worker.exports.ts` in your app's source directory (the project root by default).
+
+```ts
+// worker.exports.ts
+import { WorkerEntrypoint } from 'cloudflare:workers';
+
+export class Greeting extends WorkerEntrypoint {
+  hello(name: string) {
+    return `Hello, ${name}`;
+  }
+}
+```
+
+In the calling Worker, set the service binding's `entrypoint` to `Greeting`. With a binding named `WELCOME`, calling `await env.WELCOME.hello('Void')` returns `Hello, Void`.
+
+You can also re-export a class by name, for example `export { Greeting } from './greeting'`. List each name explicitly so Void can detect conflicts with generated classes. Void owns the default export and handles requests and scheduled events. The file also accepts `.mts`, `.js` and `.mjs`.
+
+This convention applies to Void's own Cloudflare Worker. Framework adapters use their own entry files. Exporting a class alone creates no binding or migration. For automatic provisioning, use [native Durable Object classes](../guide/durable-state.md#native-durable-object-classes).
+
 ## Deploy to your own Cloudflare account
 
 Choose Cloudflare during `void init`, then deploy:

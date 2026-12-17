@@ -30,6 +30,15 @@ function writeCompatConfig(root: string): void {
 }
 
 describe('inferProjectBindings', () => {
+  it('infers bindings used only in named Worker exports', () => {
+    const root = createTempRoot();
+    writeFileSync(
+      join(root, 'worker.exports.ts'),
+      "import { kv } from 'void/kv'; export class Greeting { hello() { return kv.get('message'); } }",
+    );
+    expect(inferProjectBindings(root).needsKV).toBe(true);
+  });
+
   it('infers namespace auth use across the project without mistaking fetch aliases for auth', () => {
     const root = createTempRoot();
     const file = join(root, 'src/client.ts');

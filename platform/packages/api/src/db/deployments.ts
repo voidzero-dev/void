@@ -138,26 +138,86 @@ export async function updateDeploymentStatus(
     );
 }
 
-/** Claim a protected cutover for compensation before reverting external state. */
-export async function beginDeploymentCompensation(db: Db, id: string): Promise<boolean> {
-  const updated = await db
+/**
+ * Claim a protected cutover for compensation before reverting external state.
+ * Returns the claim, which `holdsDeploymentCompensation` checks, or null when
+ * the deployment is not in one of the `from` states. Admission and recovery
+ * wait for a claim younger than `CUTOVER_RECOVERY_STALE_MS`.
+ */
+export async function beginDeploymentCompensation(
+  db: Db,
+  id: string,
+  from: ReadonlyArray<'cutover' | 'compensating'> = ['cutover'],
+): Promise<string | null> {
+  const [claimed] = await db
     .update(deployments)
     .set({ status: 'compensating', updated_at: sql`now()` })
-    .where(and(eq(deployments.id, id), eq(deployments.status, 'cutover')))
-    .returning({ id: deployments.id });
-  return updated.length === 1;
+    .where(and(eq(deployments.id, id), inArray(deployments.status, [...from])))
+    .returning({ claim: deployments.updated_at });
+  return claimed?.claim ?? null;
+}
+
+/** Whether the compensation claimed as `claim` still holds the deployment. */
+export async function holdsDeploymentCompensation(
+  db: Db,
+  id: string,
+  claim: string,
+): Promise<boolean> {
+  const [row] = await db
+    .select({ id: deployments.id })
+    .from(deployments)
+    .where(
+      and(
+        eq(deployments.id, id),
+        eq(deployments.status, 'compensating'),
+        eq(deployments.updated_at, claim),
+      ),
+    );
+  return row !== undefined;
+}
+
+/**
+ * Leaves a protected cutover compensating with no claim, so the next deploy or
+ * recovery retries it at once. Only for a caller under the project lock that
+ * wrote nothing outside it, so no host write can still be in flight.
+ */
+export async function markDeploymentCompensationRetryable(
+  db: Db,
+  id: string,
+  errorMessage: string,
+): Promise<void> {
+  await db
+    .update(deployments)
+    .set({ status: 'compensating', updated_at: sql`to_timestamp(0)`, error_message: errorMessage })
+    .where(eq(deployments.id, id));
 }
 
 /**
  * Ends a compensation's fence once it has no host write left in flight, so
  * the next deploy recovers the deployment at once instead of waiting for it
  * to go stale. Admission treats a fresh `compensating` row as in progress.
+ * Only the compensation that took `claim` can release it: once another one
+ * took over, this does nothing. `errorMessage` records why it stopped.
  */
-export async function releaseDeploymentCompensation(db: Db, id: string): Promise<void> {
+export async function releaseDeploymentCompensation(
+  db: Db,
+  id: string,
+  claim: string,
+  errorMessage?: string,
+): Promise<void> {
   await db
     .update(deployments)
-    .set({ updated_at: sql`to_timestamp(0)` })
-    .where(and(eq(deployments.id, id), eq(deployments.status, 'compensating')));
+    .set({
+      updated_at: sql`to_timestamp(0)`,
+      error_message: sql`COALESCE(${errorMessage ?? null}, ${deployments.error_message})`,
+    })
+    .where(
+      and(
+        eq(deployments.id, id),
+        eq(deployments.status, 'compensating'),
+        eq(deployments.updated_at, claim),
+      ),
+    );
 }
 
 /** Atomically protect an owned nonterminal deployment before external cutover. */
