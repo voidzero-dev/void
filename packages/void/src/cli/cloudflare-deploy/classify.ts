@@ -60,7 +60,7 @@ export function classifyCloudflareDeployApp(
   // Infer a static preset only when neither the config nor a framework determines
   // the app type, just as in the static deployment path.
   const staticPreset =
-    framework || configuredAppType
+    framework || configuredAppType || voidConfig.cloudflare?.main
       ? null
       : detectPreset(root, { dir: options.dir, spa: options.spa });
   if (staticPreset || isStaticAppType(configuredAppType) || options.dir || options.spa) {
@@ -78,7 +78,7 @@ export function classifyCloudflareDeployApp(
     return unsupported(FRAMEWORK_WORKFLOWS_ERROR);
   }
 
-  if (!framework && !hasBackendFiles(root)) {
+  if (!framework && !voidConfig.cloudflare?.main && !hasBackendFiles(root)) {
     return unsupported(
       [
         'deploy: --platform cloudflare found no Void backend to deploy.',

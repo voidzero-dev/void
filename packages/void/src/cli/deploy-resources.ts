@@ -19,6 +19,7 @@ import {
 } from '../shared/browser-compat.ts';
 import { DEFAULT_VOID_AI_BINDING } from './deploy-binding-snapshot.ts';
 import type { CloudflareAuthSecretFailureReason } from './deploy-types.ts';
+import { usesWorkerEntry } from './preset.ts';
 import { isRealD1Id, isRealKvId } from './provision.ts';
 import type { DesiredResourceSet, ProvisionDriftEntry } from './provision.ts';
 
@@ -329,7 +330,9 @@ export async function computeDesiredCloudflareResources(
 
   assertDistinctKvNamespaces(desired.kvNamespaces, config, configPath);
 
-  const expectedCrons = [...new Set(analysis.jobs.flatMap((job) => job.crons))];
+  const expectedCrons = usesWorkerEntry(analysis)
+    ? (voidConfig.cloudflare?.triggers?.crons ?? [])
+    : [...new Set(analysis.jobs.flatMap((job) => job.crons))];
   const emailHandlers = analysis.email;
 
   return {

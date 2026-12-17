@@ -13,6 +13,7 @@ import {
 } from './asset-routing.ts';
 import type { AssetRoutingPolicy } from './asset-routing.ts';
 import { mergeRoutingRules } from './cli/headers.ts';
+import { usesWorkerEntry } from './cli/preset.ts';
 import { readDeploymentPlatform } from './cli/project.ts';
 import {
   normalizeWranglerCompatibilityFlags,
@@ -551,6 +552,7 @@ export function voidPlugin(options?: {
     },
   };
 
+  const standalone = !isNodeTarget(config.target) && usesWorkerEntry(application);
   // Plugin that loads the single local `.env` file into worker bindings for
   // local dev and preview only. Production values come from remote secrets;
   // builds never turn local dotenv entries into deployable Worker vars.
@@ -581,7 +583,7 @@ export function voidPlugin(options?: {
       }
       // Re-resolve for the real environment. Framework and node-target branches return before
       // `ssrEntry` is declared (TDZ) and must leave `workerConfig.assets` unset.
-      if (!framework && !isNodeTarget(config.target)) {
+      if (!framework && !standalone && !isNodeTarget(config.target)) {
         managedCloudflareBuild = command === 'build' && Boolean(process.env.VOID_DEPLOY_PROJECT_ID);
         assetRoutingPublicDir =
           userConfig.publicDir === false
@@ -839,6 +841,30 @@ export function voidPlugin(options?: {
     },
   };
 
+  const cloudflareOptions = {
+    configPath: cloudflareConfigPath,
+    ...inspectorPortOption,
+    persistState: { path: localD1.persistRoot },
+    d1BindingName: localD1.bindingName,
+    auxiliaryWorkers: options?.auxiliaryWorkers,
+    remoteBindings: options?.remoteBindings,
+    viteEnvironment: { name: DEFAULT_WORKER_ENVIRONMENT_NAME },
+    config: mergeBindings,
+  };
+
+  if (standalone) {
+    return [
+      createCloudflareBuiltinsExternalPlugin(),
+      createDefaultWorkerEnvironmentPlugin(),
+      envPlugin,
+      envSchemaPlugin(root, { onSchema: applyEnvSchema }),
+      serverRuntimeOptimizerPlugin,
+      ...cloudflare(cloudflareOptions),
+      workerMinifyPlugin,
+      implicitDeployGuard,
+    ];
+  }
+
   if (framework) {
     if ((framework === 'vinext-app' || framework === 'vinext-pages') && hasVinextMiddleware(root)) {
       workerConfig.assets = {
@@ -1011,14 +1037,8 @@ export function voidPlugin(options?: {
       devTriggersHintPlugin(root, devTriggerToken),
       ...(framework === 'react-router' ? [reactRouterEdgeEntryPlugin()] : []),
       ...cloudflare({
-        configPath: cloudflareConfigPath,
-        ...inspectorPortOption,
-        persistState: { path: localD1.persistRoot },
-        d1BindingName: localD1.bindingName,
-        auxiliaryWorkers: options?.auxiliaryWorkers,
-        remoteBindings: options?.remoteBindings,
+        ...cloudflareOptions,
         viteEnvironment,
-        config: mergeBindings,
         localQueueProducers: () => ({
           queues: application.queues,
           reserved: envSchemaFacts?.serverKeys ?? [],
@@ -1293,14 +1313,7 @@ export function voidPlugin(options?: {
     }),
     devTriggersHintPlugin(root, devTriggerToken),
     ...cloudflare({
-      configPath: cloudflareConfigPath,
-      ...inspectorPortOption,
-      persistState: { path: localD1.persistRoot },
-      d1BindingName: localD1.bindingName,
-      auxiliaryWorkers: options?.auxiliaryWorkers,
-      remoteBindings: options?.remoteBindings,
-      viteEnvironment: { name: DEFAULT_WORKER_ENVIRONMENT_NAME },
-      config: mergeBindings,
+      ...cloudflareOptions,
       sandboxClassName: sandboxConfig?.className,
       finalizeAssets(clientDir, environment, assets) {
         // Vite can create a separate plugin instance for each environment. Use

@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join, relative, resolve } from 'pathslash';
+import type { ApplicationAnalysis } from '../application-analysis.ts';
 import type { Framework } from '../plugin-inference.ts';
 import { readProjectPaths } from '../project-paths.ts';
 import {
@@ -474,6 +475,16 @@ export function findBackendSources(root: string): Array<string> {
 /** Stop at the first backend, before reading Workflow sources if an earlier convention matched. */
 export function hasBackendFiles(root: string): boolean {
   return !backendSources(root).next().done;
+}
+
+/** An explicit Worker entry owns its handlers only when Void has none to generate. */
+export function usesWorkerEntry(app: ApplicationAnalysis): boolean {
+  return (
+    !!app.config.cloudflare?.main &&
+    !app.framework &&
+    !app.durableObjects.length &&
+    !hasBackendFiles(app.root)
+  );
 }
 
 function* backendSources(root: string): Generator<string> {
