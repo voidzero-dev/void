@@ -254,6 +254,8 @@ interface MdPage {
 }
 ```
 
+Each heading's `slug` is the `id` of its anchor on the rendered page, including a [custom id](#attributes) such as `{#my-id}`. Link to a heading with `` `${page.path}#${heading.slug}` ``.
+
 The array is sorted by path and updates on HMR in dev when `.md` files are added, removed, or changed.
 
 ## Default CSS Theme
@@ -415,6 +417,26 @@ const b = 2;
 ````
 
 Start from a specific number with `:line-numbers=5`.
+
+### Code Groups
+
+Show code blocks as tabs with a `code-group` container. Put each tab title in brackets after the language:
+
+````md
+::: code-group
+
+```sh [npm]
+npm install @void/md
+```
+
+```sh [pnpm]
+pnpm add @void/md
+```
+
+:::
+````
+
+A block without a title uses its language as the tab title. The first tab starts selected. With either [default theme](#default-css-theme), you can click a tab or use the arrow keys to switch examples without JavaScript.
 
 ### Emoji
 

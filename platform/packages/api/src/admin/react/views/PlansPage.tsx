@@ -38,6 +38,7 @@ const fields: Array<{ title: string; keys: Array<EditablePlanLimit> }> = [
       'aiNeuronsPerMonth',
     ],
   },
+  { title: 'Projects', keys: ['maxProjects', 'resourcesPerProject'] },
   {
     title: 'Deployments and builds',
     keys: ['deploysPerDay', 'retainedDeployments', 'concurrentBuilds', 'buildTimeoutMinutes'],
@@ -46,7 +47,15 @@ const fields: Array<{ title: string; keys: Array<EditablePlanLimit> }> = [
     title: 'Workflows',
     keys: ['workflowsPerProject', 'workflowSchedulesPerProject', 'workflowMaxConcurrentInstances'],
   },
-  { title: 'Sandbox', keys: ['sandboxRuntimeSecondsPerMonth', 'sandboxMaxConcurrentInstances'] },
+  {
+    title: 'Sandbox',
+    keys: [
+      'sandboxRuntimeSecondsPerMonth',
+      'sandboxMaxConcurrentInstances',
+      'sandboxMaxSnapshots',
+      'sandboxMaxSnapshotBytes',
+    ],
+  },
   {
     title: 'Browser Run',
     keys: ['browserRuntimeSecondsPerMonth', 'browserRequestsPer10Seconds'],
@@ -65,12 +74,16 @@ const labels: Record<EditablePlanLimit, string> = {
   buildTimeoutMinutes: 'Build timeout (minutes)',
   sandboxRuntimeSecondsPerMonth: 'Sandbox runtime per billing month (seconds)',
   sandboxMaxConcurrentInstances: 'Concurrent Sandbox instances',
+  sandboxMaxSnapshots: 'Sandbox snapshots per project',
+  sandboxMaxSnapshotBytes: 'Sandbox snapshot storage per project (bytes)',
   workflowsPerProject: 'Workflow definitions per project',
   workflowSchedulesPerProject: 'Recurring Workflow schedules per project',
   workflowMaxConcurrentInstances: 'Concurrent Workflow instances per project',
   browserRuntimeSecondsPerMonth: 'Browser Run time per billing month (seconds)',
   imageTransformationsPerMonth: 'Image transformations per billing month',
   browserRequestsPer10Seconds: 'Browser Run requests per app in 10 seconds',
+  maxProjects: 'Projects per account',
+  resourcesPerProject: 'D1, KV, R2 and Queue resources per project',
 };
 function limit(value: number, key?: EditablePlanLimit) {
   return value === 0

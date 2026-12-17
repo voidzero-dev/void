@@ -11,6 +11,10 @@ on:
         type: choice
         options: [smoke, full]
         default: full
+      include_macos:
+        description: Rehearse the full release matrix including macOS.
+        type: boolean
+        default: true
   workflow_call:
     inputs:
       suite:
@@ -27,70 +31,143 @@ on:
 permissions: {}
 
 concurrency:
-  group: prepublish-test-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: prepublish-test-${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
   scope:
-    name: Select Prepublish Test coverage
+    name: Pack consumer fixtures
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 10
     permissions:
       contents: read
       pull-requests: read
     outputs:
+      candidate: ${{ steps.release.outputs.candidate }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+      digest: ${{ steps.pack.outputs.digest }}
       suite: ${{ steps.scope.outputs.suite }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: voidzero-dev/setup-vp@3496cbd4e491436c9ab28d631857a07692cf5a74 # v1.23.0
+        with:
+          node-version-file: .node-version
+          run-install: false
+          cache: true
+          cache-save: false
       - run: node --test .github/scripts/packed-consumer-scope.test.mjs
+      - id: release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          version=$(node -p "require('./packages/void/package.json').version")
+          if [[ "$(git log -1 --format=%s)" == "Release $version." ]]; then
+            GITHUB_REF_NAME="v$version" node .github/scripts/release-policy.ts
+            echo "candidate=true" >> "$GITHUB_OUTPUT"
+          fi
       - id: scope
         run: node .github/scripts/packed-consumer-scope.mjs
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          PACKED_REQUESTED_SUITE: ${{ inputs.suite || 'auto' }}
+          PACKED_REQUESTED_SUITE: ${{ steps.release.outputs.candidate && 'full' || inputs.suite || 'auto' }}
+      - run: vp install --frozen-lockfile
+        if: steps.scope.outputs.suite != 'skip'
+      - id: pack
+        if: steps.scope.outputs.suite != 'skip'
+        env:
+          VOID_PLATFORM_SOURCE_REVISION: ${{ github.sha }}
+        run: |
+          node --test .github/scripts/release-*.test.mjs
+          vp run build
+          node .github/scripts/release-archives.mjs pack "$RUNNER_TEMP/packages"
+      - name: Rehearse npm publication offline
+        if: steps.release.outputs.candidate || github.event_name == 'workflow_dispatch'
+        env:
+          RELEASE_DIGEST: ${{ steps.pack.outputs.digest }}
+        run: node .github/scripts/release-archives.mjs rehearse "$RUNNER_TEMP/packages"
+      - id: upload
+        if: steps.scope.outputs.suite != 'skip'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: packages-${{ github.run_attempt }}-${{ steps.pack.outputs.digest }}
+          path: ${{ runner.temp }}/packages
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: ${{ steps.release.outputs.candidate && 14 || 1 }}
 
   prepublish-test:
     needs: scope
     if: ${{ needs.scope.outputs.suite != 'skip' }}
-    name: Prepublish Test (${{ matrix.os }}, ${{ matrix.pm }})
-    runs-on: ${{ matrix.os }}
+    name: Packed (${{ matrix.platform.os }}, ${{ matrix.platform.pm || 'npm+pnpm' }}, ${{ matrix.target }})
+    runs-on: ${{ matrix.platform.os }}
     timeout-minutes: ${{ needs.scope.outputs.suite == 'full' && 25 || 10 }}
     permissions:
       contents: read
     env:
-      VOID_PLATFORM_SOURCE_REVISION: ${{ github.sha }}
+      VOID_RELEASE_DIR: ${{ github.workspace }}/release-packages
+      RELEASE_DIGEST: ${{ needs.scope.outputs.digest }}
       VOID_PACKED_SUITE: ${{ needs.scope.outputs.suite }}
     strategy:
       fail-fast: false
       matrix:
-        os: '${{ inputs.include_macos && fromJSON(''["ubuntu-latest","macos-latest"]'') || fromJSON(''["ubuntu-latest"]'') }}'
-        pm: [npm, pnpm]
+        # An empty manager runs both in separate projects on one macOS runner per target.
+        platform: >-
+          ${{ (needs.scope.outputs.candidate || inputs.include_macos) &&
+            fromJSON('[{"os":"ubuntu-latest","pm":"npm"},{"os":"ubuntu-latest","pm":"pnpm"},{"os":"macos-latest","pm":""}]') ||
+            fromJSON('[{"os":"ubuntu-latest","pm":"npm"},{"os":"ubuntu-latest","pm":"pnpm"}]') }}
+        target: ${{ needs.scope.outputs.suite == 'full' && fromJSON('["react","vue","svelte","solid","vite-plus"]') || fromJSON('["react","vite-plus"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: voidzero-dev/setup-vp@2dec1e33f4ab2c6d5bce1b0c4607961bb1a3f7a1 # v1.12.0
+      - uses: voidzero-dev/setup-vp@3496cbd4e491436c9ab28d631857a07692cf5a74 # v1.23.0
         with:
           node-version-file: .node-version
-          cache: true
-      # The npm bundled with Node can lag behind fixes that fresh installs need.
-      - run: npm i -g npm && npm --version
-        if: ${{ matrix.pm == 'npm' }}
-      - run: vp exec playwright install --with-deps chromium
-        if: ${{ needs.scope.outputs.suite == 'full' && runner.os == 'Linux' }}
-      - run: vp exec playwright install chromium
-        if: ${{ needs.scope.outputs.suite == 'full' && runner.os != 'Linux' }}
+          # On macOS restoring the entire workspace store costs more than the filtered install.
+          cache: ${{ runner.os != 'macOS' }}
+          run-install: false
+          cache-prune: false
+          cache-save: false
+      # The harness uses root tooling and svelte2tsx for the declaration probe.
+      # Each app still installs the release archives in a separate, empty project.
+      - run: vp install --filter . --filter @void/svelte --frozen-lockfile --ignore-scripts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.scope.outputs.artifact }}
+          path: ${{ env.VOID_RELEASE_DIR }}
+          merge-multiple: true
+      - run: node .github/scripts/release-archives.mjs verify "$VOID_RELEASE_DIR"
+      - name: Prepare npm for packed tests
+        if: ${{ matrix.platform.pm != 'pnpm' }}
+        run: |
+          # The npm bundled with Node can lag behind fixes that fresh installs need.
+          npm i -g npm
+          npm --version
+          cache=$(mktemp -d "$RUNNER_TEMP/void-packed-npm.XXXXXX")
+          echo "VOID_PACKED_NPM_CACHE=$cache" >> "$GITHUB_ENV"
+      - name: Install headless Chromium
+        if: needs.scope.outputs.suite == 'full'
+        shell: bash
+        run: |
+          vp exec playwright install --only-shell chromium
+          # Avoid refreshing every apt repository on runners with browser libraries already installed.
+          if [[ "$RUNNER_OS" == Linux ]] && ! node --input-type=module -e "import { chromium } from 'playwright'; await (await chromium.launch()).close()"; then
+            vp exec playwright install-deps chromium
+          fi
       - run: node --test --test-timeout=10000 .github/scripts/packed-init.test.mjs .github/scripts/packed-server.test.mjs .github/scripts/packed-registry.test.mjs
-      - run: vp run build
-      - name: Prepublish Test with ${{ matrix.pm }}
+      - name: Test the packed consumer
         env:
-          VOID_PACKED_PM: ${{ matrix.pm }}
+          VOID_PACKED_PM: ${{ matrix.platform.pm }}
+          VOID_PACKED_FRAMEWORK: ${{ matrix.target == 'vite-plus' && 'react' || matrix.target }}
+          VOID_PACKED_TOOLCHAIN: ${{ matrix.target == 'vite-plus' && 'vite-plus' || 'vite' }}
         run: node .github/scripts/packed-consumer.mjs
-      - name: Prepublish Test with Vite+ and ${{ matrix.pm }}
-        env:
-          VOID_PACKED_PM: ${{ matrix.pm }}
-          VOID_PACKED_FRAMEWORK: react
-          VOID_PACKED_TOOLCHAIN: vite-plus
-        run: node .github/scripts/packed-consumer.mjs
+
+  verified:
+    needs: [scope, prepublish-test]
+    if: needs.scope.outputs.candidate == 'true' && needs.prepublish-test.result == 'success'
+    # Record the exact artifact and digest verified across the whole matrix.
+    name: Verified packages ${{ needs.scope.outputs.artifact }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ needs.scope.outputs.suite }}" = full

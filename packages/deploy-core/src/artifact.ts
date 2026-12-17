@@ -45,6 +45,13 @@ export type DeployWorkerStoreModule = DeployWorkerModule & {
 };
 
 /**
+ * The deployment's original sources: the files its Worker source maps list, with their text.
+ * The platform keeps them in the module store for security scans and later checks such as
+ * build verification. They are never part of the Worker.
+ */
+export type DeployOriginalSources = { size: number; sha256: string };
+
+/**
  * Request body of `POST /projects/:id/deploy/worker-upload-urls`. With
  * `store: true`, sent only to platforms that advertise `workerModuleStore`,
  * every module carries its MD5 and the platform answers with a
@@ -52,7 +59,11 @@ export type DeployWorkerStoreModule = DeployWorkerModule & {
  */
 export type DeployWorkerUploadRequest =
   | { modules: Array<DeployWorkerModule>; store?: undefined }
-  | { modules: Array<DeployWorkerStoreModule>; store: true };
+  | {
+      modules: Array<DeployWorkerStoreModule>;
+      store: true;
+      originalSources?: DeployOriginalSources & { md5: string };
+    };
 
 /** One presigned R2 PUT and the headers it must be sent with. */
 export type DeployWorkerUploadUrl = { url: string; headers: Record<string, string> };
@@ -83,6 +94,7 @@ export type DeployWorkerInput = {
   id: string;
   modules: Array<DeployWorkerModule>;
   store?: true;
+  originalSources?: DeployOriginalSources;
 };
 
 /**
@@ -146,6 +158,12 @@ export function createDeployUploadPayload(
             id: workerInput.id,
             modules: workerInput.modules.map(({ name, size, sha256 }) => ({ name, size, sha256 })),
             ...(workerInput.store && { store: true as const }),
+            ...(workerInput.originalSources && {
+              originalSources: {
+                size: workerInput.originalSources.size,
+                sha256: workerInput.originalSources.sha256,
+              },
+            }),
           },
         }
       : {}),

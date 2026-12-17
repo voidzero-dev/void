@@ -48,7 +48,7 @@ it.each([
 
 it('computes the automatic and explicit scan reserves', () => {
   const { limits } = defaultSecurityPolicy();
-  const deepseek = '@cf/deepseek-ai/deepseek-v4.1-flash-1017';
+  const deepseek = '@cf/deepseek-ai/deepseek-v4.1-flash-1214';
   for (const [maxInputTokens, expected] of [
     [600_000, 324_000_000],
     [1_200_000, 504_000_000],
@@ -62,7 +62,7 @@ it('computes the automatic and explicit scan reserves', () => {
   expect(securityScanReserveNano('@cf/zai-org/glm-5.3', { ...limits, maxScanUsd: 2.58 })).toBe(
     2_580_000_000,
   );
-  expect(securityScanReserveNano('anthropic/claude-sonnet-5.5', limits)).toBeNull();
+  expect(securityScanReserveNano('anthropic/claude-sonnet-5.5', limits)).toBe(4_200_000_000);
 });
 
 it('stops the 41st call of a session and rate-limits @cf calls per model', async () => {

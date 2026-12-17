@@ -1,4 +1,4 @@
-import { tokenizeSql } from '@void/deploy-core';
+import { isDestructiveSql, tokenizeSql } from '@void/deploy-core';
 import type { ProjectZeroTrustRouting } from '@void/edge';
 import { sql as drizzleSql } from 'drizzle-orm';
 import { Hono } from 'hono';
@@ -30,6 +30,7 @@ import {
   getProject,
   getProjectBySlug,
   getProjectByEmailAlias,
+  projectNameHeldUntil,
   getAccessibleProjectsByUserId,
   getAccessibleProjectBySlug,
   getLatestDeploymentsByProjectIds,
@@ -70,17 +71,20 @@ import { isDevBypass } from '../env.ts';
 import type { ApiEnv } from '../env.ts';
 import { validateSubmittedExecutionPlans } from '../migrations/execution-plan.ts';
 import { ensureTrackingTable, queryD1, runRemoteMigrations } from '../migrations/remote-runner.ts';
-import { getProjectDeploymentWorkerName, getProjectQueueName } from '../naming.ts';
+import { getProjectDeploymentWorkerName } from '../naming.ts';
 import { LOG_ROW_GROUP_BY, runtimeLogsField } from '../observability/log-rows.ts';
 import { hasSqlState } from '../pg-errors.ts';
 import {
+  assertProjectLimit,
   initialPlanDefaultFor,
+  ProjectLimitError,
   resolvePlan,
   resolvePlanLimits,
   workflowScheduleLimitError,
 } from '../plans.ts';
 import { PROJECT_PERMISSION_MESSAGES } from '../project-access.ts';
-import { MAX_SLUG_LENGTH, projectNameError } from '../project-names.ts';
+import { userActor } from '../project-audit.ts';
+import { MAX_SLUG_LENGTH, heldProjectNameMessage, projectNameError } from '../project-names.ts';
 import { encryptProjectSecret, decryptProjectSecret } from '../project-secrets.ts';
 import { ProjectRequiresNormalizationError, requireNormalizedProject } from '../project-state.ts';
 import { projectWithUrl } from '../project-url.ts';
@@ -107,12 +111,23 @@ import {
   isAlreadyExistsError as isDestinationAlreadyExistsError,
 } from '../provisioning/email-routing.ts';
 import { reconcileManagedResources } from '../provisioning/reconcile.ts';
-import { isManagedSandbox, verifySandboxController } from '../provisioning/sandbox-controller.ts';
+import {
+  isManagedSandbox,
+  restoreProjectSandboxController,
+  sandboxRedeployWarning,
+  verifySandboxController,
+} from '../provisioning/sandbox-controller.ts';
 import {
   proxyTokenRotationWarnings,
   requestRotationIfReplacingUntrustedCode,
 } from '../proxy-token-rotation.ts';
-import { projectRouteKey, initializeNewProjectUsagePolicy } from '../routing.ts';
+import { queueRouteKey, queueRouteRecord } from '../routing-records.ts';
+import {
+  domainRouteKey,
+  isDomainRouteKey,
+  projectRouteKey,
+  initializeNewProjectUsagePolicy,
+} from '../routing.ts';
 import {
   buildRoutingJson,
   buildStaticRoutingJson,
@@ -159,35 +174,6 @@ async function cappedAnalyticsQuery(
     throw error;
   }
 }
-
-const DESTRUCTIVE_PATTERNS = [
-  /\bDROP\s+TABLE\b/i,
-  /\bDROP\s+VIEW\b/i,
-  /\bDROP\s+INDEX\b/i,
-  /\bDROP\s+TRIGGER\b/i,
-  /\bDROP\s+COLUMN\b/i,
-  // Match all three destructive RENAME forms SQLite accepts: `RENAME TO …`
-  // (table rename), `RENAME COLUMN …` (column rename), and the legacy
-  // naked-column form `RENAME <old_col> TO <new_col>` (no `COLUMN` keyword).
-  // The `[^;\s]+\s+TO\b` branch covers the legacy form — any non-whitespace
-  // non-semicolon token stands in for the old column name; because the
-  // tokenizer replaces quoted identifiers with `"_"` / `` `_` `` / `[_]`,
-  // quoted forms match the same pattern. `[^;]` on both lookaheads guards
-  // against crossing a statement boundary. The legacy form is rare in
-  // drizzle/modern SQL but still accepted by the engine, so skipping it
-  // leaves a bypass. False positives on benign additive migrations like
-  // `ALTER TABLE x ADD COLUMN rename TEXT` are avoided because the legacy
-  // branch requires a following `TO` keyword — a trailing column-type
-  // token never matches.
-  /\bALTER\s+TABLE\b[^;]*?\bRENAME\s+(?:TO\b|COLUMN\b|[^;\s]+\s+TO\b)/i,
-  /\bTRUNCATE\b/i,
-  // Destructive DML forms requiring the same pragma opt-in as DDL:
-  // `INSERT OR REPLACE INTO …` silently deletes any row whose primary key
-  // collides with the insert, dressed up as an insert. Unbounded DELETE and
-  // UPDATE checks are statement-aware below so a later statement or nested
-  // subquery WHERE cannot mask an unbounded write.
-  /\bINSERT\s+OR\s+REPLACE\b/i,
-];
 
 const DESTRUCTIVE_PRAGMA = '-- void:allow-destructive';
 
@@ -410,147 +396,47 @@ type LineComment = Readonly<{
 }>;
 
 /**
- * Tokenize SQL into executable code and the set of line-comment lines.
- * String literals, identifier quotes, and block comments are stripped from
- * `code`; only `-- ...` line comments are accumulated into `lineComments`,
- * each tagged with whether it stood alone on its raw source line.
+ * The `-- ...` line comments in SQL, each tagged with whether it stood alone on
+ * its raw source line. The destructive pragma is honored only from these:
  *
- * This is load-bearing for four reasons:
- *
- *   1. A raw `sql.includes('-- void:allow-destructive')` check authorizes
- *      destructive SQL when the pragma appears anywhere in the file,
- *      including inside a string literal. A migration like
- *      `INSERT INTO t VALUES('-- void:allow-destructive'); DROP TABLE users;`
- *      would slip through — the pragma must only be honored when it is
- *      actually a SQL comment.
- *   2. Running destructive-pattern regexes on the raw SQL false-positives
- *      on data like `VALUES('DROP TABLE users')` and on `-- DROP TABLE`
- *      in a line comment, which could block legitimate migrations.
- *   3. Block comments are intentionally NOT counted toward the pragma. A
- *      docstring like `/* use -- void:allow-destructive to permit drops *\/`
- *      is documentation, not authorization. They are also replaced with a
- *      single space rather than deleted outright so that token boundaries
- *      are preserved — `DROP/**\/TABLE` must not collapse to `DROPTABLE`,
- *      which would slip the destructive keyword regex entirely.
- *   4. The standalone bit on each line comment lets the caller require
- *      that the destructive pragma occupies its own raw line. Trailing
- *      pragmas like `CREATE TABLE t(id); -- void:allow-destructive`
- *      must not retroactively authorize a later DROP TABLE.
- *
- * Only the SQLite lexical forms are handled: `'...'` strings with `''`
- * escape, `"..."` / `` `...` `` / `[...]` identifier quotes with doubled
- * closing-quote escape, `-- line` comments, and `/* block *\/` comments.
+ *   1. A raw `sql.includes('-- void:allow-destructive')` check would authorize
+ *      destructive SQL when the pragma appears inside a string literal, as in
+ *      `INSERT INTO t VALUES('-- void:allow-destructive'); DROP TABLE users;`.
+ *   2. Block comments are intentionally NOT counted. A docstring like
+ *      `/* use -- void:allow-destructive to permit drops *\/` is documentation,
+ *      not authorization.
+ *   3. The standalone bit lets the caller require that the pragma occupies its
+ *      own raw line. Trailing pragmas like
+ *      `CREATE TABLE t(id); -- void:allow-destructive` must not retroactively
+ *      authorize a later DROP TABLE.
  */
-function stripSqlStringsAndComments(sql: string) {
-  let code = '';
-  const lineComments: Array<LineComment> = [];
-
+function lineComments(sql: string): Array<LineComment> {
+  const comments: Array<LineComment> = [];
   for (const seg of tokenizeSql(sql)) {
-    switch (seg.kind) {
-      case 'sql':
-        code += sql.slice(seg.start, seg.end);
-        break;
-      case 'line-comment': {
-        // Walk backwards from the `--` to the previous newline (or start of
-        // input). The comment is "standalone" iff every character in that
-        // raw-source prefix is whitespace — anything else (a SQL token, the
-        // closing `*/` of a block comment, a string literal, etc.) means the
-        // pragma is sharing its line with content and must not authorize.
-        let standalone = true;
-        for (let k = seg.start - 1; k >= 0; k--) {
-          const ch = sql[k];
-          if (ch === '\n') {
-            break;
-          }
-          if (ch !== ' ' && ch !== '\t' && ch !== '\r') {
-            standalone = false;
-            break;
-          }
-        }
-        // Capture the line comment text without the trailing newline so
-        // callers can compare exact directive forms.
-        lineComments.push({ text: sql.slice(seg.start, seg.end), standalone });
+    if (seg.kind !== 'line-comment') {
+      continue;
+    }
+    // Walk backwards from the `--` to the previous newline (or start of
+    // input). The comment is "standalone" iff every character in that
+    // raw-source prefix is whitespace — anything else (a SQL token, the
+    // closing `*/` of a block comment, a string literal, etc.) means the
+    // pragma is sharing its line with content and must not authorize.
+    let standalone = true;
+    for (let k = seg.start - 1; k >= 0; k--) {
+      const ch = sql[k];
+      if (ch === '\n') {
         break;
       }
-      case 'block-comment':
-        // Replace the block comment with a single space so token boundaries
-        // are preserved — `DROP/**/TABLE` must NOT collapse to `DROPTABLE`,
-        // which would slip past the destructive regex entirely. The space
-        // is sufficient because every destructive pattern requires `\b` /
-        // `\s+` between keywords.
-        code += ' ';
-        break;
-      case 'string':
-        code += "''";
-        break;
-      case 'ident-quote': {
-        // Replace the quoted identifier body with a neutral placeholder `_`
-        // rather than copying the raw slice. Two bypasses hinge on this:
-        //
-        //   1. A semicolon inside an identifier — `ALTER TABLE "user;data"
-        //      RENAME TO x` — would survive into the code stream and
-        //      truncate the `[^;]*?` lookahead in the destructive ALTER
-        //      RENAME regex, stopping the match at the `;` before `RENAME`
-        //      and letting the destructive DDL through unauthorized.
-        //   2. A destructive keyword inside an identifier — `CREATE TABLE
-        //      "DROP TABLE users" (x INT)` — would false-positive against
-        //      the `/\bDROP\s+TABLE\b/` regex and block a benign migration.
-        //
-        // The placeholder keeps the opening and closing quote characters so
-        // token boundaries (`ALTER TABLE "foo" RENAME` → four tokens)
-        // remain intact, but the body is fixed to `_` which cannot contain
-        // semicolons or destructive keywords.
-        const close = seg.open === '[' ? ']' : seg.open;
-        code += seg.open + '_' + close;
+      if (ch !== ' ' && ch !== '\t' && ch !== '\r') {
+        standalone = false;
         break;
       }
     }
+    // Capture the line comment text without the trailing newline so
+    // callers can compare exact directive forms.
+    comments.push({ text: sql.slice(seg.start, seg.end), standalone });
   }
-
-  return { code, lineComments };
-}
-
-function splitExecutableStatements(sql: string): Array<string> {
-  return sql
-    .split(';')
-    .map((statement) => statement.trim())
-    .filter(Boolean);
-}
-
-function hasTopLevelKeyword(statement: string, keyword: string): boolean {
-  let depth = 0;
-  for (let index = 0; index < statement.length; index++) {
-    const character = statement[index];
-    if (character === '(') {
-      depth++;
-      continue;
-    }
-    if (character === ')') {
-      depth = Math.max(0, depth - 1);
-      continue;
-    }
-    if (depth !== 0) {
-      continue;
-    }
-    if (
-      statement.slice(index, index + keyword.length).toUpperCase() === keyword &&
-      !/[A-Z0-9_]/i.test(statement[index - 1] ?? '') &&
-      !/[A-Z0-9_]/i.test(statement[index + keyword.length] ?? '')
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function hasUnboundedWrite(statement: string): boolean {
-  if (/\bDELETE\s+FROM\b/i.test(statement)) {
-    return !hasTopLevelKeyword(statement, 'WHERE');
-  }
-  if (/\bUPDATE\b[\s\S]*\bSET\b/i.test(statement)) {
-    return !hasTopLevelKeyword(statement, 'WHERE');
-  }
-  return false;
+  return comments;
 }
 
 function hasUnauthorizedDestructive(
@@ -558,14 +444,8 @@ function hasUnauthorizedDestructive(
 ): ReadonlyArray<string> {
   const violations: Array<string> = [];
   for (const m of migrations) {
-    const { code, lineComments } = stripSqlStringsAndComments(m.sql);
-    const isDestructive = splitExecutableStatements(code).some((statement) => {
-      return (
-        DESTRUCTIVE_PATTERNS.some((pattern) => pattern.test(statement)) ||
-        hasUnboundedWrite(statement)
-      );
-    });
-    if (!isDestructive) {
+    // This route applies migrations to D1.
+    if (!isDestructiveSql(m.sql, 'sqlite')) {
       continue;
     }
     // The pragma is only honored when it appears as a standalone line-comment
@@ -575,7 +455,7 @@ function hasUnauthorizedDestructive(
     // trailing pragma like `CREATE TABLE t(id); -- void:allow-destructive`
     // does not authorize, and neither does a documentation comment like
     // `-- see void:allow-destructive for details`.
-    const authorized = lineComments.some(
+    const authorized = lineComments(m.sql).some(
       (line) => line.standalone && line.text.trim() === DESTRUCTIVE_PRAGMA,
     );
     if (!authorized) {
@@ -840,12 +720,20 @@ const app = new Hono<ApiEnv>()
             manifest: sanitizeDeploymentManifest(deployment.manifest),
           }))
         : deployments;
-    const warnings = await proxyTokenRotationWarnings(
+    const sandboxWarning = await sandboxRedeployWarning(
+      context.env,
       context.get('db'),
-      project.id,
-      access.role,
-      !!context.get('deployScope'),
+      project.active_deployment_id,
     );
+    const warnings = [
+      ...(await proxyTokenRotationWarnings(
+        context.get('db'),
+        project.id,
+        access.role,
+        !!context.get('deployScope'),
+      )),
+      ...(sandboxWarning ? [sandboxWarning] : []),
+    ];
     return context.json({
       deployments: sanitized,
       activeDeploymentId: project.active_deployment_id,
@@ -1023,6 +911,7 @@ const app = new Hono<ApiEnv>()
     let rollbackErrorToThrow: unknown;
     let leaseReleaseError: AggregateError | undefined;
     let hostsMovedBeforeLock = false;
+    let sandboxControllerMovedBeforeLock = false;
     // Before each host move outside the lock: refresh the running lease so a
     // same-target retry does not adopt it as abandoned, and stop once another
     // request owns it.
@@ -1187,15 +1076,12 @@ const app = new Hono<ApiEnv>()
         // target onto it, which takes minutes for a large app: longer than a
         // transaction holding the project lock keeps its connection. Move the
         // hosts first, under the rollback lease. The reconcile under the lock
-        // then finds them on the target, and a failed rollback moves them back
-        // to the committed deployment below, outside the lock too. The lease
-        // keeps out deploys and other rollbacks; the lock re-checks all of it.
+        // only verifies them, and a failed rollback, including one that finds
+        // a host off the target, moves them back to the committed deployment
+        // below, outside the lock too. The lease keeps out deploys and other
+        // rollbacks; the lock re-checks all of it.
         const unlockedTarget = await getDeployment(context.get('db'), deploymentId);
-        if (
-          unlockedTarget?.project_id === projectId &&
-          unlockedTarget.retained &&
-          unlockedTarget.manifest
-        ) {
+        if (unlockedTarget?.project_id === projectId && unlockedTarget.retained) {
           // Reject an unconfirmed destructive rollback before any host write.
           const unlockedProject = await getProject(context.get('db'), projectId);
           await confirmedMigrationDiff(
@@ -1203,8 +1089,29 @@ const app = new Hono<ApiEnv>()
             unlockedProject?.active_deployment_id ?? null,
             unlockedTarget,
           );
-          const targetManifest = JSON.parse(unlockedTarget.manifest) as DeployManifest;
+          // A target without a manifest declares no class: idle every host.
+          const targetManifest = unlockedTarget.manifest
+            ? (JSON.parse(unlockedTarget.manifest) as DeployManifest)
+            : null;
           await rollbackLimits(context.get('db'), rollbackLease.ownerPlan, targetManifest);
+          // The project's one Sandbox controller takes the target's image and
+          // instance type, which restarts running containers when they differ.
+          if (unlockedProject && targetManifest?.sandbox) {
+            sandboxControllerMovedBeforeLock = true;
+            try {
+              await restoreProjectSandboxController(
+                context.env,
+                context.get('db'),
+                unlockedProject,
+                { id: unlockedTarget.id, manifest: targetManifest },
+              );
+            } catch (error) {
+              throw new RollbackError(
+                409,
+                error instanceof Error ? error.message : 'Sandbox controller is unavailable.',
+              );
+            }
+          }
           hostsMovedBeforeLock = true;
           await reconcileManagedDurableObjects(
             context.env,
@@ -1212,10 +1119,7 @@ const app = new Hono<ApiEnv>()
             projectId,
             deploymentId,
             targetManifest,
-            undefined,
-            undefined,
-            undefined,
-            refreshLeaseBeforeHost,
+            { beforeHost: refreshLeaseBeforeHost },
           );
         }
         rollbackResult = await context.get('db').transaction(async (tx) => {
@@ -1270,9 +1174,9 @@ const app = new Hono<ApiEnv>()
                 await verifySandboxController(
                   context.env.CF_ACCOUNT_ID,
                   context.env.CF_API_TOKEN,
+                  tx,
                   projectId,
-                  deploymentId,
-                  manifest.sandbox,
+                  { id: deploymentId, manifest },
                 );
               } catch (error) {
                 throw new RollbackError(
@@ -1431,7 +1335,7 @@ const app = new Hono<ApiEnv>()
               } else {
                 await context.env.ROUTING.put(
                   key,
-                  key === lockedProject.slug || key.startsWith('domain:')
+                  key === projectRouteKey(lockedProject) || isDomainRouteKey(key)
                     ? withProjectZeroTrustRouting(undo.value, currentZeroTrust, lockedProject.id)
                     : undo.value,
                 );
@@ -1462,6 +1366,8 @@ const app = new Hono<ApiEnv>()
               target.id,
               manifest ?? null,
               (undo) => externalUndo.push(async () => undo()),
+              undefined,
+              { verifyHosts: true },
             );
             await putRouting(projectRouteKey(lockedProject), routingJson);
 
@@ -1509,7 +1415,7 @@ const app = new Hono<ApiEnv>()
             const projectDomains = await getDomainsByProjectId(tx, projectId);
             for (const domain of projectDomains) {
               if (domain.status === 'active') {
-                await putRouting(`domain:${domain.hostname}`, routingJson);
+                await putRouting(domainRouteKey(domain.hostname), routingJson);
               }
             }
 
@@ -1637,22 +1543,21 @@ const app = new Hono<ApiEnv>()
                 throw new Error('Rollback requires the Worker proxy token for queues.');
               }
               for (const q of manifest.queues) {
-                await putRouting(
-                  `queue:${getProjectQueueName(projectId, q.name)}`,
-                  JSON.stringify({
-                    workerName,
-                    projectId,
-                    queueName: q.name,
-                    proxyToken: targetProxyToken,
-                  }),
-                );
+                const route = queueRouteRecord({
+                  workerName,
+                  projectId,
+                  queueName: q.name,
+                  proxyToken: targetProxyToken,
+                  limits: dispatchLimits,
+                });
+                await putRouting(route.key, route.value);
               }
             }
             for (const name of sweepQueueNames) {
               if (targetQueueNames.has(name)) {
                 continue;
               }
-              await deleteRouting(`queue:${getProjectQueueName(projectId, name)}`);
+              await deleteRouting(queueRouteKey(projectId, name));
             }
           } catch (externalError) {
             const compensationErrors: Array<unknown> = [];
@@ -1743,7 +1648,11 @@ const app = new Hono<ApiEnv>()
       // unless the rollback may have committed or another operation has since
       // taken over the project.
       let hostRestoreError: unknown;
-      if (hostsMovedBeforeLock && !rollbackCommitted && ambiguousCommitOutcome !== 'unknown') {
+      if (
+        (hostsMovedBeforeLock || sandboxControllerMovedBeforeLock) &&
+        !rollbackCommitted &&
+        ambiguousCommitOutcome !== 'unknown'
+      ) {
         try {
           const db = context.get('db');
           const activeLease = await getActiveDeployment(db, projectId);
@@ -1765,19 +1674,24 @@ const app = new Hono<ApiEnv>()
             committedProject.status !== 'deleting' &&
             (!committedActive || committedActive.manifest)
           ) {
-            await reconcileManagedDurableObjects(
-              context.env,
-              db,
-              projectId,
-              committedActive?.id ?? null,
-              committedActive?.manifest
-                ? (JSON.parse(committedActive.manifest) as DeployManifest)
-                : null,
-              undefined,
-              undefined,
-              undefined,
-              refreshLeaseBeforeHost,
-            );
+            if (sandboxControllerMovedBeforeLock && committedActive?.manifest) {
+              await restoreProjectSandboxController(context.env, db, committedProject, {
+                id: committedActive.id,
+                manifest: JSON.parse(committedActive.manifest) as DeployManifest,
+              });
+            }
+            if (hostsMovedBeforeLock) {
+              await reconcileManagedDurableObjects(
+                context.env,
+                db,
+                projectId,
+                committedActive?.id ?? null,
+                committedActive?.manifest
+                  ? (JSON.parse(committedActive.manifest) as DeployManifest)
+                  : null,
+                { beforeHost: refreshLeaseBeforeHost, restoreEach: true },
+              );
+            }
           }
         } catch (error) {
           hostRestoreError = error;
@@ -1837,11 +1751,11 @@ const app = new Hono<ApiEnv>()
                 try {
                   if (domain.status === 'active' && restoredProjectRouting !== null) {
                     await context.env.ROUTING.put(
-                      `domain:${domain.hostname}`,
+                      domainRouteKey(domain.hostname),
                       restoredProjectRouting,
                     );
                   } else {
-                    await context.env.ROUTING.delete(`domain:${domain.hostname}`);
+                    await context.env.ROUTING.delete(domainRouteKey(domain.hostname));
                   }
                 } catch (compensationError) {
                   compensationErrors.push(compensationError);
@@ -3125,6 +3039,7 @@ const app = new Hono<ApiEnv>()
             encrypted.ciphertext,
             encrypted.iv,
             encrypted.keyVersion,
+            userActor(context.get('user').id, access.role),
           );
           await createResource(tx, projectId, 'hyperdrive', hyperdriveId, 'HYPERDRIVE');
         } catch (error) {
@@ -3246,6 +3161,7 @@ const app = new Hono<ApiEnv>()
             encrypted.ciphertext,
             encrypted.iv,
             encrypted.keyVersion,
+            userActor(context.get('user').id, access.role),
           );
         } catch (error) {
           throw new DatabaseUrlPersistenceError(error);
@@ -3597,7 +3513,7 @@ export async function createUserProject(
   // Lowercase alphanumeric with dashes, short enough to fit in front of `+noreply@`
   // in a 64-octet SMTP local-part, and not reserved. The CLI treats this 400 as
   // re-promptable.
-  const nameError = projectNameError(body.slug, 'slug');
+  const nameError = projectNameError(body.slug, 'slug', context.env);
   if (nameError) {
     return context.json({ error: nameError }, 400);
   }
@@ -3620,6 +3536,10 @@ export async function createUserProject(
   if (existing) {
     return context.json({ error: 'slug already taken' }, 409);
   }
+  const heldUntil = await projectNameHeldUntil(context.get('db'), body.slug, context.get('user'));
+  if (heldUntil) {
+    return context.json({ error: heldProjectNameMessage(heldUntil) }, 409);
+  }
 
   const userId = context.get('user').id;
   try {
@@ -3629,6 +3549,7 @@ export async function createUserProject(
     const project = await context.get('db').transaction(async (tx) => {
       await lockZeroTrustConfiguration(tx, 'shared');
       await lockNewProjectAiLoggingInputs(tx);
+      await assertProjectLimit(tx, userId, 'project');
       const created = await createProject(tx, userId, body.slug);
       // A plan AI logging default applies from the first request. A KV failure
       // rolls the create back, so a retry starts clean.
@@ -3716,6 +3637,14 @@ export async function createUserProject(
       return context.json(
         { error: 'The AI logging setting for the new project could not be applied. Retry.' },
         503,
+      );
+    }
+    if (err instanceof ProjectLimitError) {
+      return context.json(
+        {
+          error: `Your plan allows ${err.limit} projects. Delete one, or ask a platform administrator for a plan with a higher limit.`,
+        },
+        403,
       );
     }
     if (err instanceof ZeroTrustUnavailableError) {

@@ -9,7 +9,7 @@ import {
 import type { Db } from './db.ts';
 import type { ApiEnv } from './env.ts';
 import { getPlatformSetting, setPlatformSetting } from './platform-settings.ts';
-import { setProjectsRoutingSuspension } from './routing.ts';
+import { projectRouteKeys, setProjectsRoutingSuspension } from './routing.ts';
 import type { RoutingTextStore } from './routing.ts';
 import { platformSettings } from './schema.ts';
 import { REASON_REQUESTS_EXCEEDED, REASON_SANDBOX_RUNTIME_EXCEEDED } from './suspension.ts';
@@ -25,7 +25,7 @@ import {
  * 300 (Zero Trust and public gate routing), so the rollover takes 200 and leaves
  * room for the smaller jobs and the fast-tier marker.
  */
-export const USAGE_ROLLOVER_KV_BUDGET = 200;
+const USAGE_ROLLOVER_KV_BUDGET = 200;
 
 /**
  * Subrequests one rollover slice may use: counter calls plus its KV operations,
@@ -39,13 +39,13 @@ export const USAGE_ROLLOVER_SUBREQUEST_BUDGET = 300;
  * markers, and the one-time owner backfill. A pass that does not fit one hourly
  * slice continues on the two-minute tier until it is done.
  */
-export const USAGE_ROLLOVER_FULL_PASS_INTERVAL_MS = 24 * 60 * 60 * 1000;
+const USAGE_ROLLOVER_FULL_PASS_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
 /**
  * How often users suspended for a usage limit are visited, so a request
  * suspension is lifted within about an hour of their billing period resetting.
  */
-export const USAGE_ROLLOVER_SUSPENDED_PASS_INTERVAL_MS = 60 * 60 * 1000;
+const USAGE_ROLLOVER_SUSPENDED_PASS_INTERVAL_MS = 60 * 60 * 1000;
 
 // Hourly crons start a little later each time the jobs before them take longer.
 const PASS_START_TOLERANCE_MS = 10 * 60 * 1000;
@@ -318,12 +318,10 @@ async function backfillRouteOwners(
         // Resolve both route keys and values behind the same fence as deploy,
         // protection changes, domain activation, transfer, and deletion.
         const domainMap = await getDomainsByProjectIds(tx, [current.id]);
-        const keys = [
-          current.slug,
-          ...(domainMap.get(current.id) ?? [])
-            .filter((domain) => domain.status === 'active')
-            .map((domain) => `domain:${domain.hostname}`),
-        ];
+        const keys = projectRouteKeys(
+          current,
+          (domainMap.get(current.id) ?? []).filter((domain) => domain.status === 'active'),
+        );
         let protection: Awaited<
           ReturnType<typeof resolveProjectZeroTrustRoutingForPublication>
         > | null = null;

@@ -7,7 +7,10 @@ export const loader = defineHandler((c) => {
   const env = c.env;
   const bindings: Array<{ name: string; type: string }> = [];
 
-  for (const [name, value] of Object.entries(env).filter(([n]) => !n.startsWith('__'))) {
+  for (const [name, value] of Object.entries(env)) {
+    if (name.startsWith('__')) {
+      continue;
+    }
     let type: string = typeof value;
     if (value === null || value === undefined) {
       type = 'null';

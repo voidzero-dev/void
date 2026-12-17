@@ -119,9 +119,8 @@ export async function renderPage(pageObj, assetTags, requestUrl) {
                           if (!Object.keys(boundaryManifest.plans).length) return content();
                           return createComponent(PageErrorBoundary, { server: true, generation: 0, onFailure() {}, get children() { return content(); } });
                         }
-                        return Object.keys(boundaryManifest.plans).length
-                        ? createComponent(PageErrorBoundary, { server: true, generation: 0, onFailure() {}, get children() { return renderSlot(0); } })
-                        : renderSlot(0);
+                        // Matches the client's terminal boundary, which apps without _error need too.
+                        return createComponent(PageErrorBoundary, { server: true, generation: 0, onFailure() {}, get children() { return renderSlot(0); } });
                       }
                     });
                   }
@@ -136,6 +135,7 @@ export async function renderPage(pageObj, assetTags, requestUrl) {
 
   // Use createComponent to match the client's hydration tree structure
   const html = await renderToStringAsync(() => createComponent(ServerApp, {}), { nonce: assetTags.nonce });
+  const renderedCss = (await assetTags.renderedCss?.()) ?? "";
 
   const pageData = serializePageData(pageObj);
   const headHtml = pageObj.head ? renderHeadToString(pageObj.head, assetTags.nonce) : "";
@@ -144,7 +144,7 @@ export async function renderPage(pageObj, assetTags, requestUrl) {
 
   return \`<!doctype html>
 <html\${htmlAttrs}>
-<head>\${headHtml}\${assetTags.css}\${assetTags.preloads}\${pageObj.documentOnly ? "" : generateHydrationScript({ nonce: assetTags.nonce })}</head>
+<head>\${headHtml}\${assetTags.css}\${renderedCss}\${assetTags.preloads}\${pageObj.documentOnly ? "" : generateHydrationScript({ nonce: assetTags.nonce })}</head>
 <body\${bodyAttrs}>
   \${pageObj.documentOnly ? "" : '<script id="__VOID_PAGE_DATA__" type="application/json">' + pageData + '</script>'}
   <div id="app">\${html}</div>
@@ -252,7 +252,7 @@ const { router, initialPageData, initialComponent, initialLayouts, start, commit
     onNavigationChange(next) {
       setNavigation(next);
     },
-  }).catch(error => { if (Object.keys(boundaryManifest.plans).length) showTerminalPageError(undefined, { error, dev: import.meta.env.DEV }); throw error; });
+  }).catch(error => { showTerminalPageError(undefined, { error, dev: import.meta.env.DEV }); throw error; });
 
 const reactiveRouter = createRouterFacade(router, () => routeUrl(), () => routeParams(), () => query);
 
@@ -316,9 +316,8 @@ function App() {
                   return createComponent(NavigationContext.Provider, {
                     value: navigation,
                     get children() {
-                      return Object.keys(boundaryManifest.plans).length
-                        ? createComponent(PageErrorBoundary, { terminal: true, dev: import.meta.env.DEV, get url() { return routeUrl(); }, generation: 0, onFailure() { router.flush(routeUrl()); }, get children() { return renderSlot(0); } })
-                        : renderSlot(0);
+                      // Shows the fallback screen when no _error can render, with or without boundaries.
+                      return createComponent(PageErrorBoundary, { terminal: true, dev: import.meta.env.DEV, get url() { return routeUrl(); }, generation: 0, onFailure() { router.flush(routeUrl()); }, get children() { return renderSlot(0); } });
                     }
                   });
                 }

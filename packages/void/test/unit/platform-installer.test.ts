@@ -33,6 +33,11 @@ import { toSlash } from 'pathslash';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { Buffer } from '../../src/cli/node-buffer.ts';
 import { platformAccessHealthTargets } from '../../src/cli/platform-access-health.ts';
+import {
+  PLATFORM_PUBLIC_ACCESS_POLICY,
+  platformAccessFingerprint,
+  platformAccessPublicApplication,
+} from '../../src/cli/platform-access-provision.ts';
 import type { AiLoggingProjectionKv } from '../../src/cli/platform-ai-logging-projection.ts';
 import { PlatformCloudflareApiError } from '../../src/cli/platform-cloudflare.ts';
 import {
@@ -109,6 +114,7 @@ import {
   savePlatformSetupDraft,
 } from '../../src/cli/platform-setup-draft.ts';
 import { resolvePinnedApiBaseUrl } from '../../src/cli/provision.ts';
+import { platformAccessFixture } from '../fixtures/platform-access.ts';
 
 const directories: Array<string> = [];
 type InstallArguments = Parameters<typeof installPlatformImplementation>;
@@ -695,8 +701,9 @@ describe('platform installer', () => {
           )
         : null;
       const progress: Array<string> = [];
+      const onProgress = (message: string) => progress.push(message);
       const result = await installPlatform(plan, secrets, draft, {
-        onProgress: (message) => progress.push(message),
+        onProgress,
         claimDatabase,
         acquireDatabaseLifecycleLock,
         client: {
@@ -761,6 +768,7 @@ describe('platform installer', () => {
           );
           expect(context).toEqual({
             accountName: plan.account.name,
+            onProgress,
             workers: [
               plan.deployment.resources.apiWorker,
               plan.deployment.resources.proxyWorker,
@@ -1390,6 +1398,41 @@ describe('platform installer', () => {
         }),
       }),
     ).toThrow('canonical base64');
+  });
+
+  it('upgrades a completed installation whose original setup trusted an OIDC login without a group', () => {
+    const {
+      jwtSecret: _jwtSecret,
+      projectSecretKey: _projectSecretKey,
+      ...fresh
+    } = FRESH_SECRETS_INPUT;
+    // Earlier releases accepted company signup through any OIDC login. The installed checkpoint
+    // keeps that setup, and upgrading must not judge it by today's rule for new settings.
+    const authenticationSetupJson = JSON.stringify({
+      connections: [
+        {
+          configuration: {
+            id: 'company',
+            kind: 'oidc',
+            label: 'Company SSO',
+            issuer: 'https://identity.example.com',
+            clientId: 'client',
+          },
+          clientSecret: 'oidc-secret',
+        },
+      ],
+      administratorConnectionId: 'company',
+      bootstrapCredentialHash: 'a'.repeat(64),
+      admission: { mode: 'company', connections: ['company'], access: false },
+      protection: null,
+    });
+    expect(
+      createPlatformInstallationSecrets({
+        ...fresh,
+        existingInstallation: true,
+        checkpoint: { authenticationSetupJson },
+      }).authenticationSetupJson,
+    ).toBe(authenticationSetupJson);
   });
 
   it('requires both halves of a replaced R2 key pair', () => {
@@ -2797,76 +2840,6 @@ describe('platform installer', () => {
   });
 
   it.each([
-    'https://api.example.com/health',
-    'https://api.example.com/.well-known/void-platform',
-    'https://proxy.example.com/health',
-    'https://void-example-dispatch.account.workers.dev/health',
-  ])(
-    'explains Cloudflare account Default-Deny at %s without exposing response content',
-    async (blockedUrl) => {
-      process.env.CF_ACCESS_CLIENT_ID = 'unrelated-service-id';
-      process.env.CF_ACCESS_CLIENT_SECRET = 'unrelated-service-secret';
-      const requests: Array<Headers> = [];
-      const fetcher = (async (input: string | URL | Request, init?: RequestInit) => {
-        const url = String(input);
-        requests.push(new Headers(init?.headers));
-        if (url === blockedUrl) {
-          return new Response(
-            '<title>Blocked by this account&#39;s &#60;strong&#62;Default-Deny&#60;/strong&#62; policy.</title><script>var b={errorCode: 1050};</script>untrusted-response-content',
-            {
-              status: 403,
-              headers: { server: 'cloudflare', 'content-type': 'text/html; charset=UTF-8' },
-            },
-          );
-        }
-        return Response.json(
-          url.endsWith('/.well-known/void-platform')
-            ? {
-                installationId: 'example-a1b2c3d4',
-                platformVersion: '1.2.3',
-                usageProtocolVersion: 1,
-              }
-            : { ok: true },
-        );
-      }) as typeof fetch;
-      const failure = await verifyPlatformHealth(
-        'https://api.example.com',
-        'example-a1b2c3d4',
-        'https://proxy.example.com',
-        'account.workers.dev',
-        '1.2.3',
-        1,
-        'probe-token',
-        fetcher,
-        'https://void-example-dispatch.account.workers.dev',
-        {
-          accountName: 'Example account',
-          workers: ['legacy-api-123', 'custom-proxy', 'custom-dispatch'],
-          resumeCommand: 'void-dev platform install --resume --name example-a1b2c3d4',
-        },
-      ).catch((error: unknown) => error);
-
-      expect(failure).toBeInstanceOf(Error);
-      const message = String(failure);
-      expect(message).toContain(new URL(blockedUrl).origin);
-      expect(message).toContain('Cloudflare Access blocked the platform health checks');
-      expect(message).toContain('error 1050');
-      expect(message).toContain('account "Example account"');
-      expect(message).toContain('legacy-api-123, custom-proxy, custom-dispatch');
-      expect(message).toContain('void-dev platform install --resume --name example-a1b2c3d4');
-      expect(message).not.toContain('untrusted-response-content');
-      expect(message).not.toContain('probe-token');
-      expect(message).not.toContain('https://test.account.workers.dev');
-      expect(
-        requests.every(
-          (headers) =>
-            !headers.has('CF-Access-Client-Id') && !headers.has('CF-Access-Client-Secret'),
-        ),
-      ).toBe(true);
-    },
-  );
-
-  it.each([
     {
       status: 403,
       headers: new Headers({ server: 'cloudflare', 'content-type': 'application/json' }),
@@ -3164,6 +3137,30 @@ describe('platform installer', () => {
     expect(connection.queries).toContain('BEGIN');
     expect(connection.queries).toContain('COMMIT');
     expect(connection.queries).not.toContain('ROLLBACK');
+  });
+
+  it('applies each migration in one round trip and records them together', async () => {
+    const database = readPlatformRuntimeManifest().database;
+    const connection = migrationConnection();
+
+    await preparePlatformDatabaseConnection(
+      connection,
+      getPlatformRuntimeDirectory(),
+      database,
+      null,
+      false,
+    );
+
+    const transaction = connection.queries.slice(
+      connection.queries.indexOf('BEGIN'),
+      connection.queries.indexOf('COMMIT') + 1,
+    );
+    // BEGIN, the history schema, its table, the recheck, one query per
+    // migration, the history insert and COMMIT.
+    expect(transaction).toHaveLength(database.migrations.length + 7);
+    expect(connection.rows.map((row) => row.hash)).toEqual(
+      database.migrations.map((migration) => migration.sha256),
+    );
   });
 
   it.each([
@@ -4475,8 +4472,9 @@ describe('platform installer', () => {
           deployedTrafficStates.push(
             (config.vars as Record<string, unknown>).PLATFORM_TRAFFIC_STATE,
           );
+          // The create carries the secrets; later versions keep them.
           if (String(config.name).endsWith('-api')) {
-            captured.apiSecrets = secrets;
+            captured.apiSecrets ??= secrets;
           }
         },
         prepareDatabase,
@@ -5426,6 +5424,162 @@ describe('platform installer', () => {
     expect(upgraded.manifest.resources).toHaveLength(16);
   });
 
+  it('deploys the tail Worker first and binds it as the outbound Worker when the policy turns on', async () => {
+    const platform = await installedPlatform();
+    const configs: Array<Record<string, unknown>> = [];
+    const plan = {
+      ...platform.upgradedPlan,
+      deployment: createPlatformDeploymentManifest({
+        ...platform.upgradedPlan.deployment,
+        network: { outbound: { deny: ['intranet.example.com'] } },
+      }),
+    };
+    await installPlatform(plan, platform.secrets, platform.sourceManifest, {
+      acquireDatabaseLifecycleLock,
+      claimDatabase,
+      client: platform.upgradeClient,
+      deployWorker: async (config) => {
+        configs.push(config);
+      },
+      prepareDatabase,
+      revalidateBeforeWorkerDeploy: async () => {},
+      runtime: resolvePlatformRuntime(getPlatformRuntimeDirectory()),
+      verifyHealth: async () => {},
+    });
+    const names = platform.deployment.resources;
+    expect(configs.slice(0, 5).map((config) => config.name)).toEqual([
+      names.tailWorker,
+      names.apiWorker,
+      names.proxyWorker,
+      names.emailGatewayWorker,
+      names.dispatchWorker,
+    ]);
+    for (const config of configs.filter((config) => config.name !== names.tailWorker)) {
+      expect(config.dispatch_namespaces).toEqual([
+        expect.objectContaining({ binding: 'DISPATCH', outbound: { service: names.tailWorker } }),
+      ]);
+    }
+    const tail = configs.find((config) => config.name === names.tailWorker)!;
+    expect((tail.vars as Record<string, string>).PLATFORM_OUTBOUND_DENY.split(',')).toContain(
+      'intranet.example.com',
+    );
+  });
+
+  describe('public Access applications of retired platform hostnames', () => {
+    afterEach(() => {
+      vi.unstubAllEnvs();
+      vi.restoreAllMocks();
+    });
+
+    async function retiredHostname(options: { endpoint?: boolean } = {}) {
+      const platform = await installedPlatform();
+      const { sourceManifest, upgradedPlan, upgradeClient } = platform;
+      const env = platformAccessFixture();
+      const hostname = 'old-api.example.com';
+      const sha = (value: string) => createHash('sha256').update(value).digest('hex');
+      const key = `public-api-${sha(hostname).slice(0, 12)}`;
+      const nonce = sha(`void-access-health:${sourceManifest.ownershipNonce}`).slice(0, 32);
+      const name = `void-${sourceManifest.id}-${key}`.slice(0, 90) + '-' + nonce.slice(0, 16);
+      const expected = platformAccessPublicApplication(hostname, PLATFORM_PUBLIC_ACCESS_POLICY);
+      env.apps.set('old-api', { ...expected, id: 'old-api', name });
+      const secrets = {
+        ...platform.secrets,
+        accessHealthProvisioningJson: JSON.stringify({
+          version: 1,
+          accountId: 'account',
+          installationId: sourceManifest.id,
+          nonce,
+          resources: {
+            [key]: {
+              id: 'old-api',
+              name,
+              fingerprint: platformAccessFingerprint(expected),
+              pending: false,
+            },
+          },
+        }),
+      };
+      // The app-access token's client reaches Cloudflare Access.
+      const request = PlatformCloudflareClient.prototype.request;
+      vi.spyOn(PlatformCloudflareClient.prototype, 'request').mockImplementation(function (
+        this: PlatformCloudflareClient,
+        path,
+        init,
+      ) {
+        return path.includes('/access/')
+          ? env.transport.request(path, init)
+          : request.call(this, path, init);
+      });
+      // Until the upgrade that moves the API has switched over, the old
+      // hostname is still the recorded endpoint.
+      const manifest = options.endpoint
+        ? {
+            ...sourceManifest,
+            endpoints: { ...sourceManifest.endpoints, apiUrl: `https://${hostname}` },
+          }
+        : sourceManifest;
+      const deployed: Array<string> = [];
+      const progress: Array<string> = [];
+      const upgrade = () =>
+        installPlatform(upgradedPlan, secrets, manifest, {
+          acquireDatabaseLifecycleLock,
+          claimDatabase,
+          client: upgradeClient,
+          deployWorker: async (config) => {
+            deployed.push(String(config.name));
+          },
+          onProgress: (message) => progress.push(message),
+          prepareDatabase,
+          revalidateBeforeWorkerDeploy: async () => {},
+          runtime: resolvePlatformRuntime(getPlatformRuntimeDirectory()),
+          verifyHealth: async () => {},
+        });
+      return { env, name, deployed, progress, upgrade };
+    }
+
+    it('keeps the application while the hostname is still a recorded endpoint', async () => {
+      const { env, deployed, upgrade } = await retiredHostname({ endpoint: true });
+      vi.stubEnv('VOID_PLATFORM_APP_ACCESS_TOKEN', 'app-management');
+      await upgrade();
+      expect(env.apps.has('old-api')).toBe(true);
+      expect(deployed).not.toEqual([]);
+    });
+
+    it('removes the application in the next upgrade', async () => {
+      const { env, upgrade } = await retiredHostname();
+      vi.stubEnv('VOID_PLATFORM_APP_ACCESS_TOKEN', 'app-management');
+      const result = await upgrade();
+      expect(env.apps.has('old-api')).toBe(false);
+      expect(
+        readInstallationRecoverySecrets(result.manifest)?.accessHealthProvisioningJson,
+      ).not.toContain('old-api');
+    });
+
+    it('names the application without a token and removes it on the rerun with one', async () => {
+      const { env, name, progress, upgrade } = await retiredHostname();
+      vi.stubEnv('VOID_PLATFORM_APP_ACCESS_TOKEN', '');
+      await upgrade();
+      expect(env.apps.has('old-api')).toBe(true);
+      expect(progress).toContain(
+        `Void could not remove its public Access applications for hostnames the platform no longer uses: ${name} (old-api). Set VOID_PLATFORM_APP_ACCESS_TOKEN and rerun the upgrade so Void removes them.`,
+      );
+      vi.stubEnv('VOID_PLATFORM_APP_ACCESS_TOKEN', 'app-management');
+      await upgrade();
+      expect(env.apps.has('old-api')).toBe(false);
+    });
+
+    it('stops the upgrade before any change when the application was edited', async () => {
+      const { env, deployed, upgrade } = await retiredHostname();
+      env.apps.get('old-api')!.policies = [{ decision: 'allow', include: [{ everyone: {} }] }];
+      vi.stubEnv('VOID_PLATFORM_APP_ACCESS_TOKEN', 'app-management');
+      await expect(upgrade()).rejects.toThrow(
+        'does not match the single Bypass policy for Everyone',
+      );
+      expect(env.apps.has('old-api')).toBe(true);
+      expect(deployed).toEqual([]);
+    });
+  });
+
   describe('Workers changed outside Void', () => {
     async function upgradeWithOutsideChange(
       uploadOutsideChanges: NonNullable<TestInstallerDependencies['uploadOutsideChanges']>,
@@ -5564,6 +5718,40 @@ describe('platform installer', () => {
     });
   });
 
+  // Record 0103: the new API deploys projects trusting dispatch to strip asserted headers, so
+  // nothing may deploy or serve while the old dispatch still runs.
+  it('pauses traffic for an upgrade that crosses the Void header strip', async () => {
+    const { secrets, upgradedPlan, upgradeClient, upgraded } = await upgradedPlatform();
+    expect(upgraded.manifest.safetyProtocols.headerStrip).toBe(1);
+    const beforeStrip = {
+      ...upgraded.manifest,
+      safetyProtocols: { ...upgraded.manifest.safetyProtocols, headerStrip: 0 as const },
+    };
+    const events: Array<string> = [];
+    const result = await installPlatform(upgradedPlan, secrets, beforeStrip, {
+      acquireDatabaseLifecycleLock,
+      claimDatabase,
+      client: {
+        ...upgradeClient,
+        putKvValue: async (_account, _namespace, key) => {
+          events.push(`put:${key}`);
+        },
+      },
+      deployWorker: async (config) => {
+        events.push(`deploy:${String(config.name)}`);
+      },
+      prepareDatabase,
+      revalidateBeforeWorkerDeploy: async () => {},
+      runtime: resolvePlatformRuntime(getPlatformRuntimeDirectory()),
+      verifyHealth: async () => {},
+    });
+
+    const pause = events.indexOf(`put:${PLATFORM_DISABLED_KEY}`);
+    expect(pause).toBeGreaterThan(-1);
+    expect(pause).toBeLessThan(events.findIndex((event) => event.startsWith('deploy:')));
+    expect(result.manifest.safetyProtocols.headerStrip).toBe(1);
+  });
+
   it('resumes an interrupted Worker secret rotation and commits the next one', async () => {
     const {
       directory,
@@ -5685,7 +5873,7 @@ describe('platform installer', () => {
       resumedWorkerSecrets,
       {
         ...sourceManifest,
-        safetyProtocols: { sandboxDrain: 0 },
+        safetyProtocols: { sandboxDrain: 0, headerStrip: 0 },
         steps: interruptedManifest.steps,
       },
       {
@@ -5715,7 +5903,7 @@ describe('platform installer', () => {
       },
     );
     expect(emptyCoreUpgrade.waitingForSandboxDrain).toBe(false);
-    expect(emptyCoreUpgrade.manifest.safetyProtocols).toEqual({ sandboxDrain: 3 });
+    expect(emptyCoreUpgrade.manifest.safetyProtocols).toEqual({ sandboxDrain: 3, headerStrip: 1 });
     expect(emptyCoreUpgrade.manifest.deployment).toMatchObject({
       schemaVersion: 3,
       authentication: { configurable: true, providers: ['google', 'oidc'] },
@@ -5792,7 +5980,7 @@ describe('platform installer', () => {
     const waitingForSandboxDrain = await installPlatform(
       upgradedPlan,
       secrets,
-      { ...sourceManifest, safetyProtocols: { sandboxDrain: 0 } },
+      { ...sourceManifest, safetyProtocols: { sandboxDrain: 0, headerStrip: 0 } },
       {
         acquireDatabaseLifecycleLock,
         claimDatabase,
@@ -6043,7 +6231,7 @@ describe('platform installer', () => {
                     : database,
                 safetyProtocols:
                   reason === 'unsupported Sandbox protocol'
-                    ? { sandboxDrain: 0 }
+                    ? { sandboxDrain: 0, headerStrip: 1 }
                     : runtime.manifest.safetyProtocols,
               },
             },
@@ -6305,6 +6493,63 @@ describe('platform installer', () => {
     expect(deployWorker).not.toHaveBeenCalled();
   });
 
+  it('checks saved project limits before a runtime without them replaces this one', async () => {
+    const { secrets, upgradedPlan, upgradeClient, upgraded } = await upgradedPlatform();
+    expect(upgraded.manifest.projectLimits).toBe(1);
+    const current = resolvePlatformRuntime(getPlatformRuntimeDirectory());
+    const { projectLimits: _protocol, ...withoutProjectLimits } = current.manifest;
+    const guard = vi.fn().mockRejectedValue(new Error('saved project limits'));
+    const deployWorker = vi.fn();
+    const rollBack = (runtime: typeof current) =>
+      installPlatform(upgradedPlan, secrets, upgraded.manifest, {
+        acquireDatabaseLifecycleLock: async () =>
+          Object.assign(async () => {}, { assertProjectLimitsRollbackSafe: guard }),
+        claimDatabase,
+        client: upgradeClient,
+        deployWorker,
+        revalidateBeforeWorkerDeploy: async () => {},
+        runtime,
+      });
+    await expect(
+      rollBack({ ...current, manifest: withoutProjectLimits, manifestSha256: 'f'.repeat(64) }),
+    ).rejects.toThrow('saved project limits');
+    expect(guard).toHaveBeenCalledOnce();
+    expect(guard.mock.calls[0][0]).toContain('projectLimits');
+    expect(deployWorker).not.toHaveBeenCalled();
+  });
+
+  it('checks saved Sandbox snapshot limits before a runtime with only project limits replaces this one', async () => {
+    const { secrets, upgradedPlan, upgradeClient, upgraded } = await upgradedPlatform();
+    const current = resolvePlatformRuntime(getPlatformRuntimeDirectory());
+    // The last activated runtime reads snapshot limits; the target, like 1.17, reads
+    // only project limits.
+    const installed = {
+      ...upgraded.manifest,
+      projectLimits: 1 as const,
+      sandboxSnapshotLimits: 1 as const,
+    };
+    const { sandboxSnapshotLimits: _protocol, ...withoutSnapshotLimits } = current.manifest;
+    const guard = vi.fn().mockRejectedValue(new Error('saved Sandbox snapshot limits'));
+    const deployWorker = vi.fn();
+    await expect(
+      installPlatform(upgradedPlan, secrets, installed, {
+        acquireDatabaseLifecycleLock: async () =>
+          Object.assign(async () => {}, { assertProjectLimitsRollbackSafe: guard }),
+        claimDatabase,
+        client: upgradeClient,
+        deployWorker,
+        revalidateBeforeWorkerDeploy: async () => {},
+        runtime: {
+          ...current,
+          manifest: { ...withoutSnapshotLimits, projectLimits: 1 },
+          manifestSha256: 'f'.repeat(64),
+        },
+      }),
+    ).rejects.toThrow('saved Sandbox snapshot limits');
+    expect(guard).toHaveBeenCalledExactlyOnceWith(['sandboxSnapshotLimits']);
+    expect(deployWorker).not.toHaveBeenCalled();
+  });
+
   it('checks retained flag resources before removing runtime support with feature flags disabled', async () => {
     const { secrets, upgradedPlan, upgradeClient, upgraded } = await upgradedPlatform();
     const current = resolvePlatformRuntime(getPlatformRuntimeDirectory());
@@ -6556,7 +6801,7 @@ describe('platform installer', () => {
     const { secrets, upgradedPlan, upgradeClient, upgraded } = await upgradedPlatform();
     const legacyDisabled = {
       ...setInstallationDesiredState(upgraded.manifest, 'disabled', '2026-09-14T00:00:03.500Z'),
-      safetyProtocols: { sandboxDrain: 0 as const },
+      safetyProtocols: { sandboxDrain: 0 as const, headerStrip: 0 as const },
       status: 'disabled' as const,
     };
     const disabledLegacyUpgrade = await installPlatform(upgradedPlan, secrets, legacyDisabled, {
@@ -7081,8 +7326,10 @@ describe('platform installer', () => {
             action.key === 'api-worker' ? { ...action, action: 'reuse', id: action.name } : action,
           );
       },
-      revalidateBeforeWorkerDeploy: async (_manifest, action) => {
-        replannedActions.push(`${action.key}:${action.action}`);
+      revalidateBeforeWorkerDeploy: async (_manifest, actions) => {
+        for (const action of actions) {
+          replannedActions.push(`${action.key}:${action.action}`);
+        }
       },
       verifyHealth: async () => {},
     });
@@ -7145,7 +7392,13 @@ function migrationConnection(
       } else if (sql.includes('CREATE TABLE IF NOT EXISTS "drizzle"."__drizzle_migrations"')) {
         relationExists = true;
       } else if (sql.includes('INSERT INTO "drizzle"."__drizzle_migrations"')) {
-        rows.push({ created_at: values?.[1], hash: values?.[0], id: rows.length + 1 });
+        for (let index = 0; index < (values?.length ?? 0); index += 2) {
+          rows.push({
+            created_at: values?.[index + 1],
+            hash: values?.[index],
+            id: rows.length + 1,
+          });
+        }
       } else if (failSql && sql.includes(failSql)) {
         throw new Error('migration failed');
       }

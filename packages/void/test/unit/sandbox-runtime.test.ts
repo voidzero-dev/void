@@ -10,6 +10,7 @@ vi.mock('cloudflare:workers', () => ({ DurableObject: class {}, RpcTarget: class
 import { envContext } from '../../src/runtime/env/raw.ts';
 import { UsageLimit } from '../../src/runtime/limits/index.ts';
 import {
+  deleteSandboxSnapshot,
   getSandbox,
   sandbox,
   __setSandboxBindingName,
@@ -100,15 +101,28 @@ describe('Sandbox runtime', () => {
       },
     );
   });
-  it('rejects managed WebSockets before attempting an unserializable RPC response', async () => {
+  it('sends managed WebSockets through the controller fetch, not an unserializable RPC response', async () => {
     const invoke = vi.fn();
-    await envContext.run({ __VOID_SANDBOX: { getSandbox: async () => ({ invoke }) } }, async () => {
-      const client = await getSandbox();
-      await expect(
-        client.fetch(5173, new Request('http://sandbox', { headers: { Upgrade: 'websocket' } })),
-      ).rejects.toThrow('native Cloudflare deployment');
-      expect(invoke).not.toHaveBeenCalled();
-    });
+    const upgraded = new Response('upgraded');
+    const fetch = vi.fn().mockResolvedValue(upgraded);
+    await envContext.run(
+      { __VOID_SANDBOX: { getSandbox: async () => ({ invoke }), fetch } },
+      async () => {
+        const client = await getSandbox('Workspace');
+        const response = await client.fetch(
+          5173,
+          new Request('http://sandbox/socket', {
+            headers: { Upgrade: 'websocket', 'x-void-sandbox-id': 'other' },
+          }),
+        );
+        expect(response).toBe(upgraded);
+      },
+    );
+    expect(invoke).not.toHaveBeenCalled();
+    const [request] = fetch.mock.calls[0] as [Request];
+    expect(request.url).toBe('http://sandbox/socket');
+    expect(request.headers.get('x-void-sandbox-id')).toBe('workspace');
+    expect(request.headers.get('x-void-sandbox-port')).toBe('5173');
   });
   it('uses managed capabilities and native execution results', async () => {
     const c = capability();
@@ -199,9 +213,44 @@ describe('Sandbox runtime', () => {
       await expect(client.files.readFile('/bad')).rejects.toBe(error);
     });
   });
+  it('snapshots a native container and restores one by id', async () => {
+    const snapshot = { id: 'snap-1', size: 1024, name: 'base' };
+    const invoke = vi.fn().mockResolvedValue(snapshot);
+    const configure = vi.fn();
+    await envContext.run({ SANDBOX: { getByName: () => ({ invoke, configure }) } }, async () => {
+      const client = await getSandbox('source');
+      expect(await client.snapshot({ name: 'base' })).toBe(snapshot);
+      expect(invoke).toHaveBeenCalledWith('snapshot', [{ name: 'base' }]);
+      await getSandbox('copy', { snapshot: 'snap-1' });
+      expect(configure).toHaveBeenLastCalledWith({ snapshot: 'snap-1' });
+      await expect(getSandbox('copy', { snapshot: 'not a snapshot id' })).rejects.toThrow(
+        'Invalid Sandbox snapshot id.',
+      );
+    });
+  });
+  it('names the cf command instead of deleting a snapshot on native Cloudflare', async () => {
+    await envContext.run({ SANDBOX: {} }, async () => {
+      const deleting = deleteSandboxSnapshot('snap-1');
+      await expect(deleting).rejects.toBeInstanceOf(SandboxUnavailableError);
+      await expect(deleting).rejects.toThrow('cf containers snapshots delete snap-1');
+      await expect(deleteSandboxSnapshot('../snap')).rejects.toThrow(
+        'Invalid Sandbox snapshot id.',
+      );
+    });
+  });
 });
 
 describe('Sandbox usage-limit rejections', () => {
+  it('explains when the platform turns off Sandbox internet access', async () => {
+    const invoke = vi
+      .fn()
+      .mockRejectedValue(new Error('VOID_SANDBOX_unavailable: internet_disabled'));
+    await envContext.run({ __VOID_SANDBOX: { getSandbox: async () => ({ invoke }) } }, async () => {
+      const op = (await getSandbox()).exec(['work']);
+      await expect(op).rejects.toBeInstanceOf(SandboxUnavailableError);
+      await expect(op).rejects.toThrow('Sandbox internet access is off on this Void platform.');
+    });
+  });
   it('handles a quota on process completion after successful admission', async () => {
     const c = capability();
     c.processInvoke.mockRejectedValue(new Error('VOID_SANDBOX_runtime_budget'));

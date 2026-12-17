@@ -84,6 +84,27 @@ Commit `void.lock.json` when Void records resource IDs or Durable Object migrati
 
 Declare environment variables in `env.ts`, put local values in `.env`, and set production server values with `void secret put`. See [Environment Variables](../guide/env-vars.md).
 
+## Named Worker exports
+
+To let another Worker call your app over RPC, export a class from `worker.exports.ts` in your app's source directory (the project root by default).
+
+```ts
+// worker.exports.ts
+import { WorkerEntrypoint } from 'cloudflare:workers';
+
+export class Greeting extends WorkerEntrypoint {
+  hello(name: string) {
+    return `Hello, ${name}`;
+  }
+}
+```
+
+In the calling Worker, set the service binding's `entrypoint` to `Greeting`. With a binding named `WELCOME`, calling `await env.WELCOME.hello('Void')` returns `Hello, Void`.
+
+You can also re-export a class by name, for example `export { Greeting } from './greeting'`. List each name explicitly so Void can detect conflicts with generated classes. Void owns the default export and handles requests and scheduled events. The file also accepts `.mts`, `.js` and `.mjs`.
+
+This convention applies to Void's own Cloudflare Worker. Framework adapters use their own entry files. Exporting a class alone creates no binding or migration. For automatic provisioning, use [native Durable Object classes](../guide/durable-state.md#native-durable-object-classes).
+
 ## Deploy to your own Cloudflare account
 
 Choose Cloudflare during `void init`, then deploy:
@@ -93,6 +114,10 @@ void deploy
 ```
 
 Void opens your browser to sign in and asks which account to use when you have several. If the browser doesn't open, follow the link and confirm the code printed in the terminal.
+
+The account list shows only the accounts the signed-in Cloudflare user can access. To use an account that isn't listed, run `void cloudflare login` and sign in as a user who can access it. When `CLOUDFLARE_API_TOKEN` is set, the list is the accounts that token can access instead, so use a token for the account you want. In CI, set `CLOUDFLARE_ACCOUNT_ID` with a `CLOUDFLARE_API_TOKEN` for that account.
+
+Void saves the account you pick and later deploys reuse it, even after you sign in as another user. To switch accounts, set `cloudflare.account_id` in `void.config.ts` (or `account_id` in `wrangler.jsonc`) to the new account's ID, then deploy again. `void cloudflare status` lists the accounts you can access with their IDs.
 
 To set up deployment later, run `void connect --platform cloudflare`. To select Cloudflare for one deploy, run:
 
@@ -129,6 +154,20 @@ Void creates missing resources, builds the app, checks secrets and migrations, u
 A failed build or validation can leave provisioned resources in your account. Run the first deploy from one machine at a time, then commit the lock file before deploying from other machines or CI.
 
 Apps using email need `email.from` in `void.config.ts`. Void reviews the domain's setup before building and asks before changing it. See [Email](../guide/email/domains.md#your-own-cloudflare-account).
+
+#### Signed in as the wrong Cloudflare user
+
+Before building or creating anything, Void checks that its Cloudflare credentials can read Workers in the deployment account. A user can be a member of an account without Workers access, so seeing the account in `void cloudflare status` isn't enough. If Cloudflare refuses, the deploy stops with an error that names the account and the user Void is signed in as. Run `void cloudflare login` in the project folder and sign in as a user who can access Workers in that account.
+
+Void uses the first of these it finds, in the same order as the `cf` CLI:
+
+1. `CLOUDFLARE_API_KEY` with `CLOUDFLARE_EMAIL` (a Global API Key).
+2. `CLOUDFLARE_API_TOKEN`.
+3. The session from `void cloudflare login`.
+
+When one of the variables is set, replace it with credentials for the account, or unset it to use your login. A separate `wrangler login` doesn't change which user Void deploys as.
+
+If you use `cf` profiles, Void signs in to and deploys with the profile bound to the project folder, or `CLOUDFLARE_AUTH_PROFILE` when it's set, and the error names that profile. `void cloudflare login` and `logout` act on that profile, not your default one, and `void cloudflare status` shows which profile is in use.
 
 ### Deploying from CI
 
@@ -307,7 +346,7 @@ Void deploys native apps, static sites, SPAs, supported SSGs, and Cloudflare bui
 - `--skip-build` works for existing static output. Worker apps require a fresh build.
 - `--preview` works for static sites and SPAs only.
 - Named Cloudflare environments aren't supported. Use a separate Void project config for each target.
-- Sandbox requires Workers Paid and Docker. See [Sandbox requirements](../guide/sandboxes.md#deployment) for plan and token permissions.
+- Sandbox requires Workers Paid, and deploying it builds the image with Docker. `void dev` runs without Docker, but sandboxes need it locally. See [Sandbox requirements](../guide/sandboxes.md#requirements) for plan and token permissions.
 - Email to arbitrary recipients, and all sending from apps without `email/` handlers, requires Workers Paid. Apps with handlers keep inbound mail and verified recipients on Workers Free. See [Email](../guide/email/domains.md#your-own-cloudflare-account).
 - Node.js, Bun, and Deno use their [own deployment path](./nodejs-bun-deno.md).
 

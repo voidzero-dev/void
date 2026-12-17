@@ -58,11 +58,11 @@ import { setTestDb, clearTestDb } from './setup.ts';
 
 export const JWT_SECRET = 'test-jwt-secret';
 export const EMAIL_SIGNING_SECRET = 'test-email-signing-secret-independent';
-export const CF_API_TOKEN = 'test-cf-token';
+const CF_API_TOKEN = 'test-cf-token';
 export const CF_ACCOUNT_ID = 'test-account-id';
-export const CF_ZONE_ID = 'test-zone-id';
-export const PROJECT_SECRET_ACTIVE_KEY_VERSION = '1';
-export const PROJECT_SECRET_KEYS_JSON = JSON.stringify({
+const CF_ZONE_ID = 'test-zone-id';
+const PROJECT_SECRET_ACTIVE_KEY_VERSION = '1';
+const PROJECT_SECRET_KEYS_JSON = JSON.stringify({
   [PROJECT_SECRET_ACTIVE_KEY_VERSION]: btoa('0123456789abcdef0123456789abcdef'),
 });
 
@@ -104,6 +104,7 @@ export type TestEnv = {
   GOOGLE_CLIENT_SECRET: string;
   DASHBOARD_URL?: string;
   AUTH_REDIRECT_URI?: string;
+  PROXY_URL?: string;
   DEV_AUTH_BYPASS?: string;
   SITE_DOMAIN?: string;
   EMAIL?: SendEmail;
@@ -826,7 +827,10 @@ export async function clearTables(db: Db): Promise<void> {
     // Not removed by the project cascade: platform cap emails and the month total.
     schema.securityNotifications,
     schema.securityPlatformSpend,
+    // Kept after a project is deleted.
+    schema.projectAuditEvents,
     sandboxDrainCheckpoints,
+    schema.sandboxSnapshots,
     domains,
     resources,
     projectSecrets,
@@ -854,6 +858,7 @@ export async function clearTables(db: Db): Promise<void> {
     schema.platformLoginConnections,
     schema.platformAuthSettings,
     platformSettings,
+    schema.heldProjectNames,
   ];
   await db.execute(sql`do $$ begin
     ${sql.join(
@@ -986,6 +991,33 @@ export async function createTestProject(
   const id = `proj_test${String(n).padStart(8, '0')}`;
   await db.insert(projects).values({ id, user_id: userId, slug: s });
   return { id, slug: s };
+}
+
+/** A preview project (as an OAuth client publishes one), routed under `preview:<slug>`. */
+export async function createTestPreviewProject(
+  db: Db,
+  userId: string,
+  slug: string,
+): Promise<{ id: string; slug: string }> {
+  const clientId = `client_${slug}`;
+  await db.insert(schema.oauthClients).values({
+    id: clientId,
+    name: 'Preview client',
+    operator: 'test',
+    redirect_uris: [],
+    scopes: [],
+    secret_hash: 'unused',
+  });
+  const project = await createTestProject(db, userId, slug);
+  await db
+    .update(projects)
+    .set({
+      preview_client_id: clientId,
+      preview_workspace_id: 'workspace-1',
+      preview_expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+    })
+    .where(eq(projects.id, project.id));
+  return project;
 }
 
 export async function createTestBuild(
@@ -1140,7 +1172,7 @@ export function cfError(message: string, status = 400, code = 1000): Response {
 // The state container is fresh per `mockCfApi()` call.
 // ---------------------------------------------------------------------------
 
-export type SandboxMockHostScript = {
+type SandboxMockHostScript = {
   /** wrangler-style migration_tag — present once `migrations` has been applied. */
   migration_tag?: string;
   /** className -> namespace_id (stable per-script-per-class). */
@@ -1158,7 +1190,7 @@ export type SandboxMockHostScript = {
   metadata: Record<string, unknown>;
 };
 
-export type SandboxMockContainerApp = {
+type SandboxMockContainerApp = {
   id: string;
   name: string;
   scheduling_policy?: string;
@@ -1167,7 +1199,7 @@ export type SandboxMockContainerApp = {
   durable_objects: { namespace_id: string };
 };
 
-export type SandboxMockState = {
+type SandboxMockState = {
   /** scriptName -> recorded dispatch namespace script state. */
   hostScripts: Map<string, SandboxMockHostScript>;
   /** appId -> recorded container application state. */
@@ -1627,12 +1659,29 @@ export function mockCfApi(overrides: Partial<CfApiMocks> = {}): MockCfApiHandle 
 
   // Default `deleteWorker` removes the script from state. Unknown scripts
   // also return 200 (idempotent delete); tests that need a 404 install an
-  // override.
+  // override. Like Cloudflare, it refuses to delete a Worker that another
+  // Worker's service binding still targets, unless the delete is forced.
   const defaultDeleteWorker = (url: string): Response => {
     const scriptName = parseScriptNameFromUrl(url);
-    if (scriptName) {
-      state.hostScripts.delete(scriptName);
+    if (!scriptName) {
+      return new Response('ok', { status: 200 });
     }
+    const referrers = [...state.hostScripts].flatMap(([name, script]) =>
+      name !== scriptName &&
+      script.bindings.some(
+        (binding) => binding.type === 'service' && binding.service === scriptName,
+      )
+        ? [`'${name}'`]
+        : [],
+    );
+    if (referrers.length && new URL(url).searchParams.get('force') !== 'true') {
+      return cfError(
+        `Cannot delete service '${scriptName}' because it is still referenced by service bindings in Workers ${referrers.join(', ')}.`,
+        400,
+        10_142,
+      );
+    }
+    state.hostScripts.delete(scriptName);
     return new Response('ok', { status: 200 });
   };
 

@@ -151,7 +151,7 @@ export function applyDeployEvent(event: DeployEvent, s: SpinnerResult): ApplyDep
  * How long the platform's executor can go without reporting before the CLI
  * says so. Three missed heartbeats: the executor reports every 15 seconds.
  */
-export const EXECUTOR_QUIET_MS = 45_000;
+const EXECUTOR_QUIET_MS = 45_000;
 /**
  * Without `quietMs` (older platforms), how long without a new event before the
  * CLI says progress has stalled. A guess, kept from before `quietMs`.
@@ -453,6 +453,7 @@ async function uploadWorkerModules(
   client: PlatformClient,
   projectId: string,
   workerFiles: Map<string, Buffer>,
+  originalSources: OriginalSourcesUpload | undefined,
   { s, cliLog, progress }: UploadContext,
 ): Promise<DeployWorkerInput> {
   const modules = Array.from(workerFiles, ([name, body]) => ({
@@ -460,7 +461,10 @@ async function uploadWorkerModules(
     size: body.length,
     sha256: createHash('sha256').update(body).digest('hex'),
   }));
-  const store = await client.supportsWorkerModuleStore();
+  // The deploy already checked that the platform keeps original sources, which only a module
+  // store platform does. So they go to the store even when discovery failed or left the store
+  // out: the per-module upload has nowhere to put them.
+  const store = originalSources !== undefined || (await client.supportsWorkerModuleStore());
 
   s.message(`Requesting upload URLs for ${formatCount(modules.length, 'worker module')}...`);
   cliLog?.info('worker_presign_request_start', {
@@ -469,12 +473,22 @@ async function uploadWorkerModules(
     store,
   });
   if (store) {
-    const id = await uploadToWorkerModuleStore(client, projectId, workerFiles, modules, {
-      s,
-      cliLog,
-      progress,
-    });
-    return { id, modules, store: true };
+    const id = await uploadToWorkerModuleStore(
+      client,
+      projectId,
+      workerFiles,
+      modules,
+      originalSources,
+      { s, cliLog, progress },
+    );
+    return {
+      id,
+      modules,
+      store: true,
+      ...(originalSources && {
+        originalSources: { size: originalSources.size, sha256: originalSources.sha256 },
+      }),
+    };
   }
   const presignStartedAt = Date.now();
   const { id, urls } = await client.requestWorkerUploadUrls(projectId, modules);
@@ -508,6 +522,7 @@ async function uploadToWorkerModuleStore(
   projectId: string,
   workerFiles: Map<string, Buffer>,
   modules: ReadonlyArray<DeployWorkerModule>,
+  originalSources: OriginalSourcesUpload | undefined,
   { s, cliLog, progress }: UploadContext,
 ): Promise<string> {
   const storeModules = modules.map((module) => ({
@@ -515,7 +530,15 @@ async function uploadToWorkerModuleStore(
     md5: createHash('md5').update(workerBuffer(workerFiles, module.name)).digest('hex'),
   }));
   const presignStartedAt = Date.now();
-  const { id, uploads } = await client.requestWorkerStoreUploadUrls(projectId, storeModules);
+  const { id, uploads } = await client.requestWorkerStoreUploadUrls(
+    projectId,
+    storeModules,
+    originalSources && {
+      size: originalSources.size,
+      sha256: originalSources.sha256,
+      md5: createHash('md5').update(originalSources.body).digest('hex'),
+    },
+  );
   const hashes = Object.keys(uploads);
   cliLog?.info('worker_presign_request_end', {
     uploadId: id,
@@ -536,11 +559,12 @@ async function uploadToWorkerModuleStore(
     }
   }
   const items: Array<DirectR2PutItem> = hashes.map((sha256) => {
-    const name = names.get(sha256) ?? '';
+    const name = names.get(sha256);
+    const scan = name === undefined && sha256 === originalSources?.sha256;
     return {
-      path: name,
+      path: scan ? ORIGINAL_SOURCES_PATH : (name ?? ''),
       hash: sha256,
-      body: workerBuffer(workerFiles, name),
+      body: scan ? originalSources.body : workerBuffer(workerFiles, name ?? ''),
       url: uploads[sha256].url,
       headers: uploads[sha256].headers,
       existingIsUploaded: true,
@@ -550,6 +574,11 @@ async function uploadToWorkerModuleStore(
   await uploadBatch(items, { s, message, cliLog, progress }, () => {});
   return id;
 }
+
+/** The deployment's original sources, uploaded beside the Worker modules. */
+type OriginalSourcesUpload = Readonly<{ body: Buffer; size: number; sha256: string }>;
+
+const ORIGINAL_SOURCES_PATH = 'original sources';
 
 function workerBuffer(workerFiles: Map<string, Buffer>, name: string): Buffer {
   const body = workerFiles.get(name);
@@ -601,6 +630,7 @@ export async function streamDirectR2Deploy({
   gitMetadata,
   preflightUsed,
   workerFiles,
+  originalSources,
   root,
   spinner: s,
   cliLog,
@@ -616,6 +646,8 @@ export async function streamDirectR2Deploy({
   /** Whether preflight let the server reuse any stored asset. */
   preflightUsed: boolean;
   workerFiles?: Map<string, Buffer>;
+  /** The build's original sources file, which a module store platform keeps with the deployment. */
+  originalSources?: Buffer;
   /** The project folder: its nearest lockfile gives the security package claims. */
   root?: string;
   spinner: SpinnerResult;
@@ -635,15 +667,28 @@ export async function streamDirectR2Deploy({
   if (manifest.database?.readReplication !== undefined) {
     await client.requireD1ReadReplicationSupport();
   }
+  // The maps no longer carry the source text: an older platform would drop the file holding it.
+  if (originalSources && workerFiles && workerFiles.size > 0) {
+    await client.requireOriginalSourcesSupport();
+  }
   // Read before the upload, which can empty `workerFiles`.
   const securityPackages =
     root && workerFiles && workerFiles.size > 0
       ? readSecurityPackageClaims(root, workerFiles)
       : null;
   progress?.start('upload');
+  const originalSourcesUpload = originalSources && {
+    body: originalSources,
+    size: originalSources.length,
+    sha256: createHash('sha256').update(originalSources).digest('hex'),
+  };
   const workerInput =
     workerFiles && workerFiles.size > 0
-      ? await uploadWorkerModules(client, projectId, workerFiles, { s, cliLog, progress })
+      ? await uploadWorkerModules(client, projectId, workerFiles, originalSourcesUpload, {
+          s,
+          cliLog,
+          progress,
+        })
       : undefined;
 
   if (needed.length > 0) {
@@ -790,9 +835,16 @@ export async function streamDirectR2Deploy({
           // Modules left the store between the upload URLs and admission.
           // Upload them again once and resubmit the same input.
           const missing = new Set(err.missing);
-          const modules = workerInput?.store
-            ? workerInput.modules.filter((module) => missing.has(module.sha256))
-            : [];
+          const scan =
+            workerInput?.originalSources && missing.has(workerInput.originalSources.sha256)
+              ? originalSourcesUpload
+              : undefined;
+          // A request names at least one module, and the store issues no URL for stored ones.
+          const modules = !workerInput?.store
+            ? []
+            : scan
+              ? workerInput.modules
+              : workerInput.modules.filter((module) => missing.has(module.sha256));
           if (reuploaded || !workerFiles || modules.length === 0) {
             s.error('Deploy failed');
             throw formatStreamDeployError(err, null, cliLog?.path ?? null);
@@ -806,7 +858,7 @@ export async function streamDirectR2Deploy({
           s.message(
             `Requesting upload URLs for ${formatCount(modules.length, 'worker module')}...`,
           );
-          await uploadToWorkerModuleStore(client, projectId, workerFiles, modules, {
+          await uploadToWorkerModuleStore(client, projectId, workerFiles, modules, scan, {
             s,
             cliLog,
             progress,

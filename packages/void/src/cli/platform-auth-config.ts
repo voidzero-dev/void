@@ -1,7 +1,11 @@
 import { readFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { stripVTControlCharacters } from 'node:util';
-import { parsePlatformLoginConfiguration, parsePlatformAdmissionPolicy } from '@void/platform';
+import {
+  establishesCompanyMembership,
+  parsePlatformLoginConfiguration,
+  parsePlatformAdmissionPolicy,
+} from '@void/platform';
 import type {
   PlatformLoginConfiguration,
   PlatformLoginKind,
@@ -13,6 +17,7 @@ import { readOperatorToken, resolveOperatorOrigin } from './operator-auth.ts';
 import { OperatorClient } from './operator-client.ts';
 import { humanLines } from './operator-cmd.ts';
 import { printSuccess, formatUrl } from './output.ts';
+import { parseSessionLifetime } from './platform-config-args.ts';
 import type { PlatformConfigArgs } from './platform-config-args.ts';
 import { platformPromptAnswer } from './platform-setup.ts';
 
@@ -22,6 +27,8 @@ type Method = {
   enabled: boolean;
   revision: number;
   configuration: PlatformLoginConfiguration;
+  /** The enabled revision; `configuration` may be a pending edit. */
+  activeConfiguration?: PlatformLoginConfiguration;
 };
 type Listing = {
   initialized: boolean;
@@ -29,6 +36,7 @@ type Listing = {
   callbackUrl?: string;
   revision?: number;
   admission?: PlatformAdmissionPolicy;
+  sessionSeconds?: number;
   protection?: unknown;
 };
 
@@ -213,7 +221,10 @@ async function configurationInput(
     if (kind === 'oidc' || kind === 'cloudflare-access') {
       const groups = platformPromptAnswer(
         await text({
-          message: 'Allowed groups (comma-separated; blank uses the provider’s access policy):',
+          message:
+            kind === 'oidc'
+              ? 'Allowed groups (comma-separated; company signup through this login requires one):'
+              : 'Allowed groups (comma-separated; blank uses the provider’s access policy):',
           initialValue: Array.isArray(input.requiredGroups) ? input.requiredGroups.join(', ') : '',
         }),
       );
@@ -281,6 +292,7 @@ export async function runPlatformAuthConfig(args: PlatformConfigArgs): Promise<v
           })),
           { value: ':add', label: 'Add login method' },
           { value: ':admission', label: 'Who can join?' },
+          { value: ':session', label: 'Session lifetime' },
           { value: ':protection', label: 'Platform protection (Cloudflare Access)' },
         ],
       }),
@@ -300,6 +312,27 @@ export async function runPlatformAuthConfig(args: PlatformConfigArgs): Promise<v
     }
     if (chosen === ':admission') {
       return runPlatformAuthConfig({ ...args, action: 'admission' });
+    }
+    if (chosen === ':session') {
+      const days = (listing.sessionSeconds ?? 0) / 86_400;
+      const lifetime = platformPromptAnswer(
+        await text({
+          message: 'How long should new login sessions last? (such as 7d or 12h)',
+          initialValue: Number.isInteger(days) ? `${days}d` : '',
+          validate: (value) => {
+            try {
+              parseSessionLifetime(value ?? '');
+            } catch (error) {
+              return (error as Error).message.replace(/^platform: /, '');
+            }
+          },
+        }),
+      );
+      return runPlatformAuthConfig({
+        ...args,
+        action: 'session',
+        lifetime: parseSessionLifetime(lifetime),
+      });
     }
     if (chosen === ':add') {
       const kind = platformPromptAnswer(
@@ -346,6 +379,18 @@ export async function runPlatformAuthConfig(args: PlatformConfigArgs): Promise<v
   if (!listing.initialized) {
     throw new Error('platform: Run void platform config auth initialize, then sign in again.');
   }
+  if (args.action === 'session') {
+    printApplied(
+      await apply(
+        client,
+        '/config/auth/session',
+        { revision: listing.revision, sessionSeconds: args.lifetime },
+        args,
+      ),
+      args,
+    );
+    return;
+  }
   if (args.action === 'admission') {
     let admission: PlatformAdmissionPolicy;
     if (args.file) {
@@ -377,9 +422,8 @@ export async function runPlatformAuthConfig(args: PlatformConfigArgs): Promise<v
         const eligible = listing.methods.filter(
           (method) =>
             method.enabled &&
-            method.configuration.kind !== 'github' &&
-            (method.configuration.kind !== 'google' ||
-              method.configuration.allowedDomains.length > 0),
+            !!method.activeConfiguration &&
+            establishesCompanyMembership(method.activeConfiguration),
         );
         if (!access && eligible.length === 0) {
           throw new Error(

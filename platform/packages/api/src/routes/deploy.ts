@@ -13,6 +13,7 @@ import {
   HEX_32_REGEX,
   MAX_UPLOAD_URLS_BATCH,
   moduleContentType,
+  originalSourcesProblem,
   workerUploadModulesProblem,
 } from '../deploy/shared.ts';
 import type { UploadUrlsRequestAsset, WorkerUploadModule } from '../deploy/shared.ts';
@@ -35,7 +36,7 @@ import { presignAssetPut } from '../r2-presign.ts';
 import {
   checkStoredWorkerModule,
   isWorkerModuleStoreKey,
-  listStoredWorkerModules,
+  findStoredWorkerModules,
   workerModuleKey,
 } from '../worker-modules.ts';
 import type { StoredWorkerModule } from '../worker-modules.ts';
@@ -81,7 +82,7 @@ export const STORED_MODULE_CHECK_MS = 30_000;
  * How many suspect store objects one worker-upload-urls request reads. The
  * rest get no URL this time; the next request reads them.
  */
-export const STORED_MODULE_CHECK_READS = 32;
+const STORED_MODULE_CHECK_READS = 32;
 
 /**
  * Validate a single `assets[]` entry from `POST /:id/deploy/upload-urls`.
@@ -301,7 +302,14 @@ app.post('/:id/deploy/worker-upload-urls', async (context) => {
     if (body.store !== true) {
       return context.json({ error: 'store must be true when present' }, 400);
     }
-    return await storeWorkerUploadUrls(context, request, modules, id);
+    const problem =
+      body.originalSources !== undefined &&
+      originalSourcesProblem(body.originalSources, 'originalSources', { md5: true });
+    if (problem) {
+      return context.json({ error: problem.message }, problem.status);
+    }
+    const originalSources = body.originalSources as StoreObject | undefined;
+    return await storeWorkerUploadUrls(context, request, modules, id, originalSources);
   }
 
   logger.info('worker_upload_urls', 'request', { moduleCount: modules.length });
@@ -343,27 +351,37 @@ app.post('/:id/deploy/worker-upload-urls', async (context) => {
   return context.json({ id, urls });
 });
 
-/** Presign the Worker modules a project's module store lacks. */
+type StoreObject = Readonly<{ size: number; sha256: string; md5: string }>;
+
+/**
+ * Presign the Worker modules a project's module store lacks, and the build's original sources
+ * file, which goes to the same store but is not part of the Worker.
+ */
 async function storeWorkerUploadUrls(
   context: Context<ApiEnv>,
   request: Readonly<{ projectId: string; logger: DeployLogger; startedAt: number }>,
   modules: ReadonlyArray<WorkerUploadModule>,
   id: string,
+  originalSources: StoreObject | undefined,
 ): Promise<Response> {
   const { projectId, logger, startedAt } = request;
   const byHash = new Map<string, Readonly<{ size: number; md5: string }>>();
-  for (const [index, module] of modules.entries()) {
+  const objects = [...modules.entries()].map(([index, module]) => ({
+    at: `modules[${index}]`,
+    ...module,
+  }));
+  if (originalSources) {
+    objects.push({ at: 'originalSources', name: '', ...originalSources });
+  }
+  for (const { at, ...module } of objects) {
     const md5 = (module as { md5?: unknown }).md5;
     if (typeof md5 !== 'string' || !HEX_32_REGEX.test(md5)) {
-      return context.json(
-        { error: `modules[${index}].md5 must be 32 lowercase hex characters` },
-        400,
-      );
+      return context.json({ error: `${at}.md5 must be 32 lowercase hex characters` }, 400);
     }
     const seen = byHash.get(module.sha256);
     if (seen && (seen.size !== module.size || seen.md5 !== md5)) {
       return context.json(
-        { error: `modules[${index}] has the sha256 of another module but a different size or md5` },
+        { error: `${at} has the sha256 of another module but a different size or md5` },
         400,
       );
     }
@@ -371,7 +389,7 @@ async function storeWorkerUploadUrls(
   }
   // Admission checks again under the project lock; this only skips uploads.
   const r2 = context.env.STATIC_ASSETS_R2;
-  const stored = await listStoredWorkerModules(r2, projectId, 'worker_upload_urls');
+  const stored = await findStoredWorkerModules(r2, projectId, byHash.keys(), 'worker_upload_urls');
   // A missing hash gets a PUT that cannot overwrite. An object whose size or
   // ETag (its MD5) differs is read once, and only wrong bytes get a PUT that
   // replaces that exact object. Nothing is deleted here.
@@ -399,7 +417,7 @@ async function storeWorkerUploadUrls(
       STORED_MODULE_CHECK_MS,
     );
     try {
-      await uploadPool(suspect, R2_CONCURRENCY, async ([sha256, module, object]) => {
+      await uploadPool(suspect, R2_CONCURRENCY, async ([sha256, module, object], _, failed) => {
         // An object too large for any module needs no read.
         if (
           object.size <= CLOUDFLARE_WORKER_SIZE_LIMIT_BYTES &&
@@ -413,7 +431,7 @@ async function storeWorkerUploadUrls(
           sha256,
           object,
           CLOUDFLARE_WORKER_SIZE_LIMIT_BYTES,
-          deadline.signal,
+          AbortSignal.any([deadline.signal, failed]),
         );
         if (check === 'missing') {
           missing.push([sha256, module]);

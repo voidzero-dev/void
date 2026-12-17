@@ -1,5 +1,5 @@
 /// <reference lib="dom" />
-import { applyTitleTemplate } from './head.ts';
+import { resolvePageTitle } from './head.ts';
 import type { HeadConfig, HeadDescriptor } from './head.ts';
 
 const ATTR = 'data-void-head';
@@ -136,9 +136,11 @@ function linkKey(entry: HeadLink): string {
 }
 
 /**
- * The loader's head with the overrides applied in order. A title is wrapped by the latest
- * override's `titleTemplate`, else the loader's. Meta entries replace the one with the same
- * `name` or `property`, and links replace the earlier links {@link linkKey} matches.
+ * The loader's head with the overrides applied in order. The latest override's title replaces
+ * the loader's, wrapped by that override's `titleTemplate`, else the loader's. An override with
+ * only a `titleTemplate` wraps the resulting title from outside, the later one outermost. Meta
+ * entries replace the one with the same `name` or `property`, and links replace the earlier
+ * links {@link linkKey} matches.
  */
 function mergeClientHead(
   base: HeadConfig | undefined,
@@ -149,14 +151,15 @@ function mergeClientHead(
   }
   let title: string | undefined;
   let template = base?.titleTemplate;
+  const wrappers: Array<string> = [];
   const meta = new Map(base?.meta?.map((entry) => [metaKey(entry), entry]));
   let link = base?.link ?? [];
   for (const layer of layers) {
     if (layer.title !== undefined) {
       title = layer.title;
-    }
-    if (layer.titleTemplate !== undefined) {
-      template = layer.titleTemplate;
+      template = layer.titleTemplate ?? base?.titleTemplate;
+    } else if (layer.titleTemplate) {
+      wrappers.push(layer.titleTemplate);
     }
     for (const entry of layer.meta ?? []) {
       meta.set(metaKey(entry), entry);
@@ -169,7 +172,7 @@ function mergeClientHead(
   const { titleTemplate: _, ...head } = base ?? {};
   return {
     ...head,
-    title: title === undefined ? base?.title : applyTitleTemplate(template, title),
+    title: resolvePageTitle({ page: title, fallback: base?.title, template, wrappers }),
     ...(meta.size > 0 && { meta: [...meta.values()] }),
     ...(link.length > 0 && { link }),
   };

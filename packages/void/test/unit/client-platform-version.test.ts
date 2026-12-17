@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
-import { PlatformClient } from '../../src/cli/client.ts';
+import { MIN_PLATFORM_VERSION, PlatformClient } from '../../src/cli/client.ts';
 import {
   isPlatformDiscoveryRequest,
   platformDiscoveryResponse,
@@ -92,7 +92,7 @@ describe('minimum platform version', () => {
   );
 
   it.each([true, false, undefined, 404] as const)(
-    'requires explicit platform support before deploying a Browser Run binding (advertised: %s)',
+    'requires a platform to advertise a capability (advertised: %s)',
     async (browserRun) => {
       fetchMock.mockImplementation(async (input: string) => {
         if (isPlatformDiscoveryRequest(input)) {
@@ -102,13 +102,11 @@ describe('minimum platform version', () => {
           ? Response.json({ error: 'not found' }, { status: 404 })
           : Response.json({ d1ReadReplication: true, browserRun });
       });
-      const result = client().requireBrowserRunSupport();
+      const result = client().requireCapability('browserRun', 'does not support Browser Run');
       if (browserRun === true) {
         await expect(result).resolves.toBeUndefined();
       } else {
-        await expect(result).rejects.toThrow(
-          'does not support Browser Run, which void/image renders with',
-        );
+        await expect(result).rejects.toThrow('does not support Browser Run');
       }
     },
   );
@@ -125,7 +123,8 @@ describe('minimum platform version', () => {
     );
   });
 
-  it.each(['1.14.0', '1.14.1', '2.0.0', 'hosted'])(
+  const [major, minor, patch] = MIN_PLATFORM_VERSION.split('.').map(Number);
+  it.each([MIN_PLATFORM_VERSION, `${major}.${minor}.${patch + 1}`, `${major + 1}.0.0`, 'hosted'])(
     'accepts a platform reporting %s',
     async (version) => {
       serve(version);
@@ -135,7 +134,7 @@ describe('minimum platform version', () => {
   );
 
   it('sends discovery without the account token', async () => {
-    serve('1.14.0');
+    serve(MIN_PLATFORM_VERSION);
     await client().listProjectChoices();
     const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(init.headers).not.toHaveProperty('Authorization');
@@ -184,16 +183,22 @@ describe('minimum platform version', () => {
     '1.13.0',
     '1.13.1',
     '1.14.0-1',
+    '1.14.0',
+    '1.14.1',
+    '1.15.0-1',
+    '1.15.0',
+    '1.15.1',
+    `${MIN_PLATFORM_VERSION}-1`,
   ])('refuses a platform reporting %s', async (version) => {
     serve(version);
     await expect(client().listProjectChoices()).rejects.toThrow(
-      `The Void platform at ${origin} runs version ${version}, but this CLI requires 1.14.0 or later. Ask its administrator to upgrade the platform runtime with \`void platform upgrade\`.`,
+      `The Void platform at ${origin} runs version ${version}, but this CLI requires ${MIN_PLATFORM_VERSION} or later. Ask its administrator to upgrade the platform runtime with \`void platform upgrade\`.`,
     );
     expect(requestedPaths()).toEqual(['/.well-known/void-platform']);
   });
 
   it('checks once per process and base URL, sharing a concurrent first check', async () => {
-    serve('1.14.0');
+    serve(MIN_PLATFORM_VERSION);
     await Promise.all([client().listProjectChoices(), client().listProjects()]);
     await client().listProjectChoices();
     expect(requestedPaths().filter((path) => path === '/.well-known/void-platform')).toHaveLength(
@@ -224,7 +229,7 @@ describe('minimum platform version', () => {
     ['a JSON 404', () => Response.json({ error: 'not found' }, { status: 404 })],
   ])('refuses a platform that answers discovery with %s', async (_label, answer) => {
     serve(answer);
-    const message = `The Void platform at ${origin} does not report its version, but this CLI requires 1.14.0 or later. Ask its administrator to upgrade the platform runtime with \`void platform upgrade\`.`;
+    const message = `The Void platform at ${origin} does not report its version, but this CLI requires ${MIN_PLATFORM_VERSION} or later. Ask its administrator to upgrade the platform runtime with \`void platform upgrade\`.`;
     await expect(client().listProjectChoices()).rejects.toThrow(message);
     await expect(client().listProjects()).rejects.toThrow(message);
     expect(requestedPaths()).toEqual(['/.well-known/void-platform']);

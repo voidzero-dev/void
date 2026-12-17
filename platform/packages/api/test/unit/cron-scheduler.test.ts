@@ -251,7 +251,7 @@ describe('CronScheduler.alarm', () => {
   }
 
   it('throws when ALL sendBatch chunks fail (DO alarm framework will retry)', async () => {
-    // At-most-once contract: when no fires were enqueued, throwing surfaces
+    // When no fires were enqueued, throwing surfaces
     // the failure to the DO runtime so it retries with backoff. Safe because
     // nothing succeeded — there is no double-fire risk.
     const ctx = makeStubCtx({

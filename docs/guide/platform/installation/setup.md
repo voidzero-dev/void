@@ -40,7 +40,7 @@ void platform install
 
 Run `void platform install` and select your saved plan, or run the install command printed by `--plan`. Review the refreshed plan and confirm **Apply this plan?** to continue.
 
-If you cancel setup, the installer saves your choices for next time, including paths to your authentication config and custom runtime. Plans contain no secrets.
+If you cancel setup, the installer saves your choices for next time, including paths to your authentication config and custom runtime. Plans contain no secrets. If a saved plan can't be read, `void platform install` skips it with a warning naming its file. Delete that file, or run the install again with `--plan` to replace it.
 
 ## Choose login methods
 
@@ -113,6 +113,7 @@ With minimal runtime logs:
 - You can still filter by `--level` or search exception names with `--filter`. Log views show that URLs and messages aren't recorded.
 - [Visit analytics](/guide/analytics), which is on for every project by default, still counts page views but records no page paths, referrers, or user agents.
 - The request history in `void project requests` keeps times, methods, statuses, and hosts. Paths and user agents are omitted.
+- [Content Security Policy reports](/guide/pages-routing/content-security-policy#read-reports) are log messages, so their text isn't kept and can't be read.
 
 The setting covers the whole platform. To change it later, see [Change runtime logs](/guide/platform/installation/maintenance#runtime-logs).
 
@@ -134,7 +135,11 @@ For Google, create an OAuth client and register the printed callback URL. You
 can restrict it to named Google Workspace domains. For OIDC or Access login,
 provide the issuer URL, client ID, and client secret. Select **Company-approved
 users** when the configured company policy should allow colleagues to create
-accounts automatically without individual invitations.
+accounts automatically without individual invitations. The installer offers it
+for Google restricted to Workspace domains and for Cloudflare Access. It doesn't
+ask for OIDC groups, so without Access protection an OIDC-only installation
+offers invited or public signup. To use company signup with OIDC, set `requiredGroups` in an
+`--auth-config` file, or [add a group after installation](../administration/access.md#giving-people-access).
 
 When using the configurable setup, installation prints a one-time setup code
 and a `/setup` URL. Enter the code, authenticate with the chosen administrator
@@ -168,6 +173,11 @@ environment-variable references for secrets. For example:
   }
 }
 ```
+
+For company signup through an OIDC login, give that connection
+`"requiredGroups": ["employees"]` with a group your identity provider's
+administrators control. Void refuses company signup through OIDC without one,
+because any account at the issuer could otherwise join.
 
 `--plan` reads this configuration without requiring the referenced secret.
 Supply the secret through your secret manager when applying the installation.
@@ -217,7 +227,10 @@ For setup in the installation account, the initial management-token link include
 these permissions. Void checks Access reads before provisioning and reuses that
 management token during Access setup, so you do not need a second API token.
 For applications in another account, provide a token scoped to that identity
-account when asked. Scripts can supply an explicit override through
+account when asked. Void saves a token you enter only after Access setup
+succeeds with it. When Cloudflare rejects the saved token while Void checks Access
+reads, Void asks for a new one.
+Scripts can supply an explicit override through
 `VOID_PLATFORM_ACCESS_SETUP_TOKEN`. The platform's runtime token does not need
 Access management permissions. See Cloudflare's
 [Access API](https://developers.cloudflare.com/api/resources/zero_trust/subresources/access/subresources/applications/)
@@ -246,7 +259,10 @@ account hosting Void.
 Scripts use `mode: "existing"`, optional `accountId`, and `loginApplicationId`
 and/or `protectionApplicationId`. For login, set `loginClientSecretEnv`. For
 protection, supply `serviceToken` with `id`, `clientIdEnv`, and `clientSecretEnv`
-for a token already admitted by the application. The selected policies must
+for a token already admitted by the application. Interactive setup asks for the
+token instead and saves it only after setup succeeds. If Cloudflare reports the
+saved token disabled, expired, or issued to another client, the next run asks
+for a new one. The selected policies must
 cover both printed API and proxy origins. Connecting existing resources needs
 read access to their applications, policies, organization, identity providers,
 groups, and service tokens; Void leaves their policies unchanged.

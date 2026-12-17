@@ -6,11 +6,19 @@
  */
 import { escapeBrowserHtml } from '@void/platform/browser-page';
 import { securityPickProblemNote } from '@void/platform/security-models';
-import { parseSecurityFindingLabel, securityTraceLines } from '@void/platform/security-policy';
+import type { PublicApprovalMode } from '@void/platform/security-policy';
+import {
+  PUBLIC_BYPASS_COMMAND,
+  parseSecurityFindingLabel,
+  publicBypasser,
+  publicBypassOffer,
+  securityTraceLines,
+} from '@void/platform/security-policy';
 import { desc, eq } from 'drizzle-orm';
 import type { Db } from '../db.ts';
 import { hasProjectCapability } from '../project-access.ts';
 import type { ProjectRole } from '../types.ts';
+import { readPublicApprovalMode } from '../zero-trust/configuration.ts';
 import {
   formatSecurityDay,
   formatSecurityStamp,
@@ -23,6 +31,8 @@ import {
 } from './project-findings.ts';
 import type { SecurityFindingEventView, SecurityFindingView } from './project-findings.ts';
 import {
+  SECURITY_NO_SOURCE_REASON,
+  SECURITY_NO_SOURCE_SKIP_REASON,
   SECURITY_NOT_SELECTED_SKIP_REASON,
   SECURITY_PROJECT_POLICY_SKIP_REASON,
 } from './project-policy.ts';
@@ -60,6 +70,8 @@ export type SecurityPageData = Readonly<{
   scans: ReadonlyArray<SecurityScanView> | null;
   request: PublicRequestView | null;
   bypass: SecurityPageBypass;
+  /** Who can bypass the scan: project admins and owners only under `project`. */
+  publicApproval: PublicApprovalMode;
   /** What the model form lists (the same rules the model setter checks). */
   modelChoices: SecurityModelChoices;
 }>;
@@ -153,6 +165,7 @@ export async function loadSecurityPage(
         : null,
     },
     modelChoices,
+    publicApproval: await readPublicApprovalMode(db),
   };
 }
 
@@ -422,7 +435,7 @@ function budgetSkipCopy(
 }
 
 /** Spec §11.4 status copy for the last scan; `null` when no copy applies. */
-export function scanStatusCopy(data: SecurityPageData): string | null {
+function scanStatusCopy(data: SecurityPageData): string | null {
   const { lastScan, lastSuccessfulScan, budget } = data.status;
   if (!lastScan) {
     return null;
@@ -476,6 +489,9 @@ export function scanStatusCopy(data: SecurityPageData): string | null {
       }
       if (reason === SECURITY_NOT_SELECTED_SKIP_REASON) {
         return 'Not scanned: the platform scans selected projects only.';
+      }
+      if (reason === SECURITY_NO_SOURCE_SKIP_REASON) {
+        return `Not scanned: ${SECURITY_NO_SOURCE_REASON}.`;
       }
       return `Not scanned (${reason}).`;
     default:
@@ -544,13 +560,13 @@ function heldBudgetCopy(data: SecurityPageData): string | null {
     (cause === 'project_cap' || cause === 'project_reserve') &&
     (left === null || (cause === 'project_cap' ? left > 0 : reserve !== null && reserve <= left));
   if (raised) {
-    return `Stays protected: the scan was skipped because this project's monthly scan budget ran out. It was raised since; ask again with void project zero-trust public, or bypass the scan with a reason.`;
+    return `Stays protected: the scan was skipped because this project's monthly scan budget ran out. It was raised since; ask again with void project zero-trust public, or ${publicBypassOffer(data.publicApproval, ' with a reason.')}`;
   }
   const skipped = budgetSkipCopy(cause, budget, data.status.model.id);
   const way =
     cause === 'project_cap'
-      ? 'A project admin or owner can raise the cap (void project security budget), or bypass the scan with a reason.'
-      : 'A project admin or owner can bypass the scan with a reason.';
+      ? `A project admin or owner can raise the cap (void project security budget), or ${publicBypassOffer(data.publicApproval, ' with a reason.')}`
+      : `${publicBypasser(data.publicApproval)} can bypass the scan with a reason.`;
   return `Stays protected until the scan can run. ${skipped} ${way}`;
 }
 
@@ -563,6 +579,7 @@ function requestBlock(data: SecurityPageData, settings: boolean): string {
   const copy =
     budgetCopy ??
     publicRequestCopy({
+      publicApproval: data.publicApproval,
       slug,
       state: request.state,
       // Readers get the state and F-ids only, no reasons.
@@ -583,7 +600,7 @@ function requestBlock(data: SecurityPageData, settings: boolean): string {
       budgetCopy === null &&
       (request.state === 'held_no_result' || request.state === 'needs_deploy')
     ) {
-      lines.push('A project admin or owner can bypass the scan.');
+      lines.push(`${publicBypasser(data.publicApproval)} can bypass the scan.`);
     }
   }
   return lines.join('<br>');
@@ -605,7 +622,7 @@ function bypassLine(data: SecurityPageData): string | null {
 function modelLine(data: SecurityPageData): string | null {
   const { model } = data.status;
   if (model.pickProblem) {
-    // Spec §8.2: `Model @cf/… (your pick openai/gpt-6.1-sol is blocked by the platform admin)`.
+    // Spec §8.2: `Model @cf/… (your pick openai/gpt-6.2-sol is blocked by the platform admin)`.
     return `${model.id ?? 'none'} (${securityPickProblemNote(model.requested, model.pickProblem)})`;
   }
   if (model.thirdParty && model.id) {
@@ -617,10 +634,14 @@ function modelLine(data: SecurityPageData): string | null {
   return null;
 }
 
-/** A bypass skips the scan only; with urgent findings open, resolving is the next step. */
+/**
+ * A bypass skips the scan only; with urgent findings open, resolving is the next step. Under
+ * `admin` approval only a platform administrator can bypass, so the page does not offer it.
+ */
 function bypassOffered(data: SecurityPageData): boolean {
   const state = data.request?.state;
   return (
+    data.publicApproval === 'project' &&
     data.status.urgent.count === 0 &&
     (state === 'waiting_scan' || state === 'held_no_result' || state === 'needs_deploy')
   );
@@ -861,7 +882,7 @@ export function renderSecurityPage(
       commands.push('void project security budget --usd 100');
     }
     if (!off && bypassOffered(data)) {
-      commands.push('void project zero-trust bypass --reason "…"');
+      commands.push(PUBLIC_BYPASS_COMMAND);
     }
   } else if (full) {
     commands.push(`void project security comment ${firstUrgent} "…"`);

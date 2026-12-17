@@ -80,8 +80,9 @@ function runtimeImports(modules: Array<string>): Set<string> {
 }
 
 // Void's own packages are linked in a workspace and installed beside void otherwise, so Vite
-// serves them as source. The Worker loads void's copy of better-auth from source on purpose.
-const NOT_PREBUNDLED = /^(?:@void\/|better-auth$)/;
+// serves them as source. The Worker loads void's copy of better-auth, subpaths included, from
+// source on purpose.
+const NOT_PREBUNDLED = /^(?:@void\/|better-auth(?:$|\/))/;
 
 function expectPrebundled(modules: Array<string>, includes: Array<string>): void {
   const missing = [...runtimeImports(modules)].filter(
@@ -103,7 +104,14 @@ describe('Worker runtime dependency optimizer', () => {
     const includes = await workerIncludes({ authContext: true, database: false });
 
     expectPrebundled(
-      ['auth/index.ts', 'live/index.ts', 'live/server.ts', 'ws/room.ts', 'ws/server.ts'],
+      [
+        'auth/index.ts',
+        'auth/cloudflare-access.ts',
+        'live/index.ts',
+        'live/server.ts',
+        'ws/room.ts',
+        'ws/server.ts',
+      ],
       includes,
     );
   });

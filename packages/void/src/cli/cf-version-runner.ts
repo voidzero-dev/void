@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { getWorkerConfigPath, readBuildOutput } from '@cloudflare/build-output-utils';
 import {
   cloudflareVersionMessageReference,
+  cloudflareWorkerSettingsFromSnapshot,
   parseCloudflareVersionMessage,
 } from '@void/deploy-cloudflare';
 import type {
@@ -32,7 +33,7 @@ import {
   remainingCloudflareTimeMs,
   withCloudflareOperationDeadline,
 } from './cloudflare-operation-timeout.ts';
-import { isCleanCloudflareExit } from './cloudflare-process.ts';
+import { isCleanCloudflareExit, withCloudflareSessionProfile } from './cloudflare-process.ts';
 import type { WranglerAuthTokenResult } from './deploy-cloudflare-auth.ts';
 import { Buffer } from './node-buffer.ts';
 
@@ -54,8 +55,8 @@ function credentialFailed(
 }
 
 /**
- * Whether activating a version with this message publishes Worker settings (observability or
- * logpush) after traffic moves. The schema-2 snapshot is what trigger sync replays; a preserved
+ * Whether activating a version with this message publishes Worker settings (observability,
+ * logpush or tail consumers) after traffic moves. The schema-2 snapshot is what trigger sync replays; a preserved
  * snapshot publishes nothing.
  */
 function publishesWorkerSettings(message: string | undefined): boolean {
@@ -65,7 +66,8 @@ function publishesWorkerSettings(message: string | undefined): boolean {
   }
   return (
     metadata.triggerConfig.observability !== undefined ||
-    metadata.triggerConfig.logpush !== undefined
+    metadata.triggerConfig.logpush !== undefined ||
+    metadata.triggerConfig.tailConsumers !== undefined
   );
 }
 
@@ -263,6 +265,8 @@ export function createCfResourceVerifier(options: {
 
 /** Run the pinned package-local cf binary with Void's existing Cloudflare session. */
 export function createCfCommand(options: {
+  /** The project root, whose cf profile holds Void's session. */
+  root: string;
   accountId: string;
   apiBaseUrl: string;
   env: (accountId: string, apiBaseUrl: string) => NodeJS.ProcessEnv;
@@ -275,7 +279,10 @@ export function createCfCommand(options: {
     }
     // Keep credentials in the verified CLI even if cwd resolves another cf.
     const env: NodeJS.ProcessEnv = {
-      ...options.env(options.accountId, options.apiBaseUrl),
+      ...(await withCloudflareSessionProfile(
+        options.root,
+        options.env(options.accountId, options.apiBaseUrl),
+      )),
       CF_DELEGATION: '1',
       CLI_VERSION: getCfCliVersion(),
       // Void owns the terminal UI. Keep cf's notices, progress, and telemetry out
@@ -440,6 +447,7 @@ export function createCfVersionRunner(options: {
   };
 }): CloudflareCommandRunner {
   const { output, workerName, runCf } = options;
+  const strategy = output.codeUpdateStrategy;
   const run = async (args: Array<string>, capture: boolean, cwd = output.directory) => {
     const result = await runCf(args, { cwd, capture, timeoutMs: remainingCloudflareTimeMs() });
     return { ...result, data: result.data ?? parseJson(result.stdout) };
@@ -481,7 +489,7 @@ export function createCfVersionRunner(options: {
   };
   /**
    * Read the settings publisher's credential before upload, so a deploy that cannot publish its
-   * observability or logpush settings stops while production traffic is unchanged.
+   * observability, logpush or tail consumer settings stops while production traffic is unchanged.
    */
   const prepareSettingsCredential = async (
     message: string | undefined,
@@ -497,7 +505,7 @@ export function createCfVersionRunner(options: {
     return credential.ok
       ? null
       : credentialFailed(
-          'Could not get the Cloudflare session credential for publishing Worker settings (observability, logpush), so no version was uploaded',
+          'Could not get the Cloudflare session credential for publishing Worker settings (observability, logpush, tail consumers), so no version was uploaded',
           credential.failure,
         );
   };
@@ -739,6 +747,12 @@ export function createCfVersionRunner(options: {
                 [
                   ...(atomic ? ['deploy'] : ['workers', 'versions', 'create']),
                   '--prebuilt',
+                  ...(atomic && strategy
+                    ? ['--durable-objects-code-update-mode', strategy.mode]
+                    : []),
+                  ...(atomic && strategy?.mode === 'deferred' && strategy.max_delay !== undefined
+                    ? ['--durable-objects-code-update-max-delay', String(strategy.max_delay)]
+                    : []),
                   // One argv item, so a message starting with "-" is never read as a flag.
                   ...(message ? [`--message=${message}`] : []),
                   ...(operation.secretsFilePath
@@ -813,16 +827,19 @@ export function createCfVersionRunner(options: {
           'percentage',
           '--versions',
           JSON.stringify(parsed),
-          ...(operation.message
+          ...(operation.message || strategy
             ? [
                 '--body',
                 JSON.stringify({
                   strategy: 'percentage',
                   versions: parsed,
-                  annotations: {
-                    'workers/message':
-                      cloudflareVersionMessageReference(operation.message) ?? operation.message,
-                  },
+                  code_update_strategy: strategy,
+                  annotations: operation.message
+                    ? {
+                        'workers/message':
+                          cloudflareVersionMessageReference(operation.message) ?? operation.message,
+                      }
+                    : undefined,
                 }),
               ]
             : []),
@@ -905,10 +922,18 @@ export function createCfVersionRunner(options: {
           command.capture,
           directory,
         );
-        if (
-          isCleanCloudflareExit(deployed) &&
-          (raw.observability !== undefined || raw.logpush !== undefined)
-        ) {
+        if (!isCleanCloudflareExit(deployed)) {
+          return deployed;
+        }
+        let settings: Record<string, unknown> | null;
+        try {
+          settings = cloudflareWorkerSettingsFromSnapshot(raw);
+        } catch (cause) {
+          return failed(
+            cause instanceof Error ? cause.message : 'Cloudflare settings update failed.',
+          );
+        }
+        if (settings) {
           const credentials = options.pinnedUpload;
           if (!credentials || !credentials.verifyUploader()) {
             return failed('The Cloudflare settings publisher is unavailable.');
@@ -932,8 +957,7 @@ export function createCfVersionRunner(options: {
               apiBaseUrl: credentials.apiBaseUrl,
               accountId: credentials.accountId,
               workerName,
-              observability: raw.observability,
-              logpush: raw.logpush,
+              settings,
               headers: { Authorization: `Bearer ${token}` },
             });
           } catch (cause) {

@@ -1,7 +1,7 @@
 /** Customer Cloudflare API client for email routing and sending. */
 
 import { isRecord } from '@void/deploy-core';
-import { CloudflareApiError } from '../provisioning/cloudflare-api.ts';
+import { CloudflareApiError, readCloudflareEnvelope } from '../provisioning/cloudflare-api.ts';
 import {
   RELAY_ACCOUNT_BINDING,
   RELAY_GATEWAY_ORIGIN_BINDING,
@@ -11,12 +11,9 @@ import {
 } from './relay-worker.ts';
 
 export const CF_CUSTOMER_API_BASE = 'https://api.cloudflare.com/client/v4';
-
-type CfCustomerResult<T> = Readonly<{
-  success: boolean;
-  errors: ReadonlyArray<{ code: number; message: string }>;
-  result: T;
-}>;
+const LIST_PAGE_SIZE = 50;
+const LIST_ENTRY_CAP = 1000;
+const LIST_PAGE_CAP = LIST_ENTRY_CAP / LIST_PAGE_SIZE;
 
 /**
  * cfFetch with a customer credential: same envelope handling and typed error,
@@ -27,7 +24,7 @@ async function cfCustomerFetch<T>(
   credential: string,
   init?: RequestInit,
   checkResponse?: (response: Response) => Promise<Response>,
-): Promise<T> {
+) {
   const headers = new Headers(init?.headers);
   if (!headers.has('Authorization')) {
     headers.set('Authorization', `Bearer ${credential}`);
@@ -41,19 +38,10 @@ async function cfCustomerFetch<T>(
     headers,
   });
   await checkResponse?.(response);
-  const json = await response.json<CfCustomerResult<T>>();
-  if (!json.success) {
-    const message = json.errors.map((error) => error.message).join(', ');
-    throw new CloudflareApiError(
-      `Cloudflare API error: ${message}`,
-      response.status,
-      json.errors.map((error) => error.code),
-    );
-  }
-  return json.result;
+  return readCloudflareEnvelope<T>(response, init?.method ?? 'GET', url);
 }
 
-export type CfTokenVerification = Readonly<{
+type CfTokenVerification = Readonly<{
   id: string;
   status: string;
   expires_on?: string | null;
@@ -154,6 +142,7 @@ export type CfCustomerClient = Readonly<{
    * GET /zones/{z}/email/sending/subdomains — the onboard_sending
    * idempotency read-back for setup re-runs. Parsed down to name +
    * enabled (both required on the wire); malformed entries are dropped.
+   * Throws rather than return a partial list.
    */
   listSendingSubdomains: (zoneId: string) => Promise<ReadonlyArray<CfSendingSubdomain>>;
   /**
@@ -229,9 +218,53 @@ export function createCfCustomerClient(
   options: CfCustomerClientOptions = {},
 ): CfCustomerClient {
   const { beforeRequest, checkResponse } = options;
-  const call = async <T>(path: string, init?: RequestInit): Promise<T> => {
+  const callEnvelope = async <T>(path: string, init?: RequestInit) => {
     await beforeRequest?.();
     return cfCustomerFetch<T>(`${CF_CUSTOMER_API_BASE}${path}`, credential, init, checkResponse);
+  };
+  const call = async <T>(path: string, init?: RequestInit): Promise<T> =>
+    (await callEnvelope<T>(path, init)).result;
+  /**
+   * Reads every page of a list, up to 1,000 entries. The envelope's page totals say
+   * whether another page follows. Without them a full page might be the last, so the
+   * next page is read to find out. A page of the wrong shape, or a longer list, throws:
+   * callers act on what is absent, so a partial list must never look complete.
+   */
+  const callList = async (path: string, what: string): Promise<Array<unknown>> => {
+    const rows: Array<unknown> = [];
+    const exceeded = () =>
+      new Error(
+        `Cloudflare ${what} list exceeded ${LIST_ENTRY_CAP.toLocaleString('en-US')} entries`,
+      );
+    // One page past the cap tells a full list from a longer one when totals are missing.
+    for (let page = 1; page <= LIST_PAGE_CAP + 1; page++) {
+      const { result, result_info: info } = await callEnvelope<unknown>(
+        `${path}?page=${page}&per_page=${LIST_PAGE_SIZE}`,
+      );
+      if (!Array.isArray(result)) {
+        throw new Error(`Cloudflare ${what} response was not an array`);
+      }
+      rows.push(...(result as Array<unknown>));
+      const totalPages = typeof info?.total_pages === 'number' ? info.total_pages : undefined;
+      const totalCount = typeof info?.total_count === 'number' ? info.total_count : undefined;
+      if (
+        rows.length > LIST_ENTRY_CAP ||
+        (totalCount ?? 0) > LIST_ENTRY_CAP ||
+        (totalPages ?? 0) > LIST_PAGE_CAP
+      ) {
+        throw exceeded();
+      }
+      const more =
+        totalPages !== undefined
+          ? page < totalPages
+          : totalCount !== undefined
+            ? rows.length < totalCount
+            : result.length === LIST_PAGE_SIZE;
+      if (result.length === 0 || !more) {
+        return rows;
+      }
+    }
+    throw exceeded();
   };
 
   return {
@@ -273,33 +306,21 @@ export function createCfCustomerClient(
     },
 
     listSendingSubdomains: async (zoneId) => {
-      // The list paginates (CF v4 default page size 20): an onboarded
-      // domain past the first page must still confirm the read-back. The
-      // envelope's result_info is discarded by cfCustomerFetch, so a short
-      // page is the last page; the page cap is defensive, never hit in
-      // practice.
+      const rows = await callList(
+        `/zones/${zoneId}/email/sending/subdomains`,
+        'sending subdomains',
+      );
       const parsed: Array<CfSendingSubdomain> = [];
-      for (let page = 1; page <= 20; page++) {
-        const rows = await call<unknown>(
-          `/zones/${zoneId}/email/sending/subdomains?page=${page}&per_page=50`,
-        );
-        if (!Array.isArray(rows) || rows.length === 0) {
-          break;
-        }
-        for (const row of rows) {
-          if (
-            row &&
-            typeof row === 'object' &&
-            typeof (row as { name?: unknown }).name === 'string'
-          ) {
-            parsed.push({
-              name: (row as { name: string }).name,
-              enabled: (row as { enabled?: unknown }).enabled === true,
-            });
-          }
-        }
-        if (rows.length < 50) {
-          break;
+      for (const row of rows) {
+        if (
+          row &&
+          typeof row === 'object' &&
+          typeof (row as { name?: unknown }).name === 'string'
+        ) {
+          parsed.push({
+            name: (row as { name: string }).name,
+            enabled: (row as { enabled?: unknown }).enabled === true,
+          });
         }
       }
       return parsed;
@@ -448,25 +469,8 @@ export function createCfCustomerClient(
     },
 
     listRoutingRules: async (zoneId) => {
-      const rules: Array<CfEmailRoutingRule> = [];
-      for (let page = 1; page <= 20; page++) {
-        const result = await call<unknown>(
-          `/zones/${zoneId}/email/routing/rules?page=${page}&per_page=50`,
-        );
-        if (!Array.isArray(result)) {
-          throw new Error('Cloudflare routing rules response was not an array');
-        }
-        for (const value of result) {
-          rules.push(parseRoutingRule(value));
-        }
-        if (result.length < 50) {
-          break;
-        }
-        if (page === 20) {
-          throw new Error('Cloudflare routing rule list exceeded 1,000 entries');
-        }
-      }
-      return rules;
+      const rows = await callList(`/zones/${zoneId}/email/routing/rules`, 'routing rules');
+      return rows.map(parseRoutingRule);
     },
 
     getRoutingRule: async (zoneId, ruleId) => {

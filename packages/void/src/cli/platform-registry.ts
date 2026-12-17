@@ -1,20 +1,22 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
 import {
   closeSync,
+  fstatSync,
   mkdirSync,
   openSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
-  statSync,
   writeFileSync,
 } from 'node:fs';
+import type { BigIntStats } from 'node:fs';
 import { hostname } from 'node:os';
 import { parsePlatformInstallationManifest } from '@void/platform';
 import type { PlatformInstallationManifest } from '@void/platform';
 import { join, resolve } from 'pathslash';
 import { writeFileAtomic } from '../shared/atomic-write.ts';
-import { readKeyringPassword, writeKeyringPassword } from './keyring.ts';
+import { KeychainUnavailableError, readKeyringPassword, writeKeyringPassword } from './keyring.ts';
 import { Buffer } from './node-buffer.ts';
 import { voidHomeDirectory } from './void-home.ts';
 
@@ -156,30 +158,205 @@ function readRegistry(directory: string): PlatformConnectionRegistry {
   }
 }
 
-function withRegistryLock<T>(directory: string, operation: () => T): T {
-  mkdirSync(directory, { recursive: true, mode: 0o700 });
-  const lockPath = join(directory, '.registry.lock');
+type LockFile = Readonly<{ contents: string; stats: BigIntStats }>;
+type LockOwner = Readonly<{ host?: unknown; pid?: unknown }>;
+
+/**
+ * Hold `path` by creating it exclusively. A lock whose owner is gone is taken over, and the
+ * release removes only the lock this call created. `staleAfterMs` applies to another host's lock.
+ */
+function acquireLockFile(path: string, staleAfterMs: number, busy: string): () => void {
+  for (;;) {
+    let descriptor: number;
+    try {
+      descriptor = openSync(path, 'wx', 0o600);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
+        throw error;
+      }
+      const lock = readLockFile(path);
+      if (lock && !isLockOwnerGone(lock, staleAfterMs)) {
+        throw lockBusyError(busy, path, lock);
+      }
+      if (lock) {
+        takeOverLockFile(path, lock, busy);
+      }
+      continue;
+    }
+    const contents = lockOwnerContents();
+    writeFileSync(descriptor, contents);
+    const lock: LockFile = { contents, stats: fstatSync(descriptor, { bigint: true }) };
+    let released = false;
+    return () => {
+      if (released) {
+        return;
+      }
+      released = true;
+      closeSync(descriptor);
+      // A taker that judged this lock stale holds its guard, and removes the lock itself.
+      const releaseGuard = createLockGuard(path, lock);
+      if (releaseGuard) {
+        try {
+          removeLockFile(path, lock);
+        } finally {
+          releaseGuard();
+        }
+      }
+    };
+  }
+}
+
+/** Identifies the process that holds a lock file, and, through the nonce, the file itself. */
+function lockOwnerContents(): string {
+  return `${JSON.stringify({ host: hostname(), pid: process.pid, nonce: randomBytes(8).toString('hex') })}\n`;
+}
+
+function readLockOwner(contents: string): LockOwner {
+  try {
+    return JSON.parse(contents) as LockOwner;
+  } catch {
+    // Written by an older CLI version.
+    return {};
+  }
+}
+
+/** A same-host owner is gone once its process is; another host's once older than `staleAfterMs`. */
+function isLockOwnerGone({ contents, stats }: LockFile, staleAfterMs: number): boolean {
+  const owner = readLockOwner(contents);
+  if (owner.host === hostname() && typeof owner.pid === 'number') {
+    try {
+      process.kill(owner.pid, 0);
+      return false;
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === 'ESRCH';
+    }
+  }
+  return Date.now() - Number(stats.mtimeMs) > staleAfterMs;
+}
+
+/** A crashed owner's pid can be reused by another process, which keeps the lock busy until it exits. */
+function lockBusyError(message: string, path: string, holder: LockFile): Error {
+  const { pid } = readLockOwner(holder.contents);
+  const heldBy = typeof pid === 'number' ? ` It is held by pid ${pid}.` : '';
+  return new Error(`${message}${heldBy} If no void process is running, delete ${path}.`);
+}
+
+function readLockFile(path: string): LockFile | null {
   let descriptor: number;
   try {
-    descriptor = openSync(lockPath, 'wx', 0o600);
+    descriptor = openSync(path, 'r');
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
-      throw error;
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return null;
     }
-    const age = Date.now() - statSync(lockPath).mtimeMs;
-    if (age < 10 * 60 * 1000) {
-      throw new Error('platform: Another process is updating the platform registry.', {
-        cause: error,
-      });
-    }
-    rmSync(lockPath, { force: true });
-    descriptor = openSync(lockPath, 'wx', 0o600);
+    throw error;
   }
+  try {
+    // Read through one descriptor so the contents and identity describe the same file.
+    return {
+      stats: fstatSync(descriptor, { bigint: true }),
+      contents: readFileSync(descriptor, 'utf8'),
+    };
+  } finally {
+    closeSync(descriptor);
+  }
+}
+
+/**
+ * Remove the stale file `stale` at `path`. Removing a lock file, by a taker or by its owner's
+ * release, happens only while holding a guard named for that exact file, so of several processes
+ * only one removes it, and none removes the file that replaced it. Whoever then creates the lock
+ * exclusively wins. A guard whose holder is gone is itself a stale file, removed the same way.
+ *
+ * Staleness is judged by whether the owner's process is alive, so a stalled process keeps its
+ * files. What remains is an owner on another host kept past its lock's age limit, which any
+ * staleness rule allows. A crashed owner's pid reused by another process also keeps its file
+ * busy, so the busy error names the file to delete.
+ */
+function takeOverLockFile(path: string, stale: LockFile, busy: string): void {
+  const releaseGuard = createLockGuard(path, stale);
+  if (!releaseGuard) {
+    const guardPath = lockGuardPath(path, stale);
+    const guard = readLockFile(guardPath);
+    // A taker holds its guard for a few system calls.
+    if (guard && !isLockOwnerGone(guard, 10_000)) {
+      throw lockBusyError(busy, guardPath, guard);
+    }
+    if (guard) {
+      takeOverLockFile(guardPath, guard, busy);
+    }
+    return;
+  }
+  try {
+    removeLockFile(path, stale);
+  } finally {
+    releaseGuard();
+  }
+}
+
+/** Exclusively creates the guard for removing `file`, or returns null when another process holds it. */
+function createLockGuard(path: string, file: LockFile): (() => void) | null {
+  const guardPath = lockGuardPath(path, file);
+  let descriptor: number;
+  try {
+    descriptor = openSync(guardPath, 'wx', 0o600);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+      return null;
+    }
+    // The lock directory is gone, and with it the file to remove.
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return () => {};
+    }
+    throw error;
+  }
+  const contents = lockOwnerContents();
+  writeFileSync(descriptor, contents);
+  const guard: LockFile = { contents, stats: fstatSync(descriptor, { bigint: true }) };
+  return () => {
+    closeSync(descriptor);
+    removeLockFile(guardPath, guard);
+  };
+}
+
+function lockGuardPath(path: string, { contents, stats }: LockFile): string {
+  const id = createHash('sha256').update(`${stats.ino}\n${contents}`).digest('hex').slice(0, 16);
+  return `${path}.takeover-${id}`;
+}
+
+/**
+ * Remove the lock at `path` if it is still `lock`. A file system may give a new lock the inode
+ * number of one just removed, so the contents, unique to each lock, identify it too.
+ */
+function removeLockFile(path: string, lock: LockFile): void {
+  // Renaming first frees the name on Windows, even while another process has the file open.
+  const removed = `${path}.${process.pid}-${randomBytes(4).toString('hex')}`;
+  try {
+    const current = readLockFile(path);
+    if (current?.stats.ino !== lock.stats.ino || current.contents !== lock.contents) {
+      return;
+    }
+    renameSync(path, removed);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return;
+    }
+    throw error;
+  }
+  rmSync(removed, { force: true });
+}
+
+function withRegistryLock<T>(directory: string, operation: () => T): T {
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const release = acquireLockFile(
+    join(directory, '.registry.lock'),
+    10 * 60 * 1000,
+    'platform: Another process is updating the platform registry.',
+  );
   try {
     return operation();
   } finally {
-    closeSync(descriptor);
-    rmSync(lockPath, { force: true });
+    release();
   }
 }
 
@@ -197,60 +374,11 @@ export function acquirePlatformLifecycleLock(
   }
   const lockDirectory = join(directory, 'locks');
   mkdirSync(lockDirectory, { recursive: true, mode: 0o700 });
-  const lockPath = join(lockDirectory, `${accountId}-${installationSlug}.lock`);
-  const acquire = (): number => {
-    try {
-      const descriptor = openSync(lockPath, 'wx', 0o600);
-      writeFileSync(
-        descriptor,
-        `${JSON.stringify({ host: hostname(), pid: process.pid, startedAt: new Date().toISOString() })}\n`,
-      );
-      return descriptor;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
-        throw error;
-      }
-      let stale = false;
-      try {
-        const owner = JSON.parse(readFileSync(lockPath, 'utf8')) as {
-          host?: unknown;
-          pid?: unknown;
-          startedAt?: unknown;
-        };
-        if (owner.host === hostname() && typeof owner.pid === 'number') {
-          try {
-            process.kill(owner.pid, 0);
-          } catch (ownerError) {
-            stale = (ownerError as NodeJS.ErrnoException).code === 'ESRCH';
-          }
-        } else {
-          const startedAt =
-            typeof owner.startedAt === 'string' ? Date.parse(owner.startedAt) : Number.NaN;
-          stale = Number.isFinite(startedAt) && Date.now() - startedAt > 2 * 60 * 60 * 1000;
-        }
-      } catch {
-        stale = Date.now() - statSync(lockPath).mtimeMs > 2 * 60 * 60 * 1000;
-      }
-      if (!stale) {
-        throw new Error(
-          `platform: Another lifecycle operation is active for ${installationSlug} in account ${accountId}.`,
-          { cause: error },
-        );
-      }
-      rmSync(lockPath, { force: true });
-      return acquire();
-    }
-  };
-  const descriptor = acquire();
-  let released = false;
-  return () => {
-    if (released) {
-      return;
-    }
-    released = true;
-    closeSync(descriptor);
-    rmSync(lockPath, { force: true });
-  };
+  return acquireLockFile(
+    join(lockDirectory, `${accountId}-${installationSlug}.lock`),
+    2 * 60 * 60 * 1000,
+    `platform: Another lifecycle operation is active for ${installationSlug} in account ${accountId}.`,
+  );
 }
 
 export function listPlatformConnections(
@@ -645,6 +773,10 @@ function readRecoveryMaterial(
     ]);
     return parseRecoveryValues(JSON.parse(plaintext.toString('utf8')), `${kind} recovery material`);
   } catch (error) {
+    // The keychain error already says how to supply the key.
+    if (error instanceof KeychainUnavailableError) {
+      throw error;
+    }
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
       // oxlint-disable-next-line preserve-caught-error -- Do not attach the original error from reading credential material.
       throw new Error(
@@ -712,7 +844,15 @@ function platformRecoveryKey(directory: string, create: boolean): Buffer | null 
     return parseRecoveryKey(fromEnvironment, 'VOID_PLATFORM_RECOVERY_KEY');
   }
   const account = `recovery:${createHash('sha256').update(resolve(directory)).digest('hex')}`;
-  const saved = readKeyringPassword(PLATFORM_RECOVERY_KEYRING_SERVICE, account);
+  let saved: string | null;
+  try {
+    saved = readKeyringPassword(PLATFORM_RECOVERY_KEYRING_SERVICE, account);
+  } catch (error) {
+    throw new KeychainUnavailableError(
+      "platform: The system keychain is locked or unavailable, so the platform recovery key can't be read. Unlock or set up a system keychain, or set VOID_PLATFORM_RECOVERY_KEY from your secret manager in headless environments.",
+      { cause: error },
+    );
+  }
   if (saved) {
     return parseRecoveryKey(saved, 'system keychain recovery key');
   }

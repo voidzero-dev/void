@@ -40,6 +40,8 @@ import { cancelContainerBuildDos } from '../github/cancel-builds.ts';
 import { generateId } from '../id.ts';
 import { getLegacyProjectWorkerName, getProjectDeploymentWorkerName } from '../naming.ts';
 import { requireProjectCapability } from '../project-access.ts';
+import { recordProjectAuditEvent, SYSTEM_ACTOR } from '../project-audit.ts';
+import type { ProjectAuditActor } from '../project-audit.ts';
 import {
   deleteProjectIngress,
   projectIngressCleanup,
@@ -47,7 +49,8 @@ import {
 } from '../project-ingress.ts';
 import { CLOSED_PROXY_TOKEN_STATE, proxyTokenStateKey } from '../proxy-token.ts';
 import { projectAnalyticsOffKey } from '../routing-records.ts';
-import { projectRouteKey, projectUsageBlockKey } from '../routing.ts';
+import { projectRouteKeys, projectUsageBlockKey } from '../routing.ts';
+import { deleteProjectSandboxSnapshots } from '../sandbox-snapshots.ts';
 import {
   deployments as deploymentsTable,
   projectCleanupJobs,
@@ -60,7 +63,7 @@ import type { Build, DeployManifest, Project, ProjectOwnershipPeriod, Resource }
 import { METERED_USAGE_KINDS } from '../usage-metered.ts';
 import { cleanupProjectZeroTrust } from '../zero-trust/project.ts';
 import {
-  CloudflareApiError,
+  deleteArtifactsNamespaceStep,
   deleteCustomHostname,
   deleteD1Database,
   deleteFlagshipApp,
@@ -68,7 +71,10 @@ import {
   deleteKVNamespace,
   deleteQueue,
   deleteR2Bucket,
+  ignoreMissingCloudflareObject,
+  revokeArtifactsTokensStep,
 } from './cloudflare-api.ts';
+import type { ArtifactsCleanupStep } from './cloudflare-api.ts';
 import {
   deleteContainerApplicationIdempotent,
   findContainerApplication,
@@ -104,6 +110,8 @@ function deleteCloudflareResource(
       throw new Error('Custom Durable Object deletion requires project ownership verification.');
     case 'container':
       return deleteContainerApplicationIdempotent(accountId, apiToken, resource.cf_id);
+    case 'artifacts':
+      throw new Error('Artifacts namespaces are deleted by artifacts-namespace cleanup jobs.');
     default:
       resourceType satisfies never;
       throw new Error(`Unsupported resource type: ${resourceType}`);
@@ -141,17 +149,6 @@ function projectIngressJobs(
   return ingress ? [projectIngressCleanupJob(ingress)] : [];
 }
 
-async function ignoreMissingProviderObject(operation: () => Promise<void>): Promise<void> {
-  try {
-    await operation();
-  } catch (error) {
-    if (error instanceof CloudflareApiError && error.status === 404) {
-      return;
-    }
-    throw error;
-  }
-}
-
 // Kinds the scheduled retry runner executes. Rows of any other kind stay in the
 // table untouched, so a job kind added by a newer platform version survives a
 // rollback and never fills the retry batch.
@@ -167,10 +164,41 @@ const RETRYABLE_CLEANUP_JOB_KINDS = [
   'project-ingress',
 ] as const satisfies ReadonlyArray<ProjectCleanupJobInput['kind']>;
 
+/**
+ * Kinds that run in bounded steps and only from the scheduled runner, one step per run, so their
+ * Cloudflare calls stay within the runtime token's background share. Teardown and transfers queue
+ * them instead of running them inline.
+ */
+const STEPPED_CLEANUP_JOB_KINDS = [
+  'artifacts-namespace',
+  'artifacts-tokens',
+] as const satisfies ReadonlyArray<ProjectCleanupJobInput['kind']>;
+const steppedCleanupJobKinds: ReadonlySet<string> = new Set(STEPPED_CLEANUP_JOB_KINDS);
+
+/** A stepped job that is not finished: its next payload and when to run the next step. */
+type UnfinishedCleanupJob = Readonly<{ payload: Record<string, string>; retryInSeconds: number }>;
+
+function artifactsJobProgress(
+  job: ProjectCleanupJobInput,
+  step: ArtifactsCleanupStep,
+): UnfinishedCleanupJob | undefined {
+  const namespace = jobValue(job, 'namespace');
+  switch (step.state) {
+    case 'done':
+      return undefined;
+    case 'continue':
+      return { payload: { namespace, cursor: step.cursor }, retryInSeconds: 0 };
+    case 'wait':
+      // Cloudflare is still deleting repositories; list them again on a later run.
+      return { payload: { namespace }, retryInSeconds: 120 };
+  }
+}
+
+/** Runs a job, or one step of a stepped job; returns what is left of an unfinished one. */
 async function executeCleanupJob(
   env: ApiEnv['Bindings'],
   job: ProjectCleanupJobInput,
-): Promise<void> {
+): Promise<UnfinishedCleanupJob | undefined> {
   switch (job.kind) {
     case 'cf-resource':
       if (job.payload.type === 'durable-object' || job.payload.type === 'workflow') {
@@ -183,7 +211,7 @@ async function executeCleanupJob(
         });
         return;
       }
-      await ignoreMissingProviderObject(() =>
+      await ignoreMissingCloudflareObject(() =>
         deleteCloudflareResource(env.CF_ACCOUNT_ID, env.CF_API_TOKEN, {
           type: jobValue(job, 'type') as Resource['type'],
           cf_id: jobValue(job, 'cfId'),
@@ -223,7 +251,7 @@ async function executeCleanupJob(
       await clearCronScheduler(env, jobValue(job, 'projectId'));
       return;
     case 'custom-hostname':
-      await ignoreMissingProviderObject(() =>
+      await ignoreMissingCloudflareObject(() =>
         deleteCustomHostname(
           jobValue(job, 'zoneId'),
           env.CF_API_TOKEN,
@@ -239,6 +267,26 @@ async function executeCleanupJob(
         aliasKey: jobValue(job, 'aliasKey'),
       });
       return;
+    case 'artifacts-namespace':
+      return artifactsJobProgress(
+        job,
+        await deleteArtifactsNamespaceStep(
+          env.CF_ACCOUNT_ID,
+          env.CF_API_TOKEN,
+          jobValue(job, 'namespace'),
+          job.payload.cursor ?? '',
+        ),
+      );
+    case 'artifacts-tokens':
+      return artifactsJobProgress(
+        job,
+        await revokeArtifactsTokensStep(
+          env.CF_ACCOUNT_ID,
+          env.CF_API_TOKEN,
+          jobValue(job, 'namespace'),
+          job.payload.cursor ?? '',
+        ),
+      );
     default:
       throw new Error(`unknown cleanup job kind: ${String((job as { kind: string }).kind)}`);
   }
@@ -255,6 +303,11 @@ async function runCleanupBatch(
     Array.from({ length: Math.min(5, jobs.length) }, async () => {
       while (next < jobs.length) {
         const job = jobs[next++];
+        // Left for the scheduled runner, which the caller's job record hands it to.
+        if (steppedCleanupJobKinds.has(job.kind)) {
+          failed.push(job);
+          continue;
+        }
         try {
           await executeCleanupJob(env, job);
         } catch (error) {
@@ -287,6 +340,8 @@ async function cleanupCriticalResources(
   projectId: string,
   inFlightDeploymentIds: ReadonlyArray<string>,
 ): Promise<void> {
+  // Snapshot records outlive the project; the scheduled sweep deletes them.
+  await deleteProjectSandboxSnapshots(context.get('db'), projectId);
   const resources = await getProjectResources(context.get('db'), projectId);
   for (const resource of resources) {
     if (resource.type !== 'container') {
@@ -426,7 +481,7 @@ async function sweepSandboxDeployments(
     const orphanName = perDeployContainerApplicationName(
       projectId,
       deployment.id,
-      deployment.sandbox.containerName ?? 'void-sandbox',
+      deployment.sandbox.containerName,
     );
     const orphan = await findContainerApplication(
       context.env.CF_ACCOUNT_ID,
@@ -484,7 +539,7 @@ const WORKERS_PER_TEARDOWN = 25;
 async function cleanupBestEffortResources(
   context: Context<ApiEnv>,
   projectId: string,
-  project: Pick<Project, 'slug'>,
+  project: Pick<Project, 'slug' | 'preview_client_id'>,
 ): Promise<{ warnings: ReadonlyArray<string>; cleanedCfIds: ReadonlySet<string> }> {
   const warnings: Array<string> = [];
   const failedJobs: Array<ProjectCleanupJobInput> = [];
@@ -534,13 +589,8 @@ async function cleanupBestEffortResources(
   const legacyWorkerName = getLegacyProjectWorkerName(project.slug);
   const reusableNames = await runCleanupBatch(context.env, [
     workerJob(legacyWorkerName),
-    cleanupJob(projectId, 'routing-key', projectRouteKey(project), {
-      key: projectRouteKey(project),
-    }),
-    ...projectDomains.map((domain) =>
-      cleanupJob(projectId, 'routing-key', `domain:${domain.hostname}`, {
-        key: `domain:${domain.hostname}`,
-      }),
+    ...projectRouteKeys(project, projectDomains).map((key) =>
+      cleanupJob(projectId, 'routing-key', key, { key }),
     ),
   ]);
   if (reusableNames.failed.some((job) => job.payload.name === legacyWorkerName)) {
@@ -610,7 +660,8 @@ async function cleanupBestEffortResources(
     }
     cleanedCfIds.add(resource.cf_id);
     cleanup.push(
-      ...cleanupJobsForResource(projectId, resource).filter((job) => job.kind === 'cf-resource'),
+      // Queue routing keys are removed below; an Artifacts namespace job is queued, not run.
+      ...cleanupJobsForResource(projectId, resource).filter((job) => job.kind !== 'routing-key'),
     );
   }
 
@@ -641,7 +692,10 @@ async function cleanupBestEffortResources(
   );
 
   // Queue routing KV entries
-  for (const q of resources.filter((r) => r.type === 'queue')) {
+  for (const q of resources) {
+    if (q.type !== 'queue') {
+      continue;
+    }
     cleanup.push(
       ...cleanupJobsForResource(projectId, q).filter((job) => job.kind === 'routing-key'),
     );
@@ -700,7 +754,7 @@ async function cleanupBestEffortResources(
 async function lockAndMarkDeleting(
   db: Db,
   projectId: string,
-  actorUserId?: string,
+  actor: ProjectAuditActor,
   expectedOwnerUserId?: string,
 ): Promise<Readonly<{
   ownerUserId: string;
@@ -729,8 +783,9 @@ async function lockAndMarkDeleting(
     }
     // The route precheck can go stale. Authorize again under the same lock as
     // the irreversible status transition. Operator cleanup has no actor here.
-    if (actorUserId) {
-      await requireProjectCapability(tx, projectId, actorUserId, 'delete');
+    // A project member's capability is checked again under the project lock.
+    if (actor.kind === 'user' && actor.userId) {
+      await requireProjectCapability(tx, projectId, actor.userId, 'delete');
     }
     const activeDeployment = await getActiveDeployment(tx, projectId);
     if (activeDeployment?.source === 'rollback-lease') {
@@ -813,6 +868,8 @@ async function lockAndMarkDeleting(
         .update(projectsTable)
         .set({ status: 'deleting' })
         .where(eq(projectsTable.id, projectId));
+      // Recorded once, when deletion becomes irreversible; retries add nothing.
+      await recordProjectAuditEvent(tx, { projectId, actor, action: 'project_deleted' });
     }
     // Mark every non-terminal deployment as 'canceling' so the deploy
     // pipeline's `assertDeploymentNotCanceled` checks observe the cancellation
@@ -936,8 +993,15 @@ async function cleanupRaceWindowResourceOrphans(
   return result.warnings;
 }
 
-/** Retry bounded remote cleanup work after a teardown attempt. */
-export async function reconcileProjectCleanupJobs(db: Db, env: ApiEnv['Bindings']): Promise<void> {
+/**
+ * Retries due cleanup jobs and runs one step of a stepped job. Returns whether that step made
+ * progress and left more to do, so the caller keeps the two-minute tier running for it. Waits
+ * and failures keep their own delays.
+ */
+export async function reconcileProjectCleanupJobs(
+  db: Db,
+  env: ApiEnv['Bindings'],
+): Promise<boolean> {
   const due = await db
     .select()
     .from(projectCleanupJobs)
@@ -949,6 +1013,21 @@ export async function reconcileProjectCleanupJobs(db: Db, env: ApiEnv['Bindings'
     )
     .orderBy(asc(projectCleanupJobs.created_at), asc(projectCleanupJobs.target))
     .limit(50);
+  // At most one stepped job per run: a step makes up to ARTIFACTS_CALLS_PER_STEP Cloudflare
+  // calls, and runs come every two minutes.
+  const steps = await db
+    .select()
+    .from(projectCleanupJobs)
+    .where(
+      and(
+        lte(projectCleanupJobs.next_attempt_at, drizzleSql`now()`),
+        inArray(projectCleanupJobs.kind, [...STEPPED_CLEANUP_JOB_KINDS]),
+      ),
+    )
+    .orderBy(asc(projectCleanupJobs.next_attempt_at), asc(projectCleanupJobs.target))
+    .limit(1);
+  due.push(...steps);
+  let continues = false;
   let next = 0;
   await Promise.all(
     Array.from({ length: Math.min(5, due.length) }, async () => {
@@ -973,7 +1052,20 @@ export async function reconcileProjectCleanupJobs(db: Db, env: ApiEnv['Bindings'
           continue;
         }
         try {
-          await executeCleanupJob(env, job);
+          const unfinished = await executeCleanupJob(env, job);
+          if (unfinished) {
+            await db
+              .update(projectCleanupJobs)
+              .set({
+                payload: unfinished.payload,
+                last_error: null,
+                // The database clock, as the due query compares against.
+                next_attempt_at: drizzleSql`now() + make_interval(secs => ${unfinished.retryInSeconds})`,
+              })
+              .where(eq(projectCleanupJobs.target, job.target));
+            continues ||= unfinished.retryInSeconds === 0;
+            continue;
+          }
           await db.delete(projectCleanupJobs).where(eq(projectCleanupJobs.target, job.target));
         } catch (error) {
           const message = (error instanceof Error ? error.message : String(error))
@@ -988,6 +1080,7 @@ export async function reconcileProjectCleanupJobs(db: Db, env: ApiEnv['Bindings'
       }
     }),
   );
+  return continues;
 }
 
 /**
@@ -1022,8 +1115,12 @@ export async function reconcileProjectCleanupJobs(db: Db, env: ApiEnv['Bindings'
 export async function teardownProject(
   context: Context<ApiEnv>,
   projectId: string,
-  project: Pick<Project, 'slug' | 'status'>,
-  options: Readonly<{ actorUserId?: string; expectedOwnerUserId?: string }> = {},
+  project: Pick<Project, 'slug' | 'preview_client_id' | 'status'>,
+  options: Readonly<{
+    /** Who deleted the project, for its audit log; a user's capability is checked again. */
+    actor: ProjectAuditActor;
+    expectedOwnerUserId?: string;
+  }>,
 ): Promise<{ warnings: ReadonlyArray<string>; ownerChanged?: true }> {
   // Always run lock + mark — idempotent for `status='deleting'` (the helper
   // skips the flip and just (re-)marks any non-terminal deployments + builds).
@@ -1032,7 +1129,7 @@ export async function teardownProject(
   const deletion = await lockAndMarkDeleting(
     context.get('db'),
     projectId,
-    options.actorUserId,
+    options.actor,
     options.expectedOwnerUserId,
   );
   if (deletion === null) {
@@ -1155,7 +1252,8 @@ export async function reapExpiredPreviews(db: Db, env: ApiEnv['Bindings']): Prom
     const context = new Context<ApiEnv>(new Request('https://preview.invalid/'), { env });
     context.set('db', db);
     try {
-      await teardownProject(context, project.id, project);
+      // The preview expired; nobody asked for this deletion.
+      await teardownProject(context, project.id, project, { actor: SYSTEM_ACTOR });
     } catch (error) {
       console.error('[preview] teardown will retry', { projectId: project.id, error });
     }

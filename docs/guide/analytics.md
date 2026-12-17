@@ -41,21 +41,21 @@ The totals and trend still include everyone. The **AI & bots** breakdown names r
 
 ## Views per page and user agent
 
-To see which pages were read the most this week and by which clients, list views by path and user agent.
+To see which clients read your post, group its views by path and user agent:
 
 ```sh
-void project analytics --by path,ua --traffic all
+void project analytics --by path,ua --path /blog/hello --traffic all
 ```
 
 ```text
-Views by path and user agent (7d, all hosts)
+Views by path and user agent (7d, all hosts, /blog/hello)
 The table below counts humans and AI & bots.
  Views  Path         User agent
-≈4,210  /docs/guide  Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 …
-≈1,904  /            curl/8.7.1
+≈1,230  /blog/hello  Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 …
+  ≈120  /blog/hello  curl/8.7.1
 ```
 
-Use `--by path` or `--by ua` to group on one of them. The list shows the top 100 rows; set `--limit` for up to 1,000. Views with no stored user agent, such as views from before your platform kept them, show `(not recorded)`.
+Use `--by path` or `--by ua` for a single grouping. The default is 100 rows. Raise `--limit` to see up to 1,000. `(not recorded)` means the platform has no user agent for those views.
 
 To see single requests with their path and user agent, including assets and API calls, run `void project requests`.
 
@@ -93,7 +93,7 @@ If you deploy to your own Cloudflare account, the same command reads Cloudflare'
 void project analytics --host blog.example.com --range 24h
 ```
 
-The report says **Cloudflare zone data, page loads only**. It counts HTML loads across the whole host, including pages served by another Worker. Browser prefetches can count. Client-side navigations are omitted. Zone analytics are always on, including on Workers Free. You can request `24h`, `7d`, or `30d` of data. Referrers are unavailable. `--by` groups page loads by the zone's path and user agent.
+Look for **Cloudflare zone data, page loads only**. The totals include HTML loads from every Worker on the host and can include browser prefetches. Client-side route changes and referrers are unavailable. Zone analytics are always on, including on Workers Free. Choose `24h`, `7d` or `30d` and use `--by` to group loads by path or user agent.
 
 - **Which deploy target?** The CLI uses the project's saved target. Choose Cloudflare during `void init` or save it with `void connect --platform cloudflare`. A one-off `void deploy --platform cloudflare` keeps your previously saved target.
 - **Which hosts?** Use a custom domain or a whole-host route in your Wrangler config, such as `example.com/*` or `https://example.com/*`. A path-specific route, a bare route pattern such as `example.com`, or an HTTP-only route does not qualify. An app served only on `workers.dev` needs a [custom domain](/reference/cli/domains#void-domain-add) to see zone analytics. If a [rollback](/reference/cli/project#void-project-rollback-deployid) restores different routes, run `void deploy` to bring the configured hosts back into sync.

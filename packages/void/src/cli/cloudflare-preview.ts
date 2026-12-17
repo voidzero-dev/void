@@ -21,7 +21,7 @@ import type { CliLogger } from './log-file.ts';
 import { formatUrl, note, printSuccess, log } from './output.ts';
 
 /** Where the user sets a top-level Cloudflare config key, for messages. */
-export function cloudflareConfigKey(configPath: string, key: string): string {
+function cloudflareConfigKey(configPath: string, key: string): string {
   const file = basename(configPath);
   return WRANGLER_JSON_FILES.includes(file)
     ? `${key} in ${file}`

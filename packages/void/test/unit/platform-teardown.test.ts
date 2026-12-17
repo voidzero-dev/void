@@ -24,12 +24,16 @@ import { Buffer } from '../../src/cli/node-buffer.ts';
 import { printSuccess } from '../../src/cli/output.ts';
 import { PlatformCloudflareApiError } from '../../src/cli/platform-cloudflare.ts';
 import type { CloudflareWorkerBinding } from '../../src/cli/platform-cloudflare.ts';
-import { readPlatformProjectSlugsConnection } from '../../src/cli/platform-installer-database.ts';
+import {
+  readPendingProjectCleanupConnection,
+  readPlatformProjectSlugsConnection,
+} from '../../src/cli/platform-installer-database.ts';
 import { uninstallPlatform } from '../../src/cli/platform-management.ts';
 import {
   listInstallationManifests,
   readInstallationRecoverySecrets,
 } from '../../src/cli/platform-registry.ts';
+import type { PendingProjectCleanup } from '../../src/cli/platform-teardown.ts';
 import { recordPlatformWorkerTraffic } from '../../src/cli/platform-traffic.ts';
 import { projectZeroTrustUninstallState } from '../../src/cli/platform-zero-trust-uninstall.ts';
 import {
@@ -592,6 +596,7 @@ function dependencies(overrides: Record<string, unknown> = {}) {
     liftProjectZeroTrustFence: async () => {},
     readProjectZeroTrust: async () => projectZeroTrustUninstallState(undefined, []),
     readProjects: async (): Promise<ReadonlyArray<string>> => [],
+    readPendingCleanup: async (): Promise<ReadonlyArray<PendingProjectCleanup>> => [],
     credential: { source: 'environment' as const, aiGatewayToken: false },
     ...overrides,
   };
@@ -1591,6 +1596,65 @@ describe('uninstall --purge-resources', () => {
     );
     expect(fake.calls).toEqual([]);
     expect(listInstallationManifests()[0]?.status).toBe('installed');
+  });
+
+  it('refuses before any change while deleted projects still have cleanup jobs, in the plan too', async () => {
+    const manifest = installedManifest();
+    persistInstallation(manifest, directories);
+    const fake = cloudflare(manifest);
+    // The last project was just deleted; the running platform still owes its cleanup.
+    const pending = dependencies({
+      readPendingCleanup: async () => [
+        { kind: 'artifacts-namespace', jobs: 1, lastError: null },
+        { kind: 'worker', jobs: 2, lastError: 'Cloudflare API 500' },
+      ],
+    });
+    const message = [
+      'platform: Refusing --purge-resources while the platform is still deleting resources of deleted projects:',
+      '  artifacts-namespace: 1 job',
+      '  worker: 2 jobs (last error: Cloudflare API 500)',
+      'The running platform finishes these on its own, usually within minutes; emptying a large Artifacts namespace can take an hour or more. --purge-resources deletes the platform, which would leave those resources behind.',
+      'Retry once they finish. To uninstall without waiting, delete those Cloudflare resources yourself, remove their rows from the "project_cleanup_jobs" table, then retry.',
+    ].join('\n');
+
+    await expect(
+      uninstallPlatform(fake, manifest, { ...purgeResourcesArgs, plan: true }, pending),
+    ).rejects.toThrow(message);
+    await expect(uninstallPlatform(fake, manifest, purgeResourcesArgs, pending)).rejects.toThrow(
+      message,
+    );
+    await expect(
+      uninstallPlatform(
+        fake,
+        manifest,
+        purgeResourcesArgs,
+        dependencies({
+          readPendingCleanup: async () => {
+            throw new Error('connection refused');
+          },
+        }),
+      ),
+    ).rejects.toThrow(
+      'pending project cleanup list could not be read from the platform database: connection refused',
+    );
+    expect(fake.calls).toEqual([]);
+    expect(listInstallationManifests()[0]?.status).toBe('installed');
+  });
+
+  it('reads pending cleanup jobs by kind, including a database without the table', async () => {
+    const query = vi.fn(async (sql: string) => ({
+      rows: sql.includes('to_regclass')
+        ? [{ present: true }]
+        : [{ kind: 'artifacts-namespace', jobs: 1, last_error: null }],
+    }));
+    await expect(readPendingProjectCleanupConnection({ query } as never)).resolves.toEqual([
+      { kind: 'artifacts-namespace', jobs: 1, lastError: null },
+    ]);
+    await expect(
+      readPendingProjectCleanupConnection({
+        query: async () => ({ rows: [{ present: false }] }),
+      } as never),
+    ).resolves.toEqual([]);
   });
 
   it('reads project slugs, including a database without projects', async () => {

@@ -1,11 +1,20 @@
 import { bytesToBase64 } from '../../shared/base64.ts';
 import type { ProxyClient } from './client.ts';
+import { KV_METADATA_HEADER } from './kv-metadata.ts';
+
+/** How many single-key reads many-key `get` calls on one namespace send to the proxy at once. */
+export const PROXY_KV_READS_IN_FLIGHT = 10;
 
 /**
  * KVNamespace implementation backed by the remote proxy.
  * Used during local development when `remote: true` is set in void.config.ts.
  */
 export class ProxyKVNamespace {
+  /** Many-key reads in flight, shared by every batch the KV client splits a read into. */
+  private manyKeyReads = 0;
+  /** Reads waiting for one in flight to finish and hand over its slot. */
+  private waitingReads: Array<() => void> = [];
+
   constructor(
     private client: ProxyClient,
     private binding: string,
@@ -21,24 +30,62 @@ export class ProxyKVNamespace {
   async get(key: string, options: { type: 'arrayBuffer' }): Promise<ArrayBuffer | null>;
   async get(key: string, options: { type: 'stream' }): Promise<ReadableStream | null>;
   async get(
-    key: string,
+    keys: Array<string>,
+    options?: 'text' | { type: 'text' },
+  ): Promise<Map<string, string | null>>;
+  async get<T = unknown>(
+    keys: Array<string>,
+    options: 'json' | { type: 'json' },
+  ): Promise<Map<string, T | null>>;
+  async get(
+    key: string | Array<string>,
     options?: { type?: string } | string,
   ): Promise<string | ArrayBuffer | ReadableStream | unknown | null> {
     const type = typeof options === 'string' ? options : (options?.type ?? 'text');
-    const res = await this.client.fetch('/kv/get', {
-      binding: this.binding,
-      key,
-      type,
-    });
-
-    // A missing key is JSON `null` for every type; binary values arrive as octet-stream.
-    if (
-      (type !== 'arrayBuffer' && type !== 'stream') ||
-      res.headers.get('content-type')?.includes('application/json')
-    ) {
-      return res.json();
+    if (typeof key === 'string') {
+      return this.readKey(key, type);
     }
-    return type === 'arrayBuffer' ? res.arrayBuffer() : res.body;
+    // The proxy reads one key per request, so a many-key read sends one request per distinct key.
+    const values = await Promise.all(
+      [...new Set(key)].map(async (k) => [k, await this.readKeyInTurn(k, type)] as const),
+    );
+    return new Map(values);
+  }
+
+  /**
+   * Read one key once fewer than PROXY_KV_READS_IN_FLIGHT many-key reads are in flight on this
+   * namespace. The KV client splits a large read into parallel 100-key batches, so the limit
+   * lives here rather than in one call.
+   */
+  private async readKeyInTurn(key: string, type: string): Promise<unknown> {
+    if (this.manyKeyReads < PROXY_KV_READS_IN_FLIGHT) {
+      this.manyKeyReads++;
+    } else {
+      await new Promise<void>((resolve) => {
+        this.waitingReads.push(resolve);
+      });
+    }
+    try {
+      return await this.readKey(key, type);
+    } finally {
+      const next = this.waitingReads.shift();
+      if (next) {
+        next();
+      } else {
+        this.manyKeyReads--;
+      }
+    }
+  }
+
+  private async readKey(key: string, type: string): Promise<unknown> {
+    return readValue(
+      await this.client.fetch('/kv/get', {
+        binding: this.binding,
+        key,
+        type,
+      }),
+      type,
+    );
   }
 
   async getWithMetadata<T = string, M = unknown>(
@@ -50,8 +97,19 @@ export class ProxyKVNamespace {
       requested === 'json' || requested === 'arrayBuffer' || requested === 'stream'
         ? requested
         : 'text';
-    const value = (await this.get(key, type as never)) as T | null;
-    return { value, metadata: null, cacheStatus: null };
+    const res = await this.client.fetch('/kv/get', {
+      binding: this.binding,
+      key,
+      type,
+      withMetadata: true,
+    });
+    // Older handlers and the REST fallback send no metadata.
+    const metadata = res.headers.get(KV_METADATA_HEADER);
+    return {
+      value: (await readValue(res, type)) as T | null,
+      metadata: metadata ? (JSON.parse(decodeURIComponent(metadata)) as M | null) : null,
+      cacheStatus: null,
+    };
   }
 
   async put(
@@ -86,7 +144,16 @@ export class ProxyKVNamespace {
     if (options?.metadata) {
       body.metadata = options.metadata;
     }
-    await this.client.fetch('/kv/put', body);
+    const res = await this.client.fetch('/kv/put', body);
+    if (body.metadata !== undefined) {
+      // Older handlers and the REST fallback store the value and ignore the metadata.
+      const { storedMetadata } = await res.json<{ storedMetadata?: boolean }>();
+      if (!storedMetadata) {
+        throw new Error(
+          `remote: KV put() stored "${key}" without metadata. Remote KV metadata needs a project deployment with the current Void version. Deploy the project, then put the value again.`,
+        );
+      }
+    }
   }
 
   async delete(key: string): Promise<void> {
@@ -104,4 +171,18 @@ export class ProxyKVNamespace {
     });
     return await res.json<KVNamespaceListResult<M, string>>();
   }
+}
+
+function readValue(
+  res: Response,
+  type: string,
+): Promise<unknown> | ReadableStream<Uint8Array> | null {
+  // A missing key is JSON `null` for every type; binary values arrive as octet-stream.
+  if (
+    (type !== 'arrayBuffer' && type !== 'stream') ||
+    res.headers.get('content-type')?.includes('application/json')
+  ) {
+    return res.json();
+  }
+  return type === 'arrayBuffer' ? res.arrayBuffer() : res.body;
 }

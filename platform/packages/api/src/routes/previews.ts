@@ -4,6 +4,7 @@ import {
   validateManifestShape,
 } from '@void/deploy-core';
 import type { DeployArtifact } from '@void/deploy-core';
+import { stripAtVoidEdge } from '@void/edge/void-header-strip';
 import { and, count, eq, gt, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
@@ -19,7 +20,7 @@ import { activeOAuthGrant, oauthBearer, OAuthError } from '../auth/oauth.ts';
 import { hashLoginProof, randomLoginProof } from '../auth/proofs.ts';
 import { createProject, getProject } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
-import { initialPlanDefaultFor } from '../plans.ts';
+import { assertProjectLimit, initialPlanDefaultFor, ProjectLimitError } from '../plans.ts';
 import { projectUrl } from '../project-url.ts';
 import { initializeNewProjectUsagePolicy } from '../routing.ts';
 import { oauthRequests, previewTickets, projects, users } from '../schema.ts';
@@ -101,17 +102,15 @@ app.post('/previews', async (context) => {
         .returning();
       return renewed;
     }
-    const [total] = await tx
-      .select({ count: count() })
-      .from(projects)
-      .where(and(eq(projects.user_id, user.id), sql`${projects.preview_client_id} IS NOT NULL`));
-    if (total.count >= 10) {
-      throw new OAuthError(
-        'access_denied',
-        'Remove an unused preview before creating another (limit 10).',
-        403,
-      );
-    }
+    await assertProjectLimit(tx, user.id, 'preview').catch((error: unknown) => {
+      throw error instanceof ProjectLimitError
+        ? new OAuthError(
+            'access_denied',
+            `Remove an unused preview before creating another (limit ${error.limit}).`,
+            403,
+          )
+        : error;
+    });
     const created = await createProject(
       tx,
       user.id,
@@ -357,16 +356,14 @@ app.all('/preview-serve/:id', async (context) => {
   ) {
     throw new OAuthError('access_denied', 'Invalid preview request origin.', 403);
   }
+  // The visitor's own credentials stay with the API: its session, Access token and any Void
+  // credential (record 0103).
   for (const key of context.req.raw.headers.keys()) {
-    if (
-      key === 'cookie' ||
-      key === 'authorization' ||
-      key.startsWith('cf-access-') ||
-      key.startsWith('x-void-')
-    ) {
+    if (key === 'cookie' || key === 'authorization' || key.startsWith('cf-access-')) {
       headers.delete(key);
     }
   }
+  stripAtVoidEdge(headers, 'request');
   headers.set('Host', url.host);
   const response = await context.env.PREVIEW_DISPATCH.fetch(
     new Request(url, {

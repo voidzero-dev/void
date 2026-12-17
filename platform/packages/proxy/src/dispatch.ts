@@ -1,3 +1,4 @@
+import { isRecord } from '@void/deploy-core';
 import {
   deriveProxyInternalAuth,
   PROXY_INTERNAL_AUTH_HEADER,
@@ -11,6 +12,8 @@ type WorkerResolution = Readonly<{
   deploymentId: string;
   /** Generation of the token the active Worker holds, when the API reports it. */
   proxyTokenGen?: number;
+  /** The owner plan's per-invocation limits, the same ones fetch dispatches with. */
+  limits?: DynamicDispatchLimits;
 }>;
 
 type DispatchOptions = Readonly<{
@@ -52,10 +55,12 @@ async function resolveWorker(
   if (typeof data.workerName !== 'string' || typeof data.deploymentId !== 'string') {
     throw new Error('worker resolution returned an invalid response');
   }
-  const resolution = { workerName: data.workerName, deploymentId: data.deploymentId };
-  return isGeneration(data.proxyTokenGen)
-    ? { ...resolution, proxyTokenGen: data.proxyTokenGen }
-    : resolution;
+  return {
+    workerName: data.workerName,
+    deploymentId: data.deploymentId,
+    ...(isGeneration(data.proxyTokenGen) ? { proxyTokenGen: data.proxyTokenGen } : {}),
+    ...(isRecord(data.limits) ? { limits: data.limits } : {}),
+  };
 }
 
 function isGeneration(value: unknown): value is number {
@@ -103,7 +108,9 @@ export async function dispatchToWorker(
 
   let worker: Fetcher;
   try {
-    worker = env.DISPATCH.get(resolution.workerName);
+    worker = resolution.limits
+      ? env.DISPATCH.get(resolution.workerName, {}, { limits: resolution.limits })
+      : env.DISPATCH.get(resolution.workerName);
   } catch {
     return null;
   }

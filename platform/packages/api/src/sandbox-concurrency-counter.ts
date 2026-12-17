@@ -1,4 +1,5 @@
 import { DurableObject } from 'cloudflare:workers';
+import { armAlarmBy } from './alarm.ts';
 import { beginRead, recordRateLimit, storeCache } from './cloudflare-read-budget-store.ts';
 import type {
   BeginReadInput,
@@ -19,9 +20,20 @@ export type SandboxUsageAttribution = Readonly<{
   slug: string;
 }>;
 
+/** What the platform answers a Sandbox controller: admission and snapshot checks alike. */
 export type SandboxControlResult =
   | { ok: true }
-  | { ok: false; reason: 'concurrency' | 'runtime_budget' | 'unavailable' };
+  | {
+      ok: false;
+      reason:
+        | 'concurrency'
+        | 'runtime_budget'
+        | 'unavailable'
+        | 'snapshots'
+        | 'snapshot_unavailable'
+        | 'internet_disabled'
+        | 'redeploy';
+    };
 
 type Entry = {
   generation: string;
@@ -37,10 +49,25 @@ type EntriesMap = Record<string, Entry>;
 // The previous tenant-controlled lease namespace is deliberately never adopted.
 // The upgrade drain removes its containers before this protocol is admitted.
 const STORAGE_KEY = 'controlled-entries-v1';
-const COMPLETIONS_KEY = 'controlled-completions-v1';
-const COMPLETION_RETENTION_MS = 24 * 60 * 60 * 1000;
-const MAX_COMPLETIONS = 4096;
+/**
+ * A receipt per completed run fences a reserve that arrives after its stop.
+ * Keys group receipts by UTC day, `controlled-receipt-v2:<day>:<[id, generation]>`,
+ * so a lookup reads two keys and expired days are deleted as one key range.
+ * A receipt lives through the day after its own: at least 24 hours.
+ */
+const RECEIPT_PREFIX = 'controlled-receipt-v2:';
+const DAY_MS = 24 * 60 * 60 * 1000;
+/** Earlier releases kept every receipt in this one value, which outgrew the value limit. */
+const LEGACY_COMPLETIONS_KEY = 'controlled-completions-v1';
+/** Durable Object storage reads, writes and deletes at most this many keys per call. */
+const BATCH_KEYS = 128;
 const unavailable: SandboxControlResult = { ok: false, reason: 'unavailable' };
+
+const dayOf = (time: number) => Math.floor(time / DAY_MS);
+const receiptDay = (day: number) => `${RECEIPT_PREFIX}${String(day).padStart(8, '0')}:`;
+const runKey = (id: string, generation: string) => JSON.stringify([id, generation]);
+/** When the receipts of `day` expire. */
+const sweepTime = (day: number) => (day + 2) * DAY_MS;
 
 /**
  * Two unrelated jobs share this class so neither needs a new Durable Object
@@ -54,6 +81,18 @@ const unavailable: SandboxControlResult = { ok: false, reason: 'unavailable' };
  *   Its methods use only their own `cf-read-*` keys, never set an alarm and
  *   never touch the `controlled-*` keys.
  */
+/** Entries of one controller's runs, whose ids start with its project and deployment. */
+function deploymentEntryIds(entries: EntriesMap, projectId: string, deploymentId: string) {
+  return Object.keys(entries).filter((id) => {
+    try {
+      const identity = JSON.parse(id) as unknown;
+      return Array.isArray(identity) && identity[0] === projectId && identity[1] === deploymentId;
+    } catch {
+      return false;
+    }
+  });
+}
+
 export class SandboxConcurrencyCounter extends DurableObject<ApiEnv['Bindings']> {
   private entries: EntriesMap | null = null;
   private operationTail: Promise<void> = Promise.resolve();
@@ -122,9 +161,29 @@ export class SandboxConcurrencyCounter extends DurableObject<ApiEnv['Bindings']>
 
   private async getEntries(): Promise<EntriesMap> {
     if (!this.entries) {
-      this.entries = (await this.ctx.storage.get<EntriesMap>(STORAGE_KEY)) ?? {};
+      const stored = await this.ctx.storage.get<unknown>([STORAGE_KEY, LEGACY_COMPLETIONS_KEY]);
+      const legacy = stored.get(LEGACY_COMPLETIONS_KEY) as Record<string, number> | undefined;
+      if (legacy) {
+        await this.migrateCompletions(legacy);
+      }
+      this.entries = (stored.get(STORAGE_KEY) as EntriesMap | undefined) ?? {};
     }
     return { ...this.entries };
+  }
+
+  /** Durable Object state cannot wait for an operator, so the first touch moves it. */
+  private async migrateCompletions(legacy: Record<string, number>): Promise<void> {
+    const oldestDay = dayOf(Date.now()) - 1;
+    // Arm first: an interrupted attempt may already have written receipts
+    // that a retry on a later day no longer selects.
+    await armAlarmBy(this.ctx.storage, sweepTime(oldestDay));
+    const receipts = Object.entries(legacy)
+      .filter(([, completedAt]) => dayOf(completedAt) >= oldestDay)
+      .map(([run, completedAt]) => [receiptDay(dayOf(completedAt)) + run, completedAt] as const);
+    for (let index = 0; index < receipts.length; index += BATCH_KEYS) {
+      await this.ctx.storage.put(Object.fromEntries(receipts.slice(index, index + BATCH_KEYS)));
+    }
+    await this.ctx.storage.delete(LEGACY_COMPLETIONS_KEY);
   }
 
   private async saveEntries(entries: EntriesMap): Promise<void> {
@@ -132,40 +191,43 @@ export class SandboxConcurrencyCounter extends DurableObject<ApiEnv['Bindings']>
     this.entries = { ...entries };
   }
 
-  private async ensureAlarm(): Promise<void> {
-    if (!(await this.ctx.storage.getAlarm())) {
-      await this.ctx.storage.setAlarm(Date.now() + RECONCILE_INTERVAL_MS);
-    }
-  }
-
-  private completionKey(id: string, generation: string): string {
-    return JSON.stringify([id, generation]);
-  }
-
-  private async completions(): Promise<Record<string, number>> {
-    const stored = (await this.ctx.storage.get<Record<string, number>>(COMPLETIONS_KEY)) ?? {};
-    const cutoff = Date.now() - COMPLETION_RETENTION_MS;
-    return Object.fromEntries(
-      Object.entries(stored)
-        .filter(([, completedAt]) => completedAt >= cutoff)
-        .sort((left, right) => left[1] - right[1])
-        .slice(-MAX_COMPLETIONS),
-    );
-  }
-
   private async hasCompletion(id: string, generation: string): Promise<boolean> {
-    return this.completionKey(id, generation) in (await this.completions());
+    const today = dayOf(Date.now());
+    const run = runKey(id, generation);
+    const found = await this.ctx.storage.get([
+      receiptDay(today) + run,
+      receiptDay(today - 1) + run,
+    ]);
+    return found.size > 0;
   }
 
   private async recordCompletion(id: string, generation: string): Promise<void> {
-    const completions = await this.completions();
-    completions[this.completionKey(id, generation)] = Date.now();
-    const bounded = Object.fromEntries(
-      Object.entries(completions)
-        .sort((left, right) => left[1] - right[1])
-        .slice(-MAX_COMPLETIONS),
+    const completedAt = Date.now();
+    await this.ctx.storage.put(
+      receiptDay(dayOf(completedAt)) + runKey(id, generation),
+      completedAt,
     );
-    await this.ctx.storage.put(COMPLETIONS_KEY, bounded);
+    await armAlarmBy(this.ctx.storage, sweepTime(dayOf(completedAt)));
+  }
+
+  /** Delete expired receipts and return the day of the oldest one left. */
+  private async sweepCompletions(): Promise<number | undefined> {
+    const end = receiptDay(dayOf(Date.now()) - 1);
+    for (;;) {
+      const expired = await this.ctx.storage.list({
+        prefix: RECEIPT_PREFIX,
+        end,
+        limit: BATCH_KEYS,
+      });
+      if (expired.size === 0) {
+        break;
+      }
+      await this.ctx.storage.delete([...expired.keys()]);
+    }
+    const [oldest] = (await this.ctx.storage.list({ prefix: RECEIPT_PREFIX, limit: 1 })).keys();
+    return oldest === undefined
+      ? undefined
+      : Number(oldest.slice(RECEIPT_PREFIX.length, oldest.indexOf(':', RECEIPT_PREFIX.length)));
   }
 
   private withinLimit(entries: EntriesMap, id: string, limit: number): boolean {
@@ -289,26 +351,23 @@ export class SandboxConcurrencyCounter extends DurableObject<ApiEnv['Bindings']>
         await this.saveEntries(entries);
       }
       // Retry final usage even if the controller is subsequently deleted.
-      await this.ensureAlarm();
-      await this.finishStopped(entries, id);
+      await armAlarmBy(this.ctx.storage, Date.now() + RECONCILE_INTERVAL_MS);
+      const failures = await this.finishStopped(entries, [id]);
+      if (failures.length > 0) {
+        throw failures[0];
+      }
     });
   }
 
-  /** Called only after the API confirms every container for a deployment is gone. */
+  /**
+   * Called only after the API confirms every container for a deployment is
+   * gone, or before it rebinds the deployment's controller to another owner.
+   */
   async revokeDeployment(projectId: string, deploymentId: string): Promise<void> {
     const stoppedAt = Date.now();
     return this.serialize(async () => {
       const entries = await this.getEntries();
-      const matching = Object.keys(entries).filter((id) => {
-        try {
-          const identity = JSON.parse(id) as unknown;
-          return (
-            Array.isArray(identity) && identity[0] === projectId && identity[1] === deploymentId
-          );
-        } catch {
-          return false;
-        }
-      });
+      const matching = deploymentEntryIds(entries, projectId, deploymentId);
       if (matching.length === 0) {
         return;
       }
@@ -319,35 +378,59 @@ export class SandboxConcurrencyCounter extends DurableObject<ApiEnv['Bindings']>
         }
       }
       await this.saveEntries(entries);
-      await this.ensureAlarm();
-      for (const id of matching) {
-        await this.finishStopped(entries, id);
+      await armAlarmBy(this.ctx.storage, Date.now() + RECONCILE_INTERVAL_MS);
+      const failures = await this.finishStopped(entries, matching);
+      if (failures.length > 0) {
+        throw failures[0];
       }
     });
   }
 
-  private async finishStopped(entries: EntriesMap, id: string): Promise<void> {
-    const entry = entries[id];
-    if (entry.stoppedAt === undefined) {
-      throw new Error('Cannot finalize a sandbox lease before it has stopped.');
+  /**
+   * Settle each stopped run on its own, so one that keeps failing cannot hold
+   * the others' capacity. Returns the failures; the alarm retries them.
+   */
+  private async finishStopped(entries: EntriesMap, ids: Array<string>): Promise<Array<unknown>> {
+    const failures: Array<unknown> = [];
+    for (const id of ids) {
+      const entry = entries[id];
+      if (entry.stoppedAt === undefined) {
+        throw new Error('Cannot finalize a sandbox lease before it has stopped.');
+      }
+      try {
+        await this.meterThrough(id, entry, entry.stoppedAt);
+        // Receipt precedes capacity release; any partial failure is safe to retry.
+        await this.recordCompletion(id, entry.generation);
+        delete entries[id];
+        await this.saveEntries(entries);
+      } catch (error) {
+        failures.push(error);
+      }
     }
-    await this.meterThrough(id, entry, entry.stoppedAt);
-    // Receipt precedes capacity release; any partial failure is safe to retry.
-    await this.recordCompletion(id, entry.generation);
-    delete entries[id];
-    await this.saveEntries(entries);
+    return failures;
   }
 
   async alarm(): Promise<void> {
     return this.serialize(async () => {
       const entries = await this.getEntries();
-      for (const [id, entry] of Object.entries(entries)) {
-        if (entry.stoppedAt !== undefined) {
-          await this.finishStopped(entries, id);
-        }
+      const stopped = Object.keys(entries).filter((id) => entries[id].stoppedAt !== undefined);
+      const failures = await this.finishStopped(entries, stopped);
+      if (failures.length > 0) {
+        console.error(
+          `[void/sandbox] final usage for ${failures.length} stopped Sandbox runs failed; retrying`,
+          failures[0],
+        );
       }
       // Never infer stop from age or meter unverified time. The controller's
       // own alarm verifies liveness and destroys denied containers.
+      const oldestDay = await this.sweepCompletions();
+      const next = Math.min(
+        failures.length > 0 ? Date.now() + RECONCILE_INTERVAL_MS : Infinity,
+        oldestDay === undefined ? Infinity : sweepTime(oldestDay),
+      );
+      if (next !== Infinity) {
+        await this.ctx.storage.setAlarm(next);
+      }
     });
   }
 }

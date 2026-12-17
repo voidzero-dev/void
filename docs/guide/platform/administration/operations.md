@@ -42,6 +42,8 @@ Runtime logs include application messages, exceptions, and HTTP status codes. Wi
 
 Logs can become available after a request finishes. Following checks a five-minute overlap to pick up delayed records without printing them again. Records delayed longer than that may need a later historical query.
 
+A deployment that fails with "The deployment ran out of time…" or "reached its time limit…" kept the live deployment serving. Each deployment has 10 minutes for its Worker upload and the steps before it. If the app has custom Durable Object classes, they then move to the new release, up to four at a time, by a deadline 3.5 minutes later. Each group of moves keeps half of the time it has left to undo itself if the deploy fails, so up to four classes fit even when the Worker upload uses all 10 minutes. The message names the step that ran out of time. Deploy again. If it fails at the same step again, the app's Worker bundle is too large to upload in time: reduce the number of server modules, such as language grammars or icon sets that each become their own chunk.
+
 Build logs use the build's ID:
 
 ```sh
@@ -71,6 +73,53 @@ During an upgrade or rollback, the admin UI shows progress at `/admin/status`. S
 
 For backups and restores, see [Prepare for disaster recovery](/guide/platform/installation/maintenance#prepare-for-disaster-recovery).
 
+## Outbound network policy {#outbound-network-policy}
+
+By default, project code can send `fetch()` requests to any host. If anyone in your company can publish, you can stop projects from reaching internal hostnames or address ranges. Turn on the outbound network policy with a deny list:
+
+```sh
+void platform upgrade --outbound-deny intranet.example.com,10.0.0.0/8 --plan
+void platform upgrade --outbound-deny intranet.example.com,10.0.0.0/8 --yes
+```
+
+The plan shows `Outbound policy: On, denying intranet.example.com, 10.0.0.0/8`. After the upgrade, a project's `fetch('https://wiki.intranet.example.com/')` gets a `403` response, and the request never leaves the platform. Requests to other hosts are sent unchanged.
+
+Each entry is one of:
+
+- a hostname, which also covers its subdomains, such as `intranet.example.com`
+- an IP address, such as `192.0.2.10`
+- a CIDR range, such as `10.0.0.0/8` or `fd00::/8`
+
+Addresses and ranges match only URLs that name an IP address, such as `http://10.1.2.3/`. A hostname that resolves to a denied address is not refused, so list internal hostnames as well.
+
+The policy always refuses the platform's own API, proxy and dashboard hostnames, including their workers.dev hostnames, even with an empty list. Use `--outbound on` to turn on only that.
+
+`--outbound-deny` replaces the whole list. Other upgrades keep the current setting. To clear your entries, pass an empty list. To turn the policy off, use `--outbound off`:
+
+```sh
+void platform upgrade --outbound-deny "" --yes
+void platform upgrade --outbound off --yes
+```
+
+While the policy is on:
+
+- Each `fetch()` subrequest from a project runs one more Worker request on the platform account, so subrequest-heavy projects cost more.
+- Projects cannot open TCP sockets with `connect()`, so database drivers that connect directly fail. [Hyperdrive](https://developers.cloudflare.com/hyperdrive/) bindings keep working.
+- Bindings such as KV, R2, D1, Queues and AI are not subrequests, and the policy does not apply to them.
+- `fetch()` calls made inside a project's own Durable Object classes are not checked.
+- Sandboxes cannot use the internet. See [Sandboxes](#outbound-sandboxes).
+- `void platform rollback` refuses a runtime that does not support the policy. Run `void platform upgrade --outbound off` first.
+
+### Sandboxes {#outbound-sandboxes}
+
+The deny list cannot be applied inside a container, so the policy turns off Sandbox internet access instead:
+
+- A Sandbox started with `enableInternet: true` is refused. The app's Sandbox call rejects with `SandboxUnavailableError`: "Sandbox internet access is off on this Void platform. Start the Sandbox without enableInternet."
+- Sandboxes in deployments made before the platform enforced this are refused until their project redeploys. Their app sees "Managed Sandbox is unavailable", and `void project status` tells the project owner to redeploy.
+- Sandboxes already running when you upgrade to a platform that enforces this stop within about 30 seconds.
+
+The upgrade plan repeats this on every upgrade while the policy is on. Ask project owners with Sandboxes to redeploy after the upgrade. `void platform status --check` does not list the affected projects.
+
 ## Using Scripts
 
 Add `--json` to read a command's result from another program:
@@ -95,6 +144,8 @@ void platform system health --json
 unset VOID_OPERATOR_TOKEN
 ```
 
-Disable shell tracing for the exchange and do not write either token to logs or plaintext files. A full API login session expires after 30 days and can be revoked sooner; renew it through the normal authenticated login flow and update the protected CI secret. A job that runs longer than one hour must repeat the exchange while its full API session is still valid. An expired operator token cannot refresh itself, and Void does not issue permanent service tokens for administrator automation.
+An administrator's `VOID_TOKEN` in CI is a full administrator credential. Keep it out of deploy pipelines, which should use a [project deploy token](../installation/first-deployment.md) instead.
+
+Disable shell tracing for the exchange and do not write either token to logs or plaintext files. A full API login session expires after the platform's [session length](./access.md#session-length) and can be revoked sooner; renew it through the normal authenticated login flow and update the protected CI secret. A job that runs longer than one hour must repeat the exchange while its full API session is still valid. An expired operator token cannot refresh itself, and Void does not issue permanent service tokens for administrator automation.
 
 `auth login --token-stdin` performs the same elevation and saves the one-hour operator token in the system keychain for interactive use. See [operator authentication](../../../reference/cli/platform.md#operator-authentication) for the full command syntax.

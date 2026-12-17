@@ -23,6 +23,7 @@ import {
 import type { UserAiLoggingPublishProgress } from '../ai-logging-plans.ts';
 import { readProjectAiLoggingStatus } from '../ai-logging.ts';
 import { AuthenticationConfigurationError } from '../auth/configuration.ts';
+import { revokeUserSessions } from '../auth/sessions.ts';
 import { readProjectBrowserRateOverride } from '../browser-rate.ts';
 import { PlatformBusyError, readBudgetFor } from '../cloudflare-read-budget.ts';
 import {
@@ -42,24 +43,35 @@ import {
   LastAdminError,
   UserRoleChangeForbiddenError,
   prepareUserRemoval,
+  requestArtifactsTokenRevocation,
   suspendUser,
   unsuspendUser,
   updateUserPlan,
 } from '../db.ts';
-import type { Db } from '../db.ts';
+import type { Db, DbOrTx } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { cancelContainerBuildDos } from '../github/cancel-builds.ts';
 import { generateId } from '../id.ts';
-import { initialPlanDefaultFor, requireAssignablePlan, resolvePlanLimits } from '../plans.ts';
+import {
+  assertProjectLimit,
+  initialPlanDefaultFor,
+  ProjectLimitError,
+  requireAssignablePlan,
+  resolvePlanLimits,
+} from '../plans.ts';
+import { installationAdminActor, recordProjectAuditEvent } from '../project-audit.ts';
 import { ProjectOperationInProgressError, teardownProject } from '../provisioning/cleanup.ts';
+import { rebindProjectSandboxController } from '../provisioning/sandbox-controller.ts';
 import {
   getAccountUsageProjectWindows,
   getRequestsDataset,
   queryBatchProjectUsageWindows,
   ZERO_USAGE,
 } from '../routes/usage.ts';
+import { readQueueRoute, serializeQueueRoute, queueRouteKey } from '../routing-records.ts';
 import {
   computeDispatchLimits,
+  projectRouteKeys,
   sandboxBlockKey,
   setProjectBrowserRate,
   setProjectsRoutingSuspension,
@@ -325,10 +337,20 @@ export async function setOperatorProjectBrowserRate(
   return { ok: true, action: 'project.browser-rate', target, before, after };
 }
 
-type OwnershipTransferBlocker = Readonly<{
-  kind: 'deletion' | 'deployment' | 'rollback' | 'build' | 'sandbox_controller';
+type OwnershipTransferBlocker =
+  | Readonly<{
+      kind: 'deletion' | 'deployment' | 'rollback' | 'build' | 'sandbox_controller';
+      id: string;
+      status: string;
+    }>
+  | ProjectLimitBlocker;
+
+/** The new owner is at the limit this project counts against; `id` is theirs. */
+type ProjectLimitBlocker = Readonly<{
+  kind: 'project_limit';
   id: string;
-  status: string;
+  status: 'at_limit';
+  message: string;
 }>;
 
 function accountSummary(user: User) {
@@ -373,15 +395,20 @@ async function getOwnershipTransferBlockers(
       .orderBy(asc(builds.created_at), asc(builds.id)),
     // Live/failed/canceled deployments no longer block as active work, but
     // their owner-bound Sandbox controllers still do until cleanup completes.
+    // The project's own controller doesn't: the transfer rebinds it to the
+    // new owner and releases the previous owner's capacity for it.
     db
       .select({ id: deployments.id, status: deployments.status })
       .from(deployments)
+      .innerJoin(projects, eq(projects.id, deployments.project_id))
       .where(
         and(
           eq(deployments.project_id, projectId),
           inArray(deployments.status, TERMINAL_DEPLOYMENT_STATUSES),
           sql`${deployments.manifest}::jsonb #>> '{sandbox,runtime,protocol}' IN ('1', '2')`,
           sql`COALESCE(${deployments.manifest}::jsonb #>> '{sandbox,runtime,cleanupComplete}', 'false') <> 'true'`,
+          sql`COALESCE(${deployments.manifest}::jsonb #>> '{sandbox,runtime,controller}', ${deployments.id}) = ${deployments.id}`,
+          sql`${projects.sandbox_controller_deployment_id} IS DISTINCT FROM ${deployments.id}`,
         ),
       )
       .orderBy(asc(deployments.created_at), asc(deployments.id)),
@@ -404,6 +431,38 @@ async function getOwnershipTransferBlockers(
       status: deployment.status,
     })),
   ];
+}
+
+/**
+ * Whether the transfer would put the new owner over the limit this project counts
+ * against. The dry run lists it with the other blockers and the transfer refuses
+ * with it, so the two agree.
+ */
+async function transferProjectLimitBlocker(
+  tx: DbOrTx,
+  project: Pick<Project, 'user_id' | 'preview_client_id'>,
+  newOwner: Pick<User, 'id' | 'login'>,
+): Promise<ProjectLimitBlocker | null> {
+  if (project.user_id === newOwner.id) {
+    return null;
+  }
+  try {
+    await assertProjectLimit(tx, newOwner.id, project.preview_client_id ? 'preview' : 'project');
+    return null;
+  } catch (error) {
+    if (!(error instanceof ProjectLimitError)) {
+      throw error;
+    }
+    return {
+      kind: 'project_limit',
+      id: newOwner.id,
+      status: 'at_limit',
+      message:
+        error.kind === 'preview'
+          ? `${newOwner.login} already has ${error.limit} private previews, the most an account can have. Ask them to remove one first.`
+          : `${newOwner.login}'s plan allows ${error.limit} projects, and they already own that many. Move them to a plan with a higher limit first.`,
+    };
+  }
 }
 
 async function inspectOwnershipTransfer(db: Db, projectId: string, targetUserId: string) {
@@ -441,6 +500,10 @@ async function inspectOwnershipTransfer(db: Db, projectId: string, targetUserId:
       : []),
     ...activeWork,
   ];
+  const projectLimit = await transferProjectLimitBlocker(db, project, newOwner);
+  if (projectLimit) {
+    blockers.push(projectLimit);
+  }
   const previousTransfer =
     currentOwner.id === newOwner.id ? await getPreviousOwnershipTransfer(db, projectId) : null;
   return {
@@ -589,6 +652,10 @@ async function commitOwnershipTransfer(
         { blockers },
       );
     }
+    const projectLimit = await transferProjectLimitBlocker(tx, lockedProject, newOwner);
+    if (projectLimit) {
+      throw new OperatorError(409, projectLimit.message, 'project_limit');
+    }
 
     if (openPeriod && openPeriod.owner_user_id !== lockedProject.user_id) {
       throw new OperatorError(
@@ -628,7 +695,7 @@ async function commitOwnershipTransfer(
         starts_at: transferBoundary,
         changed_by_user_id: operatorUserId,
       })
-      .returning({ startsAt: projectOwnershipPeriods.starts_at });
+      .returning({ id: projectOwnershipPeriods.id, startsAt: projectOwnershipPeriods.starts_at });
     const transferredAt = newPeriod.startsAt;
     await tx
       .update(projectDeployCredentials)
@@ -656,6 +723,15 @@ async function commitOwnershipTransfer(
         target: [projectMembers.project_id, projectMembers.user_id],
         set: { role: 'admin', updated_at: sql`now()` },
       });
+    // The previous owner's Artifacts Git tokens can last a year; the job revokes them.
+    await requestArtifactsTokenRevocation(tx, projectId, newPeriod.id);
+    await recordProjectAuditEvent(tx, {
+      projectId,
+      actor: installationAdminActor(operatorUserId),
+      action: 'owner_changed',
+      subjectUserId: newOwner.id,
+      details: { previousOwnerUserId: currentOwner.id },
+    });
     return {
       project: updatedProject,
       previousOwner: currentOwner,
@@ -749,7 +825,7 @@ async function republishProjectOwnerState(
       manifest?.limits,
     );
     const protection = await resolveProjectZeroTrustRoutingForPublication(tx, project.id);
-    for (const key of [project.slug, ...domains.map((domain) => `domain:${domain.hostname}`)]) {
+    for (const key of projectRouteKeys(project, domains)) {
       const raw = await context.env.ROUTING.get(key);
       if (!raw) {
         continue;
@@ -764,6 +840,18 @@ async function republishProjectOwnerState(
           zeroTrust: protection,
         }),
       );
+    }
+    // The queue relay reads its limits from these entries, as fetch does from the routes above.
+    for (const queue of manifest?.queues ?? []) {
+      const key = queueRouteKey(project.id, queue.name);
+      const raw = await context.env.ROUTING.get(key);
+      const route = raw ? readQueueRoute(raw) : null;
+      if (route) {
+        await context.env.ROUTING.put(
+          key,
+          serializeQueueRoute({ ...route, limits: dispatchLimits }),
+        );
+      }
     }
     // Background runs (cron, queues) pause only for an administrator suspension;
     // usage-limit suspensions keep them running.
@@ -824,10 +912,7 @@ export async function previewOperatorProjectOwner(
       targetPreviousRole: inspection.targetMembership?.role ?? null,
       blockers: inspection.blockers,
       github: inspection.github,
-      routingUpdates: [
-        inspection.project.slug,
-        ...inspection.domains.map((domain) => `domain:${domain.hostname}`),
-      ],
+      routingUpdates: projectRouteKeys(inspection.project, inspection.domains),
       counterUpdates: {
         detachUserId:
           inspection.previousOwnerId === inspection.newOwner.id ? null : inspection.previousOwnerId,
@@ -860,6 +945,7 @@ export async function transferOperatorProjectOwner(
     countersComplete: false,
     routingComplete: false,
     aiLoggingComplete: false,
+    sandboxControllerComplete: false,
   };
   let convergedOwner = transfer.newOwner;
   // Once, not inside republishProjectOwnerState: that runs twice back to back and
@@ -873,13 +959,17 @@ export async function transferOperatorProjectOwner(
   convergence.aiLoggingComplete = aiLoggingResult.status === 'fulfilled';
   // Publish immediately even if counter reconciliation fails, then repeat after
   // it settles so a concurrent plan or suspension change wins in the final state.
-  const [counterResult, earlyRoutingResult] = await Promise.allSettled([
+  const [counterResult, earlyRoutingResult, sandboxResult] = await Promise.allSettled([
     updateOwnershipCounters(context, transfer),
     republishTransferredProject(context, transfer),
+    // The project's Sandbox controller follows the owner, so its runs count
+    // against the new one and project deletion finds the owner it expects.
+    rebindProjectSandboxController(context.env, db, transfer.project.id),
   ]);
   if (counterResult.status === 'fulfilled') {
     convergence.countersComplete = true;
   }
+  convergence.sandboxControllerComplete = sandboxResult.status === 'fulfilled';
   if (earlyRoutingResult.status === 'fulfilled') {
     convergedOwner = earlyRoutingResult.value;
   }
@@ -893,7 +983,8 @@ export async function transferOperatorProjectOwner(
   if (
     counterResult.status === 'rejected' ||
     finalRoutingResult.status === 'rejected' ||
-    aiLoggingResult.status === 'rejected'
+    aiLoggingResult.status === 'rejected' ||
+    sandboxResult.status === 'rejected'
   ) {
     console.error('[admin] project owner convergence failed', {
       projectId,
@@ -906,6 +997,8 @@ export async function transferOperatorProjectOwner(
           : undefined,
       aiLoggingError:
         aiLoggingResult.status === 'rejected' ? (aiLoggingResult.reason as unknown) : undefined,
+      sandboxControllerError:
+        sandboxResult.status === 'rejected' ? (sandboxResult.reason as unknown) : undefined,
     });
     throw new OperatorError(
       500,
@@ -1137,6 +1230,18 @@ export async function suspendOperatorUser(
   return { action: 'user.suspend', target, reason };
 }
 
+/** Ends every login session of the account; deploy credentials are separate and stay. */
+export async function signOutOperatorUser(context: Context<ApiEnv>, id: string, dryRun = false) {
+  const db = context.get('db');
+  const user = await requireUser(db, id);
+  const target = { id, login: user.login };
+  if (dryRun) {
+    return preview('user.sign-out', target, { preservesScopedDeploymentTokens: true });
+  }
+  await revokeUserSessions(db, id);
+  return { action: 'user.sign-out', target };
+}
+
 export async function restoreOperatorUser(context: Context<ApiEnv>, id: string, dryRun = false) {
   const db = context.get('db');
   const user = await requireUser(db, id);
@@ -1192,7 +1297,9 @@ export async function deleteOperatorProject(context: Context<ApiEnv>, id: string
     return preview('project.delete', target, { resources, domains });
   }
   try {
-    const { warnings } = await teardownProject(context, id, project);
+    const { warnings } = await teardownProject(context, id, project, {
+      actor: installationAdminActor(context.get('user').id),
+    });
     return { action: 'project.delete', target, deleted: true, warnings };
   } catch (error) {
     if (error instanceof ProjectOperationInProgressError) {
@@ -1262,6 +1369,7 @@ export async function deleteOperatorUser(context: Context<ApiEnv>, id: string, d
     for (const project of batch) {
       currentProject = project.id;
       const result = await teardownProject(context, project.id, project, {
+        actor: installationAdminActor(context.get('user').id),
         expectedOwnerUserId: id,
       });
       if (result.ownerChanged) {

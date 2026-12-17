@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { Server } from 'node:http';
 import { extname, isAbsolute, join, relative, resolve } from 'node:path';
@@ -27,6 +27,21 @@ type NavElement = HTMLElement & { __STAMP?: number };
 
 const ROOT = join(import.meta.dirname, '..', '..', '..', '..');
 const PLAYGROUND = 'playground/node-static';
+
+// Share the Chromium process. browser.newPage() owns a fresh context for each test.
+const browserTest = it
+  // Vitest requires destructuring even when a fixture has no dependencies.
+  // eslint-disable-next-line no-empty-pattern
+  .extend('browser', { scope: 'file' }, async ({}, { onCleanup }) => {
+    const browser = await chromium.launch();
+    onCleanup(() => browser.close());
+    return browser;
+  })
+  .extend('page', async ({ browser }, { onCleanup }) => {
+    const page = await browser.newPage();
+    onCleanup(() => page.close());
+    return page;
+  });
 
 // The dev test and both build groups share one copy, as they shared the source directory.
 let fixture: IsolatedPlayground;
@@ -83,53 +98,91 @@ function resolveStaticFile(clientDir: string, requestUrl: string): string | null
   return null;
 }
 
-it('uses server page data for navigation and prefetch in static-output dev', async () => {
-  const browser = await chromium.launch();
-  let server: Awaited<ReturnType<typeof startServer>> | undefined;
-  try {
-    server = await startServer((port) => spawnFixtureServer(fixture.root, 'dev', port), 20_000);
-    const page = await browser.newPage();
-    page.setDefaultTimeout(10_000);
-    await page.goto(server.base);
-    await page.waitForSelector('#app[data-hydrated="true"]');
-    await page.evaluate(() => {
-      window.__SPA_MARKER = true;
-    });
-    const requests: Array<string> = [];
-    page.on('request', (request) => {
-      if (request.resourceType() === 'fetch') {
-        requests.push(new URL(request.url()).pathname);
+browserTest(
+  'uses server page data for navigation and prefetch in static-output dev',
+  async ({ page }) => {
+    let server: Awaited<ReturnType<typeof startServer>> | undefined;
+    try {
+      server = await startServer((port) => spawnFixtureServer(fixture.root, 'dev', port), 20_000);
+      page.setDefaultTimeout(10_000);
+      await page.goto(server.base);
+      await page.waitForSelector('#app[data-hydrated="true"]');
+      await page.evaluate(() => {
+        window.__SPA_MARKER = true;
+      });
+      const requests: Array<string> = [];
+      page.on('request', (request) => {
+        if (request.resourceType() === 'fetch') {
+          requests.push(new URL(request.url()).pathname);
+        }
+      });
+
+      await page.locator('a[href="/legacy"]').click();
+      await page.waitForSelector('[data-testid="legacy-title"]');
+
+      await Promise.all([
+        page.waitForResponse(
+          (response) =>
+            new URL(response.url()).pathname === '/about' &&
+            response.request().headers().purpose === 'prefetch',
+        ),
+        page.locator('a[href="/about"]').hover(),
+      ]);
+      await page.locator('a[href="/about"]').click();
+      await page.waitForSelector('[data-testid="about-title"]');
+
+      expect(await page.evaluate(() => window.__SPA_MARKER)).toBe(true);
+      expect(requests).toEqual(['/legacy', '/about']);
+    } finally {
+      if (server) {
+        await killChild(server.child);
       }
-    });
-
-    await page.locator('a[href="/legacy"]').click();
-    await page.waitForSelector('[data-testid="legacy-title"]');
-
-    await Promise.all([
-      page.waitForResponse(
-        (response) =>
-          new URL(response.url()).pathname === '/about' &&
-          response.request().headers().purpose === 'prefetch',
-      ),
-      page.locator('a[href="/about"]').hover(),
-    ]);
-    await page.locator('a[href="/about"]').click();
-    await page.waitForSelector('[data-testid="about-title"]');
-
-    expect(await page.evaluate(() => window.__SPA_MARKER)).toBe(true);
-    expect(requests).toEqual(['/legacy', '/about']);
-  } finally {
-    await browser.close();
-    if (server) {
-      await killChild(server.child);
     }
-  }
-}, 30_000);
+  },
+  30_000,
+);
 
 describe('playground/node-static build (target: node, output: static)', () => {
   beforeAll(async () => {
     // The dev test above leaves local state behind.
     rmSync(join(fixture.root, '.void'), { recursive: true, force: true });
+    // Global middleware publishes how it sees /request-kind while prerendering.
+    mkdirSync(join(fixture.root, 'middleware'), { recursive: true });
+    writeFileSync(
+      join(fixture.root, 'middleware/kind.ts'),
+      `
+      import { defineMiddleware } from 'void';
+      export default defineMiddleware(async (c, next) => {
+        if (c.req.path === '/request-kind') {
+          c.set('shared', { page: c.isPageRequest(), nav: c.isClientNavigation(), pre: c.isPrefetch() });
+        }
+        await next();
+      });
+    `,
+    );
+    // Path discovery runs as a request too: its waitUntil() work finishes before the build
+    // moves on.
+    mkdirSync(join(fixture.root, 'pages/background'), { recursive: true });
+    writeFileSync(
+      join(fixture.root, 'pages/background/[id].server.ts'),
+      `import { writeFileSync } from 'node:fs';
+import { defineHandler, waitUntil } from 'void';
+export const prerender = true;
+export function getPrerenderPaths() {
+  waitUntil(
+    new Promise((resolve) => setTimeout(resolve, 50)).then(() => {
+      writeFileSync(${JSON.stringify(join(fixture.root, 'prerender-paths-work.txt'))}, 'done');
+    }),
+  );
+  return [{ id: 'a' }];
+}
+export const loader = defineHandler((c) => ({ id: c.req.param('id') ?? '' }));
+`,
+    );
+    writeFileSync(
+      join(fixture.root, 'pages/background/[id].tsx'),
+      'export default function Background({ id }: { id: string }) {\n  return <p>background {id}</p>;\n}\n',
+    );
     execFileSync('vp', ['run', 'build'], { cwd: fixture.root, stdio: 'pipe' });
 
     const clientDir = join(DIST, 'client');
@@ -159,6 +212,11 @@ describe('playground/node-static build (target: node, output: static)', () => {
         staticServer!.close(() => resolveClose());
       });
     }
+  });
+
+  it("finishes getPrerenderPaths()'s waitUntil() work before the build moves on", () => {
+    expect(readFileSync(join(fixture.root, 'prerender-paths-work.txt'), 'utf8')).toBe('done');
+    expect(readFileSync(join(DIST, 'client/background/a.html'), 'utf8')).toContain('background');
   });
 
   it('emits Node SSR entry', () => {
@@ -257,12 +315,29 @@ describe('playground/node-static build (target: node, output: static)', () => {
     expect(data.props.kind).toBe('navigation');
   });
 
-  it('serves static output with SPA navigation between prerendered Link routes', async () => {
-    const browser = await chromium.launch();
-    const page = await browser.newPage();
-    page.setDefaultTimeout(10_000);
+  it('prerenders with global middleware seeing the document load and the navigation', () => {
+    type Kind = { shared: { page: boolean; nav: boolean; pre: boolean } };
+    const html = readFileSync(join(DIST, 'client/request-kind.html'), 'utf8');
+    const script =
+      /<script id="__VOID_PAGE_DATA__" type="application\/json">([\s\S]*?)<\/script>/.exec(html);
+    expect(script).not.toBeNull();
+    expect(deserializePageData<Kind>(script?.[1] ?? '').shared).toEqual({
+      page: true,
+      nav: false,
+      pre: false,
+    });
+    const data = deserializePageData<Kind>(
+      readFileSync(join(DIST, 'client/_void/pages/request-kind.json'), 'utf8'),
+    );
+    // The page data file serves prefetches too, so it never answers as one.
+    expect(data.shared).toEqual({ page: true, nav: true, pre: false });
+  });
 
-    try {
+  browserTest(
+    'serves static output with SPA navigation between prerendered Link routes',
+    async ({ page }) => {
+      page.setDefaultTimeout(10_000);
+
       await page.goto(`${staticBase}/`);
       await page.waitForSelector('#app[data-hydrated="true"]');
 
@@ -277,49 +352,38 @@ describe('playground/node-static build (target: node, output: static)', () => {
       expect(page.url()).toBe(`${staticBase}/about`);
       expect(await page.evaluate(() => window.__SPA_MARKER)).toBe(true);
       expect(await page.evaluate(() => document.querySelector<NavElement>('nav')?.__STAMP)).toBe(1);
-    } finally {
-      await page.close();
-      await browser.close();
-    }
-  });
+    },
+  );
 
-  it('loads static page data directly during SPA navigation', async () => {
-    const browser = await chromium.launch();
-    const page = await browser.newPage();
+  browserTest('loads static page data directly during SPA navigation', async ({ page }) => {
     page.setDefaultTimeout(10_000);
 
-    try {
-      await page.goto(`${staticBase}/`);
-      await page.waitForSelector('#app[data-hydrated="true"]');
+    await page.goto(`${staticBase}/`);
+    await page.waitForSelector('#app[data-hydrated="true"]');
 
-      const requests: Array<string> = [];
-      page.on('request', (request) => {
-        const url = request.url();
-        if (url.startsWith(staticBase)) {
-          requests.push(`${request.resourceType()} ${url.slice(staticBase.length)}`);
-        }
-      });
+    const requests: Array<string> = [];
+    page.on('request', (request) => {
+      const url = request.url();
+      if (url.startsWith(staticBase)) {
+        requests.push(`${request.resourceType()} ${url.slice(staticBase.length)}`);
+      }
+    });
 
-      await page.evaluate(() => {
-        (document.querySelector('a[href="/about"]') as HTMLAnchorElement).click();
-      });
-      await page.waitForSelector('[data-testid="about-title"]');
+    await page.evaluate(() => {
+      (document.querySelector('a[href="/about"]') as HTMLAnchorElement).click();
+    });
+    await page.waitForSelector('[data-testid="about-title"]');
 
-      expect(requests).toContain('fetch /_void/pages/about.json');
-      expect(requests).not.toContain('fetch /about');
-      expect(requests).not.toContain('document /about');
-    } finally {
-      await page.close();
-      await browser.close();
-    }
+    expect(requests).toContain('fetch /_void/pages/about.json');
+    expect(requests).not.toContain('fetch /about');
+    expect(requests).not.toContain('document /about');
   });
 
-  it('reuses on-demand static page data for non-prefetched Link routes', async () => {
-    const browser = await chromium.launch();
-    const page = await browser.newPage();
-    page.setDefaultTimeout(10_000);
+  browserTest(
+    'reuses on-demand static page data for non-prefetched Link routes',
+    async ({ page }) => {
+      page.setDefaultTimeout(10_000);
 
-    try {
       await page.goto(`${staticBase}/`);
       await page.waitForSelector('#app[data-hydrated="true"]');
 
@@ -349,16 +413,12 @@ describe('playground/node-static build (target: node, output: static)', () => {
       expect(
         requests.filter((request) => request === 'fetch /_void/pages/legacy.json'),
       ).toHaveLength(1);
-    } finally {
-      await page.close();
-      await browser.close();
-    }
-  });
+    },
+  );
 
-  it('keeps the query string in router.url on a prerendered React page', async () => {
-    const browser = await chromium.launch();
-    try {
-      const page = await browser.newPage();
+  browserTest(
+    'keeps the query string in router.url on a prerendered React page',
+    async ({ page }) => {
       page.setDefaultTimeout(10_000);
       const errors: Array<string> = [];
       page.on('console', (message) => {
@@ -429,10 +489,8 @@ describe('playground/node-static build (target: node, output: static)', () => {
       expect(await page.textContent('[data-testid="router-first-search"]')).toBe('?foo=bar');
 
       expect(errors).toEqual([]);
-    } finally {
-      await browser.close();
-    }
-  });
+    },
+  );
 
   it('collects prerender paths from the built node app endpoint', async () => {
     const paths = await collectPrerenderPathsNode({
@@ -568,12 +626,11 @@ describe('playground/node-static routing rules (target: node, output: static)', 
     }
   });
 
-  it('honors page redirects before loading static page data sidecars', async () => {
-    const browser = await chromium.launch();
-    const page = await browser.newPage();
-    page.setDefaultTimeout(10_000);
+  browserTest(
+    'honors page redirects before loading static page data sidecars',
+    async ({ page }) => {
+      page.setDefaultTimeout(10_000);
 
-    try {
       await page.goto(`${redirectedBase}/`);
       await page.waitForSelector('#app[data-hydrated="true"]');
 
@@ -592,16 +649,12 @@ describe('playground/node-static routing rules (target: node, output: static)', 
       expect(requests).toContain('GET /legacy');
       expect(requests).not.toContain('GET /_void/pages/legacy.json');
       expect(await page.locator('[data-testid="legacy-title"]').count()).toBe(0);
-    } finally {
-      await page.close();
-      await browser.close();
-    }
-  });
+    },
+  );
 
-  it('navigates with the page data a loader returned for client navigations', async () => {
-    const browser = await chromium.launch();
-    try {
-      const page = await browser.newPage();
+  browserTest(
+    'navigates with the page data a loader returned for client navigations',
+    async ({ page }) => {
       page.setDefaultTimeout(10_000);
       await page.goto(`${redirectedBase}/kind-start`);
       await page.waitForSelector('#app[data-hydrated="true"]');
@@ -621,15 +674,12 @@ describe('playground/node-static routing rules (target: node, output: static)', 
       expect(requests).toEqual(
         expect.arrayContaining(['/request-kind', '/_void/pages/request-kind.json']),
       );
-    } finally {
-      await browser.close();
-    }
-  });
+    },
+  );
 
-  it('prefetches rewritten deferred data and keeps the alias during navigation', async () => {
-    const browser = await chromium.launch();
-    try {
-      const page = await browser.newPage();
+  browserTest(
+    'prefetches rewritten deferred data and keeps the alias during navigation',
+    async ({ page }) => {
       await page.goto(`${redirectedBase}/alias-start`);
       await page.waitForSelector('#app[data-hydrated="true"]');
       await page.evaluate(() => {
@@ -648,26 +698,17 @@ describe('playground/node-static routing rules (target: node, output: static)', 
       await page.waitForSelector('[data-testid="about-title"]');
       expect(page.url()).toBe(`${redirectedBase}/alias`);
       expect(await page.evaluate(() => window.__SPA_MARKER)).toBe(true);
-    } finally {
-      await browser.close();
-    }
-  });
+    },
+  );
 
-  it('falls back to document navigation for external page redirects', async () => {
-    const browser = await chromium.launch();
-    const page = await browser.newPage();
+  browserTest('falls back to document navigation for external page redirects', async ({ page }) => {
     page.setDefaultTimeout(10_000);
 
-    try {
-      await page.goto(`${redirectedBase}/`);
-      await page.waitForSelector('#app[data-hydrated="true"]');
+    await page.goto(`${redirectedBase}/`);
+    await page.waitForSelector('#app[data-hydrated="true"]');
 
-      await page.click('a[href="/external-legacy"]');
-      await page.waitForURL(`${externalBase}/external-target`);
-      await page.waitForSelector('text=External Target');
-    } finally {
-      await page.close();
-      await browser.close();
-    }
+    await page.click('a[href="/external-legacy"]');
+    await page.waitForURL(`${externalBase}/external-target`);
+    await page.waitForSelector('text=External Target');
   });
 });

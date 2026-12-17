@@ -1,4 +1,4 @@
-import { PLAN_LIMITS } from '@void/platform/plans';
+import { createDefaultPlanCatalog, PLAN_LIMITS } from '@void/platform/plans';
 import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'vite-plus/test';
 import type { ApiEnv } from '../../src/env.ts';
@@ -8,6 +8,7 @@ import {
   readPlanCatalog,
   requireAssignablePlan,
   resolvePlan,
+  writePlanCatalog,
 } from '../../src/plans.ts';
 import {
   operatorEvents,
@@ -159,13 +160,42 @@ describe('operator installation plans', () => {
     expect((await req('/sync', { expectedRevision: 1 }, mature)).status).toBe(200);
   });
 
+  test('reset adds the built-in standard plan to a catalog saved before it existed', async () => {
+    const catalog = createDefaultPlanCatalog('free');
+    await writePlanCatalog(
+      env.db,
+      { ...catalog, plans: catalog.plans.filter((plan) => plan.id !== 'standard') },
+      { images: true },
+    );
+    const reset = await change('/standard/reset', {});
+    expect(reset.status).toBe(200);
+    const standard = (await readPlanCatalog(env.db)).plans.find((plan) => plan.id === 'standard');
+    expect(standard).toEqual(catalog.plans.find((plan) => plan.id === 'standard'));
+    expect(standard?.builtin).toBe(true);
+    expect(standard?.limits.maxProjects).toBe(20);
+    expect(standard?.limits.resourcesPerProject).toBe(20);
+
+    // A copy is the operator's own plan: it keeps the copied values, not the marker.
+    expect((await change('/add', { id: 'team', name: 'Team', copyFrom: 'standard' })).status).toBe(
+      200,
+    );
+    const team = (await readPlanCatalog(env.db)).plans.find((plan) => plan.id === 'team');
+    expect(team).not.toHaveProperty('builtin');
+    // Images is off here, so the copy saves without the Images limit and reads Free's,
+    // like any copied plan.
+    expect({ ...team?.limits, imageTransformationsPerMonth: 0 }).toEqual({
+      ...standard?.limits,
+      imageTransformationsPerMonth: 0,
+    });
+  });
+
   test('preserves hosted and installed signup defaults without writing settings on reads', async () => {
     expect(await (await req('')).json()).toMatchObject({
       catalog: { revision: 0, defaultPlanId: 'free' },
     });
     expect(
       await (await req('', undefined, { PLATFORM_INSTALLATION_ID: 'team' })).json(),
-    ).toMatchObject({ catalog: { revision: 0, defaultPlanId: 'custom' } });
+    ).toMatchObject({ catalog: { revision: 0, defaultPlanId: 'standard' } });
     expect(
       await env.db
         .select()
@@ -178,7 +208,7 @@ describe('operator installation plans', () => {
       { PLATFORM_INSTALLATION_ID: 'team' },
     );
     expect(result.status).toBe(200);
-    expect(await result.json()).toMatchObject({ catalog: { defaultPlanId: 'custom' } });
+    expect(await result.json()).toMatchObject({ catalog: { defaultPlanId: 'standard' } });
   });
 
   test('copies complete limits and build size, changes names without changing IDs and sets the signup default', async () => {
@@ -226,13 +256,24 @@ describe('operator installation plans', () => {
       return plans.map((plan) => Object.keys(plan.limits).sort());
     };
     // A runtime from before Images requires exactly its own limit keys, so a rename
-    // must save those and no others.
-    const preImagesKeys = Object.keys(PLAN_LIMITS.free)
-      .filter((key) => key !== 'imageTransformationsPerMonth')
-      .sort();
+    // must save those and no others: limits added later stay out at their defaults,
+    // and the removed storage limits are still saved.
+    const preImagesKeys = [
+      ...Object.keys(PLAN_LIMITS.free).filter(
+        (key) =>
+          key !== 'imageTransformationsPerMonth' &&
+          key !== 'maxProjects' &&
+          key !== 'resourcesPerProject' &&
+          key !== 'sandboxMaxSnapshots' &&
+          key !== 'sandboxMaxSnapshotBytes',
+      ),
+      'd1StorageBytes',
+      'r2StorageBytes',
+      'kvStorageBytes',
+    ].sort();
     expect((await change('/free/set', { name: 'Starter' })).status).toBe(200);
     const saved = await savedLimitKeys();
-    expect(saved).toHaveLength(5);
+    expect(saved).toHaveLength(6);
     for (const keys of saved) {
       expect(keys).toEqual(preImagesKeys);
     }

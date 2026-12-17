@@ -13,8 +13,10 @@ import {
   platformAccessResourceInventory,
   preparePlatformAccessSetup,
 } from '../../src/cli/platform-access-setup.ts';
-import { PlatformCloudflareApiError } from '../../src/cli/platform-cloudflare.ts';
-import type { PlatformCloudflareClient } from '../../src/cli/platform-cloudflare.ts';
+import {
+  PlatformCloudflareApiError,
+  PlatformCloudflareClient,
+} from '../../src/cli/platform-cloudflare.ts';
 import { platformAccessFixture } from '../fixtures/platform-access.ts';
 
 type Prompts = typeof import('@voidzero-dev/vite-plus-prompts');
@@ -24,6 +26,7 @@ const prompts = vi.hoisted(() => ({
   multiselect: vi.fn<Prompts['multiselect']>(),
   confirm: vi.fn(),
   text: vi.fn(),
+  password: vi.fn(),
   note: vi.fn(),
   info: vi.fn(),
   warn: vi.fn(),
@@ -748,5 +751,154 @@ describe('interactive Access policy creation', () => {
     await expect(failure).rejects.toThrow(TypeError);
     await expect(failure).rejects.toThrow(/^fetch failed$/);
     expect(JSON.parse(fixture.checkpoint.accessSetupSpecJson)).toEqual(spec);
+  });
+
+  describe('Access credentials', () => {
+    const rejected = () => new PlatformCloudflareApiError('Cloudflare API error: denied', 403);
+    function deniedOperator(fixture: ReturnType<typeof setup>) {
+      const respond = fixture.request.getMockImplementation()!;
+      fixture.request.mockImplementation(async (path, init) => {
+        if (path.includes('/access/')) {
+          throw rejected();
+        }
+        return respond(path, init);
+      });
+      return respond;
+    }
+
+    it('asks again for a prompted setup token that Access rejected', async () => {
+      const fixture = setup();
+      fixture.setPolicies([fixture.env.policy]);
+      deniedOperator(fixture);
+      vi.spyOn(PlatformCloudflareClient.prototype, 'request').mockRejectedValue(rejected());
+      prompts.password.mockResolvedValue('mistyped-token');
+      const input = { ...fixture.input, spec: undefined };
+      fixture.checkpoint.accessSetupSpecJson = JSON.stringify({ mode: 'create' });
+      await expect(preparePlatformAccessSetup(input)).rejects.toThrow('denied');
+      expect(fixture.checkpoint.accessManagementToken).toBeUndefined();
+      await expect(preparePlatformAccessSetup(input)).rejects.toThrow('denied');
+      expect(prompts.password).toHaveBeenCalledTimes(2);
+    });
+
+    it('asks again when a saved setup token is no longer accepted', async () => {
+      const fixture = setup();
+      fixture.setPolicies([fixture.env.policy]);
+      const respond = deniedOperator(fixture);
+      let current = 'revoked-token';
+      vi.spyOn(PlatformCloudflareClient.prototype, 'request').mockImplementation(
+        async (path, init) => {
+          if (current === 'revoked-token') {
+            throw rejected();
+          }
+          return respond(path, init);
+        },
+      );
+      prompts.password.mockImplementation(async () => {
+        current = 'replacement-token';
+        return current;
+      });
+      fixture.checkpoint.accessManagementToken = 'revoked-token';
+      await preparePlatformAccessSetup(fixture.input);
+      expect(prompts.password).toHaveBeenCalledOnce();
+      expect(fixture.checkpoint.accessManagementToken).toBe('replacement-token');
+    });
+
+    it('asks again for a prompted service token that provisioning rejected', async () => {
+      const { fixture, input } = existingProtection();
+      delete fixture.checkpoint.accessExistingServiceTokenJson;
+      const tokenIds = ['retired-token', 'ci-token'];
+      prompts.text.mockImplementation(async () => tokenIds.shift());
+      prompts.password.mockImplementation(async ({ message }: { message: string }) =>
+        message.includes('client ID') ? 'external-ci' : 'external-secret',
+      );
+      await expect(preparePlatformAccessSetup(input)).rejects.toThrow(
+        'The selected Access service token is unavailable',
+      );
+      expect(fixture.checkpoint.accessExistingServiceTokenJson).toBeUndefined();
+      const result = await preparePlatformAccessSetup(input);
+      expect(result?.credentials?.[plan.apiUrl]).toEqual({
+        CF_ACCESS_CLIENT_ID: 'external-ci',
+        CF_ACCESS_CLIENT_SECRET: 'external-secret',
+      });
+      expect(JSON.parse(fixture.checkpoint.accessExistingServiceTokenJson)).toEqual({
+        id: 'ci-token',
+        clientId: 'external-ci',
+        clientSecret: 'external-secret',
+      });
+    });
+
+    function existingProtection() {
+      const fixture = setup();
+      const ciPolicy = {
+        id: 'ci-policy',
+        decision: 'non_identity',
+        include: [{ service_token: { token_id: 'ci-token' } }],
+      };
+      fixture.setPolicies([fixture.env.policy, ciPolicy]);
+      fixture.env.tokens.set('ci-token', { id: 'ci-token', name: 'CI', client_id: 'external-ci' });
+      fixture.env.apps.set('external-gate', {
+        id: 'external-gate',
+        name: 'Managed perimeter',
+        type: 'self_hosted',
+        allowed_idps: ['company-idp'],
+        aud: 'external-audience',
+        destinations: [plan.apiUrl, plan.proxyUrl].map((origin) => ({
+          type: 'public',
+          uri: new URL(origin).hostname,
+        })),
+        policies: [{ id: 'employees' }, { id: 'ci-policy' }],
+      });
+      const saved = JSON.stringify({
+        id: 'ci-token',
+        clientId: 'external-ci',
+        clientSecret: 'external-secret',
+      });
+      fixture.checkpoint.accessExistingServiceTokenJson = saved;
+      const input = {
+        ...fixture.input,
+        login: undefined,
+        protection: true,
+        spec: {
+          mode: 'existing' as const,
+          identityProviderIds: ['company-idp'],
+          policyIds: ['employees'],
+          protectionApplicationId: 'external-gate',
+        },
+      };
+      return { fixture, input, saved };
+    }
+
+    it('keeps a saved service token when Access cannot be reached', async () => {
+      const { fixture, input, saved } = existingProtection();
+      const respond = fixture.request.getMockImplementation()!;
+      fixture.request.mockImplementation(async (path, init) => {
+        if (path.includes('/access/service_tokens')) {
+          throw new PlatformCloudflareApiError('Cloudflare API error: unavailable', 503);
+        }
+        return respond(path, init);
+      });
+      await expect(preparePlatformAccessSetup(input)).rejects.toThrow('unavailable');
+      expect(fixture.checkpoint.accessExistingServiceTokenJson).toBe(saved);
+      expect(prompts.text).not.toHaveBeenCalled();
+    });
+
+    it('forgets a saved service token that Access disabled and asks for another', async () => {
+      const { fixture, input } = existingProtection();
+      fixture.env.tokens.get('ci-token')!.enabled = false;
+      await expect(preparePlatformAccessSetup(input)).rejects.toThrow(
+        'The selected Access service token is unavailable',
+      );
+      expect(fixture.checkpoint.accessExistingServiceTokenJson).toBe('');
+      fixture.env.tokens.get('ci-token')!.enabled = true;
+      prompts.text.mockResolvedValue('ci-token');
+      prompts.password.mockImplementation(async ({ message }: { message: string }) =>
+        message.includes('client ID') ? 'external-ci' : 'rotated-secret',
+      );
+      await preparePlatformAccessSetup(input);
+      expect(prompts.text).toHaveBeenCalledOnce();
+      expect(JSON.parse(fixture.checkpoint.accessExistingServiceTokenJson).clientSecret).toBe(
+        'rotated-secret',
+      );
+    });
   });
 });

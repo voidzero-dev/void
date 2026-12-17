@@ -8,6 +8,7 @@ import { getSession } from '../../src/runtime/auth/index.ts';
 import { defineRoom } from '../../src/runtime/ws/index.ts';
 import { createWebSocketDurableObject } from '../../src/runtime/ws/server.ts';
 import type { StandardSchemaV1 } from '../../src/standard-schema.ts';
+import { fakeWebSocketState } from '../helpers/websocket-state.ts';
 
 vi.mock('cloudflare:workers', () => ({
   DurableObject: class {
@@ -24,7 +25,7 @@ const schema: StandardSchemaV1 = {
   '~standard': { version: 1, vendor: 'test', validate: (value) => ({ value }) },
 };
 const route = { pattern: '/chat', params: [], className: 'ChatWs', bindingName: 'CHAT_WS' };
-const state = { storage: {}, getWebSockets: () => [] } as unknown as DurableObjectState;
+const state = fakeWebSocketState();
 
 it('passes a customSession with its own state field to the room', async () => {
   vi.stubGlobal(

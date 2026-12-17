@@ -3,9 +3,12 @@ import { hmacSignState } from '../auth/hmac.ts';
 import { DEFAULT_DISPATCH_NAMESPACE } from '../constants.ts';
 import { clearCronScheduler, syncCronScheduler } from '../cron-scheduler-client.ts';
 import {
+  beginDeploymentCompensation,
   getProject,
   getUser,
   getDeployment,
+  holdsDeploymentCompensation,
+  refreshRollbackLease,
   cancelDeployment,
   updateDeploymentStatus,
   releaseDeploymentCompensation,
@@ -20,8 +23,8 @@ import {
   TERMINAL_DEPLOYMENT_STATUSES,
 } from '../db.ts';
 import type { Db } from '../db.ts';
+import { DEPLOYMENT_CUTOVER_MS } from '../deployment-execution.ts';
 import type { ApiEnv } from '../env.ts';
-import { getProjectQueueName } from '../naming.ts';
 import { resolvePlanLimits } from '../plans.ts';
 import { requireProjectCapability } from '../project-access.ts';
 import { ProjectRequiresNormalizationError, requireNormalizedProject } from '../project-state.ts';
@@ -30,10 +33,21 @@ import {
   removeQueueConsumer,
   getDispatchWorkerProxyToken,
 } from '../provisioning/cloudflare-api.ts';
+import {
+  DurableObjectHostsNotInPlaceError,
+  finishAfterHostMoves,
+  moveDurableObjectHosts,
+} from '../provisioning/durable-objects.ts';
 import { reconcileManagedResources } from '../provisioning/reconcile.ts';
+import { restoreProjectSandboxController } from '../provisioning/sandbox-controller.ts';
 import { requestRotationIfReplacingUntrustedCode } from '../proxy-token-rotation.ts';
-import { recentAssetDeploymentsKey, RECENT_ASSET_DEPLOYMENT_LIMIT } from '../routing-records.ts';
-import { projectRouteKey } from '../routing.ts';
+import {
+  recentAssetDeploymentsKey,
+  RECENT_ASSET_DEPLOYMENT_LIMIT,
+  queueRouteKey,
+  queueRouteRecord,
+} from '../routing-records.ts';
+import { domainRouteKey, projectRouteKey } from '../routing.ts';
 import { buildRoutingJson, buildStaticRoutingJson, computeDispatchLimits } from '../routing.ts';
 import { deployments, projects } from '../schema.ts';
 import { enqueueSecurityScanInTx } from '../security/enqueue.ts';
@@ -268,7 +282,7 @@ export async function reconcileProjectDomainRoutes(
   routingJson: string | null,
 ): Promise<void> {
   for (const domain of domains) {
-    const key = `domain:${domain.hostname}`;
+    const key = domainRouteKey(domain.hostname);
     if (domain.status === 'active' && routingJson !== null) {
       await env.ROUTING.put(key, routingJson);
     } else {
@@ -316,17 +330,22 @@ async function detachProjectQueue(
       dispatchWorkerName,
     );
   }
-  await env.ROUTING.delete(`queue:${getProjectQueueName(projectId, queueName)}`);
+  await env.ROUTING.delete(queueRouteKey(projectId, queueName));
 }
 
-/** Idempotently make every authoritative external surface match one deployment. */
+/**
+ * Idempotently make every authoritative external surface match one deployment.
+ * With `verifyHosts`, Durable Object hosts are only checked, and one not on
+ * `deployment`'s release throws `DurableObjectHostsNotInPlaceError`: a restore
+ * moves hosts outside the project lock first (`finishAfterHostMoves`).
+ */
 export async function replayDeploymentCutover(
   env: ApiEnv['Bindings'],
   db: Db,
   project: Project,
   deployment: Deployment,
   committedProjectType?: Project['type'],
-  options: Readonly<{ restoreCommitted?: boolean }> = {},
+  options: Readonly<{ restoreCommitted?: boolean; verifyHosts?: boolean }> = {},
 ): Promise<void> {
   const currentOwner = await getUser(db, project.user_id);
   if (!currentOwner) {
@@ -409,7 +428,20 @@ export async function replayDeploymentCutover(
     ? await resolveCutoverProxyToken(env, workerName, project.id)
     : null;
 
-  await reconcileManagedResources(env, db, project.id, deployment.id, manifest);
+  // A deploy moves the project's Sandbox controller to its image at upload,
+  // before it goes live; replaying another deployment moves it back. Its
+  // database reads come before its own and every later external write.
+  await restoreProjectSandboxController(env, db, project, { id: deployment.id, manifest });
+  await reconcileManagedResources(
+    env,
+    db,
+    project.id,
+    deployment.id,
+    manifest,
+    undefined,
+    undefined,
+    { verifyHosts: options.verifyHosts },
+  );
   await env.ROUTING.put(projectRouteKey(project), routingJson);
   await reconcileProjectDomainRoutes(env, domains, routingJson);
   if (!isStatic && manifest.schedules?.length) {
@@ -450,10 +482,14 @@ export async function replayDeploymentCutover(
     if (consumer.status === 'conflict') {
       throw new Error(`queue consumer conflict: ${queue.name} owned by ${consumer.ownerScript}`);
     }
-    await env.ROUTING.put(
-      `queue:${getProjectQueueName(project.id, queue.name)}`,
-      JSON.stringify({ workerName, projectId: project.id, queueName: queue.name, proxyToken }),
-    );
+    const route = queueRouteRecord({
+      workerName,
+      projectId: project.id,
+      queueName: queue.name,
+      proxyToken: proxyToken ?? undefined,
+      limits: computeDispatchLimits(planLimits, manifest.limits),
+    });
+    await env.ROUTING.put(route.key, route.value);
   }
 
   for (const queueName of historicalQueueNames) {
@@ -467,6 +503,7 @@ export async function clearProjectExternalState(
   env: ApiEnv['Bindings'],
   db: Db,
   project: Project,
+  { verifyHosts = false }: { verifyHosts?: boolean } = {},
 ): Promise<void> {
   // As in replayDeploymentCutover, finish DB work before any external delete
   // so a PostgreSQL error cannot strand a partially-cleared project while also
@@ -475,7 +512,9 @@ export async function clearProjectExternalState(
   const resources = await getProjectResources(db, project.id);
   const queueNames = await persistedQueueNames(db, project.id);
 
-  await reconcileManagedResources(env, db, project.id, null, null);
+  await reconcileManagedResources(env, db, project.id, null, null, undefined, undefined, {
+    verifyHosts,
+  });
   await env.ROUTING.delete(projectRouteKey(project));
   await reconcileProjectDomainRoutes(env, domains, null);
   await clearCronScheduler(env, project.id);
@@ -489,18 +528,63 @@ export type SandboxDrainDeploymentSettlement = Readonly<{
   state: 'terminal' | 'cancel_requested' | 'waiting' | 'recovery_incomplete';
 }>;
 
+/** A rollback lease left `running` this long is treated as abandoned. */
+const ROLLBACK_LEASE_STALE_MS = 30 * 60 * 1000;
+
+/**
+ * When host moves that restore a deployment under a claim must end: before
+ * the claim taken at `claimedAt` looks abandoned after `staleMs`, and in a
+ * queued run, at its cutover deadline, `DEPLOYMENT_CUTOVER_MS` past the run's
+ * upload deadline `runDeadline`. The invocation's last 90 seconds are left
+ * for the locked finish.
+ */
+export function hostRestoreDeadline(
+  claimedAt: number,
+  runDeadline: number | undefined,
+  staleMs = CUTOVER_RECOVERY_STALE_MS,
+): number {
+  const claimEnds = claimedAt + staleMs;
+  return runDeadline === undefined
+    ? claimEnds
+    : Math.min(claimEnds, runDeadline + DEPLOYMENT_CUTOVER_MS);
+}
+
+/** What a drain claimed under the lock, to restore outside it. */
+type SandboxDrainClaim = Readonly<{
+  projectId: string;
+  committed: Deployment | null;
+  claimedAt: number;
+  staleMs: number;
+  /** Throws once another recovery owns the deployment. */
+  owns: () => Promise<void>;
+  /**
+   * Lets the next recovery or deploy take the deployment at once, if this
+   * recovery still owns it. Runs however the restore ends.
+   */
+  release: () => Promise<void>;
+  /**
+   * Restores every surface under the lock and settles the deployment. Throws
+   * `DurableObjectHostsNotInPlaceError` to move hosts again, unless this is
+   * the `lastAttempt`.
+   */
+  finish: (tx: Db, lastAttempt: boolean) => Promise<SandboxDrainDeploymentSettlement>;
+}>;
+
 /**
  * Settle one abandoned deployment before the managed Sandbox drain deletes its
  * container. Ordinary requests receive the same two-phase cancellation grace
- * used by deploy admission. Protected cutovers are fenced by replacing their
- * owner marker under the project lock, then compensating every external
- * surface back to PostgreSQL's committed active deployment.
+ * used by deploy admission. A protected cutover or rollback lease is claimed
+ * under the project lock: a cutover by replacing its owner marker and
+ * refreshing its compensation, a lease by adopting it. Durable Object hosts
+ * then move back outside the lock, and a second locked transaction restores
+ * every other surface to PostgreSQL's committed active deployment.
+ * `runDeadline` is the upload deadline of the queued run doing this.
  */
 export async function settleDeploymentForSandboxDrain(
   env: ApiEnv['Bindings'],
   db: Db,
   deploymentId: string,
-  options: { expiredInvocation?: boolean; reason?: string } = {},
+  options: { expiredInvocation?: boolean; reason?: string; runDeadline?: number } = {},
 ): Promise<SandboxDrainDeploymentSettlement> {
   const reason = options.reason ?? 'legacy managed Sandbox drain';
   const initial = await getDeployment(db, deploymentId);
@@ -509,218 +593,313 @@ export async function settleDeploymentForSandboxDrain(
   }
 
   const markerKeys: Array<string> = [];
-  const settlement = await db.transaction(async (tx) => {
-    await tx.execute(
-      drizzleSql`SELECT id FROM projects WHERE id = ${initial.project_id} FOR UPDATE`,
-    );
-    const deployment = await getDeployment(tx, deploymentId);
-    if (!deployment || TERMINAL_DEPLOYMENT_STATUSES.includes(deployment.status)) {
-      return { state: 'terminal' } as const;
-    }
-    const updatedAtMs = databaseTimestampMs(deployment.updated_at);
-    if (updatedAtMs === null) {
-      return { state: 'waiting' } as const;
-    }
-    const ageMs = Date.now() - updatedAtMs;
-    if (deployment.source === 'rollback-lease') {
-      const project = await getProject(tx, deployment.project_id);
-      if (!project || project.status === 'deleting' || !deployment.manifest) {
-        return { state: 'recovery_incomplete' } as const;
+  const claimed = await db.transaction(
+    async (tx): Promise<SandboxDrainDeploymentSettlement | SandboxDrainClaim> => {
+      await tx.execute(
+        drizzleSql`SELECT id FROM projects WHERE id = ${initial.project_id} FOR UPDATE`,
+      );
+      const deployment = await getDeployment(tx, deploymentId);
+      if (!deployment || TERMINAL_DEPLOYMENT_STATUSES.includes(deployment.status)) {
+        return { state: 'terminal' };
       }
-      let lease: {
-        targetDeploymentId: string;
-        state: 'running' | 'retryable' | 'applied';
-        ownerId: string;
-      };
-      try {
-        const parsed = JSON.parse(deployment.manifest) as Partial<typeof lease>;
-        if (
-          typeof parsed.targetDeploymentId !== 'string' ||
-          typeof parsed.ownerId !== 'string' ||
-          (parsed.state !== 'running' && parsed.state !== 'retryable' && parsed.state !== 'applied')
-        ) {
-          return { state: 'recovery_incomplete' } as const;
-        }
-        lease = parsed as typeof lease;
-      } catch {
-        return { state: 'recovery_incomplete' } as const;
+      const updatedAtMs = databaseTimestampMs(deployment.updated_at);
+      if (updatedAtMs === null) {
+        return { state: 'waiting' };
       }
-      if (lease.state === 'applied') {
-        if (project.active_deployment_id !== lease.targetDeploymentId) {
-          return { state: 'recovery_incomplete' } as const;
+      const ageMs = Date.now() - updatedAtMs;
+      if (deployment.source === 'rollback-lease') {
+        const project = await getProject(tx, deployment.project_id);
+        if (!project || project.status === 'deleting' || !deployment.manifest) {
+          return { state: 'recovery_incomplete' };
         }
+        let lease: {
+          targetDeploymentId: string;
+          state: 'running' | 'retryable' | 'applied';
+          ownerId: string;
+        };
+        try {
+          const parsed = JSON.parse(deployment.manifest) as Partial<typeof lease>;
+          if (
+            typeof parsed.targetDeploymentId !== 'string' ||
+            typeof parsed.ownerId !== 'string' ||
+            (parsed.state !== 'running' &&
+              parsed.state !== 'retryable' &&
+              parsed.state !== 'applied')
+          ) {
+            return { state: 'recovery_incomplete' };
+          }
+          lease = parsed as typeof lease;
+        } catch {
+          return { state: 'recovery_incomplete' };
+        }
+        if (lease.state === 'applied') {
+          if (project.active_deployment_id !== lease.targetDeploymentId) {
+            return { state: 'recovery_incomplete' };
+          }
+          return {
+            state: (await deleteRollbackLease(tx, deployment.id, lease.ownerId))
+              ? 'terminal'
+              : 'waiting',
+          };
+        }
+        if (lease.state === 'running' && ageMs < ROLLBACK_LEASE_STALE_MS) {
+          return { state: 'waiting' };
+        }
+
+        try {
+          await requireNormalizedProject(tx, project);
+        } catch (error) {
+          if (error instanceof ProjectRequiresNormalizationError) {
+            return { state: 'recovery_incomplete' };
+          }
+          throw error;
+        }
+        const owner = await getUser(tx, project.user_id);
+        if (!owner) {
+          return { state: 'recovery_incomplete' };
+        }
+        const recoveryOwnerId = crypto.randomUUID();
+        // A running lease keeps out deploys and rollbacks, so this recovery
+        // can move hosts outside the lock until the lease looks abandoned.
+        const adopted = await updateRollbackLeaseState(
+          tx,
+          deployment.id,
+          lease.targetDeploymentId,
+          'running',
+          recoveryOwnerId,
+          lease.ownerId,
+        );
+        if (!adopted) {
+          return { state: 'waiting' };
+        }
+        const markRetryable = (lockedTx: Db) =>
+          updateRollbackLeaseState(
+            lockedTx,
+            deployment.id,
+            lease.targetDeploymentId,
+            'retryable',
+            recoveryOwnerId,
+            recoveryOwnerId,
+          );
         return {
-          state: (await deleteRollbackLease(tx, deployment.id, lease.ownerId))
-            ? 'terminal'
-            : 'waiting',
-        } as const;
+          projectId: project.id,
+          committed: project.active_deployment_id
+            ? await getDeployment(tx, project.active_deployment_id)
+            : null,
+          claimedAt: Date.now(),
+          staleMs: ROLLBACK_LEASE_STALE_MS,
+          owns: async () => {
+            if (!(await refreshRollbackLease(db, deployment.id, recoveryOwnerId))) {
+              throw new Error('The rollback lease recovery lost its lease.');
+            }
+          },
+          release: async () => {
+            await markRetryable(db);
+          },
+          finish: async (lockedTx, lastAttempt) => {
+            // A request that adopted the lease once it looked abandoned
+            // restores the project itself: write nothing after it.
+            if (!(await refreshRollbackLease(lockedTx, deployment.id, recoveryOwnerId))) {
+              return { state: 'waiting' };
+            }
+            const lockedProject = await getProject(lockedTx, project.id);
+            if (!lockedProject || lockedProject.status === 'deleting') {
+              return { state: 'recovery_incomplete' };
+            }
+            try {
+              await restoreCommittedProject(env, lockedTx, lockedProject);
+            } catch (error) {
+              if (error instanceof DurableObjectHostsNotInPlaceError && !lastAttempt) {
+                throw error;
+              }
+              console.error('[deploy-recovery] rollback lease restore failed', {
+                deploymentId: deployment.id,
+                err: error instanceof Error ? error.message : String(error),
+              });
+              await markRetryable(lockedTx);
+              return { state: 'recovery_incomplete' };
+            }
+            return {
+              state: (await deleteRollbackLease(lockedTx, deployment.id, recoveryOwnerId))
+                ? 'terminal'
+                : 'recovery_incomplete',
+            };
+          },
+        };
       }
-      if (lease.state === 'running' && ageMs < 30 * 60 * 1000) {
-        return { state: 'waiting' } as const;
+
+      if (deployment.status !== 'cutover' && deployment.status !== 'compensating') {
+        if (deployment.status !== 'canceling') {
+          const requested = await cancelDeployment(tx, deployment.id, reason);
+          return { state: requested ? 'cancel_requested' : 'waiting' };
+        }
+        if (!options.expiredInvocation && ageMs < DEPLOYMENT_CANCEL_STALE_MS) {
+          return { state: 'waiting' };
+        }
+        await updateDeploymentStatus(tx, deployment.id, 'canceled', reason, { force: true });
+        return { state: 'terminal' };
+      }
+
+      const project = await getProject(tx, deployment.project_id);
+      if (!project || project.status === 'deleting') {
+        return { state: 'waiting' };
+      }
+      const compensatedKey = cutoverCompensatedKey(deployment.id);
+      const [intentRaw, compensated] = await Promise.all([
+        env.ROUTING.get(cutoverIntentKey(deployment.id)),
+        env.ROUTING.get(compensatedKey),
+      ]);
+      const settle = async (lockedTx: Db, message: string) => {
+        await updateDeploymentStatus(
+          lockedTx,
+          deployment.id,
+          options.expiredInvocation ? 'canceling' : 'failed',
+          options.reason ?? message,
+          { force: true },
+        );
+        markerKeys.push(
+          cutoverIntentKey(deployment.id),
+          cutoverReadyKey(deployment.id),
+          compensatedKey,
+        );
+        return { state: 'terminal' } as const;
+      };
+      if (compensated === project.id) {
+        return settle(tx, 'cutover compensation completed');
+      }
+      // A fresh compensation moves Durable Object hosts back outside the
+      // project lock; wait for it as for a fresh cutover.
+      if (!options.expiredInvocation && ageMs < CUTOVER_RECOVERY_STALE_MS) {
+        return { state: 'waiting' };
       }
 
       try {
         await requireNormalizedProject(tx, project);
       } catch (error) {
         if (error instanceof ProjectRequiresNormalizationError) {
-          return { state: 'recovery_incomplete' } as const;
+          return { state: 'recovery_incomplete' };
         }
         throw error;
       }
+      const committedActiveDeploymentId = project.active_deployment_id;
+      if (committedActiveDeploymentId === deployment.id) {
+        return { state: 'waiting' };
+      }
       const owner = await getUser(tx, project.user_id);
       if (!owner) {
-        return { state: 'recovery_incomplete' } as const;
+        return { state: 'recovery_incomplete' };
       }
-      const recoveryOwnerId = crypto.randomUUID();
-      const adopted = await updateRollbackLeaseState(
-        tx,
-        deployment.id,
-        lease.targetDeploymentId,
-        'running',
-        recoveryOwnerId,
-        lease.ownerId,
-      );
-      if (!adopted) {
-        return { state: 'waiting' } as const;
-      }
-      const committedActive = project.active_deployment_id
-        ? await getDeployment(tx, project.active_deployment_id)
-        : null;
-      try {
-        if (committedActive) {
-          await replayDeploymentCutover(env, tx, project, committedActive, project.type, {
-            restoreCommitted: true,
-          });
-        } else {
-          await clearProjectExternalState(env, tx, project);
-        }
-      } catch {
-        await updateRollbackLeaseState(
-          tx,
-          deployment.id,
-          lease.targetDeploymentId,
-          'retryable',
-          recoveryOwnerId,
-          recoveryOwnerId,
-        );
-        return { state: 'recovery_incomplete' } as const;
+
+      const intent = parseCutoverMarker(intentRaw);
+      const recoveryMarker: CutoverMarker = {
+        projectId: project.id,
+        ownerId: crypto.randomUUID(),
+        buildId: intent?.buildId ?? null,
+      };
+      // This durable owner change is the fence checked by the original cutover
+      // and by its compensation path before either may mutate another surface.
+      await env.ROUTING.put(cutoverIntentKey(deployment.id), JSON.stringify(recoveryMarker));
+      // A fresh compensation keeps deploys and other recoveries out while this
+      // one moves hosts outside the lock.
+      const claim = await beginDeploymentCompensation(tx, deployment.id, [
+        'cutover',
+        'compensating',
+      ]);
+      if (claim === null) {
+        return { state: 'waiting' };
       }
       return {
-        state: (await deleteRollbackLease(tx, deployment.id, recoveryOwnerId))
-          ? 'terminal'
-          : 'recovery_incomplete',
-      } as const;
-    }
+        projectId: project.id,
+        committed: committedActiveDeploymentId
+          ? await getDeployment(tx, committedActiveDeploymentId)
+          : null,
+        claimedAt: Date.now(),
+        staleMs: CUTOVER_RECOVERY_STALE_MS,
+        owns: async () => {
+          if (!(await holdsDeploymentCompensation(db, deployment.id, claim))) {
+            throw new Error('The cutover recovery lost its claim.');
+          }
+        },
+        release: () => releaseDeploymentCompensation(db, deployment.id, claim),
+        finish: async (lockedTx, lastAttempt) => {
+          if (!(await holdsDeploymentCompensation(lockedTx, deployment.id, claim))) {
+            return { state: 'waiting' };
+          }
+          const lockedProject = await getProject(lockedTx, project.id);
+          if (!lockedProject || lockedProject.status === 'deleting') {
+            return { state: 'waiting' };
+          }
+          try {
+            await restoreCommittedProject(env, lockedTx, lockedProject);
+            // Persist this before the database transition so a lost COMMIT
+            // acknowledgement can be completed safely by the next drain request.
+            await env.ROUTING.put(compensatedKey, project.id);
+          } catch (error) {
+            if (error instanceof DurableObjectHostsNotInPlaceError && !lastAttempt) {
+              throw error;
+            }
+            console.error('[deploy-recovery] cutover restore failed', {
+              deploymentId: deployment.id,
+              err: error instanceof Error ? error.message : String(error),
+            });
+            // Nothing of this recovery is in flight any more: the next one may
+            // retry at once.
+            await releaseDeploymentCompensation(
+              lockedTx,
+              deployment.id,
+              claim,
+              options.reason ?? 'Sandbox drain cutover compensation incomplete',
+            );
+            return { state: 'recovery_incomplete' };
+          }
+          return settle(lockedTx, 'abandoned cutover recovered for managed Sandbox disable');
+        },
+      };
+    },
+  );
 
-    if (deployment.status !== 'cutover' && deployment.status !== 'compensating') {
-      if (deployment.status !== 'canceling') {
-        const requested = await cancelDeployment(tx, deployment.id, reason);
-        return { state: requested ? 'cancel_requested' : 'waiting' } as const;
-      }
-      if (!options.expiredInvocation && ageMs < DEPLOYMENT_CANCEL_STALE_MS) {
-        return { state: 'waiting' } as const;
-      }
-      await updateDeploymentStatus(tx, deployment.id, 'canceled', reason, { force: true });
-      return { state: 'terminal' } as const;
-    }
-
-    const project = await getProject(tx, deployment.project_id);
-    if (!project || project.status === 'deleting') {
-      return { state: 'waiting' } as const;
-    }
-    const compensatedKey = cutoverCompensatedKey(deployment.id);
-    const [intentRaw, compensated] = await Promise.all([
-      env.ROUTING.get(cutoverIntentKey(deployment.id)),
-      env.ROUTING.get(compensatedKey),
-    ]);
-    if (compensated === project.id) {
-      await updateDeploymentStatus(
-        tx,
-        deployment.id,
-        options.expiredInvocation ? 'canceling' : 'failed',
-        options.reason ?? 'cutover compensation completed',
-        { force: true },
-      );
-      markerKeys.push(
-        cutoverIntentKey(deployment.id),
-        cutoverReadyKey(deployment.id),
-        compensatedKey,
-      );
-      return { state: 'terminal' } as const;
-    }
-    // A fresh compensation moves Durable Object hosts back outside the
-    // project lock; wait for it as for a fresh cutover.
-    if (!options.expiredInvocation && ageMs < CUTOVER_RECOVERY_STALE_MS) {
-      return { state: 'waiting' } as const;
-    }
-
+  let settlement: SandboxDrainDeploymentSettlement;
+  if ('state' in claimed) {
+    settlement = claimed;
+  } else {
+    const deadline = hostRestoreDeadline(claimed.claimedAt, options.runDeadline, claimed.staleMs);
     try {
-      await requireNormalizedProject(tx, project);
-    } catch (error) {
-      if (error instanceof ProjectRequiresNormalizationError) {
-        return { state: 'recovery_incomplete' } as const;
-      }
-      throw error;
-    }
-    const committedActiveDeploymentId = project.active_deployment_id;
-    if (committedActiveDeploymentId === deployment.id) {
-      return { state: 'waiting' } as const;
-    }
-    const owner = await getUser(tx, project.user_id);
-    if (!owner) {
-      return { state: 'recovery_incomplete' } as const;
-    }
-
-    const intent = parseCutoverMarker(intentRaw);
-    const recoveryMarker: CutoverMarker = {
-      projectId: project.id,
-      ownerId: crypto.randomUUID(),
-      buildId: intent?.buildId ?? null,
-    };
-    // This durable owner change is the fence checked by the original cutover
-    // and by its compensation path before either may mutate another surface.
-    await env.ROUTING.put(cutoverIntentKey(deployment.id), JSON.stringify(recoveryMarker));
-
-    const committedActive = committedActiveDeploymentId
-      ? await getDeployment(tx, committedActiveDeploymentId)
-      : null;
-    try {
-      if (committedActive) {
-        await replayDeploymentCutover(env, tx, project, committedActive, project.type, {
-          restoreCommitted: true,
+      settlement = await finishAfterHostMoves(
+        async () => {
+          try {
+            await moveDurableObjectHosts(env, db, claimed.projectId, claimed.committed, {
+              deadline,
+              owns: claimed.owns,
+            });
+          } catch (error) {
+            // A move that failed or lost its acknowledgement may still have
+            // landed. The locked finish reads every host again.
+            console.warn('[deploy-recovery] durable object host restore failed', {
+              deploymentId,
+              err: error instanceof Error ? error.message : String(error),
+            });
+          }
+        },
+        (lastAttempt) =>
+          db.transaction(async (tx) => {
+            await tx.execute(
+              drizzleSql`SELECT id FROM projects WHERE id = ${claimed.projectId} FOR UPDATE`,
+            );
+            return claimed.finish(tx, lastAttempt);
+          }),
+        { deploymentId, deadline },
+      );
+    } finally {
+      // Every move has settled. However the restore ended, a later recovery or
+      // deploy may take the deployment at once rather than once it is stale.
+      await claimed.release().catch((error: unknown) => {
+        console.warn('[deploy-recovery] releasing the recovery claim failed', {
+          deploymentId,
+          err: error instanceof Error ? error.message : String(error),
         });
-      } else {
-        await clearProjectExternalState(env, tx, project);
-      }
-      // Persist this before the database transition so a lost COMMIT
-      // acknowledgement can be completed safely by the next drain request.
-      await env.ROUTING.put(compensatedKey, project.id);
-    } catch {
-      await updateDeploymentStatus(
-        tx,
-        deployment.id,
-        'compensating',
-        options.reason ?? 'Sandbox drain cutover compensation incomplete',
-        { force: true },
-      );
-      // This recovery wrote only under the lock: the next one may retry at once.
-      await releaseDeploymentCompensation(tx, deployment.id);
-      return { state: 'recovery_incomplete' } as const;
+      });
     }
-    await updateDeploymentStatus(
-      tx,
-      deployment.id,
-      options.expiredInvocation ? 'canceling' : 'failed',
-      options.reason ?? 'abandoned cutover recovered for managed Sandbox disable',
-      { force: true },
-    );
-    markerKeys.push(
-      cutoverIntentKey(deployment.id),
-      cutoverReadyKey(deployment.id),
-      compensatedKey,
-    );
-    return { state: 'terminal' } as const;
-  });
+  }
 
   for (const markerKey of markerKeys) {
     await env.ROUTING.delete(markerKey).catch(() => {
@@ -729,4 +908,27 @@ export async function settleDeploymentForSandboxDrain(
     });
   }
   return settlement;
+}
+
+/**
+ * Put every external surface back on the project's committed deployment, or
+ * clear it when none is committed. The caller moved Durable Object hosts
+ * already, so here they are only verified.
+ */
+async function restoreCommittedProject(
+  env: ApiEnv['Bindings'],
+  db: Db,
+  project: Project,
+): Promise<void> {
+  const committed = project.active_deployment_id
+    ? await getDeployment(db, project.active_deployment_id)
+    : null;
+  if (committed) {
+    await replayDeploymentCutover(env, db, project, committed, project.type, {
+      restoreCommitted: true,
+      verifyHosts: true,
+    });
+  } else {
+    await clearProjectExternalState(env, db, project, { verifyHosts: true });
+  }
 }

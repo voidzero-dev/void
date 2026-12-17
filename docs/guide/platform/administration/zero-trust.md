@@ -34,15 +34,17 @@ printf '%s' "$ACCESS_API_TOKEN" | void platform zero-trust configure \
   --policies <id[,id...]> \
   --existing-projects public \
   --protect-new-projects \
+  --public-approval admin \
   --token-stdin \
   --yes
 ```
 
 - `--existing-projects protected|public` decides what happens to the projects that already exist. It is required when you enable Zero Trust.
-- `--protect-new-projects` protects projects created from now on. Omit it to make new projects public.
+- `--protect-new-projects` protects projects created from now on, and `--public-new-projects` makes them public. Omit both to keep the saved choice. The first configuration protects new projects. Before this change, a rerun without `--protect-new-projects` made new projects public again; now it keeps them protected.
+- `--public-approval admin|project` decides who can make a protected project public. See [Approve Public Projects](#approve-public-projects). Omit it to keep the saved choice. The first configuration uses `admin`.
 - Use `--plan` instead of `--yes` to check the change without applying it.
 
-To change the identity providers, policies, token, or new-project default later, run the same command without `--existing-projects`. Existing projects keep their protection; use the project overrides below to change one project.
+To change the identity providers, policies, token, new-project default, or public approval later, run the same command without `--existing-projects`. Existing projects keep their protection; use the project overrides below to change one project.
 
 ## Check Status
 
@@ -51,7 +53,7 @@ void platform zero-trust status
 void platform zero-trust status --check
 ```
 
-`status` shows the saved settings, the current operation, and how many projects are protected, public, or waiting. `--check` also compares the settings with Cloudflare Access. In the administrator UI, use **Check with Cloudflare**.
+`status` shows the saved settings, the current operation, how many projects are protected, public, or waiting, and how many public requests wait for your approval. `--check` also compares the settings with Cloudflare Access and recommends settings for an installation where anyone can publish: `--protect-new-projects` and `--public-approval admin`. In the administrator UI, use **Check with Cloudflare**.
 
 ## Project Overrides
 
@@ -66,9 +68,28 @@ void project zero-trust reconcile
 
 `status` also tells you whether protection can be changed right now. Making a project public does not change the default for new projects.
 
+Before making a project public, check that the people Access signed in can get back in. If the app has no auth of its own, they have no password. See [When a project becomes public](/guide/auth#when-a-project-becomes-public).
+
 Installation administrators can do the same from the project page in the administrator UI or with `void platform zero-trust project-status|project-protect|project-public|project-reconcile <project-id>`.
 
 Deploys and rollbacks wait until a project's protection change is finished. If one is refused, run `void project zero-trust status` to see why; the owner or a project administrator can run `void project zero-trust reconcile` before you try again. A protected project can have up to 100 custom domains.
+
+## Approve Public Projects
+
+With public approval set to `admin`, only installation administrators can make a protected project public. When a project owner or project administrator runs `void project zero-trust public`, Void saves a public request and the project stays protected. Use this on installations where anyone in your company can sign in and publish.
+
+Requests waiting for you are listed under **Public requests** on the **Zero Trust** page, oldest first, 20 to a page. From the CLI, list them with `void platform zero-trust requests`, adding `--page` and `--limit` (up to 100) to see the rest:
+
+```sh
+void platform zero-trust requests --page 2
+```
+
+- **Approve** makes the project public. From the CLI, run `void platform zero-trust project-public <project-id>`.
+- **Reject** cancels the request and keeps the project protected. From the CLI, run `void platform zero-trust project-protect <project-id>`.
+
+Making a project public yourself, from its project page or with `project-public`, needs no request. With [scan before public](#scan-before-public) also on, a request waits for a clean scan and your approval, in either order. Only installation administrators can then bypass the scan, resolve an urgent finding as false-positive or accepted-risk, or lower its severity. Project owners and administrators can still resolve a finding as fixed, because the fix must pass a scan before the project goes public.
+
+Installations created before this setting keep `project`, so project owners and administrators make projects public themselves. To require approval, check **Only platform administrators can make a project public** under **Configure** on the **Zero Trust** page, or configure again with `--public-approval admin`. If you turn approval off, requests still waiting are canceled within an hour and their projects stay protected; their owners can ask again. Public-only configurations make every project public, so they cannot require approval.
 
 ## Scan Before Public
 
@@ -102,6 +123,8 @@ Protection follows the project to every hostname it answers on:
 | The project's `workers.dev` testing URL   | Sign-in required  | Open to anyone |
 | Custom domains, such as `app.example.com` | Sign-in required  | Open to anyone |
 
+On a public project, the app's own sign-in applies. On a protected one, apps that use Void auth with no `auth.ts` or `auth.providers` sign in the visitor Access verified. Apps with auth of their own keep it either way.
+
 Void only covers the `workers.dev` testing URLs of this installation. Other Workers in the account are not affected. On an installation without a domain, the `workers.dev` testing URL is the only project URL, and the shared project application covers only those URLs.
 
 #### The 403 Page
@@ -126,6 +149,45 @@ If a project must accept such requests:
 
 - make the project public with `void project zero-trust public` and check callers in your own code, or
 - move the endpoints that machines call into a separate project, and make only that project public.
+
+### What Your App Receives
+
+Void verifies the Access token before a protected project's code runs. It then removes the token from the request: the `Cf-Access-Jwt-Assertion` header holds a placeholder instead, and the `CF_Authorization` cookie and `Cf-Access-Token` header are gone. Your app's other cookies are passed on unchanged. The visitor's identity arrives in headers that only Void sets. Void deletes any copies a client sends, on every request to every project, public or protected. Clients that sign in with `cloudflared access` and its `Cf-Access-Token` header get the same identity.
+
+| Header                 | Value                                                               |
+| ---------------------- | ------------------------------------------------------------------- |
+| `Void-Access-Email`    | The email address from the visitor's token                          |
+| `Void-Access-Sub`      | The visitor's Access user ID (`sub` claim)                          |
+| `Void-Access-Name`     | The `name` from the token, percent-encoded. Absent when it has none |
+| `Void-Access-Project`  | The ID of the project Void verified the token for                   |
+| `Void-Access-Audience` | The AUD tag of the Void-managed application that verified it        |
+
+Read them with `getAccessIdentity()`. It returns the visitor's `email`, `sub` and `name`, without a further request:
+
+```ts [routes/me.ts]
+import { defineHandler, getAccessIdentity } from 'void';
+
+export const GET = defineHandler((c) => {
+  const visitor = getAccessIdentity(c.req.raw);
+  if (!visitor) {
+    return c.text('Not signed in', 401);
+  }
+  return c.json({ email: visitor.email, name: visitor.name ?? visitor.email });
+});
+```
+
+- `name` is `null` when the token has no name. `sub` is `null` when it has no `sub`.
+- `getAccessIdentity()` returns `null` when the request isn't behind Access: on a public project, on a custom domain with an Access application you manage yourself, outside a Void platform, and in code deployed before the platform set these headers. Treat `null` as signed out, and redeploy projects after upgrading the platform.
+- The identity belongs to this project. `getAccessIdentity()` returns it only when `Void-Access-Project` matches the project the code is deployed to, so an identity verified on another project's hostname never counts.
+- On `void dev`, set `VOID_DEV_ACCESS_EMAIL` to the email `getAccessIdentity()` should return. `name` and `sub` are `null`. Production builds and the platform ignore it. It works in apps that use Void's routes; framework apps such as Astro don't get a dev identity yet.
+
+Apps that use Void auth and have no `auth.ts` or `auth.providers` sign the visitor in automatically. See [Sign-in on a Void platform](/guide/auth#void-platform). Other apps can add [`cloudflareAccess()`](/guide/auth#cloudflare-access) to create users and sessions from the identity.
+
+Access's cookie is `HttpOnly` on every application Void manages, so your app's scripts in the browser can't read it either.
+
+#### Upgrading Apps That Verify the Token
+
+An app that verifies `Cf-Access-Jwt-Assertion` itself receives the placeholder, so its check fails and it refuses visitors. Replace that check with `getAccessIdentity()`, or with `cloudflareAccess()` if the app uses Void auth. Rebuild apps that use `cloudflareAccess()` with `void` 1.16.0 or later: older builds verify the token themselves and sign every visitor out. Apps that only check whether the header is present keep treating the request as signed in.
 
 ### Access Applications Void Creates
 
@@ -190,6 +252,8 @@ Run `void platform zero-trust status` for the shared application, or `void platf
 
 Manage Void’s applications through `void platform zero-trust configure` and the project commands. Editing or deleting them in Cloudflare can block access until you reconcile. Dashboard edits may be replaced the next time Void updates an application.
 
+Turning off the `HttpOnly` cookie setting on one of Void's applications counts as drift. Reconcile turns it back on.
+
 You can edit a selected reusable policy’s rules in Cloudflare. Changes affect every project using that policy. Keep an identity-based Allow policy without Everyone or service tokens, then check it with:
 
 ```sh
@@ -225,7 +289,7 @@ A new custom domain becomes reachable only after its project’s protection is r
 
 ### Caching
 
-Requests carrying an Access token bypass [ISR](/guide/edge/revalidation#cache-bypass) and the [static asset edge cache](/guide/edge/static-assets#non-hashed-assets). Protected pages render on each request, which can increase latency and request usage. Public projects keep their shared caches.
+Requests carrying an Access token or identity bypass [ISR](/guide/edge/revalidation#cache-bypass) and the [static asset edge cache](/guide/edge/static-assets#non-hashed-assets). Protected pages render on each request, which can increase latency and request usage. Public projects keep their shared caches.
 
 ## Recovery
 
@@ -234,5 +298,5 @@ Requests carrying an Access token bypass [ISR](/guide/edge/revalidation#cache-by
 - **One project shows an error.** The rest of the change still finishes. Void retries the project every hour, or its owner or a project administrator can run `void project zero-trust reconcile`. Until then, a project that was already protected stays protected, and a project being newly protected is never more open than before.
 - **Adding a domain stays pending because of a project.** Void publishes the new domain only after every project is ready for it. Platform status shows an error that names the projects it could not update. Check each one with `void platform zero-trust project-status <project-id>`, fix the cause, then run `void platform zero-trust reconcile` or rerun the domain command. Void also retries every hour. Your `workers.dev` URLs keep working meanwhile.
 - **A new project could not be set up.** Creating the project still succeeds with a warning. Void retries every hour, or run `void project zero-trust reconcile`.
-- **The saved API token expired or was revoked.** Run `void platform zero-trust configure --token-stdin` with a replacement token and the same identity providers, policies, and `--protect-new-projects` choice. Omit `--existing-projects`. Void continues the unfinished change, including an unfinished disable. Finish it before changing other settings.
+- **The saved API token expired or was revoked.** Run `void platform zero-trust configure --token-stdin` with a replacement token and the same identity providers and policies. Omit `--existing-projects`. Void continues the unfinished change, including an unfinished disable. Finish it before changing other settings.
 - **A selected identity provider or policy was deleted.** Run `void platform zero-trust disable` to stop the unfinished setup and remove its applications. This makes projects public. Then configure Zero Trust again with the new selections.

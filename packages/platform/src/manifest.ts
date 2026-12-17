@@ -3,6 +3,8 @@ import type { R2LocationHint } from '@void/deploy-core';
 import type { PlatformApplication } from './application.ts';
 import { isPlatformLoginKind, PLATFORM_LOGIN_KINDS } from './authentication.ts';
 import type { PlatformLoginKind } from './authentication.ts';
+import { parsePlatformOutboundDenyEntry } from './network.ts';
+import type { PlatformOutboundPolicy } from './network.ts';
 import { assertRecord, requiredString } from './validate.ts';
 
 export const PLATFORM_DEPLOYMENT_SCHEMA_VERSION = 1 as const;
@@ -25,6 +27,11 @@ export type PlatformCapabilities = Readonly<{
   flagship?: boolean;
   /** Missing means off. Enabling Cloudflare Images requires deployment schema version 9. */
   images?: boolean;
+  /**
+   * Missing means off. Gives each project an Artifacts namespace per binding. Requires deployment
+   * schema version 11.
+   */
+  artifacts?: boolean;
 }>;
 
 export type PlatformControlPlane = Readonly<{
@@ -86,16 +93,32 @@ export type PlatformDeploymentManifest = Readonly<{
   displayName: string;
   installationSlug: string;
   resources: PlatformResourceNames;
+  /** Present when the outbound network policy is on. Requires schema version 10. */
+  network?: PlatformNetworkSettings;
   /** Requires schema version 5, so an older CLI refuses the manifest instead of dropping it. */
   runtimeLogs?: PlatformRuntimeLogs;
   /** Requires schema version 6 so older CLIs cannot silently drop this setting. */
   storageLocationHint?: R2LocationHint;
   /**
    * Enabling security audits requires version 7 or later. Feature flags require version 8,
-   * and Cloudflare Images version 9.
+   * Cloudflare Images version 9, the outbound network policy version 10, and Cloudflare Artifacts
+   * version 11.
    */
-  schemaVersion: typeof PLATFORM_DEPLOYMENT_SCHEMA_VERSION | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
+  schemaVersion:
+    | typeof PLATFORM_DEPLOYMENT_SCHEMA_VERSION
+    | 2
+    | 3
+    | 4
+    | 5
+    | 6
+    | 7
+    | 8
+    | 9
+    | 10
+    | 11;
 }>;
+
+export type PlatformNetworkSettings = Readonly<{ outbound: PlatformOutboundPolicy }>;
 
 export type PlatformDeploymentManifestInput = Readonly<{
   appAccess?: PlatformAppAccess;
@@ -118,6 +141,7 @@ export type PlatformDeploymentManifestInput = Readonly<{
   displayName: string;
   installationSlug: string;
   resources?: Partial<PlatformResourceNames>;
+  network?: PlatformNetworkSettings;
   runtimeLogs?: PlatformRuntimeLogs;
   storageLocationHint?: R2LocationHint;
 }>;
@@ -139,6 +163,7 @@ const CORE_CAPABILITIES: PlatformCapabilities = {
   securityAudits: false,
   flagship: false,
   images: false,
+  artifacts: false,
 };
 
 /** Capabilities that older documents may omit; a missing value means `false`. */
@@ -146,6 +171,7 @@ const OPTIONAL_CAPABILITIES = new Set<string>([
   'securityAudits',
   'flagship',
   'images',
+  'artifacts',
 ] satisfies ReadonlyArray<keyof PlatformCapabilities>);
 
 /**
@@ -429,25 +455,38 @@ export function createPlatformDeploymentManifest(
     displayName: requiredString(input.displayName, 'displayName').trim(),
     installationSlug,
     resources,
+    ...(input.network
+      ? {
+          network: {
+            outbound: {
+              deny: [...new Set(input.network.outbound.deny.map(parsePlatformOutboundDenyEntry))],
+            },
+          },
+        }
+      : {}),
     ...(input.runtimeLogs ? { runtimeLogs: input.runtimeLogs } : {}),
     ...(input.storageLocationHint ? { storageLocationHint: input.storageLocationHint } : {}),
-    schemaVersion: capabilities.images
-      ? 9
-      : capabilities.flagship
-        ? 8
-        : capabilities.securityAudits
-          ? 7
-          : input.storageLocationHint
-            ? 6
-            : input.runtimeLogs
-              ? 5
-              : input.appAccess !== undefined
-                ? 4
-                : configurable
-                  ? 3
-                  : workersDev
-                    ? 2
-                    : PLATFORM_DEPLOYMENT_SCHEMA_VERSION,
+    schemaVersion: capabilities.artifacts
+      ? 11
+      : input.network
+        ? 10
+        : capabilities.images
+          ? 9
+          : capabilities.flagship
+            ? 8
+            : capabilities.securityAudits
+              ? 7
+              : input.storageLocationHint
+                ? 6
+                : input.runtimeLogs
+                  ? 5
+                  : input.appAccess !== undefined
+                    ? 4
+                    : configurable
+                      ? 3
+                      : workersDev
+                        ? 2
+                        : PLATFORM_DEPLOYMENT_SCHEMA_VERSION,
   };
   createApplicationRoutes(manifest.application);
   for (const [key, value] of Object.entries(manifest.controlPlane)) {
@@ -481,7 +520,9 @@ export function parsePlatformDeploymentManifest(value: unknown): PlatformDeploym
     value.schemaVersion !== 6 &&
     value.schemaVersion !== 7 &&
     value.schemaVersion !== 8 &&
-    value.schemaVersion !== 9
+    value.schemaVersion !== 9 &&
+    value.schemaVersion !== 10 &&
+    value.schemaVersion !== 11
   ) {
     throw new Error(
       `Unsupported platform deployment schema version: ${String(value.schemaVersion)}.`,
@@ -539,6 +580,28 @@ export function parsePlatformDeploymentManifest(value: unknown): PlatformDeploym
   }
   if (value.schemaVersion === 9 && !capabilities.images) {
     throw new Error('Deployment schema version 9 requires capabilities.images.');
+  }
+  if (capabilities.artifacts && Number(value.schemaVersion) < 11) {
+    throw new Error('Cloudflare Artifacts requires deployment schema version 11.');
+  }
+  if (value.schemaVersion === 11 && !capabilities.artifacts) {
+    throw new Error('Deployment schema version 11 requires capabilities.artifacts.');
+  }
+  if (value.network !== undefined && Number(value.schemaVersion) < 10) {
+    throw new Error('The outbound network policy requires deployment schema version 10.');
+  }
+  if (value.schemaVersion === 10 && value.network === undefined) {
+    throw new Error('Deployment schema version 10 requires network.');
+  }
+  let network: PlatformNetworkSettings | undefined;
+  if (value.network !== undefined) {
+    assertRecord(value.network, 'network');
+    assertRecord(value.network.outbound, 'network.outbound');
+    const deny = value.network.outbound.deny;
+    if (!Array.isArray(deny) || !deny.every((entry) => typeof entry === 'string')) {
+      throw new Error('network.outbound.deny must be a list of strings.');
+    }
+    network = { outbound: { deny } };
   }
   const providers = authentication.providers;
   if (
@@ -654,6 +717,7 @@ export function parsePlatformDeploymentManifest(value: unknown): PlatformDeploym
     displayName: requiredString(value.displayName, 'displayName'),
     installationSlug: requiredString(value.installationSlug, 'installationSlug'),
     resources,
+    ...(network ? { network } : {}),
     ...(value.runtimeLogs === 'minimal' ? { runtimeLogs: 'minimal' as const } : {}),
     ...(storageLocationHint === undefined ? {} : { storageLocationHint }),
   });

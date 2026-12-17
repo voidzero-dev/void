@@ -6,11 +6,14 @@ import { readModelCallFailure, recordModelCallFailure } from '../../src/security
 import type { AdmitModelCallResult, ModelCallFailure } from '../../src/security/call-ledger.ts';
 import {
   handleSecurityModelRequest,
+  SECURITY_BUDGET_LEFT_HEADER,
   SECURITY_DEFAULT_CALL_OUTPUT_TOKENS,
   SECURITY_RATE_WAIT_LIMIT_MS,
   SECURITY_STOP_HEADER,
+  SECURITY_WRAP_UP_HEADER,
 } from '../../src/security/model-proxy.ts';
 import type { SecurityModelProxyDeps, SecurityModelScan } from '../../src/security/model-proxy.ts';
+import { securityScanTimes, securityScanWallDeadline } from '../../src/security/queue.ts';
 import { memoryDurableStorage } from '../helpers/memory-storage.ts';
 import { onPolicy, passingEntitlement } from '../helpers/security-policy.ts';
 
@@ -30,6 +33,7 @@ function scanRow(overrides: Partial<SecurityModelScan> = {}): SecurityModelScan 
     status: 'running',
     attempt: 2,
     leaseUntil: '2026-11-18T13:00:00.000Z',
+    startedAt: null,
     projectStatus: 'active',
     modelUsed: CF,
     modelCalls: 0,
@@ -301,6 +305,30 @@ describe('metering (I7)', () => {
     ]);
   });
 
+  it('keeps a @cf scan claimed before its model was renamed on its original model', async () => {
+    const old = '@cf/deepseek-ai/deepseek-v4.1-flash-1017';
+    const current = '@cf/deepseek-ai/deepseek-v4.1-flash-1214';
+    h.scan = scanRow({ modelUsed: old });
+    h.aiRun.mockResolvedValue({
+      response: 'ok',
+      usage: { prompt_tokens: 1000, completion_tokens: 200 },
+    });
+    // The runner from before the upgrade still names the old model.
+    const response = await call('/v1/chat/completions', chatBody({ model: old }));
+    expect(response.status).toBe(200);
+    // Run as the original model, metered at its replacement's (same) list price, and
+    // rate-limited with the replacement, which the scheduler counts it as.
+    const ranAs = (n: number) => (h.aiRun.mock.calls[n] as unknown as [string])[0];
+    expect(ranAs(0)).toBe(old);
+    await expect(response.json()).resolves.toMatchObject({ model: old });
+    expect(h.admit).toHaveBeenCalledWith(expect.objectContaining({ rateModel: current }));
+    expect(h.settles.at(-1)?.actualNano).toBe(securityModelCostNanoUsd(current, 1000, 200));
+    // A scan claimed after the upgrade runs the replacement.
+    h.scan = scanRow({ modelUsed: current });
+    expect((await call('/v1/chat/completions', chatBody({ model: current }))).status).toBe(200);
+    expect(ranAs(1)).toBe(current);
+  });
+
   it('keeps each hold and adds fallback tokens when billing is unknown', async () => {
     h.aiRun.mockRejectedValueOnce(new Error('Network connection lost.'));
     expect((await call('/v1/chat/completions', chatBody())).status).toBe(502);
@@ -409,6 +437,23 @@ describe('third-party calls through AI Gateway REST (I3)', () => {
       input: 'x',
       max_output_tokens: 1000,
       access_programs: { cyber: 'standard' },
+    });
+  });
+
+  it('keeps a scan claimed before its model was renamed on its original model', async () => {
+    h.scan = scanRow({ modelUsed: 'openai/gpt-6.1-sol' });
+    fetchOk();
+    // The runner from before the upgrade still names the old model.
+    expect((await call('/v1/responses', { model: 'gpt-6.1-sol', input: 'x' })).status).toBe(200);
+    // Sent as the original model, metered at its replacement's (same) list price.
+    expect(sent().body).toMatchObject({ model: 'gpt-6.1-sol' });
+    expect(h.settles.at(-1)?.actualNano).toBe(securityModelCostNanoUsd('openai/gpt-6.2-sol', 1, 1));
+    expect((await call('/v1/responses', { model: TERRA, input: 'x' })).status).toBe(422);
+    h.scan = scanRow({ modelUsed: 'openai/gpt-5-retired' });
+    const retired = await call('/v1/responses', { model: 'gpt-5-retired', input: 'x' });
+    expect(retired.status).toBe(422);
+    await expect(retired.json()).resolves.toMatchObject({
+      message: 'This scan has no model on the list.',
     });
   });
 
@@ -554,5 +599,144 @@ describe('refusals and caps before a call is sent', () => {
       runner.readProxyStopReason(stop(response)),
     );
     expect(runner.outcomeStatus(outcome)).toMatchObject({ status: 'incomplete', reason: 'budget' });
+  });
+});
+
+describe('wrap-up signal', () => {
+  const RESERVED = 12_000_000_000;
+  const limits = onPolicy().limits;
+  const wrapUp = (response: Response) => response.headers.get(SECURITY_WRAP_UP_HEADER);
+  /** The scan row after the call: `room` sets what each cap has left, in units of this call. */
+  function settleLeaving(room: Readonly<{ spend?: number; input?: number; output?: number }>) {
+    h.deps = {
+      ...h.deps,
+      settle: async (input) => ({
+        projectSpentNano: 0,
+        platformSpentNano: 0,
+        scan: {
+          reservedNano: RESERVED,
+          meteredNano: RESERVED - Math.floor((room.spend ?? 100) * input.estimateNano),
+          tokensIn: limits.maxInputTokens - Math.floor((room.input ?? 100) * input.inputTokens),
+          tokensOut: limits.maxOutputTokens - Math.floor((room.output ?? 100) * input.outputTokens),
+        },
+      }),
+    };
+  }
+  beforeEach(() => {
+    h.aiRun.mockResolvedValue({
+      response: 'ok',
+      usage: { prompt_tokens: 1000, completion_tokens: 50 },
+    });
+  });
+
+  it('asks a chat call to wrap up when the next call or two could meet a cap', async () => {
+    for (const [room, reason] of [
+      [{ spend: 1.9 }, 'spend'],
+      [{ input: 1.9 }, 'tokens'],
+      [{ output: 1.9 }, 'tokens'],
+    ] as const) {
+      settleLeaving(room);
+      const response = await call('/v1/chat/completions', chatBody());
+      expect(response.status).toBe(200);
+      expect(wrapUp(response)).toBe(reason);
+    }
+    settleLeaving({});
+    h.hold.mockResolvedValueOnce({ ok: true, month: '2026-11-01', holdNano: 1, modelCalls: 498 });
+    expect(wrapUp(await call('/v1/chat/completions', chatBody()))).toBe('calls');
+    // Claimed 11:01 with a lease to 13:05 (2 x wall clock + 5 min): the wall clock ends 12:00:30.
+    h.scan = scanRow({
+      startedAt: '2026-11-18T11:01:00.000Z',
+      leaseUntil: '2026-11-18T13:05:00.000Z',
+    });
+    h.aiRun.mockImplementationOnce(async () => {
+      h.clock.now += 20_000;
+      return { response: 'ok', usage: { prompt_tokens: 1000, completion_tokens: 50 } };
+    });
+    // 10 s are left after a 20 s call.
+    expect(wrapUp(await call('/v1/chat/completions', chatBody()))).toBe('time');
+  });
+
+  it('reads the wall clock the claim set from the scan row', () => {
+    const { leaseUntil, wallClockMs } = securityScanTimes({ timeoutMinutes: 37 }, NOW);
+    const startedAt = new Date(NOW).toISOString();
+    expect(securityScanWallDeadline(startedAt, leaseUntil)).toBe(NOW + wallClockMs);
+    expect(securityScanWallDeadline(null, leaseUntil)).toBeNull();
+    expect(securityScanWallDeadline(startedAt, null)).toBeNull();
+  });
+
+  it('sends nothing with room for more calls, on other routes, or without the scan row', async () => {
+    settleLeaving({ spend: 2.1, input: 2.1, output: 2.1 });
+    h.hold.mockResolvedValueOnce({ ok: true, month: '2026-11-01', holdNano: 1, modelCalls: 497 });
+    h.scan = scanRow({
+      startedAt: '2026-11-18T11:55:00.000Z',
+      leaseUntil: '2026-11-18T15:05:00.000Z',
+    });
+    const roomy = await call('/v1/chat/completions', chatBody());
+    expect(roomy.status).toBe(200);
+    expect(wrapUp(roomy)).toBeNull();
+    // Engines A and C never get it.
+    settleLeaving({ spend: 1, input: 1, output: 1 });
+    h.scan = scanRow({ modelUsed: OPUS });
+    h.fetch.mockResolvedValue(Response.json({ usage: { input_tokens: 100, output_tokens: 10 } }));
+    const messages = await call('/v1/messages', opusBody());
+    expect(messages.status).toBe(200);
+    expect(wrapUp(messages)).toBeNull();
+    expect(messages.headers.get(SECURITY_BUDGET_LEFT_HEADER)).toBeNull();
+    // An unknown scan row (the default test settle) sends nothing.
+    h.deps = { ...h.deps, settle: async () => ({ projectSpentNano: 0, platformSpentNano: 0 }) };
+    h.scan = scanRow();
+    const unknown = await call('/v1/chat/completions', chatBody());
+    expect(wrapUp(unknown)).toBeNull();
+    expect(unknown.headers.get(SECURITY_BUDGET_LEFT_HEADER)).toBeNull();
+  });
+
+  it('sends the lowest share any per-scan cap has left, rounded down to three places', async () => {
+    const fresh = { reservedNano: RESERVED, meteredNano: 0, tokensIn: 0, tokensOut: 0 };
+    const budgetLeft = async (
+      after: Partial<typeof fresh>,
+      options: Readonly<{ modelCalls?: number; scan?: Partial<SecurityModelScan> }> = {},
+    ) => {
+      h.deps = {
+        ...h.deps,
+        settle: async () => ({
+          projectSpentNano: 0,
+          platformSpentNano: 0,
+          scan: { ...fresh, ...after },
+        }),
+      };
+      h.hold.mockResolvedValueOnce({
+        ok: true,
+        month: '2026-11-01',
+        holdNano: 1,
+        modelCalls: options.modelCalls ?? 1,
+      });
+      h.scan = scanRow(options.scan);
+      const response = await call('/v1/chat/completions', chatBody());
+      expect(response.status).toBe(200);
+      return response.headers.get(SECURITY_BUDGET_LEFT_HEADER);
+    };
+    // One call of 500 used: 499/500 left.
+    expect(await budgetLeft({})).toBe('0.998');
+    expect(await budgetLeft({ meteredNano: RESERVED * 0.7 })).toBe('0.3');
+    expect(await budgetLeft({}, { modelCalls: 400 })).toBe('0.2');
+    expect(await budgetLeft({ tokensIn: limits.maxInputTokens * 0.75 })).toBe('0.25');
+    expect(await budgetLeft({ tokensOut: limits.maxOutputTokens * 0.85 })).toBe('0.15');
+    // Claimed 11:00 with a lease to 14:05: the wall clock ends 12:30, so 30 of 90 min are left.
+    const clock = { startedAt: '2026-11-18T11:00:00.000Z', leaseUntil: '2026-11-18T14:05:00.000Z' };
+    expect(await budgetLeft({}, { scan: clock })).toBe('0.333');
+    // The lowest share wins; a cap past its limit counts as none left.
+    expect(
+      await budgetLeft({ meteredNano: RESERVED * 0.5, tokensOut: limits.maxOutputTokens * 0.9 }),
+    ).toBe('0.1');
+    expect(await budgetLeft({ meteredNano: RESERVED + 1 })).toBe('0');
+  });
+
+  it('leaves a full default call output for the report a hunt makes at 40% left', async () => {
+    // The hunt saw more than 40% of the output tokens left, then one full call used more.
+    const used = Math.ceil(limits.maxOutputTokens * 0.6) + SECURITY_DEFAULT_CALL_OUTPUT_TOKENS;
+    h.scan = scanRow({ tokensOut: used });
+    expect((await call('/v1/chat/completions', chatBody())).status).toBe(200);
+    const [, inputs] = h.aiRun.mock.calls[0] as unknown as [string, object];
+    expect(inputs).toMatchObject({ max_tokens: SECURITY_DEFAULT_CALL_OUTPUT_TOKENS });
   });
 });

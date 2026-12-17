@@ -73,7 +73,11 @@ export const POST = defineHandler(async (c) => {
 });
 ```
 
-Streaming responses end with a `void:error` SSE event if generation is interrupted after the response starts, or `void:limit` for a usage limit. `fetchStream()` from `void/client` throws `UsageLimit` for limits before or during streaming and `StreamError` for other terminal errors. Catch the error in your UI to stop its generating state, retain partial output, and offer retry. This also applies to streaming provider responses and `ai.run()` with `stream: true`.
+If generation stops with an error, Void keeps completed SSE events, drops the unfinished event, and sends `void:error` or `void:limit`. `fetchStream()` from `void/client` throws `UsageLimit` for limits before or during streaming and `StreamError` for other terminal events. Catch the error in your UI to stop its generating state, retain partial output, and offer retry. This also applies to streaming provider responses and `ai.run()` with `stream: true`.
+
+Void buffers up to 1 MiB of an unfinished event. Larger events stream through directly. If the connection fails midway through one of those events, the stream fails directly because appending a terminal event would corrupt the data already sent.
+
+To stop generating early, `break` out of the `for await` loop. `fetchStream()` then cancels the response, so the server stops generating and the connection closes. It does the same once it reads `data: [DONE]`.
 
 ## Listing Models
 
@@ -92,6 +96,21 @@ Use `ai.toMarkdown()` to convert documents to markdown:
 ```ts
 const result = await ai.toMarkdown([{ name: 'document.pdf', blob: pdfBytes }]);
 ```
+
+## Calling the Binding Directly
+
+A library that expects a Workers AI binding, or code that calls one itself, can name it in `cloudflare.ai`:
+
+```ts
+// void.config.ts
+import { defineConfig } from 'void/config';
+
+export default defineConfig({
+  cloudflare: { ai: { binding: 'AI' } },
+});
+```
+
+Then `c.env.AI.run()` works on a direct deployment and on a team platform. On a team platform, the binding goes through the platform, like `void/ai`: `run()`, `models()` and `toMarkdown()` work and share the same allowance and gateway, while `gateway()` and `autorag()` throw. Over the allowance, a call rejects with the error `AI usage limit exceeded`. The platform must enable AI, or `void deploy` stops before building.
 
 ## Usage Limits
 

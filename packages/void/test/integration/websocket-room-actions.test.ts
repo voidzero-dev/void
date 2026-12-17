@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
+import { kCurrentWorker, Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { build } from 'vite';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import { compileRouteTable, compileWorkerEntry } from '../../src/router/compile.ts';
@@ -139,6 +139,30 @@ export async function GET(c) {
     writeFileSync(join(routesDir, 'stats.ts'), handler('stats()'));
     writeFileSync(join(routesDir, 'unknown.ts'), handler('missingAction()'));
 
+    // Observe the target's close event in workerd. Forwarding a server-initiated close
+    // through Miniflare to Node adds about 10 seconds. The other clients stay in Node.
+    writeFileSync(
+      join(routesDir, 'revoke-connected.ts'),
+      `export async function GET(c) {
+  const url = new URL(c.req.url);
+  const relay = new URL('/relay/' + url.searchParams.get('accountId'), url);
+  relay.searchParams.set('session', url.searchParams.get('session'));
+  const target = await c.env.SELF.fetch(relay, { headers: { Upgrade: 'websocket' } });
+  const socket = target.webSocket;
+  if (!socket) return target;
+  socket.accept();
+  const closed = new Promise(resolve => {
+    socket.addEventListener('close', ({ code, reason }) => resolve({ code, reason }), { once: true });
+  });
+  url.pathname = '/revoke';
+  const response = await c.env.SELF.fetch(url);
+  const result = await response.json();
+  const close = result.closed ? await closed : null;
+  return Response.json({ ...result, upgrade: target.status, close });
+}
+`,
+    );
+
     const roomImport = `import { getRoom } from ${JSON.stringify(roomRuntimePath)};`;
     writeFileSync(
       join(routesDir, 'assimilate.ts'),
@@ -208,6 +232,7 @@ export default async function (batch) {
     const scan: ScanResult = {
       routes: [
         routeFile('/revoke', 'revoke.ts'),
+        routeFile('/revoke-connected', 'revoke-connected.ts'),
         routeFile('/broadcast', 'broadcast.ts'),
         routeFile('/stats', 'stats.ts'),
         routeFile('/unknown', 'unknown.ts'),
@@ -280,6 +305,7 @@ export default async function (batch) {
         modulesRoot: output,
         scriptPath: join(output, 'worker.mjs'),
         bindings: { __VOID_PROXY_TOKEN: 'test-token' },
+        serviceBindings: { SELF: kCurrentWorker },
         durableObjects: { RELAY_WS: { className: 'RelayWs', useSQLite: true } },
         queueProducers: { JOBS: 'relay-jobs' },
         queueConsumers: { 'relay-jobs': { maxBatchTimeout: 0.05 } },
@@ -311,29 +337,33 @@ export default async function (batch) {
 
   it('closes only the matching connections and keeps room storage', async () => {
     const url = await miniflare.ready;
-    const target = await connect(url, 'acct_1', 'session_1');
-    const bystander = await connect(url, 'acct_1', 'session_2');
+    const bystander = await connect(url, 'acct_9', 'session_2');
     const elsewhere = await connect(url, 'acct_3', 'session_1');
 
-    const response = await call(url, '/revoke', {
-      accountId: 'acct_1',
+    const response = await call(url, '/revoke-connected', {
+      accountId: 'acct_9',
       session: 'session_1',
       code: '4001',
     });
-    expect(await response.json()).toMatchObject({ closed: 1, calls: 2 });
+    expect(await response.json()).toMatchObject({
+      closed: 1,
+      calls: 1,
+      upgrade: 101,
+      close: { code: 4001, reason: 'session revoked' },
+    });
 
-    const closeEvent = await target.closed;
-    expect(closeEvent.code).toBe(4001);
-    expect(closeEvent.reason).toBe('session revoked');
-    expect((await Promise.race([bystander.closed, sleep(50).then(() => 'open')])) as unknown).toBe(
-      'open',
-    );
-    expect((await Promise.race([elsewhere.closed, sleep(10).then(() => 'open')])) as unknown).toBe(
-      'open',
-    );
+    // A delayed close event could make a disconnected client look open.
+    // Check that both other clients can still receive a message after revocation.
+    const received = new Set<string>();
+    bystander.socket.addEventListener('message', () => received.add('bystander'));
+    elsewhere.socket.addEventListener('message', () => received.add('elsewhere'));
+    await call(url, '/broadcast', { accountId: 'acct_9', text: 'ping' });
+    await call(url, '/broadcast', { accountId: 'acct_3', text: 'ping' });
+    await waitFor(() => received.size === 2);
+    expect(received).toEqual(new Set(['bystander', 'elsewhere']));
 
-    const again = await call(url, '/revoke', { accountId: 'acct_1', session: 'session_1' });
-    expect(await again.json()).toMatchObject({ closed: 0, calls: 3 });
+    const again = await call(url, '/revoke', { accountId: 'acct_9', session: 'session_1' });
+    expect(await again.json()).toMatchObject({ closed: 0, calls: 2 });
 
     bystander.socket.close(1000, 'done');
     elsewhere.socket.close(1000, 'done');

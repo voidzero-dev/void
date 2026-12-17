@@ -98,7 +98,9 @@ export function ProjectOwnerPreviewPage({
             <ul>
               {result.blockers.map((blocker) => (
                 <li key={`${blocker.kind}:${blocker.id}`}>
-                  {blocker.kind}: {blocker.id} ({blocker.status})
+                  {blocker.kind === 'project_limit'
+                    ? blocker.message
+                    : `${blocker.kind}: ${blocker.id} (${blocker.status})`}
                 </li>
               ))}
             </ul>
@@ -159,7 +161,7 @@ export function ProjectOwnerPreviewPage({
           <p>
             {convergenceOnly
               ? 'Project deletion blocks convergence.'
-              : 'Resolve or cancel all active work before applying this transfer.'}
+              : 'Resolve the blockers above before applying this transfer.'}
           </p>
         )}
       </SectionStack>

@@ -9,7 +9,7 @@ outline: deep
 
 Apply your Drizzle schema directly to the development database without creating migration files. D1 updates the local database; PostgreSQL and MySQL use `DATABASE_URL` from `.env`.
 
-On D1, push preserves migration history, including a custom Wrangler journal set with `migrations_table`. Tables you declare in your Drizzle schema remain managed by that schema.
+On D1, push preserves migration history, including a custom Wrangler journal set with `migrations_table`. Tables you declare in your Drizzle schema remain managed by that schema. Push also creates the [triggers](../../guide/database.md#triggers) your schema declares and keeps triggers you created yourself.
 
 Use this for quick schema iteration while prototyping. Before deploying, generate and review migration files with `void db generate`.
 
@@ -21,9 +21,17 @@ Compares your schema with the last Drizzle snapshot and writes migrations under 
 
 For SQLite, Void checks that the migration history applies to a fresh database. If generation fails this check, the previous SQL, snapshots, and journal are restored. If an existing migration fails, repair that unapplied migration first: rerunning generation compares snapshots and does not repair existing SQL. This check does not verify that a migration preserves existing data; review table rebuilds and foreign-key actions carefully.
 
+On D1, generation also keeps [triggers](../../guide/database.md#triggers) in step with your schema:
+
+- A new or changed trigger is written into the migration, after the table SQL. A changed trigger is dropped and recreated under the same name.
+- When a table change rebuilds a table, which drops its triggers, Void drops them first and recreates them after the table SQL. Triggers you didn't declare are recreated from their original SQL.
+- A trigger that earlier migrations already create with the same definition is adopted with one replace, not created twice.
+- If only triggers changed, Void writes a `<timestamp>_triggers.sql` migration.
+- Removing a trigger writes a `DROP TRIGGER` and prints a warning, since `void db migrate` treats it as destructive.
+
 ## `void db status` {#void-db-status}
 
-Show applied and pending migrations locally and on the saved deployment target. Direct Cloudflare PostgreSQL and MySQL projects use `DATABASE_URL` from the current shell for remote status.
+Show applied and pending migrations locally and on the saved deployment target. Direct Cloudflare PostgreSQL and MySQL projects use `DATABASE_URL` from the current shell for remote status. If the system keychain is locked, a linked project warns and shows local status only.
 
 ## `void db reset` {#void-db-reset}
 
@@ -125,7 +133,7 @@ A MySQL `CALL` can return several result sets. Their rows appear together in one
 void db migrate [--remote]
 ```
 
-Apply pending migrations to the local database. To allow a destructive migration, add `-- void:allow-destructive` on its own line in the SQL file.
+Apply pending migrations to the local database. To allow a destructive migration, add `-- void:allow-destructive` on its own line in the SQL file. On D1, dropping and recreating a trigger with the same name in one migration is a replace, not a destructive change. Removing a trigger is destructive. Statements inside a trigger's body run later, not during the migration, so they don't count.
 
 Pass `--remote` to apply pending migrations to the saved target. Hosted projects require a Void login and link. Direct Cloudflare D1 projects use the binding's configured migration directory, table, and pattern. The D1 binding must set `migrations_dir`. Direct PostgreSQL and MySQL projects use the shell `DATABASE_URL`.
 
@@ -180,7 +188,7 @@ NEON_API_KEY=... void db connect --provider neon --name my-app
 void db connect --provider @acme/void-db-provider --region region-id
 ```
 
-The command saves `DATABASE_URL` in `.env`. When authenticated with a linked Void project, it also updates the encrypted deployment URL; pass `--local-only` to skip that sync. `neon` is built in. Other adapters are project dependencies or local modules exporting a `DatabaseProviderAdapter` from `void/database-provider`.
+The command saves `DATABASE_URL` in `.env`. When authenticated with a linked Void project, it also updates the encrypted deployment URL; pass `--local-only` to skip that sync. For a linked project, the saved login is checked before anything is provisioned, and the URL is saved in `.env` before the platform is updated. If that update fails, run `void db set-url` and paste the URL from `.env` instead of provisioning another database. `neon` is built in. Other adapters are project dependencies or local modules exporting a `DatabaseProviderAdapter` from `void/database-provider`.
 
 Provider-created credentials are never printed. For direct Cloudflare deploys, configure the same URL as a protected `DATABASE_URL` in the shell or CI environment that runs deploy.
 

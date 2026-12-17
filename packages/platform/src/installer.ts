@@ -3,10 +3,12 @@ import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'pathslash';
 import {
   isRecord,
+  isHeaderStripProtocol,
   isSandboxDrainProtocol,
   isSourceRevision,
   isUsageProtocolVersion,
 } from './validate.ts';
+import type { PlatformSafetyProtocols } from './validate.ts';
 
 export type PlatformRuntimeArtifact = Readonly<{
   path: string;
@@ -44,6 +46,10 @@ export type PlatformRuntimeManifest = Readonly<{
   /** Can provision and delete managed Flagship apps. */
   flagship?: 1;
   managedWorkflows?: 1;
+  /** The API parses plan catalogs that save project limits such as `maxProjects`. */
+  projectLimits?: 1;
+  /** The API parses plan catalogs that save Sandbox snapshot limits such as `sandboxMaxSnapshots`. */
+  sandboxSnapshotLimits?: 1;
   /** The runtime honours `runtimeLogs: minimal` (PLATFORM_RUNTIME_LOGS). */
   runtimeLogs?: 1;
   storageLocationHint?: 1;
@@ -51,6 +57,10 @@ export type PlatformRuntimeManifest = Readonly<{
   securityAudits?: 1;
   /** The proxy meters the `Images` entrypoint and the API counts its usage. */
   images?: 1;
+  /** The tail Worker serves the outbound network policy (`network.outbound`). */
+  outboundPolicy?: 1;
+  /** The API provisions, cleans up and revokes tokens in per-project Artifacts namespaces. */
+  cloudflareArtifacts?: 1;
   /** Durable deployment Queue payload and PostgreSQL operation journal contract. */
   deploymentExecution?: 1;
   /** Version 2 also invalidates administrator credentials when the account's role changes. */
@@ -68,7 +78,7 @@ export type PlatformRuntimeManifest = Readonly<{
   emailProtocolVersion?: 1;
   database: PlatformRuntimeDatabaseManifest;
   platformVersion: string;
-  safetyProtocols: Readonly<{ sandboxDrain: 0 | 1 | 2 | 3 }>;
+  safetyProtocols: PlatformSafetyProtocols;
   schemaVersion: 2 | 3;
   sourceRevision: string | null;
   /** Queue payload contract shared by the API consumer and trusted producers. */
@@ -109,6 +119,12 @@ export function parsePlatformRuntimeManifest(value: unknown): PlatformRuntimeMan
   if (root.flagship !== undefined && root.flagship !== 1) {
     throw new Error('Unsupported feature flag protocol.');
   }
+  if (root.projectLimits !== undefined && root.projectLimits !== 1) {
+    throw new Error('Unsupported project limit protocol.');
+  }
+  if (root.sandboxSnapshotLimits !== undefined && root.sandboxSnapshotLimits !== 1) {
+    throw new Error('Unsupported Sandbox snapshot limit protocol.');
+  }
   if (root.managedWorkflows !== undefined && root.managedWorkflows !== 1) {
     throw new Error('Unsupported managed Workflow protocol.');
   }
@@ -135,6 +151,12 @@ export function parsePlatformRuntimeManifest(value: unknown): PlatformRuntimeMan
   }
   if (root.images !== undefined && root.images !== 1) {
     throw new Error('Unsupported Cloudflare Images protocol.');
+  }
+  if (root.cloudflareArtifacts !== undefined && root.cloudflareArtifacts !== 1) {
+    throw new Error('Unsupported Cloudflare Artifacts protocol.');
+  }
+  if (root.outboundPolicy !== undefined && root.outboundPolicy !== 1) {
+    throw new Error('Unsupported outbound network policy protocol.');
   }
   if (root.deploymentExecution !== undefined && root.deploymentExecution !== 1) {
     throw new Error('Unsupported deployment execution protocol.');
@@ -256,11 +278,15 @@ export function parsePlatformRuntimeManifest(value: unknown): PlatformRuntimeMan
     artifacts,
     ...(root.flagship === 1 ? { flagship: 1 as const } : {}),
     ...(root.managedWorkflows === 1 ? { managedWorkflows: 1 as const } : {}),
+    ...(root.projectLimits === 1 ? { projectLimits: 1 as const } : {}),
+    ...(root.sandboxSnapshotLimits === 1 ? { sandboxSnapshotLimits: 1 as const } : {}),
     ...(root.appAccessSetup === 1 ? { appAccessSetup: 1 as const } : {}),
     ...(root.storageLocationHint === 1 ? { storageLocationHint: 1 as const } : {}),
     ...(root.runtimeLogs === 1 ? { runtimeLogs: 1 as const } : {}),
     ...(root.securityAudits === 1 ? { securityAudits: 1 as const } : {}),
     ...(root.images === 1 ? { images: 1 as const } : {}),
+    ...(root.outboundPolicy === 1 ? { outboundPolicy: 1 as const } : {}),
+    ...(root.cloudflareArtifacts === 1 ? { cloudflareArtifacts: 1 as const } : {}),
     ...(root.deploymentExecution === 1 ? { deploymentExecution: 1 as const } : {}),
     ...(assets ? { assets } : {}),
     ...(root.authenticationProtocolVersion !== undefined
@@ -294,13 +320,16 @@ export function parsePlatformRuntimeManifest(value: unknown): PlatformRuntimeMan
 
 function parseSafetyProtocols(value: unknown): PlatformRuntimeManifest['safetyProtocols'] {
   if (value === undefined) {
-    return { sandboxDrain: 0 };
+    return { sandboxDrain: 0, headerStrip: 0 };
   }
-  const { sandboxDrain } = record(value, 'runtime manifest safetyProtocols');
+  const { sandboxDrain, headerStrip = 0 } = record(value, 'runtime manifest safetyProtocols');
   if (!isSandboxDrainProtocol(sandboxDrain)) {
     throw new Error('runtime manifest safetyProtocols.sandboxDrain must be 0, 1, 2, or 3');
   }
-  return { sandboxDrain };
+  if (!isHeaderStripProtocol(headerStrip)) {
+    throw new Error('runtime manifest safetyProtocols.headerStrip must be 0 or 1');
+  }
+  return { sandboxDrain, headerStrip };
 }
 
 function usageProtocolVersion(value: unknown): 0 | 1 | 2 {

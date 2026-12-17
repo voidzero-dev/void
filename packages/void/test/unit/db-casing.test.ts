@@ -30,9 +30,15 @@ type DbModule = {
 };
 
 const roots: Array<string> = [];
-// The generated module imports the built runtime env; tests share the source one.
-const builtEnv = JSON.stringify(fileURLToPath(import.meta.resolve('#self/_env')));
-const sourceEnv = JSON.stringify(new URL('../../src/runtime/env/runtime.ts', import.meta.url).href);
+// The generated module imports the built runtime; tests share the source one. A D1 module
+// reaches the env through the session module.
+const builtToSource = [
+  ['#self/_env', '../../src/runtime/env/runtime.ts'],
+  ['#self/runtime/db-session', '../../src/runtime/db/session.ts'],
+].map(([built, source]) => [
+  JSON.stringify(fileURLToPath(import.meta.resolve(built))),
+  JSON.stringify(new URL(source, import.meta.url).href),
+]);
 
 afterEach(() => {
   for (const root of roots.splice(0)) {
@@ -90,8 +96,9 @@ function loadSource(root: string, dialect: Dialect, casing?: DatabaseCasing): st
 /** Load the app's generated `void/db` with drizzle's real drivers. */
 async function loadDb(root: string, dialect: Dialect, casing?: DatabaseCasing) {
   const code = loadSource(root, dialect, casing);
-  expect(code).toContain(builtEnv);
-  writeFileSync(join(root, 'virtual-db.mjs'), code.replace(builtEnv, sourceEnv));
+  const local = builtToSource.reduce((source, [built, own]) => source.replaceAll(built, own), code);
+  expect(local).not.toBe(code);
+  writeFileSync(join(root, 'virtual-db.mjs'), local);
   const module = (await import(
     `${pathToFileURL(join(root, 'virtual-db.mjs')).href}?test=${crypto.randomUUID()}`
   )) as DbModule;

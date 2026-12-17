@@ -1,3 +1,6 @@
+import { cpSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { PGlite } from '@electric-sql/pglite';
 import {
   getPlatformRuntimeDirectory,
@@ -6,7 +9,7 @@ import {
 } from '@void/platform/installer';
 import type { PlatformRuntimeDatabaseManifest } from '@void/platform/installer';
 import { afterEach, describe, expect, it } from 'vite-plus/test';
-import { createTestPostgres } from '../../../../test/postgres.ts';
+import { createTestPostgres, pgQueryConnection } from '../../../../test/postgres.ts';
 import {
   inspectPlatformDatabaseStateConnection,
   preparePlatformDatabaseConnection,
@@ -23,17 +26,17 @@ afterEach(async () => {
 // full `vp run test`, with every PGlite worker busy, the first case passed 5 seconds.
 describe('platform database migrations', { timeout: 20_000 }, () => {
   it.each([
-    { lastMigration: 69, policyMode: 'public' },
-    { lastMigration: 70, policyMode: 'selected' },
+    { version: '1.14.0', lastMigration: 69, policyMode: 'public' },
+    { version: '1.14.0', lastMigration: 70, policyMode: 'selected' },
+    { version: '1.15.0', lastMigration: 71, policyMode: 'public' },
+    { version: '1.15.1', lastMigration: 71, policyMode: 'selected' },
   ])(
-    'upgrades a 1.14.0 source build at migration $lastMigration',
-    async ({ lastMigration, policyMode }) => {
+    'upgrades a $version database at migration $lastMigration',
+    async ({ version, lastMigration, policyMode }) => {
       database = await createTestPostgres();
       const { database: target } = readPlatformRuntimeManifest();
       const directory = getPlatformRuntimeDirectory();
-      const connection = database as unknown as Parameters<
-        typeof preparePlatformDatabaseConnection
-      >[0];
+      const connection = pgQueryConnection(database);
       const migrations = target.migrations.filter(({ index }) => index <= lastMigration);
       const previous = {
         ...target,
@@ -58,7 +61,7 @@ describe('platform database migrations', { timeout: 20_000 }, () => {
         connection,
         directory,
         target,
-        '1.14.0',
+        version,
         true,
       );
       expect(upgrade.appliedMigrations).toBe(target.migrations.length - migrations.length);
@@ -78,9 +81,7 @@ describe('platform database migrations', { timeout: 20_000 }, () => {
     async (version) => {
       database = await createTestPostgres();
       const runtime = readPlatformRuntimeManifest();
-      const connection = database as unknown as Parameters<
-        typeof preparePlatformDatabaseConnection
-      >[0];
+      const connection = pgQueryConnection(database);
       const migrations = runtime.database.migrations.filter((migration) => migration.index < 64);
       const previous = {
         ...runtime.database,
@@ -125,9 +126,7 @@ describe('platform database migrations', { timeout: 20_000 }, () => {
   it('applies and recognizes the complete packaged PostgreSQL schema', async () => {
     database = await createTestPostgres();
     const runtime = readPlatformRuntimeManifest();
-    const connection = database as unknown as Parameters<
-      typeof preparePlatformDatabaseConnection
-    >[0];
+    const connection = pgQueryConnection(database);
 
     const migrated = await preparePlatformDatabaseConnection(
       connection,
@@ -162,9 +161,7 @@ describe('platform database migrations', { timeout: 20_000 }, () => {
   it('applies an attested forward upgrade from an exact schema prefix', async () => {
     database = await createTestPostgres();
     const runtime = readPlatformRuntimeManifest();
-    const connection = database as unknown as Parameters<
-      typeof preparePlatformDatabaseConnection
-    >[0];
+    const connection = pgQueryConnection(database);
     const prefixMigrations = runtime.database.migrations.slice(0, 2);
     const prefixDigest = platformDatabaseSchemaDigest(runtime.database.lineage, prefixMigrations);
     const prefix = {
@@ -199,4 +196,50 @@ describe('platform database migrations', { timeout: 20_000 }, () => {
     expect(migrated.previousSchemaDigest).toBe(prefixDigest);
     expect(migrated.schemaDigest).toBe(runtime.database.schemaDigest);
   }, 30_000);
+
+  it('runs the migration SQL it verified even if the file changes afterwards', async () => {
+    database = await createTestPostgres();
+    const directory = mkdtempSync(join(tmpdir(), 'void-runtime-'));
+    try {
+      cpSync(join(getPlatformRuntimeDirectory(), 'drizzle'), join(directory, 'drizzle'), {
+        recursive: true,
+      });
+      const { database: target } = readPlatformRuntimeManifest();
+      const migrations = target.migrations.slice(0, 1);
+      const first = {
+        ...target,
+        migrations,
+        schemaDigest: platformDatabaseSchemaDigest(target.lineage, migrations),
+      };
+      const db = database;
+      const pg = pgQueryConnection(db);
+      let replaced = false;
+      // The first query comes after the integrity check; replace the file then.
+      const connection = {
+        query: async (sql: string, values?: Array<unknown>) => {
+          if (!replaced) {
+            replaced = true;
+            writeFileSync(
+              join(directory, 'drizzle', `${migrations[0].tag}.sql`),
+              'CREATE TABLE "replaced" ("id" integer)',
+            );
+          }
+          return pg.query(sql, values);
+        },
+      } as unknown as Parameters<typeof preparePlatformDatabaseConnection>[0];
+
+      await preparePlatformDatabaseConnection(connection, directory, first, null, false);
+
+      const tables = await db.query<{ replaced: string | null }>(
+        `SELECT to_regclass('public.replaced')::text AS "replaced"`,
+      );
+      expect(replaced).toBe(true);
+      expect(tables.rows).toEqual([{ replaced: null }]);
+      expect((await inspectPlatformDatabaseStateConnection(connection, first)).schemaDigest).toBe(
+        first.schemaDigest,
+      );
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
 });

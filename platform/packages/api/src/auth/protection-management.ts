@@ -2,7 +2,6 @@ import {
   parsePlatformAccessProtection,
   parsePlatformAdmissionPolicy,
   platformProtectionProofMessage,
-  validatePlatformAdmissionPolicy,
 } from '@void/platform';
 import type { PlatformAccessProtection } from '@void/platform';
 import { eq, isNull, sql } from 'drizzle-orm';
@@ -19,7 +18,6 @@ import {
   AuthenticationConfigurationError,
   guardAuthenticationLifecycleMutation,
   lockAuthSettings,
-  readEnabledLoginConnections,
 } from './configuration.ts';
 import { hmacVerifyState } from './hmac.ts';
 import type { AuthenticationActor } from './management.ts';
@@ -174,13 +172,8 @@ export async function updatePlatformProtection(
         );
       }
     }
-    try {
-      validatePlatformAdmissionPolicy(
-        parsePlatformAdmissionPolicy(settings.admission),
-        (await readEnabledLoginConnections(transaction)).map((entry) => entry.configuration),
-        protection,
-      );
-    } catch {
+    const admission = parsePlatformAdmissionPolicy(settings.admission);
+    if (!protection && admission.mode === 'company' && admission.access) {
       throw new AuthenticationConfigurationError(
         'Change company signup to another verified company login or restricted admission before removing Access protection.',
         'company_admission_requires_protection',

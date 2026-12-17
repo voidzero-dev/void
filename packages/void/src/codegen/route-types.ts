@@ -455,6 +455,7 @@ export function generateRouteTypes(
     '    params: Params;',
     '    query: Record<string, string | Array<string>>;',
     '    url: URL;',
+    '    signal: AbortSignal;',
     '    context: PagePrefetchContext;',
     '  };',
     '  export type PagePrefetch<P extends PagePath | void = void> = (',

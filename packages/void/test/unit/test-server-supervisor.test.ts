@@ -47,7 +47,10 @@ describe.skipIf(process.platform === 'win32')('spawnTestServer', () => {
   });
 
   afterEach(() => {
-    for (const pid of pids.splice(0).filter(isAlive)) {
+    for (const pid of pids.splice(0)) {
+      if (!isAlive(pid)) {
+        continue;
+      }
       process.kill(pid, 'SIGKILL');
     }
     rmSync(dir, { recursive: true, force: true });

@@ -26,7 +26,7 @@ import { securityPlatformSpend, securityProjectSpend, securityScans } from './sc
 
 export { securitySpendMonth };
 
-export const NANO_USD_PER_CENT = 10_000_000;
+const NANO_USD_PER_CENT = 10_000_000;
 export const NANO_USD_PER_USD = 1_000_000_000;
 
 /** Alert thresholds, in percent of a cap (spec §16.3). */
@@ -559,6 +559,13 @@ async function callRefusalReason(
 export type SecurityCallSettlement = Readonly<{
   projectSpentNano: number;
   platformSpentNano: number;
+  /** The scan row after this call (the model proxy's wrap-up check); `null` when it is gone. */
+  scan?: Readonly<{
+    meteredNano: number;
+    reservedNano: number;
+    tokensIn: number;
+    tokensOut: number;
+  }> | null;
 }>;
 
 /**
@@ -580,14 +587,20 @@ export async function settleSecurityModelCall(
   const scanDelta = (input.actualNano ?? input.estimateNano) - input.estimateNano;
   const monthDelta = (input.actualNano ?? input.holdNano) - input.holdNano;
   return db.transaction(async (tx) => {
-    await tx
+    const [scan] = await tx
       .update(securityScans)
       .set({
         tokens_in: sql`${securityScans.tokens_in} + ${input.inputTokens}`,
         tokens_out: sql`${securityScans.tokens_out} + ${input.outputTokens}`,
         metered_nano_usd: sql`GREATEST(0, ${securityScans.metered_nano_usd} + ${scanDelta})`,
       })
-      .where(eq(securityScans.id, input.scanId));
+      .where(eq(securityScans.id, input.scanId))
+      .returning({
+        meteredNano: securityScans.metered_nano_usd,
+        reservedNano: securityScans.reserved_nano_usd,
+        tokensIn: securityScans.tokens_in,
+        tokensOut: securityScans.tokens_out,
+      });
     // A project deleted mid-call has no row left; the platform total still counts.
     const { project, platform } = await changeSpend(
       tx,
@@ -597,7 +610,7 @@ export async function settleSecurityModelCall(
       monthDelta,
       { floor: true },
     );
-    return { projectSpentNano: project ?? 0, platformSpentNano: platform ?? 0 };
+    return { projectSpentNano: project ?? 0, platformSpentNano: platform ?? 0, scan: scan ?? null };
   });
 }
 

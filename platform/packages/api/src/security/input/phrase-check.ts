@@ -82,7 +82,6 @@ function lineAt(offset: number, lineStarts: ReadonlyArray<number>): number {
 function find(
   haystack: string,
   needle: string,
-  original: string,
   lineStarts: ReadonlyArray<number>,
   hits: Array<SecurityPhraseHit>,
   reported: string,
@@ -93,8 +92,8 @@ function find(
     if (at === -1 || hits.length >= MAX_HITS_PER_FILE) {
       return;
     }
-    const before = original.charCodeAt(at - 1);
-    const after = original.charCodeAt(at + needle.length);
+    const before = haystack.charCodeAt(at - 1);
+    const after = haystack.charCodeAt(at + needle.length);
     if (!isWordChar(before) && !isWordChar(after)) {
       hits.push({ phrase: reported, line: lineAt(at, lineStarts) });
     }
@@ -109,16 +108,15 @@ function findReviewerPhrases(text: string): Array<SecurityPhraseHit> {
       lineStarts.push(index + 1);
     }
   }
-  // The phrases are ASCII. When lower-casing changes the length (a few non-ASCII
-  // letters do), offsets would not line up, so that text is matched as written.
-  const lowered = text.toLowerCase();
-  const lower = lowered.length === text.length ? lowered : text;
+  // The phrases are ASCII, so folding only ASCII letters is enough, and it keeps every
+  // offset (and so every line and word edge) the same as in `text`.
+  const lower = text.replaceAll(/[A-Z]+/g, (letters) => letters.toLowerCase());
   const hits: Array<SecurityPhraseHit> = [];
   for (const phrase of SECURITY_REVIEWER_PHRASES) {
-    find(lower, phrase, text, lineStarts, hits, phrase);
+    find(lower, phrase, lineStarts, hits, phrase);
   }
   for (const token of CASE_SENSITIVE_TOKENS) {
-    find(text, token, text, lineStarts, hits, token);
+    find(text, token, lineStarts, hits, token);
   }
   return hits.sort((left, right) => left.line - right.line);
 }

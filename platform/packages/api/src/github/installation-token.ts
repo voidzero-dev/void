@@ -121,9 +121,9 @@ export function generateSourceTarballUrl(repoFullName: string, sha: string): str
  * GitHub lists at most this many changed files for a whole comparison (the first
  * page only). A list this long may be cut, so callers treat it as truncated.
  */
-export const GITHUB_COMPARE_MAX_FILES = 300;
+const GITHUB_COMPARE_MAX_FILES = 300;
 
-export type CommitComparisonFile = Readonly<{
+type CommitComparisonFile = Readonly<{
   filename: string;
   /** `added`, `modified`, `removed`, `renamed`, `copied`, `changed` or `unchanged`. */
   status: string;
@@ -499,12 +499,14 @@ type InstallationAccountResponse = Readonly<{
  * installation has no repositories yet, so the owning account can't be derived
  * from a repo owner. Returns the REAL `{ accountId, login, type }`, or null on
  * any non-ok or malformed response so the caller fails closed rather than
- * persisting/checking a fabricated id.
+ * persisting/checking a fabricated id. `type` is GitHub's account type as sent
+ * (`User`, `Organization`, `Enterprise`, ...); the caller decides which it
+ * supports.
  */
 export async function getInstallationAccount(
   env: ApiEnv['Bindings'],
   installationId: string,
-): Promise<{ accountId: string; login: string; type: 'User' | 'Organization' } | null> {
+): Promise<{ accountId: string; login: string; type: string | undefined } | null> {
   const appJwt = await createAppJwt(env);
   const res = await fetch(
     `${GITHUB_API_BASE}/app/installations/${encodeURIComponent(installationId)}`,
@@ -533,6 +535,6 @@ export async function getInstallationAccount(
   return {
     accountId: String(account.id),
     login: account.login,
-    type: account.type === 'Organization' ? 'Organization' : 'User',
+    type: account.type,
   };
 }

@@ -412,4 +412,79 @@ describe('KV proxy endpoints', () => {
       expect(res.status).toBe(404);
     });
   });
+  describe('REST fallback object URLs', () => {
+    const NAMESPACE_PATH = '/client/v4/accounts/test-account/storage/kv/namespaces/kv-ns-123';
+    const OPERATIONS = [
+      { path: '/kv/get', body: { type: 'text' } },
+      { path: '/kv/put', body: { value: 'v' } },
+      { path: '/kv/delete', body: {} },
+    ] as const;
+
+    // A dot segment survives encodeURIComponent, and URL parsing then removes
+    // it, so the request would reach the namespace itself with the
+    // installation token. DELETE on that URL deletes the whole namespace.
+    it.each(
+      OPERATIONS.flatMap((operation) =>
+        ['.', '..', '\uD800', 'a\uDC00b'].map((key) => ({ ...operation, key })),
+      ),
+    )('refuses the key $key on $path without calling Cloudflare', async ({ path, body, key }) => {
+      const cloudflare = vi.fn(async () => Response.json({ success: true }));
+      globalThis.fetch = asFetchMock(cloudflare);
+
+      const env = createEnv({ 'proj_000000000001:kv:CACHE': 'kv-ns-123' });
+      const res = await worker.fetch(
+        post(path, {
+          ...body,
+          binding: 'CACHE',
+          key,
+          projectId: 'proj_000000000001',
+          aiToken: token,
+        }),
+        env,
+      );
+
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({
+        error:
+          'key must be well-formed Unicode and not empty, "." or ".." when the project has no deployed Worker',
+      });
+      expect(cloudflare).not.toHaveBeenCalled();
+    });
+
+    it.each(
+      OPERATIONS.flatMap((operation) =>
+        [
+          '%2e%2e',
+          '.%2E',
+          '...',
+          '../x',
+          'a/../b',
+          'a/b',
+          '?x#y',
+          String.raw`\..`,
+          'k'.repeat(2048),
+        ].map((key) => ({ ...operation, key })),
+      ),
+    )('keeps $path key $key as one value path segment', async ({ path, body, key }) => {
+      const cloudflare = vi.fn(async () => new Response('v'));
+      globalThis.fetch = asFetchMock(cloudflare);
+
+      const env = createEnv({ 'proj_000000000001:kv:CACHE': 'kv-ns-123' });
+      const res = await worker.fetch(
+        post(path, {
+          ...body,
+          binding: 'CACHE',
+          key,
+          projectId: 'proj_000000000001',
+          aiToken: token,
+        }),
+        env,
+      );
+
+      expect(res.status).toBe(200);
+      expect(cloudflare).toHaveBeenCalledOnce();
+      const [url] = cloudflare.mock.calls[0] as unknown as [string];
+      expect(new URL(url).pathname).toBe(`${NAMESPACE_PATH}/values/${encodeURIComponent(key)}`);
+    });
+  });
 });

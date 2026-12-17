@@ -36,9 +36,16 @@ const browserConfig: VoidConfig = { cloudflare: { browser: { binding: 'BROWSER' 
 const imageRoute =
   'import { OgImageResponse } from "void/image";\nexport const GET = () => new OgImageResponse("");';
 const buildMarker = `node -e "require('node:fs').writeFileSync('built', '')"`;
-const requireBrowserRunSupport = vi.fn(async () => {});
+const requireCapability = vi.fn(async (_capability: string, _unavailable: string) => {});
 const requireFlagsSupport = vi.fn(async () => {});
-const requireImagesSupport = vi.fn(async () => {});
+/** A platform that lacks one capability, so the deploy throws the support table's own message. */
+function lackCapability(missing: string): void {
+  requireCapability.mockImplementation(async (capability, unavailable) => {
+    if (capability === missing) {
+      throw new Error(unavailable);
+    }
+  });
+}
 const createPrerenderToken = vi.fn(async () => {
   throw new Error('Prerender started before the platform capability check');
 });
@@ -47,9 +54,8 @@ const provisionDatabase = vi.fn(async () => ({ ok: true }));
 const preflight = vi.fn(async () => ({ needed: [], skipped: 0 }));
 const client = {
   preflight,
-  requireBrowserRunSupport,
+  requireCapability,
   requireFlagsSupport,
-  requireImagesSupport,
   createPrerenderToken,
   getResources,
   provisionDatabase,
@@ -64,9 +70,8 @@ let root: string;
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'void-managed-browser-'));
   upload.mockClear();
-  requireBrowserRunSupport.mockReset();
+  requireCapability.mockReset();
   requireFlagsSupport.mockReset();
-  requireImagesSupport.mockReset();
   createPrerenderToken.mockClear();
   getResources.mockClear();
   provisionDatabase.mockClear();
@@ -122,7 +127,7 @@ async function deployedManifest(
 }
 
 describe.each([
-  { capability: 'Browser Run', importPath: 'void/image', check: requireBrowserRunSupport },
+  { capability: 'Browser Run', importPath: 'void/image', check: requireCapability },
   { capability: 'Flagship', importPath: 'void/flags', check: requireFlagsSupport },
 ])('$capability readiness in native managed deployments', ({ importPath, check }) => {
   const worker = {
@@ -243,9 +248,9 @@ describe.each(['void', 'framework'] as const)('managed deployment of a %s app', 
   });
 
   it('stops before uploading when the platform does not support Browser Run', async () => {
-    requireBrowserRunSupport.mockRejectedValue(new Error('does not support Browser Run'));
+    lackCapability('browserRun');
     await expect(deployedManifest(kind, {}, imageRoute)).rejects.toThrow(
-      'does not support Browser Run',
+      'This Void platform does not support Browser Run, which void/image renders with.',
     );
     expect(upload).not.toHaveBeenCalled();
   });
@@ -254,7 +259,7 @@ describe.each(['void', 'framework'] as const)('managed deployment of a %s app', 
     await deployedManifest(kind, {});
     upload.mockClear();
     await deployedManifest(kind, { inference: { bindings: { browser: false } } }, imageRoute);
-    expect(requireBrowserRunSupport).not.toHaveBeenCalled();
+    expect(requireCapability).not.toHaveBeenCalled();
   });
 
   it('keeps an R2 location hint alongside Browser Run', async () => {
@@ -276,11 +281,11 @@ describe.each(['void', 'framework'] as const)('managed %s deployment with Images
       cloudflare: { images: { binding: 'IMAGES' } },
     });
     expect(manifest).toMatchObject({ version: 9, bindings: { images: 'IMAGES' } });
-    expect(requireImagesSupport).toHaveBeenCalledOnce();
+    expect(requireCapability).toHaveBeenCalledExactlyOnceWith('images', expect.any(String));
   });
 
   it('stops before building when the platform does not enable Images', async () => {
-    requireImagesSupport.mockRejectedValue(new Error('does not enable Cloudflare Images'));
+    lackCapability('images');
     await expect(
       deployedManifest(
         kind,
@@ -288,7 +293,7 @@ describe.each(['void', 'framework'] as const)('managed %s deployment with Images
         undefined,
         false,
       ),
-    ).rejects.toThrow('does not enable Cloudflare Images');
+    ).rejects.toThrow('This Void platform does not enable Cloudflare Images');
     expect(existsSync(join(root, 'built'))).toBe(false);
     expect(upload).not.toHaveBeenCalled();
   });
@@ -310,6 +315,49 @@ describe.each(['void', 'framework'] as const)('managed %s deployment with Images
   it('does not ask the platform about Images for an app without the binding', async () => {
     const manifest = await deployedManifest(kind, browserConfig);
     expect(manifest.bindings).not.toHaveProperty('images');
-    expect(requireImagesSupport).not.toHaveBeenCalled();
+    expect(requireCapability).not.toHaveBeenCalledWith('images', expect.anything());
+  });
+});
+
+// Artifacts requires manifest v11, so platforms without per-project namespaces refuse the app.
+describe.each(['void', 'framework'] as const)('managed %s deployment with Artifacts', (kind) => {
+  const artifactsConfig: VoidConfig = {
+    cloudflare: {
+      artifacts: [
+        { binding: 'ARTIFACTS', namespace: 'default' },
+        { binding: 'TEMPLATES', namespace: 'templates' },
+      ],
+    },
+  };
+
+  it('sends each configured binding in manifest v11', async () => {
+    const manifest = await deployedManifest(kind, artifactsConfig);
+    expect(manifest).toMatchObject({
+      version: 11,
+      bindings: { artifacts: ['ARTIFACTS', 'TEMPLATES'] },
+    });
+    expect(validateManifestShape(manifest)).toBeNull();
+    expect(requireCapability).toHaveBeenCalledExactlyOnceWith('artifacts', expect.any(String));
+  });
+
+  it('stops before building when the platform does not enable Artifacts', async () => {
+    lackCapability('artifacts');
+    await expect(
+      deployedManifest(
+        kind,
+        { ...artifactsConfig, inference: { build: buildMarker } },
+        undefined,
+        false,
+      ),
+    ).rejects.toThrow('void platform upgrade --artifacts');
+    expect(existsSync(join(root, 'built'))).toBe(false);
+    expect(upload).not.toHaveBeenCalled();
+  });
+
+  it('does not ask the platform about Artifacts for an app without the binding', async () => {
+    const manifest = await deployedManifest(kind, browserConfig);
+    expect(manifest.bindings).not.toHaveProperty('artifacts');
+    expect(manifest.version).toBeLessThan(11);
+    expect(requireCapability).not.toHaveBeenCalledWith('artifacts', expect.anything());
   });
 });

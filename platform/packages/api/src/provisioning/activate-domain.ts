@@ -2,7 +2,7 @@ import { sql as drizzleSql } from 'drizzle-orm';
 import { getDomain, getProject, updateDomainStatus, updateDomainVerificationData } from '../db.ts';
 import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
-import { projectRouteKey } from '../routing.ts';
+import { domainRouteKey, projectRouteKey } from '../routing.ts';
 import type { DomainVerificationData } from '../schema.ts';
 import type { Domain, Project } from '../types.ts';
 import { ZeroTrustUnavailableError } from '../zero-trust/errors.ts';
@@ -133,7 +133,7 @@ export async function tryActivateDomain(
         }
         throw error;
       }
-      await env.ROUTING.put(`domain:${lockedDomain.hostname}`, published);
+      await env.ROUTING.put(domainRouteKey(lockedDomain.hostname), published);
       await updateDomainStatus(tx, lockedDomain.id, 'active');
       activated = true;
       domain.status = 'active';

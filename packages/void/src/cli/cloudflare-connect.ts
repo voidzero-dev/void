@@ -1,11 +1,12 @@
 import { existsSync } from 'node:fs';
 import { basename, join } from 'pathslash';
+import { chooseCloudflareAccount, cloudflareAccountListNote } from './cloudflare-account-picker.ts';
 import {
   createBundledCloudflareAuthRunner,
   ensureCloudflareAuthentication,
 } from './cloudflare-auth.ts';
 import type { CloudflareAccount } from './cloudflare-auth.ts';
-import { log, isCancel, select } from './interactive-prompts.ts';
+import { log } from './interactive-prompts.ts';
 import {
   LATEST_KNOWN_COMPAT_DATE,
   readRootWranglerConfig,
@@ -46,46 +47,32 @@ export async function connectCloudflare(
       'connect: Found wrangler.toml. Convert it to wrangler.jsonc with the same settings before connecting to Cloudflare.',
     );
   }
-  const { accounts } = await ensureCloudflareAuthentication({
+  const session = await ensureCloudflareAuthentication({
     interactive,
     requireAccounts: true,
     runWrangler: createBundledCloudflareAuthRunner(root),
     configPath: existingConfigPath,
   });
-  let account = accounts.find((entry) => entry.id === pinnedAccount);
-  if (pinnedAccount && !account) {
+  if (pinnedAccount && !session.accounts.some((entry) => entry.id === pinnedAccount)) {
     throw new Error(
-      `connect: The signed-in Cloudflare session cannot access account ${pinnedAccount}.`,
+      `connect: The signed-in Cloudflare session cannot access account ${pinnedAccount}. ${cloudflareAccountListNote(session)}`,
     );
   }
-  if (!account && accounts.length === 1) {
-    account = accounts[0];
-  }
-  if (!account) {
-    if (!interactive) {
-      throw new Error(
-        'connect: Multiple Cloudflare accounts are available. Set CLOUDFLARE_ACCOUNT_ID.',
+  const account = await chooseCloudflareAccount({
+    session,
+    pinnedAccountId: pinnedAccount,
+    interactive,
+    multipleAccountsMessage:
+      'connect: Multiple Cloudflare accounts are available. Set CLOUDFLARE_ACCOUNT_ID.',
+    cancelledMessage: 'connect: Cloudflare account selection was cancelled.',
+    save: (chosen) => {
+      const written = writeProvisionedWranglerConfig(
+        root,
+        { accountId: chosen.id, compatibilityDate },
+        existingConfigPath ? { configPath: existingConfigPath } : undefined,
       );
-    }
-    const id = await select({
-      message: 'Choose a Cloudflare account:',
-      initialValue: accounts[0]?.id,
-      options: accounts.map((entry) => ({ value: entry.id, label: entry.name, hint: entry.id })),
-    });
-    if (isCancel(id)) {
-      throw new Error('connect: Cloudflare account selection was cancelled.');
-    }
-    account = accounts.find((entry) => entry.id === id);
-  }
-  if (!account) {
-    throw new Error('connect: No Cloudflare account was selected.');
-  }
-  const written = writeProvisionedWranglerConfig(
-    root,
-    { accountId: account.id, compatibilityDate },
-    existingConfigPath ? { configPath: existingConfigPath } : undefined,
-  );
-  log.info(`${basename(written.configPath)} is ready for Cloudflare deployment`);
-  log.step(`Configured Cloudflare account: ${account.name}`);
+      log.info(`${basename(written.configPath)} is ready for Cloudflare deployment`);
+    },
+  });
   return account;
 }

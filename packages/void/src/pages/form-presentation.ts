@@ -14,7 +14,7 @@ export type FormSubmitOptions = Omit<VisitOptions, 'method' | 'data'> & {
   data?: Record<string, unknown>;
 };
 /** Submission state that `useForm()` and `useIslandForm()` report in every adapter. */
-export type FormStatus = {
+type FormStatus = {
   readonly error: VoidActionError | null;
   readonly pending: boolean;
   readonly hasChanges: boolean;
@@ -88,9 +88,11 @@ type FormFields<TData, TErrors, TEditing extends FormEditing> = [TEditing] exten
  * The `useForm()` contract every adapter shares. Field names are typed from the action body.
  * Adapters add their submit methods.
  */
-export type FormState<TData, TEditing extends FormEditing> = FormStatus &
+export type FormState<TData, TEditing extends FormEditing, TResult = unknown> = FormStatus &
   FormFields<TData, FormErrors<TData>, TEditing> &
   Readonly<{
+    /** The last successful submission's result, or undefined when the action refreshed the page. */
+    readonly result: TResult | undefined;
     reset(options: FormResetOptions, ...fields: ReadonlyArray<keyof TData & string>): void;
     reset(...fields: ReadonlyArray<keyof TData & string>): void;
     setError(field: FormFieldPath<TData>, message: string): void;

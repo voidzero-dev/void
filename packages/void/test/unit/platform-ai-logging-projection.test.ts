@@ -5,6 +5,7 @@ import {
 } from '@void/platform/ai-logging';
 import { getPlatformRuntimeDirectory, readPlatformRuntimeManifest } from '@void/platform/installer';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import { pgQueryConnection } from '../../../../test/postgres.ts';
 import {
   projectPlatformAiLoggingConnection,
   publishInstallationAiLogging,
@@ -92,7 +93,7 @@ function changeBeforeLock(client: QueryConnection, change: string) {
 beforeAll(async () => {
   database = new PGlite();
   await database.waitReady;
-  connection = database as unknown as QueryConnection;
+  connection = pgQueryConnection(database);
   const runtime = readPlatformRuntimeManifest();
   await preparePlatformDatabaseConnection(
     connection,
@@ -119,7 +120,7 @@ describe('installer AI logging projection', () => {
     try {
       const { kv, calls } = memoryKv();
       await expect(
-        projectPlatformAiLoggingConnection(empty as unknown as QueryConnection, kv),
+        projectPlatformAiLoggingConnection(pgQueryConnection(empty), kv),
       ).resolves.toEqual({ skipped: true });
       expect(calls).toEqual([]);
     } finally {
@@ -141,7 +142,7 @@ describe('installer AI logging projection', () => {
       INSERT INTO project_ai_logging (project_id, mode) VALUES
         ('p-override', 'off'), ('p-wins', 'full'), ('p-deleting', 'off');
       INSERT INTO platform_settings (key, value) VALUES
-        ('plans:ai-logging', '{"modes":{"pro":"metadata","custom":"off"},"publish":null}');
+        ('plans:ai-logging', '{"modes":{"pro":"metadata","standard":"off","custom":"full"},"publish":null}');
     `);
     const { kv, store, expirations } = memoryKv({
       'ai-logging:p-stale': { value: 'off', metadata: { mode: 'off', at: 1 } },
@@ -167,7 +168,7 @@ describe('installer AI logging projection', () => {
       'ai-logging:p-override': { value: 'off', metadata: { mode: 'off', at: NOW } },
       'ai-logging:p-plan': { value: 'metadata', metadata: { mode: 'metadata', at: NOW } },
       'ai-logging:p-wins': { value: 'full', metadata: { mode: 'full', at: NOW } },
-      // A plan ID missing from the catalog follows the default plan (custom on installs).
+      // A plan ID missing from the catalog follows the default plan (standard on installs).
       'ai-logging:p-legacy': { value: 'off', metadata: { mode: 'off', at: NOW } },
       // Too young to call an orphan: its create transaction may still commit.
       'ai-logging:p-just-created': {

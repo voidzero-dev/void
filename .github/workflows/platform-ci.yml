@@ -15,6 +15,10 @@ on:
       - '.github/scripts/schema-compat-tests.ts'
       - '.github/scripts/postgres-concurrency-tests.ts'
   workflow_call:
+    outputs:
+      baseline:
+        description: Last successful production SHA tested against the new schema
+        value: ${{ jobs.production-baseline.outputs.baseline }}
     inputs:
       require-schema-compat:
         description: Run the production schema-compatibility guard. The production deploy sets this for every trigger.
@@ -47,11 +51,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: voidzero-dev/setup-vp@1b32467adbe183473499fd9d5d372c3ed9641754 # v1.18.0
+      - uses: voidzero-dev/setup-vp@3496cbd4e491436c9ab28d631857a07692cf5a74 # v1.23.0
         with:
           cache: true
           node-version-file: .node-version
-      - run: vp install
       - run: vp run --filter ./platform/packages/security-scanner build
       - name: Build Engine A scanner image
         run: docker build --platform linux/amd64 --tag void-scanner-claude:ci --file platform/packages/security-scanner/image/Dockerfile.claude .
@@ -76,7 +79,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: voidzero-dev/setup-vp@1b32467adbe183473499fd9d5d372c3ed9641754 # v1.18.0
+      - uses: voidzero-dev/setup-vp@3496cbd4e491436c9ab28d631857a07692cf5a74 # v1.23.0
         with:
           cache: true
           node-version-file: .node-version
@@ -92,30 +95,38 @@ jobs:
       - run: vp run check:sdk
 
   test:
+    name: test (${{ matrix.project }}${{ matrix.shard && format(', {0}', matrix.shard) || '' }})
     runs-on: ${{ github.repository == 'voidzero-dev/void' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-latest' }}
     permissions:
       contents: read
     strategy:
       fail-fast: false
       matrix:
-        project: [platform-unit, platform-api-integration]
+        include:
+          - project: platform-unit
+          - { project: platform-api-integration, shard: '1/3' }
+          - { project: platform-api-integration, shard: '2/3' }
+          - { project: platform-api-integration, shard: '3/3' }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: voidzero-dev/setup-vp@1b32467adbe183473499fd9d5d372c3ed9641754 # v1.18.0
+      - uses: voidzero-dev/setup-vp@3496cbd4e491436c9ab28d631857a07692cf5a74 # v1.23.0
         with:
           cache: true
           node-version-file: .node-version
       - name: Install Chromium for native API forms
         if: ${{ startsWith(matrix.project, 'platform-api-integration') && github.repository == 'voidzero-dev/void' }}
-        run: vp exec playwright install chromium
+        run: vp exec playwright install --only-shell chromium
       - name: Install Chromium and system dependencies for native API forms
         if: ${{ startsWith(matrix.project, 'platform-api-integration') && github.repository != 'voidzero-dev/void' }}
-        run: vp exec playwright install --with-deps chromium
+        run: vp exec playwright install --with-deps --only-shell chromium
       - run: vp run build
       - run: vp run --filter './platform/packages/**' build
-      - run: vp test run --project '${{ matrix.project }}*'
+      - run: vp test run --project 'platform-unit*'
+        if: matrix.project == 'platform-unit'
+      - run: vp test run --project 'platform-api-integration*' --shard=${{ matrix.shard }}
+        if: matrix.project == 'platform-api-integration'
 
   postgres-concurrency:
     runs-on: ${{ github.repository == 'voidzero-dev/void' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-latest' }}
@@ -146,7 +157,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: voidzero-dev/setup-vp@1b32467adbe183473499fd9d5d372c3ed9641754 # v1.18.0
+      - uses: voidzero-dev/setup-vp@3496cbd4e491436c9ab28d631857a07692cf5a74 # v1.23.0
         with:
           cache: true
           node-version-file: .node-version
@@ -161,18 +172,48 @@ jobs:
 
   # Upgrade a populated previous schema, then run that immutable runtime's tests.
   # The prod branch can already be the candidate, so never use it as the baseline.
-  schema-compat:
+  # Keep both checkouts side by side so each revision only needs one install.
+  production-baseline:
+    outputs:
+      baseline: ${{ steps.baseline.outputs.sha }}
     if: >-
       ${{ inputs.require-schema-compat || (github.event_name == 'pull_request'
       && (github.repository == 'voidzero-dev/void' || vars.VOID_PLATFORM_PRODUCTION_REF != '')) }}
     runs-on: ${{ github.repository == 'voidzero-dev/void' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-latest' }}
-    timeout-minutes: 20
     permissions:
       contents: read
       deployments: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: voidzero-dev/setup-vp@3496cbd4e491436c9ab28d631857a07692cf5a74 # v1.23.0
+        with:
+          run-install: false
+          cache: false
+          node-version-file: .node-version
+      - id: baseline
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PRODUCTION_REF: ${{ vars.VOID_PLATFORM_PRODUCTION_REF }}
+          PRODUCTION_ENVIRONMENT: ${{ vars.VOID_PLATFORM_PRODUCTION_ENV || 'Prod' }}
+        run: node .github/scripts/production-baseline.ts
+
+  schema-compat:
+    needs: production-baseline
+    name: schema-compat (${{ matrix.shard }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # Split the production baseline across more databases on the staging path.
+        shard: >-
+          ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+            fromJSON('["1/6","2/6","3/6","4/6","5/6","6/6"]') || fromJSON('["1/3","2/3","3/3"]') }}
+    runs-on: ${{ github.repository == 'voidzero-dev/void' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-latest' }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
     env:
-      PRODUCTION_REF: ${{ vars.VOID_PLATFORM_PRODUCTION_REF }}
-      PRODUCTION_ENVIRONMENT: ${{ vars.VOID_PLATFORM_PRODUCTION_ENV || 'Prod' }}
       POSTGRES_USER: void_ci
       POSTGRES_PASSWORD: void_ci_pass
       POSTGRES_DB: void_schema_compat
@@ -192,70 +233,64 @@ jobs:
           --health-interval=5s
           --health-timeout=5s
           --health-retries=5
+    # Both revisions share one pnpm store. Restore caches but never save the mixed store.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          path: candidate
           persist-credentials: false
-      - uses: voidzero-dev/setup-vp@1b32467adbe183473499fd9d5d372c3ed9641754 # v1.18.0
+      - uses: voidzero-dev/setup-vp@3496cbd4e491436c9ab28d631857a07692cf5a74 # v1.23.0
         with:
+          working-directory: candidate
           cache: true
+          cache-save: false
           node-version-file: .node-version
-      - name: Resolve the immutable deployed runtime
-        id: baseline
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
+      - name: Copy the candidate's compatibility runner
+        working-directory: candidate
         run: |
-          node .github/scripts/production-baseline.ts
           cp .github/scripts/schema-fixture.mjs "$RUNNER_TEMP/void-schema-fixture.mjs"
           cp .github/scripts/schema-compat-tests.ts "$RUNNER_TEMP/void-schema-compat-tests.ts"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ steps.baseline.outputs.sha }}
+          ref: ${{ needs.production-baseline.outputs.baseline }}
+          path: deployed
           persist-credentials: false
       - name: Require platform code in the deployed revision
-        run: test -d platform/packages/api
-      - uses: voidzero-dev/setup-vp@1b32467adbe183473499fd9d5d372c3ed9641754 # v1.18.0
+        run: test -d deployed/platform/packages/api
+      - uses: voidzero-dev/setup-vp@3496cbd4e491436c9ab28d631857a07692cf5a74 # v1.23.0
         with:
+          working-directory: deployed
           cache: true
+          cache-save: false
           node-version-file: .node-version
       - name: Create and populate the previous schema
+        working-directory: deployed
         run: |
           vp run --filter @voidcloud/api migrate
           node "$RUNNER_TEMP/void-schema-fixture.mjs" seed
         env:
           DATABASE_URL: ${{ env.COMPAT_DATABASE_URL }}
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - uses: voidzero-dev/setup-vp@1b32467adbe183473499fd9d5d372c3ed9641754 # v1.18.0
-        with:
-          cache: true
-          node-version-file: .node-version
       - name: Upgrade the populated database and verify preserved data
+        working-directory: candidate
         run: |
           vp run --filter @voidcloud/api migrate
           node "$RUNNER_TEMP/void-schema-fixture.mjs" verify
         env:
           DATABASE_URL: ${{ env.COMPAT_DATABASE_URL }}
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ steps.baseline.outputs.sha }}
-          persist-credentials: false
-      - uses: voidzero-dev/setup-vp@1b32467adbe183473499fd9d5d372c3ed9641754 # v1.18.0
-        with:
-          cache: true
-          node-version-file: .node-version
       - name: Install Chromium for deployed runtime API forms
         if: ${{ github.repository == 'voidzero-dev/void' }}
-        run: vp exec playwright install chromium
+        working-directory: deployed
+        run: vp exec playwright install --only-shell chromium
       - name: Install Chromium and system dependencies for deployed runtime API forms
         if: ${{ github.repository != 'voidzero-dev/void' }}
-        run: vp exec playwright install --with-deps chromium
+        working-directory: deployed
+        run: vp exec playwright install --with-deps --only-shell chromium
       - name: Run the deployed runtime against the upgraded schema
+        working-directory: deployed
         run: |
           vp run build
           vp run --filter './platform/packages/**' build
           node "$RUNNER_TEMP/void-schema-compat-tests.ts"
         env:
           COMPAT_DATABASE_URL: ${{ env.COMPAT_DATABASE_URL }}
+          COMPAT_SHARD: ${{ matrix.shard }}

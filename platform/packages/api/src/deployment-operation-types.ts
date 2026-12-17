@@ -4,6 +4,8 @@ export type DeploymentInput = {
   body: Record<string, unknown>;
   /** `size` is absent on inputs staged before it was recorded. */
   modules: Array<{ name: string; key: string; digest: string; type: string; size?: number }>;
+  /** The deployment's original sources, in the module store; never sent to Cloudflare. */
+  originalSources?: { key: string; digest: string; size: number };
   credentialId?: string;
   oauthApproval?: string;
 };

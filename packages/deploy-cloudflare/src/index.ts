@@ -20,6 +20,7 @@ export {
 } from './config.ts';
 export {
   executeCloudflareDeploy,
+  isWorkerNotFound,
   type CloudflareCommandResult,
   type CloudflareCommandRunner,
   type CloudflareDeployExecution,
@@ -49,6 +50,7 @@ export {
   extractWorkersDevSubdomain,
   normalizeReadinessAccessOrigin,
   normalizeWorkersDevSubdomain,
+  cloudflareWorkerSettingsFromSnapshot,
   parseCloudflareVersionMessage,
   readCloudflareTriggerConfig,
   stabilizeCloudflareVersionTriggers,

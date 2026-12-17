@@ -1,10 +1,12 @@
 import { DurableObject as CloudflareDurableObject } from 'cloudflare:workers';
 import type { StandardSchemaV1 } from '../../standard-schema.ts';
 import type { VoidAuthEnv, VoidAuthRuntimeOptions } from '../auth/better-auth-shared.ts';
-import { authContext } from '../auth/index.ts';
 import type { AuthState, AuthUser } from '../auth/index.ts';
+import { FORWARDED_SESSION_HEADER, requestSessionCookies } from '../auth/response.ts';
+import { withAuthState } from '../auth/state.ts';
 import { withRuntimeEnv } from '../env/runtime.ts';
 import type { CloudEnv } from '../handler/index.ts';
+import { HEARTBEAT_PING, HEARTBEAT_PONG } from './heartbeat.ts';
 import type {
   AnyWebSocketDefinition,
   RoomActionContext,
@@ -79,9 +81,8 @@ type StoredConnection = {
   state?: unknown;
 };
 
-type RoomRouteMatch = { matched: boolean; params: Record<string, string> };
-
-function matchRoute(pattern: string, pathname: string): RoomRouteMatch {
+/** The raw params of `pathname`, or `null` when it doesn't match `pattern`. */
+function matchRoute(pattern: string, pathname: string): Record<string, string> | null {
   const patternSegments = pattern.split('/').filter(Boolean);
   const pathSegments = pathname.split('/').filter(Boolean);
   const params: Record<string, string> = {};
@@ -92,39 +93,48 @@ function matchRoute(pattern: string, pathname: string): RoomRouteMatch {
     const pathSegment = pathSegments[i];
 
     if (patternSegment === '*') {
-      return { matched: true, params };
+      return params;
     }
 
     if (patternSegment.endsWith('{.+}') && patternSegment.startsWith(':')) {
-      params[patternSegment.slice(1, -4)] = decodeURIComponent(pathSegments.slice(i).join('/'));
-      return { matched: true, params };
+      params[patternSegment.slice(1, -4)] = pathSegments.slice(i).join('/');
+      return params;
     }
 
     if (pathSegment === null || pathSegment === undefined) {
-      return { matched: false, params: {} };
+      return null;
     }
 
     if (patternSegment.startsWith(':')) {
-      params[patternSegment.slice(1)] = decodeURIComponent(pathSegment);
+      params[patternSegment.slice(1)] = pathSegment;
       continue;
     }
 
     if (patternSegment !== pathSegment) {
-      return { matched: false, params: {} };
+      return null;
     }
   }
 
-  if (i !== pathSegments.length) {
-    return { matched: false, params: {} };
-  }
-
-  return { matched: true, params };
+  return i === pathSegments.length ? params : null;
 }
 
-function getRouteMatch(request: Request, route: WebSocketRouteMeta): Record<string, string> | null {
+/**
+ * The decoded params of `request`, `{}` when it doesn't match `route`, or `null` when a
+ * param holds a malformed percent escape, which can't name an instance.
+ */
+function getRouteParams(
+  request: Request,
+  route: WebSocketRouteMeta,
+): Record<string, string> | null {
   const { pathname } = new URL(request.url);
-  const match = matchRoute(route.pattern, pathname);
-  return match.matched ? match.params : null;
+  const params = matchRoute(route.pattern, pathname) ?? {};
+  try {
+    return Object.fromEntries(
+      Object.entries(params).map(([name, value]) => [name, decodeURIComponent(value)]),
+    );
+  } catch {
+    return null;
+  }
 }
 
 export function buildWebSocketInstanceId(
@@ -195,32 +205,29 @@ export function __getWebSocketRoute(pattern: string): WebSocketRouteMeta | undef
   return webSocketRoutes.get(canonicalWebSocketPattern(pattern));
 }
 
-async function serializeServerEvent(schema: StandardSchemaV1, event: unknown): Promise<string> {
+/** A validated server event as a frame: bytes go out as a binary frame, anything else as JSON text. */
+async function serializeServerEvent(
+  schema: StandardSchemaV1,
+  event: unknown,
+): Promise<string | Uint8Array> {
   const result = await schema['~standard'].validate(event);
   if (result.issues) {
     throw new Error(
       `ws: Message validation failed: ${result.issues.map((issue) => issue.message).join('; ')}.`,
     );
   }
-  return JSON.stringify(result.value);
+  return result.value instanceof Uint8Array ? result.value : JSON.stringify(result.value);
 }
 
-function parseIncomingMessage(message: string | ArrayBuffer | ArrayBufferView): string {
-  if (typeof message === 'string') {
-    return message;
-  }
-  if (message instanceof ArrayBuffer) {
-    return new TextDecoder().decode(message);
-  }
-  return new TextDecoder().decode(
-    message.buffer.slice(message.byteOffset, message.byteOffset + message.byteLength),
-  );
+/** The bytes of a binary frame, for a client schema that accepts `Uint8Array`. */
+function frameBytes(message: ArrayBuffer | ArrayBufferView): Uint8Array {
+  return message instanceof ArrayBuffer
+    ? new Uint8Array(message)
+    : new Uint8Array(message.buffer, message.byteOffset, message.byteLength);
 }
 
-function withAuthState<T>(stored: StoredConnection, fn: () => Promise<T> | T): Promise<T> {
-  return Promise.resolve(
-    authContext.run({ user: stored.user, state: stored.authState ?? null }, fn),
-  );
+function withConnectionAuth<T>(stored: StoredConnection, fn: () => Promise<T> | T): Promise<T> {
+  return Promise.resolve(withAuthState({ user: stored.user, state: stored.authState ?? null }, fn));
 }
 
 function getStoredConnection(webSocket: WebSocket): StoredConnection {
@@ -295,8 +302,9 @@ function createRoomController<ServerEvent>(
     async broadcast(event, excludeIds = []) {
       const payload = await serializeServerEvent(serverSchema, event);
       for (const socket of state.getWebSockets()) {
-        const stored = getStoredConnection(socket);
-        if (excludeIds.includes(stored.id)) {
+        // workerd keeps a closing socket in getWebSockets() (the one in onClose, or one this
+        // room just closed), and send() throws on it. It has left the room, so skip it.
+        if (socket.readyState !== 1 || excludeIds.includes(getStoredConnection(socket).id)) {
           continue;
         }
         socket.send(payload);
@@ -368,30 +376,42 @@ export function createWebSocketDurableObject(
       // Every other method stays `#`-private so it never joins that RPC surface.
       super(state, env);
       this.state = state;
+      // connect() pings to find a half-open socket. The runtime answers without waking the
+      // room, so neither onMessage nor the client schema ever sees the ping.
+      state.setWebSocketAutoResponse(
+        new WebSocketRequestResponsePair(HEARTBEAT_PING, HEARTBEAT_PONG),
+      );
     }
 
     fetch(request: Request): Promise<Response> {
-      return withRuntimeEnv(this.env, () => this.#handleFetch(request));
+      return withRuntimeEnv(this.env, () => this.#handleFetch(request), this.state);
     }
 
     async __voidRoomAction(request: RoomActionRequest): Promise<unknown> {
-      return withRuntimeEnv(this.env, () => {
-        const actions = definition.__kind === 'room' ? definition.actions : undefined;
-        const action =
-          actions && Object.hasOwn(actions, request.name) ? actions[request.name] : undefined;
-        if (typeof action !== 'function') {
-          throw new Error(`ws: Unknown room action "${request.name}".`);
-        }
-        const context: RoomActionContext = {
-          id: request.id,
-          params: request.params,
-          env: this.env as CloudEnv['Bindings'],
-          storage: this.state.storage,
-          room: createRoomController<unknown>(this.state, definition.messages.server),
-        };
-        const handler = action as (context: RoomActionContext, ...args: Array<unknown>) => unknown;
-        return handler(context, ...request.args);
-      });
+      return withRuntimeEnv(
+        this.env,
+        () => {
+          const actions = definition.__kind === 'room' ? definition.actions : undefined;
+          const action =
+            actions && Object.hasOwn(actions, request.name) ? actions[request.name] : undefined;
+          if (typeof action !== 'function') {
+            throw new Error(`ws: Unknown room action "${request.name}".`);
+          }
+          const context: RoomActionContext = {
+            id: request.id,
+            params: request.params,
+            env: this.env as CloudEnv['Bindings'],
+            storage: this.state.storage,
+            room: createRoomController<unknown>(this.state, definition.messages.server),
+          };
+          const handler = action as (
+            context: RoomActionContext,
+            ...args: Array<unknown>
+          ) => unknown;
+          return handler(context, ...request.args);
+        },
+        this.state,
+      );
     }
 
     #context(
@@ -403,8 +423,16 @@ export function createWebSocketDurableObject(
     }
 
     async #handleFetch(request: Request): Promise<Response> {
-      const params = getRouteMatch(request, route) ?? {};
+      // forwardWebSocketRequest has already turned away a malformed path.
+      const params = getRouteParams(request, route) ?? {};
       const roomId = buildWebSocketInstanceId(instanceRoute, params);
+      // Only forwardWebSocketRequest sets this header, after stripping any copy a client sent.
+      // Hooks see the request as the client sent it.
+      const forwarded = request.headers.get(FORWARDED_SESSION_HEADER);
+      request = withSessionHeader(request, undefined);
+      if (forwarded) {
+        requestSessionCookies.set(request, forwarded);
+      }
       const resolved =
         authRuntime && resolveAuthState
           ? await resolveAuthState(request, this.env, authRuntime)
@@ -429,7 +457,7 @@ export function createWebSocketDurableObject(
         setStoredConnection(server, stored);
 
         const beforeConnectCtx = this.#context(request, server, stored);
-        const decision = await withAuthState(stored, () =>
+        const decision = await withConnectionAuth(stored, () =>
           definition.onBeforeConnect?.(beforeConnectCtx as never),
         );
         if (decision instanceof Response) {
@@ -439,7 +467,7 @@ export function createWebSocketDurableObject(
         this.state.acceptWebSocket(server);
 
         const connectCtx = this.#context(request, server, stored);
-        await withAuthState(stored, () => definition.onConnect?.(connectCtx as never));
+        await withConnectionAuth(stored, () => definition.onConnect?.(connectCtx as never));
 
         return new Response(null, { status: 101, webSocket: client });
       }
@@ -457,14 +485,18 @@ export function createWebSocketDurableObject(
         authState,
       };
       const ctx = this.#context(request, new WebSocketPair()[1], stored);
-      return withAuthState(stored, () => onRequest.call(definition, ctx as never));
+      return withConnectionAuth(stored, () => onRequest.call(definition, ctx as never));
     }
 
     webSocketMessage(
       webSocket: WebSocket,
       message: string | ArrayBuffer | ArrayBufferView,
     ): Promise<void> {
-      return withRuntimeEnv(this.env, () => this.#handleWebSocketMessage(webSocket, message));
+      return withRuntimeEnv(
+        this.env,
+        () => this.#handleWebSocketMessage(webSocket, message),
+        this.state,
+      );
     }
 
     async #handleWebSocketMessage(
@@ -472,14 +504,16 @@ export function createWebSocketDurableObject(
       message: string | ArrayBuffer | ArrayBufferView,
     ): Promise<void> {
       const stored = getStoredConnection(webSocket);
-      const raw = parseIncomingMessage(message);
-
       let parsed: unknown;
-      try {
-        parsed = JSON.parse(raw);
-      } catch {
-        webSocket.close(1007, 'Invalid JSON');
-        return;
+      if (typeof message === 'string') {
+        try {
+          parsed = JSON.parse(message);
+        } catch {
+          webSocket.close(1007, 'Invalid JSON');
+          return;
+        }
+      } else {
+        parsed = frameBytes(message);
       }
 
       const result = await definition.messages.client['~standard'].validate(parsed);
@@ -490,7 +524,7 @@ export function createWebSocketDurableObject(
 
       const request = new Request(`https://void.local${route.pattern}`);
       const ctx = this.#context(request, webSocket, stored);
-      await withAuthState(stored, () =>
+      await withConnectionAuth(stored, () =>
         definition.onMessage?.(ctx as never, result.value as never),
       );
     }
@@ -501,8 +535,10 @@ export function createWebSocketDurableObject(
       reason: string,
       wasClean: boolean,
     ): Promise<void> {
-      return withRuntimeEnv(this.env, () =>
-        this.#handleWebSocketClose(webSocket, code, reason, wasClean),
+      return withRuntimeEnv(
+        this.env,
+        () => this.#handleWebSocketClose(webSocket, code, reason, wasClean),
+        this.state,
       );
     }
 
@@ -516,7 +552,7 @@ export function createWebSocketDurableObject(
       const stored = getStoredConnection(webSocket);
       const request = new Request(`https://void.local${route.pattern}`);
       const ctx = this.#context(request, webSocket, stored);
-      await withAuthState(stored, () =>
+      await withConnectionAuth(stored, () =>
         definition.onClose?.(ctx as never, { code, reason, wasClean }),
       );
     }
@@ -567,10 +603,28 @@ export async function forwardWebSocketRequest(
   env: Record<string, unknown>,
   route: WebSocketRouteMeta,
 ): Promise<Response> {
-  const params = getRouteMatch(request, route) ?? {};
+  const params = getRouteParams(request, route);
+  if (!params) {
+    return new Response('Bad Request: malformed percent-encoding in the URL path.', {
+      status: 400,
+    });
+  }
   const stub = getStub(env, route, params);
   if (!stub) {
     return new Response(`Missing Durable Object binding "${route.bindingName}"`, { status: 503 });
   }
-  return stub.fetch(request);
+  return stub.fetch(withSessionHeader(request, requestSessionCookies.get(request)));
+}
+
+/** `request` carrying only the session cookie the Worker's own lookup set, if any. */
+function withSessionHeader(request: Request, cookie: string | undefined): Request {
+  if (cookie === undefined && !request.headers.has(FORWARDED_SESSION_HEADER)) {
+    return request;
+  }
+  const headers = new Headers(request.headers);
+  headers.delete(FORWARDED_SESSION_HEADER);
+  if (cookie !== undefined) {
+    headers.set(FORWARDED_SESSION_HEADER, cookie);
+  }
+  return new Request(request, { headers });
 }

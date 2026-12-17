@@ -16,12 +16,15 @@ import {
   readLoginSecret,
   stageLoginConfiguration,
 } from '../auth/configuration.ts';
+import { accountsRefusedAtNextSignIn, readAdmissionState } from '../auth/identities.ts';
+import type { SignupReview } from '../auth/identities.ts';
 import { createLoginTestLaunch } from '../auth/login.ts';
 import {
   disableLoginConnection,
   enableLoginConnection,
   linkTestedIdentity,
   updateAuthenticationAdmission,
+  updateAuthenticationSessionLifetime,
 } from '../auth/management.ts';
 import type { AuthenticationActor } from '../auth/management.ts';
 import {
@@ -31,6 +34,7 @@ import {
 import { getPlatformCapabilities } from '../capabilities.ts';
 import type { ApiEnv } from '../env.ts';
 import { platformLoginConnections, platformLoginTests } from '../schema.ts';
+import { getAllowlist } from '../signup-allowlist.ts';
 import { dryRun, OperatorError, preview, readBody, stringField } from './common.ts';
 
 export function authenticationActor(context: Context<ApiEnv>): AuthenticationActor {
@@ -331,25 +335,61 @@ authenticationConfigRoutes.post('/config/auth/protection', async (context) => {
 export async function configureAuthenticationAdmission(
   context: Context<ApiEnv>,
   body: Record<string, unknown>,
+  review?: SignupReview,
 ) {
+  const previewOnly = dryRun(body);
   await updateAuthenticationAdmission(
     context.get('db'),
     authenticationActor(context),
     {
       revision: revisionField(body.revision),
       admission: body.admission,
+      review:
+        review && !previewOnly
+          ? { ...review, allowlist: await getAllowlist(context.env.ROUTING) }
+          : undefined,
     },
-    dryRun(body),
+    previewOnly,
   );
-  return dryRun(body)
-    ? preview('Change signup policy', 'platform', {
-        admission: parsePlatformAdmissionPolicy(body.admission),
-      })
-    : { ok: true };
+  if (!previewOnly) {
+    return { ok: true };
+  }
+  const admission = parsePlatformAdmissionPolicy(body.admission);
+  const current = await readAdmissionState(context.get('db'), context.env);
+  return preview('Change signup policy', 'platform', {
+    admission,
+    ...(current
+      ? {
+          refusedAtNextSignIn: await accountsRefusedAtNextSignIn(
+            context.get('db'),
+            { ...current, admission },
+            current,
+            review ? Infinity : undefined,
+          ),
+        }
+      : {}),
+  });
 }
 authenticationConfigRoutes.post('/config/auth/admission', async (context) =>
   context.json(await configureAuthenticationAdmission(context, await readBody(context))),
 );
+authenticationConfigRoutes.post('/config/auth/session', async (context) => {
+  const body = await readBody(context);
+  const sessionSeconds = await updateAuthenticationSessionLifetime(
+    context.get('db'),
+    authenticationActor(context),
+    { revision: revisionField(body.revision), sessionSeconds: body.sessionSeconds },
+    dryRun(body),
+  );
+  return context.json(
+    dryRun(body)
+      ? preview('Change session lifetime', 'platform', {
+          sessionSeconds,
+          existingSessionsKeepTheirExpiry: true,
+        })
+      : { ok: true, sessionSeconds },
+  );
+});
 authenticationConfigRoutes.get('/config/auth', async (context) =>
   context.json(await getAuthenticationConfiguration(context)),
 );

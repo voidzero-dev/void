@@ -6,6 +6,7 @@ import type {
 } from '@void/platform';
 import type { PlatformRuntimeManifest } from '@void/platform/installer';
 import { platformWorkerAction, platformWorkerDeployCallbacks } from './platform-install-workers.ts';
+import { readWorkerLiveVersion } from './platform-installer-cutover.ts';
 import { verifyPlatformHealth, bootstrapPlatformSharedEmail } from './platform-installer-health.ts';
 import {
   requireId,
@@ -33,6 +34,7 @@ import {
   nextWorkerCutoverGeneration,
   recordWorkerSecretUpdateState,
   deployPlatformWorker,
+  platformWorkerApiReadRunner,
   verifyPlatformWorkerCutoverVersions,
 } from './platform-installer-workers.ts';
 import { platformWorkersDevUrl } from './platform-plan.ts';
@@ -142,12 +144,14 @@ export async function enableInstallationServices(input: {
     for (const key of workerKeys) {
       dependencies.onProgress?.(`Enabling the ${key} service`);
       const action = platformWorkerAction(workerActions, key);
+      // The Worker exists and its versions keep their secrets. Send only rotated
+      // ones, so a live version uploaded earlier can be promoted.
       const workerSecrets = platformWorkerSecretPayload(
         key,
         workerDeploymentSecrets,
         plan.account.id,
         zoneId,
-        action.action !== 'create',
+        true,
       );
       const preservedRoutes = dependencies.deployWorker
         ? []
@@ -171,6 +175,7 @@ export async function enableInstallationServices(input: {
               checkpoint: (update) => update(),
             }),
             apiBaseUrl: cloudflareApiBaseUrl,
+            liveVersion: readWorkerLiveVersion(state.manifest, key),
             managedRoutes: managedRoutes
               .filter((route) => route.script === action.name)
               .map((route) => route.pattern),
@@ -200,7 +205,11 @@ export async function enableInstallationServices(input: {
         state.workerCutoverGeneration,
         enabledConfigs,
         plan.account.id,
-        runPinnedPlatformWrangler,
+        platformWorkerApiReadRunner(
+          plan.account.id,
+          (path) => dependencies.client.request(path),
+          runPinnedPlatformWrangler,
+        ),
         workerKeys,
       );
     }
@@ -290,6 +299,8 @@ export async function enableInstallationServices(input: {
     deploymentExecution: runtime.deploymentExecution,
     flagship: runtime.flagship,
     managedWorkflows: runtime.managedWorkflows ?? 0,
+    projectLimits: runtime.projectLimits,
+    sandboxSnapshotLimits: runtime.sandboxSnapshotLimits,
     schemaVersion: runtime.managedWorkflows === 1 ? 2 : 1,
     platformVersion: version,
     runtime: runtimeProvenance,

@@ -1,5 +1,7 @@
 import { createDeployIntent, isR2LocationHint } from '@void/deploy-core';
 import type { R2LocationHint } from '@void/deploy-core';
+import { ACCESS_IDENTITY_BINDING } from '@void/edge';
+import { ACCESS_IDENTITY_DISPATCH_STRIPS } from '@void/edge/void-header-strip';
 import { getProjectResources, createResource } from '../db.ts';
 import type { Db } from '../db.ts';
 import { getProjectQueueName } from '../naming.ts';
@@ -31,11 +33,14 @@ export type WorkerBinding = Readonly<{
     | 'service'
     | 'plain_text'
     | 'hyperdrive'
-    | 'flagship';
+    | 'flagship'
+    | 'artifacts';
   name: string;
   id?: string;
   namespace_id?: string;
   app_id?: string;
+  /** Artifacts namespace; Cloudflare creates it with its first repository. */
+  namespace?: string;
   bucket_name?: string;
   queue_name?: string;
   queue_id?: string;
@@ -127,6 +132,12 @@ export async function provisionBindings(
         tasks.push(app.then((row) => ({ type, name, app_id: row.cf_id })));
         break;
       }
+      case 'artifacts': {
+        const { type, bindingName: name } = resource;
+        const namespace = ensureResource(db, accountId, apiToken, projectId, type, name, existing);
+        tasks.push(namespace.then((row) => ({ type, name, namespace: row.cf_id })));
+        break;
+      }
       case 'r2':
         tasks.push(
           ensureResource(db, accountId, apiToken, projectId, 'r2', resource.bindingName, existing, {
@@ -190,6 +201,11 @@ export async function provisionBindings(
     { type: 'service', name: '__VOID_PROXY', service: aiProxyService },
     { type: 'plain_text', name: '__PROJECT_ID', text: projectId },
     { type: 'plain_text', name: '__VOID_PROXY_TOKEN', text: platform.proxyToken },
+    // Tells the SDK that dispatch verifies the Access token, keeps it from the Worker and sets
+    // the identity headers, and (`'2'`) that it strips every client `Void-*` header first. A
+    // Worker without it ignores those headers and strips them itself. Older SDKs only check
+    // that it is set.
+    { type: 'plain_text', name: ACCESS_IDENTITY_BINDING, text: ACCESS_IDENTITY_DISPATCH_STRIPS },
     // Project slug — the SINGLE producer of `__VOID_PROJECT_SLUG`. `void/email`
     // needs it on every worker to default an outbound `from` to
     // `<slug>+noreply@<domain>`, and the sandbox runtime reads the same name.
@@ -235,6 +251,18 @@ export async function provisionBindings(
     }
   }
 
+  // A named Workers AI binding is the proxy's WorkersAi entrypoint, which runs each call
+  // through the project-tagged platform gateway, like `void/ai`.
+  if (manifest.bindings.workersAi) {
+    bindings.push({
+      type: 'service',
+      name: manifest.bindings.workersAi,
+      service: aiProxyService,
+      entrypoint: 'WorkersAi',
+      props: { projectId },
+    });
+  }
+
   // Images works the same way: the proxy's Images entrypoint holds the account binding.
   if (manifest.bindings.images) {
     bindings.push({
@@ -276,7 +304,12 @@ async function ensureResource(
   let createdByUs = false;
 
   try {
-    if (type === 'flagship') {
+    if (type === 'artifacts') {
+      // Cloudflare creates the namespace with its first repository, and each project's name is
+      // its own, so recording the row is the whole provisioning step. Nothing to roll back.
+      // validateManifestShape limits binding names to ones whose namespace Cloudflare accepts.
+      cfId = resourceName;
+    } else if (type === 'flagship') {
       ({ id: cfId, created: createdByUs } = await ensureFlagshipApp(
         accountId,
         apiToken,
@@ -287,7 +320,7 @@ async function ensureResource(
       createdByUs = true;
     }
   } catch (err) {
-    if (type !== 'flagship' && isAlreadyExistsError(err)) {
+    if (type !== 'flagship' && type !== 'artifacts' && isAlreadyExistsError(err)) {
       cfId = await lookupCfResource(type, accountId, apiToken, resourceName);
       if (type === 'd1' && options.readReplication !== undefined) {
         await setD1ReadReplication(accountId, apiToken, cfId, options.readReplication);
@@ -337,6 +370,7 @@ function deleteCfResource(
     case 'durable-object':
     case 'hyperdrive':
     case 'container':
+    case 'artifacts':
       // ensureResource never creates these (createCfResource throws first), so a
       // rollback can't reach here. Resolve so the type switch stays exhaustive.
       return Promise.resolve();
@@ -344,7 +378,7 @@ function deleteCfResource(
 }
 
 async function createCfResource(
-  type: Exclude<Resource['type'], 'flagship'>,
+  type: Exclude<Resource['type'], 'flagship' | 'artifacts'>,
   accountId: string,
   apiToken: string,
   resourceName: string,
@@ -382,7 +416,7 @@ async function createCfResource(
 }
 
 async function lookupCfResource(
-  type: Exclude<Resource['type'], 'flagship'>,
+  type: Exclude<Resource['type'], 'flagship' | 'artifacts'>,
   accountId: string,
   apiToken: string,
   resourceName: string,

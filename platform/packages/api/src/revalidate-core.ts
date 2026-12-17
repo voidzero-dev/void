@@ -22,9 +22,11 @@ import {
 } from './isr-legacy-keys.ts';
 import { createIsrStore } from './isr-store.ts';
 import { purgeZoneCache } from './provisioning/cloudflare-api.ts';
+import { domainRouteKey, projectRouteKey } from './routing.ts';
 
 type RevalidateProject = Readonly<{
   slug: string;
+  preview_client_id: string | null;
   active_deployment_id: string | null;
 }>;
 
@@ -95,11 +97,11 @@ export async function runRevalidate(
   // removes the row), so this is every routable host for the project.
   const targets: Array<IsrRoutingTarget> = [
     ...platformProjectHostnames({ id: projectId, slug: project.slug }, application).map(
-      (hostname) => ({ hostname, routingKey: project.slug }),
+      (hostname) => ({ hostname, routingKey: projectRouteKey(project) }),
     ),
     ...customDomains.map((d) => ({
       hostname: d.hostname,
-      routingKey: `domain:${d.hostname}`,
+      routingKey: domainRouteKey(d.hostname),
     })),
   ];
 

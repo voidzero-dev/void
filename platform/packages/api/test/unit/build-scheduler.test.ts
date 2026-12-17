@@ -1146,4 +1146,41 @@ describe('BuildScheduler.alarm', () => {
     const armed = ctx.storage.setAlarm.mock.calls[0][0];
     expect(armed).toBeGreaterThanOrEqual(now + 2000 - 500);
   });
+
+  it('keeps a poke that arrives during a scan instead of pushing it back to the rescan delay', async () => {
+    // b2 stays queued behind u2's cap, so the scan ends by re-arming. A poke
+    // lands while b1 is starting; the next scan must still run ~50ms later.
+    db.users.set('u1', { plan: 'free', login: 'octocat' });
+    db.users.set('u2', { plan: 'free', login: 'hubot' });
+    db.activeByUser.set('u2', 1);
+    enqueue({ id: 'b1', user_id: 'u1', project_id: 'p1' });
+    enqueue({ id: 'b2', user_id: 'u2', project_id: 'p2' });
+    const ctx = makeStubCtx();
+    const startBuild = vi.fn(async () => {
+      await s.fetch(new Request('https://scheduler/poke', { method: 'POST' }));
+    });
+    const s = makeScheduler(ctx, makeEnv(startBuild));
+    const now = Date.now();
+
+    await s.alarm();
+
+    expect(startBuild).toHaveBeenCalledOnce();
+    expect(await ctx.storage.getAlarm()).toBeLessThan(now + 1000);
+  });
+
+  it('keeps a poke that arrives during a blocked scan instead of pushing it back to the rescan delay', async () => {
+    enqueue({ id: 'b1', user_id: 'u1', project_id: 'p1' });
+    db.startable = [];
+    const ctx = makeStubCtx();
+    const s = makeScheduler(ctx, makeEnv(vi.fn()));
+    vi.mocked(getQueuedBuilds).mockImplementationOnce(async () => {
+      await s.fetch(new Request('https://scheduler/poke', { method: 'POST' }));
+      return [];
+    });
+    const now = Date.now();
+
+    await s.alarm();
+
+    expect(await ctx.storage.getAlarm()).toBeLessThan(now + 1000);
+  });
 });

@@ -1,6 +1,13 @@
 import type { execFile } from 'node:child_process';
 import childProcess from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from 'node:fs';
 import { createServer } from 'node:http';
 import { syncBuiltinESMExports } from 'node:module';
 import { connect } from 'node:net';
@@ -366,9 +373,64 @@ it(
   REAL_CF_TIMEOUT_MS,
 );
 
+const deferred = { mode: 'deferred', max_delay: 45.678 };
+
+it.each([deferred, { mode: 'immediate' }])(
+  'applies $mode updates only when switching traffic',
+  async (strategy) => {
+    const prepared = await output({
+      durable_objects: { bindings: [], code_update_strategy: strategy },
+    });
+    try {
+      const calls: Array<Array<string>> = [];
+      const runner = createCfVersionRunner({
+        output: prepared,
+        workerName: 'void-test',
+        verifyResources: async () => ({ status: 0, stdout: '', stderr: '' }),
+        runCf(args) {
+          calls.push(args);
+          return { status: 0, stdout: '', stderr: '' };
+        },
+      });
+      const target = { configPath: 'generated.json', workerName: 'void-test' };
+      await runner({ type: 'versions.upload', ...target }, { capture: true });
+      expect(calls.at(-1)).toEqual(['workers', 'versions', 'create', '--prebuilt']);
+      await runner({ type: 'worker.deploy', ...target }, { capture: true });
+      expect(calls.at(-1)).toEqual([
+        'deploy',
+        '--prebuilt',
+        '--durable-objects-code-update-mode',
+        strategy.mode,
+        ...('max_delay' in strategy
+          ? ['--durable-objects-code-update-max-delay', String(strategy.max_delay)]
+          : []),
+      ]);
+      for (const message of ['rollout', undefined]) {
+        await runner(
+          {
+            type: 'versions.deploy',
+            ...target,
+            message,
+            versions: [{ versionId: '00000000-0000-0000-0000-000000000001', percentage: 100 }],
+          },
+          { capture: true },
+        );
+        const args = calls.at(-1)!;
+        expect(JSON.parse(args[args.indexOf('--body') + 1])).toMatchObject({
+          code_update_strategy: strategy,
+          ...(message && { annotations: { 'workers/message': message } }),
+        });
+      }
+    } finally {
+      await prepared.dispose();
+    }
+  },
+);
+
 async function verifyPinnedUpload(atomic: boolean): Promise<void> {
   const prepared = await output(
     {
+      durable_objects: { bindings: [], code_update_strategy: deferred },
       secrets: { required: ['AUTH_SECRET'] },
       version_metadata: { binding: 'APP_VERSION' },
       keep_secrets: true,
@@ -549,6 +611,7 @@ async function verifyPinnedUpload(atomic: boolean): Promise<void> {
     );
     expect(upload).toBeDefined();
     const body = JSON.parse(upload!.body);
+    expect(body.code_update_strategy).toEqual(atomic ? deferred : undefined);
     expect(body.package_dependencies).toBeUndefined();
     expect(body.bindings).toEqual(
       expect.arrayContaining([
@@ -1155,6 +1218,112 @@ it('uploads Worker limits, placement and cache with pinned secrets', async () =>
   }
 });
 
+it('keeps every Build Output binding when uploading with pinned secrets', async () => {
+  const prepared = await output({ secrets: { required: ['AUTH_SECRET'] } });
+  try {
+    await pinActiveWorkerSecrets({
+      output: prepared,
+      activeVersionId: '11111111-1111-4111-8111-111111111111',
+      bindings: [{ name: 'AUTH_SECRET', type: 'secret_text' }],
+      requiredNames: ['AUTH_SECRET'],
+    });
+    const workerPath = getWorkerConfigPath(prepared.directory);
+    const worker = JSON.parse(readFileSync(workerPath, 'utf8'));
+    worker.env = {
+      ...worker.env,
+      EVENTS: { type: 'pipeline', streamId: 'stream-id' },
+      NETWORK: { type: 'vpc-network', tunnelId: 'tunnel-id' },
+      VIDEOS: { type: 'stream' },
+      LOGS: { type: 'logfwdr', destination: 'audit' },
+      TELEMETRY: { type: 'otlp' },
+      TOKEN: { type: 'oidc-token', audience: 'https://api.example.test', alg: 'ES256' },
+      AWS: {
+        type: 'federated-credential',
+        provider: 'aws',
+        roleArn: 'arn:aws:iam::123456789012:role/app',
+        region: 'us-east-1',
+      },
+      CALLS: { type: 'realtime-kit', id: 'app-id' },
+      MEMORY: { type: 'agent-memory', namespace: 'memories' },
+      SQL: { type: 'analytics-sql' },
+      FUTURE: {
+        type: 'unsafe:future_product',
+        setting: { level: 2 },
+        dev: { plugin: { package: 'future-dev', name: 'FutureProduct' } },
+      },
+    };
+    writeFileSync(workerPath, JSON.stringify(worker));
+    const uploads: Array<Record<string, unknown>> = [];
+    const server = createServer(async (request, response) => {
+      const chunks: Array<Buffer> = [];
+      for await (const chunk of request) {
+        chunks.push(Buffer.from(chunk));
+      }
+      if (request.method === 'POST') {
+        uploads.push(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+      }
+      response.writeHead(200, { 'Content-Type': 'application/json' });
+      response.end(
+        JSON.stringify({
+          success: true,
+          errors: [],
+          result:
+            request.method === 'GET'
+              ? {
+                  id: '11111111-1111-4111-8111-111111111111',
+                  bindings: [{ name: 'AUTH_SECRET', type: 'secret_text' }],
+                }
+              : { id: '22222222-2222-4222-8222-222222222222', urls: [] },
+        }),
+      );
+    });
+    await uploadPinnedCloudflareVersion({
+      output: prepared,
+      accountId: 'account-id',
+      apiBaseUrl: await listen(server),
+      workerName: 'void-test',
+      token: 'synthetic-token',
+      atomic: false,
+      verifyUploader: () => true,
+    });
+    expect(uploads).toHaveLength(1);
+    expect(uploads[0]?.bindings).toEqual(
+      expect.arrayContaining([
+        {
+          name: 'AUTH_SECRET',
+          type: 'inherit',
+          version_id: '11111111-1111-4111-8111-111111111111',
+        },
+        { name: 'EVENTS', type: 'pipelines', stream: 'stream-id' },
+        { name: 'NETWORK', type: 'vpc_network', tunnel_id: 'tunnel-id' },
+        { name: 'VIDEOS', type: 'stream' },
+        { name: 'LOGS', type: 'logfwdr', destination: 'audit' },
+        { name: 'TELEMETRY', type: 'otlp' },
+        {
+          name: 'TOKEN',
+          type: 'oidc_token',
+          audience: 'https://api.example.test',
+          alg: 'ES256',
+        },
+        {
+          name: 'AWS',
+          type: 'federated_credential',
+          provider: 'aws',
+          role_arn: 'arn:aws:iam::123456789012:role/app',
+          region: 'us-east-1',
+        },
+        { name: 'CALLS', type: 'realtimekit', app_id: 'app-id' },
+        { name: 'MEMORY', type: 'agent_memory', namespace: 'memories' },
+        { name: 'SQL', type: 'analytics' },
+        { name: 'FUTURE', type: 'future_product', setting: { level: 2 } },
+      ]),
+    );
+    expect(uploads[0]?.bindings).toHaveLength(12);
+  } finally {
+    await prepared.dispose();
+  }
+});
+
 /** Upload with pinned secrets to a fake API whose upload reply carries `replyPlacement`. */
 async function uploadTargeted(
   placement: Record<string, string>,
@@ -1400,7 +1569,8 @@ it.each(['missing', 'owned', 'foreign', 'malformed', 'unrelated 404'] as const)(
 );
 
 serialIt.each([
-  'unsafe binding',
+  'streaming tail consumers',
+  'image URL transformations',
   'unknown export',
   'scheduler Container',
   'explicit secret collision',
@@ -1419,8 +1589,11 @@ serialIt.each([
       ).toBe(true);
       const workerPath = getWorkerConfigPath(prepared.directory);
       const worker = JSON.parse(readFileSync(workerPath, 'utf8'));
-      if (mode === 'unsafe binding') {
-        worker.env.BAD = { type: 'unsafe:unknown_product', value: 'unapproved' };
+      if (mode === 'streaming tail consumers') {
+        worker.experimental = { streamingTailConsumers: [{ worker: 'streaming-tail-worker' }] };
+      }
+      if (mode === 'image URL transformations') {
+        worker.images = { urlTransformations: { enabled: true } };
       }
       if (mode === 'unknown export') {
         worker.exports = { Job: { type: 'unapproved', name: 'jobs' } };
@@ -1461,13 +1634,15 @@ serialIt.each([
           runCf,
         }),
       ).rejects.toThrow(
-        mode === 'unknown export'
-          ? 'invalid Worker config'
-          : mode === 'scheduler Container'
-            ? 'Scheduler-managed'
-            : mode === 'explicit secret collision'
-              ? 'invalid explicit value or binding'
-              : 'Cloudflare binding BAD cannot be uploaded with pinned secrets.',
+        mode === 'streaming tail consumers'
+          ? 'Cloudflare Worker setting experimental cannot be uploaded with pinned secrets'
+          : mode === 'image URL transformations'
+            ? 'Cloudflare Worker setting images cannot be uploaded with pinned secrets'
+            : mode === 'unknown export'
+              ? 'invalid Worker config'
+              : mode === 'scheduler Container'
+                ? 'Scheduler-managed'
+                : 'invalid explicit value or binding',
       );
       expect(fetch).not.toHaveBeenCalled();
       expect(runCf).not.toHaveBeenCalled();
@@ -2026,12 +2201,13 @@ serialIt.each([
 });
 
 it.each([false, true])(
-  'publishes the intended custom domain before pinned-secret bootstrap readiness (atomic=%s)',
+  'publishes the intended custom domain and Worker settings before pinned-secret bootstrap readiness (atomic=%s)',
   async (atomic) => {
     const current = '11111111-1111-4111-8111-111111111111';
     const next = '22222222-2222-4222-8222-222222222222';
     const domain = 'app.example.com';
     const observability = { enabled: true, logs: { enabled: true }, traces: { enabled: true } };
+    const tailConsumers = [{ service: 'tail-worker' }];
     const triggerConfig = {
       workers_dev: false,
       preview_urls: false,
@@ -2040,9 +2216,11 @@ it.each([false, true])(
       queueConsumers: [],
       workflows: [],
       observability,
+      tailConsumers,
     };
     const prepared = await output({
       observability,
+      tail_consumers: tailConsumers,
       workers_dev: false,
       preview_urls: false,
       routes: triggerConfig.routes,
@@ -2060,9 +2238,20 @@ it.each([false, true])(
         for await (const chunk of request) {
           chunks.push(Buffer.from(chunk));
         }
-        expect(JSON.parse(Buffer.concat(chunks).toString())).toEqual({ observability });
+        expect(JSON.parse(Buffer.concat(chunks).toString())).toEqual({
+          observability,
+          tail_consumers: tailConsumers,
+        });
         expect(active).toBe(next);
         events.push('settings');
+      }
+      if (request.method === 'POST') {
+        const chunks: Array<Buffer> = [];
+        for await (const chunk of request) {
+          chunks.push(Buffer.from(chunk));
+        }
+        // Tail consumers are a Worker setting; the version upload does not apply them.
+        expect(JSON.parse(Buffer.concat(chunks).toString())).not.toHaveProperty('tail_consumers');
       }
       request.resume();
       response.writeHead(200, { 'Content-Type': 'application/json' });
@@ -2215,6 +2404,7 @@ it(
       CLOUDFLARE_API_TOKEN: 'synthetic-token',
     };
     const command = createCfCommand({
+      root,
       accountId: 'test-account',
       apiBaseUrl: 'https://api.cloudflare.com/client/v4',
       verifyUploader: () => true,
@@ -2225,6 +2415,41 @@ it(
     expect(result.stdout).not.toContain('UNPINNED_PROJECT_CF_EXECUTED');
     expect(result.stdout.trim()).toBe(`${pinnedCfVersion} void/${voidVersion}`);
     expect(env.CLI_VERSION).toBe('inherited-version void/stale');
+  },
+  REAL_CF_TIMEOUT_MS,
+);
+
+it(
+  "runs every cf command as Void's session, even from a directory bound to another profile",
+  async () => {
+    // cf picks a profile per working directory. Activation runs cf from the build output, so a
+    // binding there must not switch the deploy to another Cloudflare user.
+    const home = mkdtempSync(join(tmpdir(), 'void-cf-profile-home-'));
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'void-cf-profile-project-')));
+    roots.push(home, root);
+    const output = join(root, '.cloudflare', 'output');
+    mkdirSync(output, { recursive: true });
+    mkdirSync(join(home, 'cloudflare', 'profiles'), { recursive: true });
+    writeFileSync(
+      join(home, 'cloudflare', 'profiles', 'directory-bindings.json'),
+      JSON.stringify({ [root]: 'personal', [output]: 'work' }),
+    );
+    vi.stubEnv('XDG_CONFIG_HOME', home);
+    vi.stubEnv('CLOUDFLARE_AUTH_PROFILE', '');
+    try {
+      const command = createCfCommand({
+        root,
+        accountId: 'test-account',
+        apiBaseUrl: 'http://127.0.0.1:1',
+        verifyUploader: () => true,
+        env: () => ({ PATH: process.env.PATH, HOME: home, XDG_CONFIG_HOME: home }),
+      });
+      const result = await command(['auth', 'whoami', '--json'], { cwd: output, capture: true });
+      const identity = JSON.parse(result.stdout) as { profile?: { name?: string } };
+      expect(identity.profile?.name, result.stderr).toBe('personal');
+    } finally {
+      vi.unstubAllEnvs();
+    }
   },
   REAL_CF_TIMEOUT_MS,
 );
@@ -2247,6 +2472,7 @@ serialIt.each([
         `setInterval(() => {}, 1 << 30);\n`,
     );
     const command = createCfCommand({
+      root,
       accountId: 'test-account',
       apiBaseUrl: 'https://api.cloudflare.com/client/v4',
       verifyUploader: () => true,
@@ -2580,10 +2806,21 @@ it.each([
   { label: 'disable', observability: { enabled: false }, rejected: false },
   { label: 'omit', observability: undefined, rejected: false },
   { label: 'reject', observability: { enabled: true }, rejected: true },
+  {
+    label: 'tail consumers',
+    observability: undefined,
+    tailConsumers: [{ service: 'tail-worker' }],
+    rejected: false,
+  },
 ])(
-  'publishes explicit observability with the real cf trigger transport: $label',
-  async ({ observability, rejected }) => {
-    const prepared = await output({ workers_dev: false, preview_urls: false, observability });
+  'publishes explicit Worker settings with the real cf trigger transport: $label',
+  async ({ observability, tailConsumers, rejected }) => {
+    const prepared = await output({
+      workers_dev: false,
+      preview_urls: false,
+      observability,
+      tail_consumers: tailConsumers,
+    });
     const requests: Array<{ method: string; path: string; body: unknown; authorization?: string }> =
       [];
     const apiBaseUrl = await listen(
@@ -2633,12 +2870,15 @@ it.each([
       });
       expect(result, result.stdout + result.stderr).toMatchObject({ status: rejected ? 1 : 0 });
       expect(requests.filter(({ method }) => method === 'PATCH')).toEqual(
-        observability
+        observability || tailConsumers
           ? [
               {
                 method: 'PATCH',
                 path: '/client/v4/accounts/account-id/workers/scripts/void-test/script-settings',
-                body: { observability },
+                body: {
+                  ...(observability ? { observability } : {}),
+                  ...(tailConsumers ? { tail_consumers: tailConsumers } : {}),
+                },
                 authorization: 'Bearer synthetic-token',
               },
             ]
@@ -3486,10 +3726,13 @@ describe('settings credential before activation', () => {
     expect(commands).not.toContain('workers triggers deploy');
     expect(commands).not.toContain('readiness');
     expect(getToken).toHaveBeenCalledTimes(1);
-    const message = formatCloudflareActivationError(result as Exclude<typeof result, { ok: true }>);
+    const message = formatCloudflareActivationError(
+      result as Exclude<typeof result, { ok: true }>,
+      'account-1',
+    );
     expect(message).toContain('production traffic is unchanged');
     expect(message).toContain(
-      'Could not get the Cloudflare session credential for publishing Worker settings (observability, logpush), so no version was uploaded: the session uses a Global API Key (CLOUDFLARE_API_KEY), which this step cannot use.',
+      'Could not get the Cloudflare session credential for publishing Worker settings (observability, logpush, tail consumers), so no version was uploaded: the session uses a Global API Key (CLOUDFLARE_API_KEY), which this step cannot use.',
     );
   });
 

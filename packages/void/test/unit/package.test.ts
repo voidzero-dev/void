@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { validateManifestShape } from '@void/deploy-core';
 import { afterEach, beforeEach, describe, expect, it } from 'vite-plus/test';
 import { packageFixturePath } from '../../../../test/fixture-dir.ts';
+import { resolveManagedCloudflareSettings } from '../../src/cli/managed-cloudflare-support.ts';
 import { Buffer } from '../../src/cli/node-buffer.ts';
 import {
   buildFrameworkManifest,
@@ -193,14 +194,15 @@ describe('buildVoidManifest', () => {
     expect(withStorage.durableObjects).toEqual(durable.durableObjects);
   });
   it('raises the manifest version to the newest feature the app uses', () => {
-    const browser = buildVoidManifest({ bindings: makeBindings(), browser: 'BROWSER' });
+    const cloudflareSettings = resolveManagedCloudflareSettings({}, { needsBrowser: true });
+    const browser = buildVoidManifest({ bindings: makeBindings(), cloudflareSettings });
     expect(browser.version).toBe(6);
     expect(browser.bindings.browser).toBe('BROWSER');
     const everything = buildVoidManifest({
       bindings: makeBindings({ needsR2: true }),
       durableObjects: [{ bindingName: 'WORKSPACE', className: 'WorkspaceDurableObject' }],
       storage: { locationHint: 'apac' },
-      browser: 'BROWSER',
+      cloudflareSettings,
     });
     expect(everything.version).toBe(6);
     expect(validateManifestShape(everything)).toBeNull();
@@ -210,7 +212,7 @@ describe('buildVoidManifest', () => {
         workerMain: 'index.mjs',
         bindings: makeBindings({ needsR2: true }),
         storage: { locationHint: 'apac' },
-        browser: 'BROWSER',
+        cloudflareSettings,
       }).version,
     ).toBe(6);
   });

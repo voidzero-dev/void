@@ -1,4 +1,5 @@
 import { randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
+import { hasAccessIdentityHeaders } from '@void/edge';
 import { betterAuth } from 'better-auth';
 import type { BetterAuthOptions, BetterAuthPlugin } from 'better-auth';
 import { createAuthMiddleware } from 'better-auth/api';
@@ -13,10 +14,26 @@ import {
 import type { VoidAuthProvider, VoidSocialAuthProvider } from '../../auth/providers.ts';
 import { Buffer } from '../../cli/node-buffer.ts';
 import type { MySqlAuthDateType } from '../../config.ts';
+import { envContext } from '../env/raw.ts';
+import { ranHandlerMiddleware } from '../handler/composition.ts';
+import type { CloudContext } from '../handler/index.ts';
+import {
+  hasRuleCachePolicy,
+  isPageResponse,
+  isUnchangedRouteResponse,
+} from '../routing/cache-policy-source.ts';
 import { isUnchangedStaticAsset } from '../routing/static-asset-marker.ts';
-import { authContext } from './index.ts';
 import type { AuthState, VoidAuthConfig } from './index.ts';
-import { SHARED_CACHE_HEADERS, authDependentRequests } from './response.ts';
+import { withPlatformAccess } from './platform-access.ts';
+import { bindVoidAuthRequest } from './request-plugins.ts';
+import {
+  SHARED_CACHE_HEADERS,
+  authDependentRequests,
+  requestSessionCookies,
+  withSessionCookie,
+} from './response.ts';
+import { withAuthState } from './state.ts';
+import { isTrustedRequestOrigin } from './trusted-origin.ts';
 
 export type VoidAuthDialect = 'sqlite' | 'postgresql' | 'mysql';
 
@@ -268,6 +285,10 @@ function resolveSocialProviders(
   return Object.keys(providers).length > 0 ? providers : undefined;
 }
 
+// Bodies an inner auth pass already gave a browser-only policy, so the outer
+// pass keeps it when `c.rewrite()` returns the same response.
+const sharedPolicyBodies = new WeakMap<ReadableStream, { policy: string; status: number }>();
+
 function appendAuthHeaders(
   c: Context,
   source: Headers | undefined,
@@ -303,15 +324,46 @@ function appendAuthHeaders(
   // caches and makes the browser ask before reusing it, which allows ETag + 304
   // (the ETag must differ per user). `private` alone lets the browser show the
   // response to the next account that signs in.
-  const routeDirectives = bareCacheDirectives(c.res.headers.get('cache-control'));
+  const routePolicy = c.res.headers.get('cache-control');
+  const routeDirectives = bareCacheDirectives(routePolicy);
   const keepRoutePolicy =
     routeDirectives.has('no-store') ||
     (routeDirectives.has('private') && routeDirectives.has('no-cache'));
+  // A route handler that sends `public` with a max-age says the response is the
+  // same for every user, so the browser may keep reusing it. That no longer
+  // holds once middleware replaces the body (Hono keeps the old headers), for a
+  // header rule, which covers every matching response, or with a cookie. A
+  // Pages response never counts, whatever path reached it: it also carries
+  // shared data and layouts. Neither does a route that ran
+  // `defineHandler(middleware, handler)` middleware, which can change or
+  // replace the handler's response, or answer without it.
+  const body = c.res.body;
+  const decided = body ? sharedPolicyBodies.get(body) : undefined;
+  const sharedRoutePolicy =
+    includeCachePolicy &&
+    !keepRoutePolicy &&
+    !isPageResponse(c) &&
+    !ranHandlerMiddleware(c as CloudContext) &&
+    !hasRuleCachePolicy(c) &&
+    !source.has('set-cookie') &&
+    !c.res.headers.has('set-cookie') &&
+    ((decided?.policy === routePolicy && decided.status === c.res.status) ||
+      (isUnchangedRouteResponse(c) &&
+        routeDirectives.has('public') &&
+        !routeDirectives.has('private') &&
+        splitCacheDirectives(routePolicy ?? '').some((directive) =>
+          /^max-age\s*=\s*(?:\d+|"\d+")$/i.test(directive),
+        )));
+  if (sharedRoutePolicy && body) {
+    const policy = privateCachePolicy(routePolicy);
+    c.header('Cache-Control', policy);
+    sharedPolicyBodies.set(body, { policy, status: c.res.status });
+  }
   source.forEach((value, key) => {
     // getSession's response policy belongs to the session endpoint. An anonymous
     // lookup must not make the application's public page or asset uncacheable.
     if (
-      (!includeCachePolicy || keepRoutePolicy) &&
+      (!includeCachePolicy || keepRoutePolicy || sharedRoutePolicy) &&
       ['cache-control', 'pragma'].includes(key.toLowerCase())
     ) {
       return;
@@ -355,11 +407,6 @@ function bareCacheDirectives(policy: string | null): Set<string> {
 }
 
 /**
- * The same policy for one browser only: `public`, `proxy-revalidate`,
- * `s-maxage` and a field-scoped `private` give way to a leading `private`.
- * A policy that is already private or no-store stays as it is.
- */
-/**
  * True when the response sets a Better Auth cookie, such as the session from a
  * sign-in reached through a rewrite or fallback. A cookie the app sets itself
  * keeps the route's own cache policy.
@@ -388,6 +435,11 @@ function setsAuthCookie(
   });
 }
 
+/**
+ * The same policy for one browser only: `public`, `proxy-revalidate`,
+ * `s-maxage` and a field-scoped `private` give way to a leading `private`.
+ * A policy that is already private or no-store stays as it is.
+ */
 export function privateCachePolicy(policy: string | null): string {
   if (policy === null) {
     return 'private, no-store';
@@ -504,6 +556,21 @@ function createCookieForwarder(): CookieForwarder {
   };
 }
 
+/**
+ * The headers every session lookup for `request` uses: the browser's own, with the session
+ * cookie this request already resolved or started (see requestSessionCookies) in place of the
+ * one it sent. Returns headers rather than a new Request, so the request body stays unread.
+ */
+function lookupHeaders(request: Request): Headers {
+  const pair = requestSessionCookies.get(request);
+  if (!pair) {
+    return request.headers;
+  }
+  const headers = new Headers(request.headers);
+  headers.set('cookie', withSessionCookie(headers.get('cookie'), pair));
+  return headers;
+}
+
 function cookieName(cookie: string): string {
   const pair = cookie.split(';', 1)[0] ?? '';
   const equals = pair.indexOf('=');
@@ -567,21 +634,6 @@ function mergeAuthCookies(
   return headers;
 }
 
-const SESSION_SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
-
-// An http page never counts for an https request. An https page counts for an
-// http request on the same host: Vite HTTPS dev and preview hand WebSocket
-// upgrades to the Worker with an http:// URL.
-function isRequestOrigin(origin: string, requestUrl: string): boolean {
-  try {
-    const from = new URL(origin);
-    const to = new URL(requestUrl);
-    return from.host === to.host && (from.protocol === to.protocol || from.protocol === 'https:');
-  } catch {
-    return false;
-  }
-}
-
 /**
  * Headers used to look up the signed-in session for app routes and WebSockets.
  *
@@ -596,8 +648,11 @@ async function sessionHeaders(
   request: Request,
   auth: ReturnType<typeof betterAuth>,
 ): Promise<Headers> {
-  const headers = request.headers;
-  if (!headers.has('cookie') || (await isTrustedRequestOrigin(request, auth))) {
+  const headers = lookupHeaders(request);
+  if (
+    !headers.has('cookie') ||
+    (await isTrustedRequestOrigin(request, auth.options, auth.$context))
+  ) {
     return headers;
   }
 
@@ -609,73 +664,20 @@ async function sessionHeaders(
   return withoutCookie;
 }
 
-/**
- * True when the request may use and change the signed-in session: a safe
- * method, or a request from its own origin or one Better Auth trusts.
- */
-async function isTrustedRequestOrigin(
-  request: Request,
-  auth: ReturnType<typeof betterAuth>,
-): Promise<boolean> {
-  const headers = request.headers;
-  if (
-    SESSION_SAFE_METHODS.has(request.method) &&
-    headers.get('upgrade')?.toLowerCase() !== 'websocket'
-  ) {
-    return true;
-  }
-  const origin = headers.get('origin');
-  if (!origin || isRequestOrigin(origin, request.url)) {
-    return true;
-  }
-  if (origin === 'null' && headers.get('sec-fetch-site') === 'same-origin') {
-    return true;
-  }
-
-  // Better Auth skips its origin check when CSRF checks are off, and treats
-  // `disableOriginCheck: true` the same way while `disableCSRFCheck` is unset.
-  const advanced = auth.options.advanced;
-  if (
-    advanced?.disableCSRFCheck === true ||
-    (advanced?.disableOriginCheck === true && advanced.disableCSRFCheck === undefined)
-  ) {
-    return true;
-  }
-
-  const context = await auth.$context;
-  if (context.isTrustedOrigin(origin, { allowRelativePaths: false })) {
-    return true;
-  }
-  // The function form is evaluated per request by Better Auth, while the
-  // context list was built once without a request. `isTrustedOrigin` matches
-  // against `this.trustedOrigins`, so reuse it to keep wildcard patterns.
-  const trustedOrigins = auth.options.trustedOrigins;
-  if (typeof trustedOrigins === 'function') {
-    const requestOrigins = (await trustedOrigins(request)).filter((value): value is string =>
-      Boolean(value),
-    );
-    if (
-      context.isTrustedOrigin.call({ trustedOrigins: requestOrigins }, origin, {
-        allowRelativePaths: false,
-      })
-    ) {
-      return true;
-    }
-  }
-
-  return false;
-}
-
 const LOOPBACK_IP = /^(127\.|::1$|::ffff:127\.)/;
 
 /**
  * The client IP set by Cloudflare's edge, or null outside a deployed Worker.
  * `request.cf` keeps a client-supplied header from being trusted on Node, Bun
- * or Deno, and local previews report a loopback address.
+ * or Deno, and local previews report a loopback address. Void platform apps
+ * run in an untrusted Workers for Platforms namespace, which hides
+ * `request.cf`, so they are recognized by the `__PROJECT_ID` binding the
+ * platform injects.
  */
 function cloudflareClientIp(request: Request): string | null {
   const cf = (request as { cf?: unknown }).cf;
-  if (typeof cf !== 'object' || cf === null) {
+  const onVoidPlatform = typeof envContext.getStore()?.__PROJECT_ID === 'string';
+  if ((typeof cf !== 'object' || cf === null) && !onVoidPlatform) {
     return null;
   }
   const ip = request.headers.get('cf-connecting-ip');
@@ -737,7 +739,15 @@ export function createVoidAuthRuntime(
       trustedOrigins: [origin],
     };
 
-    const resolved = resolveUserConfig(runtime.userConfig, defaults, request, env, dialect);
+    const bound = { request, dev: runtime.dev === true };
+    const options = resolveUserConfig(runtime.userConfig, defaults, request, env, dialect);
+    // An app with auth of its own (an `auth.ts`, or `auth.providers` in `void.config.ts`) keeps it
+    // whatever the project's protection; it opts in to Access with `cloudflareAccess()`.
+    const ownAuth = runtime.userConfig !== undefined || (runtime.providers?.length ?? 0) > 0;
+    const resolved = bindVoidAuthRequest(
+      ownAuth ? options : withPlatformAccess(options, bound),
+      bound,
+    );
     assertSocialProviderSettings(resolved, runtime.providers);
     return runtime.dev !== true && cloudflareClientIp(request)
       ? applyCloudflareRateLimitDefaults(resolved)
@@ -809,6 +819,18 @@ export function createVoidAuthRuntime(
     c.set('user', state?.user ?? null);
     c.set('session', state?.session ?? null);
 
+    const lookupCookies = result.headers?.getSetCookie() ?? [];
+    if (lookupCookies.length > 0) {
+      const { name } = (await auth.$context).authCookies.sessionToken;
+      const pair = lookupCookies
+        .map((cookie) => cookie.split(';', 1)[0] ?? '')
+        .find((cookie) => cookieName(cookie) === name);
+      // An empty value clears the cookie; the room then finds no session either way.
+      if (pair && pair !== `${name}=`) {
+        requestSessionCookies.set(c.req.raw, pair);
+      }
+    }
+
     const authEndpoint = c.req.path === '/api/auth' || c.req.path.startsWith('/api/auth/');
     if (authEndpoint) {
       authDependentRequests.add(c.req.raw);
@@ -816,14 +838,15 @@ export function createVoidAuthRuntime(
 
     // The session lookup's own cookies are already in `result.headers`.
     forwarder.start();
-    await authContext.run({ user: state?.user ?? null, state }, async () => {
-      await next();
-    });
+    await withAuthState({ user: state?.user ?? null, state }, next);
 
     // `auth.api.*` calls skip Better Auth's origin check, so a cross-site form
     // post must not sign the browser in or out through an app route.
     let forwarded = forwarder.cookies();
-    if (forwarded.length > 0 && !(await isTrustedRequestOrigin(c.req.raw, auth))) {
+    if (
+      forwarded.length > 0 &&
+      !(await isTrustedRequestOrigin(c.req.raw, auth.options, auth.$context))
+    ) {
       console.warn(
         `auth: Did not send cookies set by auth.api calls on a ${c.req.method} request from ${c.req.header('origin')}. Add this origin to auth trustedOrigins if it should change the session.`,
       );
@@ -836,9 +859,10 @@ export function createVoidAuthRuntime(
       requestUrl,
     );
 
-    const credentialed = ['cookie', 'authorization', 'cf-access-jwt-assertion'].some((header) =>
-      c.req.raw.headers.has(header),
-    );
+    const credentialed =
+      ['cookie', 'authorization', 'cf-access-jwt-assertion'].some((header) =>
+        c.req.raw.headers.has(header),
+      ) || hasAccessIdentityHeaders(c.req.raw.headers);
     appendAuthHeaders(
       c,
       headers,
@@ -856,12 +880,9 @@ export function createVoidAuthRuntime(
     runtime: VoidAuthRuntimeOptions,
     database: AuthDatabase,
   ): Promise<Response> {
-    const existingAuth = c.get('__voidAuth') as ReturnType<typeof betterAuth> | undefined;
-    if (existingAuth) {
-      return existingAuth.handler(c.req.raw);
-    }
-
-    const auth = await createVoidAuth(c.req.raw, c.env as VoidAuthEnv, runtime, database);
+    const auth =
+      (c.get('__voidAuth') as ReturnType<typeof betterAuth> | undefined) ??
+      (await createVoidAuth(c.req.raw, c.env as VoidAuthEnv, runtime, database));
     return auth.handler(c.req.raw);
   }
 

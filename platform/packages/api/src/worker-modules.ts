@@ -10,11 +10,10 @@
 import { and, eq, inArray, notInArray, or, sql } from 'drizzle-orm';
 import { PENDING_UPLOAD_PROTECTION_SECONDS, paginatedR2Delete } from './assets.ts';
 import { R2_CONCURRENCY, uploadPool } from './concurrency.ts';
-import type { Db } from './db.ts';
+import type { Db, Tx } from './db.ts';
 import { TERMINAL_DEPLOYMENT_STATUSES } from './db/deployments.ts';
-import { untilAborted } from './provisioning/durable-snapshot.ts';
 import { deploymentOperations, deployments, projects } from './schema.ts';
-import { streamSha256 } from './worker-upload.ts';
+import { getR2Object, streamSha256 } from './worker-upload.ts';
 
 const STORE_ROOT = 'worker-modules/';
 const SHA256_HEX = /^[0-9a-f]{64}$/;
@@ -23,7 +22,7 @@ const R2_DELETE_BATCH = 1000;
 /** Store objects this recent are never collected: they may await admission. */
 export const WORKER_MODULE_PROTECTION_MS = PENDING_UPLOAD_PROTECTION_SECONDS * 1000;
 
-export function workerModulePrefix(projectId: string): string {
+function workerModulePrefix(projectId: string): string {
   return `${STORE_ROOT}${projectId}/`;
 }
 
@@ -50,11 +49,11 @@ export function workerModuleKeyHash(projectId: string, key: string): string | nu
  * The module index of a deployment. It sits under the deployment's bundle
  * prefix, so every path that deletes that prefix also drops its references.
  */
-export function workerModuleIndexKey(projectId: string, deploymentId: string): string {
+function workerModuleIndexKey(projectId: string, deploymentId: string): string {
   return `worker-bundles/${projectId}/${deploymentId}/modules.json`;
 }
 
-type WorkerModuleIndex = { version: 1; modules: Array<string> };
+type WorkerModuleIndex = { version: 1; modules: Array<string>; originalSources?: string };
 
 /**
  * Record the store hashes a deployment references. Write it before anything
@@ -65,36 +64,64 @@ export async function writeWorkerModuleIndex(
   projectId: string,
   deploymentId: string,
   hashes: Iterable<string>,
+  originalSources?: string,
 ): Promise<void> {
-  const index: WorkerModuleIndex = { version: 1, modules: [...new Set(hashes)].sort() };
+  const referenced = new Set(hashes);
+  if (originalSources) {
+    referenced.add(originalSources);
+  }
+  const index: WorkerModuleIndex = { version: 1, modules: [...referenced].sort(), originalSources };
   await r2.put(workerModuleIndexKey(projectId, deploymentId), JSON.stringify(index), {
     httpMetadata: { contentType: 'application/json' },
   });
 }
 
-/** The hashes a deployment's index holds; empty without an index; null when unreadable. */
+/** Older deployments can have no index; null means an existing index is unreadable. */
 async function readWorkerModuleIndex(
   r2: Pick<R2Bucket, 'get'>,
   projectId: string,
   deploymentId: string,
-): Promise<ReadonlyArray<string> | null> {
+): Promise<WorkerModuleIndex | null> {
   const object = await r2.get(workerModuleIndexKey(projectId, deploymentId));
   if (!object) {
-    return [];
+    return { version: 1, modules: [] };
   }
   try {
     const index = JSON.parse(await object.text()) as Partial<WorkerModuleIndex>;
     if (
       index.version !== 1 ||
       !Array.isArray(index.modules) ||
-      !index.modules.every((hash) => typeof hash === 'string' && SHA256_HEX.test(hash))
+      !index.modules.every((hash) => typeof hash === 'string' && SHA256_HEX.test(hash)) ||
+      (index.originalSources !== undefined && !index.modules.includes(index.originalSources))
     ) {
       return null;
     }
-    return index.modules;
+    return { version: 1, modules: index.modules, originalSources: index.originalSources };
   } catch {
     return null;
   }
+}
+
+export async function retainedOriginalSourcesHash(
+  r2: Pick<R2Bucket, 'get'>,
+  projectId: string,
+  deploymentId: string,
+  modules: ReadonlyArray<{ sha256?: string }>,
+): Promise<string | undefined> {
+  const index = await readWorkerModuleIndex(r2, projectId, deploymentId);
+  if (!index) {
+    throw new Error('The deployment module index is unreadable.');
+  }
+  if (index.originalSources !== undefined) {
+    return index.originalSources;
+  }
+  // Older indexes included the original sources as the only hash outside the Worker bundle.
+  const workerHashes = new Set(modules.map((module) => module.sha256));
+  const remaining = index.modules.filter((hash) => !workerHashes.has(hash));
+  if (remaining.length > 1) {
+    throw new Error('The deployment module index has multiple unidentified objects.');
+  }
+  return remaining[0];
 }
 
 /**
@@ -111,8 +138,9 @@ export type StoredWorkerModule = Readonly<{
 /**
  * Every object in a project's store, by hash, from paginated listings. The
  * listing grows with the store, so it logs its pages and time under `purpose`.
+ * Only the collector needs it; everything else asks for the hashes it names.
  */
-export async function listStoredWorkerModules(
+async function listStoredWorkerModules(
   r2: Pick<R2Bucket, 'list'>,
   projectId: string,
   purpose: string,
@@ -149,6 +177,98 @@ export async function listStoredWorkerModules(
 }
 
 /**
+ * The objects of a project's store that `hashes` name. The sorted hashes are
+ * split into a few runs listed at once. Each listing of a run starts just
+ * before the first hash it has not settled and settles every hash up to its
+ * last key, so it costs at most one call per hash and never more than a
+ * listing of the whole store, plus one call per run.
+ */
+export async function findStoredWorkerModules(
+  r2: Pick<R2Bucket, 'list'>,
+  projectId: string,
+  hashes: Iterable<string>,
+  purpose: string,
+): Promise<Map<string, StoredWorkerModule>> {
+  const prefix = workerModulePrefix(projectId);
+  const wanted = [...new Set(hashes)].sort();
+  const wantedSet = new Set(wanted);
+  const runCount = Math.min(R2_CONCURRENCY, wanted.length);
+  const runs = Array.from({ length: runCount }, (_, run) =>
+    wanted.slice(
+      Math.floor((run * wanted.length) / runCount),
+      Math.floor(((run + 1) * wanted.length) / runCount),
+    ),
+  );
+  const stored = new Map<string, StoredWorkerModule>();
+  const startedAt = Date.now();
+  let calls = 0;
+  await uploadPool(runs, R2_CONCURRENCY, async (run) => {
+    let next = 0;
+    let cursor: string | undefined;
+    while (next < run.length) {
+      calls++;
+      // Keys are hashes, so dropping the last character of one sorts just before it.
+      const page = await r2.list(
+        cursor ? { prefix, cursor } : { prefix, startAfter: `${prefix}${run[next].slice(0, -1)}` },
+      );
+      for (const object of page.objects) {
+        const hash = workerModuleKeyHash(projectId, object.key);
+        if (hash && wantedSet.has(hash)) {
+          stored.set(hash, {
+            key: object.key,
+            size: object.size,
+            etag: object.etag,
+            uploaded: object.uploaded,
+          });
+        }
+      }
+      if (!page.truncated) {
+        return;
+      }
+      const settled = next;
+      const last = page.objects.at(-1)?.key;
+      while (last !== undefined && next < run.length && `${prefix}${run[next]}` <= last) {
+        next++;
+      }
+      // A page R2 cut short can settle nothing; starting at the same hash again
+      // would return it again, so follow its cursor instead.
+      cursor = next === settled ? page.cursor : undefined;
+    }
+  });
+  console.info('[worker-modules] store searched', {
+    projectId,
+    purpose,
+    hashes: wanted.length,
+    found: stored.size,
+    calls,
+    durationMs: Date.now() - startedAt,
+  });
+  return stored;
+}
+
+/** The hashes of `objects` the store lacks, or holds at another size. */
+export async function missingWorkerModules(
+  r2: Pick<R2Bucket, 'list'>,
+  projectId: string,
+  objects: ReadonlyArray<{ sha256: string; size: number }>,
+  purpose: string,
+): Promise<Array<string>> {
+  const stored = await findStoredWorkerModules(
+    r2,
+    projectId,
+    objects.map((object) => object.sha256),
+    purpose,
+  );
+  return [
+    ...new Set(
+      objects.flatMap((object) =>
+        stored.get(object.sha256)?.size === object.size ? [] : [object.sha256],
+      ),
+    ),
+  ];
+}
+
+/**
  * Read a store object whose listing disagrees with what a deployer described.
  * Returns the ETag to replace when its bytes do not hash to its key, 'intact'
  * when they do, and 'missing' when it is gone. A request alone never earns
@@ -168,17 +288,11 @@ export async function checkStoredWorkerModule(
   if (listed.size > maxSize) {
     return { replace: listed.etag };
   }
-  if (signal.aborted) {
-    return 'unknown';
-  }
-  const read = r2.get(listed.key);
   let object: R2ObjectBody | null;
   try {
-    object = await untilAborted(read, signal);
+    object = await getR2Object(r2, listed.key, signal);
   } catch (error) {
     if (signal.aborted) {
-      // Release a body that arrives after the deadline.
-      read.then((late) => late?.body.cancel()).catch(() => {});
       return 'unknown';
     }
     throw error;
@@ -204,10 +318,12 @@ export async function checkStoredWorkerModule(
 }
 
 /**
- * Delete store objects nothing references. Holds the project row lock, which
- * admission also holds for its existence check, so an admitted operation's
- * modules stay until its input is released. Returns the number deleted; a
- * reference that cannot be read stops the collection.
+ * Delete store objects nothing references. The store is listed first, outside
+ * any transaction: the listing only names candidates old enough to collect.
+ * References are read under the project row lock, which admission holds while
+ * it checks the store and records its own, so an admitted operation's modules
+ * stay until its input is released. Returns the number deleted; a reference
+ * that cannot be read stops the collection.
  */
 export async function collectWorkerModules(
   db: Db,
@@ -215,14 +331,41 @@ export async function collectWorkerModules(
   projectId: string,
   now = Date.now(),
 ): Promise<number> {
-  return await db.transaction(async (tx) => {
+  const startedAt = Date.now();
+  const skip = (reason: string): number => {
+    console.info('[worker-modules] collection skipped', { projectId, reason });
+    return 0;
+  };
+  const candidates = new Map<string, string>();
+  for (const [hash, object] of await listStoredWorkerModules(r2, projectId, 'collect')) {
+    if (object.uploaded.getTime() < now - WORKER_MODULE_PROTECTION_MS) {
+      candidates.set(hash, object.key);
+    }
+  }
+  const lockProject = async (tx: Tx): Promise<void> => {
     await tx.execute(sql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
+  };
+  const collected = (deleted: number): number => {
+    console.info('[worker-modules] collected', {
+      projectId,
+      candidates: candidates.size,
+      deleted,
+      durationMs: Date.now() - startedAt,
+    });
+    return deleted;
+  };
+  // With no candidates, the lock and the references are not needed.
+  if (candidates.size === 0) {
+    return collected(0);
+  }
+  const deleted = await db.transaction(async (tx) => {
+    await lockProject(tx);
     const [project] = await tx
       .select({ status: projects.status, active: projects.active_deployment_id })
       .from(projects)
       .where(eq(projects.id, projectId));
     if (!project || project.status === 'deleting') {
-      return 0;
+      return skip('project is gone or being deleted');
     }
     const referencing = await tx
       .select({ id: deployments.id })
@@ -240,19 +383,19 @@ export async function collectWorkerModules(
       );
     // Read the indexes a few at a time: the project lock is held until this returns.
     const referenced = new Set<string>();
-    let unreadable = false;
+    const unreadable: Array<string> = [];
     await uploadPool(referencing, R2_CONCURRENCY, async ({ id }) => {
-      const hashes = await readWorkerModuleIndex(r2, projectId, id);
-      if (hashes === null) {
-        unreadable = true;
+      const index = await readWorkerModuleIndex(r2, projectId, id);
+      if (index === null) {
+        unreadable.push(id);
         return;
       }
-      for (const hash of hashes) {
+      for (const hash of index.modules) {
         referenced.add(hash);
       }
     });
-    if (unreadable) {
-      return 0;
+    if (unreadable.length > 0) {
+      return skip(`module index unreadable for ${unreadable.sort().join(', ')}`);
     }
     // Queued and running operations, and inputs a security scan still holds.
     const operations = await tx
@@ -265,24 +408,29 @@ export async function collectWorkerModules(
         ),
       );
     for (const { payload } of operations) {
-      for (const module of payload.modules ?? []) {
+      for (const module of [
+        ...(payload.modules ?? []),
+        ...(payload.originalSources ? [payload.originalSources] : []),
+      ]) {
         const hash = workerModuleKeyHash(projectId, module.key);
         if (hash) {
           referenced.add(hash);
         }
       }
     }
-    const unreferenced: Array<string> = [];
-    for (const [hash, object] of await listStoredWorkerModules(r2, projectId, 'collect')) {
-      if (!referenced.has(hash) && object.uploaded.getTime() < now - WORKER_MODULE_PROTECTION_MS) {
-        unreferenced.push(object.key);
-      }
-    }
+    const unreferenced = [...candidates].flatMap(([hash, key]) =>
+      referenced.has(hash) ? [] : [key],
+    );
     for (let index = 0; index < unreferenced.length; index += R2_DELETE_BATCH) {
+      // Confirm the lock right before deleting. A connection lost since has
+      // released it, and admission may have referenced a candidate since:
+      // this query then fails, and nothing more is deleted.
+      await lockProject(tx);
       await r2.delete(unreferenced.slice(index, index + R2_DELETE_BATCH));
     }
     return unreferenced.length;
   });
+  return collected(deleted);
 }
 
 /**

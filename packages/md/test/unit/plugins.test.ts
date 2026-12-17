@@ -115,6 +115,69 @@ describe('plugins', () => {
     });
   });
 
+  describe('code-group', () => {
+    const npmAndPnpm =
+      '::: code-group\n\n```sh [npm]\nnpm i\n```\n\n```sh [pnpm]\npnpm add\n```\n\n:::';
+
+    it('renders a tab per code block and shows the first block', async () => {
+      const { html } = await compile(npmAndPnpm);
+      expect(html).toContain(
+        '<input type="radio" name="vmd-code-group-1" id="vmd-code-group-1-1" checked>' +
+          '<label for="vmd-code-group-1-1" data-title="npm">npm</label>' +
+          '<div class="language-sh">',
+      );
+      expect(html).toContain(
+        '<input type="radio" name="vmd-code-group-1" id="vmd-code-group-1-2">' +
+          '<label for="vmd-code-group-1-2" data-title="pnpm">pnpm</label>' +
+          '<div class="language-sh">',
+      );
+      expect(html).not.toContain('[npm]');
+    });
+
+    it('titles a tab with the language, or txt, when the block has no title', async () => {
+      const { html } = await compile(
+        '::: code-group\n```ts\nconst a = 1;\n```\n```\nplain\n```\n:::',
+      );
+      expect(html).toContain('data-title="ts">ts</label>');
+      expect(html).toContain('data-title="txt">txt</label>');
+    });
+
+    it('escapes tab titles', async () => {
+      const { html } = await compile('::: code-group\n```ts [<Counter /> & "x"]\nx\n```\n:::');
+      expect(html).toContain(
+        'data-title="&lt;Counter /&gt; &amp; &quot;x&quot;">&lt;Counter /&gt; &amp; &quot;x&quot;</label>',
+      );
+    });
+
+    it('numbers groups per page, so the output is stable', async () => {
+      const source = `${npmAndPnpm}\n\n:::code-group\n\`\`\`ts [a.ts]\na\n\`\`\`\n:::`;
+      const first = await compile(source);
+      expect(first.html).toContain('id="vmd-code-group-1-2"');
+      expect(first.html).toContain('name="vmd-code-group-2" id="vmd-code-group-2-1"');
+      expect((await compile(source)).html).toBe(first.html);
+    });
+
+    it('keeps line highlighting and line numbers in tabs', async () => {
+      const { html } = await compile(
+        '::: code-group\n```ts [a.ts] :line-numbers {1}\nconst a = 1;\nconst b = 2;\n```\n:::',
+      );
+      expect(html).toContain('class="language-ts line-numbers-mode"');
+      expect(html).toContain('highlighted');
+      expect(html).toContain('line-numbers-wrapper');
+    });
+
+    it('leaves code blocks outside a group alone', async () => {
+      const { html } = await compile('```sh [npm]\nnpm i\n```');
+      expect(html).toContain('<div class="language-sh">');
+      expect(html).not.toContain('code-group');
+    });
+
+    it('only includes the copy script on pages with code groups', async () => {
+      const { html } = await compile(`${npmAndPnpm}\n\n${npmAndPnpm}`);
+      expect(html.match(/<script>.*?<\/script>/gs)).toEqual([CODE_COPY_SCRIPT]);
+    });
+  });
+
   describe('github-alerts', () => {
     it('renders > [!NOTE] alert', async () => {
       const result = await compile('> [!NOTE]\n> This is a note.');

@@ -5,96 +5,105 @@ outline: deep
 
 # Key-Value Storage
 
-Read and write data in [Cloudflare Workers KV](https://developers.cloudflare.com/kv/) with `kv` from `void/kv`. Values are stored as JSON, and `kv.map()` gives a collection its own key prefix and value type.
+Store a public author profile in [Cloudflare Workers KV](https://developers.cloudflare.com/kv/) so your blog can look it up by username. A typed map gives every profile the same value type and a shared key prefix.
+
+## Typed Maps
+
+```ts
+// src/authors.ts
+import { kv } from 'void/kv';
+
+type Author = { name: string; bio: string };
+export const authors = kv.map<Author>('authors');
+```
+
+When an author saves their profile, write it under their username:
+
+```ts
+await authors.put('alice', { name: 'Alice', bio: 'I write about wildflowers.' });
+```
+
+The profile is stored as JSON under `authors:alice`. Read it from your author route:
+
+```ts
+// routes/api/authors/[username].ts
+import { defineHandler } from 'void';
+import { authors } from '../../../src/authors';
+
+export const GET = defineHandler(async (c) => {
+  const username = c.req.param('username');
+  const author = username ? await authors.get(username) : null;
+  return author ? c.json(author) : c.notFound();
+});
+```
+
+Once the profile is available, `/api/authors/alice` returns Alice’s name and bio. An unknown username returns `404`. Use `authors.list()` to list usernames with the `authors:` prefix removed, or `authors.delete('alice')` to remove the profile.
 
 ## Basic Operations
 
-### Get
+### Put
+
+For a one-off key, use `kv` directly. For example, cache the public author count for an hour:
 
 ```ts
 import { kv } from 'void/kv';
 
-const user = await kv.get<User>('user:123');
-// User | null
+await kv.put('stats:authors', 12, { ttl: 3600 });
 ```
 
-Values are automatically parsed as JSON. If the stored value isn't valid JSON, the raw string is returned.
+`ttl` is a duration in seconds. To expire a key at a specific time, pass `expiration` as a Unix timestamp in seconds instead.
 
-### Put
+### Get
 
 ```ts
-await kv.put('user:123', { name: 'Alice', role: 'admin' });
+const count = await kv.get<number>('stats:authors');
 ```
 
-`get()` preserves the type you stored with `put()`, including strings such as `"123"` and `"null"`.
+A missing or expired key returns `null`. Void decodes JSON on read, so a stored number stays a number and a stored string such as `"123"` stays a string. If another client wrote plain text that isn’t valid JSON, Void returns the raw string.
 
-Add a TTL (in seconds) or absolute expiration (Unix timestamp):
+### Get Many Keys
+
+To show every commenter on a post, pass their usernames as an array. Void reads them in one KV call instead of one call per author:
 
 ```ts
-await kv.put('session:abc', sessionData, { ttl: 3600 });
-await kv.put('token:xyz', tokenData, { expiration: 1700000000 });
+const commenters = await authors.get(['alice', 'bob', 'carol']);
+const alice = commenters.get('alice'); // Author | null
 ```
 
-Attach metadata to a key:
-
-```ts
-await kv.put('user:123', userData, {
-  metadata: { updatedBy: 'admin' },
-});
-```
+The result is a `Map` from each username to its profile. A missing username maps to `null`. `kv.get<T>()` takes an array the same way. Cloudflare reads up to 100 keys per call, so Void splits a longer list into 100-key calls and returns one `Map`. In [remote development](./remote-dev.md), the proxy still reads each key with its own request.
 
 ### Delete
 
 ```ts
-await kv.delete('user:123');
+await kv.delete('stats:authors');
 ```
 
 ### List
 
-```ts
-const result = await kv.list({ prefix: 'user:' });
-// { keys: [{ name: "user:1" }, { name: "user:2" }], list_complete: true }
-```
-
-Paginate with `limit` and `cursor`:
+To page through author keys directly, use their full prefix. Pass the returned cursor to get the next page.
 
 ```ts
-const page = await kv.list({ prefix: 'user:', limit: 100 });
+const page = await kv.list({ prefix: 'authors:', limit: 100 });
 if (!page.list_complete) {
-  const next = await kv.list({ prefix: 'user:', limit: 100, cursor: page.cursor });
+  const next = await kv.list({ prefix: 'authors:', limit: 100, cursor: page.cursor });
 }
 ```
 
 ### Get with Metadata
 
-```ts
-const result = await kv.getWithMetadata<User, { updatedBy: string }>('user:123');
-// { value: User | null, metadata: { updatedBy: string } | null }
-```
-
-## Typed Maps
-
-For collections of the same type, use `kv.map()` to create a scoped, typed client with automatic key prefixing:
+Attach metadata on write if you need to know when a value was calculated:
 
 ```ts
-const sessions = kv.map<Session>('sessions');
+await kv.put('stats:authors', 12, {
+  ttl: 3600,
+  metadata: { updatedAt: new Date().toISOString() },
+});
 
-await sessions.put('abc', { userId: 1, token: '...' }, { ttl: 3600 });
-// KV key: "sessions:abc"
-
-const session = await sessions.get('abc');
-// Session | null
-
-await sessions.delete('abc');
+const { value, metadata } = await kv.getWithMetadata<number, { updatedAt: string }>(
+  'stats:authors',
+);
 ```
 
-The map automatically prefixes all keys with `"sessions:"` and strips the prefix when listing:
-
-```ts
-const result = await sessions.list();
-// keys: [{ name: "abc" }, { name: "def" }]  (prefix stripped)
-```
-
-Maps have the same methods as the base client (`get`, `put`, `delete`, `list`, `getWithMetadata`) but with a typed value and automatic prefixing.
+`value` and `metadata` are both nullable. A typed map also accepts metadata. For `authors.getWithMetadata<M>()`, the map already supplies the value type, so you only pass the metadata type `M`.
 
 For operations beyond this client, access the raw `KVNamespace` through `c.env.KV` in a route handler.

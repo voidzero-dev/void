@@ -171,6 +171,23 @@ describe('browser authentication configuration', () => {
     expect(await env.db.select().from(operatorEvents)).toHaveLength(0);
   });
 
+  it.each(['/admin/signup-control/policy', `${home}/admission`])(
+    'audits a confirmed policy change rejected by %s after the settings changed',
+    async (path) => {
+      const [initial] = await env.db.select().from(platformAuthSettings);
+      await env.db.update(platformAuthSettings).set({ revision: initial.revision + 1 });
+      const response = await request(path, {
+        revision: String(initial.revision),
+        mode: 'restricted',
+        confirm: 'true',
+      });
+      expect(response.status).toBe(409);
+      expect(await env.db.select().from(operatorEvents)).toMatchObject([
+        { action: 'config/auth/admission', status: 'failed', http_status: 409 },
+      ]);
+    },
+  );
+
   it('rejects an unscoped social login as company admission and accepts an explicitly trusted OIDC connection', async () => {
     const initial = (await env.db.select().from(platformAuthSettings))[0];
     expect(
@@ -191,6 +208,7 @@ describe('browser authentication configuration', () => {
         label: 'Company',
         clientId: 'client',
         issuer: 'https://identity.example.com',
+        requiredGroups: ['employees'],
       },
       'secret',
       null,

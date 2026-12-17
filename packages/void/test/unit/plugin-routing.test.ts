@@ -176,6 +176,34 @@ describe('routingPlugin', () => {
     expect(readFileSync(typesPath)).toEqual(prepared);
   });
 
+  it.each([
+    ['export default {};', /default Worker export/],
+    ['export { App as default } from "./app";', /default Worker export/],
+    ['export * from "./app";', /list each named export/],
+  ])('rejects ambiguous Worker exports in %s', (source, message) => {
+    const root = createTempRoot();
+    writeFileSync(join(root, 'worker.exports.js'), source);
+    expect(() => createRoutingPlugin(root, { isAuthEnabled: () => false })).toThrow(message);
+  });
+
+  it('names both files if the Worker exports convention is ambiguous', () => {
+    const root = createTempRoot();
+    writeFileSync(join(root, 'worker.exports.ts'), 'export class A {}');
+    writeFileSync(join(root, 'worker.exports.mjs'), 'export class B {}');
+    expect(() => createRoutingPlugin(root, { isAuthEnabled: () => false })).toThrow(
+      /worker.exports.ts.*worker.exports.mjs/,
+    );
+  });
+
+  it('rejects a Worker export that a generated class would shadow', async () => {
+    const root = createTempRoot();
+    writeFileSync(join(root, 'routes/chat.ws.ts'), 'export default {};');
+    writeFileSync(join(root, 'worker.exports.ts'), 'export class ChatWs {}');
+    const plugin = createRoutingPlugin(root, { isAuthEnabled: () => false });
+    resolveConfig(plugin, 'build');
+    await expect(runBuildStart(plugin)).rejects.toThrow('Void already exports ChatWs');
+  });
+
   it('preserves an entry another process scans during initial config resolution', async () => {
     const root = createTempRoot();
     writeFileSync(join(root, 'routes', 'chat.ws.ts'), 'export default {};');
@@ -1191,7 +1219,8 @@ describe('routingPlugin', () => {
     expect(readFileSync(entryPath, 'utf8')).toBe(scanned);
   });
 
-  // void/live sends the real error message only from the dev server's entry.
+  // void/live sends the real error message only from the dev server's entry, and checks
+  // stream ids only in built entries.
   it.each([
     { command: 'serve' as const, isPreview: false, dev: true },
     { command: 'serve' as const, isPreview: true, dev: false },
@@ -1215,8 +1244,10 @@ describe('routingPlugin', () => {
       expect(entry).toContain('__setLiveBindingName("VOID_LIVE")');
       if (dev) {
         expect(entry).toContain('__setLiveDev(true);');
+        expect(entry).not.toContain('__checkLiveStreamIds');
       } else {
         expect(entry).not.toContain('__setLiveDev');
+        expect(entry).toContain('__checkLiveStreamIds();');
       }
     },
   );
@@ -1306,16 +1337,6 @@ describe('routingPlugin', () => {
 
 describe('routingPlugin native asset Worker bypass', () => {
   const CHUNK = 'assets/main-abcdefgh.js';
-  const WRANGLER = JSON.stringify({
-    name: 'app',
-    main: 'index.js',
-    assets: {
-      binding: 'ASSETS',
-      not_found_handling: 'none',
-      run_worker_first: ['/**'],
-      directory: '../client',
-    },
-  });
 
   afterEach(() => {
     vi.unstubAllEnvs();
@@ -1324,16 +1345,12 @@ describe('routingPlugin native asset Worker bypass', () => {
     }
   });
 
-  function createBuildRoot(options: { wrangler?: boolean; route?: boolean } = {}): string {
+  function createBuildRoot(options: { route?: boolean } = {}): string {
     const root = createTempRoot();
     if (options.route !== false) {
       writeFileSync(join(root, 'routes', 'index.ts'), 'export const GET = () => "ok";\n');
     }
-    mkdirSync(join(root, 'dist', 'ssr'), { recursive: true });
     mkdirSync(join(root, 'dist', 'client', 'assets'), { recursive: true });
-    if (options.wrangler !== false) {
-      writeFileSync(join(root, 'dist', 'ssr', 'wrangler.json'), WRANGLER);
-    }
     return root;
   }
 
@@ -1352,10 +1369,10 @@ describe('routingPlugin native asset Worker bypass', () => {
     root: string,
     options: Partial<Omit<Parameters<typeof routingPlugin>[1], 'getApplicationAnalysis'>> = {},
     base = '/',
-  ): Promise<void> {
+    copyPublicDir = true,
+  ): Promise<Array<string>> {
     const plugin = createRoutingPlugin(root, {
       isAuthEnabled: () => false,
-      assetWorkerBypass: true,
       ...options,
     });
     runConfig(plugin, { command: 'build', mode: 'production' });
@@ -1371,47 +1388,82 @@ describe('routingPlugin native asset Worker bypass', () => {
     await runBuildStart(plugin);
     const environment = {
       name: 'client',
-      config: { build: { manifest: true, outDir: 'dist/client', assetsDir: 'assets' } },
+      config: {
+        build: { manifest: true, outDir: 'dist/client', assetsDir: 'assets', copyPublicDir },
+      },
     };
     (getHookHandler(plugin.generateBundle) as (...args: Array<unknown>) => void).call(
       { environment },
       {},
       clientBundle(),
     );
-    // oxlint-disable-next-line typescript/no-unsafe-call -- Invoke the fixture hook with the partial shape this test provides.
-    plugin.api.finalizeCloudflareAssets(normalizePath(join(root, 'dist/client')), 'assets');
+    const assets = { run_worker_first: ['/**'], not_found_handling: 'none' as const };
+    plugin.api.finalizeCloudflareAssets(normalizePath(join(root, 'dist/client')), 'assets', assets);
+    return assets.run_worker_first;
   }
 
-  const wranglerText = (root: string) =>
-    readFileSync(join(root, 'dist', 'ssr', 'wrangler.json'), 'utf8');
   const headersPath = (root: string) => join(root, 'dist', 'client', '_headers');
 
   it('excludes the hashed chunk from the Worker and lists it as immutable', async () => {
     const root = createBuildRoot();
-    await runClientBuild(root);
-    const wrangler = JSON.parse(wranglerText(root));
-    expect(wrangler.assets.run_worker_first).toEqual(['/**', `!/${CHUNK}`]);
-    expect({ ...wrangler, assets: { ...wrangler.assets, run_worker_first: ['/**'] } }).toEqual(
-      JSON.parse(WRANGLER),
-    );
+    expect(await runClientBuild(root)).toEqual(['/**', `!/${CHUNK}`]);
     const headers = readFileSync(headersPath(root), 'utf8');
     expect(headers.split('\n')[0]).toBe(GENERATED_ASSET_HEADERS_MARKER);
     expect(headers).toContain(`/${CHUNK}\n  Cache-Control: public, max-age=31536000, immutable\n`);
   });
 
+  it('only bypasses public files copied in the current build', async () => {
+    const root = createBuildRoot();
+    const source = join(root, 'public');
+    const output = join(root, 'dist/client');
+    mkdirSync(source);
+    for (const dir of [source, output]) {
+      writeFileSync(join(dir, 'favicon.ico'), 'icon');
+      writeFileSync(join(dir, '.assetsignore'), 'ignored.txt');
+      writeFileSync(join(dir, 'ignored.txt'), 'ignored');
+    }
+    writeFileSync(join(source, 'robots.txt'), 'not copied yet');
+    writeFileSync(join(output, 'stale.txt'), 'old');
+    expect(await runClientBuild(root)).toEqual(['/**', '!/' + CHUNK, '!/favicon.ico']);
+    expect(readFileSync(headersPath(root), 'utf8')).not.toContain('favicon.ico');
+
+    rmSync(join(source, 'favicon.ico'));
+    writeFileSync(join(output, 'robots.txt'), 'copied');
+    expect(await runClientBuild(root)).toEqual(['/**', '!/' + CHUNK, '!/robots.txt']);
+
+    expect(await runClientBuild(root, {}, '/', false)).toEqual(['/**', '!/' + CHUNK]);
+  });
+
+  it.each<number | Record<string, number>>([60, { '*': 60 }, { '/favicon.ico': 60 }])(
+    'preserves public file revalidation with %j',
+    async (revalidate) => {
+      const root = createBuildRoot();
+      mkdirSync(join(root, 'public'));
+      for (const dir of ['public', 'dist/client']) {
+        writeFileSync(join(root, dir, 'favicon.ico'), 'icon');
+      }
+      expect(await runClientBuild(root, { routing: { revalidate } })).not.toContain(
+        '!/favicon.ico',
+      );
+    },
+  );
+
   it('keeps the bypass when HTTPS enforcement is the only rule', async () => {
     const root = createBuildRoot();
-    await runClientBuild(root, { routing: { alwaysUseHttps: true } });
-    expect(JSON.parse(wranglerText(root)).assets.run_worker_first).toEqual(['/**', `!/${CHUNK}`]);
+    expect(await runClientBuild(root, { routing: { alwaysUseHttps: true } })).toEqual([
+      '/**',
+      `!/${CHUNK}`,
+    ]);
     expect(readFileSync(headersPath(root), 'utf8')).toContain(`/${CHUNK}\n`);
   });
 
   it('keeps the Worker in front when HTTPS enforcement comes with a header rule', async () => {
     const root = createBuildRoot();
-    await runClientBuild(root, {
-      routing: { alwaysUseHttps: true, headers: { '/*': ['X-Frame-Options: DENY'] } },
-    });
-    expect(wranglerText(root)).toBe(WRANGLER);
+    expect(
+      await runClientBuild(root, {
+        routing: { alwaysUseHttps: true, headers: { '/*': ['X-Frame-Options: DENY'] } },
+      }),
+    ).toEqual(['/**']);
     expect(existsSync(headersPath(root))).toBe(false);
   });
 
@@ -1452,7 +1504,6 @@ describe('routingPlugin native asset Worker bypass', () => {
       },
     ],
     ['a non-root base', () => {}, {}, '/app/'],
-    ['the option unset', () => {}, { assetWorkerBypass: undefined }],
     [
       'a route under the assets folder',
       (root) => {
@@ -1485,8 +1536,7 @@ describe('routingPlugin native asset Worker bypass', () => {
   ])('leaves the output unchanged for %s', async (_name, prepare, options, base) => {
     const root = createBuildRoot();
     prepare(root);
-    await runClientBuild(root, options, base);
-    expect(wranglerText(root)).toBe(WRANGLER);
+    expect(await runClientBuild(root, options, base)).toEqual(['/**']);
     expect(existsSync(headersPath(root))).toBe(false);
   });
 
@@ -1494,48 +1544,16 @@ describe('routingPlugin native asset Worker bypass', () => {
     const root = createBuildRoot();
     const userHeaders = '/assets/*\n  X-Frame-Options: DENY\n';
     writeFileSync(headersPath(root), userHeaders);
-    await runClientBuild(root);
-    expect(wranglerText(root)).toBe(WRANGLER);
+    expect(await runClientBuild(root)).toEqual(['/**']);
     expect(readFileSync(headersPath(root), 'utf8')).toBe(userHeaders);
   });
 
   it('removes its stale _headers when the app is no longer eligible', async () => {
     const root = createBuildRoot();
     writeFileSync(headersPath(root), `${GENERATED_ASSET_HEADERS_MARKER}\n/${CHUNK}\n`);
-    await runClientBuild(root, { routing: { headers: { '/*': ['X-Frame-Options: DENY'] } } });
-    expect(wranglerText(root)).toBe(WRANGLER);
-    expect(existsSync(headersPath(root))).toBe(false);
-  });
-
-  function writeEarlierRule(
-    root: string,
-    runWorkerFirst = ['/**', '!/assets/old-12345678.js'],
-  ): void {
-    const wrangler = JSON.parse(WRANGLER);
-    wrangler.assets.run_worker_first = runWorkerFirst;
-    writeFileSync(join(root, 'dist', 'ssr', 'wrangler.json'), JSON.stringify(wrangler));
-  }
-
-  it('refreshes an earlier bypass on a client-only watch rebuild', async () => {
-    const root = createBuildRoot();
-    writeEarlierRule(root);
-    await runClientBuild(root);
-    expect(JSON.parse(wranglerText(root)).assets.run_worker_first).toEqual(['/**', `!/${CHUNK}`]);
-    expect(readFileSync(headersPath(root), 'utf8')).toContain(`/${CHUNK}\n`);
-  });
-
-  it('sends every path to the Worker again when a client-only rebuild is not eligible', async () => {
-    const root = createBuildRoot();
-    writeEarlierRule(root);
-    await runClientBuild(root, { routing: { headers: { '/*': ['X-Frame-Options: DENY'] } } });
-    expect(wranglerText(root)).toBe(WRANGLER);
-    expect(existsSync(headersPath(root))).toBe(false);
-  });
-
-  it('writes nothing without a built wrangler.json', async () => {
-    const root = createBuildRoot({ wrangler: false });
-    await runClientBuild(root);
-    expect(existsSync(join(root, 'dist', 'ssr', 'wrangler.json'))).toBe(false);
+    expect(
+      await runClientBuild(root, { routing: { headers: { '/*': ['X-Frame-Options: DENY'] } } }),
+    ).toEqual(['/**']);
     expect(existsSync(headersPath(root))).toBe(false);
   });
 
@@ -1564,8 +1582,7 @@ describe('routingPlugin native asset Worker bypass', () => {
 
     it('lists only paths with server code for the Worker and keeps the immutable _headers', async () => {
       const root = createPagesRoot();
-      await runClientBuild(root);
-      expect(JSON.parse(wranglerText(root)).assets.run_worker_first).toEqual(PAGE_RULE);
+      expect(await runClientBuild(root)).toEqual(PAGE_RULE);
       expect(readFileSync(headersPath(root), 'utf8')).toContain(`/${CHUNK}\n`);
     });
 
@@ -1575,23 +1592,7 @@ describe('routingPlugin native asset Worker bypass', () => {
       ['live updates', 'static', { live: { bindingName: 'LIVE', className: 'Live' } }],
     ])('keeps every page on the Worker with %s', async (_name, output, options) => {
       const root = createPagesRoot(output);
-      await runClientBuild(root, options);
-      expect(JSON.parse(wranglerText(root)).assets.run_worker_first).toEqual(['/**', `!/${CHUNK}`]);
-    });
-
-    it('refreshes an earlier page rule on a client-only watch rebuild', async () => {
-      const root = createPagesRoot();
-      writeEarlierRule(root, ['/__void', '/__void/*', '/old']);
-      await runClientBuild(root);
-      expect(JSON.parse(wranglerText(root)).assets.run_worker_first).toEqual(PAGE_RULE);
-    });
-
-    it('sends every path to the Worker again when a client-only rebuild is not eligible', async () => {
-      const root = createPagesRoot();
-      writeEarlierRule(root, PAGE_RULE);
-      await runClientBuild(root, { routing: { headers: { '/*': ['X-Frame-Options: DENY'] } } });
-      expect(wranglerText(root)).toBe(WRANGLER);
-      expect(existsSync(headersPath(root))).toBe(false);
+      expect(await runClientBuild(root, options)).toEqual(['/**', `!/${CHUNK}`]);
     });
   });
 });

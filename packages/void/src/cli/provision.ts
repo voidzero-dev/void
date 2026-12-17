@@ -167,7 +167,7 @@ export type RunWrangler = (
 ) => RunWranglerResult | Promise<RunWranglerResult>;
 
 /** A Cloudflare Hyperdrive config as returned by the account-list existence check. */
-export interface HyperdriveConfig {
+interface HyperdriveConfig {
   id: string;
   name: string;
 }
@@ -176,7 +176,7 @@ export interface HyperdriveConfig {
  * Lists the account's Hyperdrive configs. There is no machine-readable Hyperdrive list
  * command, so the default uses the REST API. It always receives the pinned account and base.
  */
-export type ListHyperdriveConfigs = (ctx: {
+type ListHyperdriveConfigs = (ctx: {
   accountId: string;
   apiBaseUrl: string;
   /** Aborts at the overall lister deadline; the caller also races the call against it. */
@@ -184,7 +184,7 @@ export type ListHyperdriveConfigs = (ctx: {
 }) => Promise<Array<HyperdriveConfig>>;
 
 /** Per-resource outcome, so the orchestrator can log what happened. */
-export interface ProvisionOutcome {
+interface ProvisionOutcome {
   kind: 'd1' | 'kv' | 'r2' | 'hyperdrive' | 'queue';
   /** Binding name (absent for queue resources, which are not bindings here). */
   binding?: string;
@@ -575,7 +575,7 @@ export class WranglerQuarantineError extends Error {
 }
 
 /** Quarantine owner metadata: the child's pid (its process-group id on POSIX) and a reason. */
-export interface QuarantineInfo {
+interface QuarantineInfo {
   pid?: number;
   reason: string;
 }
@@ -620,7 +620,7 @@ function acquireProcessProvisionSlot(): () => void {
 let activeProvisionQuarantineHook: ((info: QuarantineInfo) => void) | undefined;
 
 /** True when `error` is a quarantine failure whose provision lock must stay retained. */
-export function isQuarantineError(error: unknown): error is WranglerQuarantineError {
+function isQuarantineError(error: unknown): error is WranglerQuarantineError {
   return (
     error instanceof WranglerQuarantineError ||
     (error as { quarantine?: boolean } | null)?.quarantine === true
@@ -978,8 +978,11 @@ function armRetentionWatchdog(lock: ProvisionLock, info: QuarantineInfo): void {
 export function createDefaultRunWrangler(
   root: string,
   options?: {
-    /** Only immutable platform Worker version uploads may share the process with another upload. */
-    parallelWorkerUpload?: boolean;
+    /**
+     * The one platform Worker upload this runner may run beside another upload:
+     * an immutable version upload, or a guarded create of a new Worker.
+     */
+    parallelWorkerUpload?: 'versions.upload' | 'worker.deploy';
     /** Test seam — the argv launcher. Defaults to the typed operation entry. */
     launcher?: Array<string>;
     /** Test seam — the per-command timeout. Defaults to {@link COMMAND_TIMEOUT_MS}. */
@@ -1008,7 +1011,7 @@ export function createDefaultRunWrangler(
   const execute = (args: CloudflareOperation, opts: WranglerCallContext, argv: Array<string>) =>
     new Promise<RunWranglerResult>((resolvePromise, rejectPromise) => {
       const parallelWorkerUpload =
-        options?.parallelWorkerUpload === true && args.type === 'versions.upload';
+        options?.parallelWorkerUpload !== undefined && options.parallelWorkerUpload === args.type;
       // The Cloudflare CLI asks only when both its input and output are a terminal.
       const interactive =
         (args.type === 'versions.upload' || args.type === 'worker.deploy') &&

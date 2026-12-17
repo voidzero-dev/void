@@ -73,6 +73,8 @@ const referenceItems: Array<SidebarItem> = [
     items: [
       { text: 'Project Structure', link: '/reference/structure' },
       { text: 'Resource Inference', link: '/reference/resource-inference' },
+      { text: 'Cloudflare Keys on a Platform', link: '/reference/cloudflare-platform-support' },
+      { text: 'HTTP Headers', link: '/reference/headers' },
     ],
   },
   {
@@ -194,6 +196,10 @@ const platformSidebar = [
     collapsed: false,
     items: [
       { text: 'Overview', link: '/guide/platform-administration' },
+      {
+        text: 'Let Every Employee Publish',
+        link: '/guide/platform/administration/employee-publishing',
+      },
       { text: 'Sign-in and Access', link: '/guide/platform/administration/access' },
       { text: 'Connected apps', link: '/guide/platform/administration/connected-apps' },
       { text: 'Users and Projects', link: '/guide/platform/administration/projects' },
@@ -303,6 +309,7 @@ export default extendConfig(
             collapsed: false,
             items: [
               { text: 'Server Routing', link: '/guide/server-routing' },
+              { text: 'Request State', link: '/guide/request-state' },
               {
                 text: 'Pages Routing',
                 collapsed: true,
@@ -314,6 +321,10 @@ export default extendConfig(
                   { text: 'Not Found & Errors', link: '/guide/pages-routing/errors' },
                   { text: 'View Transitions', link: '/guide/pages-routing/view-transitions' },
                   { text: 'Head Management', link: '/guide/pages-routing/head' },
+                  {
+                    text: 'Content Security Policy',
+                    link: '/guide/pages-routing/content-security-policy',
+                  },
                   { text: 'Islands', link: '/guide/pages-routing/islands' },
                   { text: 'Markdown', link: '/guide/pages-routing/markdown' },
                 ],
@@ -357,6 +368,7 @@ export default extendConfig(
               { text: 'Key-Value Storage', link: '/guide/kv' },
               { text: 'Object Storage', link: '/guide/storage' },
               { text: 'Durable State', link: '/guide/durable-state' },
+              { text: 'Git Repositories (Artifacts)', link: '/guide/artifacts' },
               { text: 'Environment Variables', link: '/guide/env-vars' },
             ],
           },

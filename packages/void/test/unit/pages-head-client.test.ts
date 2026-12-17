@@ -347,6 +347,30 @@ describe('client head overrides', () => {
     expect(document.title).toBe('Inbox (3)');
   });
 
+  it('wraps the current title from outside with a titleTemplate that has no title', async () => {
+    const { applyClientHead, addClientHead } = await loadHeadClient();
+    stubDocumentHead();
+    applyClientHead(pageHead('About', 'About'));
+
+    const unread = addClientHead({ titleTemplate: '(3) %s' });
+    expect(document.title).toBe('(3) About · App');
+
+    // A title from another override still gets the page's template, inside the prefix.
+    const inbox = addClientHead({ title: 'Inbox' });
+    expect(document.title).toBe('(3) Inbox · App');
+    inbox.dispose();
+
+    unread.update({ titleTemplate: '(4) %s' });
+    expect(document.title).toBe('(4) About · App');
+
+    // A navigation's title is wrapped again; a default title arrives already resolved.
+    applyClientHead({ title: 'App', titleTemplate: '%s · App' });
+    expect(document.title).toBe('(4) App');
+
+    unread.dispose();
+    expect(document.title).toBe('App');
+  });
+
   it('replaces meta by name or property and keeps the rest', async () => {
     const { applyClientHead, addClientHead } = await loadHeadClient();
     const { children } = stubDocumentHead();

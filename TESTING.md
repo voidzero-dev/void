@@ -188,6 +188,19 @@ executes its selection multiple times; never run it on the whole monorepo as a r
 Its suggestions require correctness checks: this repository's native dependencies and timezone
 tests rule out blanket VM pools, and shared mocks/state require keeping isolation enabled.
 
+### Benchmarking managed Sandboxes
+
+`platform/packages/api/scripts/bench-sandbox.mjs` times the managed Sandbox path in Miniflare: the
+real SDK, controller Worker and Durable Object, a stubbed container, and admission calls delayed by a
+fixed 25 ms. It reports cold start, warm operation, exec throughput and WebSocket throughput over
+seven runs. Pass another checkout, such as a `git worktree` of main, to run the same workload
+against that code, and compare ranges from both rather than single runs:
+
+```sh
+node platform/packages/api/scripts/bench-sandbox.mjs
+node platform/packages/api/scripts/bench-sandbox.mjs ../void-main
+```
+
 ## Suite organization and CI scheduling
 
 CI builds and typechecks every playground once per OS in a dedicated required job. Integration
@@ -197,6 +210,9 @@ checks. Linux and Windows coverage and the credentialed live-deploy gate are unc
 The build job runs `test/check-playground-build-artifacts.mjs` after `build:all` to verify the
 metaframework worker entries and inferred bindings. Their dev-server integration suites do not
 repeat those production builds. `vpr test:all` runs the same artifact check locally.
+
+Platform CI splits the platform API integration suite across three independent runners.
+The schema compatibility job still exercises the complete deployed runtime.
 
 Integration sharding uses [measured duration estimates](test/integration-timings.ts), rather than
 filename hashes. [The sequencer](test/sequencer.ts) packs the longest files first and starts costly
@@ -270,14 +286,21 @@ workspace links can hide. They do not publish packages or deploy applications.
 | Documentation only                                                                                   | Skip install/build/browser jobs         |
 | Routine code changes                                                                                 | One React app with each of npm and pnpm |
 | Package manifests, lockfiles, packaging configuration, adapters, scaffolding, or packed-test tooling | Full four-framework matrix              |
-| Release tags                                                                                         | Full matrix on Linux and macOS          |
+| Release candidate on main                                                                            | Full matrix on Linux and macOS          |
+| Release tags                                                                                         | Verify and publish the tested archives  |
 | Manual workflow run                                                                                  | Choose smoke or full                    |
 
 Smoke coverage checks package contents and exports, real initialization, CLI help, a frozen
 reinstall, public Vite builds, TypeScript, and development HTTP requests for pages, assets, and
 KV. It also verifies that the public `void/image` entry loads. It uses no browser.
 Full coverage adds Vue, Svelte, Solid, Markdown, production preview,
-and browser hydration/navigation. Superseded PR/main runs are cancelled; release runs are not.
+and browser hydration/navigation. Linux runs one job per framework and package manager.
+On macOS each framework job runs both npm and pnpm, each in a fresh project.
+A candidate also runs the React Vite+ fixture on each OS and package manager.
+Manual runs default to full Linux and macOS coverage. They run independently of branch
+pushes. Manual and candidate builds rehearse npm publication offline before artifact upload. Every consumer
+verifies the same archive digest before installation. A newer push supersedes the previous
+candidate. See [release operations](platform/meta/operations.md#prepare-a-stable-release).
 
 The selector reads all PR file pages or the complete pushed commit range. Renames consider both
 paths. Incomplete or unavailable change lists fall back to full coverage.
@@ -288,7 +311,7 @@ Run these checks on Linux or macOS:
 vp run build
 node .github/scripts/packed-consumer.mjs
 VOID_PACKED_SUITE=full node .github/scripts/packed-consumer.mjs
-node --test --test-timeout=10000 .github/scripts/packed-*.test.mjs
+node --test --test-timeout=10000 .github/scripts/packed-*.test.mjs .github/scripts/release-*.test.mjs
 ```
 
 `VOID_PACKED_PM=npm|pnpm` and `VOID_PACKED_FRAMEWORK=react|vue|svelte|solid` select a focused
@@ -334,7 +357,7 @@ prints its own URL with the port (`Local: http://…:<port>/` or `Listening on h
 For a server that prints no URL, pass `printsUrl: false` and an `expectBody` only that app serves.
 
 Windows integration tests use `maxConcurrency: 2` to cap concurrent tests within each file.
-Windows CI runs four integration shards with one file worker per runner so browser-heavy files
+Windows CI runs three unit shards and fourteen integration shards with one file worker per runner so browser-heavy files
 do not compete for sockets on the same runner. Do not retry browser navigation to hide
 `ERR_NO_BUFFER_SPACE`; it reports a Windows socket resource failure, not a readiness timeout.
 

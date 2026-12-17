@@ -64,7 +64,10 @@ describe('rebuilding an unchanged app', () => {
     expect(Object.keys(first).some((file) => file.endsWith('.js.map'))).toBe(true);
     expect(await build()).toEqual(first);
 
-    for (const file of Object.keys(first).filter((name) => name.endsWith('.js'))) {
+    for (const file of Object.keys(first)) {
+      if (!file.endsWith('.js')) {
+        continue;
+      }
       expect(readFileSync(join(playground.root, 'dist/ssr', file), 'utf8'), file).not.toContain(
         ISR_BUILD_ID_PLACEHOLDER,
       );

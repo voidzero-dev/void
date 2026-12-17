@@ -8,6 +8,8 @@ import {
   readLoginSecret,
   stageLoginConfiguration,
 } from '../../src/auth/configuration.ts';
+import { getPlatformCapabilities } from '../../src/capabilities.ts';
+import { app } from '../../src/index.ts';
 import {
   decryptPlatformCredential,
   decryptProjectSecret,
@@ -18,7 +20,13 @@ import {
   platformLoginConnections,
   platformLoginIdentities,
 } from '../../src/schema.ts';
-import { clearTables, createTestUser, setupEnv, teardownEnv } from './helpers.ts';
+import {
+  clearTables,
+  createOperatorToken,
+  createTestUser,
+  setupEnv,
+  teardownEnv,
+} from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
 
 let env: TestEnv;
@@ -74,6 +82,36 @@ describe('platform authentication storage', () => {
     expect((await importLegacyAuthentication(env.db, installed)).admission).toEqual({
       mode: 'restricted',
     });
+  });
+
+  it('starts a GitHub-only installation at 7-day sessions when an administrator initializes it', async () => {
+    // GitHub-only installs skip the setup bootstrap, so the column default is their only source.
+    const installed = {
+      ...env,
+      PLATFORM_INSTALLATION_ID: 'team',
+      PLATFORM_CAPABILITIES: JSON.stringify({
+        ...getPlatformCapabilities(env),
+        googleOAuth: false,
+      }),
+    };
+    expect(installed).not.toHaveProperty('PLATFORM_AUTH_SETUP_TOKEN');
+    expect(await readAuthSettings(env.db)).toBeNull();
+    const origin = 'https://api.example.com';
+    const admin = await createTestUser(env.db, 'owner', 'github', '1', 'custom', 'admin');
+    const token = await createOperatorToken(env.db, admin, origin);
+    const response = await app.fetch(
+      new Request(`${origin}/operator/v1/config/auth/initialize`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: '{}',
+      }),
+      installed,
+    );
+    expect(await response.json()).toEqual({ initialized: true, signInAgain: true });
+    expect(await readAuthSettings(env.db)).toMatchObject({ session_seconds: 604_800 });
+    expect((await readEnabledLoginConnections(env.db)).map((row) => row.connection.id)).toEqual([
+      'github',
+    ]);
   });
 
   it('rolls back an incomplete legacy import', async () => {

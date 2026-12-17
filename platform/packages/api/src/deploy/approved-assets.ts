@@ -1,6 +1,7 @@
 import { computeAssetStreamHashes } from '../assets.ts';
 import type { AssetManifestEntry } from '../assets.ts';
-import { abortable, R2_CONCURRENCY, uploadPool } from '../concurrency.ts';
+import { R2_CONCURRENCY, uploadPool } from '../concurrency.ts';
+import { getR2Object } from '../worker-upload.ts';
 
 export const APPROVED_ASSETS_OUT_OF_TIME =
   'Verifying the approved assets ran out of time. Deploy again.';
@@ -31,40 +32,38 @@ export async function verifyApprovedAssets(input: {
       ? undefined
       : AbortSignal.timeout(Math.max(0, input.deadline - Date.now()));
   let differs = false;
-  let failed = false;
   try {
-    await uploadPool([...pathsByHash], R2_CONCURRENCY, async ([hash, paths]) => {
-      if (differs || failed) {
-        return;
-      }
-      try {
-        const verify = async () => {
-          const object = await input.bucket.get(`assets/${input.projectId}/${hash}`);
-          if (!object) {
-            throw new Error('Approved asset is missing.');
-          }
-          const size = input.declaredSizeByHash.get(hash);
-          if (size === null || size === undefined) {
-            void object.body.cancel().catch(() => {});
-            throw new Error('Approved asset has conflicting sizes.');
-          }
-          const verified = await computeAssetStreamHashes(
-            object.body as ReadableStream<Uint8Array>,
-            paths,
-            size,
-          );
-          return verified.size === size && verified.hashes.every((value) => value === hash);
-        };
-        if (!(await (signal ? abortable(verify(), signal) : verify()))) {
+    await uploadPool(
+      [...pathsByHash],
+      R2_CONCURRENCY,
+      async ([hash, paths], _index, reads) => {
+        if (differs) {
+          return;
+        }
+        const object = await getR2Object(input.bucket, `assets/${input.projectId}/${hash}`, reads);
+        if (!object) {
+          throw new Error('Approved asset is missing.');
+        }
+        const size = input.declaredSizeByHash.get(hash);
+        if (size === null || size === undefined) {
+          void object.body.cancel().catch(() => {});
+          throw new Error('Approved asset has conflicting sizes.');
+        }
+        const verified = await computeAssetStreamHashes(
+          object.body as ReadableStream<Uint8Array>,
+          paths,
+          size,
+          reads,
+        );
+        if (verified.size !== size || verified.hashes.some((value) => value !== hash)) {
           differs = true;
         }
-      } catch (err) {
-        failed = true;
-        throw err;
-      }
-    });
+      },
+      signal,
+    );
   } catch (err) {
-    if (signal?.aborted) {
+    // Only the deadline itself is out of time, not a failure that stopped the other reads.
+    if (signal?.aborted && err === signal.reason) {
       throw new Error(APPROVED_ASSETS_OUT_OF_TIME, { cause: err });
     }
     throw err;

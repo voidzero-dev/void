@@ -6,7 +6,6 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
-  readdirSync,
   realpathSync,
   rmSync,
   writeFileSync,
@@ -16,8 +15,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path/posix';
 import { fileURLToPath } from 'node:url';
 import { collectBrowserDiagnostics } from '../../test/browser-helpers.ts';
-import { inspectPackage, startPackedRegistry } from './packed-registry.mjs';
+import { startPackedRegistry } from './packed-registry.mjs';
 import { packedServerUrl } from './packed-server.mjs';
+import { readArchives } from './release-archives.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const suite = process.env.VOID_PACKED_SUITE ?? 'smoke';
@@ -36,8 +36,7 @@ const vitePlusCoreVersion = JSON.parse(
   readFileSync(join(root, 'node_modules/vite/package.json'), 'utf8'),
 ).version;
 const work = mkdtempSync(join(tmpdir(), 'void-packed-consumer-'));
-const archiveDir = join(work, 'archives');
-mkdirSync(archiveDir);
+const archiveDir = process.env.VOID_RELEASE_DIR || join(work, 'archives');
 console.log(`Packed consumer artifacts: ${work}`);
 console.log(`Packed consumer suite: ${suite}`);
 console.log(`Packed consumer toolchain: ${toolchain}`);
@@ -52,8 +51,9 @@ writeFileSync(config, 'audit=false\nfund=false\nengine-strict=true\n');
 environment.npm_config_userconfig = config;
 environment.NPM_CONFIG_USERCONFIG = config;
 environment.PNPM_CONFIG_NPMRC_AUTH_FILE = config;
-// npm exec can reuse a create-void install from another checkout at the same version.
-environment.npm_config_cache = environment.NPM_CONFIG_CACHE = join(work, 'npm-cache');
+// Only share within one CI job. npm exec can reuse another checkout's create-void at the same version.
+environment.npm_config_cache = environment.NPM_CONFIG_CACHE =
+  process.env.VOID_PACKED_NPM_CACHE || join(work, 'npm-cache');
 let commandNumber = 0;
 
 function launch(command, args, cwd, env = environment) {
@@ -127,23 +127,7 @@ async function run(command, args, cwd, env = environment) {
   }
 }
 
-const packages = [];
-for (const entry of readdirSync(join(root, 'packages'), { withFileTypes: true })) {
-  if (!entry.isDirectory()) {
-    continue;
-  }
-  const directory = join(root, 'packages', entry.name);
-  if (!existsSync(join(directory, 'package.json'))) {
-    continue;
-  }
-  const manifest = JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8'));
-  if (manifest.private) {
-    continue;
-  }
-  const archive = join(archiveDir, `${entry.name}.tgz`);
-  await run('vp', ['pm', 'pack', '--out', archive], directory);
-  packages.push(inspectPackage(archive));
-}
+const packages = readArchives(archiveDir, !process.env.VOID_RELEASE_DIR);
 const registry = await startPackedRegistry(packages);
 // Packed tests must install new local builds, even when the matching npm release
 // is less than a day old. Keep this policy inside the temporary fixture config.

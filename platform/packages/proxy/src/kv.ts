@@ -1,10 +1,9 @@
 import { Hono } from 'hono';
 import { asString, isQueryValue } from './body.ts';
+import { CLOUDFLARE_API, INVALID_REST_KEY, restObjectUrl } from './cloudflare-rest.ts';
 import { dispatchToWorker } from './dispatch.ts';
 import { resolveResource } from './resolve.ts';
 import type { ProxyEnv } from './types.ts';
-
-const CF_API = 'https://api.cloudflare.com/client/v4';
 
 const kv = new Hono<ProxyEnv>();
 
@@ -34,10 +33,14 @@ kv.post('/get', async (context) => {
     return context.json({ error: `unknown binding "${binding}"` }, 404);
   }
 
-  const cfRes = await fetch(
-    `${CF_API}/accounts/${context.env.CF_ACCOUNT_ID}/storage/kv/namespaces/${nsId}/values/${encodeURIComponent(key)}`,
-    { headers: { Authorization: `Bearer ${context.env.CF_API_TOKEN}` } },
-  );
+  const url = restObjectUrl(context.env.CF_ACCOUNT_ID, 'kv', nsId, key);
+  if (!url) {
+    return context.json({ error: INVALID_REST_KEY }, 400);
+  }
+
+  const cfRes = await fetch(url, {
+    headers: { Authorization: `Bearer ${context.env.CF_API_TOKEN}` },
+  });
 
   if (cfRes.status === 404) {
     return context.json(null);
@@ -112,17 +115,19 @@ kv.post('/put', async (context) => {
     value = typeof body.value === 'string' ? body.value : JSON.stringify(body.value);
   }
 
-  const cfRes = await fetch(
-    `${CF_API}/accounts/${context.env.CF_ACCOUNT_ID}/storage/kv/namespaces/${nsId}/values/${encodeURIComponent(key)}${queryString}`,
-    {
-      method: 'PUT',
-      headers: {
-        Authorization: `Bearer ${context.env.CF_API_TOKEN}`,
-        'Content-Type': contentType,
-      },
-      body: value,
+  const url = restObjectUrl(context.env.CF_ACCOUNT_ID, 'kv', nsId, key);
+  if (!url) {
+    return context.json({ error: INVALID_REST_KEY }, 400);
+  }
+
+  const cfRes = await fetch(`${url}${queryString}`, {
+    method: 'PUT',
+    headers: {
+      Authorization: `Bearer ${context.env.CF_API_TOKEN}`,
+      'Content-Type': contentType,
     },
-  );
+    body: value,
+  });
 
   if (!cfRes.ok) {
     return context.json({ error: 'KV put failed', status: cfRes.status }, 502);
@@ -155,13 +160,15 @@ kv.post('/delete', async (context) => {
     return context.json({ error: `unknown binding "${binding}"` }, 404);
   }
 
-  const cfRes = await fetch(
-    `${CF_API}/accounts/${context.env.CF_ACCOUNT_ID}/storage/kv/namespaces/${nsId}/values/${encodeURIComponent(key)}`,
-    {
-      method: 'DELETE',
-      headers: { Authorization: `Bearer ${context.env.CF_API_TOKEN}` },
-    },
-  );
+  const url = restObjectUrl(context.env.CF_ACCOUNT_ID, 'kv', nsId, key);
+  if (!url) {
+    return context.json({ error: INVALID_REST_KEY }, 400);
+  }
+
+  const cfRes = await fetch(url, {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${context.env.CF_API_TOKEN}` },
+  });
 
   // 404 is fine — delete is idempotent
   if (!cfRes.ok && cfRes.status !== 404) {
@@ -211,7 +218,7 @@ kv.post('/list', async (context) => {
   const queryString = params.toString() ? `?${params.toString()}` : '';
 
   const cfRes = await fetch(
-    `${CF_API}/accounts/${context.env.CF_ACCOUNT_ID}/storage/kv/namespaces/${nsId}/keys${queryString}`,
+    `${CLOUDFLARE_API}/accounts/${context.env.CF_ACCOUNT_ID}/storage/kv/namespaces/${nsId}/keys${queryString}`,
     { headers: { Authorization: `Bearer ${context.env.CF_API_TOKEN}` } },
   );
 

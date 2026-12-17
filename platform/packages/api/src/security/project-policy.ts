@@ -10,7 +10,9 @@
  *            (and its fallback) still runs: the rule never lets a project skip the
  *            scan before it goes public (D46).
  *
- * Policy Off still scans nothing: the rule only narrows or widens an on mode.
+ * Policy Off still scans nothing: the rule only narrows or widens an on mode. A static or
+ * SPA site has no source code: it is never scanned, whatever the rule, and its rule cannot
+ * be set to `always`.
  */
 import type { SecurityMode } from '@void/platform/security-policy';
 import { eq, sql } from 'drizzle-orm';
@@ -32,6 +34,30 @@ export const SECURITY_PROJECT_POLICY_SKIP_REASON = 'project_policy';
  * deploy, or a queued scan ended at claim.
  */
 export const SECURITY_NOT_SELECTED_SKIP_REASON = 'not_selected';
+
+/**
+ * `status_reason` of a static or SPA site's scan: a deploy scan skipped at deploy, or a
+ * queued scan ended at claim. It has no source code to scan.
+ */
+export const SECURITY_NO_SOURCE_SKIP_REASON = 'no_source';
+
+/** Why a static or SPA site is not scanned, as the status and refusals say it. */
+export const SECURITY_NO_SOURCE_REASON = 'a static or SPA site has no source code to scan';
+
+/** A static or SPA site (`projects.type`, set by the live deployment) has no source code. */
+export function securityProjectHasNoSource(type: string): boolean {
+  return type === 'static' || type === 'spa';
+}
+
+/** The project's type, as its live deployment set it. */
+export async function readSecurityProjectType(db: DbOrTx, projectId: string): Promise<string> {
+  const [row] = await db
+    .select({ type: projects.type })
+    .from(projects)
+    .where(eq(projects.id, projectId))
+    .limit(1);
+  return row?.type ?? 'void';
+}
 
 export function isSecurityProjectPolicyOverride(
   value: unknown,
@@ -77,24 +103,27 @@ export function securityProjectHasOverrideSql(
 
 const protectedRow = sql`(${projectZeroTrust.status} = 'ready' AND ${projectZeroTrust.desired_protected} AND ${projectZeroTrust.effective_protected})`;
 
+/** SQL: `projects` is a static or SPA site, which is never scanned. */
+export const securityProjectHasNoSourceSql = sql`${projects.type} IN ('static', 'spa')`;
+
 /**
  * SQL: `projects` (left-joined to `project_zero_trust`) is scanned at deploy under `mode`.
  * `protects` is `installationZeroTrustProtects`. Public requests are left out: a gate
- * scan runs whatever this says.
+ * scan runs whatever this says. A static or SPA site is always out.
  */
 export function securityProjectInScopeSql(
   mode: Exclude<SecurityMode, 'disabled'>,
   protects: boolean,
 ): SQL {
   const always = securityProjectHasOverrideSql(projects.id, 'always');
-  if (mode === 'selected') {
-    return always;
-  }
   const never = securityProjectHasOverrideSql(projects.id, 'never');
-  if (mode === 'public' && protects) {
-    return sql`(NOT ${never} AND (${always} OR NOT COALESCE(${protectedRow}, false)))`;
-  }
-  return sql`NOT ${never}`;
+  const rule =
+    mode === 'selected'
+      ? always
+      : mode === 'public' && protects
+        ? sql`(NOT ${never} AND (${always} OR NOT COALESCE(${protectedRow}, false)))`
+        : sql`NOT ${never}`;
+  return sql`(${rule} AND NOT ${securityProjectHasNoSourceSql})`;
 }
 
 /** Human copy for the rule, as the admin panel and the CLI preview print it. */

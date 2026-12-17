@@ -21,9 +21,9 @@ Deploying to a Void platform requires an explicit connection with `void connect 
 A saved project URL or `VOID_API_URL` alone does not establish a connection.
 In fresh CI environments, run `void connect "$VOID_API_URL" --no-login` first.
 
-On a Void platform, an accepted deployment continues if the CLI disconnects. The CLI automatically reconnects to its progress. Pressing Ctrl+C stops observation; use `void project cancel` to request cancellation and `void project status` to inspect the result. If interrupted execution requires recovery, wait for its result before deploying again.
+Once a Void platform accepts a deploy, it continues if the CLI disconnects. The CLI reconnects to show progress. Ctrl+C stops watching. Run `void project cancel` to request cancellation or `void project status` to see what happened.
 
-The CLI reports stalled progress and automatic recovery, and waits up to 30 minutes after acceptance. If it times out, the deployment can continue; check `void project status` before trying another deployment.
+The CLI reports stalls and recovery and waits up to 30 minutes after acceptance. If it times out, check `void project status` and let the current attempt finish before starting another deploy.
 
 For an existing Void Worker, `void deploy` can link the Worker and migrate its root Cloudflare config. Keep the first deployment focused on the existing app. See [Deploy an existing Worker](../../integrations/cloudflare.md#deploy-an-existing-worker) for requirements and the ISR cache choice.
 
@@ -33,7 +33,7 @@ For Drizzle projects, deploy performs a read-only schema drift check. If a new m
 | ------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
 | `--platform <cloudflare\|void>` | Override the platform stored in `.void/project.json`                                                             |
 | `--project <name>`              | Target a specific Void project by slug; not supported with `--platform cloudflare`                               |
-| `--dir <path>`                  | Deploy a pre-built static directory (skips build)                                                                |
+| `--dir <path>`                  | Deploy a pre-built static folder such as `dist` (skips build); not the project root or `.void`                   |
 | `--spa`                         | Use SPA mode instead of SSG for static deploys                                                                   |
 | `--skip-build`                  | Skip the build step; on Cloudflare this is supported for static/SPA/SSG deploys only                             |
 | `--skip-migrations`             | Deploy without applying application or authentication SQL migrations; supported on Cloudflare and Void platforms |
@@ -53,7 +53,9 @@ Keep migration files and schema validation in place. This option skips applicati
 
 Every deploy writes a JSONL log to `~/.void/logs/`, with the build's output in a `.build.log` file beside it. Void keeps the logs of the newest 100 deploys. A deploy shows one line for the build; a failed build prints its full output. Failures print the log path and relevant details. Use `--debug` or `VOID_DEPLOY_DEBUG=1` to show the build's output as it runs and mirror the log to stderr.
 
-The progress line numbers each step of the deploy, such as `3/5`, and shows the time so far. The summary at the end shows how long the deploy took and how long each step took. Void records how long each project's last five successful deploys took in `~/.void/deploy-timings.json`. From a project's second deploy, the progress line shows how much is done and about how long is left instead, and the build line shows how long the build usually takes. Deploys to the Void platform also show the bytes uploaded. A Preview is not estimated or recorded. Delete the file to reset the estimates.
+During a deploy, the CLI shows the current step (such as `3/5`) and elapsed time. The final summary includes a time for each step. On a Void platform, you also see the upload size.
+
+From the second deploy of a project, the CLI estimates the remaining time using its last five successful deploys. It also shows the typical build time. Previews do not contribute to estimates or receive one. To reset the estimates, delete `~/.void/deploy-timings.json`.
 
 Keep credentials out of build commands and register them as CI secrets so your CI provider can mask them in logs.
 
@@ -102,7 +104,7 @@ void deploy --platform cloudflare
 void deploy --platform cloudflare --require-email   # fail instead of deploying without email
 ```
 
-Void signs you in through your browser when needed and saves the selected account. In CI, set `CLOUDFLARE_API_TOKEN` and, if the token can access several accounts, `CLOUDFLARE_ACCOUNT_ID`.
+Void signs you in through your browser when needed and saves the selected account. In CI, set `CLOUDFLARE_API_TOKEN` and, if the token can access several accounts, `CLOUDFLARE_ACCOUNT_ID`. If the account you want isn't offered, run `void cloudflare login` and sign in as a user who can access it. See [Deploy to your own Cloudflare account](../../integrations/cloudflare.md#deploy-to-your-own-cloudflare-account).
 
 | Option or setting              | Cloudflare behavior                                                                                                                           |
 | ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -120,7 +122,9 @@ After `--skip-migrations`, direct Cloudflare deployment history shows the applie
 
 When using an API token, grant **Workers Admin** to create the Worker or **Workers Editor** to update it. See [Cloudflare CI credentials](../../integrations/cloudflare.md#deploying-from-ci) for zone and resource permissions. Commit `void.lock.json` after the first deploy before using other machines or CI. If the deploy creates `void.config.ts`, commit it and any `.gitignore` changes too.
 
-Use `void secret put <NAME>` for production server values. Local `.env` values are never deployed. Run `void db generate` and commit schema changes before deploying.
+Use `void secret put <NAME>` for production server values. Local `.env` values are never deployed. A redeploy keeps the secrets set on the live Worker and uploads every binding from your Cloudflare config. A redeploy that keeps secrets doesn't support `streaming_tail_consumers` or image URL transformations yet. Run `void db generate` and commit schema changes before deploying.
+
+`observability`, `logpush`, and `tail_consumers` in your Cloudflare config are Worker-wide settings. Void applies them once the new version is live, and a deploy that rolls back restores the values the previous version recorded. Removing one from the config leaves the current value in place; set `tail_consumers: []` to detach tail consumers. Applying these settings needs `void cloudflare login` or a `CLOUDFLARE_API_TOKEN`. A Global API Key (`CLOUDFLARE_API_KEY`) can't apply them, so the deploy stops before uploading.
 
 Sandbox requires [Workers Paid](https://dash.cloudflare.com/?to=/:account/workers/plans), Docker, and Containers access. API tokens need Account / Containers: Edit and Account / Cloudchamber: Edit.
 

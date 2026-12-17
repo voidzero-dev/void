@@ -1,6 +1,7 @@
 import { deriveProxyInternalAuth, deriveProxyToken } from '@voidcloud/api/proxy-token';
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vite-plus/test';
 import { createBindingHandler } from '../../../../../packages/void/src/runtime/remote/binding-handler.ts';
+import { enterVoidRuntime } from '../../../../../packages/void/src/runtime/routing/void-header-boundary.ts';
 import { dispatchToWorker } from '../../src/dispatch.ts';
 import worker from '../../src/index.ts';
 import { clearProxyTokenStateCache } from '../../src/proxy-token.ts';
@@ -136,18 +137,33 @@ function createAtomicD1() {
   return { db: { prepare, batch } as unknown as D1Database, rows, batch };
 }
 
+/**
+ * A deployed project Worker's `/__void/*` binding routes: the runtime's entry takes the project
+ * token, and the route admits only a request that proved it, as the generated route table does.
+ */
+function projectBindingRoutes(bindingEnv: Record<string, unknown>) {
+  const bindingHandler = createBindingHandler(bindingEnv);
+  return async (url: string, init: RequestInit): Promise<Response> => {
+    const target = new URL(url);
+    target.pathname = target.pathname.replace(/^\/__void/, '');
+    const entry = enterVoidRuntime(new Request(target, init), bindingEnv, { stripAsserted: true });
+    if (!entry.credentials.has('project')) {
+      return Response.json({ error: 'unauthorized' }, { status: 403 });
+    }
+    return bindingHandler.fetch(entry.request);
+  };
+}
+
 function attachNativeBindingHandler(
   env: ReturnType<typeof createEnv>,
   token: string,
   db: D1Database,
   afterResponse?: (response: Response) => void,
 ): void {
-  const bindingHandler = createBindingHandler({ DB: db, __VOID_PROXY_TOKEN: token });
+  const routes = projectBindingRoutes({ DB: db, __VOID_PROXY_TOKEN: token });
   env.DISPATCH.get = vi.fn(() => ({
     fetch: async (url: string, init: RequestInit) => {
-      const target = new URL(url);
-      target.pathname = target.pathname.replace(/^\/__void/, '');
-      const response = await bindingHandler.fetch(new Request(target, init));
+      const response = await routes(url, init);
       afterResponse?.(response);
       return response;
     },
@@ -446,6 +462,29 @@ describe('WfP dispatch path', () => {
       }>();
       expect(data.objects).toHaveLength(1);
     });
+
+    // Only the REST fallback addresses an object by URL path. Through the
+    // binding a dot-segment key is an ordinary R2 key.
+    it('passes a dot-segment key to the user worker unchanged', async () => {
+      let sent: unknown;
+      const env = createEnv({ proj_000000000001: 'user-my-app' }, async (_url, init) => {
+        sent = JSON.parse(init.body as string);
+        return Response.json({ success: true });
+      });
+
+      const res = await worker.fetch(
+        post('/r2/delete', {
+          binding: 'STORAGE',
+          keys: ['..', '.'],
+          projectId: 'proj_000000000001',
+          aiToken: token,
+        }),
+        env,
+      );
+
+      expect(res.status).toBe(200);
+      expect(sent).toMatchObject({ binding: 'STORAGE', keys: ['..', '.'] });
+    });
   });
 
   describe('fallback to REST API', () => {
@@ -594,6 +633,47 @@ describe('WfP dispatch path', () => {
       expect(env.DISPATCH.get).toHaveBeenNthCalledWith(1, 'user-my-app-dpl_new');
       expect(env.DISPATCH.get).toHaveBeenNthCalledWith(2, 'user-my-app-dpl_rollback');
     });
+
+    it('applies the plan limits the API reports for the active Worker', async () => {
+      const env = createEnv({}, async () =>
+        Response.json({ results: [], success: true, meta: {} }),
+      );
+      env.API.fetch = vi.fn(async () =>
+        Response.json({
+          workerName: 'user-my-app-dpl_active',
+          deploymentId: 'dpl_active',
+          limits: { cpuMs: 10, subRequests: 50 },
+        }),
+      );
+
+      const res = await worker.fetch(
+        post('/d1/query', {
+          binding: 'DB',
+          sql: 'SELECT 1',
+          method: 'all',
+          projectId: 'proj_000000000001',
+          aiToken: token,
+        }),
+        env,
+      );
+
+      expect(res.status).toBe(200);
+      expect(env.DISPATCH.get).toHaveBeenCalledExactlyOnceWith(
+        'user-my-app-dpl_active',
+        {},
+        { limits: { cpuMs: 10, subRequests: 50 } },
+      );
+    });
+
+    it('dispatches without limits when the plan sets none', async () => {
+      const env = createEnv({ proj_000000000001: 'user-my-app' }, async () =>
+        Response.json({ results: [], success: true, meta: {} }),
+      );
+
+      await dispatchToWorker(env as unknown as Env, 'proj_000000000001', '/d1/query', {});
+
+      expect(env.DISPATCH.get).toHaveBeenCalledExactlyOnceWith('user-my-app');
+    });
   });
 
   describe('auth forwarding', () => {
@@ -666,7 +746,7 @@ describe('proxy token generations', () => {
     }>,
   ) {
     const sent: Array<Sent> = [];
-    const handler = createBindingHandler({
+    const routes = projectBindingRoutes({
       CACHE: { get: vi.fn(async () => 'hello') },
       __VOID_PROXY_TOKEN: options.held,
     });
@@ -691,9 +771,7 @@ describe('proxy token generations', () => {
             if (options.respond) {
               return options.respond(sentToken);
             }
-            const target = new URL(url);
-            target.pathname = target.pathname.replace(/^\/__void/, '');
-            return handler.fetch(new Request(target, init));
+            return routes(url, init);
           }),
         })),
       },

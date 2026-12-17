@@ -35,6 +35,7 @@ import { inferBindingsFromSource } from './inference/walk.ts';
 import { resolveLocalD1Target, writeLocalD1PersistState } from './local-d1.ts';
 import { voidLog, voidWarn } from './log.ts';
 import { pagesDevCssAssetsPlugin } from './pages/dev-css-assets.ts';
+import { pagesRenderImportsPlugin } from './pages/render-imports-plugin.ts';
 import { readVoidDevCredentials, runAiSetupPrompt } from './plugin-ai-setup.ts';
 import { bindingRuntimePlugin } from './plugin-binding-runtime.ts';
 import { createClientStubsPlugin } from './plugin-client-stubs.ts';
@@ -46,6 +47,7 @@ import {
   getOrCreateDevTriggerToken,
   devTriggerSecretGuardPlugin,
   isVitestServer,
+  onServerListening,
   selectVoidCloudflareLogin,
 } from './plugin-dev-config.ts';
 import { devTriggersHintPlugin } from './plugin-dev-triggers-hint.ts';
@@ -86,6 +88,7 @@ import {
   createWranglerCompatPersistPlugin,
   createDefaultWorkerEnvironmentPlugin,
   createHonoCompressionPlugin,
+  createUnresolvedImportRecoveryPlugin,
   DEFAULT_WORKER_ENVIRONMENT_NAME,
   createSandboxSdkResolvePlugin,
 } from './plugin-worker-environment.ts';
@@ -832,11 +835,7 @@ export function voidPlugin(options?: {
         server.watcher.on('add', check);
         server.watcher.on('change', check);
       };
-      if (server.httpServer) {
-        server.httpServer.once('listening', attach);
-      } else {
-        attach();
-      }
+      onServerListening(server, attach);
     },
   };
 
@@ -979,6 +978,7 @@ export function voidPlugin(options?: {
     return [
       createCloudflareBuiltinsExternalPlugin(),
       createBareVoidRedirectPlugin(),
+      createUnresolvedImportRecoveryPlugin(),
       createWorkerEnvironmentSanitizerPlugin([
         viteEnvironment.name,
         ...(viteEnvironment.childEnvironments ?? []),
@@ -1113,12 +1113,14 @@ export function voidPlugin(options?: {
       serverRuntimeOptimizerPlugin,
       envSchemaPlugin(root),
       ...pagesDevCssAssetsPlugin(root, devTriggerToken),
+      pagesRenderImportsPlugin(root, paths.pagesDir),
       pagesClientInput,
       routingPlugin(root, {
         getApplicationAnalysis,
         isAuthEnabled: () => false,
         devTriggerToken,
         headConfig: config.head,
+        csp: config.csp,
         prerenderPaths: config.routing?.prerender,
         target: config.target as 'node' | 'bun' | 'deno',
         precompress: precompressesAssets(config),
@@ -1234,6 +1236,7 @@ export function voidPlugin(options?: {
     getVersionMetadataBinding: () => versionMetadataBinding,
     devTriggerToken,
     headConfig: config.head,
+    csp: config.csp,
     prerenderPaths: config.routing?.prerender,
     remoteMode,
     // Merged with `public/_redirects` and `_headers`; managed builds omit them (dispatch owns them).
@@ -1252,14 +1255,13 @@ export function voidPlugin(options?: {
     workflows,
     websocketTombstones,
     onDevAssetRoutingPolicyChange: updateDevAssetRoutingPolicy,
-    // Native builds of eligible apps let Cloudflare serve hashed build files directly.
-    assetWorkerBypass: true,
   });
 
   return [
     createCloudflareBuiltinsExternalPlugin(),
     createDefaultWorkerEnvironmentPlugin(),
     createHonoCompressionPlugin(),
+    createUnresolvedImportRecoveryPlugin(),
     createWorkerEnvironmentSanitizerPlugin([DEFAULT_WORKER_ENVIRONMENT_NAME]),
     createWranglerCompatPersistPlugin(root, config),
     devTriggerSecretGuardPlugin(),
@@ -1275,6 +1277,7 @@ export function voidPlugin(options?: {
     bindingRuntimePlugin(bindingNames),
     ...(bindings.needsSandbox ? [createSandboxSdkResolvePlugin()] : []),
     ...pagesDevCssAssetsPlugin(root, devTriggerToken),
+    pagesRenderImportsPlugin(root, paths.pagesDir),
     pagesClientInput,
     routes,
     drizzlePlugin(root, true, dialect, {
@@ -1298,7 +1301,8 @@ export function voidPlugin(options?: {
       remoteBindings: options?.remoteBindings,
       viteEnvironment: { name: DEFAULT_WORKER_ENVIRONMENT_NAME },
       config: mergeBindings,
-      finalizeAssets(clientDir, environment) {
+      sandboxClassName: sandboxConfig?.className,
+      finalizeAssets(clientDir, environment, assets) {
         // Vite can create a separate plugin instance for each environment. Use
         // the client instance that recorded this build's immutable asset files.
         if (!environment) {
@@ -1306,10 +1310,12 @@ export function voidPlugin(options?: {
         }
         const clientRoutes = environment.config.plugins.find(
           (plugin) => plugin.name === routes.name,
-        ) as
-          | { api: { finalizeCloudflareAssets(clientDir: string, assetsDir: string): void } }
-          | undefined;
-        clientRoutes?.api.finalizeCloudflareAssets(clientDir, environment.config.build.assetsDir);
+        ) as typeof routes | undefined;
+        clientRoutes?.api.finalizeCloudflareAssets(
+          clientDir,
+          environment.config.build.assetsDir,
+          assets,
+        );
       },
     }),
     prerenderPlugin(root, config),
@@ -1318,45 +1324,15 @@ export function voidPlugin(options?: {
   ];
 }
 
-// Re-export runtime types and functions
-export {
-  defineHandler,
-  definePageAction,
-  defineMiddleware,
-  basicAuth,
-  defineScheduled,
-  defineRender,
-  defineHead,
-  matchPage,
-  defineQueue,
-  VoidAssetRewriteError,
-} from './runtime/handler/index.ts';
-
-export type {
-  CloudContext,
-  CloudContextVariables,
-  CloudBindings,
-  CloudEnv,
-  BasicAuthOptions,
-  MatchPageOptions,
-  PageMatch,
-  RenderAssetTags,
-  TypedHandler,
-  TypedQueueHandler,
-  QueueBatch,
-  QueueMessage,
-  QueueRetryOptions,
-} from './runtime/handler/index.ts';
-
-export type { ValidatorSlots, HandlerInput } from './runtime/handler/validator.ts';
+// The handler entry is the public `void/handler`, and the Void plugin sends a bare `void` import
+// there inside an app. Re-export all of it so `void` means the same to TypeScript and Node.
+export * from './runtime/handler/index.ts';
 
 export type { AuthUser } from './runtime/auth/index.ts';
 
 export type { QueueMap } from './runtime/queues/index.ts';
 
-export { defer } from './pages/defer.ts';
-
-export type { Deferred, DeferredState, InferProps } from './pages/defer.ts';
+export type { DeferredState } from './pages/defer.ts';
 
 export type { HeadConfig, HeadDescriptor } from './pages/head.ts';
 

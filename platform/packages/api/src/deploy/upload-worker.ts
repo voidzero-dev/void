@@ -15,6 +15,7 @@ import { retryWithBackoff } from '../cf-api.ts';
 import { getProjectSecrets, upsertProjectSecret } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import type { DeployLogger } from '../observability/logger.ts';
+import { SYSTEM_ACTOR } from '../project-audit.ts';
 import {
   BETTER_AUTH_SECRET_NAME,
   decryptProjectSecret,
@@ -28,7 +29,6 @@ import {
   storeDurableObjectSnapshot,
   verifyManagedDurableObjectApplicationBindings,
 } from '../provisioning/durable-objects.ts';
-import { untilAborted } from '../provisioning/durable-snapshot.ts';
 import { provisionBindings } from '../provisioning/provision.ts';
 import {
   ReleasePackError,
@@ -39,7 +39,7 @@ import {
 } from '../provisioning/release-pack.ts';
 import type { ReleasePackEntry, ReleasePackWriter } from '../provisioning/release-pack.ts';
 import {
-  provisionSandboxController,
+  provisionProjectSandboxController,
   sandboxControllerWorkerName,
 } from '../provisioning/sandbox-controller.ts';
 import { prepareManagedWorkflows } from '../provisioning/workflows.ts';
@@ -56,6 +56,7 @@ import {
   WORKER_UPLOAD_MIN_ATTEMPT_MS,
   WORKER_UPLOAD_RESPONSE_MS,
   WorkerModuleIntegrityError,
+  readR2Bytes,
   uploadWatchdog,
   withKnownLength,
   workerUploadBody,
@@ -97,8 +98,6 @@ function uploadTimeoutMessage(
       switch (watchdog.stalledOn()) {
         case 'storage':
           return `The Worker upload stalled: no module bytes were read from storage for ${WORKER_UPLOAD_IDLE_MS / 1000} seconds. Deploy again.`;
-        case 'copy':
-          return `The Worker upload stalled: the release pack accepted no bytes for ${WORKER_UPLOAD_IDLE_MS / 1000} seconds. Deploy again.`;
         default:
           return `The Worker upload stalled: Cloudflare accepted no bytes for ${WORKER_UPLOAD_IDLE_MS / 1000} seconds. Deploy again.`;
       }
@@ -179,7 +178,7 @@ async function liveReleasePack(
     limitMs,
   );
   try {
-    const entries = await untilAborted(releasePackEntries(env, projectId, live), timeout.signal);
+    const entries = await releasePackEntries(env, projectId, live, timeout.signal);
     return entries && { deploymentId: live, key: releasePackKey(projectId, live), entries };
   } catch (error) {
     logger.warn('worker_upload', 'base_pack_skipped', {
@@ -356,15 +355,16 @@ export async function uploadDeploymentWorker(input: {
         BETTER_AUTH_SECRET_NAME,
         managedSecret,
       );
-      await upsertProjectSecret(
-        context.get('db'),
+      await upsertProjectSecret(context.get('db'), {
         projectId,
-        BETTER_AUTH_SECRET_NAME,
-        encrypted.ciphertext,
-        encrypted.iv,
-        encrypted.keyVersion,
-        'auth-default',
-      );
+        name: BETTER_AUTH_SECRET_NAME,
+        ciphertext: encrypted.ciphertext,
+        iv: encrypted.iv,
+        keyVersion: encrypted.keyVersion,
+        managedReason: 'auth-default',
+        // The platform generates this secret; no user chose its value.
+        actor: SYSTEM_ACTOR,
+      });
       projectSecretRows = await getProjectSecrets(context.get('db'), projectId);
     }
   }
@@ -422,14 +422,18 @@ export async function uploadDeploymentWorker(input: {
     let base: ReturnType<typeof readAssetPack> | undefined;
     const fromPack = new Set<string>();
     const readTimer = assetReadTimer();
-    const readStoredAsset = async (hash: string): Promise<Uint8Array> => {
-      const object = await context.env.STATIC_ASSETS_R2.get(`assets/${projectId}/${hash}`);
-      if (!object) {
+    const readStoredAsset = async (hash: string, signal: AbortSignal): Promise<Uint8Array> => {
+      const bytes = await readR2Bytes(
+        context.env.STATIC_ASSETS_R2,
+        `assets/${projectId}/${hash}`,
+        signal,
+      );
+      if (!bytes) {
         throw new StaticAssetDisappearedError([hash]);
       }
-      return new Uint8Array(await object.arrayBuffer());
+      return bytes;
     };
-    const loadAsset = async (hash: string) => {
+    const loadAsset = async (hash: string, signal: AbortSignal) => {
       const local = assetsByHash.get(hash);
       if (local) {
         return local;
@@ -443,7 +447,7 @@ export async function uploadDeploymentWorker(input: {
       if (slice) {
         fromPack.add(hash);
       }
-      const bytes = slice ?? (await readTimer.time(readStoredAsset(hash)));
+      const bytes = slice ?? (await readTimer.time(readStoredAsset(hash, signal)));
       // The base pack and the copies the new pack holds share one budget.
       pack?.add(hash, bytes, !fromPack.has(hash), ASSET_PACK_MAX_BYTES - (basePack?.size ?? 0));
       return { bytes, ...typeOf(hash) };
@@ -567,6 +571,7 @@ export async function uploadDeploymentWorker(input: {
   const applicationBindings = [
     ...workerBindings.map((binding) => binding.name),
     ...(manifest.workflows ?? []).map((binding) => binding.bindingName),
+    ...(manifest.bindings.versionMetadata ? [manifest.bindings.versionMetadata] : []),
   ];
   const shadowedBindings = applicationBindings.filter((name) => secretNames.has(name));
   if (shadowedBindings.length > 0) {
@@ -610,27 +615,38 @@ export async function uploadDeploymentWorker(input: {
   );
   const customDurableBindings = managedDurableObjectBindings(manifest);
   const websocketBindings = buildWebSocketUploadBindings(manifest.websocket);
+  let sandboxController: string | undefined;
   if (manifest.sandbox) {
     input.currentStep = 'sandbox_container';
     markPhase('sandbox_container');
     input.sandboxControllerAttempted = true;
-    await provisionSandboxController({
+    sandboxController = await provisionProjectSandboxController({
       accountId: context.env.CF_ACCOUNT_ID,
       apiToken: context.env.CF_API_TOKEN,
       apiService: context.env.SANDBOX_CONTROL_SERVICE ?? 'void-api',
-      identity: {
-        projectId,
-        deploymentId: deployment.id,
-        userId: owner.id,
-        slug: project.slug,
-      },
+      counters: context.env.SANDBOX_CONCURRENCY_COUNTER,
+      db: context.get('db'),
+      projectId,
+      deploymentId: deployment.id,
+      userId: owner.id,
+      slug: project.slug,
       sandbox: manifest.sandbox,
     });
+    // Authority and cleanup find the controller a deployment uses here.
+    manifest.sandbox = {
+      ...manifest.sandbox,
+      runtime: { protocol: manifest.sandbox.runtime?.protocol ?? 2, controller: sandboxController },
+    };
+    await context
+      .get('db')
+      .update(deployments)
+      .set({ manifest: JSON.stringify(manifest) })
+      .where(eq(deployments.id, deployment.id));
     await assertDeploymentCanProceed(context.get('db'), deployment.id, projectId);
   }
   const sandboxBindings = buildSandboxUploadBindings(
     manifest.sandbox,
-    sandboxControllerWorkerName(projectId, deployment.id),
+    sandboxController && sandboxControllerWorkerName(projectId, sandboxController),
   );
   const liveBindings = buildLiveUploadBindings(manifest.live);
   // No per-project `send_email` binding is uploaded. The framework's
@@ -648,6 +664,9 @@ export async function uploadDeploymentWorker(input: {
     ...sandboxBindings,
     ...liveBindings,
     ...(completionJwt ? [{ name: 'ASSETS', type: 'assets' }] : []),
+    ...(manifest.bindings.versionMetadata
+      ? [{ name: manifest.bindings.versionMetadata, type: 'version_metadata' }]
+      : []),
   ];
 
   if (!manifest.compatibilityDate) {
@@ -668,6 +687,7 @@ export async function uploadDeploymentWorker(input: {
     ...(completionJwt ? { assets: buildAssetMetadata(completionJwt, assetConfig) } : {}),
     observability: projectObservability(context.env),
     tail_consumers: [{ service: tailServiceName }],
+    ...(manifest.placement ? { placement: manifest.placement } : {}),
   };
   if (manifest.durableObjects?.bindings.length) {
     const customNames = new Set(customDurableBindings.map((binding) => binding.name));
@@ -740,12 +760,11 @@ export async function uploadDeploymentWorker(input: {
   const baseCutoff = budgetEndsAt - WORKER_UPLOAD_MIN_ATTEMPT_MS;
   // A release with custom Durable Objects also keeps its modules in one pack,
   // so each host replay takes one read (design doc 0098). Attempts write it
-  // until one stores it, unless an attempt stalled on it: the pack is only a
-  // cache, so a retry goes without it.
+  // until one stores it. The pack is only a cache: a write that fails or
+  // stalls drops it without failing the attempt.
   const writesPack = !!manifest.durableObjects?.bindings.length;
   const packLength = workerFiles.reduce((sum, module) => sum + module.size, 0);
   let packStored = false;
-  let packStalled = false;
   // A redeploy reads the modules it shares with the live release from that
   // release's pack, in one read. The pack is a cache: when it differs or
   // stalls, the attempt runs again without it.
@@ -765,7 +784,7 @@ export async function uploadDeploymentWorker(input: {
     const attemptStart = Date.now();
     // A streamed body is sent once, so each attempt reopens the modules.
     const pack: ReleasePackWriter | undefined =
-      writesPack && !packStored && !packStalled
+      writesPack && !packStored
         ? writeReleasePack(
             context.env.STATIC_ASSETS_R2,
             releasePackKey(projectId, deployment.id),
@@ -801,6 +820,8 @@ export async function uploadDeploymentWorker(input: {
       budgetEndsAt - Date.now() < WORKER_UPLOAD_MIN_ATTEMPT_MS + CF_RETRY.delayMs * 2 ** attempt;
     let cfResponse: Response | undefined;
     let cfBody: string;
+    // The fields of a transport failure this attempt hands to a retry.
+    let retried: Record<string, unknown> | undefined;
     // The request and its response body are retried together: a connection
     // that drops while the body is read fails like one that drops earlier.
     try {
@@ -885,7 +906,8 @@ export async function uploadDeploymentWorker(input: {
         );
       }
       maybeSaved = true;
-      logger.warn('worker_upload', 'attempt_failed', fields);
+      // Logged once the pack write settles, below, so it says whether it stored.
+      retried = fields;
       return undefined;
     } finally {
       // Frees the storage reads of a failed attempt before the backoff.
@@ -901,13 +923,18 @@ export async function uploadDeploymentWorker(input: {
         });
       }
       // A body that ended stored the pack, whatever Cloudflare answered.
-      // The watchdog still bounds the wait: WORKER_UPLOAD_RESPONSE_MS after
-      // the body ended, or the deadline.
+      // The body has closed or aborted the copy by now, so the pack takes at
+      // most RELEASE_PACK_IDLE_MS more.
       if (pack) {
-        packStored = await pack.stored(watchdog.signal);
-        packStalled ||= watchdog.stalledOn() === 'copy';
+        packStored = await pack.stored();
       }
       watchdog.dispose();
+      if (retried) {
+        logger.warn('worker_upload', 'attempt_failed', {
+          ...retried,
+          ...(writesPack && { packStored }),
+        });
+      }
     }
 
     if (!cfResponse.ok) {
@@ -917,6 +944,7 @@ export async function uploadDeploymentWorker(input: {
         latencyMs: Date.now() - attemptStart,
         status: cfResponse.status,
         bodyPreview: cfBody.slice(0, 500),
+        ...(writesPack && { packStored }),
         ...uploadFields(upload, watchdog, attemptStart, budgetEndsAt),
       };
       // Only 5xx is retried. A 429 stays final: the install shares one API

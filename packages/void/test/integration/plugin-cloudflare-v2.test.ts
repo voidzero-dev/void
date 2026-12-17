@@ -368,6 +368,153 @@ INSERT INTO users VALUES ('${name}');`,
     },
   );
 
+  const excludeSources = (exclude: boolean) => ({
+    rolldownOptions: { output: { sourcemapExcludeSources: exclude } },
+  });
+
+  it.each<{
+    name: string;
+    exclude?: boolean;
+    viaPlugin?: boolean;
+    mapsOff?: boolean;
+    mapsKeepText: boolean;
+    captured: boolean;
+  }>([
+    { name: 'by default', mapsKeepText: false, captured: true },
+    {
+      name: 'when the app keeps sourcesContent',
+      exclude: false,
+      mapsKeepText: true,
+      captured: true,
+    },
+    {
+      name: 'when a later plugin keeps sourcesContent',
+      exclude: false,
+      viaPlugin: true,
+      mapsKeepText: true,
+      captured: true,
+    },
+    { name: 'when the app excludes sources', exclude: true, mapsKeepText: false, captured: false },
+    { name: 'when the app turns maps off', mapsOff: true, mapsKeepText: false, captured: false },
+  ])(
+    'moves Worker map text to the original sources file $name',
+    async ({ exclude, viaPlugin, mapsOff, mapsKeepText, captured }) => {
+      const root = project();
+      writeFileSync(
+        join(root, 'worker.js'),
+        "import greeting from 'virtual:greeting';\n" +
+          "export default { async fetch() { return new Response(greeting + (await import('./chunk.js')).default); } };",
+      );
+      writeFileSync(join(root, 'chunk.js'), "export default 'chunk';");
+      // Stale text from an earlier build must not survive.
+      mkdirSync(join(root, 'dist'), { recursive: true });
+      writeFileSync(
+        join(root, 'dist/ssr.original-sources.json'),
+        '{"version":1,"maps":{"old.js.map":{}}}',
+      );
+      const builder = await createBuilder({
+        root,
+        configFile: false,
+        logLevel: 'silent',
+        ...(mapsOff && { build: { sourcemap: false } }),
+        ...(exclude === undefined || viaPlugin
+          ? {}
+          : { environments: { ssr: { build: excludeSources(exclude) } } }),
+        plugins: [
+          ...(viaPlugin
+            ? [
+                {
+                  name: 'test:keep-sources',
+                  enforce: 'post' as const,
+                  configEnvironment: (name: string) =>
+                    name === 'ssr' ? { build: excludeSources(exclude!) } : undefined,
+                },
+              ]
+            : []),
+          {
+            name: 'test:virtual-greeting',
+            resolveId: (id) => (id === 'virtual:greeting' ? id : undefined),
+            load: (id) => (id === 'virtual:greeting' ? "export default 'hello ';" : undefined),
+          },
+          ...cloudflare({
+            config: () => ({ name: 'original-sources', main: './worker.js' }),
+            viteEnvironment: { name: 'ssr' },
+          }),
+        ],
+      });
+      await builder.buildApp();
+      const ssr = join(root, 'dist/ssr');
+      const maps = readdirSync(ssr, { recursive: true })
+        .map((file) => normalizePath(String(file)))
+        .filter((file) => file.endsWith('.map'));
+      expect(maps.length > 1).toBe(!mapsOff);
+      // A build with no original sources writes no file, so it deploys to a platform that
+      // cannot keep one, and removes a file an earlier build left.
+      expect(existsSync(join(root, 'dist/ssr.original-sources.json'))).toBe(captured);
+      if (!captured) {
+        for (const name of maps) {
+          const map = JSON.parse(readFileSync(join(ssr, name), 'utf8')) as object;
+          expect('sourcesContent' in map).toBe(mapsKeepText);
+        }
+        expect(existsSync(join(root, '.void/original-sources'))).toBe(false);
+        return;
+      }
+      const scan = JSON.parse(
+        readFileSync(join(root, 'dist/ssr.original-sources.json'), 'utf8'),
+      ) as {
+        version: number;
+        maps: Record<string, { sources: Array<string>; sourcesContent: Array<string | null> }>;
+      };
+      expect(scan.version).toBe(1);
+      expect(Object.keys(scan.maps).sort()).toEqual([...maps].sort());
+      for (const name of maps) {
+        const map = JSON.parse(readFileSync(join(ssr, name), 'utf8')) as {
+          sources: Array<string>;
+          sourcesContent?: Array<string>;
+        };
+        expect(map.sourcesContent !== undefined).toBe(mapsKeepText);
+        expect(scan.maps[name]?.sources).toEqual(map.sources);
+      }
+      const text = Object.values(scan.maps).flatMap((map) =>
+        map.sources.map((source, index) => [source, map.sourcesContent[index]]),
+      );
+      expect(text).toContainEqual([
+        expect.stringContaining('virtual:greeting'),
+        "export default 'hello ';",
+      ]);
+      expect(text).toContainEqual([expect.stringContaining('chunk.js'), "export default 'chunk';"]);
+      expect(existsSync(join(root, '.void/original-sources'))).toBe(false);
+    },
+  );
+
+  it('leaves a .map asset that is not JSON as a plugin emitted it', async () => {
+    const root = project();
+    writeFileSync(
+      join(root, 'worker.js'),
+      'export default { fetch() { return new Response(); } };',
+    );
+    const builder = await createBuilder({
+      root,
+      configFile: false,
+      logLevel: 'silent',
+      plugins: [
+        {
+          name: 'test:binary-map',
+          applyToEnvironment: (environment) => environment.name === 'ssr',
+          generateBundle() {
+            this.emitFile({ type: 'asset', fileName: 'tiles.map', source: 'not json' });
+          },
+        },
+        ...cloudflare({
+          config: () => ({ name: 'binary-map', main: './worker.js' }),
+          viteEnvironment: { name: 'ssr' },
+        }),
+      ],
+    });
+    await builder.buildApp();
+    expect(readFileSync(join(root, 'dist/ssr/tiles.map'), 'utf8')).toBe('not json');
+  });
+
   it('emits no client source maps when the client resolves the workerd condition', async () => {
     const root = project();
     writeFileSync(
@@ -623,6 +770,7 @@ export default {
           typeof env[name]?.getByName,
         ]),
       ),
+      { headers: { 'x-sandbox-unavailable': String(env.__VOID_SANDBOX_DEV_UNAVAILABLE) } },
     ),
 };
 `,
@@ -674,6 +822,8 @@ export default {
             },
           }),
           viteEnvironment: { name: 'ssr' },
+          // The stub answers `docker info`, so the Sandbox keeps its container.
+          sandboxClassName: 'Sandbox',
         });
 
       const server = await createServer({
@@ -686,6 +836,7 @@ export default {
       try {
         await server.listen();
         const response = await fetch(server.resolvedUrls!.local[0]);
+        expect(response.headers.get('x-sandbox-unavailable')).toBe('undefined');
         expect(await response.json()).toEqual({
           BOX: 'function',
           SANDBOX: 'function',

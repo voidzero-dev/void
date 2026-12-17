@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
+import { SHARED_CACHE_POLICY_VERSION } from '@void/isr/core';
 import { eq } from 'drizzle-orm';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import {
@@ -25,16 +26,21 @@ import {
   databaseTimestampMs,
 } from '../../src/deploy/recovery.ts';
 import {
+  DEPLOYMENT_COMPENSATION_RESERVE_MS,
+  DEPLOYMENT_CUTOVER_MS,
+  DEPLOYMENT_INVOCATION_MS,
   deploymentInputModule,
   getDeploymentOperation,
   processDeploymentBatch,
 } from '../../src/deployment-execution.ts';
 import type { ApiEnv } from '../../src/env.ts';
 import app from '../../src/index.ts';
+import { createIsrStore } from '../../src/isr-store.ts';
 import { materializeDurableSnapshots } from '../../src/operator/durable-snapshot-operations.ts';
 import { decryptPlatformCredential, encryptPlatformCredential } from '../../src/project-secrets.ts';
 import {
   DURABLE_SNAPSHOT_COPY_CONCURRENCY,
+  HOST_MOVES_AT_ONCE,
   durableObjectWorkerName,
   deleteManagedDurableObject,
   loadStoredWorkerModules,
@@ -42,11 +48,22 @@ import {
   storeDurableObjectSnapshot,
 } from '../../src/provisioning/durable-objects.ts';
 import { SNAPSHOT_PUT_ATTEMPTS, untilAborted } from '../../src/provisioning/durable-snapshot.ts';
+// oxlint-disable-next-line import/no-namespace -- The test stands in for the Workflows API.
+import * as workflows from '../../src/provisioning/workflows.ts';
 import {
   advanceProxyTokenRotation,
   requestProxyTokenRotation,
 } from '../../src/proxy-token-rotation.ts';
-import { deploymentOperations, deployments, projects, users } from '../../src/schema.ts';
+import { settleDeploymentForSandboxDrain } from '../../src/routes/deploy.ts';
+import {
+  deploymentOperations,
+  deployments,
+  projects,
+  resources,
+  securityScans,
+  users,
+} from '../../src/schema.ts';
+import { prepareSecurityScanInputFiles } from '../../src/security/input/prepare.ts';
 import type { DeployManifest } from '../../src/types.ts';
 import {
   BUNDLE_SWEEP_SUBREQUEST_BUDGET,
@@ -60,11 +77,11 @@ import {
   writeWorkerModuleIndex,
 } from '../../src/worker-modules.ts';
 import {
+  DURABLE_OBJECT_UPLOAD_OUT_OF_TIME,
   DURABLE_SNAPSHOT_BUDGET_MS,
   WORKER_UPLOAD_BUDGET_MS,
   WORKER_UPLOAD_IDLE_MS,
   WORKER_UPLOAD_MIN_ATTEMPT_MS,
-  WORKER_UPLOAD_OUT_OF_TIME,
 } from '../../src/worker-upload.ts';
 // oxlint-disable-next-line import/no-namespace -- The test replaces the upload deadline.
 import * as workerUpload from '../../src/worker-upload.ts';
@@ -83,6 +100,8 @@ import {
   trackHeldAssetBytes,
 } from './helpers.ts';
 import type { TestEnv, MockCfApiHandle } from './helpers.ts';
+import { insertRunningScan, saveSecurityPolicy, securityBindings } from './security-fixtures.ts';
+import { withoutSourcesContent } from './security-input-fixtures.ts';
 
 let env: TestEnv;
 let user: Awaited<ReturnType<typeof createTestUser>>;
@@ -103,6 +122,12 @@ const binding = {
   className: 'WorkspaceDurableObject',
   storage: 'sqlite' as const,
 };
+/** One more class than move at once, so a pass moves its hosts in two batches. */
+const twoBatches = Array.from({ length: HOST_MOVES_AT_ONCE + 1 }, (_, index) => ({
+  ...binding,
+  bindingName: `CLASS_${index}`,
+  className: `Class${index}DurableObject`,
+}));
 
 beforeAll(async () => {
   env = await setupEnv();
@@ -281,12 +306,14 @@ async function rollback(id: string) {
   );
 }
 /** Counts the transactions that currently hold the project row lock. */
-function trackProjectLocks() {
+/** Count the project locks held. `beforeTransaction` runs as each transaction starts. */
+function trackProjectLocks(beforeTransaction?: () => void) {
   const state = { held: 0 };
   const transaction = env.db.transaction.bind(env.db);
   vi.spyOn(env.db, 'transaction').mockImplementation(
-    async (run: Parameters<typeof transaction>[0], config?: Parameters<typeof transaction>[1]) =>
-      transaction(async (tx) => {
+    async (run: Parameters<typeof transaction>[0], config?: Parameters<typeof transaction>[1]) => {
+      beforeTransaction?.();
+      return transaction(async (tx) => {
         const execute = tx.execute.bind(tx);
         let locked = false;
         vi.spyOn(tx, 'execute').mockImplementation((async (
@@ -306,7 +333,8 @@ function trackProjectLocks() {
             state.held--;
           }
         }
-      }, config),
+      }, config);
+    },
   );
   return state;
 }
@@ -752,6 +780,74 @@ describe('managed native Durable Objects', () => {
     }
   });
 
+  it('resumes at a release whose module copies failed', async () => {
+    const release = await deploy('one', [binding], {}, {}, chunks(2));
+    const bindings = env as unknown as ApiEnv['Bindings'];
+    // R2 refuses every attempt to copy one module during the first call.
+    const put = env.STATIC_ASSETS_R2.put.bind(env.STATIC_ASSETS_R2);
+    let failing = true;
+    vi.spyOn(env.STATIC_ASSETS_R2, 'put').mockImplementation(async (key, value, options) => {
+      if (failing && key.endsWith('/durable/modules/chunk-0.js')) {
+        throw new Error('put: internal error (10001)');
+      }
+      return put(key, value, options);
+    });
+
+    const failed = await materializeDurableSnapshots(env.db, bindings);
+    expect(failed).toMatchObject({ failed: 1, complete: false, nextCursor: release.id });
+
+    failing = false;
+    const resumed = await materializeDurableSnapshots(env.db, bindings, {
+      cursor: failed.nextCursor!,
+    });
+    expect(resumed).toMatchObject({ failed: 0, complete: true, nextCursor: null });
+    const key = `worker-bundles/${project.id}/${release.id}/durable/modules/chunk-0.js`;
+    expect(await (await env.STATIC_ASSETS_R2.get(key))?.text()).toBe('export const chunk0 = 0;');
+  });
+
+  it('moves its cursor past a release whose source module is missing', async () => {
+    // Each release's module source in the store. A project keeps five
+    // bundles, so the releases span two projects.
+    const sources = new Map<string, string>();
+    for (let index = 0; index < R2_CONCURRENCY + 2; index++) {
+      if (index === 4) {
+        project = await createTestProject(env.db, user.id);
+      }
+      const { id } = await deploy(`release-${index}`);
+      sources.set(id!, storeKey(atob(deployBody(`release-${index}`).workerFiles['index.js'])));
+    }
+    // Materialize reads releases in id order. Break the first, so the
+    // releases after the first batch are only reached by moving past it.
+    const stored = (
+      await env.db
+        .select({ id: deployments.id })
+        .from(deployments)
+        .where(eq(deployments.bundle_stored, true))
+    )
+      .map((row) => row.id)
+      .sort();
+    expect(stored).toHaveLength(R2_CONCURRENCY + 2);
+    await env.STATIC_ASSETS_R2.delete(sources.get(stored[0])!);
+    const bindings = env as unknown as ApiEnv['Bindings'];
+
+    const visited = new Set<string>();
+    let cursor: string | undefined;
+    let calls = 0;
+    let result;
+    do {
+      result = await materializeDurableSnapshots(env.db, bindings, cursor ? { cursor } : {});
+      for (const release of result.releases) {
+        visited.add(release.deployment);
+      }
+      cursor = result.nextCursor ?? undefined;
+    } while (cursor && ++calls < 4);
+
+    expect(result).toMatchObject({ complete: true, nextCursor: null });
+    expect([...visited].sort()).toEqual(stored);
+    expect(result.releases.at(-1)?.deployment).toBe(stored.at(-1));
+    expect(result.releases.at(-1)).toMatchObject({ copied: 1 });
+  });
+
   it('reports a missing source per release and still copies a healthy release', async () => {
     const broken = await deploy('one');
     const healthy = await deploy('two');
@@ -790,6 +886,59 @@ describe('managed native Durable Objects', () => {
     expect(await (await env.STATIC_ASSETS_R2.get(target))?.text()).toBe(
       atob(deployBody('two').workerFiles['index.js']),
     );
+  });
+
+  it('moves its cursor past a release whose copy meets other bytes', async () => {
+    const release = await deploy('one');
+    // Another copy already holds other bytes where this one belongs.
+    const target = `worker-bundles/${project.id}/${release.id}/durable/modules/index.js`;
+    await env.STATIC_ASSETS_R2.put(target, 'export default {};');
+    const bindings = env as unknown as ApiEnv['Bindings'];
+
+    const result = await materializeDurableSnapshots(env.db, bindings);
+
+    expect(result).toMatchObject({
+      failed: 1,
+      complete: true,
+      nextCursor: null,
+      releases: [
+        expect.objectContaining({
+          deployment: release.id,
+          error: expect.stringContaining('snapshot changed'),
+        }),
+      ],
+    });
+    expect(await (await env.STATIC_ASSETS_R2.get(target))?.text()).toBe('export default {};');
+  });
+
+  it('resumes at a release whose plan R2 failed to read', async () => {
+    const release = await deploy('one');
+    const bindings = env as unknown as ApiEnv['Bindings'];
+    let failing = true;
+    const r2 = Object.create(env.STATIC_ASSETS_R2) as R2Bucket;
+    r2.get = async (...args: Parameters<R2Bucket['get']>) => {
+      if (failing && args[0].endsWith('/durable/snapshot.json')) {
+        throw new Error('get: internal error (10001)');
+      }
+      return await env.STATIC_ASSETS_R2.get(...args);
+    };
+
+    const failed = await materializeDurableSnapshots(env.db, {
+      ...bindings,
+      STATIC_ASSETS_R2: r2,
+    });
+    expect(failed).toMatchObject({ failed: 1, complete: false, nextCursor: release.id });
+
+    failing = false;
+    const resumed = await materializeDurableSnapshots(
+      env.db,
+      { ...bindings, STATIC_ASSETS_R2: r2 },
+      { cursor: failed.nextCursor! },
+    );
+    expect(resumed).toMatchObject({ failed: 0, complete: true, nextCursor: null });
+    expect(resumed.releases).toEqual([
+      expect.objectContaining({ deployment: release.id, copied: 1 }),
+    ]);
   });
 
   it('reads the releases it materializes concurrently', async () => {
@@ -921,7 +1070,9 @@ describe('managed native Durable Objects', () => {
         }
       },
     };
-    expect(await collectWorkerModules(env.db, r2, project.id)).toBe(0);
+    // Candidates old enough to collect make the collector read the indexes.
+    const later = Date.now() + WORKER_MODULE_PROTECTION_MS + 1;
+    expect(await collectWorkerModules(env.db, r2, project.id, later)).toBe(0);
     expect(peak).toBe(3);
   });
 
@@ -1108,17 +1259,21 @@ describe('managed native Durable Objects', () => {
     });
 
     // Deploy from modules the CLI put in the store, as current CLIs do.
-    const deployFromStore = async (code: string, extraModules: Record<string, string>) => {
+    const deployFromStore = async (
+      code: string,
+      extraModules: Record<string, string>,
+      sources?: string,
+    ) => {
       const body = deployBody(code, [binding], {}, {}, extraModules);
+      const describe = (text: string) => ({
+        size: new TextEncoder().encode(text).byteLength,
+        sha256: createHash('sha256').update(text).digest('hex'),
+        md5: createHash('md5').update(text).digest('hex'),
+      });
+      const originalSources = sources === undefined ? undefined : describe(sources);
       const files = Object.entries(body.workerFiles).map(([name, base64]) => {
         const text = atob(base64);
-        return {
-          name,
-          text,
-          size: new TextEncoder().encode(text).byteLength,
-          sha256: createHash('sha256').update(text).digest('hex'),
-          md5: createHash('md5').update(text).digest('hex'),
-        };
+        return { name, text, ...describe(text) };
       });
       const urls = await app.fetch(
         new Request(`http://localhost/projects/${project.id}/deploy/worker-upload-urls`, {
@@ -1127,12 +1282,16 @@ describe('managed native Durable Objects', () => {
           body: JSON.stringify({
             modules: files.map(({ name, size, sha256, md5 }) => ({ name, size, sha256, md5 })),
             store: true,
+            originalSources,
           }),
         }),
         env,
       );
       expect(urls.status).toBe(200);
       const { id } = await urls.json<{ id: string }>();
+      if (sources !== undefined) {
+        await env.STATIC_ASSETS_R2.put(storeKey(sources), sources);
+      }
       for (const file of files) {
         await env.STATIC_ASSETS_R2.put(storeKey(file.text), file.text);
       }
@@ -1147,6 +1306,7 @@ describe('managed native Durable Objects', () => {
               id,
               modules: files.map(({ name, size, sha256 }) => ({ name, size, sha256 })),
               store: true,
+              originalSources,
             },
           }),
         }),
@@ -1160,6 +1320,93 @@ describe('managed native Durable Objects', () => {
       }>;
       return { events, id: events.find((event) => event.event === 'done')?.deployment };
     };
+
+    it.each(['named', 'hash-only'] as const)(
+      'rescans a retained Worker with a %s index after audits are enabled',
+      async (indexFormat) => {
+        await saveSecurityPolicy(env, { mode: 'disabled' });
+        const { modules, originalSources } = withoutSourcesContent({
+          'index.js.map': JSON.stringify({
+            version: 3,
+            sources: ['src/counter.ts'],
+            sourcesContent: [atob(deployBody().workerFiles['index.js'])],
+            mappings: '',
+          }),
+        });
+        const { id, events } = await deployFromStore('one', modules, originalSources);
+        expect(id, JSON.stringify(events)).toBeDefined();
+        if (indexFormat === 'hash-only') {
+          const key = `worker-bundles/${project.id}/${id}/modules.json`;
+          const index = await (await env.STATIC_ASSETS_R2.get(key))!.json<{
+            modules: Array<string>;
+          }>();
+          await env.STATIC_ASSETS_R2.put(
+            key,
+            JSON.stringify({ version: 1, modules: index.modules }),
+          );
+        }
+        await saveSecurityPolicy(env, { mode: 'all' });
+        await insertRunningScan(env, 'ss_rescan', project.id, id!, { trigger: 'rescan' });
+        const scan = await prepareSecurityScanInputFiles(
+          securityBindings(env),
+          env.db,
+          'ss_rescan',
+          1,
+        );
+        expect(scan?.built.sourceIndex.has('src/counter.ts')).toBe(true);
+        expect(scan?.built.notes).not.toContain('no-source-maps');
+        const snapshot = await env.STATIC_ASSETS_R2.get(
+          `security-scans/${project.id}/${id}/original-sources.json`,
+        );
+        expect(await snapshot?.text()).toBe(originalSources);
+      },
+    );
+    it.each(['module', 'snapshot'])('propagates %s read timeouts', async (source) => {
+      await saveSecurityPolicy(env, { mode: 'disabled' });
+      const { id } = await deployFromStore('one', {});
+      await saveSecurityPolicy(env, { mode: 'all' });
+      await insertRunningScan(env, 'ss_held', project.id, id!, { trigger: 'rescan' });
+      const get = env.STATIC_ASSETS_R2.get.bind(env.STATIC_ASSETS_R2);
+      const deadline = new AbortController();
+      const timeout = new Error('scan deadline passed');
+      let held = 0;
+      let cancelled = 0;
+      vi.spyOn(env.STATIC_ASSETS_R2, 'get').mockImplementation(async (key, options) => {
+        const object = await get(key, options);
+        const target =
+          source === 'snapshot'
+            ? key === snapshotKeyOf(id!)
+            : key.startsWith(`worker-modules/${project.id}/`);
+        if (!object || !target) {
+          return object;
+        }
+        held++;
+        // The first bytes arrive, then nothing more.
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('export'));
+          },
+          async pull() {
+            await setImmediate();
+            deadline.abort(timeout);
+          },
+          cancel() {
+            cancelled++;
+          },
+        });
+        return Object.assign(object, { body }) as R2ObjectBody;
+      });
+      await expect(
+        prepareSecurityScanInputFiles(securityBindings(env), env.db, 'ss_held', 1, deadline.signal),
+      ).rejects.toBe(timeout);
+      expect(held).toBeGreaterThan(0);
+      expect(cancelled).toBe(held);
+      const [scan] = await env.db
+        .select()
+        .from(securityScans)
+        .where(eq(securityScans.id, 'ss_held'));
+      expect(scan).toMatchObject({ status: 'running', status_reason: null });
+    });
     // Count R2 reads per key.
     const countKeyReads = () => {
       const get = env.STATIC_ASSETS_R2.get.bind(env.STATIC_ASSETS_R2);
@@ -1476,6 +1723,38 @@ describe('managed native Durable Objects', () => {
         baseDeploymentId: first.id,
         reason: 'missing',
       });
+    });
+
+    it('says whether a retried upload attempt stored the release pack', async () => {
+      // The first application upload sends its whole body, then loses the
+      // connection before Cloudflare answers.
+      let failed = false;
+      const stubbed = globalThis.fetch;
+      vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        if (!failed && init?.method === 'PUT' && /\/scripts\/user-[^/]+$/.test(url)) {
+          failed = true;
+          await new Response(init.body).arrayBuffer();
+          throw new TypeError('fetch failed');
+        }
+        return stubbed(input, init);
+      });
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const result = await deploy('one', [binding], {}, {}, chunks(2));
+      expect(failed).toBe(true);
+      expect(result.id).toBeDefined();
+      const records = warn.mock.calls.flatMap(([line]) => {
+        try {
+          const record = JSON.parse(String(line)) as Record<string, unknown>;
+          return record.phase === 'worker_upload' && record.msg === 'attempt_failed'
+            ? [record]
+            : [];
+        } catch {
+          return [];
+        }
+      });
+      expect(records).toEqual([expect.objectContaining({ attempt: 0, packStored: true })]);
     });
 
     it('deploys when the pack cannot be stored', async () => {
@@ -2414,10 +2693,9 @@ describe('managed native Durable Objects', () => {
   });
 
   it('stops moving class hosts once another deployment takes over the cutover', async () => {
-    const counter = { ...binding, bindingName: 'COUNTER', className: 'CounterDurableObject' };
-    const first = await deploy('one', [binding, counter]);
+    const first = await deploy('one', twoBatches);
     const workers = await Promise.all(
-      [binding, counter].map((value) => durableObjectWorkerName(project.id, value.className)),
+      twoBatches.map((value) => durableObjectWorkerName(project.id, value.className)),
     );
     // Once the next release lands on its first host, a later deployment takes
     // over the cutover: it writes its own owner into the cutover intent.
@@ -2445,7 +2723,7 @@ describe('managed native Durable Objects', () => {
       return response;
     });
 
-    const result = await deploy('two', [binding, counter]);
+    const result = await deploy('two', twoBatches);
 
     expect(superseded).toBeDefined();
     expect(result.id).toBeUndefined();
@@ -2455,15 +2733,17 @@ describe('managed native Durable Objects', () => {
           (value) => value.name === '__VOID_DURABLE_DEPLOYMENT',
         )?.text,
     );
-    expect(releasesWritten.filter((release) => release === superseded)).toHaveLength(1);
-    expect(workers.map(currentRelease)).toEqual([first.id, first.id]);
+    // The batch in flight lands, and the next one never starts.
+    expect(releasesWritten.filter((release) => release === superseded)).toHaveLength(
+      HOST_MOVES_AT_ONCE,
+    );
+    expect(workers.map(currentRelease)).toEqual(workers.map(() => first.id));
   });
 
   it('stops moving class hosts after a committed takeover even when its cutover read is stale', async () => {
-    const counter = { ...binding, bindingName: 'COUNTER', className: 'CounterDurableObject' };
-    const first = await deploy('one', [binding, counter]);
+    const first = await deploy('one', twoBatches);
     const workers = await Promise.all(
-      [binding, counter].map((value) => durableObjectWorkerName(project.id, value.className)),
+      twoBatches.map((value) => durableObjectWorkerName(project.id, value.className)),
     );
     // Once the next release lands on its first host, a takeover commits: the
     // deployment row leaves its cutover status. Workers KV is eventually
@@ -2506,7 +2786,7 @@ describe('managed native Durable Objects', () => {
       return response;
     });
 
-    const result = await deploy('two', [binding, counter]);
+    const result = await deploy('two', twoBatches);
 
     expect(superseded).toBeDefined();
     expect(result.id).toBeUndefined();
@@ -2516,8 +2796,11 @@ describe('managed native Durable Objects', () => {
           (value) => value.name === '__VOID_DURABLE_DEPLOYMENT',
         )?.text,
     );
-    expect(releasesWritten.filter((release) => release === superseded)).toHaveLength(1);
-    expect(workers.map(currentRelease)).toEqual([first.id, first.id]);
+    // The batch in flight lands, and the next one never starts.
+    expect(releasesWritten.filter((release) => release === superseded)).toHaveLength(
+      HOST_MOVES_AT_ONCE,
+    );
+    expect(workers.map(currentRelease)).toEqual(workers.map(() => first.id));
   });
 
   it('leaves class hosts on the deployment that took over when the superseded one restores them before it goes live', async () => {
@@ -2649,11 +2932,7 @@ describe('managed native Durable Objects', () => {
       project.id,
       first.id!,
       target,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      second.id,
+      { onlyFrom: second.id },
     );
 
     expect(currentRelease(workspace)).toBe(first.id);
@@ -2673,13 +2952,12 @@ describe('managed native Durable Objects', () => {
         project.id,
         first.id!,
         manifest,
-        undefined,
-        deadline,
+        { deadline },
       );
 
     // Too little of the run is left: nothing is sent.
     const sent = writes.length;
-    await expect(replay(Date.now() + 30_000)).rejects.toThrow(WORKER_UPLOAD_OUT_OF_TIME);
+    await expect(replay(Date.now() + 30_000)).rejects.toThrow(DURABLE_OBJECT_UPLOAD_OUT_OF_TIME);
     expect(writes).toHaveLength(sent);
     expect(currentRelease(worker)).toBe(second.id);
 
@@ -2709,21 +2987,22 @@ describe('managed native Durable Objects', () => {
     expect(currentRelease(worker)).toBe(second.id);
   });
 
-  it('keeps time to move back every host it has moved', async () => {
-    const counter = { ...binding, bindingName: 'COUNTER', className: 'CounterDurableObject' };
-    const first = await deploy('one', [binding, counter]);
-    const second = await deploy('two', [binding, counter]);
+  it('keeps time to move back every batch of hosts it has moved', async () => {
+    const first = await deploy('one', twoBatches);
+    const second = await deploy('two', twoBatches);
     const workers = await Promise.all(
-      [binding, counter].map((value) => durableObjectWorkerName(project.id, value.className)),
+      twoBatches.map((value) => durableObjectWorkerName(project.id, value.className)),
     );
     const deadline = Date.now() + 300_000;
-    // The first host takes 100 seconds to move. Moving the second may then use
+    // The first batch takes 100 seconds to move. Moving the next may then use
     // only half of what is left once 100 seconds to move the first back are
     // kept: 50 seconds, less than one attempt.
     const now = Date.now.bind(Date);
-    vi.spyOn(Date, 'now').mockImplementation(
-      () => now() + (workers.some((worker) => currentRelease(worker) === first.id) ? 100_000 : 0),
-    );
+    vi.spyOn(Date, 'now').mockImplementation(() => {
+      // A slower host may still be reading its snapshot when the first upload finishes.
+      const moved = workers.filter((worker) => currentRelease(worker) === first.id).length;
+      return now() + (moved >= HOST_MOVES_AT_ONCE ? 100_000 : 0);
+    });
 
     await expect(
       reconcileManagedDurableObjects(
@@ -2732,32 +3011,19 @@ describe('managed native Durable Objects', () => {
         project.id,
         first.id!,
         await stored(first.id!),
-        undefined,
-        deadline,
+        { deadline },
       ),
-    ).rejects.toThrow(WORKER_UPLOAD_OUT_OF_TIME);
-    expect(workers.map(currentRelease).sort((a, b) => String(a).localeCompare(String(b)))).toEqual(
-      [first.id, second.id].sort((a, b) => String(a).localeCompare(String(b))),
-    );
+    ).rejects.toThrow(DURABLE_OBJECT_UPLOAD_OUT_OF_TIME);
+    const releases = workers.map(currentRelease);
+    expect(releases.filter((value) => value === first.id)).toHaveLength(HOST_MOVES_AT_ONCE);
+    expect(releases.filter((value) => value === second.id)).toHaveLength(1);
   });
 
-  it.each([
-    {
-      phase: 'application binding verification',
-      elapsed: 600_000,
-      readsBindings: false,
-      message:
-        'The deployment reached its time limit while verifying application Durable Object bindings.',
-    },
-    {
-      phase: 'Durable Object host upload',
-      elapsed: 570_000,
-      readsBindings: true,
-      message: WORKER_UPLOAD_OUT_OF_TIME,
-    },
-  ])('enforces the queued deadline during $phase', async ({ elapsed, readsBindings, message }) => {
-    const first = await deploy();
-    const worker = await durableObjectWorkerName(project.id, binding.className);
+  // How long the run leaves for its uploads.
+  const uploadWindowMs = DEPLOYMENT_INVOCATION_MS - DEPLOYMENT_COMPENSATION_RESERVE_MS;
+
+  /** Starts a queued deployment of release `two`, and returns how to run it. */
+  async function queuedDeploy(customBindings = [binding]) {
     const queuedEnv = {
       ...env,
       DEPLOYMENTS_QUEUE: { send: vi.fn(async () => {}) },
@@ -2770,41 +3036,236 @@ describe('managed native Durable Objects', () => {
           'Content-Type': 'application/json',
           'x-void-deploy-idempotency-key': crypto.randomUUID(),
         },
-        body: JSON.stringify(deployBody('two')),
+        body: JSON.stringify(deployBody('two', customBindings)),
       }),
       queuedEnv,
     );
     await response.body?.cancel();
     const id = response.headers.get('x-void-deployment-id')!;
-    const candidate = `user-${project.slug}-${id}`;
+    return {
+      id,
+      candidate: `user-${project.slug}-${id}`,
+      run: () =>
+        processDeploymentBatch(
+          {
+            queue: 'void-deployments',
+            messages: [{ body: { deploymentId: id }, ack: vi.fn(), retry: vi.fn() }],
+          } as unknown as MessageBatch<unknown>,
+          queuedEnv,
+        ),
+    };
+  }
+
+  it('releases the custom Durable Object host after an application upload that used most of the run', async () => {
+    // A large application upload ended 30 seconds before the run's upload
+    // deadline. The host move needs one upload attempt and the time to undo
+    // it, so it used to fail before sending anything, and so did every retry.
+    const first = await deploy();
+    const worker = await durableObjectWorkerName(project.id, binding.className);
+    const queued = await queuedDeploy();
     const now = Date.now.bind(Date);
     vi.spyOn(Date, 'now').mockImplementation(
-      () => now() + (provider.state.hostScripts.has(candidate) ? elapsed : 0),
-    );
-    const fetchMock = vi.fn(globalThis.fetch);
-    vi.stubGlobal('fetch', fetchMock);
-    const sent = writes.filter((write) => write.name === worker).length;
-
-    await processDeploymentBatch(
-      {
-        queue: 'void-deployments',
-        messages: [{ body: { deploymentId: id }, ack: vi.fn(), retry: vi.fn() }],
-      } as unknown as MessageBatch<unknown>,
-      queuedEnv,
+      () =>
+        now() + (provider.state.hostScripts.has(queued.candidate) ? uploadWindowMs - 30_000 : 0),
     );
 
-    expect((await getDeployment(env.db, id))?.status).toBe('failed');
-    expect((await getDeploymentOperation(env.db, id))?.events.at(-1)?.event).toMatchObject({
-      event: 'error',
-      message,
+    await queued.run();
+
+    expect((await getDeploymentOperation(env.db, queued.id))?.events.at(-1)?.event).toMatchObject({
+      event: 'done',
+      deployment: queued.id,
     });
-    expect(
-      fetchMock.mock.calls.some(([url]) => String(url).endsWith(`/scripts/${candidate}/bindings`)),
-    ).toBe(readsBindings);
-    expect(provider.state.hostScripts.has(candidate)).toBe(false);
-    expect(writes.filter((write) => write.name === worker)).toHaveLength(sent);
-    expect(currentRelease(worker)).toBe(first.id);
+    expect((await getDeployment(env.db, queued.id))?.status).toBe('live');
+    expect(currentRelease(worker)).toBe(queued.id);
+    expect(currentRelease(worker)).not.toBe(first.id);
   });
+
+  it('releases every custom Durable Object host after an application upload that used most of the run', async () => {
+    // Each class has its own host. One after another, the second host had to
+    // keep time to move the first back as well as its own, so it ran out of
+    // time once the first took 100 seconds. Hosts now move at once.
+    const counter = { ...binding, bindingName: 'COUNTER', className: 'CounterDurableObject' };
+    const first = await deploy('one', [binding, counter]);
+    const workers = await Promise.all(
+      [binding, counter].map((value) => durableObjectWorkerName(project.id, value.className)),
+    );
+    const queued = await queuedDeploy([binding, counter]);
+    // Each host upload waits until both have started, or half a second, and
+    // then the move has taken 100 seconds.
+    let arrived = 0;
+    let moved = false;
+    let bothStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      bothStarted = resolve;
+    });
+    const stubbed = globalThis.fetch;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      const name = /\/scripts\/([^/?]+)$/.exec(url)?.[1];
+      if (init?.method === 'PUT' && name && workers.includes(name)) {
+        if (++arrived === workers.length) {
+          bothStarted();
+        }
+        await Promise.race([
+          started,
+          new Promise((resolve) => {
+            realSetTimeout(resolve, 500);
+          }),
+        ]);
+        moved = true;
+      }
+      return stubbed(input, init);
+    });
+    const now = Date.now.bind(Date);
+    vi.spyOn(Date, 'now').mockImplementation(
+      () =>
+        now() +
+        (provider.state.hostScripts.has(queued.candidate) ? uploadWindowMs - 30_000 : 0) +
+        (moved ? 100_000 : 0),
+    );
+
+    await queued.run();
+
+    expect((await getDeploymentOperation(env.db, queued.id))?.events.at(-1)?.event).toMatchObject({
+      event: 'done',
+      deployment: queued.id,
+    });
+    expect(workers.map(currentRelease)).toEqual([queued.id, queued.id]);
+    expect(currentRelease(workers[0])).not.toBe(first.id);
+  });
+
+  it('leaves the routing switch time after a host move that ends past the run deadline, and keeps time to move it back', async () => {
+    await deploy();
+    const worker = await durableObjectWorkerName(project.id, binding.className);
+    // A Workflow whose settings the routing switch writes at cutover.
+    await env.db.insert(resources).values({
+      id: 'res_report_workflow',
+      project_id: project.id,
+      type: 'workflow',
+      cf_id: 'void-wf-report',
+      binding_name: 'ReportWorkflow',
+      metadata: { configurable: true },
+    });
+    vi.spyOn(workflows, 'prepareManagedWorkflows').mockResolvedValue([]);
+    const settingsWrites: Array<{ at: number; deadline: number | undefined }> = [];
+    vi.spyOn(workflows, 'prepareWorkflowSettingsChange').mockImplementation(
+      async (_env, _projectId, _resource, _settings, deadline) => {
+        // As the Workflows API client does: no request once the deadline passed.
+        if (deadline !== undefined && deadline <= Date.now()) {
+          throw new Error('The deployment reached its time limit managing Workflows.');
+        }
+        return {
+          scheduleDelta: 0,
+          apply: async () => {
+            settingsWrites.push({ at: Date.now(), deadline });
+          },
+        };
+      },
+    );
+    const queued = await queuedDeploy();
+    // The application upload ends 50 seconds before the run's deadline, and the
+    // host move takes 70 seconds, so it ends 20 seconds past it.
+    let moving = false;
+    const stubbed = globalThis.fetch;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (init?.method === 'PUT' && url.endsWith(`/scripts/${worker}`)) {
+        moving = true;
+      }
+      return stubbed(input, init);
+    });
+    const now = Date.now.bind(Date);
+    vi.spyOn(Date, 'now').mockImplementation(
+      () =>
+        now() +
+        (provider.state.hostScripts.has(queued.candidate) ? uploadWindowMs - 50_000 : 0) +
+        (moving ? 70_000 : 0),
+    );
+    const runStartedAt = Date.now();
+
+    await queued.run();
+
+    expect((await getDeployment(env.db, queued.id))?.status).toBe('live');
+    expect(currentRelease(worker)).toBe(queued.id);
+    expect(settingsWrites).toHaveLength(1);
+    const [write] = settingsWrites;
+    expect(write.at).toBeGreaterThan(runStartedAt + uploadWindowMs);
+    // The Workflow step gets half of what the routing switch has left, and the
+    // routing switch ends 70 seconds before the cutover deadline, so that a
+    // failure there leaves compensation as long as the move took.
+    const routingDeadline = 2 * write.deadline! - write.at;
+    expect(routingDeadline).toBeLessThanOrEqual(
+      runStartedAt + uploadWindowMs + DEPLOYMENT_CUTOVER_MS - 70_000 + 1000,
+    );
+  });
+
+  it.each([
+    {
+      phase: 'application binding verification',
+      at: 'application upload',
+      elapsed: uploadWindowMs,
+      readsBindings: false,
+      message:
+        'The deployment reached its time limit while verifying application Durable Object bindings.',
+    },
+    {
+      // The host move keeps half of what is left of the cutover to undo it:
+      // 50 seconds, less than one attempt.
+      phase: 'Durable Object host upload',
+      at: 'host read',
+      elapsed: uploadWindowMs + DEPLOYMENT_CUTOVER_MS - 100_000,
+      readsBindings: true,
+      message: DURABLE_OBJECT_UPLOAD_OUT_OF_TIME,
+    },
+  ])(
+    'enforces the queued deadline during $phase',
+    async ({ at, elapsed, readsBindings, message }) => {
+      const first = await deploy();
+      const worker = await durableObjectWorkerName(project.id, binding.className);
+      const { id, candidate, run } = await queuedDeploy();
+      // The clock jumps once the application Worker exists, or once the host
+      // move reads the host.
+      let hostRead = false;
+      const now = Date.now.bind(Date);
+      vi.spyOn(Date, 'now').mockImplementation(
+        () =>
+          now() +
+          (provider.state.hostScripts.has(candidate) && (at === 'application upload' || hostRead)
+            ? elapsed
+            : 0),
+      );
+      const stubbed = globalThis.fetch;
+      const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        if (
+          url.endsWith(`/scripts/${worker}/bindings`) &&
+          provider.state.hostScripts.has(candidate)
+        ) {
+          hostRead = true;
+        }
+        return stubbed(input, init);
+      });
+      vi.stubGlobal('fetch', fetchMock);
+      const sent = writes.filter((write) => write.name === worker).length;
+
+      await run();
+
+      expect((await getDeployment(env.db, id))?.status).toBe('failed');
+      expect((await getDeploymentOperation(env.db, id))?.events.at(-1)?.event).toMatchObject({
+        event: 'error',
+        message,
+      });
+      expect(
+        fetchMock.mock.calls.some(([url]) =>
+          String(url).endsWith(`/scripts/${candidate}/bindings`),
+        ),
+      ).toBe(readsBindings);
+      expect(provider.state.hostScripts.has(candidate)).toBe(false);
+      expect(writes.filter((write) => write.name === worker)).toHaveLength(sent);
+      expect(currentRelease(worker)).toBe(first.id);
+    },
+  );
 
   it('adds another class without migrating or replacing the existing namespace', async () => {
     const first = await deploy();
@@ -3168,15 +3629,14 @@ describe('managed native Durable Objects', () => {
   });
 
   /**
-   * Two class hosts on the second of two deployments, and a hook that runs
-   * after each rollback upload that moves a host to the first.
+   * Class hosts in two batches on the second of two deployments, and a hook
+   * that runs after each rollback upload that moves a host to the first.
    */
-  async function rollbackTwoHosts(afterMove: (moved: number) => Promise<void>) {
-    const counter = { ...binding, bindingName: 'COUNTER', className: 'CounterDurableObject' };
-    const first = await deploy('one', [binding, counter]);
-    const second = await deploy('two', [binding, counter]);
+  async function rollbackTwoBatches(afterMove: (moved: number) => Promise<void>) {
+    const first = await deploy('one', twoBatches);
+    const second = await deploy('two', twoBatches);
     const workers = await Promise.all(
-      [binding, counter].map((value) => durableObjectWorkerName(project.id, value.className)),
+      twoBatches.map((value) => durableObjectWorkerName(project.id, value.className)),
     );
     let moved = 0;
     const stubbed = globalThis.fetch;
@@ -3196,7 +3656,7 @@ describe('managed native Durable Objects', () => {
     (await env.db.select().from(deployments).where(eq(deployments.source, 'rollback-lease')))[0];
 
   it('stops moving class hosts for a rollback once its lease is taken over', async () => {
-    const result = await rollbackTwoHosts(async (moved) => {
+    const result = await rollbackTwoBatches(async (moved) => {
       if (moved !== 1) {
         return;
       }
@@ -3210,20 +3670,20 @@ describe('managed native Durable Objects', () => {
     });
 
     expect(result.response.status).toBe(409);
-    expect(result.moved()).toBe(1);
+    expect(result.moved()).toBe(HOST_MOVES_AT_ONCE);
     expect(result.workers.map(currentRelease)).toEqual(
       expect.arrayContaining([result.first.id, result.second.id]),
     );
     expect(JSON.parse((await leaseRow()).manifest!)).toMatchObject({ ownerId: 'another-rollback' });
   });
 
-  it('keeps its rollback lease fresh between class host moves', async () => {
+  it('keeps its rollback lease fresh between batches of class host moves', async () => {
     const ages: Array<number> = [];
-    const result = await rollbackTwoHosts(async (moved) => {
+    const result = await rollbackTwoBatches(async (moved) => {
       const lease = await leaseRow();
       ages.push(Date.now() - databaseTimestampMs(lease.updated_at)!);
       if (moved === 1) {
-        // The first move took longer than a running lease stays unadoptable.
+        // The first batch took longer than a running lease stays unadoptable.
         await env.db
           .update(deployments)
           .set({ updated_at: new Date(Date.now() - 31 * 60 * 1000).toISOString() })
@@ -3232,10 +3692,100 @@ describe('managed native Durable Objects', () => {
     });
 
     expect(result.response.status).toBe(200);
-    expect(result.moved()).toBe(2);
-    expect(ages).toHaveLength(2);
-    expect(ages[1]).toBeLessThan(60_000);
-    expect(result.workers.map(currentRelease)).toEqual([result.first.id, result.first.id]);
+    expect(result.moved()).toBe(twoBatches.length);
+    expect(ages).toHaveLength(twoBatches.length);
+    expect(ages.at(-1)).toBeLessThan(60_000);
+    expect(result.workers.map(currentRelease)).toEqual(result.workers.map(() => result.first.id));
+  });
+
+  it.each([
+    { target: 'has both classes', targetHasCounter: true },
+    { target: 'lacks the second class', targetHasCounter: false },
+  ])(
+    'puts back every host it can after a failed rollback whose target $target',
+    async ({ targetHasCounter }) => {
+      // Hosts move together, so one that fails leaves the others moved. The
+      // undo must not stop at the failed host and leave the others on the
+      // target's code, or serving 503 when the target has no such class.
+      const counter = { ...binding, bindingName: 'COUNTER', className: 'CounterDurableObject' };
+      const first = await deploy('one', targetHasCounter ? [binding, counter] : [binding]);
+      const second = await deploy('two', [binding, counter]);
+      const [workspace, counterWorker] = await Promise.all(
+        [binding, counter].map((value) => durableObjectWorkerName(project.id, value.className)),
+      );
+      // The workspace host's bindings read after the rollback's check fails.
+      let workspaceReads = 0;
+      const stubbed = globalThis.fetch;
+      vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        if (
+          !init?.method &&
+          url.endsWith(`/scripts/${workspace}/bindings`) &&
+          ++workspaceReads > 1
+        ) {
+          return Response.json(
+            { success: false, errors: [{ code: 10_007, message: 'script not found' }] },
+            { status: 404 },
+          );
+        }
+        return stubbed(input, init);
+      });
+      const errors = vi.spyOn(console, 'error');
+
+      const response = await rollback(first.id!);
+
+      expect(response.status).toBe(500);
+      expect(currentRelease(counterWorker)).toBe(second.id);
+      expect(currentRelease(workspace)).toBe(second.id);
+      const reported = errors.mock.calls
+        .flat()
+        .flatMap((value): Array<unknown> =>
+          value instanceof AggregateError ? (value.errors as Array<unknown>) : [],
+        )
+        .filter((value): value is Error => value instanceof Error)
+        .map((value) => value.message);
+      expect(reported).toContain(
+        'Custom Durable Object hosts could not be restored: WorkspaceDurableObject.',
+      );
+    },
+  );
+
+  it('puts back every host it can when compensating a failed deploy', async () => {
+    const counter = { ...binding, bindingName: 'COUNTER', className: 'CounterDurableObject' };
+    const first = await deploy('one', [binding, counter]);
+    const [workspace, counterWorker] = await Promise.all(
+      [binding, counter].map((value) => durableObjectWorkerName(project.id, value.className)),
+    );
+    // Once the application Worker is uploaded, the workspace host's bindings
+    // read after the host check fails.
+    let uploaded = false;
+    let workspaceReads = 0;
+    const stubbed = globalThis.fetch;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (init?.method === 'PUT' && url.includes(`/scripts/user-${project.slug}-`)) {
+        uploaded = true;
+      }
+      if (
+        uploaded &&
+        !init?.method &&
+        url.endsWith(`/scripts/${workspace}/bindings`) &&
+        ++workspaceReads > 1
+      ) {
+        return Response.json(
+          { success: false, errors: [{ code: 10_007, message: 'script not found' }] },
+          { status: 404 },
+        );
+      }
+      return stubbed(input, init);
+    });
+
+    const result = await deploy('two', [binding, counter]);
+
+    expect(result.id).toBeUndefined();
+    expect(currentRelease(counterWorker)).toBe(first.id);
+    expect(currentRelease(workspace)).toBe(first.id);
   });
 
   it('rejects an unconfirmed destructive rollback before moving any class host', async () => {
@@ -3339,6 +3889,69 @@ describe('managed native Durable Objects', () => {
       String(url).includes(`/scripts/${worker}/assets-upload-session`),
     );
     expect(sessions).toHaveLength(3);
+  });
+
+  it('shares three asset uploads across the hosts that move together', async () => {
+    // Each host move uploads its assets. Moving four hosts at once with three
+    // uploads each held twelve buckets of asset bytes at a time.
+    const classes = twoBatches.slice(0, HOST_MOVES_AT_ONCE);
+    const assetManifest: Record<string, { blake3: string; md5: string; size: number }> = {};
+    for (let index = 0; index < 4; index++) {
+      const bytes = new Uint8Array([index]);
+      const hash = assetHash(bytes, `/asset-${index}.js`);
+      await env.STATIC_ASSETS_R2.put(`assets/${project.id}/${hash}`, bytes);
+      assetManifest[`/asset-${index}.js`] = { blake3: hash, md5: 'b'.repeat(32), size: 1 };
+    }
+    const first = await deploy('one', classes, {}, assetManifest);
+    expect(first.id).toBeDefined();
+    // Each host's session asks for every asset, one per bucket, and each
+    // upload stays open briefly so the uploads of different hosts overlap.
+    const buckets = new Map<string, number>();
+    const uploaded = new Map<string, number>();
+    let active = 0;
+    let peak = 0;
+    const stubbed = globalThis.fetch;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      const host = /\/scripts\/(void-do-[^/]+)\/assets-upload-session/.exec(url)?.[1];
+      if (host) {
+        const response = await stubbed(input, init);
+        const body = await response.json<{ result: { buckets: Array<Array<string>> } }>();
+        const hashes = body.result.buckets.flat();
+        buckets.set(host, hashes.length);
+        return cfSuccess({ jwt: host, buckets: hashes.map((hash) => [hash]) });
+      }
+      const session = new Headers(init?.headers).get('authorization')?.replace('Bearer ', '');
+      if (init?.method !== 'POST' || !url.includes('/workers/assets/upload') || !session) {
+        return stubbed(input, init);
+      }
+      if (!buckets.has(session)) {
+        return stubbed(input, init);
+      }
+      active++;
+      peak = Math.max(peak, active);
+      try {
+        await new Response(init.body).arrayBuffer();
+        await new Promise((resolve) => {
+          realSetTimeout(resolve, 50);
+        });
+        const count = (uploaded.get(session) ?? 0) + 1;
+        uploaded.set(session, count);
+        return cfSuccess(count === buckets.get(session) ? { jwt: `${session}-done` } : {});
+      } finally {
+        active--;
+      }
+    });
+
+    const second = await deploy('two', classes, {}, assetManifest);
+
+    expect(second.id).toBeDefined();
+    const workers = await Promise.all(
+      classes.map((value) => durableObjectWorkerName(project.id, value.className)),
+    );
+    expect(workers.map(currentRelease)).toEqual(workers.map(() => second.id));
+    expect([...buckets.keys()].sort()).toEqual([...workers].sort());
+    expect(peak).toBe(3);
   });
 
   it('reads a restored host’s assets a few at a time', async () => {
@@ -3474,8 +4087,7 @@ describe('managed native Durable Objects', () => {
         project.id,
         first.id!,
         manifest,
-        undefined,
-        Date.now() + WORKER_UPLOAD_BUDGET_MS,
+        { deadline: Date.now() + WORKER_UPLOAD_BUDGET_MS },
       ).then(
         () => (outcome = 'published'),
         (error: unknown) => (outcome = error),
@@ -3528,8 +4140,7 @@ describe('managed native Durable Objects', () => {
         project.id,
         first.id!,
         release,
-        undefined,
-        Date.now() + WORKER_UPLOAD_BUDGET_MS,
+        { deadline: Date.now() + WORKER_UPLOAD_BUDGET_MS },
       );
       const rejected = expect(restore).rejects.toThrow('time limit while reading');
       await vi.waitFor(() => expect(pulling).toHaveBeenCalled());
@@ -3741,5 +4352,1078 @@ describe('managed native Durable Objects', () => {
     owner.text = original;
     await deleteManagedDurableObject(env as unknown as ApiEnv['Bindings'], project.id, resource);
     expect(provider.state.hostScripts.has(resource.cf_id)).toBe(false);
+  });
+
+  describe('host restores', () => {
+    const urlOf = (input: RequestInfo | URL) =>
+      typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    /** The release of each class host upload so far. */
+    const releasesWritten = () =>
+      writes.flatMap((write) =>
+        write.name.startsWith('void-do-')
+          ? [
+              ((write.metadata.bindings ?? []) as Array<{ name: string; text?: string }>).find(
+                (value) => value.name === '__VOID_DURABLE_DEPLOYMENT',
+              )?.text,
+            ]
+          : [],
+      );
+    const activeDeploymentId = async () =>
+      (await env.db.select().from(projects).where(eq(projects.id, project.id)))[0]
+        .active_deployment_id;
+    const cutoverDeploymentId = async () =>
+      (await env.db.select().from(deployments).where(eq(deployments.status, 'cutover')))[0]?.id;
+    const makeStale = (id: string) =>
+      env.db
+        .update(deployments)
+        .set({ updated_at: new Date(Date.now() - CUTOVER_RECOVERY_STALE_MS - 1).toISOString() })
+        .where(eq(deployments.id, id));
+    /** Hold the first upload to `worker`, before or after Cloudflare takes it. */
+    function holdHostUpload(worker: string, when: 'before' | 'after') {
+      let release: () => void = () => {};
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const state = { reached: false, release };
+      const stubbed = globalThis.fetch;
+      vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+        const hold =
+          !state.reached && init?.method === 'PUT' && urlOf(input).endsWith(`/scripts/${worker}`);
+        if (hold && when === 'before') {
+          state.reached = true;
+          await held;
+        }
+        const response = await stubbed(input, init);
+        if (hold && when === 'after') {
+          state.reached = true;
+          await held;
+        }
+        return response;
+      });
+      return state;
+    }
+    /**
+     * Fail the next read of `deploymentId`'s release snapshot once `armed`,
+     * as one transient R2 error.
+     */
+    function failSnapshotReadOnce(deploymentId: string) {
+      const key = `worker-bundles/${project.id}/${deploymentId}/durable/snapshot.json`;
+      const state = { armed: true, failed: false };
+      const get = env.STATIC_ASSETS_R2.get.bind(env.STATIC_ASSETS_R2);
+      vi.spyOn(env.STATIC_ASSETS_R2, 'get').mockImplementation(
+        (...args: Parameters<R2Bucket['get']>) => {
+          if (state.armed && !state.failed && args[0] === key) {
+            state.failed = true;
+            return Promise.reject(new Error('get: internal error (10001)'));
+          }
+          return get(...args);
+        },
+      );
+      return state;
+    }
+    /** How many project locks were held at each upload to `worker`. */
+    function recordHostUploadLocks(worker: string, beforeTransaction?: () => void) {
+      const locks = trackProjectLocks(beforeTransaction);
+      const uploadLocks: Array<number> = [];
+      const stubbed = globalThis.fetch;
+      vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (init?.method === 'PUT' && urlOf(input).endsWith(`/scripts/${worker}`)) {
+          uploadLocks.push(locks.held);
+        }
+        return stubbed(input, init);
+      });
+      return uploadLocks;
+    }
+    /** Admit a queued deployment and return how to run it as the queue would. */
+    async function queueDeploy(...args: Parameters<typeof deployBody>) {
+      const queuedEnv = {
+        ...env,
+        DEPLOYMENTS_QUEUE: { send: vi.fn(async () => {}) },
+      } as unknown as ApiEnv['Bindings'];
+      const response = await app.fetch(
+        new Request(`http://localhost/projects/${project.id}/deploy`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${user.jwt}`,
+            'Content-Type': 'application/json',
+            'x-void-deploy-idempotency-key': crypto.randomUUID(),
+          },
+          body: JSON.stringify(deployBody(...args)),
+        }),
+        queuedEnv,
+      );
+      await response.body?.cancel();
+      const id = response.headers.get('x-void-deployment-id')!;
+      return {
+        id,
+        run: () =>
+          processDeploymentBatch(
+            {
+              queue: 'void-deployments',
+              messages: [{ body: { deploymentId: id }, ack: vi.fn(), retry: vi.fn() }],
+            } as unknown as MessageBatch<unknown>,
+            queuedEnv,
+          ),
+      };
+    }
+
+    describe('admission takeovers', () => {
+      const counter = { ...binding, bindingName: 'COUNTER', className: 'CounterDurableObject' };
+      /**
+       * Start a deploy of both classes that stops answering with its first
+       * host on the new release and its second, which moves in the same batch,
+       * not yet written. `release` lets both uploads finish.
+       */
+      async function abandonHalfMoved(workers: ReadonlyArray<string>) {
+        const moved = holdHostUpload(workers[0], 'after');
+        const unmoved = holdHostUpload(workers[1], 'before');
+        const abandoned = deploy('two', [binding, counter]);
+        await vi.waitFor(() => expect(moved.reached && unmoved.reached).toBe(true));
+        return {
+          abandonedId: String(await cutoverDeploymentId()),
+          release: async () => {
+            moved.release();
+            unmoved.release();
+            await abandoned;
+          },
+        };
+      }
+      /** Count the writes of `deploymentId`'s cutover intent marker from now on. */
+      function countIntentWrites(deploymentId: string) {
+        const writes = { count: 0 };
+        const put = env.ROUTING.put.bind(env.ROUTING);
+        vi.spyOn(env.ROUTING, 'put').mockImplementation(async (key, value, options) => {
+          if (key === cutoverIntentKey(deploymentId)) {
+            writes.count++;
+          }
+          return put(key, value, options);
+        });
+        return writes;
+      }
+      /** Record each class host upload: the release it left and the project locks held. */
+      function recordHostUploads(workers: ReadonlyArray<string>) {
+        const locks = trackProjectLocks();
+        const uploads: Array<{ release: unknown; locks: number }> = [];
+        const stubbed = globalThis.fetch;
+        vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+          const worker = workers.find((value) => urlOf(input).endsWith(`/scripts/${value}`));
+          if (init?.method !== 'PUT' || !worker) {
+            return stubbed(input, init);
+          }
+          const held = locks.held;
+          const response = await stubbed(input, init);
+          uploads.push({ release: currentRelease(worker), locks: held });
+          return response;
+        });
+        return uploads;
+      }
+
+      it('moves class hosts back outside the lock when it compensates an abandoned cutover', async () => {
+        const worker = await durableObjectWorkerName(project.id, binding.className);
+        const first = await deploy();
+        // The next release lands on the host, then its runner stops answering
+        // during its compensation.
+        const upload = holdHostUpload(worker, 'after');
+        const abandoned = deploy('two');
+        await vi.waitFor(() => expect(upload.reached).toBe(true));
+        const abandonedId = String(currentRelease(worker));
+        await env.db
+          .update(deployments)
+          .set({
+            status: 'compensating',
+            updated_at: new Date(Date.now() - CUTOVER_RECOVERY_STALE_MS - 1).toISOString(),
+          })
+          .where(eq(deployments.id, abandonedId));
+        const uploads = recordHostUploads([worker]);
+        // The takeover's first read of the committed snapshot fails once.
+        const read = failSnapshotReadOnce(first.id!);
+        const intentWrites = countIntentWrites(abandonedId);
+
+        const winner = await deploy('three');
+
+        expect(read.failed).toBe(true);
+        expect(intentWrites.count).toBe(1);
+        expect(winner.id).toBeDefined();
+        expect(uploads).toEqual([
+          { release: first.id, locks: 0 },
+          { release: winner.id, locks: 0 },
+        ]);
+        expect((await getDeployment(env.db, abandonedId))?.status).toBe('failed');
+        upload.release();
+        await abandoned;
+        expect(currentRelease(worker)).toBe(winner.id);
+      });
+
+      /**
+       * Abandon a deploy of one class with its host on the new release and its
+       * compensation stale, so the next deploy takes it over. `onMovedBack`
+       * runs once the takeover has moved the host back to the first release.
+       */
+      async function abandonCompensation(onMovedBack: () => Promise<void> | void) {
+        const worker = await durableObjectWorkerName(project.id, binding.className);
+        const first = await deploy();
+        const upload = holdHostUpload(worker, 'after');
+        const abandoned = deploy('two');
+        await vi.waitFor(() => expect(upload.reached).toBe(true));
+        const abandonedId = String(currentRelease(worker));
+        await env.db
+          .update(deployments)
+          .set({
+            status: 'compensating',
+            updated_at: new Date(Date.now() - CUTOVER_RECOVERY_STALE_MS - 1).toISOString(),
+          })
+          .where(eq(deployments.id, abandonedId));
+        const stubbed = globalThis.fetch;
+        let movedBack = false;
+        vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+          const response = await stubbed(input, init);
+          if (
+            !movedBack &&
+            init?.method === 'PUT' &&
+            urlOf(input).endsWith(`/scripts/${worker}`) &&
+            currentRelease(worker) === first.id
+          ) {
+            movedBack = true;
+            await onMovedBack();
+          }
+          return response;
+        });
+        return {
+          worker,
+          abandonedId,
+          finish: async () => {
+            upload.release();
+            await abandoned;
+          },
+        };
+      }
+
+      it('lets an immediate retry take over a cutover whose admission failed after the host moves', async () => {
+        // One Workers KV read fails in the admission after the moves settle.
+        let failRead = false;
+        const abandoned = await abandonCompensation(() => {
+          failRead = true;
+        });
+        const get = env.ROUTING.get.bind(env.ROUTING) as (...args: Array<unknown>) => unknown;
+        vi.spyOn(env.ROUTING, 'get').mockImplementation(((...args: Array<unknown>) => {
+          if (failRead) {
+            failRead = false;
+            return Promise.reject(new Error('KV GET failed: 503 Service Unavailable'));
+          }
+          return get(...args);
+        }) as never);
+
+        const failed = await deploy('three');
+
+        expect(failed.response.status).toBe(500);
+        vi.mocked(env.ROUTING.get).mockRestore();
+        const retried = await deploy('four');
+        expect(retried.response.status).toBe(200);
+        expect(retried.id).toBeDefined();
+        expect((await getDeployment(env.db, abandoned.abandonedId))?.status).toBe('failed');
+        expect(currentRelease(abandoned.worker)).toBe(retried.id);
+        await abandoned.finish();
+        // Four deploys, one more than the tests around it.
+      }, 20_000);
+
+      it('lets an immediate retry take over a cutover once its suspended owner is reinstated', async () => {
+        // The owner is suspended while the takeover moves hosts back.
+        const abandoned = await abandonCompensation(async () => {
+          await env.db
+            .update(users)
+            .set({ suspended_reason: 'operator_review' })
+            .where(eq(users.id, user.id));
+        });
+
+        const denied = await deploy('three');
+
+        expect(denied.response.status).toBe(403);
+        await env.db.update(users).set({ suspended_reason: null }).where(eq(users.id, user.id));
+        const retried = await deploy('four');
+        expect(retried.response.status).toBe(200);
+        expect(retried.id).toBeDefined();
+        expect((await getDeployment(env.db, abandoned.abandonedId))?.status).toBe('failed');
+        expect(currentRelease(abandoned.worker)).toBe(retried.id);
+        await abandoned.finish();
+        // Four deploys, one more than the tests around it.
+      }, 20_000);
+
+      it('compensates an abandoned cutover whose hosts never reach it after the last attempt', async () => {
+        const first = await deploy('one', [binding, counter]);
+        const workers = await Promise.all(
+          [binding, counter].map((value) => durableObjectWorkerName(project.id, value.className)),
+        );
+        // The next release lands on its first host, then its runner stops
+        // answering with the other host still on the first release.
+        const half = await abandonHalfMoved(workers);
+        const { abandonedId } = half;
+        expect(workers.map(currentRelease)).toEqual([abandonedId, first.id]);
+        await makeStale(abandonedId);
+        // The cutover's snapshot can no longer be read, so no move puts the
+        // second host on it.
+        const abandonedSnapshot = `worker-bundles/${project.id}/${abandonedId}/durable/snapshot.json`;
+        const get = env.STATIC_ASSETS_R2.get.bind(env.STATIC_ASSETS_R2);
+        vi.spyOn(env.STATIC_ASSETS_R2, 'get').mockImplementation(
+          (...args: Parameters<R2Bucket['get']>) =>
+            args[0] === abandonedSnapshot
+              ? Promise.reject(new Error('get: internal error (10001)'))
+              : get(...args),
+        );
+        const warnings = vi.spyOn(console, 'warn');
+        const uploads = recordHostUploads(workers);
+
+        const winner = await deploy('three', [binding, counter]);
+
+        expect(winner.id).toBeDefined();
+        const warned: Array<Array<unknown>> = warnings.mock.calls;
+        expect(
+          warned.flatMap((call) =>
+            call[0] === '[durable-objects] class hosts not in place; moving them again'
+              ? [call[1]]
+              : [],
+          ),
+        ).toEqual([
+          expect.objectContaining({ deploymentId: abandonedId, attempt: 1 }),
+          expect.objectContaining({ deploymentId: abandonedId, attempt: 2 }),
+        ]);
+        // After the promote's last attempt the takeover moved the first host
+        // back and compensated, all outside the lock.
+        expect(uploads[0]).toEqual({ release: first.id, locks: 0 });
+        expect(uploads.map((entry) => entry.locks)).toEqual([0, 0, 0]);
+        expect((await getDeployment(env.db, abandonedId))?.status).toBe('failed');
+        expect(workers.map(currentRelease)).toEqual([winner.id, winner.id]);
+        await half.release();
+      });
+
+      it('moves class hosts outside the lock when it promotes an abandoned cutover', async () => {
+        const first = await deploy('one', [binding, counter]);
+        const workers = await Promise.all(
+          [binding, counter].map((value) => durableObjectWorkerName(project.id, value.className)),
+        );
+        // The next release lands on its first host, then its runner stops
+        // answering with the other host still on the first release.
+        const half = await abandonHalfMoved(workers);
+        const { abandonedId } = half;
+        expect(workers.map(currentRelease)).toEqual([abandonedId, first.id]);
+        await makeStale(abandonedId);
+        // Workers KV takes one write per key each second.
+        const intentWrites = countIntentWrites(abandonedId);
+        const uploads = recordHostUploads(workers);
+
+        const winner = await deploy('three', [binding, counter]);
+
+        expect(winner.id).toBeDefined();
+        expect(intentWrites.count).toBe(1);
+        expect(uploads[0]).toEqual({ release: abandonedId, locks: 0 });
+        expect(uploads.map((entry) => entry.locks)).toEqual([0, 0, 0]);
+        expect(workers.map(currentRelease)).toEqual([winner.id, winner.id]);
+        await half.release();
+        expect(workers.map(currentRelease)).toEqual([winner.id, winner.id]);
+      });
+
+      it('moves class hosts back outside the lock when an abandoned cutover fails to promote', async () => {
+        const first = await deploy('one', [binding, counter]);
+        const workers = await Promise.all(
+          [binding, counter].map((value) => durableObjectWorkerName(project.id, value.className)),
+        );
+        // The next release lands on its first host, then its runner stops
+        // answering with the other host still on the first release.
+        const half = await abandonHalfMoved(workers);
+        const { abandonedId } = half;
+        await makeStale(abandonedId);
+        const uploads = recordHostUploads(workers);
+        // Publishing the abandoned cutover's route fails once its hosts moved.
+        const put = env.ROUTING.put.bind(env.ROUTING);
+        let failed = false;
+        vi.spyOn(env.ROUTING, 'put').mockImplementation(async (key, value, options) => {
+          if (key === project.slug && !failed) {
+            failed = true;
+            throw new Error('routing publication failed');
+          }
+          return put(key, value, options);
+        });
+
+        const winner = await deploy('three', [binding, counter]);
+
+        expect(failed).toBe(true);
+        expect(winner.id).toBeDefined();
+        expect(uploads.slice(0, 3)).toEqual([
+          { release: abandonedId, locks: 0 },
+          { release: first.id, locks: 0 },
+          { release: first.id, locks: 0 },
+        ]);
+        expect(uploads.every((entry) => entry.locks === 0)).toBe(true);
+        expect((await getDeployment(env.db, abandonedId))?.status).toBe('failed');
+        expect(workers.map(currentRelease)).toEqual([winner.id, winner.id]);
+        await half.release();
+      });
+    });
+
+    it('moves a host a superseded upload reaches after the takeover fence onto the takeover', async () => {
+      const worker = await durableObjectWorkerName(project.id, binding.className);
+      await deploy();
+      // The next release's upload reaches Cloudflare only once a later
+      // deployment has taken over its cutover and passed its fence.
+      const upload = holdHostUpload(worker, 'before');
+      const superseded = deploy('two');
+      await vi.waitFor(() => expect(upload.reached).toBe(true));
+      const supersededId = await cutoverDeploymentId();
+
+      // The takeover writes its ready marker after its fence commits and before
+      // it goes live. The held upload lands there, so the superseded runner
+      // finds its own release on the host when it restores.
+      const put = env.ROUTING.put.bind(env.ROUTING) as (...args: Array<unknown>) => Promise<void>;
+      let restoredBeforeLive = false;
+      vi.spyOn(env.ROUTING, 'put').mockImplementation((async (
+        key: string,
+        ...rest: Array<unknown>
+      ) => {
+        await put(key, ...rest);
+        const takeover =
+          key.startsWith(cutoverReadyKey('')) && key.slice(cutoverReadyKey('').length);
+        if (takeover && takeover !== supersededId) {
+          expect(currentRelease(worker)).toBe(takeover);
+          upload.release();
+          await superseded;
+          restoredBeforeLive = true;
+        }
+      }) as never);
+      const winner = await makeStale(supersededId).then(() => deploy('three'));
+
+      expect((await superseded).id).toBeUndefined();
+      expect(restoredBeforeLive).toBe(true);
+      expect(winner.id).toBeDefined();
+      expect(await activeDeploymentId()).toBe(winner.id);
+      expect(currentRelease(worker)).toBe(winner.id);
+    });
+
+    it('leaves class hosts alone when a superseded deployment finds its project deleting', async () => {
+      const counter = { ...binding, bindingName: 'COUNTER', className: 'CounterDurableObject' };
+      const first = await deploy('one', [binding, counter]);
+      const workers = await Promise.all(
+        [binding, counter].map((value) => durableObjectWorkerName(project.id, value.className)),
+      );
+      // Once the next release lands on its hosts, which move in one batch,
+      // another deployment takes over the cutover and the project starts
+      // deleting.
+      let superseded: string | undefined;
+      const stubbed = globalThis.fetch;
+      vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+        const response = await stubbed(input, init);
+        const release = workers
+          .filter((worker) => urlOf(input).endsWith(`/scripts/${worker}`))
+          .map(currentRelease)[0];
+        if (
+          init?.method === 'PUT' &&
+          !superseded &&
+          typeof release === 'string' &&
+          release &&
+          release !== first.id
+        ) {
+          superseded = release;
+          await env.ROUTING.put(
+            cutoverIntentKey(release),
+            JSON.stringify({ projectId: project.id, ownerId: 'another-deploy', buildId: null }),
+          );
+          await env.db
+            .update(projects)
+            .set({ status: 'deleting' })
+            .where(eq(projects.id, project.id));
+        }
+        return response;
+      });
+      const hostWritesBefore = releasesWritten().length;
+
+      const result = await deploy('two', [binding, counter]);
+
+      expect(superseded).toBeDefined();
+      expect(result.id).toBeUndefined();
+      // Project deletion removes the hosts; the restore leaves them to it.
+      expect(releasesWritten().slice(hostWritesBefore)).toEqual([superseded, superseded]);
+      expect(workers.map(currentRelease)).toEqual([superseded, superseded]);
+    });
+
+    it('starts no superseded restore upload that would outlive the queued invocation', async () => {
+      const counter = { ...binding, bindingName: 'COUNTER', className: 'CounterDurableObject' };
+      await deploy('one', [binding, counter]);
+      const workers = await Promise.all(
+        [binding, counter].map((value) => durableObjectWorkerName(project.id, value.className)),
+      );
+      const queued = await queueDeploy('two', [binding, counter]);
+      const startedAt = Date.now();
+      const now = Date.now.bind(Date);
+      let elapsed = 0;
+      vi.spyOn(Date, 'now').mockImplementation(() => now() + elapsed);
+      // Once the next release lands on its hosts, which move in one batch,
+      // another deployment takes over the cutover with 90 seconds of the
+      // invocation left.
+      let superseded: string | undefined;
+      const stubbed = globalThis.fetch;
+      vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+        const response = await stubbed(input, init);
+        const release = workers
+          .filter((worker) => urlOf(input).endsWith(`/scripts/${worker}`))
+          .map(currentRelease)[0];
+        if (init?.method === 'PUT' && !superseded && release === queued.id) {
+          superseded = release;
+          await env.ROUTING.put(
+            cutoverIntentKey(release),
+            JSON.stringify({ projectId: project.id, ownerId: 'another-deploy', buildId: null }),
+          );
+          elapsed = startedAt + DEPLOYMENT_INVOCATION_MS - 90_000 - now();
+        }
+        return response;
+      });
+      const hostWritesBefore = releasesWritten().length;
+
+      await queued.run();
+
+      expect(superseded).toBe(queued.id);
+      expect(releasesWritten().slice(hostWritesBefore)).toEqual([queued.id, queued.id]);
+      expect(workers.map(currentRelease)).toEqual([queued.id, queued.id]);
+    });
+
+    it('ends compensation host moves before the queued invocation does and lets the next deploy recover', async () => {
+      const worker = await durableObjectWorkerName(project.id, binding.className);
+      const first = await deploy();
+      const queued = await queueDeploy('two');
+      const startedAt = Date.now();
+      const now = Date.now.bind(Date);
+      let elapsed = 0;
+      vi.spyOn(Date, 'now').mockImplementation(() => now() + elapsed);
+      // The release lands on the host but its acknowledgement is lost with 90
+      // seconds of the invocation left, too little to move the host back.
+      failPublication = true;
+      const stubbed = globalThis.fetch;
+      vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+        const armed = failPublication;
+        try {
+          return await stubbed(input, init);
+        } finally {
+          if (armed && !failPublication) {
+            elapsed = startedAt + DEPLOYMENT_INVOCATION_MS - 90_000 - now();
+          }
+        }
+      });
+      const hostWritesBefore = releasesWritten().length;
+
+      await queued.run();
+
+      expect(releasesWritten().slice(hostWritesBefore)).toEqual([queued.id]);
+      expect(currentRelease(worker)).toBe(queued.id);
+      // The compensation released its claim, so nothing waits for it to go stale.
+      const failed = await getDeployment(env.db, queued.id);
+      expect(failed?.status).toBe('compensating');
+      expect(databaseTimestampMs(failed!.updated_at)).toBe(0);
+      expect(first.id).toBeDefined();
+    });
+
+    it('moves class hosts back outside the project lock when recovery settles an abandoned cutover', async () => {
+      const worker = await durableObjectWorkerName(project.id, binding.className);
+      const first = await deploy();
+      // The next release lands on the host, then its runner stops answering.
+      const upload = holdHostUpload(worker, 'after');
+      const abandoned = deploy('two');
+      await vi.waitFor(() => expect(upload.reached).toBe(true));
+      const abandonedId = String(currentRelease(worker));
+      expect(abandonedId).not.toBe(first.id);
+      const locks = trackProjectLocks();
+      const uploadLocks: Array<number> = [];
+      const stubbed = globalThis.fetch;
+      vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (init?.method === 'PUT' && urlOf(input).endsWith(`/scripts/${worker}`)) {
+          uploadLocks.push(locks.held);
+        }
+        return stubbed(input, init);
+      });
+
+      const settlement = await settleDeploymentForSandboxDrain(
+        env as unknown as ApiEnv['Bindings'],
+        env.db,
+        abandonedId,
+        { expiredInvocation: true, reason: 'interrupted' },
+      );
+
+      expect(settlement.state).toBe('terminal');
+      expect(uploadLocks).toEqual([0]);
+      expect(currentRelease(worker)).toBe(first.id);
+      expect((await getDeployment(env.db, abandonedId))?.status).toBe('canceling');
+      upload.release();
+      expect((await abandoned).id).toBeUndefined();
+      expect(currentRelease(worker)).toBe(first.id);
+    });
+
+    it('lets the next deploy recover an abandoned cutover at once when the drain fails after moving hosts back', async () => {
+      const worker = await durableObjectWorkerName(project.id, binding.className);
+      const first = await deploy();
+      const upload = holdHostUpload(worker, 'after');
+      const abandoned = deploy('two');
+      await vi.waitFor(() => expect(upload.reached).toBe(true));
+      const abandonedId = String(currentRelease(worker));
+      // The hosts go back, then the locked finish fails to start.
+      let failedFinish = false;
+      trackProjectLocks(() => {
+        if (!failedFinish && currentRelease(worker) === first.id) {
+          failedFinish = true;
+          throw new Error('connection reset');
+        }
+      });
+
+      await expect(
+        settleDeploymentForSandboxDrain(env as unknown as ApiEnv['Bindings'], env.db, abandonedId, {
+          expiredInvocation: true,
+          reason: 'interrupted',
+        }),
+      ).rejects.toThrow('connection reset');
+
+      expect(failedFinish).toBe(true);
+      const released = await getDeployment(env.db, abandonedId);
+      expect(released?.status).toBe('compensating');
+      expect(databaseTimestampMs(released!.updated_at)).toBe(0);
+      vi.mocked(env.db.transaction).mockRestore();
+      upload.release();
+      await abandoned;
+      const retried = await deploy('three');
+      expect(retried.response.status).toBe(200);
+      expect(retried.id).toBeDefined();
+      expect(await activeDeploymentId()).toBe(retried.id);
+    });
+
+    it('moves class hosts again outside the project lock when a recovery move fails once', async () => {
+      const worker = await durableObjectWorkerName(project.id, binding.className);
+      const first = await deploy();
+      const upload = holdHostUpload(worker, 'after');
+      const abandoned = deploy('two');
+      await vi.waitFor(() => expect(upload.reached).toBe(true));
+      const abandonedId = String(currentRelease(worker));
+      const uploadLocks = recordHostUploadLocks(worker);
+      const read = failSnapshotReadOnce(first.id!);
+
+      const settlement = await settleDeploymentForSandboxDrain(
+        env as unknown as ApiEnv['Bindings'],
+        env.db,
+        abandonedId,
+        { expiredInvocation: true, reason: 'interrupted' },
+      );
+
+      expect(read.failed).toBe(true);
+      expect(settlement.state).toBe('terminal');
+      expect(uploadLocks).toEqual([0]);
+      expect(currentRelease(worker)).toBe(first.id);
+      upload.release();
+      await abandoned;
+    });
+
+    it('moves class hosts again outside the project lock when a compensation move fails once', async () => {
+      const worker = await durableObjectWorkerName(project.id, binding.className);
+      const first = await deploy();
+      const hostWritesBefore = releasesWritten().length;
+      // The next release lands on the host but its acknowledgement is lost, so
+      // the deployment compensates. Its first read of the committed snapshot
+      // then fails once.
+      failPublication = true;
+      const read = failSnapshotReadOnce(first.id!);
+      read.armed = false;
+      const uploadLocks = recordHostUploadLocks(worker);
+      const stubbed = globalThis.fetch;
+      vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+        try {
+          return await stubbed(input, init);
+        } finally {
+          read.armed ||= !failPublication;
+        }
+      });
+
+      const failed = await deploy('two');
+
+      expect(failed.id).toBeUndefined();
+      expect(read.failed).toBe(true);
+      const written = releasesWritten().slice(hostWritesBefore);
+      expect(written.at(-1)).toBe(first.id);
+      // Only the deployment's own release went up under the lock.
+      expect(uploadLocks.filter((_, index) => written[index] === first.id)).toEqual(
+        written.filter((release) => release === first.id).map(() => 0),
+      );
+      expect(currentRelease(worker)).toBe(first.id);
+      expect(await activeDeploymentId()).toBe(first.id);
+    });
+
+    it('fails a rollback that finds a host off its target under the lock without writing it there', async () => {
+      const worker = await durableObjectWorkerName(project.id, binding.className);
+      const first = await deploy();
+      const second = await deploy('two');
+      const secondHost = structuredClone(provider.state.hostScripts.get(worker)!);
+      // Once the rollback has moved the host to its target outside the lock,
+      // something else puts the second release back before the lock is taken,
+      // as a superseded deployment's restore would.
+      let moved = false;
+      const uploadLocks = recordHostUploadLocks(worker, () => {
+        if (!moved && currentRelease(worker) === first.id) {
+          moved = true;
+          provider.state.hostScripts.set(worker, structuredClone(secondHost));
+        }
+      });
+
+      const response = await rollback(first.id!);
+      await response.body?.cancel();
+
+      expect(moved).toBe(true);
+      expect(uploadLocks).toEqual([0]);
+      expect(response.status).not.toBe(200);
+      expect(await activeDeploymentId()).toBe(second.id);
+      expect(currentRelease(worker)).toBe(second.id);
+    });
+
+    it('logs a failed recovery restore and releases its claim', async () => {
+      const worker = await durableObjectWorkerName(project.id, binding.className);
+      const first = await deploy();
+      const upload = holdHostUpload(worker, 'after');
+      const abandoned = deploy('two');
+      await vi.waitFor(() => expect(upload.reached).toBe(true));
+      const abandonedId = String(currentRelease(worker));
+      // The committed release can no longer be replayed.
+      await env.STATIC_ASSETS_R2.delete(
+        `worker-bundles/${project.id}/${first.id}/durable/snapshot.json`,
+      );
+      const warnings = vi.spyOn(console, 'warn');
+      const errors = vi.spyOn(console, 'error');
+
+      const settlement = await settleDeploymentForSandboxDrain(
+        env as unknown as ApiEnv['Bindings'],
+        env.db,
+        abandonedId,
+        { expiredInvocation: true, reason: 'interrupted' },
+      );
+
+      expect(settlement.state).toBe('recovery_incomplete');
+      expect(warnings).toHaveBeenCalledWith(
+        '[deploy-recovery] durable object host restore failed',
+        expect.objectContaining({
+          deploymentId: abandonedId,
+          err: `Custom Durable Object hosts could not be restored: ${binding.className}.`,
+        }),
+      );
+      // Each move failed, so the locked finish found the host still on the
+      // abandoned release, and sent it back to the mover until the last try.
+      const warned: Array<Array<unknown>> = warnings.mock.calls;
+      const retries = warned.flatMap((call) =>
+        call[0] === '[durable-objects] class hosts not in place; moving them again'
+          ? [call[1]]
+          : [],
+      );
+      expect(retries).toEqual([
+        expect.objectContaining({ deploymentId: abandonedId, attempt: 1 }),
+        expect.objectContaining({ deploymentId: abandonedId, attempt: 2 }),
+      ]);
+      expect(errors).toHaveBeenCalledWith(
+        '[deploy-recovery] cutover restore failed',
+        expect.objectContaining({
+          deploymentId: abandonedId,
+          err: expect.stringContaining(`runs ${abandonedId}, not ${first.id}`),
+        }),
+      );
+      const incomplete = await getDeployment(env.db, abandonedId);
+      expect(incomplete?.status).toBe('compensating');
+      expect(databaseTimestampMs(incomplete!.updated_at)).toBe(0);
+      upload.release();
+      await abandoned;
+    });
+
+    it('moves class hosts back outside the project lock when recovery adopts an abandoned rollback', async () => {
+      const worker = await durableObjectWorkerName(project.id, binding.className);
+      const first = await deploy();
+      const second = await deploy('two');
+      // The rollback moves the host to the first release, then stops answering.
+      const upload = holdHostUpload(worker, 'after');
+      const abandoned = rollback(first.id!);
+      await vi.waitFor(() => expect(upload.reached).toBe(true));
+      expect(currentRelease(worker)).toBe(first.id);
+      const lease = (
+        await env.db.select().from(deployments).where(eq(deployments.source, 'rollback-lease'))
+      )[0];
+      await env.db
+        .update(deployments)
+        .set({ updated_at: new Date(Date.now() - 31 * 60 * 1000).toISOString() })
+        .where(eq(deployments.id, lease.id));
+      const locks = trackProjectLocks();
+      const uploadLocks: Array<number> = [];
+      const stubbed = globalThis.fetch;
+      vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (init?.method === 'PUT' && urlOf(input).endsWith(`/scripts/${worker}`)) {
+          uploadLocks.push(locks.held);
+        }
+        return stubbed(input, init);
+      });
+
+      const settlement = await settleDeploymentForSandboxDrain(
+        env as unknown as ApiEnv['Bindings'],
+        env.db,
+        lease.id,
+      );
+
+      expect(settlement.state).toBe('terminal');
+      expect(uploadLocks).toEqual([0]);
+      expect(currentRelease(worker)).toBe(second.id);
+      upload.release();
+      await abandoned;
+      expect(await activeDeploymentId()).toBe(second.id);
+      expect(currentRelease(worker)).toBe(second.id);
+    });
+
+    it('lets a retried rollback adopt its lease at once when the drain fails after moving hosts back', async () => {
+      const worker = await durableObjectWorkerName(project.id, binding.className);
+      const first = await deploy();
+      const second = await deploy('two');
+      // The rollback moves the host to the first release, then stops answering.
+      const upload = holdHostUpload(worker, 'after');
+      const abandoned = rollback(first.id!);
+      await vi.waitFor(() => expect(upload.reached).toBe(true));
+      const lease = (
+        await env.db.select().from(deployments).where(eq(deployments.source, 'rollback-lease'))
+      )[0];
+      await env.db
+        .update(deployments)
+        .set({ updated_at: new Date(Date.now() - 31 * 60 * 1000).toISOString() })
+        .where(eq(deployments.id, lease.id));
+      // The host goes back, then the locked finish fails to start.
+      let failedFinish = false;
+      trackProjectLocks(() => {
+        if (!failedFinish && currentRelease(worker) === second.id) {
+          failedFinish = true;
+          throw new Error('connection reset');
+        }
+      });
+
+      await expect(
+        settleDeploymentForSandboxDrain(env as unknown as ApiEnv['Bindings'], env.db, lease.id),
+      ).rejects.toThrow('connection reset');
+
+      expect(failedFinish).toBe(true);
+      const [released] = await env.db
+        .select()
+        .from(deployments)
+        .where(eq(deployments.id, lease.id));
+      expect(JSON.parse(released.manifest!)).toMatchObject({ state: 'retryable' });
+      vi.mocked(env.db.transaction).mockRestore();
+      upload.release();
+      await abandoned;
+      // A retry of the rollback adopts the lease at once, not once it is stale.
+      const retried = await rollback(first.id!);
+      expect(retried.status).toBe(200);
+      expect(await activeDeploymentId()).toBe(first.id);
+      expect(currentRelease(worker)).toBe(first.id);
+    }, 20_000);
+
+    it('writes nothing under the lock once another request adopts the rollback lease it recovers', async () => {
+      const worker = await durableObjectWorkerName(project.id, binding.className);
+      const first = await deploy();
+      await deploy('two');
+      const upload = holdHostUpload(worker, 'after');
+      const abandoned = rollback(first.id!);
+      await vi.waitFor(() => expect(upload.reached).toBe(true));
+      const lease = (
+        await env.db.select().from(deployments).where(eq(deployments.source, 'rollback-lease'))
+      )[0];
+      await env.db
+        .update(deployments)
+        .set({ updated_at: new Date(Date.now() - 31 * 60 * 1000).toISOString() })
+        .where(eq(deployments.id, lease.id));
+      // While this recovery moves the host back, its lease looks abandoned
+      // again and another request adopts it.
+      let tookOver = false;
+      const stubbed = globalThis.fetch;
+      vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+        const response = await stubbed(input, init);
+        if (!tookOver && init?.method === 'PUT' && urlOf(input).endsWith(`/scripts/${worker}`)) {
+          tookOver = true;
+          const [current] = await env.db
+            .select()
+            .from(deployments)
+            .where(eq(deployments.id, lease.id));
+          await env.db
+            .update(deployments)
+            .set({
+              manifest: JSON.stringify({
+                ...(JSON.parse(current.manifest!) as object),
+                ownerId: 'another-request',
+              }),
+              updated_at: new Date().toISOString(),
+            })
+            .where(eq(deployments.id, lease.id));
+        }
+        return response;
+      });
+      const routingWrites: Array<string> = [];
+      const put = env.ROUTING.put.bind(env.ROUTING);
+      vi.spyOn(env.ROUTING, 'put').mockImplementation(async (key, value, options) => {
+        if (tookOver) {
+          routingWrites.push(`put ${key}`);
+        }
+        return put(key, value, options);
+      });
+      const remove = env.ROUTING.delete.bind(env.ROUTING);
+      vi.spyOn(env.ROUTING, 'delete').mockImplementation(async (key) => {
+        if (tookOver) {
+          routingWrites.push(`delete ${key}`);
+        }
+        return remove(key);
+      });
+
+      const settlement = await settleDeploymentForSandboxDrain(
+        env as unknown as ApiEnv['Bindings'],
+        env.db,
+        lease.id,
+      );
+
+      expect(tookOver).toBe(true);
+      expect(settlement.state).toBe('waiting');
+      expect(routingWrites).toEqual([]);
+      const [adopted] = await env.db.select().from(deployments).where(eq(deployments.id, lease.id));
+      expect(JSON.parse(adopted.manifest!)).toMatchObject({
+        ownerId: 'another-request',
+        state: 'running',
+      });
+      upload.release();
+      await abandoned;
+    });
+
+    it('writes no routing once another recovery takes over the deployment it compensates', async () => {
+      const worker = await durableObjectWorkerName(project.id, binding.className);
+      const first = await deploy();
+      // The next release lands on the host but its acknowledgement is lost, so
+      // the deployment compensates. While it moves the host back, another
+      // recovery claims the deployment.
+      failPublication = true;
+      let compensating: string | undefined;
+      const takenAt = new Date(Date.now() + 1000).toISOString();
+      const stubbed = globalThis.fetch;
+      vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+        const response = await stubbed(input, init);
+        if (
+          !compensating &&
+          init?.method === 'PUT' &&
+          urlOf(input).endsWith(`/scripts/${worker}`) &&
+          currentRelease(worker) === first.id
+        ) {
+          const [row] = await env.db
+            .select()
+            .from(deployments)
+            .where(eq(deployments.status, 'compensating'));
+          compensating = row.id;
+          await env.db
+            .update(deployments)
+            .set({ updated_at: takenAt })
+            .where(eq(deployments.id, row.id));
+        }
+        return response;
+      });
+      const routingWrites: Array<string> = [];
+      const put = env.ROUTING.put.bind(env.ROUTING);
+      vi.spyOn(env.ROUTING, 'put').mockImplementation(async (key, value, options) => {
+        if (compensating) {
+          routingWrites.push(`put ${key}`);
+        }
+        return put(key, value, options);
+      });
+      const remove = env.ROUTING.delete.bind(env.ROUTING);
+      vi.spyOn(env.ROUTING, 'delete').mockImplementation(async (key) => {
+        if (compensating) {
+          routingWrites.push(`delete ${key}`);
+        }
+        return remove(key);
+      });
+
+      const failed = await deploy('two');
+
+      expect(failed.id).toBeUndefined();
+      expect(compensating).toBeDefined();
+      expect(routingWrites).toEqual([]);
+      // The recovery that took over settles the deployment: this one neither
+      // finished it nor released the other's claim.
+      const takenOver = await getDeployment(env.db, compensating!);
+      expect(takenOver?.status).toBe('compensating');
+      expect(databaseTimestampMs(takenOver!.updated_at)).toBe(Date.parse(takenAt));
+      expect(await activeDeploymentId()).toBe(first.id);
+    });
+
+    it('clears the pages a failed protected cutover prerendered', async () => {
+      await deploy();
+      // The next deployment prerendered a page before its cutover failed.
+      const isr = createIsrStore(env.STATIC_ASSETS_R2);
+      let page: string | undefined;
+      const stubbed = globalThis.fetch;
+      vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (!page && init?.method === 'PUT' && /\/scripts\/void-do-[^/]+$/.test(urlOf(input))) {
+          page = `${project.id}/isr/v3/${await cutoverDeploymentId()}/${project.slug}.void.app/about`;
+          await isr.put(page, new TextEncoder().encode('<html>about</html>').buffer, {
+            metadata: { s: 200, c: Date.now(), t: 3600, p: SHARED_CACHE_POLICY_VERSION },
+          });
+        }
+        return stubbed(input, init);
+      });
+      failPublication = true;
+
+      const failed = await deploy('broken-ack');
+
+      expect(failed.events.at(-1)).toMatchObject({ event: 'error', step: 'durable_objects' });
+      expect(page).toBeDefined();
+      expect(await isr.has(page!)).toBe(false);
+    });
+
+    it('gives the store replay a full attempt after a release pack fails late', async () => {
+      const first = await deploy('one', [binding], {}, {}, chunks(3));
+      await deploy('two');
+      const packKey = `worker-bundles/${project.id}/${first.id}/durable/modules.pack`;
+      const get = env.STATIC_ASSETS_R2.get.bind(env.STATIC_ASSETS_R2);
+      let readingPack = false;
+      vi.spyOn(env.STATIC_ASSETS_R2, 'get').mockImplementation(async (key, options) => {
+        if (key !== packKey) {
+          return get(key, options);
+        }
+        readingPack = true;
+        const object = (await get(key, options))!;
+        const bytes = new Uint8Array(await object.arrayBuffer());
+        let sent = 0;
+        // One byte every 10 seconds, never idle, then the pack ends early once
+        // all but 50 seconds of the replay's time is gone.
+        const body = new ReadableStream<Uint8Array>({
+          async pull(controller) {
+            await new Promise((resolve) => {
+              setTimeout(resolve, 10_000);
+            });
+            if (sent === 43) {
+              controller.close();
+              return;
+            }
+            controller.enqueue(bytes.slice(sent, ++sent));
+          },
+        });
+        return Object.assign(object, { body }) as R2ObjectBody;
+      });
+      const providerFetch = globalThis.fetch;
+      vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) =>
+        untilAborted(providerFetch(input, init), init?.signal ?? undefined),
+      );
+      const warnings = vi.spyOn(console, 'warn');
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      try {
+        let settled = false;
+        const response = rollback(first.id!).finally(() => {
+          settled = true;
+        });
+        await vi.waitFor(() => expect(readingPack).toBe(true), { timeout: 30_000 });
+        await advanceUntilSettled(() => settled);
+        expect((await response).status).toBe(200);
+      } finally {
+        vi.useRealTimers();
+      }
+      expect(currentRelease(await durableObjectWorkerName(project.id, binding.className))).toBe(
+        first.id,
+      );
+      expect(warnings).toHaveBeenCalledWith(
+        '[durable-objects] release pack failed; replaying from the store',
+        expect.objectContaining({ deploymentId: first.id, corrupt: true }),
+      );
+    }, 60_000);
   });
 });

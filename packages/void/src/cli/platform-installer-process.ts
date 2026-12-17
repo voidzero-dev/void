@@ -2,6 +2,7 @@ import { createServer, request as httpRequest } from 'node:http';
 import type { IncomingHttpHeaders, Server } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import type { AddressInfo } from 'node:net';
+import { pipeline } from 'node:stream';
 import type {
   CloudflareCommandResult,
   CloudflareOperation,
@@ -48,7 +49,7 @@ export async function runPlatformWranglerAtApiBase(
   cwd: string,
   capture: boolean,
   apiBaseUrl: string = resolvePinnedApiBaseUrl(),
-  parallelWorkerUpload = false,
+  parallelWorkerUpload?: 'versions.upload' | 'worker.deploy',
   apiToken?: string,
 ): Promise<CloudflareCommandResult> {
   const startedAt = performance.now();
@@ -223,7 +224,10 @@ async function startConditionalWorkerCreateProxy(
           }
           const responseHeaders = forwardHeaders(response.headers);
           outgoing.writeHead(response.statusCode ?? 502, responseHeaders);
-          response.pipe(outgoing);
+          // pipeline, unlike pipe, destroys both sides when either fails, so an
+          // upstream that drops mid-body resets the client instead of leaving
+          // it waiting, and a client that goes away closes the upstream.
+          pipeline(response, outgoing, () => {});
         },
       );
       request.on('error', () => {
@@ -234,7 +238,7 @@ async function startConditionalWorkerCreateProxy(
           '{"success":false,"errors":[{"message":"Cloudflare API proxy request failed"}]}',
         );
       });
-      incoming.pipe(request);
+      pipeline(incoming, request, () => {});
     })().catch(() => {
       if (!outgoing.headersSent) {
         outgoing.writeHead(502, { 'Content-Type': 'application/json' });
@@ -296,12 +300,21 @@ export async function runPlatformWranglerForConditionalCreate(
   workerName: string,
   upstreamApiBaseUrl: string,
   apiToken?: string,
+  parallelWorkerUpload = false,
 ): Promise<CloudflareCommandResult> {
   return withConditionalPlatformWorkerCreate(
     accountId,
     workerName,
     (apiBaseUrl) =>
-      runPlatformWranglerAtApiBase(operation, accountId, cwd, capture, apiBaseUrl, false, apiToken),
+      runPlatformWranglerAtApiBase(
+        operation,
+        accountId,
+        cwd,
+        capture,
+        apiBaseUrl,
+        parallelWorkerUpload ? 'worker.deploy' : undefined,
+        apiToken,
+      ),
     upstreamApiBaseUrl,
   );
 }

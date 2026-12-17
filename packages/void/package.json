@@ -1,6 +1,6 @@
 {
   "name": "void",
-  "version": "1.14.0",
+  "version": "1.17.1",
   "description": "Full-stack framework and deployment CLI for Cloudflare Workers, powered by Vite.",
   "homepage": "https://void.cloud",
   "bugs": {
@@ -13,7 +13,7 @@
     "directory": "packages/void"
   },
   "bin": {
-    "void": "dist/cli/cli.mjs"
+    "void": "workspace-cli.mjs"
   },
   "files": [
     "dist",
@@ -48,7 +48,9 @@
     "#self/runtime/migration-handler-mysql": "./dist/runtime/db/migrations/mysql-handler.mjs",
     "#self/runtime/ws-server": "./dist/runtime/ws/server.mjs",
     "#self/runtime/workflow-entry": "./dist/runtime/workflows/entry.mjs",
-    "#self/runtime/routing": "./dist/runtime/routing/index.mjs"
+    "#self/runtime/routing": "./dist/runtime/routing/index.mjs",
+    "#self/runtime/void-header-boundary": "./dist/runtime/routing/void-header-boundary.mjs",
+    "#self/runtime/csp": "./dist/runtime/csp/middleware.mjs"
   },
   "exports": {
     ".": {
@@ -116,6 +118,11 @@
       "types": "./dist/runtime/auth/index.d.mts",
       "import": "./dist/runtime/auth/index.mjs",
       "require": "./dist/runtime/auth/index.mjs"
+    },
+    "./auth/cloudflare-access": {
+      "types": "./dist/runtime/auth/cloudflare-access.d.mts",
+      "import": "./dist/runtime/auth/cloudflare-access.mjs",
+      "require": "./dist/runtime/auth/cloudflare-access.mjs"
     },
     "./validator": {
       "types": "./dist/runtime/handler/validator.d.mts",
@@ -360,6 +367,11 @@
       "import": "./dist/runtime/env/runtime.mjs",
       "require": "./dist/runtime/env/runtime.mjs"
     },
+    "./_pages-render": {
+      "types": "./dist/pages/render-imports.d.mts",
+      "import": "./dist/pages/render-imports.mjs",
+      "require": "./dist/pages/render-imports.mjs"
+    },
     "./_db": {
       "types": "./dist/runtime/db/index.d.mts",
       "import": "./dist/runtime/db/index.mjs",
@@ -389,6 +401,11 @@
       "import": "./dist/deploy.mjs"
     }
   },
+  "publishConfig": {
+    "bin": {
+      "void": "dist/cli/cli.mjs"
+    }
+  },
   "scripts": {
     "build": "node scripts/sync-docs.mjs && vp pack",
     "dev": "vp pack --watch",
@@ -399,6 +416,7 @@
     "@cloudflare/config": "catalog:",
     "@cloudflare/runtime-types": "catalog:",
     "@cloudflare/sandbox": "catalog:",
+    "@cloudflare/test-server": "catalog:",
     "@cloudflare/vite-plugin": "catalog:",
     "@cloudflare/workers-auth": "catalog:",
     "@cloudflare/workers-types": "catalog:",
@@ -426,11 +444,12 @@
     "hono": "catalog:",
     "ignore": "catalog:",
     "jiti": "^2.7.0",
+    "jose": "^6.3.0",
     "jsonc-parser": "^3.3.1",
     "mime": "catalog:",
     "miniflare": "catalog:",
     "minimatch": "catalog:",
-    "mysql2": "^3.26.0",
+    "mysql2": "^3.26.6",
     "pg": "^8.23.1",
     "postal-mime": "catalog:",
     "proper-lockfile": "^4.1.2",
@@ -463,12 +482,13 @@
     "valibot": "^1.5.0",
     "vite": "catalog:",
     "vite-plus": "catalog:",
+    "wrangler": "catalog:",
     "zod": "^4.6.7"
   },
   "peerDependencies": {
     "arktype": ">=2.0.0",
     "valibot": ">=1.0.0-beta.7",
-    "vite": "^8.0.0",
+    "vite": "^8.4.2",
     "zod": "^3.25.0 || ^4.0.0"
   },
   "peerDependenciesMeta": {

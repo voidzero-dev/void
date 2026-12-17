@@ -28,6 +28,7 @@ void platform install [options] [--yes]
 | `--custom-domains`                        | Let projects add their own domains; needs a dedicated zone                              |
 | `--security-audits`                       | Allow [security audits](./platform-security.md#enable); needs Containers and Workers AI |
 | `--images`                                | Let projects bind [Images](../../guide/images.md#void-platform), metered by plan        |
+| `--artifacts`                             | Give each project [Artifacts](../../guide/artifacts.md#void-platform) namespaces        |
 | `--runtime-logs <full\|minimal>`          | `minimal` keeps request URLs and log and exception messages out of runtime logs         |
 | `--storage-location <hint\|automatic>`    | Default location hint for new project R2 buckets; `automatic` clears it                 |
 | `--control-plane-domain <domain>`         | Optional API custom hostname; defaults to `workers.dev`                                 |
@@ -68,9 +69,9 @@ Use these commands to recover, update, pause, or remove an installation:
 
 ```sh
 void platform discover [--account <id>] [--installation <id-or-name>]
-void platform upgrade [id] [--runtime <path>] [--control-plane-domain <hostname>] [--dashboard-url <origin>] [--custom-domains] [--security-audits] [--images] [--runtime-logs <full|minimal>] [--storage-location <hint|automatic>] [--plan] [--yes]
+void platform upgrade [id] [--runtime <path>] [--control-plane-domain <hostname>] [--dashboard-url <origin>] [--custom-domains] [--security-audits] [--images] [--artifacts] [--runtime-logs <full|minimal>] [--outbound <on|off>] [--outbound-deny <list>] [--storage-location <hint|automatic>] [--plan] [--yes]
 void platform rollback [id] --runtime <earlier-path> [--from-runtime <current-path>] [--plan] [--yes]
-void platform repair [id] [--runtime <path>] [--dashboard-url <origin>] [--custom-domains] [--security-audits] [--images] [--auth-config <path>] [--plan] [--yes]
+void platform repair [id] [--runtime <path>] [--dashboard-url <origin>] [--custom-domains] [--security-audits] [--images] [--artifacts] [--auth-config <path>] [--plan] [--yes]
 void platform disable [id] [--plan] [--yes]
 void platform enable [id] [--runtime <path>] [--plan] [--yes]
 void platform uninstall [id] [--plan] [--purge-data | --purge-resources] [--yes]
@@ -84,7 +85,11 @@ Use the installation slug shown beside its name in `void platform list`. Install
 
 `upgrade --images` or `repair --images` lets projects bind [Cloudflare Images](../../guide/images.md#void-platform), except `draw()`, `text()` and `hosted`. Transformations run on the platform account and share its allowance: Images Free includes 5,000 unique transformations a month for all projects together. For more, [upgrade to Images Paid](https://developers.cloudflare.com/images/pricing/). Each plan sets a monthly [transformation limit](../../guide/platform/administration/plans.md). Once on, Images stays on.
 
+`upgrade --artifacts` or `repair --artifacts` lets projects bind [Cloudflare Artifacts](../../guide/artifacts.md#void-platform). Each binding gets its own namespace per project, so projects can't see each other's repositories, and the app needs no Cloudflare API token. The runtime token needs **Account → Artifacts → Write**: the platform uses it to delete a project's repositories when the project is deleted and to revoke their tokens when it changes owner. Set `VOID_PLATFORM_RUNTIME_CLOUDFLARE_API_TOKEN` to the runtime token so the command can check first that the token reaches Artifacts. The check can't tell Read from Write, so confirm the token has Write. Repositories use the platform account's allowance, shared by all projects, and plans set no Artifacts limit yet. Workers Free includes only 1,000 operations a day, so turn Artifacts on for a platform on Workers Paid. Once on, Artifacts stays on.
+
 `upgrade --runtime-logs <full|minimal>` changes what runtime logs record; without it, upgrades keep the current setting. See [Choose what runtime logs record](../../guide/platform/installation/setup.md#runtime-logs).
+
+`upgrade --outbound <on|off>` turns the outbound network policy on or off, and `upgrade --outbound-deny <list>` replaces its deny list and turns it on. The policy also turns off Sandbox internet access. Without them, upgrades keep the current setting. See [Outbound network policy](../../guide/platform/administration/operations.md#outbound-network-policy).
 
 `upgrade --storage-location <hint|automatic>` changes the default location hint for new project R2 buckets. Omission keeps the current setting; `automatic` clears it. Existing buckets stay in place. See [Choose a default storage location](../../guide/platform/installation/setup.md#choose-a-default-storage-location).
 
@@ -121,7 +126,7 @@ Platform migrations only move forward. Void checks compatibility before updating
 
 An upgrade completes after the new Workers pass health checks. If rollout fails, Void attempts to restore the previous Workers. Retrying does not repeat completed migrations.
 
-For rollback, pass the earlier runtime directory with `--runtime`. If the installed version is a custom build, also supply its files with `--from-runtime`.
+For rollback, pass the earlier runtime directory with `--runtime`. If the installed version is a custom build, also supply its files with `--from-runtime`. Rollback refuses a runtime that would remove a safety guarantee the installation has, such as dispatch deleting forged [`Void-` headers](../headers.md#trust-levels); roll forward instead.
 
 Preview uninstall with `--plan`. By default, uninstall retains data. Use `--purge-data` to remove eligible data resources, or `--purge-resources` to remove installer-owned infrastructure as well. Zones, adopted resources, and external PostgreSQL are retained. The legacy `--keep-zone` flag has no effect.
 

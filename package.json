@@ -9,13 +9,13 @@
     "check:platform": "vp run --filter './platform/**' --parallel typecheck",
     "check:sdk": "vp run --filter './packages/**' --parallel typecheck",
     "check:types": "vp run --filter './**' --filter '!./playground-local/**' --parallel --concurrency-limit=4 typecheck",
-    "deploy:docs": "vp run build:core && node packages/void/dist/cli/cli.mjs deploy",
+    "deploy:docs": "vp run build:core && node scripts/docs-cli.mjs deploy",
     "dev:docs": "vp run --filter ./docs dev",
     "dev:platform": "vp run --filter @voidcloud/platform dev",
     "fmt": "vp fmt --write .",
     "install:void-dev": "vp run build:core && node scripts/void-dev-link.mjs install",
     "lint": "vp lint",
-    "prepare": "vp config && vp run build:core",
+    "prepare": "vp config && vp run prepare:core",
     "test:full": "vp test run",
     "test:integration": "vp test run --project parallel-integration",
     "test:metaframeworks": "vp test run --project parallel-integration analog.test.ts astro.test.ts nitro-worker.test.ts nuxt.test.ts react-router.test.ts sveltekit.test.ts tanstack-solid-start.test.ts tanstack-start.test.ts vinext-app.test.ts vinext-pages.test.ts",
@@ -42,5 +42,5 @@
     "vite-plus": "catalog:",
     "vue": "catalog:"
   },
-  "packageManager": "pnpm@12.28.0"
+  "packageManager": "pnpm@12.29.0"
 }

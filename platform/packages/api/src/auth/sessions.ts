@@ -22,6 +22,10 @@ import type { JwtPayload } from './jwt.ts';
 export type { CompanyIdentity } from './identity-types.ts';
 export type PlatformHumanSession = typeof platformHumanSessions.$inferSelect;
 
+/** The range `platform_auth_settings.session_seconds` accepts. */
+export const SESSION_SECONDS_MIN = 300;
+export const SESSION_SECONDS_MAX = 30 * 24 * 60 * 60;
+
 /** Called only after authenticating and linking the external identity. */
 export async function createHumanSession(
   db: Db,
@@ -206,6 +210,16 @@ export async function revokeHumanSession(
         eq(platformHumanSessions.audience, session.aud),
         isNull(platformHumanSessions.revoked_at),
       ),
+    );
+}
+
+/** Ends every login session of the account, and with them its OAuth grants and operator sessions. */
+export async function revokeUserSessions(db: Db, userId: string): Promise<void> {
+  await db
+    .update(platformHumanSessions)
+    .set({ revoked_at: new Date().toISOString() })
+    .where(
+      and(eq(platformHumanSessions.user_id, userId), isNull(platformHumanSessions.revoked_at)),
     );
 }
 

@@ -28,7 +28,7 @@ const EMAIL_SEND_FINALIZATION_MARGIN_MS = 5000;
  * framework enforces the same cap client-side; this is the proxy-side belt to
  * the framework's suspenders.
  */
-export const MAX_MIME_BYTES = 5 * 1024 * 1024;
+const MAX_MIME_BYTES = 5 * 1024 * 1024;
 const MAX_CUSTOM_HEADER_BYTES = 16 * 1024;
 const BUILTIN_MIME_HEADERS = new Set([
   'from',
@@ -918,7 +918,7 @@ app.post('/send', async (context) => {
  * exactly one required list: `delivered` and `queued` are accepted;
  * `permanent_bounces` and `suppressed_recipients` are permanent failures.
  */
-export interface SendRawResult {
+interface SendRawResult {
   delivered?: unknown;
   message_id?: unknown;
   permanent_bounces?: unknown;
@@ -1361,9 +1361,14 @@ async function sendViaCustomDomain(
     }
   }
 
-  for (const delivery of deliveries.filter((d) =>
-    admission.recipients.some((r) => r.recipient === d.recipient && r.state === 'reserved'),
-  )) {
+  for (const delivery of deliveries) {
+    if (
+      !admission.recipients.some(
+        (r) => r.recipient === delivery.recipient && r.state === 'reserved',
+      )
+    ) {
+      continue;
+    }
     try {
       await finishEmailAttempt(
         context.env,
@@ -1552,7 +1557,10 @@ async function admitDirectSend(
             },
     }));
   if (admission.replay) {
-    for (const row of admission.recipients.filter((r) => r.state === 'reserved')) {
+    for (const row of admission.recipients) {
+      if (row.state !== 'reserved') {
+        continue;
+      }
       deliveries.push({
         recipient: row.recipient,
         ok: false,

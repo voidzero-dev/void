@@ -14,6 +14,11 @@ import { runVoidAuthMigrations } from '../../src/runtime/auth/better-auth-mysql.
 import { createMigrationHandler } from '../../src/runtime/db/migrations/mysql-handler.ts';
 import { holdMySqlMigrationLease } from '../../src/runtime/db/migrations/mysql-lock.ts';
 
+/** The handler as the runtime's entry calls it after the request proved the project token. */
+function proven(handle: (request: Request, authorized: boolean) => Promise<Response>) {
+  return (request: Request) => handle(request, true);
+}
+
 const mysqlConnections = vi.hoisted(() => [] as Array<unknown>);
 const mysqlServer = vi.hoisted(() => ({ database: undefined as unknown }));
 
@@ -223,15 +228,16 @@ async function migrate(
   migrations: Array<{ name: string; sql: string }>,
   runAuthMigrations?: () => Promise<void>,
 ): Promise<{ status: number; body: Record<string, unknown> }> {
-  const handler = createMigrationHandler(
-    { HYPERDRIVE: { connectionString: 'mysql://localhost/app' }, __VOID_PROXY_TOKEN: 'token' },
-    migrations,
-    runAuthMigrations,
+  const handler = proven(
+    createMigrationHandler(
+      { HYPERDRIVE: { connectionString: 'mysql://localhost/app' }, __VOID_PROXY_TOKEN: 'token' },
+      migrations,
+      runAuthMigrations,
+    ),
   );
   const response = await handler(
     new Request('http://localhost/__void/migrate', {
       method: 'POST',
-      headers: { 'x-void-internal': 'token' },
     }),
   );
   return { status: response.status, body: await response.json<Record<string, unknown>>() };

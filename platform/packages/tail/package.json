@@ -7,6 +7,9 @@
     "dev": "wrangler dev",
     "typecheck": "tsrs --noEmit"
   },
+  "dependencies": {
+    "@void/platform": "workspace:*"
+  },
   "devDependencies": {
     "@cloudflare/workers-types": "catalog:platform",
     "tsrs": "catalog:",

@@ -517,6 +517,7 @@ describe('buildSandboxUploadMetadata', () => {
         type: 'service',
         name: '__VOID_SANDBOX',
         service: 'void-sb-project-deployment',
+        entrypoint: 'SandboxService',
       },
     ]);
   });

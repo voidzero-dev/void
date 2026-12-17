@@ -17,7 +17,7 @@ import type { SecurityModelId } from '@void/platform/security-models';
 import type { SecurityPolicy } from '@void/platform/security-policy';
 import { and, eq, gte, inArray, isNotNull, sql } from 'drizzle-orm';
 import type { Db } from '../db.ts';
-import { generateId } from '../id.ts';
+import { installationAdminActor, recordProjectAuditEvent, userActor } from '../project-audit.ts';
 import type { ProjectRole } from '../types.ts';
 import {
   assertSecurityProjectCapAllowed,
@@ -25,6 +25,7 @@ import {
   securityUsdToCents,
 } from './budget.ts';
 import { SecurityApiError } from './errors.ts';
+import { securityProjectPick } from './models.ts';
 import { readSecurityPlanCapCell, securityProjectPlanCapSql } from './plan-caps.ts';
 import { readSecurityPolicyLenient } from './policy.ts';
 import {
@@ -32,12 +33,7 @@ import {
   securityProjectModelView,
   readSecurityProjectSettings,
 } from './project-view.ts';
-import {
-  MAX_CAP_CENTS,
-  projectSecuritySettings,
-  securityProjectEvents,
-  securityScans,
-} from './schema.ts';
+import { MAX_CAP_CENTS, projectSecuritySettings, securityScans } from './schema.ts';
 
 export type SecurityModelRequest = Readonly<{
   /** `null` = use the installation default. */
@@ -175,7 +171,7 @@ export async function readSecurityProjectModelChoices(
       .where(eq(projectSecuritySettings.project_id, projectId)),
     readSecurityHighRefusalModels(db),
   ]);
-  return securityProjectModelChoices(current, row?.model ?? null, highRefusal);
+  return securityProjectModelChoices(current, securityProjectPick(row?.model ?? null), highRefusal);
 }
 
 /** `PUT /projects/:id/security/model`. */
@@ -362,16 +358,11 @@ export async function writeSecurityProjectCap(
           updated_at: sql`now()`,
         })
         .where(eq(projectSecuritySettings.project_id, input.projectId));
-      await tx.insert(securityProjectEvents).values({
-        id: generateId('spe'),
-        project_id: input.projectId,
-        actor_kind: admin ? 'user' : 'installation_admin',
-        actor_user_id: input.userId,
-        actor_role: admin?.role ?? null,
+      await recordProjectAuditEvent(tx, {
+        projectId: input.projectId,
+        actor: admin ? userActor(input.userId, admin.role) : installationAdminActor(input.userId),
         action: 'cap_changed',
-        cap_kind: admin ? 'own' : 'ceiling',
-        old_cents: old,
-        new_cents: input.cents,
+        details: { capKind: admin ? 'own' : 'ceiling', oldCents: old, newCents: input.cents },
       });
     }
     return admin

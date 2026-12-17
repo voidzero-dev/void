@@ -26,7 +26,7 @@ import { prepareSecurityScanInput } from '../../src/security/input/prepare.ts';
 import { resolveSecurityFinding } from '../../src/security/project-findings.ts';
 import { bypassPublicRequest, recheckPublicRequest } from '../../src/security/public-gate-flow.ts';
 import { blobWorkerModule } from '../../src/worker-upload.ts';
-import { clearTables, setupEnv, teardownEnv } from './helpers.ts';
+import { clearTables, createTestDeployment, setupEnv, teardownEnv } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
 import {
   freshEntitlement,
@@ -36,6 +36,7 @@ import {
   scanResult,
   schedulerStub,
   securityBindings,
+  setProjectType,
 } from './security-fixtures.ts';
 import {
   askPublic as ask,
@@ -192,6 +193,64 @@ describe('public gate (I6)', () => {
       { trigger: 'gate', input_r2_key: key, policy_mode_at_enqueue: 'selected' },
     ]);
     expect((await ztRow(s)).desired_protected).toBe(true);
+  });
+
+  it('a static or SPA site goes public with no scan: it has no source code', async () => {
+    const s = await setup();
+    await setProjectType(env, s.project.id, 'static');
+    const asked = await ask(s);
+    expect(asked.held).toBe(false);
+    expect((await ztRow(s)).desired_protected).toBe(false);
+    expect(await gateScans(s)).toEqual([]);
+  });
+
+  it('a static site that is deploying waits until the deploy settles', async () => {
+    const s = await setup();
+    await setProjectType(env, s.project.id, 'static');
+    // The deploy may make it a Worker app: its route can switch before the type does.
+    const next = await createTestDeployment(env.db, s.project.id, 'pending');
+    await env.db.update(deployments).set({ status: 'cutover' }).where(eq(deployments.id, next.id));
+    expect((await ask(s)).publicRequest).toMatchObject({
+      state: 'waiting_scan',
+      held_reason: 'deployment_moving',
+    });
+    expect((await ztRow(s)).desired_protected).toBe(true);
+    // It went live as a static site again: the request passes with no scan.
+    await env.db.update(deployments).set({ status: 'live' }).where(eq(deployments.id, next.id));
+    expect((await recheckPublicRequest(s.platform, env.db, s.project.id))?.state).toBe('passed');
+    expect(await gateScans(s)).toEqual([]);
+  });
+
+  it('a static site with admin approval waits for the approval only', async () => {
+    const s = await setupGate(env, { zeroTrust: { publicApproval: 'admin' } });
+    await setProjectType(env, s.project.id, 'spa');
+    expect((await ask(s)).publicRequest).toMatchObject({
+      state: 'waiting_approval',
+      held_reason: 'approval',
+    });
+    expect(await gateScans(s)).toEqual([]);
+    expect((await ztRow(s)).desired_protected).toBe(true);
+  });
+
+  it('an open request of a project that turned static passes at the next re-check', async () => {
+    const s = await setup();
+    expect((await ask(s)).publicRequest?.state).toBe('needs_deploy');
+    await setProjectType(env, s.project.id, 'static');
+    expect((await recheckPublicRequest(s.platform, env.db, s.project.id))?.state).toBe('passed');
+    expect((await ztRow(s)).desired_protected).toBe(false);
+    expect(await gateScans(s)).toEqual([]);
+  });
+
+  it('a Worker scan that ended input_missing still needs a deploy', async () => {
+    const s = await setup();
+    await env.db
+      .update(deployments)
+      .set({ bundle_stored: true })
+      .where(eq(deployments.id, s.deployment.id));
+    await endedScan(s, 'ss_missing', { failure_cause: 'project', status_reason: 'input_missing' });
+    expect((await ask(s)).publicRequest?.state).toBe('needs_deploy');
+    expect((await ask(s)).publicRequest?.state).toBe('needs_deploy');
+    expect((await gateScans(s)).filter((scan) => scan.status === 'queued')).toEqual([]);
   });
 
   it('a failed scan is no pass: asking again queues one new gate scan (I10)', async () => {

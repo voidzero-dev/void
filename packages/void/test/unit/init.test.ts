@@ -4647,6 +4647,35 @@ export default config;
     }
   });
 
+  it('finishes init without linking when the keychain is locked', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+    try {
+      const { KeychainUnavailableError } = await import('../../src/cli/keyring.ts');
+      mockGetToken.mockImplementation(() => {
+        throw new KeychainUnavailableError(
+          "auth: The system keychain is locked or unavailable, so your saved login can't be read.",
+        );
+      });
+      mockSelect
+        .mockResolvedValueOnce('vite-plus')
+        .mockResolvedValueOnce('react')
+        .mockResolvedValueOnce('sqlite')
+        .mockResolvedValueOnce('void');
+      mockConfirm.mockResolvedValueOnce(false);
+
+      await runInitCommand(root);
+
+      expect(mockConfirm).toHaveBeenCalledTimes(1);
+      expect(mockListProjects).not.toHaveBeenCalled();
+      expect(existsSync(join(root, 'void.config.ts'))).toBe(true);
+      expect(
+        JSON.parse(readFileSync(join(root, '.void', 'project.json'), 'utf8')),
+      ).not.toHaveProperty('projectId');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('can link an existing project during init without re-authenticating', async () => {
     const root = mkdtempSync(join(tmpdir(), 'void-init-'));
     try {

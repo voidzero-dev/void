@@ -50,9 +50,11 @@ export async function reconcilePlatformInstallationResources(
   writeRemoteInstallationCheckpoint: InstallationCheckpointWriter,
   onManifestChange: (manifest: PlatformInstallationManifest) => void,
 ): Promise<PlatformInstallationManifest> {
-  for (const action of plan.actions.filter(
-    (entry) => entry.key !== 'routing-kv' && entry.kind !== 'zone' && entry.kind !== 'worker',
-  )) {
+  const creates: Array<PlatformInstallPlanAction> = [];
+  for (const action of plan.actions) {
+    if (action.key === 'routing-kv' || action.kind === 'zone' || action.kind === 'worker') {
+      continue;
+    }
     const retainedManifest = retainReplacedInstallationResource(manifest, action, now());
     if (retainedManifest !== manifest) {
       manifest = retainedManifest;
@@ -104,32 +106,67 @@ export async function reconcilePlatformInstallationResources(
       }
       continue;
     }
-    manifest = recordProvisionIntent(manifest, action, now());
-    onManifestChange(manifest);
-    writeInstallationManifest(manifest);
-    await writeRemoteInstallationCheckpoint(dependencies.client, plan, manifest);
-    const resource = await createResource(
-      dependencies.client,
-      plan,
-      action,
-      secrets.databaseUrl,
-      zoneId,
-    );
-    manifest = recordResource(
-      manifest,
-      action,
-      resource.id,
-      'created',
-      now(),
-      secrets.databaseUrl,
-      action.kind === 'hyperdrive' ? externalHyperdriveOriginHash : resource.fingerprint,
-    );
-    onManifestChange(manifest);
-    writeInstallationManifest(manifest);
-    await writeR2OwnershipMarkerIfNeeded(dependencies.client, plan, manifest, action);
-    await writeRemoteInstallationCheckpoint(dependencies.client, plan, manifest);
+    creates.push(action);
+  }
+  if (creates.length === 0) {
+    return manifest;
   }
 
+  // These resources do not depend on each other. Checkpoint every intent once,
+  // then create them two at a time and checkpoint each as it lands. A resume
+  // can prove ownership of an unrecorded Worker or bucket, but not of the other
+  // kinds, so at most two creates are ever in flight without a recorded result.
+  for (const action of creates) {
+    manifest = recordProvisionIntent(manifest, action, now());
+  }
+  onManifestChange(manifest);
+  writeInstallationManifest(manifest);
+  await writeRemoteInstallationCheckpoint(dependencies.client, plan, manifest);
+  let checkpoints = Promise.resolve();
+  // Writes run in order, each with the latest manifest.
+  const checkpoint = (): Promise<void> => {
+    checkpoints = checkpoints
+      .catch(() => {})
+      .then(() => writeRemoteInstallationCheckpoint(dependencies.client, plan, manifest));
+    return checkpoints;
+  };
+  let next = 0;
+  let failure: { error: unknown } | undefined;
+  const createInTurn = async (): Promise<void> => {
+    while (!failure && next < creates.length) {
+      const action = creates[next++];
+      try {
+        const created = await createResource(
+          dependencies.client,
+          plan,
+          action,
+          secrets.databaseUrl,
+          zoneId,
+        );
+        manifest = recordResource(
+          manifest,
+          action,
+          created.id,
+          'created',
+          now(),
+          secrets.databaseUrl,
+          action.kind === 'hyperdrive' ? externalHyperdriveOriginHash : created.fingerprint,
+        );
+        onManifestChange(manifest);
+        writeInstallationManifest(manifest);
+        // The marker lets a resume prove a bucket is this installation's
+        // before its checkpoint records it.
+        await writeR2OwnershipMarkerIfNeeded(dependencies.client, plan, manifest, action);
+        await checkpoint();
+      } catch (error) {
+        failure ??= { error };
+      }
+    }
+  };
+  await Promise.all([createInTurn(), createInTurn()]);
+  if (failure) {
+    throw failure.error;
+  }
   return manifest;
 }
 

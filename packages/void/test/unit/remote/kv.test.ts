@@ -1,9 +1,52 @@
 import { describe, it, expect, vi, afterEach } from 'vite-plus/test';
+
+vi.mock('cloudflare:workers', () => ({ env: {} }));
+
+import { createKV } from '../../../src/runtime/kv/index.ts';
+import { createBindingHandler } from '../../../src/runtime/remote/binding-handler.ts';
 import { ProxyClient } from '../../../src/runtime/remote/client.ts';
-import { ProxyKVNamespace } from '../../../src/runtime/remote/kv.ts';
+import { PROXY_KV_READS_IN_FLIGHT, ProxyKVNamespace } from '../../../src/runtime/remote/kv.ts';
 
 function createClient() {
   return new ProxyClient('https://proxy.void.cloud', 'jwt-token', 'proj_1');
+}
+
+type StoredValue = { value: string | ArrayBuffer; metadata: unknown };
+
+/** Send ProxyClient requests to the binding handler that a deployed worker runs. */
+function connectNamespace() {
+  const store = new Map<string, StoredValue>();
+  const read = (key: string, type?: string): unknown => {
+    const value = store.get(key)?.value;
+    if (value === undefined) {
+      return null;
+    }
+    if (type === 'arrayBuffer' || type === 'stream') {
+      const response = new Response(value);
+      return type === 'stream' ? response.body : response.arrayBuffer();
+    }
+    const text = typeof value === 'string' ? value : new TextDecoder().decode(value);
+    return type === 'json' ? JSON.parse(text) : text;
+  };
+  const namespace = {
+    get: async (key: string, type?: string) => read(key, type),
+    getWithMetadata: async (key: string, type?: string) => ({
+      value: await read(key, type),
+      metadata: store.get(key)?.metadata ?? null,
+      cacheStatus: null,
+    }),
+    put: async (key: string, value: string | ArrayBuffer, options?: KVNamespacePutOptions) => {
+      store.set(key, { value, metadata: options?.metadata });
+    },
+  };
+  const handler = createBindingHandler({ __VOID_PROXY_TOKEN: 'internal', KV: namespace });
+  globalThis.fetch = vi.fn(async (input, init) =>
+    handler.request(new URL(String(input)).pathname, {
+      ...init,
+      headers: { 'content-type': 'application/json', 'x-void-internal': 'internal' },
+    }),
+  ) as typeof fetch;
+  return new ProxyKVNamespace(createClient(), 'KV');
 }
 
 function mockFetch(response: unknown, contentType = 'application/json') {
@@ -88,6 +131,69 @@ describe('ProxyKVNamespace', () => {
       const body = JSON.parse(String(call[1].body));
       expect(body.type).toBe('json');
     });
+
+    it('reads many keys through void/kv, with missing keys as null', async () => {
+      const authors = createKV(connectNamespace() as unknown as KVNamespace).map<{
+        name: string;
+      }>('authors');
+      await authors.put('alice', { name: 'Alice' });
+      await authors.put('bob', { name: 'Bob' });
+
+      expect(await authors.get(['alice', 'missing', 'bob'])).toEqual(
+        new Map([
+          ['alice', { name: 'Alice' }],
+          ['missing', null],
+          ['bob', { name: 'Bob' }],
+        ]),
+      );
+    });
+
+    it('limits proxy requests in flight across every batch of a void/kv many-key read', async () => {
+      let inFlight = 0;
+      let mostInFlight = 0;
+      globalThis.fetch = vi.fn(async (_input, init) => {
+        inFlight++;
+        mostInFlight = Math.max(mostInFlight, inFlight);
+        await new Promise((resolve) => {
+          setTimeout(resolve, 1);
+        });
+        inFlight--;
+        const { key } = JSON.parse(String(init?.body)) as { key: string };
+        return Response.json(key.endsWith('7') ? null : `value of ${key}`);
+      }) as typeof fetch;
+      // Three 100-key batches from the KV client, which read in parallel.
+      const keys = Array.from({ length: 250 }, (_, i) => `k${i}`);
+      const proxy = new ProxyKVNamespace(createClient(), 'KV');
+
+      const values = await createKV(proxy as unknown as KVNamespace).get<string>(keys);
+
+      expect(mostInFlight).toBe(PROXY_KV_READS_IN_FLIGHT);
+      expect([...values.keys()]).toEqual(keys);
+      expect(values.get('k0')).toBe('value of k0');
+      expect(values.get('k17')).toBeNull();
+      expect(values.get('k249')).toBe('value of k249');
+    });
+
+    it('reads a repeated key once, keeping the first position', async () => {
+      const fetchMock = mockFetch('value');
+
+      const values = await new ProxyKVNamespace(createClient(), 'KV').get(['a', 'b', 'a']);
+
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect([...values.keys()]).toEqual(['a', 'b']);
+    });
+
+    it('reads many keys as JSON', async () => {
+      const kv = connectNamespace();
+      await kv.put('count', '12');
+
+      expect(await kv.get<number>(['count', 'missing'], 'json')).toEqual(
+        new Map([
+          ['count', 12],
+          ['missing', null],
+        ]),
+      );
+    });
   });
 
   describe('getWithMetadata()', () => {
@@ -100,6 +206,42 @@ describe('ProxyKVNamespace', () => {
       expect(result.value).toBe('hello');
       expect(result.metadata).toBeNull();
       expect(result.cacheStatus).toBeNull();
+    });
+
+    it('returns the metadata that put() stored through the binding handler', async () => {
+      const kv = connectNamespace();
+      const metadata = { updatedAt: '2026-12-16', author: '日本' };
+      await kv.put('text', 'hello', { metadata });
+      await kv.put('json', '{"a":1}', { metadata });
+      await kv.put('binary', new Uint8Array([1, 2, 3]).buffer, { metadata });
+
+      expect(await kv.getWithMetadata('text')).toEqual({
+        value: 'hello',
+        metadata,
+        cacheStatus: null,
+      });
+      expect(await kv.getWithMetadata('json', 'json')).toMatchObject({ value: { a: 1 }, metadata });
+      const binary = await kv.getWithMetadata<ArrayBuffer>('binary', { type: 'arrayBuffer' });
+      expect(new Uint8Array(binary.value!)).toEqual(new Uint8Array([1, 2, 3]));
+      expect(binary.metadata).toEqual(metadata);
+    });
+
+    it.each(['text', 'json', 'arrayBuffer', 'stream'])(
+      'returns null value and metadata for a missing %s key',
+      async (type) => {
+        expect(await connectNamespace().getWithMetadata('missing', { type })).toEqual({
+          value: null,
+          metadata: null,
+          cacheStatus: null,
+        });
+      },
+    );
+
+    it('returns null metadata for a key stored without it', async () => {
+      const kv = connectNamespace();
+      await kv.put('key', 'hello');
+
+      expect(await kv.getWithMetadata('key')).toMatchObject({ value: 'hello', metadata: null });
     });
   });
 
@@ -128,6 +270,14 @@ describe('ProxyKVNamespace', () => {
       const body = JSON.parse(String(call[1].body));
       expect(body.expiration).toBe(1_700_000_000);
       expect(body.expiration_ttl).toBe(3600);
+    });
+
+    it('rejects metadata that an older handler or the REST fallback did not store', async () => {
+      mockFetch({ success: true });
+
+      await expect(
+        new ProxyKVNamespace(createClient(), 'KV').put('key', 'val', { metadata: { a: 1 } }),
+      ).rejects.toThrow('remote: KV put() stored "key" without metadata.');
     });
   });
 

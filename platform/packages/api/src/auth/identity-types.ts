@@ -6,6 +6,8 @@ export type PlatformOidcIdentity = Readonly<{
   email: string | null;
   emailVerified: boolean;
   groups: ReadonlyArray<string>;
+  /** Google's signed `hd` claim, lowercased. */
+  hostedDomain?: string;
 }>;
 
 export type CompanyIdentity = Readonly<{ issuer: string; subject: string }>;
