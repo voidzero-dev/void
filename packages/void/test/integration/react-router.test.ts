@@ -1,8 +1,8 @@
-import { execFileSync } from 'node:child_process';
 import { existsSync, globSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type spawn from 'cross-spawn';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vite-plus/test';
+import { execFileAsync } from '../../../../test/child-process.ts';
 import {
   createIsolatedPlayground,
   killChild,
@@ -108,7 +108,7 @@ export default function Inline() {
   expect(inline).not.toContain('Loading');
 });
 
-it('ships a minified Worker when only SSR selects esbuild', () => {
+it('ships a minified Worker when only SSR selects esbuild', async () => {
   const fixture = createIsolatedPlayground(ROOT, PLAYGROUND);
   onTestFinished(() => fixture.cleanup());
   const config = join(fixture.root, 'vite.config.ts');
@@ -127,7 +127,7 @@ it('ships a minified Worker when only SSR selects esbuild', () => {
   `,
   );
 
-  execFileSync('vp', ['run', 'build'], {
+  await execFileAsync('vp', ['run', 'build'], {
     cwd: fixture.root,
     stdio: 'pipe',
     shell: process.platform === 'win32',
@@ -179,7 +179,7 @@ export default {
 `,
   );
   if (script === 'preview') {
-    execFileSync('vp', ['run', 'build'], {
+    await execFileAsync('vp', ['run', 'build'], {
       cwd: fixture.root,
       stdio: 'pipe',
       env: { ...process.env, VOID_INSPECTOR_PORT: 'false' },
@@ -350,7 +350,7 @@ export async function loader() {
     for (const directory of ['.react-router', '.void']) {
       rmSync(join(playground.root, directory), { recursive: true, force: true });
     }
-    execFileSync('vp', ['run', 'build'], {
+    await execFileAsync('vp', ['run', 'build'], {
       cwd: playground.root,
       stdio: 'pipe',
       env: { ...process.env, VOID_INSPECTOR_PORT: 'false' },

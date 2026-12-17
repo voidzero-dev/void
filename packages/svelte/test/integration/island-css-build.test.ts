@@ -47,8 +47,8 @@ defineIslandCssBuildTest({
   },
 });
 
-it('links component styles once when a regular page also uses the layout', () => {
-  const build = buildIslandApp({
+it('links component styles once when a regular page also uses the layout', async () => {
+  const build = await buildIslandApp({
     packageDir,
     pluginName: 'voidSvelte',
     files: { ...files, 'pages/regular.svelte': '<h1>Regular</h1>' },

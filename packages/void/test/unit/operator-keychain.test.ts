@@ -1,9 +1,9 @@
-import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
+import { spawnAsync } from '../../../../test/child-process.ts';
 import { parseOperatorArgs } from '../../src/cli/operator-args.ts';
 import { OPERATOR_KEYRING_SERVICE, removeOperatorToken } from '../../src/cli/operator-auth.ts';
 import { runOperatorCommand } from '../../src/cli/operator-cmd.ts';
@@ -49,7 +49,7 @@ afterEach(() => {
   }
 });
 
-it('reports an unreadable keychain to `void platform --json` as keychain_unavailable', () => {
+it('reports an unreadable keychain to `void platform --json` as keychain_unavailable', async () => {
   const root = mkdtempSync(join(tmpdir(), 'void-operator-keychain-'));
   roots.push(root);
   mkdirSync(join(root, 'home'));
@@ -73,7 +73,7 @@ register(${JSON.stringify(`data:text/javascript,${encodeURIComponent(resolve)}`)
 `,
   );
 
-  const result = spawnSync(
+  const result = await spawnAsync(
     process.execPath,
     [
       '--import',

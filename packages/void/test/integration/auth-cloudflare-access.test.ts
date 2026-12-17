@@ -1,4 +1,3 @@
-import { spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, request as httpRequest } from 'node:http';
@@ -8,6 +7,7 @@ import { dirname, join } from 'node:path';
 import { SignJWT, exportJWK, generateKeyPair } from 'jose';
 import type { JWTPayload } from 'jose';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
+import { spawnAsync } from '../../../../test/child-process.ts';
 import { killChild, spawnTestServer, startServer } from '../../../../test/integration-helpers.ts';
 import type { StartedServer } from '../../../../test/integration-helpers.ts';
 
@@ -251,8 +251,13 @@ class CookieJar {
 
 type Me = { email: string | null; name: string | null };
 
-function run(cwd: string, entry: string, args: Array<string>, env: NodeJS.ProcessEnv = {}): void {
-  const result = spawnSync(process.execPath, [entry, ...args], {
+async function run(
+  cwd: string,
+  entry: string,
+  args: Array<string>,
+  env: NodeJS.ProcessEnv = {},
+): Promise<void> {
+  const result = await spawnAsync(process.execPath, [entry, ...args], {
     cwd,
     encoding: 'utf8',
     timeout: 90_000,
@@ -270,9 +275,9 @@ function describeApp(mode: 'dev' | 'production') {
       root = createApp();
       if (mode === 'production') {
         // The preview reads the local D1 database, which needs the auth tables first.
-        run(root, cli, ['db', 'push']);
+        await run(root, cli, ['db', 'push']);
         // Set for the build too: a production build must ignore it.
-        run(root, vp, ['build'], { NODE_ENV: 'production', VOID_DEV_ACCESS_EMAIL });
+        await run(root, vp, ['build'], { NODE_ENV: 'production', VOID_DEV_ACCESS_EMAIL });
       }
       server = await startServer(
         (port) =>
@@ -777,8 +782,8 @@ describe('a production build behind Void platform dispatch', () => {
       'void-access-audience': AUDIENCE,
     };
     root = createApp({ platform: true });
-    run(root, cli, ['db', 'push']);
-    run(root, vp, ['build'], { NODE_ENV: 'production', VOID_DEV_ACCESS_EMAIL });
+    await run(root, cli, ['db', 'push']);
+    await run(root, vp, ['build'], { NODE_ENV: 'production', VOID_DEV_ACCESS_EMAIL });
     server = await startServer(
       (port) =>
         spawnTestServer(

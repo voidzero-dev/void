@@ -1,10 +1,11 @@
-import { execFile, spawnSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { afterEach, expect, it } from 'vite-plus/test';
+import { spawnAsync } from '../../../../test/child-process.ts';
 import { getLocalD1Target } from '../../src/cli/db.ts';
 import { openSqliteDatabase } from '../../src/migrations/runner.ts';
 
@@ -95,7 +96,7 @@ export default {};
     configPath,
     "import { writeSync } from 'node:fs'; writeSync(1, 'config fd\\n'); export default {};\n",
   );
-  const failure = spawnSync(process.execPath, [...args, 'SELECT * FROM missing'], {
+  const failure = await spawnAsync(process.execPath, [...args, 'SELECT * FROM missing'], {
     cwd: root,
     encoding: 'utf8',
     timeout: 30_000,

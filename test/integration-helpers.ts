@@ -1,7 +1,4 @@
-// Platform scripts import this file into a program that also loads Workers types, which declare
-// `process` as `any`. Load the Node types first, so that `process` keeps its Node type there.
-/// <reference types="node" />
-import { execSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import type { ChildProcessWithoutNullStreams, SpawnOptions } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
@@ -24,6 +21,10 @@ import { basename, join, relative } from 'node:path/posix';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { stripVTControlCharacters } from 'node:util';
+// Platform scripts import this file into a program that also loads Workers types, which declare
+// `process` as `any`. Load the Node types first, so that `process` keeps its Node type there.
+/// <reference types="node" />
+import { execAsync } from './child-process.ts';
 
 export { createPackageFixtureDir } from './fixture-dir.ts';
 
@@ -394,7 +395,7 @@ export async function killChild(child: ReturnType<typeof spawn>): Promise<void> 
       // On Windows, SIGTERM doesn't propagate to child processes.
       // Use taskkill /T to kill the entire process tree (e.g. workerd.exe).
       try {
-        execSync(`taskkill /pid ${child.pid} /T /F`, { stdio: 'ignore' });
+        await execAsync(`taskkill /pid ${child.pid} /T /F`, { stdio: 'ignore' });
       } catch {
         // Process may have already exited
       }
@@ -403,7 +404,7 @@ export async function killChild(child: ReturnType<typeof spawn>): Promise<void> 
       // Grandchildren like vite → miniflare → workerd are NOT signalled
       // and become orphans that hold resource locks (D1 SQLite, ports).
       // Walk the process tree bottom-up so every descendant is killed.
-      descendants = killTree(child.pid, 'SIGTERM').filter((pid) => pid !== child.pid);
+      descendants = (await killTree(child.pid, 'SIGTERM')).filter((pid) => pid !== child.pid);
     } else {
       child.kill('SIGTERM');
     }
@@ -420,7 +421,7 @@ export async function killChild(child: ReturnType<typeof spawn>): Promise<void> 
     }
     if (child.exitCode === null && child.signalCode === null) {
       if (process.platform !== 'win32' && child.pid) {
-        killTree(child.pid, 'SIGKILL');
+        await killTree(child.pid, 'SIGKILL');
       } else {
         child.kill('SIGKILL');
       }
@@ -454,13 +455,13 @@ function isAlive(pid: number): boolean {
 }
 
 /** Signals a process and its descendants, deepest first, and returns every signalled pid. */
-function killTree(pid: number, signal: NodeJS.Signals): Array<number> {
+async function killTree(pid: number, signal: NodeJS.Signals): Promise<Array<number>> {
   // Find direct children before killing the parent, because once the
   // parent dies its children are reparented to init and pgrep -P won't
   // find them anymore.
   let childPids: Array<number> = [];
   try {
-    childPids = execSync(`pgrep -P ${pid}`, { encoding: 'utf8' })
+    childPids = (await execAsync(`pgrep -P ${pid}`, { encoding: 'utf8' }))
       .trim()
       .split('\n')
       .filter(Boolean)
@@ -468,7 +469,10 @@ function killTree(pid: number, signal: NodeJS.Signals): Array<number> {
   } catch {
     // pgrep exits 1 when no children are found
   }
-  const signalled = childPids.flatMap((childPid) => killTree(childPid, signal));
+  const signalled: Array<number> = [];
+  for (const childPid of childPids) {
+    signalled.push(...(await killTree(childPid, signal)));
+  }
   try {
     process.kill(pid, signal);
   } catch {

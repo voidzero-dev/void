@@ -1,9 +1,9 @@
-import { spawnSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { expect, it } from 'vite-plus/test';
+import { spawnAsync } from '../../../../../test/child-process.ts';
 
 const repositoryRoot = resolve(import.meta.dirname, '../../../../..');
 const apiRoot = join(repositoryRoot, 'platform/packages/api');
@@ -15,7 +15,7 @@ const copies = Array.from(
 
 it.each(['0.20.0', '0.20.1', '0.21.0-rc.2'])(
   'packages the agent with the release manifest, without a checkout or node_modules (%s)',
-  (version) => {
+  async (version) => {
     const directory = mkdtempSync(join(tmpdir(), 'void-build-image-'));
     try {
       expect(copies.map((copy) => copy.source).sort()).toEqual([
@@ -42,7 +42,7 @@ it.each(['0.20.0', '0.20.1', '0.21.0-rc.2'])(
         join(untrusted, 'package.json'),
         JSON.stringify({ name: 'void', version: '99.0.0' }),
       );
-      const result = spawnSync(
+      const result = await spawnAsync(
         process.execPath,
         [
           '--input-type=module',

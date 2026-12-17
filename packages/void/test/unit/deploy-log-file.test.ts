@@ -1,4 +1,3 @@
-import { spawnSync } from 'node:child_process';
 import {
   mkdirSync,
   mkdtempSync,
@@ -11,6 +10,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import { spawnAsync } from '../../../../test/child-process.ts';
 
 const home = vi.hoisted(() => ({ dir: '' }));
 
@@ -84,7 +84,7 @@ describe('openDeployLog', () => {
 
   // Many CLI failure paths call process.exit() right after logging. A buffered stream would
   // lose every record still in memory at that point, including deploy_end.
-  it('keeps every record on disk when the process exits right after writing', () => {
+  it('keeps every record on disk when the process exits right after writing', async () => {
     // A file URL, not a path: import() reads a Windows drive path as a 'c:' URL scheme.
     const logFile = new URL('../../src/cli/log-file.ts', import.meta.url).href;
     const script = [
@@ -95,7 +95,7 @@ describe('openDeployLog', () => {
       'process.exit(1);',
     ].join('\n');
     // The child resolves homedir() from these, so its log lands in the test's home.
-    const child = spawnSync(process.execPath, ['--input-type=module', '--eval', script], {
+    const child = await spawnAsync(process.execPath, ['--input-type=module', '--eval', script], {
       env: { ...process.env, HOME: home.dir, USERPROFILE: home.dir },
       encoding: 'utf8',
     });

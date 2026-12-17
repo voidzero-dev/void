@@ -1,10 +1,10 @@
-import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { Server } from 'node:http';
 import { extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { chromium } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
+import { execFileAsync } from '../../../../test/child-process.ts';
 import {
   createIsolatedPlayground,
   killChild,
@@ -183,7 +183,7 @@ export const loader = defineHandler((c) => ({ id: c.req.param('id') ?? '' }));
       join(fixture.root, 'pages/background/[id].tsx'),
       'export default function Background({ id }: { id: string }) {\n  return <p>background {id}</p>;\n}\n',
     );
-    execFileSync('vp', ['run', 'build'], { cwd: fixture.root, stdio: 'pipe' });
+    await execFileAsync('vp', ['run', 'build'], { cwd: fixture.root, stdio: 'pipe' });
 
     const clientDir = join(DIST, 'client');
     staticServer = createServer((req, res) => {
@@ -558,7 +558,7 @@ describe('playground/node-static routing rules (target: node, output: static)', 
     // Clear the previous group's build.
     rmSync(join(fixture.root, 'dist'), { recursive: true, force: true });
     rmSync(join(fixture.root, '.void'), { recursive: true, force: true });
-    execFileSync('vp', ['run', 'build'], { cwd: fixture.root, stdio: 'pipe' });
+    await execFileAsync('vp', ['run', 'build'], { cwd: fixture.root, stdio: 'pipe' });
     writeFileSync(VOID_CONFIG, originalConfig);
 
     externalServer = createServer((_req, res) => {

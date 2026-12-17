@@ -5,6 +5,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { int, mysqlTable } from 'drizzle-orm/mysql-core';
 import { pgTable, serial } from 'drizzle-orm/pg-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import { spawnAsync } from '../../../../test/child-process.ts';
 import { getHookHandler, loadVirtualModule } from '../helpers/vite-hooks.ts';
 
 vi.mock('../../src/log', () => ({
@@ -436,7 +437,7 @@ describe('drizzlePlugin db typing generation', () => {
     expect(dts).not.toContain('void/_db-pg');
   });
 
-  it.each([false, true])('typechecks generated D1 session helpers (schema: %s)', (schema) => {
+  it.each([false, true])('typechecks generated D1 session helpers (schema: %s)', async (schema) => {
     const root = createProjectRoot({ schema });
     const sqliteCore = JSON.stringify(
       fileURLToPath(import.meta.resolve('drizzle-orm/sqlite-core')),
@@ -522,10 +523,14 @@ createDb(binding, { session: { bookmark: null } });
       }),
     );
     const tsrs = join(dirname(fileURLToPath(import.meta.resolve('tsrs/package.json'))), 'bin/tsrs');
-    const result = spawnSync(process.execPath, [tsrs, '--project', join(root, 'tsconfig.json')], {
-      encoding: 'utf8',
-      timeout: 30_000,
-    });
+    const result = await spawnAsync(
+      process.execPath,
+      [tsrs, '--project', join(root, 'tsconfig.json')],
+      {
+        encoding: 'utf8',
+        timeout: 30_000,
+      },
+    );
     expect(result.status, `${result.error ?? ''}${result.stdout}${result.stderr}`).toBe(0);
   });
 
@@ -1085,4 +1090,3 @@ export const requestPoolOptions = (env) =>
     expect(warnMock).not.toHaveBeenCalled();
   });
 });
-import { spawnSync } from 'node:child_process';

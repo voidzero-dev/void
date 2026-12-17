@@ -1,9 +1,9 @@
-import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vite-plus/test';
+import { spawnAsync } from '../../../../test/child-process.ts';
 import { generateRouteTypes } from '../../src/codegen/route-types.ts';
 import { scanPages } from '../../src/pages/scan.ts';
 import type { PageDefinition } from '../../src/pages/types.ts';
@@ -106,7 +106,7 @@ async function typecheck(
     dirname(createRequire(import.meta.url).resolve('tsrs/package.json')),
     'bin/tsrs',
   );
-  return spawnSync(process.execPath, [tsrs, '-p', join(root, 'tsconfig.json')], {
+  return await spawnAsync(process.execPath, [tsrs, '-p', join(root, 'tsconfig.json')], {
     encoding: 'utf8',
   });
 }

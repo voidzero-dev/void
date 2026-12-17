@@ -1,4 +1,3 @@
-import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -7,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import crossSpawn from 'cross-spawn';
 import { expect, it } from 'vite-plus/test';
+import { execFileAsync } from '../../../../test/child-process.ts';
 import { configureVitePlusScaffold } from '../../src/cli/init-vite-plus.ts';
 import { SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES } from '../../src/cli/template.ts';
 
@@ -33,14 +33,16 @@ it('installs the tested Vite+ pair even when newer CLI and core releases are ava
     },
     ...[coreVersion, patchCore, newerCore].map((version) => ({ name: coreName, version })),
   ];
-  const archives = releases.map((manifest, index) => {
-    const directory = join(root, `release-${index}`);
-    mkdirSync(join(directory, 'package'), { recursive: true });
-    writeFileSync(join(directory, 'package/package.json'), JSON.stringify(manifest));
-    const archive = join(directory, 'package.tgz');
-    execFileSync('tar', ['-czf', archive, '-C', directory, 'package']);
-    return readFileSync(archive);
-  });
+  const archives = await Promise.all(
+    releases.map(async (manifest, index) => {
+      const directory = join(root, `release-${index}`);
+      mkdirSync(join(directory, 'package'), { recursive: true });
+      writeFileSync(join(directory, 'package/package.json'), JSON.stringify(manifest));
+      const archive = join(directory, 'package.tgz');
+      await execFileAsync('tar', ['-czf', archive, '-C', directory, 'package']);
+      return readFileSync(archive);
+    }),
+  );
   const server = createServer((request, response) => {
     const pathname = decodeURIComponent(new URL(request.url!, 'http://localhost').pathname);
     if (pathname.startsWith('/archive/')) {

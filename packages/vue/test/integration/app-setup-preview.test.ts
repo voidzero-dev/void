@@ -1,4 +1,3 @@
-import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -10,6 +9,7 @@ import {
   collectBrowserDiagnostics,
   waitForIslandsHydrated,
 } from '../../../../test/browser-helpers.ts';
+import { execFileAsync } from '../../../../test/child-process.ts';
 import {
   createIsolatedPlayground,
   killChild,
@@ -131,7 +131,7 @@ beforeAll(async () => {
   for (const [name, source] of Object.entries(files)) {
     writeFileSync(join(fixture.root, name), source);
   }
-  execFileSync('vp', ['run', 'build'], { cwd: fixture.root, stdio: 'pipe' });
+  await execFileAsync('vp', ['run', 'build'], { cwd: fixture.root, stdio: 'pipe' });
   server = await startServer((port) => spawnFixtureServer(fixture.root, 'preview', port), 30_000);
   browser = await launchPagesBrowser();
 }, 70_000);

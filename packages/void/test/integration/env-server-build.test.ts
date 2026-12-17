@@ -1,10 +1,10 @@
-import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { build } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
+import { spawnAsync } from '../../../../test/child-process.ts';
 import { envSchemaPlugin } from '../../src/plugin-env-schema.ts';
 
 const roots: Array<string> = [];
@@ -68,7 +68,7 @@ export async function render(values) {
 
       const entry = join(root, 'dist/entry.mjs');
       expect(readFileSync(entry, 'utf8')).not.toContain('build-secret-must-not-be-bundled');
-      const result = spawnSync(
+      const result = await spawnAsync(
         process.execPath,
         [
           '--input-type=module',
@@ -87,7 +87,7 @@ console.log(JSON.stringify(await render({ SERVER_TOKEN: 'remote-secret' })));`,
         keys: expect.arrayContaining(['SERVER_TOKEN', 'VITE_ORIGIN']),
       });
 
-      const missingSecret = spawnSync(
+      const missingSecret = await spawnAsync(
         process.execPath,
         [
           '--input-type=module',

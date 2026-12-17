@@ -1,7 +1,7 @@
-import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vite-plus/test';
+import { spawnAsync } from '../../../../test/child-process.ts';
 import { createIsolatedPlayground } from '../../../../test/integration-helpers.ts';
 import type { IsolatedPlayground } from '../../../../test/integration-helpers.ts';
 
@@ -24,7 +24,7 @@ afterEach(() => {
 });
 
 // A module augmentation applies to the whole program, so each case gets its own project.
-function typecheck(source: string) {
+async function typecheck(source: string) {
   const root = mkdtempSync(join(playground.root, '.tmp-context-variable-types-'));
   roots.push(root);
   writeFileSync(join(root, 'handler.ts'), source);
@@ -42,7 +42,7 @@ function typecheck(source: string) {
       files: ['handler.ts'],
     }),
   );
-  return spawnSync(
+  return await spawnAsync(
     process.execPath,
     [join(workspaceRoot, 'node_modules/tsrs/bin/tsrs'), '--project', root],
     { encoding: 'utf8' },
@@ -80,13 +80,13 @@ export const GET = defineHandler(passThrough, (c) => {
 `;
 
 describe('Hono context variables in a consumer project', () => {
-  it('keeps defineHandler types and leaves c.get unchanged without an augmentation', () => {
-    const result = typecheck(handlers);
+  it('keeps defineHandler types and leaves c.get unchanged without an augmentation', async () => {
+    const result = await typecheck(handlers);
     expect(result.status, result.stdout + result.stderr).toBe(0);
   });
 
-  it('keeps defineHandler types and types c.get with hono/secure-headers', () => {
-    const result = typecheck(`
+  it('keeps defineHandler types and types c.get with hono/secure-headers', async () => {
+    const result = await typecheck(`
 import { secureHeaders } from 'hono/secure-headers';
 ${handlers}
 export const middleware = secureHeaders();
@@ -102,8 +102,8 @@ export const POST = defineHandler(passThrough, (c) => {
     expect(result.status, result.stdout + result.stderr).toBe(0);
   });
 
-  it("keeps the app's type for a variable that Hono also declares", () => {
-    const result = typecheck(`
+  it("keeps the app's type for a variable that Hono also declares", async () => {
+    const result = await typecheck(`
 import { requestId } from 'hono/request-id';
 ${helpers}
 declare module 'void' {

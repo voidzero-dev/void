@@ -1,7 +1,7 @@
-import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { expect, it, onTestFinished } from 'vite-plus/test';
+import { spawnAsync } from '../../../../test/child-process.ts';
 import {
   createIsolatedPlayground,
   killChild,
@@ -38,7 +38,7 @@ function project() {
   };
 }
 
-function checkTypes(root: string, allowJs?: boolean) {
+async function checkTypes(root: string, allowJs?: boolean) {
   writeFileSync(
     join(root, 'tsconfig.consumer.json'),
     JSON.stringify({
@@ -60,7 +60,7 @@ function checkTypes(root: string, allowJs?: boolean) {
       ...(allowJs !== undefined && { files: ['.void/bindings.d.ts'] }),
     }),
   );
-  const tsc = spawnSync(
+  const tsc = await spawnAsync(
     process.execPath,
     [join(repository, 'node_modules/typescript/bin/tsc'), '-p', 'tsconfig.consumer.json'],
     { cwd: root, encoding: 'utf8' },
@@ -173,7 +173,7 @@ declare const withUndefined: WorkflowBinding<{ month: string } | undefined>;
 await withUndefined.create();
 `,
   );
-  checkTypes(app.root);
+  await checkTypes(app.root);
 });
 
 it('types JavaScript Workflow bindings with and without allowJs', async () => {
@@ -201,7 +201,7 @@ await env.WORKFLOW_ARCHIVE.create({params: {days: 3}});
 ${allowJs ? '// @ts-expect-error Checked .mjs requires numeric days too.' : ''}
 await env.WORKFLOW_ARCHIVE.create({params: {days: 'three'}});`,
     );
-    checkTypes(app.root, allowJs);
+    await checkTypes(app.root, allowJs);
   }
 });
 

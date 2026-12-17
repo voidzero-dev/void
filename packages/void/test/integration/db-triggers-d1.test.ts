@@ -1,4 +1,3 @@
-import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import {
   appendFileSync,
@@ -15,6 +14,7 @@ import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { classifySqlMigration } from '@void/deploy-core';
 import { afterEach, beforeEach, describe, expect, it } from 'vite-plus/test';
+import { spawnAsync } from '../../../../test/child-process.ts';
 import { createPackageFixtureDir } from '../../../../test/fixture-dir.ts';
 import { hasDeploySchemaDrift } from '../../src/cli/deploy-drift.ts';
 import { resolveLocalD1Target } from '../../src/local-d1.ts';
@@ -32,19 +32,23 @@ beforeEach(() => {
 
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
-function runVoid(...args: Array<string>) {
-  const result = spawnSync(process.execPath, [join(packageRoot, 'dist/cli/cli.mjs'), ...args], {
-    cwd: root,
-    encoding: 'utf8',
-    timeout: 60_000,
-    env: { ...process.env, NO_COLOR: '1' },
-  });
+async function runVoid(...args: Array<string>) {
+  const result = await spawnAsync(
+    process.execPath,
+    [join(packageRoot, 'dist/cli/cli.mjs'), ...args],
+    {
+      cwd: root,
+      encoding: 'utf8',
+      timeout: 60_000,
+      env: { ...process.env, NO_COLOR: '1' },
+    },
+  );
   expect(result.error).toBeUndefined();
   return { status: result.status, output: result.stdout + result.stderr };
 }
 
-function voidCli(...args: Array<string>): string {
-  const { status, output } = runVoid(...args);
+async function voidCli(...args: Array<string>): Promise<string> {
+  const { status, output } = await runVoid(...args);
   expect(status, output).toBe(0);
   return output;
 }
@@ -72,10 +76,10 @@ function waitPastNewestMigration(): void {
 }
 
 /** Runs `void db generate` and returns the migration it added, or `undefined`. */
-function generate(): string | undefined {
+async function generate(): Promise<string | undefined> {
   waitPastNewestMigration();
   const before = new Set(sqlFiles());
-  printed = voidCli('db', 'generate')
+  printed = (await voidCli('db', 'generate'))
     .replaceAll(/[ \t]+/g, ' ')
     .replaceAll(/\n[ │]+/g, '\n');
   const added = sqlFiles().filter((file) => !before.has(file));
@@ -92,10 +96,10 @@ function generate(): string | undefined {
 let lastFile = '';
 
 /** Adds a hand-written migration through `void gen migration` and returns its file name. */
-function handWritten(name: string, sql: string): string {
+async function handWritten(name: string, sql: string): Promise<string> {
   waitPastNewestMigration();
   const before = new Set(sqlFiles());
-  voidCli('gen', 'migration', name);
+  await voidCli('gen', 'migration', name);
   const [file] = sqlFiles().filter((entry) => !before.has(entry));
   writeFileSync(join(migrationsDir(), file), sql);
   return file;
@@ -177,14 +181,14 @@ END;
 `;
 
 describe('void db generate with SQLite triggers', { timeout: 120_000 }, () => {
-  it('keeps a hand-written trigger when drizzle-kit rebuilds its table', () => {
+  it('keeps a hand-written trigger when drizzle-kit rebuilds its table', async () => {
     writeSchema({ trigger: false });
-    generate();
-    handWritten('stamp_posts', HAND_WRITTEN_STAMP);
+    await generate();
+    await handWritten('stamp_posts', HAND_WRITTEN_STAMP);
 
     // NOT NULL can only be added by rebuilding the table, which drops its triggers.
     writeSchema({ trigger: false, title: "text('title').notNull()" });
-    const rebuild = generate()!;
+    const rebuild = (await generate())!;
     expect(rebuild).toContain('DROP TABLE `posts`');
 
     using db = replay();
@@ -193,9 +197,9 @@ describe('void db generate with SQLite triggers', { timeout: 120_000 }, () => {
     expect(auditRows(db)).toEqual([{ postId: 1, action: 'stamped' }]);
   });
 
-  it('creates declared triggers with their tables and does nothing when nothing changed', () => {
+  it('creates declared triggers with their tables and does nothing when nothing changed', async () => {
     writeSchema();
-    const first = generate()!;
+    const first = (await generate())!;
     expect(first).toContain('CREATE TABLE `posts`');
     expect(first).toContain('CREATE TRIGGER `posts_audit` -- void:managed');
     // Tables come before the triggers that depend on them.
@@ -206,19 +210,19 @@ describe('void db generate with SQLite triggers', { timeout: 120_000 }, () => {
     expect(printed).toContain(`✓ db/migrations/${lastFile}\n`);
     expect(printed).toContain('✓ Replayed history: 1 trigger matches db/schema.ts');
 
-    expect(generate()).toBeUndefined();
+    expect(await generate()).toBeUndefined();
 
     using db = replay();
     db.exec("INSERT INTO posts (id, title) VALUES (1, 'a')");
     expect(auditRows(db)).toEqual([{ postId: 1, action: 'created' }]);
   });
 
-  it('replaces a changed trigger and recreates it when its table is rebuilt', () => {
+  it('replaces a changed trigger and recreates it when its table is rebuilt', async () => {
     writeSchema();
-    generate();
+    await generate();
 
     writeSchema({ action: 'inserted' });
-    const change = generate()!;
+    const change = (await generate())!;
     expect(change.match(/DROP TRIGGER/g)).toHaveLength(1);
     expect(change.match(/CREATE TRIGGER/g)).toHaveLength(1);
     expect(change.indexOf('DROP TRIGGER')).toBeLessThan(change.indexOf('CREATE TRIGGER'));
@@ -227,7 +231,7 @@ describe('void db generate with SQLite triggers', { timeout: 120_000 }, () => {
     expect(printed).toContain(`✓ db/migrations/${lastFile} (custom)`);
 
     writeSchema({ action: 'inserted', title: "text('title').notNull()" });
-    const rebuild = generate()!;
+    const rebuild = (await generate())!;
     const drop = rebuild.indexOf('DROP TRIGGER `posts_audit`');
     expect(drop).toBeGreaterThanOrEqual(0);
     expect(drop).toBeLessThan(rebuild.indexOf('DROP TABLE `posts`'));
@@ -238,16 +242,16 @@ describe('void db generate with SQLite triggers', { timeout: 120_000 }, () => {
     using db = replay();
     db.exec("INSERT INTO posts (id, title) VALUES (1, 'a')");
     expect(auditRows(db)).toEqual([{ postId: 1, action: 'inserted' }]);
-    expect(generate()).toBeUndefined();
+    expect(await generate()).toBeUndefined();
   });
 
-  it('adopts a matching hand-written trigger with one replace', () => {
+  it('adopts a matching hand-written trigger with one replace', async () => {
     writeSchema({ trigger: false });
-    generate();
-    const origin = handWritten('audit_posts', HAND_WRITTEN_AUDIT);
+    await generate();
+    const origin = await handWritten('audit_posts', HAND_WRITTEN_AUDIT);
 
     writeSchema();
-    const adoption = generate()!;
+    const adoption = (await generate())!;
     expect(printed).toContain(`≡ posts_audit adopted from ${origin} replace once to mark`);
     expect(printed).toContain('✓ Replayed history: 1 trigger matches db/schema.ts');
     expect(adoption.match(/DROP TRIGGER/g)).toHaveLength(1);
@@ -258,24 +262,24 @@ describe('void db generate with SQLite triggers', { timeout: 120_000 }, () => {
     expect(triggers(db)).toHaveLength(1);
     db.exec("INSERT INTO posts (id, title) VALUES (1, 'a')");
     expect(auditRows(db)).toEqual([{ postId: 1, action: 'created' }]);
-    expect(generate()).toBeUndefined();
+    expect(await generate()).toBeUndefined();
   });
 
-  it('leaves an undeclared trigger alone and puts it back after a rebuild', () => {
+  it('leaves an undeclared trigger alone and puts it back after a rebuild', async () => {
     writeSchema();
-    generate();
-    handWritten('stamp_posts', HAND_WRITTEN_STAMP);
-    expect(generate()).toBeUndefined();
+    await generate();
+    await handWritten('stamp_posts', HAND_WRITTEN_STAMP);
+    expect(await generate()).toBeUndefined();
 
     // A table change that doesn't rebuild `posts` leaves it out of the migration.
     writeSchema({ subtitle: true });
-    expect(generate()).not.toContain('posts_stamp');
+    expect(await generate()).not.toContain('posts_stamp');
     expect(printed).toContain('~ posts + subtitle');
     expect(printed).toContain('· posts_stamp not in your schema; left as is');
     expect(printed).toContain('✓ Replayed history: 1 declared + 1 hand-written trigger');
 
     writeSchema({ subtitle: true, title: "text('title').notNull()" });
-    const rebuild = generate()!;
+    const rebuild = (await generate())!;
     expect(printed).toContain('↻ posts_stamp posts is rebuilt drop + create as written');
     // The table rebuild deletes it, so it comes back exactly as it was written.
     expect(rebuild.indexOf(HAND_WRITTEN_STAMP.trim())).toBeGreaterThan(
@@ -292,13 +296,13 @@ describe('void db generate with SQLite triggers', { timeout: 120_000 }, () => {
     ]);
   });
 
-  it('removes a trigger the schema no longer declares and warns that it is destructive', () => {
+  it('removes a trigger the schema no longer declares and warns that it is destructive', async () => {
     writeSchema();
-    generate();
+    await generate();
 
     writeSchema({ trigger: false });
     // A single statement still ends with a breakpoint, so the file stays breakpoint-framed.
-    expect(generate()).toBe('DROP TRIGGER `posts_audit`;\n--> statement-breakpoint\n');
+    expect(await generate()).toBe('DROP TRIGGER `posts_audit`;\n--> statement-breakpoint\n');
     expect(classifySqlMigration(readMigration(lastFile)).kind).toBe('breakpoint-framed');
     expect(printed).toContain('− posts_audit removed drop');
     expect(printed).toContain('Removing a trigger is destructive');
@@ -328,7 +332,7 @@ ${triggers}`,
     );
   }
 
-  it('writes through INSERT, UPDATE and DELETE triggers', () => {
+  it('writes through INSERT, UPDATE and DELETE triggers', async () => {
     writeTriggers(`
 export const postsInserted = sqliteTrigger('posts_inserted', {
   on: posts,
@@ -352,7 +356,7 @@ export const postsDeleted = sqliteTrigger('posts_deleted', {
   run: ({ OLD }) => sql\`INSERT INTO \${audit} (post_id, action) VALUES (\${OLD.id}, 'deleted ' || \${OLD.title})\`,
 });
 `);
-    generate();
+    await generate();
 
     using db = replay();
     db.exec("INSERT INTO posts (id, title) VALUES (1, 'a')");
@@ -366,7 +370,7 @@ export const postsDeleted = sqliteTrigger('posts_deleted', {
     ]);
   });
 
-  it('writes through triggers built in a loop over events', () => {
+  it('writes through triggers built in a loop over events', async () => {
     writeTriggers(`
 export const [postInserted, postUpdated, postDeleted] = (['insert', 'update', 'delete'] as const).map(
   (event) =>
@@ -381,7 +385,7 @@ export const [postInserted, postUpdated, postDeleted] = (['insert', 'update', 'd
     }),
 );
 `);
-    generate();
+    await generate();
 
     using db = replay();
     db.exec("INSERT INTO posts (id, title) VALUES (1, 'a')");
@@ -394,7 +398,7 @@ export const [postInserted, postUpdated, postDeleted] = (['insert', 'update', 'd
     ]);
   });
 
-  it('rejects a row the event does not have', () => {
+  it('rejects a row the event does not have', async () => {
     writeTriggers(`
 export const postsInserted = sqliteTrigger('posts_inserted', {
   on: posts,
@@ -404,7 +408,7 @@ export const postsInserted = sqliteTrigger('posts_inserted', {
 });
 `);
     // Before, generate wrote this trigger and the first insert failed with `no such column: OLD.id`.
-    const { status, output } = runVoid('db', 'generate');
+    const { status, output } = await runVoid('db', 'generate');
     expect(status).not.toBe(0);
     expect(output).toContain('Trigger posts_inserted runs on INSERT, which has no OLD row.');
     expect(sqlFiles()).toEqual([]);
@@ -433,15 +437,15 @@ export const postsAudit = sqliteTrigger('posts_audit', {
 });
 `;
 
-  it('counts a re-exported trigger once', () => {
+  it('counts a re-exported trigger once', async () => {
     mkdirSync(join(root, 'db/schema'));
     writeFileSync(join(root, 'db/schema/posts.ts'), POSTS_MODULE);
     writeFileSync(join(root, 'db/schema/index.ts'), "export * from './posts';\n");
 
-    expect(generate()).toContain('CREATE TRIGGER `posts_audit` -- void:managed');
+    expect(await generate()).toContain('CREATE TRIGGER `posts_audit` -- void:managed');
   });
 
-  it('rejects two different triggers with the same name', () => {
+  it('rejects two different triggers with the same name', async () => {
     mkdirSync(join(root, 'db/schema'));
     writeFileSync(join(root, 'db/schema/posts.ts'), POSTS_MODULE);
     writeFileSync(
@@ -459,29 +463,29 @@ export const postsAuditAgain = sqliteTrigger('posts_audit', {
 `,
     );
 
-    const { status, output } = runVoid('db', 'generate');
+    const { status, output } = await runVoid('db', 'generate');
     expect(status).not.toBe(0);
     expect(output).toContain('Two triggers are named posts_audit. Trigger names must be unique.');
   });
 });
 
 describe('deploy drift with SQLite triggers', { timeout: 120_000 }, () => {
-  it('reports a declared trigger the migrations do not create', () => {
+  it('reports a declared trigger the migrations do not create', async () => {
     writeSchema({ trigger: false });
-    generate();
+    await generate();
     expect(hasDeploySchemaDrift(root, 'sqlite')).toBe(false);
 
     writeSchema();
     expect(hasDeploySchemaDrift(root, 'sqlite')).toBe(true);
-    generate();
+    await generate();
     expect(hasDeploySchemaDrift(root, 'sqlite')).toBe(false);
   });
 });
 
 describe('void db push with SQLite triggers', { timeout: 120_000 }, () => {
-  it('creates declared triggers and keeps hand-written ones across a rebuild', () => {
+  it('creates declared triggers and keeps hand-written ones across a rebuild', async () => {
     writeSchema();
-    voidCli('db', 'push');
+    await voidCli('db', 'push');
     const databasePath = resolveLocalD1Target(root).databasePath;
     {
       using db = new DatabaseSync(databasePath);
@@ -489,7 +493,7 @@ describe('void db push with SQLite triggers', { timeout: 120_000 }, () => {
     }
 
     writeSchema({ action: 'inserted', title: "text('title').notNull()" });
-    voidCli('db', 'push');
+    await voidCli('db', 'push');
 
     using db = new DatabaseSync(databasePath);
     expect(triggers(db).map((trigger) => trigger.name)).toEqual(['posts_audit', 'posts_stamp']);
@@ -500,9 +504,9 @@ describe('void db push with SQLite triggers', { timeout: 120_000 }, () => {
     ]);
   });
 
-  it('keeps the triggers when drizzle-kit fails to push', () => {
+  it('keeps the triggers when drizzle-kit fails to push', async () => {
     writeSchema();
-    voidCli('db', 'push');
+    await voidCli('db', 'push');
     const databasePath = resolveLocalD1Target(root).databasePath;
     {
       using db = new DatabaseSync(databasePath);
@@ -511,7 +515,7 @@ describe('void db push with SQLite triggers', { timeout: 120_000 }, () => {
 
     // The row with a NULL title can't move into a NOT NULL table, so the push fails.
     writeSchema({ action: 'inserted', title: "text('title').notNull()" });
-    expect(runVoid('db', 'push').status).not.toBe(0);
+    expect((await runVoid('db', 'push')).status).not.toBe(0);
 
     using db = new DatabaseSync(databasePath);
     expect(triggers(db).map((trigger) => trigger.name)).toEqual(['posts_audit']);
@@ -524,9 +528,9 @@ describe('void db push with SQLite triggers', { timeout: 120_000 }, () => {
 });
 
 describe('void db push with a trigger SQLite rejects', { timeout: 120_000 }, () => {
-  it('puts the triggers back as they were', () => {
+  it('puts the triggers back as they were', async () => {
     writeSchema();
-    voidCli('db', 'push');
+    await voidCli('db', 'push');
     const databasePath = resolveLocalD1Target(root).databasePath;
 
     // The push itself succeeds, then SQLite rejects a declared trigger.
@@ -535,7 +539,7 @@ describe('void db push with a trigger SQLite rejects', { timeout: 120_000 }, () 
       join(root, 'db/schema.ts'),
       "\nexport const aBroken = sqliteTrigger('a_broken', { on: posts, timing: 'after', event: 'delete', run: () => sql`NOT VALID SQL` });\n",
     );
-    const { status, output } = runVoid('db', 'push');
+    const { status, output } = await runVoid('db', 'push');
     expect(status).not.toBe(0);
     expect(output).toContain('syntax error');
 
@@ -547,20 +551,20 @@ describe('void db push with a trigger SQLite rejects', { timeout: 120_000 }, () 
 });
 
 describe('native D1 migrations with SQLite triggers', { timeout: 120_000 }, () => {
-  it('applies generated trigger migrations with cf d1 migrations apply', () => {
+  it('applies generated trigger migrations with cf d1 migrations apply', async () => {
     writeSchema({ trigger: false });
-    generate();
+    await generate();
     // A trigger-only migration holds one statement, the shape that needs the trailing breakpoint.
     writeSchema();
-    expect(generate()?.split('--> statement-breakpoint')).toEqual([
+    expect((await generate())?.split('--> statement-breakpoint')).toEqual([
       expect.stringMatching(/^CREATE TRIGGER `posts_audit`[\s\S]*END;\n$/),
       '\n',
     ]);
-    handWritten('stamp_posts', HAND_WRITTEN_STAMP);
+    await handWritten('stamp_posts', HAND_WRITTEN_STAMP);
     writeSchema({ action: 'inserted' });
-    generate();
+    await generate();
     writeSchema({ action: 'inserted', title: "text('title').notNull()" });
-    generate();
+    await generate();
 
     // Native deploys run this `cf` command against the remote database; --local applies the
     // same files to a local D1 simulation.
@@ -570,7 +574,7 @@ describe('native D1 migrations with SQLite triggers', { timeout: 120_000 }, () =
       'cf',
     );
     const state = join(root, '.cf-state');
-    const applied = spawnSync(
+    const applied = await spawnAsync(
       process.execPath,
       [
         cf,

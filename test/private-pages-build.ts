@@ -15,7 +15,7 @@ export function definePrivatePagesBuildTest(app: {
 }): void {
   it('excludes private helpers from the Pages client and hydrates explicit private islands', async () => {
     const classAttribute = app.pluginName === 'voidReact' ? 'className' : 'class';
-    const build = buildIslandApp({
+    const build = await buildIslandApp({
       packageDir: app.packageDir,
       pluginName: app.pluginName,
       files: {

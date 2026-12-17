@@ -1,12 +1,12 @@
-import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { expect, it } from 'vite-plus/test';
+import { spawnAsync } from '../../../../test/child-process.ts';
 import { generateRouteTypes } from '../../src/codegen/route-types.ts';
 
-it('preserves tuples and JSON omissions in generated typed fetch responses', () => {
+it('preserves tuples and JSON omissions in generated typed fetch responses', async () => {
   const root = mkdtempSync(join(tmpdir(), 'void-route-response-types-'));
   const voidDist = join(import.meta.dirname, '..', '..', 'dist');
   const { dts } = generateRouteTypes(
@@ -187,7 +187,7 @@ await fetch('/api/serialization', { method: 'POST', body: { name: 42 } });
       dirname(createRequire(import.meta.url).resolve('tsrs/package.json')),
       'bin/tsrs',
     );
-    const result = spawnSync(process.execPath, [tsrs, '-p', join(root, 'tsconfig.json')], {
+    const result = await spawnAsync(process.execPath, [tsrs, '-p', join(root, 'tsconfig.json')], {
       encoding: 'utf8',
       timeout: 30_000,
     });

@@ -1,8 +1,8 @@
-import { execSync } from 'node:child_process';
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { expect, it } from 'vite-plus/test';
+import { execAsync } from './child-process.ts';
 import { createPackageFixtureDir } from './integration-helpers.ts';
 
 const MD_PLUGIN = join(import.meta.dirname, '../packages/md/dist/plugin.mjs');
@@ -19,7 +19,7 @@ type IslandCssApp = {
   /** Extra assertions for each page. */
   check?: (page: { file: string; html: string; css: string }) => void;
   /** Extra assertions against this same production build. */
-  checkBuild?: (build: ReturnType<typeof buildIslandApp>) => void;
+  checkBuild?: (build: Awaited<ReturnType<typeof buildIslandApp>>) => void;
 };
 
 /** The stylesheet links of a page, without a regular expression. */
@@ -35,13 +35,15 @@ function stylesheetHrefs(html: string): Array<string> {
  * Builds the app for production with the built Void packages. The app has no
  * package.json, so `@void/<adapter>` resolves to the adapter package itself.
  */
-export function buildIslandApp(app: Omit<IslandCssApp, 'expectedCss' | 'check' | 'checkBuild'>): {
+export async function buildIslandApp(
+  app: Omit<IslandCssApp, 'expectedCss' | 'check' | 'checkBuild'>,
+): Promise<{
   root: string;
   page(file: string): { html: string; css: string };
   /** The text of every built file under `dist/<dir>`, keyed by its URL-style relative path. */
   output(dir: 'client' | 'ssr'): Map<string, string>;
   cleanup(): void;
-} {
+}> {
   const root = createPackageFixtureDir(app.packageDir, '__tmp_island_css_');
   try {
     const plugin = pathToFileURL(join(app.packageDir, 'dist/plugin.mjs')).href;
@@ -62,7 +64,7 @@ export default defineConfig({ output: 'static', worker: { compatibility_date: '2
       writeFileSync(join(root, file), content);
     }
     // The native loader keeps the config's imports in the adapter package scope.
-    execSync('vp build --configLoader native', { cwd: root, stdio: 'pipe' });
+    await execAsync('vp build --configLoader native', { cwd: root, stdio: 'pipe' });
   } catch (error) {
     rmSync(root, { recursive: true, force: true });
     throw error;
@@ -104,8 +106,8 @@ export function countOf(text: string, part: string): number {
  * even though the pages ship no JavaScript.
  */
 export function defineIslandCssBuildTest(app: IslandCssApp): void {
-  it('links the CSS that a layout component imports on island and Markdown pages', () => {
-    const build = buildIslandApp(app);
+  it('links the CSS that a layout component imports on island and Markdown pages', async () => {
+    const build = await buildIslandApp(app);
     try {
       for (const file of ['index.html', 'about.html']) {
         const { html, css } = build.page(file);

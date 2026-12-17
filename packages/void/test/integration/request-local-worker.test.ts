@@ -1,4 +1,3 @@
-import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -6,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
 import { build } from 'vite';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
+import { execFileAsync } from '../../../../test/child-process.ts';
 import {
   createIsolatedPlayground,
   killChild,
@@ -381,7 +381,7 @@ export default function TrailPage({ loaded, streamed }: Props) {
   let root: string;
   let cleanup: () => void;
 
-  beforeAll(() => {
+  beforeAll(async () => {
     // The playground brings its installed `@void/react` and React; its own app files go.
     ({ root, cleanup } = createIsolatedPlayground(
       fileURLToPath(new URL('../../../..', import.meta.url)),
@@ -394,7 +394,7 @@ export default function TrailPage({ loaded, streamed }: Props) {
       mkdirSync(dirname(join(root, path)), { recursive: true });
       writeFileSync(join(root, path), contents);
     }
-    execFileSync('vp', ['build'], { cwd: root, stdio: 'pipe' });
+    await execFileAsync('vp', ['build'], { cwd: root, stdio: 'pipe' });
   }, 120_000);
 
   afterAll(() => {

@@ -1,9 +1,9 @@
-import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
+import { spawnAsync } from '../../../../test/child-process.ts';
 
 const ENTRY = join(import.meta.dirname, '..', '..', 'src', 'index.ts');
 
@@ -18,7 +18,7 @@ afterAll(() => {
 });
 
 describe('create-void entry', () => {
-  it('prints the runtime message before any other module links', () => {
+  it('prints the runtime message before any other module links', async () => {
     // An old Node fails to link a module that imports a newer API (for example `styleText`
     // from node:util in the bundled prompts). The hook makes every module other than the
     // entry and the runtime check fail the same way, so the message must come first.
@@ -41,7 +41,7 @@ registerHooks({
 });
 `,
     );
-    const result = spawnSync(
+    const result = await spawnAsync(
       process.execPath,
       ['--import', pathToFileURL(preload).href, ENTRY, 'my-app'],
       { cwd: root, encoding: 'utf8', env: { PATH: process.env.PATH } },

@@ -1,9 +1,9 @@
-import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRunnableDevEnvironment, createServer } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
+import { execFileAsync } from '../../../../test/child-process.ts';
 import {
   AUTH_CONFIG_ENVIRONMENT,
   devAuthConfigImporter,
@@ -54,7 +54,7 @@ describe('loadVoidAuthConfig', () => {
   // Vitest resolves the native `import()` itself; plain Node is what `void prepare` runs in.
   // `void prepare` boots no Vite: it never evaluates vite.config, whose plugins write files
   // when constructed. `@fields` comes from tsconfig `paths`, `@schema` from Void's own alias.
-  it('resolves extensionless, tsconfig paths and @schema imports in void prepare without vite.config', () => {
+  it('resolves extensionless, tsconfig paths and @schema imports in void prepare without vite.config', async () => {
     const root = createTempDir();
     mkdirSync(join(root, 'lib'));
     mkdirSync(join(root, 'fields'));
@@ -95,7 +95,7 @@ describe('loadVoidAuthConfig', () => {
       "export const website = { type: 'string', required: false } as const;",
     );
 
-    execFileSync(
+    await execFileAsync(
       process.execPath,
       [
         '--input-type=module',

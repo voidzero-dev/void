@@ -166,13 +166,13 @@ async function expectReused(
 }
 
 describe.each(['dev', 'production'])('%s island hydration', (mode) => {
-  let productionBuild: ReturnType<typeof buildIslandApp> | undefined;
+  let productionBuild: Awaited<ReturnType<typeof buildIslandApp>> | undefined;
   let productionServer: PreviewServer | undefined;
   let productionBrowser: Browser | undefined;
 
   beforeAll(async () => {
     if (mode === 'production') {
-      productionBuild = buildIslandApp({
+      productionBuild = await buildIslandApp({
         packageDir: join(import.meta.dirname, '../..'),
         pluginName: 'voidSolid',
         files,

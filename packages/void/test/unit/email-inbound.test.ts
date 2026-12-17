@@ -1,9 +1,9 @@
-import { execFileSync } from 'node:child_process';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { toSlash } from 'pathslash';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
+import { execFileAsync } from '../../../../test/child-process.ts';
 import { packageFixturePath } from '../../../../test/fixture-dir.ts';
 import {
   EMAIL_MAX_RESPONSE_BYTES,
@@ -1334,12 +1334,12 @@ describe('admission checks mirrored from the managed router', () => {
  * and reports what it cost there. `headersSource` is a JS expression
  * evaluated in the child, so the fixture is built inside the cap too.
  */
-function replyInIsolate(headersSource: string): {
+async function replyInIsolate(headersSource: string): Promise<{
   text: string;
   subject: string;
   ms: number;
   heapDeltaMB: number;
-} {
+}> {
   const inboundModule = pathToFileURL(
     toSlash(join(import.meta.dirname, '../../src/runtime/email/inbound.ts')),
   ).href;
@@ -1365,7 +1365,7 @@ function replyInIsolate(headersSource: string): {
     const text = new TextDecoder().decode(reply.raw);
     console.log(JSON.stringify({ text, subject: reply.subject, ms, heapDeltaMB }));
   `;
-  const stdout = execFileSync(
+  const stdout = await execFileAsync(
     process.execPath,
     ['--max-old-space-size=128', '--input-type=module', '-e', child, inboundModule],
     { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000 },
@@ -1514,9 +1514,9 @@ describe('reply threading survives a hostile inbound header', () => {
       ?.slice('References: '.length);
   }
 
-  it('threads the newest ids of a chain over the budget, inside a 128 MB heap', () => {
+  it('threads the newest ids of a chain over the budget, inside a 128 MB heap', async () => {
     // A `References` just under the inbound cap, of short ids.
-    const result = replyInIsolate(
+    const result = await replyInIsolate(
       `{ references: '<a@b> '.repeat(Math.floor((${MAX_MESSAGE_BYTES} - 200) / 6)).trimEnd(), ` +
         `'message-id': ${JSON.stringify(MESSAGE_ID)}, subject: 'hi' }`,
     );
@@ -1742,8 +1742,8 @@ describe('reply subject survives a hostile inbound header', () => {
 
   // ONE encoded-word carrying the whole message: a folded `Subject` arrives
   // (unfolded by `Headers`) as a single Q-word, so the decoder sees all of it.
-  it('replies to a single Q-encoded word of MAX_MESSAGE_BYTES inside a 128 MB heap', () => {
-    const result = replyInIsolate(
+  it('replies to a single Q-encoded word of MAX_MESSAGE_BYTES inside a 128 MB heap', async () => {
+    const result = await replyInIsolate(
       `{ subject: '=?UTF-8?Q?' + 'a'.repeat(${MAX_MESSAGE_BYTES} - 20) + '?=' }`,
     );
     // The decoded word is one ASCII token no line can carry, so the subject
@@ -1785,8 +1785,8 @@ describe('reply subject survives a hostile inbound header', () => {
 
   // Aimed past the decoder at the control-character replacements: the
   // decoded subject is bounded before they run.
-  it('replies to a 5 MiB subject of alternating tabs and letters inside a 128 MB heap', () => {
-    const result = replyInIsolate(`{ subject: '\\ta'.repeat(${(5 * 1024 * 1024) / 2}) }`);
+  it('replies to a 5 MiB subject of alternating tabs and letters inside a 128 MB heap', async () => {
+    const result = await replyInIsolate(`{ subject: '\\ta'.repeat(${(5 * 1024 * 1024) / 2}) }`);
     expect(result.subject).toBe('Re:');
     expect(result.ms).toBeLessThan(200);
     expect(result.heapDeltaMB).toBeLessThan(64);

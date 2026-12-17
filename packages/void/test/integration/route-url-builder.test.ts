@@ -1,4 +1,3 @@
-import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -7,6 +6,7 @@ import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { chromium } from 'playwright';
 import { build } from 'vite';
 import { afterEach, describe, expect, it } from 'vite-plus/test';
+import { spawnAsync } from '../../../../test/child-process.ts';
 import { analyzeApplication } from '../../src/application-routing.ts';
 import { Buffer } from '../../src/cli/node-buffer.ts';
 import { createProjectTsconfig } from '../../src/codegen/project-tsconfig.ts';
@@ -496,7 +496,7 @@ defineMiddleware(async c => c.redirect(destination));
   return root;
 }
 
-function typecheck(
+async function typecheck(
   root: string,
   declarations: 'generated' | 'package',
   include: Array<string>,
@@ -526,7 +526,7 @@ function typecheck(
     dirname(createRequire(import.meta.url).resolve('tsrs/package.json')),
     'bin/tsrs',
   );
-  const result = spawnSync(process.execPath, [tsrs, '-p', join(root, config)], {
+  const result = await spawnAsync(process.execPath, [tsrs, '-p', join(root, config)], {
     encoding: 'utf8',
   });
   return { output: result.stdout + result.stderr, status: result.status };
@@ -546,7 +546,7 @@ void [profile, unknown];`,
       },
     });
     rmSync(join(root, '.void'), { recursive: true });
-    const prepared = spawnSync(
+    const prepared = await spawnAsync(
       process.execPath,
       [join(packageRoot, 'dist/cli/cli.mjs'), 'prepare'],
       {
@@ -555,7 +555,7 @@ void [profile, unknown];`,
       },
     );
     expect(prepared.status, prepared.stderr).toBe(0);
-    expect(typecheck(root, 'generated', ['prepared.ts'])).toEqual({ output: '', status: 0 });
+    expect(await typecheck(root, 'generated', ['prepared.ts'])).toEqual({ output: '', status: 0 });
   });
 
   it.each(['generated', 'package'] as const)(
@@ -622,7 +622,7 @@ action('/users/[id]?missing', { params: { id: '42' } });
 `,
         },
       });
-      expect(typecheck(root, declarations, ['check-aliases.ts'])).toEqual({
+      expect(await typecheck(root, declarations, ['check-aliases.ts'])).toEqual({
         output: '',
         status: 0,
       });
@@ -633,7 +633,7 @@ action('/users/[id]?missing', { params: { id: '42' } });
     'typechecks through the %s declarations',
     async (declarations) => {
       const root = await createFixture();
-      expect(typecheck(root, declarations, ['check.ts'])).toEqual({ output: '', status: 0 });
+      expect(await typecheck(root, declarations, ['check.ts'])).toEqual({ output: '', status: 0 });
     },
   );
 
@@ -641,7 +641,10 @@ action('/users/[id]?missing', { params: { id: '42' } });
     'checks URL strings against routes through the %s declarations with routing.typedRoutes',
     async (declarations) => {
       const root = await createFixture({ typedRoutes: true });
-      expect(typecheck(root, declarations, ['check-typed.ts'])).toEqual({ output: '', status: 0 });
+      expect(await typecheck(root, declarations, ['check-typed.ts'])).toEqual({
+        output: '',
+        status: 0,
+      });
     },
   );
 
@@ -650,7 +653,7 @@ action('/users/[id]?missing', { params: { id: '42' } });
     async (declarations) => {
       const root = await createFixture();
       expect(
-        typecheck(root, declarations, ['check-use-params.ts'], {
+        await typecheck(root, declarations, ['check-use-params.ts'], {
           allowImportingTsExtensions: true,
         }),
       ).toEqual({ output: '', status: 0 });
@@ -711,7 +714,9 @@ void [known, text, typo, dynamic, nested, external, query, hash];
       },
     });
     for (const declarations of ['generated', 'package'] as const) {
-      expect(typecheck(root, declarations, ['check-typed.ts', 'check-root-dynamic.ts'])).toEqual({
+      expect(
+        await typecheck(root, declarations, ['check-typed.ts', 'check-root-dynamic.ts']),
+      ).toEqual({
         output: '',
         status: 0,
       });
@@ -738,7 +743,7 @@ void [url, known, typo, nested];
         },
       });
       for (const declarations of ['generated', 'package'] as const) {
-        expect(typecheck(root, declarations, ['check-root-trailing.ts'])).toEqual({
+        expect(await typecheck(root, declarations, ['check-root-trailing.ts'])).toEqual({
           output: '',
           status: 0,
         });
@@ -752,7 +757,7 @@ void [url, known, typo, nested];
       extraFiles: { 'check-island-form.ts': islandFormCheck },
     });
     expect(
-      typecheck(root, 'generated', ['check-island-form.ts'], {
+      await typecheck(root, 'generated', ['check-island-form.ts'], {
         allowImportingTsExtensions: true,
       }),
     ).toEqual({ output: '', status: 0 });
@@ -765,10 +770,10 @@ void [url, known, typo, nested];
     });
     const tsSources = { allowImportingTsExtensions: true };
     expect(
-      typecheck(root, 'generated', ['check-links.ts'], { ...tsSources, jsx: 'react-jsx' }),
+      await typecheck(root, 'generated', ['check-links.ts'], { ...tsSources, jsx: 'react-jsx' }),
     ).toEqual({ output: '', status: 0 });
     expect(
-      typecheck(root, 'generated', ['check-solid-link.ts'], {
+      await typecheck(root, 'generated', ['check-solid-link.ts'], {
         ...tsSources,
         jsx: 'preserve',
         jsxImportSource: 'solid-js',
@@ -786,10 +791,13 @@ const paths: Array<RouteUrl> = ['/wild/', '/wild/a/b/'];
 void paths;`,
       },
     });
-    expect(typecheck(root, 'generated', ['check-trailing.ts'])).toEqual({ output: '', status: 0 });
+    expect(await typecheck(root, 'generated', ['check-trailing.ts'])).toEqual({
+      output: '',
+      status: 0,
+    });
   });
 
-  it('checks URL strings through the package types alone with routing.typedRoutes', () => {
+  it('checks URL strings through the package types alone with routing.typedRoutes', async () => {
     // The generated declarations repeat the route URL types, so check the
     // package's own copy without a generated .void/routes.d.ts.
     const root = mkdtempSync(join(tmpdir(), 'void-route-stub-'));
@@ -841,7 +849,7 @@ void [hrefs, route, emptyCatchAll, nestedCatchAll, unknown, external];
       dirname(createRequire(import.meta.url).resolve('tsrs/package.json')),
       'bin/tsrs',
     );
-    const result = spawnSync(process.execPath, [tsrs, '-p', join(root, 'tsconfig.json')], {
+    const result = await spawnAsync(process.execPath, [tsrs, '-p', join(root, 'tsconfig.json')], {
       encoding: 'utf8',
     });
     expect({ output: result.stdout + result.stderr, status: result.status }).toEqual({

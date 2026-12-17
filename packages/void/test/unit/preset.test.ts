@@ -1,8 +1,8 @@
-import { execSync } from 'node:child_process';
 import { chmodSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { toSlash } from 'pathslash';
 import { describe, expect, it, beforeEach, afterEach } from 'vite-plus/test';
+import { execAsync } from '../../../../test/child-process.ts';
 import { packageFixturePath } from '../../../../test/fixture-dir.ts';
 import { resolveCloudflareStaticPreset } from '../../src/cli/deploy-cloudflare-static.ts';
 import {
@@ -561,10 +561,10 @@ describe('resolveProjectCommand shell safety (project root with spaces)', () => 
 
   it.skipIf(process.platform === 'win32')(
     'executes the correct binary through a shell for a spaced root',
-    () => {
+    async () => {
       const { root } = setupSpacedProject('vitepress');
       const cmd = resolveProjectCommand(root, 'vitepress build docs');
-      const out = execSync(cmd, { encoding: 'utf8' });
+      const out = await execAsync(cmd, { encoding: 'utf8' });
       expect(out).toContain('VOID_BIN_OK');
       expect(out).toContain('args=build docs');
     },
@@ -572,7 +572,7 @@ describe('resolveProjectCommand shell safety (project root with spaces)', () => 
 
   it.skipIf(process.platform === 'win32')(
     'shell-quotes the vite build path for a spaced root',
-    () => {
+    async () => {
       const { binPath } = setupSpacedProject('vp');
       // vite-plus present → `vite build` resolves to the local `vp` binary.
       writeFileSync(
@@ -581,7 +581,7 @@ describe('resolveProjectCommand shell safety (project root with spaces)', () => 
       );
       const cmd = resolveProjectCommand(SPACED_TMP, 'vite build');
       expect(cmd).toBe(`'${binPath.replaceAll("'", String.raw`'\''`)}' build`);
-      const out = execSync(cmd, { encoding: 'utf8' });
+      const out = await execAsync(cmd, { encoding: 'utf8' });
       expect(out).toContain('VOID_BIN_OK');
       expect(out).toContain('args=build');
     },

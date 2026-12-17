@@ -1,8 +1,8 @@
-import { execSync } from 'node:child_process';
 import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { expect, it } from 'vite-plus/test';
+import { execAsync } from './child-process.ts';
 import { createPackageFixtureDir } from './fixture-dir.ts';
 import { killChild, spawnTestServer, startServer } from './integration-helpers.ts';
 import type { StartedServer } from './integration-helpers.ts';
@@ -34,7 +34,7 @@ const LAYOUT_CSS = '.root-layout { --root-layout-marker: 1; }\n';
  * import, so that page doesn't load the layout's styles.
  */
 export function definePagesRootLayoutEntryTest(app: PagesRootLayoutApp): void {
-  it('builds the root layout as a client entry unless a page skips it', () => {
+  it('builds the root layout as a client entry unless a page skips it', async () => {
     const root = createPackageFixtureDir(app.packageDir, '__tmp_root_layout_');
     try {
       const plugin = pathToFileURL(join(app.packageDir, 'dist/plugin.mjs')).href;
@@ -50,7 +50,7 @@ export default defineConfig({ output: 'static', worker: { compatibility_date: '2
         ...app.files,
       });
 
-      const shared = build(root);
+      const shared = await build(root);
       expect(shared.layoutIsEntry).toBe(true);
       expect(shared.layoutIsLazy).toBe(true);
       expect(shared.layoutPreloadedIn('index')).toBe(true);
@@ -58,7 +58,7 @@ export default defineConfig({ output: 'static', worker: { compatibility_date: '2
       expect(shared.layoutCssIn('about')).toBe(true);
 
       write(root, app.aboutWithoutLayout);
-      const optOut = build(root);
+      const optOut = await build(root);
       expect(optOut.layoutIsEntry).toBe(false);
       expect(optOut.layoutIsLazy).toBe(true);
       expect(optOut.layoutCssIn('index')).toBe(true);
@@ -82,7 +82,7 @@ export default defineConfig({ output: 'static', worker: { compatibility_date: '2
     },
   ])(
     'leaves the client input alone when $when',
-    ({ config }) => {
+    async ({ config }) => {
       const root = createPackageFixtureDir(app.packageDir, '__tmp_root_layout_input_');
       try {
         const plugin = pathToFileURL(join(app.packageDir, 'dist/plugin.mjs')).href;
@@ -98,7 +98,7 @@ export default defineConfig({ output: 'static', worker: { compatibility_date: '2
           'src/extra.ts': "console.log('app script marker');\n",
           ...app.files,
         });
-        const out = build(root);
+        const out = await build(root);
         expect(out.layoutIsEntry).toBe(false);
         expect(out.layoutCssIn('index')).toBe(true);
         if (config.includes('extra.ts')) {
@@ -141,7 +141,7 @@ export default defineConfig({ output: 'static', worker: { compatibility_date: '2
           "import './layout.css';\nimport '../src/client-throw';",
         ),
       );
-      execSync('vp build --configLoader native', { cwd: root, stdio: 'pipe' });
+      await execAsync('vp build --configLoader native', { cwd: root, stdio: 'pipe' });
       server = await startServer(
         (port) =>
           spawnTestServer(
@@ -185,7 +185,7 @@ function write(root: string, files: Record<string, string>): void {
 
 type ViteManifestChunk = { file: string; isEntry?: boolean; dynamicImports?: Array<string> };
 
-function build(root: string): {
+async function build(root: string): Promise<{
   /** Whether the client build has the root layout as an entry of its own. */
   layoutIsEntry: boolean;
   /** Whether the Pages client entry imports the root layout with `import()`. */
@@ -194,10 +194,10 @@ function build(root: string): {
   layoutCssIn: (page: 'index' | 'about') => boolean;
   /** Whether a built client script contains `text`. */
   assetsInclude: (text: string) => boolean;
-} {
+}> {
   rmSync(join(root, 'dist'), { recursive: true, force: true });
   // The native loader keeps the config's imports in the adapter package scope.
-  execSync('vp build --configLoader native', { cwd: root, stdio: 'pipe' });
+  await execAsync('vp build --configLoader native', { cwd: root, stdio: 'pipe' });
   const client = join(root, 'dist/client');
   const manifest = JSON.parse(readFileSync(join(client, '.vite/manifest.json'), 'utf8')) as Record<
     string,

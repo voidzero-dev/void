@@ -1,7 +1,7 @@
-import { spawnSync } from 'node:child_process';
 import { readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it } from 'vite-plus/test';
+import { spawnAsync } from '../../../../test/child-process.ts';
 import { createPackageFixtureDir } from '../../../../test/fixture-dir.ts';
 
 const packageRoot = join(import.meta.dirname, '../..');
@@ -28,15 +28,19 @@ it.each([
     columns: ['updated_at:text'],
     message: "Void adds 'updated_at' automatically. Remove 'updated_at:text'.",
   },
-])('rejects $name before scaffolding', ({ columns, message }) => {
+])('rejects $name before scaffolding', async ({ columns, message }) => {
   const root = createPackageFixtureDir(packageRoot, 'gen-model-cli-');
   try {
     writeFileSync(join(root, 'package.json'), '{"dependencies":{"zod":"*"}}\n');
-    const result = spawnSync(process.execPath, [cliEntry, 'gen', 'model', 'posts', ...columns], {
-      cwd: root,
-      encoding: 'utf8',
-      timeout: 10_000,
-    });
+    const result = await spawnAsync(
+      process.execPath,
+      [cliEntry, 'gen', 'model', 'posts', ...columns],
+      {
+        cwd: root,
+        encoding: 'utf8',
+        timeout: 10_000,
+      },
+    );
 
     expect(result.error).toBeUndefined();
     const output = result.stdout + result.stderr;

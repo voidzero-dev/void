@@ -1,4 +1,3 @@
-import { execFileSync } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -6,6 +5,7 @@ import { getWorkerConfigPath } from '@cloudflare/build-output-utils';
 import { chromium } from 'playwright';
 import type { Browser, Page } from 'playwright';
 import { describe, expect, it, beforeAll, afterAll } from 'vite-plus/test';
+import { execFileAsync } from '../../../../test/child-process.ts';
 import {
   createIsolatedPlayground,
   killChild,
@@ -56,7 +56,7 @@ describe('playground/kitchen-sink', () => {
     // dev-mode dependency optimization makes browser checks unreliable.
     fixture = createIsolatedPlayground(ROOT, 'playground/kitchen-sink');
     const pg = fixture.root;
-    execFileSync('vp', ['run', 'build'], { cwd: pg, stdio: 'pipe' });
+    await execFileAsync('vp', ['run', 'build'], { cwd: pg, stdio: 'pipe' });
     const previewDatabaseId = preparePreviewWranglerConfig(pg);
 
     // Start preview server — pre-built assets, no lazy optimization.

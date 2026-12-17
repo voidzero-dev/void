@@ -1,4 +1,3 @@
-import { spawnSync } from 'node:child_process';
 import {
   existsSync,
   mkdirSync,
@@ -13,6 +12,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import { spawnAsync } from '../../../../test/child-process.ts';
 import { commandInProject } from '../../src/cli/init-shell.ts';
 import { installProjectDependencies, resolveProjectInstall } from '../../src/cli/init.ts';
 import { SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES } from '../../src/cli/template.ts';
@@ -218,7 +218,7 @@ const selectors = ['npm_config_workspace', 'NPM_CONFIG_WORKSPACE'].map(key => pr
 writeFileSync(${JSON.stringify(snapshot)}, JSON.stringify({ prefix, npmrc, selectors }));
 `,
       );
-      const recovery = spawnSync(process.execPath, [recoveryScript], {
+      const recovery = await spawnAsync(process.execPath, [recoveryScript], {
         cwd: app,
         encoding: 'utf8',
       });
@@ -451,7 +451,7 @@ console.error('prefix lookup output');`,
       );
     });
 
-    it('runs the project-local vp from a shell without vp on PATH', () => {
+    it('runs the project-local vp from a shell without vp on PATH', async () => {
       const vitePlus = join(root, 'node_modules', 'vite-plus');
       mkdirSync(join(vitePlus, 'bin'), { recursive: true });
       writeFileSync(join(vitePlus, 'package.json'), JSON.stringify({ name: 'vite-plus' }));
@@ -459,7 +459,7 @@ console.error('prefix lookup output');`,
       writeFileSync(join(vitePlus, 'bin', 'vp'), readFileSync(join(bin, 'local-vp.cjs'), 'utf8'));
 
       const { manualCommand } = resolveProjectInstall(root, 'pnpm');
-      const retry = spawnSync(manualCommand, {
+      const retry = await spawnAsync(manualCommand, {
         cwd: root,
         shell: true,
         env: { ...process.env, PATH: [bin, dirname(process.execPath)].join(delimiter) },

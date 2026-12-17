@@ -1,4 +1,3 @@
-import { execFileSync } from 'node:child_process';
 import {
   mkdirSync,
   rmSync,
@@ -15,6 +14,7 @@ import { chromium } from 'playwright';
 import type { Browser, Page } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import { collectBrowserDiagnostics } from '../../../../test/browser-helpers.ts';
+import { execFileAsync } from '../../../../test/child-process.ts';
 import {
   createIsolatedPlayground,
   killChild,
@@ -361,7 +361,7 @@ export const loader = defineHandler(c => {
       'export const loader = () => new Response(null,{status:404});',
     );
     write('routes/api/missing.ts', `export const GET = c => c.text('API missing',404);`);
-    build();
+    await build();
     server = await startBuiltServer();
     base = server.base;
     browser = await launchPagesBrowser();
@@ -376,8 +376,8 @@ export const loader = defineHandler(c => {
       30_000,
     );
   }
-  function build() {
-    execFileSync('vp', ['build'], {
+  async function build() {
+    await execFileAsync('vp', ['build'], {
       cwd: fixture.root,
       stdio: 'pipe',
       timeout: 60_000,
@@ -1190,7 +1190,7 @@ export const loader = defineHandler(c => {
       `import { defineConfig } from 'void/config'; export default defineConfig({target:'node'});`,
     );
     write('public/500.html', '<!doctype html><title>Custom</title><h1>Custom server error</h1>');
-    build();
+    await build();
     server = await startBuiltServer();
     const page = await browser.newPage();
     page.setDefaultTimeout(8000);
@@ -1262,7 +1262,7 @@ export const loader = defineHandler(c => {
       'void.config.ts',
       "import { defineConfig } from 'void/config'; export default defineConfig({target:'node',output:'static'});",
     );
-    execFileSync('vp', ['build'], {
+    await execFileAsync('vp', ['build'], {
       cwd: fixture.root,
       stdio: 'pipe',
       timeout: 60_000,
@@ -1282,7 +1282,7 @@ export const loader = defineHandler(c => {
         'void.config.ts',
         "import { defineConfig } from 'void/config'; export default defineConfig({target:'cloudflare',output:'static'});",
       );
-      execFileSync('vp', ['build'], {
+      await execFileAsync('vp', ['build'], {
         cwd: fixture.root,
         stdio: 'pipe',
         timeout: 60_000,

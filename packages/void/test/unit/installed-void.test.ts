@@ -1,8 +1,8 @@
-import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vite-plus/test';
+import { spawnAsync } from '../../../../test/child-process.ts';
 import { getPackageDir } from '../../src/cli/agents.ts';
 import { assertInstalledVoidMatchesCli } from '../../src/cli/installed-void.ts';
 
@@ -52,12 +52,12 @@ describe('assertInstalledVoidMatchesCli', () => {
     );
   });
 
-  it('reports a declared but uninstalled project package', () => {
+  it('reports a declared but uninstalled project package', async () => {
     project();
     // Vitest resolves missing bare imports through the workspace. Check the
     // missing-package case with Node's actual project-relative resolver.
     const source = new URL('../../src/cli/installed-void.ts', import.meta.url).href;
-    const result = spawnSync(
+    const result = await spawnAsync(
       process.execPath,
       [
         '--input-type=module',

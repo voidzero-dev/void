@@ -1,7 +1,7 @@
-import { execFileSync } from 'node:child_process';
 import { mkdirSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vite-plus/test';
+import { execFileAsync } from '../../../../test/child-process.ts';
 import { createPackageFixtureDir } from '../../../../test/fixture-dir.ts';
 import { analyzeApplicationSync } from '../../src/application-analysis.ts';
 import { readConfig } from '../../src/config.ts';
@@ -612,7 +612,7 @@ ${room.replace('label(message.text)', '[greeting, import.meta.env.VITE_SUFFIX, _
   }, 30_000);
 
   // Each process reads NODE_ENV once, as a test run does.
-  it('builds again when NODE_ENV switches between processes', () => {
+  it('builds again when NODE_ENV switches between processes', async () => {
     writeAction('', '`${import.meta.env.PROD} ${process.env.NODE_ENV}`');
     writeFileSync(
       join(root, 'prod.mjs'),
@@ -625,19 +625,21 @@ try {
 }
 `,
     );
-    const prod = (nodeEnv: string) =>
-      execFileSync(process.execPath, ['prod.mjs'], {
-        cwd: root,
-        env: { ...process.env, NODE_ENV: nodeEnv },
-        encoding: 'utf8',
-      }).trim();
+    const prod = async (nodeEnv: string) =>
+      (
+        await execFileAsync(process.execPath, ['prod.mjs'], {
+          cwd: root,
+          env: { ...process.env, NODE_ENV: nodeEnv },
+          encoding: 'utf8',
+        })
+      ).trim();
 
-    expect([prod('test'), prod('production'), prod('test'), prod('development')]).toEqual([
-      'false test',
-      'true production',
-      'false test',
-      'false development',
-    ]);
+    expect([
+      await prod('test'),
+      await prod('production'),
+      await prod('test'),
+      await prod('development'),
+    ]).toEqual(['false test', 'true production', 'false test', 'false development']);
   }, 90_000);
 
   it('builds again when a package.json imports alias changes', async () => {

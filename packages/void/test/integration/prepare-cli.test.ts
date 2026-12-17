@@ -1,4 +1,3 @@
-import { spawnSync } from 'node:child_process';
 import {
   existsSync,
   mkdirSync,
@@ -12,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vite-plus/test';
+import { spawnAsync } from '../../../../test/child-process.ts';
 
 const PACKAGE_ROOT = join(import.meta.dirname, '..', '..');
 const CLI_ENTRY = join(PACKAGE_ROOT, 'dist', 'cli', 'cli.mjs');
@@ -50,12 +50,12 @@ function createProject(options: { withSources?: boolean; sourceDir?: string } = 
   return root;
 }
 
-function runVoid(
+async function runVoid(
   root: string,
   args: Array<string>,
   input?: string,
-): { stdout: string; stderr: string; status: number } {
-  const res = spawnSync(process.execPath, [CLI_ENTRY, ...args], {
+): Promise<{ stdout: string; stderr: string; status: number }> {
+  const res = await spawnAsync(process.execPath, [CLI_ENTRY, ...args], {
     cwd: root,
     encoding: 'utf8',
     input,
@@ -82,7 +82,7 @@ afterEach(() => {
 it.each([
   ['commonjs', 'env.mts'],
   ['module', 'env.ts'],
-])('builds a %s app with a sourceDir env schema after init', (type, schemaFile) => {
+])('builds a %s app with a sourceDir env schema after init', async (type, schemaFile) => {
   const root = createProject();
   const vite = join(PACKAGE_ROOT, 'node_modules', 'vite');
   mkdirSync(join(root, 'node_modules'));
@@ -116,14 +116,18 @@ it.each([
   }
 
   // Select "No Database Yet" for this existing project.
-  const init = runVoid(root, ['init', '--deploy', 'none', '--no-git'], '\u001b[B'.repeat(3) + '\r');
+  const init = await runVoid(
+    root,
+    ['init', '--deploy', 'none', '--no-git'],
+    '\u001b[B'.repeat(3) + '\r',
+  );
   expect(init.status, init.stdout + init.stderr).toBe(0);
   const envTypes = join(root, '.void', 'env.d.ts');
   rmSync(envTypes, { force: true });
   const buildSource = `import { createBuilder } from 'vite';
 const builder = await createBuilder({});
 await builder.buildApp();`;
-  const build = spawnSync(process.execPath, ['--input-type=module', '--eval', buildSource], {
+  const build = await spawnAsync(process.execPath, ['--input-type=module', '--eval', buildSource], {
     cwd: root,
     encoding: 'utf8',
     timeout: 30_000,
@@ -141,7 +145,7 @@ await builder.buildApp();`;
 });
 
 describe('void prepare (subprocess)', () => {
-  it('generates custom binding types and removes them when switching targets', () => {
+  it('generates custom binding types and removes them when switching targets', async () => {
     const root = createProject();
     const config = {
       cloudflare: {
@@ -149,7 +153,7 @@ describe('void prepare (subprocess)', () => {
       },
     };
     writeFileSync(join(root, 'void.json'), JSON.stringify(config));
-    const first = runVoid(root, ['prepare']);
+    const first = await runVoid(root, ['prepare']);
     expect(first.status, first.stderr).toBe(0);
     expect(existsSync(join(root, '.void/bindings.d.ts'))).toBe(true);
     expect(readFileSync(join(root, '.void/bindings.d.ts'), 'utf8')).toContain(
@@ -159,7 +163,7 @@ describe('void prepare (subprocess)', () => {
       'bindings.d.ts',
     );
     writeFileSync(join(root, 'void.json'), JSON.stringify({ ...config, target: 'node' }));
-    const second = runVoid(root, ['prepare']);
+    const second = await runVoid(root, ['prepare']);
     expect(second.status, second.stderr).toBe(0);
     expect(existsSync(join(root, '.void/bindings.d.ts'))).toBe(false);
     expect(JSON.parse(readFileSync(join(root, '.void/tsconfig.json'), 'utf8')).files).not.toContain(
@@ -167,9 +171,9 @@ describe('void prepare (subprocess)', () => {
     );
   });
 
-  it('generates project-local .void files without starting Vite', () => {
+  it('generates project-local .void files without starting Vite', async () => {
     const root = createProject({ withSources: true });
-    const { stdout, status } = runVoid(root, ['prepare']);
+    const { stdout, status } = await runVoid(root, ['prepare']);
 
     expect(status).toBe(0);
     expect(stdout).toContain('Project codegen is ready');
@@ -200,9 +204,9 @@ describe('void prepare (subprocess)', () => {
     expect(parsedTsconfig.compilerOptions?.paths?.['void/db']).toEqual(['./db.d.ts']);
   });
 
-  it('still prepares tsconfig when no generated source inputs exist', () => {
+  it('still prepares tsconfig when no generated source inputs exist', async () => {
     const root = createProject();
-    const { stdout, status } = runVoid(root, ['prepare']);
+    const { stdout, status } = await runVoid(root, ['prepare']);
 
     expect(status).toBe(0);
     expect(stdout).toContain('.void/tsconfig.json');
@@ -212,12 +216,12 @@ describe('void prepare (subprocess)', () => {
     expect(existsSync(join(root, '.void', 'env.d.ts'))).toBe(false);
   });
 
-  it('writes every file that .void/tsconfig.json lists when queues/ has only helper files', () => {
+  it('writes every file that .void/tsconfig.json lists when queues/ has only helper files', async () => {
     const root = createProject({ withSources: true });
     mkdirSync(join(root, 'queues'));
     writeFileSync(join(root, 'queues', '_shared.ts'), 'export const helper = 1;\n');
 
-    const { status } = runVoid(root, ['prepare']);
+    const { status } = await runVoid(root, ['prepare']);
 
     expect(status).toBe(0);
 
@@ -243,12 +247,12 @@ describe('void prepare (subprocess)', () => {
     );
   });
 
-  it('generates project-local files from sourceDir conventions', () => {
+  it('generates project-local files from sourceDir conventions', async () => {
     const root = createProject({ withSources: true, sourceDir: 'src' });
     mkdirSync(join(root, 'routes', 'api'), { recursive: true });
     writeFileSync(join(root, 'routes', 'api', 'ignored.ts'), 'export const GET = {};\n');
 
-    const { stdout, status } = runVoid(root, ['prepare']);
+    const { stdout, status } = await runVoid(root, ['prepare']);
 
     expect(status).toBe(0);
     expect(stdout).toContain('Project codegen is ready');

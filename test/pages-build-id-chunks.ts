@@ -1,8 +1,8 @@
-import { execSync } from 'node:child_process';
 import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { expect, it } from 'vite-plus/test';
+import { execAsync } from './child-process.ts';
 import { createPackageFixtureDir } from './fixture-dir.ts';
 
 type PagesBuildIdApp = {
@@ -25,7 +25,7 @@ const META = /<meta name="void-pages-build" content="([0-9a-f]{12})">/;
  * with any edit, so it has to reach the browser through the page, never a chunk.
  */
 export function definePagesBuildIdChunksTest(app: PagesBuildIdApp): void {
-  it('keeps client file names across a server-only change, and names the build in the page', () => {
+  it('keeps client file names across a server-only change, and names the build in the page', async () => {
     const root = createPackageFixtureDir(app.packageDir, '__tmp_build_id_');
     try {
       const plugin = pathToFileURL(join(app.packageDir, 'dist/plugin.mjs')).href;
@@ -50,12 +50,12 @@ export const loader = defineHandler(() => ({ greeting: 'first' }));
         writeFileSync(join(root, file), content);
       }
 
-      const first = build(root);
+      const first = await build(root);
       writeFileSync(
         join(root, 'pages/index.server.ts'),
         files['pages/index.server.ts'].replace("'first'", "'second'"),
       );
-      const second = build(root);
+      const second = await build(root);
 
       expect(first.html).toContain('first');
       expect(second.html).toContain('second');
@@ -74,15 +74,15 @@ export const loader = defineHandler(() => ({ greeting: 'first' }));
   }, 240_000);
 }
 
-function build(root: string): {
+async function build(root: string): Promise<{
   build: string;
   html: string;
   files: Array<string>;
   text: Map<string, string>;
-} {
+}> {
   rmSync(join(root, 'dist'), { recursive: true, force: true });
   // The native loader keeps the config's imports in the adapter package scope.
-  execSync('vp build --configLoader native', { cwd: root, stdio: 'pipe' });
+  await execAsync('vp build --configLoader native', { cwd: root, stdio: 'pipe' });
   const client = join(root, 'dist/client');
   const html = readFileSync(join(client, 'index.html'), 'utf8');
   const build = META.exec(html)?.[1];

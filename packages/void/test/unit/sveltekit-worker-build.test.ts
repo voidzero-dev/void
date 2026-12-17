@@ -1,4 +1,3 @@
-import { spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import {
   existsSync,
@@ -21,6 +20,7 @@ import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { createServer as createPgServer } from 'pglite-server';
 import { build } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
+import { spawnAsync } from '../../../../test/child-process.ts';
 import { prepareCfFrameworkBuildOutput } from '../../src/cli/cf-build-output.ts';
 import { bundleEntry } from '../../src/cli/wrapper.ts';
 import { voidPlugin } from '../../src/index.ts';
@@ -214,7 +214,7 @@ export default {
     .map(String)
     .filter((file) => file.endsWith('.js'))
     .map((file) => pathToFileURL(join(output, file)).href);
-  const analyse = spawnSync(
+  const analyse = await spawnAsync(
     process.execPath,
     [
       '--input-type=module',

@@ -1,4 +1,3 @@
-import { execFileSync } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, posix } from 'node:path';
@@ -6,6 +5,7 @@ import type { Browser, Page } from 'playwright';
 import { afterAll, assert, beforeAll, describe, expect, it } from 'vite-plus/test';
 import { renderVoidConfig } from '../packages/void/src/config-write.ts';
 import { readConfig } from '../packages/void/src/config.ts';
+import { execFileAsync } from './child-process.ts';
 import {
   createIsolatedPlayground,
   killChild,
@@ -293,7 +293,7 @@ export const loader = defineHandler((c) => {
       let base = '';
 
       beforeAll(async () => {
-        execFileSync('vp', ['run', 'build'], { cwd: fixture.root, stdio: 'pipe' });
+        await execFileAsync('vp', ['run', 'build'], { cwd: fixture.root, stdio: 'pipe' });
         const server = await startServer(
           (port) => (child = spawnFixtureServer(fixture.root, 'preview', port)),
           30_000,

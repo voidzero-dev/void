@@ -1,8 +1,8 @@
-import { spawnSync } from 'node:child_process';
 import { mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, expect, it } from 'vite-plus/test';
+import { spawnAsync } from '../../../../test/child-process.ts';
 import { createPackageFixtureDir } from '../../../../test/fixture-dir.ts';
 
 const packageRoot = join(import.meta.dirname, '../..');
@@ -59,7 +59,7 @@ it(
   'packages a D1 app without triggers whose tsconfig extends a file outside the app',
   { timeout: 120_000 },
   async () => {
-    const generated = spawnSync(
+    const generated = await spawnAsync(
       process.execPath,
       [join(packageRoot, 'dist/cli/cli.mjs'), 'db', 'generate'],
       { cwd: app, encoding: 'utf8', timeout: 60_000, env: { ...process.env, NO_COLOR: '1' } },

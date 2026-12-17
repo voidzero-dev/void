@@ -1,8 +1,8 @@
-import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type spawn from 'cross-spawn';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
+import { execFileAsync } from '../../../../test/child-process.ts';
 import {
   createIsolatedPlayground,
   killChild,
@@ -72,7 +72,7 @@ export default defineMiddleware(async (c, next) => {
     for (const file of ['asset.js', 'favicon.ico', 'terms.html', 'LICENSE']) {
       writeFileSync(join(fixture.root, 'public', file), 'public file');
     }
-    execFileSync('vp', ['build'], { cwd: fixture.root, stdio: 'pipe', timeout: 60_000 });
+    await execFileAsync('vp', ['build'], { cwd: fixture.root, stdio: 'pipe', timeout: 60_000 });
     for (const mode of ['dev', 'production']) {
       const server = await startServer((port) => {
         const nodeProduction = target === 'node' && mode === 'production';

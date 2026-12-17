@@ -1,4 +1,3 @@
-import { execFileSync } from 'node:child_process';
 import {
   mkdirSync,
   mkdtempSync,
@@ -18,6 +17,7 @@ import { toSlash } from 'pathslash';
 import { createServer, normalizePath } from 'vite';
 import type { Plugin, ResolvedConfig } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
+import { execFileAsync } from '../../../../test/child-process.ts';
 import { bundleEntry } from '../../src/cli/wrapper.ts';
 import {
   findTanStackStartPackage,
@@ -372,7 +372,7 @@ const response = await worker.fetch(new Request("https://example.test/"), { MARK
 process.stdout.write(await response.text());
 `,
     );
-    expect(execFileSync(process.execPath, [runner], { cwd: root, encoding: 'utf8' })).toBe(
+    expect(await execFileAsync(process.execPath, [runner], { cwd: root, encoding: 'utf8' })).toBe(
       'imported passed',
     );
   });
@@ -606,7 +606,9 @@ export default {
           'process.stdout.write(JSON.stringify(await Promise.all(responses.map((response) => response.json()))));\n',
       );
       expect(
-        JSON.parse(execFileSync(process.execPath, [runner], { cwd: root, encoding: 'utf8' })),
+        JSON.parse(
+          await execFileAsync(process.execPath, [runner], { cwd: root, encoding: 'utf8' }),
+        ),
       ).toEqual([
         [1, 1],
         [2, 2],
@@ -687,11 +689,11 @@ export default defineEnv({
   ];
 
   /** Answer each request in a Node process, with a new env object for each, as dev can. */
-  function fetchInNode(
+  async function fetchInNode(
     root: string,
     wrapper: string,
     requests: Array<{ path: string; env?: Record<string, string> }>,
-  ): Array<string> {
+  ): Promise<Array<string>> {
     const path = join(root, '.void', 'run-wrapper.ts');
     writeFileSync(path, wrapper);
     const runner = join(root, 'run.mjs');
@@ -707,7 +709,7 @@ export default defineEnv({
         'process.stdout.write(JSON.stringify(results));\n',
     );
     return JSON.parse(
-      execFileSync(process.execPath, [runner], { cwd: root, encoding: 'utf8' }),
+      await execFileAsync(process.execPath, [runner], { cwd: root, encoding: 'utf8' }),
     ) as Array<string>;
   }
 
@@ -796,7 +798,7 @@ export default {
         ...MISSING_VALUES,
         ...VALID_VALUES.map((request) => ({ ...request, env: VALID_ENV })),
       ];
-      expect(fetchInNode(app.root, app[mode], requests)).toEqual(
+      expect(await fetchInNode(app.root, app[mode], requests)).toEqual(
         requests.map(({ expected }): unknown => expected),
       );
     },

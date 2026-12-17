@@ -1,4 +1,3 @@
-import { execFileSync } from 'node:child_process';
 import {
   existsSync,
   mkdirSync,
@@ -20,6 +19,7 @@ import {
 import { createBuilder, createServer, normalizePath, preview, resolveConfig } from 'vite';
 import type { InlineConfig } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
+import { execFileAsync } from '../../../../test/child-process.ts';
 import { prepareNativeWorkerDeploy } from '../../src/cli/cf-worker-deploy-output.ts';
 import { verifyGeneratedDeployConfig } from '../../src/cli/deploy-artifact-validation.ts';
 import { prepareCfBuildOutput } from '../../src/deploy.ts';
@@ -191,7 +191,7 @@ INSERT INTO users VALUES ('${name}');`,
     ).resolve('wrangler/package.json');
     const wrangler = join(dirname(wranglerPackage), 'bin/wrangler.js');
     const uploadDir = join(root, 'upload');
-    execFileSync(
+    await execFileAsync(
       process.execPath,
       [
         wrangler,

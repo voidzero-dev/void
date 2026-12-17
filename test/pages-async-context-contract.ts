@@ -1,8 +1,8 @@
-import { execFileSync } from 'node:child_process';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
+import { execFileAsync } from './child-process.ts';
 import {
   createIsolatedPlayground,
   killChild,
@@ -159,7 +159,7 @@ export function definePagesAsyncContextContract(fixture: PagesAsyncContextFixtur
     let root: string;
     let cleanup: () => void;
 
-    beforeAll(() => {
+    beforeAll(async () => {
       ({ root, cleanup } = createIsolatedPlayground(
         fileURLToPath(new URL('..', import.meta.url)),
         fixture.playground,
@@ -187,7 +187,7 @@ export default { plugins: [voidPlugin(), ${fixture.plugin.name}()] };
         mkdirSync(dirname(join(root, path)), { recursive: true });
         writeFileSync(join(root, path), contents);
       }
-      execFileSync('vp', ['build'], { cwd: root, stdio: 'pipe' });
+      await execFileAsync('vp', ['build'], { cwd: root, stdio: 'pipe' });
     }, 120_000);
 
     afterAll(() => {

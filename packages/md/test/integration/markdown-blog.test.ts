@@ -1,10 +1,10 @@
-import { execFileSync } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { chromium } from 'playwright';
 import type { Browser, Page } from 'playwright';
 import { describe, expect, it, beforeAll, afterAll } from 'vite-plus/test';
+import { execFileAsync } from '../../../../test/child-process.ts';
 import {
   createIsolatedPlayground,
   killChild,
@@ -309,7 +309,7 @@ describe('markdown-blog playground', () => {
     let child: ChildProcess | undefined;
 
     beforeAll(async () => {
-      execFileSync('vp', ['run', 'build'], { cwd: fixture.root, stdio: 'pipe' });
+      await execFileAsync('vp', ['run', 'build'], { cwd: fixture.root, stdio: 'pipe' });
 
       const server = await startServer(
         (port) => (child = spawnFixtureServer(fixture.root, 'preview', port)),
@@ -392,7 +392,7 @@ describe('markdown-blog under csp', () => {
       configPath,
       readFileSync(configPath, 'utf8').replace("output: 'static',", 'csp: true,'),
     );
-    execFileSync('vp', ['run', 'build'], { cwd: fixture.root, stdio: 'pipe' });
+    await execFileAsync('vp', ['run', 'build'], { cwd: fixture.root, stdio: 'pipe' });
     const server = await startServer(
       (port) => (child = spawnFixtureServer(fixture.root, 'preview', port)),
       20_000,

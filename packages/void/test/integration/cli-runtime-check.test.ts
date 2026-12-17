@@ -1,9 +1,9 @@
-import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
+import { spawnAsync } from '../../../../test/child-process.ts';
 
 const PACKAGE_ROOT = join(import.meta.dirname, '..', '..');
 const CLI_ENTRY = join(PACKAGE_ROOT, 'dist', 'cli', 'cli.mjs');
@@ -21,10 +21,10 @@ afterAll(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
-function runVersion(preloadSource: string) {
+async function runVersion(preloadSource: string) {
   const preload = join(root, 'preload.mjs');
   writeFileSync(preload, preloadSource);
-  return spawnSync(
+  return await spawnAsync(
     process.execPath,
     ['--import', pathToFileURL(preload).href, CLI_ENTRY, '--version'],
     {
@@ -35,15 +35,15 @@ function runVersion(preloadSource: string) {
   );
 }
 
-function runWithVersions(versions: Record<string, string>) {
-  return runVersion(`Object.defineProperty(process, 'versions', {
+async function runWithVersions(versions: Record<string, string>) {
+  return await runVersion(`Object.defineProperty(process, 'versions', {
     value: { ...process.versions, ...${JSON.stringify(versions)} },
   });`);
 }
 
 describe('void runtime check (built bin)', () => {
-  it('stops on an unsupported Node before the CLI loads', () => {
-    const result = runWithVersions({ node: '22.23.4' });
+  it('stops on an unsupported Node before the CLI loads', async () => {
+    const result = await runWithVersions({ node: '22.23.4' });
 
     expect(result.status).toBe(1);
     expect(result.stderr).toBe(
@@ -56,16 +56,16 @@ describe('void runtime check (built bin)', () => {
     expect(result.stdout).toBe('');
   });
 
-  it('stops on Bun below the minimum', () => {
-    const result = runWithVersions({ bun: '1.3.14', node: '24.3.0' });
+  it('stops on Bun below the minimum', async () => {
+    const result = await runWithVersions({ bun: '1.3.14', node: '24.3.0' });
 
     expect(result.status).toBe(1);
     expect(result.stderr).toContain('void: Bun 1.4.0 or later is required. Found Bun 1.3.14');
     expect(result.stdout).toBe('');
   });
 
-  it('prints the version without loading Vite', () => {
-    const result = runVersion(`import { registerHooks } from 'node:module';
+  it('prints the version without loading Vite', async () => {
+    const result = await runVersion(`import { registerHooks } from 'node:module';
       registerHooks({
         resolve(specifier, context, nextResolve) {
           if (specifier === 'vite') throw new Error('Loading Vite for --version');

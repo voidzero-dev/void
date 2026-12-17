@@ -1,10 +1,10 @@
-import { spawnSync } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { appendFileSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import type { Browser, Page } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
+import { spawnAsync } from './child-process.ts';
 import {
   createIsolatedPlayground,
   killChild,
@@ -129,7 +129,10 @@ export function defineCspStarterContract({ framework, aboutPage }: CspStarterFra
 
     beforeAll(async () => {
       if (mode === 'preview') {
-        const build = spawnSync('vp', ['run', 'build'], { cwd: fixture.root, encoding: 'utf8' });
+        const build = await spawnAsync('vp', ['run', 'build'], {
+          cwd: fixture.root,
+          encoding: 'utf8',
+        });
         buildOutput = `${build.stdout}${build.stderr}`;
         expect(build.status, buildOutput).toBe(0);
       }

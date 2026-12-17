@@ -1,9 +1,9 @@
-import { execSync } from 'node:child_process';
 import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { expect, it } from 'vite-plus/test';
 import { waitForIslandsHydrated } from './browser-helpers.ts';
+import { execAsync } from './child-process.ts';
 import { createPackageFixtureDir } from './fixture-dir.ts';
 import { killChild, spawnTestServer, startServer } from './integration-helpers.ts';
 import type { StartedServer } from './integration-helpers.ts';
@@ -33,10 +33,10 @@ type PagesFirstLoadApp = {
  * of files instead of one chunk per combination of pages.
  */
 export function definePagesFirstLoadChunksTest(app: PagesFirstLoadApp): void {
-  it('groups what the first page loads into vendor, shell and common files', () => {
+  it('groups what the first page loads into vendor, shell and common files', async () => {
     const root = createFixture(app);
     try {
-      const out = build(root);
+      const out = await build(root);
       const groupScripts = (name: string) =>
         out.files.filter((file) => file.startsWith(`${name}-`) && file.endsWith('.js'));
       expect(groupScripts('vendor')).toHaveLength(1);
@@ -120,7 +120,7 @@ export function definePagesFirstLoadChunksTest(app: PagesFirstLoadApp): void {
       let server: StartedServer | undefined;
       const browser = await launchPagesBrowser();
       try {
-        const out = build(root);
+        const out = await build(root);
         if (!extraConfig) {
           const home = out.page('index');
           expect(out.files.filter((file) => /^vendor-.*\.js$/.test(file))).toHaveLength(1);
@@ -177,13 +177,13 @@ export function definePagesFirstLoadChunksTest(app: PagesFirstLoadApp): void {
     240_000,
   );
 
-  it('leaves the output to the app when it sets codeSplitting', () => {
+  it('leaves the output to the app when it sets codeSplitting', async () => {
     const root = createFixture(
       app,
       `build: { rolldownOptions: { output: { codeSplitting: true } } }`,
     );
     try {
-      const out = build(root);
+      const out = await build(root);
       expect(out.files.filter((file) => /^(vendor|shell|common)-/.test(file))).toEqual([]);
     } finally {
       rmSync(root, { recursive: true, force: true });
@@ -247,9 +247,9 @@ type ViteManifestChunk = {
   dynamicImports?: Array<string>;
 };
 
-function build(root: string) {
+async function build(root: string) {
   // The native loader keeps the config's imports in the adapter package scope.
-  execSync('vp build --configLoader native', { cwd: root, stdio: 'pipe' });
+  await execAsync('vp build --configLoader native', { cwd: root, stdio: 'pipe' });
   const client = join(root, 'dist/client');
   const assets = join(client, 'assets');
   const manifest = JSON.parse(readFileSync(join(client, '.vite/manifest.json'), 'utf8')) as Record<

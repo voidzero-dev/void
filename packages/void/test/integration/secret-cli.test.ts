@@ -1,9 +1,9 @@
-import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, expect, it } from 'vite-plus/test';
+import { spawnAsync } from '../../../../test/child-process.ts';
 
 const packageRoot = join(import.meta.dirname, '../..');
 const cliEntry = join(packageRoot, 'dist/cli/cli.mjs');
@@ -16,7 +16,7 @@ afterEach(() => {
   }
 });
 
-it.each(['', 'true'])('rejects secret sync with closed stdin and CI=%s', (ci) => {
+it.each(['', 'true'])('rejects secret sync with closed stdin and CI=%s', async (ci) => {
   const root = mkdtempSync(join(tmpdir(), 'void-secret-cli-'));
   roots.push(root);
   mkdirSync(join(root, '.void'));
@@ -34,7 +34,7 @@ it.each(['', 'true'])('rejects secret sync with closed stdin and CI=%s', (ci) =>
   const file = join(root, 'production.env');
   writeFileSync(file, 'API_TOKEN=test-secret-value\n');
 
-  const result = spawnSync(process.execPath, [cliEntry, 'secret', 'sync', file], {
+  const result = await spawnAsync(process.execPath, [cliEntry, 'secret', 'sync', file], {
     cwd: root,
     input: '',
     encoding: 'utf8',

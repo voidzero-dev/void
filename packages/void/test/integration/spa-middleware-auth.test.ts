@@ -1,8 +1,8 @@
-import { execSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type spawn from 'cross-spawn';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vite-plus/test';
+import { execAsync } from '../../../../test/child-process.ts';
 import {
   createIsolatedPlayground,
   killChild,
@@ -197,13 +197,13 @@ afterEach(async () => {
 });
 
 describe('SPA asset routing policy', () => {
-  it('keeps API-only projects on static SPA fallback while routing API requests to the worker', () => {
+  it('keeps API-only projects on static SPA fallback while routing API requests to the worker', async () => {
     saveVoidConfig();
     disableMiddlewareDir();
     writeStaleCloudflareConfig();
     rmSync(dist, { recursive: true, force: true });
 
-    execSync('vp build', { cwd: playground.root, stdio: 'pipe' });
+    await execAsync('vp build', { cwd: playground.root, stdio: 'pipe' });
 
     const assetConfig = readBuiltAssetConfig();
     expect(assetConfig.not_found_handling).toBe('single-page-application');
@@ -232,7 +232,7 @@ describe('SPA asset routing policy', () => {
     const buildEnv = { ...process.env };
     delete buildEnv.VOID_DEPLOY_PROJECT_ID;
     delete buildEnv.VOID_DEPLOY_BUILD;
-    execSync('vp build', {
+    await execAsync('vp build', {
       cwd: playground.root,
       stdio: 'pipe',
       env: buildEnv,

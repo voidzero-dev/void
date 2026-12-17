@@ -1,4 +1,3 @@
-import { execFileSync } from 'node:child_process';
 import {
   existsSync,
   mkdirSync,
@@ -11,6 +10,7 @@ import {
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vite-plus/test';
+import { execFileAsync } from '../../../../test/child-process.ts';
 import { packageFixturePath } from '../../../../test/fixture-dir.ts';
 import { generateVoidAuthDrizzleSchema } from '../../src/auth/drizzle.ts';
 import { getDeploySchemaDriftMessage, hasDeploySchemaDrift } from '../../src/cli/deploy-drift.ts';
@@ -34,10 +34,10 @@ describe('hasDeploySchemaDrift', { timeout: driftTestTimeout }, () => {
     }
   });
 
-  it('returns false when schema and migrations are already in sync', () => {
+  it('returns false when schema and migrations are already in sync', async () => {
     const root = createTempApp();
     writeSqliteSchema(root);
-    generateMigrations(root);
+    await generateMigrations(root);
 
     const before = snapshotDir(join(root, 'db', 'migrations'));
 
@@ -46,10 +46,10 @@ describe('hasDeploySchemaDrift', { timeout: driftTestTimeout }, () => {
     expect(existsSync(join(root, '.void', 'deploy-drift-check'))).toBe(false);
   });
 
-  it('returns true for schema drift without mutating db/migrations', () => {
+  it('returns true for schema drift without mutating db/migrations', async () => {
     const root = createTempApp();
     writeSqliteSchema(root);
-    generateMigrations(root);
+    await generateMigrations(root);
 
     const migrationsDir = join(root, 'db', 'migrations');
     const before = snapshotDir(migrationsDir);
@@ -64,11 +64,11 @@ describe('hasDeploySchemaDrift', { timeout: driftTestTimeout }, () => {
     );
   });
 
-  it('keeps generated Better Auth tables in the deploy drift check', () => {
+  it('keeps generated Better Auth tables in the deploy drift check', async () => {
     const root = createTempApp();
     writeSqliteSchema(root);
     writeAuthSchema(root);
-    generateMigrations(root, { includeAuth: true });
+    await generateMigrations(root, { includeAuth: true });
 
     expect(hasDeploySchemaDrift(root, 'sqlite')).toBe(false);
     expect(existsSync(join(root, '.void', 'deploy-drift-check'))).toBe(false);
@@ -83,7 +83,7 @@ describe('hasDeploySchemaDrift', { timeout: driftTestTimeout }, () => {
         compilerOptions: { paths: { '@auth-schema': ['./.void/better-auth-schema.ts'] } },
       },
     ],
-  ])('resolves @auth-schema when the app tsconfig %s', (_, tsconfig) => {
+  ])('resolves @auth-schema when the app tsconfig %s', async (_, tsconfig) => {
     const root = createTempApp();
     writeAuthSchema(root);
     writeFileSync(
@@ -101,15 +101,15 @@ describe('hasDeploySchemaDrift', { timeout: driftTestTimeout }, () => {
     );
     writeFileSync(join(root, 'tsconfig.json'), JSON.stringify(tsconfig));
     ensureProjectTsconfig(root);
-    generateMigrations(root, { includeAuth: true });
+    await generateMigrations(root, { includeAuth: true });
 
     expect(hasDeploySchemaDrift(root, 'sqlite')).toBe(false);
   });
 
-  it('checks auth-only migration history without requiring an application schema', () => {
+  it('checks auth-only migration history without requiring an application schema', async () => {
     const root = createTempApp();
     writeAuthSchema(root);
-    generateMigrations(root, { includeAuth: true });
+    await generateMigrations(root, { includeAuth: true });
 
     expect(hasDeploySchemaDrift(root, 'sqlite')).toBe(false);
 
@@ -127,7 +127,7 @@ describe('hasDeploySchemaDrift', { timeout: driftTestTimeout }, () => {
     }).replace('"void/schema-d1"', '"drizzle-orm/sqlite-core"');
     writeFileSync(join(outDir, 'better-auth-schema.ts'), generated);
 
-    generateMigrations(root, { includeAuth: true });
+    await generateMigrations(root, { includeAuth: true });
 
     const migrations = collectMigrations(join(root, 'db', 'migrations'));
     expect(migrations).toHaveLength(1);
@@ -137,7 +137,7 @@ describe('hasDeploySchemaDrift', { timeout: driftTestTimeout }, () => {
     expect(hasDeploySchemaDrift(root, 'sqlite')).toBe(false);
   });
 
-  it('loads the schema for drizzle-kit and for triggers without any wrangler auth credential', () => {
+  it('loads the schema for drizzle-kit and for triggers without any wrangler auth credential', async () => {
     const root = createTempApp();
     const leakFile = join(root, 'leaked-env.json');
     // drizzle-kit and the trigger probe each import the user's schema module, so this side
@@ -164,7 +164,7 @@ describe('hasDeploySchemaDrift', { timeout: driftTestTimeout }, () => {
     );
 
     // With the tables in sync, the check goes on to load the schema's triggers too.
-    generateMigrations(root);
+    await generateMigrations(root);
     rmSync(leakFile);
 
     const saved: Record<string, string | undefined> = {};
@@ -291,12 +291,15 @@ function writeAuthSchema(root: string, options?: { includeDisplayName?: boolean 
   );
 }
 
-function generateMigrations(root: string, options?: { includeAuth?: boolean }): void {
+async function generateMigrations(
+  root: string,
+  options?: { includeAuth?: boolean },
+): Promise<void> {
   const authSchemaPath = join(root, '.void', 'better-auth-schema.ts');
   const configPath = writeDrizzleConfig(root, ':memory:', 'sqlite', {
     additionalSchemas: options?.includeAuth ? [authSchemaPath] : undefined,
   });
-  execFileSync(process.execPath, [drizzleKitBin, 'generate', '--config', configPath], {
+  await execFileAsync(process.execPath, [drizzleKitBin, 'generate', '--config', configPath], {
     cwd: root,
     stdio: 'pipe',
   });

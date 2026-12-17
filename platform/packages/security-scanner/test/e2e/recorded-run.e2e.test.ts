@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { rootCertificates } from 'node:tls';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, test } from 'vite-plus/test';
+import { spawnAsync } from '../../../../../test/child-process.ts';
 import { buildTar } from '../helpers/tar.ts';
 
 const PACKAGE = fileURLToPath(new URL('../../', import.meta.url));
@@ -101,7 +102,7 @@ type LogEntry = {
 const containers: Array<string> = [];
 
 /** What the controller does, with Docker in its place: setup as root, then the runner. */
-function recordedRun(image: string, engine: string, model: string) {
+async function recordedRun(image: string, engine: string, model: string) {
   const name = `void-scanner-e2e-${engine}-${process.pid}`;
   docker(['rm', '-f', name]);
   const e2e = `${import.meta.dirname}:/e2e:ro`;
@@ -130,7 +131,7 @@ function recordedRun(image: string, engine: string, model: string) {
     if (sh('root', 'cat /var/log/fake-model.jsonl').stdout?.toString().includes('listening')) {
       break;
     }
-    spawnSync('sleep', ['0.2']);
+    await spawnAsync('sleep', ['0.2']);
   }
   const runner = `node /opt/void-scanner/runner.mjs --stdin-tar --model-base-url http://127.0.0.1:${PORT}`;
   const run = docker(
@@ -162,7 +163,7 @@ function recordedRun(image: string, engine: string, model: string) {
 }
 
 function expectLockedRun(
-  result: ReturnType<typeof recordedRun>,
+  result: Awaited<ReturnType<typeof recordedRun>>,
   api: string,
   allowed: Array<string>,
 ) {
@@ -196,8 +197,8 @@ function expectLockedRun(
 }
 
 describe.runIf(enabled)('scanner images: recorded run (Docker, no network, fake model)', () => {
-  beforeAll(() => {
-    const pack = spawnSync(`${PACKAGE}node_modules/.bin/vp`, ['pack'], {
+  beforeAll(async () => {
+    const pack = await spawnAsync(`${PACKAGE}node_modules/.bin/vp`, ['pack'], {
       cwd: PACKAGE,
       timeout: 120_000,
     });
@@ -223,11 +224,11 @@ describe.runIf(enabled)('scanner images: recorded run (Docker, no network, fake 
 
   test(
     'Engine A: the Agent SDK reports the seeded bug with only Read, Glob and Grep',
-    () => {
+    async () => {
       // StructuredOutput hands the report back. DeferredToolPlaceholder is a name the CLI
       // always lists; calling it fails with "No such tool available" (spike S2).
       expectLockedRun(
-        recordedRun(IMAGES.claude, 'agent_sdk', 'anthropic/claude-sonnet-5.5'),
+        await recordedRun(IMAGES.claude, 'agent_sdk', 'anthropic/claude-sonnet-5.5'),
         'messages',
         ['Read', 'Glob', 'Grep', 'StructuredOutput', 'DeferredToolPlaceholder'],
       );
@@ -237,16 +238,20 @@ describe.runIf(enabled)('scanner images: recorded run (Docker, no network, fake 
 
   test(
     'Engine C: Codex reports the seeded bug with only the void-scan tools',
-    () => {
+    async () => {
       // The functions.* entries come with any MCP server and cannot run commands (spike S3).
-      expectLockedRun(recordedRun(IMAGES.codex, 'codex_sdk', 'openai/gpt-6.1-terra'), 'responses', [
-        ...['read_file', 'list_files', 'grep', 'submit_findings'].map(
-          (tool) => `mcp__void_scan.${tool}`,
-        ),
-        ...['list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource'].map(
-          (tool) => `functions.${tool}`,
-        ),
-      ]);
+      expectLockedRun(
+        await recordedRun(IMAGES.codex, 'codex_sdk', 'openai/gpt-6.1-terra'),
+        'responses',
+        [
+          ...['read_file', 'list_files', 'grep', 'submit_findings'].map(
+            (tool) => `mcp__void_scan.${tool}`,
+          ),
+          ...['list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource'].map(
+            (tool) => `functions.${tool}`,
+          ),
+        ],
+      );
     },
     RUN_TIMEOUT_MS,
   );

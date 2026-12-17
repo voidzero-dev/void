@@ -1,8 +1,8 @@
-import { spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, expect, it } from 'vite-plus/test';
+import { spawnAsync } from '../../../../test/child-process.ts';
 import { createPackageFixtureDir } from '../../../../test/fixture-dir.ts';
 import { resolveLocalD1Target } from '../../src/local-d1.ts';
 
@@ -19,8 +19,8 @@ beforeEach(() => {
 
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
-function push() {
-  const result = spawnSync(
+async function push() {
+  const result = await spawnAsync(
     process.execPath,
     [join(packageRoot, 'dist/cli/cli.mjs'), 'db', 'push'],
     {
@@ -36,7 +36,7 @@ function push() {
 const posts = (extra = '') => `import { sqliteTable, integer, text } from 'void/schema-d1';
 export const posts = sqliteTable('posts', { id: integer('id').primaryKey()${extra} });`;
 
-it('updates an app declaring the default Wrangler journal name across repeated pushes', () => {
+it('updates an app declaring the default Wrangler journal name across repeated pushes', async () => {
   writeFileSync(join(root, 'db/schema.ts'), "export * from './schema/models';");
   const models = join(root, 'db/schema/models.ts');
   const history = `
@@ -45,9 +45,9 @@ appendFileSync('schema-loads.txt', 'x');
 const prefix = 'd1_';
 export const history = sqliteTable(prefix + 'migrations', { id: integer('id').primaryKey() });`;
   writeFileSync(models, posts() + history);
-  push();
+  await push();
   writeFileSync(models, posts(", note: text('note')") + history);
-  push();
+  await push();
   // Each push loads the schema once in drizzle-kit, which reuses that load for its table
   // filter, and once to read the schema's triggers.
   expect(readFileSync(join(root, 'schema-loads.txt'), 'utf8')).toBe('xxxx');
@@ -61,7 +61,7 @@ export const history = sqliteTable(prefix + 'migrations', { id: integer('id').pr
   ).toContain('note');
 });
 
-it('protects recovery tables and the selected binding’s literal journal name', () => {
+it('protects recovery tables and the selected binding’s literal journal name', async () => {
   writeFileSync(
     join(root, 'wrangler.jsonc'),
     JSON.stringify({
@@ -72,7 +72,7 @@ it('protects recovery tables and the selected binding’s literal journal name',
     }),
   );
   writeFileSync(join(root, 'db/schema/posts.ts'), posts());
-  push();
+  await push();
   using db = new DatabaseSync(resolveLocalD1Target(root).databasePath);
   const protectedTables = [
     '_void_migrations',
@@ -84,7 +84,7 @@ it('protects recovery tables and the selected binding’s literal journal name',
   for (const table of [...protectedTables, 'history1']) {
     db.exec(`CREATE TABLE "${table}" (id INTEGER PRIMARY KEY)`);
   }
-  push();
+  await push();
   expect(
     db
       .prepare("SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name")

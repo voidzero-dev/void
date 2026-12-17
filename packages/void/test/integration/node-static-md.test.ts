@@ -1,7 +1,7 @@
-import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
+import { execFileAsync } from '../../../../test/child-process.ts';
 import { createIsolatedPlayground } from '../../../../test/integration-helpers.ts';
 import type { IsolatedPlayground } from '../../../../test/integration-helpers.ts';
 
@@ -14,10 +14,10 @@ let fixture: IsolatedPlayground;
 let DIST: string;
 
 describe('playground/node-static-md build (Markdown-only, target: node, output: static)', () => {
-  beforeAll(() => {
+  beforeAll(async () => {
     fixture = createIsolatedPlayground(ROOT, PLAYGROUND);
     DIST = join(fixture.root, 'dist');
-    execFileSync('vp', ['run', 'build'], { cwd: fixture.root, stdio: 'pipe' });
+    await execFileAsync('vp', ['run', 'build'], { cwd: fixture.root, stdio: 'pipe' });
   });
 
   afterAll(() => {

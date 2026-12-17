@@ -1,4 +1,3 @@
-import { spawnSync } from 'node:child_process';
 import {
   mkdirSync,
   mkdtempSync,
@@ -12,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
+import { spawnAsync } from '../../../../test/child-process.ts';
 import { killChild, spawnTestServer, startServer } from '../../../../test/integration-helpers.ts';
 import type { StartedServer } from '../../../../test/integration-helpers.ts';
 
@@ -70,7 +70,7 @@ for (const mode of ['dev', 'production'] as const) {
     beforeAll(async () => {
       root = createApp();
       if (mode === 'production') {
-        const build = spawnSync(process.execPath, [vp, 'build'], {
+        const build = await spawnAsync(process.execPath, [vp, 'build'], {
           cwd: root,
           encoding: 'utf8',
           timeout: 90_000,
@@ -174,7 +174,7 @@ globalThis.__accessIdentityResult = {
       join(root, 'vite.config.mjs'),
       "import { voidPlugin } from 'void'; export default { build: { modulePreload: { polyfill: false } }, plugins: [voidPlugin()] };",
     );
-    const build = spawnSync(process.execPath, [vp, 'build'], {
+    const build = await spawnAsync(process.execPath, [vp, 'build'], {
       cwd: root,
       encoding: 'utf8',
       timeout: 90_000,
@@ -211,7 +211,7 @@ describe('the root void entry outside Vite', () => {
     }
   });
 
-  it('typechecks the documented import', () => {
+  it('typechecks the documented import', async () => {
     writeFileSync(
       join(root, 'consumer.ts'),
       `import { defineHandler, getAccessIdentity, ValidationError, type AccessIdentity } from 'void';
@@ -239,7 +239,7 @@ export const GET = defineHandler((c) => {
         files: ['consumer.ts'],
       }),
     );
-    const typecheck = spawnSync(
+    const typecheck = await spawnAsync(
       process.execPath,
       [join(packageRoot, '../../node_modules/tsrs/bin/tsrs'), '--project', root],
       { encoding: 'utf8' },
@@ -247,8 +247,8 @@ export const GET = defineHandler((c) => {
     expect(typecheck.status, typecheck.stdout + typecheck.stderr).toBe(0);
   });
 
-  it('loads it from the built package root', () => {
-    const load = spawnSync(
+  it('loads it from the built package root', async () => {
+    const load = await spawnAsync(
       process.execPath,
       [
         '--input-type=module',

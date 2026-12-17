@@ -1,4 +1,3 @@
-import { execFileSync } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { EventEmitter } from 'node:events';
@@ -9,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vite-plus/test';
+import { execFileAsync } from '../../../../../test/child-process.ts';
 
 // Claim a PRIVATE work dir before the agent module is imported anywhere in this
 // file — `WORK_DIR` is read once, at import. build-manager.test.ts wipes and
@@ -884,7 +884,7 @@ describe('build-agent source download, real stream + tar', () => {
     // "truncated" first response would carry the whole archive and the test would
     // prove nothing about a partial stream.
     writeFileSync(join(fixtureRoot, 'acme-site-deadbeef', 'big.bin'), randomBytes(2 * 1024 * 1024));
-    execFileSync('tar', [
+    await execFileAsync('tar', [
       'czf',
       join(fixtureRoot, 'src.tgz'),
       '-C',

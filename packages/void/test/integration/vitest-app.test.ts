@@ -1,9 +1,9 @@
-import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import spawn from 'cross-spawn';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
+import { execFileAsync } from '../../../../test/child-process.ts';
 import { createIsolatedPlayground } from '../../../../test/integration-helpers.ts';
 import type { IsolatedPlayground } from '../../../../test/integration-helpers.ts';
 
@@ -177,12 +177,12 @@ it('serves the home page and the health route', async () => {
 });
 `,
     );
-    execFileSync('vp', ['build'], { cwd: root, env: appTestEnv, stdio: 'pipe' });
+    await execFileAsync('vp', ['build'], { cwd: root, env: appTestEnv, stdio: 'pipe' });
     writeFileSync(
       join(root, 'tsconfig.test.json'),
       JSON.stringify({ extends: './tsconfig.json', include: ['tests/app.test.ts'] }),
     );
-    execFileSync(
+    await execFileAsync(
       process.execPath,
       [join(repository, 'node_modules/tsrs/bin/tsrs'), '--project', 'tsconfig.test.json'],
       { cwd: root, env: appTestEnv, stdio: 'pipe' },

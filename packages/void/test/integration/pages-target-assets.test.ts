@@ -1,9 +1,9 @@
-import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import spawn from 'cross-spawn';
 import { chromium } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
+import { execFileAsync } from '../../../../test/child-process.ts';
 import {
   createIsolatedPlayground,
   killChild,
@@ -79,7 +79,7 @@ export default function Home() {
       writeFileSync(join(root, 'pages/layout.css'), 'nav { outline-offset: 13px; }');
       mkdirSync(join(root, 'public'));
       writeFileSync(join(root, 'public/health.txt'), 'public asset');
-      execFileSync('vp', ['build'], { cwd: root, stdio: 'pipe' });
+      await execFileAsync('vp', ['build'], { cwd: root, stdio: 'pipe' });
       const server = await startServer((port) => {
         child = spawnTestServer(command, [...args, 'dist/ssr/index.js'], {
           cwd: root,

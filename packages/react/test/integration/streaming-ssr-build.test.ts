@@ -1,8 +1,8 @@
-import { execSync } from 'node:child_process';
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { expect, it } from 'vite-plus/test';
+import { execAsync } from '../../../../test/child-process.ts';
 import { createPackageFixtureDir } from '../../../../test/integration-helpers.ts';
 
 const packageDir = join(import.meta.dirname, '../..');
@@ -15,7 +15,7 @@ function workerBundleText(root: string): string {
     .join('\n');
 }
 
-it('bundles only the streaming React renderer into a production Worker', () => {
+it('bundles only the streaming React renderer into a production Worker', async () => {
   const root = createPackageFixtureDir(packageDir, '__tmp_streaming_ssr_');
   try {
     const plugin = pathToFileURL(join(packageDir, 'dist/plugin.mjs')).href;
@@ -34,7 +34,7 @@ export default defineConfig({ worker: { compatibility_date: '2026-02-24' } });
       mkdirSync(dirname(join(root, file)), { recursive: true });
       writeFileSync(join(root, file), content);
     }
-    execSync('vp build --configLoader native', { cwd: root, stdio: 'pipe' });
+    await execAsync('vp build --configLoader native', { cwd: root, stdio: 'pipe' });
     const bundle = workerBundleText(root);
     expect(bundle.includes('renderToReadableStream')).toBe(true);
     expect(bundle.includes('renderToStaticMarkup'), 'legacy renderer in the Worker').toBe(false);

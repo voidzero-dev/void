@@ -1,9 +1,9 @@
-import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, expect, it } from 'vite-plus/test';
+import { spawnAsync } from '../../../../test/child-process.ts';
 import { generateRouteTypes } from '../../src/codegen/route-types.ts';
 import type { PageDefinition } from '../../src/pages/types.ts';
 import type { ScanResult } from '../../src/router/scan.ts';
@@ -37,7 +37,7 @@ function page(pattern: string): PageDefinition {
 }
 
 /** Type-checks `check.ts` against the routes generated for `servers` (page path to source). */
-function typecheck(servers: Record<string, string>, check: Array<string>) {
+async function typecheck(servers: Record<string, string>, check: Array<string>) {
   const root = mkdtempSync(join(tmpdir(), 'void-page-client-props-types-'));
   roots.push(root);
   const { dts } = generateRouteTypes(
@@ -92,7 +92,7 @@ function typecheck(servers: Record<string, string>, check: Array<string>) {
     dirname(createRequire(import.meta.url).resolve('tsrs/package.json')),
     'bin/tsrs',
   );
-  const result = spawnSync(process.execPath, [tsrs, '-p', join(root, 'tsconfig.json')], {
+  const result = await spawnAsync(process.execPath, [tsrs, '-p', join(root, 'tsconfig.json')], {
     encoding: 'utf8',
     cwd: root,
   });
@@ -163,7 +163,7 @@ const deferredChecks = (path: string) => {
   ];
 };
 
-it('takes a promise for deferred props typed with void or any adapter, and only for those', () => {
+it('takes a promise for deferred props typed with void or any adapter, and only for those', async () => {
   const sources = {
     '/core': 'void',
     '/react': '@void/react',
@@ -171,7 +171,7 @@ it('takes a promise for deferred props typed with void or any adapter, and only 
     '/svelte': '@void/svelte',
     '/solid': '@void/solid',
   };
-  const result = typecheck(
+  const result = await typecheck(
     Object.fromEntries(
       Object.entries(sources).map(([path, source]) => [path, deferredLoader(source)]),
     ),
@@ -181,8 +181,8 @@ it('takes a promise for deferred props typed with void or any adapter, and only 
   expect(result.status).toBe(0);
 });
 
-it('keeps the type of a plain prop shaped like a deferred state', () => {
-  const result = typecheck(
+it('keeps the type of a plain prop shaped like a deferred state', async () => {
+  const result = await typecheck(
     {
       '/status': [
         "import { defineHandler } from 'void';",
@@ -205,8 +205,8 @@ it('keeps the type of a plain prop shaped like a deferred state', () => {
   expect(result.status).toBe(0);
 });
 
-it('keeps the type of any, unknown and index-signature props', () => {
-  const result = typecheck(
+it('keeps the type of any, unknown and index-signature props', async () => {
+  const result = await typecheck(
     {
       '/loose': [
         "import { defineHandler } from 'void';",
@@ -242,8 +242,8 @@ it('keeps the type of any, unknown and index-signature props', () => {
   expect(result.status).toBe(0);
 });
 
-it('reads the props of a loader not wrapped in defineHandler()', () => {
-  const result = typecheck(
+it('reads the props of a loader not wrapped in defineHandler()', async () => {
+  const result = await typecheck(
     {
       '/declaration': 'export async function loader() {\n  return { count: 24 };\n}\n',
       '/arrow': [

@@ -1,4 +1,3 @@
-import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import {
   existsSync,
@@ -16,6 +15,7 @@ import { PGlite } from '@electric-sql/pglite';
 import type spawn from 'cross-spawn';
 import { createServer } from 'pglite-server';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
+import { execFileAsync } from '../../../../test/child-process.ts';
 import {
   createIsolatedPlayground,
   killChild,
@@ -372,7 +372,7 @@ export default defineScheduled(async () => {});
     // Stop dev so the build and preview run on their own.
     await killChild(dev.child);
     child = undefined;
-    execFileSync(
+    await execFileAsync(
       process.execPath,
       [join(playground.root, 'node_modules/astro/bin/astro.mjs'), 'build'],
       {
@@ -417,7 +417,7 @@ describe('playground/astro build', () => {
     VOID_INSPECTOR_PORT: 'false',
   });
 
-  beforeAll(() => {
+  beforeAll(async () => {
     playground = createIsolatedPlayground(ROOT, PLAYGROUND);
     const root = playground.root;
     writeFileSync(
@@ -458,7 +458,7 @@ export const GET = () =>
   });
 `,
     );
-    execFileSync(process.execPath, [astro(), 'build'], {
+    await execFileAsync(process.execPath, [astro(), 'build'], {
       cwd: root,
       stdio: 'pipe',
       env: { ...env(), ...SHELL_ENV, VITE_ORIGIN: ORIGIN, VITE_OVERRIDDEN: ORIGIN },

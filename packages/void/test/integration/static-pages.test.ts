@@ -1,8 +1,8 @@
-import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vite-plus/test';
+import { execFileAsync } from '../../../../test/child-process.ts';
 import { createIsolatedPlayground } from '../../../../test/integration-helpers.ts';
 import type { IsolatedPlayground } from '../../../../test/integration-helpers.ts';
 import { GENERATED_ASSET_HEADERS_MARKER } from '../../src/asset-worker-bypass.ts';
@@ -28,7 +28,7 @@ function removeWranglerConfig(root: string) {
 vi.mock('../../src/cli/void-home.ts', () => import('../helpers/temp-void-home.ts'));
 isolateVoidHome();
 
-it('prerenders all 12 pages with a shared rate limit of three', () => {
+it('prerenders all 12 pages with a shared rate limit of three', async () => {
   const { root, cleanup } = createIsolatedPlayground(ROOT, PLAYGROUND);
   onTestFinished(cleanup);
   removeWranglerConfig(root);
@@ -70,7 +70,7 @@ export default defineMiddleware(async (c, next) => {
 `,
   );
 
-  execFileSync('vp', ['build'], { cwd: root, stdio: 'pipe' });
+  await execFileAsync('vp', ['build'], { cwd: root, stdio: 'pipe' });
 
   for (const { slug } of pages) {
     expect(readFileSync(join(root, `dist/client/${slug}.html`), 'utf8')).toContain(
@@ -158,11 +158,11 @@ export const loader = defineHandler(async () => ({
 });
 
 describe('playground/static-pages build (output: static)', () => {
-  beforeAll(() => {
+  beforeAll(async () => {
     fixture = createIsolatedPlayground(ROOT, PLAYGROUND);
     DIST = join(fixture.root, 'dist');
     removeWranglerConfig(fixture.root);
-    execFileSync('vp', ['run', 'build'], { cwd: fixture.root, stdio: 'pipe' });
+    await execFileAsync('vp', ['run', 'build'], { cwd: fixture.root, stdio: 'pipe' });
   });
 
   afterAll(() => {

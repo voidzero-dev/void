@@ -1,8 +1,8 @@
-import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type spawn from 'cross-spawn';
 import { afterEach, expect, it } from 'vite-plus/test';
+import { execFileAsync } from '../../../../test/child-process.ts';
 import {
   createIsolatedPlayground,
   killChild,
@@ -104,13 +104,17 @@ export const GET = async () => Response.json({
   );
 }
 
-it('prepares a fresh app whose auth hooks lazily import the generated schema', () => {
+it('prepares a fresh app whose auth hooks lazily import the generated schema', async () => {
   freshAuthApp();
-  execFileSync(process.execPath, [join(repository, 'packages/void/dist/cli/cli.mjs'), 'prepare'], {
-    cwd: fixture.root,
-    stdio: 'pipe',
-    timeout: 30_000,
-  });
+  await execFileAsync(
+    process.execPath,
+    [join(repository, 'packages/void/dist/cli/cli.mjs'), 'prepare'],
+    {
+      cwd: fixture.root,
+      stdio: 'pipe',
+      timeout: 30_000,
+    },
+  );
   expect(readFileSync(join(fixture.root, '.void/better-auth-schema.ts'), 'utf8')).toContain(
     '"nickname"',
   );

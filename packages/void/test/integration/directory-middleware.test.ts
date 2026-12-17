@@ -1,8 +1,8 @@
-import { execFileSync } from 'node:child_process';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { createServer } from 'vite';
 import { describe, expect, it, vi } from 'vite-plus/test';
+import { execFileAsync } from '../../../../test/child-process.ts';
 import {
   collectServerOutput,
   createIsolatedPlayground,
@@ -82,7 +82,7 @@ it('applies and removes directory middleware in a running watch build', async ()
       await vi.waitFor(() => expect(output().slice(offset)).toMatch(/built in [\d.]+(?:ms|s)\./), {
         timeout: 10_000,
       });
-      const actual = execFileSync(
+      const actual = await execFileAsync(
         process.execPath,
         [
           '--input-type=module',

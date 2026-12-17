@@ -1,10 +1,10 @@
-import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
+import { spawnAsync } from '../../../../test/child-process.ts';
 import { killChild, spawnTestServer, startServer } from '../../../../test/integration-helpers.ts';
 import type { StartedServer } from '../../../../test/integration-helpers.ts';
 
@@ -99,8 +99,13 @@ export default defineWebSocket({
   return root;
 }
 
-function run(cwd: string, entry: string, args: Array<string>, env: NodeJS.ProcessEnv = {}): void {
-  const result = spawnSync(process.execPath, [entry, ...args], {
+async function run(
+  cwd: string,
+  entry: string,
+  args: Array<string>,
+  env: NodeJS.ProcessEnv = {},
+): Promise<void> {
+  const result = await spawnAsync(process.execPath, [entry, ...args], {
     cwd,
     encoding: 'utf8',
     timeout: 90_000,
@@ -154,8 +159,8 @@ function describeApp(mode: 'dev' | 'production') {
     beforeAll(async () => {
       root = createApp();
       if (mode === 'production') {
-        run(root, cli, ['db', 'push']);
-        run(root, vp, ['build'], { NODE_ENV: 'production' });
+        await run(root, cli, ['db', 'push']);
+        await run(root, vp, ['build'], { NODE_ENV: 'production' });
       }
       server = await startServer(
         (port) =>

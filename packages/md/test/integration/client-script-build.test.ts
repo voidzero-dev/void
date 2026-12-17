@@ -9,7 +9,7 @@ import { waitForIslandsHydrated } from '../../../../test/browser-helpers.ts';
 import { buildIslandApp } from '../../../../test/island-css-build.ts';
 
 it('runs client scripts in a production build with no .island. file in pages/', async () => {
-  const build = buildIslandApp({
+  const build = await buildIslandApp({
     packageDir: join(import.meta.dirname, '../../../react'),
     pluginName: 'voidReact',
     files: {

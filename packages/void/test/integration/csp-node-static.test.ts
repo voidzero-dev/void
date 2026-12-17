@@ -1,8 +1,8 @@
-import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type spawn from 'cross-spawn';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
+import { execFileAsync } from '../../../../test/child-process.ts';
 import {
   createIsolatedPlayground,
   killChild,
@@ -37,7 +37,7 @@ describe('csp on a Node build', () => {
     );
     mkdirSync(join(root, 'public'), { recursive: true });
     writeFileSync(join(root, 'public/static.html'), STATIC_HTML);
-    execFileSync('vp', ['build'], { cwd: root, stdio: 'pipe' });
+    await execFileAsync('vp', ['build'], { cwd: root, stdio: 'pipe' });
     const server = await startServer((port) => {
       child = spawnTestServer(process.execPath, ['dist/ssr/index.js'], {
         cwd: root,

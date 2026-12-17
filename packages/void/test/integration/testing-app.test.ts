@@ -1,10 +1,11 @@
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { getWorkerConfigPath } from '@cloudflare/build-output-utils';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vite-plus/test';
+import { execFileAsync } from '../../../../test/child-process.ts';
 import { createPackageFixtureDir } from '../../../../test/fixture-dir.ts';
 import { createIsolatedPlayground } from '../../../../test/integration-helpers.ts';
 import { createTestApp } from '../../src/testing/index.ts';
@@ -23,7 +24,7 @@ function project(files: Record<string, string>) {
   return root;
 }
 
-function buildProject(files: Record<string, string>, env: Record<string, string> = {}) {
+async function buildProject(files: Record<string, string>, env: Record<string, string> = {}) {
   const root = project({
     'package.json': '{"name":"test-app","type":"module"}',
     'vite.config.ts':
@@ -32,7 +33,11 @@ function buildProject(files: Record<string, string>, env: Record<string, string>
   });
   mkdirSync(join(root, 'node_modules'));
   symlinkSync(packageRoot, join(root, 'node_modules/void'), 'junction');
-  execFileSync('vp', ['build'], { cwd: root, stdio: 'pipe', env: { ...process.env, ...env } });
+  await execFileAsync('vp', ['build'], {
+    cwd: root,
+    stdio: 'pipe',
+    env: { ...process.env, ...env },
+  });
   return root;
 }
 
@@ -54,7 +59,7 @@ describe('createTestApp build requirements', () => {
   });
 
   it('asks for a new build when the sources need a database the build lacks', async () => {
-    const root = buildProject({ 'routes/index.ts': 'export const GET = c => c.text("ok");' });
+    const root = await buildProject({ 'routes/index.ts': 'export const GET = c => c.text("ok");' });
     mkdirSync(join(root, 'db/migrations'), { recursive: true });
     writeFileSync(join(root, 'db/migrations/0001_notes.sql'), 'CREATE TABLE notes (title TEXT);');
     await expect(createTestApp({ root })).rejects.toThrow(
@@ -81,7 +86,7 @@ describe('createTestApp build requirements', () => {
     try {
       mkdirSync(join(root, 'routes'));
       writeFileSync(join(root, 'routes/ping.ts'), 'export const GET = c => c.text("pong");');
-      execFileSync('vp', ['build'], { cwd: root, stdio: 'pipe' });
+      await execFileAsync('vp', ['build'], { cwd: root, stdio: 'pipe' });
       await using app = await createTestApp({ root });
       expect(await (await app.fetch('/')).text()).toContain('This is the static pages playground.');
       expect(await (await app.fetch('/ping')).text()).toBe('pong');
@@ -104,7 +109,7 @@ describe('createTestApp build requirements', () => {
         `import { defineEnv, string } from 'void/env';
          export default defineEnv({ QUEUE_RESERVED: string().default("reserved") });`,
       );
-      execFileSync('vp', ['build'], { cwd: root, stdio: 'pipe' });
+      await execFileAsync('vp', ['build'], { cwd: root, stdio: 'pipe' });
       await using app = await createTestApp({ root });
       const users = await app.fetch('/users');
       expect(users.status, JSON.stringify(app.logs)).toBe(200);
@@ -129,7 +134,7 @@ describe('Hyperdrive in a built Worker', () => {
       { binding: 'HYPERDRIVE', id: 'a'.repeat(32) },
       { binding: 'LOCAL', id: 'b'.repeat(32), localConnectionString: url('test') },
     ];
-    const root = buildProject({
+    const root = await buildProject({
       'void.config.ts': `export default ${JSON.stringify({ database: 'pg', cloudflare: { hyperdrive } })};`,
       'routes/index.ts': 'export const GET = c => c.text("ok");',
     });
@@ -147,7 +152,7 @@ describe('Hyperdrive in a built Worker', () => {
 
 describe('Artifacts in a built Worker', () => {
   it('creates, forks, clones and deletes local repositories without credentials', async () => {
-    const root = buildProject({
+    const root = await buildProject({
       'void.config.ts': `export default ${JSON.stringify({
         cloudflare: { artifacts: [{ binding: 'ARTIFACTS', namespace: 'default' }] },
       })};`,
@@ -196,8 +201,8 @@ describe('the built Worker', () => {
   const vars = { TEST_KEY: 'test', LIMIT: 7, ENABLED: true, LABEL: 'override' };
   const directories = () => readdirSync(temp).filter((name) => name.startsWith('void-test-app-'));
 
-  beforeAll(() => {
-    root = buildProject(
+  beforeAll(async () => {
+    root = await buildProject(
       {
         'void.config.ts': `export default {
         auth: { providers: ['email'] },

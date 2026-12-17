@@ -37,7 +37,7 @@ import Probe from ${JSON.stringify(join(root, 'src/Probe.svelte').replaceAll('\\
 });
 
 it('hydrates the original DOM in Svelte layout and Markdown islands', async () => {
-  const build = buildIslandApp({
+  const build = await buildIslandApp({
     packageDir: join(import.meta.dirname, '../..'),
     pluginName: 'voidSvelte',
     files,

@@ -1,7 +1,7 @@
-import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vite-plus/test';
+import { spawnAsync } from '../../../../test/child-process.ts';
 import { createIsolatedPlayground } from '../../../../test/integration-helpers.ts';
 import type { IsolatedPlayground } from '../../../../test/integration-helpers.ts';
 import { generateBindingTypes } from '../../src/codegen/binding-types.ts';
@@ -35,7 +35,7 @@ describe('generated env types in a consumer project', () => {
       ' next to wrangler types output',
       'declare global { namespace Cloudflare { interface Env { ASSETS: Fetcher } } }\n',
     ],
-  ])('types schema keys and ASSETS on both env and handler c.env%s', (_, wranglerTypes) => {
+  ])('types schema keys and ASSETS on both env and handler c.env%s', async (_, wranglerTypes) => {
     // This nested fixture resolves the workspace's installed void package just
     // as a consumer does, while keeping its source out of the playground routes.
     const root = mkdtempSync(join(playground.root, '.tmp-env-types-'));
@@ -107,7 +107,7 @@ describe('generated env types in a consumer project', () => {
       }),
     );
 
-    const result = spawnSync(
+    const result = await spawnAsync(
       process.execPath,
       [join(workspaceRoot, 'node_modules/tsrs/bin/tsrs'), '--project', root],
       { encoding: 'utf8' },

@@ -1,4 +1,3 @@
-import { execFileSync } from 'node:child_process';
 import {
   existsSync,
   mkdirSync,
@@ -13,6 +12,7 @@ import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { toSlash } from 'pathslash';
 import { describe, it, expect, beforeEach, afterEach } from 'vite-plus/test';
+import { execFileAsync } from '../../../../test/child-process.ts';
 import { packageFixturePath } from '../../../../test/fixture-dir.ts';
 import { generateVoidAuthDrizzleSchema } from '../../src/auth/drizzle.ts';
 import { validateAuthMigrationSchema } from '../../src/cli/deploy-migrations.ts';
@@ -240,21 +240,21 @@ describe(
       rmSync(root, { recursive: true, force: true });
     });
 
-    function generate(dialect: 'sqlite' | 'postgresql', additionalSchemas?: Array<string>) {
+    async function generate(dialect: 'sqlite' | 'postgresql', additionalSchemas?: Array<string>) {
       const configPath = writeDrizzleConfig(
         root,
         dialect === 'sqlite' ? ':memory:' : 'postgresql://dummy',
         dialect,
         { additionalSchemas },
       );
-      execFileSync(process.execPath, [drizzleKitBin, 'generate', '--config', configPath], {
+      await execFileAsync(process.execPath, [drizzleKitBin, 'generate', '--config', configPath], {
         cwd: root,
         stdio: 'pipe',
       });
       return collectMigrations(join(root, 'db', 'migrations'));
     }
 
-    it('names PostgreSQL columns without a name in snake_case', () => {
+    it('names PostgreSQL columns without a name in snake_case', async () => {
       writeFileSync(
         join(root, 'void.json'),
         JSON.stringify({ database: { dialect: 'pg', casing: 'snake_case' } }),
@@ -271,7 +271,7 @@ describe(
         ].join('\n'),
       );
 
-      const [migration] = generate('postgresql');
+      const [migration] = await generate('postgresql');
 
       expect(migration.sql).toContain('"created_at" timestamp NOT NULL');
       expect(migration.sql).not.toContain('createdAt');
@@ -303,7 +303,7 @@ describe(
         ),
       );
 
-      const migrations = generate('sqlite', [authSchema]);
+      const migrations = await generate('sqlite', [authSchema]);
 
       expect(migrations).toHaveLength(1);
       expect(migrations[0].sql).toContain('`created_at` integer NOT NULL');

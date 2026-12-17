@@ -1,4 +1,3 @@
-import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -6,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import type { CloudflareOperation } from '@void/deploy-cloudflare';
 import type { SpinnerResult } from '@voidzero-dev/vite-plus-prompts';
 import { afterAll, describe, expect, it, vi } from 'vite-plus/test';
+import { spawnAsync } from '../../../../test/child-process.ts';
 import { cloudflareOperationTimeoutMs } from '../../src/cli/cloudflare-operation-timeout.ts';
 import { createCloudflareProcessRunner } from '../../src/cli/cloudflare-process.ts';
 import { withDeployEstimate } from '../../src/cli/deploy-progress.ts';
@@ -214,7 +214,7 @@ setTimeout(() => {}, 10_000);
       );
       const markers = [join(directory, 'interrupted-1'), join(directory, 'interrupted-2')];
       const subprocess = fileURLToPath(new URL('../../src/cli/subprocess.ts', import.meta.url));
-      const result = spawnSync(process.execPath, [script, subprocess, ...markers], {
+      const result = await spawnAsync(process.execPath, [script, subprocess, ...markers], {
         encoding: 'utf8',
         timeout: 10_000,
       });

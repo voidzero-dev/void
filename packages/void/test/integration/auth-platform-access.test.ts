@@ -1,9 +1,9 @@
-import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
+import { spawnAsync } from '../../../../test/child-process.ts';
 import { killChild, spawnTestServer, startServer } from '../../../../test/integration-helpers.ts';
 import type { StartedServer } from '../../../../test/integration-helpers.ts';
 
@@ -174,8 +174,13 @@ function dispatched(email: string, name?: string): Record<string, string> {
   };
 }
 
-function run(cwd: string, entry: string, args: Array<string>, env: NodeJS.ProcessEnv = {}): void {
-  const result = spawnSync(process.execPath, [entry, ...args], {
+async function run(
+  cwd: string,
+  entry: string,
+  args: Array<string>,
+  env: NodeJS.ProcessEnv = {},
+): Promise<void> {
+  const result = await spawnAsync(process.execPath, [entry, ...args], {
     cwd,
     encoding: 'utf8',
     timeout: 90_000,
@@ -184,11 +189,11 @@ function run(cwd: string, entry: string, args: Array<string>, env: NodeJS.Proces
   expect(result.status, result.stdout + result.stderr).toBe(0);
 }
 
-function build(root: string): void {
+async function build(root: string): Promise<void> {
   // The preview reads the local D1 database, which needs the auth tables first.
-  run(root, cli, ['db', 'push']);
+  await run(root, cli, ['db', 'push']);
   // Set for the build too: a production build must ignore it.
-  run(root, vp, ['build'], { NODE_ENV: 'production', VOID_DEV_ACCESS_EMAIL });
+  await run(root, vp, ['build'], { NODE_ENV: 'production', VOID_DEV_ACCESS_EMAIL });
 }
 
 function serve(root: string, mode: 'dev' | 'production', env: NodeJS.ProcessEnv = {}) {
@@ -221,7 +226,7 @@ function startApp(
   beforeAll(async () => {
     state.root = createApp(fixture);
     if (mode === 'production') {
-      build(state.root);
+      await build(state.root);
     }
     state.server = await serve(state.root, mode, env);
   }, 150_000);
@@ -539,7 +544,7 @@ describe('an Access user getting back in once the project is public (production)
   it('resets the password Access never gave them, then signs in to the same account', async () => {
     const root = createApp();
     state.root = root;
-    build(root);
+    await build(root);
     state.server = await serve(root, 'production');
 
     // Protected: Access creates the user, who has no password.
@@ -578,7 +583,7 @@ export default defineAuth(({ defaults }) => ({
 }));
 `,
     );
-    build(root);
+    await build(root);
     state.server = await serve(root, 'production');
 
     // Public: requests carry no Access identity.

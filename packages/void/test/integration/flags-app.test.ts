@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import {
@@ -19,6 +19,7 @@ import { setFlagValue } from '@void/deploy-cloudflare/flags';
 import type { FlagInput } from 'miniflare';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { expect, it, onTestFinished } from 'vite-plus/test';
+import { spawnAsync } from '../../../../test/child-process.ts';
 import { killChild, startServer } from '../../../../test/integration-helpers.ts';
 import { envContext } from '../../src/runtime/env/raw.ts';
 import { defineFlags } from '../../src/runtime/flags/index.ts';
@@ -76,8 +77,13 @@ async function serve(root: string, command: 'dev' | 'preview', env: NodeJS.Proce
   return started;
 }
 
-function run(root: string, entry: string, command: string, env: NodeJS.ProcessEnv = {}): void {
-  const result = spawnSync(process.execPath, [entry, command], {
+async function run(
+  root: string,
+  entry: string,
+  command: string,
+  env: NodeJS.ProcessEnv = {},
+): Promise<void> {
+  const result = await spawnAsync(process.execPath, [entry, command], {
     cwd: root,
     encoding: 'utf8',
     timeout: 40_000,
@@ -155,7 +161,7 @@ it('uses the opted-in proxy in native dev and keeps authored KV and preview fall
   await killChild(dev.child);
 
   const beforePreview = calls.length;
-  run(root, vite, 'build', { ...env, NODE_ENV: 'development' });
+  await run(root, vite, 'build', { ...env, NODE_ENV: 'development' });
   const preview = await serve(root, 'preview', env);
   expect(await (await fetch(preview.base)).text()).toBe('false:authored:light');
   expect(calls).toHaveLength(beforePreview);
@@ -165,9 +171,9 @@ it('includes dev-only types in dev and prepare and filters them out of productio
   const root = app(false, true);
   const bindings = join(root, '.void/bindings.d.ts');
   const types = join(root, '.void/tsconfig.json');
-  run(root, cli, 'prepare');
+  await run(root, cli, 'prepare');
   expect(readFileSync(bindings, 'utf8')).toContain('"FLAGS"?: Flagship;');
-  run(root, vite, 'build');
+  await run(root, vite, 'build');
   expect(existsSync(bindings)).toBe(false);
   expect(JSON.parse(readFileSync(types, 'utf8')).files).not.toContain('bindings.d.ts');
   const dev = await serve(root, 'dev');

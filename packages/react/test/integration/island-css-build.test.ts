@@ -40,8 +40,8 @@ export default function BadgePage() { return <Badge />; }`,
   },
 });
 
-it('builds island pages without CSS or JavaScript with no stylesheet, script or client runtime', () => {
-  const build = buildIslandApp({
+it('builds island pages without CSS or JavaScript with no stylesheet, script or client runtime', async () => {
+  const build = await buildIslandApp({
     packageDir,
     pluginName: 'voidReact',
     files: {

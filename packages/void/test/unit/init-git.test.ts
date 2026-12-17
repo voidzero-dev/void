@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CANCEL_SYMBOL, cancel, confirm, log } from '@voidzero-dev/vite-plus-prompts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import { spawnAsync } from '../../../../test/child-process.ts';
 import { initialCommitCommand, setupGit } from '../../src/cli/init-git.ts';
 
 vi.mock('node:child_process', async (importOriginal) => {
@@ -62,13 +63,19 @@ describe('init Git setup', () => {
     expect(spawnSync).toHaveBeenCalledTimes(1);
     expect(existsSync(join(root, '.git'))).toBe(true);
     expect(
-      spawnSync('git', ['symbolic-ref', '--short', 'HEAD'], {
-        cwd: root,
-        encoding: 'utf8',
-      }).stdout.trim(),
+      (
+        await spawnAsync('git', ['symbolic-ref', '--short', 'HEAD'], {
+          cwd: root,
+          encoding: 'utf8',
+        })
+      ).stdout.trim(),
     ).toBe('custom-default');
-    expect(spawnSync('git', ['rev-parse', '--verify', 'HEAD'], { cwd: root }).status).not.toBe(0);
-    expect(spawnSync('git', ['ls-files'], { cwd: root, encoding: 'utf8' }).stdout).toBe('');
+    expect(
+      (await spawnAsync('git', ['rev-parse', '--verify', 'HEAD'], { cwd: root })).status,
+    ).not.toBe(0);
+    expect((await spawnAsync('git', ['ls-files'], { cwd: root, encoding: 'utf8' })).stdout).toBe(
+      '',
+    );
   });
 
   it.each(['decline', 'no-git', 'CI', 'non-TTY'])('skips initialization for %s', async (reason) => {
