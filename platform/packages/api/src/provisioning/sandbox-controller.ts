@@ -1,4 +1,4 @@
-import { and, asc, eq, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import type { SandboxConcurrencyCounter } from '../sandbox-concurrency-counter.ts';
@@ -48,8 +48,10 @@ export function isManagedSandbox(manifest: DeployManifest | null | undefined): b
 }
 
 /**
- * Project status notice while the outbound network policy refuses a deployment's Sandboxes:
- * its controller predates admission protocol 4 and does not report internet access.
+ * Project status notice while the outbound network policy refuses the live
+ * deployment's Sandboxes: deployments from before admission protocol 4 run a
+ * controller that doesn't report internet access until the next deploy
+ * updates it.
  */
 export function sandboxRedeployWarning(
   env: Readonly<{ PLATFORM_OUTBOUND_POLICY?: 'on' }>,
@@ -61,6 +63,225 @@ export function sandboxRedeployWarning(
   return isManagedSandbox(JSON.parse(deployment.manifest ?? 'null') as DeployManifest | null)
     ? 'Sandboxes in the live deployment are refused while this platform turns off Sandbox internet access. Redeploy the project to start them again.'
     : null;
+}
+
+/** The deployment whose controller serves `deployment`: the project's, or its own before them. */
+export function sandboxControllerDeploymentId(
+  deployment: Readonly<{ id: string; manifest: DeployManifest | null }>,
+): string {
+  return deployment.manifest?.sandbox?.runtime?.controller ?? deployment.id;
+}
+
+/**
+ * Returns the deployment whose controller serves the project, recording it on
+ * first use. A project that already runs a managed Sandbox keeps its live
+ * deployment's controller, with its running sandboxes and Durable Object state;
+ * otherwise this deployment's controller becomes the project's.
+ */
+export async function claimProjectSandboxController(
+  db: Db,
+  projectId: string,
+  deploymentId: string,
+): Promise<string> {
+  const [project] = await db
+    .select({
+      controller: projects.sandbox_controller_deployment_id,
+      activeId: projects.active_deployment_id,
+    })
+    .from(projects)
+    .where(eq(projects.id, projectId))
+    .limit(1);
+  if (!project) {
+    throw new Error('Project not found.');
+  }
+  if (project.controller) {
+    return project.controller;
+  }
+  let claim = deploymentId;
+  if (project.activeId) {
+    const [active] = await db
+      .select({
+        id: deployments.id,
+        manifest: deployments.manifest,
+        admissionProtocol: deployments.admission_protocol,
+      })
+      .from(deployments)
+      .where(and(eq(deployments.id, project.activeId), eq(deployments.project_id, projectId)))
+      .limit(1);
+    const manifest = active?.manifest ? (JSON.parse(active.manifest) as DeployManifest) : null;
+    const runtime = manifest?.sandbox?.runtime as { cleanupComplete?: unknown } | undefined;
+    if (
+      active &&
+      active.admissionProtocol >= 3 &&
+      isManagedSandbox(manifest) &&
+      runtime?.cleanupComplete !== true
+    ) {
+      claim = sandboxControllerDeploymentId({ id: active.id, manifest });
+    }
+  }
+  await db
+    .update(projects)
+    .set({ sandbox_controller_deployment_id: claim })
+    .where(and(eq(projects.id, projectId), isNull(projects.sandbox_controller_deployment_id)));
+  const [claimed] = await db
+    .select({ controller: projects.sandbox_controller_deployment_id })
+    .from(projects)
+    .where(eq(projects.id, projectId))
+    .limit(1);
+  if (!claimed?.controller) {
+    throw new Error('Project Sandbox controller was not recorded.');
+  }
+  return claimed.controller;
+}
+
+/** The container application keeps the name its controller's deployment gave it. */
+async function controllerContainerName(
+  db: Db,
+  projectId: string,
+  controller: string,
+  own: NonNullable<DeployManifest['sandbox']> | undefined,
+): Promise<string> {
+  if (own) {
+    return own.containerName;
+  }
+  const [origin] = await db
+    .select({ manifest: deployments.manifest })
+    .from(deployments)
+    .where(and(eq(deployments.id, controller), eq(deployments.project_id, projectId)))
+    .limit(1);
+  const manifest = origin?.manifest ? (JSON.parse(origin.manifest) as DeployManifest) : null;
+  if (!manifest?.sandbox) {
+    throw new Error('The project Sandbox controller has no deployment manifest.');
+  }
+  return manifest.sandbox.containerName;
+}
+
+/**
+ * Provisions the project's controller for a deployment and returns the
+ * deployment id that names it. The container application keeps the name it
+ * was created with, even when a later deployment renames its container.
+ */
+export async function provisionProjectSandboxController(input: {
+  accountId: string;
+  apiToken: string;
+  apiService: string;
+  counters: SandboxCounterNamespace;
+  db: Db;
+  projectId: string;
+  deploymentId: string;
+  userId: string;
+  slug: string;
+  sandbox: NonNullable<DeployManifest['sandbox']>;
+}): Promise<string> {
+  const controller = await claimProjectSandboxController(
+    input.db,
+    input.projectId,
+    input.deploymentId,
+  );
+  const containerName = await controllerContainerName(
+    input.db,
+    input.projectId,
+    controller,
+    input.deploymentId === controller ? input.sandbox : undefined,
+  );
+  // A platform rolled back to a release without per-project controllers
+  // deletes this one and marks its cleanup done. Provisioning may create it
+  // again, so project deletion must find it.
+  await input.db
+    .update(deployments)
+    .set({
+      manifest: sql`jsonb_set(${deployments.manifest}::jsonb, '{sandbox,runtime,cleanupComplete}', 'false'::jsonb)::text`,
+    })
+    .where(
+      and(
+        eq(deployments.id, controller),
+        sql`${deployments.manifest}::jsonb #>> '{sandbox,runtime,cleanupComplete}' = 'true'`,
+      ),
+    );
+  await provisionSandboxController({
+    accountId: input.accountId,
+    apiToken: input.apiToken,
+    apiService: input.apiService,
+    counters: input.counters,
+    identity: {
+      projectId: input.projectId,
+      deploymentId: controller,
+      userId: input.userId,
+      slug: input.slug,
+    },
+    sandbox: { ...input.sandbox, containerName },
+  });
+  return controller;
+}
+
+/**
+ * Points the project's controller at `deployment`'s image and instance type
+ * when that deployment uses it, as after a rollback or a failed deploy.
+ * Returns false for a deployment that has its own, older controller.
+ */
+export async function restoreProjectSandboxController(
+  env: Pick<
+    ApiEnv['Bindings'],
+    'CF_ACCOUNT_ID' | 'CF_API_TOKEN' | 'SANDBOX_CONTROL_SERVICE' | 'SANDBOX_CONCURRENCY_COUNTER'
+  >,
+  db: Db,
+  project: Readonly<{
+    id: string;
+    user_id: string;
+    slug: string;
+    sandbox_controller_deployment_id: string | null;
+  }>,
+  deployment: Readonly<{ id: string; manifest: DeployManifest | null }>,
+): Promise<boolean> {
+  const sandbox = deployment.manifest?.sandbox;
+  if (
+    !sandbox ||
+    !project.sandbox_controller_deployment_id ||
+    sandboxControllerDeploymentId(deployment) !== project.sandbox_controller_deployment_id
+  ) {
+    return false;
+  }
+  await provisionProjectSandboxController({
+    accountId: env.CF_ACCOUNT_ID,
+    apiToken: env.CF_API_TOKEN,
+    apiService: env.SANDBOX_CONTROL_SERVICE ?? 'void-api',
+    counters: env.SANDBOX_CONCURRENCY_COUNTER,
+    db,
+    projectId: project.id,
+    deploymentId: deployment.id,
+    userId: project.user_id,
+    slug: project.slug,
+    sandbox,
+  });
+  return true;
+}
+
+/**
+ * Points the project's controller back at its live deployment's image, after
+ * a deployment that moved it at upload failed, was canceled or was abandoned.
+ */
+export async function restoreLiveProjectSandboxController(
+  env: Parameters<typeof restoreProjectSandboxController>[0],
+  db: Db,
+  project: Parameters<typeof restoreProjectSandboxController>[2] &
+    Readonly<{ status: string; active_deployment_id: string | null }>,
+): Promise<void> {
+  if (project.status !== 'active' || !project.active_deployment_id) {
+    return;
+  }
+  const [active] = await db
+    .select({ id: deployments.id, manifest: deployments.manifest })
+    .from(deployments)
+    .where(
+      and(eq(deployments.id, project.active_deployment_id), eq(deployments.project_id, project.id)),
+    )
+    .limit(1);
+  if (active) {
+    await restoreProjectSandboxController(env, db, project, {
+      id: active.id,
+      manifest: active.manifest ? (JSON.parse(active.manifest) as DeployManifest) : null,
+    });
+  }
 }
 
 export async function assertManagedSandboxEntitlement(
@@ -152,37 +373,35 @@ function controllerTextBindings(
   };
 }
 
-function assertConfiguration(
+/** Whether the controller already runs this source, image, instance type and identity. */
+function configurationMatches(
   settings: WorkerSettings,
-  identity: SandboxControllerIdentity,
   apiService: string,
   expectedText: Record<string, string>,
-): void {
-  assertOwnership(settings, identity.projectId, identity.deploymentId);
-  for (const [name, value] of Object.entries(expectedText)) {
-    if (plainTextBinding(settings, name) !== value) {
-      throw new Error(`Sandbox controller binding ${name} differs from this deployment.`);
-    }
-  }
+): boolean {
   // Cloudflare does not return service binding `props` from `/settings`. The
-  // plain-text bindings checked above come from the same upload as the props.
+  // plain-text bindings checked here come from the same upload as the props.
   const control = settings.bindings.find(
     (binding) => binding.type === 'service' && binding.name === '__VOID_SANDBOX_CONTROL',
   );
-  if (control?.service !== apiService || control.entrypoint !== 'SandboxControl') {
-    throw new Error('Sandbox controller authority binding differs from this deployment.');
-  }
-  namespaceId(settings);
+  return (
+    Object.entries(expectedText).every(
+      ([name, value]) => plainTextBinding(settings, name) === value,
+    ) &&
+    control?.service === apiService &&
+    control.entrypoint === 'SandboxControl'
+  );
 }
 
 export async function provisionSandboxController(input: {
   accountId: string;
   apiToken: string;
   apiService: string;
+  counters: SandboxCounterNamespace;
   identity: SandboxControllerIdentity;
   sandbox: NonNullable<DeployManifest['sandbox']>;
 }): Promise<void> {
-  const { accountId, apiToken, apiService, identity, sandbox } = input;
+  const { accountId, apiToken, apiService, counters, identity, sandbox } = input;
   const workerName = sandboxControllerWorkerName(identity.projectId, identity.deploymentId);
   const source = getSandboxControllerSource();
   const digest = Array.from(
@@ -198,14 +417,22 @@ export async function provisionSandboxController(input: {
   const applicationName = perDeployContainerApplicationName(
     identity.projectId,
     identity.deploymentId,
-    sandbox.containerName ?? 'void-sandbox-v1',
+    sandbox.containerName,
   );
   let settings = await readSettings(accountId, apiToken, workerName);
   if (settings) {
-    assertConfiguration(settings, identity, apiService, expectedText);
+    assertOwnership(settings, identity.projectId, identity.deploymentId);
   }
-  await prepareContainerImage(accountId, apiToken, sandbox.image);
-  if (!settings) {
+  // One controller serves every deployment of the project, so a deploy that
+  // changes nothing leaves it, and its running sandboxes, alone. A new source,
+  // image, instance type or owner updates it in place; Durable Objects keep
+  // their storage, and running containers restart.
+  if (!settings || !configurationMatches(settings, apiService, expectedText)) {
+    if (settings) {
+      await releasePreviousOwnerCapacity(counters, settings, identity);
+    }
+    await prepareContainerImage(accountId, apiToken, sandbox.image);
+    const create = !settings;
     const form = new FormData();
     const metadata = {
       main_module: 'index.js',
@@ -233,7 +460,9 @@ export async function provisionSandboxController(input: {
           ...expectedText,
         }).map(([name, text]) => ({ type: 'plain_text', name, text })),
       ],
-      migrations: { new_tag: 'v1', steps: [{ new_sqlite_classes: [CONTROLLER_CLASS] }] },
+      ...(create
+        ? { migrations: { new_tag: 'v1', steps: [{ new_sqlite_classes: [CONTROLLER_CLASS] }] } }
+        : {}),
       containers: [
         {
           class_name: CONTROLLER_CLASS,
@@ -250,7 +479,10 @@ export async function provisionSandboxController(input: {
     );
     const response = await fetch(workerUrl(accountId, workerName), {
       method: 'PUT',
-      headers: { Authorization: `Bearer ${apiToken}`, 'If-None-Match': '*' },
+      headers: {
+        Authorization: `Bearer ${apiToken}`,
+        ...(create ? { 'If-None-Match': '*' } : {}),
+      },
       body: form,
       // Covers the error body read too. A timed-out upload may still land; the
       // next attempt finds it through its settings.
@@ -265,7 +497,12 @@ export async function provisionSandboxController(input: {
     if (!settings) {
       throw new Error('Sandbox controller was not visible after upload. Retry the deployment.');
     }
-    assertConfiguration(settings, identity, apiService, expectedText);
+    assertOwnership(settings, identity.projectId, identity.deploymentId);
+    if (!configurationMatches(settings, apiService, expectedText)) {
+      throw new Error(
+        'Sandbox controller configuration differs after upload. Retry the deployment.',
+      );
+    }
   }
   await cfFetch(`${workerUrl(accountId, workerName)}/subdomain`, apiToken, {
     method: 'POST',
@@ -283,30 +520,130 @@ export async function provisionSandboxController(input: {
   }
 }
 
+/**
+ * A run's stop releases its slot in the counter of the account the controller
+ * was bound to when the run started. Before the controller is bound to a new
+ * owner, as after an ownership transfer, the previous owner's slots for it are
+ * released: their runs' stops would reach the new owner's counter, and the
+ * previous owner's would hold them forever. Those runs are denied at their
+ * next heartbeat, and the upload that follows restarts every container.
+ */
+async function releasePreviousOwnerCapacity(
+  counters: SandboxCounterNamespace,
+  settings: WorkerSettings,
+  identity: SandboxControllerIdentity,
+): Promise<void> {
+  const previous = plainTextBinding(settings, '__VOID_USER_ID');
+  if (!previous || previous === identity.userId) {
+    return;
+  }
+  const counter = counters.get(counters.idFromName(`account:${previous}`));
+  await counter.revokeDeployment(identity.projectId, identity.deploymentId);
+}
+
+/**
+ * Binds the project's controller to the project's current owner, as part of
+ * an ownership transfer, so its runs count against the new owner and project
+ * deletion finds the owner it expects. A controller that's already bound to
+ * the owner, or doesn't exist, is left alone.
+ */
+export async function rebindProjectSandboxController(
+  env: Pick<
+    ApiEnv['Bindings'],
+    'CF_ACCOUNT_ID' | 'CF_API_TOKEN' | 'SANDBOX_CONTROL_SERVICE' | 'SANDBOX_CONCURRENCY_COUNTER'
+  >,
+  db: Db,
+  projectId: string,
+): Promise<void> {
+  const [project] = await db
+    .select({
+      id: projects.id,
+      user_id: projects.user_id,
+      slug: projects.slug,
+      active_deployment_id: projects.active_deployment_id,
+      sandbox_controller_deployment_id: projects.sandbox_controller_deployment_id,
+    })
+    .from(projects)
+    .where(eq(projects.id, projectId))
+    .limit(1);
+  const controller = project?.sandbox_controller_deployment_id;
+  if (!project || !controller) {
+    return;
+  }
+  const settings = await readSettings(
+    env.CF_ACCOUNT_ID,
+    env.CF_API_TOKEN,
+    sandboxControllerWorkerName(projectId, controller),
+  );
+  if (!settings || plainTextBinding(settings, '__VOID_USER_ID') === project.user_id) {
+    return;
+  }
+  // Keep the configuration it runs: the live deployment's, when that uses the
+  // controller, or else that of the deployment that created it.
+  const rows = await db
+    .select({ id: deployments.id, manifest: deployments.manifest })
+    .from(deployments)
+    .where(
+      and(
+        eq(deployments.project_id, projectId),
+        inArray(
+          deployments.id,
+          [project.active_deployment_id, controller].filter((id): id is string => !!id),
+        ),
+      ),
+    );
+  const candidates = rows
+    .map((row) => ({
+      id: row.id,
+      manifest: row.manifest ? (JSON.parse(row.manifest) as DeployManifest) : null,
+    }))
+    .filter((row) => row.manifest?.sandbox && sandboxControllerDeploymentId(row) === controller);
+  const source = candidates.find((row) => row.id === project.active_deployment_id) ?? candidates[0];
+  if (!source?.manifest?.sandbox) {
+    throw new Error('The project Sandbox controller has no deployment manifest.');
+  }
+  await provisionProjectSandboxController({
+    accountId: env.CF_ACCOUNT_ID,
+    apiToken: env.CF_API_TOKEN,
+    apiService: env.SANDBOX_CONTROL_SERVICE ?? 'void-api',
+    counters: env.SANDBOX_CONCURRENCY_COUNTER,
+    db,
+    projectId,
+    deploymentId: source.id,
+    userId: project.user_id,
+    slug: project.slug,
+    sandbox: source.manifest.sandbox,
+  });
+}
+
+/** Checks that the controller `deployment` uses, its own or the project's, still exists. */
 export async function verifySandboxController(
   accountId: string,
   apiToken: string,
+  db: Db,
   projectId: string,
-  deploymentId: string,
-  sandbox: NonNullable<DeployManifest['sandbox']>,
+  deployment: Readonly<{ id: string; manifest: DeployManifest }>,
 ): Promise<void> {
+  const controller = sandboxControllerDeploymentId(deployment);
   const settings = await readSettings(
     accountId,
     apiToken,
-    sandboxControllerWorkerName(projectId, deploymentId),
+    sandboxControllerWorkerName(projectId, controller),
   );
   if (!settings) {
     throw new Error('Sandbox controller is missing. Redeploy the app before rolling back.');
   }
-  assertOwnership(settings, projectId, deploymentId);
+  assertOwnership(settings, projectId, controller);
+  const containerName = await controllerContainerName(
+    db,
+    projectId,
+    controller,
+    controller === deployment.id ? deployment.manifest.sandbox : undefined,
+  );
   const application = await findContainerApplication(
     accountId,
     apiToken,
-    perDeployContainerApplicationName(
-      projectId,
-      deploymentId,
-      sandbox.containerName ?? 'void-sandbox',
-    ),
+    perDeployContainerApplicationName(projectId, controller, containerName),
   );
   if (!application || application.durable_objects?.namespace_id !== namespaceId(settings)) {
     throw new Error(
@@ -315,7 +652,11 @@ export async function verifySandboxController(
   }
 }
 
-/** Keep the controller until its billable container is confirmed deleted. */
+/**
+ * Keep the controller until its billable container is confirmed deleted. The
+ * project's controller outlives the deployment that created it: only project
+ * deletion removes it.
+ */
 export async function deleteSandboxController(
   accountId: string,
   apiToken: string,
@@ -323,19 +664,23 @@ export async function deleteSandboxController(
   deploymentId: string,
   sandbox: NonNullable<DeployManifest['sandbox']>,
   counters: SandboxCounterNamespace,
-  db?: Db,
+  db: Db,
   cleanupComplete = true,
 ): Promise<void> {
+  const [project] = await db
+    .select({ controller: projects.sandbox_controller_deployment_id, status: projects.status })
+    .from(projects)
+    .where(eq(projects.id, projectId))
+    .limit(1);
+  if (project?.controller === deploymentId && project.status !== 'deleting') {
+    return;
+  }
   const workerName = sandboxControllerWorkerName(projectId, deploymentId);
   const settings = await readSettings(accountId, apiToken, workerName);
   const application = await findContainerApplication(
     accountId,
     apiToken,
-    perDeployContainerApplicationName(
-      projectId,
-      deploymentId,
-      sandbox.containerName ?? 'void-sandbox',
-    ),
+    perDeployContainerApplicationName(projectId, deploymentId, sandbox.containerName),
   );
   if (!settings) {
     if (application) {
@@ -344,9 +689,7 @@ export async function deleteSandboxController(
       );
     }
     await revokeDeploymentCapacity(counters, db, undefined, projectId, deploymentId);
-    if (db) {
-      await setCleanupComplete(db, deploymentId, cleanupComplete);
-    }
+    await setCleanupComplete(db, deploymentId, cleanupComplete);
     return;
   }
   assertOwnership(settings, projectId, deploymentId);
@@ -377,38 +720,33 @@ export async function deleteSandboxController(
       `Sandbox controller deletion failed (HTTP ${response.status}).${detail ? ` ${detail}` : ''}`,
     );
   }
-  if (db) {
-    await setCleanupComplete(db, deploymentId, cleanupComplete);
-  }
+  await setCleanupComplete(db, deploymentId, cleanupComplete);
 }
 
 async function revokeDeploymentCapacity(
   counters: SandboxCounterNamespace,
-  db: Db | undefined,
+  db: Db,
   settings: WorkerSettings | undefined,
   projectId: string,
   deploymentId: string,
 ): Promise<void> {
-  let userId = settings ? plainTextBinding(settings, '__VOID_USER_ID') : undefined;
-  let databaseUserId: string | undefined;
-  if (db) {
-    const [owner] = await db
-      .select({ userId: projects.user_id })
-      .from(deployments)
-      .innerJoin(projects, eq(projects.id, deployments.project_id))
-      .where(and(eq(deployments.id, deploymentId), eq(deployments.project_id, projectId)))
-      .limit(1);
-    databaseUserId = owner?.userId;
-  }
-  if (databaseUserId && userId && userId !== databaseUserId) {
-    throw new Error('Sandbox controller owner binding differs from the deployment owner.');
-  }
-  userId ??= databaseUserId;
-  if (!userId) {
+  const boundUserId = settings ? plainTextBinding(settings, '__VOID_USER_ID') : undefined;
+  const [owner] = await db
+    .select({ userId: projects.user_id })
+    .from(deployments)
+    .innerJoin(projects, eq(projects.id, deployments.project_id))
+    .where(and(eq(deployments.id, deploymentId), eq(deployments.project_id, projectId)))
+    .limit(1);
+  // A transfer whose rebind failed leaves the controller bound to the
+  // previous owner, so its runs may count against either account.
+  const userIds = new Set([boundUserId, owner?.userId].filter((id): id is string => !!id));
+  if (userIds.size === 0) {
     throw new Error('Cannot release Sandbox capacity without the deployment owner identity.');
   }
-  const counter = counters.get(counters.idFromName(`account:${userId}`));
-  await counter.revokeDeployment(projectId, deploymentId);
+  for (const userId of userIds) {
+    const counter = counters.get(counters.idFromName(`account:${userId}`));
+    await counter.revokeDeployment(projectId, deploymentId);
+  }
 }
 
 async function setCleanupComplete(db: Db, deploymentId: string, complete: boolean): Promise<void> {
@@ -439,6 +777,7 @@ export async function retrySandboxControllerCleanup(
         sql`${deployments.admission_protocol} >= 3`,
         sql`${deployments.status} IN ('live', 'failed', 'canceled')`,
         sql`${projects.active_deployment_id} IS DISTINCT FROM ${deployments.id}`,
+        sql`${projects.sandbox_controller_deployment_id} IS DISTINCT FROM ${deployments.id}`,
         sql`${deployments.manifest}::jsonb #>> '{sandbox,runtime,protocol}' IN ('1', '2')`,
         sql`COALESCE(${deployments.manifest}::jsonb #>> '{sandbox,runtime,cleanupComplete}', 'false') <> 'true'`,
       ),

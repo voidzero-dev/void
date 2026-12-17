@@ -6,6 +6,7 @@ import {
   createWebSocketTombstoneDurableObject,
 } from '../../src/runtime/ws/server.ts';
 import type { StandardSchemaV1 } from '../../src/standard-schema.ts';
+import { fakeWebSocketState } from '../helpers/websocket-state.ts';
 
 vi.mock('cloudflare:workers', () => ({ DurableObject: class {} }));
 
@@ -13,7 +14,7 @@ const schema: StandardSchemaV1 = {
   '~standard': { version: 1, vendor: 'test', validate: (value) => ({ value }) },
 };
 const route = { pattern: '/chat', params: [], className: 'ChatWs', bindingName: 'CHAT_WS' };
-const state = { storage: {}, getWebSockets: () => [] } as unknown as DurableObjectState;
+const state = fakeWebSocketState();
 
 function socket(readyState = 2) {
   const close = vi.fn();
@@ -140,10 +141,9 @@ it.each([3, 2])(
       }),
       route,
     );
-    const roomState = {
-      storage: {},
+    const roomState = fakeWebSocketState({
       getWebSockets: () => [closing.webSocket, open.webSocket],
-    } as unknown as DurableObjectState;
+    });
 
     await new DurableObject(roomState, {}).webSocketClose(closing.webSocket, 1000, 'bye', true);
 

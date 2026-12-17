@@ -287,6 +287,9 @@ export function platformLifecycleResumeCommand(
   if ('images' in args && args.images) {
     command.push('--images');
   }
+  if ('artifacts' in args && args.artifacts) {
+    command.push('--artifacts');
+  }
   if ('runtimeLogs' in args && args.runtimeLogs) {
     command.push('--runtime-logs', args.runtimeLogs);
   }
@@ -508,6 +511,7 @@ export async function runInstalledPlatformCommand(
       ...(args.subcommand !== 'rollback' && args.customDomains ? { customDomains: true } : {}),
       ...(args.subcommand !== 'rollback' && args.securityAudits ? { securityAudits: true } : {}),
       ...(args.subcommand !== 'rollback' && args.images ? { images: true } : {}),
+      ...(args.subcommand !== 'rollback' && args.artifacts ? { artifacts: true } : {}),
       ...(args.subcommand === 'upgrade' && args.storageLocation !== undefined
         ? { storageLocation: args.storageLocation }
         : {}),
@@ -702,6 +706,9 @@ export async function runInstalledPlatformCommand(
       enablingCustomDomains:
         plan.deployment.capabilities.customDomains &&
         !manifest.deployment.capabilities.customDomains,
+      enablingArtifacts:
+        plan.deployment.capabilities.artifacts === true &&
+        manifest.deployment.capabilities.artifacts !== true,
     });
     // Shared email setup runs after traffic pauses and uses the runtime token,
     // also when this run keeps the saved token. Check its email access first.
@@ -723,6 +730,7 @@ export async function runInstalledPlatformCommand(
         {
           accountId: manifest.account.id,
           applicationDomain: deployment.application.baseDomain,
+          artifacts: plan.deployment.capabilities.artifacts === true,
           credential,
           customDomains: plan.deployment.capabilities.customDomains,
           ...(emailZoneId ? { emailZoneId } : {}),
@@ -828,6 +836,7 @@ export async function runInstalledPlatformCommand(
           checkpoint: databaseLock?.checkpoint,
           assertWorkflowRollbackSafe: databaseLock?.assertWorkflowRollbackSafe,
           assertFlagsRollbackSafe: databaseLock?.assertFlagsRollbackSafe,
+          assertProjectLimitsRollbackSafe: databaseLock?.assertProjectLimitsRollbackSafe,
           liftProjectZeroTrustFence: databaseLock?.liftProjectZeroTrustFence,
           prepareDatabase: databaseLock?.prepareDatabase,
           prepareSandboxDrain: databaseLock?.prepareSandboxDrain,
@@ -1149,7 +1158,7 @@ export function resolvePlatformRuntimeTokenToPreflight(
     ReturnType<typeof createPlatformInstallationSecrets>,
     'cloudflareApiToken' | 'workerSecretUpdates'
   >,
-  options: { enablingCustomDomains?: boolean } = {},
+  options: { enablingCustomDomains?: boolean; enablingArtifacts?: boolean } = {},
 ): string {
   const explicitUpdate = secrets.workerSecretUpdates?.CF_API_TOKEN;
   if (explicitUpdate) {
@@ -1161,6 +1170,15 @@ export function resolvePlatformRuntimeTokenToPreflight(
     if (!secrets.cloudflareApiToken) {
       throw new Error(
         'platform: Before enabling project custom domains, set VOID_PLATFORM_RUNTIME_CLOUDFLARE_API_TOKEN to the platform runtime token with Zone → SSL and Certificates → Edit on the application zone so Void can check its access.',
+      );
+    }
+    return secrets.cloudflareApiToken;
+  }
+  // The API deletes Artifacts namespaces and revokes their tokens with the runtime token.
+  if (options.enablingArtifacts) {
+    if (!secrets.cloudflareApiToken) {
+      throw new Error(
+        'platform: Before enabling Cloudflare Artifacts, set VOID_PLATFORM_RUNTIME_CLOUDFLARE_API_TOKEN to the platform runtime token with Account → Artifacts → Write so Void can check its access.',
       );
     }
     return secrets.cloudflareApiToken;
@@ -1180,7 +1198,7 @@ export function resolvePlatformRuntimeTokenToPreflight(
  * on. Returns nothing when the Workers keep their pair, or when the assets
  * bucket is created by this run and cannot answer yet.
  */
-export function resolvePlatformR2PairToPreflight(
+function resolvePlatformR2PairToPreflight(
   plan: {
     actions: ReadonlyArray<{ action: string; key: string; kind: string; name: string }>;
   },

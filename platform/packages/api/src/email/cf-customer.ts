@@ -41,7 +41,7 @@ async function cfCustomerFetch<T>(
   return readCloudflareEnvelope<T>(response, init?.method ?? 'GET', url);
 }
 
-export type CfTokenVerification = Readonly<{
+type CfTokenVerification = Readonly<{
   id: string;
   status: string;
   expires_on?: string | null;

@@ -101,13 +101,10 @@
 </script>
 
 {#if Page}
-  {#if init.boundaryManifest && Object.keys(init.boundaryManifest.plans).length}
-    <PageErrorBoundary terminal url={routeUrl} server={init.server} dev={props.dev} {generation}>
-      {@render boundaryChain(0, 0)}
-    </PageErrorBoundary>
-  {:else}
-    {@render content(0)}
-  {/if}
+  <!-- Shows the fallback screen when no _error can render, with or without boundaries. -->
+  <PageErrorBoundary terminal url={routeUrl} server={init.server} dev={props.dev} {generation}>
+    {@render boundaryChain(0, 0)}
+  </PageErrorBoundary>
 {/if}
 
 {#snippet boundaryChain(depth, offset)}

@@ -3370,7 +3370,7 @@ describe('POST /projects/:id/rollback', () => {
     expect(payload.proxyToken).toBe('baked-into-d1-cron');
   });
 
-  it('updates queue KV entries on rollback using deterministic queue names', async () => {
+  it('updates queue KV entries on rollback using deterministic queue names and the plan limits', async () => {
     const user = await createTestUser(env.db);
     const project = await createTestProject(env.db, user.id, 'queue-roll');
     const queueRoutingKey = `queue:${project.id.replaceAll('_', '-')}-emails`;
@@ -3436,6 +3436,8 @@ describe('POST /projects/:id/rollback', () => {
       // The EXACT value from d1's worker bindings — not a freshly
       // hmacSignState(projectId, currentSecret) value.
       proxyToken: 'token-baked-into-d1',
+      // A rollback must not lift the plan's limits off the queue relay.
+      limits: { cpuMs: 10, subRequests: 50 },
     });
   });
 
@@ -3509,6 +3511,7 @@ describe('POST /projects/:id/rollback', () => {
         projectId: project.id,
         queueName: 'emails',
         proxyToken: heldToken,
+        limits: { cpuMs: 10, subRequests: 50 },
       });
       expect(syncBodies).toHaveLength(1);
       const sync = JSON.parse(syncBodies[0]) as Record<string, unknown>;

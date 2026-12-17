@@ -1,5 +1,6 @@
 /* Void Markdown — Code Blocks */
 
+.void-md .code-group,
 .void-md div[class*='language-'] {
   position: relative;
   margin: 1em 0;
@@ -9,11 +10,13 @@
 }
 
 @media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) .void-md .code-group,
   :root:not([data-theme='light']) .void-md div[class*='language-'] {
     background: #1e293b;
   }
 }
 
+:root[data-theme='dark'] .void-md .code-group,
 :root[data-theme='dark'] .void-md div[class*='language-'] {
   background: #1e293b;
 }
@@ -81,6 +84,66 @@
 
 .void-md div[class*='language-'] .copy.copied::before {
   mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E");
+}
+
+/* Code groups */
+.void-md .code-group {
+  display: flex;
+  flex-wrap: wrap;
+}
+
+/* Keep the radios focusable for keyboard users without taking up space */
+.void-md .code-group > input {
+  width: 0;
+  margin: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.void-md .code-group > label {
+  padding: 0 0.75em;
+  border-bottom: 2px solid transparent;
+  font-size: 0.875em;
+  font-weight: 500;
+  line-height: 2.75;
+  color: var(--vmd-text-muted, #64748b);
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  transition: color 0.15s;
+}
+
+.void-md .code-group > label:hover,
+.void-md .code-group > input:checked + label {
+  color: var(--vmd-text, #1a1a2e);
+}
+
+.void-md .code-group > input:checked + label {
+  border-bottom-color: var(--vmd-link, #2563eb);
+}
+
+.void-md .code-group > input:focus-visible + label {
+  outline: 2px solid var(--vmd-link, #2563eb);
+  outline-offset: -2px;
+}
+
+/* Keep all labels above the selected block, even when they wrap. */
+.void-md .code-group > :not(input, label) {
+  order: 1;
+  flex-basis: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.void-md .code-group > input + label + div {
+  display: none;
+  margin: 0;
+  border-top: 1px solid var(--vmd-border, #e2e8f0);
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+
+.void-md .code-group > input:checked + label + div {
+  display: block;
 }
 
 /* Dual theme — keep inline light colors, only swap in dark mode */

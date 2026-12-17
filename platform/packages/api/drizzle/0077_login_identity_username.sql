@@ -1,0 +1,1 @@
+ALTER TABLE "platform_login_identities" ADD COLUMN "login" text;

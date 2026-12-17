@@ -21,13 +21,12 @@ import {
   renderBoundary404,
 } from './prerender-render.ts';
 import type { PrerenderResult } from './prerender-render.ts';
-import { WRANGLER_JSON_FILES } from './shared/wrangler-config-files.ts';
-export type { PrerenderResult } from './prerender-render.ts';
-import { renderDefaultErrorPage } from './runtime/routing/error-pages/index.ts';
+import { renderDefaultNotFoundPage } from './runtime/routing/error-pages/index.ts';
 import { scopedAccessCredentials } from './shared/cf-access.ts';
 import { collectFiles } from './shared/collect-files.ts';
 import { stripInternalEnvKeys } from './shared/env.ts';
 import { buildEnv } from './shared/untrusted-env.ts';
+import { WRANGLER_JSON_FILES } from './shared/wrangler-config-files.ts';
 
 const PRERENDER_PATHS_ENDPOINT = '/__void/prerender-paths';
 const prerenderRenderUrl = new URL(
@@ -388,7 +387,7 @@ function ensureStatic404(clientDir: string): void {
     return;
   }
   mkdirSync(clientDir, { recursive: true });
-  writeFileSync(file, renderDefaultErrorPage(404));
+  writeFileSync(file, renderDefaultNotFoundPage());
 }
 
 /**

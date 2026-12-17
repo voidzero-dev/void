@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { LiveClientEvent } from 'void/live';
 import { connectLiveStream } from 'void/live/client';
+import type { LiveSubscriptionStatus } from 'void/live/client';
 import type { Props } from './live.server.ts';
 
 type PlaygroundEvent = {
@@ -8,10 +9,36 @@ type PlaygroundEvent = {
   sentAt: string;
 };
 
-type Status = 'connecting' | 'connected' | 'closed' | 'error';
+/** The live guide's suggested copy. Connecting has no detail: the playground shows no last update. */
+function statusCopy(
+  status: LiveSubscriptionStatus,
+  now: number,
+): { label: string; detail: string } {
+  switch (status.state) {
+    case 'connecting':
+      return { label: 'Connecting', detail: '' };
+    case 'live':
+      return status.missed
+        ? { label: 'Live · refreshed', detail: 'Changed while you were away' }
+        : { label: 'Live', detail: 'Updated just now' };
+    case 'paused':
+      return { label: 'Paused', detail: 'Tab hidden for 60 s' };
+    case 'retrying': {
+      const seconds = Math.max(0, Math.ceil((status.retryAt - now) / 1000));
+      return {
+        label: `Retrying in ${seconds} s`,
+        detail:
+          status.error.code === 'TOPIC_FULL' ? 'Lots of readers right now' : 'Updates may be late',
+      };
+    }
+    case 'refused':
+      return { label: 'Access removed', detail: 'No more updates' };
+  }
+}
 
 export default function LivePage({ topic }: Props) {
-  const [status, setStatus] = useState<Status>('connecting');
+  const [status, setStatus] = useState<LiveSubscriptionStatus>({ state: 'connecting' });
+  const [now, setNow] = useState(() => Date.now());
   const [message, setMessage] = useState('Hello from the browser');
   const [events, setEvents] = useState<ReadonlyArray<LiveClientEvent<PlaygroundEvent>>>([]);
   const [error, setError] = useState<string | null>(null);
@@ -19,62 +46,40 @@ export default function LivePage({ topic }: Props) {
   const endpoint = '/api/live';
 
   useEffect(() => {
-    const stream = connectLiveStream(endpoint, {
-      retryDelay: 500,
-      onError(errorEvent) {
-        setStatus('error');
-        setError(errorEvent instanceof Error ? errorEvent.message : 'Live stream error');
-      },
-    });
-    let cancelled = false;
-    let unsubscribe: (() => Promise<void>) | undefined;
-
+    const stream = connectLiveStream(endpoint, { retryDelay: 500 });
+    const controller = new AbortController();
     stream
       .subscribe<PlaygroundEvent>({
         id: 'react-pages-live-demo',
         topic,
+        signal: controller.signal,
         onEvent(event) {
           setEvents((current) => [event, ...current].slice(0, 12));
-          setStatus('connected');
-          setError(null);
+        },
+        onStatus(next) {
+          setStatus(next);
+          if (next.state === 'live' && next.missed) {
+            // Void doesn't store events. A real app reloads its data here.
+            setEvents([]);
+          }
         },
       })
-      .then((fn) => {
-        if (cancelled) {
-          void fn();
-          return;
-        }
-        unsubscribe = fn;
-        setStatus('connected');
-      })
-      .catch((err: unknown) => {
-        if (cancelled) {
-          return;
-        }
-        setStatus('error');
-        setError(err instanceof Error ? err.message : String(err));
-      });
-
+      .catch(() => {}); // a refusal is already in `status`
     return () => {
-      cancelled = true;
-      setStatus('closed');
-      void unsubscribe?.();
+      controller.abort();
       stream.close();
     };
   }, [topic]);
 
-  const statusLabel = useMemo(() => {
-    switch (status) {
-      case 'connecting':
-        return 'Connecting';
-      case 'connected':
-        return 'Connected';
-      case 'closed':
-        return 'Closed';
-      case 'error':
-        return 'Error';
+  useEffect(() => {
+    if (status.state !== 'retrying') {
+      return;
     }
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
   }, [status]);
+
+  const copy = statusCopy(status, now);
 
   async function publish() {
     setPending(true);
@@ -90,7 +95,6 @@ export default function LivePage({ topic }: Props) {
       }
       setMessage('');
     } catch (err) {
-      setStatus('error');
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setPending(false);
@@ -103,7 +107,10 @@ export default function LivePage({ topic }: Props) {
       <p>
         Topic: <code>{topic}</code>
       </p>
-      <p>Status: {statusLabel}</p>
+      <p>
+        Status: <strong data-state={status.state}>{copy.label}</strong>
+        {copy.detail && <small> · {copy.detail}</small>}
+      </p>
       {error && <p style={{ color: 'crimson' }}>{error}</p>}
 
       <form

@@ -20,6 +20,7 @@ import type { ScanResult } from './scan.ts';
 
 const FETCH_SERVER_PATH = fileURLToPath(import.meta.resolve('#self/runtime/fetch-server'));
 const ROUTING_RUNTIME_PATH = fileURLToPath(import.meta.resolve('#self/runtime/routing'));
+const CSP_RUNTIME_PATH = fileURLToPath(import.meta.resolve('#self/runtime/csp'));
 
 /** Hex escapes keep Hono's own checks for `{`, `}` and `(` away from fixed text. */
 function honoRegexText(text: string): string {
@@ -161,6 +162,10 @@ export type CompileOptions = {
   webSocketTombstones?: Array<string>;
   /** Cloudflare queue names chosen by `void deploy --platform cloudflare`. */
   cloudflareQueueNames?: CloudflareQueueNames;
+  /** `csp` from void.config.ts. Unset mounts no CSP step, report route or nonce. */
+  csp?: true | import('../runtime/csp/policy.ts').CspConfig;
+  /** `'sha256-…'` sources for inline scripts Void builds into pages, such as the Markdown copy button. */
+  cspScriptHashes?: Array<string>;
 };
 
 export type SsrCompileOptions = {
@@ -270,7 +275,7 @@ export function compileRouteTable(
 
   lines.push(
     `import { AsyncLocalStorage } from "node:async_hooks";`,
-    `import { Hono, createRoutingRuntime as __createRoutingRuntime, createHttpRouteHandler as __createHttpRouteHandler, createErrorRenderer as __createErrorRenderer, createPageGetHandler as __createPageGetHandler, createStaticNotFound as __createStaticNotFound, createPageMutationHandler as __createPageMutationHandler, createNamedActionMarker as __createNamedActionMarker, markRouteHandler as __markRouteHandler, createPagesFallback as __createPagesFallback, createModuleLoader as __createModuleLoader, createClientAssetTags as __createClientAssetTags, createManifestLoader as __createManifestLoader, createSsrFallback as __createSsrFallback, createAssetNotFound as __createAssetNotFound, buildPrerenderPath as __buildPrerenderPath } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
+    `import { Hono, createRoutingRuntime as __createRoutingRuntime, createHttpRouteHandler as __createHttpRouteHandler, createErrorRenderer as __createErrorRenderer, createPageGetHandler as __createPageGetHandler, createStaticNotFound as __createStaticNotFound, createPageMutationHandler as __createPageMutationHandler, createPageRouteMarker as __createPageRouteMarker, markRouteHandler as __markRouteHandler, createPagesFallback as __createPagesFallback, createModuleLoader as __createModuleLoader, createClientAssetTags as __createClientAssetTags, createManifestLoader as __createManifestLoader, createSsrFallback as __createSsrFallback, createAssetNotFound as __createAssetNotFound, buildPrerenderPath as __buildPrerenderPath } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
   );
   if (pages) {
     lines.push(
@@ -278,7 +283,10 @@ export function compileRouteTable(
     );
   }
   if (options.nodeTarget) {
-    lines.push(`const withRuntimeEnv = (_env, fn) => fn();`);
+    lines.push(
+      `import { withNodeRequest as __withNodeRequest } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
+      `const withRuntimeEnv = (_env, fn) => __withNodeRequest(fn);`,
+    );
   } else {
     lines.push(`import { withRuntimeEnv } from ${JSON.stringify(options.runtimeEnvPath)};`);
   }
@@ -385,6 +393,21 @@ export function compileRouteTable(
     'app.use(__routingRuntime.requestMiddleware);',
     '',
   );
+  // Before routing rules, auth and app middleware: they read and replace `c.get('csp')`,
+  // and the report endpoint must answer signed-out pages too.
+  if (options.csp) {
+    const cspOptions = {
+      config: options.csp,
+      dev: options.dev === true,
+      pages: pages !== null,
+      ...(options.cspScriptHashes?.length && { scriptHashes: options.cspScriptHashes }),
+    };
+    lines.push(
+      `import { createCspMiddleware as __createCspMiddleware } from ${JSON.stringify(CSP_RUNTIME_PATH)};`,
+      `app.use(__createCspMiddleware(${JSON.stringify(cspOptions)}));`,
+      '',
+    );
+  }
 
   // Edge routing middleware. Every target without managed platform dispatch
   // owns routing end-to-end, including native Cloudflare production builds.
@@ -402,14 +425,19 @@ export function compileRouteTable(
   }
 
   // After routing rules, which ignore the action key as platform dispatch does,
-  // and before auth and user middleware, so their c.redirect() drops it too.
+  // and before auth and user middleware, so their c.redirect() drops it too and
+  // they can ask `c.isPageRequest()`.
   if (pages) {
+    const pagePatterns = options.trailingSlash
+      ? `[${scan.pages.pages.map((page) => patternToRegex(page.pattern)).join(', ')}]`
+      : 'undefined';
+    // The marker and the Pages fallback read the same routing, so
+    // c.isPageRequest() expects the not-found page exactly where it renders.
     lines.push(
       `import { matchedRoutes as __matchedRoutes } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
+      `const __pagesFallbackRouting = { routing: __routingRuntime, fallbackRules: ${fallbackRulesJson}, trailingSlash: ${options.trailingSlash === true}, pagePatterns: ${pagePatterns} };`,
+      `app.use(__createPageRouteMarker(__matchedRoutes, { notFoundPage: ${createBoundaryManifest(scan.pages).root ? '__pagesFallbackRouting' : 'false'} }));`,
     );
-    if (scan.pages.pages.some((page) => page.methods.includes('actions'))) {
-      lines.push('app.use(__createNamedActionMarker(__matchedRoutes));');
-    }
   }
 
   const headerRules = emitEdgeRules ? options.headerRules : undefined;
@@ -622,11 +650,8 @@ export function compileRouteTable(
         (boundary) => boundary.kind === 'not-found' && !boundary.directory,
       ))
   ) {
-    const pagePatterns = options.trailingSlash
-      ? `[${scan.pages.pages.map((page) => patternToRegex(page.pattern)).join(', ')}]`
-      : 'undefined';
     registerNotFound(
-      `__createPagesFallback({ ${createBoundaryManifest(scan.pages).root ? 'pageNotFound: __voidRootNotFound, ' : ''}routing: __routingRuntime, errors: __errorRenderer, assetsDir: ${JSON.stringify(options.assetsDir)}, fallbackRules: ${fallbackRulesJson}, trailingSlash: ${options.trailingSlash === true}, pagePatterns: ${pagePatterns} })`,
+      `__createPagesFallback({ ...__pagesFallbackRouting, ${createBoundaryManifest(scan.pages).root ? 'pageNotFound: __voidRootNotFound, ' : ''}errors: __errorRenderer, assetsDir: ${JSON.stringify(options.assetsDir)} })`,
     );
   }
 
@@ -1127,7 +1152,7 @@ function compilePrerenderCollector(
       ? `      return [...new Set(paths.map((path) => path.endsWith("/") ? path : path + "/"))];`
       : `      return [...new Set(paths)];`,
     `    });`,
-    `  });`,
+    `  }, ctx);`,
     `}`,
     '',
   );
@@ -1377,7 +1402,8 @@ export interface WorkerEntryOptions {
   live?: boolean | { bindingName?: string; className?: string };
   /**
    * Whether the entry is compiled for the Vite dev server. Dev lets void/live
-   * send the real internal error message to the client; builds never set it.
+   * send the real internal error message to the client. Built and preview
+   * entries check that each live stream id is defined once.
    */
   dev?: boolean;
   /**
@@ -1485,13 +1511,14 @@ export function compileWorkerEntry(options: WorkerEntryOptions = {}): string {
   const liveRouteImport = hasLive ? ', VoidLiveStreamDurableObject' : '';
   const liveDev = hasLive && dev === true;
   const liveRuntimeImport = hasLive
-    ? `import { __setLiveBindingName${liveDev ? ', __setLiveDev' : ''} } from "void/live";\n`
+    ? `import { __setLiveBindingName, ${liveDev ? '__setLiveDev' : '__checkLiveStreamIds'} } from "void/live";\n`
     : '';
-  const liveDevCall = liveDev ? '__setLiveDev(true);\n' : '';
+  // Route modules load lazily, after this runs, so a repeat defined later throws too.
+  const liveModeCall = liveDev ? '__setLiveDev(true);\n' : '__checkLiveStreamIds();\n';
   const liveExport = hasLive
     ? liveClassName === 'VoidLiveStreamDurableObject'
-      ? `export { VoidLiveStreamDurableObject };\n__setLiveBindingName(${JSON.stringify(liveBindingName)});\n${liveDevCall}`
-      : `export { VoidLiveStreamDurableObject as ${liveClassName} };\n__setLiveBindingName(${JSON.stringify(liveBindingName)});\n${liveDevCall}`
+      ? `export { VoidLiveStreamDurableObject };\n__setLiveBindingName(${JSON.stringify(liveBindingName)});\n${liveModeCall}`
+      : `export { VoidLiveStreamDurableObject as ${liveClassName} };\n__setLiveBindingName(${JSON.stringify(liveBindingName)});\n${liveModeCall}`
     : '';
   const workflowOptions = [
     isr && 'isrDeploymentId: __voidIsrDeploymentId',
@@ -1570,7 +1597,7 @@ const __filterInternalBindings = (env) => __filterBindings(env, ${JSON.stringify
     : '';
   const scheduledHandler = `async function handleScheduled(controller, env, ctx) {
 ${envValidateCall}${remoteEnvSwap}${isrDeploymentStamp}  const userEnv = __filterInternalBindings(env);
-  return withRuntimeEnv(env, () => scheduled(controller, userEnv, ctx));
+  return withRuntimeEnv(env, () => scheduled(controller, userEnv, ctx), ctx);
 }`;
 
   // Both the authenticated receipt endpoint and native Cloudflare email event
@@ -1590,7 +1617,7 @@ ${envValidateCall}${remoteEnvSwap}  const userEnv = __filterInternalBindings(env
   const __relayed = typeof envelope.viaDomain === "string" && envelope.viaDomain.length > 0;
   const __slug = __relayed || typeof env.__VOID_PROJECT_SLUG !== "string" || env.__VOID_PROJECT_SLUG.length === 0 ? undefined : (String(envelope.to || "").split("@")[0].split("+")[0] || env.__VOID_PROJECT_SLUG);
   const { message, getActions } = __createMessageProxy(envelope, { slug: __slug });
-  await __withRawEnv(env, () => withRuntimeEnv(env, () => __emailHandler(message, userEnv, ctx, { slug: __slug })));
+  await __withRawEnv(env, () => withRuntimeEnv(env, () => __emailHandler(message, userEnv, ctx, { slug: __slug }), ctx));
   const __actions = getActions();
   if (__isForwardableEmailMessage(envelope)) await __enactEmailActions(envelope, __actions);
   return __actions;
@@ -1661,7 +1688,7 @@ ${envValidateCall}${remoteEnvSwap}${isrDeploymentStamp}  const userEnv = __filte
     body: m.body, attempts: m.attempts,
   }));
   const payload = { queue: batch.queue, messages };
-  const __qr = await __withRawEnv(env, () => withRuntimeEnv(env, () => __processQueue(payload, userEnv)));
+  const __qr = await __withRawEnv(env, () => withRuntimeEnv(env, () => __processQueue(payload, userEnv), ctx));
   if (__qr.decisions) {
     const __msgMap = new Map();
     for (const m of batch.messages) __msgMap.set(m.id, m);

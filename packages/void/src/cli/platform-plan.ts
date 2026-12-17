@@ -85,6 +85,8 @@ type PlatformInstallPlanInput = Readonly<{
   securityAudits?: boolean;
   /** Turns Cloudflare Images on; omitted keeps the recorded value. */
   images?: boolean;
+  /** Turns Cloudflare Artifacts on; omitted keeps the recorded value. */
+  artifacts?: boolean;
   dedicatedZone: boolean;
   displayName: string;
   externalHyperdrive?: PlatformExternalHyperdrive;
@@ -260,6 +262,7 @@ export async function createPlatformInstallPlan(
     ...(input.customDomains ? { customDomains: true } : {}),
     ...(input.securityAudits ? { securityAudits: true } : {}),
     ...(input.images ? { images: true } : {}),
+    ...(input.artifacts ? { artifacts: true } : {}),
   };
   // Custom hostnames reach dispatch through the dedicated zone's catch-all routes.
   if (capabilities.customDomains && (testing || !input.dedicatedZone)) {
@@ -406,6 +409,15 @@ export async function createPlatformInstallPlan(
           schemaVersion: deployment.schemaVersion,
         }
       : existingWithSecurityAudits;
+  // Artifacts moves the schema version to 11 the same way.
+  const existingWithArtifacts =
+    existing && deployment.capabilities.artifacts && !existing.deployment.capabilities.artifacts
+      ? {
+          ...existingWithImages,
+          capabilities: { ...existingWithImages.capabilities, artifacts: true },
+          schemaVersion: deployment.schemaVersion,
+        }
+      : existingWithImages;
   // Upgrade may change runtime logs. The setting also moves the schema version,
   // so leave both out of the comparison.
   const comparable = (
@@ -433,7 +445,7 @@ export async function createPlatformInstallPlan(
   };
   if (
     existing &&
-    (comparable(existingWithImages) !== comparable(deploymentWithoutEmailZone) ||
+    (comparable(existingWithArtifacts) !== comparable(deploymentWithoutEmailZone) ||
       (recordedEmailZone !== undefined && recordedEmailZone !== configuredEmailZone) ||
       (recordedSenderDomain !== undefined && recordedSenderDomain !== configuredSenderDomain))
   ) {

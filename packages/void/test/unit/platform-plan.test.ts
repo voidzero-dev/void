@@ -622,6 +622,30 @@ describe('platform installation planning', () => {
     expect(later.deployment.schemaVersion).toBe(9);
   });
 
+  it('turns Artifacts on for an existing installation and keeps it on', async () => {
+    const existing = manifestFor(
+      await createPlatformInstallPlan(client(), input, null),
+      '2026-09-17T00:00:00.000Z',
+    );
+    expect(existing.deployment.capabilities.artifacts).toBe(false);
+
+    const enabled = await createPlatformInstallPlan(
+      client(),
+      { ...input, artifacts: true },
+      existing,
+    );
+    expect(enabled.deployment.capabilities.artifacts).toBe(true);
+    expect(enabled.deployment.schemaVersion).toBe(11);
+
+    const later = await createPlatformInstallPlan(
+      client(),
+      input,
+      manifestFor(enabled, '2026-09-18T00:00:00.000Z'),
+    );
+    expect(later.deployment.capabilities.artifacts).toBe(true);
+    expect(later.deployment.schemaVersion).toBe(11);
+  });
+
   it('canonicalizes a trailing-dot sender domain before fresh-install resume checks', async () => {
     const configuredInput = {
       ...input,

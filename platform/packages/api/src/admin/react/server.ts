@@ -58,6 +58,7 @@ export async function renderAdminPage(
   }
   const stream = await renderReactPage({
     pageObj,
+    request: new Request(context.req.url, { headers: context.req.header() }),
     components: adminComponents,
     layoutTree: adminLayoutTree,
     assetTags: {

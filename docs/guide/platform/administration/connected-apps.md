@@ -20,7 +20,7 @@ Local development permits exact HTTP callbacks on localhost when the platform's 
 
 The app sends users to Void's authorization page, where Void displays its registered name, operator, callback origin, and requested permission. Sign-in permits reading the user's ID and username. It does not provide an account token or project management access.
 
-Users can disconnect apps at `<platform API URL>/oauth/connections`. Access tokens last one hour; apps can renew them with a refresh token for up to 30 days after the user's original sign-in. Revoking that sign-in or suspending the account ends access sooner. The app must then ask the user to sign in again.
+Users can disconnect apps at `<platform API URL>/oauth/connections`. Access tokens last one hour; apps can renew them with a refresh token until the user's original sign-in expires, after the platform's [session length](./access.md#session-length). Revoking that sign-in or suspending the account ends access sooner. The app must then ask the user to sign in again.
 
 ## Private previews
 

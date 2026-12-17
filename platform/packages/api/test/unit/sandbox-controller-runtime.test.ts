@@ -23,9 +23,7 @@ vi.mock('cloudflare:workers', () => ({
     }
   },
 }));
-vi.mock('../../src/sandbox-shim.ts', () => ({ getSandboxShim: vi.fn() }));
-import SandboxService, { SandboxController } from '../../src/sandbox-controller-runtime.ts';
-import { getSandboxShim } from '../../src/sandbox-shim.ts';
+import { SandboxService, SandboxController } from '../../src/sandbox-controller-runtime.ts';
 
 function fixture() {
   const data = new Map<string, unknown>();
@@ -61,6 +59,7 @@ function fixture() {
     started: vi.fn().mockResolvedValue({ ok: true }),
     heartbeat: vi.fn().mockResolvedValue({ ok: true }),
     stopped: vi.fn(),
+    sandboxHelper: vi.fn().mockResolvedValue(new TextEncoder().encode('test sandbox helper')),
   };
   const ctx = {
     blockConcurrencyWhile: (fn: () => Promise<void>) => fn(),
@@ -100,7 +99,8 @@ describe('trusted Sandbox lifecycle', () => {
   it('retains the VM before waiting for boot readiness', async () => {
     const f = fixture();
     f.container.exec.mockImplementation(async () => {
-      expect(f.container.setInactivityTimeout).toHaveBeenCalledWith(10 * 60 * 1000);
+      // The alarm decides idleness; Cloudflare's timeout only backs it up.
+      expect(f.container.setInactivityTimeout).toHaveBeenCalledWith(11 * 60 * 1000);
       return f.process;
     });
     await f.start();
@@ -130,7 +130,12 @@ describe('trusted Sandbox lifecycle', () => {
       }),
     );
     expect(f.control.reserve).toHaveBeenCalledOnce();
-    expect(f.control.started).toHaveBeenCalledWith('namespace-instance', expect.any(String), false);
+    expect(f.control.started).toHaveBeenCalledWith(
+      'namespace-instance',
+      expect.any(String),
+      true,
+      false,
+    );
     expect(f.data.get('__voidSandboxLease')).toMatchObject({ phase: 'running' });
   });
   it('reports the internet access it starts with on every admission call', async () => {
@@ -138,16 +143,24 @@ describe('trusted Sandbox lifecycle', () => {
     await f.controller.configure({ enableInternet: true });
     await f.start();
     await f.controller.alarm();
-    for (const call of [f.control.reserve, f.control.started, f.control.heartbeat]) {
-      expect(call).toHaveBeenCalledWith('namespace-instance', expect.any(String), true);
-    }
+    expect(f.control.reserve).toHaveBeenCalledWith('namespace-instance', expect.any(String), true);
+    expect(f.control.started).toHaveBeenCalledWith(
+      'namespace-instance',
+      expect.any(String),
+      true,
+      true,
+    );
+    expect(f.control.heartbeat).toHaveBeenCalledWith(
+      'namespace-instance',
+      expect.any(String),
+      true,
+    );
     expect(f.container.start).toHaveBeenCalledWith(
       expect.objectContaining({ enableInternet: true }),
     );
   });
   it('starts with the admitted internet access even if reconfigured during admission', async () => {
     const f = fixture();
-    await f.controller.configure({ enableInternet: false });
     f.control.reserve.mockImplementation(async () => {
       await f.controller.configure({ enableInternet: true });
       return { ok: true };
@@ -171,18 +184,21 @@ describe('trusted Sandbox lifecycle', () => {
     await expect(f.start()).rejects.toThrow('VOID_SANDBOX_internet_disabled');
     expect(f.container.start).not.toHaveBeenCalled();
   });
-  it('stops a running Sandbox when a heartbeat is refused', async () => {
-    const f = fixture();
-    await f.start();
-    f.control.heartbeat.mockResolvedValue({ ok: false, reason: 'redeploy' });
-    await f.controller.alarm();
-    expect(f.container.destroy).toHaveBeenCalled();
-  });
   it('installs the matching helper into the managed Node image before admitting operations', async () => {
     const f = fixture();
     Object.assign(f.env, { __VOID_SANDBOX_IMAGE: 'cloudflare/debian-trixie' });
-    vi.mocked(getSandboxShim).mockResolvedValue(new Uint8Array([127, 69, 76, 70]));
+    let installed: Promise<string> | undefined;
+    f.container.exec.mockImplementation(async (argv, options) => {
+      if (argv[0] === 'node') {
+        const { stdin } = options as unknown as { stdin: ReadableStream<Uint8Array<ArrayBuffer>> };
+        installed = new Response(stdin).text();
+      }
+      return f.process;
+    });
     await f.start();
+    // The platform's copy, with no download.
+    expect(await installed).toBe('test sandbox helper');
+    expect(f.control.sandboxHelper).toHaveBeenCalledOnce();
     expect(f.container.start).toHaveBeenCalledWith(
       expect.objectContaining({
         image: 'cloudflare/debian-trixie',
@@ -197,8 +213,16 @@ describe('trusted Sandbox lifecycle', () => {
   it('stops before billing when helper preparation fails', async () => {
     const f = fixture();
     Object.assign(f.env, { __VOID_SANDBOX_IMAGE: 'cloudflare/debian-trixie' });
-    vi.mocked(getSandboxShim).mockRejectedValue(new Error('integrity check failed'));
-    await expect(f.start()).rejects.toThrow('integrity check failed');
+    f.container.exec.mockImplementation(async (argv) => ({
+      ...f.process,
+      stdout: new Blob(['ok']).stream(),
+      output: vi.fn().mockResolvedValue({
+        exitCode: argv[0] === 'node' ? 1 : 0,
+        stdout: new ArrayBuffer(0),
+        stderr: new ArrayBuffer(0),
+      }),
+    }));
+    await expect(f.start()).rejects.toThrow('VOID_SANDBOX_unavailable');
     expect(f.container.running).toBe(false);
     expect(f.control.started).not.toHaveBeenCalled();
   });
@@ -265,20 +289,30 @@ describe('trusted Sandbox lifecycle', () => {
     expect(f.control.stopped).toHaveBeenCalledOnce();
     expect(f.data.size).toBe(0);
   });
-  it('also gates each operation, rather than waiting for the next alarm', async () => {
+  it('also gates operations once the admission reuse window has passed', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
     const f = fixture();
     await f.start();
     f.control.heartbeat.mockResolvedValue({ ok: false, reason: 'runtime_budget' });
+    await f.start();
+    expect(f.control.heartbeat).not.toHaveBeenCalled();
+    vi.setSystemTime(Date.now() + 16_000);
     await expect(f.start()).rejects.toThrow('VOID_SANDBOX_runtime_budget');
     expect(f.container.running).toBe(false);
   });
-  it('terminates after bounded control timeouts', async () => {
+  it('terminates once bounded control timeouts outlast the grace period', async () => {
     vi.useFakeTimers();
     vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
     const f = fixture();
     await f.start();
     f.control.heartbeat.mockImplementation(() => new Promise(() => {}));
-    const alarm = f.controller.alarm();
+    let alarm = f.controller.alarm();
+    await vi.advanceTimersByTimeAsync(5000);
+    await alarm;
+    expect(f.container.running).toBe(true);
+    vi.setSystemTime(Date.now() + 60_000);
+    alarm = f.controller.alarm();
     await vi.advanceTimersByTimeAsync(5000);
     await alarm;
     expect(f.container.running).toBe(false);
@@ -295,6 +329,7 @@ describe('trusted Sandbox lifecycle', () => {
       generation,
       phase: 'stopped',
       internet: false,
+      admittedAt: expect.any(Number),
     });
     await f.controller.alarm();
     expect(f.control.stopped).toHaveBeenLastCalledWith('namespace-instance', generation);
@@ -316,10 +351,10 @@ describe('trusted Sandbox lifecycle', () => {
     const resumed = new SandboxController(f.ctx as never, f.env as never);
     await Promise.resolve();
     await Promise.resolve();
-    expect(f.container.setInactivityTimeout).toHaveBeenLastCalledWith(2000);
+    expect(f.container.setInactivityTimeout).toHaveBeenLastCalledWith(2000 + 60_000);
     await resumed.invoke('exec', [['true']]);
     expect(f.control.reserve).toHaveBeenCalledOnce();
-    expect(f.container.setInactivityTimeout).toHaveBeenLastCalledWith(2000);
+    expect(f.container.setInactivityTimeout).toHaveBeenLastCalledWith(2000 + 60_000);
   });
   it('does not use a long-running monitor that defeats inactivity expiration', async () => {
     const f = fixture();
@@ -334,17 +369,59 @@ describe('trusted Sandbox lifecycle', () => {
     const f = fixture();
     await f.controller.configure({ inactivityTimeoutMs: 120_000 });
     await f.start();
-    const activity = structuredClone(f.data.get('__voidSandboxActivity'));
+    const lastActivity = () =>
+      (f.data.get('__voidSandboxLease') as { lastActivity: number }).lastActivity;
+    const activity = lastActivity();
     for (let check = 0; check < 3; check++) {
       await vi.advanceTimersByTimeAsync(30_000);
       await f.controller.alarm();
       expect(f.container.running).toBe(true);
-      expect(f.data.get('__voidSandboxActivity')).toEqual(activity);
+      expect(lastActivity()).toBe(activity);
     }
     await vi.advanceTimersByTimeAsync(30_000);
     await f.controller.alarm();
     expect(f.container.running).toBe(false);
     expect(f.control.stopped).toHaveBeenCalledOnce();
+  });
+  it('keeps its alarm armed while running, through holds, until it stops', async () => {
+    vi.useFakeTimers();
+    const f = fixture();
+    await f.controller.configure({ inactivityTimeoutMs: 1000 });
+    const armedFor = () => f.ctx.storage.setAlarm.mock.lastCall?.[0] - Date.now();
+    const arms = () => f.ctx.storage.setAlarm.mock.calls.length;
+    let resolve!: (code: number) => void;
+    f.process.exitCode = new Promise((done) => {
+      resolve = done;
+    });
+    const wire = (await f.start()) as {
+      capability: { invoke(operation: string, args: Array<unknown>): Promise<unknown> };
+    };
+    // Armed by the start.
+    const started = arms();
+    expect(started).toBeGreaterThan(0);
+    expect(armedFor()).toBe(30_000);
+    // Re-armed by an alarm that heartbeats while a wait holds the sandbox.
+    const waiting = wire.capability.invoke('exitCode', []);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await f.controller.alarm();
+    expect(f.control.heartbeat).toHaveBeenCalled();
+    const heartbeat = arms();
+    expect(heartbeat).toBeGreaterThan(started);
+    expect(armedFor()).toBe(30_000);
+    // Still armed once the hold ends, so the sandbox can idle.
+    resolve(0);
+    await waiting;
+    await f.controller.alarm();
+    const released = arms();
+    expect(released).toBeGreaterThan(heartbeat);
+    expect(armedFor()).toBe(30_000);
+    await vi.advanceTimersByTimeAsync(1000);
+    await f.controller.alarm();
+    expect(f.container.running).toBe(false);
+    // Stopped: the alarm is deleted after any arm for final accounting.
+    expect(f.ctx.storage.deleteAlarm.mock.invocationCallOrder.at(-1)).toBeGreaterThan(
+      f.ctx.storage.setAlarm.mock.invocationCallOrder.at(-1)!,
+    );
   });
   it('preserves the idle deadline across a controller restart', async () => {
     vi.useFakeTimers();
@@ -359,23 +436,24 @@ describe('trusted Sandbox lifecycle', () => {
     await resumed.alarm();
     expect(f.container.running).toBe(false);
   });
-  it('retries a failed activity read instead of caching the rejection', async () => {
+  it('reads the activity record a controller from before the shared lifecycle stored', async () => {
+    vi.useFakeTimers();
     const f = fixture();
-    f.data.set('__voidSandboxActivity', { lastActivity: 1000, idleDeadline: 601_000 });
-    const get = f.ctx.storage.get;
-    let failed = false;
-    f.ctx.storage.get = async (key: string) => {
-      if (key === '__voidSandboxActivity' && !failed) {
-        failed = true;
-        throw new Error('storage unavailable');
-      }
-      return get(key);
-    };
-    await expect(f.controller.configure({ inactivityTimeoutMs: 2000 })).rejects.toThrow(
-      'storage unavailable',
-    );
-    await f.controller.configure({ inactivityTimeoutMs: 2000 });
-    expect(f.data.get('__voidSandboxActivity')).toEqual({ lastActivity: 1000, idleDeadline: 3000 });
+    await f.controller.configure({ inactivityTimeoutMs: 120_000 });
+    await f.start();
+    // A promoted controller keeps the earlier controller's storage.
+    f.data.set('__voidSandboxActivity', {
+      lastActivity: Date.now(),
+      idleDeadline: Date.now() + 120_000,
+    });
+    const promoted = new SandboxController(f.ctx as never, f.env as never);
+    await vi.advanceTimersByTimeAsync(90_000);
+    await promoted.alarm();
+    expect(f.container.running).toBe(true);
+    expect(typeof f.data.get('__voidSandboxActivity')).toBe('number');
+    await vi.advanceTimersByTimeAsync(30_000);
+    await promoted.alarm();
+    expect(f.container.running).toBe(false);
   });
   it('keeps an active startup request alive and starts a fresh idle deadline after boot', async () => {
     vi.useFakeTimers();
@@ -450,7 +528,7 @@ describe('trusted Sandbox lifecycle', () => {
     await f.controller.alarm();
     expect(f.container.running).toBe(false);
   });
-  it('refreshes the idle deadline when process output bytes arrive', async () => {
+  it('does not count process output as activity', async () => {
     vi.useFakeTimers();
     const f = fixture();
     await f.controller.configure({ inactivityTimeoutMs: 1000 });
@@ -470,9 +548,6 @@ describe('trusted Sandbox lifecycle', () => {
     source.enqueue(new Uint8Array([1]));
     await reading;
     await reader.cancel();
-    await vi.advanceTimersByTimeAsync(500);
-    await f.controller.alarm();
-    expect(f.container.running).toBe(true);
     await vi.advanceTimersByTimeAsync(500);
     await f.controller.alarm();
     expect(f.container.running).toBe(false);

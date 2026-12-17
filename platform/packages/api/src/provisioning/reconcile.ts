@@ -21,16 +21,11 @@ export async function reconcileManagedResources(
   const workflowDeadline =
     deadline === undefined ? undefined : Math.floor((Date.now() + deadline) / 2);
   const resources = await getProjectResources(db, projectId);
-  await reconcileManagedDurableObjects(
-    env,
-    db,
-    projectId,
-    deploymentId,
-    manifest,
+  await reconcileManagedDurableObjects(env, db, projectId, deploymentId, manifest, {
     recordUndo,
     deadline,
     resources,
-  );
+  });
   const workflows = resources.filter((resource) => resource.type === 'workflow');
   if (!workflows.length) {
     return;

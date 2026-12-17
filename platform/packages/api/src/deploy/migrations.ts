@@ -80,7 +80,7 @@ type CapabilityProbeResult =
   | { ok: false; reason: string };
 
 export async function probeWorkerMigrationCapabilities(
-  userWorker: Fetcher,
+  userWorker: DeployWorker,
   token: string,
   logger: DeployLogger,
 ): Promise<CapabilityProbeResult> {
@@ -127,6 +127,9 @@ export async function probeWorkerMigrationCapabilities(
     }
     return { ok: true, caps: data };
   } catch (err) {
+    if (err instanceof DispatchLimitError) {
+      throw new DispatchLimitError(`The migration capability probe ${err.message}`, { cause: err });
+    }
     const errMsg = err instanceof Error ? err.message : String(err);
     logger.warn('migrate', 'capability_probe_failed', {
       err: errMsg,
@@ -139,9 +142,9 @@ export async function probeWorkerMigrationCapabilities(
 }
 
 /** The longest one migration request may take. */
-export const MIGRATION_REQUEST_MS = 300_000;
+const MIGRATION_REQUEST_MS = 300_000;
 /** A migration request starts only when at least this long is left before the run deadline. */
-export const MIGRATION_MIN_START_MS = 30_000;
+const MIGRATION_MIN_START_MS = 30_000;
 export const MIGRATION_OUT_OF_TIME = 'Migrations ran out of deploy time. Deploy again.';
 
 /**
@@ -165,7 +168,7 @@ export function migrationTimeoutMs(
 }
 
 export async function dispatchStableAppMigration(
-  userWorker: Fetcher,
+  userWorker: DeployWorker,
   token: string,
   attemptId: string,
   deploymentId: string,
@@ -201,7 +204,7 @@ export async function dispatchStableAppMigration(
 }
 
 async function reconcileStableAppMigration(
-  userWorker: Fetcher,
+  userWorker: DeployWorker,
   token: string,
   attemptId: string,
   deadline: number | undefined,
@@ -229,7 +232,7 @@ async function reconcileStableAppMigration(
 }
 
 export async function dispatchStableAuthMigration(
-  userWorker: Fetcher,
+  userWorker: DeployWorker,
   token: string,
   deadline?: number,
 ): Promise<void> {
@@ -255,3 +258,5 @@ export async function dispatchStableAuthMigration(
 // Migration dispatch: propagation lag is handled by the readiness probe,
 // so this only retries genuine transient failures (e.g. network blips).
 export const CF_MIGRATION_RETRY = { maxRetries: 2, delayMs: 1000 };
+import { DispatchLimitError } from '../routing-limits.ts';
+import type { DeployWorker } from '../routing-limits.ts';

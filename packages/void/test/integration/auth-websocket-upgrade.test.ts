@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -196,7 +197,8 @@ function describeApp(mode: 'dev' | 'production') {
         await killChild(server.child);
       }
       if (root) {
-        rmSync(root, { recursive: true, force: true });
+        // Windows can keep the fixture locked briefly after the preview server exits.
+        await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
       }
     });
 

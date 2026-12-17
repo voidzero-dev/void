@@ -12,7 +12,7 @@ import {
   prerenderPages,
   prerenderPagesNode,
 } from '../../src/prerender.ts';
-import { renderDefaultErrorPage } from '../../src/runtime/routing/error-pages/index.ts';
+import { renderDefaultNotFoundPage } from '../../src/runtime/routing/error-pages/index.ts';
 import { INTERNAL_ENV_KEYS, stripInternalEnvKeys } from '../../src/shared/env.ts';
 
 const tempDirs: Array<string> = [];
@@ -363,7 +363,7 @@ export default {
   it('emits the default 404 when there are pages to prerender', async () => {
     const { clientDir, render } = fixture(['/']);
     await render();
-    expect(readFileSync(join(clientDir, '404.html'), 'utf8')).toBe(renderDefaultErrorPage(404));
+    expect(readFileSync(join(clientDir, '404.html'), 'utf8')).toBe(renderDefaultNotFoundPage());
   });
 
   it('preserves an existing custom 404', async () => {

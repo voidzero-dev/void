@@ -1,6 +1,10 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { normalizeApplicationDomain, PLATFORM_HEALTH_HOSTNAME_LABEL } from '@void/platform';
 import { cfAccessHeaders } from '../shared/cf-access.ts';
+import {
+  isAccessDefaultDeny,
+  requestWithAccessPropagation,
+} from './platform-access-propagation.ts';
 import type { PlatformHealthCheckContext } from './platform-installer-types.ts';
 
 export class PlatformAccessBlockedError extends Error {
@@ -41,41 +45,6 @@ export class PlatformAccessBlockedError extends Error {
   }
 }
 
-// Cloudflare applies a new Access application or public path override some
-// seconds after its API accepts it. Wait up to a minute for that.
-const ACCESS_PROPAGATION_RETRIES = 30;
-const ACCESS_PROPAGATION_DELAY_MS = 2000;
-
-function isAccessLoginRedirect(response: Response): boolean {
-  const location = response.headers.get('location');
-  return (
-    response.status === 302 &&
-    !!location &&
-    URL.canParse(location) &&
-    new URL(location).hostname.endsWith('.cloudflareaccess.com')
-  );
-}
-
-async function platformProbeFailure(
-  label: string,
-  url: string,
-  response: Response,
-  context?: PlatformHealthCheckContext,
-): Promise<Error> {
-  const message = `platform: ${label} failed at ${url} (HTTP ${response.status}).`;
-  if (
-    response.status === 403 &&
-    response.headers.get('server')?.toLowerCase() === 'cloudflare' &&
-    response.headers.get('content-type')?.toLowerCase().includes('text/html')
-  ) {
-    const body = await response.text().catch(() => '');
-    if (body.includes('Default-Deny') && /errorCode:\s*1050\b/.test(body)) {
-      return new PlatformAccessBlockedError(url, context);
-    }
-  }
-  return new Error(message);
-}
-
 export async function verifyPlatformHealth(
   apiUrl: string,
   installationId: string,
@@ -88,8 +57,11 @@ export async function verifyPlatformHealth(
   dispatchOrigin?: string,
   context?: PlatformHealthCheckContext,
 ): Promise<void> {
-  const request = async (url: string): Promise<Response> => {
+  const controller = new AbortController();
+  const { signal } = controller;
+  const probe = async (url: string): Promise<Response> => {
     for (let attempt = 0; ; attempt++) {
+      signal.throwIfAborted();
       try {
         return await fetcher(url, {
           headers: {
@@ -98,90 +70,61 @@ export async function verifyPlatformHealth(
           },
           // A login redirect must not forward the installation's probe credential.
           redirect: 'manual',
-          signal: AbortSignal.timeout(30_000),
+          signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
         });
       } catch (error) {
+        signal.throwIfAborted();
         if (attempt === 2) {
           throw new Error(`platform: Health check could not reach ${url} after 3 attempts.`, {
             cause: error,
           });
         }
-        await delay(250 * (attempt + 1));
+        await delay(250 * (attempt + 1), undefined, { signal });
       }
     }
   };
-  // Installation can add the dispatch `/health` Access exception moments before
-  // this check. Until it takes effect, Access still redirects the probe to login.
-  const requestDispatch = async (url: string): Promise<Response> => {
-    for (let attempt = 0; ; attempt++) {
-      const response = await request(url);
-      if (attempt === ACCESS_PROPAGATION_RETRIES || !isAccessLoginRedirect(response)) {
-        return response;
+  // Parallel probes can encounter the same Access rollout.
+  let reportProgress = context?.onProgress;
+  const request = async (label: string, url: string, dispatchHealth = false) => {
+    const response = await requestWithAccessPropagation(() => probe(url), {
+      dispatchHealth,
+      onProgress(message) {
+        reportProgress?.(message);
+        reportProgress = undefined;
+      },
+      signal,
+    });
+    if (!response.ok) {
+      if (await isAccessDefaultDeny(response)) {
+        throw new PlatformAccessBlockedError(url, context);
       }
-      await response.body?.cancel();
-      await delay(ACCESS_PROPAGATION_DELAY_MS);
+      throw new Error(`platform: ${label} failed at ${url} (HTTP ${response.status}).`);
     }
+    return response;
   };
-  // Project Zero Trust leaves only this application-domain hostname outside Access.
-  const dispatchUrl =
-    dispatchOrigin ?? `https://${PLATFORM_HEALTH_HOSTNAME_LABEL}.${applicationBaseDomain}`;
-  const emailGatewayHealthUrl = context?.emailGatewayUrl
-    ? context.emailGatewayUrl + '/health'
-    : undefined;
-  const [health, discovery, proxy, dispatch, emailGateway] = await Promise.all([
-    request(`${apiUrl}/health`),
-    request(`${apiUrl}/.well-known/void-platform`),
-    request(`${proxyUrl}/health`),
-    requestDispatch(`${dispatchUrl}/health`),
-    emailGatewayHealthUrl ? request(emailGatewayHealthUrl) : undefined,
-  ]);
-  if (!health.ok) {
-    throw await platformProbeFailure('Health check', `${apiUrl}/health`, health, context);
-  }
-  if (!discovery.ok) {
-    throw await platformProbeFailure(
-      'Discovery check',
-      `${apiUrl}/.well-known/void-platform`,
-      discovery,
-      context,
-    );
-  }
-  const body = await discovery.json<{
-    installationId?: unknown;
-    platformVersion?: unknown;
-    usageProtocolVersion?: unknown;
-  }>();
-  if (body.installationId !== installationId) {
-    throw new Error('platform: Deployed API discovery identity does not match this installation.');
-  }
-  if (body.platformVersion !== platformVersion) {
-    throw new Error('platform: Deployed API discovery version does not match this release.');
-  }
-  if ((body.usageProtocolVersion ?? 0) !== usageProtocolVersion) {
-    throw new Error(
-      'platform: Deployed API usage protocol does not match this runtime. Traffic remains disabled.',
-    );
-  }
-  if (!proxy.ok) {
-    throw await platformProbeFailure('Proxy health check', `${proxyUrl}/health`, proxy, context);
-  }
-  if (!dispatch.ok) {
-    throw await platformProbeFailure(
-      'Dispatch health check',
-      `${dispatchUrl}/health`,
-      dispatch,
-      context,
-    );
-  }
-  if (emailGateway && emailGatewayHealthUrl) {
-    if (!emailGateway.ok) {
-      throw await platformProbeFailure(
-        'Email gateway health check',
-        emailGatewayHealthUrl,
-        emailGateway,
-        context,
+  const verifyDiscovery = async () => {
+    const discovery = await request('Discovery check', `${apiUrl}/.well-known/void-platform`);
+    const body = await discovery.json<{
+      installationId?: unknown;
+      platformVersion?: unknown;
+      usageProtocolVersion?: unknown;
+    }>();
+    if (body.installationId !== installationId) {
+      throw new Error(
+        'platform: Deployed API discovery identity does not match this installation.',
       );
     }
+    if (body.platformVersion !== platformVersion) {
+      throw new Error('platform: Deployed API discovery version does not match this release.');
+    }
+    if ((body.usageProtocolVersion ?? 0) !== usageProtocolVersion) {
+      throw new Error(
+        'platform: Deployed API usage protocol does not match this runtime. Traffic remains disabled.',
+      );
+    }
+  };
+  const verifyEmailGateway = async (origin: string) => {
+    const emailGateway = await request('Email gateway health check', origin + '/health');
     const identity = await emailGateway.json<{
       installationId?: unknown;
       platformVersion?: unknown;
@@ -196,6 +139,22 @@ export async function verifyPlatformHealth(
         'platform: Deployed email gateway identity, version, or protocol does not match this installation.',
       );
     }
+  };
+
+  // Project Zero Trust leaves only this application-domain hostname outside Access.
+  const dispatchUrl =
+    dispatchOrigin ?? `https://${PLATFORM_HEALTH_HOSTNAME_LABEL}.${applicationBaseDomain}`;
+  try {
+    await Promise.all([
+      request('Health check', `${apiUrl}/health`),
+      verifyDiscovery(),
+      request('Proxy health check', `${proxyUrl}/health`),
+      request('Dispatch health check', `${dispatchUrl}/health`, true),
+      context?.emailGatewayUrl ? verifyEmailGateway(context.emailGatewayUrl) : undefined,
+    ]);
+  } catch (error) {
+    controller.abort();
+    throw error;
   }
 }
 

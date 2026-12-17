@@ -37,6 +37,7 @@ import {
   assertVoidCreatedHyperdriveTrustsDatabase,
   claimPlatformDatabase,
   assertPlatformRuntimeSafety,
+  PLAN_LIMIT_RUNTIME_FLAGS,
 } from './platform-installer-database.ts';
 import { verifyPlatformHealth, verifyPlatformSandboxDrain } from './platform-installer-health.ts';
 import {
@@ -435,7 +436,7 @@ export async function installPlatform(
   const checkResourceCompatibility = async (
     lock: Pick<
       PlatformDatabaseLifecycleLock,
-      'assertWorkflowRollbackSafe' | 'assertFlagsRollbackSafe'
+      'assertWorkflowRollbackSafe' | 'assertFlagsRollbackSafe' | 'assertProjectLimitsRollbackSafe'
     >,
   ) => {
     if (
@@ -457,6 +458,17 @@ export async function installPlatform(
         throw new Error('platform: Cannot check Workflow state on the platform database.');
       }
       await lock.assertWorkflowRollbackSafe();
+    }
+    const removedPlanLimitFlags = PLAN_LIMIT_RUNTIME_FLAGS.filter(
+      (flag) =>
+        runtime[flag] !== 1 &&
+        (state.manifest[flag] === 1 || dependencies.databaseRollbackSource?.manifest[flag] === 1),
+    );
+    if (removedPlanLimitFlags.length > 0) {
+      if (!lock.assertProjectLimitsRollbackSafe) {
+        throw new Error('platform: Cannot check saved plan limits in the platform database.');
+      }
+      await lock.assertProjectLimitsRollbackSafe(removedPlanLimitFlags);
     }
   };
   if (upgradePreflightLock) {
@@ -939,6 +951,8 @@ export async function installPlatform(
         deploymentExecution: runtime.deploymentExecution,
         flagship: runtime.flagship,
         managedWorkflows: runtime.managedWorkflows ?? 0,
+        projectLimits: runtime.projectLimits,
+        sandboxSnapshotLimits: runtime.sandboxSnapshotLimits,
         schemaVersion: runtime.managedWorkflows === 1 ? 2 : 1,
         platformVersion: version,
         runtime: runtimeProvenance,
@@ -1000,6 +1014,7 @@ export async function installPlatform(
           installationId: state.manifest.id,
           setupToken: state.secrets.authSetupToken,
           setupJson: state.secrets.authenticationSetupJson,
+          onProgress: dependencies.onProgress,
           checkpoint: (replacement) => {
             state.secrets = { ...state.secrets, ...replacement };
             authenticationStep =
@@ -1043,6 +1058,7 @@ export async function installPlatform(
         await (dependencies.initializeAppAccess ?? initializeInstalledAppAccess)({
           apiUrl: state.plan.apiUrl,
           installationId: state.manifest.id,
+          onProgress: dependencies.onProgress,
           probeToken: createPlatformHealthProbeToken(state.manifest.ownershipNonce),
           setupJson: appAccessSetupJson,
           setupToken: appAccessSetupToken,
@@ -1086,6 +1102,7 @@ export async function installPlatform(
     }
     const healthCheckContext: PlatformHealthCheckContext = {
       accountName: state.plan.account.name,
+      onProgress: dependencies.onProgress,
       ...(state.plan.deployment.authentication.accessProtection ? { accessProtected: true } : {}),
       workers: [
         state.plan.deployment.resources.apiWorker,

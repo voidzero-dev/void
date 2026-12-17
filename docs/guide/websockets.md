@@ -136,6 +136,98 @@ socket.send({ type: 'chat.message', text: 'hello' });
 
 `connect()` resolves relative URLs against the current origin and automatically uses `ws:` or `wss:`. It also buffers messages until the socket opens and reconnects by default.
 
+### Reconnecting
+
+When the connection drops, `connect()` waits a random time up to `reconnectDelayMs` (default `1000`) and reconnects. Each failure in a row doubles that limit, up to 30 seconds. The random wait spreads clients out, so every open tab doesn't reconnect at the same moment after a deploy. When the browser comes back online or the tab becomes visible again, `connect()` reconnects at once instead of waiting.
+
+```ts
+const socket = connect('/chat/[room]', {
+  params: { room: 'general' },
+  reconnectDelayMs: 500, // first retry within half a second
+  maxReconnectAttempts: 10, // give up after 10 failures in a row
+});
+```
+
+Set `reconnect: false` to handle drops yourself. Earlier versions retried every `reconnectDelayMs` without the random wait.
+
+`connect()` reconnects after every close, whatever its code. When a close should be final, such as a room closing a revoked session with `4001`, call `socket.close()` from your `close` listener:
+
+```ts
+socket.on('close', (event) => {
+  if (event.code === 4001) {
+    socket.close(); // signed out: don't reconnect
+  }
+});
+```
+
+### Connection status
+
+Show people whether the chat is live. `socket.status` is where the socket stands now, and `socket.on('status', handler)` hears every change after that:
+
+```ts
+import { connect, type VoidSocketStatus } from 'void/ws';
+// showBadge is your own UI function.
+import { showBadge } from './badge';
+
+const socket = connect('/chat/[room]', { params: { room: 'general' } });
+
+function render(status: VoidSocketStatus) {
+  switch (status.state) {
+    case 'connecting':
+      return showBadge('Connecting…');
+    case 'open':
+      return showBadge('Live');
+    case 'retrying':
+      return showBadge(`Retrying in ${Math.ceil((status.retryAt - Date.now()) / 1000)} s`);
+    case 'paused':
+      return showBadge('Paused');
+    case 'closed':
+      return showBadge('Offline');
+  }
+}
+
+render(socket.status);
+socket.on('status', render);
+```
+
+| State        | Meaning                                                                                                     |
+| ------------ | ----------------------------------------------------------------------------------------------------------- |
+| `connecting` | A socket is opening. `connect()` starts here, before you can add a listener, so read `socket.status` first. |
+| `open`       | The socket is up.                                                                                           |
+| `retrying`   | The socket dropped. It reconnects at `retryAt` (epoch milliseconds), and `close` is the drop.               |
+| `paused`     | The tab is hidden, and the socket was [released](#hidden-tabs) or a reconnect waits for the tab.            |
+| `closed`     | You called `close()`, or `maxReconnectAttempts` ran out.                                                    |
+
+The states are similar to a [live subscription's status](./live.md#subscription-status), so one badge component can cover both. A socket is `open` where a subscription is `live`. A socket's `retrying` carries the `close` where a subscription's carries an `error`. A socket has no `refused`, and a subscription has no `closed`.
+
+### Hidden tabs
+
+By default a hidden tab keeps its socket. To free it while nobody's looking, set `releaseHiddenAfter` in milliseconds:
+
+```ts
+connect('/chat/[room]', { params: { room: 'general' }, releaseHiddenAfter: 60_000 });
+```
+
+Once the tab has been hidden that long, `connect()` closes its socket with code `1000`, and the status goes `paused`. The room's `onClose` runs, and `socket.on('close')` hears `{ code: 1000, reason: 'tab hidden' }`. Messages you `send()` while it's paused wait in the buffer. When the tab is visible again, `connect()` reopens the socket at once and sends them. With `releaseHiddenAfter` set, a socket that drops while the tab is hidden also waits for the tab before it reconnects. With `reconnect: false`, `connect()` never releases the socket, because nothing would reopen it.
+
+### Heartbeat
+
+After a laptop sleeps, its socket can be half-open: it still looks open, but nothing reaches the room, and messages you send are lost until the network notices, which can take minutes. Turn on the heartbeat to catch that:
+
+```ts
+// Ping when the tab becomes visible or the browser comes back online:
+connect('/chat/[room]', { params: { room: 'general' }, heartbeat: 'wake' });
+
+// Also ping every 30 seconds while the tab is visible:
+connect('/chat/[room]', { params: { room: 'general' }, heartbeat: 30_000 });
+```
+
+If no pong arrives within 10 seconds, `connect()` treats the socket as dropped: `socket.on('close')` hears `{ code: 1006, reason: 'heartbeat timeout', wasClean: false }`, and the socket reconnects with the usual backoff. Messages sent after that wait for the new socket. Outside a browser, as in Node, there's no tab or `online` event, so only a numeric `heartbeat` pings.
+
+Every room and `defineWebSocket()` route answers the ping in the Cloudflare runtime, using [WebSocket auto-response](https://developers.cloudflare.com/durable-objects/api/state/#setwebsocketautoresponse). The ping doesn't wake a hibernating room, doesn't run `onMessage`, and never reaches your message schema or `socket.on('message')`. Cloudflare's [Durable Objects pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/) doesn't charge duration for auto-responses, but it counts incoming WebSocket messages toward requests, at one request per 20 messages, so an interval of 30 seconds is about 144 requests a day for each tab that stays visible all day.
+
+If you turn the heartbeat on against a server that isn't a Void room, that server must answer the raw text `void:ping` with `void:pong`.
+
 ### Custom sockets
 
 `connect()` uses the global `WebSocket` by default. Supply `createWebSocket` to choose another implementation. For example, a Node client can send authentication headers when opening a socket. Browsers do not support custom headers on that request.
@@ -158,7 +250,7 @@ const socket = connect('/notifications', {
 
 `connect()` calls `createWebSocket` with the resolved `ws:` or `wss:` URL on every connect and reconnect, so read short-lived tokens inside it. The socket it returns must implement the standard WebSocket API.
 
-If the factory throws on the first call, `connect()` throws. During reconnects, the socket reports the error to `socket.on('error', handler)` and retries using the configured delay and attempt limit.
+If the factory throws on the first call, `connect()` throws. During reconnects, the socket reports the error to `socket.on('error', handler)` and retries with the same backoff and attempt limit.
 
 ## Typed messages
 
@@ -170,7 +262,7 @@ Define schemas for messages sent by the client and server:
 - `ctx.room.broadcast()`, `ctx.connection.send()`, and `ctx.socket.send()` are typed from `messages.server`
 - `connect()` infers route params, outgoing client messages, and incoming server messages from generated route types
 
-Messages are JSON events. Raw string and binary messages are not supported.
+Messages are JSON events. Raw string and binary messages are not supported. The raw string `void:ping` is the [heartbeat](#heartbeat), which the runtime answers before your room sees it.
 
 ## Authentication
 
@@ -178,7 +270,7 @@ When Void auth is enabled, every WebSocket hook receives the current user as `ct
 
 Connections from another origin are anonymous unless that origin is in your auth `trustedOrigins`. If you read your own cookies from `ctx.request` in `onBeforeConnect`, check its `Origin` header yourself.
 
-`ctx.user` identifies the user who opened the connection. If someone signs out or their role changes while the socket is open, that value still describes their original session. Check your current records in `onMessage` when a ban or role change matters. To disconnect the user, call `ctx.connection.close()` in a room or `ctx.socket.close()` in `defineWebSocket()`.
+`ctx.user` identifies the user who opened the connection. If someone signs out or their role changes while the socket is open, that value still describes their original session. Check your current records in `onMessage` when a ban or role change matters. To disconnect the user, call `ctx.connection.close()` in a room or `ctx.socket.close()` in `defineWebSocket()`. `connect()` reconnects after any close, so pass a code your client [stops on](#reconnecting), such as `4001`.
 
 ## Server-side actions
 
@@ -230,7 +322,7 @@ const room = getRoom('/relay/[accountId]', { params: { accountId } });
 const { closed } = await room.actions.revokeSession(session.id, 4001);
 ```
 
-The account ID selects the same room the browser joined with `connect()`, including any custom room `key`. The result tells you how many of that session’s connections were closed.
+The account ID selects the same room the browser joined with `connect()`, including any custom room `key`. The result tells you how many of that session’s connections were closed. To keep those clients from reconnecting, have them [call `socket.close()`](#reconnecting) when they hear `4001`.
 
 Use the session ID from `getSession()` or your own records at both ends. A client can choose any ID in a URL or message. Trusting that ID could disconnect someone else.
 
@@ -256,6 +348,8 @@ Both `defineRoom()` and `defineWebSocket()` support:
 - `onMessage(ctx, event)`: receives the validated client event
 - `onClose(ctx, details)`: receives `{ code, reason, wasClean }`
 - `onRequest(ctx)`: handles ordinary HTTP requests to the same path
+
+The upgrade, each message and each close run as separate [requests](./request-state.md#what-counts-as-a-request), so request locals start fresh in every hook call.
 
 Void completes the WebSocket close handshake automatically. Use `onClose` for application cleanup;
 you do not need to close the socket again in this hook.

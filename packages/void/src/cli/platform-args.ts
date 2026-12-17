@@ -92,6 +92,7 @@ export type PlatformArgs =
       customDomains?: true;
       securityAudits?: true;
       images?: true;
+      artifacts?: true;
       account: string;
       applicationDomain: string;
       controlPlaneDomain: string;
@@ -118,6 +119,7 @@ export type PlatformArgs =
       customDomains?: true;
       securityAudits?: true;
       images?: true;
+      artifacts?: true;
       /** upgrade only: omitted keeps the recorded value; `full` clears it. */
       runtimeLogs?: PlatformRuntimeLogsChoice;
       /** upgrade only: omitted keeps the recorded outbound network policy. */
@@ -148,7 +150,7 @@ export type PlatformArgs =
       yes: boolean;
     };
 
-export type PlatformRuntimeLogsChoice = 'full' | 'minimal';
+type PlatformRuntimeLogsChoice = 'full' | 'minimal';
 
 function parseRuntimeLogs(value: string): PlatformRuntimeLogsChoice {
   if (value !== 'full' && value !== 'minimal') {
@@ -217,6 +219,7 @@ function parseLifecycleSelector(
   let customDomains = false;
   let securityAudits = false;
   let images = false;
+  let artifacts = false;
   let outbound: 'on' | 'off' | undefined;
   let outboundDeny: ReadonlyArray<string> | undefined;
   for (let index = 0; index < rest.length; index++) {
@@ -244,6 +247,8 @@ function parseLifecycleSelector(
       securityAudits = true;
     } else if (arg === '--images' && (subcommand === 'upgrade' || subcommand === 'repair')) {
       images = true;
+    } else if (arg === '--artifacts' && (subcommand === 'upgrade' || subcommand === 'repair')) {
+      artifacts = true;
     } else if (arg === '--storage-location' && subcommand === 'upgrade') {
       const [value, next] = readValue(rest, index, arg);
       storageLocation = parsePlatformStorageLocation(value);
@@ -297,6 +302,7 @@ function parseLifecycleSelector(
     ...(customDomains ? { customDomains: true as const } : {}),
     ...(securityAudits ? { securityAudits: true as const } : {}),
     ...(images ? { images: true as const } : {}),
+    ...(artifacts ? { artifacts: true as const } : {}),
     ...(runtimeLogs !== undefined ? { runtimeLogs } : {}),
     ...(outbound !== undefined ? { outbound } : {}),
     ...(outboundDeny !== undefined ? { outboundDeny } : {}),
@@ -423,6 +429,7 @@ export function parsePlatformArgs(args: Array<string>): PlatformArgs {
       customDomains,
       securityAudits,
       images,
+      artifacts,
       runtimeLogs,
       outbound,
       outboundDeny,
@@ -442,6 +449,7 @@ export function parsePlatformArgs(args: Array<string>): PlatformArgs {
           ...(customDomains ? { customDomains } : {}),
           ...(securityAudits ? { securityAudits } : {}),
           ...(images ? { images } : {}),
+          ...(artifacts ? { artifacts } : {}),
           ...(runtimeLogs !== undefined ? { runtimeLogs } : {}),
           ...(outbound !== undefined ? { outbound } : {}),
           ...(outboundDeny !== undefined ? { outboundDeny } : {}),
@@ -493,6 +501,7 @@ export function parsePlatformArgs(args: Array<string>): PlatformArgs {
     let customDomains = false;
     let securityAudits = false;
     let images = false;
+    let artifacts = false;
     for (let i = 0; i < rest.length; i++) {
       const arg = rest[i];
       if (valueFlags.has(arg)) {
@@ -525,6 +534,8 @@ export function parsePlatformArgs(args: Array<string>): PlatformArgs {
         securityAudits = true;
       } else if (arg === '--images') {
         images = true;
+      } else if (arg === '--artifacts') {
+        artifacts = true;
       } else {
         throw new Error(`platform: Unexpected argument '${arg}'.`);
       }
@@ -589,6 +600,7 @@ export function parsePlatformArgs(args: Array<string>): PlatformArgs {
       ...(customDomains ? { customDomains: true as const } : {}),
       ...(securityAudits ? { securityAudits: true as const } : {}),
       ...(images ? { images: true as const } : {}),
+      ...(artifacts ? { artifacts: true as const } : {}),
       ...(hyperdrive !== undefined ? { hyperdrive } : {}),
       ...(loginMethods
         ? { loginMethods: [...new Set(loginMethods)] as Array<PlatformLoginKind> }

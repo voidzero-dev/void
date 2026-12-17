@@ -18,3 +18,12 @@ export function readSecurityManifest(raw: string | null | undefined): DeployMani
   }
   return isRecord(value) ? (value as DeployManifest) : null;
 }
+
+/**
+ * A static or SPA deployment: admission refuses Worker files for these types
+ * (`deploy/execute.ts`), so it has no Worker modules. The legacy `static` field alone
+ * is not enough: a Void app with prerendered pages has it too.
+ */
+export function securityManifestHasNoWorker(manifest: DeployManifest | null): boolean {
+  return manifest?.type === 'static' || manifest?.type === 'spa';
+}

@@ -4,7 +4,26 @@ const mocks = vi.hoisted(() => ({
   authority: vi.fn(),
   checkpoint: vi.fn(),
   capability: vi.fn(),
+  download: vi.fn(),
+  verified: vi.fn(),
+  reserveSnapshot: vi.fn(async () => ({ ok: true, reservation: 'r' })),
+  deleteSnapshot: vi.fn(async () => ({ ok: true })),
 }));
+vi.mock('../../src/sandbox-snapshots.ts', () => ({
+  reserveSandboxSnapshot: mocks.reserveSnapshot,
+  deleteSandboxSnapshot: mocks.deleteSnapshot,
+  isSandboxSnapshot: () => true,
+}));
+// The real SHA-256 check, with the network download stubbed.
+vi.mock('../../src/sandbox-helper.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/sandbox-helper.ts')>();
+  mocks.verified.mockImplementation(actual.isVerifiedSandboxHelper);
+  return {
+    SANDBOX_HELPER_LAYER: 'layer',
+    downloadSandboxHelper: mocks.download,
+    isVerifiedSandboxHelper: mocks.verified,
+  };
+});
 vi.mock('../../src/plans.ts', async () => {
   const { getPlanLimits } = await import('../../src/tiers.ts');
   return { resolvePlanLimits: vi.fn(async (_db: unknown, plan: string) => getPlanLimits(plan)) };
@@ -16,6 +35,7 @@ vi.mock('../../src/db.ts', () => ({
       from: () => query,
       innerJoin: () => query,
       where: () => query,
+      orderBy: () => query,
       limit: mocks.authority,
     };
     return { select: () => query };
@@ -60,7 +80,10 @@ function setup(props: unknown = identity) {
     heartbeat: vi.fn(async () => ({ ok: true })),
     stopped: vi.fn(async () => {}),
   };
-  const routing = { get: vi.fn(async (_key: string): Promise<string | null> => null) };
+  const routing = {
+    get: vi.fn(async (_key: string, _options?: unknown): Promise<unknown> => null),
+    put: vi.fn(async (_key: string, _value: unknown) => {}),
+  };
   const namespace = { idFromName: vi.fn((id: string) => id), get: vi.fn(() => counter) };
   const env = {
     HYPERDRIVE: { connectionString: 'test' },
@@ -126,6 +149,25 @@ describe('private SandboxControl authority', () => {
       expect(counter[action]).toHaveBeenCalledTimes(1);
     },
   );
+
+  it('starts a run reserved within the reuse window without a second authority check', async () => {
+    const { control, counter } = setup();
+    expect(await control.started('instance', 'run', true)).toEqual({ ok: true });
+    expect(mocks.authority).not.toHaveBeenCalled();
+    expect(mocks.checkpoint).not.toHaveBeenCalled();
+    expect(counter.started).toHaveBeenCalledWith(
+      JSON.stringify(['project', 'deployment', 'instance']),
+      'run',
+      0,
+    );
+    // The identity still comes only from the private binding.
+    const anonymous = setup({});
+    expect(await anonymous.control.started('instance', 'run', true)).toEqual({
+      ok: false,
+      reason: 'unavailable',
+    });
+    expect(anonymous.counter.started).not.toHaveBeenCalled();
+  });
 
   it.each(['deleting', 'retained', 'failed', 'legacy', 'untrusted-marker'] as const)(
     'denies %s deployments',
@@ -244,6 +286,63 @@ describe('private SandboxControl authority', () => {
     expect(counter.reserve).not.toHaveBeenCalled();
   });
 
+  it('serves the stored Sandbox helper without downloading it', async () => {
+    const { control, routing } = setup();
+    routing.get.mockResolvedValue(new Uint8Array([1, 2, 3]).buffer);
+    // Stands in for the pinned helper binary, which the repository doesn't vendor.
+    mocks.verified.mockResolvedValueOnce(true);
+    expect(await control.sandboxHelper()).toEqual(new Uint8Array([1, 2, 3]));
+    expect(routing.get).toHaveBeenCalledWith('sandbox-helper:layer', {
+      type: 'arrayBuffer',
+      cacheTtl: 86_400,
+    });
+    expect(mocks.download).not.toHaveBeenCalled();
+  });
+
+  it('downloads the Sandbox helper once and stores it for later starts', async () => {
+    const { control, routing } = setup();
+    mocks.download.mockResolvedValue(new Uint8Array([4, 5]));
+    expect(await control.sandboxHelper()).toEqual(new Uint8Array([4, 5]));
+    expect(routing.put).toHaveBeenCalledWith('sandbox-helper:layer', new Uint8Array([4, 5]));
+  });
+
+  it('replaces a stored Sandbox helper that fails verification', async () => {
+    const { control, routing } = setup();
+    routing.get.mockResolvedValue(new Uint8Array([0, 1]).buffer);
+    mocks.download.mockResolvedValue(new Uint8Array([4, 5]));
+    expect(await control.sandboxHelper()).toEqual(new Uint8Array([4, 5]));
+    expect(routing.put).toHaveBeenCalledWith('sandbox-helper:layer', new Uint8Array([4, 5]));
+  });
+
+  it('serves the Sandbox helper only to a controller', async () => {
+    const { control, routing } = setup({});
+    await expect(control.sandboxHelper()).rejects.toThrow('Invalid Sandbox controller identity');
+    expect(routing.get).not.toHaveBeenCalled();
+  });
+
+  it("reserves a snapshot only with run authority, within the plan's snapshot count", async () => {
+    const { control } = setup();
+    expect(await control.reserveSnapshot('image')).toEqual({ ok: true, reservation: 'r' });
+    expect(mocks.reserveSnapshot).toHaveBeenCalledWith(expect.anything(), identity, 'image', 10);
+    const row = authority();
+    row.owner.suspended_reason = 'abuse';
+    mocks.authority.mockResolvedValue([row]);
+    expect(await control.reserveSnapshot('image')).toEqual({ ok: false, reason: 'unavailable' });
+    expect(mocks.reserveSnapshot).toHaveBeenCalledOnce();
+  });
+
+  it('manages snapshots only for a controller', async () => {
+    const { control } = setup({});
+    expect(await control.reserveSnapshot('image')).toEqual({ ok: false, reason: 'unavailable' });
+    expect(await control.deleteSnapshot('snap-1')).toEqual({ ok: false, reason: 'unavailable' });
+    expect(await control.authorizeSnapshot('snap-1', 'image')).toEqual({
+      ok: false,
+      reason: 'unavailable',
+    });
+    expect(mocks.reserveSnapshot).not.toHaveBeenCalled();
+    expect(mocks.deleteSnapshot).not.toHaveBeenCalled();
+  });
+
   it('allows confirmed stop after project deletion or platform/database shutdown', async () => {
     mocks.authority.mockRejectedValue(new Error('database unavailable'));
     mocks.checkpoint.mockRejectedValue(new Error('database unavailable'));
@@ -260,13 +359,18 @@ describe('private SandboxControl authority', () => {
 
 describe('SandboxControl with the outbound network policy', () => {
   const actions = ['reserve', 'started', 'heartbeat'] as const;
+  // How a controller reports internet access on each admission call.
+  const admit = (control: SandboxControl, action: (typeof actions)[number], internet?: boolean) =>
+    action === 'started'
+      ? control.started('instance', 'run', false, internet)
+      : control[action]('instance', 'run', internet);
 
   it.each(actions)(
     'refuses a %s from a controller that does not report internet access',
     async (action) => {
       const { control, counter, env } = setup();
       Object.assign(env, { PLATFORM_OUTBOUND_POLICY: 'on' });
-      expect(await control[action]('instance', 'run')).toEqual({ ok: false, reason: 'redeploy' });
+      expect(await admit(control, action)).toEqual({ ok: false, reason: 'redeploy' });
       expect(counter[action]).not.toHaveBeenCalled();
     },
   );
@@ -274,7 +378,7 @@ describe('SandboxControl with the outbound network policy', () => {
   it.each(actions)('refuses a %s for a Sandbox with internet access', async (action) => {
     const { control, counter, env } = setup();
     Object.assign(env, { PLATFORM_OUTBOUND_POLICY: 'on' });
-    expect(await control[action]('instance', 'run', true)).toEqual({
+    expect(await admit(control, action, true)).toEqual({
       ok: false,
       reason: 'internet_disabled',
     });
@@ -284,14 +388,14 @@ describe('SandboxControl with the outbound network policy', () => {
   it.each(actions)('admits a %s for a Sandbox without internet access', async (action) => {
     const { control, counter, env } = setup();
     Object.assign(env, { PLATFORM_OUTBOUND_POLICY: 'on' });
-    expect(await control[action]('instance', 'run', false)).toEqual({ ok: true });
+    expect(await admit(control, action, false)).toEqual({ ok: true });
     expect(counter[action]).toHaveBeenCalledTimes(1);
   });
 
   it.each(actions)('admits every %s as before while the policy is off', async (action) => {
     const { control, counter } = setup();
     for (const internet of [undefined, true, false]) {
-      expect(await control[action]('instance', 'run', internet)).toEqual({ ok: true });
+      expect(await admit(control, action, internet)).toEqual({ ok: true });
     }
     expect(counter[action]).toHaveBeenCalledTimes(3);
   });

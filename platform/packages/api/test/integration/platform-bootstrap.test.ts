@@ -435,6 +435,8 @@ describe('provider-independent first administrator setup', () => {
       mode: 'restricted',
     });
     expect((await env.db.select().from(platformAuthSettings))[0]?.sessions_required).toBe(true);
+    // New installations start with 7-day sessions (design record 0101, decision 5).
+    expect((await env.db.select().from(platformAuthSettings))[0]?.session_seconds).toBe(604_800);
     expect(await env.db.select().from(users)).toHaveLength(2);
     expect(
       (await env.db.select().from(platformHumanSessions)).every(
@@ -964,7 +966,7 @@ describe('provider-independent first administrator setup', () => {
       role: 'admin',
       provider: 'oidc:company',
       provider_id: 'administrator-subject',
-      plan: 'custom',
+      plan: 'standard',
     });
     expect((await env.db.select().from(platformLoginConnections))[0]).toMatchObject({
       enabled: true,
@@ -1132,7 +1134,7 @@ describe('provider-independent first administrator setup', () => {
           checkpoint: (replacement) => replacements.push(replacement),
         },
         (apiUrl, id, token, json) =>
-          initializeInstalledPlatformAuthentication(apiUrl, id, token, json, fetcher),
+          initializeInstalledPlatformAuthentication(apiUrl, id, token, json, { fetcher }),
       ),
     };
   }

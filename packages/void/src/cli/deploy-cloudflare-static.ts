@@ -51,7 +51,7 @@ import {
   createCfActivationRunner,
   recordCloudflareActivation,
   reportCloudflareActivationFailure,
-  formatCloudflareActivationError,
+  describeCloudflareActivationError,
 } from './deploy-cloudflare-helpers.ts';
 import {
   generateDeployWrapperIfNeeded,
@@ -410,6 +410,13 @@ export async function runCloudflareStaticDeploy(
   reporter: CloudflareChildReporter,
 ): Promise<void> {
   const exit = deps.exit ?? ((code: number): never => process.exit(code));
+  // Void writes a static deploy's asset routing, so an app's own rules would be overwritten.
+  if (voidConfig.cloudflare?.assets?.run_worker_first !== undefined) {
+    log.error(
+      'deploy: Void sets cloudflare.assets.run_worker_first for static deploys, so void.config.ts cannot set it. Remove it.',
+    );
+    return exit(1);
+  }
   // Before any account call or file write, so a refused layout leaves nothing behind.
   const outputProblem = findCloudflareStaticOutputProblem(root, preset.outputDir);
   if (outputProblem) {
@@ -437,7 +444,14 @@ export async function runCloudflareStaticDeploy(
     readinessAccessOrigin: options.readinessAccessOrigin,
     reporter,
   });
-  if (!connection || !(await confirmCloudflareDeployAuthentication(connection, configPath))) {
+  if (
+    !connection ||
+    !(await confirmCloudflareDeployAuthentication(
+      connection,
+      configPath,
+      readWranglerTopLevelString(connection.rootConfig, 'name') ?? deriveWorkerName(root),
+    ))
+  ) {
     return exit(1);
   }
   const {
@@ -649,6 +663,7 @@ export async function runCloudflareStaticDeploy(
     return exit(1);
   }
   const activationRunner = createCfActivationRunner({
+    root,
     cfOutput,
     accountId,
     apiBaseUrl,
@@ -733,7 +748,7 @@ export async function runCloudflareStaticDeploy(
     }
     await reportCloudflareActivationFailure(
       reporter,
-      formatCloudflareActivationError(execution),
+      await describeCloudflareActivationError(execution, { accountId, configPath, runWrangler }),
       execution,
     );
     return exit(1);

@@ -141,6 +141,7 @@ import { webhookRoutes } from './routes/webhooks.ts';
 import { domainRouteKey } from './routing.ts';
 import { SandboxConcurrencyCounter } from './sandbox-concurrency-counter.ts';
 import { SandboxControl } from './sandbox-control.ts';
+import { sweepSandboxSnapshots } from './sandbox-snapshots.ts';
 import {
   operatorSessions,
   platformAuthAttempts,
@@ -554,6 +555,10 @@ const app = new Hono<ApiEnv>()
       originalSources: true,
       flagship: getPlatformCapabilities(context.env).flagship === true,
       images: getPlatformCapabilities(context.env).images === true,
+      artifacts: getPlatformCapabilities(context.env).artifacts === true,
+      // Manifest v10: placement, subrequest limits, version metadata and a named Workers AI binding.
+      workerSettings: true,
+      workersAi: getPlatformCapabilities(context.env).ai === true,
       migrationProtocolVersion: 2,
       supportedClassifierVersions: [1],
     }),
@@ -862,6 +867,9 @@ async function runScheduledMaintenance(
   if (capabilities.sandbox) {
     await retrySandboxControllerCleanup(db, env).catch((error: unknown) =>
       console.error('[scheduled] Sandbox controller cleanup failed:', error),
+    );
+    await sweepSandboxSnapshots(db, env).catch((error: unknown) =>
+      console.error('[scheduled] Sandbox snapshot sweep failed:', error),
     );
   }
 

@@ -3,9 +3,9 @@ import { abortable, uploadPool } from '../concurrency.ts';
 import type { DeployEvent, DeployManifest } from '../types.ts';
 
 /** Pages prewarmed by one deploy. Each costs a dispatch fetch and an R2 write. */
-export const MAX_PRERENDER_PAGES = 1000;
+const MAX_PRERENDER_PAGES = 1000;
 /** A page that has not rendered and been stored by then is skipped. */
-export const PRERENDER_PAGE_TIMEOUT_MS = 30_000;
+const PRERENDER_PAGE_TIMEOUT_MS = 30_000;
 const PRERENDER_CONCURRENCY = 3;
 /** Queued runs persist each event, so progress is reported at most this often. */
 const PRERENDER_PROGRESS_INTERVAL_MS = 5000;
@@ -72,6 +72,7 @@ export async function prewarmPages(input: {
   const runSignal =
     deadline === undefined ? undefined : AbortSignal.timeout(Math.max(0, deadline - Date.now()));
   const timedOut: Array<string> = [];
+  // "path: reason" for each page that failed.
   const failed: Array<string> = [];
   const unstarted: Array<string> = [];
   let completed = 0;
@@ -93,7 +94,7 @@ export async function prewarmPages(input: {
         (pageSignal.aborted ? timedOut : unstarted).push(target.pathname);
         input.onSkip?.(target.pathname, pageSignal.aborted ? 'timeout' : 'deadline', err);
       } else {
-        failed.push(target.pathname);
+        failed.push(`${target.pathname}: ${err instanceof Error ? err.message : String(err)}`);
         input.onSkip?.(target.pathname, 'error', err);
       }
     }

@@ -177,6 +177,11 @@ describe('signup grant removal', () => {
     const stale = await request(`${page}/delete`, forms[2]);
     expect(stale.status).toBe(404);
     expect(await stale.text()).toContain('Signup allowlist entry not found.');
+    const events = await env.db
+      .select()
+      .from(operatorEvents)
+      .where(eq(operatorEvents.status, 'failed'));
+    expect(events).toMatchObject([{ action: 'signup/remove', http_status: 404 }]);
     expect(await allowlist()).toEqual([grants[0], grants[1]]);
   });
 

@@ -37,10 +37,41 @@ export function isVitestServer(config: {
   return false;
 }
 
+const listeningCallbacks = new WeakMap<
+  NonNullable<ViteDevServer['httpServer']>,
+  Array<() => void>
+>();
+
+/**
+ * Run `fn` once the dev server is listening. Callers share one `listening` listener: each
+ * plugin adding its own takes the server past Node's default of 10 listeners, and Node then
+ * prints a `MaxListenersExceededWarning` that looks like a leak.
+ */
+export function onServerListening(server: ViteDevServer, fn: () => void): void {
+  const { httpServer } = server;
+  if (!httpServer) {
+    fn();
+    return;
+  }
+  const queued = listeningCallbacks.get(httpServer);
+  if (queued) {
+    queued.push(fn);
+    return;
+  }
+  const callbacks = [fn];
+  listeningCallbacks.set(httpServer, callbacks);
+  httpServer.once('listening', () => {
+    listeningCallbacks.delete(httpServer);
+    for (const callback of callbacks) {
+      callback();
+    }
+  });
+}
+
 /** Run `fn` shortly after Vite prints "ready" so dev messages stay visible. */
 export function afterServerReady(server: ViteDevServer, fn: () => void): void {
   if (server.httpServer) {
-    server.httpServer.once('listening', () => setTimeout(fn, 100));
+    onServerListening(server, () => setTimeout(fn, 100));
   } else {
     fn();
   }

@@ -12,7 +12,7 @@ import {
 } from 'vite-plus/test';
 import { getDeployment } from '../../src/db.ts';
 import { app } from '../../src/index.ts';
-import { getProjectDeploymentWorkerName } from '../../src/naming.ts';
+import { getProjectDeploymentWorkerName, getProjectQueueName } from '../../src/naming.ts';
 import { loadSandboxDeploymentPageProjection } from '../../src/operator/sandbox-operations.ts';
 import {
   advanceProxyTokenRotation,
@@ -1012,7 +1012,7 @@ describe('operator installation-aware system and worker operations', () => {
   test('queue backfill preview reads all targets without writing or returning tokens', async () => {
     await env.ROUTING.put(
       'queue:operator-test',
-      JSON.stringify({ workerName: 'user-test', projectId: 'test' }),
+      JSON.stringify({ workerName: 'user-test', projectId: 'test', queueName: 'emails' }),
     );
     const put = vi.spyOn(env.ROUTING, 'put');
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(
@@ -1028,6 +1028,53 @@ describe('operator installation-aware system and worker operations', () => {
     expect(JSON.stringify(body)).not.toContain('private-token');
     expect(put).not.toHaveBeenCalled();
     await env.ROUTING.delete('queue:operator-test');
+  });
+  test('queue backfill stamps plan limits that the dispatch relay then applies', async () => {
+    const project = await createTestProject(env.db, ownerId, 'queue-limits-backfill');
+    const deployment = await createTestDeployment(env.db, project.id);
+    await env.db
+      .update(projects)
+      .set({ active_deployment_id: deployment.id })
+      .where(eq(projects.id, project.id));
+    const queueKey = `queue:${getProjectQueueName(project.id, 'emails')}`;
+    // Written by a platform from before queue entries carried limits.
+    const legacy = {
+      workerName: getProjectDeploymentWorkerName(project.slug, deployment.id),
+      projectId: project.id,
+      queueName: 'emails',
+      proxyToken: 'token',
+    };
+    await env.ROUTING.put(queueKey, JSON.stringify(legacy));
+
+    const preview = await req('/system/backfill-queue-tokens', { dryRun: true });
+    expect(await preview.json()).toMatchObject({ wouldUpdate: 1, limitUpdates: [queueKey] });
+    expect(JSON.parse((await env.ROUTING.get(queueKey))!)).toEqual(legacy);
+
+    const applied = await req('/system/backfill-queue-tokens', {});
+    expect(applied.status).toBe(200);
+    expect(await applied.json()).toMatchObject({ updated: 1, limitUpdates: [queueKey] });
+
+    const { default: dispatch } = (await import(
+      new URL('../../../dispatch/src/index.ts', import.meta.url).href
+    )) as { default: { queue(batch: MessageBatch, env: unknown): Promise<void> } };
+    const dispatchGet = vi.fn(() => ({ fetch: async () => Response.json({ ok: true }) }));
+    await dispatch.queue(
+      {
+        queue: queueKey.slice('queue:'.length),
+        messages: [{ id: 'm1', timestamp: new Date(), body: 'hello', attempts: 1 }],
+        ackAll: vi.fn(),
+        retryAll: vi.fn(),
+      } as unknown as MessageBatch,
+      { ...env, DISPATCH: { get: dispatchGet } },
+    );
+    // The operator's default Free plan.
+    expect(dispatchGet).toHaveBeenCalledWith(
+      legacy.workerName,
+      {},
+      {
+        limits: { cpuMs: 10, subRequests: 50 },
+      },
+    );
   });
   test('previews, cancels, resumes, and audits an orphan Sandbox application drain', async () => {
     const project = await createTestProject(env.db, ownerId, 'sandbox-drain');
@@ -1373,6 +1420,41 @@ describe('operator installation-aware system and worker operations', () => {
           kind: 'invalid_manifest',
           deploymentId: deployment.id,
           message: expect.stringContaining('exceeds 512 characters'),
+        }),
+      ],
+    });
+    expect(cf).not.toHaveBeenCalled();
+  });
+  test('blocks a Sandbox manifest without a container name before any Container API call', async () => {
+    const project = await createTestProject(env.db, ownerId, 'sandbox-missing-container-name');
+    const deployment = await createLegacySandboxDeployment(project.id, 'live');
+    await env.db
+      .update(deployments)
+      .set({
+        manifest: JSON.stringify({
+          version: 3,
+          bindings: {},
+          sandbox: {
+            bindingName: 'SANDBOX',
+            className: 'Sandbox',
+            image: 'registry.cloudflare.com/sandbox:1.0.0',
+          },
+        }),
+      })
+      .where(eq(deployments.id, deployment.id));
+    const cf = mockCfApi();
+
+    // Deploys always required a container name, so guessing one could only
+    // name a resource this deployment never created.
+    const response = await req('/system/sandbox-drain', {});
+    expect(response.status).toBe(207);
+    expect(await response.json()).toMatchObject({
+      complete: false,
+      blockers: [
+        expect.objectContaining({
+          kind: 'invalid_manifest',
+          deploymentId: deployment.id,
+          message: expect.stringContaining('sandbox metadata is invalid'),
         }),
       ],
     });

@@ -2,6 +2,8 @@ import type { Db } from '../db.ts';
 import { getProject } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { requireProjectCapability } from '../project-access.ts';
+import { installationAdminActor, userActor } from '../project-audit.ts';
+import type { ProjectAuditActor } from '../project-audit.ts';
 import type { projectZeroTrust } from '../schema.ts';
 import { pokeSecurityScanScheduler } from '../security/enqueue.ts';
 import {
@@ -14,7 +16,6 @@ import {
   recordProtectionChange,
 } from '../security/public-gate.ts';
 import type {
-  GateActor,
   GateEffects,
   GateRequestedVia,
   GateStep,
@@ -95,12 +96,12 @@ type ProjectReconciliationOptions = {
         kind: 'bypass';
         requestId: string | null;
         reason: string;
-        actor: GateActor & { kind: 'user' | 'installation_admin'; userId: string };
+        actor: ProjectAuditActor & { kind: 'user' | 'installation_admin'; userId: string };
       }>;
 };
 
 /** What a checkpoint committed. `held`: the request holds the project, the row is unchanged. */
-export type CheckpointResult = Readonly<{
+type CheckpointResult = Readonly<{
   row: ProjectZeroTrust;
   request: PublicRequestRow | null;
   held: boolean;
@@ -182,7 +183,7 @@ async function checkpointProjectReconciliation(
         project,
         via,
         actor: options.requester
-          ? { kind: 'installation_admin', userId: options.requester.userId, role: null }
+          ? installationAdminActor(options.requester.userId)
           : { kind: 'user', userId: options.actorUserId ?? null, role: access?.role ?? null },
         effects,
       });
@@ -242,9 +243,9 @@ async function checkpointProjectReconciliation(
         projectId,
         protectedNow: desired,
         actor: options?.requester
-          ? { kind: 'installation_admin', userId: options.requester.userId, role: null }
+          ? installationAdminActor(options.requester.userId)
           : options?.actorUserId
-            ? { kind: 'user', userId: options.actorUserId, role: access?.role ?? null }
+            ? userActor(options.actorUserId, access?.role ?? null)
             : null,
       });
     }
@@ -518,7 +519,7 @@ async function cancelPublicRequestForProtect(
       lockedDb,
       projectId,
       options.requester
-        ? { kind: 'installation_admin', userId: options.requester.userId, role: null }
+        ? installationAdminActor(options.requester.userId)
         : { kind: 'user', userId: options.actorUserId ?? null, role: access?.role ?? null },
     );
     return request ? { row, request } : null;
