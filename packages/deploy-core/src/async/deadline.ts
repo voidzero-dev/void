@@ -6,9 +6,10 @@
  * A non-finite `ms` never times out, so a disabled limit needs no branch at
  * the call site. A zero or negative `ms` has already timed out.
  *
- * The timer is the runtime's own `AbortSignal.timeout`: Node does not keep the
- * process alive for it and Workers drop it with the request, so a deadline
- * that outlives its work leaves nothing to clear.
+ * The timer is a plain `setTimeout`, so test fake timers drive it, and it is
+ * unreferenced in Node so a deadline that outlives its work never keeps the
+ * process alive. Workers drop pending timers with the request. Aborting the
+ * parent clears it.
  */
 export function deadline(
   ms: number,
@@ -18,19 +19,39 @@ export function deadline(
   if (!Number.isFinite(ms)) {
     return parent ?? new AbortController().signal;
   }
-  let timeout: AbortSignal;
-  if (ms <= 0) {
-    timeout = AbortSignal.abort(reason ? reason() : timeoutError());
-  } else if (reason) {
-    const timed = new AbortController();
-    AbortSignal.timeout(ms).addEventListener('abort', () => timed.abort(reason()), {
-      once: true,
-    });
-    timeout = timed.signal;
-  } else {
-    timeout = AbortSignal.timeout(ms);
+  const timed = new AbortController();
+  if (parent?.aborted) {
+    timed.abort(parent.reason);
+    return timed.signal;
   }
-  return parent ? AbortSignal.any([parent, timeout]) : timeout;
+  if (ms <= 0) {
+    timed.abort(reason ? reason() : timeoutError());
+    return timed.signal;
+  }
+  const onParentAbort = () => {
+    clearTimeout(timer);
+    timed.abort(parent?.reason);
+  };
+  const timer = setTimeout(() => {
+    parent?.removeEventListener('abort', onParentAbort);
+    timed.abort(reason ? reason() : timeoutError());
+  }, ms);
+  unref(timer);
+  parent?.addEventListener('abort', onParentAbort, { once: true });
+  return timed.signal;
+}
+
+/** Lets Node exit while `timer` is pending. Other runtimes have no such handle. */
+function unref(timer: ReturnType<typeof setTimeout>): void {
+  const handle: unknown = timer;
+  if (
+    typeof handle === 'object' &&
+    handle !== null &&
+    'unref' in handle &&
+    typeof handle.unref === 'function'
+  ) {
+    handle.unref();
+  }
 }
 
 /**

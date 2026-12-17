@@ -66,6 +66,25 @@ describe('deadline', () => {
     expect(signal.reason).toMatchObject({ name: 'TimeoutError' });
   });
 
+  it('runs on setTimeout, so fake timers drive it, and clears its timer when the parent aborts', () => {
+    vi.useFakeTimers();
+    try {
+      const signal = deadline(1000);
+      vi.advanceTimersByTime(999);
+      expect(signal.aborted).toBe(false);
+      vi.advanceTimersByTime(1);
+      expect(signal.reason).toMatchObject({ name: 'TimeoutError' });
+
+      const parent = new AbortController();
+      deadline(60_000, { parent: parent.signal });
+      expect(vi.getTimerCount()).toBe(1);
+      parent.abort(new Error('done'));
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('follows its parent', () => {
     const parent = new AbortController();
     const signal = deadline(60_000, { parent: parent.signal });
