@@ -9,12 +9,11 @@ import type {
   PlatformAdmissionSettings,
   PlatformLoginConfiguration,
 } from '@void/platform';
-import { and, eq, gt, isNull, ne, sql } from 'drizzle-orm';
+import { and, eq, gt, ne, sql } from 'drizzle-orm';
 import { createOAuthAccount, getUserByOAuthAccount } from '../db.ts';
 import type { Db } from '../db.ts';
 import {
   oauthAccounts,
-  operatorSessions,
   platformAuthSettings,
   platformHumanSessions,
   platformLoginConnections,
@@ -466,7 +465,6 @@ export async function enableLoginConnection(
     await transaction
       .update(platformAuthSettings)
       .set({ revision: sql`${platformAuthSettings.revision} + 1`, sessions_required: true });
-    await transaction.delete(operatorSessions).where(isNull(operatorSessions.human_session_id));
   });
 }
 
@@ -527,6 +525,5 @@ export async function disableLoginConnection(
     await transaction
       .update(platformAuthSettings)
       .set({ revision: sql`${platformAuthSettings.revision} + 1`, sessions_required: true });
-    await transaction.delete(operatorSessions).where(isNull(operatorSessions.human_session_id));
   });
 }

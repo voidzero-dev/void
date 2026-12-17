@@ -526,6 +526,13 @@
       "when": 1797481620977,
       "tag": "0081_project_audit_events_seq",
       "breakpoints": true
+    },
+    {
+      "idx": 82,
+      "version": "7",
+      "when": 1797538960938,
+      "tag": "0082_opaque_credentials",
+      "breakpoints": true
     }
   ]
 }

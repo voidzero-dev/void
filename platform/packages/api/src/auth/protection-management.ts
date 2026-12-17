@@ -7,7 +7,6 @@ import type { PlatformAccessProtection } from '@void/platform';
 import { eq, isNull, sql } from 'drizzle-orm';
 import type { Db } from '../db.ts';
 import {
-  operatorSessions,
   platformAuthSettings,
   platformHumanSessions,
   platformLoginTests,
@@ -19,7 +18,7 @@ import {
   guardAuthenticationLifecycleMutation,
   lockAuthSettings,
 } from './configuration.ts';
-import { hmacVerifyState } from './hmac.ts';
+import { verifyInstallerSignature } from './legacy-jwt.ts';
 import type { AuthenticationActor } from './management.ts';
 import { validateHumanSession } from './sessions.ts';
 import type { CompanyIdentity } from './sessions.ts';
@@ -45,7 +44,9 @@ export async function verifyProtectionAuthority(input: {
     !Number.isFinite(expiry) ||
     expiry <= Date.now() ||
     expiry > Date.now() + 600_000 ||
-    !(await hmacVerifyState(
+    !(await verifyInstallerSignature(
+      input.secret,
+      'protection-authority',
       platformProtectionProofMessage({
         installationId: input.installationId,
         origin: input.origin,
@@ -57,7 +58,6 @@ export async function verifyProtectionAuthority(input: {
         expiresAt: input.expiresAt as string,
       }),
       input.signature,
-      input.secret,
     ))
   ) {
     throw new AuthenticationConfigurationError(
@@ -188,7 +188,6 @@ export async function updatePlatformProtection(
       .update(platformHumanSessions)
       .set({ revoked_at: new Date().toISOString() })
       .where(isNull(platformHumanSessions.revoked_at));
-    await transaction.delete(operatorSessions);
     await transaction.delete(platformLoginTests);
     await transaction
       .update(platformAuthSettings)

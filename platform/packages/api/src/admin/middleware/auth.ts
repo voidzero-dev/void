@@ -1,7 +1,6 @@
 import type { MiddlewareHandler } from 'hono';
 import { getCookie } from 'hono/cookie';
-import { verifyJwt } from '../../auth/jwt.ts';
-import { validateHumanSession } from '../../auth/sessions.ts';
+import { authenticateBearer } from '../../auth/bearer.ts';
 import { getUser, getFirstAdmin } from '../../db.ts';
 import { isDevBypass } from '../../env.ts';
 import type { ApiEnv } from '../../env.ts';
@@ -42,29 +41,30 @@ export const adminAuthMiddleware: MiddlewareHandler<ApiEnv> = async (context, ne
     return context.redirect('/admin/login');
   }
 
-  const payload = await verifyJwt(token, context.env.JWT_SECRET, 'admin');
-  if (
-    !payload ||
-    !(await validateHumanSession(context.get('db'), payload, context.get('companyIdentity')))
-  ) {
+  const authentication = await authenticateBearer(context.get('db'), token, {
+    root: context.env.JWT_SECRET,
+    companyIdentity: context.get('companyIdentity'),
+  });
+  if ('refusal' in authentication) {
+    return authentication.refusal.reason === 'suspended'
+      ? adminAccessRejected(context, 'suspended')
+      : context.redirect('/admin/login');
+  }
+  const { principal } = authentication;
+  if (principal.kind !== 'session' || principal.session.audience !== 'admin') {
     return context.redirect('/admin/login');
   }
-
-  const user = await getUser(context.get('db'), payload.sub, 'share');
+  // Locks the account row for the request, as role changes do.
+  const user = await getUser(context.get('db'), principal.user.id, 'share');
   if (!user || user.role !== 'admin') {
     return adminAccessRejected(context, 'required');
   }
   if (isAdminSuspended(user.suspended_reason)) {
     return adminAccessRejected(context, 'suspended');
   }
-  if (payload.adminSessionGeneration !== (user.admin_session_generation ?? undefined)) {
-    return context.redirect('/admin/login');
-  }
 
   context.set('user', user);
-  if (payload.sid) {
-    context.set('humanSession', { id: payload.sid, audience: 'admin' });
-  }
+  context.set('humanSession', { id: principal.session.id, audience: 'admin' });
   await next();
 };
 

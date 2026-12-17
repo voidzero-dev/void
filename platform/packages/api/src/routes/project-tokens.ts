@@ -1,12 +1,15 @@
 import { and, desc, eq, isNull } from 'drizzle-orm';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
-import { PROJECT_CREDENTIAL_MAX_DAYS, signProjectCredentialToken } from '../auth/deploy-token.ts';
+import {
+  issueProjectCredential,
+  PROJECT_CREDENTIAL_MAX_DAYS,
+} from '../auth/project-credentials.ts';
 import { getProject } from '../db.ts';
 import type { DbOrTx } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { PROJECT_PERMISSION_MESSAGES } from '../project-access.ts';
-import { projectDeployCredentials, projects } from '../schema.ts';
+import { projectCredentials, projects } from '../schema.ts';
 import type { Project } from '../types.ts';
 
 const app = new Hono<ApiEnv>();
@@ -96,10 +99,11 @@ function credentialNotFound(context: Context<ApiEnv>) {
   );
 }
 
-function publicCredential(row: typeof projectDeployCredentials.$inferSelect) {
+function publicCredential(row: typeof projectCredentials.$inferSelect) {
   return {
     id: row.id,
     name: row.name,
+    scopes: row.scopes,
     createdAt: new Date(row.created_at).toISOString(),
     expiresAt: new Date(row.expires_at).toISOString(),
     revokedAt: row.revoked_at === null ? null : new Date(row.revoked_at).toISOString(),
@@ -117,9 +121,9 @@ app.get('/:projectId/tokens', async (context) => {
   const rows = await context
     .get('db')
     .select()
-    .from(projectDeployCredentials)
-    .where(eq(projectDeployCredentials.project_id, project.id))
-    .orderBy(desc(projectDeployCredentials.created_at))
+    .from(projectCredentials)
+    .where(and(eq(projectCredentials.project_id, project.id), eq(projectCredentials.kind, 'ci')))
+    .orderBy(desc(projectCredentials.created_at))
     .limit(100);
   return context.json(rows.map(publicCredential));
 });
@@ -137,13 +141,9 @@ app.post('/:projectId/tokens', async (context) => {
   } catch (error) {
     return context.json({ error: error instanceof Error ? error.message : 'invalid request' }, 400);
   }
-  const id = crypto.randomUUID();
   const expiresAt = new Date(Date.now() + days * 24 * 60 * 60 * 1000);
   const user = context.get('user');
-  const token = await signProjectCredentialToken(
-    { credentialId: id, projectId, userId: user.id, login: user.login, expiresAt },
-    context.env.JWT_SECRET,
-  );
+  let token = '';
   const row = await context.get('db').transaction(async (tx) => {
     const project = await lockOwnedProject(tx, projectId, user.id);
     if (typeof project === 'string' || !project) {
@@ -152,17 +152,14 @@ app.post('/:projectId/tokens', async (context) => {
     if (project.status === 'deleting') {
       return 'project-deleting' as const;
     }
-    const [created] = await tx
-      .insert(projectDeployCredentials)
-      .values({
-        id,
-        project_id: project.id,
-        issued_by: user.id,
-        name,
-        expires_at: expiresAt.toISOString(),
-      })
-      .returning();
-    return created;
+    const issued = await issueProjectCredential(tx, {
+      projectId: project.id,
+      issuedBy: user.id,
+      binding: { kind: 'ci', name },
+      expiresAt,
+    });
+    token = issued.token;
+    return issued.credential;
   });
   if (row === 'forbidden') {
     return tokensForbidden(context);
@@ -188,18 +185,8 @@ app.post('/:projectId/tokens/:credentialId/renew', async (context) => {
     return context.json({ error: error instanceof Error ? error.message : 'invalid request' }, 400);
   }
   const user = context.get('user');
-  const replacementId = crypto.randomUUID();
   const expiresAt = new Date(Date.now() + days * 24 * 60 * 60 * 1000);
-  const token = await signProjectCredentialToken(
-    {
-      credentialId: replacementId,
-      projectId,
-      userId: user.id,
-      login: user.login,
-      expiresAt,
-    },
-    context.env.JWT_SECRET,
-  );
+  let token = '';
   const result = await context.get('db').transaction(async (transaction) => {
     const project = await lockOwnedProject(transaction, projectId, user.id);
     if (project === 'forbidden') {
@@ -213,12 +200,13 @@ app.post('/:projectId/tokens/:credentialId/renew', async (context) => {
     }
     const [current] = await transaction
       .select()
-      .from(projectDeployCredentials)
+      .from(projectCredentials)
       .where(
         and(
-          eq(projectDeployCredentials.id, context.req.param('credentialId')),
-          eq(projectDeployCredentials.project_id, project.id),
-          isNull(projectDeployCredentials.revoked_at),
+          eq(projectCredentials.id, context.req.param('credentialId')),
+          eq(projectCredentials.project_id, project.id),
+          eq(projectCredentials.kind, 'ci'),
+          isNull(projectCredentials.revoked_at),
         ),
       )
       .for('update');
@@ -226,20 +214,19 @@ app.post('/:projectId/tokens/:credentialId/renew', async (context) => {
       return null;
     }
     await transaction
-      .update(projectDeployCredentials)
+      .update(projectCredentials)
       .set({ revoked_at: new Date().toISOString() })
-      .where(eq(projectDeployCredentials.id, current.id));
-    const [replacement] = await transaction
-      .insert(projectDeployCredentials)
-      .values({
-        id: replacementId,
-        project_id: project.id,
-        issued_by: user.id,
-        name: current.name,
-        expires_at: expiresAt.toISOString(),
-      })
-      .returning();
-    return replacement;
+      .where(eq(projectCredentials.id, current.id));
+    // A renewal keeps the credential's name and scopes.
+    const issued = await issueProjectCredential(transaction, {
+      projectId: project.id,
+      issuedBy: user.id,
+      binding: { kind: 'ci', name: current.name ?? 'CI deploy' },
+      scopes: current.scopes,
+      expiresAt,
+    });
+    token = issued.token;
+    return issued.credential;
   });
   if (result === 'project-not-found') {
     return projectNotFound(context);
@@ -268,13 +255,14 @@ app.delete('/:projectId/tokens/:credentialId', async (context) => {
       return 'project-not-found' as const;
     }
     const [revoked] = await tx
-      .update(projectDeployCredentials)
+      .update(projectCredentials)
       .set({ revoked_at: new Date().toISOString() })
       .where(
         and(
-          eq(projectDeployCredentials.id, context.req.param('credentialId')),
-          eq(projectDeployCredentials.project_id, project.id),
-          isNull(projectDeployCredentials.revoked_at),
+          eq(projectCredentials.id, context.req.param('credentialId')),
+          eq(projectCredentials.project_id, project.id),
+          eq(projectCredentials.kind, 'ci'),
+          isNull(projectCredentials.revoked_at),
         ),
       )
       .returning();

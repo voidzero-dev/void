@@ -1,7 +1,8 @@
 import type { MiddlewareHandler } from 'hono';
 import { platformAccessVerifier } from '../auth/access.ts';
 import { readAuthSettings } from '../auth/configuration.ts';
-import { verifyJwt } from '../auth/jwt.ts';
+import { readLegacyBearer } from '../auth/legacy-jwt.ts';
+import { CREDENTIAL_BEARER_PREFIX } from '../auth/project-credentials.ts';
 import type { ApiEnv } from '../env.ts';
 import { isProjectId } from '../id.ts';
 import { hasInstallerProbe } from '../platform-probe.ts';
@@ -15,9 +16,8 @@ function internallyAuthenticated(method: string, path: string): boolean {
     (method === 'GET' && /^\/internal\/ai-logging\/[^/]+$/.test(path)) ||
     ((method === 'GET' || method === 'POST') && path === '/email/destinations/confirm') ||
     (method === 'POST' &&
-      (/^\/internal\/(?:resolve-resource|resolve-worker|verify-owner|verify-prerender-build)\/[^/]+$/.test(
-        path,
-      ) ||
+      (/^\/internal\/(?:resolve-resource|resolve-worker)\/[^/]+$/.test(path) ||
+        path === '/internal/authorize-proxy' ||
         (path.startsWith('/internal/revalidate/') &&
           isProjectId(path.slice('/internal/revalidate/'.length))) ||
         path === '/internal/email/domain-credential' ||
@@ -112,10 +112,11 @@ export const platformAccessProtection: MiddlewareHandler<ApiEnv> = async (contex
     }
     if (path === '/projects' || path.startsWith('/projects/')) {
       const authorization = context.req.header('Authorization');
-      const payload = authorization?.startsWith('Bearer ')
-        ? await verifyJwt(authorization.slice(7), context.env.JWT_SECRET)
-        : null;
-      if (payload?.project && ['deploy', 'oauth-deploy', 'oauth-preview'].includes(payload.aud)) {
+      const bearer = authorization?.startsWith('Bearer ') ? authorization.slice(7) : '';
+      if (
+        bearer.startsWith(CREDENTIAL_BEARER_PREFIX) ||
+        (await readLegacyBearer(bearer, context.env.JWT_SECRET))?.kind === 'credential'
+      ) {
         // Normal API middleware still enforces the exact project/build/endpoint scope.
         // oxlint-disable-next-line typescript/return-await -- Downstream route failures must reach the normal HTTP error handler.
         return next();

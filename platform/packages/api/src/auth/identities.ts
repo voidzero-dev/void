@@ -18,7 +18,7 @@ import {
   platformCompanyIdentities,
   platformLoginIdentities,
   platformLoginTests,
-  projectDeployCredentials,
+  projectCredentials,
   users,
 } from '../schema.ts';
 import { getAllowlist } from '../signup-allowlist.ts';
@@ -251,18 +251,13 @@ export async function accountsRefusedAtNextSignIn(
   };
 }
 
-/** A refused account keeps nothing: its sessions end, and so do the CI credentials it issued. */
+/** A refused account keeps nothing: its sessions end, and so do the project credentials it issued. */
 async function revokeRefusedAccount(db: Db, userId: string): Promise<void> {
   await revokeUserSessions(db, userId);
   await db
-    .update(projectDeployCredentials)
+    .update(projectCredentials)
     .set({ revoked_at: new Date().toISOString() })
-    .where(
-      and(
-        eq(projectDeployCredentials.issued_by, userId),
-        isNull(projectDeployCredentials.revoked_at),
-      ),
-    );
+    .where(and(eq(projectCredentials.issued_by, userId), isNull(projectCredentials.revoked_at)));
 }
 
 /**
@@ -272,7 +267,7 @@ async function revokeRefusedAccount(db: Db, userId: string): Promise<void> {
  */
 export async function resolvePlatformLogin(
   db: Db,
-  env: Pick<ApiEnv['Bindings'], 'JWT_SECRET' | 'PLATFORM_INSTALLATION_ID' | 'ROUTING'>,
+  env: Pick<ApiEnv['Bindings'], 'PLATFORM_INSTALLATION_ID' | 'ROUTING'>,
   attempt: {
     connectionId: string;
     revision: number;
@@ -281,7 +276,7 @@ export async function resolvePlatformLogin(
   },
   identity: PlatformOidcIdentity,
   companyIdentity?: CompanyIdentity,
-): Promise<{ user: User; created: boolean; token: string; session: PlatformHumanSession }> {
+): Promise<{ user: User; created: boolean; session: PlatformHumanSession }> {
   // Read before taking the settings lock; KV is not part of the transaction anyway.
   const allowlist = await getAllowlist(env.ROUTING);
   const result = await db.transaction(async (transaction) => {
@@ -484,7 +479,7 @@ export async function resolvePlatformLogin(
       login: identity.login,
       expires_at: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
     });
-    const { token, session } = await createHumanSession(transaction, env.JWT_SECRET, {
+    const { session } = await createHumanSession(transaction, {
       userId: user.id,
       connectionId: connection.id,
       revision: attempt.revision,
@@ -492,7 +487,7 @@ export async function resolvePlatformLogin(
       audience: attempt.audience,
       companyIdentity,
     });
-    return { refused: null, user, created, primaryProvider, token, session };
+    return { refused: null, user, created, primaryProvider, session };
   });
   if (result.refused) {
     // Thrown after the transaction commits, so the revocation stays.
@@ -514,7 +509,6 @@ export async function resolvePlatformLogin(
   return {
     user: result.user,
     created: result.created,
-    token: result.token,
     session: result.session,
   };
 }

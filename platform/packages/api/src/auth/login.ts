@@ -11,13 +11,15 @@ import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { adminAccessRejected } from '../admin/middleware/request-rejection.ts';
 import { acceptsBrowserHtml, platformBrowserError, platformBrowserPage } from '../browser-page.ts';
 import { acceptInvitationByEmail, linkGitHubInstallationToUser, storeAuthCode } from '../db.ts';
-import type { Db } from '../db.ts';
+import { sendWelcomeEmail } from '../email.ts';
 import type { ApiEnv } from '../env.ts';
 import { platformAuthAttempts, platformLoginTests } from '../schema.ts';
+import { authenticateBearer } from './bearer.ts';
 import { stageBootstrapIdentity, verifyBootstrapCode } from './bootstrap.ts';
 import {
   AdministratorLoginRequiredError,
   AuthenticationConfigurationError,
+  importLegacyAuthentication,
   lockAuthSettings,
   readAuthSettings,
   readLoginConnection,
@@ -26,7 +28,6 @@ import {
 } from './configuration.ts';
 import { exchangeCodeForToken, getGitHubAuthorizeUrl, getGitHubUser } from './github.ts';
 import { resolvePlatformLogin } from './identities.ts';
-import { verifyJwt } from './jwt.ts';
 import { LoginFailure, loginFailureHint, loginRestrictionFailure } from './login-failure.ts';
 import { linkTestedIdentity, requireRecentAuthentication } from './management.ts';
 import type { AuthenticationActor } from './management.ts';
@@ -36,7 +37,7 @@ import { createCodeChallenge } from './pkce.ts';
 import { hashLoginProof, randomLoginProof } from './proofs.ts';
 import { validateRecoveryTest } from './recovery.ts';
 import { isAllowedRedirect, isLocalhostRedirect, isAuthorizationRedirect } from './redirects.ts';
-import { validateHumanSession } from './sessions.ts';
+import { createChildSession, issueSessionToken, validateHumanSession } from './sessions.ts';
 import type { CompanyIdentity } from './sessions.ts';
 
 const COOKIE = 'void_platform_auth';
@@ -163,14 +164,24 @@ function authenticationError(
 }
 
 async function preserveLegacyLoginEffects(
-  db: Db,
+  context: Context<ApiEnv>,
   input: {
     connectionKind: PlatformLoginConfiguration['kind'];
     userId: string;
     identity: PlatformOidcIdentity;
+    created: boolean;
   },
 ): Promise<void> {
+  const db = context.get('db');
   if (input.identity.emailVerified && input.identity.email) {
+    if (input.created && context.env.EMAIL) {
+      const { email, login } = input.identity;
+      context.executionCtx.waitUntil(
+        sendWelcomeEmail(context.env, email, login ?? email).catch((error: unknown) =>
+          console.error(`[welcome-email] Failed for ${email}:`, error),
+        ),
+      );
+    }
     try {
       await acceptInvitationByEmail(db, input.identity.email, input.userId);
     } catch (error) {
@@ -304,12 +315,18 @@ export async function startLoginTest(
     if (purpose === 'link') {
       const browserToken = getCookie(context, 'void_account_session');
       const browserSession = browserToken
-        ? await verifyJwt(browserToken, context.env.JWT_SECRET, 'api')
+        ? await authenticateBearer(db, browserToken, {
+            root: context.env.JWT_SECRET,
+            companyIdentity: context.get('companyIdentity'),
+          })
         : null;
       if (
         !browserSession ||
-        browserSession.sub !== actor?.userId ||
-        browserSession.sid !== actor.sessionId
+        !('principal' in browserSession) ||
+        browserSession.principal.kind !== 'session' ||
+        browserSession.principal.session.audience !== 'link' ||
+        browserSession.principal.user.id !== actor?.userId ||
+        browserSession.principal.session.parent_id !== actor.sessionId
       ) {
         throw new AuthenticationConfigurationError(
           'Sign in to your existing account in this browser before linking a login method.',
@@ -395,12 +412,15 @@ export async function startLoginTest(
   }
 }
 
-/** Null means this installation still uses its existing deployment-time login configuration. */
+/**
+ * Start a browser sign-in. An installation upgraded from deployment-time GitHub or Google login has
+ * no authentication settings yet; the first sign-in imports them, so every login starts a session.
+ */
 export async function startPlatformLogin(
   context: Context<ApiEnv>,
   purpose: 'login' | 'admin',
   providerId?: string,
-): Promise<Response | null> {
+): Promise<Response> {
   const db = context.get('db');
   if (!(await readAuthSettings(db))) {
     if (context.env.PLATFORM_AUTH_SETUP_TOKEN) {
@@ -409,7 +429,11 @@ export async function startPlatformLogin(
         503,
       );
     }
-    return null;
+    try {
+      await importLegacyAuthentication(db, context.env);
+    } catch (error) {
+      return authenticationError(context, error);
+    }
   }
   try {
     const id = providerId ?? context.req.query('provider') ?? 'github';
@@ -763,7 +787,7 @@ export async function completePlatformLogin(context: Context<ApiEnv>): Promise<R
       );
     }
     const audience = attempt.purpose === 'admin' ? 'admin' : 'api';
-    const { user, token, session } = await resolvePlatformLogin(
+    const { user, created, session } = await resolvePlatformLogin(
       db,
       context.env,
       {
@@ -775,13 +799,18 @@ export async function completePlatformLogin(context: Context<ApiEnv>): Promise<R
       identity,
       currentCompany,
     );
-    await preserveLegacyLoginEffects(db, {
+    await preserveLegacyLoginEffects(context, {
       connectionKind: connection.kind,
       userId: user.id,
       identity,
+      created,
     });
     context.header('Cache-Control', 'no-store');
     if (audience === 'admin') {
+      const token = await issueSessionToken(db, session.id);
+      if (!token) {
+        throw new Error('The new administrator session already has a bearer.');
+      }
       setCookie(context, 'admin_token', token, {
         httpOnly: true,
         secure: true,
@@ -793,7 +822,15 @@ export async function completePlatformLogin(context: Context<ApiEnv>): Promise<R
     }
     // Bind ordinary account-link launches to the browser that just proved the existing
     // account. A copied launch URL must never let another browser attach its identity.
-    setCookie(context, 'void_account_session', token, {
+    // The cookie is a child of the new session that proves only that, never a bearer for the API.
+    const link = await createChildSession(
+      db,
+      session,
+      'link',
+      FLOW_SECONDS,
+      session.admin_session_generation,
+    );
+    setCookie(context, 'void_account_session', link.token, {
       httpOnly: true,
       secure: true,
       sameSite: 'Lax',
@@ -819,13 +856,13 @@ export async function completePlatformLogin(context: Context<ApiEnv>): Promise<R
       if (!saved.codeChallenge || !saved.cliState) {
         throw new Error('Missing CLI proof');
       }
-      await storeAuthCode(db, code, token, 300, {
+      await storeAuthCode(db, code, session.id, 300, {
         cliState: saved.cliState,
         codeChallenge: saved.codeChallenge,
         codeChallengeMethod: 'S256',
       });
     } else {
-      await storeAuthCode(db, code, token, 300);
+      await storeAuthCode(db, code, session.id, 300);
     }
     redirect.searchParams.delete('token');
     redirect.searchParams.set('code', code);
@@ -927,9 +964,10 @@ export async function confirmIdentityLink(context: Context<ApiEnv>): Promise<Res
       },
     );
     if (connection?.kind === 'github' && testedIdentity) {
-      await preserveLegacyLoginEffects(db, {
+      await preserveLegacyLoginEffects(context, {
         connectionKind: connection.kind,
         userId: saved.actor.userId,
+        created: false,
         identity: {
           issuer: testedIdentity.issuer,
           subject: testedIdentity.subject,

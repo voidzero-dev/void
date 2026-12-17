@@ -1,4 +1,5 @@
 import { PLATFORM_USAGE_PROTOCOL_VERSION } from '@void/platform';
+import { PlatformKey } from '@void/platform/platform-key';
 
 export const USAGE_PROTOCOL_VERSION = PLATFORM_USAGE_PROTOCOL_VERSION;
 
@@ -21,7 +22,6 @@ export type SignedUsageEnvelope<T = unknown> = Readonly<{
 }>;
 
 const encoder = new TextEncoder();
-const DERIVATION_CONTEXT = 'void-platform:usage-events:v1';
 
 function base64url(bytes: ArrayBuffer): string {
   let binary = '';
@@ -52,19 +52,17 @@ async function hmac(data: string, secret: string): Promise<ArrayBuffer> {
 /**
  * Return the platform-only queue signing key, creating it on first use.
  *
- * Only the purpose-separated derivative is stored in ROUTING. Dispatch can
- * therefore sign request metering without receiving the API's JWT_SECRET.
- * Tenant Workers have neither ROUTING nor this derived value.
+ * Only the root's `usage-events` key is stored in ROUTING. Dispatch can
+ * therefore sign request metering without receiving the root key. Tenant
+ * Workers have neither ROUTING nor this derived value. Installations that
+ * stored a key before derived keys keep it: it was already purpose-separated.
  */
-export async function ensureUsageSigningKey(
-  routing: KVNamespace,
-  jwtSecret: string,
-): Promise<string> {
+export async function ensureUsageSigningKey(routing: KVNamespace, root: string): Promise<string> {
   const existing = await routing.get(USAGE_SIGNING_KEY_KV_KEY);
   if (existing) {
     return existing;
   }
-  const derived = base64url(await hmac(DERIVATION_CONTEXT, jwtSecret));
+  const derived = base64url((await PlatformKey.derive(root, 'usage-events')).buffer);
   await routing.put(USAGE_SIGNING_KEY_KV_KEY, derived);
   return derived;
 }

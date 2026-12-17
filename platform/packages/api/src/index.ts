@@ -143,12 +143,7 @@ import { domainRouteKey } from './routing.ts';
 import { SandboxConcurrencyCounter } from './sandbox-concurrency-counter.ts';
 import { SandboxControl } from './sandbox-control.ts';
 import { sweepSandboxSnapshots } from './sandbox-snapshots.ts';
-import {
-  operatorSessions,
-  platformAuthAttempts,
-  platformLoginTests,
-  platformHumanSessions,
-} from './schema.ts';
+import { platformAuthAttempts, platformLoginTests, platformHumanSessions } from './schema.ts';
 import { SecurityScanControl } from './security/control.ts';
 import { runSecurityMaintenance } from './security/maintenance.ts';
 import { reconcilePendingPublicRequests } from './security/public-gate-flow.ts';
@@ -980,12 +975,6 @@ async function runScheduledMaintenance(
   await purgeExpiredAuthCodes(db).catch((err: unknown) =>
     console.error('[scheduled] failed to purge expired auth codes:', err),
   );
-  await db
-    .delete(operatorSessions)
-    .where(lt(operatorSessions.expires_at, new Date().toISOString()))
-    .catch((err: unknown) =>
-      console.error('[scheduled] failed to purge expired operator sessions:', err),
-    );
   for (const table of [platformAuthAttempts, platformLoginTests, platformHumanSessions]) {
     await db
       .delete(table)

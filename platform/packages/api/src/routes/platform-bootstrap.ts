@@ -16,6 +16,7 @@ import {
 import { AuthenticationConfigurationError, readLoginRevision } from '../auth/configuration.ts';
 import { hmacVerifyState } from '../auth/hmac.ts';
 import { startBootstrapLogin } from '../auth/login.ts';
+import { issueSessionToken } from '../auth/sessions.ts';
 import { acceptsBrowserHtml, platformBrowserError, platformBrowserPage } from '../browser-page.ts';
 import { escapeHtml } from '../email.ts';
 import type { ApiEnv } from '../env.ts';
@@ -210,7 +211,11 @@ app.post('/auth/bootstrap/confirm', bodyLimit({ maxSize: 4096 }), async (context
     context.get('companyIdentity'),
   );
   deleteCookie(context, 'void_bootstrap_confirm', { path: '/auth/bootstrap/confirm' });
-  setCookie(context, 'admin_token', result.token, {
+  const token = await issueSessionToken(context.get('db'), result.session.id);
+  if (!token) {
+    throw new Error('The new administrator session already has a bearer.');
+  }
+  setCookie(context, 'admin_token', token, {
     httpOnly: true,
     secure: true,
     sameSite: 'Lax',

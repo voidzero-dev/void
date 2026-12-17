@@ -1,4 +1,4 @@
-import { and, eq, gt, isNull, sql } from 'drizzle-orm';
+import { and, eq, gt, isNull, or, sql } from 'drizzle-orm';
 import type { Db } from '../db.ts';
 import {
   platformHumanSessions,
@@ -17,19 +17,43 @@ import {
 } from './configuration.ts';
 import type { AuthSettings } from './configuration.ts';
 import type { CompanyIdentity } from './identity-types.ts';
-import { signJwt } from './jwt.ts';
-import type { JwtPayload } from './jwt.ts';
+import { hashLoginProof } from './proofs.ts';
 export type { CompanyIdentity } from './identity-types.ts';
 export type PlatformHumanSession = typeof platformHumanSessions.$inferSelect;
+
+/** Prefix of every session bearer, so a leaked one is recognizable and never mistaken for another kind. */
+export const SESSION_BEARER_PREFIX = 'void_s_';
+
+/** A new bearer: the prefix and 32 random bytes, base64url. Only its hash is stored. */
+export async function newBearer(prefix: string): Promise<{ token: string; hash: string }> {
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  const token =
+    prefix +
+    btoa(String.fromCharCode(...bytes))
+      .replaceAll('+', '-')
+      .replaceAll('/', '_')
+      .replace(/=+$/, '');
+  return { token, hash: await hashLoginProof(token) };
+}
+
+/** Which session a validation names; `sid` is the session row. */
+export type HumanSessionClaim = Readonly<{
+  sub: string;
+  aud: PlatformHumanSession['audience'];
+  sid?: string | undefined;
+}>;
 
 /** The range `platform_auth_settings.session_seconds` accepts. */
 export const SESSION_SECONDS_MIN = 300;
 export const SESSION_SECONDS_MAX = 30 * 24 * 60 * 60;
 
-/** Called only after authenticating and linking the external identity. */
+/**
+ * Called only after authenticating and linking the external identity. The session has no bearer
+ * until `issueSessionToken`: admin logins issue it at once, CLI and dashboard logins when their
+ * auth code is redeemed.
+ */
 export async function createHumanSession(
   db: Db,
-  signingSecret: string,
   input: {
     userId: string;
     connectionId: string;
@@ -38,7 +62,7 @@ export async function createHumanSession(
     audience: 'api' | 'admin';
     companyIdentity?: CompanyIdentity;
   },
-): Promise<{ token: string; session: PlatformHumanSession }> {
+): Promise<{ session: PlatformHumanSession }> {
   return db.transaction(async (transaction) => {
     const settings = await lockAuthSettings(transaction);
     const connection = await readLoginConnection(transaction, input.connectionId);
@@ -97,36 +121,65 @@ export async function createHumanSession(
         expires_at: new Date((now + settings.session_seconds) * 1000).toISOString(),
         access_issuer: input.companyIdentity?.issuer ?? null,
         access_subject: input.companyIdentity?.subject ?? null,
+        admin_session_generation: user.admin_session_generation,
       })
       .returning();
-    const token = await signJwt(
-      {
-        sub: user.id,
-        login: user.login,
-        aud: input.audience,
-        sid: id,
-        adminSessionGeneration: user.admin_session_generation ?? undefined,
-      },
-      signingSecret,
-      { ttlSeconds: settings.session_seconds },
-    );
-    return { token, session };
+    return { session };
   });
 }
 
-/** The caller must first verify the JWT signature, expiry, and permitted audience. */
+/** Issue a session's bearer, once. `null` when it was already issued or the session is gone. */
+export async function issueSessionToken(db: Db, sessionId: string): Promise<string | null> {
+  const { token, hash } = await newBearer(SESSION_BEARER_PREFIX);
+  const [issued] = await db
+    .update(platformHumanSessions)
+    .set({ token_hash: hash })
+    .where(and(eq(platformHumanSessions.id, sessionId), isNull(platformHumanSessions.token_hash)))
+    .returning({ id: platformHumanSessions.id });
+  return issued ? token : null;
+}
+
+/**
+ * Start a child of an `api` session: an operator session, or the account-link proof a browser keeps
+ * after signing in. It never outlives its parent, and ends when the parent is revoked.
+ */
+export async function createChildSession(
+  db: Db,
+  parent: PlatformHumanSession,
+  audience: 'operator' | 'link',
+  seconds: number,
+  adminSessionGeneration: string | null,
+): Promise<{ token: string; session: PlatformHumanSession }> {
+  const { token, hash } = await newBearer(SESSION_BEARER_PREFIX);
+  const expiresAt = Math.min(Date.parse(parent.expires_at), Date.now() + seconds * 1000);
+  const [session] = await db
+    .insert(platformHumanSessions)
+    .values({
+      id: crypto.randomUUID(),
+      user_id: parent.user_id,
+      connection_id: parent.connection_id,
+      generation: parent.generation,
+      audience,
+      token_hash: hash,
+      parent_id: parent.id,
+      // The parent's role grant, checked by the caller; a later role change ends the child.
+      admin_session_generation: adminSessionGeneration,
+      access_issuer: parent.access_issuer,
+      access_subject: parent.access_subject,
+      expires_at: new Date(expiresAt).toISOString(),
+    })
+    .returning();
+  return { token, session };
+}
+
+/** Whether the named session is live: `sid` must name a row of this user and audience. */
 export async function validateHumanSession(
   db: Db,
-  payload: Pick<JwtPayload, 'sub' | 'aud' | 'sid'>,
+  payload: HumanSessionClaim,
   companyIdentity?: CompanyIdentity,
 ): Promise<boolean> {
-  if (payload.aud !== 'api' && payload.aud !== 'admin') {
-    return false;
-  }
   if (!payload.sid) {
-    // Preserve legacy installations until the coordinated session migration is activated.
-    const settings = await readAuthSettings(db);
-    return !settings?.sessions_required && !settings?.protection;
+    return false;
   }
   const sessionQuery = db
     .select({ session: platformHumanSessions, user: users, connection: platformLoginConnections })
@@ -151,9 +204,12 @@ export async function validateHumanSession(
   return validHumanSessionSnapshot(payload, settings, row ?? null, companyIdentity);
 }
 
-/** Validate an uncached database snapshot; shared by session and OAuth reads. */
+/**
+ * Validate an uncached database snapshot; shared by session and OAuth reads. A child session's
+ * parent is validated separately, as an `api` session.
+ */
 export function validHumanSessionSnapshot(
-  payload: Pick<JwtPayload, 'sub' | 'aud' | 'sid'>,
+  payload: HumanSessionClaim,
   settings: AuthSettings | null,
   row: {
     session: PlatformHumanSession;
@@ -162,11 +218,8 @@ export function validHumanSessionSnapshot(
   } | null,
   companyIdentity?: CompanyIdentity,
 ): boolean {
-  if (payload.aud !== 'api' && payload.aud !== 'admin') {
-    return false;
-  }
   if (!payload.sid) {
-    return !settings?.sessions_required && !settings?.protection;
+    return false;
   }
   if (
     !row ||
@@ -180,7 +233,7 @@ export function validHumanSessionSnapshot(
     row.session.revoked_at !== null ||
     Date.parse(row.session.expires_at) <= Date.now() ||
     isAdminSuspended(row.user.suspended_reason) ||
-    (payload.aud === 'admin' && row.user.role !== 'admin')
+    ((payload.aud === 'admin' || payload.aud === 'operator') && row.user.role !== 'admin')
   ) {
     return false;
   }
@@ -195,19 +248,14 @@ export function validHumanSessionSnapshot(
   return true;
 }
 
-/** The caller must first verify the JWT signature, expiry, and audience. */
-export async function revokeHumanSession(
-  db: Db,
-  session: { sid: string; sub: string; aud: PlatformHumanSession['audience'] },
-): Promise<void> {
+/** End one session. Its operator and account-link children end with it. */
+export async function revokeHumanSession(db: Db, sessionId: string): Promise<void> {
   await db
     .update(platformHumanSessions)
     .set({ revoked_at: new Date().toISOString() })
     .where(
       and(
-        eq(platformHumanSessions.id, session.sid),
-        eq(platformHumanSessions.user_id, session.sub),
-        eq(platformHumanSessions.audience, session.aud),
+        or(eq(platformHumanSessions.id, sessionId), eq(platformHumanSessions.parent_id, sessionId)),
         isNull(platformHumanSessions.revoked_at),
       ),
     );
