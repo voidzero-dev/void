@@ -979,10 +979,10 @@ export function createDefaultRunWrangler(
   root: string,
   options?: {
     /**
-     * Only immutable platform Worker version uploads, and guarded creates of new
-     * platform Workers, may share the process with another upload.
+     * The one platform Worker upload this runner may run beside another upload:
+     * an immutable version upload, or a guarded create of a new Worker.
      */
-    parallelWorkerUpload?: boolean;
+    parallelWorkerUpload?: 'versions.upload' | 'worker.deploy';
     /** Test seam — the argv launcher. Defaults to the typed operation entry. */
     launcher?: Array<string>;
     /** Test seam — the per-command timeout. Defaults to {@link COMMAND_TIMEOUT_MS}. */
@@ -1011,8 +1011,7 @@ export function createDefaultRunWrangler(
   const execute = (args: CloudflareOperation, opts: WranglerCallContext, argv: Array<string>) =>
     new Promise<RunWranglerResult>((resolvePromise, rejectPromise) => {
       const parallelWorkerUpload =
-        options?.parallelWorkerUpload === true &&
-        (args.type === 'versions.upload' || args.type === 'worker.deploy');
+        options?.parallelWorkerUpload !== undefined && options.parallelWorkerUpload === args.type;
       // The Cloudflare CLI asks only when both its input and output are a terminal.
       const interactive =
         (args.type === 'versions.upload' || args.type === 'worker.deploy') &&

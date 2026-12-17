@@ -231,7 +231,7 @@ export async function installPlatform(
   const now = dependencies.now ?? (() => new Date().toISOString());
   const cloudflareApiBaseUrl = dependencies.client.apiBaseUrl;
   const pinnedPlatformWrangler =
-    (parallelWorkerUpload: boolean): typeof runPlatformWrangler =>
+    (parallelWorkerUpload?: 'versions.upload'): typeof runPlatformWrangler =>
     (operation, accountId, cwd, capture) =>
       runPlatformWranglerAtApiBase(
         operation,
@@ -242,8 +242,8 @@ export async function installPlatform(
         parallelWorkerUpload,
         dependencies.operatorApiToken,
       );
-  const runPinnedPlatformWrangler = pinnedPlatformWrangler(false);
-  const runParallelPinnedPlatformWrangler = pinnedPlatformWrangler(true);
+  const runPinnedPlatformWrangler = pinnedPlatformWrangler();
+  const runParallelPinnedPlatformWrangler = pinnedPlatformWrangler('versions.upload');
   const resolvedRuntime = dependencies.runtime ?? resolvePlatformRuntime();
   const runtimeDirectory = resolvedRuntime.directory;
   const runtime = resolvedRuntime.manifest;
