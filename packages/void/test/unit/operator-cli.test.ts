@@ -8,8 +8,8 @@ import {
   createPlatformInstallationManifest,
 } from '@void/platform';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
-import { hasHelpPage } from '../../src/cli/help.ts';
-import { operatorCommands, parseOperatorArgs } from '../../src/cli/operator-args.ts';
+import { platformOperatorCommands } from '../../src/cli/commands/platform-operator.ts';
+import { parseOperatorArgs } from '../../src/cli/operator-args.ts';
 import {
   OPERATOR_KEYRING_SERVICE,
   readOperatorToken,
@@ -18,7 +18,6 @@ import {
 } from '../../src/cli/operator-auth.ts';
 import { OperatorClient } from '../../src/cli/operator-client.ts';
 import { followOperatorLogs, humanLines, runOperatorCommand } from '../../src/cli/operator-cmd.ts';
-import { parsePlatformArgs } from '../../src/cli/platform-args.ts';
 import {
   getActivePlatformConnection,
   savePlatformConnection,
@@ -414,18 +413,28 @@ const SECURITY_SAMPLES: Record<string, Array<string>> = {
 };
 
 describe('operator argument and help coverage', () => {
-  it('has nested help and routable arguments for every operation', () => {
-    for (const command of operatorCommands) {
-      expect(hasHelpPage(['platform', command.group, command.action])).toBe(true);
+  it('routes every operation, previewing exactly the commands that change something', () => {
+    const operations = Object.entries(platformOperatorCommands).flatMap(([group, groupCommand]) =>
+      Object.entries(groupCommand.subcommands ?? {}).map(([action, command]) => ({
+        group,
+        action,
+        command,
+      })),
+    );
+    expect(operations).toHaveLength(103);
+    for (const { group, action, command } of operations) {
       // Security commands check their own words and flags; each has a sample.
-      const security = command.group === 'security' ? SECURITY_SAMPLES[command.action] : [];
-      expect(command.group !== 'security' || security !== undefined).toBe(true);
+      const security = group === 'security' ? SECURITY_SAMPLES[action] : [];
+      expect(group !== 'security' || security !== undefined).toBe(true);
       const parameters =
-        command.group === 'security'
+        group === 'security'
           ? security
-          : (command.positional ?? []).map((name) => (name === 'type' ? 'email' : `${name}-value`));
+          : (command.args ?? [])
+              .filter((spec) => spec.startsWith('<'))
+              .map((spec) => spec.slice(1, -1))
+              .map((name) => (name === 'type' ? 'email' : `${name}-value`));
       const configureFlags =
-        command.group === 'zero-trust' && command.action === 'configure'
+        group === 'zero-trust' && action === 'configure'
           ? [
               '--identity-providers',
               'idp-1',
@@ -436,17 +445,14 @@ describe('operator argument and help coverage', () => {
               '--token-stdin',
             ]
           : [];
-      const result = parsePlatformArgs([
-        command.group,
-        command.action,
-        ...parameters,
-        ...configureFlags,
-      ]);
-      expect(result).toMatchObject({
-        subcommand: 'operator',
-        group: command.group,
-        action: command.action,
-      });
+      const result = parseOperatorArgs([group, action, ...parameters, ...configureFlags]);
+      expect(result).toMatchObject({ subcommand: 'operator', group, action });
+      // A change offers --plan and --timeout; the security probe acts without a preview.
+      const change = result.method === 'POST' || (group === 'security' && action === 'budget');
+      expect(Object.hasOwn(command.options ?? {}, 'timeout'), `${group} ${action}`).toBe(change);
+      expect(Object.hasOwn(command.options ?? {}, 'plan'), `${group} ${action}`).toBe(
+        change && !(group === 'security' && action === 'probe'),
+      );
     }
   });
   it('parses custom domain verified zones and approvals', () => {
@@ -557,7 +563,7 @@ describe('operator argument and help coverage', () => {
         'policy-1',
         '--token-stdin',
       ]),
-    ).toThrow("Unknown flag '--account'");
+    ).toThrow("platform: Unknown option '--account'.");
     expect(parseOperatorArgs(['zero-trust', 'status'])).toMatchObject({
       method: 'GET',
       path: '/zero-trust',
@@ -605,7 +611,7 @@ describe('operator argument and help coverage', () => {
   });
   it('accepts explicit flags before the operator group and encodes IDs', () => {
     expect(
-      parsePlatformArgs(['--connection', 'chosen', '--json', 'user', 'show', 'user /?x']),
+      parseOperatorArgs(['--connection', 'chosen', '--json', 'user', 'show', 'user /?x']),
     ).toMatchObject({ connection: 'chosen', json: true, path: '/users/user%20%2F%3Fx' });
     expect(
       parseOperatorArgs([
@@ -648,25 +654,25 @@ describe('operator argument and help coverage', () => {
       path: '/signup/disallow',
       body: { type: 'identity', connectionId: 'company-sso', subject: 'Employee-42' },
     });
-    expect(parsePlatformArgs(['--timeout', '600', 'user', 'delete', 'id'])).toMatchObject({
+    expect(parseOperatorArgs(['--timeout', '600', 'user', 'delete', 'id'])).toMatchObject({
       timeoutMs: 600_000,
     });
     expect(
-      parsePlatformArgs(['system', 'sandbox-drain', '--plan', '--cursor', '{"phase":"resources"}']),
+      parseOperatorArgs(['system', 'sandbox-drain', '--plan', '--cursor', '{"phase":"resources"}']),
     ).toMatchObject({
       method: 'POST',
       plan: true,
       body: { cursor: '{"phase":"resources"}' },
     });
     expect(
-      parsePlatformArgs(['system', 'materialize-durable-snapshots', '--yes', '--cursor', 'dpl_1']),
+      parseOperatorArgs(['system', 'materialize-durable-snapshots', '--yes', '--cursor', 'dpl_1']),
     ).toMatchObject({
       method: 'POST',
       path: '/system/materialize-durable-snapshots',
       body: { cursor: 'dpl_1' },
     });
     expect(
-      parsePlatformArgs(['project', 'owner', 'project / 1', 'user-2', '--plan']),
+      parseOperatorArgs(['project', 'owner', 'project / 1', 'user-2', '--plan']),
     ).toMatchObject({
       path: '/projects/project%20%2F%201/owner',
       method: 'POST',
@@ -712,7 +718,7 @@ describe('operator argument and help coverage', () => {
   });
   it('routes deployment asset migration and its resume cursor through mutation help', () => {
     expect(
-      parsePlatformArgs([
+      parseOperatorArgs([
         'deployment',
         'migrate-assets',
         'deployment / id',
@@ -732,7 +738,7 @@ describe('operator argument and help coverage', () => {
   });
   it('routes proxy token rotation with its project scope in the body', () => {
     expect(
-      parsePlatformArgs([
+      parseOperatorArgs([
         'system',
         'rotate-proxy-tokens',
         '--project',
@@ -750,10 +756,10 @@ describe('operator argument and help coverage', () => {
     expect(all.body.all).toBe(true);
     expect(parseOperatorArgs(['system', 'rotate-proxy-tokens', '--yes']).body).toEqual({});
     expect(() => parseOperatorArgs(['system', 'rotate-proxy-tokens', '--dry-run'])).toThrow(
-      '--dry-run requires a value',
+      "platform: Unknown option '--dry-run'.",
     );
     expect(() => parseOperatorArgs(['system', 'sandbox-drain', '--all'])).toThrow(
-      "Unknown flag '--all'",
+      "platform: Unknown option '--all'.",
     );
   });
   it('pages a project audit log', () => {
@@ -770,7 +776,7 @@ describe('operator argument and help coverage', () => {
   });
   it('routes asset migration inventory with bounded pagination', () => {
     expect(
-      parsePlatformArgs(['system', 'asset-migrations', '--page', '2', '--limit', '100']),
+      parseOperatorArgs(['system', 'asset-migrations', '--page', '2', '--limit', '100']),
     ).toMatchObject({
       method: 'GET',
       path: '/system/asset-migrations',
@@ -784,7 +790,7 @@ describe('operator argument and help coverage', () => {
       '--page must be an integer from 1 to 1000000',
     );
     expect(() => parseOperatorArgs(['system', 'asset-migrations', '--yes'])).toThrow(
-      "Unknown flag '--yes'",
+      "platform: Unknown option '--yes'.",
     );
   });
   it('routes attempt inspection and attested resolution with a bounded audit reason', () => {
@@ -930,13 +936,13 @@ describe('operator argument and help coverage', () => {
       yes: true,
     });
     expect(() => parseOperatorArgs(['email', 'domain-remove', 'x', '--force'])).toThrow(
-      "Unknown flag '--force'",
+      "platform: Unknown option '--force'.",
     );
     expect(() => parseOperatorArgs(['email', 'domain-sync', 'x', '--force'])).toThrow(
-      "Unknown flag '--force'",
+      "platform: Unknown option '--force'.",
     );
     expect(() => parseOperatorArgs(['email', 'domain-add', 'x', '--force'])).toThrow(
-      "Unknown flag '--force'",
+      "platform: Unknown option '--force'.",
     );
   });
   it.each([
