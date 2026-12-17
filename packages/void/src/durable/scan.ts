@@ -3,7 +3,6 @@ import { listDirectoryFiles } from '../project/source-tree.ts';
 import { isDeclarationFile, MODULE_EXTENSIONS } from '../shared/file-extensions.ts';
 import { readResourceDefinition } from '../shared/resource-definition.ts';
 import { resourceNameWords } from '../shared/resource-name.ts';
-import { deriveFromSource } from '../shared/source-analysis-cache.ts';
 
 type DurableResourceIdentity = {
   bindingName: string;
@@ -41,9 +40,7 @@ export function scanDurableObjectModules(root: string): Array<DurableObjectModul
     .sort((a, b) => a.localeCompare(b))
     .map((fileName) => {
       const filePath = join(directory, fileName);
-      const definition = deriveFromSource(filePath, 'durable-definition', (source) =>
-        readResourceDefinition(filePath, source, 'void/durable', DURABLE_HELPERS),
-      );
+      const definition = readResourceDefinition(filePath, 'void/durable', DURABLE_HELPERS);
       const name = definition?.name;
       const resourceName = name ?? inferDurableResourceName(fileName);
       if (resourceNameWords(resourceName).length === 0) {

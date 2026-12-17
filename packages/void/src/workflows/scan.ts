@@ -7,7 +7,6 @@ import {
 } from '../shared/file-extensions.ts';
 import { readResourceDefinition } from '../shared/resource-definition.ts';
 import { resourceNameWords } from '../shared/resource-name.ts';
-import { deriveFromSource } from '../shared/source-analysis-cache.ts';
 
 export type WorkflowModule = {
   filePath: string;
@@ -69,9 +68,7 @@ export function scanWorkflowModules(root: string): Array<WorkflowModule> {
   const seen = new Set<string>();
   for (const relativePath of files) {
     const filePath = join(directory, relativePath);
-    const definition = deriveFromSource(filePath, 'workflow-definition', (source) =>
-      readResourceDefinition(filePath, source, 'void/workflows', WORKFLOW_HELPERS),
-    );
+    const definition = readResourceDefinition(filePath, 'void/workflows', WORKFLOW_HELPERS);
     if (!definition) {
       continue;
     }

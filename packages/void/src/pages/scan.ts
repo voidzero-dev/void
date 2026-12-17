@@ -1,5 +1,4 @@
 import { join, dirname, basename, extname, toSlash } from 'pathslash';
-import { parseSync } from 'vite';
 import { readConfig } from '../config.ts';
 import { voidWarn } from '../log.ts';
 import { readProjectPaths } from '../project-paths.ts';
@@ -13,25 +12,14 @@ import {
 import { isRouteEnabledForEnvironment, parseRouteFilename } from '../router/parse-filename.ts';
 import type { RouteEnvironment } from '../router/parse-filename.ts';
 import { compareRouteSpecificity } from '../router/route-order.ts';
-import { bindingNames } from '../shared/ast-bindings.ts';
-import { asAstProgram, isIdentifier, isLiteral, moduleExportName } from '../shared/ast.ts';
-import type {
-  AstExportNamedDeclaration,
-  AstFunctionDeclaration,
-  AstLiteral,
-  AstNode,
-  AstProgram,
-  AstVariableDeclaration,
-} from '../shared/ast.ts';
+import { isLiteral } from '../shared/ast.ts';
+import type { AstLiteral, AstNode } from '../shared/ast.ts';
 import { DIRECTORY_MIDDLEWARE_FILES } from '../shared/convention-files.ts';
 import { ROUTE_EXTENSIONS, ROUTE_EXTENSIONS_SET } from '../shared/file-extensions.ts';
+import { analyzeModuleExports, readModuleExports } from '../shared/module-exports.ts';
+import type { ModuleExports } from '../shared/module-exports.ts';
 import { deriveFromSource } from '../shared/source-analysis-cache.ts';
-import {
-  mayExportAll,
-  readStaticExports,
-  staticExports,
-  staticLiteral,
-} from '../shared/static-exports.ts';
+import { mayExportAll, staticExports, staticLiteral } from '../shared/static-exports.ts';
 import { MARKDOWN_SCRIPT_RE, scriptBlocks } from './island-imports.ts';
 import { resolveNamedLayout } from './layout-resolution.ts';
 import { patternToRegex } from './manifest.ts';
@@ -147,8 +135,9 @@ export function componentExports(
     if (!mayExport(script.source)) {
       continue;
     }
-    const exports = readStaticExports(script.filename, script.source, names);
-    parseErrors ||= exports.parseErrors;
+    const scriptExports = analyzeModuleExports(script.filename, script.source);
+    const exports = staticExports(scriptExports, names);
+    parseErrors ||= scriptExports.errors.length > 0;
     const initializer = exports.initializers.get('layout');
     const value = staticLiteral(initializer);
     const readable = typeof value === 'string' || value === false;
@@ -208,11 +197,11 @@ const PAGE_SETTING_PLACEHOLDERS = {
 
 /** Read revalidate, prerender and ssr from a page's server file, collecting warnings for values it cannot read. */
 function readPageSettings(
-  program: AstProgram,
+  serverExports: ModuleExports,
   filename: string,
   metadata: PageServerMetadata,
 ): void {
-  const settings = staticExports(program, PAGE_SETTING_SET);
+  const settings = staticExports(serverExports, PAGE_SETTING_SET);
   for (const name of PAGE_SETTINGS) {
     if (settings.unreadable.has(name)) {
       metadata.warnings.push(
@@ -248,59 +237,26 @@ function readPageSettings(
   }
 }
 
-function detectPageServerMetadata(source: string, filename: string): PageServerMetadata {
+/** Read a page server file's handlers and settings from its exports. */
+function detectPageServerMetadata(
+  serverExports: ModuleExports,
+  filename: string,
+): PageServerMetadata {
   const metadata: PageServerMetadata = { methods: [], warnings: [] };
-  let parsed: ReturnType<typeof parseSync>;
-  try {
-    parsed = parseSync(filename, source);
-  } catch {
-    return metadata;
-  }
-
-  const program = asAstProgram(parsed.program);
-  for (const node of program.body ?? []) {
-    if (node.type !== 'ExportNamedDeclaration') {
+  for (const { name, typeOnly, form } of serverExports.exports) {
+    if (
+      typeOnly ||
+      (form.type !== 'variable' && form.type !== 'function' && form.type !== 'specifier')
+    ) {
       continue;
     }
-    const exported = node as AstExportNamedDeclaration;
-    if (exported.exportKind === 'type') {
-      continue;
-    }
-    const declaration = exported.declaration;
-    if (declaration?.type === 'VariableDeclaration') {
-      const variables = declaration as AstVariableDeclaration;
-      for (const variable of variables.declarations ?? []) {
-        for (const name of bindingNames(variable.id)) {
-          if (PAGE_METHODS.has(name)) {
-            metadata.methods.push(name);
-          } else if (name === 'getPrerenderPaths') {
-            metadata.hasGetPrerenderPaths = true;
-          }
-        }
-      }
-    } else if (declaration?.type === 'FunctionDeclaration') {
-      const functionName = (declaration as AstFunctionDeclaration).id;
-      if (isIdentifier(functionName)) {
-        if (PAGE_METHODS.has(functionName.name)) {
-          metadata.methods.push(functionName.name);
-        } else if (functionName.name === 'getPrerenderPaths') {
-          metadata.hasGetPrerenderPaths = true;
-        }
-      }
-    }
-    for (const specifier of exported.specifiers ?? []) {
-      const name = moduleExportName(specifier.exported);
-      if (specifier.exportKind === 'type' || name === undefined) {
-        continue;
-      }
-      if (PAGE_METHODS.has(name)) {
-        metadata.methods.push(name);
-      } else if (name === 'getPrerenderPaths') {
-        metadata.hasGetPrerenderPaths = true;
-      }
+    if (PAGE_METHODS.has(name)) {
+      metadata.methods.push(name);
+    } else if (name === 'getPrerenderPaths') {
+      metadata.hasGetPrerenderPaths = true;
     }
   }
-  readPageSettings(program, filename, metadata);
+  readPageSettings(serverExports, filename, metadata);
   return metadata;
 }
 
@@ -422,9 +378,10 @@ export async function scanPages(root: string, options?: PageScanOptions): Promis
         boundary[3] ||
         deriveFromSource(join(pagesDir, file), 'page-boundary-layout', (source) =>
           scriptBlocks(source, file).some((script) =>
-            readStaticExports(script.filename, script.source, new Set(['layout'])).initializers.has(
-              'layout',
-            ),
+            staticExports(
+              analyzeModuleExports(script.filename, script.source),
+              new Set(['layout']),
+            ).initializers.has('layout'),
           ),
         )
       ) {
@@ -442,8 +399,9 @@ export async function scanPages(root: string, options?: PageScanOptions): Promis
         }
       }
       if (serverPath) {
-        const { methods } = deriveFromSource(join(pagesDir, serverPath), 'page-server', (source) =>
-          detectPageServerMetadata(source, serverPath),
+        const { methods } = detectPageServerMetadata(
+          readModuleExports(join(pagesDir, serverPath)),
+          serverPath,
         );
         if (methods.length > 0) {
           throw new Error(
@@ -538,8 +496,9 @@ export async function scanPages(root: string, options?: PageScanOptions): Promis
       if (isSourceFile(join(pagesDir, candidate))) {
         serverPath = candidate;
 
-        const metadata = deriveFromSource(join(pagesDir, candidate), 'page-server', (source) =>
-          detectPageServerMetadata(source, candidate),
+        const metadata = detectPageServerMetadata(
+          readModuleExports(join(pagesDir, candidate)),
+          candidate,
         );
 
         methods.push(...metadata.methods);
