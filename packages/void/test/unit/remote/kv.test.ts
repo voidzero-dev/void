@@ -174,6 +174,15 @@ describe('ProxyKVNamespace', () => {
       expect(values.get('k249')).toBe('value of k249');
     });
 
+    it('reads a repeated key once, keeping the first position', async () => {
+      const fetchMock = mockFetch('value');
+
+      const values = await new ProxyKVNamespace(createClient(), 'KV').get(['a', 'b', 'a']);
+
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect([...values.keys()]).toEqual(['a', 'b']);
+    });
+
     it('reads many keys as JSON', async () => {
       const kv = connectNamespace();
       await kv.put('count', '12');

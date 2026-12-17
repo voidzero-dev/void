@@ -45,9 +45,9 @@ export class ProxyKVNamespace {
     if (typeof key === 'string') {
       return this.readKey(key, type);
     }
-    // The proxy reads one key per request, so a many-key read sends one request per key.
+    // The proxy reads one key per request, so a many-key read sends one request per distinct key.
     const values = await Promise.all(
-      key.map(async (k) => [k, await this.readKeyInTurn(k, type)] as const),
+      [...new Set(key)].map(async (k) => [k, await this.readKeyInTurn(k, type)] as const),
     );
     return new Map(values);
   }
