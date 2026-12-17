@@ -51,7 +51,7 @@ import {
   PROJECT_PERMISSION_MESSAGES,
   ProjectAccessDeniedError,
   ProjectNotFoundError,
-  projectAccessErrorBody,
+  projectAccessErrorResponse,
 } from '../project-access.ts';
 import { heldProjectNameMessage, projectNameError } from '../project-names.ts';
 import { runEmailDestinationCleanup } from '../provisioning/email-destination-cleanup.ts';
@@ -527,7 +527,7 @@ const app = new Hono<ApiEnv>()
     try {
       cleanupTag = await deleteEmailDestination(context.get('db'), dest.id, context.get('user').id);
     } catch (error) {
-      const accessResponse = projectAccessErrorResponse(context, error);
+      const accessResponse = projectAccessRefusal(context, error);
       if (accessResponse) {
         return accessResponse;
       }
@@ -866,9 +866,9 @@ function serializeDestination(row: EmailDestination) {
   };
 }
 
-function projectAccessErrorResponse(context: Context<ApiEnv>, error: unknown): Response | null {
+function projectAccessRefusal(context: Context<ApiEnv>, error: unknown): Response | null {
   if (error instanceof ProjectNotFoundError || error instanceof ProjectAccessDeniedError) {
-    return context.json(projectAccessErrorBody(error), error.status);
+    return projectAccessErrorResponse(context, error);
   }
   return null;
 }
@@ -954,7 +954,7 @@ async function tryInsertWithRetry(
         { actorUserId: context.get('user').id, ownerAudit },
       );
     } catch (err) {
-      const accessResponse = projectAccessErrorResponse(context, err);
+      const accessResponse = projectAccessRefusal(context, err);
       if (accessResponse) {
         if (cfDestinationId) {
           await rollbackCfDestination(

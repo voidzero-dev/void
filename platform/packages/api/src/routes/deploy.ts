@@ -30,7 +30,7 @@ import type { ApiEnv } from '../env.ts';
 import { checkCliVersionOrRespond } from '../middleware/cli-version.ts';
 import { createDeployLogger } from '../observability/logger.ts';
 import type { DeployLogger } from '../observability/logger.ts';
-import { ProjectAccessDeniedError, projectAccessErrorBody } from '../project-access.ts';
+import { ProjectAccessDeniedError, projectAccessErrorResponse } from '../project-access.ts';
 import { ProjectRequiresNormalizationError, requireNormalizedProject } from '../project-state.ts';
 import { presignAssetPut } from '../r2-presign.ts';
 import {
@@ -654,7 +654,7 @@ async function presignUnderProjectLock(
       return context.json({ error: err.code, message: err.message }, err.status);
     }
     if (err instanceof ProjectAccessDeniedError) {
-      return context.json(projectAccessErrorBody(err), 403);
+      return projectAccessErrorResponse(context, err);
     }
     if (err instanceof ProjectRequiresNormalizationError) {
       return context.json({ error: err.code, message: err.message }, 409);

@@ -266,7 +266,7 @@ describe('project route membership capabilities', () => {
     const missing = await app.fetch(authed('/projects/missing', stranger.jwt), env);
     expect(missing.status).toBe(404);
     expect(await missing.json()).toEqual({
-      error: 'project not found',
+      error: 'project_not_found',
       message:
         'This project could not be found. Check the project ID or refresh your project list.',
     });
@@ -291,7 +291,7 @@ describe('project route membership capabilities', () => {
     const response = await app.fetch(authed(`/projects/${project.id}`, reader.jwt), env);
     expect(response.status).toBe(403);
     expect(await response.json()).toEqual({
-      error: 'project owner suspended',
+      error: 'project_owner_suspended',
       message:
         "This project's owner account is suspended. Ask the owner to contact the platform administrator to restore access.",
     });

@@ -4,7 +4,7 @@ import type { ApiEnv } from '../env.ts';
 import {
   ProjectAccessDeniedError,
   ProjectNotFoundError,
-  projectAccessErrorBody,
+  projectAccessErrorResponse,
   requireProjectCapability,
 } from '../project-access.ts';
 import type { ProjectAccess } from '../project-access.ts';
@@ -20,7 +20,7 @@ export async function requireProjectRouteCapability(
     return await requireProjectCapability(db, projectId, context.get('user').id, capability);
   } catch (error) {
     if (error instanceof ProjectNotFoundError || error instanceof ProjectAccessDeniedError) {
-      return context.json(projectAccessErrorBody(error), error.status);
+      return projectAccessErrorResponse(context, error);
     }
     throw error;
   }

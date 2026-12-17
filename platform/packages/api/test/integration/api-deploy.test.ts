@@ -615,7 +615,7 @@ describe('POST /projects/:id/deploy', () => {
 
     const res = await app.fetch(await buildDeployRequest(env, 'proj_nonexistent', user.jwt), env);
     expect(res.status).toBe(404);
-    expect(await res.json()).toEqual({ error: 'project not found', message: expect.any(String) });
+    expect(await res.json()).toEqual({ error: 'project_not_found', message: expect.any(String) });
   });
 
   it('returns 403 when user does not own project', async () => {

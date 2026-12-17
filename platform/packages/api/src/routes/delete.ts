@@ -3,7 +3,7 @@ import type { ApiEnv } from '../env.ts';
 import {
   ProjectAccessDeniedError,
   ProjectNotFoundError,
-  projectAccessErrorBody,
+  projectAccessErrorResponse,
 } from '../project-access.ts';
 import { userActor } from '../project-audit.ts';
 import { ProjectOperationInProgressError, teardownProject } from '../provisioning/cleanup.ts';
@@ -32,7 +32,7 @@ app.delete('/:id', async (context) => {
     }));
   } catch (error) {
     if (error instanceof ProjectNotFoundError || error instanceof ProjectAccessDeniedError) {
-      return context.json(projectAccessErrorBody(error), error.status);
+      return projectAccessErrorResponse(context, error);
     }
     if (error instanceof ProjectOperationInProgressError) {
       return context.json({ error: error.message }, 409);

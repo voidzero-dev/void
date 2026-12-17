@@ -6,7 +6,7 @@ import type { ApiEnv } from '../env.ts';
 import {
   ProjectAccessDeniedError,
   ProjectNotFoundError,
-  projectAccessErrorBody,
+  projectAccessErrorResponse,
 } from '../project-access.ts';
 import { SecurityApiError } from '../security/errors.ts';
 import { readSecurityPolicyLenient } from '../security/policy.ts';
@@ -49,7 +49,7 @@ function zeroTrustErrorResponse(
   projectId: string,
 ): Response {
   if (error instanceof ProjectNotFoundError || error instanceof ProjectAccessDeniedError) {
-    return context.json(projectAccessErrorBody(error), error.status);
+    return projectAccessErrorResponse(context, error);
   }
   if (error instanceof SecurityApiError) {
     // The public gate: a refusal with its own code (spec §5.5, §13.5).

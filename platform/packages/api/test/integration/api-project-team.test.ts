@@ -247,7 +247,7 @@ describe('project team API', () => {
     );
     expect(response.status).toBe(403);
     expect(await response.json()).toEqual({
-      error: 'project owner suspended',
+      error: 'project_owner_suspended',
       message: expect.stringMatching(/owner account is suspended.*platform administrator/),
     });
     expect(await env.db.select().from(projectMembers)).toEqual([]);
@@ -348,7 +348,7 @@ describe('project team API', () => {
     expect(suspended).toBe(true);
     expect(response.status).toBe(403);
     expect(await response.json()).toEqual({
-      error: 'project owner suspended',
+      error: 'project_owner_suspended',
       message: expect.stringMatching(/owner account is suspended.*platform administrator/),
     });
     expect(await env.db.select().from(projectInvitations)).toEqual([]);
@@ -386,7 +386,7 @@ describe('project team API', () => {
     expect(suspended).toBe(true);
     expect(response.status).toBe(403);
     expect(await response.json()).toEqual({
-      error: 'project owner suspended',
+      error: 'project_owner_suspended',
       message: expect.stringMatching(/owner account is suspended.*platform administrator/),
     });
     expect(await env.db.select().from(projectMembers)).toHaveLength(1);

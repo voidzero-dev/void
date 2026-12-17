@@ -166,7 +166,7 @@ describe('DELETE /projects/:id', () => {
     );
     expect(res.status).toBe(404);
     expect(await res.json()).toEqual({
-      error: 'project not found',
+      error: 'project_not_found',
       message: expect.stringMatching(/check the project ID/i),
     });
   });

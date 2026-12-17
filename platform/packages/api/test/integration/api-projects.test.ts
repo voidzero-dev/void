@@ -541,7 +541,7 @@ describe('GET /projects/:id', () => {
     );
     expect(res.status).toBe(403);
     expect(await res.json()).toEqual({
-      error: 'project owner suspended',
+      error: 'project_owner_suspended',
       message: expect.any(String),
     });
   });
@@ -652,7 +652,7 @@ describe('project CI credential ownership', () => {
       );
       expect(missingResponse.status).toBe(404);
       expect(await missingResponse.json()).toEqual({
-        error: 'project not found',
+        error: 'project_not_found',
         message: expect.any(String),
       });
     }
@@ -1186,7 +1186,7 @@ describe('POST /projects/:id/prerender-token', () => {
     expect(suspended).toBe(true);
     expect(response.status).toBe(403);
     expect(await response.json()).toEqual({
-      error: 'project owner suspended',
+      error: 'project_owner_suspended',
       message: expect.any(String),
     });
   });

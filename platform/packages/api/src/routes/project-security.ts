@@ -12,7 +12,7 @@ import {
   hasProjectCapability,
   ProjectAccessDeniedError,
   ProjectNotFoundError,
-  projectAccessErrorBody,
+  projectAccessErrorResponse,
 } from '../project-access.ts';
 import type { ProjectAccess } from '../project-access.ts';
 import { pokeSecurityScanScheduler } from '../security/enqueue.ts';
@@ -63,7 +63,7 @@ type RouteContext = Context<ApiEnv>;
 
 function failure(context: RouteContext, error: unknown): Response {
   if (error instanceof ProjectNotFoundError || error instanceof ProjectAccessDeniedError) {
-    return context.json(projectAccessErrorBody(error), error.status);
+    return projectAccessErrorResponse(context, error);
   }
   // The rescan checks are shared with the operator route and throw its error type.
   if (error instanceof SecurityApiError || error instanceof OperatorError) {
