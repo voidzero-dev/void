@@ -139,6 +139,33 @@ function fateQuery(name: string, path: string, select: Array<string>): RequestIn
 }
 
 describe('auth middleware', () => {
+  test('limits both batched operations and the cost of a single admin Fate read', async () => {
+    const admin = await createTestUser(env.db, 'batch-admin', 'github', undefined, 'free', 'admin');
+    const read = (count: number, ids: Array<string>) =>
+      req('/admin/fate', admin.adminJwt, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          version: 1,
+          operations: Array.from({ length: count }, (_, i) => ({
+            id: String(i),
+            kind: 'byId',
+            type: 'AdminDashboard',
+            ids,
+            select: ['id'],
+          })),
+        }),
+      });
+
+    expect((await read(2, ['overview'])).status).toBe(200);
+    expect((await read(33, ['overview'])).status).toBe(413);
+    const costly = await read(
+      1,
+      Array.from({ length: 600 }, (_, i) => String(i)),
+    );
+    expect(await costly.text()).toContain('BAD_REQUEST');
+  });
+
   test('resolves client memo dependencies through the real Fate endpoint and keeps local mutations off the wire', async () => {
     const admin = await createTestUser(
       env.db,

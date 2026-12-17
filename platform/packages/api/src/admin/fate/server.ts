@@ -6,7 +6,13 @@ import {
   list,
   resolveSourceById,
 } from '@nkzw/fate/server';
-import type { Entity, SourceDefinition, SourcePlan, SourceRegistry } from '@nkzw/fate/server';
+import type {
+  Entity,
+  SourceDefinition,
+  SourceInput,
+  SourcePlan,
+  SourceRegistry,
+} from '@nkzw/fate/server';
 import type { Context } from 'hono';
 import type { ApiEnv } from '../../env.ts';
 import {
@@ -200,6 +206,10 @@ export const Root = {
 };
 
 export const fateServer = createFateServer({
+  // The largest nested list is the ten projects on the dashboard.
+  maxOperations: 32,
+  maxPageSize: 32,
+  complexity: { depth: 8, breadth: 256, complexity: 1000 },
   context: ({ adapterContext }: { adapterContext?: AdminContext }) => {
     if (!adapterContext) {
       throw new Error('Admin Fate requires an authenticated request context.');
@@ -208,21 +218,21 @@ export const fateServer = createFateServer({
   },
   queries: {
     health: {
-      resolve: ({ ctx, select }: { ctx: AdminContext; select: Array<string> }) =>
+      resolve: ({ ctx, input }: { ctx: AdminContext; input: SourceInput }) =>
         resolveSourceById({
           ctx,
           id: 'health',
-          input: { select },
+          input,
           registry,
           source: healthSource,
         }),
     },
     dashboard: {
-      resolve: ({ ctx, select }: { ctx: AdminContext; select: Array<string> }) =>
+      resolve: ({ ctx, input }: { ctx: AdminContext; input: SourceInput }) =>
         resolveSourceById({
           ctx,
           id: 'overview',
-          input: { select },
+          input,
           registry,
           source: dashboardSource,
         }),

@@ -1,5 +1,5 @@
 import { dataView, FateRequestError, resolveSourceById } from '@nkzw/fate/server';
-import type { Entity, SourceDefinition, SourceRegistry } from '@nkzw/fate/server';
+import type { Entity, SourceDefinition, SourceInput, SourceRegistry } from '@nkzw/fate/server';
 import type { Context } from 'hono';
 import type { ApiEnv } from '../../env.ts';
 import { OperatorError } from '../../operator/common.ts';
@@ -401,19 +401,11 @@ export const PageRoot = {
 
 function pageQuery(source: SourceDefinition) {
   return {
-    resolve: ({
-      ctx,
-      input,
-      select,
-    }: {
-      ctx: AdminContext;
-      input: { args?: Record<string, unknown> };
-      select: Array<string>;
-    }) =>
+    resolve: ({ ctx, input }: { ctx: AdminContext; input: SourceInput }) =>
       resolveSourceById({
         ctx,
         id: pagePath(input),
-        input: { select },
+        input,
         registry: pageRegistry,
         source,
       }),
