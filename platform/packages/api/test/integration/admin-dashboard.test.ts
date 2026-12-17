@@ -134,7 +134,7 @@ function fateQuery(name: string, path: string, select: Array<string>): RequestIn
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
-      version: 1,
+      version: 4,
       operations: [{ id: 'page', kind: 'query', name, args: { path }, select }],
     }),
   };
@@ -148,7 +148,7 @@ describe('auth middleware', () => {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
-          version: 1,
+          version: 4,
           operations: Array.from({ length: count }, (_, i) => ({
             id: String(i),
             kind: 'byId',
@@ -216,7 +216,16 @@ describe('auth middleware', () => {
       'error',
     );
     expect(requests.join('\n')).not.toMatch(/suggestions|manifestJson|logFilter|logRange|logLimit/);
-    expect(requests[0]).toContain('users');
+    expect(JSON.parse(requests[0])).toMatchObject({
+      version: 4,
+      operations: [
+        {
+          name: 'usersPage',
+          args: { path: '/admin/users?search=client-fields-member' },
+          select: expect.arrayContaining(['users']),
+        },
+      ],
+    });
     expect(requests[1]).toContain('manifest');
   });
 
@@ -227,6 +236,28 @@ describe('auth middleware', () => {
     const response = await req(path);
     expect(response.status).toBe(308);
     expect(response.headers.get('Location')).toBe(destination);
+  });
+
+  test('rejects an old dashboard protocol before running a resolver', async () => {
+    const admin = await createTestUser(
+      env.db,
+      'old-dashboard',
+      'github',
+      undefined,
+      'free',
+      'admin',
+    );
+    const health = vi.spyOn(systemOperations, 'systemHealth');
+    const response = await req('/admin/fate', admin.adminJwt, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        version: 3,
+        operations: [{ id: 'health', kind: 'query', name: 'health', select: ['id', 'allOk'] }],
+      }),
+    });
+    expect(response.status).toBe(400);
+    expect(health).not.toHaveBeenCalled();
   });
 
   test('protects the admin Fate endpoint with admin auth and same-origin CSRF', async () => {
@@ -447,7 +478,7 @@ describe('auth middleware', () => {
     const html = await htmlResponse.text();
     expect(html).toContain('id="__VOID_PAGE_DATA__"');
     expect(html).toContain('<div id="app">');
-    expect(html).toContain('src="/admin/client.js"');
+    expect(html).toContain('src="/admin/client.js?fate=4"');
     expect(html).toContain('href="/admin/style.css"');
     expect(html).toContain('class="astryx-app-shell');
     expect(htmlResponse.headers.get('Cache-Control')).toBe('private, no-store');
@@ -522,7 +553,7 @@ describe('auth middleware', () => {
           data: [{ timestamp: 1, outcome: live ? `live-${++polls}` : 'history' }],
         };
         await route.fulfill({
-          json: { version: 1, results: [{ id: operation.id, ok: true, data }] },
+          json: { version: 4, results: [{ id: operation.id, ok: true, data }] },
         });
       });
       const started = page.waitForRequest(
@@ -1276,7 +1307,7 @@ describe('GET /admin/ (dashboard)', () => {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
-          version: 1,
+          version: 4,
           operations: [
             { id: 'health', kind: 'query', name: 'health', select: ['id', 'checks', 'checkedAt'] },
           ],
@@ -1788,7 +1819,7 @@ describe('GET /admin/ (dashboard)', () => {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
-        version: 1,
+        version: 4,
         operations: [
           {
             id: 'top-projects',
@@ -1842,7 +1873,7 @@ describe('GET /admin/ (dashboard)', () => {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
-        version: 1,
+        version: 4,
         operations: [
           {
             id: 'top-projects',
@@ -3785,7 +3816,7 @@ describe('GET /admin/deployments/:id/logs', () => {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
-        version: 1,
+        version: 4,
         operations: [
           {
             id: 'logs',
@@ -3836,7 +3867,7 @@ describe('GET /admin/deployments/:id/logs', () => {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({
-            version: 1,
+            version: 4,
             operations: [
               {
                 id: 'logs',
@@ -3920,7 +3951,7 @@ describe('GET /admin/deployments/:id (logs section)', () => {
         html.match(/<script id="__VOID_PAGE_DATA__"[^>]*>([\s\S]*?)<\/script>/)![1],
       ),
     ).toMatchObject({ component: 'deploymentDetail' });
-    expect(html).toContain('src="/admin/client.js"');
+    expect(html).toContain('src="/admin/client.js?fate=4"');
   });
 
   test('does not render logs section for failed deployment', async () => {

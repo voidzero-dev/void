@@ -439,6 +439,12 @@ The Fate schema and loaders live in `src/admin/fate/`. The generated client is
 loaders restricted to their matching `/admin/*` paths. Pass the full Fate
 resolver input to sources to preserve request limits and field errors.
 
+Fate 3 uses native HTTP protocol 4. Deploy the API Worker and its bundled admin
+assets together. When changing protocol versions, update the `?fate=4` cache
+key on the client script and the hand-written request fixtures. Refresh open
+admin tabs after an upgrade or rollback. The dashboard keeps its cache in
+memory and has no offline write queue to migrate.
+
 `src/admin/fate/client.ts` registers the client schema before requests or
 hydration, in both server rendering and the browser. It owns deployment-log
 controls as per-deployment client fields; refetching server data preserves them

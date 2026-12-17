@@ -24,7 +24,7 @@ it('reuses fresh directory reads per URL and session and refreshes stale data', 
       operations: Array<{ id: string; args: { path: string } }>;
     };
     return Response.json({
-      version: 1,
+      version: 4,
       results: operations.map(({ id, args }) => ({
         id,
         ok: true,
@@ -76,7 +76,7 @@ it('renders cached health on the first render without a loading flash or another
   const fetch = vi.fn<typeof globalThis.fetch>(async (_input, init) => {
     const { operations } = JSON.parse(String(init?.body)) as { operations: Array<{ id: string }> };
     return Response.json({
-      version: 1,
+      version: 4,
       results: operations.map(({ id }: { id: string }) => ({
         id,
         ok: true,

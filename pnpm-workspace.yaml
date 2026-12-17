@@ -65,7 +65,7 @@ catalog:
   '@cloudflare/test-server': 0.2.1
   '@cloudflare/vite-plugin': 2.1.1
   '@cloudflare/workers-auth': ^0.20.2
-  '@nkzw/fate': 2.9.1
+  '@nkzw/fate': 3.0.0
   '@vitejs/plugin-react': ^6.3.1
   '@vitejs/plugin-rsc': ^0.5.41
   astro: ^7.5.2
@@ -74,7 +74,7 @@ catalog:
   nuxt: ^4.7.1
   playwright: ^1.66.0
   postal-mime: ^4.2.1
-  react-fate: 2.9.1
+  react-fate: 3.0.0
   reka-ui: 2.12.0
   rolldown: ^1.5.0
   solid-js: ^1.9.21

@@ -64,7 +64,7 @@ export async function renderAdminPage(
     assetTags: {
       css: '<link rel="stylesheet" href="/admin/style.css">',
       preloads: '',
-      body: '<script src="/admin/client.js" defer></script>',
+      body: '<script src="/admin/client.js?fate=4" defer></script>',
     },
   });
   return new Response(stream, {

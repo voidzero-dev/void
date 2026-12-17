@@ -96,7 +96,7 @@ describe('GET /admin/builds/:id/logs', () => {
           'content-type': 'application/json',
         },
         body: JSON.stringify({
-          version: 1,
+          version: 4,
           operations: [
             {
               id: 'logs',
