@@ -1020,6 +1020,7 @@ export async function createPageNavigationEngine<Component>(
       return this.preservedSource;
     }
 
+    // oxlint-disable-next-line no-unused-private-class-members -- preserveValuesFrom calls this on the source registry.
     private applyPreservedValues(pageData: PageData): Set<string> | null {
       let keys: Set<string> | null = null;
       for (const key of Object.keys(this.keyRefs)) {
@@ -1069,6 +1070,7 @@ export async function createPageNavigationEngine<Component>(
       this.active = false;
     }
 
+    // oxlint-disable-next-line no-unused-private-class-members -- commitPreservedValues calls this on the preserved registry.
     private retainOnly(keys: Set<string>, props: Record<string, unknown>): void {
       const keyRefs: Record<string, unknown> = {};
       for (const [key, ref] of Object.entries(this.keyRefs)) {

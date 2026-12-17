@@ -2435,7 +2435,7 @@ describe('isScaffoldableEmptyProject', () => {
       expect(pkg.devDependencies['vite-plus']).toBe(
         SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES['vite-plus'],
       );
-      expect(pkg.devDependencies['@cloudflare/oxlint-config']).toBe('^0.2.0');
+      expect(pkg.devDependencies['@cloudflare/oxlint-config']).toBe('^0.3.0');
       expect(await readFile(join(root, 'svelte.config.mjs'), 'utf8')).toBe('export default {};\n');
       const viteConfig = await readFile(join(root, 'vite.config.ts'), 'utf8');
       expect(viteConfig).toContain('from "vite-plus"');
@@ -2543,7 +2543,7 @@ describe('isScaffoldableEmptyProject', () => {
       expect(pkg.devDependencies['@types/react']).toBeDefined();
       expect(pkg.devDependencies['@types/react-dom']).toBeDefined();
       expect(pkg.devDependencies['oxc-transform-react']).toBeDefined();
-      expect(pkg.devDependencies['@cloudflare/oxlint-config']).toBe('^0.2.0');
+      expect(pkg.devDependencies['@cloudflare/oxlint-config']).toBe('^0.3.0');
       expect(pkg.scripts.dev).toBe('vp dev');
       expect(pkg.scripts.build).toBe('vp build');
       expect(pkg.scripts.preview).toBe('vp preview');

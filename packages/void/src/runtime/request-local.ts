@@ -60,12 +60,7 @@ function requireScope(caller: string): RequestScopeView {
 }
 
 /** @internal Read `key` from a request's resources, creating it with `init` on first use. */
-export function readRequestResource<T>(
-  resources: RequestResources,
-  // oxlint-disable-next-line quality/no-object-parameters -- Resources are keyed by object identity.
-  key: object,
-  init: () => T,
-): T {
+export function readRequestResource<T>(resources: RequestResources, key: object, init: () => T): T {
   if (resources.has(key)) {
     return resources.get(key) as T;
   }

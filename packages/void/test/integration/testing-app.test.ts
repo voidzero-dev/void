@@ -215,6 +215,11 @@ describe('the built Worker', () => {
         cloudflare: {
           compatibility_date: '2026-03-24',
           kv_namespaces: [{ binding: 'CACHE', id: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', remote: true }],
+          oidc_tokens: [{ binding: 'IDENTITY', audience: 'https://example.test', remote: true }],
+          federated_credentials: [{
+            binding: 'CLOUD', provider: 'aws', region: 'us-east-1',
+            role_arn: 'arn:aws:iam::123456789012:role/example', remote: true,
+          }],
           vars: { LABEL: 'default', NICKNAMES: 'on' },
         },
       };`,
@@ -384,6 +389,11 @@ describe('the built Worker', () => {
 
   it('stubs remote bindings without login, captures errors and clears logs', async () => {
     await using app = await createTestApp({ root, vars });
+    for (const binding of ['IDENTITY', 'CLOUD']) {
+      await expect((app.env[binding] as Fetcher).fetch('https://example.test')).rejects.toThrow(
+        'Remote binding is stubbed in createTestApp()',
+      );
+    }
     for (const [path, message] of [
       ['/ai', 'testing: Remote binding is stubbed in createTestApp().'],
       ['/failure', 'fixture failure'],

@@ -264,7 +264,7 @@ try {
           );
         }
         const manifest = JSON.parse(readFileSync(join(fixture, 'package.json'), 'utf8'));
-        assert.equal(manifest.devDependencies['@cloudflare/oxlint-config'], '^0.2.0');
+        assert.equal(manifest.devDependencies['@cloudflare/oxlint-config'], '^0.3.0');
         assert.equal(
           manifest.devDependencies['vite-plus'],
           vitePlusVersion,
