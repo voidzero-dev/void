@@ -544,7 +544,14 @@ export async function recoverFailedDeployment(input: {
         // No host write of this compensation is in flight any more. However it
         // ended, let the next deploy recover the deployment now rather than once
         // it is stale. A finished restore or another owner keeps the row.
-        await releaseDeploymentCompensation(db, deployment.id, compensationClaim).catch(() => {});
+        await releaseDeploymentCompensation(db, deployment.id, compensationClaim).catch(
+          (error: unknown) => {
+            logger.warn('catch', 'compensation_release_failed', {
+              deploymentId: deployment.id,
+              err: error instanceof Error ? error.message : String(error),
+            });
+          },
+        );
       }
       if (failedInRestore) {
         // The restore has committed. A stale marker is private to this terminal

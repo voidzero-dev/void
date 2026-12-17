@@ -177,6 +177,22 @@ export async function holdsDeploymentCompensation(
 }
 
 /**
+ * Leaves a protected cutover compensating with no claim, so the next deploy or
+ * recovery retries it at once. Only for a caller under the project lock that
+ * wrote nothing outside it, so no host write can still be in flight.
+ */
+export async function markDeploymentCompensationRetryable(
+  db: Db,
+  id: string,
+  errorMessage: string,
+): Promise<void> {
+  await db
+    .update(deployments)
+    .set({ status: 'compensating', updated_at: sql`to_timestamp(0)`, error_message: errorMessage })
+    .where(eq(deployments.id, id));
+}
+
+/**
  * Ends a compensation's fence once it has no host write left in flight, so
  * the next deploy recovers the deployment at once instead of waiting for it
  * to go stale. Admission treats a fresh `compensating` row as in progress.

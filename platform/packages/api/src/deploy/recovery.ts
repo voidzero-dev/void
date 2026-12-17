@@ -892,7 +892,12 @@ export async function settleDeploymentForSandboxDrain(
     } finally {
       // Every move has settled. However the restore ended, a later recovery or
       // deploy may take the deployment at once rather than once it is stale.
-      await claimed.release().catch(() => {});
+      await claimed.release().catch((error: unknown) => {
+        console.warn('[deploy-recovery] releasing the recovery claim failed', {
+          deploymentId,
+          err: error instanceof Error ? error.message : String(error),
+        });
+      });
     }
   }
 

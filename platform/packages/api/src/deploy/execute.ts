@@ -17,6 +17,7 @@ import {
   createDeployment,
   updateDeploymentStatus,
   releaseDeploymentCompensation,
+  markDeploymentCompensationRetryable,
   updateProjectType,
   getActiveDeployment,
   beginDeploymentCompensation,
@@ -1181,22 +1182,14 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
               if (hostsNotInPlace(compensationError)) {
                 throw compensationError;
               }
-              // This recovery wrote only under the lock: the next deploy may
-              // retry it at once.
-              const claim =
-                ownTakeover?.claim ??
-                (await beginDeploymentCompensation(tx, protectedDeployment.id, [
-                  'cutover',
-                  'compensating',
-                ]));
-              if (claim !== null) {
-                await releaseDeploymentCompensation(
-                  tx,
-                  protectedDeployment.id,
-                  claim,
-                  'cutover recovery compensation incomplete',
-                );
-              }
+              // Nothing of this recovery is in flight: it wrote only under the
+              // lock, and a takeover's host moves settled before this admission.
+              // The next deploy may retry it at once.
+              await markDeploymentCompensationRetryable(
+                tx,
+                protectedDeployment.id,
+                'cutover recovery compensation incomplete',
+              );
               recoveryFailedDeploymentId = protectedDeployment.id;
               logger.error('precheck', 'cutover_recovery_compensation_failed', compensationError, {
                 deploymentId: protectedDeployment.id,
