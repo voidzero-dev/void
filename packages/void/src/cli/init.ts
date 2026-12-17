@@ -1868,7 +1868,11 @@ function configureVitePlusToolchain(
       .filter((file) => file !== 'package.json'),
   );
   const existing = new Set(Array.from(files).filter((file) => existsSync(join(root, file))));
-  configureVitePlusScaffold(root, packageManager, pkg);
+  const manualStep = configureVitePlusScaffold(root, packageManager, pkg);
+  if (manualStep) {
+    report.next(manualStep);
+    return;
+  }
   for (const file of files) {
     report.wrote(file, existing.has(file), 'configured Vite+');
   }

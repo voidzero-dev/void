@@ -5468,6 +5468,70 @@ export default config;
     }
   });
 
+  it.each(
+    (['pnpm', 'npm', 'bun', 'yarn'] as const).flatMap((manager) =>
+      (['workspace root', 'standalone project'] as const).map((kind) => [manager, kind] as const),
+    ),
+  )('keeps explicit %s Vite settings when init runs in a %s', async (manager, kind) => {
+    const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+    try {
+      const rootPackage: Record<string, unknown> = {
+        name: 'root',
+        private: true,
+        devDependencies: { vitest: '^4.0.0' },
+      };
+      if (manager === 'pnpm') {
+        writeFileSync(
+          join(root, 'pnpm-workspace.yaml'),
+          (kind === 'workspace root' ? 'packages: [packages/*]\n' : '') +
+            'overrides: { vite: "7.3.0" }\n',
+        );
+        writeFileSync(join(root, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n");
+      } else {
+        if (kind === 'workspace root') {
+          rootPackage.workspaces = ['packages/*'];
+        }
+        rootPackage[manager === 'yarn' ? 'resolutions' : 'overrides'] = { vite: '7.3.0' };
+        const lockfile = { npm: 'package-lock.json', bun: 'bun.lock', yarn: 'yarn.lock' }[manager];
+        writeFileSync(join(root, lockfile), '');
+      }
+      if (manager === 'yarn') {
+        writeFileSync(join(root, '.yarnrc.yml'), 'nodeLinker: pnp\n');
+      }
+      const workspaceConfig =
+        manager === 'pnpm' ? readFileSync(join(root, 'pnpm-workspace.yaml'), 'utf8') : '';
+      writeFileSync(join(root, 'package.json'), JSON.stringify(rootPackage, null, 2) + '\n');
+      mkdirSync(join(root, 'src'));
+      mockSelect.mockResolvedValueOnce('none');
+      mockConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
+
+      await runInitCommand(root);
+
+      const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+      expect(pkg.devDependencies).toMatchObject({
+        vite: SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES.vite,
+        'vite-plus': SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES['vite-plus'],
+      });
+      if (manager === 'pnpm') {
+        expect(readFileSync(join(root, 'pnpm-workspace.yaml'), 'utf8')).toContain(workspaceConfig);
+        expect(pkg).not.toHaveProperty('overrides');
+      } else {
+        expect(pkg[manager === 'yarn' ? 'resolutions' : 'overrides']).toEqual({ vite: '7.3.0' });
+      }
+      if (manager === 'yarn') {
+        expect(readFileSync(join(root, '.yarnrc.yml'), 'utf8')).toBe('nodeLinker: pnp\n');
+      }
+      const kept =
+        manager === 'yarn'
+          ? '`resolutions.vite: 7.3.0` and `nodeLinker: pnp`; update them'
+          : '`overrides.vite: 7.3.0`; update it';
+      expect(summaryMessages('→')).toContainEqual(expect.stringMatching(/^Vite\+ needs /));
+      expect(summaryMessages('→').join('\n')).toContain(`Void kept your ${kept} to use Vite+`);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it.each([
     [
       'Vite+',

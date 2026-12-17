@@ -25,7 +25,7 @@ it('preserves pnpm catalogs, build approvals, comments, and unrelated overrides'
     file,
     '# Workspace policy\npackages: [apps/*]\ncatalog: { typescript: "^7.0.2" }\n' +
       'allowBuilds: { esbuild: false, workerd: true }\n' +
-      'overrides: { vite: "^8.0.0", foo: "^2.0.0" }\n' +
+      'overrides: { vite: "npm:@voidzero-dev/vite-plus-core@8.4.1000", foo: "^2.0.0" }\n' +
       'peerDependencyRules: { allowedVersions: { react: "19" } }\n',
   );
   configureVitePlusScaffold(root, 'pnpm', {});
@@ -53,6 +53,20 @@ it('preserves Yarn registry settings while selecting the supported node-modules 
     npmRegistryServer: 'https://registry.npmjs.org',
     nodeLinker: 'node-modules',
   });
+});
+
+it('writes nothing and reports explicit settings that conflict with Vite+', () => {
+  const root = temporaryProject();
+  const yarnrc = join(root, '.yarnrc.yml');
+  writeFileSync(yarnrc, 'nodeLinker: pnp\n');
+  const pkg = { resolutions: { vite: '7.3.0', foo: '^2.0.0' } };
+  expect(configureVitePlusScaffold(root, 'yarn', pkg)).toBe(
+    `Vite+ needs \`resolutions.vite: ${SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES.vite}\` in package.json and ` +
+      '`nodeLinker: node-modules` in .yarnrc.yml. ' +
+      'Void kept your `resolutions.vite: 7.3.0` and `nodeLinker: pnp`; update them to use Vite+',
+  );
+  expect(pkg.resolutions).toEqual({ vite: '7.3.0', foo: '^2.0.0' });
+  expect(readFileSync(yarnrc, 'utf8')).toBe('nodeLinker: pnp\n');
 });
 
 it('fails before overwriting malformed workspace configuration', () => {

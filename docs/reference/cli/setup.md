@@ -62,6 +62,8 @@ In an existing app, Void adds missing dependencies and scripts and updates the V
 
 In a workspace package, Void adds Vite+ to that package’s `package.json` and leaves the workspace root’s overrides, resolutions and Yarn linker setting unchanged, so other packages keep their Vite. If the root pins `vite` with an override or resolution, the pin also applies to the new app.
 
+In a standalone app or at a workspace root, Void points Vite at Vite+ through an override or resolution and, with Yarn, the `node-modules` linker. If the project already sets a different `vite` override or resolution, or Yarn’s `nodeLinker`, Void keeps it and prints the settings Vite+ needs.
+
 The wizard configures TypeScript and environment declarations. If you skip sign-in during setup, run `void connect` when you’re ready to deploy. See the [Quickstart](../../guide/quickstart.md).
 
 For coding agents, a new project gets an `AGENTS.md` that points to `node_modules/void/docs/`. In an existing project, interactive setup asks before editing that file. CI and other non-interactive runs leave it alone. Void also links skills for the agents it detects. See [Coding Agents](../../integrations/agents.md).
