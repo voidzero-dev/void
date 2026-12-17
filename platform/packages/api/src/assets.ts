@@ -1,7 +1,6 @@
 import { extname } from 'node:path/posix';
 import { createHasher } from 'blake3-jit';
 import mime from 'mime';
-import { revokedAssetsPrefix } from './asset-inventory.ts';
 import { retryWithBackoff } from './cf-api.ts';
 import { R2_CONCURRENCY, abortable, uploadPool } from './concurrency.ts';
 import { isrObjectPrefix } from './isr-store.ts';
@@ -91,8 +90,6 @@ const ASSET_BUCKET_UPLOAD_RETRY_DELAY_MS = 1000;
 
 const MAX_UPLOAD_RETRIES = 5; // 5 retries + 1 initial = 6 total tries (matching Wrangler)
 const UPLOAD_CONCURRENCY = 3;
-/** Maximum concurrent static-asset storage operations per deploy. */
-const STATIC_ASSET_UPLOAD_CONCURRENCY = 4;
 const GATEWAY_BACKOFF_BASE_MS = 5000;
 const MAX_GATEWAY_ERRORS = 5; // start counting attempts after this many 524s (4 free retries)
 
@@ -766,79 +763,6 @@ export function buildAssetMetadata(jwt: string, config?: AssetConfig): AssetUplo
 
 export const KV_THRESHOLD = 2 * 1024 * 1024; // 2 MB
 
-/**
- * Delete assets that are no longer referenced by any retained deployment.
- * Deletes from both KV and R2 (content-addressed keys live in one or the other,
- * but we clean both since we don't track which store holds a given hash).
- */
-export async function deleteUnreferencedAssets(
-  kv: KVNamespace,
-  r2: R2Bucket,
-  evictedHashes: ReadonlyArray<string>,
-  retainedHashes: Set<string>,
-  projectId: string,
-): Promise<number> {
-  const toDelete = evictedHashes.filter((hash) => !retainedHashes.has(hash));
-  if (toDelete.length === 0) {
-    return 0;
-  }
-
-  await runUntilFirstError(toDelete, (hash) => kv.delete(`assets/${projectId}/${hash}`));
-
-  // A direct upload can overwrite an old content-addressed R2 key between
-  // retention selection and deletion. Preserve recently uploaded objects so
-  // an in-flight deploy has time to claim them in PostgreSQL. Callers also
-  // serialize GC/final cutover with the project lock; this timestamp guard
-  // avoids needlessly aborting the common upload-before-finalize race.
-  const now = Date.now();
-  const protectionMs = PENDING_UPLOAD_PROTECTION_SECONDS * 1000;
-  const r2ToDelete: Array<string> = [];
-  await runUntilFirstError(toDelete, async (hash) => {
-    const key = `assets/${projectId}/${hash}`;
-    const object = await r2.head(key);
-    if (!object?.uploaded || now - object.uploaded.getTime() >= protectionMs) {
-      r2ToDelete.push(key);
-    }
-  });
-
-  for (let i = 0; i < r2ToDelete.length; i += R2_DELETE_BATCH) {
-    await r2.delete(r2ToDelete.slice(i, i + R2_DELETE_BATCH));
-  }
-  return r2ToDelete.length;
-}
-
-/**
- * Run `fn` over `items` with bounded concurrency. After the first failure no
- * new items start; in-flight calls settle before that failure is rethrown.
- */
-async function runUntilFirstError<T>(
-  items: ReadonlyArray<T>,
-  fn: (item: T) => Promise<void>,
-): Promise<void> {
-  let index = 0;
-  let failed = false;
-  let firstError: unknown;
-  const worker = async (): Promise<void> => {
-    while (!failed && index < items.length) {
-      const item = items[index++];
-      try {
-        await fn(item);
-      } catch (error) {
-        if (!failed) {
-          failed = true;
-          firstError = error;
-        }
-      }
-    }
-  };
-  await Promise.all(
-    Array.from({ length: Math.min(STATIC_ASSET_UPLOAD_CONCURRENCY, items.length) }, worker),
-  );
-  if (failed) {
-    throw firstError;
-  }
-}
-
 function workerBundlePrefix(projectId: string, deploymentId: string): string {
   return `worker-bundles/${projectId}/${deploymentId}/`;
 }
@@ -919,71 +843,10 @@ export async function deleteProjectAssets(r2: R2Bucket, projectId: string): Prom
   await paginatedR2Delete(r2, `worker-bundles/${projectId}/`);
   // The project's content-addressed Worker module store (design doc 0097).
   await paginatedR2Delete(r2, `worker-modules/${projectId}/`);
-  await paginatedR2Delete(r2, revokedAssetsPrefix(projectId));
+  await paginatedR2Delete(r2, `asset-segments/${projectId}/`);
+  await paginatedR2Delete(r2, `asset-indexes/${projectId}/`);
+  await paginatedR2Delete(r2, `revoked-assets/${projectId}/`);
   await paginatedR2Delete(r2, isrObjectPrefix(projectId));
   // Security scan inputs, backlog and raw results (spec §6.2).
   await paginatedR2Delete(r2, `security-scans/${projectId}/`);
-}
-
-/**
- * Scan old, unclaimed-looking R2 assets for one project and hand their hashes
- * to `onBatch` in bounded batches. This function deliberately does not delete
- * anything: a candidate is not proven orphaned until the caller re-reads the
- * project's retained deployments under its project-row lock.
- *
- * R2 listing happens before each callback and therefore outside any database
- * transaction the callback opens. This keeps a large project keyspace from
- * holding a PostgreSQL connection and project lock for the entire paginated
- * scan. Callbacks are awaited serially so callers can fence and delete one
- * bounded batch at a time without accumulating the full keyspace in memory.
- *
- * Normal asset keys uploaded within the pending-upload protection window are
- * skipped. The malformed prefix-only key (`assets/{projectId}/`) is still
- * surfaced immediately, matching the legacy orphan sweep's self-healing
- * behavior. A caller that deletes candidates should re-check object freshness
- * at deletion time as well, because a direct upload can overwrite the same
- * content-addressed key after it was listed.
- *
- * Returns the number of candidates handed to `onBatch`, not the number the
- * callback ultimately deletes after its authoritative retained-hash check.
- */
-export async function scanProjectAssetOrphanCandidates(
-  r2: R2Bucket,
-  projectId: string,
-  onBatch: (hashes: ReadonlyArray<string>) => Promise<void>,
-  { maxCandidates = Number.POSITIVE_INFINITY }: { maxCandidates?: number } = {},
-): Promise<number> {
-  const prefix = `assets/${projectId}/`;
-  const now = Date.now();
-  const protectionMs = PENDING_UPLOAD_PROTECTION_SECONDS * 1000;
-  let candidateCount = 0;
-  let cursor: string | undefined;
-
-  do {
-    const listed = await r2.list({ prefix, cursor, limit: R2_DELETE_BATCH });
-    const candidates: Array<string> = [];
-    for (const object of listed.objects) {
-      const hash = object.key.slice(prefix.length);
-      if (hash.length > 0 && now - object.uploaded.getTime() < protectionMs) {
-        continue;
-      }
-      candidates.push(hash);
-    }
-
-    for (let i = 0; i < candidates.length; i += R2_DELETE_BATCH) {
-      const remaining = maxCandidates - candidateCount;
-      if (remaining <= 0) {
-        return candidateCount;
-      }
-      const batch = candidates.slice(i, i + Math.min(R2_DELETE_BATCH, remaining));
-      await onBatch(batch);
-      candidateCount += batch.length;
-      if (candidateCount >= maxCandidates) {
-        return candidateCount;
-      }
-    }
-    cursor = listed.truncated ? listed.cursor : undefined;
-  } while (cursor !== undefined);
-
-  return candidateCount;
 }

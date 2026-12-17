@@ -504,7 +504,10 @@ class MemoryR2Bucket {
     return { key, size: body.byteLength, etag: entry.etag, uploaded: entry.uploaded };
   }
 
-  async get(key: string): Promise<{
+  async get(
+    key: string,
+    options?: { range?: { offset: number; length: number } },
+  ): Promise<{
     key: string;
     customMetadata?: Record<string, string>;
     size: number;
@@ -519,9 +522,14 @@ class MemoryR2Bucket {
     if (!entry) {
       return null;
     }
+    // As R2 does for a ranged read: the body is the range, `size` the whole object.
+    const range = options?.range;
+    const content = range
+      ? entry.body.slice(range.offset, range.offset + range.length)
+      : entry.body.slice(0);
     const body = new ReadableStream<Uint8Array>({
       start(controller) {
-        controller.enqueue(new Uint8Array(entry.body.slice(0)));
+        controller.enqueue(new Uint8Array(content));
         controller.close();
       },
     });
@@ -532,9 +540,9 @@ class MemoryR2Bucket {
       etag: entry.etag,
       uploaded: entry.uploaded,
       body,
-      arrayBuffer: async () => entry.body.slice(0),
-      text: async () => new TextDecoder().decode(entry.body),
-      json: <T>() => new Response(entry.body).json<T>(),
+      arrayBuffer: async () => content.slice(0),
+      text: async () => new TextDecoder().decode(content),
+      json: <T>() => new Response(content).json<T>(),
     };
   }
 

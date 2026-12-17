@@ -66,7 +66,7 @@ import {
   ACTIVE_BUILD_STATUSES,
 } from '../db.ts';
 import { databaseTimestampMs, publishRecentAssetDeployments } from '../deploy/recovery.ts';
-import { parseAssetManifest } from '../deploy/serving-assets.ts';
+import { deploymentAssetCount } from '../deploy/serving-assets.ts';
 import { isDevBypass } from '../env.ts';
 import type { ApiEnv } from '../env.ts';
 import { validateSubmittedExecutionPlans } from '../migrations/execution-plan.ts';
@@ -1241,14 +1241,7 @@ const app = new Hono<ApiEnv>()
                         ? 'static'
                         : 'void');
           const isStaticDeployment = targetType === 'static' || targetType === 'spa';
-          let targetHasAssets = false;
-          if (target.asset_hashes) {
-            const assetManifest = parseAssetManifest(target.asset_hashes);
-            if (!assetManifest) {
-              throw new RollbackError(400, 'target deployment has invalid asset metadata');
-            }
-            targetHasAssets = Object.keys(assetManifest).length > 0;
-          }
+          const targetHasAssets = deploymentAssetCount(target) > 0;
 
           let routingJson: string;
           if (isStaticDeployment) {

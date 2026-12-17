@@ -2,6 +2,15 @@ import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { and, eq, sql } from 'drizzle-orm';
 import {
+  assetIndexLocations,
+  assetIndexManifest,
+  isDeployLocalAsset,
+  readDeploymentAssetIndex,
+} from '../asset-segments/deployment-index.ts';
+import { bucketAssetLoader, readAssetBytes } from '../asset-segments/reader.ts';
+import type { AssetLocation } from '../asset-segments/reader.ts';
+import { legacyAssetKey } from '../asset-segments/store.ts';
+import {
   assetReadTimer,
   assetUploadSlots,
   createAssetUploadSession,
@@ -960,6 +969,7 @@ async function restoreObject(
       migrations: _migrations,
       assets: originalAssets,
       assetManifest: originalAssetManifest,
+      assetIndex,
       appWorker: _appWorker,
       customClasses: _classes,
       logProject: _logProject,
@@ -970,7 +980,30 @@ async function restoreObject(
     let assets: ReturnType<typeof buildAssetMetadata> | undefined;
     if (bindings.some((binding) => binding.type === 'assets')) {
       const assetStartedAt = Date.now();
-      const assetManifest = originalAssetManifest as Record<string, AssetManifestEntry>;
+      // A snapshot binds its deployment's index by digest (design doc 0107);
+      // older snapshots list every asset, each in its own object.
+      const deployLocal = (originalAssetManifest ?? {}) as Record<string, AssetManifestEntry>;
+      const index =
+        typeof assetIndex === 'string'
+          ? await readDeploymentAssetIndex(
+              env.STATIC_ASSETS_R2,
+              projectId,
+              deploymentId,
+              assetIndex,
+            )
+          : null;
+      const assetManifest = index ? assetIndexManifest(index) : deployLocal;
+      const locations = index ? assetIndexLocations(index) : new Map<string, AssetLocation>();
+      for (const [path, entry] of Object.entries(assetManifest)) {
+        const key = isDeployLocalAsset(path)
+          ? `worker-bundles/${projectId}/${deploymentId}/durable/assets/${entry.hash}`
+          : index
+            ? undefined
+            : legacyAssetKey(projectId, entry.hash);
+        if (key) {
+          locations.set(entry.hash, { key, offset: 0, size: entry.size });
+        }
+      }
       const session = await createAssetUploadSession(
         env.CF_ACCOUNT_ID,
         env.CF_API_TOKEN,
@@ -997,29 +1030,21 @@ async function restoreObject(
             );
       const { signal } = controller;
       const readTimer = assetReadTimer();
+      const readBucket = bucketAssetLoader(session.buckets, (bucket, stop) =>
+        readTimer.time(readAssetBytes(env.STATIC_ASSETS_R2, locations, bucket, stop)),
+      );
       let jwt: string;
       try {
         jwt = await uploadAssetBuckets(
           env.CF_ACCOUNT_ID,
           session.jwt,
           session.buckets,
-          async (hash, reads) => {
+          async (hash, reads) => ({
             // Once the restore has failed or reached its deadline, nothing new
-            // starts: no fallback read, and a late body is cancelled unread.
-            const stop = AbortSignal.any([signal, reads]);
-            const read = (key: string) => readR2Bytes(env.STATIC_ASSETS_R2, key, stop);
-            const bytes = await readTimer.time(
-              (async () =>
-                (await read(`assets/${projectId}/${hash}`)) ??
-                (await read(
-                  `worker-bundles/${projectId}/${deploymentId}/durable/assets/${hash}`,
-                )))(),
-            );
-            if (!bytes) {
-              throw new Error('Custom Durable Object release asset is missing.');
-            }
-            return { bytes, ...typeOf(hash) };
-          },
+            // starts, and a late body is cancelled unread.
+            bytes: await readBucket(hash, AbortSignal.any([signal, reads])),
+            ...typeOf(hash),
+          }),
           { readTimer, slots },
         );
       } finally {

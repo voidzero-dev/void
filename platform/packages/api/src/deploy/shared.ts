@@ -128,15 +128,10 @@ export function deployErrorCauses(error: unknown, message: string): Array<string
   return causes;
 }
 
-// Keep each project-row-lock tenure bounded while reconciling external asset
-// stores. A fresh retained/in-flight hash snapshot is taken for every batch.
-export const ASSET_GC_LOCK_BATCH = 100;
-
-// Retention is post-cutover and best effort. Cap the asset hashes one deploy
-// evicts or sweeps (each costs up to a KV delete and an R2 head) so eviction
-// only briefly delays the `done` event, and the orphan sweep that runs in
-// `waitUntil` after the response stays short.
-export const ASSET_GC_MAX_HASHES_PER_DEPLOY = 200;
+// 30 minutes. On a slow uplink a tail upload can wait in the CLI's pool for
+// more than 10 minutes before its PUT, and the CLI treats R2's 403
+// SignatureExpired as terminal.
+export const UPLOAD_URL_TTL_SECONDS = 1800;
 
 // Per-blake3 / per-md5 validation: 32 lowercase hex characters.
 export const HEX_32_REGEX = /^[0-9a-f]{32}$/;

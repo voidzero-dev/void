@@ -1,72 +1,91 @@
+import { readAssetBytes } from '../asset-segments/reader.ts';
+import type { AssetLocation } from '../asset-segments/reader.ts';
 import { computeAssetStreamHashes } from '../assets.ts';
 import type { AssetManifestEntry } from '../assets.ts';
-import { R2_CONCURRENCY, uploadPool } from '../concurrency.ts';
-import { getR2Object } from '../worker-upload.ts';
+import { StaticAssetDisappearedError } from './serving-assets.ts';
 
 export const APPROVED_ASSETS_OUT_OF_TIME =
   'Verifying the approved assets ran out of time. Deploy again.';
 
+/** Bytes read per batch, so verifying a large site never holds all of it. */
+const APPROVED_ASSET_BATCH_BYTES = 32 * 1024 * 1024;
+
 /**
  * Hashes every uploaded asset with BLAKE3 and compares it with the digest the
  * approved artifact declared. Returns false when any asset differs; throws when
- * one is missing, the manifest disagrees about its size, or `deadline` passes.
+ * one is missing or `deadline` passes. Admission has already matched every
+ * location's size to the manifest.
  */
 export async function verifyApprovedAssets(input: {
   readonly bucket: R2Bucket;
-  readonly projectId: string;
+  readonly locations: ReadonlyMap<string, AssetLocation>;
   readonly manifest: Readonly<Record<string, AssetManifestEntry>>;
-  readonly declaredSizeByHash: ReadonlyMap<string, number | null>;
   readonly deadline: number | undefined;
 }): Promise<boolean> {
-  const pathsByHash = new Map<string, Array<string>>();
+  const assets = new Map<string, { location: AssetLocation; paths: Array<string> }>();
   for (const [path, entry] of Object.entries(input.manifest)) {
-    const paths = pathsByHash.get(entry.hash);
-    if (paths) {
-      paths.push(path);
+    const asset = assets.get(entry.hash);
+    const location = input.locations.get(entry.hash);
+    if (asset) {
+      asset.paths.push(path);
+    } else if (location) {
+      assets.set(entry.hash, { location, paths: [path] });
     } else {
-      pathsByHash.set(entry.hash, [path]);
+      throw new Error('Approved asset is missing.');
     }
   }
+  // In segment order, so each batch reads whole stretches of few segments.
+  const ordered = [...assets].sort(([, { location: left }], [, { location: right }]) =>
+    left.key === right.key ? left.offset - right.offset : left.key < right.key ? -1 : 1,
+  );
   const signal =
     input.deadline === undefined
       ? undefined
       : AbortSignal.timeout(Math.max(0, input.deadline - Date.now()));
-  let differs = false;
   try {
-    await uploadPool(
-      [...pathsByHash],
-      R2_CONCURRENCY,
-      async ([hash, paths], _index, reads) => {
-        if (differs) {
-          return;
-        }
-        const object = await getR2Object(input.bucket, `assets/${input.projectId}/${hash}`, reads);
-        if (!object) {
-          throw new Error('Approved asset is missing.');
-        }
-        const size = input.declaredSizeByHash.get(hash);
-        if (size === null || size === undefined) {
-          void object.body.cancel().catch(() => {});
-          throw new Error('Approved asset has conflicting sizes.');
-        }
+    let start = 0;
+    while (start < ordered.length) {
+      let end = start;
+      let bytes = 0;
+      while (end < ordered.length && (end === start || bytes < APPROVED_ASSET_BATCH_BYTES)) {
+        bytes += ordered[end][1].location.size;
+        end++;
+      }
+      const batch = ordered.slice(start, end);
+      const read = await readAssetBytes(
+        input.bucket,
+        input.locations,
+        batch.map(([hash]) => hash),
+        signal,
+      );
+      for (const [hash, { paths }] of batch) {
+        const content = read.get(hash) ?? new Uint8Array();
         const verified = await computeAssetStreamHashes(
-          object.body as ReadableStream<Uint8Array>,
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(content);
+              controller.close();
+            },
+          }),
           paths,
-          size,
-          reads,
+          content.byteLength,
+          signal,
         );
-        if (verified.size !== size || verified.hashes.some((value) => value !== hash)) {
-          differs = true;
+        if (verified.hashes.some((value) => value !== hash)) {
+          return false;
         }
-      },
-      signal,
-    );
+      }
+      start = end;
+    }
   } catch (err) {
     // Only the deadline itself is out of time, not a failure that stopped the other reads.
     if (signal?.aborted && err === signal.reason) {
       throw new Error(APPROVED_ASSETS_OUT_OF_TIME, { cause: err });
     }
+    if (err instanceof StaticAssetDisappearedError) {
+      throw new Error('Approved asset is missing.', { cause: err });
+    }
     throw err;
   }
-  return !differs;
+  return true;
 }

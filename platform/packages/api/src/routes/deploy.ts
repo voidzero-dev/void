@@ -1,8 +1,21 @@
-import { DEPLOY_ASSET_LIMIT, DEPLOY_UPLOAD_URLS_BATCH_LIMIT } from '@void/deploy-core';
+import {
+  ASSET_SEGMENT_TARGET_BYTES,
+  ASSET_SEGMENT_URLS_BATCH_LIMIT,
+  DEPLOY_ASSET_LIMIT,
+  DEPLOY_UPLOAD_URLS_BATCH_LIMIT,
+} from '@void/deploy-core';
+import { isRecord } from '@void/deploy-core';
+import type { DeployAssetSegment } from '@void/deploy-core';
 import { sql as drizzleSql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
-import { findMissingR2Assets, liveR2AssetSizes } from '../asset-inventory.ts';
+import { ensureAssetLocationsBackfilled } from '../asset-segments/lifecycle.ts';
+import {
+  assetSegmentKey,
+  legacyAssetKey,
+  planAssetUpload,
+  registerPendingSegments,
+} from '../asset-segments/store.ts';
 import { activeOAuthApproval, OAuthError } from '../auth/oauth.ts';
 import { R2_CONCURRENCY, uploadPool } from '../concurrency.ts';
 import { getProject, getUser, getDeployment, updateDeploymentStatus } from '../db.ts';
@@ -12,6 +25,7 @@ import { requireActiveDeployAccess } from '../deploy/recovery.ts';
 import {
   CLOUDFLARE_WORKER_SIZE_LIMIT_BYTES,
   HEX_32_REGEX,
+  UPLOAD_URL_TTL_SECONDS,
   moduleContentType,
   originalSourcesProblem,
   workerUploadModulesProblem,
@@ -59,12 +73,6 @@ const app = new Hono<ApiEnv>();
 // 4× safety margin. Asset and module BYTES never travel these endpoints —
 // they go direct-to-R2 via the presigned PUTs the endpoints issue.
 const MAX_UPLOAD_URLS_BODY_BYTES = 4 * 1024 * 1024;
-
-// 30 minutes. On a slow uplink a tail asset can wait in the upload pool for
-// more than 10 minutes before its first PUT, and the CLI treats R2's 403
-// SignatureExpired as terminal. Longer deploys need the re-presign-on-expiry
-// follow-up noted on `/deploy/upload-urls`.
-const UPLOAD_URL_TTL_SECONDS = 1800;
 
 // Bounded concurrency for the presign batch. Presigning is CPU-light;
 // 50 in-flight is generous and keeps tail latency bounded without
@@ -153,12 +161,6 @@ app.post('/:id/deploy/upload-urls', async (context) => {
     return request;
   }
   const { projectId, logger, startedAt, body } = request;
-  // TODO(orphan-gc): authenticated users can upload bytes via upload-urls
-  // without ever finalizing a deploy, leaving durable orphans. Teardown
-  // cleans these up; for active projects, abandoned uploads accumulate
-  // until a future deploy's retention cleanup happens to walk over them.
-  // Track in a follow-up: add a periodic per-project R2 sweep that diffs
-  // `assets/${projectId}/*` against the union of retained manifests.
   if (!Array.isArray(body.assets)) {
     return context.json({ error: 'request body must include an `assets` array' }, 400);
   }
@@ -219,6 +221,17 @@ app.post('/:id/deploy/upload-urls', async (context) => {
           );
         }
       }
+      // Each object is a segment holding one asset, so admission finds it and
+      // GC collects it if no deployment ever reads it.
+      await registerPendingSegments(
+        tx,
+        projectId,
+        assets.map((asset) => ({
+          key: legacyAssetKey(projectId, asset.blake3),
+          size: asset.size,
+          assets: [{ hash: asset.blake3, size: asset.size }],
+        })),
+      );
       await uploadPool(assets, PRESIGN_BATCH_CONCURRENCY, async (asset) => {
         const result = await presignAssetPut(
           {
@@ -254,6 +267,167 @@ app.post('/:id/deploy/upload-urls', async (context) => {
   });
 
   return context.json({ urls });
+});
+
+const HEX_64_REGEX = /^[0-9a-f]{64}$/;
+
+/** Why an `asset-segment-urls` entry is malformed, or null. */
+function assetSegmentProblem(segment: unknown, index: number): string | null {
+  if (!isRecord(segment)) {
+    return `invalid segments[${index}]: must be an object`;
+  }
+  if (typeof segment.sha256 !== 'string' || !HEX_64_REGEX.test(segment.sha256)) {
+    return `invalid segments[${index}].sha256: must be 64 lowercase hex characters`;
+  }
+  if (typeof segment.md5 !== 'string' || !HEX_32_REGEX.test(segment.md5)) {
+    return `invalid segments[${index}].md5: must be 32 lowercase hex characters`;
+  }
+  if (!Array.isArray(segment.assets) || segment.assets.length === 0) {
+    return `invalid segments[${index}].assets: must be a non-empty array`;
+  }
+  let total = 0;
+  for (const asset of segment.assets as Array<unknown>) {
+    if (
+      !isRecord(asset) ||
+      typeof asset.hash !== 'string' ||
+      !HEX_32_REGEX.test(asset.hash) ||
+      !Number.isSafeInteger(asset.size) ||
+      (asset.size as number) < 0
+    ) {
+      return `invalid segments[${index}].assets: each needs a 32-hex hash and a size`;
+    }
+    total += asset.size as number;
+  }
+  if (segment.size !== total) {
+    return `invalid segments[${index}].size: must equal the sum of its asset sizes`;
+  }
+  // One large asset may stand alone; several share the target size.
+  if (segment.assets.length > 1 && total > ASSET_SEGMENT_TARGET_BYTES) {
+    return `invalid segments[${index}]: several assets may hold at most ${ASSET_SEGMENT_TARGET_BYTES} bytes`;
+  }
+  return null;
+}
+
+/**
+ * Issue presigned R2 PUT URLs for asset segments (design doc 0107), for CLIs
+ * that see `assetSegments` in discovery. Each segment is recorded as pending
+ * with its assets' locations before its URL exists, so admission can find it
+ * and GC collects it if no deployment ever reads it. Stored segments get no
+ * URL. PUTs are conditional and carry the segment's MD5 and length.
+ */
+app.post('/:id/deploy/asset-segment-urls', async (context) => {
+  const request = await beginUploadUrlsRequest(context);
+  if (request instanceof Response) {
+    return request;
+  }
+  const { projectId, logger, startedAt, body } = request;
+  if (!Array.isArray(body.segments)) {
+    return context.json({ error: 'request body must include a `segments` array' }, 400);
+  }
+  if (body.segments.length > ASSET_SEGMENT_URLS_BATCH_LIMIT) {
+    return context.json(
+      {
+        error: `segments[] has ${body.segments.length} entries, exceeds the ${ASSET_SEGMENT_URLS_BATCH_LIMIT} per-request limit`,
+      },
+      400,
+    );
+  }
+  for (const [index, segment] of (body.segments as Array<unknown>).entries()) {
+    const problem = assetSegmentProblem(segment, index);
+    if (problem) {
+      return context.json({ error: problem }, 400);
+    }
+  }
+  const segments = body.segments as ReadonlyArray<DeployAssetSegment>;
+  logger.info('asset_segment_urls', 'request', { segmentCount: segments.length });
+
+  const uploads: Record<string, { url: string; headers: Record<string, string> }> = {};
+  const failed = await presignUnderProjectLock(
+    context,
+    projectId,
+    logger,
+    { step: 'asset_segment_urls', segmentCount: segments.length },
+    async (tx, signingKeyCache) => {
+      const oauthApproval = context.get('oauthApproval');
+      const expiresAt = context.get('deployTokenExpiresAt');
+      if (oauthApproval) {
+        if (expiresAt === undefined) {
+          throw new OAuthError('invalid_token', 'Deployment approval has no token expiry.', 401);
+        }
+        const { approval } = await activeOAuthApproval(
+          tx,
+          oauthApproval,
+          context.get('companyIdentity'),
+          true,
+        );
+        const { artifact } = approval.data;
+        if (!artifact) {
+          throw new OAuthError(
+            'invalid_token',
+            'The approved deployment artifact is unavailable.',
+            401,
+          );
+        }
+        const approved = new Set(
+          Object.values(artifact.assetManifest).map((entry) =>
+            JSON.stringify([entry.blake3, entry.size]),
+          ),
+        );
+        const unapproved = segments.some((segment) =>
+          segment.assets.some((asset) => !approved.has(JSON.stringify([asset.hash, asset.size]))),
+        );
+        if (approval.data.projectId !== projectId || unapproved) {
+          throw new OAuthError(
+            'access_denied',
+            'Upload only the assets approved for this publish.',
+            403,
+          );
+        }
+      }
+      const stored = await registerPendingSegments(
+        tx,
+        projectId,
+        segments.map((segment) => ({
+          key: assetSegmentKey(projectId, segment.sha256),
+          size: segment.size,
+          assets: segment.assets,
+        })),
+      );
+      const ttlSeconds =
+        oauthApproval && expiresAt !== undefined
+          ? Math.max(1, Math.min(900, expiresAt - Math.floor(Date.now() / 1000)))
+          : UPLOAD_URL_TTL_SECONDS;
+      await uploadPool(segments, PRESIGN_BATCH_CONCURRENCY, async (segment) => {
+        const key = assetSegmentKey(projectId, segment.sha256);
+        if (stored.has(key)) {
+          return;
+        }
+        uploads[segment.sha256] = await presignAssetPut(
+          {
+            accountId: context.env.CF_ACCOUNT_ID,
+            accessKeyId: context.env.R2_ACCESS_KEY_ID,
+            secretAccessKey: context.env.R2_SECRET_ACCESS_KEY,
+            bucket: context.env.R2_STATIC_ASSETS_BUCKET,
+            key,
+            md5: segment.md5,
+            contentType: 'application/octet-stream',
+            ttlSeconds,
+            ifNoneMatch: '*',
+            contentLength: segment.size,
+          },
+          signingKeyCache,
+        );
+      });
+    },
+  );
+  if (failed) {
+    return failed;
+  }
+  logger.info('asset_segment_urls', 'response', {
+    urlsIssued: Object.keys(uploads).length,
+    durationMs: Date.now() - startedAt,
+  });
+  return context.json({ uploads });
 });
 
 /**
@@ -932,6 +1106,7 @@ app.post('/:id/deploy/preflight', async (context) => {
   const body = await context.req.json<{
     assetManifest: Record<string, { hash: string; size: number }>;
     hasWorker?: boolean;
+    assetSegments?: boolean;
   }>();
   const { assetManifest } = body;
   const total = Object.keys(assetManifest).length;
@@ -951,19 +1126,14 @@ app.post('/:id/deploy/preflight', async (context) => {
   if (!valid) {
     return context.json({ needed: Object.keys(assetManifest), total, skipped: 0 });
   }
-  const active = project.active_deployment_id
-    ? await getDeployment(context.get('db'), project.active_deployment_id)
-    : null;
-  const activeR2Sizes =
-    active?.status === 'live' && active.project_id === projectId
-      ? await liveR2AssetSizes(context.env.STATIC_ASSETS_R2, projectId, active.asset_hashes)
-      : new Map<string, number>();
-  const unverified = Object.fromEntries(
-    Object.entries(assetManifest).filter(
-      ([, entry]) => activeR2Sizes.get(entry.hash) !== entry.size,
-    ),
+  await ensureAssetLocationsBackfilled(context.env, context.get('db'), projectId);
+  const needed = await planAssetUpload(
+    context.get('db'),
+    projectId,
+    assetManifest,
+    body.assetSegments === true,
+    ASSET_SEGMENT_TARGET_BYTES,
   );
-  const needed = await findMissingR2Assets(context.env.STATIC_ASSETS_R2, projectId, unverified);
   return context.json({ needed, total, skipped: total - needed.length });
 });
 

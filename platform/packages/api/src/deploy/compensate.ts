@@ -1,6 +1,7 @@
 import { platformProjectHostname, readPlatformApplication } from '@void/platform';
 import { sql as drizzleSql } from 'drizzle-orm';
 import type { Context } from 'hono';
+import { deleteDeploymentAssetIndex } from '../asset-segments/deployment-index.ts';
 import { deleteDispatchScript, retryWithBackoff } from '../cf-api.ts';
 import {
   getProject,
@@ -149,7 +150,7 @@ export async function recoverFailedDeployment(input: {
   if (!routingSwitched && input.wfpMirroredManifestDeploymentId) {
     const id = input.wfpMirroredManifestDeploymentId;
     input.wfpMirroredManifestDeploymentId = null;
-    await context.env.ROUTING.delete(`manifest:${id}`).catch((e: unknown) =>
+    await deleteDeploymentAssetIndex(context.env, projectId, id).catch((e: unknown) =>
       logger.warn('catch', 'mirrored_manifest_evict_failed', {
         deploymentId: id,
         err: e instanceof Error ? e.message : String(e),

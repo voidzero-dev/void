@@ -307,13 +307,23 @@ export async function updateRollbackLeaseState(
   return updated.length === 1;
 }
 
+/**
+ * Every deployment column except `asset_hashes`, the per-path asset list
+ * older deployments kept on the row (megabytes for a large app). History
+ * and retention never need it; asset readers use the deployment index.
+ */
+const { asset_hashes: _assetHashes, ...deploymentHistoryColumns } = getTableColumns(deployments);
+
+/** A deployment as history and retention queries return it. */
+export type DeploymentHistoryRow = Omit<Deployment, 'asset_hashes'>;
+
 export async function getProjectDeployments(
   db: Db,
   projectId: string,
   limit = 5,
-): Promise<ReadonlyArray<Deployment>> {
+): Promise<ReadonlyArray<DeploymentHistoryRow>> {
   return db
-    .select()
+    .select(deploymentHistoryColumns)
     .from(deployments)
     .where(
       and(
@@ -328,9 +338,9 @@ export async function getProjectDeployments(
 export async function getAllProjectDeployments(
   db: Db,
   projectId: string,
-): Promise<ReadonlyArray<Deployment>> {
+): Promise<ReadonlyArray<DeploymentHistoryRow>> {
   return db
-    .select()
+    .select(deploymentHistoryColumns)
     .from(deployments)
     .where(eq(deployments.project_id, projectId))
     .orderBy(desc(deployments.created_at));
@@ -341,11 +351,13 @@ export async function getAllDeploymentsWithProject(
   limit: number,
   offset: number,
 ): Promise<
-  ReadonlyArray<Deployment & { project_slug: string | null; active_deployment_id: string | null }>
+  ReadonlyArray<
+    DeploymentHistoryRow & { project_slug: string | null; active_deployment_id: string | null }
+  >
 > {
   return db
     .select({
-      ...getTableColumns(deployments),
+      ...deploymentHistoryColumns,
       project_slug: projects.slug,
       active_deployment_id: projects.active_deployment_id,
     })
@@ -766,33 +778,15 @@ export async function getRetainedDeploymentsExcluding(
   db: Db,
   projectId: string,
   excludeId: string,
-): Promise<ReadonlyArray<Deployment>> {
+): Promise<ReadonlyArray<DeploymentHistoryRow>> {
   return db
-    .select()
+    .select(deploymentHistoryColumns)
     .from(deployments)
     .where(
       and(
         eq(deployments.project_id, projectId),
         eq(deployments.retained, true),
         ne(deployments.id, excludeId),
-      ),
-    )
-    .orderBy(desc(deployments.created_at));
-}
-
-export async function getInFlightDeploymentsExcluding(
-  db: Db,
-  projectId: string,
-  excludeId?: string | null,
-): Promise<ReadonlyArray<Deployment>> {
-  return db
-    .select()
-    .from(deployments)
-    .where(
-      and(
-        eq(deployments.project_id, projectId),
-        notInArray(deployments.status, TERMINAL_DEPLOYMENT_STATUSES),
-        excludeId ? ne(deployments.id, excludeId) : undefined,
       ),
     )
     .orderBy(desc(deployments.created_at));
@@ -806,9 +800,9 @@ export async function getInFlightDeploymentsExcluding(
 export async function getActivatedDeployments(
   db: Db,
   projectId: string,
-): Promise<ReadonlyArray<Deployment>> {
+): Promise<ReadonlyArray<DeploymentHistoryRow>> {
   return db
-    .select()
+    .select(deploymentHistoryColumns)
     .from(deployments)
     .where(and(eq(deployments.project_id, projectId), isNotNull(deployments.deployed_at)))
     .orderBy(desc(deployments.created_at));
@@ -823,9 +817,9 @@ export async function getActivatedDeployments(
 export async function getTerminalFailedDeployments(
   db: Db,
   projectId: string,
-): Promise<ReadonlyArray<Deployment>> {
+): Promise<ReadonlyArray<DeploymentHistoryRow>> {
   return db
-    .select()
+    .select(deploymentHistoryColumns)
     .from(deployments)
     .where(
       and(

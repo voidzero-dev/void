@@ -1,6 +1,10 @@
 import { R2_CONCURRENCY, uploadPool } from './concurrency.ts';
 
-/** Find only project-scoped objects; legacy stores have separate placement rules. */
+/**
+ * Find per-asset objects an older CLI uploaded: a HEAD each for one wave,
+ * else a listing of the prefix, so a large upload stays within the
+ * subrequest budget.
+ */
 export async function findR2Assets(
   r2: R2Bucket,
   projectId: string,
@@ -40,39 +44,7 @@ export async function findR2Assets(
   return found;
 }
 
-/**
- * Where a deploy marks a project asset it found damaged and removed. The marker
- * outlives the deployments that list the asset, so their `asset_hashes` are
- * no longer evidence that the store has it (design doc 0099).
- */
-export function revokedAssetsPrefix(projectId: string): string {
-  return `revoked-assets/${projectId}/`;
-}
-
-/** The live deployment's R2 placement, less the assets a deploy removed. */
-export async function liveR2AssetSizes(
-  r2: R2Bucket,
-  projectId: string,
-  assetHashes: string | null,
-): Promise<Map<string, number>> {
-  const sizes = persistedR2AssetSizes(assetHashes);
-  const prefix = revokedAssetsPrefix(projectId);
-  // Markers are never cleared, so read every page.
-  let cursor: string | undefined;
-  while (sizes.size > 0) {
-    const listed = await r2.list({ prefix, cursor });
-    for (const object of listed.objects) {
-      sizes.delete(object.key.slice(prefix.length));
-    }
-    if (!listed.truncated) {
-      break;
-    }
-    cursor = listed.cursor;
-  }
-  return sizes;
-}
-
-/** Active deployment metadata is protected from platform GC until cutover. */
+/** The R2 placement an older deployment recorded in `asset_hashes`. */
 export function persistedR2AssetSizes(raw: string | null): Map<string, number> {
   const sizes = new Map<string, number>();
   const conflicting = new Set<string>();
@@ -111,17 +83,4 @@ export function persistedR2AssetSizes(raw: string | null): Map<string, number> {
     }
   }
   return sizes;
-}
-
-/** Preflight is advisory: finalization protects its hashes from GC, then verifies presence. */
-export async function findMissingR2Assets(
-  r2: R2Bucket,
-  projectId: string,
-  manifest: Readonly<Record<string, { hash: string; size: number }>>,
-): Promise<Array<string>> {
-  const entries = Object.entries(manifest);
-  const found = await findR2Assets(r2, projectId, new Set(entries.map(([, entry]) => entry.hash)));
-  return entries
-    .filter(([, entry]) => found.get(entry.hash)?.size !== entry.size)
-    .map(([path]) => path);
 }

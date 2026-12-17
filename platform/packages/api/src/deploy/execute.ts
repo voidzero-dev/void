@@ -8,6 +8,7 @@ import {
 } from '@void/deploy-core';
 import { and, eq, sql as drizzleSql } from 'drizzle-orm';
 import type { Context } from 'hono';
+import { bindDeploymentSegments, findAssetLocations } from '../asset-segments/store.ts';
 import { paginatedR2Delete } from '../assets.ts';
 import type { AssetManifestEntry } from '../assets.ts';
 import { verifyOAuthDeployment, OAuthError } from '../auth/oauth.ts';
@@ -1349,13 +1350,22 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       }
       const deployment = await createDeployment(tx, projectId, null, null, null, {
         cliVersion,
-        // Protect reused objects before the first inventory read. Unlike new
-        // PUTs, old objects have no recent-upload grace period. GC acquires this
-        // same project lock and includes nonterminal rows in its protected set.
-        ...(hasWorkerFiles ? { assetHashes: JSON.stringify(incomingAssetManifest) } : {}),
         billingUserId: lockedAccess.owner.id,
         initiatedByUserId: actor.id,
       });
+      // Protect the stored segments this deploy reuses before admission. Unlike
+      // new uploads, they have no pending expiry. GC takes this same project
+      // lock and keeps every segment a nonterminal deployment references.
+      const reused = await findAssetLocations(
+        tx,
+        projectId,
+        Object.values(incomingAssetManifest).map((entry) => entry.hash),
+      );
+      await bindDeploymentSegments(
+        tx,
+        deployment.id,
+        [...reused.values()].flatMap((location) => (location.stored ? [location.segmentId] : [])),
+      );
       if (stagedInput) {
         await tx.insert(deploymentOperations).values({
           id: deployment.id,

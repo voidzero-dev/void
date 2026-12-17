@@ -1,4 +1,5 @@
 import { eq, sql } from 'drizzle-orm';
+import { deleteDeploymentAssetIndex } from './asset-segments/deployment-index.ts';
 import { deleteWorkerBundle } from './assets.ts';
 import { DEFAULT_DISPATCH_NAMESPACE } from './constants.ts';
 import {
@@ -9,6 +10,7 @@ import {
   updateDeploymentStatus,
 } from './db.ts';
 import type { Db } from './db.ts';
+import { deploymentAssetCount } from './deploy/serving-assets.ts';
 import { projectPublicUrls } from './deploy/shared.ts';
 import type { ApiEnv } from './env.ts';
 import { deleteSandboxController } from './provisioning/sandbox-controller.ts';
@@ -33,9 +35,7 @@ async function committedEvent(
     deployment: deployment.id,
     url: urls[0],
     urls,
-    assets: deployment.asset_hashes
-      ? Object.keys(JSON.parse(deployment.asset_hashes) as Record<string, unknown>).length
-      : 0,
+    assets: deploymentAssetCount(deployment),
     // The operation journal retains the original module count. This describes
     // the serving target when a crash happened before its result was recorded.
     workers: manifest?.type === 'static' || manifest?.type === 'spa' ? 0 : 1,
@@ -156,7 +156,7 @@ export async function settleExpiredDeployment(
         progress('sandbox controller deleted');
       }
       progress('deleting candidate bundle');
-      await env.ROUTING.delete(`manifest:${deployment.id}`);
+      await deleteDeploymentAssetIndex(env, project.id, deployment.id);
       await deleteWorkerBundle(env.STATIC_ASSETS_R2, project.id, deployment.id);
       await tx
         .update(deployments)

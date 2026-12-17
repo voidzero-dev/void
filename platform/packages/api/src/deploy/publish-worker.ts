@@ -8,7 +8,8 @@ import type { IsrCacheMetadata } from '@void/isr/core';
 import { platformProjectHostname, readPlatformApplication } from '@void/platform';
 import { sql as drizzleSql } from 'drizzle-orm';
 import type { Context } from 'hono';
-import type { AssetManifestEntry } from '../assets.ts';
+import { deleteDeploymentAssetIndex } from '../asset-segments/deployment-index.ts';
+import { collectProjectAssetSegments } from '../asset-segments/lifecycle.ts';
 import { deleteDispatchScript } from '../cf-api.ts';
 import { clearCronScheduler, syncCronScheduler } from '../cron-scheduler-client.ts';
 import {
@@ -64,7 +65,6 @@ import { collectWorkerModules } from '../worker-modules.ts';
 import type { WorkerModule } from '../worker-upload.ts';
 import { pinnedWorkflowDeployments } from '../workflow-retention.ts';
 import { resolveProjectZeroTrustRouting } from '../zero-trust/routing.ts';
-import { assetPackKey } from './asset-pack.ts';
 import { clearIsrCache, serializePrerenderHeaders, packIsrValue } from './cache.ts';
 import {
   SUPERSEDED_BUILD_ERROR_MESSAGE,
@@ -121,17 +121,9 @@ export async function publishWorkerDeployment(input: {
   readonly planLimits: Readonly<PlanLimits>;
   /** The deployment that was live before this cutover, if any. */
   readonly previousActiveDeploymentId: string | null;
-  readonly assetManifest: Record<string, AssetManifestEntry>;
   readonly dispatchNamespace: string;
-  readonly deleteAssetHashesWithProjectFence: (
-    knownRetainedHashes: ReadonlySet<string>,
-    hashes: ReadonlyArray<string>,
-  ) => Promise<number>;
   readonly evictStoredWorkerBundle: (deploymentId: string) => Promise<void>;
   orphanSweepAfterResponse: (() => Promise<void>) | null;
-  readonly sweepAssetOrphansWithProjectFence: (
-    knownRetainedHashes: ReadonlySet<string>,
-  ) => Promise<number>;
   readonly projectDomains: Awaited<ReturnType<typeof getDomainsByProjectId>>;
   readonly workerFiles: ReadonlyArray<WorkerModule>;
   readonly originalSources?: WorkerModule;
@@ -163,11 +155,8 @@ export async function publishWorkerDeployment(input: {
     assetConfig,
     actor,
     planLimits,
-    assetManifest,
     dispatchNamespace,
-    deleteAssetHashesWithProjectFence,
     evictStoredWorkerBundle,
-    sweepAssetOrphansWithProjectFence,
     projectDomains,
     workerFiles,
     originalSources,
@@ -623,18 +612,6 @@ export async function publishWorkerDeployment(input: {
       manifest.sandbox,
     );
   }
-  // Only the live deployment's asset pack is read (design doc 0099).
-  if (input.previousActiveDeploymentId) {
-    await context.env.STATIC_ASSETS_R2.delete(
-      assetPackKey(projectId, input.previousActiveDeploymentId),
-    ).catch((error: unknown) => {
-      input.logger.warn('retention_cleanup', 'previous_asset_pack_delete_failed', {
-        previousDeploymentId: input.previousActiveDeploymentId,
-        err: error instanceof Error ? error.message : String(error),
-      });
-    });
-  }
-
   markPhase('retention_cleanup');
   const retentionLimit = planLimits.retainedDeployments;
   if (retentionLimit > 0) {
@@ -650,75 +627,21 @@ export async function publishWorkerDeployment(input: {
       .slice(retentionLimit - 1)
       .filter((old) => old.id !== input.previousActiveDeploymentId);
 
-    // Build the union of hashes that must remain in R2 after this deploy:
-    // this deploy's manifest plus every kept retained deployment's
-    // manifest. Always built (independent of `toEvict.length`) because
-    // the post-eviction R2 keyspace sweep below uses it to opportunistically
-    // GC direct-to-R2 orphans (bytes uploaded via presigned PUTs that
-    // never finalized into a live deploy).
-    const retainedHashes = new Set<string>();
-    for (const [, entry] of Object.entries(assetManifest)) {
-      retainedHashes.add(entry.hash);
-    }
-    const keptDeployments = retained.filter((old) => !toEvict.includes(old));
-    for (const kept of keptDeployments) {
-      if (kept.asset_hashes) {
-        try {
-          const keptManifest = JSON.parse(kept.asset_hashes) as Record<string, { hash: string }>;
-          for (const entry of Object.values(keptManifest)) {
-            retainedHashes.add(entry.hash);
-          }
-        } catch (e) {
-          // A single corrupt asset_hashes blob must not poison the
-          // sweep — skip the bad row and keep walking. The orphan sweep
-          // is best-effort either way.
-          input.logger.warn('retention_cleanup', 'retained_asset_hashes_parse_failed', {
-            retainedDeploymentId: kept.id,
-            err: e instanceof Error ? e.message : String(e),
-          });
-        }
-      }
-    }
-
-    const { evictable, protectedDeployments } = await context.get('db').transaction(async (tx) => {
+    const evictable = await context.get('db').transaction(async (tx) => {
       await tx.execute(drizzleSql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
       const lockedProject = await getProject(tx, projectId);
-      const evictable: typeof toEvict = [];
-      const protectedDeployments: typeof toEvict = [];
+      const evicted: typeof toEvict = [];
       const pinned = await pinnedWorkflowDeployments(tx, projectId, toEvict);
       for (const old of toEvict) {
+        // A rollback can make a row selected for eviction active before this lock.
         if (lockedProject?.active_deployment_id === old.id || pinned.has(old.id)) {
-          protectedDeployments.push(old);
           continue;
         }
         await markDeploymentRetained(tx, old.id, false);
-        evictable.push(old);
+        evicted.push(old);
       }
-      return { evictable, protectedDeployments };
+      return evicted;
     });
-
-    let assetCleanupSafe = true;
-    for (const activeToKeep of protectedDeployments) {
-      if (!activeToKeep.asset_hashes) {
-        assetCleanupSafe = false;
-      } else {
-        try {
-          const activeManifest = JSON.parse(activeToKeep.asset_hashes) as Record<
-            string,
-            { hash: string }
-          >;
-          for (const entry of Object.values(activeManifest)) {
-            retainedHashes.add(entry.hash);
-          }
-        } catch (e) {
-          assetCleanupSafe = false;
-          input.logger.warn('retention_cleanup', 'active_asset_hashes_parse_failed', {
-            retainedDeploymentId: activeToKeep.id,
-            err: e instanceof Error ? e.message : String(e),
-          });
-        }
-      }
-    }
 
     const isrEvictions: Array<string> = [];
     for (const old of evictable) {
@@ -735,38 +658,12 @@ export async function publishWorkerDeployment(input: {
             err: e instanceof Error ? e.message : String(e),
           });
         });
-        if (assetCleanupSafe && old.asset_hashes) {
-          try {
-            const evictedManifest = JSON.parse(old.asset_hashes) as Record<
-              string,
-              { hash: string }
-            >;
-            const evictedHashes = Object.values(evictedManifest).map((e) => e.hash);
-            await deleteAssetHashesWithProjectFence(retainedHashes, evictedHashes).catch(
-              (e: unknown) => {
-                input.logger.warn(
-                  'retention_cleanup',
-                  'evicted_unreferenced_assets_delete_failed',
-                  {
-                    evictedDeploymentId: old.id,
-                    err: e instanceof Error ? e.message : String(e),
-                  },
-                );
-              },
-            );
-            await context.env.ROUTING.delete(`manifest:${old.id}`).catch((e: unknown) => {
-              input.logger.warn('retention_cleanup', 'evicted_routing_manifest_delete_failed', {
-                evictedDeploymentId: old.id,
-                err: e instanceof Error ? e.message : String(e),
-              });
-            });
-          } catch (e) {
-            input.logger.warn('retention_cleanup', 'evicted_asset_hashes_parse_failed', {
-              evictedDeploymentId: old.id,
-              err: e instanceof Error ? e.message : String(e),
-            });
-          }
-        }
+        await deleteDeploymentAssetIndex(context.env, projectId, old.id).catch((e: unknown) => {
+          input.logger.warn('retention_cleanup', 'evicted_asset_index_delete_failed', {
+            evictedDeploymentId: old.id,
+            err: e instanceof Error ? e.message : String(e),
+          });
+        });
         if (old.manifest) {
           try {
             const oldManifest = JSON.parse(old.manifest) as DeployManifest;
@@ -856,18 +753,7 @@ export async function publishWorkerDeployment(input: {
           }),
         );
       }
-      if (assetCleanupSafe) {
-        try {
-          const orphans = await sweepAssetOrphansWithProjectFence(retainedHashes);
-          if (orphans > 0) {
-            input.logger.info('retention_cleanup', 'r2_orphans_swept', { count: orphans });
-          }
-        } catch (e) {
-          input.logger.warn('retention_cleanup', 'r2_orphan_sweep_failed', {
-            err: e instanceof Error ? e.message : String(e),
-          });
-        }
-      }
+      await collectProjectAssetSegments(context.env, context.get('db'), projectId, input.logger);
     };
   }
 
