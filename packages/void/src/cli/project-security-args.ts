@@ -1,10 +1,9 @@
 /** Arguments of `void project security …` (spec §13.3). */
 import { parseSecurityDigits } from '@void/platform/security-policy';
-import { hasOwnKey } from '../shared/has-own-key.ts';
+import type { CliInput } from './cli-command.ts';
 
 const SECURITY_COMMENT_MAX_CHARS = 4000;
 const SEVERITIES = ['critical', 'high', 'medium', 'low', 'informational'];
-const STATES = new Set(['open', 'resolved', 'all']);
 const REASONS = {
   fixed: 'fixed',
   'false-positive': 'false_positive',
@@ -20,7 +19,7 @@ export type ProjectSecurityArgs = {
   projectSlug: string;
   json: boolean;
 } & (
-  | { action: '' | 'status' | 'open' }
+  | { action: 'status' | 'open' }
   | {
       action: 'list';
       urgent: boolean;
@@ -48,31 +47,6 @@ export type ProjectSecurityArgs = {
     }
   | { action: 'budget'; change: 'show' | 'set' | 'off'; usd: number }
 );
-
-const VALUE_FLAGS = new Set(
-  '--project --reason --comment --state --severity --limit --usd --format'.split(' '),
-);
-const BOOLEAN_FLAGS = new Set(
-  '--json --urgent --leads --default --accept-provider-notice --off --yes --client-assets --no-wait'.split(
-    ' ',
-  ),
-);
-// Each action and the flags it accepts besides `--project` and `--json`, in usage order.
-const ACTION_FLAGS = {
-  status: [],
-  list: ['--urgent', '--state', '--severity', '--leads', '--format'],
-  show: [],
-  comment: [],
-  resolve: ['--reason', '--comment'],
-  reopen: ['--comment'],
-  severity: ['--comment'],
-  scans: ['--limit'],
-  scan: ['--yes', '--client-assets'],
-  check: ['--yes', '--no-wait'],
-  model: ['--default', '--accept-provider-notice'],
-  budget: ['--usd', '--off'],
-  open: [],
-};
 
 /** `F-12`, `f-12` or `12` → `F-12`; anything else is `null`. */
 function normalizeFindingId(value: string): string | null {
@@ -151,143 +125,78 @@ function requireComment(
   return text;
 }
 
-export function parseSecurityArgs(rest: Array<string>): ProjectSecurityArgs {
-  const [action = '', ...args] = rest;
-  if (action !== '' && !hasOwnKey(ACTION_FLAGS, action)) {
-    throw new Error(
-      `project: Usage: void project security <${Object.keys(ACTION_FLAGS).join('|')}> [--project <slug>] [--json].`,
-    );
-  }
-  const values = new Map<string, string>();
-  const flags = new Set<string>();
-  const positionals: Array<string> = [];
-  const allowed = new Set<string>([
-    '--project',
-    '--json',
-    ...(action === '' ? [] : ACTION_FLAGS[action]),
-  ]);
-  for (let index = 0; index < args.length; index++) {
-    const arg = args[index];
-    if (BOOLEAN_FLAGS.has(arg) || VALUE_FLAGS.has(arg)) {
-      if (!allowed.has(arg)) {
-        throw new Error(`project: ${arg} is not used with security ${action || '<command>'}.`);
-      }
-      if (flags.has(arg) || values.has(arg)) {
-        throw new Error(`project: Duplicate flag '${arg}'.`);
-      }
-      if (BOOLEAN_FLAGS.has(arg)) {
-        flags.add(arg);
-        continue;
-      }
-      const value = args[++index];
-      // A comment may start with a dash; every other value is a word.
-      const dashOk = arg === '--comment' || arg === '--usd';
-      if (value === undefined || (!dashOk && value.startsWith('-'))) {
-        throw new Error(`project: ${arg} requires a value.`);
-      }
-      values.set(arg, value);
-    } else if (arg.startsWith('-') && !(action === 'comment' && positionals.length >= 1)) {
-      throw new Error(`project: Unknown flag '${arg}'.`);
-    } else {
-      positionals.push(arg);
-    }
-  }
-  const base = { subcommand: 'security' as const, projectSlug: values.get('--project') ?? '' };
-  const json = flags.has('--json');
-  const noPositionals = () => {
-    if (positionals.length > 0) {
-      throw new Error(`project: Unexpected argument '${positionals[0]}'.`);
-    }
+/** The runner's arguments for a parsed `void project security …` command line. */
+export function toSecurityArgs(input: CliInput): ProjectSecurityArgs {
+  const action = input.path[2] as ProjectSecurityArgs['action'];
+  const values = input.values as { readonly [name: string]: string | boolean | undefined };
+  const string = (name: string) => values[name] as string | undefined;
+  const flag = (name: string) => values[name] === true;
+  const args = input.args as { readonly [name: string]: string | undefined };
+  const base = {
+    subcommand: 'security' as const,
+    projectSlug: string('project') ?? '',
+    json: flag('json'),
   };
 
-  if (action === '' || action === 'status' || action === 'open') {
-    noPositionals();
-    return { ...base, json, action };
+  if (action === 'status' || action === 'open') {
+    return { ...base, action };
   }
   if (action === 'list') {
-    noPositionals();
-    const state = values.get('--state') ?? 'open';
-    if (!STATES.has(state)) {
-      throw new Error(`project: Invalid --state '${state}'. Use one of open|resolved|all.`);
-    }
-    const severity = values.get('--severity') ?? null;
-    if (severity !== null && !SEVERITIES.includes(severity)) {
-      throw new Error(
-        `project: Invalid --severity '${severity}'. Use one of ${SEVERITIES.join('|')}.`,
-      );
-    }
-    const format = values.get('--format') ?? 'text';
-    if (format !== 'text' && format !== 'sarif') {
-      throw new Error(`project: Invalid --format '${format}'. Use text or sarif.`);
-    }
-    if (format === 'sarif' && json) {
+    const format = (string('format') ?? 'text') as 'text' | 'sarif';
+    if (format === 'sarif' && base.json) {
       throw new Error('project: Use --format sarif or --json, not both.');
     }
     return {
       ...base,
-      json,
       action,
       format,
-      urgent: flags.has('--urgent'),
-      state: state as 'open' | 'resolved' | 'all',
-      severity,
-      leads: flags.has('--leads'),
+      urgent: flag('urgent'),
+      state: (string('state') ?? 'open') as 'open' | 'resolved' | 'all',
+      severity: string('severity') ?? null,
+      leads: flag('leads'),
     };
   }
-  if (action === 'show' || action === 'reopen') {
-    if (positionals.length !== 1) {
-      throw new Error(
-        `project: Usage: void project security ${action} <F-id>${action === 'reopen' ? ' --comment "<text>"' : ''}.`,
-      );
-    }
-    const id = firstFindingId(positionals[0]);
-    if (action === 'show') {
-      return { ...base, json, action, id };
-    }
-    return { ...base, json, action, id, comment: requireComment(values.get('--comment')) };
+  if (action === 'show') {
+    return { ...base, action, id: firstFindingId(args['F-id'] as string) };
+  }
+  if (action === 'reopen') {
+    const id = firstFindingId(args['F-id'] as string);
+    return { ...base, action, id, comment: requireComment(string('comment')) };
   }
   if (action === 'comment') {
-    if (positionals.length !== 2) {
-      throw new Error('project: Usage: void project security comment <F-id> "<text>".');
-    }
-    const id = firstFindingId(positionals[0]);
+    const id = firstFindingId(args['F-id'] as string);
     return {
       ...base,
-      json,
       action,
       id,
       text: requireComment(
-        positionals[1],
+        args.text,
         `void project security comment ${id} "Checked with the team"`,
       ),
     };
   }
   if (action === 'resolve') {
-    const ids = parseFindingIds(positionals);
+    const ids = parseFindingIds(input.args['F-id'] as Array<string>);
     if (ids.length === 0) {
       throw new Error(
         'project: Usage: void project security resolve <F-id>… --reason fixed|false-positive|accepted-risk --comment "<text>".',
       );
     }
-    const reasonText = values.get('--reason');
-    if (reasonText === undefined) {
+    const reason = string('reason') as keyof typeof REASONS | undefined;
+    if (reason === undefined) {
       throw new Error('project: --reason is required: fixed, false-positive or accepted-risk.');
     }
-    if (!hasOwnKey(REASONS, reasonText)) {
-      throw new Error(
-        `project: Invalid --reason '${reasonText}'. Use one of fixed|false-positive|accepted-risk.`,
-      );
-    }
-    const reason = REASONS[reasonText];
-    return { ...base, json, action, ids, reason, comment: requireComment(values.get('--comment')) };
+    return {
+      ...base,
+      action,
+      ids,
+      reason: REASONS[reason],
+      comment: requireComment(string('comment')),
+    };
   }
   if (action === 'severity') {
-    const usage = `project: Usage: void project security severity <F-id> <${SEVERITIES.join('|')}|scan> --comment "<text>".`;
-    if (positionals.length !== 2) {
-      throw new Error(usage);
-    }
-    const id = firstFindingId(positionals[0]);
-    const level = positionals[1];
+    const id = firstFindingId(args['F-id'] as string);
+    const level = args.level as string;
     if (level !== 'scan' && !SEVERITIES.includes(level)) {
       throw new Error(
         `project: Invalid severity '${level}'. Use one of ${SEVERITIES.join('|')}, or scan to use the scan severity again.`,
@@ -295,87 +204,60 @@ export function parseSecurityArgs(rest: Array<string>): ProjectSecurityArgs {
     }
     return {
       ...base,
-      json,
       action,
       id,
       severity: level === 'scan' ? null : level,
-      comment: requireComment(values.get('--comment')),
+      comment: requireComment(string('comment')),
     };
   }
   if (action === 'scans') {
-    noPositionals();
-    const text = values.get('--limit');
-    let limit = 10;
-    if (text !== undefined) {
-      limit = Number(text);
-      if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
-        throw new Error('project: --limit must be a whole number from 1 to 100.');
-      }
+    const text = string('limit');
+    const limit = text === undefined ? 10 : Number(text);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
+      throw new Error('project: --limit must be a whole number from 1 to 100.');
     }
-    return { ...base, json, action, limit };
+    return { ...base, action, limit };
   }
   if (action === 'scan') {
-    noPositionals();
-    return {
-      ...base,
-      json,
-      action,
-      yes: flags.has('--yes'),
-      clientAssets: flags.has('--client-assets'),
-    };
+    return { ...base, action, yes: flag('yes'), clientAssets: flag('client-assets') };
   }
   if (action === 'check') {
-    if (positionals.length > 1) {
-      throw new Error(`project: Unexpected argument '${positionals[1]}'.`);
-    }
-    const checkId = positionals[0] ?? '';
+    const checkId = args['check-id'] ?? '';
     if (checkId.length > 64) {
       throw new Error(`project: '${checkId.slice(0, 64)}…' is not a check id.`);
     }
-    if (checkId !== '' && flags.has('--yes')) {
+    if (checkId !== '' && flag('yes')) {
       throw new Error('project: --yes is used only when a new check starts.');
     }
-    return {
-      ...base,
-      json,
-      action,
-      checkId,
-      yes: flags.has('--yes'),
-      wait: !flags.has('--no-wait'),
-    };
+    return { ...base, action, checkId, yes: flag('yes'), wait: !flag('no-wait') };
   }
   if (action === 'model') {
-    if (positionals.length > 1) {
-      throw new Error(`project: Unexpected argument '${positionals[1]}'.`);
-    }
-    const useDefault = flags.has('--default');
-    if (useDefault && positionals.length > 0) {
+    const model = args.id ?? '';
+    const useDefault = flag('default');
+    if (useDefault && model) {
       throw new Error('project: Pass a model id or --default, not both.');
     }
-    const acceptNotice = flags.has('--accept-provider-notice');
-    if (acceptNotice && !useDefault && positionals.length === 0) {
+    const acceptNotice = flag('accept-provider-notice');
+    if (acceptNotice && !useDefault && !model) {
       throw new Error('project: --accept-provider-notice needs a model id or --default.');
     }
     return {
       ...base,
-      json,
       action,
-      change: useDefault ? 'default' : positionals.length > 0 ? 'set' : 'show',
-      model: positionals[0] ?? '',
+      change: useDefault ? 'default' : model ? 'set' : 'show',
+      model,
       acceptNotice,
     };
   }
   // budget
-  noPositionals();
-  const usdText = values.get('--usd');
-  if (usdText !== undefined && flags.has('--off')) {
+  const usdText = string('usd');
+  if (usdText !== undefined && flag('off')) {
     throw new Error('project: Pass --usd <amount> or --off, not both.');
   }
   return {
     ...base,
-    json,
     action: 'budget',
-    change: flags.has('--off') ? 'off' : usdText === undefined ? 'show' : 'set',
+    change: flag('off') ? 'off' : usdText === undefined ? 'show' : 'set',
     usd: usdText === undefined ? 0 : parseUsd(usdText),
   };
 }

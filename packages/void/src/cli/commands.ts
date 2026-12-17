@@ -20,6 +20,7 @@ import { infoCommand } from './commands/info.ts';
 import { initCommand } from './commands/init.ts';
 import { migrateCommand } from './commands/migrate.ts';
 import { prepareCommand } from './commands/prepare.ts';
+import { projectCommand } from './commands/project.ts';
 import { secretCommand } from './commands/secret.ts';
 
 export const voidCommand: CliCommand = defineCommand({
@@ -33,6 +34,7 @@ export const voidCommand: CliCommand = defineCommand({
     auth: authCommand,
     account: accountCommand,
     cloudflare: cloudflareCommand,
+    project: projectCommand,
     secret: secretCommand,
     flags: flagsCommand,
     domain: domainCommand,
