@@ -395,6 +395,9 @@ export function collectServerOutput(child: ReturnType<typeof spawn>): () => stri
 export async function killChild(child: ReturnType<typeof spawn>): Promise<void> {
   if (child.exitCode === null && child.signalCode === null) {
     let descendants: Array<number> = [];
+    // Listen before signalling: the child can exit while `taskkill` or `pgrep` runs, and an
+    // `exit` event emitted before this listener is lost.
+    const exited = once(child, 'exit');
     if (process.platform === 'win32' && child.pid) {
       // On Windows, SIGTERM doesn't propagate to child processes.
       // Use taskkill /T to kill the entire process tree (e.g. workerd.exe).
@@ -415,7 +418,7 @@ export async function killChild(child: ReturnType<typeof spawn>): Promise<void> 
     let deadline: ReturnType<typeof setTimeout> | undefined;
     try {
       await Promise.race([
-        once(child, 'exit'),
+        exited,
         new Promise((resolve) => {
           deadline = setTimeout(resolve, 5000);
         }),
