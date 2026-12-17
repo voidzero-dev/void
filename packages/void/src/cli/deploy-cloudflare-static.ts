@@ -588,7 +588,8 @@ export async function runCloudflareStaticDeploy(
     sourceDirectory: preset.outputDir,
     destinationDirectory: stagedAssetsDirectory,
     headers: edgeRouting.assetHeaders,
-    // Wrangler uploads everything its own ignore rules allow, which don't cover these.
+    // Both uploaders read this staged copy: Wrangler applies only its own ignore rules, which
+    // don't cover these files, and cf --prebuilt uploads the copy too.
     exclude: isPrivateProjectFile,
   });
 
