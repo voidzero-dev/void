@@ -18,6 +18,7 @@ const items = [
   { name: "public/", description: "Static assets (served as-is)", link: "#public" },
   { name: ".void/", description: "Auto-generated (gitignored)", link: "#void" },
   { name: "vite.config.ts", description: "Vite config with voidPlugin()", link: "#config-files" },
+  { name: "worker.exports.ts", description: "Named Worker exports", link: "../integrations/cloudflare#named-worker-exports" },
   { name: "void.config.ts", description: "Void project config (optional)", link: "#config-files" },
   { name: ".env", description: "Local environment values", link: "#config-files" },
   { name: "env.ts", description: "Environment schema", link: "#config-files" },
