@@ -31,7 +31,7 @@ export function pgQueryConnection(database: PGlite) {
       sql: string,
       values?: ReadonlyArray<unknown>,
     ): Promise<{ rows: ReadonlyArray<Row> }> =>
-      values
+      values?.length
         ? database.query<Row>(sql, [...values])
         : (((await database.exec(sql)).at(-1) as { rows: Array<Row> } | undefined) ?? {
             rows: [],
