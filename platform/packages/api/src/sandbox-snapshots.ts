@@ -171,9 +171,10 @@ export async function commitSandboxSnapshot(
   if (!overQuota) {
     return { ok: true };
   }
-  if (await deleteCloudflareSnapshot(env, snapshot.id).catch(() => false)) {
-    await db.delete(sandboxSnapshots).where(eq(sandboxSnapshots.id, row.id));
-  }
+  // The row stays `deleting`, which counts toward neither limit, so a commit
+  // retried after a lost reply still answers `snapshots`. The sweep removes it
+  // once Cloudflare confirms the delete, which a 404 does.
+  await deleteCloudflareSnapshot(env, snapshot.id).catch(() => false);
   return { ok: false, reason: 'snapshots' };
 }
 
