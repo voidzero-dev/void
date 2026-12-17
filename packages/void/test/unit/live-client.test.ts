@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import { connectLiveStream, LiveSubscriptionError } from '../../src/runtime/live/client.ts';
 import type {
   ConnectLiveStreamOptions,
+  LiveConnectionStatus,
   LiveSubscriptionStatus,
 } from '../../src/runtime/live/client.ts';
 import { MockEventSource } from '../helpers/mock-event-source.ts';
@@ -577,8 +578,75 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
 
   afterEach(() => {
     vi.useRealTimers();
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
     (globalThis as { location?: unknown }).location = originalLocation;
+  });
+
+  it('reports each stream transition once across subscriptions and reconnects', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    const statuses: Array<LiveConnectionStatus> = [];
+    const live = openLive(async (_url: string, init?: RequestInit) => ackAll(init), {
+      onStatus: (status) => statuses.push(status),
+    });
+    expect(statuses).toEqual([]);
+    const pending = live.subscribe({ id: 'card', topic: 'post:12' });
+    const source = await emitOpen();
+    const remove = await pending;
+    const removeOther = await live.subscribe({ id: 'other', topic: 'post:13' });
+    const retryAt = Date.now() + 500;
+    source.emit('error', new Event('error'));
+    expect(statuses.at(-1)).toEqual({ state: 'retrying', retryAt });
+    await vi.advanceTimersByTimeAsync(500);
+    openStream(MockEventSource.instances[1]);
+    await flushMicrotasks(20);
+    await remove();
+    expect(statuses.at(-1)).toEqual({ state: 'open' });
+    await removeOther();
+    live.close();
+    expect(statuses).toEqual([
+      { state: 'connecting' },
+      { state: 'open' },
+      { state: 'retrying', retryAt },
+      { state: 'connecting' },
+      { state: 'open' },
+      { state: 'closed' },
+    ]);
+  });
+
+  it('keeps subscribing if the connection status callback throws', async () => {
+    const onError = vi.fn();
+    const error = new Error('callback failed');
+    const live = openLive(async (_url: string, init?: RequestInit) => ackAll(init), {
+      onError,
+      onStatus: ({ state }) => {
+        if (state === 'open') {
+          throw error;
+        }
+      },
+    });
+    const pending = live.subscribe({ id: 'card', topic: 'post:12' });
+    await emitOpen();
+    const unsubscribe = await pending;
+    expect(onError).toHaveBeenCalledExactlyOnceWith(error);
+    await unsubscribe();
+  });
+
+  it('can close from the connecting callback without leaving listeners behind', async () => {
+    const page = new FakeDocument();
+    vi.stubGlobal('document', page);
+    const live = openLive(vi.fn(), {
+      onStatus: ({ state }) => {
+        if (state === 'connecting') {
+          live.close();
+        }
+      },
+    });
+    const pending = live.subscribe({ id: 'card', topic: 'post:12' });
+    expect(MockEventSource.instances).toHaveLength(0);
+    await expect(pending).rejects.toThrow('closed');
+    expect(page.listeners.size).toBe(0);
   });
 
   it('reports connecting, then live, and resolves when the server accepts', async () => {
@@ -626,7 +694,8 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
       full-- > 0 ? refuseAll(init, 'TOPIC_FULL', 'Topic is full') : ackAll(init),
     );
     const statuses: Array<LiveSubscriptionStatus> = [];
-    const live = openLive(fetchMock, { retryDelay: 1000 });
+    const onStatus = vi.fn();
+    const live = openLive(fetchMock, { retryDelay: 1000, onStatus });
     let settled = false;
 
     const pending = live
@@ -643,20 +712,21 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
       error: { code: 'TOPIC_FULL', retryable: true },
     });
     const firstDelay = (retrying as { retryAt: number }).retryAt - Date.now();
-    expect(firstDelay).toBeGreaterThanOrEqual(800);
-    expect(firstDelay).toBeLessThanOrEqual(1200);
+    expect(firstDelay).toBeGreaterThanOrEqual(0);
+    expect(firstDelay).toBeLessThanOrEqual(1000);
     expect(settled).toBe(false);
 
     await vi.advanceTimersByTimeAsync(firstDelay);
     const second = statuses.at(-1) as { state: string; retryAt: number };
     expect(second.state).toBe('retrying');
-    // The delay doubles.
-    expect(second.retryAt - Date.now()).toBeGreaterThanOrEqual(1600);
+    // The limit doubles.
+    expect(second.retryAt - Date.now()).toBeLessThanOrEqual(2000);
 
     await vi.advanceTimersByTimeAsync(2400);
     await pending;
     expect(statuses.at(-1)).toEqual({ state: 'live', missed: false });
     expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(onStatus.mock.calls).toEqual([[{ state: 'connecting' }], [{ state: 'open' }]]);
   });
 
   it('still backs off when retryDelay is 0', async () => {
@@ -898,6 +968,8 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
 
   it('backs off between failed reconnects and starts over once the restore succeeds', async () => {
     vi.useFakeTimers();
+    // Halfway through each random delay, so every delay is half its limit.
+    vi.spyOn(Math, 'random').mockReturnValue(0.5);
     const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => ackAll(init));
     const statuses: Array<LiveSubscriptionStatus> = [];
     const live = openLive(fetchMock, { retryDelay: 1000 });
@@ -921,10 +993,7 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
       MockEventSource.instances.at(-1)?.emit('error', new Event('error'));
     }
     const expected = [1000, 2000, 4000, 8000, 16_000, 30_000];
-    for (const [index, delay] of delays.entries()) {
-      expect(delay).toBeGreaterThanOrEqual(expected[index] * 0.8);
-      expect(delay).toBeLessThanOrEqual(expected[index] * 1.2);
-    }
+    expect(delays).toEqual(expected.map((limit) => limit / 2));
     expect(MockEventSource.instances).toHaveLength(7);
 
     const retrying = statuses.at(-1) as Extract<LiveSubscriptionStatus, { state: 'retrying' }>;
@@ -1370,6 +1439,8 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
 
   it('keeps backing off when the stream reopens but restoring fails', async () => {
     vi.useFakeTimers();
+    // Near the top of each random delay, so a doubled limit shows in the delay.
+    vi.spyOn(Math, 'random').mockReturnValue(0.9);
     let failRestore = false;
     const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
       if (failRestore) {
@@ -1398,7 +1469,7 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
     const retrying = statuses.at(-1) as Extract<LiveSubscriptionStatus, { state: 'retrying' }>;
     expect(retrying).toMatchObject({ state: 'retrying', error: { message: 'Failed to fetch' } });
     // The second failure in a row: the delay doubled instead of starting over at open.
-    expect(retrying.retryAt - Date.now()).toBeGreaterThanOrEqual(1600);
+    expect(retrying.retryAt - Date.now()).toBe(1800);
     await vi.advanceTimersByTimeAsync(retrying.retryAt - Date.now());
     openStream(MockEventSource.instances[2]);
     await flushMicrotasks(20);
@@ -1597,7 +1668,8 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
         ackAll(init, { cursor: 'abc:1', missed }),
       );
       const statuses: Array<LiveSubscriptionStatus> = [];
-      const live = openLive(fetchMock);
+      const states: Array<LiveConnectionStatus['state']> = [];
+      const live = openLive(fetchMock, { onStatus: ({ state }) => states.push(state) });
       const pending = live.subscribe({
         id: 'card',
         topic: 'post:12',
@@ -1625,6 +1697,7 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
         { kind: 'subscribe', id: 'card', topic: 'post:12', resume: 'abc:1' },
       ]);
       expect(statuses.at(-1)).toEqual({ state: 'live', missed: true });
+      expect(states).toEqual(['connecting', 'open', 'paused', 'connecting', 'open']);
     });
 
     it('waits for the tab to be visible before reconnecting a dropped stream', async () => {
@@ -1727,7 +1800,8 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
       await vi.advanceTimersByTimeAsync(10 * 60_000);
 
       expect(source.closed).toBe(false);
-      expect(page.listeners.size).toBe(0);
+      // It still listens, to reconnect at once when the tab is visible again.
+      expect(page.listeners.size).toBe(1);
     });
 
     it('stops listening for visibility changes when closed', async () => {

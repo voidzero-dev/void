@@ -31,13 +31,34 @@ publication, rollout and npm authentication. A rehearsal never authorizes shippi
 
 ## Prepare
 
+### Upgrade and rollback checks for every release
+
+- Compare the [migration history](../../../platform/meta/development/schema-ci.md) and runtime
+  protocols with the previous stable release and the deployed production revision. Check the
+  published `@void/platform` runtime manifest for each stable version sharing the previous
+  schema. Verify its version, lineage, migration prefix and schema digest.
+- Even with unchanged SQL, post-success rollback needs each verified version and digest in
+  [rollbackSafeFrom](../../../platform/packages/api/drizzle/compatibility.json). Test the old
+  runtime against the upgraded schema before recording compatibility. If a protocol or stored
+  state prevents safe rollback, stop and resolve it. Never add an entry just to pass preparation.
+- Run the platform database migration, management upgrade and rollback tests. Check the built
+  candidate manifest against the previous published runtime and confirm all six staging
+  schema checks passed against production before promotion. Review the CLI minimum separately.
+
+### Release candidate
+
 1. Review main, recent CI failures, server changes, migration compatibility, due fallback
    removals and the planned CLI minimum. Resolve any unavailable or uncertain version.
    Run `node .github/scripts/release.ts prepare X.Y.Z --dry-run`.
-2. When authorized to prepare a release, run `node .github/scripts/release.ts prepare X.Y.Z`
+2. When authorized to ship the version end to end, run
+   `node --use-system-ca .github/scripts/release.ts run X.Y.Z` after the checks above. It prepares
+   the candidate, watches main, then ships that exact SHA as soon as the gate passes. Monitor
+   the run through npm verification. If interrupted, inspect the printed SHA and resume with
+   the appropriate step below. Do not prepare a second candidate just to retry.
+3. For preparation alone, run `node .github/scripts/release.ts prepare X.Y.Z`
    on clean, up-to-date main. This publishes any needed scanner images and pushes a candidate
    to main. Draft the notes while CI, staging and the full packed tests run.
-3. Watch the main push runs and app checks for the printed SHA. Inspect failures before
+4. Watch the main push runs and app checks for the printed SHA. Inspect failures before
    retrying jobs. Use `node .github/scripts/release.ts ready SHA` to confirm the candidate.
    Stop here unless the user has authorized shipping. New source changes require a fresh
    candidate. Keep every previously published tag intact.

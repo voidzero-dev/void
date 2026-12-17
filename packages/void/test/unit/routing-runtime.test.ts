@@ -2124,22 +2124,29 @@ describe('typed error rendering', () => {
     expect(response.status).toBe(status);
     expect(await response.text()).toBe(body);
   });
-  it('escapes exceptions, renders causes and editor links in development and suppresses details in production', async () => {
-    const error = new Error('<script>private</script>', { cause: new Error('nested failure') });
-    error.stack = 'Error: private\n    at render (/project/pages/index.ts:12:3)';
+  it('escapes exceptions and shows causes on the fallback in development and suppresses details in production', async () => {
+    const cause = new Error('nested failure');
+    cause.stack = 'Error: nested failure\n    at render (/project/pages/index.ts:12:3)';
+    const error = new Error('<script>private</script>', { cause });
     const request = new Request('https://app.test/page');
     const dev = createErrorRenderer({ dev: true, projectRoot: '/project', homeDir: '/home' });
     const html = await dev.createResponse(request, 500, 'Internal Server Error', error).text();
-    expect(html).toContain('&lt;script&gt;private&lt;/script&gt;');
-    expect(html).toContain('nested failure');
-    expect(html).toContain('./pages/index.ts:12:3');
-    expect(html).toContain('vscode://file//project/pages/index.ts:12:3');
-    expect(html).toContain('data-void-error-toggle');
+    expect(html).toContain('data-void-page-error');
+    expect(html).toContain(
+      'Error: &lt;script&gt;private&lt;/script&gt;\nCaused by: Error: nested failure',
+    );
+    expect(html).toContain('pages/index.ts threw');
+    expect(html).toContain('at render (/project/pages/index.ts:12:3)');
+    // The dev client reloads the screen when a fix is saved.
+    expect(html).toContain('src="/@id/virtual:void/binding-hint"');
+    expect(html).not.toContain('data-void-error-overlay');
     const production = await createErrorRenderer({ projectRoot: '/project', homeDir: '/home' })
       .createResponse(request, 500, 'Internal Server Error', error)
       .text();
     expect(production).not.toContain('private');
     expect(production).not.toContain('nested failure');
+    expect(production).not.toContain('dev only');
+    expect(production).not.toContain('@vite/client');
   });
   it('keeps API/file errors plain and HEAD bodies empty', async () => {
     const errors = createErrorRenderer({ dev: true, projectRoot: '/project', homeDir: '/home' });
@@ -2161,7 +2168,7 @@ describe('typed error rendering', () => {
         .text(),
     ).toBe('');
   });
-  it.each(['default', 'custom'] as const)(
+  it.each(['custom'] as const)(
     'preserves replacement tokens in the %s error page overlay and captured CSS',
     async (page) => {
       const errors = createErrorRenderer({ dev: true, projectRoot: '/project', homeDir: '/home' });

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
 import { appendFileSync } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { deployedRuntime } from './production-baseline.ts';
 import { publicPackages, releasePolicy } from './release-policy.ts';
@@ -17,7 +18,12 @@ type Run = {
   conclusion: string;
   status: string;
 };
-type Check = { name: string; app: { id: number }; conclusion: string };
+type Check = { name: string; app: { id: number }; status: string; conclusion: string | null };
+const requiredApps = [
+  ['Void Build', 3_113_472],
+  ['Socket Security: Project Report', 156_372],
+  ['Workers Builds: void-cloud', 85_455],
+] as const;
 type Artifact = {
   id: number;
   expired: boolean;
@@ -90,20 +96,99 @@ function requireJobs(jobs: Set<string>, names: Array<string>): void {
   }
 }
 
+async function appChecks(sha: string, get: ReadApi) {
+  const { check_runs: checks } = (await get(
+    'commits/' + sha + '/check-runs?filter=latest&per_page=100',
+  )) as { check_runs: Array<Check> };
+  return requiredApps.map(([name, id]) => checks.find((c) => c.name === name && c.app.id === id));
+}
+
+// Poll the overview while work is in flight. ship() still runs the full
+// verification, including job names, baseline and archive identity, before pushing.
+export async function waitForCandidate(
+  sha: string,
+  get: ReadApi = github,
+  wait: (ms: number) => Promise<void> = delay,
+  attempts = 360,
+): Promise<void> {
+  assert.match(sha, /^[a-f0-9]{40}$/);
+  let last = '';
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    const [head, runs, checks] = await Promise.all([
+      get('git/ref/heads/main') as Promise<{ object: { sha: string } }>,
+      get('actions/runs?event=push&branch=main&head_sha=' + sha + '&per_page=100') as Promise<{
+        workflow_runs: Array<Run>;
+      }>,
+      appChecks(sha, get),
+    ]);
+    assert.equal(head.object.sha, sha, 'main advanced. Prepare its new head.');
+    const pending: Array<string> = [];
+    const track = (name: string, result?: string | null) => {
+      if (!result) {
+        pending.push(name);
+      } else {
+        assert.equal(result, 'success', name + ' ended with ' + result);
+      }
+    };
+    for (const file of ['ci.yml', 'platform-deploy-staging.yml', 'prepublish-test.yml']) {
+      const run = runs.workflow_runs.find(
+        (r) =>
+          r.path === '.github/workflows/' + file &&
+          r.head_sha === sha &&
+          r.head_branch === 'main' &&
+          r.event === 'push',
+      );
+      track(file, run?.conclusion);
+    }
+    requiredApps.forEach(([name], i) => track(name, checks[i]?.conclusion));
+    if (!pending.length) {
+      return;
+    }
+    const next = pending.join(', ');
+    if (next !== last) {
+      console.log('Waiting for ' + next);
+    }
+    last = next;
+    await wait(5000);
+  }
+  throw new Error('Timed out waiting for ' + last + ' on ' + sha);
+}
+
 export async function verifyCandidate(
   sha: string,
-  mode: 'ready' | 'promote' | 'publish',
+  mode: 'ready' | 'preflight' | 'promote' | 'publish',
   get: ReadApi = github,
+  wait: (ms: number) => Promise<void> = delay,
 ): Promise<{ artifact: number; digest: string; run: number }> {
   assert.match(sha, /^[a-f0-9]{40}$/);
-  const [ci, stage, packed, checks, live] = await Promise.all([
+  // Pushing prod can start another Workers Build for the already verified SHA.
+  // Preflight only schedules the local build. Promotion must see a green check
+  // before reading the final deployment baseline and applying migrations.
+  for (let attempt = 0; ; attempt++) {
+    const [build, socket, workers] = await appChecks(sha, get);
+    assert(build?.conclusion === 'success', 'Waiting for Void Build');
+    assert(socket?.conclusion === 'success', 'Waiting for Socket Security: Project Report');
+    if (workers?.conclusion === 'success') {
+      break;
+    }
+    assert(
+      mode !== 'ready' &&
+        workers?.conclusion === null &&
+        (workers.status === 'queued' || workers.status === 'in_progress') &&
+        attempt < 36,
+      'Workers Builds: void-cloud ' + (workers?.conclusion ?? workers?.status ?? 'missing'),
+    );
+    if (mode === 'preflight') {
+      break;
+    }
+    await wait(5000);
+  }
+  const [ci, stage, packed, live, production] = await Promise.all([
     successfulPush(get, 'ci.yml', sha),
     successfulPush(get, 'platform-deploy-staging.yml', sha),
     successfulPush(get, 'prepublish-test.yml', sha),
-    get('commits/' + sha + '/check-runs?filter=latest&per_page=100') as Promise<{
-      check_runs: Array<Check>;
-    }>,
     deployedRuntime('Prod', get),
+    mode === 'publish' ? successfulPush(get, 'platform-deploy.yml', sha, 'prod') : undefined,
   ]);
   requireJobs(ci.jobs, [
     'done',
@@ -111,40 +196,30 @@ export async function verifyCandidate(
     'build and typecheck (windows-latest)',
     'build and typecheck (ubuntu-latest)',
   ]);
-  for (const [os, count] of [
-    ['windows-latest', 6],
-    ['ubuntu-latest', 2],
+  for (const [os, units, count] of [
+    ['windows-latest', ['unit 1/3', 'unit 2/3', 'unit 3/3'], 14],
+    ['ubuntu-latest', ['unit'], 2],
   ] as const) {
-    const shards = ['unit', ...Array.from({ length: count }, (_, i) => i + 1 + '/' + count)];
+    const shards = [...units, ...Array.from({ length: count }, (_, i) => i + 1 + '/' + count)];
     requireJobs(
       ci.jobs,
       shards.map((shard) => 'test (' + os + ', ' + shard + ')'),
     );
   }
-  for (const [name, id] of [
-    ['Void Build', 3_113_472],
-    ['Workers Builds: void-cloud', 85_455],
-    ['Socket Security: Project Report', 156_372],
-  ] as const) {
-    assert(
-      checks.check_runs.find((c) => c.name === name && c.app.id === id)?.conclusion === 'success',
-      'Waiting for ' + name,
-    );
-  }
   requireJobs(stage.jobs, [
     'ci / production-baseline',
-    ...[1, 2, 3].map((i) => 'ci / schema-compat (' + i + '/3)'),
+    ...[1, 2, 3, 4, 5, 6].map((i) => 'ci / schema-compat (' + i + '/6)'),
     'ci / postgres-concurrency',
     'ci / lint-build-check',
     'ci / test (platform-unit)',
-    'smoke-test / smoke-test',
+    'rollout / smoke-test / smoke-test',
   ]);
   requireJobs(
     stage.jobs,
     [1, 2, 3].map((i) => 'ci / test (platform-api-integration, ' + i + '/3)'),
   );
   for (const os of ['ubuntu-latest', 'macos-latest']) {
-    for (const pm of ['npm', 'pnpm']) {
+    for (const pm of os === 'macos-latest' ? ['npm+pnpm'] : ['npm', 'pnpm']) {
       requireJobs(
         packed.jobs,
         ['react', 'vue', 'svelte', 'solid', 'vite-plus'].map(
@@ -170,15 +245,15 @@ export async function verifyCandidate(
     ((await get('git/ref/heads/' + branch)) as { object: { sha: string } }).object.sha;
   if (mode !== 'publish') {
     assert.equal(await ref('main'), sha, 'main advanced. Prepare its new head.');
-    requireJobs(stage.jobs, ['Deploy staging against ' + live]);
+    requireJobs(stage.jobs, ['rollout / Deploy staging against ' + live]);
   }
   if (mode !== 'ready') {
     assert.equal(await ref('prod'), sha, 'prod moved');
   }
   if (mode === 'publish') {
     assert.equal(live, sha, 'The last successful production deployment differs');
-    const prod = await successfulPush(get, 'platform-deploy.yml', sha, 'prod');
-    requireJobs(prod.jobs, ['Promote packages ' + artifact]);
+    assert(production);
+    requireJobs(production.jobs, ['Promote packages ' + artifact]);
   }
   return { artifact, digest, run: packed.id };
 }
@@ -199,7 +274,7 @@ export async function verifyLive(version: string, request: typeof fetch = fetch)
 
 if (process.argv[1] === import.meta.filename) {
   const mode = process.argv[2];
-  assert(mode === 'promote' || mode === 'publish');
+  assert(mode === 'preflight' || mode === 'promote' || mode === 'publish');
   const sha = process.env.GITHUB_SHA;
   assert(sha && process.env.GITHUB_REPOSITORY === repository);
   const packages = publicPackages();
@@ -208,7 +283,7 @@ if (process.argv[1] === import.meta.filename) {
   const candidate =
     execFileSync('git', ['log', '-1', '--format=%s'], { encoding: 'utf8' }).trim() ===
     'Release ' + version + '.';
-  if (mode === 'promote') {
+  if (mode === 'preflight' || mode === 'promote') {
     assert.equal(process.env.GITHUB_REF, 'refs/heads/prod');
   }
   if (mode === 'publish') {

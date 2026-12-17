@@ -26,7 +26,9 @@ vp run check:platform
 vp test run
 ```
 
-The normal Void Cloud deployment script deploys the proxy first, then the email gateway, then applies PostgreSQL migrations and deploys the API, followed by the tail, dispatch, and dashboard Workers. The email gateway goes first so it can already relay requests from pages the new API serves, such as the email confirmation form. The first email rollout uses the separate order in [Configure the shared mail zone](#configure-the-shared-mail-zone). The API hosts the build scheduler and build-container Durable Objects. The optional dashboard uses the API for authentication and is deployed after the API it depends on.
+The normal Void Cloud deployment script updates the proxy, email gateway and tail Workers in parallel. If any fails, it waits for the others to finish and stops before dispatch or migrations. Dispatch depends on tail. After dispatch succeeds, the script applies PostgreSQL migrations, deploys the API and then deploys the dashboard, which uses the API for authentication.
+
+The email gateway must already be able to relay requests from pages the new API serves, such as the email confirmation form. The first email rollout uses the separate order in [Configure the shared mail zone](#configure-the-shared-mail-zone). The API hosts the build scheduler and build-container Durable Objects.
 
 The `deploy` and `deploy:staging` scripts in `platform/package.json` target these existing hosted environments. Forks should use `void platform upgrade --runtime` as described in [source deployment](development/runtime.md#deploying-source-builds-from-ci).
 
@@ -36,13 +38,16 @@ The `deploy` and `deploy:staging` scripts in `platform/package.json` target thes
 | -------------------------------------- | ----------------------------------------------------------------- |
 | `platform-ci.yml`                      | Source validation and database schema compatibility checks        |
 | `platform-deploy.yml`                  | Production deployment from `prod`                                 |
-| `platform-deploy-staging.yml`          | Staging deployment from `main`                                    |
+| `platform-deploy-staging.yml`          | Validate `main` and queue a staging rollout                       |
+| `platform-rollout-staging.yml`         | Deploy to staging and run the smoke test under one lock           |
 | `platform-smoke-test.yml`              | Deploy and exercise a disposable kitchen-sink app in staging      |
 | `platform-security-scanner-images.yml` | Publish the Engine A / C security scanner images to ghcr (manual) |
 
 These deployment and smoke-test workflows target Void Cloud, from `prod` for production or `main` for staging, with `VOID_PLATFORM_DEPLOY_ENABLED=true`. They use the `Prod` and `Staging` GitHub environments. Restrict those environments to the same refs and appropriate reviewers, and keep deployment credentials in environment secrets. Forks use their own source-runtime release workflow.
 
 Both deploy workflows serialize deployments without cancelling an active rollout. Advancing `prod` requests a production deployment. A failed or interrupted deployment needs inspection before another rollout, particularly when database migrations already ran.
+
+Staging CI can run while a previous rollout finishes. Once a run acquires the staging lock, it compares its commit to the latest staging run on `main`. Superseded commits skip deployment and smoke testing, so they cannot qualify for release. The lock stays held through the smoke test.
 
 #### Prepare a stable release
 
@@ -62,9 +67,17 @@ The mock reads npm availability and exports the current commit to a temporary di
 
 To test installation on Linux and macOS, run **Prepublish Test** manually with `suite=full` and `include_macos=true`. It tests the selected revision's versions and rehearses publication offline. Only a main push can qualify for promotion.
 
-When authorized to prepare a candidate, run `node .github/scripts/release.ts prepare 1.17.0` with the intended version. This **pushes a release commit to main**. It deploys staging and the website. Production, the release tag and npm wait for the ship command.
+With approval to ship the entire release, run the following after checking compatibility, the CLI minimum and the dry run. Substitute the approved version.
 
-Preparation checks npm availability and migration history. When migrations were added, check [database compatibility](development/schema-ci.md) for every stable version sharing the previous schema. Verify those versions before recording their digests. The command stops if any are missing. It also updates the website CLI pin to the last stable release and raises the minimum platform version for server changes. Review the planned minimum and any obsolete compatibility fallbacks.
+```sh
+node --use-system-ca .github/scripts/release.ts run X.Y.Z
+```
+
+This **pushes to main and prod, tags the release and publishes to npm**. It watches the three main workflows and required GitHub Apps, then runs the full release gate on the exact candidate before promotion. If a check fails, main advances or the wait times out, inspect the printed SHA and use the separate commands below to resume. Registry propagation continues in its own job.
+
+For preparation alone, run `node .github/scripts/release.ts prepare 1.17.0` with the intended version. This **pushes a release commit to main**. It deploys staging and the website. Production, the release tag and npm wait for the ship command.
+
+Preparation checks npm availability and migration history. Check [database compatibility](development/schema-ci.md) for every stable version sharing the previous schema. Even with unchanged SQL, post-success rollback requires the exact version and schema digest. Verify those versions before recording their digests. Preparation stops if any are missing. It also updates the website CLI pin to the last stable release and raises the minimum platform version for server changes. Recording rollback compatibility alone keeps the minimum unchanged. Review the planned minimum and any obsolete compatibility fallbacks.
 
 When scanner inputs change, preparation dispatches `platform-security-scanner-images.yml` on the current main commit and copies its two verified image digests into `platform/packages/api/src/security/scanner-images.json`. The image packages must remain publicly readable. A dry run never dispatches the job.
 
@@ -84,9 +97,9 @@ Only after approval of that exact SHA, run
 node --use-system-ca .github/scripts/release.ts ship "$sha"
 ```
 
-The command uses the system trust store alongside Node’s bundled certificates for production discovery. It verifies readiness and advances `prod` by fast-forward. The production workflow checks the candidate again before migrations. Ordinary platform deployments still run the full platform workflow. The ship command waits for the successful production run and verifies both the deployed SHA and the version at [platform discovery](https://api.void.cloud/.well-known/void-platform). Only then does it annotate and push the release tag.
+The command uses the system trust store alongside Node’s bundled certificates for production discovery. It verifies readiness and advances `prod` by fast-forward. The production workflow builds the SDK and container while Cloudflare rebuilds the same commit. It requires that build to pass and checks the candidate again before migrations. Ordinary platform deployments still run the full platform workflow. The ship command waits for the successful production run and verifies both the deployed SHA and the version at [platform discovery](https://api.void.cloud/.well-known/void-platform). Only then does it annotate and push the release tag.
 
-The tag workflow checks production and the tested artifact ID, downloads those archives, verifies their digest and publishes through the Release environment. It checks every npm record before uploading. Independent packages publish in batches of up to five, with dependencies first and `create-void` last. If an upload fails, the current batch finishes and the next batch waits for a retry. The separate **Verify npm propagation** job checks every npm version and channel. Run `node .github/scripts/release-registry.ts` from the release checkout for a local check.
+The tag workflow checks production and the tested artifact ID, downloads those archives, verifies their digest and publishes through the Release environment. It checks every npm record before uploading. Up to five uploads run at once. Each package starts when its dependencies have published and a slot is free. `create-void` publishes last. If an upload fails, active uploads finish and the remaining packages wait for a retry. The separate **Verify npm propagation** job checks every npm version and channel. Run `node .github/scripts/release-registry.ts` from the release checkout for a local check.
 
 - If a job fails, inspect the step and retry only failed jobs when appropriate. For a failed production rollout, check migration and Worker state first. Once the rollout succeeds, rerun ship with the same SHA to resume before tagging.
 - If the tag exists, inspect the publication run and npm first. Rerun failed jobs for a partial publication. Existing packages must match the tested bytes and channel. A retry tag such as `v1.17.0+retry.1` must identify the same commit. Never move a tag or republish for registry lag.

@@ -283,7 +283,10 @@ export function compileRouteTable(
     );
   }
   if (options.nodeTarget) {
-    lines.push(`const withRuntimeEnv = (_env, fn) => fn();`);
+    lines.push(
+      `import { withNodeRequest as __withNodeRequest } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
+      `const withRuntimeEnv = (_env, fn) => __withNodeRequest(fn);`,
+    );
   } else {
     lines.push(`import { withRuntimeEnv } from ${JSON.stringify(options.runtimeEnvPath)};`);
   }
@@ -1149,7 +1152,7 @@ function compilePrerenderCollector(
       ? `      return [...new Set(paths.map((path) => path.endsWith("/") ? path : path + "/"))];`
       : `      return [...new Set(paths)];`,
     `    });`,
-    `  });`,
+    `  }, ctx);`,
     `}`,
     '',
   );
@@ -1594,7 +1597,7 @@ const __filterInternalBindings = (env) => __filterBindings(env, ${JSON.stringify
     : '';
   const scheduledHandler = `async function handleScheduled(controller, env, ctx) {
 ${envValidateCall}${remoteEnvSwap}${isrDeploymentStamp}  const userEnv = __filterInternalBindings(env);
-  return withRuntimeEnv(env, () => scheduled(controller, userEnv, ctx));
+  return withRuntimeEnv(env, () => scheduled(controller, userEnv, ctx), ctx);
 }`;
 
   // Both the authenticated receipt endpoint and native Cloudflare email event
@@ -1614,7 +1617,7 @@ ${envValidateCall}${remoteEnvSwap}  const userEnv = __filterInternalBindings(env
   const __relayed = typeof envelope.viaDomain === "string" && envelope.viaDomain.length > 0;
   const __slug = __relayed || typeof env.__VOID_PROJECT_SLUG !== "string" || env.__VOID_PROJECT_SLUG.length === 0 ? undefined : (String(envelope.to || "").split("@")[0].split("+")[0] || env.__VOID_PROJECT_SLUG);
   const { message, getActions } = __createMessageProxy(envelope, { slug: __slug });
-  await __withRawEnv(env, () => withRuntimeEnv(env, () => __emailHandler(message, userEnv, ctx, { slug: __slug })));
+  await __withRawEnv(env, () => withRuntimeEnv(env, () => __emailHandler(message, userEnv, ctx, { slug: __slug }), ctx));
   const __actions = getActions();
   if (__isForwardableEmailMessage(envelope)) await __enactEmailActions(envelope, __actions);
   return __actions;
@@ -1685,7 +1688,7 @@ ${envValidateCall}${remoteEnvSwap}${isrDeploymentStamp}  const userEnv = __filte
     body: m.body, attempts: m.attempts,
   }));
   const payload = { queue: batch.queue, messages };
-  const __qr = await __withRawEnv(env, () => withRuntimeEnv(env, () => __processQueue(payload, userEnv)));
+  const __qr = await __withRawEnv(env, () => withRuntimeEnv(env, () => __processQueue(payload, userEnv), ctx));
   if (__qr.decisions) {
     const __msgMap = new Map();
     for (const m of batch.messages) __msgMap.set(m.id, m);

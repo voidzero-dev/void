@@ -281,7 +281,8 @@ Smoke coverage checks package contents and exports, real initialization, CLI hel
 reinstall, public Vite builds, TypeScript, and development HTTP requests for pages, assets, and
 KV. It also verifies that the public `void/image` entry loads. It uses no browser.
 Full coverage adds Vue, Svelte, Solid, Markdown, production preview,
-and browser hydration/navigation. Each package manager and framework runs in a separate job.
+and browser hydration/navigation. Linux runs one job per framework and package manager.
+On macOS each framework job runs both npm and pnpm, each in a fresh project.
 A candidate also runs the React Vite+ fixture on each OS and package manager.
 Manual runs default to full Linux and macOS coverage. They run independently of branch
 pushes. Manual and candidate builds rehearse npm publication offline before artifact upload. Every consumer
@@ -343,7 +344,7 @@ prints its own URL with the port (`Local: http://…:<port>/` or `Listening on h
 For a server that prints no URL, pass `printsUrl: false` and an `expectBody` only that app serves.
 
 Windows integration tests use `maxConcurrency: 2` to cap concurrent tests within each file.
-Windows CI runs six integration shards with one file worker per runner so browser-heavy files
+Windows CI runs three unit shards and fourteen integration shards with one file worker per runner so browser-heavy files
 do not compete for sockets on the same runner. Do not retry browser navigation to hide
 `ERR_NO_BUFFER_SPACE`; it reports a Windows socket resource failure, not a readiness timeout.
 

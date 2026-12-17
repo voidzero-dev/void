@@ -24,6 +24,7 @@ it('rejects with the error a page throws while rendering', async () => {
       assetTags: { css: '', preloads: '', body: '' },
       components: { page: async () => ({ default: Page }) },
       layoutTree: {},
+      request: new Request('http://localhost/'),
     }),
   ).rejects.toBe(boom);
 });
@@ -53,6 +54,7 @@ it('finishes deferred fallbacks without waiting for the separate deferred transp
     assetTags: { css: '', preloads: '', body: '' },
     components: { page: async () => ({ default: Page }) },
     layoutTree: {},
+    request: new Request('http://localhost/'),
   });
   const html = await new Response(stream).text();
   expect(html).toContain('Loading usage');
@@ -78,6 +80,7 @@ it('renders the validated page query on the server', async () => {
     assetTags: { css: '', preloads: '', body: '' },
     components: { page: async () => ({ default: Page }) },
     layoutTree: {},
+    request: new Request('http://localhost/'),
   });
   const html = await new Response(stream).text();
   // A page reading `page.page` as a number would throw here if the query were dropped.
@@ -102,6 +105,7 @@ function renderSimplePage<P>(
     assetTags: { css: '', preloads: '', body: '' },
     components: { page: async () => ({ default: Page }) },
     layoutTree: {},
+    request: new Request('http://localhost/'),
   });
 }
 

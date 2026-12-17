@@ -82,6 +82,25 @@ After reconnecting, the helper restores active subscriptions, sends their latest
 
 With [`routing.typedRoutes`](../reference/config.md#routing-typedroutes), TypeScript checks the URL against your routes. External `http://` and `https://` URLs also work. For a URL you validate at runtime, use `as RouteUrl` from `void/routes` to skip the type check.
 
+### Connection Status
+
+Pass `onStatus` to `connectLiveStream()` to show one reconnect message for the whole stream. The first subscription starts the connection. The callback receives a `LiveConnectionStatus` from `void/live/client` each time the state changes.
+
+```ts
+const live = connectLiveStream('/live', {
+  onStatus(status) {
+    banner.hidden = status.state !== 'retrying';
+    if (status.state === 'retrying') {
+      banner.textContent = `Reconnecting at ${new Date(status.retryAt).toLocaleTimeString()}`;
+    }
+  },
+});
+```
+
+The stream is `connecting` until it's ready for subscriptions (`open`). After a drop, `retrying` includes the next attempt time in milliseconds since the Unix epoch. While the stream waits for a hidden tab to become visible, it's `paused`. It becomes `closed` when you call `close()` or the last subscription ends, unless `keepOpen` keeps the idle connection open.
+
+An open stream can have a topic that's still retrying or was refused. Use the subscription's own `onStatus` for those updates.
+
 ### Subscription Status
 
 A subscription is always in one of five states. Pass `onStatus` to show it, and `signal` to clean it up:
@@ -288,13 +307,13 @@ Each error code lands in one state:
 | `REVOKED` (from [`live.revoke()`](#revoke-access))                                                                     | `refused`  | No                      |
 | `SUBSCRIPTION_LIMIT`, `INVALID_TOPIC`, `INVALID_SUBSCRIPTION_ID`, `BAD_REQUEST`, `OWNER_MISMATCH`, `PAYLOAD_TOO_LARGE` | `refused`  | No                      |
 
-Retries and reconnects start at `retryDelay` (default `1000` ms), double after each failure in a row up to 30 seconds, and vary by up to 20% so tabs don't retry together. With `retryDelay: 0` they start at 1 ms and still double. A failed request closes the stream too, because the client can't tell what the server applied. A dropped stream or a failed request waits for one reconnect, which restores every subscription in requests as large as the stream allows, and the delay starts over once that succeeds. Subscriptions refused with `TOPIC_FULL` or `INTERNAL_ERROR` share one retry timer, so they retry together in one request. To try a refused subscription again, call `subscribe()` with the same `id`.
+Each retry and reconnect waits a random time up to `retryDelay` (default `1000` ms), and that limit doubles after each failure in a row, up to 30 seconds. The random wait keeps tabs that dropped together, such as after a deploy, from retrying together. With `retryDelay: 0` the limit starts at 1 ms and still doubles. When the browser comes back online, a reconnect that's waiting goes at once. `void/ws`'s `connect()` reconnects the same way. A failed request closes the stream too, because the client can't tell what the server applied. A dropped stream or a failed request waits for one reconnect, which restores every subscription in requests as large as the stream allows, and the delay starts over once that succeeds. Subscriptions refused with `TOPIC_FULL` or `INTERNAL_ERROR` share one retry timer, so they retry together in one request. To try a refused subscription again, call `subscribe()` with the same `id`.
 
 Earlier versions rejected `subscribe()` with `TOPIC_FULL`. It now stays pending and retries, so if your code caught `TOPIC_FULL` to retry or show a message, use `onStatus` instead.
 
 ### Hidden Tabs
 
-Each open tab holds a connection Durable Object, billed for as long as the stream is open. When a tab has been hidden for 60 seconds, the client closes its connection and its subscriptions become `paused`. When the tab is visible again, the client reconnects and resubscribes. Subscriptions go back to `live` with `missed: true` if the topic published while the tab was away. Retries and reconnects also wait while a tab is hidden, unless `releaseHiddenAfter` is `false`. Earlier versions kept hidden tabs connected, so if your app relies on background tabs updating, set `releaseHiddenAfter` when you upgrade, as shown below.
+Each open tab holds a connection Durable Object, billed for as long as the stream is open. When a tab has been hidden for 60 seconds, the client closes its connection and its subscriptions become `paused`. When the tab is visible again, the client reconnects and resubscribes. Subscriptions go back to `live` with `missed: true` if the topic published while the tab was away. Retries and reconnects also wait while a tab is hidden, unless `releaseHiddenAfter` is `false`. Either way, a reconnect that's waiting goes at once when the tab becomes visible. Earlier versions kept hidden tabs connected, so if your app relies on background tabs updating, set `releaseHiddenAfter` when you upgrade, as shown below.
 
 A topic's Durable Object can restart while no one publishes, and then Void can't tell what a returning tab missed. So after a long absence, expect `missed: true` even on a quiet topic, and keep the reload cheap.
 

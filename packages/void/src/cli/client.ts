@@ -67,7 +67,7 @@ function readCliVersion(): string | null {
 const VOID_CLI_VERSION = readCliVersion();
 
 /** The oldest Void platform release this CLI supports. */
-export const MIN_PLATFORM_VERSION = '1.16.0';
+export const MIN_PLATFORM_VERSION = '1.17.0';
 
 const RELEASE_VERSION = /^(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/;
 
@@ -1160,6 +1160,13 @@ export class PlatformClient {
 
   async whoami(): Promise<{ id: string; login: string; plan: string }> {
     return this.json(`${this.baseUrl}/me`, 'Failed to fetch user info');
+  }
+
+  /** Ends every login session of the signed-in account, including this one. */
+  async signOutEverywhere(): Promise<void> {
+    await this.call(`${this.baseUrl}/me/sessions/revoke`, 'Failed to sign out everywhere', {
+      method: 'POST',
+    });
   }
 
   async listProjects(): Promise<Array<ProjectResponse>> {

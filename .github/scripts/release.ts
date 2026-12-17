@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
-import { github, verifyCandidate, verifyLive } from './release-gate.ts';
+import { github, verifyCandidate, verifyLive, waitForCandidate } from './release-gate.ts';
 import { publicPackages, releasePolicy } from './release-policy.ts';
 import { prepare, available } from './release-prepare.ts';
 
@@ -78,16 +78,15 @@ export async function ship(
   assert.equal(git('rev-parse', 'HEAD'), sha);
   assert.equal(git('log', '-1', '--format=%s'), 'Release ' + version + '.');
   assert.equal(git('tag', '--list', tag), '', 'Inspect the existing tag before retrying.');
-  assert.equal(git('ls-remote', 'origin', 'refs/tags/' + tag), '', 'Release tag already exists');
-  await actions.available(version);
-  const prod = git('ls-remote', 'origin', 'refs/heads/prod').split(/\s/)[0];
-  if (prod !== sha) {
-    await verify(sha, 'ready');
+  const refs = git('ls-remote', 'origin', 'refs/heads/prod', 'refs/tags/' + tag);
+  assert(!refs.includes('\trefs/tags/'), 'Release tag already exists');
+  const resume = refs === sha + '\trefs/heads/prod';
+  await Promise.all([actions.available(version), resume ? undefined : verify(sha, 'ready')]);
+  if (!resume) {
     git('push', 'origin', sha + ':refs/heads/prod');
   }
   await wait('platform-deploy.yml', sha, 'prod');
-  await verify(sha, 'publish');
-  await live(version);
+  await Promise.all([verify(sha, 'publish'), live(version)]);
   git('tag', '-a', tag, sha, '-m', 'Release ' + version + '.');
   git('push', 'origin', 'refs/tags/' + tag);
   await wait('publish.yml', sha, tag);
@@ -100,19 +99,29 @@ if (process.argv[1] === import.meta.filename) {
     arg &&
       (flags.length === 0 ||
         (command === 'prepare' && flags.length === 1 && flags[0] === '--dry-run')),
-    'Expected mock <version>, prepare <version> [--dry-run], ready <sha> or ship <sha>',
+    'Expected mock <version>, prepare <version> [--dry-run], ready <sha>, ship <sha> or run <version>',
   );
   if (command === 'prepare' || command === 'mock') {
     await prepare(arg, flags.length === 1 ? 'plan' : command);
   } else if (command === 'ready') {
     console.log(await verifyCandidate(arg, 'ready'));
   } else {
-    assert.equal(command, 'ship');
+    assert(command === 'ship' || command === 'run');
+    let sha = arg;
+    if (command === 'run') {
+      const candidate = await prepare(arg, 'prepare');
+      assert(candidate);
+      sha = candidate;
+      await waitForCandidate(sha);
+    }
     const packages = publicPackages();
     const version = packages.find((pkg) => pkg.name === 'void')?.version;
     assert(version);
     releasePolicy('v' + version, packages);
-    await ship(arg, version, {
+    if (command === 'run') {
+      assert.equal(version, arg);
+    }
+    await ship(sha, version, {
       git,
       verify: verifyCandidate,
       live: verifyLive,

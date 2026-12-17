@@ -228,6 +228,27 @@ it('loads a key once per request', async () => {
 });
 ```
 
+### Background work {#background-work}
+
+`t.run()` resolves once your function and the work it passed to [`waitUntil()`](./server-routing.md#background-work) finish, so you can assert what that work did. It rejects with the first failure.
+
+Work that a room or Durable Object starts in the test's local Worker goes to that object's own `waitUntil`, so `t.run()` doesn't wait for it.
+
+```ts
+// src/posts.test.ts
+import { expect, it } from 'vite-plus/test';
+import { createTestEnv } from 'void/testing';
+import { listAudits } from './audit';
+import { updatePost } from './posts';
+
+it('records an audit event for each update', async () => {
+  const t = await createTestEnv();
+  await t.run(() => updatePost('12', 'Hello'));
+  expect(await t.run(() => listAudits())).toEqual([{ event: 'post.updated', id: '12' }]);
+  await t.dispose();
+});
+```
+
 ## Rooms {#rooms}
 
 To test a chat broadcast, connect two users to the same room, send a message from one and inspect what the other received. Pass `rooms: true` to `createTestEnv()` to run the room in a local Worker with the test database.

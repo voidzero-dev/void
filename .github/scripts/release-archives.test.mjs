@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { setImmediate } from 'node:timers/promises';
 import { digest, publicationPlan } from './release-archives.mjs';
 
 const packages = ['void', '@void/platform'].map((name) => ({
@@ -85,4 +86,77 @@ void test('publishes prerequisites first, keeps the starter last, and stops on a
     /stopped/,
   );
   assert.deepEqual(events, ['md']);
+});
+
+void test('starts a dependent as soon as its own prerequisite finishes', async () => {
+  const { publishInOrder } = await import('./release-archives.mjs');
+  const slow = Promise.withResolvers();
+  const started = [];
+  const publication = publishInOrder(
+    [
+      { manifest: { name: 'slow' } },
+      { manifest: { name: 'edge' } },
+      { manifest: { name: 'isr', dependencies: { edge: '1' } } },
+      { manifest: { name: 'create-void' } },
+    ],
+    async ({ manifest }) => {
+      started.push(manifest.name);
+      if (manifest.name === 'slow') {
+        await slow.promise;
+      }
+    },
+  );
+  await setImmediate();
+  try {
+    assert.deepEqual(started, ['slow', 'edge', 'isr']);
+  } finally {
+    slow.resolve();
+    await publication;
+  }
+  assert.equal(started.at(-1), 'create-void');
+});
+
+void test('limits uploads and drains in-flight requests after failure', async () => {
+  const { publishInOrder } = await import('./release-archives.mjs');
+  const first = Promise.withResolvers();
+  const started = [];
+  let finished = 0;
+  const publication = publishInOrder(
+    Array.from({ length: 8 }, (_, i) => ({ manifest: { name: String(i) } })),
+    async ({ manifest }) => {
+      started.push(manifest.name);
+      if (manifest.name === '0') {
+        throw new Error('upload failed');
+      }
+      await first.promise;
+      finished++;
+    },
+  );
+  await setImmediate();
+  first.resolve();
+  await assert.rejects(publication, /upload failed/);
+  assert.deepEqual(started, ['0', '1', '2', '3', '4']);
+  assert.equal(finished, 4);
+});
+
+void test('does not schedule more uploads when a sibling fails in the same turn', async () => {
+  const { publishInOrder } = await import('./release-archives.mjs');
+  const started = [];
+  await assert.rejects(
+    publishInOrder(
+      [
+        { manifest: { name: 'edge' } },
+        { manifest: { name: 'platform' } },
+        { manifest: { name: 'isr', dependencies: { edge: '1' } } },
+      ],
+      async ({ manifest }) => {
+        started.push(manifest.name);
+        if (manifest.name === 'platform') {
+          throw new Error('failed');
+        }
+      },
+    ),
+    /failed/,
+  );
+  assert.deepEqual(started, ['edge', 'platform']);
 });

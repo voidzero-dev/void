@@ -1,0 +1,1 @@
+ALTER TABLE "platform_auth_settings" ALTER COLUMN "session_seconds" SET DEFAULT 604800;

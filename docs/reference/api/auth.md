@@ -28,7 +28,7 @@ function defineAuth(config: VoidAuthConfig): VoidAuthConfig;
 
 ## `getUser()` {#getuser}
 
-Returns the current authenticated user, or `null` when no user is present. It works in any server code during a request and returns `null` outside a request.
+Returns the current authenticated user, or `null` when no user is present. It works in any server code during a request and returns `null` outside a request. On a protected Void platform project with no auth of its own, it is the person Cloudflare Access signed in. See [Sign-in on a Void platform](../../guide/auth.md#void-platform).
 
 ```ts
 import { getUser } from 'void/auth';
@@ -44,7 +44,7 @@ function getUser(): AuthUser | null;
 
 ## `getSession()` {#getsession}
 
-Returns the current user and session, or `null` when signed out.
+Returns the current user and session, or `null` when signed out. On a protected Void platform project with no auth of its own, the user is the person Cloudflare Access signed in.
 
 ```ts
 import { getSession } from 'void/auth';
@@ -117,7 +117,7 @@ function requireAuth(c: CloudContext, options?: { throwRedirect?: string }): Aut
 
 ## `cloudflareAccess(options)` {#cloudflareaccess-options}
 
-Add `cloudflareAccess()` to `plugins` in `auth.ts` to use an Access identity for the Void session. See [Cloudflare Access](../../guide/auth.md#cloudflare-access) for audience selection and sign-out behavior.
+Add `cloudflareAccess()` to `plugins` in `auth.ts` to use the identity from an Access application you manage for the Void session. On a Void platform, an app with no auth of its own [signs visitors in](../../guide/auth.md#void-platform) without it. See [Cloudflare Access](../../guide/auth.md#cloudflare-access) for audience selection and sign-out behavior.
 
 ```ts
 import { defineAuth } from 'void/auth';
@@ -134,11 +134,11 @@ export default defineAuth(({ defaults }) => ({
 }));
 ```
 
-| Option       | Type                               | Description                                                                                                                                                                                              |
-| ------------ | ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `teamDomain` | `string`                           | Your Zero Trust team domain, an `https` origin with no path. Anything else throws when auth starts.                                                                                                      |
-| `audience`   | `string \| ReadonlyArray<string>`  | The AUD tag of the Access application, or several. A token must carry one. On a host whose Access a Void platform manages, the platform's verified AUD must be one. When it's empty, nobody can sign in. |
-| `devUser`    | `{ email: string; name?: string }` | Optional. Signed in on `void dev` when a request has no Access token. Production builds ignore it.                                                                                                       |
+| Option       | Type                               | Description                                                                                                     |
+| ------------ | ---------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `teamDomain` | `string`                           | Your Zero Trust team domain, an `https` origin with no path. Anything else throws when auth starts.             |
+| `audience`   | `string \| ReadonlyArray<string>`  | The AUD tag of the Access application, or several. A token must carry one. When it's empty, nobody can sign in. |
+| `devUser`    | `{ email: string; name?: string }` | Optional. Signed in on `void dev` when a request has no Access token. Production builds ignore it.              |
 
 The app serves only the `get-session` and `sign-out` auth endpoints while the plugin is active.
 

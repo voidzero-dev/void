@@ -1,5 +1,5 @@
 /**
- * Request-scoped state, as app code sees it.
+ * Request-scoped state and background work, as app code sees them.
  *
  * Page modules import from `void` beside their loaders, so this module also loads in the
  * browser and imports nothing. It reads the request scope that `request-scope.ts` keeps on
@@ -19,14 +19,21 @@ export interface RequestLocal<T> {
  * isolate can evaluate the runtime more than once (Vite's SSR module runner beside a bundled
  * copy), and every copy must share one store. Change the key when the scope's shape changes.
  */
-export const REQUEST_SCOPE_SYMBOL: unique symbol = Symbol.for('void.runtimeRequestScope.v2');
+export const REQUEST_SCOPE_SYMBOL: unique symbol = Symbol.for('void.runtimeRequestScope.v3');
 
 /** @internal What every copy of this module reads from the current scope. */
 export type RequestResources = Map<object, unknown>;
 
-type ScopeStore = { getStore(): { resources: RequestResources } | undefined };
+/** @internal What every copy of this module uses from the current scope. */
+export type RequestScopeView = {
+  resources: RequestResources;
+  /** Tracks `promise` for this request and hands it to the entry point's `waitUntil`. */
+  waitUntil(promise: Promise<unknown>): void;
+};
 
-/** @internal The error for a request local used with no request running. */
+type ScopeStore = { getStore(): RequestScopeView | undefined };
+
+/** @internal The error for a request local or background work with no request running. */
 export function outsideRequestError(caller: string): Error {
   return new Error(
     `${caller} ran outside a request. Requests begin when Void receives an HTTP request, ` +
@@ -35,18 +42,21 @@ export function outsideRequestError(caller: string): Error {
   );
 }
 
-/** @internal This request's resources, or `undefined` outside a request. */
-export function currentRequestResources(): RequestResources | undefined {
-  return (globalThis as { [REQUEST_SCOPE_SYMBOL]?: ScopeStore })[REQUEST_SCOPE_SYMBOL]?.getStore()
-    ?.resources;
+function currentScope(): RequestScopeView | undefined {
+  return (globalThis as { [REQUEST_SCOPE_SYMBOL]?: ScopeStore })[REQUEST_SCOPE_SYMBOL]?.getStore();
 }
 
-function requireResources(caller: string): RequestResources {
-  const resources = currentRequestResources();
-  if (!resources) {
+/** @internal This request's resources, or `undefined` outside a request. */
+export function currentRequestResources(): RequestResources | undefined {
+  return currentScope()?.resources;
+}
+
+function requireScope(caller: string): RequestScopeView {
+  const scope = currentScope();
+  if (!scope) {
     throw outsideRequestError(caller);
   }
-  return resources;
+  return scope;
 }
 
 /** @internal Read `key` from a request's resources, creating it with `init` on first use. */
@@ -68,11 +78,20 @@ export function readRequestResource<T>(
 export function requestLocal<T>(init: () => T): RequestLocal<T> {
   const local: RequestLocal<T> = {
     get() {
-      return readRequestResource(requireResources('requestLocal.get()'), local, init);
+      return readRequestResource(requireScope('requestLocal.get()').resources, local, init);
     },
     set(value) {
-      requireResources('requestLocal.set()').set(local, value);
+      requireScope('requestLocal.set()').resources.set(local, value);
     },
   };
   return local;
+}
+
+/**
+ * Keep this request's invocation alive until `promise` settles, without delaying the response.
+ * The work starts when you create the promise. A rejection is logged, not thrown. Works in any
+ * code that runs during a request. Throws outside a request.
+ */
+export function waitUntil(promise: Promise<unknown>): void {
+  requireScope('waitUntil()').waitUntil(promise);
 }

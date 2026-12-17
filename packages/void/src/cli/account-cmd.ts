@@ -13,13 +13,22 @@ export async function runAccountCommand(root: string, args: AccountArgs): Promis
       return import('./auth-link.ts').then(({ runAuthLink }) =>
         runAuthLink(root, args.connectionId),
       );
-    case 'logout':
-      if (removeToken(root)) {
-        printSuccess('Logged out.');
+    case 'logout': {
+      if (args.everywhere) {
+        const token = getToken(root);
+        if (!token) {
+          log.error('Not logged in. Run `void account login` first.');
+          process.exit(1);
+        }
+        await new PlatformClient(token, { root }).signOutEverywhere();
+      }
+      if (removeToken(root) || args.everywhere) {
+        printSuccess(args.everywhere ? 'Signed out everywhere.' : 'Logged out.');
       } else {
         log.info('Not logged in.');
       }
       return;
+    }
     case 'whoami': {
       const token = getToken(root);
       if (!token) {

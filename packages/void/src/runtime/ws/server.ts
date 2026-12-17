@@ -6,6 +6,7 @@ import { FORWARDED_SESSION_HEADER, requestSessionCookies } from '../auth/respons
 import { withAuthState } from '../auth/state.ts';
 import { withRuntimeEnv } from '../env/runtime.ts';
 import type { CloudEnv } from '../handler/index.ts';
+import { HEARTBEAT_PING, HEARTBEAT_PONG } from './heartbeat.ts';
 import type {
   AnyWebSocketDefinition,
   RoomActionContext,
@@ -376,30 +377,42 @@ export function createWebSocketDurableObject(
       // Every other method stays `#`-private so it never joins that RPC surface.
       super(state, env);
       this.state = state;
+      // connect() pings to find a half-open socket. The runtime answers without waking the
+      // room, so neither onMessage nor the client schema ever sees the ping.
+      state.setWebSocketAutoResponse(
+        new WebSocketRequestResponsePair(HEARTBEAT_PING, HEARTBEAT_PONG),
+      );
     }
 
     fetch(request: Request): Promise<Response> {
-      return withRuntimeEnv(this.env, () => this.#handleFetch(request));
+      return withRuntimeEnv(this.env, () => this.#handleFetch(request), this.state);
     }
 
     async __voidRoomAction(request: RoomActionRequest): Promise<unknown> {
-      return withRuntimeEnv(this.env, () => {
-        const actions = definition.__kind === 'room' ? definition.actions : undefined;
-        const action =
-          actions && Object.hasOwn(actions, request.name) ? actions[request.name] : undefined;
-        if (typeof action !== 'function') {
-          throw new Error(`ws: Unknown room action "${request.name}".`);
-        }
-        const context: RoomActionContext = {
-          id: request.id,
-          params: request.params,
-          env: this.env as CloudEnv['Bindings'],
-          storage: this.state.storage,
-          room: createRoomController<unknown>(this.state, definition.messages.server),
-        };
-        const handler = action as (context: RoomActionContext, ...args: Array<unknown>) => unknown;
-        return handler(context, ...request.args);
-      });
+      return withRuntimeEnv(
+        this.env,
+        () => {
+          const actions = definition.__kind === 'room' ? definition.actions : undefined;
+          const action =
+            actions && Object.hasOwn(actions, request.name) ? actions[request.name] : undefined;
+          if (typeof action !== 'function') {
+            throw new Error(`ws: Unknown room action "${request.name}".`);
+          }
+          const context: RoomActionContext = {
+            id: request.id,
+            params: request.params,
+            env: this.env as CloudEnv['Bindings'],
+            storage: this.state.storage,
+            room: createRoomController<unknown>(this.state, definition.messages.server),
+          };
+          const handler = action as (
+            context: RoomActionContext,
+            ...args: Array<unknown>
+          ) => unknown;
+          return handler(context, ...request.args);
+        },
+        this.state,
+      );
     }
 
     #context(
@@ -480,7 +493,11 @@ export function createWebSocketDurableObject(
       webSocket: WebSocket,
       message: string | ArrayBuffer | ArrayBufferView,
     ): Promise<void> {
-      return withRuntimeEnv(this.env, () => this.#handleWebSocketMessage(webSocket, message));
+      return withRuntimeEnv(
+        this.env,
+        () => this.#handleWebSocketMessage(webSocket, message),
+        this.state,
+      );
     }
 
     async #handleWebSocketMessage(
@@ -517,8 +534,10 @@ export function createWebSocketDurableObject(
       reason: string,
       wasClean: boolean,
     ): Promise<void> {
-      return withRuntimeEnv(this.env, () =>
-        this.#handleWebSocketClose(webSocket, code, reason, wasClean),
+      return withRuntimeEnv(
+        this.env,
+        () => this.#handleWebSocketClose(webSocket, code, reason, wasClean),
+        this.state,
       );
     }
 

@@ -470,6 +470,7 @@ export type InterruptedWorkerCutover = Readonly<{
 
 export type PlatformHealthCheckContext = Readonly<{
   accountName: string;
+  onProgress?: (message: string) => void;
   accessProtected?: boolean;
   workers: ReadonlyArray<string>;
   resumeCommand?: string;

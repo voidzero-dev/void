@@ -1,4 +1,4 @@
-import { backoff } from './client-connection.ts';
+import { reconnectDelay } from '../reconnect.ts';
 import type { LiveClientConnection } from './client-connection.ts';
 import type {
   LiveClientEvent,
@@ -510,7 +510,7 @@ export class LiveClientSubscriptions {
         this.retryNow();
         return;
       }
-      const delay = backoff(this.options.retryDelay, this.retryAttempt);
+      const delay = reconnectDelay(this.options.retryDelay, this.retryAttempt);
       this.retryAttempt += 1;
       this.retry = { at: Date.now() + delay, timer: setTimeout(() => this.retryNow(), delay) };
     }

@@ -15,6 +15,7 @@ Choose the relevant page under that docs root.
   Use `guide/pages-routing/` for Void Pages or `integrations/frameworks/` for framework integrations.
 - Use `reference/api.md` for public `void` and `@void/*` imports and `reference/config.md`
   for authored settings. Feature guides live under `guide/`.
+- For live updates, read `guide/live.md`. Use `connectLiveStream()`'s `onStatus` for the shared stream and `subscribe()`'s `onStatus` for one topic.
 - For static files and Worker routing on Cloudflare, see `guide/edge/static-assets.md`.
   Void can serve copied public files directly. Use middleware or a route when server code must run.
 - For tests, read `guide/testing.md`. Import `createTestEnv()` from `void/testing` for functions
@@ -25,6 +26,8 @@ Choose the relevant page under that docs root.
   `app.env` again after each reset. Void doesn't migrate or reset external databases.
 - For per-request state, read `guide/request-state.md`. Use `requestLocal()` from `void`, not
   `authContext` or a new `AsyncLocalStorage`.
+- For work a response shouldn't wait for, use `waitUntil()` from `void`, which works on every
+  target and in tests. See `guide/server-routing.md#background-work`.
 - For a Content Security Policy, set `csp` in `void.config.ts` and pass `useNonce()` to inline
   `<style>` or `<script>` tags in components. See `guide/pages-routing/content-security-policy.md`.
 - Find the command group in `reference/cli.md` and read its page for syntax and target.

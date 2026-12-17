@@ -14,11 +14,12 @@ void platform user list [--search <text>] [--page <n>] [--limit <n>]
 void platform user show <id>
 ```
 
-Use the same ID to change a platform role or plan, suspend or restore the account, or delete it:
+Use the same ID to change a platform role or plan, sign the user out everywhere, suspend or restore the account, or delete it:
 
 ```sh
 void platform user role <id> <admin|user> [--plan | --yes]
 void platform user plan <id> <plan-id>
+void platform user sign-out <id>
 void platform user suspend <id> [--reason <text>]
 void platform user restore <id>
 void platform user delete <id>
@@ -29,6 +30,10 @@ command previews the role change and asks for confirmation. After a promotion,
 the user can sign in to the admin dashboard or run `void platform auth login`.
 Removing administrator access ends existing dashboard admin and operator sessions
 for that account. The user can still use their apps and ordinary account session.
+
+`sign-out` ends every login session of the account: browsers, CLI logins, connected apps
+and administrator sessions. The user can sign in again. Project deploy tokens keep working.
+The admin dashboard has the same action under **Sessions** on the user's page.
 
 Changing a user's plan updates their resource limits and their projects' [AI Gateway logging default](#ai-gateway-logging). An administrator suspension stays in effect. The command updates AI logging for up to 100 projects per run; if it reports unfinished work, repeat the same command to continue.
 
@@ -190,6 +195,8 @@ void platform signup disallow identity <connection-id> <subject>
 ```
 
 Connection IDs are shown by `void platform config auth list`. Identity subjects match exactly and case-sensitively; wildcards, email inference, and account linking are not applied. The login method's domain or group restrictions must still pass, and a newly admitted account has the ordinary user role. Under invited/allowlisted signup, an empty allowlist blocks new accounts. Under company-approved signup, explicit grants admit people in addition to the company rules.
+
+Entries also decide who keeps access. At each sign-in Void checks the account again: GitHub entries match its GitHub username or that of any GitHub login linked to it, email entries its saved email, and identity entries any login linked to it. `disallow` refuses an account at its next sign-in once no other entry or company rule admits it. Void then ends its sessions and revokes the project deploy tokens it created. Administrators are not checked. The `restrict` and `disallow` previews list the accounts the change would refuse in `refusedAtNextSignIn`, and `show` lists the accounts the saved rules already refuse, such as ones that joined while signup was open. [Removing someone's access](/guide/platform/administration/access#removing-someone-s-access)
 
 ## Invitations {#operator-invitations}
 

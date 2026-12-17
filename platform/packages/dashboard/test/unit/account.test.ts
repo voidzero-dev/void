@@ -14,13 +14,13 @@ const accountPage = new Hono().get('/account', async (context) =>
   context.json(await loader(context as never)),
 );
 
-function submit(origin = 'https://dashboard.example.com') {
+function submit(origin = 'https://dashboard.example.com', body = 'connectionId=company') {
   return app.request(
     'https://dashboard.example.com/account',
     {
       method: 'POST',
       headers: { Origin: origin, 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: 'connectionId=company',
+      body,
     },
     { API_URL: 'https://api.example.com' },
   );
@@ -153,5 +153,44 @@ describe('account linking error responses', () => {
     const response = await submit();
     expect(response.status).toBe(303);
     expect(response.headers.get('Location')).toBe(url);
+  });
+});
+
+describe('sign out everywhere', () => {
+  const intent = 'intent=sign-out-everywhere';
+
+  it('ends every session through the API, then clears this browser', async () => {
+    const fetchMock = vi.fn(async () => Response.json({ ok: true }));
+    vi.stubGlobal('fetch', fetchMock);
+    const response = await submit(undefined, intent);
+    expect(response.status).toBe(303);
+    expect(response.headers.get('Location')).toBe('/login');
+    expect(response.headers.get('Set-Cookie')).toContain('void_token=;');
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe('https://api.example.com/me/sessions/revoke');
+    expect(init.method).toBe('POST');
+  });
+
+  it('keeps the browser signed in when the API refuses', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        Response.json(
+          { error: 'session_required', message: 'Sign in again to sign out everywhere.' },
+          { status: 401 },
+        ),
+      ),
+    );
+    const response = await submit(undefined, intent);
+    expect(response.status).toBe(401);
+    expect(response.headers.get('Set-Cookie')).toBeNull();
+    expect(await response.text()).toBe('Sign in again to sign out everywhere.');
+  });
+
+  it('refuses a cross-site request without contacting the API', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    expect((await submit('https://attacker.example.com', intent)).status).toBe(403);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

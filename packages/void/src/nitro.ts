@@ -53,18 +53,32 @@ function nitroModuleId(path: string): string {
 function requestScopePluginSource(): string {
   return `import { getRuntimeEnv, withFrameworkRequest } from ${JSON.stringify(envModuleFile)};
 
+// The request's own waitUntil, which Nitro's Cloudflare entry keeps alive with the Worker's ctx.
+// Node servers may have none; their process keeps the work running.
+const waitUntilHost = (value) => (typeof value?.waitUntil === "function" ? value : undefined);
+
 export default function voidRequestScope(nitroApp) {
   // Nitro's Cloudflare entry and dev plugins keep the env here; a dev plugin may first set a
   // promise of it.
   if (nitroApp.h3App) {
     const handler = nitroApp.h3App.handler;
+    // Nitro 2 passes its fetch context, waitUntil included, on the Node request shim.
     nitroApp.h3App.handler = async (event) =>
-      withFrameworkRequest(await globalThis.__env__, () => handler.call(nitroApp.h3App, event));
+      withFrameworkRequest(
+        await globalThis.__env__,
+        () => handler.call(nitroApp.h3App, event),
+        waitUntilHost(event?.node?.req?.__unenv__),
+      );
   } else {
-    // Nitro 3 exposes fetch directly instead of the H3 v1 handler.
+    // Nitro 3 exposes fetch directly instead of the H3 v1 handler, and srvx puts waitUntil on
+    // the request.
     const fetch = nitroApp.fetch;
     nitroApp.fetch = async (...args) =>
-      withFrameworkRequest((await globalThis.__env__) ?? getRuntimeEnv(), () => fetch.apply(nitroApp, args));
+      withFrameworkRequest(
+        (await globalThis.__env__) ?? getRuntimeEnv(),
+        () => fetch.apply(nitroApp, args),
+        waitUntilHost(args[0]),
+      );
   }
 }
 `;

@@ -27,6 +27,7 @@ import {
   listOperatorUsers,
   restoreOperatorUser,
   setOperatorProjectBrowserRate,
+  signOutOperatorUser,
   suspendOperatorUser,
   transferOperatorProjectOwner,
 } from './tenant-service.ts';
@@ -85,6 +86,10 @@ tenantRoutes.post('/users/:id/suspend', async (context) => {
       dryRun(body),
     ),
   );
+});
+tenantRoutes.post('/users/:id/sign-out', async (context) => {
+  const body = await readBody(context);
+  return context.json(await signOutOperatorUser(context, context.req.param('id'), dryRun(body)));
 });
 tenantRoutes.post('/users/:id/restore', async (context) => {
   const body = await readBody(context);

@@ -47,7 +47,7 @@ jobs:
       - run: vp run check:types
 
   test:
-    name: test (${{ matrix.os }}, ${{ matrix.shard }})
+    name: test (${{ matrix.os }}, ${{ matrix.shard }}${{ matrix.unitShard && format(' {0}', matrix.unitShard) || '' }})
     runs-on: ${{ matrix.os == 'ubuntu-latest' && github.repository == 'voidzero-dev/void' && 'blacksmith-4vcpu-ubuntu-2404' || matrix.os }}
     permissions:
       contents: read
@@ -62,17 +62,27 @@ jobs:
         os: [ubuntu-latest]
         shard: [unit, '1/2', '2/2']
         # Windows uses one integration worker per runner to reduce browser socket pressure.
-        # Spread the slow Windows browser builds across six independent runners.
+        # Split unit tests separately so unit jobs skip browser installation.
         include: >-
           ${{ ((github.event_name == 'push' || contains(github.event.pull_request.labels.*.name, 'test: windows')) && !inputs.skip_windows) &&
             fromJSON('[
-              {"os":"windows-latest","shard":"unit"},
-              {"os":"windows-latest","shard":"1/6"},
-              {"os":"windows-latest","shard":"2/6"},
-              {"os":"windows-latest","shard":"3/6"},
-              {"os":"windows-latest","shard":"4/6"},
-              {"os":"windows-latest","shard":"5/6"},
-              {"os":"windows-latest","shard":"6/6"}
+              {"os":"windows-latest","shard":"unit","unitShard":"1/3"},
+              {"os":"windows-latest","shard":"unit","unitShard":"2/3"},
+              {"os":"windows-latest","shard":"unit","unitShard":"3/3"},
+              {"os":"windows-latest","shard":"1/14"},
+              {"os":"windows-latest","shard":"2/14"},
+              {"os":"windows-latest","shard":"3/14"},
+              {"os":"windows-latest","shard":"4/14"},
+              {"os":"windows-latest","shard":"5/14"},
+              {"os":"windows-latest","shard":"6/14"},
+              {"os":"windows-latest","shard":"7/14"},
+              {"os":"windows-latest","shard":"8/14"},
+              {"os":"windows-latest","shard":"9/14"},
+              {"os":"windows-latest","shard":"10/14"},
+              {"os":"windows-latest","shard":"11/14"},
+              {"os":"windows-latest","shard":"12/14"},
+              {"os":"windows-latest","shard":"13/14"},
+              {"os":"windows-latest","shard":"14/14"}
             ]') || fromJSON('[]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -88,7 +98,7 @@ jobs:
       - run: vp run build:core
         if: ${{ matrix.shard == 'unit' }}
 
-      - run: vp test run --project unit --project unit-pglite --project cli-unit
+      - run: vp test run --project unit --project unit-pglite --project cli-unit ${{ matrix.unitShard && format('--shard={0}', matrix.unitShard) || '' }}
         if: ${{ matrix.shard == 'unit' }}
 
       - run: vp run build
