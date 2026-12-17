@@ -195,7 +195,7 @@ describe('admin security pages', () => {
           .select()
           .from(projectAuditEvents)
           .where(eq(projectAuditEvents.project_id, project.id))
-          .orderBy(projectAuditEvents.created_at, projectAuditEvents.id)
+          .orderBy(projectAuditEvents.created_at, projectAuditEvents.seq)
       ).map((event) => ({
         action: event.action,
         actor: [event.actor_kind, event.actor_user_id, event.actor_role],
