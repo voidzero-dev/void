@@ -25,13 +25,17 @@ async function setupProject(opts: {
   if (opts.pkg) {
     await writeFile(join(TMP, 'package.json'), JSON.stringify(opts.pkg));
   }
-  for (const dir of opts.dirs ?? []) {
-    await mkdir(join(TMP, dir), { recursive: true });
-  }
-  for (const [name, content] of Object.entries(opts.files ?? {})) {
-    await mkdir(join(TMP, name, '..'), { recursive: true });
-    await writeFile(join(TMP, name), content);
-  }
+  await Promise.all(
+    (opts.dirs ?? []).map(async (dir) => {
+      await mkdir(join(TMP, dir), { recursive: true });
+    }),
+  );
+  await Promise.all(
+    Object.entries(opts.files ?? {}).map(async ([name, content]) => {
+      await mkdir(join(TMP, name, '..'), { recursive: true });
+      await writeFile(join(TMP, name), content);
+    }),
+  );
   return TMP;
 }
 
@@ -372,8 +376,8 @@ describe('findBackendSources', () => {
     ]);
   });
 
-  it('deploys a Worker for an RPC-only app with a custom source directory', () => {
-    const root = setupProject({
+  it('deploys a Worker for an RPC-only app with a custom source directory', async () => {
+    const root = await setupProject({
       files: {
         'void.config.ts': 'export default { sourceDir: "src" }',
         'src/worker.exports.mts': 'export class Greeting {}',

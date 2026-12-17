@@ -143,9 +143,11 @@ describe('routingPlugin', () => {
     await mkdir(join(root, 'src', 'pages', 'admin'), { recursive: true });
     await mkdir(join(root, 'src', 'routes'), { recursive: true });
     await writeFile(join(root, 'pages', '_middleware.ts'), 'export {};');
-    for (const name of ['_middleware.dev.ts', '_middleware.tsx', '__root.tsx']) {
-      await writeFile(join(root, 'src', 'routes', name), 'export {};');
-    }
+    await Promise.all(
+      ['_middleware.dev.ts', '_middleware.tsx', '__root.tsx'].map(async (name) => {
+        await writeFile(join(root, 'src', 'routes', name), 'export {};');
+      }),
+    );
     const plugin = createRoutingPlugin(root, { isAuthEnabled: () => false });
     resolveConfig(plugin, 'build');
     const warn = vi.fn();
@@ -174,25 +176,25 @@ describe('routingPlugin', () => {
     ['export default {};', /default Worker export/],
     ['export { App as default } from "./app";', /default Worker export/],
     ['export * from "./app";', /list each named export/],
-  ])('rejects ambiguous Worker exports in %s', (source, message) => {
-    const root = createTempRoot();
-    writeFileSync(join(root, 'worker.exports.js'), source);
+  ])('rejects ambiguous Worker exports in %s', async (source, message) => {
+    const root = await createTempRoot();
+    await writeFile(join(root, 'worker.exports.js'), source);
     expect(() => createRoutingPlugin(root, { isAuthEnabled: () => false })).toThrow(message);
   });
 
-  it('names both files if the Worker exports convention is ambiguous', () => {
-    const root = createTempRoot();
-    writeFileSync(join(root, 'worker.exports.ts'), 'export class A {}');
-    writeFileSync(join(root, 'worker.exports.mjs'), 'export class B {}');
+  it('names both files if the Worker exports convention is ambiguous', async () => {
+    const root = await createTempRoot();
+    await writeFile(join(root, 'worker.exports.ts'), 'export class A {}');
+    await writeFile(join(root, 'worker.exports.mjs'), 'export class B {}');
     expect(() => createRoutingPlugin(root, { isAuthEnabled: () => false })).toThrow(
       /worker.exports.ts.*worker.exports.mjs/,
     );
   });
 
   it('rejects a Worker export that a generated class would shadow', async () => {
-    const root = createTempRoot();
-    writeFileSync(join(root, 'routes/chat.ws.ts'), 'export default {};');
-    writeFileSync(join(root, 'worker.exports.ts'), 'export class ChatWs {}');
+    const root = await createTempRoot();
+    await writeFile(join(root, 'routes/chat.ws.ts'), 'export default {};');
+    await writeFile(join(root, 'worker.exports.ts'), 'export class ChatWs {}');
     const plugin = createRoutingPlugin(root, { isAuthEnabled: () => false });
     resolveConfig(plugin, 'build');
     await expect(runBuildStart(plugin)).rejects.toThrow('Void already exports ChatWs');
@@ -954,9 +956,11 @@ describe('routingPlugin', () => {
       );
       await writeFile(routePath, 'export const GET = () => new Response("updated");');
       await emit('change', routePath);
-      for (const { path, content } of outputs) {
-        expect(await readFile(path, 'utf8')).toBe(content);
-      }
+      await Promise.all(
+        outputs.map(async ({ path, content }) => {
+          expect(await readFile(path, 'utf8')).toBe(content);
+        }),
+      );
       expect(invalidated).toEqual(['virtual:void-routes']);
       await emit('change', routePath);
       expect(invalidated).toEqual(['virtual:void-routes']);
@@ -1416,11 +1420,13 @@ describe('routingPlugin native asset Worker bypass', () => {
     const source = join(root, 'public');
     const output = join(root, 'dist/client');
     await mkdir(source);
-    for (const dir of [source, output]) {
-      await writeFile(join(dir, 'favicon.ico'), 'icon');
-      await writeFile(join(dir, '.assetsignore'), 'ignored.txt');
-      await writeFile(join(dir, 'ignored.txt'), 'ignored');
-    }
+    await Promise.all(
+      [source, output].map(async (dir) => {
+        await writeFile(join(dir, 'favicon.ico'), 'icon');
+        await writeFile(join(dir, '.assetsignore'), 'ignored.txt');
+        await writeFile(join(dir, 'ignored.txt'), 'ignored');
+      }),
+    );
     await writeFile(join(source, 'robots.txt'), 'not copied yet');
     await writeFile(join(output, 'stale.txt'), 'old');
     expect(await runClientBuild(root)).toEqual(['/**', '!/' + CHUNK, '!/favicon.ico']);
@@ -1438,9 +1444,11 @@ describe('routingPlugin native asset Worker bypass', () => {
     async (revalidate) => {
       const root = await createBuildRoot();
       await mkdir(join(root, 'public'));
-      for (const dir of ['public', 'dist/client']) {
-        await writeFile(join(root, dir, 'favicon.ico'), 'icon');
-      }
+      await Promise.all(
+        ['public', 'dist/client'].map(async (dir) => {
+          await writeFile(join(root, dir, 'favicon.ico'), 'icon');
+        }),
+      );
       expect(await runClientBuild(root, { routing: { revalidate } })).not.toContain(
         '!/favicon.ico',
       );
@@ -1572,20 +1580,22 @@ describe('routingPlugin native asset Worker bypass', () => {
     async function createPagesRoot(output = 'static'): Promise<string> {
       const root = await createBuildRoot({ route: false });
       const page = 'export default () => null;\n';
-      for (const [file, source] of Object.entries({
-        'void.json': JSON.stringify({ output }),
-        'pages/index.tsx': page,
-        'pages/about.tsx': page,
-        'pages/products.tsx': page,
-        'pages/products.server.ts': 'export const loader = () => ({});\n',
-        'pages/contact.tsx': page,
-        'pages/contact.server.ts': 'export const action = () => ({});\n',
-        'pages/items/[id].tsx': page,
-        'routes/api/hello.ts': 'export const GET = () => "hi";\n',
-      })) {
-        await mkdir(dirname(join(root, file)), { recursive: true });
-        await writeFile(join(root, file), source);
-      }
+      await Promise.all(
+        Object.entries({
+          'void.json': JSON.stringify({ output }),
+          'pages/index.tsx': page,
+          'pages/about.tsx': page,
+          'pages/products.tsx': page,
+          'pages/products.server.ts': 'export const loader = () => ({});\n',
+          'pages/contact.tsx': page,
+          'pages/contact.server.ts': 'export const action = () => ({});\n',
+          'pages/items/[id].tsx': page,
+          'routes/api/hello.ts': 'export const GET = () => "hi";\n',
+        }).map(async ([file, source]) => {
+          await mkdir(dirname(join(root, file)), { recursive: true });
+          await writeFile(join(root, file), source);
+        }),
+      );
       return root;
     }
 

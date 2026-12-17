@@ -1,7 +1,7 @@
-import { execFileSync } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it, onTestFinished } from 'vite-plus/test';
+import { execFileAsync } from '../../../../test/child-process.ts';
 import {
   createIsolatedPlayground,
   killChild,
@@ -12,12 +12,12 @@ import {
 it.each(['dev', 'preview'])(
   'calls a named Worker export alongside generated routes in %s',
   async (script) => {
-    const fixture = createIsolatedPlayground(
+    const fixture = await createIsolatedPlayground(
       join(import.meta.dirname, '../../../..'),
       'playground/websockets',
     );
     onTestFinished(() => fixture.cleanup());
-    writeFileSync(
+    await writeFile(
       join(fixture.root, 'service.ts'),
       `
     import { WorkerEntrypoint } from 'cloudflare:workers';
@@ -26,11 +26,11 @@ it.each(['dev', 'preview'])(
     }
   `,
     );
-    writeFileSync(
+    await writeFile(
       join(fixture.root, 'worker.exports.ts'),
       "export { Greeting as Welcome } from './service';",
     );
-    writeFileSync(
+    await writeFile(
       join(fixture.root, 'routes/greet.ts'),
       `
     import { defineHandler } from 'void';
@@ -38,7 +38,7 @@ it.each(['dev', 'preview'])(
   `,
     );
     if (script === 'preview') {
-      execFileSync('vp', ['run', 'build'], { cwd: fixture.root, stdio: 'pipe' });
+      await execFileAsync('vp', ['run', 'build'], { cwd: fixture.root, stdio: 'pipe' });
     }
     const server = await startServer(
       (port) => spawnFixtureServer(fixture.root, script, port),
