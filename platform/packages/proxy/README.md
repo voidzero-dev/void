@@ -32,17 +32,35 @@ Project requests use these authentication paths:
 | Path            | When               | Auth                                                                                                                                                                                               |
 | --------------- | ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Service binding | Deployed Void apps | Project token (`aiToken`), checked against the project's accept floor; see [Project tokens](#project-tokens); requests use bare hosts (`https://ai-proxy`, `https://proxy`, `https://email-proxy`) |
-| HTTPS           | Local development  | `Authorization: Bearer <api-jwt>`                                                                                                                                                                  |
-| HTTPS           | Managed prerender  | Five-minute, project-scoped prerender JWT                                                                                                                                                          |
+| HTTPS           | Local development  | `Authorization: Bearer <session>`, a platform session (`void_s_…`) with deploy access to the project                                                                                               |
+| HTTPS           | Managed prerender  | `Authorization: Bearer <credential>`, a project credential (`void_p_…`) with the `bindings` scope                                                                                                  |
+
+The proxy cannot check a bearer itself: it holds no root key and no session
+store. Every bearer goes to the API's `POST /internal/authorize-proxy`, signed
+with `x-void-proxy-internal` over the exact request body. The API answers with
+a grant or a refusal `{ error, message }`, which the proxy relays with its
+status (401 `invalid-token` or `session-ended`; 403 `forbidden`,
+`credential-ended`, `build-inactive`, `parent-inactive`, `scope-missing`,
+`project-mismatch` or `company-identity-required`). If the route cannot be
+reached or answers anything else, the proxy fails closed with 503
+`authorization-unavailable`.
+
+HTTPS callers must send `Authorization: Bearer`. A request to a public hostname
+without it gets 401 unread, and the bearer is checked (without a project)
+before the body is read, so an invalid bearer never has its body buffered. The
+proxy's origin goes with every check and is the Cloudflare Access audience when
+the platform is protected; a `Cf-Access-Jwt-Assertion` header is forwarded.
 
 Project-scoped POST routes require `projectId` in the JSON body. The public
 `GET /health` route has no project body, and `/email/verify-receipt` checks a
-separate internal proof. Prerender JWTs are accepted only when their signed
-project claim exactly matches `projectId`; they are not valid at deployment or
-project-management APIs.
+separate internal proof. A credential grant names its project, and the proxy
+refuses any other `projectId` with 403 `project-mismatch`. A session is checked
+again with the `projectId` for deploy access; long streamed responses repeat
+that check as they deliver, so a removed member's stream ends. Credentials are
+not valid at deployment or project-management APIs, and one minted for a
+prerender stops working as soon as the build, session or credential it was
+issued under ends.
 
-HTTPS callers must send `Authorization: Bearer`; the proxy verifies it before
-reading the body, and a request to a public hostname without it gets 401 unread.
 Service-binding bodies are bounded before their project token is checked:
 control routes accept up to 1 MiB, while `/ai/run`, `/ai/provider`,
 `/ai/toMarkdown`, `/kv/put`, and R2 put routes accept up to 8 MiB. Email sends
@@ -50,21 +68,28 @@ retain their 8 MiB envelope limit and receipt verification accepts up to 2 KiB.
 A stalled body times out after five seconds; non-email routes return 413 for
 oversized bodies and 408 for timeouts.
 
+### Keys
+
+The proxy's `PLATFORM_PROXY_KEY` secret is `ProxyKeyring.serialize(root)`: the
+three keys the proxy needs (`proxy-token`, `proxy-internal`, `ai-usage`),
+each derived from the platform root (`JWT_SECRET`) by HKDF with its own salt
+and info. The root itself stays with the API, so a proxy compromise cannot
+mint sessions, credentials or other platform signatures.
+
 ### Project tokens
 
 Each deployed Worker holds its project token in the `__VOID_PROXY_TOKEN`
-binding. Both forms are derived from `JWT_SECRET`:
+binding:
 
 | Form          | Generation | Value                                                                                                                                                       |
 | ------------- | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Legacy        | 0          | base64url `HMAC-SHA256(JWT_SECRET, projectId)`                                                                                                              |
 | `<gen>.<mac>` | 1 and up   | `<mac>` = base64url `HMAC-SHA256(K, "void-proxy-token:" + projectId + ":" + gen)`, `K` = HKDF of `JWT_SECRET` (salt `void-proxy-token`, info `proxy-token`) |
+| Legacy        | 0          | base64url `HMAC-SHA256(JWT_SECRET, projectId)`, no longer issued                                                                                            |
 
 The ROUTING key `proxy-token:{projectId}` holds the project's accept floor,
 `{"gen": N}`. A token is accepted when its MAC is valid and its generation is at
-least `N`. A missing key means floor 0, so the legacy token is accepted.
-Deleting a project sets its floor above every issued generation, so none of
-its tokens work again. The
+least `N`, and never below 1. Deleting a project sets its floor above every
+issued generation, so none of its tokens work again. The
 `projectId` must be a generated project id, and the MAC is checked before the
 floor is read, so an invalid token never reads KV. A floor that cannot be read
 or does not parse fails closed with 503 `project token state unavailable`. Each
@@ -72,14 +97,21 @@ isolate caches a floor for 15 seconds and reads KV with `cacheTtl: 30`, so with
 KV propagation a raised floor rejects older tokens everywhere within about 105
 seconds.
 
+The proxy cannot check a legacy generation-0 token, because its MAC is under
+the root key. It forwards such a token to `authorize-proxy`, which accepts it
+only while the project's floor is unset and a token rotation is pending. A
+platform migration requests that rotation for every project that still has a
+generation-0 Worker, so these tokens stop working once each project rotates.
+This path will be removed on or after 2027-03-17.
+
 Service-binding auth and `/email/verify-receipt` use this check. `/revalidate`
 forwards the token, and the API checks it against the same floor.
 
 When the proxy calls a tenant Worker's `/__void/*` handler, it sends the token
 for the generation `resolve-worker` reports (`proxyTokenGen`): the generation
 recorded on the active deployment (`deployments.proxy_token_gen`), which is
-the token that Worker holds. When the API does not report one, it sends the
-token for the floor. It sends each call once. The Worker's own middleware runs
+the token that Worker holds. For a generation-0 Worker the API sends the token
+itself (`proxyToken`). It sends each call once. The Worker's own middleware runs
 before its `/__void/*` handler checks the token, so a 403
 `{"error":"unauthorized"}` is returned to the caller and never replayed with
 another token. Cron fires and queue relays follow the same rule: each queue
@@ -91,10 +123,11 @@ commits, and while Cloudflare can still serve the Worker's previous version,
 calls to it get a clean 403: proxy calls fail, cron fires are dropped with
 `AUTH_DRIFT`, and queue batches are retried after 120 seconds.
 
-The proxy authenticates its own `resolve-worker`, `resolve-resource`, and
-`verify-prerender-build` calls with `x-void-proxy-internal`, an HMAC under a
-separate HKDF key (salt `void-proxy-internal`, info `proxy-internal`) bound to
-the route and project. That value never leaves the platform.
+The proxy authenticates its own `resolve-worker`, `resolve-resource` and
+`authorize-proxy` calls with `x-void-proxy-internal`, an HMAC under the
+`proxy-internal` key (salt `void-proxy-internal`, info `proxy-internal`) bound
+to the route and project, or for `authorize-proxy` to the whole request body.
+That value never leaves the platform.
 
 ## Endpoints
 
@@ -194,7 +227,9 @@ src/
   kv.ts           # KV remote access
   r2.ts           # R2 remote access
   email.ts        # Outbound /email/send
-  types.ts        # Env and JWT types
+  types.ts        # Env types
+  keyring.ts      # PLATFORM_PROXY_KEY parsing
+  authorize.ts    # Bearer and generation-0 checks through the API
 test/unit/
   proxy.test.ts
   dispatch.test.ts
@@ -207,17 +242,17 @@ test/unit/
 
 ## Bindings
 
-| Binding                | Type               | Purpose                                                |
-| ---------------------- | ------------------ | ------------------------------------------------------ |
-| `AI`                   | Workers AI         | Real inference binding                                 |
-| `API`                  | Service binding    | Internal API calls (`revalidate`, resource resolution) |
-| `DISPATCH`             | Dispatch namespace | Fast path to deployed user workers                     |
-| `ROUTING`              | KV                 | AI limit and logging keys, platform disabled marker    |
-| `SEND_EMAIL`           | send_email         | Account-level outbound mail                            |
-| `JWT_SECRET`           | Secret             | HMAC/JWT verification                                  |
-| `EMAIL_SIGNING_SECRET` | Secret             | Email request proofs, credential leases, and receipts  |
-| `CF_ACCOUNT_ID`        | Secret             | Cloudflare account ID                                  |
-| `CF_API_TOKEN`         | Secret             | Fallback REST API access                               |
+| Binding                | Type               | Purpose                                                      |
+| ---------------------- | ------------------ | ------------------------------------------------------------ |
+| `AI`                   | Workers AI         | Real inference binding                                       |
+| `API`                  | Service binding    | Internal API calls (`revalidate`, resource resolution)       |
+| `DISPATCH`             | Dispatch namespace | Fast path to deployed user workers                           |
+| `ROUTING`              | KV                 | AI limit and logging keys, platform disabled marker          |
+| `SEND_EMAIL`           | send_email         | Account-level outbound mail                                  |
+| `PLATFORM_PROXY_KEY`   | Secret             | Proxy keys derived from the platform root; see [Keys](#keys) |
+| `EMAIL_SIGNING_SECRET` | Secret             | Email request proofs, credential leases, and receipts        |
+| `CF_ACCOUNT_ID`        | Secret             | Cloudflare account ID                                        |
+| `CF_API_TOKEN`         | Secret             | Fallback REST API access                                     |
 
 | Var                   | Purpose                                                   |
 | --------------------- | --------------------------------------------------------- |

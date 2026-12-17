@@ -1,5 +1,6 @@
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { ProxyKeyring } from '@void/platform/platform-key';
 import { deriveAiUsageTag } from '@voidcloud/api/proxy-token';
 import { rolldown } from 'rolldown';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
@@ -17,7 +18,8 @@ type LocalKV = {
 
 const PROJECT_ID = 'proj_abc123def456';
 const BLOCKED_PROJECT_ID = 'proj_blocked12345';
-const JWT_SECRET = 'workers-ai-test-secret';
+const ROOT = 'workers-ai-test-secret';
+const PLATFORM_PROXY_KEY = await ProxyKeyring.serialize(ROOT);
 
 let runtime: LocalRuntime;
 
@@ -105,7 +107,7 @@ beforeAll(async () => {
         name,
         script: entry.code,
         bindings: {
-          JWT_SECRET,
+          PLATFORM_PROXY_KEY,
           ...(capabilities ? { PLATFORM_CAPABILITIES: capabilities } : {}),
         },
         kvNamespaces: { ROUTING: 'routing' },
@@ -168,7 +170,7 @@ describe('Workers AI proxy entrypoint over RPC', () => {
     // its own project.
     expect(body.options.gateway).toEqual({
       id: 'void',
-      metadata: { projectId: await deriveAiUsageTag(JWT_SECRET, PROJECT_ID) },
+      metadata: { projectId: await deriveAiUsageTag(ProxyKeyring.fromRoot(ROOT), PROJECT_ID) },
       cacheKey: `${PROJECT_ID}:k`,
     });
   });

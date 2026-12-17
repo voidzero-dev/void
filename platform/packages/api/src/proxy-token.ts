@@ -1,20 +1,24 @@
+import { PlatformKey, signWithProxyKey, verifyWithProxyKey } from '@void/platform/platform-key';
+import type { ProxyKeyring } from '@void/platform/platform-key';
 import { isProjectId } from './id.ts';
 
 /**
  * Tenant proxy tokens.
  *
- * A tenant Worker authenticates to the platform with `__VOID_PROXY_TOKEN`.
- * Two forms exist:
+ * A tenant Worker authenticates to the platform with `__VOID_PROXY_TOKEN`:
+ * `<gen>.<mac>`, where the MAC is HMAC-SHA256 under the proxy keyring's
+ * `proxy-token` key over the project id and the generation. Both the API
+ * (which derives the keyring from the root key) and the proxy (which holds
+ * only `PLATFORM_PROXY_KEY`) can sign and verify them.
  *
- * - legacy (generation 0): base64url(HMAC-SHA256(JWT_SECRET, projectId)),
- *   43 characters, the bytes `hmacSignState` produces;
- * - `<gen>.<mac>` (generation 1 and above): the MAC is HMAC-SHA256 under a
- *   key derived from JWT_SECRET with HKDF, over the project id and the
- *   generation. The dot keeps it apart from the 43-character legacy token.
+ * Generation 0 was base64url(HMAC-SHA256(root key, projectId)), 43 characters
+ * with no dot. Only the API holds the root key, so the proxy forwards such a
+ * token to the API (see `proxy-token-generation-zero.ts`), and nothing mints one
+ * any more.
  *
  * ROUTING `proxy-token:<projectId>` holds the accept floor `{"gen": F}`. A
  * token is accepted when its MAC is valid and its generation is at least F.
- * A missing key is floor 0, which accepts the legacy token.
+ * A missing key is floor 0.
  *
  * Every check runs `isProjectId` and the syntax check before any crypto, and
  * the MAC before any KV read, so a forged token never costs a KV read.
@@ -26,10 +30,11 @@ export function proxyTokenStateKey(projectId: string): string {
   return `${PROXY_TOKEN_STATE_KEY_PREFIX}${projectId}`;
 }
 
-/** Accept floor. Generation 0 accepts the legacy token. */
+/** Accept floor. */
 export type ProxyTokenState = Readonly<{ gen: number }>;
 
-export const LEGACY_PROXY_TOKEN_STATE: ProxyTokenState = Object.freeze({ gen: 0 });
+/** The floor of a project that never had one written. */
+export const MISSING_PROXY_TOKEN_STATE: ProxyTokenState = Object.freeze({ gen: 0 });
 
 /** KV `cacheTtl` for floor reads on request paths (the KV minimum). */
 export const PROXY_TOKEN_KV_CACHE_TTL_SECONDS = 30;
@@ -56,7 +61,7 @@ function isStateGeneration(gen: unknown): gen is number {
 /** Missing state is floor 0. Anything other than `{"gen": <safe integer >= 0>}` throws. */
 export function parseProxyTokenState(raw: string | null | undefined): ProxyTokenState {
   if (raw === null || raw === undefined) {
-    return LEGACY_PROXY_TOKEN_STATE;
+    return MISSING_PROXY_TOKEN_STATE;
   }
   let value: unknown;
   try {
@@ -83,8 +88,7 @@ export function serializeProxyTokenState(state: ProxyTokenState): string {
 
 /**
  * The floor a deleted project keeps. Issued generations are a Postgres
- * `integer`, far below it, so no token is accepted. Deleting the key instead
- * would bring back floor 0 and the legacy token.
+ * `integer`, far below it, so no token is accepted.
  */
 export const CLOSED_PROXY_TOKEN_STATE = serializeProxyTokenState({
   gen: Number.MAX_SAFE_INTEGER - 1,
@@ -94,144 +98,48 @@ export function isAcceptedGeneration(state: ProxyTokenState, gen: number): boole
   return gen >= state.gen;
 }
 
-// --- Keys ---
-
-const encoder = new TextEncoder();
-
-const legacyKeys = new Map<string, Promise<CryptoKey>>();
-const proxyTokenKeys = new Map<string, Promise<CryptoKey>>();
-const proxyInternalKeys = new Map<string, Promise<CryptoKey>>();
-const aiUsageKeys = new Map<string, Promise<CryptoKey>>();
-const securityScanKeys = new Map<string, Promise<CryptoKey>>();
-
-function cachedKey(
-  cache: Map<string, Promise<CryptoKey>>,
-  secret: string,
-  create: () => Promise<CryptoKey>,
-): Promise<CryptoKey> {
-  let key = cache.get(secret);
-  if (!key) {
-    key = create();
-    cache.set(secret, key);
-    key.catch(() => cache.delete(secret));
-  }
-  return key;
-}
-
-function legacyKey(secret: string): Promise<CryptoKey> {
-  return cachedKey(legacyKeys, secret, () =>
-    crypto.subtle.importKey(
-      'raw',
-      encoder.encode(secret),
-      { name: 'HMAC', hash: 'SHA-256' },
-      false,
-      ['sign', 'verify'],
-    ),
-  );
-}
-
-async function hkdfHmacKey(secret: string, salt: string, info: string): Promise<CryptoKey> {
-  const base = await crypto.subtle.importKey('raw', encoder.encode(secret), 'HKDF', false, [
-    'deriveKey',
-  ]);
-  return crypto.subtle.deriveKey(
-    { name: 'HKDF', hash: 'SHA-256', salt: encoder.encode(salt), info: encoder.encode(info) },
-    base,
-    // Without `length`, WebCrypto derives a 64-byte (block size) HMAC key.
-    { name: 'HMAC', hash: 'SHA-256', length: 256 },
-    false,
-    ['sign', 'verify'],
-  );
-}
-
-// JWT_SECRET signs login JWTs, OAuth/link state and the legacy token as a raw
-// HMAC key. The keys below are HKDF outputs with their own salt and info,
-// so they differ from that raw key and from each other: a tenant token never
-// verifies as a proxy internal value, and neither verifies as any raw-key MAC.
-function proxyTokenKey(secret: string): Promise<CryptoKey> {
-  return cachedKey(proxyTokenKeys, secret, () =>
-    hkdfHmacKey(secret, 'void-proxy-token', 'proxy-token'),
-  );
-}
-
-function proxyInternalKey(secret: string): Promise<CryptoKey> {
-  return cachedKey(proxyInternalKeys, secret, () =>
-    hkdfHmacKey(secret, 'void-proxy-internal', 'proxy-internal'),
-  );
-}
-
-function aiUsageKey(secret: string): Promise<CryptoKey> {
-  return cachedKey(aiUsageKeys, secret, () => hkdfHmacKey(secret, 'void-ai-usage', 'ai-usage'));
-}
-
-function securityScanKey(secret: string): Promise<CryptoKey> {
-  return cachedKey(securityScanKeys, secret, () =>
-    hkdfHmacKey(secret, 'void-security-scan', 'security-scan'),
-  );
-}
-
 // --- Encoding ---
 
 const MAC = /^[A-Za-z0-9_-]{43}$/;
 const GENERATION_TOKEN = /^([1-9][0-9]{0,15})\.([A-Za-z0-9_-]{43})$/;
 
-function encodeBase64url(bytes: ArrayBuffer): string {
-  let binary = '';
-  for (const byte of new Uint8Array(bytes)) {
-    binary += String.fromCharCode(byte);
-  }
-  return btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
-}
-
-/** Only for values that already matched `MAC`. */
-function decodeMac(value: string): Uint8Array<ArrayBuffer> {
-  const binary = atob(`${value.replaceAll('-', '+').replaceAll('_', '/')}=`);
-  return Uint8Array.from(binary, (character) => character.charCodeAt(0));
-}
-
-async function sign(key: Promise<CryptoKey>, message: string): Promise<string> {
-  return encodeBase64url(await crypto.subtle.sign('HMAC', await key, encoder.encode(message)));
-}
-
-async function verify(key: Promise<CryptoKey>, message: string, mac: string): Promise<boolean> {
-  return crypto.subtle.verify('HMAC', await key, decodeMac(mac), encoder.encode(message));
-}
-
 function proxyTokenMessage(projectId: string, gen: number): string {
   return `void-proxy-token:${projectId}:${gen}`;
 }
 
+/**
+ * Whether `token` has the shape of a generation-0 token, which only the API can
+ * check. Remove on or after 2027-03-17, with `proxy-token-generation-zero.ts`.
+ */
+export function isGenerationZeroProxyToken(token: string): boolean {
+  return MAC.test(token);
+}
+
 // --- Tenant tokens ---
 
-/** Generation 0 is the legacy token. */
+/** The token for generation `gen`, which is at least 1. */
 export async function deriveProxyToken(
-  jwtSecret: string,
+  keyring: ProxyKeyring,
   projectId: string,
   gen: number,
 ): Promise<string> {
   if (!isProjectId(projectId)) {
     throw new Error('invalid project id');
   }
-  if (!Number.isSafeInteger(gen) || gen < 0) {
+  if (!Number.isSafeInteger(gen) || gen < 1) {
     throw new RangeError(`invalid proxy token generation: ${gen}`);
   }
-  if (gen === 0) {
-    return sign(legacyKey(jwtSecret), projectId);
-  }
-  return `${gen}.${await sign(proxyTokenKey(jwtSecret), proxyTokenMessage(projectId, gen))}`;
+  return `${gen}.${await signWithProxyKey(keyring, 'proxy-token', proxyTokenMessage(projectId, gen))}`;
 }
 
 /** The token's generation when its MAC is valid for `projectId`, else null. No I/O. */
 export async function proxyTokenGeneration(
-  jwtSecret: string,
+  keyring: ProxyKeyring,
   projectId: string,
   token: string,
 ): Promise<number | null> {
   if (!isProjectId(projectId)) {
     return null;
-  }
-  if (MAC.test(token)) {
-    return (await verify(legacyKey(jwtSecret), projectId, token)) ? 0 : null;
   }
   const match = GENERATION_TOKEN.exec(token);
   if (!match) {
@@ -241,7 +149,12 @@ export async function proxyTokenGeneration(
   if (!Number.isSafeInteger(gen)) {
     return null;
   }
-  const valid = await verify(proxyTokenKey(jwtSecret), proxyTokenMessage(projectId, gen), match[2]);
+  const valid = await verifyWithProxyKey(
+    keyring,
+    'proxy-token',
+    proxyTokenMessage(projectId, gen),
+    match[2],
+  );
   return valid ? gen : null;
 }
 
@@ -272,13 +185,13 @@ export async function readProxyTokenState(
  */
 export async function verifyProxyToken(
   input: Readonly<{
-    jwtSecret: string;
+    keyring: ProxyKeyring;
     projectId: string;
     token: string;
     readState: () => Promise<ProxyTokenState>;
   }>,
 ): Promise<boolean> {
-  const gen = await proxyTokenGeneration(input.jwtSecret, input.projectId, input.token);
+  const gen = await proxyTokenGeneration(input.keyring, input.projectId, input.token);
   if (gen === null) {
     return false;
   }
@@ -341,14 +254,10 @@ export function createProxyTokenStateCache(
 
 // --- Proxy-to-API metadata auth ---
 
-/** Header the proxy uses to authenticate itself to the API metadata routes. */
+/** Header the proxy uses to authenticate itself to the API's internal routes. */
 export const PROXY_INTERNAL_AUTH_HEADER = 'x-void-proxy-internal';
 
-export type ProxyInternalRoute =
-  | 'resolve-worker'
-  | 'resolve-resource'
-  | 'verify-prerender-build'
-  | 'ai-logging';
+export type ProxyInternalRoute = 'resolve-worker' | 'resolve-resource' | 'ai-logging';
 
 function proxyInternalMessage(route: ProxyInternalRoute, projectId: string): string {
   return `void-proxy-internal\n${route}\n${projectId}`;
@@ -359,16 +268,16 @@ function proxyInternalMessage(route: ProxyInternalRoute, projectId: string): str
  * put it in a Worker binding, KV, a response body or a log.
  */
 export function deriveProxyInternalAuth(
-  jwtSecret: string,
+  keyring: ProxyKeyring,
   route: ProxyInternalRoute,
   projectId: string,
 ): Promise<string> {
-  return sign(proxyInternalKey(jwtSecret), proxyInternalMessage(route, projectId));
+  return signWithProxyKey(keyring, 'proxy-internal', proxyInternalMessage(route, projectId));
 }
 
 /** Never throws on bad input. */
 export async function verifyProxyInternalAuth(
-  jwtSecret: string,
+  keyring: ProxyKeyring,
   route: ProxyInternalRoute,
   projectId: string,
   value: string,
@@ -376,7 +285,72 @@ export async function verifyProxyInternalAuth(
   if (!MAC.test(value)) {
     return false;
   }
-  return verify(proxyInternalKey(jwtSecret), proxyInternalMessage(route, projectId), value);
+  return verifyWithProxyKey(
+    keyring,
+    'proxy-internal',
+    proxyInternalMessage(route, projectId),
+    value,
+  );
+}
+
+// --- Bearer authorization (proxy to API) ---
+
+/**
+ * The one API route the proxy asks to authorize a bearer: a person's session for
+ * remote development, or a project credential such as a build's prerender token.
+ * While generation-0 tenant Workers remain, it also checks their tokens.
+ */
+export const PROXY_AUTHORIZATION_PATH = '/internal/authorize-proxy';
+
+export type ProxyAuthorizationRequest =
+  | Readonly<{
+      kind: 'bearer';
+      bearer: string;
+      /** The proxy's own origin, the audience of a Cloudflare Access assertion. */
+      proxyOrigin: string;
+      /** Omitted to check the bearer alone, before the proxy reads the request body. */
+      projectId?: string;
+      accessAssertion?: string;
+    }>
+  | Readonly<{ kind: 'generation-zero-token'; projectId: string; token: string }>;
+
+/** What the bearer acts as. A credential is pinned to its project. */
+export type ProxyAuthorizationGrant =
+  | Readonly<{ principal: 'session' }>
+  | Readonly<{ principal: 'credential'; projectId: string }>
+  | Readonly<{ principal: 'tenant' }>;
+
+/** Why the API refused. Each has its own message at the proxy. */
+export type ProxyAuthorizationRefusal =
+  | 'invalid-token'
+  | 'session-ended'
+  | 'credential-ended'
+  | 'build-inactive'
+  | 'parent-inactive'
+  | 'scope-missing'
+  | 'project-mismatch'
+  | 'forbidden'
+  | 'company-identity-required'
+  | 'project-token-state-unavailable';
+
+function proxyAuthorizationMessage(body: string): string {
+  return `void-proxy-internal\nauthorize-proxy\n${body}`;
+}
+
+/**
+ * Signs the exact request body, so the bearer, project and Access audience
+ * cannot be swapped under a captured header.
+ */
+export function signProxyAuthorization(keyring: ProxyKeyring, body: string): Promise<string> {
+  return signWithProxyKey(keyring, 'proxy-internal', proxyAuthorizationMessage(body));
+}
+
+export function verifyProxyAuthorization(
+  keyring: ProxyKeyring,
+  body: string,
+  value: string,
+): Promise<boolean> {
+  return verifyWithProxyKey(keyring, 'proxy-internal', proxyAuthorizationMessage(body), value);
 }
 
 // --- AI usage tag ---
@@ -391,8 +365,8 @@ export async function verifyProxyInternalAuth(
  * JWT_SECRET changes every tag, so counted AI usage restarts for the current
  * billing period. The project id is not validated here.
  */
-export async function deriveAiUsageTag(jwtSecret: string, projectId: string): Promise<string> {
-  const mac = await sign(aiUsageKey(jwtSecret), `void-ai-usage\n${projectId}`);
+export async function deriveAiUsageTag(keyring: ProxyKeyring, projectId: string): Promise<string> {
+  const mac = await signWithProxyKey(keyring, 'ai-usage', `void-ai-usage\n${projectId}`);
   return `${projectId}.${mac.slice(0, 22)}`;
 }
 
@@ -401,11 +375,11 @@ export async function deriveAiUsageTag(jwtSecret: string, projectId: string): Pr
 /**
  * The value the security scan model proxy writes into AI Gateway metadata as
  * `{"securityScan": tag}`: `<scanId>.<22 base64url MAC characters>` under its own
- * HKDF key. Scan calls never carry `projectId`, so they do not count toward a
+ * derived key. Scan calls never carry `projectId`, so they do not count toward a
  * project's AI allowance, and only the platform can make a tag the scan cost query
  * trusts. Platform only, like `deriveAiUsageTag`. The scan id is not validated here.
  */
-export async function deriveSecurityScanTag(jwtSecret: string, scanId: string): Promise<string> {
-  const mac = await sign(securityScanKey(jwtSecret), `void-security-scan\n${scanId}`);
+export async function deriveSecurityScanTag(root: string, scanId: string): Promise<string> {
+  const mac = await PlatformKey.sign(root, 'security-scan', `void-security-scan\n${scanId}`);
   return `${scanId}.${mac.slice(0, 22)}`;
 }

@@ -22,7 +22,7 @@ app.post('/:id', async (context) => {
   if (!isProjectId(projectId)) {
     return context.json({ error: 'invalid internal auth' }, 403);
   }
-  const tokenCheck = await checkTenantProxyToken(context.env, projectId, token);
+  const tokenCheck = await checkTenantProxyToken(context.get('db'), context.env, projectId, token);
   if (tokenCheck === 'unavailable') {
     return context.json({ error: 'project token state unavailable' }, 503);
   }

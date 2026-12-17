@@ -1,5 +1,4 @@
 import { and, desc, eq, ne, sql as drizzleSql } from 'drizzle-orm';
-import { hmacSignState } from '../auth/hmac.ts';
 import { DEFAULT_DISPATCH_NAMESPACE } from '../constants.ts';
 import { clearCronScheduler, syncCronScheduler } from '../cron-scheduler-client.ts';
 import {
@@ -271,7 +270,11 @@ async function resolveCutoverProxyToken(
   if (lookup.kind === 'error') {
     throw lookup.error;
   }
-  return hmacSignState(projectId, env.JWT_SECRET);
+  // Only Workers from before the binding lack it. Their token was a generation-0
+  // token, which the platform no longer mints, so the project needs a new deploy.
+  throw new Error(
+    `cutover recovery: Worker ${workerName} of project ${projectId} has no __VOID_PROXY_TOKEN binding. Redeploy the project.`,
+  );
 }
 
 /** Make every persisted custom-domain key match one authoritative route. */

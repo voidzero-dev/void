@@ -9,7 +9,6 @@ import {
   publishProjectAiLogging,
 } from '../ai-logging.ts';
 import { deployTokenTtlSecondsForBuildMinutes } from '../auth/deploy-token.ts';
-import { hmacSignState } from '../auth/hmac.ts';
 import { issueProjectCredential } from '../auth/project-credentials.ts';
 import { buildManagerNamespace } from '../build-namespace.ts';
 import { isTerminalBuildStatus } from '../build-status.ts';
@@ -335,17 +334,13 @@ function sortProjectList(a: ProjectListItem, b: ProjectListItem): number {
  * Resolve the proxy token to use when re-targeting routing/cron at a
  * historical deployment.
  *
- * Preferred path: fetch the EXACT `__VOID_PROXY_TOKEN` plain_text
- * binding baked into the target worker. Rotating `JWT_SECRET` after
- * that worker was deployed would make a fresh `hmacSignState` value
- * mismatch the worker and 401 every /__void/queue and /__void/scheduled
- * relay.
+ * Read the EXACT `__VOID_PROXY_TOKEN` plain_text binding baked into the
+ * target worker: it may hold an older generation than the issued one, and
+ * any other value would 401 every /__void/queue and /__void/scheduled relay.
  *
- * Legacy workers (deployed before the binding was introduced) report
- * `{kind: "missing"}`. Falling back to the current-secret derivation is
- * safe only if `JWT_SECRET` has not rotated since the worker was
- * deployed; the warning surfaces the risk to operators so they can
- * redeploy instead of relying on the fallback.
+ * Workers deployed before the binding existed report `{kind: "missing"}`.
+ * Their token was a generation-0 token, which the platform no longer mints,
+ * so rolling back to one fails and asks for a redeploy.
  *
  * Transient CF API failures MUST propagate. A silent null that becomes
  * a fallback can write a mismatched token into KV that will 401 the
@@ -371,11 +366,9 @@ async function resolveRollbackProxyToken(
       `rollback: could not read __VOID_PROXY_TOKEN from worker "${workerName}": ${lookup.error.message}`,
     );
   }
-  // lookup.kind === 'missing' — legacy worker.
-  console.warn(
-    `[rollback] worker "${workerName}" has no __VOID_PROXY_TOKEN binding; falling back to current-secret derivation. If JWT_SECRET has rotated since this deployment was live, you must redeploy the project instead.`,
+  throw new Error(
+    `rollback: worker "${workerName}" of project ${projectId} predates the __VOID_PROXY_TOKEN binding. Redeploy the project instead of rolling back to this deployment.`,
   );
-  return hmacSignState(projectId, env.JWT_SECRET);
 }
 
 /**
