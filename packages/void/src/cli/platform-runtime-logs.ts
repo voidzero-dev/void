@@ -1,3 +1,4 @@
+import { errorMessage, mapPool } from '@void/deploy-core/async';
 import type { PlatformDeploymentManifest } from '@void/platform';
 import type { PlatformCloudflareClient } from './platform-cloudflare.ts';
 
@@ -70,14 +71,13 @@ export async function updateProjectWorkerRuntimeLogs(
       (name) => PROJECT_WORKER_PREFIXES.some((prefix) => name.startsWith(prefix)),
     );
   } catch (error) {
-    return `Could not list project Workers to update their Workers Logs setting: ${errorMessage(error)}.${finish}`;
+    return `Could not list project Workers to update their Workers Logs setting: ${errorMessage(error).replace(/\.$/, '')}.${finish}`;
   }
   const settings = { observability: projectWorkerObservability(input.minimal) };
   const failed: Array<string> = [];
-  let next = 0;
-  const work = async () => {
-    while (next < scripts.length) {
-      const script = scripts[next++];
+  await mapPool(
+    scripts,
+    async (script) => {
       try {
         await client.patchDispatchNamespaceScriptSettings(
           input.accountId,
@@ -88,9 +88,9 @@ export async function updateProjectWorkerRuntimeLogs(
       } catch {
         failed.push(script);
       }
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, scripts.length) }, work));
+    },
+    { concurrency: CONCURRENCY },
+  );
   if (failed.length === 0) {
     return undefined;
   }
@@ -98,9 +98,4 @@ export async function updateProjectWorkerRuntimeLogs(
   const shown = failed.slice(0, 5).join(', ');
   const more = failed.length > 5 ? ` and ${failed.length - 5} more` : '';
   return `Could not update the Workers Logs setting of ${failed.length} project Worker${failed.length === 1 ? '' : 's'} (${shown}${more}).${finish}`;
-}
-
-function errorMessage(error: unknown): string {
-  const message = error instanceof Error ? error.message : String(error);
-  return message.endsWith('.') ? message.slice(0, -1) : message;
 }

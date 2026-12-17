@@ -1,3 +1,4 @@
+import { errorMessage, mapPool, retry, sleep } from '@void/deploy-core/async';
 import type { CliLogger } from './log-file.ts';
 
 /**
@@ -21,17 +22,15 @@ export const R2_PUT_CONCURRENCY = 64;
 export const R2_PUT_MAX_BYTES_IN_FLIGHT: number = 16 * 1024 * 1024;
 
 /**
- * Maximum retry attempts for a single R2 PUT before giving up. Matched to
- * the design doc 0068 spec, with rate limits retried alongside 5xx errors.
- */
-const MAX_R2_PUT_RETRIES = 3;
-
-/**
- * Retry backoff delays in milliseconds. After transient attempt `i` fails we
- * sleep `RETRY_BACKOFF_MS[i]` before retrying. Indexed from 0; once the
- * array is exhausted we surface the error.
+ * Retry backoff delays in milliseconds: a PUT is tried once more than there
+ * are delays (matched to the design doc 0068 spec), with rate limits retried
+ * alongside 5xx and network errors. After transient attempt `i` fails we
+ * sleep `RETRY_BACKOFF_MS[i]` before retrying.
  */
 const RETRY_BACKOFF_MS = [250, 500, 1000];
+
+/** Least wait after a 429: R2 permits one write per second to the same object key. */
+const R2_RATE_LIMIT_WAIT_MS = 1000;
 
 export const R2_CREDENTIALS_DOCS_URL =
   'https://void.cloud/guide/platform/installation/credentials#r2-upload-credentials';
@@ -165,7 +164,7 @@ export type DirectR2PutItem = {
  * `R2_PUT_MAX_BYTES_IN_FLIGHT` bytes. Surfaces the first failure
  * (429/5xx after retry exhaustion, other 4xx immediately) as a `DirectR2PutError`
  * carrying the item path and hash so the user can correlate against the
- * JSONL log.
+ * JSONL log, and cancels the other open PUTs.
  *
  * Logs `r2_put_start` / `r2_put_end` per asset, plus `r2_put_retry` on
  * each retry attempt. Per-asset durations help identify slow uploads.
@@ -181,81 +180,30 @@ export async function uploadAssetsToR2(
   fetchImpl: typeof fetch = fetch,
   onAfterPut?: (item: DirectR2PutItem) => void,
 ): Promise<void> {
-  if (items.length === 0) {
-    return;
-  }
-
-  // oxlint-disable-next-line quality/no-known-value-widening -- Retain any rejected value from the first failed upload.
-  let firstError: unknown = null;
-  let nextIndex = 0;
-  let bytesInFlight = 0;
-  const waiting: Array<() => void> = [];
-  // Wait until `size` fits in the byte budget, or nothing else is in flight.
-  const reserve = async (size: number): Promise<void> => {
-    while (bytesInFlight > 0 && bytesInFlight + size > R2_PUT_MAX_BYTES_IN_FLIGHT) {
-      await new Promise<void>((resolve) => {
-        waiting.push(resolve);
-      });
-    }
-    bytesInFlight += size;
-  };
-  const release = (size: number): void => {
-    bytesInFlight -= size;
-    for (const wake of waiting.splice(0)) {
-      wake();
-    }
-  };
-
-  // Bounded-pool worker pattern: each worker pulls the next index until
-  // exhausted or a sibling worker captured an error. We surface the
-  // first error so concurrent failures don't race the message.
-  const workerCount = Math.min(R2_PUT_CONCURRENCY, items.length);
-  const workers: Array<Promise<void>> = [];
-  for (let w = 0; w < workerCount; w++) {
-    workers.push(
-      (async () => {
-        while (firstError === null) {
-          const i = nextIndex++;
-          if (i >= items.length) {
-            return;
-          }
-          const size = items[i].body?.length ?? 0;
-          await reserve(size);
-          if (firstError !== null) {
-            release(size);
-            return;
-          }
-          try {
-            await uploadOne(items[i], cliLog, fetchImpl);
-          } catch (err) {
-            if (firstError === null) {
-              firstError = err;
-            }
-            return;
-          } finally {
-            release(size);
-          }
-          // Drop refs to the asset bytes now that R2 has them. Both the
-          // local `body` ref on the item and any caller-side ref (via
-          // `onAfterPut`) are released so the buffer becomes eligible
-          // for GC under bounded concurrency.
-          items[i].body = undefined;
-          onAfterPut?.(items[i]);
-        }
-      })(),
-    );
-  }
-  await Promise.all(workers);
-  if (firstError !== null) {
-    // oxlint-disable-next-line typescript/only-throw-error -- Forward the captured upload failure after all workers finish.
-    throw firstError;
-  }
+  // The first failure aborts the pool signal, which cancels the other open PUTs.
+  await mapPool(
+    items,
+    async (item, _index, signal) => {
+      await uploadOne(item, cliLog, fetchImpl, signal);
+      // Drop refs to the asset bytes now that R2 has them. Both the local
+      // `body` ref on the item and any caller-side ref (via `onAfterPut`)
+      // are released so the buffer becomes eligible for GC under bounded
+      // concurrency.
+      item.body = undefined;
+      onAfterPut?.(item);
+    },
+    {
+      concurrency: R2_PUT_CONCURRENCY,
+      weight: { of: (item) => item.body?.length ?? 0, max: R2_PUT_MAX_BYTES_IN_FLIGHT },
+    },
+  );
 }
 
 async function uploadOne(
   item: DirectR2PutItem,
   cliLog: CliLogger | undefined,
   fetchImpl: typeof fetch,
+  signal: AbortSignal,
 ): Promise<void> {
   // Capture the body up-front. The pool only clears `item.body` AFTER
   // `uploadOne` returns successfully, so it is guaranteed defined here for
@@ -264,98 +212,90 @@ async function uploadOne(
     throw new Error(`internal: uploadOne invoked for ${item.path} with no body`);
   }
   const body = item.body;
+  const fields = { hash: item.hash, path: item.path };
   const startedAt = Date.now();
-  cliLog?.info('r2_put_start', {
-    hash: item.hash,
-    path: item.path,
-    sizeBytes: body.length,
-  });
+  cliLog?.info('r2_put_start', { ...fields, sizeBytes: body.length });
 
-  let attempt = 0;
-  while (true) {
-    let res: Response;
-    try {
-      res = await fetchImpl(item.url, {
-        method: 'PUT',
-        // Clone the buffer into a fresh Uint8Array view so each retry sees
-        // an independent body. Reusing the same Buffer across retries is
-        // safe with `fetch` (it consumes once), but explicit here.
-        body: new Uint8Array(body) as BodyInit,
-        headers: item.headers,
-      });
-    } catch (err) {
-      // Network-level error: behave like a 5xx for retry purposes (transient
-      // by nature) but exhaustion still throws.
-      if (attempt < MAX_R2_PUT_RETRIES) {
-        cliLog?.warn('r2_put_retry', {
-          hash: item.hash,
-          path: item.path,
-          attempt: attempt + 1,
-          status: 0,
-          error: err instanceof Error ? err.message : String(err),
+  let rateLimited = false;
+  let status: number;
+  try {
+    status = await retry(
+      async (attempt, signal) => {
+        if (rateLimited) {
+          // R2 permits one write per second to the same object key.
+          await sleep(R2_RATE_LIMIT_WAIT_MS - RETRY_BACKOFF_MS[attempt - 1], signal);
+          rateLimited = false;
+        }
+        // A rejected fetch is a network-level error, retried like a 5xx.
+        const res = await fetchImpl(item.url, {
+          method: 'PUT',
+          // Clone the buffer into a fresh Uint8Array view so each retry sees
+          // an independent body. Reusing the same Buffer across retries is
+          // safe with `fetch` (it consumes once), but explicit here.
+          body: new Uint8Array(body) as BodyInit,
+          headers: item.headers,
+          signal,
         });
-        await sleep(RETRY_BACKOFF_MS[attempt]);
-        attempt++;
-        continue;
-      }
-      cliLog?.error('r2_put_end', err, {
-        hash: item.hash,
-        path: item.path,
-        durationMs: Date.now() - startedAt,
-        status: 0,
-      });
-      throw new DirectR2PutError(
-        0,
-        item.hash,
-        item.path,
-        err instanceof Error ? err.message : String(err),
-      );
+        if (res.ok || (res.status === 412 && item.existingIsUploaded)) {
+          if (!res.ok) {
+            // Drain the body so the connection is reusable.
+            await safeReadText(res);
+          }
+          return res.status;
+        }
+        rateLimited = res.status === 429;
+        // Drain the body so the connection is reusable. Truncate for log
+        // correlation — full R2 error bodies can be verbose.
+        throw new DirectR2PutError(
+          res.status,
+          item.hash,
+          item.path,
+          truncate(await safeReadText(res)),
+        );
+      },
+      {
+        delays: RETRY_BACKOFF_MS,
+        signal,
+        retryOn(error, attempt) {
+          const httpError = error instanceof DirectR2PutError ? error : undefined;
+          if (httpError && httpError.status !== 429 && httpError.status < 500) {
+            return false;
+          }
+          cliLog?.warn('r2_put_retry', {
+            ...fields,
+            attempt: attempt + 1,
+            status: httpError?.status ?? 0,
+            ...(httpError ? { body: httpError.body } : { error: errorMessage(error) }),
+          });
+          return true;
+        },
+      },
+    );
+  } catch (err) {
+    const durationMs = Date.now() - startedAt;
+    if (signal.aborted) {
+      // Another PUT failed first; its error is the one surfaced.
+      cliLog?.info('r2_put_end', { ...fields, durationMs, cancelled: true });
+      throw err;
     }
-
-    if (res.ok || (res.status === 412 && item.existingIsUploaded)) {
-      if (!res.ok) {
-        // Drain the body so the connection is reusable.
-        await safeReadText(res);
-      }
-      cliLog?.info('r2_put_end', {
-        hash: item.hash,
-        path: item.path,
-        durationMs: Date.now() - startedAt,
-        status: res.status,
-        ...(!res.ok && { alreadyStored: true }),
+    if (err instanceof DirectR2PutError) {
+      cliLog?.error('r2_put_end', undefined, {
+        ...fields,
+        durationMs,
+        status: err.status,
+        body: err.body,
       });
-      return;
+      throw err;
     }
-
-    // Drain the body so the connection is reusable. Truncate for log
-    // correlation — full R2 error bodies can be verbose.
-    const errBody = await safeReadText(res);
-
-    if ((res.status === 429 || res.status >= 500) && attempt < MAX_R2_PUT_RETRIES) {
-      cliLog?.warn('r2_put_retry', {
-        hash: item.hash,
-        path: item.path,
-        attempt: attempt + 1,
-        status: res.status,
-        body: truncate(errBody),
-      });
-      // R2 permits one write per second to the same object key.
-      await sleep(
-        res.status === 429 ? Math.max(1000, RETRY_BACKOFF_MS[attempt]) : RETRY_BACKOFF_MS[attempt],
-      );
-      attempt++;
-      continue;
-    }
-
-    cliLog?.error('r2_put_end', undefined, {
-      hash: item.hash,
-      path: item.path,
-      durationMs: Date.now() - startedAt,
-      status: res.status,
-      body: truncate(errBody),
-    });
-    throw new DirectR2PutError(res.status, item.hash, item.path, truncate(errBody));
+    cliLog?.error('r2_put_end', err, { ...fields, durationMs, status: 0 });
+    throw new DirectR2PutError(0, item.hash, item.path, errorMessage(err));
   }
+  cliLog?.info('r2_put_end', {
+    ...fields,
+    durationMs: Date.now() - startedAt,
+    status,
+    ...(status === 412 && { alreadyStored: true }),
+  });
 }
 
 async function safeReadText(res: Response): Promise<string> {
@@ -368,10 +308,4 @@ async function safeReadText(res: Response): Promise<string> {
 
 function truncate(s: string): string {
   return s.length > 500 ? `${s.slice(0, 500)}...` : s;
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    setTimeout(resolve, ms);
-  });
 }
