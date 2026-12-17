@@ -1,5 +1,5 @@
 import type { ChildProcess } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Browser, Page } from 'playwright';
 import { describe, expect, it, beforeAll, afterAll } from 'vite-plus/test';
@@ -41,10 +41,10 @@ let PREVIEW_BASE: string;
 let browser: Browser;
 
 beforeAll(async () => {
-  fixture = createIsolatedPlayground(ROOT, 'playground/svelte-pages');
-  writeHeadOverrideFixture(fixture.root, 'svelte');
-  writeLiveStatusFixture(fixture.root, 'svelte');
-  writeFileSync(
+  fixture = await createIsolatedPlayground(ROOT, 'playground/svelte-pages');
+  await writeHeadOverrideFixture(fixture.root, 'svelte');
+  await writeLiveStatusFixture(fixture.root, 'svelte');
+  await writeFile(
     join(fixture.root, 'pages/query-keys.svelte'),
     `<script>
 import { usePageQuery, useRouter } from '@void/svelte';
@@ -194,7 +194,7 @@ describe('svelte-pages client (preview)', { retry: 2 }, () => {
 
   beforeAll(async () => {
     await execFileAsync('vp', ['run', 'build'], { cwd: fixture.root, stdio: 'pipe' });
-    assertPagesClientBuild(fixture.root);
+    await assertPagesClientBuild(fixture.root);
 
     const server = await startServer(
       (port) => (child = spawnFixtureServer(fixture.root, 'preview', port)),

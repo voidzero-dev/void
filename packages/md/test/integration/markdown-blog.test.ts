@@ -1,5 +1,5 @@
 import type { ChildProcess } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { chromium } from 'playwright';
 import type { Browser, Page } from 'playwright';
@@ -247,8 +247,8 @@ describe('markdown-blog playground', () => {
   // Dev, build and preview share one isolated copy of the playground, never its source.
   let fixture: IsolatedPlayground;
 
-  beforeAll(() => {
-    fixture = createIsolatedPlayground(ROOT, 'playground/markdown-blog');
+  beforeAll(async () => {
+    fixture = await createIsolatedPlayground(ROOT, 'playground/markdown-blog');
   });
 
   afterAll(() => {
@@ -385,12 +385,12 @@ describe('markdown-blog under csp', () => {
   let base: string;
 
   beforeAll(async () => {
-    fixture = createIsolatedPlayground(ROOT, 'playground/markdown-blog');
+    fixture = await createIsolatedPlayground(ROOT, 'playground/markdown-blog');
     // Served by the Worker, so the policy applies to every page.
     const configPath = join(fixture.root, 'void.config.ts');
-    writeFileSync(
+    await writeFile(
       configPath,
-      readFileSync(configPath, 'utf8').replace("output: 'static',", 'csp: true,'),
+      (await readFile(configPath, 'utf8')).replace("output: 'static',", 'csp: true,'),
     );
     await execFileAsync('vp', ['run', 'build'], { cwd: fixture.root, stdio: 'pipe' });
     const server = await startServer(

@@ -1,5 +1,5 @@
 import { once } from 'node:events';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
@@ -124,12 +124,12 @@ let browser: Browser;
 
 beforeAll(async () => {
   const workspace = join(import.meta.dirname, '../../../..');
-  fixture = createIsolatedPlayground(workspace, 'playground/vue-pages');
+  fixture = await createIsolatedPlayground(workspace, 'playground/vue-pages');
   const config = join(fixture.root, 'vite.config.ts');
-  writeFileSync(config, withAppSetup(readFileSync(config, 'utf8'), './app-setup.ts'));
-  mkdirSync(join(fixture.root, 'pages'), { recursive: true });
+  await writeFile(config, withAppSetup(await readFile(config, 'utf8'), './app-setup.ts'));
+  await mkdir(join(fixture.root, 'pages'), { recursive: true });
   for (const [name, source] of Object.entries(files)) {
-    writeFileSync(join(fixture.root, name), source);
+    await writeFile(join(fixture.root, name), source);
   }
   await execFileAsync('vp', ['run', 'build'], { cwd: fixture.root, stdio: 'pipe' });
   server = await startServer((port) => spawnFixtureServer(fixture.root, 'preview', port), 30_000);

@@ -1,4 +1,4 @@
-import { rmSync, writeFileSync } from 'node:fs';
+import { rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { chromium } from 'playwright';
@@ -68,10 +68,13 @@ const PAGE = `<script>
 `;
 
 it('useParams and link status getters follow navigation between two params of the same page', async () => {
-  const root = createPackageFixtureDir(join(import.meta.dirname, '../..'), '.tmp-use-params-');
-  writeFileSync(join(root, 'Page.svelte'), PAGE);
-  writeFileSync(join(root, 'entry.js'), ENTRY);
-  writeFileSync(
+  const root = await createPackageFixtureDir(
+    join(import.meta.dirname, '../..'),
+    '.tmp-use-params-',
+  );
+  await writeFile(join(root, 'Page.svelte'), PAGE);
+  await writeFile(join(root, 'entry.js'), ENTRY);
+  await writeFile(
     join(root, 'index.html'),
     '<!doctype html><div id="app"></div><script type="module" src="/entry.js"></script>',
   );
@@ -111,6 +114,6 @@ it('useParams and link status getters follow navigation between two params of th
   } finally {
     await server.close();
     await browser.close();
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 });

@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Browser } from 'playwright';
 import { afterAll, beforeAll, expect, it } from 'vite-plus/test';
@@ -67,30 +67,34 @@ let browser: Browser;
 
 beforeAll(async () => {
   const workspace = join(import.meta.dirname, '../../../..');
-  fixture = createIsolatedPlayground(workspace, 'playground/vue-pages');
+  fixture = await createIsolatedPlayground(workspace, 'playground/vue-pages');
   const pages = join(fixture.root, 'pages');
   const config = join(fixture.root, 'vite.config.ts');
-  symlinkSync(
+  await symlink(
     join(workspace, 'packages/md'),
     join(fixture.root, 'node_modules/@void/md'),
     process.platform === 'win32' ? 'junction' : 'dir',
   );
-  const source = withAppSetup(readFileSync(config, 'utf8'), './src/vue-app.ts', ', voidMarkdown()');
-  writeFileSync(config, `import { voidMarkdown } from '@void/md/plugin';\n${source}`);
-  mkdirSync(join(fixture.root, 'src'), { recursive: true });
-  writeFileSync(join(fixture.root, 'src/vue-app.ts'), APP_SETUP);
-  writeFileSync(join(fixture.root, 'src/setup.css'), SETUP_CSS);
-  writeFileSync(join(pages, 'app-setup.vue'), PAGE);
-  writeFileSync(
+  const source = withAppSetup(
+    await readFile(config, 'utf8'),
+    './src/vue-app.ts',
+    ', voidMarkdown()',
+  );
+  await writeFile(config, `import { voidMarkdown } from '@void/md/plugin';\n${source}`);
+  await mkdir(join(fixture.root, 'src'), { recursive: true });
+  await writeFile(join(fixture.root, 'src/vue-app.ts'), APP_SETUP);
+  await writeFile(join(fixture.root, 'src/setup.css'), SETUP_CSS);
+  await writeFile(join(pages, 'app-setup.vue'), PAGE);
+  await writeFile(
     join(pages, 'app-setup-next.vue'),
     PAGE.replace('App setup</h1>', 'Next page</h1>'),
   );
-  writeFileSync(
+  await writeFile(
     join(pages, 'app-setup-empty.vue'),
     PAGE.replace('state.value = new Date', 'void new Date'),
   );
-  mkdirSync(join(pages, 'app-setup-error'));
-  writeFileSync(
+  await mkdir(join(pages, 'app-setup-error'));
+  await writeFile(
     join(pages, 'app-setup-error/index.vue'),
     `<script setup>
 import { inject } from "vue";
@@ -98,7 +102,7 @@ inject("app-state").value = new Date("${VALUE}");
 throw new Error("setup error probe");
 </script><template><p>Page</p></template>`,
   );
-  writeFileSync(
+  await writeFile(
     join(pages, 'app-setup-error/_error.vue'),
     `<script setup>
 import { observedError } from "../../src/vue-app.ts";
@@ -107,14 +111,14 @@ const requestState = inject("app-state").value?.toISOString();
 </script>
 <template><p id="setup-error">{{ observedError }}</p><p id="setup-error-state">{{ requestState }}</p></template>`,
   );
-  mkdirSync(join(pages, 'app-setup-client-error'));
-  writeFileSync(
+  await mkdir(join(pages, 'app-setup-client-error'));
+  await writeFile(
     join(pages, 'app-setup-client-error/index.vue'),
     `<script setup>
 if (!import.meta.env.SSR) throw new Error("client error probe");
 </script><template><p>Page</p></template>`,
   );
-  writeFileSync(
+  await writeFile(
     join(pages, 'app-setup-client-error/_error.vue'),
     `<script setup>
 import { observedError } from "../../src/vue-app.ts";
@@ -122,7 +126,7 @@ defineProps(["error"]);
 </script>
 <template><p id="client-error">{{ observedError }}</p><p id="client-error-origin">{{ error.origin }}</p></template>`,
   );
-  writeFileSync(
+  await writeFile(
     join(pages, 'setup-head.vue'),
     `<script setup>
 import { inject } from "vue";
@@ -130,7 +134,7 @@ inject("app-state").throwOnDehydrate = true;
 </script>
 <template><p>HEAD probe</p></template>`,
   );
-  writeFileSync(
+  await writeFile(
     join(pages, 'setup-static.island.vue'),
     `<script setup>
 import { inject } from 'vue';
@@ -139,7 +143,7 @@ if (state) state.throwOnDehydrate = true;
 </script>
 <template><p class="setup-probe">Static island page</p></template>`,
   );
-  writeFileSync(
+  await writeFile(
     join(pages, 'setup-markdown.md'),
     `<script>
 import Island from './_SetupIsland.vue' with { island: 'load' };
@@ -152,14 +156,14 @@ title: Markdown app setup
 <Island />
 `,
   );
-  mkdirSync(join(pages, 'setup-handler'));
-  writeFileSync(
+  await mkdir(join(pages, 'setup-handler'));
+  await writeFile(
     join(pages, 'setup-handler/index.vue'),
     `<script setup>
 throw new Error("handled by Vue");
 </script><template><p>Rendered with the Vue handler</p></template>`,
   );
-  writeFileSync(
+  await writeFile(
     join(pages, 'setup-handler/missing.vue'),
     `<script setup>
 import { HTTPException } from 'hono/http-exception';
@@ -170,7 +174,7 @@ throw new HTTPException(404);
     ['explicit', {}],
     ['attachment', { 'Content-Disposition': 'attachment' }],
   ] as const) {
-    writeFileSync(
+    await writeFile(
       join(pages, `setup-handler/${route}.vue`),
       `<script setup>
 import { HTTPException } from 'hono/http-exception';
@@ -180,7 +184,7 @@ throw new HTTPException(404, {
 </script><template><p>Missing page</p></template>`,
     );
   }
-  writeFileSync(
+  await writeFile(
     join(pages, 'setup-handler/mounted.vue'),
     `<script setup>
 import { onMounted } from 'vue';
@@ -188,15 +192,15 @@ onMounted(() => { throw new Error("mounted failure"); });
 </script><template><p id="handled-mount">Rendered with the Vue handler</p></template>`,
   );
   // No error component covers these pages.
-  mkdirSync(join(pages, 'setup-plain'));
-  writeFileSync(
+  await mkdir(join(pages, 'setup-plain'));
+  await writeFile(
     join(pages, 'setup-plain/click.vue'),
     `<script setup>
 import { Link } from "@void/vue";
 function boom() { throw new Error("click probe"); }
 </script><template><h1>Click probe</h1><input id="draft" /><button id="throw-click" @click="boom">Throw</button><Link id="to-render" href="/setup-plain/render">Render probe</Link></template>`,
   );
-  writeFileSync(
+  await writeFile(
     join(pages, 'setup-plain/before-update.vue'),
     `<script setup>
 import { ref, onBeforeUpdate } from "vue";
@@ -204,7 +208,7 @@ const count = ref(0);
 onBeforeUpdate(() => { throw new Error("before update probe"); });
 </script><template><h1>Before update probe</h1><input id="draft" /><button id="bump" @click="count++">Bump {{ count }}</button></template>`,
   );
-  writeFileSync(
+  await writeFile(
     join(pages, 'setup-plain/directive.vue'),
     `<script setup>
 import { ref } from "vue";
@@ -212,7 +216,7 @@ const count = ref(0);
 const vBoom = { updated() { throw new Error("directive probe"); } };
 </script><template><h1>Directive probe</h1><input id="draft" /><p v-boom>{{ count }}</p><button id="bump" @click="count++">Bump</button></template>`,
   );
-  writeFileSync(
+  await writeFile(
     join(pages, 'setup-plain/render-update.vue'),
     `<script setup>
 import { ref } from "vue";
@@ -220,17 +224,17 @@ const broken = ref(false);
 function boom() { throw new Error("render update probe"); }
 </script><template><h1>Render update probe</h1><button id="break" @click="broken = true">Break</button><p>{{ broken ? boom() : "Fine" }}</p></template>`,
   );
-  writeFileSync(
+  await writeFile(
     join(pages, 'setup-plain/render.vue'),
     `<script setup>
 if (!import.meta.env.SSR) throw new Error("client render probe");
 </script><template><h1>Render probe</h1></template>`,
   );
-  writeFileSync(
+  await writeFile(
     join(pages, 'setup-handler/_not-found.vue'),
     '<template><p>Setup page not found</p></template>',
   );
-  writeFileSync(
+  await writeFile(
     join(pages, '_SetupIsland.vue'),
     `<script setup>
 import { inject } from "vue";
@@ -480,11 +484,11 @@ it('reports a render error to the setup error handler and renders the page bound
 
 it('preserves explicit HTTP responses when an app error handler is installed without custom boundaries', async () => {
   const workspace = join(import.meta.dirname, '../../../..');
-  const app = createIsolatedPlayground(workspace, 'playground/vue-pages');
+  const app = await createIsolatedPlayground(workspace, 'playground/vue-pages');
   try {
     const config = join(app.root, 'vite.config.ts');
-    writeFileSync(config, withAppSetup(readFileSync(config, 'utf8'), './app-setup.ts'));
-    writeFileSync(
+    await writeFile(config, withAppSetup(await readFile(config, 'utf8'), './app-setup.ts'));
+    await writeFile(
       join(app.root, 'app-setup.ts'),
       `import type { App } from 'vue';
 export default function setup(app: App) {
@@ -492,7 +496,7 @@ export default function setup(app: App) {
 }`,
     );
     for (const filename of ['status-page.vue', 'status-island.island.vue']) {
-      writeFileSync(
+      await writeFile(
         join(app.root, 'pages', filename),
         `<script setup>
 import { HTTPException } from 'hono/http-exception';

@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { chromium } from 'playwright';
 import type { Browser } from 'playwright';
@@ -44,7 +44,7 @@ document.querySelector('#out').textContent = 'set-by-script';
   let browser: Browser | undefined;
   try {
     const manifest = JSON.parse(
-      readFileSync(join(build.root, 'dist/client/.vite/manifest.json'), 'utf8'),
+      await readFile(join(build.root, 'dist/client/.vite/manifest.json'), 'utf8'),
     );
     expect(manifest).toHaveProperty(['virtual:void-md-client']);
     // A page without client code still ships no JavaScript.

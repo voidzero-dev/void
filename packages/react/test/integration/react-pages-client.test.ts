@@ -1,5 +1,5 @@
 import type { ChildProcess } from 'node:child_process';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Browser, Page } from 'playwright';
 import { describe, expect, it, beforeAll, afterAll, vi } from 'vite-plus/test';
@@ -88,14 +88,14 @@ let PREVIEW_BASE: string;
 
 let browser: Browser;
 
-function writeLateWorkerDep(
+async function writeLateWorkerDep(
   name: string,
   source: string,
   exports: string | Record<string, string> = './index.js',
 ) {
   const packageDir = join(LATE_WORKER_DEPS_ROOT, name);
-  mkdirSync(packageDir, { recursive: true });
-  writeFileSync(
+  await mkdir(packageDir, { recursive: true });
+  await writeFile(
     join(packageDir, 'package.json'),
     JSON.stringify({
       name: `@void-repro/${name}`,
@@ -104,22 +104,22 @@ function writeLateWorkerDep(
       exports,
     }),
   );
-  writeFileSync(join(packageDir, 'index.js'), source);
+  await writeFile(join(packageDir, 'index.js'), source);
 }
 
-function installLateWorkerDeps() {
-  rmSync(LATE_WORKER_DEPS_ROOT, { recursive: true, force: true });
-  writeLateWorkerDep('worker-only', 'export const value = "Worker value";', {
+async function installLateWorkerDeps() {
+  await rm(LATE_WORKER_DEPS_ROOT, { recursive: true, force: true });
+  await writeLateWorkerDep('worker-only', 'export const value = "Worker value";', {
     workerd: './index.js',
   });
-  writeLateWorkerDep('browser-only', 'export const value = "Browser value";');
-  writeLateWorkerDep('island-only', 'export const value = "Island value";');
+  await writeLateWorkerDep('browser-only', 'export const value = "Browser value";');
+  await writeLateWorkerDep('island-only', 'export const value = "Island value";');
   for (const [file, source] of Object.entries(OPTIMIZER_PROBE_FILES)) {
     const path = join(REACT_PAGES_ROOT, 'pages', file);
-    mkdirSync(join(path, '..'), { recursive: true });
-    writeFileSync(path, source);
+    await mkdir(join(path, '..'), { recursive: true });
+    await writeFile(path, source);
   }
-  writeLateWorkerDep(
+  await writeLateWorkerDep(
     'boundary',
     `import React from 'react';
 export function Boundary({ children }) {
@@ -127,21 +127,21 @@ export function Boundary({ children }) {
 }
 `,
   );
-  writeLateWorkerDep(
+  await writeLateWorkerDep(
     'cva',
     `export function cva(base) {
   return () => base;
 }
 `,
   );
-  writeLateWorkerDep(
+  await writeLateWorkerDep(
     'merge',
     `export function merge(...values) {
   return values.filter(Boolean).join(' ');
 }
 `,
   );
-  writeLateWorkerDep(
+  await writeLateWorkerDep(
     'slot',
     `import React from 'react';
 export function Slot({ children }) {
@@ -149,7 +149,7 @@ export function Slot({ children }) {
 }
 `,
   );
-  writeLateWorkerDep(
+  await writeLateWorkerDep(
     'stack',
     `import React from 'react';
 export default function Stack({ children, className }) {
@@ -223,21 +223,21 @@ export default function Layout({ children }: { children: ReactNode }) {
 }
 
 beforeAll(async () => {
-  fixture = createIsolatedPlayground(ROOT, 'playground/react-pages');
+  fixture = await createIsolatedPlayground(ROOT, 'playground/react-pages');
   REACT_PAGES_ROOT = fixture.root;
   REACT_PAGES_LAYOUT = join(REACT_PAGES_ROOT, 'pages/layout.tsx');
   LATE_WORKER_DEPS_ROOT = join(REACT_PAGES_ROOT, 'node_modules/@void-repro');
   const statusFixture = join(REACT_PAGES_ROOT, 'pages/navigation-status');
-  mkdirSync(statusFixture);
-  writeFileSync(
+  await mkdir(statusFixture);
+  await writeFile(
     join(statusFixture, 'index.tsx'),
     'export default function Page() { return null; }',
   );
-  writeFileSync(
+  await writeFile(
     join(statusFixture, 'next.tsx'),
     'export default function Page() { return <h1>Arrived</h1>; }',
   );
-  writeFileSync(
+  await writeFile(
     join(statusFixture, 'layout.tsx'),
     `
 import { useLayoutEffect, useRef } from 'react';
@@ -262,9 +262,9 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   </NavigationContext.Provider>{children}</>;
 }`,
   );
-  writeHeadOverrideFixture(REACT_PAGES_ROOT, 'react');
-  writeLiveStatusFixture(REACT_PAGES_ROOT, 'react');
-  writeFileSync(
+  await writeHeadOverrideFixture(REACT_PAGES_ROOT, 'react');
+  await writeLiveStatusFixture(REACT_PAGES_ROOT, 'react');
+  await writeFile(
     join(REACT_PAGES_ROOT, 'pages/shallow.server.ts'),
     `
 import { object, string } from 'valibot';
@@ -290,7 +290,7 @@ export const action = defineHandler.withValidator({ body: object({ panel: string
 });
 `,
   );
-  writeFileSync(
+  await writeFile(
     join(REACT_PAGES_ROOT, 'pages/shallow2.server.ts'),
     `
 import { defineHandler } from 'void';
@@ -311,7 +311,7 @@ export const loader = defineHandler<Props>(async (c) => {
 });
 `,
   );
-  writeFileSync(
+  await writeFile(
     join(REACT_PAGES_ROOT, 'pages/shallow2.tsx'),
     `
 import type { Props } from './shallow2.server.ts';
@@ -321,7 +321,7 @@ export default function ShallowTwoPage({ renderedAt }: Props) {
 }
 `,
   );
-  writeFileSync(
+  await writeFile(
     join(REACT_PAGES_ROOT, 'pages/shallow.tsx'),
     `
 import { useNavigation, useRouter } from '@void/react';
@@ -1522,9 +1522,9 @@ describe('react-pages client (dev)', () => {
 
   beforeAll(
     async () => {
-      originalLayout = readFileSync(REACT_PAGES_LAYOUT, 'utf8');
-      installLateWorkerDeps();
-      writeFileSync(REACT_PAGES_LAYOUT, lateWorkerDepLayout());
+      originalLayout = await readFile(REACT_PAGES_LAYOUT, 'utf8');
+      await installLateWorkerDeps();
+      await writeFile(REACT_PAGES_LAYOUT, lateWorkerDepLayout());
 
       const serverTimeout = process.platform === 'win32' ? 45_000 : 20_000;
       const server = await startServer((port) => {
@@ -1551,7 +1551,7 @@ describe('react-pages client (dev)', () => {
         )),
       );
 
-      writeFileSync(REACT_PAGES_LAYOUT, originalLayout);
+      await writeFile(REACT_PAGES_LAYOUT, originalLayout);
       originalLayout = undefined;
       await waitForServer(DEV_BASE, 10_000, { rejectBody: 'late-worker-dep-probe' });
     },
@@ -1560,23 +1560,23 @@ describe('react-pages client (dev)', () => {
 
   afterAll(async () => {
     if (originalLayout !== undefined) {
-      writeFileSync(REACT_PAGES_LAYOUT, originalLayout);
+      await writeFile(REACT_PAGES_LAYOUT, originalLayout);
       originalLayout = undefined;
     }
     if (child) {
       await killChild(child);
     }
-    rmSync(LATE_WORKER_DEPS_ROOT, { recursive: true, force: true });
+    await rm(LATE_WORKER_DEPS_ROOT, { recursive: true, force: true });
     for (const file of Object.keys(OPTIMIZER_PROBE_FILES)) {
-      rmSync(join(REACT_PAGES_ROOT, 'pages', file), { force: true });
+      await rm(join(REACT_PAGES_ROOT, 'pages', file), { force: true });
     }
-    rmSync(join(REACT_PAGES_ROOT, 'pages/optimizer-probe'), { recursive: true, force: true });
+    await rm(join(REACT_PAGES_ROOT, 'pages/optimizer-probe'), { recursive: true, force: true });
   });
 
   it('dev: prebundles browser roots without scanning server-only dependencies', async () => {
-    await vi.waitFor(() => {
+    await vi.waitFor(async () => {
       const metadata = JSON.parse(
-        readFileSync(join(REACT_PAGES_ROOT, 'node_modules/.vite/deps/_metadata.json'), 'utf8'),
+        await readFile(join(REACT_PAGES_ROOT, 'node_modules/.vite/deps/_metadata.json'), 'utf8'),
       );
       expect(metadata.optimized).toHaveProperty('@void-repro/browser-only');
       expect(metadata.optimized).toHaveProperty('@void-repro/island-only');
@@ -1844,10 +1844,10 @@ describe('react-pages client (dev)', () => {
 
   it('dev: newly added page route renders after the program reload', { retry: 2 }, async () => {
     const newPageFile = join(REACT_PAGES_ROOT, 'pages/hmr-new-route.tsx');
-    rmSync(newPageFile, { force: true });
+    await rm(newPageFile, { force: true });
 
     try {
-      writeFileSync(
+      await writeFile(
         newPageFile,
         `export default function HmrNewRoute() {
   return <h1>HMR New Route</h1>;
@@ -1874,7 +1874,7 @@ describe('react-pages client (dev)', () => {
       expect(lastStatus).toBe(200);
       expect(lastBody).toContain('HMR New Route');
     } finally {
-      rmSync(newPageFile, { force: true });
+      await rm(newPageFile, { force: true });
       await waitForServer(`${DEV_BASE}/hmr-new-route`, 10_000, { expectStatus: 404 });
     }
   });
@@ -1906,7 +1906,7 @@ describe('react-pages client (preview)', { retry: 2 }, () => {
 
   beforeAll(async () => {
     await execFileAsync('vp', ['run', 'build'], { cwd: REACT_PAGES_ROOT, stdio: 'pipe' });
-    assertPagesClientBuild(REACT_PAGES_ROOT);
+    await assertPagesClientBuild(REACT_PAGES_ROOT);
 
     const server = await startServer(
       (port) => (child = spawnFixtureServer(REACT_PAGES_ROOT, 'preview', port)),

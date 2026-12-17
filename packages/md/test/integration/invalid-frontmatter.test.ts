@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type spawn from 'cross-spawn';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
@@ -31,11 +31,11 @@ describe('invalid frontmatter on the dev server', () => {
     expect.poll(() => pageStatus(name), { timeout: 15_000, interval: 200 }).toBe(status);
 
   beforeAll(async () => {
-    playground = createIsolatedPlayground(ROOT, 'playground/markdown-blog');
-    validAtStart = readFileSync(pageFile('getting-started'), 'utf8');
-    writeFileSync(pageFile('getting-started'), INVALID);
+    playground = await createIsolatedPlayground(ROOT, 'playground/markdown-blog');
+    validAtStart = await readFile(pageFile('getting-started'), 'utf8');
+    await writeFile(pageFile('getting-started'), INVALID);
     for (const [name, source] of Object.entries(INVALID_LAYOUTS)) {
-      writeFileSync(pageFile(name), source);
+      await writeFile(pageFile(name), source);
     }
 
     const server = await startServer((port) => {
@@ -70,21 +70,21 @@ describe('invalid frontmatter on the dev server', () => {
 
     expect(await pageStatus('code-examples')).toBe(200);
 
-    writeFileSync(pageFile('getting-started'), validAtStart);
+    await writeFile(pageFile('getting-started'), validAtStart);
     await waitForPageStatus('getting-started', 200);
   });
 
   // Not the page above: the file watcher can miss a second save right after the first.
   it('survives saving a page with invalid frontmatter and recovers once it is fixed', async () => {
-    const valid = readFileSync(pageFile('code-examples'), 'utf8');
+    const valid = await readFile(pageFile('code-examples'), 'utf8');
     expect(await pageStatus('code-examples')).toBe(200);
 
-    writeFileSync(pageFile('code-examples'), INVALID);
+    await writeFile(pageFile('code-examples'), INVALID);
     await waitForPageStatus('code-examples', 500);
     // Repeated requests keep failing rather than rendering the fences as content.
     expect(await pageStatus('code-examples')).toBe(500);
 
-    writeFileSync(pageFile('code-examples'), valid);
+    await writeFile(pageFile('code-examples'), valid);
     await waitForPageStatus('code-examples', 200);
   });
 });

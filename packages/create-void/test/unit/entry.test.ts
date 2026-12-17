@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -9,12 +9,12 @@ const ENTRY = join(import.meta.dirname, '..', '..', 'src', 'index.ts');
 
 let root: string;
 
-beforeAll(() => {
-  root = mkdtempSync(join(tmpdir(), 'create-void-entry-'));
+beforeAll(async () => {
+  root = await mkdtemp(join(tmpdir(), 'create-void-entry-'));
 });
 
-afterAll(() => {
-  rmSync(root, { recursive: true, force: true });
+afterAll(async () => {
+  await rm(root, { recursive: true, force: true });
 });
 
 describe('create-void entry', () => {
@@ -23,7 +23,7 @@ describe('create-void entry', () => {
     // from node:util in the bundled prompts). The hook makes every module other than the
     // entry and the runtime check fail the same way, so the message must come first.
     const preload = join(root, 'old-node.mjs');
-    writeFileSync(
+    await writeFile(
       preload,
       `import { registerHooks } from 'node:module';
 Object.defineProperty(process, 'versions', { value: { ...process.versions, node: '18.20.8' } });
@@ -51,6 +51,6 @@ registerHooks({
     expect(result.stderr.split('\n')[0]).toBe(
       `create-void: Node.js 24.22+ or 26.12+ is required. Found Node.js v18.20.8 (${process.execPath}).`,
     );
-    expect(readdirSync(root)).not.toContain('my-app');
+    expect(await readdir(root)).not.toContain('my-app');
   });
 });

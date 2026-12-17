@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { UserConfig } from 'vite';
 import { afterEach, describe, expect, it } from 'vite-plus/test';
@@ -24,7 +24,7 @@ type PagesPluginHooks = {
 };
 
 async function loadServeConfig(): Promise<Record<string, unknown>> {
-  mkdirSync(PAGES_DIR, { recursive: true });
+  await mkdir(PAGES_DIR, { recursive: true });
   const plugin = pagesPlugin(PAGES_DIR) as PagesPluginHooks;
   if (typeof plugin.config === 'function') {
     return (await plugin.config({}, { command: 'serve' })) as Record<string, unknown>;
@@ -32,10 +32,10 @@ async function loadServeConfig(): Promise<Record<string, unknown>> {
   return (await plugin.config?.handler({}, { command: 'serve' })) as Record<string, unknown>;
 }
 
-function writePage(relativePath: string, source: string): void {
+async function writePage(relativePath: string, source: string): Promise<void> {
   const full = join(PAGES_DIR, relativePath);
-  mkdirSync(join(full, '..'), { recursive: true });
-  writeFileSync(full, source);
+  await mkdir(join(full, '..'), { recursive: true });
+  await writeFile(full, source);
 }
 
 describe('installedDependencies', () => {
@@ -56,12 +56,12 @@ describe('installedDependencies', () => {
 });
 
 describe('pagesPlugin dev config', () => {
-  afterEach(() => {
-    rmSync(TMP, { recursive: true, force: true });
+  afterEach(async () => {
+    await rm(TMP, { recursive: true, force: true });
   });
 
   it('pre-optimizes page dependencies in the client and Cloudflare worker environments', async () => {
-    writePage('index.tsx', 'export default function Home() { return <h1>Home</h1>; }');
+    await writePage('index.tsx', 'export default function Home() { return <h1>Home</h1>; }');
     const config = await loadServeConfig();
 
     expect(config).toMatchObject({
@@ -82,20 +82,23 @@ describe('pagesPlugin dev config', () => {
   });
 
   it('scans browser roots without promoting server-only helpers to client entries', async () => {
-    writePage('index.tsx', 'export default function Home() { return null; }');
-    writePage('index.server.ts', 'import "./_worker-helper";');
-    writePage('_worker-helper.ts', 'import "worker-only-package";');
-    writePage('layout.tsx', 'export default function Layout({ children }) { return children; }');
-    writePage(
+    await writePage('index.tsx', 'export default function Home() { return null; }');
+    await writePage('index.server.ts', 'import "./_worker-helper";');
+    await writePage('_worker-helper.ts', 'import "worker-only-package";');
+    await writePage(
+      'layout.tsx',
+      'export default function Layout({ children }) { return children; }',
+    );
+    await writePage(
       'users/[id].dev.tsx',
       'export const layout = "profile"; export default function User() { return null; }',
     );
-    writePage('users/[id].prod.tsx', 'export default function User() { return null; }');
-    writePage('_layouts/profile.tsx', 'export default function Profile() { return null; }');
-    writePage('_layouts/unused.tsx', 'import "worker-only-package";');
-    writePage('static/layout.tsx', 'import "worker-only-package";');
-    writePage('static/index.island.tsx', 'export default function Static() { return null; }');
-    writePage('__tests__/page.test.tsx', 'import "test-only-package";');
+    await writePage('users/[id].prod.tsx', 'export default function User() { return null; }');
+    await writePage('_layouts/profile.tsx', 'export default function Profile() { return null; }');
+    await writePage('_layouts/unused.tsx', 'import "worker-only-package";');
+    await writePage('static/layout.tsx', 'import "worker-only-package";');
+    await writePage('static/index.island.tsx', 'export default function Static() { return null; }');
+    await writePage('__tests__/page.test.tsx', 'import "test-only-package";');
 
     const config = await loadServeConfig();
     expect(config).toMatchObject({
@@ -112,7 +115,7 @@ describe('pagesPlugin dev config', () => {
   });
 
   it('scans hydrated components in island pages and layouts, including outside pages', async () => {
-    writePage(
+    await writePage(
       'index.island.tsx',
       `
       import Counter from './_Counter' with { island: 'load' };
@@ -120,16 +123,19 @@ describe('pagesPlugin dev config', () => {
       export default function Home() { return <Counter />; }
     `,
     );
-    writePage(
+    await writePage(
       'layout.island.tsx',
       `
       import Header from '../components/Header.tsx' with { island: 'visible' };
       export default function Layout({ children }) { return <><Header />{children}</>; }
     `,
     );
-    writePage('_Counter.tsx', 'export default function Counter() { return null; }');
-    writePage('../components/Header.tsx', 'export default function Header() { return null; }');
-    writePage('_worker-helper.ts', 'import "worker-only-package";');
+    await writePage('_Counter.tsx', 'export default function Counter() { return null; }');
+    await writePage(
+      '../components/Header.tsx',
+      'export default function Header() { return null; }',
+    );
+    await writePage('_worker-helper.ts', 'import "worker-only-package";');
 
     const config = await loadServeConfig();
     expect(config).toMatchObject({

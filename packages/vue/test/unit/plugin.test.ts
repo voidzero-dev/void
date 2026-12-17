@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Plugin } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
@@ -21,14 +21,14 @@ function getLoad(plugin: Plugin): LoadHook {
 }
 
 describe('voidVue prefetch option', () => {
-  afterEach(() => {
+  afterEach(async () => {
     vi.restoreAllMocks();
-    rmSync(TMP, { recursive: true, force: true });
+    await rm(TMP, { recursive: true, force: true });
   });
 
   it('passes prefetch settings into the generated client entry', async () => {
-    mkdirSync(join(TMP, 'pages'), { recursive: true });
-    writeFileSync(join(TMP, 'pages', 'index.vue'), '<template><h1>Home</h1></template>\n');
+    await mkdir(join(TMP, 'pages'), { recursive: true });
+    await writeFile(join(TMP, 'pages', 'index.vue'), '<template><h1>Home</h1></template>\n');
     vi.spyOn(process, 'cwd').mockReturnValue(TMP);
 
     const plugin = voidVue({ prefetch: { hoverDelay: 10, cacheFor: '1m' } }).find(

@@ -1,5 +1,5 @@
 import type { ChildProcess } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Browser } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
@@ -68,16 +68,16 @@ export const GET = defineHandler((c) => ({
 let fixture: IsolatedPlayground;
 let browser: Browser;
 
-function write(path: string, content: string): void {
+async function write(path: string, content: string): Promise<void> {
   const file = join(fixture.root, path);
-  mkdirSync(join(file, '..'), { recursive: true });
-  writeFileSync(file, content);
+  await mkdir(join(file, '..'), { recursive: true });
+  await writeFile(file, content);
 }
 
 beforeAll(async () => {
-  fixture = createIsolatedPlayground(ROOT, 'playground/react-pages');
+  fixture = await createIsolatedPlayground(ROOT, 'playground/react-pages');
   const config = readConfig(fixture.root);
-  writeFileSync(
+  await writeFile(
     join(fixture.root, 'void.config.ts'),
     renderVoidConfig({
       ...config,
@@ -93,11 +93,11 @@ beforeAll(async () => {
     }),
   );
   const page = 'export default function Page() { return <h1>Page</h1>; }';
-  write('pages/people/[username].tsx', page);
-  write('pages/people/[username]/settings.tsx', page);
-  write('pages/docs/[...path].tsx', page);
-  write('pages/match-probe.tsx', PROBE_PAGE);
-  write('routes/api/match.ts', MATCH_ROUTE);
+  await write('pages/people/[username].tsx', page);
+  await write('pages/people/[username]/settings.tsx', page);
+  await write('pages/docs/[...path].tsx', page);
+  await write('pages/match-probe.tsx', PROBE_PAGE);
+  await write('routes/api/match.ts', MATCH_ROUTE);
   browser = await launchPagesBrowser();
 });
 
