@@ -196,9 +196,17 @@ type SandboxOperationOptions = {
   finish(this: void): void;
 };
 
-/** Decode cancellation without trying to serialize an AbortSignal over Workers RPC. */
+/**
+ * Decode cancellation without trying to serialize an AbortSignal over Workers RPC.
+ * Workers RPC keeps explicit `undefined` values, so drop them here: an option set to
+ * `undefined` must not override a default such as exec's `/workspace` working directory.
+ */
 function operationOptions(value: unknown): SandboxOperationOptions {
-  const { abort, ...options } = (value ?? {}) as Record<string, unknown>;
+  const { abort, ...options } = Object.fromEntries(
+    Object.entries((value ?? {}) as Record<string, unknown>).filter(
+      ([, option]) => option !== undefined,
+    ),
+  );
   if (abort === undefined) {
     return { options, finish() {} };
   }
