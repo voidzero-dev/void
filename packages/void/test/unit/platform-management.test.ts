@@ -985,6 +985,26 @@ describe('platform lifecycle management', () => {
     ).toBe('');
   });
 
+  it('requires the runtime token before enabling Artifacts so its access can be checked', () => {
+    const updatePlan = {
+      actions: [{ action: 'update', key: 'api-worker', kind: 'worker' }],
+    };
+    expect(
+      resolvePlatformRuntimeTokenToPreflight(
+        updatePlan,
+        { cloudflareApiToken: 'runtime-token', workerSecretUpdates: {} },
+        { enablingArtifacts: true },
+      ),
+    ).toBe('runtime-token');
+    expect(() =>
+      resolvePlatformRuntimeTokenToPreflight(
+        updatePlan,
+        { cloudflareApiToken: '', workerSecretUpdates: {} },
+        { enablingArtifacts: true },
+      ),
+    ).toThrow('Account → Artifacts → Edit');
+  });
+
   it('prompts for an installation when a lifecycle selector is omitted', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'void-platform-management-selection-test-'));
     directories.push(directory);

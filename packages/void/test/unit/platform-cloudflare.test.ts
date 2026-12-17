@@ -691,6 +691,44 @@ describe('platform Cloudflare client', () => {
     expect(paths.at(-1)).toBe('/client/v4/zones/zone/custom_hostnames');
   });
 
+  it('checks Artifacts access only when the installation enables it', async () => {
+    const probe = async (artifacts: boolean) => {
+      const requests: Array<string> = [];
+      const client = new PlatformCloudflareClient('token', {
+        fetcher: async (input) => {
+          const url = new URL(String(input));
+          requests.push(`${url.pathname}${url.search}`);
+          return Response.json({ success: true, result: [] });
+        },
+      });
+      await verifyPlatformRuntimeTokenPermissions(client, {
+        accountId: 'account',
+        applicationDomain: '',
+        artifacts,
+        customDomains: false,
+        zoneId: null,
+      });
+      return requests;
+    };
+    expect(await probe(true)).toContain('/client/v4/accounts/account/artifacts/namespaces?limit=1');
+    expect((await probe(false)).some((path) => path.includes('/artifacts/'))).toBe(false);
+
+    const denied = new PlatformCloudflareClient('token', {
+      fetcher: async (input) =>
+        new URL(String(input)).pathname.includes('/artifacts/')
+          ? Response.json({ success: false, errors: [] }, { status: 403 })
+          : Response.json({ success: true, result: [] }),
+    });
+    const failure = await verifyPlatformRuntimeTokenPermissions(denied, {
+      accountId: 'account',
+      applicationDomain: '',
+      artifacts: true,
+      customDomains: false,
+      zoneId: null,
+    }).catch(String);
+    expect(failure).toContain('Account → Artifacts → Edit');
+  });
+
   it.each([401, 403, 404, 429, 500, 503])(
     'distinguishes HTTP %s during token preflight without leaking upstream text',
     async (status) => {
