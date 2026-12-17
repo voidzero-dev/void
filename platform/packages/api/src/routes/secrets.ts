@@ -4,12 +4,13 @@ import {
   isFlagKey,
   isFlagValue,
   isWorkerManifestWithFlags,
-  isRecord,
 } from '@void/deploy-core';
+import type { FlagValue } from '@void/deploy-core';
 import { sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
-import { apiError } from '../api-error.ts';
+import { custom, object, optional, unknown } from 'valibot';
+import { apiError, parseApiRequestBody } from '../api-error.ts';
 import { capabilityMiddleware } from '../capabilities.ts';
 import {
   DEFAULT_DISPATCH_NAMESPACE,
@@ -34,6 +35,12 @@ import { cfFetch, flagshipAppUrl } from '../provisioning/cloudflare-api.ts';
 import { isReservedBindingName } from '../reserved-bindings.ts';
 import type { Project } from '../types.ts';
 import { requireProjectRouteCapability } from './project-access.ts';
+
+/** The body of `PUT /projects/:id/flags/:key`. `replaceDefinition` is checked on its own below. */
+const FlagValueRequest = object({
+  value: custom<FlagValue>(isFlagValue),
+  replaceDefinition: optional(unknown()),
+});
 
 function isValidSecretName(name: string): boolean {
   return /^[A-Z][A-Z0-9_]*$/.test(name);
@@ -187,16 +194,20 @@ const app = new Hono<ApiEnv>()
     projectAccess('configure'),
     async (context) => {
       const key = context.req.param('key');
-      const body: unknown = await context.req.json().catch(() => null);
-      if (!isFlagKey(key) || !isRecord(body) || !isFlagValue(body.value)) {
-        return apiError(
-          context,
-          400,
-          'invalid_flag',
-          'A valid flag key and flag value are required.',
-        );
+      const invalidFlag = 'A valid flag key and flag value are required.';
+      if (!isFlagKey(key)) {
+        return apiError(context, 400, 'invalid_flag', invalidFlag);
       }
-      const { value, replaceDefinition } = body;
+      const body = await parseApiRequestBody(
+        context,
+        FlagValueRequest,
+        'invalid_flag',
+        invalidFlag,
+      );
+      if (!body.success) {
+        return body.response;
+      }
+      const { value, replaceDefinition } = body.output;
       if (replaceDefinition !== undefined && typeof replaceDefinition !== 'boolean') {
         return apiError(context, 400, 'invalid_request', 'replaceDefinition must be a boolean.');
       }

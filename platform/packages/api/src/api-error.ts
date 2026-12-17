@@ -1,5 +1,7 @@
 import type { Context } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
+import { safeParse } from 'valibot';
+import type { GenericSchema, InferOutput } from 'valibot';
 
 /**
  * Every platform API error body. `error` is a stable snake_case code that clients
@@ -46,4 +48,26 @@ export function apiErrorSentence(text: string): string {
   const firstWord = /^[^\s,:;]*/.exec(text)?.[0] ?? '';
   const sentence = /^[a-z]+$/.test(firstWord) ? text.charAt(0).toUpperCase() + text.slice(1) : text;
   return /[.!?]$/.test(sentence) ? sentence : `${sentence}.`;
+}
+
+/** A JSON request body that matched its schema, or the error response to answer with instead. */
+export type ApiRequestBody<Output> =
+  | Readonly<{ success: true; output: Output }>
+  | Readonly<{ success: false; response: Response }>;
+
+/**
+ * Reads the request's JSON body and parses it against `schema`. A body that is missing, not
+ * JSON or doesn't match answers 400 with `code` and `message`.
+ */
+export async function parseApiRequestBody<Schema extends GenericSchema, const Code extends string>(
+  context: Context,
+  schema: Schema,
+  code: Code & ApiErrorCode<Code>,
+  message: string,
+): Promise<ApiRequestBody<InferOutput<Schema>>> {
+  const body: unknown = await context.req.json().catch(() => undefined);
+  const result = safeParse(schema, body);
+  return result.success
+    ? { success: true, output: result.output }
+    : { success: false, response: apiError<Context, Code, 400>(context, 400, code, message) };
 }

@@ -54,6 +54,7 @@
     "react-dom": "catalog:",
     "react-fate": "catalog:",
     "shiki": "catalog:",
+    "valibot": "^1.5.0",
     "void": "workspace:*"
   },
   "devDependencies": {
